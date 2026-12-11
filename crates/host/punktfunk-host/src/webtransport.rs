@@ -798,15 +798,9 @@ const OLDER_PAGE: &str =
 /// stream carries the `Refused` frame alone.
 pub(crate) async fn refuse(
     connection: &wtransport::Connection,
-    mut refused: punktfunk_core::quic::Refused,
+    refused: punktfunk_core::quic::Refused,
 ) {
     use punktfunk_core::quic::v2::msg::V2Message;
-    let max = punktfunk_core::quic::REFUSED_REASON_MAX;
-    let mut cut = refused.reason.len().min(max);
-    while !refused.reason.is_char_boundary(cut) {
-        cut -= 1;
-    }
-    refused.reason.truncate(cut);
     say_then_wait(connection, &refused.encode_v2()).await;
 }
 

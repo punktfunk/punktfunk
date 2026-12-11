@@ -651,16 +651,12 @@ async fn serve_connection(
         Ok(Served::Access) => tracing::info!(%peer, "access request answered"),
         Err(e) => {
             // Typed setup-failed close so the client does not see a bare mid-frame drop.
-            // First-wins: a gate that already closed, or a peer close, makes this a no-op. The
-            // reason bytes are read by a person: the user sentence; the chain stays in the log.
+            // First-wins: a gate that already closed, or a peer close, makes this a no-op. A
+            // person reads the user sentence and its message; the chain stays in the log.
             let detail = format!("{e:#}");
-            conn_err.close(
-                punktfunk_core::reject::SETUP_FAILED_CLOSE_CODE.into(),
-                setup_failed_sentence(&e)
-                    .unwrap_or_default()
-                    .text
-                    .as_bytes(),
-            );
+            let said = setup_failed_sentence(&e).unwrap_or_default();
+            let code = punktfunk_core::reject::SETUP_FAILED_CLOSE_CODE;
+            link::refuse_native(&conn_err, code, &said).await;
             tracing::warn!(%peer, error = %detail, "session ended with error")
         }
     }
@@ -975,8 +971,8 @@ pub(crate) enum Served {
 }
 
 /// A close reason a person reads: its English, the host message it is (`close_*`,
-/// `reject_*`, `apierr_*`; empty for none), and that message's placeholder values. The
-/// native close carries the English alone; a browser's `Refused` frame carries all three.
+/// `reject_*`, `apierr_*`; empty for none), and that message's placeholder values. The close
+/// carries the English alone; the `Refused` frame before it carries all three.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Said {
     pub(crate) text: String,
@@ -999,19 +995,35 @@ impl Said {
         self
     }
 
-    /// The `Refused` frame a browser reads for a close with `code` and these words.
+    /// The `Refused` frame a client reads for a close with `code` and these words, the
+    /// English cut to the wire's bound.
     pub(crate) fn refused(&self, code: u32) -> punktfunk_core::quic::Refused {
         let params: Vec<(&str, &str)> = self
             .params
             .iter()
             .map(|(name, value)| (name.as_str(), value.as_str()))
             .collect();
+        let mut cut = self
+            .text
+            .len()
+            .min(punktfunk_core::quic::REFUSED_REASON_MAX);
+        while !self.text.is_char_boundary(cut) {
+            cut -= 1;
+        }
         punktfunk_core::quic::Refused {
             code,
-            reason: self.text.clone(),
+            reason: self.text[..cut].to_string(),
             ..Default::default()
         }
         .worded(&self.id, &params)
+    }
+
+    /// Whether these words name a message other than `code`'s own `reject_*`, which a native
+    /// client words from the code alone.
+    pub(crate) fn says_more(&self, code: u32) -> bool {
+        let own = punktfunk_core::reject::RejectReason::from_close_code(code)
+            .map(|reason| reason.message_id());
+        !self.id.is_empty() && own.as_deref() != Some(self.id.as_str())
     }
 }
 

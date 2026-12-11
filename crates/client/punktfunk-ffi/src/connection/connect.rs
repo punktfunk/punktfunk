@@ -1178,8 +1178,9 @@ impl Default for PunktfunkConnectOpts {
 
 #[cfg(feature = "quic")]
 thread_local! {
-    /// The sentence the host sent with the last connect it refused on this thread.
-    static REFUSAL: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    /// What the host said with the last connect it refused on this thread.
+    static REFUSAL: std::cell::RefCell<punktfunk_core::quic::Refused> =
+        std::cell::RefCell::new(Default::default());
 }
 
 /// The sentence the host sent when it refused the last connect on this thread, for a caller
@@ -1196,7 +1197,31 @@ pub unsafe extern "C" fn punktfunk_connect_refusal(
     cap: usize,
 ) -> PunktfunkStatus {
     crate::guard(|| {
-        let said = REFUSAL.with(|r| r.borrow().clone());
+        let said = REFUSAL.with(|r| r.borrow().reason.clone());
+        // SAFETY: the caller passes `out` null or writable for `cap` bytes.
+        match unsafe { crate::write_cstr(out, cap, &said) } {
+            true => PunktfunkStatus::Ok,
+            false => PunktfunkStatus::InvalidArg,
+        }
+    })
+}
+
+/// [`punktfunk_connect_refusal`] by message, in `punktfunk_connection_launch_message`'s
+/// lines: the host message the sentence is the English of, the sentence, then each placeholder
+/// as `name<TAB>value`. The id is empty from a host that names none. A 1024-byte buffer is
+/// ample: the wire caps the id at 64 bytes, the sentence at 256 and each of at most 2
+/// placeholders at 64 + 200.
+///
+/// # Safety
+/// `out` is null or writable for `cap` bytes.
+#[cfg(feature = "quic")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_connect_refusal_message(
+    out: *mut std::os::raw::c_char,
+    cap: usize,
+) -> PunktfunkStatus {
+    crate::guard(|| {
+        let said = REFUSAL.with(|r| crate::connection::host::refusal_lines(&r.borrow()));
         // SAFETY: the caller passes `out` null or writable for `cap` bytes.
         match unsafe { crate::write_cstr(out, cap, &said) } {
             true => PunktfunkStatus::Ok,
@@ -1378,7 +1403,7 @@ unsafe fn connect_ex_impl(
                 set_status(e.status());
                 let said = match &e {
                     punktfunk_core::error::PunktfunkError::Rejected(_, said) => said.clone(),
-                    _ => String::new(),
+                    _ => Default::default(),
                 };
                 REFUSAL.with(|r| *r.borrow_mut() = said);
                 std::ptr::null_mut()

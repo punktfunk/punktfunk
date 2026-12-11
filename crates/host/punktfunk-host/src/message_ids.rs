@@ -194,6 +194,8 @@ struct Sent {
     beside: BTreeSet<(String, String, String)>,
     /// Each uncoded error text: the file and the string it makes.
     uncoded: BTreeSet<(String, String)>,
+    /// Each whole id a site sends with its English beside it: the id, the English and the file.
+    worded: BTreeSet<(String, String, String)>,
 }
 
 /// A string literal's text as the string it makes: a line continuation and `\n` resolved.
@@ -249,6 +251,7 @@ fn scan(rel: &str, src: &str, sent: &mut Sent) {
         }
     };
     let pairs = PAIRS_IN.iter().any(|dir| rel.starts_with(dir));
+    let mut worded = Vec::new();
     for (k, (start, end, text)) in lits.iter().enumerate() {
         if !snake(text) {
             continue;
@@ -259,6 +262,9 @@ fn scan(rel: &str, src: &str, sent: &mut Sent) {
                 sent.ids
                     .entry(text.to_string())
                     .or_insert_with(|| rel.to_string());
+                if let Some(english) = english_after(k) {
+                    worded.push((text.to_string(), english, rel.to_string()));
+                }
             }
             continue;
         }
@@ -331,6 +337,7 @@ fn scan(rel: &str, src: &str, sent: &mut Sent) {
             code(format!("hostupdate_{}", lits[k].2), k);
         }
     }
+    sent.worded.extend(worded);
 }
 
 fn walk(dir: &Path, files: &mut Vec<PathBuf>) {
@@ -439,6 +446,36 @@ fn no_english_beside_a_code() {
     assert!(
         beside.is_empty(),
         "English written beside a code: {beside:#?}"
+    );
+}
+
+/// A refusal's English beside its `close_` id is its message's English, so a client without
+/// the message shows what one with it shows.
+#[test]
+fn a_close_s_english_is_its_message() {
+    let en = messages();
+    let sent = sent_by_sources();
+    let closes: Vec<_> = sent
+        .worded
+        .iter()
+        .filter(|(id, ..)| id.starts_with("close_"))
+        .collect();
+    let drifted: Vec<_> = closes
+        .iter()
+        .filter(|(id, english, _)| {
+            let message = en.get(id).and_then(serde_json::Value::as_str);
+            message.is_some_and(|message| message != english)
+        })
+        .map(|(id, english, file)| format!("{id} ({file}): {english:?}"))
+        .collect();
+    assert!(
+        drifted.is_empty(),
+        "English unlike its message: {drifted:#?}"
+    );
+    assert!(
+        closes.len() > 20,
+        "the scan found the sites: {}",
+        closes.len()
     );
 }
 

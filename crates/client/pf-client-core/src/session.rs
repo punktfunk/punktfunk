@@ -1820,7 +1820,7 @@ impl Pump {
                 self.not_ready = self.params.not_ready(Some(reason), self.total_frames);
                 Some(crate::trust::reject_message(
                     reason,
-                    self.connector.end_reject_said(),
+                    self.connector.end_reject_words(),
                 ))
             }
             End::GameExited | End::Local | End::HostEnded => None,

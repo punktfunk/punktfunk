@@ -20,41 +20,61 @@ use super::{hex, jni_guard, lock_recover, parse_hex32, HandleTable, SessionHandl
 /// attempt at a time, so one slot suffices; a stale token is harmless (it is taken immediately
 /// after the failed call).
 static LAST_ERROR: Mutex<String> = Mutex::new(String::new());
-/// What the host said with that failure's refusal, beside its token; empty when it said nothing.
-static LAST_SAID: Mutex<String> = Mutex::new(String::new());
+/// What the host said with that failure's refusal, beside its token, as [`refusal_json`]
+/// writes it; empty when it said nothing.
+static LAST_REFUSAL: Mutex<String> = Mutex::new(String::new());
 /// The dial `nativeConnect` is blocked on was parked by the host for its operator.
 static DIAL_PENDING: AtomicBool = AtomicBool::new(false);
 
-/// The stable token and the host's sentence for a failed pair or connect, matched by Kotlin
+/// The stable token and what the host said for a failed pair or connect, matched by Kotlin
 /// (`ConnectErrors.kt`). A typed host rejection gives its `RejectReason::as_str()` token
 /// ("not-armed", "denied", "approval-timeout", …) and what the host said; transport causes give
-/// "crypto", "timeout" or "io", anything else "error", each with no sentence.
-fn error_token(e: &punktfunk_core::error::PunktfunkError) -> (&str, &str) {
+/// "crypto", "timeout" or "io", anything else "error", each with nothing said.
+fn error_token(
+    e: &punktfunk_core::error::PunktfunkError,
+) -> (&str, Option<&punktfunk_core::quic::Refused>) {
     use punktfunk_core::error::PunktfunkError as E;
     match e {
-        E::Rejected(r, said) => (r.as_str(), said.as_str()),
-        E::Crypto => ("crypto", ""),
-        E::Timeout => ("timeout", ""),
-        E::Io(_) => ("io", ""),
-        _ => ("error", ""),
+        E::Rejected(r, said) => (r.as_str(), Some(said)),
+        E::Crypto => ("crypto", None),
+        E::Timeout => ("timeout", None),
+        E::Io(_) => ("io", None),
+        _ => ("error", None),
     }
 }
 
-/// Keep `e`'s token and sentence for `nativeTakeLastError` and `nativeTakeLastSaid`.
+/// Keep `e`'s token and words for `nativeTakeLastError` and `nativeTakeLastRefusal`.
 fn note_error(e: &punktfunk_core::error::PunktfunkError) {
     let (token, said) = error_token(e);
     *lock_recover(&LAST_ERROR) = token.to_string();
-    *lock_recover(&LAST_SAID) = said.to_string();
+    *lock_recover(&LAST_REFUSAL) = said.map(refusal_json).unwrap_or_default();
 }
 
-/// `NativeBridge.nativeTakeLastSaid(): String` — the host's own sentence with the most recent
-/// refusal, cleared on read (`""` when it said none). Read beside `nativeTakeLastError`.
+/// What a host said with a refusal as Kotlin reads it, in `nativeLaunchRefusal`'s shape:
+/// `{"id", "message", "params": {name: value}}`, the id empty from a host that names none.
+/// `""` when it said nothing.
+fn refusal_json(said: &punktfunk_core::quic::Refused) -> String {
+    if said.reason.is_empty() && said.reason_id.is_empty() {
+        return String::new();
+    }
+    let params: serde_json::Map<String, serde_json::Value> = said
+        .reason_params
+        .iter()
+        .map(|(name, value)| (name.clone(), value.clone().into()))
+        .collect();
+    serde_json::json!({ "id": said.reason_id, "message": said.reason, "params": params })
+        .to_string()
+}
+
+/// `NativeBridge.nativeTakeLastRefusal(): String` — what the host said with the most recent
+/// refusal ([`refusal_json`]), cleared on read (`""` when it said nothing). Read beside
+/// `nativeTakeLastError`.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeTakeLastSaid<'local>(
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeTakeLastRefusal<'local>(
     mut env: EnvUnowned<'local>,
     _this: JObject<'local>,
 ) -> JString<'local> {
-    let said = std::mem::take(&mut *lock_recover(&LAST_SAID));
+    let said = std::mem::take(&mut *lock_recover(&LAST_REFUSAL));
     env.with_env(|env| env.new_string(said))
         .resolve::<LogErrorAndDefault>()
 }
@@ -1131,10 +1151,11 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeEndReject<'
         .resolve::<LogErrorAndDefault>()
 }
 
-/// `NativeBridge.nativeEndRejectSaid(handle)` — what the host said with that close, already
-/// stripped and capped by the core; `""` when it said nothing. Render the token's own message then.
+/// `NativeBridge.nativeEndRejectMessage(handle)` — what the host said with that close
+/// ([`refusal_json`]), already stripped and capped by the core; `""` when it said nothing.
+/// Render the token's own message then.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeEndRejectSaid<'local>(
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeEndRejectMessage<'local>(
     mut env: EnvUnowned<'local>,
     _this: JObject<'local>,
     handle: jlong,
@@ -1142,7 +1163,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeEndRejectSa
     let said = jni_guard(String::new(), || {
         SESSIONS
             .get(handle)
-            .and_then(|s| s.client.end_reject_said().map(str::to_owned))
+            .and_then(|s| s.client.end_reject_words().map(refusal_json))
             .unwrap_or_default()
     });
     env.with_env(|env| env.new_string(said))
@@ -1640,7 +1661,11 @@ mod decoder_tests {
     const TRANSPORT_TOKENS: [&str; 4] = ["crypto", "timeout", "io", "error"];
 
     fn rejected(reason: RejectReason, said: &str) -> PunktfunkError {
-        PunktfunkError::Rejected(reason, said.to_string())
+        let said = punktfunk_core::quic::Refused {
+            reason: said.to_string(),
+            ..Default::default()
+        };
+        PunktfunkError::Rejected(reason, said)
     }
 
     #[test]
@@ -1700,7 +1725,9 @@ mod decoder_tests {
             ("a closed session", PunktfunkError::Closed, "error", ""),
         ];
         for (name, err, token, said) in rows {
-            assert_eq!(error_token(&err), (token, said), "{name}");
+            let (got, words) = error_token(&err);
+            let sentence = words.map_or("", |w| w.reason.as_str());
+            assert_eq!((got, sentence), (token, said), "{name}");
         }
     }
 
@@ -1710,7 +1737,7 @@ mod decoder_tests {
             let err = rejected(reason, "said");
             let (token, said) = error_token(&err);
             assert_eq!(token, reason.as_str(), "{reason:?}");
-            assert_eq!(said, "said", "{reason:?}");
+            assert_eq!(said.map(|s| s.reason.as_str()), Some("said"), "{reason:?}");
             assert!(
                 !TRANSPORT_TOKENS.contains(&token),
                 "{reason:?} reads as a transport failure"
@@ -1718,19 +1745,38 @@ mod decoder_tests {
         }
     }
 
-    /// The one test that writes `LAST_ERROR` and `LAST_SAID`, so it cannot race another.
+    /// The one test that writes `LAST_ERROR` and `LAST_REFUSAL`, so it cannot race another.
     #[test]
     fn a_later_failure_without_a_sentence_clears_the_earlier_sentence() {
         let kept = || {
             (
                 lock_recover(&LAST_ERROR).clone(),
-                lock_recover(&LAST_SAID).clone(),
+                lock_recover(&LAST_REFUSAL).clone(),
             )
         };
         note_error(&rejected(RejectReason::Busy, "one session at a time"));
-        assert_eq!(kept(), ("busy".into(), "one session at a time".into()));
+        let said = r#"{"id":"","message":"one session at a time","params":{}}"#;
+        assert_eq!(kept(), ("busy".into(), said.into()));
         note_error(&PunktfunkError::Timeout);
         assert_eq!(kept(), ("timeout".into(), String::new()));
+    }
+
+    /// A refusal reaches Kotlin as its message, English and values; one that said nothing as "".
+    #[test]
+    fn a_refusal_carries_its_message_and_values() {
+        let missing = punktfunk_core::quic::Refused {
+            reason: "The monitor DP-9 isn't connected.".into(),
+            ..Default::default()
+        }
+        .worded("close_monitor_missing", &[("monitor", "DP-9")]);
+        let parsed: serde_json::Value = serde_json::from_str(&refusal_json(&missing)).unwrap();
+        let want = serde_json::json!({
+            "id": "close_monitor_missing",
+            "message": "The monitor DP-9 isn't connected.",
+            "params": { "monitor": "DP-9" },
+        });
+        assert_eq!(parsed, want);
+        assert_eq!(refusal_json(&Default::default()), "");
     }
 
     #[test]

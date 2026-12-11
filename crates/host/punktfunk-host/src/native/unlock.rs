@@ -43,7 +43,7 @@ const UNREADABLE: Words = (
 );
 const SILENT: Words = (
     "close_unlock_silent",
-    "This computer's seat service didn't answer. Try again in a moment.",
+    "The host couldn't reach the service that opens this profile. Try again in a moment.",
 );
 const NOT_STARTED: Words = (
     "close_unlock_not_started",

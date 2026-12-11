@@ -115,8 +115,11 @@ object NativeBridge {
     /** The token of the session's typed close, as `ConnectErrors` reads it; `""` for none. */
     external fun nativeEndReject(handle: Long): String
 
-    /** What the host said with that close; `""` when it said nothing. */
-    external fun nativeEndRejectSaid(handle: Long): String
+    /**
+     * What the host said with that close, as [nativeLaunchRefusal]'s `{"id", "message", "params"}`
+     * ([HostText.message]); `""` when it said nothing.
+     */
+    external fun nativeEndRejectMessage(handle: Long): String
 
     /** A new [RedialBudget]'s key. Free it with [nativeRedialFree]. */
     external fun nativeRedialNew(): Long
@@ -247,8 +250,11 @@ object NativeBridge {
      */
     external fun nativeTakeLastError(): String
 
-    /** The host's own sentence with the last refusal, cleared on read; "" when it said none. */
-    external fun nativeTakeLastSaid(): String
+    /**
+     * What the host said with the last refusal, as [nativeLaunchRefusal]'s `{"id", "message",
+     * "params"}` ([HostText.message]), cleared on read; "" when it said nothing.
+     */
+    external fun nativeTakeLastRefusal(): String
 
     /**
      * Signal a **deliberate** user disconnect on [handle] before [nativeClose]: the session closes

@@ -178,7 +178,7 @@ fun LaunchHoldOverlay(hold: LaunchHold, handle: Long, onRetry: () -> Unit, onSho
             val state = game?.state
             val dl = status.downloads.firstOrNull { it.appId == hold.game.id }
             // The host's own sentence for a launch it did not start: nothing outwaits it.
-            val refused = HostText.launch(NativeBridge.nativeLaunchRefusal(handle))
+            val refused = HostText.message(NativeBridge.nativeLaunchRefusal(handle))
             // The host fetches the title's files before it starts it: no cap while they come, and
             // the clocks start over once they are in.
             if (refused == null && dl?.live == true) {

@@ -1,17 +1,18 @@
 //! A sentence the host sent by the id of its message, in this app's language.
 //!
 //! The host names the message beside its English: an API error's `code` and `params`, a seat
-//! line's `detail_id`, a launch verdict's `message_id`, a close code's `reject_<token>`. An id
-//! this build has no message for, such as a newer host's, reads as the host's own English.
+//! line's `detail_id`, a launch verdict's `message_id`, a close code's `reject_<token>`, a
+//! refusal's `close_*` id. An id this build has no message for, such as a newer host's, reads
+//! as the host's own English.
 //! The host's screen echo is a reason code this app words itself ([`screen_wish_line`]).
 //! `clients/shared/host-text-vectors.json` pins the sentences for the Kotlin and Swift copies.
 //! [`shown`] is host or advert text as a terminal prints it.
 
 use punktfunk_core::quic::v2::hello::{RoleReason, ScreenWish};
 
-/// What a host may ask this app to say: its API errors, seat lines, launch verdicts and
-/// refusals. Any other message is the app's own.
-const IDS: [&str; 4] = ["apierr_", "launch_", "seatline_", "reject_"];
+/// What a host may ask this app to say: its API errors, seat lines, launch verdicts, close codes
+/// and refusals. Any other message is the app's own.
+const IDS: [&str; 5] = ["apierr_", "launch_", "seatline_", "reject_", "close_"];
 
 /// The message `id` names, filled from `params` (placeholder name, value), else `english`.
 /// A `count` parameter picks the plural form.

@@ -1,14 +1,26 @@
 //! User-facing sentences for a host's typed rejection and a failed pairing.
 
-/// The sentence to show for a typed rejection: the host's own words when it sent
-/// any, else [`connect_reject_message`] for the code.
+/// The sentence to show for a typed rejection: the host's own words when it sent any, by their
+/// message id in this app's language ([`crate::host_text::word`]), else
+/// [`connect_reject_message`] for the code.
 ///
 /// A host knows things no client can — which monitor it was told to capture, and
 /// that it no longer has one by that name. Only a host that had nothing specific
 /// to say leaves the text empty, and then the generic line is the better one.
-pub fn reject_message(reason: punktfunk_core::reject::RejectReason, said: Option<&str>) -> String {
-    match said {
-        Some(s) if !s.trim().is_empty() => s.to_string(),
+pub fn reject_message(
+    reason: punktfunk_core::reject::RejectReason,
+    said: Option<&punktfunk_core::quic::Refused>,
+) -> String {
+    let worded = said.map(|said| {
+        let params: Vec<(&str, &str)> = said
+            .reason_params
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .collect();
+        crate::host_text::word(&said.reason_id, &params, &said.reason)
+    });
+    match worded {
+        Some(s) if !s.trim().is_empty() => s,
         _ => connect_reject_message(reason),
     }
 }
@@ -82,20 +94,51 @@ mod tests {
         }
     }
 
+    fn said(text: &str) -> punktfunk_core::quic::Refused {
+        punktfunk_core::quic::Refused {
+            reason: text.into(),
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn the_hosts_own_words_outrank_our_generic_line() {
         use punktfunk_core::reject::RejectReason as R;
-        let said = "The host is set to capture a monitor called \"HDMI-A-3\", which isn't \
-                    connected to it.";
-        assert_eq!(reject_message(R::SetupFailed, Some(said)), said);
+        let own = "The host is set to capture a monitor called \"HDMI-A-3\", which isn't \
+                   connected to it.";
+        assert_eq!(reject_message(R::SetupFailed, Some(&said(own))), own);
 
         // No sentence, or nothing but space: ours is the better line.
-        for empty in [None, Some(""), Some("   ")] {
+        for empty in [None, Some(said("")), Some(said("   "))] {
             assert_eq!(
-                reject_message(R::SetupFailed, empty),
+                reject_message(R::SetupFailed, empty.as_ref()),
                 connect_reject_message(R::SetupFailed),
                 "{empty:?}"
             );
         }
+    }
+
+    /// A refusal that names its message reads in this app's language, with its values; one
+    /// whose id this build lacks reads as the host's English.
+    #[test]
+    fn a_refusal_is_worded_by_its_message() {
+        use punktfunk_core::reject::RejectReason as R;
+        let missing =
+            said("The host's English.").worded("close_monitor_missing", &[("monitor", "DP-9")]);
+        let known = reject_message(R::SetupFailed, Some(&missing));
+        assert!(known.contains("\u{201c}DP-9\u{201d}"), "{known}");
+        assert_ne!(known, "The host's English.");
+        pf_l10n::with_language("en-XA", || {
+            let worded = reject_message(R::SetupFailed, Some(&missing));
+            assert!(
+                worded.starts_with('[') && worded.contains("DP-9"),
+                "{worded}"
+            );
+        });
+        let newer = said("The host's English.").worded("close_from_a_newer_host", &[]);
+        assert_eq!(
+            reject_message(R::SetupFailed, Some(&newer)),
+            "The host's English."
+        );
     }
 }

@@ -1,5 +1,5 @@
 {
-  "$comment": "A sentence the host sends by the id of its message (an API error code as apierr_<code>, a seat line, a launch verdict, a close code as reject_<token>) with its placeholder values by name, and the English every client words it as. `english` is the host's own sentence, which only an id this build does not know shows. Pinned by pf-client-core host_text, the Kotlin HostTextTest and the Swift HostTextTests: a placeholder order or a plural a client gets wrong shows here.",
+  "$comment": "A sentence the host sends by the id of its message (an API error code as apierr_<code>, a seat line, a launch verdict, a close code as reject_<token>, a refusal as close_*) with its placeholder values by name, and the English every client words it as. `english` is the host's own sentence, which only an id this build does not know shows. Pinned by pf-client-core host_text, the Kotlin HostTextTest and the Swift HostTextTests: a placeholder order or a plural a client gets wrong shows here.",
   "cases": [
     {"id": "reject_access_expired", "params": {}, "english": "The host's own English.", "sentence": "Your access to this host has expired. Ask the host's owner to grant it again."},
     {"id": "reject_approval_timeout", "params": {}, "english": "The host's own English.", "sentence": "Nobody approved the request in time. Approve this device in the host's web console, then request access again."},
@@ -21,6 +21,15 @@
     {"id": "reject_setup_failed", "params": {}, "english": "The host's own English.", "sentence": "The host accepted the connection but couldn't start the stream. Its web console shows why, under Diagnostics → Logs."},
     {"id": "reject_superseded", "params": {}, "english": "The host's own English.", "sentence": "A newer request from this device replaced this one. Approve the newest request on the host."},
     {"id": "reject_wire_version", "params": {}, "english": "The host's own English.", "sentence": "This app and the host run versions of Punktfunk that don't work together. Update both to the same release."},
+    {"id": "close_lock_pin_wrong", "params": {}, "english": "The host's own English.", "sentence": "That isn't this profile's PIN."},
+    {"id": "close_lock_pin_wait_seconds", "params": {"count": "1"}, "english": "The host's own English.", "sentence": "Too many wrong PINs. Try again in 1 second."},
+    {"id": "close_lock_pin_wait_seconds", "params": {"count": "2"}, "english": "The host's own English.", "sentence": "Too many wrong PINs. Try again in 2 seconds."},
+    {"id": "close_lock_pin_wait_minutes", "params": {"count": "1"}, "english": "The host's own English.", "sentence": "Too many wrong PINs. Try again in 1 minute."},
+    {"id": "close_lock_pin_wait_minutes", "params": {"count": "2"}, "english": "The host's own English.", "sentence": "Too many wrong PINs. Try again in 2 minutes."},
+    {"id": "close_lock_pin_wait_hours", "params": {"count": "1"}, "english": "The host's own English.", "sentence": "Too many wrong PINs. Try again in 1 hour."},
+    {"id": "close_lock_pin_wait_hours", "params": {"count": "2"}, "english": "The host's own English.", "sentence": "Too many wrong PINs. Try again in 2 hours."},
+    {"id": "close_monitor_missing", "params": {"monitor": "DP-9"}, "english": "The host's own English.", "sentence": "The host is set to stream the monitor \u201cDP-9\u201d, which isn't connected. Pick another one on the Displays page of the host's web console."},
+    {"id": "close_monitor_none", "params": {"monitor": "DP-9"}, "english": "The host's own English.", "sentence": "The host is set to stream the monitor \u201cDP-9\u201d, but finds no monitors at all. Turn that off on the Displays page of the host's web console to stream a virtual display instead."},
     {"id": "apierr_account_at_desk", "params": {"account": "jdoe"}, "english": "The host's own English.", "sentence": "jdoe is signed in at the host itself. Try again once they have signed out."},
     {"id": "apierr_account_is_administrator", "params": {"account": "jdoe"}, "english": "The host's own English.", "sentence": "jdoe is an administrator, and seats only work with standard users. Make jdoe a standard user in Windows, or pick another account."},
     {"id": "apierr_account_is_owner", "params": {"account": "jdoe"}, "english": "The host's own English.", "sentence": "jdoe is the host's owner and already has a profile."},

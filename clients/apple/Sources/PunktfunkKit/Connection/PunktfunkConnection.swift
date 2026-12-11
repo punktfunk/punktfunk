@@ -1474,11 +1474,12 @@ public final class PunktfunkConnection: @unchecked Sendable {
         } }
         guard let opened = dialed else {
             if let rejection = HostRejection(status: connectStatus) {
-                // The host's own sentence, read on this thread right after the refusal.
-                var said = [CChar](repeating: 0, count: 512)
-                let ok = punktfunk_connect_refusal(&said, UInt(said.count)) == statusOK
-                let text = ok ? String(cString: said) : ""
-                throw PunktfunkClientError.rejected(rejection, said: text.isEmpty ? nil : text)
+                // The host's own words, read on this thread right after the refusal. The wire
+                // caps them at 853 bytes with the separators.
+                var said = [CChar](repeating: 0, count: 1024)
+                let ok = punktfunk_connect_refusal_message(&said, UInt(said.count)) == statusOK
+                let text = ok ? HostText.message(lines: String(cString: said)) : nil
+                throw PunktfunkClientError.rejected(rejection, said: text)
             }
             throw PunktfunkClientError.connectFailed
         }
@@ -2998,17 +2999,18 @@ public final class PunktfunkConnection: @unchecked Sendable {
 
     /// What the host itself said about that close, when it sent a sentence — it knows
     /// things this client cannot, a capture monitor it no longer has being the case
-    /// this exists for. `nil` for every close the host had nothing specific to say
+    /// this exists for. In the app's language when the host names its message, else the
+    /// host's English. `nil` for every close the host had nothing specific to say
     /// about: show `HostRejection.userMessage` then. Same read discipline as
     /// `endRejection` (ask after the end, before teardown).
     public var endRejectionMessage: String? {
         return withLiveHandle(or: nil) { h in
-            // The wire caps the sentence at 256 bytes; 512 leaves room for the NUL.
-            var buf = [CChar](repeating: 0, count: 512)
-            guard punktfunk_connection_end_reject_said(h, &buf, UInt(buf.count)) == statusOK
+            // The wire caps the id at 64 bytes, the sentence at 256 and each of 2 placeholders
+            // at 64 + 200; this is that plus room for the separators and the NUL.
+            var buf = [CChar](repeating: 0, count: 1024)
+            guard punktfunk_connection_end_reject_message(h, &buf, UInt(buf.count)) == statusOK
             else { return nil }
-            let said = String(cString: buf)
-            return said.isEmpty ? nil : said
+            return HostText.message(lines: String(cString: buf))
         }
     }
 
@@ -3052,7 +3054,7 @@ public final class PunktfunkConnection: @unchecked Sendable {
             var buf = [CChar](repeating: 0, count: 1200)
             guard punktfunk_connection_launch_message(h, &buf, UInt(buf.count)) == statusOK
             else { return nil }
-            return HostText.launch(lines: String(cString: buf))
+            return HostText.message(lines: String(cString: buf))
         }
     }
 

@@ -3334,7 +3334,7 @@ type Armed = Option<([u8; 32], Option<crate::lifecycle::Lifecycle>)>;
 static FAIL_AT_LAUNCH: std::sync::Mutex<Armed> = std::sync::Mutex::new(None);
 
 /// The session's injected failure: the armed device's session fails here, after its planes
-/// started. Keyed by fingerprint, so no other test's session is touched.
+/// started, as a dark display. Keyed by fingerprint, so no other test's session is touched.
 pub(super) fn fail_at_launch(
     conn: &link::SessionLink,
     life: &crate::lifecycle::Lifecycle,
@@ -3343,14 +3343,15 @@ pub(super) fn fail_at_launch(
     match armed.as_mut() {
         Some((fp, seen)) if conn.peer_fingerprint() == Some(*fp) => {
             *seen = Some(life.clone());
-            anyhow::bail!("injected launch failure")
+            Err(anyhow::Error::new(pf_vdisplay::DisplayAsleep).context("injected launch failure"))
         }
         _ => Ok(()),
     }
 }
 
 /// A session that fails once its input thread and watchers run is torn down like any other:
-/// ended as the host's error, its threads joined, and the client hears a typed setup failure.
+/// ended as the host's error, its threads joined, and the client hears a typed setup failure
+/// and the message that says why.
 #[test]
 fn a_session_that_fails_after_its_planes_start() {
     let _registry = crate::session_status::tests::registry_lock();
@@ -3384,13 +3385,14 @@ fn a_session_that_fails_after_its_planes_start() {
         .enable_all()
         .build()
         .unwrap();
-    let code = rt.block_on(async {
+    let (code, frame) = rt.block_on(async {
         let (conn, _send, _recv, _welcome, _media) =
             raw_session(19796, (cert.as_str(), key.as_str())).await;
         // The close follows the teardown, which may wait its whole join grace for a thread.
-        tokio::time::timeout(HANG, closed_app_code(&conn))
+        let code = tokio::time::timeout(HANG, closed_app_code(&conn))
             .await
-            .expect("the host closes the failed session")
+            .expect("the host closes the failed session");
+        (code, refusal_frame(&conn).await)
     });
     host.join().unwrap().unwrap();
     let life = FAIL_AT_LAUNCH
@@ -3400,6 +3402,8 @@ fn a_session_that_fails_after_its_planes_start() {
         .and_then(|(_, life)| life)
         .expect("the session reached its launch");
     assert_eq!(code, punktfunk_core::reject::SETUP_FAILED_CLOSE_CODE);
+    let id = frame.map(|frame| frame.reason_id);
+    assert_eq!(id.as_deref(), Some("close_display_asleep"));
     assert_eq!(life.reason(), Some(SessionEndReason::HostError));
     assert_eq!(life.phase(), Phase::Done, "the teardown joined its threads");
 }
@@ -3418,13 +3422,14 @@ enum Sends {
     Nothing,
 }
 
-/// What it hears back: a redirect, the session starting here, the host's typed close and its
-/// sentence, or, from [`dial_until_held`], a `Pending`.
+/// What it hears back: a redirect, the session starting here, the host's typed close with its
+/// sentence and the message id of the `Refused` frame before it, or, from [`dial_until_held`],
+/// a `Pending`.
 #[derive(Debug, PartialEq)]
 enum Heard {
     Redirect { port: u16, pin: String },
     Played,
-    Closed(punktfunk_core::reject::RejectReason, String),
+    Closed(punktfunk_core::reject::RejectReason, String, Option<String>),
     Held,
 }
 
@@ -3533,7 +3538,37 @@ async fn dial_until(
     let reason = punktfunk_core::reject::RejectReason::from_close_code(code)
         .unwrap_or_else(|| panic!("close code {code:#x} is no typed refusal"));
     let sentence = String::from_utf8(ac.reason.to_vec()).unwrap();
-    (pendings, Heard::Closed(reason, sentence))
+    let id = refusal_frame(&conn).await.map(|frame| {
+        let repeated = (frame.code, frame.reason.as_str());
+        assert_eq!(
+            repeated,
+            (code, sentence.as_str()),
+            "the frame repeats the close"
+        );
+        frame.reason_id
+    });
+    (pendings, Heard::Closed(reason, sentence, id))
+}
+
+/// The `Refused` frame a host sent on its refusal stream before closing `conn`, read after the
+/// close without waiting, as a client reads it.
+async fn refusal_frame(conn: &quinn::Connection) -> Option<punktfunk_core::quic::Refused> {
+    use punktfunk_core::quic::v2::{io as v2io, msg, registry};
+    let read = async {
+        let mut uni = conn.accept_uni().await.ok()?;
+        let ty = v2io::read_stream_type(&mut uni).await.ok()?;
+        assert_eq!(
+            ty,
+            registry::STREAM_REFUSAL,
+            "a host opens no other stream here"
+        );
+        let (ty, body) = v2io::read_one_frame(&mut uni).await.ok()?;
+        Some(msg::decode::<punktfunk_core::quic::Refused>(ty, &body).unwrap())
+    };
+    tokio::time::timeout(std::time::Duration::ZERO, read)
+        .await
+        .ok()
+        .flatten()
 }
 
 const PERSON_SEAT: &str = "7a11ce007a11ce007a11ce007a11ce00";
@@ -3615,7 +3650,10 @@ fn a_person_s_own_account_opens_only_on_the_supervisor_s_word() {
         port,
         pin: "5eed".repeat(16),
     };
-    let closed = |reason, sentence: &str| Heard::Closed(reason, sentence.to_string());
+    let closed = |reason, sentence: &str| Heard::Closed(reason, sentence.to_string(), None);
+    let worded = |reason, id: &str, sentence: &str| {
+        Heard::Closed(reason, sentence.to_string(), Some(id.to_string()))
+    };
     let pw = |secret: &str| Sends::Unlock(password(secret, false, None));
     let p256 = [vec![4u8], vec![0x42; 64]].concat();
     let key_proof = {
@@ -3623,7 +3661,8 @@ fn a_person_s_own_account_opens_only_on_the_supervisor_s_word() {
         v2msg::ProfileUnlock::new(v2msg::UNLOCK_KEY_PROOF, secret, false, 0, Vec::new()).unwrap()
     };
     let needs = "This profile needs its account password.";
-    let silent = "This computer's seat service didn't answer. Try again in a moment.";
+    let silent =
+        "The host couldn't reach the service that opens this profile. Try again in a moment.";
     // (what, profile, features, sends, the supervisor's answer, its ms, what the client hears)
     let cases: Vec<(&str, &str, FeatureSet, Sends, Answer, u64, Heard)> = vec![
         (
@@ -3699,8 +3738,9 @@ fn a_person_s_own_account_opens_only_on_the_supervisor_s_word() {
             Sends::Nothing,
             Err(refused("unlock_required", needs)),
             0,
-            closed(
+            worded(
                 SeatUnavailable,
+                "close_unlock_update_app",
                 "This profile needs its account password, and this version of Punktfunk can't send it. Update Punktfunk on this device.",
             ),
         ),
@@ -3711,8 +3751,9 @@ fn a_person_s_own_account_opens_only_on_the_supervisor_s_word() {
             Sends::Garbled,
             unlocked(false),
             0,
-            closed(
+            worded(
                 ProfileLocked,
+                "close_unlock_unreadable",
                 "Couldn't read the password this device sent. Try again.",
             ),
         ),
@@ -3726,8 +3767,9 @@ fn a_person_s_own_account_opens_only_on_the_supervisor_s_word() {
                 "create /var/lib/punktfunk-seats/x: denied",
             )),
             0,
-            closed(
+            worded(
                 SeatUnavailable,
+                "close_unlock_not_started",
                 "This profile's desktop didn't start. Try again in a moment.",
             ),
         ),
@@ -3738,7 +3780,7 @@ fn a_person_s_own_account_opens_only_on_the_supervisor_s_word() {
             pw("pw"),
             Err(ApiError::new(ErrorCode::Transport, "connect: No such file")),
             0,
-            closed(SeatUnavailable, silent),
+            worded(SeatUnavailable, "close_unlock_silent", silent),
         ),
         (
             "a supervisor that hangs until the socket gives up",
@@ -3747,7 +3789,7 @@ fn a_person_s_own_account_opens_only_on_the_supervisor_s_word() {
             pw("pw"),
             Err(ApiError::new(ErrorCode::Transport, "read: timed out")),
             1200,
-            closed(SeatUnavailable, silent),
+            worded(SeatUnavailable, "close_unlock_silent", silent),
         ),
         (
             "a Windows seat",
@@ -3908,7 +3950,8 @@ fn a_wrong_password_never_reaches_a_log_or_an_error() {
         heard,
         Heard::Closed(
             punktfunk_core::reject::RejectReason::ProfileLocked,
-            "That isn't jdoe's password.".into()
+            "That isn't jdoe's password.".into(),
+            None
         )
     );
 }
@@ -4035,6 +4078,7 @@ fn not_allowed() -> Heard {
     Heard::Closed(
         punktfunk_core::reject::RejectReason::SeatUnavailable,
         "This device can't open this profile. Ask the host's owner to add it.".into(),
+        Some("close_lock_not_allowed".into()),
     )
 }
 
@@ -4160,29 +4204,38 @@ fn a_locked_profile_opens_with_its_pin() {
         (KID_PROFILE, offers(true), pw("2468", false)),
     ];
     let (heard, _) = dial_host(19807, false, locked, dials);
-    let closed = |reason, sentence: &str| Heard::Closed(reason, sentence.to_string());
+    let worded = |reason, id: &str, sentence: &str| {
+        Heard::Closed(reason, sentence.to_string(), Some(id.to_string()))
+    };
     assert_eq!(
         heard[..4],
         [
-            closed(ProfileLocked, ""),
-            closed(
+            Heard::Closed(ProfileLocked, String::new(), None),
+            worded(
                 SeatUnavailable,
+                "close_lock_pin_update",
                 "This profile needs a PIN, and this version of Punktfunk can't send one. Update Punktfunk on this device."
             ),
-            closed(
+            worded(
                 ProfileLocked,
+                "close_lock_key_failed",
                 "Couldn't confirm it's you on this device. Type this profile's PIN."
             ),
-            closed(ProfileLocked, "That isn't this profile's PIN."),
+            worded(
+                ProfileLocked,
+                "close_lock_pin_wrong",
+                "That isn't this profile's PIN."
+            ),
         ]
     );
-    let Heard::Closed(ProfileLocked, wait) = &heard[4] else {
+    let Heard::Closed(ProfileLocked, wait, Some(id)) = &heard[4] else {
         panic!("the device waits: {:?}", heard[4]);
     };
     assert!(
         wait.starts_with("Too many wrong PINs. Try again in "),
         "{wait}"
     );
+    assert!(id.starts_with("close_lock_pin_wait_"), "{id}");
 
     let dials = vec![
         (KID_PROFILE, offers(true), pw("2468", true)),
@@ -4248,7 +4301,11 @@ fn a_locked_profile_opens_with_an_enrolled_key() {
     let failed = "Couldn't confirm it's you on this device. Type this profile's PIN.";
     let dials = vec![(KID_PROFILE, offers(true), proof("0123456789ab"))];
     let (heard, _) = dial_host(19814, false, keyed(pin), dials);
-    assert_eq!(heard, [Heard::Closed(ProfileLocked, failed.into())]);
+    let key_failed = Some("close_lock_key_failed".to_string());
+    assert_eq!(
+        heard,
+        [Heard::Closed(ProfileLocked, failed.into(), key_failed)]
+    );
     let dials = vec![(KID_PROFILE, offers(true), proof("0123456789ab"))];
     let (heard, _) = dial_host(19815, false, keyed(serde_json::Value::Null), dials);
     assert_eq!(heard, [not_allowed()]);
@@ -4381,7 +4438,7 @@ fn a_dial_starts_a_stopped_seat_only_as_a_wake_would() {
     let refused = dial(&pad, SHARER_PROFILE, "0000");
     let unavailable = punktfunk_core::reject::RejectReason::SeatUnavailable;
     assert!(
-        matches!(refused, (0, Heard::Closed(r, _)) if r == unavailable),
+        matches!(refused, (0, Heard::Closed(r, ..)) if r == unavailable),
         "{refused:?}"
     );
     assert_eq!(

@@ -492,7 +492,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 87
+#define PUNKTFUNK_ABI_VERSION 88
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -3043,6 +3043,18 @@ PunktfunkStatus punktfunk_connect_refusal(char *out, uintptr_t cap);
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
+// [`punktfunk_connect_refusal`] by message, in `punktfunk_connection_launch_message`'s
+// lines: the host message the sentence is the English of, the sentence, then each placeholder
+// as `name<TAB>value`. The id is empty from a host that names none. A 1024-byte buffer is
+// ample: the wire caps the id at 64 bytes, the sentence at 256 and each of at most 2
+// placeholders at 64 + 200.
+//
+// # Safety
+// `out` is null or writable for `cap` bytes.
+PunktfunkStatus punktfunk_connect_refusal_message(char *out, uintptr_t cap);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
 // Name the settings preset the next connect sends: its stable id and display name. The host
 // shows it and hands it to hooks; the stream is unchanged. A null `id` names none. The value
 // outlives the call, so set it before every connect. ABI v38.
@@ -4236,6 +4248,20 @@ PunktfunkStatus punktfunk_connection_launch_notice(const PunktfunkConnection *c,
 PunktfunkStatus punktfunk_connection_launch_message(const PunktfunkConnection *c,
                                                     char *out,
                                                     uintptr_t cap);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// [`punktfunk_connection_end_reject_said`] by message, in
+// [`punktfunk_connection_launch_message`]'s lines: the host message the sentence is the
+// English of, the sentence, then each placeholder as `name<TAB>value`; empty when the host
+// said nothing. A 1024-byte buffer is ample: the wire caps the id at 64 bytes, the sentence
+// at 256 and each of at most 2 placeholders at 64 + 200.
+//
+// # Safety
+// `c` is a valid connection handle; `out` is writable for `cap` bytes.
+PunktfunkStatus punktfunk_connection_end_reject_message(const PunktfunkConnection *c,
+                                                        char *out,
+                                                        uintptr_t cap);
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)

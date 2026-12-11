@@ -131,7 +131,7 @@ async fn after_p256_turned_away(
 ) -> PunktfunkError {
     let read = async { endpoint::shows_mldsa87(dial_addr(host, port).await.ok()?).await };
     match tokio::time::timeout_at(deadline, read).await {
-        Ok(Some(true)) => PunktfunkError::Rejected(RejectReason::PairAgain, String::new()),
+        Ok(Some(true)) => PunktfunkError::Rejected(RejectReason::PairAgain, Default::default()),
         _ => e,
     }
 }
@@ -389,13 +389,13 @@ async fn dial(
                 if endpoint::refused_alpn(&e) {
                     return Err(PunktfunkError::Rejected(
                         crate::reject::RejectReason::WireVersionMismatch,
-                        String::new(),
+                        Default::default(),
                     ));
                 }
                 // This dial offered only ML-DSA-87, and the host has no such certificate.
                 if certs.pq && endpoint::no_shared_certificate(&e) {
                     let older = crate::reject::RejectReason::HostNeedsUpdate;
-                    return Err(PunktfunkError::Rejected(older, String::new()));
+                    return Err(PunktfunkError::Rejected(older, Default::default()));
                 }
                 // Only TimedOut (host never answered) is retryable.
                 let host_silent = matches!(e, quinn::ConnectionError::TimedOut);
@@ -575,7 +575,7 @@ async fn dial(
             );
             return Err(PunktfunkError::Rejected(
                 RejectReason::WireVersionMismatch,
-                String::new(),
+                Default::default(),
             ));
         }
         // The host admitted this dial and holds the offered pin: show it the ML-DSA-87
@@ -740,7 +740,7 @@ async fn dial(
                 let _ = tokio::time::timeout(std::time::Duration::from_millis(300), conn.closed())
                     .await;
             }
-            Err(match reject_from_close(&conn) {
+            Err(match reject_from_close(&conn).await {
                 Some((r, said)) => PunktfunkError::Rejected(r, said),
                 None => e,
             })
@@ -764,9 +764,9 @@ mod tests {
     /// never finished a handshake goes back on a transport or certificate failure too.
     #[test]
     fn an_ml_dsa_dial_falls_back_on_the_hosts_word() {
-        let not_armed = PunktfunkError::Rejected(RejectReason::PairingNotArmed, String::new());
-        let locked = PunktfunkError::Rejected(RejectReason::ProfileLocked, String::new());
-        let older = PunktfunkError::Rejected(RejectReason::HostNeedsUpdate, String::new());
+        let not_armed = PunktfunkError::Rejected(RejectReason::PairingNotArmed, Default::default());
+        let locked = PunktfunkError::Rejected(RejectReason::ProfileLocked, Default::default());
+        let older = PunktfunkError::Rejected(RejectReason::HostNeedsUpdate, Default::default());
         let io = || PunktfunkError::Io(std::io::Error::other("reset"));
         for unproven in [false, true] {
             assert!(falls_back(&not_armed, unproven));
@@ -1028,7 +1028,7 @@ mod tests {
         match got {
             Err(PunktfunkError::Rejected(r, said)) => {
                 assert_eq!(r, crate::reject::RejectReason::ProfileLocked);
-                assert_eq!(said, "Wrong password. Try again.");
+                assert_eq!(said.reason, "Wrong password. Try again.");
             }
             other => panic!("{other:?}"),
         }

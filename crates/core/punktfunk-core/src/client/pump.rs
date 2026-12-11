@@ -365,8 +365,8 @@ pub(super) async fn run_pump(mut args: WorkerArgs) {
             // Mid-session typed close (access expiry, …) beside the coarse reason, same order.
             // The host's sentence lands before the code: a reader that sees the code must
             // not find the text still missing.
-            if let Some((r, said)) = reject_from_close(&conn) {
-                if !said.is_empty() {
+            if let Some((r, said)) = reject_from_close(&conn).await {
+                if !said.reason.is_empty() || !said.reason_id.is_empty() {
                     let _ = shared.end_reject_said.set(said);
                 }
                 shared

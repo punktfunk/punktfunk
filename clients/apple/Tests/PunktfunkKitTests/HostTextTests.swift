@@ -118,11 +118,20 @@ final class HostTextTests: XCTestCase {
     /// The launch verdict crosses the C ABI as the id, the English and the placeholders.
     func testALaunchVerdictIsWordedFromItsLines() {
         XCTAssertEqual(
-            HostText.launch(lines: "launch_closed_at_once\nThe host's English.\ntitle\tQuail\nseconds\t4"),
+            HostText.message(lines: "launch_closed_at_once\nThe host's English.\ntitle\tQuail\nseconds\t4"),
             "Couldn't start Quail — it closed again after 4 s")
-        XCTAssertEqual(HostText.launch(lines: "\nNothing to run."), "Nothing to run.")
+        XCTAssertEqual(HostText.message(lines: "\nNothing to run."), "Nothing to run.")
         XCTAssertEqual(
-            HostText.launch(lines: "launch_from_a_newer_host\nThe host's English."), "The host's English.")
-        XCTAssertNil(HostText.launch(lines: ""))
+            HostText.message(lines: "launch_from_a_newer_host\nThe host's English."), "The host's English.")
+        XCTAssertNil(HostText.message(lines: ""))
+    }
+
+    /// A refusal crosses the C ABI the same way, its count picking the plural.
+    func testARefusalIsWordedFromItsLines() {
+        XCTAssertEqual(
+            HostText.message(lines: "close_lock_pin_wait_minutes\nThe host's English.\ncount\t2"),
+            "Too many wrong PINs. Try again in 2 minutes.")
+        XCTAssertEqual(
+            HostText.message(lines: "close_from_a_newer_host\nThe host's English."), "The host's English.")
     }
 }

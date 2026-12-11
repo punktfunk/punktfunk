@@ -102,7 +102,7 @@ pub fn pq_trust_of(
         })),
         (None, Some(PqPin::Confirmed(_))) => Err(PunktfunkError::Rejected(
             punktfunk_core::reject::RejectReason::PairAgain,
-            String::new(),
+            Default::default(),
         )),
         (None, _) => Ok(None),
     }

@@ -342,7 +342,7 @@ fn rejection(status: i32) -> Option<punktfunk_core::reject::RejectReason> {
     RejectReason::ALL
         .iter()
         .copied()
-        .find(|&r| PunktfunkError::Rejected(r, String::new()).status() as i32 == status)
+        .find(|&r| PunktfunkError::Rejected(r, Default::default()).status() as i32 == status)
 }
 
 /// The class (`PUNKTFUNK_END_CLASS_*`) of a session that ended with `end_reason`

@@ -7,13 +7,13 @@ import org.json.JSONObject
  * A sentence the host sent by the id of its message, worded in the app's language.
  *
  * The host names the message beside its English: an API error's `code` and `params`, a seat
- * line's `detail_id`, a launch verdict's id. An id this build has no message for, such as a newer
- * host's, reads as the host's own English. `clients/shared/host-text-vectors.json` pins the
+ * line's `detail_id`, a launch verdict's id, a refusal's `close_*` id. An id this build has no
+ * message for, such as a newer host's, reads as the host's own English. `clients/shared/host-text-vectors.json` pins the
  * sentences for every client.
  */
 object HostText {
     /** What a host may ask this app to say. Any other message is the app's own. */
-    private val IDS = listOf("apierr_", "launch_", "seatline_", "reject_")
+    private val IDS = listOf("apierr_", "launch_", "seatline_", "reject_", "close_")
 
     /**
      * The messages with several placeholders, by the names they take in the order the English
@@ -64,10 +64,11 @@ object HostText {
     }
 
     /**
-     * The host's sentence for a launch it did not start, from [NativeBridge.nativeLaunchRefusal]'s
-     * `{"id", "message", "params"}`. Null for "" or a body that says nothing.
+     * A host message as `{"id", "message", "params"}`: a launch it did not start
+     * ([NativeBridge.nativeLaunchRefusal]) or a refusal ([NativeBridge.nativeTakeLastRefusal],
+     * [NativeBridge.nativeEndRejectMessage]). Null for "" or a body that says nothing.
      */
-    fun launch(json: String): Say? {
+    fun message(json: String): Say? {
         val j = runCatching { JSONObject(json) }.getOrNull() ?: return null
         val english = j.optString("message").takeIf { it.isNotBlank() } ?: return null
         return Say.Host(j.optString("id"), paramsOf(j.optJSONObject("params")), english)
