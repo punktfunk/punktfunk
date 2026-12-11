@@ -103,9 +103,10 @@ impl FormatGap {
     }
 }
 
-/// Whether every session on a display of `compositor` takes its frames from one capture.
+/// Whether every session on a display of `compositor` takes its frames from one capture: a
+/// compositor the host starts gives one PipeWire stream per spawn.
 pub fn shares_capture(compositor: Option<crate::Compositor>) -> bool {
-    compositor == Some(crate::Compositor::Gamescope)
+    compositor.is_some_and(|c| matches!(c.session(), crate::compositor::Session::Nested(_)))
 }
 
 /// The format a joiner streams a shared capture at: the capture's, as no session converts

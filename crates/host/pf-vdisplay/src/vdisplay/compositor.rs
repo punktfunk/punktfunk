@@ -46,6 +46,14 @@ struct Facts {
     /// The host OS it runs on. [`Compositor::all`] lists the Linux rows.
     os: Os,
     session: Session,
+    /// Process names a live session of it runs under, matched exactly.
+    comm: &'static [&'static str],
+    /// Names its desktop goes by in `XDG_CURRENT_DESKTOP`, in upper case. [`SNIFF_ORDER`] says
+    /// which compositor's names are read first.
+    xdg: &'static [&'static str],
+    /// Portal units a switch to it restarts so they re-read the session's environment, in
+    /// restart order.
+    restarts_portal: &'static [&'static str],
     keep_monitors: bool,
     rates: Rates,
     primary: bool,
@@ -60,15 +68,39 @@ enum Os {
     Mac,
 }
 
-/// How a session on a compositor comes to be.
-enum Session {
+/// How a session on a compositor comes to be, and the kind a live one shows as.
+#[derive(Clone, Copy)]
+pub(crate) enum Session {
     /// A desktop someone logged into. The host attaches to it.
-    Desktop,
-    /// Started by the host.
-    Nested,
+    Desktop(ActiveKind),
+    /// A compositor the host can start itself. A live one it did not start is the box's own.
+    Nested(ActiveKind),
     /// The host OS's own desktop: Windows, macOS.
     System,
 }
+
+impl Session {
+    /// The kind a live session shows as. The host OS's own desktop has none.
+    pub(crate) fn kind(self) -> Option<ActiveKind> {
+        match self {
+            Session::Desktop(kind) | Session::Nested(kind) => Some(kind),
+            Session::System => None,
+        }
+    }
+}
+
+/// The order the desktop sniff reads names in: a desktop that names two compositors takes the
+/// one read first, wherever it stands in the name. niri is read before GNOME, as a niri session
+/// may say both.
+const SNIFF_ORDER: [Compositor; 7] = [
+    Compositor::Niri,
+    Compositor::Umbriel,
+    Compositor::Mango,
+    Compositor::Kwin,
+    Compositor::Mutter,
+    Compositor::Hyprland,
+    Compositor::Wlroots,
+];
 
 /// The refresh rates a compositor's virtual display runs.
 enum Rates {
@@ -89,7 +121,17 @@ impl Compositor {
                 id: "kwin",
                 label: "KWin / KDE Plasma",
                 os: Os::Linux,
-                session: Session::Desktop,
+                session: Session::Desktop(ActiveKind::DesktopKde),
+                comm: &["kwin_wayland"],
+                xdg: &["KDE"],
+                // libei input rides the RemoteDesktop portal, which picks its backend by the
+                // `XDG_CURRENT_DESKTOP` it started under. Plasma 5.24 and later name the KDE
+                // backend's unit `plasma-xdg-desktop-portal-kde`.
+                restarts_portal: &[
+                    "plasma-xdg-desktop-portal-kde.service",
+                    "xdg-desktop-portal-kde.service",
+                    "xdg-desktop-portal.service",
+                ],
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: true,
@@ -101,7 +143,11 @@ impl Compositor {
                 id: "gamescope",
                 label: "gamescope",
                 os: Os::Linux,
-                session: Session::Nested,
+                session: Session::Nested(ActiveKind::Gaming),
+                comm: &["gamescope", "gamescope-wl"],
+                // Found by its process alone: the desktop sniff names no gamescope.
+                xdg: &[],
+                restarts_portal: &[],
                 // Its exclusive darken is a panel hold, not the list.
                 keep_monitors: false,
                 #[cfg(target_os = "linux")]
@@ -117,7 +163,11 @@ impl Compositor {
                 id: "mutter",
                 label: "Mutter / GNOME",
                 os: Os::Linux,
-                session: Session::Desktop,
+                session: Session::Desktop(ActiveKind::DesktopGnome),
+                comm: &["gnome-shell"],
+                xdg: &["GNOME"],
+                // Input takes Mutter's own EIS, so no portal reads the environment.
+                restarts_portal: &[],
                 // Mutter's sole-monitor config never reads the list.
                 keep_monitors: false,
                 rates: Rates::Exact,
@@ -130,7 +180,11 @@ impl Compositor {
                 id: "wlroots",
                 label: "wlroots (Sway / River)",
                 os: Os::Linux,
-                session: Session::Desktop,
+                session: Session::Desktop(ActiveKind::DesktopWlroots),
+                // scroll is a sway fork: sway IPC over `scrollmsg` and a `scroll-ipc.*` socket.
+                comm: &["sway", "river", "scroll"],
+                xdg: &["SWAY", "SCROLL", "WLROOTS"],
+                restarts_portal: &[],
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -142,7 +196,14 @@ impl Compositor {
                 id: "hyprland",
                 label: "Hyprland",
                 os: Os::Linux,
-                session: Session::Desktop,
+                session: Session::Desktop(ActiveKind::DesktopHyprland),
+                comm: &["Hyprland", "hyprland"],
+                xdg: &["HYPRLAND"],
+                // xdph's ScreenCast may still hold the old Wayland display and instance.
+                restarts_portal: &[
+                    "xdg-desktop-portal-hyprland.service",
+                    "xdg-desktop-portal.service",
+                ],
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -154,7 +215,11 @@ impl Compositor {
                 id: "niri",
                 label: "niri",
                 os: Os::Linux,
-                session: Session::Desktop,
+                session: Session::Desktop(ActiveKind::DesktopNiri),
+                // biri is the niri fork with virtual outputs; `biri-altinstall` keeps its own name.
+                comm: &["niri", "biri"],
+                xdg: &["NIRI"],
+                restarts_portal: &[],
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -166,7 +231,10 @@ impl Compositor {
                 id: "umbriel",
                 label: "Umbriel",
                 os: Os::Linux,
-                session: Session::Desktop,
+                session: Session::Desktop(ActiveKind::DesktopUmbriel),
+                comm: &["umbriel"],
+                xdg: &["UMBRIEL"],
+                restarts_portal: &[],
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -178,7 +246,10 @@ impl Compositor {
                 id: "mango",
                 label: "mango",
                 os: Os::Linux,
-                session: Session::Desktop,
+                session: Session::Desktop(ActiveKind::DesktopMango),
+                comm: &["mango"],
+                xdg: &["MANGO"],
+                restarts_portal: &[],
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -191,6 +262,9 @@ impl Compositor {
                 label: "Windows virtual display",
                 os: Os::Windows,
                 session: Session::System,
+                comm: &[],
+                xdg: &[],
+                restarts_portal: &[],
                 // The display driver never reads the list.
                 keep_monitors: false,
                 #[cfg(target_os = "windows")]
@@ -209,6 +283,9 @@ impl Compositor {
                 label: "macOS display",
                 os: Os::Mac,
                 session: Session::System,
+                comm: &[],
+                xdg: &[],
+                restarts_portal: &[],
                 keep_monitors: true,
                 rates: Rates::Whole,
                 primary: true,
@@ -227,7 +304,7 @@ impl Compositor {
     /// True unless the host starts this compositor itself, as it does gamescope. A desktop
     /// backend attaches over IPC; with no compositor running, `create` can only fail.
     pub fn needs_live_session(self) -> bool {
-        !matches!(self.facts().session, Session::Nested)
+        !matches!(self.facts().session, Session::Nested(_))
     }
 
     /// Keeps a `keep_monitors` head lit under `exclusive`: its exclusive path filters through
@@ -270,6 +347,20 @@ impl Compositor {
 
     pub fn as_pref(self) -> CompositorPref {
         self.facts().pref
+    }
+
+    pub(crate) fn session(self) -> Session {
+        self.facts().session
+    }
+
+    /// Process names a live session of it runs under.
+    pub(crate) fn comm(self) -> &'static [&'static str] {
+        self.facts().comm
+    }
+
+    /// Portal units a switch to it restarts, in restart order.
+    pub(crate) fn restarts_portal(self) -> &'static [&'static str] {
+        self.facts().restarts_portal
     }
 
     /// `Wlroots` names the exact backend here; `pick_compositor` (host `native`) widens it
@@ -455,9 +546,9 @@ fn unknown_pin_error(v: &str) -> anyhow::Error {
     anyhow::anyhow!("unknown PUNKTFUNK_COMPOSITOR '{v}' ({accepted})")
 }
 
-/// Last-resort `XDG_CURRENT_DESKTOP` sniff as a pure function of the (uppercased)
-/// value so the error branches are testable without mutating process env.
-/// Called only by [`detect`] after pin and live-session detection are empty.
+/// The compositor an uppercased `XDG_CURRENT_DESKTOP` names, read in [`SNIFF_ORDER`]. Pure, so
+/// its error branches test without the process environment. [`detect`] calls it last, after
+/// the pin and the live session.
 #[cfg(target_os = "linux")]
 fn compositor_from_xdg(desktop: &str) -> Result<Compositor> {
     // CINNAMON before GNOME is load-bearing: a session advertising both would
@@ -470,28 +561,16 @@ fn compositor_from_xdg(desktop: &str) -> Result<Compositor> {
              host.env for a headless gamescope per connect. See \
              https://docs.punktfunk.unom.io/docs/debian#cinnamon-linux-mint-and-lmde"
         )
-    } else if desktop.contains("NIRI") {
-        // Before GNOME: a niri session may advertise `niri:GNOME`.
-        Ok(Compositor::Niri)
-    } else if desktop.contains("UMBRIEL") {
-        Ok(Compositor::Umbriel)
-    } else if desktop.contains("MANGO") {
-        Ok(Compositor::Mango)
-    } else if desktop.contains("KDE") {
-        Ok(Compositor::Kwin)
-    } else if desktop.contains("GNOME") {
-        Ok(Compositor::Mutter)
-    } else if desktop.contains("HYPRLAND") {
-        Ok(Compositor::Hyprland)
-    } else if desktop.contains("SWAY") || desktop.contains("SCROLL") || desktop.contains("WLROOTS")
-    {
-        Ok(Compositor::Wlroots)
-    } else {
-        anyhow::bail!(
-            "compositor not detected: no live graphical session for this uid and \
-             XDG_CURRENT_DESKTOP='{desktop}'; set PUNKTFUNK_COMPOSITOR"
-        )
     }
+    SNIFF_ORDER
+        .into_iter()
+        .find(|c| c.facts().xdg.iter().any(|name| desktop.contains(name)))
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "compositor not detected: no live graphical session for this uid and \
+                 XDG_CURRENT_DESKTOP='{desktop}'; set PUNKTFUNK_COMPOSITOR"
+            )
+        })
 }
 
 #[cfg(test)]
@@ -882,7 +961,7 @@ mod tests {
                 assert_eq!(session::is_desktop_kind(kind), desktop, "{kind:?}");
             }
             assert_eq!(
-                !session::portal_units_to_restart(c).is_empty(),
+                !c.restarts_portal().is_empty(),
                 r.restarts_portal,
                 "{c:?} portal restart"
             );
