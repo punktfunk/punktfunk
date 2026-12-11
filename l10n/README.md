@@ -62,6 +62,7 @@ same list, the source first; `check` fails when the two differ.
 cargo run -p pf-l10n -- check              # one line per problem, exit 1 on any
 cargo run -p pf-l10n -- check --missing    # also untranslated keys, which never fail
 cargo run -p pf-l10n -- check --unused     # also keys no tracked source names, never failing
+cargo run -p pf-l10n -- check --also ../client-web --also ../client-webos  # read_elsewhere keys
 cargo run -p pf-l10n -- android --out <res dir> --parts common,client,android
 cargo run -p pf-l10n -- apple --out <dir> --parts common,client,apple
 cargo test -p pf-l10n --all-features

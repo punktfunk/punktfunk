@@ -1,15 +1,16 @@
 //! `pf-l10n`: checks the message files and writes them out for Android and Apple.
 //!
 //! ```text
-//! pf-l10n check   [--root <l10n dir>] [--missing] [--unused]
+//! pf-l10n check   [--root <l10n dir>] [--missing] [--unused] [--also <checkout>]...
 //! pf-l10n android [--root <l10n dir>] --out <res dir> --parts common,client,android
 //! pf-l10n apple   [--root <l10n dir>] --out <dir> --parts common,client,apple
 //! ```
 //!
 //! `--root` defaults to the directory this binary was built from. `check` prints one line per
 //! problem and exits 1 on any; `--missing` adds the untranslated keys and `--unused` the keys
-//! no tracked source names (`git ls-files`), which never fail. The generators refuse a tree
-//! that does not compile, as the build does.
+//! no tracked source names (`git ls-files`), which never fail. `--also` names a checkout of a
+//! repository `rules.json` `read_elsewhere` lists, and fails on a key it covers that no file in
+//! those checkouts names. The generators refuse a tree that does not compile, as the build does.
 
 #[path = "../android.rs"]
 mod android;
@@ -38,6 +39,7 @@ struct Args {
     parts: Vec<String>,
     missing: bool,
     unused: bool,
+    also: Vec<PathBuf>,
 }
 
 fn parse_args(mut argv: impl Iterator<Item = String>) -> Result<Args, String> {
@@ -51,6 +53,7 @@ fn parse_args(mut argv: impl Iterator<Item = String>) -> Result<Args, String> {
         parts: Vec::new(),
         missing: false,
         unused: false,
+        also: Vec::new(),
     };
     while let Some(flag) = argv.next() {
         let mut value = || argv.next().ok_or_else(|| format!("{flag} needs a value"));
@@ -60,6 +63,7 @@ fn parse_args(mut argv: impl Iterator<Item = String>) -> Result<Args, String> {
             "--parts" => args.parts = value()?.split(',').map(str::to_owned).collect(),
             "--missing" => args.missing = true,
             "--unused" => args.unused = true,
+            "--also" => args.also.push(value()?.into()),
             other => return Err(format!("unknown flag {other}")),
         }
     }
@@ -79,7 +83,10 @@ fn main() -> ExitCode {
 fn run(args: Result<Args, String>) -> Result<ExitCode, String> {
     let args = args?;
     if args.command == "check" {
-        let report = check::run(&args.root);
+        let mut report = check::run(&args.root);
+        if !args.also.is_empty() {
+            report.problems.extend(check::also(&args.root, &args.also)?);
+        }
         for line in &report.problems {
             println!("{line}");
         }
