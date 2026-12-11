@@ -321,6 +321,11 @@ jobs:
       - name: Clippy discovery without desktop
         run: cargo clippy -p pf-client-core --locked --no-default-features --features discovery -- -D warnings
 
+      # The console clients' shared crate on its own features. The workspace test unifies every
+      # member's features, so it never builds this crate with only what the consoles turn on.
+      - name: Clippy the console clients' shared crate
+        run: cargo clippy -p pf-console-app --locked --all-targets -- -D warnings
+
       # The browser client (punktfunk/client-web) builds these three for wasm; nothing else here
       # compiles that target, so this is where a native-only import into them fails.
       - name: Clippy the browser client's crates on wasm
