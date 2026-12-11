@@ -1,7 +1,7 @@
 //! Channel and "is the manifest newer than this install?"
 //!
 //! Canary packaging spells a build many ways (`~ciN.gSHA` deb, `-0.ciN.gSHA` rpm,
-//! `M.m.N` Windows). String compare is meaningless; canary uses `(major, minor)`
+//! `-0.0000N.gSHA` Arch, `M.m.N` Windows). String compare is meaningless; canary uses `(major, minor)`
 //! then the CI run number. Stable uses the plain triple.
 //!
 //! Each workflow numbers its own run, so one commit ships under several run
@@ -40,8 +40,8 @@ pub fn triple(v: &str) -> Option<(u64, u64, u64)> {
     ))
 }
 
-/// CI run hidden in the canary string: `~ciN` / `.ciN` (deb/rpm) or patch ≥ 1000 (Windows).
-/// Stable strings return `None`.
+/// CI run hidden in the canary string: `~ciN` / `.ciN` (deb/rpm), a zero-padded `-0.N`
+/// release (Arch), or patch ≥ 1000 (Windows). Stable strings return `None`.
 pub fn canary_run(version: &str) -> Option<u64> {
     let mut rest = version;
     while let Some(pos) = rest.find("ci") {
@@ -53,6 +53,12 @@ pub fn canary_run(version: &str) -> Option<u64> {
             return digits.parse().ok();
         }
         rest = &rest[pos + 2..];
+    }
+    if let Some((_, release)) = version.rsplit_once("-0.") {
+        let run = release.split('.').next().unwrap_or_default();
+        if !run.is_empty() && run.bytes().all(|b| b.is_ascii_digit()) {
+            return run.parse().ok();
+        }
     }
     match triple(version) {
         Some((_, _, patch)) if patch >= 1000 => Some(patch),
@@ -142,6 +148,11 @@ mod tests {
         assert_eq!(canary_run("0.23.10250"), Some(10250)); // Windows/decky: run-as-patch
         assert_eq!(canary_run("0.23.0"), None);
         assert_eq!(canary_run("0.23.0-1"), None);
+        // Arch pads its release to eight digits; the binary adds the commit.
+        assert_eq!(canary_run("0.50.0-0.00055568.g54c09c35"), Some(55568));
+        assert_eq!(canary_run("0.50.0-0.00055568"), Some(55568));
+        assert_eq!(canary_run("0.49.0-2"), None);
+        assert_eq!(commit_of("0.50.0-0.00055568.g54c09c35"), Some("54c09c35"));
     }
 
     #[test]
