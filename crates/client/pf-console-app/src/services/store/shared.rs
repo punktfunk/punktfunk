@@ -50,7 +50,7 @@ pub fn known_host_key(h: &crate::core::model::KnownHost) -> String {
 
 /// The record a shell row key addresses, or `None` if it names no host this client knows.
 ///
-/// A pinned-profile card's key is `<host key>\0<profile id>` (`console::model` mints one per pin
+/// A pinned-profile card's key is `<host key>\0<profile id>` (`service::rows` mints one per pin
 /// from `Persisted::profiles`). The card addresses its host, so the suffix is trimmed.
 pub fn find_known(hosts: &[crate::core::model::KnownHost], key: &str) -> Option<usize> {
     let key = key.split('\0').next().unwrap_or(key);

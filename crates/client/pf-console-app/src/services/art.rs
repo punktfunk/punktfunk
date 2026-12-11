@@ -68,7 +68,7 @@ pub fn store_picture(dir: &Path, url: &str, bytes: &[u8]) {
 /// replaced picture leaves its old URL's file.
 ///
 /// The filesystem work runs on its own thread: the caller is the menu's bring-up or a keypress
-/// (`console::model::Service`), and unlinking a stale host's quota is up to ~190 files.
+/// (`service::Service`), and unlinking a stale host's quota is up to ~190 files.
 pub fn reconcile_host_caches(known: &[KnownHost]) {
     let keep = keep_set(known);
     std::thread::Builder::new()

@@ -74,7 +74,7 @@ pub(crate) fn phrase(line: &str) -> String {
 }
 
 /// Builds mTLS `ureq::Agent` reusable across requests (avoids repeated TLS handshakes).
-/// Exposed for `console::model` to build once outside its per-game art loop.
+/// The console service builds one per host, outside its per-game art loop.
 pub fn agent(
     identity: &(String, String),
     pin: Option<[u8; 32]>,
