@@ -162,7 +162,7 @@ impl Service {
                 return;
             }
         };
-        self.note_reachable(&loaded.host, loaded.port, true);
+        self.note_reachable(loaded.fingerprint, &loaded.host, loaded.port, true);
         self.overrides = (
             loaded.fingerprint.map(shared::hex).unwrap_or_default(),
             games
@@ -441,15 +441,22 @@ impl Service {
         }
     }
 
-    /// Record what some other exchange already proved about a host, so the pip never sits
-    /// behind evidence the app has in hand.
-    fn note_reachable(&mut self, addr: &str, port: u16, online: bool) {
+    /// Record what some other exchange already proved about the host named `fingerprint` at
+    /// `addr:port`, so the pip never sits behind evidence the app has in hand. The record is
+    /// found by the pin first ([`shared::resolve`]): a dual-boot box's systems share an address.
+    fn note_reachable(
+        &mut self,
+        fingerprint: Option<[u8; 32]>,
+        addr: &str,
+        port: u16,
+        online: bool,
+    ) {
         let state = self.store.snapshot();
-        let key = state
-            .known_hosts
-            .iter()
-            .find(|h| h.addr == addr && h.port == port)
-            .map_or_else(|| shared::host_key("", addr, port), shared::known_host_key);
+        let fp_hex = fingerprint.map(shared::hex).unwrap_or_default();
+        let key = shared::resolve(&state.known_hosts, &fp_hex, addr, port).map_or_else(
+            || shared::host_key(&fp_hex, addr, port),
+            |i| shared::known_host_key(&state.known_hosts[i]),
+        );
         self.rows_dirty |= self.reachable.insert(key, online) != Some(online);
     }
 

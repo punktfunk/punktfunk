@@ -630,3 +630,32 @@ fn an_advert_not_heard_again_leaves_the_carousel() {
     run.serve();
     assert_eq!(run.service.rows().len(), 2, "heard in the settled round");
 }
+
+/// A library that loaded lights the pip of the system that answered it: both systems of a
+/// dual-boot box share one address, and only the pin tells them apart.
+#[test]
+fn a_loaded_library_lights_the_system_that_answered() {
+    let mut run = Run::new(hosts(vec![
+        paired("Windows", "192.0.2.7", PIN),
+        paired("Linux", "192.0.2.7", OTHER),
+    ]));
+    let req = RequestKey {
+        host: hex(OTHER),
+        epoch: 9,
+    };
+    run.handles.library.begin_for_test(&req);
+    let (tx, rx) = channel();
+    run.service.games = Some((req, rx));
+    let loaded = GamesLoaded {
+        host: "192.0.2.7".into(),
+        port: 9777,
+        mgmt_port: 47990,
+        identity: (String::new(), String::new()),
+        fingerprint: Some(OTHER),
+        result: Ok(Vec::new()),
+    };
+    tx.send(loaded).unwrap();
+    run.serve();
+    let online: Vec<_> = run.service.rows().iter().map(|r| r.online).collect();
+    assert_eq!(online, [false, true]);
+}
