@@ -1,8 +1,12 @@
 //! The seams' contract, run against the fakes: what every platform implementation must do.
 
-use pf_console_app::platform::fake::{FakeAudio, FakeDisplay, FakePads};
+use std::sync::Arc;
+
+use pf_console_app::platform::fake::{
+    self, FakeAudio, FakeDisplay, FakeLifecycle, FakePads, FakeStorage, FakeVideo,
+};
 use pf_console_app::platform::{
-    thread_window, AudioOut, Display, Pads, Refresh, SocketCalls, SystemCalls,
+    thread_window, AudioOut, Display, Pads, Platform, Refresh, SocketCalls, Storage, SystemCalls,
 };
 
 /// A display presents what the UI drew and reads it back at its own size.
@@ -138,4 +142,52 @@ fn a_thread_window_ranks_the_threads_by_cpu_time() {
         thread_window(&now, &before, 10.0),
         "threads 10.0s: worker 40%, main 10%, late 5% of a core"
     );
+}
+
+/// The title on fakes: a menu test run draws the console, captures it, writes the verdict and
+/// leaves through the one exit.
+#[test]
+fn a_menu_test_run_leaves_a_bundle_and_exits() {
+    let storage = FakeStorage::temp("menu-run");
+    std::fs::write(
+        storage.data_dir().join("test-run.json"),
+        r#"{"scenario":"menu"}"#,
+    )
+    .unwrap();
+    let dir = storage.data_dir().to_path_buf();
+    let title = std::thread::spawn(move || {
+        pf_console_app::run(Platform {
+            display: Box::new(FakeDisplay::new(640, 360)),
+            video: Arc::new(FakeVideo::default()),
+            audio: Arc::new(FakeAudio::default()),
+            pads: Box::new(FakePads::default()),
+            storage: Arc::new(storage),
+            lifecycle: Box::new(FakeLifecycle::default()),
+            log: None,
+            device: pf_console_app::platform::DeviceInfo {
+                platform: "fake",
+                ..Default::default()
+            },
+            title: fake::title(),
+        })
+    });
+    let exit = title
+        .join()
+        .expect_err("the title only leaves through Lifecycle::exit");
+    assert_eq!(exit.downcast_ref::<&str>(), Some(&"title exited"));
+    assert!(
+        !dir.join("test-run.json").exists(),
+        "the scenario is consumed"
+    );
+    let bundle = std::fs::read_dir(dir.join("verdict"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let verdict: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(bundle.join("verdict.json")).unwrap()).unwrap();
+    assert_eq!(verdict["ok"], true, "{verdict}");
+    assert!(bundle.join("frame-menu.png").exists());
+    assert!(bundle.join("environment.json").exists());
 }
