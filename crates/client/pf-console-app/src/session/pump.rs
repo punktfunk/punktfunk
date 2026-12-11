@@ -499,6 +499,8 @@ pub trait AudioFeed {
     }
     /// The stage's figures for the audio line, every ~15 s: depth, underruns, level.
     fn status(&mut self) -> String;
+    /// Whether the speakers stay silent: the player's mute or the host's. Called on every pull.
+    fn set_muted(&mut self, muted: bool);
 }
 
 /// One protocol frame: how long the audio pump parks on an empty plane, so a quiet wire is
@@ -514,12 +516,15 @@ struct AudioTally {
     failing: u32,
 }
 
-/// One pull off the audio plane into `feed`. `false` ends the pump: the plane closed.
+/// One pull off the audio plane into `feed`, under the session's mute as core reports it.
+/// `false` ends the pump: the plane closed.
 fn audio_step(
     feed: &mut dyn AudioFeed,
+    muted: bool,
     pulled: Result<AudioPacket, PunktfunkError>,
     tally: &mut AudioTally,
 ) -> bool {
+    feed.set_muted(muted);
     let packet = match pulled {
         Ok(packet) => packet,
         Err(PunktfunkError::NoFrame) => {
@@ -561,7 +566,8 @@ fn audio_step(
 fn audio_pump(client: &NativeClient, feed: &mut dyn AudioFeed, stop: &AtomicBool) {
     let mut tally = AudioTally::default();
     while !stop.load(Ordering::Relaxed) {
-        if !audio_step(feed, client.next_audio(AUDIO_WAIT), &mut tally) {
+        let muted = client.audio_muted();
+        if !audio_step(feed, muted, client.next_audio(AUDIO_WAIT), &mut tally) {
             break;
         }
     }
@@ -668,5 +674,51 @@ mod tests {
             }
         );
         assert!(mode_step(SIXTY, SIXTY, true).reopen, "a new format");
+    }
+
+    /// An audio stage that records what the pump asked of it.
+    #[derive(Default)]
+    struct FakeFeed {
+        muted: Option<bool>,
+        played: u32,
+    }
+
+    impl AudioFeed for FakeFeed {
+        fn sink_name(&self) -> &'static str {
+            "fake"
+        }
+        fn play(&mut self, _seq: u32, _pts_ns: u64, _payload: &[u8]) -> Result<()> {
+            self.played += 1;
+            Ok(())
+        }
+        fn status(&mut self) -> String {
+            String::new()
+        }
+        fn set_muted(&mut self, muted: bool) {
+            self.muted = Some(muted);
+        }
+    }
+
+    /// The session's mute, the host's included, reaches the audio stage on every pull, with a
+    /// packet or without one.
+    #[test]
+    fn the_audio_stage_follows_the_sessions_mute() {
+        let mut feed = FakeFeed::default();
+        let mut tally = AudioTally::default();
+        assert!(audio_step(
+            &mut feed,
+            true,
+            Err(PunktfunkError::NoFrame),
+            &mut tally
+        ));
+        assert_eq!(feed.muted, Some(true));
+        let packet = AudioPacket {
+            seq: 1,
+            pts_ns: 0,
+            data: vec![0; 4],
+            new_format: None,
+        };
+        assert!(audio_step(&mut feed, false, Ok(packet), &mut tally));
+        assert_eq!((feed.muted, feed.played), (Some(false), 1));
     }
 }
