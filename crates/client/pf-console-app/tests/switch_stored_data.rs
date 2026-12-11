@@ -12,7 +12,10 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use pf_console_app::core::caps::VideoCaps;
 use pf_console_app::core::model::{ExitAction, Persisted};
 use pf_console_app::services::paths::{self, AppFacts};
-use pf_console_app::services::store::{load, Settings};
+use pf_console_app::services::store::{
+    load, load_or_create_identity, load_or_create_pq_identity, Settings,
+};
+use punktfunk_core::quic::endpoint::{generate_identity, generate_identity_mldsa87};
 
 const TWIN_RECORDS: &str = include_str!("fixtures/switch/settings-twin-records.json");
 
@@ -142,4 +145,50 @@ fn a_fold_is_saved_without_a_new_version() {
     let loaded = load();
     assert_eq!(loaded.known_hosts.len(), 2);
     assert_eq!(folder.document(), loaded);
+}
+
+/// A pair that parses and belongs together is returned as it is, and the four PEM files stay the
+/// bytes they were: a console keeps the identity every host has pinned. The store may add a lock
+/// file beside each key, and nothing else.
+#[test]
+fn a_usable_identity_is_read_not_rewritten() {
+    let folder = AppFolder::empty();
+    let (cert, key) = generate_identity().unwrap();
+    let (pq_cert, pq_key) = generate_identity_mldsa87().unwrap();
+    let files = [
+        ("client-cert.pem", &cert),
+        ("client-key.pem", &key),
+        ("client-mldsa87-cert.pem", &pq_cert),
+        ("client-mldsa87-key.pem", &pq_key),
+    ];
+    for (name, pem) in files {
+        folder.put(name, pem);
+    }
+
+    assert_eq!(
+        load_or_create_identity().unwrap(),
+        (cert.clone(), key.clone())
+    );
+    assert_eq!(
+        *load_or_create_pq_identity().unwrap(),
+        (pq_cert.clone(), pq_key.clone())
+    );
+    for (name, pem) in files {
+        assert_eq!(&folder.text(name), pem, "{name} was rewritten");
+    }
+    let mut names: Vec<String> = std::fs::read_dir(&folder.dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| !n.ends_with(".lock"))
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "client-cert.pem",
+            "client-key.pem",
+            "client-mldsa87-cert.pem",
+            "client-mldsa87-key.pem"
+        ]
+    );
 }

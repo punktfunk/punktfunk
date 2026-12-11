@@ -2,7 +2,10 @@
 //!
 //! - [`load`] / [`save`] read and write the whole [`Persisted`] document.
 //! - [`StateWriter`] is what the app actually saves through: off-thread, coalescing.
+//! - [`load_or_create_identity`] and [`load_or_create_pq_identity`] handle the PEM pairs, which
+//!   stay outside the document.
 pub mod console;
+mod identity;
 pub mod shared;
 mod writer;
 
@@ -18,6 +21,10 @@ pub use crate::core::model::{
 };
 pub use crate::core::settings::ConsoleSettings;
 pub use crate::services::paths::app_dir;
+pub use identity::{
+    load_or_create_identity, load_or_create_pq_identity, mgmt_certs, pq_identity_loaded,
+    pq_identity_or_log, pq_offer,
+};
 pub use pf_client_core::trust::Settings;
 pub use writer::StateWriter;
 
