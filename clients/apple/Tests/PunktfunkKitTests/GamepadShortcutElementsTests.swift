@@ -62,15 +62,16 @@ final class GamepadShortcutElementsTests: XCTestCase {
         XCTAssertEqual(owed.take(dueBy: t0 + .seconds(1)).map(\.pad), [1])
     }
 
-    /// The grips are looked up once (`GamepadCapture.named`) and still read live: the bumpers
-    /// are L4/R4, the first back pair L5/R5.
+    /// The face buttons and the grips are looked up once (`GamepadCapture.named`) and still read
+    /// live: the bumpers are L4/R4, the first back pair L5/R5.
     func testNamedButtonsReadThePadLive() throws {
         guard #available(macOS 14.4, iOS 17.4, tvOS 17.4, *) else { throw XCTSkip("no grip names") }
         let pad = try XCTUnwrap(GCController.withExtendedGamepad().extendedGamepad)
         let named = GamepadCapture.named(on: pad)
         XCTAssertEqual(
             Set(named.map(\.bit)),
-            [GamepadWire.paddle1, GamepadWire.paddle2, GamepadWire.paddle3, GamepadWire.paddle4])
+            [GamepadWire.a, GamepadWire.b, GamepadWire.x, GamepadWire.y,
+             GamepadWire.paddle1, GamepadWire.paddle2, GamepadWire.paddle3, GamepadWire.paddle4])
         XCTAssertEqual(GamepadCapture.heldButtons(pad), 0)
         pad.buttons[GCButtonElementName.leftBumper.rawValue]?.setValue(1)
         pad.buttons[GCButtonElementName.backRightButton(position: 0).rawValue]?.setValue(1)
@@ -78,7 +79,8 @@ final class GamepadShortcutElementsTests: XCTestCase {
         XCTAssertEqual(
             GamepadCapture.heldButtons(pad), GamepadWire.paddle2 | GamepadWire.paddle3 | GamepadWire.a)
         XCTAssertEqual(
-            Set(named.filter(\.button.isPressed).map(\.bit)), [GamepadWire.paddle2, GamepadWire.paddle3],
+            Set(named.filter(\.button.isPressed).map(\.bit)),
+            [GamepadWire.paddle2, GamepadWire.paddle3, GamepadWire.a],
             "the buttons kept before the presses")
     }
 

@@ -44,10 +44,11 @@ public final class GamepadMenuInput {
         var right = false
 
         init(_ gamepad: GCExtendedGamepad) {
-            confirm = gamepad.buttonA.isPressed
-            back = gamepad.buttonB.isPressed
-            secondary = gamepad.buttonY.isPressed
-            tertiary = gamepad.buttonX.isPressed
+            // By place: the bottom button confirms on every pad, a Switch Pro's B included.
+            confirm = gamepad.button(at: .a).isPressed
+            back = gamepad.button(at: .b).isPressed
+            secondary = gamepad.button(at: .y).isPressed
+            tertiary = gamepad.button(at: .x).isPressed
             leftShoulder = gamepad.leftShoulder.isPressed
             rightShoulder = gamepad.rightShoulder.isPressed
             x = gamepad.leftThumbstick.xAxis.value

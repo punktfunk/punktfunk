@@ -13,9 +13,10 @@
 // a settings screen to answer a question the app can answer itself, and the remembered pad is right
 // essentially always: people own the controller they last plugged in.
 //
-// Positional, not nominal. `GCExtendedGamepad`'s buttonA/B/X/Y are POSITIONS (A = bottom, B =
-// right, X = left, Y = top), so each family maps its own labels onto those positions — which is why
-// the Nintendo column looks transposed: a Switch pad's bottom button is B and its right one is A.
+// Positional, not nominal. A role is a place (A = bottom, B = right, X = left, Y = top), so each
+// family maps its own labels onto those places — which is why the Nintendo column looks
+// transposed: a Switch pad's bottom button is B and its right one is A. GameController names a
+// Nintendo pad's buttons by print instead; `GCExtendedGamepad.button(at:)` reads by place.
 
 import Foundation
 import GameController
@@ -51,6 +52,34 @@ public enum GamepadButtonRole: Sendable {
         else if keyPath == \GCExtendedGamepad.leftShoulder { self = .leftShoulder }
         else if keyPath == \GCExtendedGamepad.rightShoulder { self = .rightShoulder }
         else { return nil }
+    }
+}
+
+extension GamepadButtonRole {
+    /// The `GCExtendedGamepad` property at this place. GameController names a Nintendo pad's face
+    /// buttons by their print (`printed`): its `buttonA` is the right-hand button.
+    func keyPath(printed: Bool) -> KeyPath<GCExtendedGamepad, GCControllerButtonInput> {
+        switch self {
+        case .a: return printed ? \.buttonB : \.buttonA
+        case .b: return printed ? \.buttonA : \.buttonB
+        case .x: return printed ? \.buttonY : \.buttonX
+        case .y: return printed ? \.buttonX : \.buttonY
+        case .leftShoulder: return \.leftShoulder
+        case .rightShoulder: return \.rightShoulder
+        }
+    }
+}
+
+extension GCExtendedGamepad {
+    /// GameController names this pad's face buttons by their print: a Switch Pro or a Joy-Con pair.
+    var facesByPrint: Bool {
+        let kind = GamepadManager.padKind(self, productCategory: controller?.productCategory ?? "")
+        return kind == .switchPro || kind == .joyConPair
+    }
+
+    /// The button at `role`'s place, on any pad. The wire, the menus and the legends mean place.
+    public func button(at role: GamepadButtonRole) -> GCControllerButtonInput {
+        self[keyPath: role.keyPath(printed: facesByPrint)]
     }
 }
 
