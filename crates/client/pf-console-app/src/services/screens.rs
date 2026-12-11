@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use pf_client_core::display_targets::{Pick, Targets};
 
-use crate::services::library::{agent, base_url, classify, get_json, LibraryError};
+use crate::services::library::{agent, base_url, classify, get_json, phrase, LibraryError};
 use crate::services::store::shared;
 
 /// The floor between two asks of one host: the client core's rate for the same rows. Each ask
@@ -37,8 +37,7 @@ pub fn fetch(
 
 /// `PUT /api/v1/display/clients/{this device's fingerprint}` with a row's pick. `device` is
 /// this device's P-256 certificate, which names its row on the host whichever certificate the
-/// call presents. `Err` is the phrase a notice frames: a refusal names its code, as the
-/// desktop's does.
+/// call presents. `Err` is why not, as the tail of a sentence a notice frames ([`refusal`]).
 pub fn put_pick(
     addr: &str,
     mgmt_port: u16,
@@ -47,18 +46,32 @@ pub fn put_pick(
     pin: Option<[u8; 32]>,
     pick: &Pick,
 ) -> Result<(), String> {
-    let (path, body) = pick_request(device, pick).map_err(|e| e.to_string())?;
-    let agent = agent(identity, pin).map_err(|e| e.to_string())?;
+    let (path, body) = pick_request(device, pick).map_err(|e| e.phrase())?;
     let url = format!("{}{path}", base_url(addr, mgmt_port));
-    match agent
+    let mut answer = agent(identity, pin)
+        .map_err(|e| e.phrase())?
         .put(url.as_str())
+        .config()
+        .http_status_as_error(false)
+        .build()
         .header("content-type", "application/json")
         .send(body.as_str())
-    {
-        Ok(_) => Ok(()),
-        Err(ureq::Error::StatusCode(code)) => Err(pf_l10n::client::error_mgmt_refused(code)),
-        Err(e) => Err(classify(e).to_string()),
+        .map_err(|e| classify(e).phrase())?;
+    let code = answer.status().as_u16();
+    if (200..300).contains(&code) {
+        return Ok(());
     }
+    let said = answer.body_mut().read_to_string().unwrap_or_default();
+    Err(refusal(code, &said))
+}
+
+/// Why the host refused a pick, as the tail of a sentence: its own words for a refusal it names
+/// (403 `screen_choice_not_granted`), else this lane's for the status.
+fn refusal(code: u16, body: &str) -> String {
+    pf_client_core::host_text::api_error(body).map_or_else(
+        || classify(ureq::Error::StatusCode(code)).phrase(),
+        |said| phrase(&said),
+    )
 }
 
 /// The write's path and body: this device's own row, named by its certificate's fingerprint.
@@ -133,5 +146,16 @@ mod tests {
             pick_request("junk", &monitor),
             Err(LibraryError::Identity(_))
         ));
+    }
+
+    /// A refusal the host names reads in the host's words, as the tail of a sentence; one it
+    /// does not name reads as this lane's.
+    #[test]
+    fn a_refused_pick_reads_the_hosts_own_words() {
+        let coded =
+            r#"{"error": "This device may not pick a screen.", "code": "from_a_newer_host"}"#;
+        assert_eq!(refusal(403, coded), "this device may not pick a screen");
+        assert_eq!(refusal(403, ""), LibraryError::NotPaired.phrase());
+        assert_eq!(refusal(500, "{}"), LibraryError::Http(500).phrase());
     }
 }

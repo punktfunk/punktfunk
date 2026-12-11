@@ -65,7 +65,7 @@ impl LibraryError {
 }
 
 /// A sentence as the tail of another: lowercase first letter, no closing period.
-fn phrase(line: &str) -> String {
+pub(crate) fn phrase(line: &str) -> String {
     let line = line.strip_suffix('.').unwrap_or(line);
     let mut chars = line.chars();
     chars
