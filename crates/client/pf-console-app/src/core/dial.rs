@@ -276,6 +276,48 @@ mod tests {
         assert_eq!(d.left_stick(false, 0, true), Some(MenuEvent::Sector(None)));
     }
 
+    #[test]
+    fn a_fresh_press_belongs_to_the_game() {
+        let mut d = PadDial::default();
+        assert_eq!(d.button(BTN_B, true, true), PadRoute::Menu(MenuEvent::Back));
+        d.closed(BTN_B);
+        // B's release went to a dialog or the shortcut engine kept it: the dial never sees it.
+        assert_eq!(d.button(BTN_B, true, false), PadRoute::Forward);
+        assert_eq!(
+            d.button(BTN_B, false, false),
+            PadRoute::Forward,
+            "the host lets go of B"
+        );
+    }
+
+    #[test]
+    fn a_lift_ends_what_the_press_started() {
+        let mut d = PadDial::default();
+        assert_eq!(d.button(BTN_X, true, false), PadRoute::Forward);
+        assert_eq!(d.button(BTN_Y, true, false), PadRoute::Forward);
+        assert!(d.lift(BTN_Y), "the host held Y");
+        assert_eq!(d.take_sent(), BTN_X, "and now holds X alone");
+        assert_eq!(d.take_sent(), 0, "then nothing");
+    }
+
+    #[test]
+    fn clear_drops_every_held_key() {
+        let mut d = PadDial::default();
+        assert_eq!(d.button(BTN_X, true, false), PadRoute::Forward);
+        assert_eq!(d.button(BTN_B, true, true), PadRoute::Menu(MenuEvent::Back));
+        d.clear();
+        assert_eq!(
+            d.opened(),
+            0,
+            "the host holds nothing of a pad that went away"
+        );
+        assert_eq!(
+            d.button(BTN_B, false, false),
+            PadRoute::Forward,
+            "and the dial owns nothing"
+        );
+    }
+
     fn gamepad_start() -> u32 {
         punktfunk_core::input::gamepad::BTN_START
     }
