@@ -584,3 +584,24 @@ fn a_sweep_moves_a_host_where_it_answered_unless_its_address_is_kept() {
     assert_eq!(doc.selected_host, Some(("100.64.0.2".into(), 9800)));
     assert_eq!((study.addr.as_str(), study.port), ("192.0.2.8", 9777));
 }
+
+/// A connect stamps its host's last use, and the rows carry it in the order the hosts were
+/// added: the shell sorts by the player's pick, Last connected among them.
+#[test]
+fn the_host_connected_last_leads_the_recent_order() {
+    let run = Run::new(hosts(vec![
+        paired("Desk", "192.0.2.7", PIN),
+        paired("Study", "192.0.2.8", OTHER),
+    ]));
+    run.service.connected(OTHER);
+    let mut rows = run.service.rows();
+    let names =
+        |rows: &[pf_console_ui::HostRow]| rows.iter().map(|r| r.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&rows), ["Desk", "Study"]);
+    let mut settings = pf_client_core::trust::Settings::default();
+    settings
+        .extra
+        .insert("host_sort".into(), "lastConnected".into());
+    pf_client_core::host_order::arrange(&mut rows, &settings);
+    assert_eq!(names(&rows), ["Study", "Desk"]);
+}

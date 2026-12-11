@@ -110,6 +110,13 @@ impl Service {
         self.store.edit(|state| shared::delete_profile(state, id));
     }
 
+    /// Stamps now as the last connect to the host named `name`, on each of its records: the host
+    /// list orders by it when the player sorts by Last connected.
+    pub fn connected(&self, name: [u8; 32]) {
+        self.store
+            .edit(|state| store::touch_last_used(&mut state.known_hosts, name));
+    }
+
     /// Save the ML-DSA-87 pins the speed tests sent back.
     pub(super) fn keep_pq_pins(&mut self) {
         for (name, pin) in self.pq_kept.try_iter() {
