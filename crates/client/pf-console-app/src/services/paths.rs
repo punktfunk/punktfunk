@@ -55,8 +55,3 @@ pub fn logs_dir() -> PathBuf {
     let _ = std::fs::create_dir_all(&dir);
     dir
 }
-
-/// The one charset every packaged asset name and every mDNS-advertised OS token is held to.
-pub fn is_asset_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')
-}
