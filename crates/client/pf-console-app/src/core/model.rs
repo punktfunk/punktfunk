@@ -396,12 +396,6 @@ impl GamepadType {
     }
 }
 
-/// 70% of measured goodput (headroom for FEC, loss).
-/// Integer arithmetic order matters (`/ 10 * 7`, not `* 0.7`) — all clients must agree exactly.
-pub fn recommended_bitrate_kbps(throughput_kbps: u32) -> u32 {
-    throughput_kbps / 10 * 7
-}
-
 /// Everything a console persists, as one document — `settings.json`, written by
 /// `services::store::StateWriter`.
 ///
