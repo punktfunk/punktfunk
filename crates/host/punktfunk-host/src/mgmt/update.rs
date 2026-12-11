@@ -303,10 +303,7 @@ fn apply_here(st: &MgmtState, force: bool) -> Option<Response> {
         update::ApplyError::Disabled => {
             api_error_coded(StatusCode::CONFLICT, "update_apply_disabled")
         }
-        update::ApplyError::JobRunning => api_error(
-            StatusCode::CONFLICT,
-            "an update is already being applied — poll GET /update/status",
-        ),
+        update::ApplyError::JobRunning => api_error_coded(StatusCode::CONFLICT, "update_running"),
         // The console offers the forced update on this code; `{"force": true}` takes it.
         update::ApplyError::SessionActive => {
             api_error_coded(StatusCode::CONFLICT, "update_session_active")

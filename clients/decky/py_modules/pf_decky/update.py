@@ -203,9 +203,10 @@ async def _client_update_state() -> dict:
 async def _native_update_state() -> dict:
     """A native client's own answer to ``--check-update --json`` (``pf_client_core::update::
     Status``: ``{kind, channel, current, latest, update_available, apply, applier, command,
-    opt_in_hint?, notes_url, error?, not_published?}``), or ``{}`` when no client answered.
-    ``applier`` routes the update: ``helper`` runs the root helper, ``none`` leaves ``command``
-    to the user."""
+    opt_in_hint?, notes_url, error?, not_published?}``). A client that did not answer gives
+    ``{"error": "client-unavailable"}``, or ``client-outdated`` when it is too old to check:
+    neither reads as up to date. ``applier`` routes the update: ``helper`` runs the root helper,
+    ``none`` leaves ``command`` to the user."""
     rc, out, err = await client._run_client(
         ["--check-update", "--json"], timeout=30.0, env_extra=_C_LOCALE
     )
@@ -218,11 +219,9 @@ async def _native_update_state() -> dict:
                 return data
         except json.JSONDecodeError:
             decky.logger.warning("check-update: unparseable output: %s", out[:200])
-    if rc == -1:
-        return {}
-    outdated = _looks_outdated(err)
+    outdated = rc != -1 and _looks_outdated(err)
     decky.logger.info("native check-update unavailable (rc=%s, outdated=%s)", rc, outdated)
-    return {"error": "client-outdated"} if outdated else {}
+    return {"error": "client-outdated" if outdated else "client-unavailable"}
 
 
 async def _update_native_client() -> dict:
@@ -230,7 +229,7 @@ async def _update_native_client() -> dict:
     packaged root helper. The 900 s bound makes a slow package manager report a timeout instead
     of hanging the panel."""
     state = await _native_update_state()
-    if not state:
+    if state.get("error") == "client-unavailable":
         # No client answered. Say so: "update by hand" would be a guess.
         return {"ok": False, "updated": False, "error": "client-unavailable"}
     applier = state.get("applier")
@@ -240,7 +239,7 @@ async def _update_native_client() -> dict:
             "ok": False,
             "updated": False,
             "error": "manual",
-            "command": state.get("opt_in_hint") or state.get("command", ""),
+            "command": state.get("command", ""),
         }
     rc, out, err = await client._run_client(["--apply-update", "--json"], timeout=900.0)
     if rc == -1:

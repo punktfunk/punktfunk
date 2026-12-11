@@ -84,7 +84,9 @@ _repo() { printf '%s' "${PF_SRCDIR:-$srcdir/punktfunk}"; }
 build() {
   cd "$(_repo)"
   export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR="$srcdir/target"
-  export PUNKTFUNK_BUILD_VERSION="${pkgver}-${pkgrel}"   # stamp --version / mgmt /health (build.rs)
+  # The build's version (build.rs). A canary adds its commit, as deb and rpm do, so the update
+  # check tells this build from a newer one with the same run-number order.
+  export PUNKTFUNK_BUILD_VERSION="${pkgver}-${pkgrel}${PF_COMMIT:+.g${PF_COMMIT}}"
   # The host's zero-copy FFI link-needs libcuda at build time; nvidia-utils provides it on an
   # NVIDIA builder. On a GPU-less builder symlink the CUDA stub into the link path first (same
   # caveat the RPM documents): ln -s "$(find / -name libcuda.so -path '*stubs*'|head -1)" /usr/lib/

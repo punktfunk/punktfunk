@@ -89,11 +89,19 @@ export async function checkForUpdatesNow(
   toast(manual ? `${body} ${t("decky_update_client_manual_note")}` : body);
 }
 
-/** One line of user-facing copy for whatever `updateClient()` came back with. */
-function clientUpdateResultBody(r: Awaited<ReturnType<typeof updateClient>>): string {
+/** A failed client update, with the command that updates it by hand when there is one. */
+const clientUpdateFailed = (command: string): string =>
+  command ? t("decky_client_update_failed_run", { command }) : t("decky_client_update_failed");
+
+/** One line of user-facing copy for whatever `updateClient()` came back with. Nothing changed
+ *  while the check saw a newer version means the package source doesn't have it yet. */
+function clientUpdateResultBody(
+  r: Awaited<ReturnType<typeof updateClient>>,
+  command: string,
+): string {
   if (r.ok) {
     if (r.staged) return t("decky_client_updated_reboot");
-    return r.updated ? t("decky_client_updated") : t("decky_client_current");
+    return r.updated ? t("decky_client_updated") : t("decky_client_update_noop");
   }
   // "manual" is not a failure: the box simply can't install it, and `command` says how.
   if (r.error === "manual") {
@@ -105,7 +113,7 @@ function clientUpdateResultBody(r: Awaited<ReturnType<typeof updateClient>>): st
   if (r.error === "client-unavailable") return t("decky_client_update_unreachable");
   // The client's own line is English; it goes to the diagnostics, not to the toast.
   diag(`client update failed: ${r.detail || r.error}`);
-  return t("decky_client_update_failed");
+  return clientUpdateFailed(command);
 }
 
 /**
@@ -133,15 +141,14 @@ export async function applyUpdate(
     );
     try {
       const r = await updateClient();
-      toast(clientUpdateResultBody(r));
+      toast(clientUpdateResultBody(r, info.client_command));
     } catch {
-      toast(t("decky_client_update_failed"));
+      toast(clientUpdateFailed(info.client_command));
     }
   } else if (info.client_update_available) {
     // Nothing here can install it — hand over the one line that does, rather than a button
-    // that would fail. `client_opt_in` wins when joining the group is what's missing, since
-    // that is the step that turns this into a one-tap update from then on.
-    const line = info.client_opt_in || info.client_command;
+    // that would fail. The panel row shows the one-time opt-in beside it.
+    const line = info.client_command;
     toast(
       line
         ? t("decky_client_update_run", { version: info.client_latest, command: line })

@@ -134,8 +134,10 @@ fn capture(cmd: &mut Command) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// The command that lets this user start the update helper, after the next login. Each
+/// interface says what it does in its own words.
 pub fn opt_in_hint() -> String {
-    format!("sudo usermod -aG {OPT_IN_GROUP} $USER   # enables one-tap client updates on this box")
+    format!("sudo usermod -aG {OPT_IN_GROUP} $USER")
 }
 
 /// Box capabilities, probed once so [`apply_route`] is a pure function of (kind, caps).
