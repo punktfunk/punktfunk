@@ -1,6 +1,6 @@
 //! Host timestamps mapped into the decoder's clock, with a bounded presentation cushion.
 
-use pf_client_core::trust::PresentPriority;
+use pf_client_core::trust::{PresentPriority, Settings};
 
 use crate::core::media::VideoSinkCaps;
 
@@ -39,15 +39,23 @@ pub struct Pacing {
 }
 
 impl Pacing {
-    /// Use source period, not panel period. Priority includes Automatic from settings. A count
-    /// of N adds N whole periods over the adaptive cushion. The sink's caps pick the strategy:
-    /// a slot grid where the decoder paces on its audio plane, arrival stamps under the latency
-    /// intent where it holds each picture to its stamp.
+    /// Use source period, not panel period. The sink's caps pick the strategy: a slot grid where
+    /// the decoder paces on its audio plane, arrival stamps under the latency intent where it
+    /// holds each picture to its stamp.
+    ///
+    /// On a sink with its own present queue, core's adaptive cushion (clamped to one period) is
+    /// the count's first frame, so a count of N holds N − 1 whole periods past it. On a
+    /// plane-paced decoder a count of N is N periods and N grid slots: the grid needs one.
     pub fn new(source_interval_ns: u64, priority: PresentPriority, caps: VideoSinkCaps) -> Self {
         let interval = i64::try_from(source_interval_ns).unwrap_or(i64::MAX).max(1);
         // `fifo_capacity` is core's own reading of the enum: 0 means the latency intent, and
         // `PresentPriority::resolve` has already clamped the buffer to 1–3.
-        let frames = i64::from(priority.fifo_capacity());
+        let count = i64::from(priority.fifo_capacity());
+        let frames = if caps.plane_paced {
+            count
+        } else {
+            count.saturating_sub(1).max(0)
+        };
         Self {
             // Default tuning assumes about half a refresh of latch slack; the first pacing record
             // on a console says whether that holds.
@@ -415,9 +423,23 @@ pub struct PacingHealth {
     pub reanchors: u64,
 }
 
-/// Static Smoothness budget (ms), the only cushion part an audio plane may safely match.
+/// A plane-paced decoder's static Smoothness budget (ms), the only cushion part its audio plane
+/// may safely match.
 pub fn smooth_cushion_ms(stream_hz: u32, priority: PresentPriority) -> i64 {
     i64::from(priority.fifo_capacity()) * 1_000 / i64::from(stream_hz.max(1))
+}
+
+/// The Smoothness setting as a sink with its own present queue reads it: Automatic is one frame,
+/// which presents as many pictures as two a refresh sooner. A picked count stands. A plane-paced
+/// decoder reads core's rule (`Settings::present_priority`), whose Automatic is two.
+pub fn queued_present_priority(settings: &Settings) -> PresentPriority {
+    match settings.present_priority() {
+        // Core's rule replaces a buffer it reads as Automatic.
+        PresentPriority::Smooth { buffer } if buffer != settings.smooth_buffer => {
+            PresentPriority::Smooth { buffer: 1 }
+        }
+        picked => picked,
+    }
 }
 
 /// Convert ns to µs, saturating toward the sign. Clamping huge miss to MAX would flip worst to
@@ -588,6 +610,49 @@ mod tests {
                 let smooth = Pacing::new(I, PresentPriority::Smooth { buffer }, caps);
                 assert!(!smooth.arrival, "{buffer} frame(s), plane {plane_paced}");
             }
+        }
+    }
+
+    /// On a sink with its own present queue core's adaptive cushion is the first frame: a count
+    /// of N holds N − 1 whole periods past it, and Automatic is one frame.
+    #[test]
+    fn a_queued_count_of_n_holds_n_minus_one_periods_past_the_cushion() {
+        const I: u64 = 16_666_667;
+        let past_cushion = |priority| {
+            let lead = |p: PresentPriority| Pacing::new(I, p, QUEUED).health().cushion_ns;
+            (lead(priority) - lead(PresentPriority::Latency)) / I as i64
+        };
+        let mut settings = crate::core::settings::default_document();
+        settings.present_priority = "smooth".into();
+        for (smooth_buffer, periods) in [(0, 0), (1, 0), (2, 1), (3, 2), (4, 0)] {
+            settings.smooth_buffer = smooth_buffer;
+            assert_eq!(
+                past_cushion(queued_present_priority(&settings)),
+                periods,
+                "smooth_buffer {smooth_buffer}"
+            );
+        }
+        settings.present_priority = "latency".into();
+        assert_eq!(queued_present_priority(&settings), PresentPriority::Latency);
+    }
+
+    /// A decoder that paces on its audio plane keeps its own reading: a count of N is N whole
+    /// periods past the cushion and N grid slots, and Automatic is two.
+    #[test]
+    fn a_plane_paced_count_of_n_holds_n_periods_on_n_slots() {
+        const I: u64 = 16_666_667;
+        let mut settings = crate::core::settings::default_document();
+        settings.present_priority = "smooth".into();
+        for (smooth_buffer, periods) in [(0, 2), (1, 1), (2, 2), (3, 3)] {
+            settings.smooth_buffer = smooth_buffer;
+            let p = Pacing::new(I, settings.present_priority(), ON_PLANE);
+            let latency = Pacing::new(I, PresentPriority::Latency, ON_PLANE);
+            assert_eq!(
+                (p.health().cushion_ns - latency.health().cushion_ns) / I as i64,
+                periods,
+                "smooth_buffer {smooth_buffer}"
+            );
+            assert_eq!(p.grid.as_ref().map(|g| g.max_ahead), Some(periods));
         }
     }
 
