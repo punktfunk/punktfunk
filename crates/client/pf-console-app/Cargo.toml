@@ -12,6 +12,12 @@ repository.workspace = true
 anyhow = "1"
 tracing = "0.1"
 punktfunk-core = { path = "../../core/punktfunk-core" }
+pf-client-core = { path = "../pf-client-core", default-features = false, features = ["fetch"] }
+pf-l10n = { path = "../../../l10n", features = ["client", "console", "host"] }
+
+[dev-dependencies]
+# `en-XA`, the pseudo-language the tests word in to find text that does not come from pf-l10n.
+pf-l10n = { path = "../../../l10n", features = ["pseudo"] }
 
 [lints]
 workspace = true

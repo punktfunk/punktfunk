@@ -3804,6 +3804,8 @@ name = "pf-console-app"
 version = "0.49.0"
 dependencies = [
  "anyhow",
+ "pf-client-core",
+ "pf-l10n",
  "punktfunk-core",
  "tracing",
 ]
