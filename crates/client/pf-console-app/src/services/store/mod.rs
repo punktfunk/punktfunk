@@ -15,6 +15,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::{Context, Result};
 use punktfunk_core::client::PqPin;
 
+use crate::core::model::KnownHost;
+
 pub use crate::core::model::{
     seed_new_host_profiles, upsert_paired, with_shared, CodecPref, ExitAction, GamepadType,
     Persisted,
@@ -118,6 +120,21 @@ pub fn save(state: &Persisted) -> Result<()> {
     crate::services::atomic::write(&path(), &json, "settings.json")
 }
 
+/// Stamps now as the last successful connect of each record named `name`; `false` if none is.
+/// The host list orders by it.
+pub fn touch_last_used(hosts: &mut [KnownHost], name: [u8; 32]) -> bool {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_secs());
+    let mut found = false;
+    for h in hosts.iter_mut().filter(|h| h.is_named(&name)) {
+        h.last_used = now;
+        found = true;
+    }
+    found
+}
+
 /// Keeps the pin a reconnect's dial changed: load, set it on every record `name` names
 /// ([`Persisted::keep_pq_pin`]), save. The stream runtime holds no [`StateWriter`]; the menu's
 /// writer flushed and joined as the menu ended.
@@ -138,6 +155,27 @@ pub fn keep_pq_pin(name: [u8; 32], pin: PqPin) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A connect stamps every record of its host, in either hex case, and no other.
+    #[test]
+    fn a_connect_stamps_the_records_of_its_host() {
+        let record = |fp: [u8; 32]| {
+            let mut h = KnownHost::default();
+            h.set_fingerprint(fp);
+            h
+        };
+        let mut hosts = vec![
+            record([1; 32]),
+            record([2; 32]),
+            KnownHost::default(),
+            record([2; 32]),
+        ];
+        hosts[1].fp_hex.make_ascii_uppercase();
+        assert!(touch_last_used(&mut hosts, [2; 32]));
+        assert!(hosts[1].last_used.is_some() && hosts[3].last_used.is_some());
+        assert_eq!((hosts[0].last_used, hosts[2].last_used), (None, None));
+        assert!(!touch_last_used(&mut hosts, [3; 32]));
+    }
 
     /// Only a missing or unparsable document reads as empty and saveable. The unparsable one
     /// is kept as `.bad`, and one that can't be read turns saving off.
