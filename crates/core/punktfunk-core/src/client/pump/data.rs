@@ -32,6 +32,9 @@ pub(super) struct DataPump {
     pub(super) bitrate_kbps: u32,
     /// Rate the host actually configured (Welcome echo; old host echoes 0).
     pub(super) resolved_bitrate_kbps: u32,
+    /// The embedder's Automatic bitrate bounds ([`crate::client::ConnectParams::abr_max_mbps`]).
+    pub(super) abr_max_mbps: Option<u32>,
+    pub(super) abr_probe_kbps: Option<u32>,
     pub(super) negotiated_codec: u8,
     /// Negotiated bit depth and chroma. Mode switches do not change them;
     /// carried so the stream-shape cap can be recomputed for a new geometry.
@@ -602,6 +605,8 @@ mod tests {
             encode_lat: Arc::new(Mutex::new(Default::default())),
             bitrate_kbps: 20_000,
             resolved_bitrate_kbps: 20_000,
+            abr_max_mbps: None,
+            abr_probe_kbps: None,
             negotiated_codec: codec,
             bit_depth: 8,
             chroma_format: 0,

@@ -8,8 +8,9 @@ import Foundation
 
 /// Reduce a raw `os` TXT value (e.g. `linux/fedora/bazzite`) to the trusted grammar:
 /// lowercase slash-separated tokens of `[a-z0-9._-]`, each ≤ 32 chars, at most 5. mDNS is
-/// unauthenticated input — anything outside the grammar is dropped, and a value that
-/// sanitizes to nothing becomes `""` (same rendering as a host that advertises no `os`).
+/// unauthenticated input — anything outside the grammar is dropped, as is a token of dots
+/// alone, and a value that sanitizes to nothing becomes `""` (same rendering as a host that
+/// advertises no `os`).
 public func sanitizeOsChain(_ raw: String) -> String {
     raw.lowercased()
         .split(separator: "/", omittingEmptySubsequences: true)
@@ -21,7 +22,7 @@ public func sanitizeOsChain(_ raw: String) -> String {
             }
             return String(String.UnicodeScalarView(kept.prefix(32)))
         }
-        .filter { !$0.isEmpty }
+        .filter { token in token.contains { $0 != "." } }
         .prefix(5)
         .joined(separator: "/")
 }

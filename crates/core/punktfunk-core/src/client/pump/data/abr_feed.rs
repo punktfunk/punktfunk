@@ -17,6 +17,8 @@ impl DataPump {
             Facts {
                 bitrate_kbps: self.bitrate_kbps,
                 resolved_bitrate_kbps: self.resolved_bitrate_kbps,
+                max_mbps: self.abr_max_mbps,
+                probe_kbps: self.abr_probe_kbps,
                 codec: self.negotiated_codec,
                 bit_depth: self.bit_depth,
                 chroma_format: self.chroma_format,

@@ -72,14 +72,14 @@ struct FloorWatch {
     held: bool,
 }
 
-/// What the session negotiated, plus the three environment overrides. Read
-/// once, by the embedder, so nothing below the constructor touches the env.
+/// What the session negotiated, plus the embedder's bounds and the environment's
+/// overrides. Read once, by the embedder, so nothing below the constructor touches the env.
 #[derive(Clone, Copy, Debug)]
 pub struct DriverConfig {
     /// Welcome-resolved Automatic rate, kbps. `0` = the embedder pinned a
     /// rate or the host predates renegotiation: the controller stays off.
     pub start_kbps: u32,
-    /// `PUNKTFUNK_ABR_MAX_MBPS` as kbps. `None` = no cap.
+    /// [`feed::Facts::max_mbps`], else `PUNKTFUNK_ABR_MAX_MBPS`, as kbps. `None` = no cap.
     pub ceiling_cap_kbps: Option<u32>,
     /// Stream-shape bound on every learned ceiling, for the negotiated
     /// geometry. A mode switch recomputes it from the new one.
@@ -97,8 +97,8 @@ pub struct DriverConfig {
     pub marks_repeats: bool,
     /// Run the startup capacity probe (`PUNKTFUNK_ABR_PROBE`).
     pub probe: bool,
-    /// `PUNKTFUNK_ABR_PROBE_KBPS`: the burst's target, and a bound on the ramp's
-    /// maximum. `None` leaves both to the capacity probe's own sizing.
+    /// [`feed::Facts::probe_kbps`], else `PUNKTFUNK_ABR_PROBE_KBPS`: the burst's target, and
+    /// a bound on the ramp's maximum. `None` leaves both to the capacity probe's own sizing.
     pub probe_target_kbps: Option<u32>,
     /// Host serves probe requests during bring-up
     /// ([`HOST_CAP2_RAMP`](crate::quic::HOST_CAP2_RAMP)): measure the link
@@ -1207,6 +1207,8 @@ mod tests {
                     CODEC_HEVC,
                 ),
                 resolved_bitrate_kbps: 20_000,
+                max_mbps: None,
+                probe_kbps: None,
                 codec: CODEC_HEVC,
                 bit_depth: 8,
                 chroma_format: crate::quic::CHROMA_IDC_420,

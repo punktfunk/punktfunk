@@ -38,7 +38,12 @@
     { "raw": "a/b/c/d/e/f/g", "expect": "a/b/c/d/e" },
     { "raw": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", "expect": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" },
     { "raw": "///", "expect": "" },
-    { "raw": "", "expect": "" }
+    { "raw": "", "expect": "" },
+    { "raw": "linux/../fedora", "expect": "linux/fedora" },
+    { "raw": "./..", "expect": "" },
+    { "raw": "../a/b/c/d/e/f", "expect": "a/b/c/d/e" },
+    { "raw": "linux/.!./arch", "expect": "linux/arch" },
+    { "raw": "linux/.hidden/v1.2", "expect": "linux/.hidden/v1.2" }
   ],
   "os_icon_tokens": [
     { "chain": "linux/fedora/bazzite", "expect": ["bazzite", "fedora", "linux"] },

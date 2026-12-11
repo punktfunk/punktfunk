@@ -21,12 +21,17 @@ use super::{ClosedWindow, Driver, DriverConfig, ProbeReport, Tick, WindowRecord}
 use crate::quic::{AckReason, HostLink, HostTiming, LinkFacts};
 use std::time::Instant;
 
-/// What the session negotiated. None of it changes until the session ends.
+/// What the session negotiated, and the embedder's own bounds. None of it changes until the
+/// session ends.
 pub struct Facts {
     /// The rate the player asked for, kbps. `0` = Automatic, the only case the controller runs.
     pub bitrate_kbps: u32,
     /// The rate the host configured: its Welcome echo.
     pub resolved_bitrate_kbps: u32,
+    /// Automatic's ceiling, Mbit/s. `None` or zero reads `PUNKTFUNK_ABR_MAX_MBPS`.
+    pub max_mbps: Option<u32>,
+    /// The capacity probe's target, kbit/s. `None` or zero reads `PUNKTFUNK_ABR_PROBE_KBPS`.
+    pub probe_kbps: Option<u32>,
     pub codec: u8,
     pub bit_depth: u8,
     pub chroma_format: u8,
@@ -96,9 +101,10 @@ pub struct Feed {
 }
 
 impl Feed {
-    /// The session's driver, with the three environment overrides read once. Automatic is a
-    /// session with no player rate and a host that echoed one: PyroWave's adapts between its
-    /// floor and the host's pin. An explicit rate is never moved, and no controller runs: its
+    /// The session's driver. The ceiling and the probe target are the embedder's, else the
+    /// environment's; `PUNKTFUNK_ABR_PROBE` is read here too. Automatic is a session with no
+    /// player rate and a host that echoed one: PyroWave's adapts between its floor and the
+    /// host's pin. An explicit rate is never moved, and no controller runs: its
     /// ramp measures `L` alone. PyroWave's runs at the host's pin whatever number the player
     /// stored; an H.26x rate's dead frames may also bring `L` down to it.
     pub fn new(facts: Facts, host: HostLink, client: LinkFacts, now: Instant) -> Self {
@@ -114,7 +120,7 @@ impl Feed {
                 } else {
                     0
                 },
-                ceiling_cap_kbps: env_u32("PUNKTFUNK_ABR_MAX_MBPS")
+                ceiling_cap_kbps: given_or_env(facts.max_mbps, "PUNKTFUNK_ABR_MAX_MBPS")
                     .map(|m| m.saturating_mul(1_000)),
                 stream_cap_kbps: facts.stream_cap_kbps,
                 refresh_hz: facts.refresh_hz,
@@ -124,7 +130,7 @@ impl Feed {
                 audio_reserved_kbps: facts.audio_reserved_kbps,
                 marks_repeats: facts.marks_repeats,
                 probe: std::env::var("PUNKTFUNK_ABR_PROBE").map_or(true, |v| v != "0"),
-                probe_target_kbps: env_u32("PUNKTFUNK_ABR_PROBE_KBPS"),
+                probe_target_kbps: given_or_env(facts.probe_kbps, "PUNKTFUNK_ABR_PROBE_KBPS"),
                 ramp: facts.serves_ramp,
                 probe_only: facts.probe_only,
                 pin_kbps: explicit.filter(|_| pyrowave),
@@ -217,12 +223,15 @@ impl Feed {
     }
 }
 
-/// A positive `u32` from the environment. Unset, zero or garbage is `None`.
-fn env_u32(key: &str) -> Option<u32> {
-    std::env::var(key)
-        .ok()
-        .and_then(|v| v.trim().parse::<u32>().ok())
-        .filter(|&v| v > 0)
+/// `given` when positive, else a positive `u32` from the environment. Unset, zero or garbage
+/// is `None`.
+fn given_or_env(given: Option<u32>, key: &str) -> Option<u32> {
+    given.filter(|&v| v > 0).or_else(|| {
+        std::env::var(key)
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .filter(|&v| v > 0)
+    })
 }
 
 #[cfg(test)]
@@ -238,6 +247,8 @@ mod tests {
             let facts = Facts {
                 bitrate_kbps,
                 resolved_bitrate_kbps: 80_000,
+                max_mbps: None,
+                probe_kbps: None,
                 codec,
                 bit_depth: 8,
                 chroma_format: crate::quic::CHROMA_IDC_420,
@@ -259,6 +270,16 @@ mod tests {
         assert_eq!(watched(80_000, CODEC_PYROWAVE), None);
     }
 
+    /// A bound the embedder gives wins over the environment; none, or zero, reads the
+    /// environment, where an unset key is no bound.
+    #[test]
+    fn an_embedders_bound_comes_before_the_environment() {
+        let unset = "PF_TEST_ABR_BOUND_NOBODY_SETS";
+        assert_eq!(given_or_env(Some(50), unset), Some(50));
+        assert_eq!(given_or_env(Some(0), unset), None);
+        assert_eq!(given_or_env(None, unset), None);
+    }
+
     /// Under PyroWave a stored rate only says "Fixed": the session runs at the pin the host
     /// echoed, whatever number the player had stored.
     #[test]
@@ -267,6 +288,8 @@ mod tests {
             let facts = Facts {
                 bitrate_kbps,
                 resolved_bitrate_kbps: 1_200_000,
+                max_mbps: None,
+                probe_kbps: None,
                 codec: CODEC_PYROWAVE,
                 bit_depth: 8,
                 chroma_format: crate::quic::CHROMA_IDC_420,
