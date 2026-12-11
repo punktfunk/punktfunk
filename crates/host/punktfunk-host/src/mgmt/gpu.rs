@@ -238,7 +238,6 @@ pub(crate) async fn set_gpu_preference(ApiJson(req): ApiJson<SetGpuPreference>) 
         return api_error_logged(
             StatusCode::INTERNAL_SERVER_ERROR,
             "gpu_choice_not_saved",
-            "Couldn't save the GPU choice",
             &format!("{e:#}"),
         );
     }

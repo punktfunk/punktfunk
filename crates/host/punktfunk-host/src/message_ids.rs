@@ -2,8 +2,8 @@
 //!
 //! The ids are read off the live source of the host, the seat supervisor, the virtual display
 //! crate and the update helper: each literal with a message prefix, the code each coding call
-//! takes, and the codes in `("code", "Sentence")` pairs under `PAIRS_IN`. A message no site sends
-//! is printed, not failed.
+//! takes, and the codes in `("code", "Sentence")` pairs under `PAIRS_IN`. A coded site names its
+//! code and values only: its English is the message's.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -62,6 +62,7 @@ const CODE_CALLS: &[&str] = &[
     ".said(",
     "Availability::refused(",
     "conflict(",
+    "Code(",
 ];
 
 /// Calls whose second argument, after the status, is an `apierr_` code.
@@ -225,11 +226,16 @@ fn scan(rel: &str, src: &str, sent: &mut Sent) {
             .filter(|&k| snake(lits[k].2))
     };
     // The English right after literal `k`: `"code", "Sentence"` or `"code", format!("Sentence")`.
+    // A literal of placeholders alone (`"{e:#}"`, an error chain for the log) is no English.
     let english_after = |k: usize| {
         let (next, _, text) = *lits.get(k + 1)?;
         let gap: String = src[lits[k].1..next].split_whitespace().collect();
         let plain = matches!(gap.as_str(), "," | ",format!(" | ",&format!(");
-        (plain && !snake(text)).then(|| unescape(text))
+        let words = text
+            .split(['{', '}'])
+            .step_by(2)
+            .any(|t| t.contains(char::is_alphabetic));
+        (plain && !snake(text) && words).then(|| unescape(text))
     };
     let mut code = |key: String, k: usize| {
         sent.codes
@@ -266,8 +272,13 @@ fn scan(rel: &str, src: &str, sent: &mut Sent) {
             code(format!("apierr_{text}"), k);
         }
     }
+    // Where the argument of each call to `name` starts. `Code(` is not `ErrorCode(`.
     let calls = |name: &str| {
         src.match_indices(name)
+            .filter(|(at, _)| {
+                let before = src[..*at].bytes().next_back().unwrap_or(b' ');
+                name != "Code(" || !(before.is_ascii_alphanumeric() || before == b'_')
+            })
             .map(|(at, _)| at + name.len())
             .collect::<Vec<_>>()
     };
@@ -368,44 +379,20 @@ fn every_id_the_host_sends_has_a_message() {
     eprintln!("messages no site sends: {unsent:?}");
 }
 
-/// The English a site sends beside a code is the English of its message, so a client that has no
-/// message for the code shows what the web console shows.
+/// A site that sends a code says nothing else in English: the sentence is the message's, so
+/// the web console and a client without the message show the same words.
 #[test]
-fn a_coded_sentence_is_its_message() {
-    let en = messages();
+fn no_english_beside_a_code() {
     let sent = sent_by_sources();
-    let off: Vec<_> = sent
+    let beside: Vec<_> = sent
         .beside
         .iter()
-        .filter_map(|(code, english, file)| {
-            let message = en.get(code)?.as_str()?;
-            (message != english).then(|| format!("{code} ({file}): {english:?}, not {message:?}"))
-        })
+        .map(|(code, english, file)| format!("{code} ({file}): {english:?}"))
         .collect();
-    assert!(off.is_empty(), "English that is not its message: {off:#?}");
-    assert!(sent.beside.len() > 100, "the scan found the sentences");
-}
-
-/// A stopped worker's sentence is the English its message has, so a client without the message
-/// shows the same words.
-#[test]
-fn each_worker_sentence_is_its_message() {
-    let mut checked = 0;
-    for (key, text) in messages() {
-        let Some(worker) = key
-            .strip_prefix("apierr_worker_")
-            .and_then(|k| k.strip_suffix("_stopped"))
-        else {
-            continue;
-        };
-        assert_eq!(
-            crate::mgmt::shared::worker_sentence(worker),
-            text.as_str(),
-            "{key}"
-        );
-        checked += 1;
-    }
-    assert!(checked > 15, "the worker messages were found");
+    assert!(
+        beside.is_empty(),
+        "English written beside a code: {beside:#?}"
+    );
 }
 
 /// Each `{name}` a message declares is among the params the host sends with it.
@@ -435,15 +422,39 @@ fn a_worded_launch_fills_every_placeholder() {
 #[test]
 fn the_scan_sees_only_live_literals() {
     let src = r##"
-fn a() { let q = '"'; api_error_coded(StatusCode::OK, "seen_code", "Text"); }
-// api_error_coded(StatusCode::OK, "commented", "Text");
+fn a() { let q = '"'; api_error_coded(StatusCode::OK, "seen_code"); }
+// api_error_coded(StatusCode::OK, "commented");
 fn b() -> &'static str { r#"raw "quoted""# }
 #[cfg(test)]
-mod tests { fn c() { ApiError::coded("test_only", "Text"); } }
-fn d() { ApiError::coded("after_tests", "Text"); }
+mod tests { fn c() { ApiError::coded("test_only"); } }
+fn d() { ApiError::coded("after_tests"); }
+fn e() -> Code { Code("held_in_a_value") }
+fn f() -> ErrorCode { ErrorCode("not_a_code") }
 "##;
     let mut sent = Sent::default();
     scan("x.rs", src, &mut sent);
     let codes: Vec<_> = sent.codes.keys().map(String::as_str).collect();
-    assert_eq!(codes, ["apierr_after_tests", "apierr_seen_code"]);
+    assert_eq!(
+        codes,
+        [
+            "apierr_after_tests",
+            "apierr_held_in_a_value",
+            "apierr_seen_code"
+        ]
+    );
+    assert!(sent.beside.is_empty());
+}
+
+/// A sentence written beside a code is found at each shape that carries one.
+#[test]
+fn the_scan_sees_english_beside_a_code() {
+    let src = r#"
+fn a() { api_error_coded(StatusCode::OK, "one", "Sentence one."); }
+fn b() { ApiError::coded("two", format!("Sentence {}", 2)); }
+fn c() { let _ = ("three", "Sentence three."); }
+"#;
+    let mut sent = Sent::default();
+    scan("crates/host/punktfunk-host/src/mgmt/x.rs", src, &mut sent);
+    let beside: Vec<_> = sent.beside.iter().map(|b| b.0.as_str()).collect();
+    assert_eq!(beside, ["apierr_one", "apierr_three", "apierr_two"]);
 }

@@ -277,11 +277,7 @@ pub(crate) async fn require_auth(
         presented.is_some() && key.is_some_and(|k| n.refuses_cert(k.0))
     };
     if st.native.as_ref().is_some_and(|n| refused(n)) {
-        return api_error_coded(
-            StatusCode::FORBIDDEN,
-            "client_update_required",
-            "This host no longer accepts this version of the app. Update the app, then connect again.",
-        );
+        return api_error_coded(StatusCode::FORBIDDEN, "client_update_required");
     }
     let device = st.native.as_ref().zip(presented);
     if let Some((n, fp)) = device.and_then(|(n, fp)| Some((n, n.device_hex(fp, None)?))) {

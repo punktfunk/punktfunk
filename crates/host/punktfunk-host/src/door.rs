@@ -27,10 +27,7 @@ pub(crate) enum Outcome {
 
 #[cfg(not(target_os = "linux"))]
 fn linux_only() -> ApiError {
-    ApiError::coded(
-        "door_linux_only",
-        "Reachable without logging in is a Linux setting.",
-    )
+    ApiError::coded("door_linux_only")
 }
 
 /// Turns the door on (`on`) or off. Blocking: it runs `id` and `systemctl`.
@@ -92,44 +89,20 @@ pub(crate) fn off_unfinished() -> bool {
 /// What to do on an install whose door files are missing. Each channel gets them its own way.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "Linux only"))]
 fn missing(kind: InstallKind) -> ApiError {
-    let package = |command: &str| {
-        ApiError::coded(
-            "door_missing_package",
-            format!("This install is missing the punktfunk-seats package. Install it: {command}"),
-        )
-        .param("command", command)
-    };
+    let package = |command: &str| ApiError::coded("door_missing_package").param("command", command);
     match kind {
         InstallKind::Apt => package("sudo apt install punktfunk-seats"),
         InstallKind::Dnf => package("sudo dnf install punktfunk-seats"),
         InstallKind::Zypper => package("sudo zypper install punktfunk-seats"),
         InstallKind::Pacman => package("sudo pacman -S punktfunk-seats"),
-        InstallKind::RpmOstree => ApiError::coded(
-            "door_missing_package_rpm_ostree",
-            "This install is missing the punktfunk-seats package. Run sudo \
-             /usr/share/punktfunk/update-punktfunk.sh, then restart the host computer.",
-        ),
-        InstallKind::Sysext => ApiError::coded(
-            "door_missing_sysext",
-            "This install doesn't support this setting yet. Update Punktfunk: sudo punktfunk-sysext update",
-        ),
-        InstallKind::Nix => ApiError::coded(
-            "door_missing_nix",
-            "Set services.punktfunk.seats.enable = true in your NixOS configuration, then \
-             rebuild.",
-        ),
-        InstallKind::SteamosSource => ApiError::coded(
-            "door_missing_steamos",
-            "This setting isn't set up on this Deck yet. Run bash \
-             ~/punktfunk/scripts/steamdeck/update.sh in Konsole and enter your password.",
-        ),
+        InstallKind::RpmOstree => ApiError::coded("door_missing_package_rpm_ostree"),
+        InstallKind::Sysext => ApiError::coded("door_missing_sysext"),
+        InstallKind::Nix => ApiError::coded("door_missing_nix"),
+        InstallKind::SteamosSource => ApiError::coded("door_missing_steamos"),
         InstallKind::Source
         | InstallKind::Flatpak
         | InstallKind::WindowsInstaller
-        | InstallKind::MacApp => ApiError::coded(
-            "door_missing_build",
-            "This install doesn't support this setting. Install Punktfunk from a package to use it.",
-        ),
+        | InstallKind::MacApp => ApiError::coded("door_missing_build"),
     }
 }
 
@@ -294,15 +267,7 @@ mod linux {
             Path::new(pf_update_check::detect::STEAMOS_SYSTEM_COPY).with_file_name("version");
         let recorded = std::fs::read_to_string(copy).ok();
         if on && copy_is_stale(recorded.as_deref(), crate::version::get()) {
-            return Some((
-                StatusCode::CONFLICT,
-                ApiError::coded(
-                    "door_deck_stale",
-                    "Seats on this Deck would use an older version of Punktfunk than the host \
-                     runs. Run bash ~/punktfunk/scripts/steamdeck/update.sh in Konsole and enter \
-                     your password, then turn this on.",
-                ),
-            ));
+            return Some((StatusCode::CONFLICT, ApiError::coded("door_deck_stale")));
         }
         // The helper's own rule, so the console says so before it asks.
         if let Err(refused) = pf_seats::linux::check_owner(user, on) {
@@ -311,51 +276,24 @@ mod linux {
                     let owner = refused.params.get("owner").map_or("", String::as_str);
                     (
                         StatusCode::CONFLICT,
-                        ApiError::coded(
-                            "door_on_for_other",
-                            format!(
-                                "Reachable without logging in is on for {owner}. Turn it off from that account first."
-                            ),
-                        )
-                        .param("owner", owner),
+                        ApiError::coded("door_on_for_other").param("owner", owner),
                     )
                 }
-                "account_invalid" => (
-                    StatusCode::CONFLICT,
-                    ApiError::coded(
-                        "door_account_name",
-                        "This setting needs an account with a lowercase Linux user name.",
-                    ),
-                ),
+                "account_invalid" => (StatusCode::CONFLICT, ApiError::coded("door_account_name")),
                 "not_in_update_group" => (
                     StatusCode::FORBIDDEN,
-                    ApiError::coded(
-                        "door_not_in_update_group",
-                        format!(
-                            "Add {user} to the punktfunk-update group first: sudo usermod -aG punktfunk-update {user}"
-                        ),
-                    )
-                    .param("user", user),
+                    ApiError::coded("door_not_in_update_group").param("user", user),
                 ),
                 _ => (
                     StatusCode::CONFLICT,
-                    ApiError::coded(
-                        "door_account_not_switchable",
-                        "This setting can't be changed for this account.",
-                    ),
+                    ApiError::coded("door_account_not_switchable"),
                 ),
             });
         }
         if on && !in_update_group(Command::new("id").arg("-nG")) {
             return Some((
                 StatusCode::FORBIDDEN,
-                ApiError::coded(
-                    "door_update_group_restart",
-                    format!(
-                        "Restart the host computer to finish adding {user} to the punktfunk-update group."
-                    ),
-                )
-                .param("user", user),
+                ApiError::coded("door_update_group_restart").param("user", user),
             ));
         }
         None
@@ -368,10 +306,7 @@ mod linux {
             .ok_or_else(|| {
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    ApiError::coded(
-                        "door_own_user_unknown",
-                        "Couldn't tell which account this host runs as.",
-                    ),
+                    ApiError::coded("door_own_user_unknown"),
                 )
             })
     }
@@ -382,10 +317,7 @@ mod linux {
         pf_seats::linux::recorded_owner().ok_or_else(|| {
             (
                 StatusCode::CONFLICT,
-                ApiError::coded(
-                    "door_no_owner_account",
-                    "This host has no record of its owner's account to switch back to.",
-                ),
+                ApiError::coded("door_no_owner_account"),
             )
         })
     }
@@ -414,10 +346,7 @@ mod linux {
                 tracing::warn!(%unit, error = %e, "door switch did not launch");
                 (
                     StatusCode::SERVICE_UNAVAILABLE,
-                    ApiError::coded(
-                        "door_switch_not_started",
-                        "Couldn't change this setting. Check that systemd is running.",
-                    ),
+                    ApiError::coded("door_switch_not_started"),
                 )
             })?;
         if out.status.success() {
@@ -432,18 +361,12 @@ mod linux {
         Err(if denied {
             (
                 StatusCode::FORBIDDEN,
-                ApiError::coded(
-                    "door_switch_not_allowed",
-                    "This account isn't allowed to change this setting. Add it to the punktfunk-update group, then try again.",
-                ),
+                ApiError::coded("door_switch_not_allowed"),
             )
         } else {
             (
                 StatusCode::SERVICE_UNAVAILABLE,
-                ApiError::coded(
-                    "door_switch_failed",
-                    "Couldn't change this setting. Check the host log.",
-                ),
+                ApiError::coded("door_switch_failed"),
             )
         })
     }

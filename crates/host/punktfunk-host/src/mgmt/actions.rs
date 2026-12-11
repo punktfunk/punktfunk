@@ -176,21 +176,18 @@ fn manage_permitted(st: &MgmtState, lane: AuthLane, fp: Option<&str>) -> bool {
 fn probe(verb: Verb) -> Availability {
     match verb {
         Verb::Power(v) if crate::power::supported() => crate::power::probe(v),
-        Verb::Power(_) => Availability::refused(POWER_UNSUPPORTED.0, POWER_UNSUPPORTED.1),
+        Verb::Power(_) => Availability::refused(POWER_UNSUPPORTED.0),
         // Listed only while an update is on offer ([`list_actions`]), and then it can run.
         Verb::Update => Availability::yes(),
         Verb::DisplayNext => match next_monitor_target() {
             Ok(_) => Availability::yes(),
-            Err((code, reason)) => Availability::refused(code, reason),
+            Err(said) => Availability::refused(said.0),
         },
     }
 }
 
 /// What a power action answers on a host with no power backend.
-const POWER_UNSUPPORTED: (&str, &str) = (
-    "host_power_unsupported",
-    "This host's operating system doesn't support power actions",
-);
+const POWER_UNSUPPORTED: Code = Code("host_power_unsupported");
 
 /// The enabled, unmanaged head after `current` in `(x, y, connector)` order, wrapping; the
 /// first one when `current` is not among them. `None` below two: nothing to switch to.
@@ -208,9 +205,6 @@ fn next_monitor(heads: &[PhysicalMonitor], current: &str) -> Option<String> {
     Some(heads[next].connector.clone())
 }
 
-/// A sentence for the person: the code of its host message `apierr_<code>`, and its English.
-type Said = (&'static str, &'static str);
-
 /// `(current, next)` for `display.next`, or the user-facing reason it is unavailable.
 ///
 /// The env pin outranks the stored one, so a policy write would not take effect under it.
@@ -219,32 +213,18 @@ fn plan_display_next(
     env_pin: Option<&str>,
     stored_pin: Option<String>,
     heads: impl FnOnce() -> anyhow::Result<Vec<PhysicalMonitor>>,
-) -> Result<(String, String), Said> {
+) -> Result<(String, String), Code> {
     if env_pin.is_some() {
-        return Err((
-            "display_next_fixed_by_settings",
-            "The host's settings file sets which monitor is streamed.",
-        ));
+        return Err(Code("display_next_fixed_by_settings"));
     }
-    let current = stored_pin.ok_or((
-        "display_next_virtual",
-        "The host streams a virtual display, not one of its monitors.",
-    ))?;
-    let heads = heads().map_err(|_| {
-        (
-            "display_next_monitors_unread",
-            "Couldn't read the host's monitors.",
-        )
-    })?;
-    let next = next_monitor(&heads, &current).ok_or((
-        "display_next_no_other_monitor",
-        "The host has no other monitor to stream.",
-    ))?;
+    let current = stored_pin.ok_or(Code("display_next_virtual"))?;
+    let heads = heads().map_err(|_| Code("display_next_monitors_unread"))?;
+    let next = next_monitor(&heads, &current).ok_or(Code("display_next_no_other_monitor"))?;
     Ok((current, next))
 }
 
 /// [`plan_display_next`] on this host. Blocking: one monitor-list IPC when a pin is stored.
-fn next_monitor_target() -> Result<(String, String), Said> {
+fn next_monitor_target() -> Result<(String, String), Code> {
     if !cfg!(any(
         target_os = "linux",
         target_os = "windows",
@@ -263,10 +243,7 @@ fn next_monitor_target() -> Result<(String, String), Said> {
 }
 
 /// What `display.next` answers on a host with no mirror backend.
-const NO_MIRROR: Said = (
-    "display_next_unsupported",
-    "This host's operating system can't switch the streamed monitor.",
-);
+const NO_MIRROR: Code = Code("display_next_unsupported");
 
 /// The heads `display.next` cycles through.
 fn host_monitors() -> anyhow::Result<Vec<crate::vdisplay::monitors::PhysicalMonitor>> {
@@ -321,7 +298,9 @@ pub(crate) async fn list_actions(
             group: b.group.into(),
             danger: b.danger,
             available: avail.available,
-            unavailable_reason: avail.reason,
+            unavailable_reason: avail
+                .reason
+                .or_else(|| avail.code.map(|code| ApiError::coded(code).error)),
             unavailable_code: avail.code.map(str::to_string),
             permitted: match b.verb {
                 Verb::Power(_) => power,
@@ -418,15 +397,10 @@ pub(crate) async fn invoke_action(
     if !power_permitted(&st, lane, fp) {
         let device_name = device.as_ref().map(|d| d.name.as_str()).unwrap_or("");
         log_denial_once(fp.unwrap_or(""), builtin.id, device_name, "Host power");
-        return api_error_coded(
-            StatusCode::FORBIDDEN,
-            "device_not_allowed_host_power",
-            "This device isn't allowed to sleep, restart or shut down the host. Ask the host's owner to give it Host power access.",
-        );
+        return api_error_coded(StatusCode::FORBIDDEN, "device_not_allowed_host_power");
     }
     if !crate::power::supported() {
-        let (code, text) = POWER_UNSUPPORTED;
-        return api_error_coded(StatusCode::NOT_IMPLEMENTED, code, text);
+        return api_error_coded(StatusCode::NOT_IMPLEMENTED, POWER_UNSUPPORTED.0);
     }
     if let Some(busy) = busy_with_another_device(&st, lane, fp).await {
         return busy;
@@ -436,18 +410,16 @@ pub(crate) async fn invoke_action(
         Err(resp) => return resp,
     };
     if !avail.available {
-        let reason = avail.reason.as_deref().unwrap_or("the platform said no");
-        return match avail.code {
-            Some(code) => api_error_coded(StatusCode::CONFLICT, code, reason),
-            None => api_error(StatusCode::CONFLICT, reason),
+        return match (avail.code, avail.reason) {
+            (Some(code), _) => api_error_coded(StatusCode::CONFLICT, code),
+            (None, reason) => api_error(
+                StatusCode::CONFLICT,
+                reason.as_deref().unwrap_or("the platform said no"),
+            ),
         };
     }
     if IN_FLIGHT.swap(true, Ordering::SeqCst) {
-        return api_error_coded(
-            StatusCode::CONFLICT,
-            "host_action_in_flight",
-            "Another host action is already under way",
-        );
+        return api_error_coded(StatusCode::CONFLICT, "host_action_in_flight");
     }
     let invoker = device
         .as_ref()
@@ -530,14 +502,8 @@ async fn busy_with_another_device(
         Ok(busy) => busy,
         Err(resp) => return Some(resp),
     };
-    (others_native || gamestream || on_seat).then(|| {
-        api_error_coded(
-            StatusCode::CONFLICT,
-            "host_power_busy_other_device",
-            "Another device is streaming from this host, or a seat isn't answering. Try again in \
-             a moment.",
-        )
-    })
+    (others_native || gamestream || on_seat)
+        .then(|| api_error_coded(StatusCode::CONFLICT, "host_power_busy_other_device"))
 }
 
 /// `host.update`: start the update one click installs, as **Update now** does in the console.
@@ -553,12 +519,7 @@ async fn invoke_update(
     if !manage_permitted(st, lane, fp) {
         let device_name = device.as_ref().map(|d| d.name.as_str()).unwrap_or("");
         log_denial_once(fp.unwrap_or(""), id, device_name, "Manage host");
-        return api_error_coded(
-            StatusCode::FORBIDDEN,
-            "device_not_allowed_to_manage_host",
-            "This device isn't allowed to manage the host. Ask the host's owner to give it Manage \
-             host access.",
-        );
+        return api_error_coded(StatusCode::FORBIDDEN, "device_not_allowed_to_manage_host");
     }
     if let Some(busy) = busy_with_another_device(st, lane, fp).await {
         return busy;
@@ -591,11 +552,7 @@ async fn invoke_display_next(
 ) -> Response {
     let streaming = lane == AuthLane::Admin || (lane == AuthLane::Cert && streams_own_session(fp));
     if !streaming {
-        return api_error_coded(
-            StatusCode::FORBIDDEN,
-            "display_next_not_streaming",
-            "Only the device that is streaming can switch the monitor.",
-        );
+        return api_error_coded(StatusCode::FORBIDDEN, "display_next_not_streaming");
     }
     if !display_permitted(st, lane, fp) {
         return super::display::screen_choice_refused();
@@ -605,8 +562,7 @@ async fn invoke_display_next(
         target_os = "windows",
         target_os = "macos"
     )) {
-        let (code, text) = NO_MIRROR;
-        return api_error_coded(StatusCode::NOT_IMPLEMENTED, code, text);
+        return api_error_coded(StatusCode::NOT_IMPLEMENTED, NO_MIRROR.0);
     }
     let switched = blocking("monitor_switch", || {
         let (from, to) = next_monitor_target().map_err(|r| (StatusCode::CONFLICT, r))?;
@@ -615,18 +571,15 @@ async fn invoke_display_next(
             tracing::warn!(error = %format!("{e:#}"), "streamed monitor not saved");
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                (
-                    "display_next_not_saved",
-                    "Couldn't save the streamed monitor",
-                ),
+                Code("display_next_not_saved"),
             )
         })?;
-        Ok::<_, (StatusCode, Said)>((from, to))
+        Ok::<_, (StatusCode, Code)>((from, to))
     })
     .await;
     let (from, to) = match switched {
         Ok(Ok(pair)) => pair,
-        Ok(Err((status, (code, text)))) => return api_error_coded(status, code, text),
+        Ok(Err((status, said))) => return api_error_coded(status, said.0),
         Err(resp) => return resp,
     };
     let invoker = device

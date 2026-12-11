@@ -390,15 +390,7 @@ pub(crate) async fn submit_pairing_pin(
         .submit(pin.to_string(), label, &target)
     {
         SubmitOutcome::Delivered(_) => StatusCode::NO_CONTENT.into_response(),
-        SubmitOutcome::NoWaiter => api_error_coded(
-            StatusCode::CONFLICT,
-            "pairing_no_pin_wait",
-            "No device is waiting for a PIN",
-        ),
-        SubmitOutcome::NoMatch => api_error_coded(
-            StatusCode::CONFLICT,
-            "pairing_request_gone",
-            "That pairing request is no longer waiting. Refresh the page, then try again.",
-        ),
+        SubmitOutcome::NoWaiter => api_error_coded(StatusCode::CONFLICT, "pairing_no_pin_wait"),
+        SubmitOutcome::NoMatch => api_error_coded(StatusCode::CONFLICT, "pairing_request_gone"),
     }
 }

@@ -64,10 +64,7 @@ fn restart_probe() -> Availability {
         .and_then(host_unit)
     {
         Some(_) => Availability::yes(),
-        None => Availability::refused(
-            "host_restart_no_user_service",
-            "The host isn't running as its user service, so nothing would start it again",
-        ),
+        None => Availability::refused("host_restart_no_user_service"),
     }
 }
 
@@ -99,9 +96,9 @@ fn restart_act() -> Result<(), String> {
     }
 }
 
-/// Discovery publishes `reason` as `unavailable_reason` when `available` is
-/// false, so the client does not offer an action that would fail. `code` names the reason's
-/// host message `apierr_<code>`; a reason without one is the system's own words.
+/// Discovery publishes the reason as `unavailable_reason` when `available` is false, so the
+/// client does not offer an action that would fail. `code` names the reason's host message
+/// `apierr_<code>`; a reason without a code is the system's own words, in `reason`.
 pub struct Availability {
     pub available: bool,
     pub reason: Option<String>,
@@ -117,6 +114,8 @@ impl Availability {
         }
     }
 
+    /// Unavailable for the system's own words.
+    #[cfg(target_os = "linux")]
     fn no(reason: impl Into<String>) -> Availability {
         Availability {
             available: false,
@@ -125,11 +124,12 @@ impl Availability {
         }
     }
 
-    /// Unavailable for the sentence `reason`, the English of `apierr_<code>`.
-    pub(crate) fn refused(code: &'static str, reason: &str) -> Availability {
+    /// Unavailable for the reason the host message `apierr_<code>` words.
+    pub(crate) fn refused(code: &'static str) -> Availability {
         Availability {
+            available: false,
+            reason: None,
             code: Some(code),
-            ..Availability::no(reason)
         }
     }
 }
@@ -139,10 +139,7 @@ impl Availability {
 /// its own process.
 pub fn probe(verb: PowerVerb) -> Availability {
     if pf_paths::seat::role().is_seat_host() && verb != PowerVerb::Restart {
-        return Availability::refused(
-            "host_power_seat",
-            "A seat can't sleep or shut down the host.",
-        );
+        return Availability::refused("host_power_seat");
     }
     os_probe(verb)
 }
@@ -203,15 +200,8 @@ fn os_probe(verb: PowerVerb) -> Availability {
     };
     match logind_call::<String, ()>(method, ()) {
         Ok(ans) if ans == "yes" => Availability::yes(),
-        Ok(ans) if ans == "challenge" => Availability::refused(
-            "host_power_needs_authorization",
-            "Linux would ask for a password first. Add the account the host runs as to the \
-             punktfunk group, and check that no other user is signed in.",
-        ),
-        Ok(ans) if ans == "na" => Availability::refused(
-            "host_power_not_supported_here",
-            "This host doesn't support it",
-        ),
+        Ok(ans) if ans == "challenge" => Availability::refused("host_power_needs_authorization"),
+        Ok(ans) if ans == "na" => Availability::refused("host_power_not_supported_here"),
         Ok(ans) => Availability::no(format!("logind answered {ans:?}")),
         Err(e) => Availability::no(format!("no logind: {e}")),
     }
@@ -241,20 +231,14 @@ fn os_probe(verb: PowerVerb) -> Availability {
             if unsafe { windows::Win32::System::Power::IsPwrSuspendAllowed() } {
                 Availability::yes()
             } else {
-                Availability::refused(
-                    "host_power_sleep_not_supported",
-                    "This host doesn't support sleep",
-                )
+                Availability::refused("host_power_sleep_not_supported")
             }
         }
         PowerVerb::Reboot | PowerVerb::Shutdown => Availability::yes(),
         PowerVerb::Restart if std::env::var_os("PUNKTFUNK_SERVICE_CHILD").is_some() => {
             Availability::yes()
         }
-        PowerVerb::Restart => Availability::refused(
-            "host_restart_no_service",
-            "The host isn't running as the Punktfunk service, so nothing would start it again",
-        ),
+        PowerVerb::Restart => Availability::refused("host_restart_no_service"),
     }
 }
 
@@ -374,10 +358,7 @@ fn os_probe(verb: PowerVerb) -> Availability {
     match verb {
         PowerVerb::Sleep => Availability::yes(),
         PowerVerb::Restart if mac_restart_here() != MacRestart::Refused => Availability::yes(),
-        PowerVerb::Restart => Availability::refused(
-            "host_restart_no_user_service",
-            "The host isn't running as its user service, so nothing would start it again",
-        ),
+        PowerVerb::Restart => Availability::refused("host_restart_no_user_service"),
         PowerVerb::Reboot | PowerVerb::Shutdown => unsupported(),
     }
 }
@@ -429,10 +410,7 @@ fn os_probe(_verb: PowerVerb) -> Availability {
 
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
 fn unsupported() -> Availability {
-    Availability::refused(
-        "host_power_unsupported",
-        "This host's operating system doesn't support power actions",
-    )
+    Availability::refused("host_power_unsupported")
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]

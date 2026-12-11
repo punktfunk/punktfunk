@@ -115,11 +115,7 @@ pub(crate) struct SeatsDoctor {
 }
 
 fn seats_need_windows() -> Response {
-    api_error_coded(
-        StatusCode::CONFLICT,
-        "seats_need_windows_server",
-        "Seats need Windows Server.",
-    )
+    api_error_coded(StatusCode::CONFLICT, "seats_need_windows_server")
 }
 
 /// One request to the seat supervisor on a blocking thread, or the response that says why not.
@@ -132,14 +128,9 @@ async fn supervisor(command: Command) -> Result<CommandResult, Response> {
                 api_error_coded(
                     StatusCode::SERVICE_UNAVAILABLE,
                     "seat_supervisor_unreachable_restart",
-                    "Couldn't reach the seat service. Restart the Punktfunk service, then try again.",
                 )
             } else {
-                api_error_coded(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "seats_not_changed",
-                    "Couldn't change seats on this host. Check the host log.",
-                )
+                api_error_coded(StatusCode::INTERNAL_SERVER_ERROR, "seats_not_changed")
             })
         }
     }
@@ -217,11 +208,7 @@ pub(crate) async fn get_seating() -> Response {
 pub(crate) async fn put_seating(ApiJson(input): ApiJson<SeatingChange>) -> Response {
     if !cfg!(windows) {
         if pf_paths::seat::role().is_door() {
-            return api_error_coded(
-                StatusCode::CONFLICT,
-                "seats_stay_on_with_door",
-                "Seats stay on while Reachable without logging in is on.",
-            );
+            return api_error_coded(StatusCode::CONFLICT, "seats_stay_on_with_door");
         }
         return seats_need_windows();
     }

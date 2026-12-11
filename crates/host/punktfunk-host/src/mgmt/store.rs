@@ -359,18 +359,11 @@ fn an_update_is_only_ever_newer() {
 // ---------------------------------------------------------------- handlers
 
 /// What a seat host on a person's own account answers a plugin from outside the built-in source,
-/// and a catalog source: the code of its host message `apierr_<code>`, and its English.
-pub(super) const REVIEWED_ONLY: (&str, &str) = (
-    "plugin_own_account_unreviewed",
-    "This profile's desktop runs on a person's own account, so only Verified plugins can be \
-     installed on it.",
-);
+/// and a catalog source.
+pub(super) const REVIEWED_ONLY: Code = Code("plugin_own_account_unreviewed");
 
 /// What a Windows seat host answers its person for a plugin from outside the built-in source.
-const SEAT_REVIEWED_ONLY: (&str, &str) = (
-    "plugin_seat_unreviewed",
-    "Only Verified plugins can be installed on a seat.",
-);
+const SEAT_REVIEWED_ONLY: Code = Code("plugin_seat_unreviewed");
 
 /// Why a plan of `tier` doesn't install, if it doesn't: a person's own account takes reviewed
 /// plugins alone on any lane, and so does a Windows seat's `person` lane. That store runs as
@@ -380,7 +373,7 @@ fn unreviewed(
     own_account: bool,
     windows_seat: bool,
     person: bool,
-) -> Option<(&'static str, &'static str)> {
+) -> Option<Code> {
     match (tier, own_account, windows_seat && person) {
         (manifest::Tier::Verified, ..) => None,
         (_, true, _) => Some(REVIEWED_ONLY),
@@ -507,75 +500,68 @@ pub(crate) async fn install_plugin(
     Extension(lane): Extension<AuthLane>,
     ApiJson(req): ApiJson<InstallRequest>,
 ) -> Response {
-    let plan = match (
-        req.source.as_deref(),
-        req.id.as_deref(),
-        req.spec.as_deref(),
-    ) {
-        (Some(source), Some(id), None) => {
-            let found = match blocking("plugin_store", {
-                let (source, id) = (source.to_string(), id.to_string());
-                move || store::find_entry(&source, &id)
-            })
-            .await
-            {
-                Ok(f) => f,
-                Err(e) => return e,
-            };
-            let Some((entry, verified)) = found else {
-                return api_error(
-                    StatusCode::BAD_REQUEST,
-                    "no such plugin in that source's catalog",
-                );
-            };
-            if let Some(why) = entry.incompatibility() {
-                let refusal = match why {
-                    index::Incompatible::Platforms(list) => {
-                        let platforms = list.join(", ");
-                        ApiError::coded(
-                            "plugin_needs_platform",
-                            format!("This plugin doesn't run on this host's operating system. It supports {platforms}."),
-                        )
-                        .param("platforms", platforms)
-                    }
-                    index::Incompatible::Host(version) => ApiError::coded(
-                        "plugin_needs_newer_host",
-                        format!("This plugin needs Punktfunk {version} or newer. Update this host, then try again."),
-                    )
-                    .param("version", version),
+    let plan =
+        match (
+            req.source.as_deref(),
+            req.id.as_deref(),
+            req.spec.as_deref(),
+        ) {
+            (Some(source), Some(id), None) => {
+                let found = match blocking("plugin_store", {
+                    let (source, id) = (source.to_string(), id.to_string());
+                    move || store::find_entry(&source, &id)
+                })
+                .await
+                {
+                    Ok(f) => f,
+                    Err(e) => return e,
                 };
-                return refusal.respond(StatusCode::BAD_REQUEST);
+                let Some((entry, verified)) = found else {
+                    return api_error(
+                        StatusCode::BAD_REQUEST,
+                        "no such plugin in that source's catalog",
+                    );
+                };
+                if let Some(why) = entry.incompatibility() {
+                    let refusal = match why {
+                        index::Incompatible::Platforms(list) => {
+                            let platforms = list.join(", ");
+                            ApiError::coded("plugin_needs_platform").param("platforms", platforms)
+                        }
+                        index::Incompatible::Host(version) => {
+                            ApiError::coded("plugin_needs_newer_host").param("version", version)
+                        }
+                    };
+                    return refusal.respond(StatusCode::BAD_REQUEST);
+                }
+                match jobs::Plan::from_entry(&entry, source, verified) {
+                    Ok(p) => p,
+                    Err(e) => return api_error(StatusCode::BAD_REQUEST, &format!("{e:#}")),
+                }
             }
-            match jobs::Plan::from_entry(&entry, source, verified) {
-                Ok(p) => p,
-                Err(e) => return api_error(StatusCode::BAD_REQUEST, &format!("{e:#}")),
-            }
-        }
-        (None, None, Some(spec)) => {
-            if !req.accept_unverified {
-                return api_error(
-                    StatusCode::BAD_REQUEST,
-                    "installing from a raw package spec runs unreviewed code with operator \
+            (None, None, Some(spec)) => {
+                if !req.accept_unverified {
+                    return api_error(
+                        StatusCode::BAD_REQUEST,
+                        "installing from a raw package spec runs unreviewed code with operator \
                      privileges — set `accept_unverified` to confirm",
-                );
+                    );
+                }
+                match jobs::Plan::from_spec(spec) {
+                    Ok(p) => p,
+                    Err(e) => return api_error(StatusCode::BAD_REQUEST, &format!("{e:#}")),
+                }
             }
-            match jobs::Plan::from_spec(spec) {
-                Ok(p) => p,
-                Err(e) => return api_error(StatusCode::BAD_REQUEST, &format!("{e:#}")),
-            }
-        }
-        _ => {
-            return api_error(
+            _ => return api_error(
                 StatusCode::BAD_REQUEST,
                 "provide either {source, id} for a catalogued plugin or {spec} for a raw package",
-            )
-        }
-    };
+            ),
+        };
 
     let windows_seat = cfg!(windows) && pf_paths::seat::role().is_seat_host();
     let own = pf_paths::seat::own_account();
-    if let Some((code, why)) = unreviewed(plan.tier, own, windows_seat, lane == AuthLane::Person) {
-        return api_error_coded(StatusCode::FORBIDDEN, code, why);
+    if let Some(said) = unreviewed(plan.tier, own, windows_seat, lane == AuthLane::Person) {
+        return api_error_coded(StatusCode::FORBIDDEN, said.0);
     }
     match jobs::spawn_install(plan, st.plugin_tokens.clone()) {
         Ok(job) => (StatusCode::ACCEPTED, Json(JobRef { job })).into_response(),
@@ -643,7 +629,6 @@ fn job_running(e: &anyhow::Error) -> Response {
     api_error_logged(
         StatusCode::CONFLICT,
         "plugin_job_running",
-        "A plugin is still being installed or removed. Try again when it's done.",
         &format!("{e:#}"),
     )
 }
@@ -856,12 +841,7 @@ pub(crate) async fn set_runtime(
     .await;
     match switched {
         Err(e) => e,
-        Ok(Err(e)) => api_error_logged(
-            StatusCode::BAD_REQUEST,
-            "host_error",
-            "Something went wrong on the host. The host log has the details.",
-            &format!("{e:#}"),
-        ),
+        Ok(Err(e)) => api_error_logged(StatusCode::BAD_REQUEST, "host_error", &format!("{e:#}")),
         Ok(Ok(v)) => {
             crate::events::emit(crate::events::EventKind::StoreChanged);
             Json(v).into_response()

@@ -94,7 +94,7 @@ fn write_label(path: &std::path::Path, key: &str, label: Option<String>) -> std:
 }
 
 /// The code a backend with no lending answers.
-const UNSUPPORTED: &str = "pads_unsupported";
+const UNSUPPORTED: Code = Code("pads_unsupported");
 
 /// One request about pads to the seat supervisor: the list it answers, or `None` from a
 /// supervisor that can't lend at all.
@@ -102,7 +102,7 @@ async fn ask(command: Command) -> Result<Option<Vec<pf_seats::ipc::DeskPad>>, Re
     match blocking("seat_supervisor", move || crate::seats::call(command)).await? {
         Ok(CommandResult::Pads { pads }) => Ok(Some(pads)),
         Ok(_) => Err(unexpected()),
-        Err(e) if e.said.as_deref() == Some(UNSUPPORTED) => Ok(None),
+        Err(e) if e.said.as_deref() == Some(UNSUPPORTED.0) => Ok(None),
         Err(e) => Err(supervisor_error(e)),
     }
 }
@@ -120,26 +120,17 @@ fn supervisor_error(e: SeatError) -> Response {
             api_error_coded(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "seat_supervisor_unreachable",
-                "Couldn't reach the seat service. Try again in a moment.",
             )
         }
     }
 }
 
 fn bad_key() -> Response {
-    api_error_coded(
-        StatusCode::BAD_REQUEST,
-        "pad_key_invalid",
-        "That isn't one of this host's controllers. Reload the page, then try again.",
-    )
+    api_error_coded(StatusCode::BAD_REQUEST, "pad_key_invalid")
 }
 
 fn unsupported() -> Response {
-    api_error_coded(
-        StatusCode::CONFLICT,
-        UNSUPPORTED,
-        "Giving a controller to a profile isn't available on this host.",
-    )
+    api_error_coded(StatusCode::CONFLICT, UNSUPPORTED.0)
 }
 
 /// The supervisor's list as the console reads it: each seat named by the profile that plays
@@ -306,12 +297,7 @@ pub(crate) async fn set_desk_pad_label(
         .as_deref()
         .and_then(crate::native_pairing::clean_name);
     if let Err(e) = write_label(&pf_paths::config_dir().join(LABELS), &key, label) {
-        return api_error_logged(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "pad_label_not_saved",
-            "Couldn't save the controller's name",
-            &e,
-        );
+        return api_error_logged(StatusCode::INTERNAL_SERVER_ERROR, "pad_label_not_saved", &e);
     }
     Json(rows(&st, pads).await).into_response()
 }

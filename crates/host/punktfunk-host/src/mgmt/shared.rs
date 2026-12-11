@@ -33,11 +33,17 @@ pub(crate) struct ApiError {
     pub(crate) params: Option<BTreeMap<String, String>>,
 }
 
+/// The code of a sentence for a person, carried to the place that answers with it: the host
+/// message `apierr_<code>`. A literal code is written here, so that a test finds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Code(pub(crate) &'static str);
+
 impl ApiError {
-    /// A sentence for a person: `text` is the English of the message `apierr_<code>`.
-    pub(crate) fn coded(code: &str, text: impl Into<String>) -> Self {
+    /// A sentence for a person, named by its code alone: `error` is the English of the message
+    /// `apierr_<code>`, the code itself where a host has no such message.
+    pub(crate) fn coded(code: &str) -> Self {
         Self {
-            error: text.into(),
+            error: english(code, &BTreeMap::new()).unwrap_or_else(|| code.to_string()),
             code: Some(code.to_string()),
             params: None,
         }
@@ -52,11 +58,13 @@ impl ApiError {
         }
     }
 
-    /// Fills the placeholder `name`.
+    /// Fills the placeholder `name`, in `error` too.
     pub(crate) fn param(mut self, name: &str, value: impl ToString) -> Self {
-        self.params
-            .get_or_insert_with(BTreeMap::new)
-            .insert(name.to_string(), value.to_string());
+        let params = self.params.get_or_insert_with(BTreeMap::new);
+        params.insert(name.to_string(), value.to_string());
+        if let Some(said) = self.code.as_deref().and_then(|c| english(c, params)) {
+            self.error = said;
+        }
         self
     }
 
@@ -86,21 +94,16 @@ pub(crate) fn english(code: &str, params: &BTreeMap<String, String>) -> Option<S
 pub(crate) fn api_error_logged(
     status: StatusCode,
     code: &str,
-    text: &str,
     e: &dyn std::fmt::Display,
 ) -> Response {
     tracing::warn!(code, error = %e, "management request failed");
-    api_error_coded(status, code, text)
+    api_error_coded(status, code)
 }
 
 /// The generic 500 for a failure whose only text is an error chain: the chain goes to the log.
 pub(crate) fn host_error(what: &str, e: &dyn std::fmt::Display) -> Response {
     tracing::warn!(error = %e, "{what}");
-    api_error_coded(
-        StatusCode::INTERNAL_SERVER_ERROR,
-        "host_error",
-        "Something went wrong on the host. The host log has the details.",
-    )
+    api_error_coded(StatusCode::INTERNAL_SERVER_ERROR, "host_error")
 }
 
 /// Bulk-unpair result, shared by `/clients` and `/native/clients`.
@@ -118,9 +121,9 @@ pub(crate) fn api_error(status: StatusCode, message: &str) -> Response {
     ApiError::plain(message).respond(status)
 }
 
-/// A sentence for a person, with no placeholders: `text` is the English of `apierr_<code>`.
-pub(crate) fn api_error_coded(status: StatusCode, code: &str, text: &str) -> Response {
-    ApiError::coded(code, text).respond(status)
+/// A sentence for a person, with no placeholders: the message `apierr_<code>`.
+pub(crate) fn api_error_coded(status: StatusCode, code: &str) -> Response {
+    ApiError::coded(code).respond(status)
 }
 
 /// Runs `f` off the async worker. A worker that never finishes is logged and answers 500
@@ -136,38 +139,14 @@ where
     })
 }
 
-/// The 500 for the management worker `worker` that never finished.
+/// The 500 for the management worker `worker` that never finished. A worker with no message
+/// answers the generic 500.
 pub(super) fn worker_stopped(worker: &str) -> Response {
-    let Some(text) = worker_sentence(worker) else {
-        return host_error("management worker has no sentence", &worker);
-    };
     let code = format!("worker_{worker}_stopped");
-    api_error_coded(StatusCode::INTERNAL_SERVER_ERROR, &code, text)
-}
-
-/// The English of `apierr_worker_<worker>_stopped`, word for word as `en.json` has it.
-pub(crate) fn worker_sentence(worker: &str) -> Option<&'static str> {
-    Some(match worker {
-        "action_check" => "Couldn't check which actions this host can run",
-        "emulator_manager" => "Couldn't finish the emulator request",
-        "install" => "Couldn't finish that request for the game",
-        "library_list" => "Couldn't load the game library",
-        "monitor_list" => "Couldn't list the host's monitors",
-        "monitor_switch" => "Couldn't switch to the next monitor",
-        "plugin_access" => "Couldn't read or change a plugin's access",
-        "plugin_store" => "Couldn't finish the plugin request",
-        "power_check" => "Couldn't check whether the host can do that",
-        "profile_store" => "Couldn't save the profile change",
-        "recording_list" => "Couldn't load the saved recordings",
-        "seat" => "Couldn't reach this profile's seat",
-        "seat_check" => "Couldn't check the seats",
-        "seat_ledger" => "Couldn't read the list of seats",
-        "seat_supervisor" => "The seat service stopped responding.",
-        "seats" => "Couldn't look up this profile's seat",
-        "switch" => "Couldn't turn Reachable without logging in on or off",
-        "windows_accounts" => "Couldn't create the profile for that Windows account",
-        _ => return None,
-    })
+    if english(&code, &BTreeMap::new()).is_none() {
+        return host_error("management worker has no message", &worker);
+    }
+    api_error_coded(StatusCode::INTERNAL_SERVER_ERROR, &code)
 }
 
 /// `axum::Json` that rewraps rejections (400/422/415) in [`ApiError`].

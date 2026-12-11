@@ -52,12 +52,7 @@ pub(crate) async fn stats_capture_stop(State(st): State<Arc<MgmtState>>) -> Resp
             (StatusCode::OK, Json(meta)).into_response()
         }
         Ok(None) => StatusCode::NO_CONTENT.into_response(),
-        Err(e) => api_error_logged(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "recording_not_saved",
-            "Couldn't save the recording",
-            &e,
-        ),
+        Err(e) => api_error_logged(StatusCode::INTERNAL_SERVER_ERROR, "recording_not_saved", &e),
     }
 }
 
@@ -147,12 +142,7 @@ pub(crate) async fn stats_recording_get(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             api_error(StatusCode::NOT_FOUND, "no recording with that id")
         }
-        Err(e) => api_error_logged(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "recording_not_read",
-            "Couldn't read the recording",
-            &e,
-        ),
+        Err(e) => api_error_logged(StatusCode::INTERNAL_SERVER_ERROR, "recording_not_read", &e),
     }
 }
 
@@ -184,7 +174,6 @@ pub(crate) async fn stats_recording_delete(
         Err(e) => api_error_logged(
             StatusCode::INTERNAL_SERVER_ERROR,
             "recording_not_deleted",
-            "Couldn't delete the recording",
             &e,
         ),
     }

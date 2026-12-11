@@ -122,39 +122,29 @@ fn valid_form(form: &str) -> bool {
 const FORM_INVALID: &str =
     "the form name must be 1 to 300 characters, none of them control characters";
 
-/// A sentence for the person: the code of its host message `apierr_<code>`, and its English.
-type Said = (&'static str, &'static str);
-
 /// The sentence for a network folder the operator's yes, or a plugin's call, couldn't reach.
-pub(super) fn net_said(refusal: NetRefusal) -> (StatusCode, Said) {
+pub(super) fn net_said(refusal: NetRefusal) -> (StatusCode, Code) {
     match refusal {
-        NetRefusal::SignedOut => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            ("net_signed_out", "Nobody is signed in on the host, so the network folder can't be reached. Sign in on the host, then try again."),
-        ),
-        NetRefusal::Offline => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            ("net_unreachable", "The network folder didn't answer. Check that the computer sharing it is on, then try again."),
-        ),
-        NetRefusal::NotFolder => (
-            StatusCode::BAD_REQUEST,
-            ("net_not_folder", "That path isn't a folder on the network share"),
-        ),
+        NetRefusal::SignedOut => (StatusCode::SERVICE_UNAVAILABLE, Code("net_signed_out")),
+        NetRefusal::Offline => (StatusCode::SERVICE_UNAVAILABLE, Code("net_unreachable")),
+        NetRefusal::NotFolder => (StatusCode::BAD_REQUEST, Code("net_not_folder")),
     }
 }
 
 /// [`store_err`] on the console's lane: one sentence for the person, the cause to the log.
-fn console_store_err(e: std::io::Error, (code, text): Said) -> Response {
+fn console_store_err(e: std::io::Error, said: Code) -> Response {
     let refusal = e
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<NetRefusal>());
     if let Some(&refusal) = refusal {
-        let (status, (code, text)) = net_said(refusal);
-        return api_error_coded(status, code, text);
+        let (status, said) = net_said(refusal);
+        return api_error_coded(status, said.0);
     }
     match e.kind() {
-        std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidInput => store_err(e, text),
-        _ => api_error_logged(StatusCode::INTERNAL_SERVER_ERROR, code, text, &e),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidInput => {
+            store_err(e, "record the decision")
+        }
+        _ => api_error_logged(StatusCode::INTERNAL_SERVER_ERROR, said.0, &e),
     }
 }
 
@@ -400,13 +390,7 @@ pub(crate) async fn get_plugin_access(State(st): State<Arc<MgmtState>>) -> Respo
                 Err(resp) => resp,
             }
         }
-        Err(e) => console_store_err(
-            e,
-            (
-                "plugin_access_not_read",
-                "Couldn't read the plugin's access",
-            ),
-        ),
+        Err(e) => console_store_err(e, Code("plugin_access_not_read")),
     }
 }
 
@@ -458,10 +442,7 @@ pub(crate) async fn decide_plugin_access(
         let st = Arc::clone(&st);
         blocking("plugin_access", move || f(&st))
     };
-    let said = (
-        "plugin_access_decision_not_recorded",
-        "Couldn't change the plugin's access",
-    );
+    let said = Code("plugin_access_decision_not_recorded");
     if let Some(port) = crate::plugins::access::port_of(&req.path) {
         let id = plugin.clone();
         let work = store(Box::new(move |st| {
@@ -500,8 +481,7 @@ pub(crate) async fn decide_plugin_access(
                 && pf_paths::seat::role().is_seat_host()
                 && lane == super::auth::AuthLane::Person;
             if installs && (pf_paths::seat::own_account() || windows_person) {
-                let (code, why) = super::own_account::EMULATORS_YET;
-                return api_error_coded(StatusCode::FORBIDDEN, code, why);
+                return api_error_coded(StatusCode::FORBIDDEN, super::own_account::EMULATORS_YET.0);
             }
             let (id, path) = (plugin.clone(), req.path.clone());
             let grant = store(Box::new(move |st| {
@@ -572,7 +552,7 @@ where
             }
             Err(e) => {
                 crate::plugins::walks::failed(&plugin, &path, e.to_string());
-                let said = ("emulator_not_installed", "Couldn't install the emulator");
+                let said = Code("emulator_not_installed");
                 return Err(super::emulators::hermir_err(&e, said));
             }
         }
@@ -584,7 +564,7 @@ where
 
 /// Answer with `work`'s outcome, or with a 202 listing the walk once [`DECISION_WAIT`] is up.
 /// `work` runs to its end either way, and what it changed reaches the runner and the console.
-async fn settle<F>(st: &Arc<MgmtState>, plugin: String, said: Said, work: F) -> Response
+async fn settle<F>(st: &Arc<MgmtState>, plugin: String, said: Code, work: F) -> Response
 where
     F: std::future::Future<
             Output = Result<std::io::Result<Mutation<PluginAccessSnapshot>>, Response>,
@@ -655,9 +635,6 @@ pub(crate) async fn release_plugin_access(
             Ok(Mutation { value, changed })
         })
     };
-    let said = (
-        "plugin_access_release_not_recorded",
-        "Couldn't remove the plugin's access to the folders it no longer uses",
-    );
+    let said = Code("plugin_access_release_not_recorded");
     settle(&st, plugin, said, work).await
 }

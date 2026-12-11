@@ -23,12 +23,7 @@ pub(crate) struct Vouched(pub String);
 /// The answer to a device that is not the named profile's person. One sentence for an open
 /// profile, a device off its list and one that needs its PIN: no device learns which are locked.
 pub(crate) fn refused() -> Response {
-    api_error_coded(
-        StatusCode::FORBIDDEN,
-        "profile_change_not_allowed",
-        "This device can't change this profile. Ask the host's owner to change it in the web \
-         console.",
-    )
+    api_error_coded(StatusCode::FORBIDDEN, "profile_change_not_allowed")
 }
 
 /// The profile `as` names in `uri`, read as the handler's extractor reads it. Empty names none.

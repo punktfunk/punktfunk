@@ -316,11 +316,7 @@ async fn answer(st: &MgmtState) -> Response {
         super::owner::Answer::NoSeat => Json(own).into_response(),
         super::owner::Answer::Reply(200, _, body) => match with_owner_rows(own, &body) {
             Some(merged) => Json(merged).into_response(),
-            None => api_error_coded(
-                StatusCode::BAD_GATEWAY,
-                "owner_settings_unreadable",
-                "Couldn't read the host settings from the owner's session",
-            ),
+            None => api_error_coded(StatusCode::BAD_GATEWAY, "owner_settings_unreadable"),
         },
         other => other.into_response(),
     }
@@ -447,11 +443,7 @@ async fn save(st: &MgmtState, patch: serde_json::Map<String, Value>) -> Response
         Ok(()) => {}
         Err(e @ pf_host_config::SaveError::Io(_)) => {
             tracing::warn!(error = %e, "host settings not saved");
-            return api_error_coded(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "host_settings_not_saved",
-                "Couldn't save the host settings",
-            );
+            return api_error_coded(StatusCode::INTERNAL_SERVER_ERROR, "host_settings_not_saved");
         }
         Err(e) => return api_error(StatusCode::BAD_REQUEST, &e.to_string()),
     }
