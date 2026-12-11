@@ -215,8 +215,22 @@ pub(super) fn start(
     pad: Option<PadKind>,
 ) -> Result<Started> {
     let state = store.snapshot();
+    let settings = session_settings(&state, &want, overlay, pad);
+    let target = target(&state, want)?;
+    let handle = spawn(app, target.clone(), settings.clone(), native)?;
+    Ok((handle, target, settings))
+}
+
+/// The settings a launch streams with: the host's and the preset's, a test run's overlay, then
+/// what the host set for the game. "Automatic" names `pad`, the first pad in hand, last.
+fn session_settings(
+    state: &Persisted,
+    want: &Launch,
+    overlay: Option<&pf_client_core::presets::SettingsOverlay>,
+    pad: Option<PadKind>,
+) -> store::Settings {
     let mut settings = shared::launch_settings(
-        &state,
+        state,
         &want.fp_hex,
         &want.addr,
         want.port,
@@ -244,9 +258,7 @@ pub(super) fn start(
     if let Some(pad) = pad {
         settings.set_gamepad_type(super::pads::resolve_kind(settings.gamepad_type(), pad));
     }
-    let target = target(&state, want)?;
-    let handle = spawn(app, target.clone(), settings.clone(), native)?;
-    Ok((handle, target, settings))
+    settings
 }
 
 /// What a launch dials: the pin of the record the shell's row names ([`shared::resolve`]), else
@@ -299,6 +311,7 @@ pub(super) fn exit_plan(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::model::GamepadType;
 
     fn record(addr: &str, fp: u8) -> crate::core::model::KnownHost {
         let mut h = crate::core::model::KnownHost {
@@ -397,6 +410,34 @@ mod tests {
             launch_mode(&settings, output, Some(&set(2160, 120))),
             output
         );
+    }
+
+    /// The host's HDR and pad for a game replace the player's, and "Automatic" names the pad in
+    /// hand only where the game set no pad.
+    #[test]
+    fn a_games_own_hdr_and_pad_replace_the_players() {
+        let mut state = Persisted::default();
+        state.settings.hdr_enabled = true;
+        let game = GameOverrides {
+            hdr: Some(false),
+            gamepad: Some("xboxone".into()),
+            ..GameOverrides::default()
+        };
+        let launch = Launch {
+            overrides: Some(game),
+            ..want("10.0.0.2", String::new())
+        };
+        let set = session_settings(&state, &launch, None, Some(PadKind::DualSense));
+        assert!(!set.hdr_enabled);
+        assert_eq!(set.gamepad_type(), GamepadType::XboxOne);
+        let own = session_settings(
+            &state,
+            &want("10.0.0.2", String::new()),
+            None,
+            Some(PadKind::DualSense),
+        );
+        assert!(own.hdr_enabled);
+        assert_eq!(own.gamepad_type(), GamepadType::DualSense);
     }
 
     /// "Native" (0) dials the console's output; an explicit pick dials itself.
