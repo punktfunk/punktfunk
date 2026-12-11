@@ -634,6 +634,7 @@ fn stream(
     if let Some((line, _)) = &notice {
         tracing::info!("stream: start notice: {line}");
     }
+    let mut launch_told = None;
     // Core samples for the whole session: the log takes a window every ten seconds.
     connected.set_hud_enabled(true);
     let decoder = app.media.video.lane_name(client.codec);
@@ -715,6 +716,10 @@ fn stream(
         // The dial closed itself before asking: its own close went out just above.
         if keyboard {
             type_text(app, client, &input);
+        }
+        if let Some(line) = launch_line(&mut launch_told, client.launch_outcome()) {
+            tracing::info!("stream: launch notice: {line}");
+            notice = Some((line, Instant::now()));
         }
         if connected.stats.decoder_dead.load(Ordering::Relaxed) {
             break Next::End(StreamOutcome::ReturnToMenu(Some(
@@ -834,6 +839,20 @@ fn stream(
         tracing::error!("the input thread panicked; pads are gone until relaunch");
     }
     next
+}
+
+/// The line a launch verdict owes the player, once per verdict: `told` is the last one read.
+/// `None` for a verdict already told, and for a game the player got.
+fn launch_line(
+    told: &mut Option<punktfunk_core::quic::LaunchOutcome>,
+    now: Option<punktfunk_core::quic::LaunchOutcome>,
+) -> Option<String> {
+    if now.is_none() || now == *told {
+        return None;
+    }
+    *told = now;
+    told.as_ref()
+        .and_then(pf_client_core::host_text::launch_notice)
 }
 
 /// The overlay's size for a UI canvas `height` pixels tall.
@@ -1222,6 +1241,23 @@ fn end_test_run(app: &mut App, ok: bool, detail: &str) -> Option<StreamOutcome> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A host that refused the game says so over the picture, once; a game the player got says
+    /// nothing.
+    #[test]
+    fn a_refused_launch_is_said_once() {
+        use punktfunk_core::quic::{LaunchOutcome, LaunchOutcomeKind};
+        let refused = LaunchOutcome::new(LaunchOutcomeKind::Refused, "Quail is already running.");
+        let mut told = None;
+        assert_eq!(
+            launch_line(&mut told, Some(refused.clone())).as_deref(),
+            Some("Quail is already running.")
+        );
+        assert_eq!(launch_line(&mut told, Some(refused)), None, "once");
+        assert_eq!(launch_line(&mut told, None), None);
+        let started = LaunchOutcome::new(LaunchOutcomeKind::Spawned, "");
+        assert_eq!(launch_line(&mut None, Some(started)), None);
+    }
 
     /// A lost link redials after 0, 1, 2, 4 and 8 s, and a dial that fails asks for the next
     /// wait instead of ending the stream.
