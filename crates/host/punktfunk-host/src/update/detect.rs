@@ -31,7 +31,7 @@ pub(crate) fn channel_hint(kind: InstallKind) -> String {
     // first. Lives here, not in `pf-update-check` — client-on-Omarchy is out of scope.
     #[cfg(target_os = "linux")]
     if kind == InstallKind::Pacman && crate::osinfo::is_omarchy() {
-        return "omarchy update   (snapshots first; punktfunk rides the same transaction)".into();
+        return "omarchy update   # snapshots first; punktfunk rides the same transaction".into();
     }
     pf_update_check::detect::update_command(kind, Product::Host)
 }

@@ -55,7 +55,7 @@ const SYSEXT_CONF: &str = "/etc/punktfunk-sysext.conf";
 
 /// The updater, which only the host image from the signed feed carries
 /// (`packaging/bazzite/build-sysext.sh`).
-const SYSEXT_UPDATER: &str = "/usr/bin/punktfunk-sysext";
+pub const SYSEXT_UPDATER: &str = "/usr/bin/punktfunk-sysext";
 
 /// Present on rpm-ostree and bootc boxes.
 pub const OSTREE_BOOTED: &str = "/run/ostree-booted";
@@ -282,8 +282,8 @@ pub fn parse_marker(text: &str, ostree_booted: bool) -> Option<(InstallKind, Cha
     Some((kind, channel))
 }
 
-/// One-line "how to update" hint. Copy-pastable, except where an image is rebuilt by hand.
-/// A sysext's hint reads the box: [`sysext_command`].
+/// One-line "how to update" hint that runs as pasted. A note rides behind `#`, which both bash
+/// and PowerShell ignore. A sysext's hint reads the box: [`sysext_command`].
 ///
 /// The apt, dnf and zypper hints refresh the repo metadata, then upgrade every installed
 /// `punktfunk*` package, the set pf-update's one-click apply upgrades, so the console and plugin
@@ -292,19 +292,17 @@ pub fn update_command(kind: InstallKind, product: Product) -> String {
     let bin = product.binary();
     match (kind, product) {
         (InstallKind::WindowsInstaller, _) => {
-            "winget upgrade unom.PunktfunkHost   (or re-run the newer installer)".into()
+            "winget upgrade unom.PunktfunkHost   # or run the newer installer".into()
         }
         // The host shows the manifest's disk image instead when it knows one.
-        (InstallKind::MacApp, _) => "https://git.unom.io/unom/punktfunk/releases   (download the \
-             disk image, then drag Punktfunk Host into Applications)"
-            .into(),
+        (InstallKind::MacApp, _) => "https://git.unom.io/unom/punktfunk/releases".into(),
         (InstallKind::Flatpak, _) => "flatpak update --user io.unom.punktfunk".into(),
         (InstallKind::Sysext, _) => sysext_command(product, Path::new(SYSEXT_UPDATER).exists()),
         (InstallKind::RpmOstree, Product::Host) => {
-            "sudo /usr/share/punktfunk/update-punktfunk.sh   (staged; reboot to finish)".into()
+            "sudo /usr/share/punktfunk/update-punktfunk.sh   # then reboot to finish".into()
         }
         (InstallKind::RpmOstree, Product::Client) => {
-            format!("sudo rpm-ostree update --uninstall {bin} --install {bin}   (staged; reboot to finish)")
+            format!("sudo rpm-ostree update --uninstall {bin} --install {bin}   # then reboot to finish")
         }
         (InstallKind::Apt, _) => {
             r"sudo apt update && sudo apt install --only-upgrade $(dpkg-query -W -f='${Package}\n' 'punktfunk*')".into()
@@ -317,7 +315,7 @@ pub fn update_command(kind: InstallKind, product: Product) -> String {
         (InstallKind::SteamosSource, _) => {
             "bash ~/punktfunk/scripts/steamdeck/update.sh --pull".into()
         }
-        (InstallKind::Nix, _) => "nix flake update punktfunk   (then rebuild your system)".into(),
+        (InstallKind::Nix, _) => "nix flake update punktfunk   # then rebuild your system".into(),
         (InstallKind::Source, Product::Host) => {
             "git pull && cargo build --release -p punktfunk-host".into()
         }
@@ -328,16 +326,16 @@ pub fn update_command(kind: InstallKind, product: Product) -> String {
 }
 
 /// A sysext's hint. Only the host image from the signed feed has an `updater`. Any other image
-/// was wrapped by hand from a pacman package and is rebuilt the same way.
+/// was wrapped by hand from a pacman package and is rebuilt the same way, in `packaging/arch`.
 fn sysext_command(product: Product, updater: bool) -> String {
-    let (which, image) = match product {
+    let (package, image) = match product {
         Product::Host if updater => return "sudo punktfunk-sysext update".into(),
-        Product::Host => ("host", "punktfunk"),
-        Product::Client => ("client", "punktfunk-client"),
+        Product::Host => ("punktfunk-host", "punktfunk"),
+        Product::Client => ("punktfunk-client", "punktfunk-client"),
     };
     format!(
-        "rebuild the {which} sysext: bash packaging/arch/build-sysext.sh <new .pkg.tar.zst> \
-         && sudo cp {image}.raw /var/lib/extensions/ && sudo systemd-sysext refresh"
+        "bash build-sysext.sh {package}-*.pkg.tar.zst && sudo cp {image}.raw /var/lib/extensions/ \
+         && sudo systemd-sysext refresh   # in packaging/arch, after makepkg"
     )
 }
 
@@ -363,6 +361,40 @@ mod tests {
         for rebuilt in [by_hand, sysext_command(Product::Client, true)] {
             assert!(rebuilt.contains("build-sysext.sh"), "{rebuilt}");
             assert!(!rebuilt.contains("punktfunk-sysext"), "{rebuilt}");
+        }
+    }
+
+    /// Every hint runs as pasted: the console's Copy button copies the whole line.
+    #[cfg(unix)]
+    #[test]
+    fn every_hint_parses_as_a_shell_line() {
+        use InstallKind as K;
+        let kinds = [
+            K::WindowsInstaller,
+            K::MacApp,
+            K::Flatpak,
+            K::Sysext,
+            K::RpmOstree,
+            K::Apt,
+            K::Dnf,
+            K::Zypper,
+            K::Pacman,
+            K::SteamosSource,
+            K::Nix,
+            K::Source,
+        ];
+        let mut hints: Vec<String> = [Product::Host, Product::Client]
+            .iter()
+            .flat_map(|&p| kinds.map(|k| update_command(k, p)))
+            .collect();
+        hints.extend([true, false].map(|u| sysext_command(Product::Host, u)));
+        for hint in hints {
+            let ok = std::process::Command::new("bash")
+                .args(["-n", "-c", &hint])
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok, "{hint}");
         }
     }
 
