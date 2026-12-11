@@ -32,7 +32,7 @@ fn staging_dir() -> PathBuf {
     pf_paths::config_dir().join("updates")
 }
 
-fn log_path(version: &str) -> PathBuf {
+pub(super) fn log_path(version: &str) -> PathBuf {
     pf_paths::config_dir()
         .join("logs")
         .join(format!("update-{version}.log"))

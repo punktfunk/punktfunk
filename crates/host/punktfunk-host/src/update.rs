@@ -547,7 +547,7 @@ pub(crate) fn start_apply(force: bool, session_active: bool) -> Result<(), Apply
                 let asset = asset.expect("windows leg reserved with an asset");
                 windows::run_apply(&asset, &target_version, serial, &progress, &stage)
                     .map(|()| PostApply::AwaitRestart)
-                    .map_err(jobs::ApplyFailed::from)
+                    .map_err(|e| jobs::installer_failure(e, &windows::log_path(&target_version)))
             }
             #[cfg(target_os = "linux")]
             {
@@ -586,7 +586,7 @@ pub(crate) fn start_apply(force: bool, session_active: bool) -> Result<(), Apply
                     finished_unix: crate::clock::unix_secs_u64(),
                     stage: Some(failed.stage.into()),
                     error: Some(failed.error),
-                    log_path: None,
+                    log_path: failed.log_path,
                     staged: false,
                     error_code: failed.code,
                     error_params: failed.params,

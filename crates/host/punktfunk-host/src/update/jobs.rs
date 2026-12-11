@@ -67,6 +67,8 @@ pub(crate) struct ApplyFailed {
     /// The host message `hostupdate_<code>`.
     pub code: Option<String>,
     pub params: BTreeMap<String, String>,
+    /// The log that shows why, which the coded message does not name.
+    pub log_path: Option<String>,
 }
 
 impl From<(&'static str, String)> for ApplyFailed {
@@ -76,7 +78,35 @@ impl From<(&'static str, String)> for ApplyFailed {
             error,
             code: None,
             params: BTreeMap::new(),
+            log_path: None,
         }
+    }
+}
+
+/// A failed Windows installer run, worded by its stage: the person's next move depends on
+/// whether the download, the signature check, the installer's start or its run went wrong.
+/// Only a run that started has a `log`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn installer_failure((stage, error): (&'static str, String), log: &Path) -> ApplyFailed {
+    let failed = ApplyFailed::from((stage, error));
+    match stage {
+        "downloading" => ApplyFailed {
+            code: Some("download_failed".into()),
+            ..failed
+        },
+        "verifying" => ApplyFailed {
+            code: Some("verify_failed".into()),
+            ..failed
+        },
+        "applying" => ApplyFailed {
+            code: Some("installer_not_started".into()),
+            ..failed
+        },
+        _ => ApplyFailed {
+            code: Some("installer_failed".into()),
+            log_path: Some(log.display().to_string()),
+            ..failed
+        },
     }
 }
 
@@ -187,6 +217,22 @@ pub(crate) fn reconcile(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every stage the installer leg fails in names a message; the stage itself stays as detail.
+    #[test]
+    fn each_installer_stage_names_its_message() {
+        for (stage, code) in [
+            ("downloading", "download_failed"),
+            ("verifying", "verify_failed"),
+            ("applying", "installer_not_started"),
+            ("restarting", "installer_failed"),
+        ] {
+            let failed = installer_failure((stage, "detail".into()), Path::new("x.log"));
+            assert_eq!(failed.code.as_deref(), Some(code), "{stage}");
+            assert_eq!(failed.log_path.is_some(), stage == "restarting", "{stage}");
+            assert_eq!((failed.stage, failed.error.as_str()), (stage, "detail"));
+        }
+    }
 
     fn intent(started: u64) -> IntentRecord {
         IntentRecord {

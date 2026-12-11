@@ -362,6 +362,7 @@ pub(super) fn run_apply(
                 .unwrap_or_else(|| "the update helper reported failure without detail".into()),
             code: result.error_code,
             params: result.error_params,
+            log_path: None,
         });
     }
 
