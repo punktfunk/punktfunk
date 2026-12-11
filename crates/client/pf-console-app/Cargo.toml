@@ -27,6 +27,8 @@ rustls = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 # A client ships its third-party notices deflated; the Licences screen inflates them.
 miniz_oxide = "0.8"
+# The audio stage decodes the host's Opus; core's `quic` already builds this libopus.
+opus = "0.4"
 # The display seam hands the UI a canvas. pf-console-ui's line, so the prebuilt archive's key
 # does not move.
 skia-safe = { version = "0.158", features = ["textlayout"] }
