@@ -337,16 +337,59 @@ pub unsafe extern "C" fn punktfunk_connection_launch_message(
     })
 }
 
-/// The lines [`punktfunk_connection_launch_message`] writes. A field is the host's text, so
-/// a separator inside one reads as a space.
+/// The lines [`punktfunk_connection_launch_message`] writes for a launch verdict.
 #[cfg(feature = "quic")]
 fn launch_message_lines(o: &punktfunk_core::quic::LaunchOutcome) -> String {
+    message_lines(&o.message_id, &o.message, &o.message_params)
+}
+
+/// [`message_lines`] for what a host said with a refusal; empty when it said nothing.
+#[cfg(feature = "quic")]
+pub(crate) fn refusal_lines(said: &punktfunk_core::quic::Refused) -> String {
+    if said.reason.is_empty() && said.reason_id.is_empty() {
+        return String::new();
+    }
+    message_lines(&said.reason_id, &said.reason, &said.reason_params)
+}
+
+/// A host message as lines: its id, its English, then `name<TAB>value` for each placeholder.
+/// A field is the host's text, so a separator inside one reads as a space.
+#[cfg(feature = "quic")]
+fn message_lines(id: &str, english: &str, params: &[(String, String)]) -> String {
     let flat = |s: &str| s.replace(['\n', '\t'], " ");
-    let mut said = format!("{}\n{}", flat(&o.message_id), flat(&o.message));
-    for (name, value) in &o.message_params {
+    let mut said = format!("{}\n{}", flat(id), flat(english));
+    for (name, value) in params {
         said.push_str(&format!("\n{}\t{}", flat(name), flat(value)));
     }
     said
+}
+
+/// [`punktfunk_connection_end_reject_said`] by message, in
+/// [`punktfunk_connection_launch_message`]'s lines: the host message the sentence is the
+/// English of, the sentence, then each placeholder as `name<TAB>value`; empty when the host
+/// said nothing. A 1024-byte buffer is ample: the wire caps the id at 64 bytes, the sentence
+/// at 256 and each of at most 2 placeholders at 64 + 200.
+///
+/// # Safety
+/// `c` is a valid connection handle; `out` is writable for `cap` bytes.
+#[cfg(feature = "quic")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_connection_end_reject_message(
+    c: *const PunktfunkConnection,
+    out: *mut c_char,
+    cap: usize,
+) -> PunktfunkStatus {
+    with_conn!(c => {
+        if out.is_null() || cap == 0 {
+            return PunktfunkStatus::NullPointer;
+        }
+        let said = c.inner.end_reject_words().map(refusal_lines).unwrap_or_default();
+        // SAFETY: `out` is writable for `cap` bytes, per this function's contract.
+        if !unsafe { write_cstr(out, cap, &said) } {
+            return PunktfunkStatus::InvalidArg;
+        }
+        PunktfunkStatus::Ok
+    })
 }
 
 /// Mid-session typed rejection (`PUNKTFUNK_STATUS_REJECTED_*`); `0` = none.
@@ -375,8 +418,26 @@ pub unsafe extern "C" fn punktfunk_connection_end_reject(
 
 #[cfg(all(test, feature = "quic"))]
 mod tests {
-    use super::launch_message_lines;
-    use punktfunk_core::quic::{LaunchOutcome, LaunchOutcomeKind};
+    use super::{launch_message_lines, refusal_lines};
+    use punktfunk_core::quic::{LaunchOutcome, LaunchOutcomeKind, Refused};
+
+    /// A refusal reads as a launch verdict does; one the host said nothing with is empty.
+    #[test]
+    fn a_refusal_is_its_message_then_its_placeholders() {
+        let said = Refused {
+            reason: "The monitor DP-9 isn't connected.".into(),
+            ..Default::default()
+        };
+        let worded = said
+            .clone()
+            .worded("close_monitor_missing", &[("monitor", "DP-9")]);
+        assert_eq!(
+            refusal_lines(&worded),
+            "close_monitor_missing\nThe monitor DP-9 isn't connected.\nmonitor\tDP-9"
+        );
+        assert_eq!(refusal_lines(&said), "\nThe monitor DP-9 isn't connected.");
+        assert_eq!(refusal_lines(&Refused::default()), "");
+    }
 
     /// The C values are the wire's.
     #[test]

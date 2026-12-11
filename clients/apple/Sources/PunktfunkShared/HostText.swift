@@ -53,9 +53,10 @@ public enum HostText {
         return said.isEmpty ? nil : said
     }
 
-    /// A launch verdict as `punktfunk_connection_launch_message` writes it: the message id, the
-    /// host's English, then `name<TAB>value` for each placeholder, a line each. nil for none.
-    public static func launch(lines: String) -> String? {
+    /// A host message as `punktfunk_connection_launch_message` and the refusal calls write it:
+    /// the message id, the host's English, then `name<TAB>value` for each placeholder, a line
+    /// each. nil for none.
+    public static func message(lines: String) -> String? {
         let rows = lines.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         guard rows.count >= 2 else { return nil }
         var params: [String: String] = [:]

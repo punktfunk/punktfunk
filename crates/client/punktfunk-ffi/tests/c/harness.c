@@ -117,6 +117,18 @@ int main(void) {
         return 1;
     }
     {
+        /* A refusal's message links from C: none on this thread is empty, a null connection a
+         * status. */
+        char said[1024] = "unwritten";
+        if (punktfunk_connect_refusal_message(said, sizeof said) != PUNKTFUNK_STATUS_OK
+            || said[0] != 0
+            || punktfunk_connection_end_reject_message(NULL, said, sizeof said)
+                   != PUNKTFUNK_STATUS_NULL_POINTER) {
+            fprintf(stderr, "FAIL: the refusal message calls\n");
+            return 1;
+        }
+    }
+    {
         /* The role echo reads from C as two plain bytes with named values. */
         uint8_t role = 0, reason = 0;
         if (punktfunk_connection_screen_role(NULL, &role) != PUNKTFUNK_STATUS_NULL_POINTER
