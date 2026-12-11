@@ -8,5 +8,10 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 
+[dependencies]
+anyhow = "1"
+tracing = "0.1"
+punktfunk-core = { path = "../../core/punktfunk-core" }
+
 [lints]
 workspace = true

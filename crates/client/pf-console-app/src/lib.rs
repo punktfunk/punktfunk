@@ -8,3 +8,6 @@
 //! A module keeps the path it has in the clients, so a client replaces its file with a re-export.
 //! The crate names no console SDK and holds no `unsafe`; a client's own crates do both.
 #![forbid(unsafe_code)]
+
+pub mod core;
+pub mod services;
