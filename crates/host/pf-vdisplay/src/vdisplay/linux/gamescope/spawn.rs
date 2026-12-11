@@ -177,6 +177,15 @@ fn mangoapp_file_wanted(mangoapp: bool, steam_mode: bool, box_file: Option<&str>
     mangoapp && steam_mode && box_file.is_none_or(str::is_empty)
 }
 
+/// What Game Mode tells Steam about its mangoapp. Without it Steam's Quick Access Menu offers only
+/// its own FPS counter; with it, the overlay levels, which Steam writes to `MANGOHUD_CONFIGFILE`.
+const STEAM_MANGOAPP_ENV: [(&str, &str); 4] = [
+    ("STEAM_USE_MANGOAPP", "1"),
+    ("STEAM_MANGOAPP_PRESETS_SUPPORTED", "1"),
+    ("STEAM_MANGOAPP_HORIZONTAL_SUPPORTED", "1"),
+    ("STEAM_DISABLE_MANGOAPP_ATOM_WORKAROUND", "1"),
+];
+
 /// That file for the spawn that writes `log`, so teardown finds it beside the log.
 pub(super) fn mangoapp_file(log: &std::path::Path) -> std::path::PathBuf {
     log.with_extension("mangohud.conf")
@@ -299,7 +308,8 @@ pub(super) fn resolved_spawn_app(cmd: Option<&str>) -> Option<String> {
 /// The WSI layer stays out of gamescope's own Vulkan process. Every launch gets [`GDK_X11`]. Only
 /// a direct flatpak launch sees gamescope's Wayland socket ([`shape_flatpak_command`]); a nested
 /// Steam sees no Wayland at all ([`steam_runtime_dir_script`]). An installed mangoapp
-/// runs hidden ([`mangoapp_config`], [`mangoapp_file_wanted`]). Gamescope and the game write to
+/// runs hidden ([`mangoapp_config`], [`mangoapp_file_wanted`]), and a nested Steam drives it as
+/// in Game Mode ([`STEAM_MANGOAPP_ENV`]). Gamescope and the game write to
 /// [`spawn_log_path`] of `inst`, kept under [`LOG_CAP`]. Gamescope starts unraised
 /// ([`pf_frame::thread_qos::unraised`]): the nested game is its child and takes its nice.
 pub(super) fn spawn(
@@ -362,6 +372,9 @@ pub(super) fn spawn(
             }
             Err(e) => tracing::warn!(error = %e, "gamescope: mangoapp config not written"),
         }
+    }
+    if mangoapp && steam_mode {
+        cmd.envs(STEAM_MANGOAPP_ENV);
     }
     add_bare_gamescope_args(&mut cmd, mode, steam_mode, grab_cursor, hdr, mm);
     let wsi = WsiPlan::resolve();
