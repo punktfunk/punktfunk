@@ -87,7 +87,8 @@ pub struct SinkConfig {
 /// What a decoder needs fed ahead of the AU that resumes it after a hold, beside that AU. A
 /// decoder that derives each picture's order from the picture fed before it can need the skipped
 /// stretch walked; the client whose decoder does supplies one ([`VideoStage::with_bridge`]).
-pub trait ResumeBridge: Send {
+/// The stage is built on the thread that feeds it, so a bridge never crosses threads.
+pub trait ResumeBridge {
     /// Every whole AU the decoder took, in feed order.
     fn note_fed(&mut self, au: &[u8], index: u32);
     /// The AUs to feed ahead of `au`, oldest first. Empty when it needs none.
