@@ -2940,12 +2940,32 @@ public final class PunktfunkConnection: @unchecked Sendable {
         /// The connection died rather than being closed: idle timeout, reset, network gone. This —
         /// and only this — is the "the host may be asleep" case.
         case lost = 5
+    }
 
-        /// How long to wait before redial `attempt` (0-based) of a session that ended this way,
-        /// on the schedule every client shares; nil means stay ended. Only `.lost` redials.
-        public func redialDelay(attempt: UInt32) -> Duration? {
-            PunktfunkConnection.delay(ms: punktfunk_redial_delay_ms(rawValue, attempt))
-        }
+    /// What a session's end means to the player — the Swift mirror of `PunktfunkEndClass`.
+    /// `.unknown` through `.hostEnded` are clean ends.
+    public enum SessionEndClass: UInt8, Sendable {
+        /// No verdict: the close raced the read, or the core is newer than this code.
+        case unknown = 0
+        case local = 1
+        case gameExited = 2
+        case hostEnded = 3
+        /// The host closed with a failure it did not name.
+        case hostError = 4
+        /// The link died: the only class that redials, on a `RedialBudget`.
+        case lost = 5
+        case accessExpired = 6
+        /// The host named another reason (`endRejection`), maybe in its own sentence.
+        case rejected = 7
+    }
+
+    /// The core's class for a session that ended with `reason` and the typed close `rejection`
+    /// (`sessionEndReason`, `endRejection`). A typed close outranks the reason.
+    public static func endClass(reason: SessionEndReason, rejection: HostRejection?)
+        -> SessionEndClass
+    {
+        SessionEndClass(rawValue: punktfunk_end_class(reason.rawValue, rejection?.status ?? 0))
+            ?? .unknown
     }
 
     /// Why this session ended. Only meaningful once it HAS ended (a plane threw `.closed`, or

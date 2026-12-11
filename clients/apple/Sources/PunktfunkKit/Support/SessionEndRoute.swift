@@ -39,29 +39,31 @@ public enum SessionEndRoute: Equatable {
         }
     }
 
-    /// `rejection` and `said` are the typed close and the host's sentence. `wakeDelay` is the
-    /// core's wait for a host that closed before it could stream. `dialed` is the host as the
-    /// session's dial had it, nil when there is no dial to repeat; `live` is the fingerprint the
-    /// session saw. `shelf`: the session came off a library shelf.
+    /// `rejection` and `said` are the typed close and the host's sentence; the core classes them
+    /// with `reason`. `wakeDelay` is the core's wait for a host that closed before it could
+    /// stream. `dialed` is the host as the session's dial had it, nil when there is no dial to
+    /// repeat; `live` is the fingerprint the session saw. `shelf`: the session came off a library
+    /// shelf.
     public static func decide(
         phase: SessionPhase, reason: PunktfunkConnection.SessionEndReason,
         rejection: HostRejection?, said: String?, wakeDelay: Duration?,
         dialed: StoredHost?, live: Data, shelf: Bool
     ) -> SessionEndRoute {
         if let wakeDelay, dialed != nil { return .wakeRedial(after: wakeDelay) }
-        if reason == .lost, rejection == nil, let dialed,
+        let endClass = PunktfunkConnection.endClass(reason: reason, rejection: rejection)
+        if endClass == .lost, let dialed,
            let pin = phase.lossRedialPin(dialed: dialed.pinnedSHA256, live: live) {
             return .lossRedial(pin: pin)
         }
-        // A typed close outranks the coarse reason: an access expiry files under `.hostError`.
-        if let rejection { return .message(.rejected(rejection, said: said)) }
-        switch reason {
+        switch endClass {
+        case .accessExpired, .rejected:
+            return rejection.map { .message(.rejected($0, said: said)) } ?? .message(.hostError)
         case .gameExited: return shelf ? .library : .none
         case .local: return .none
         case .hostEnded: return .message(.endedByHost)
         case .hostError: return .message(.hostError)
         case .lost: return .message(.lost)
-        case .none: return .message(.unknown)
+        case .unknown: return .message(.unknown)
         }
     }
 }
