@@ -89,7 +89,9 @@ export function streamSummary(
 		parts.push(`${linesLabel(o.lines)}${o.hz != null ? o.hz : ""}`);
 	else if (o.hz != null) parts.push(m.library_stream_hz({ hz: o.hz }));
 	if (o.hdr != null)
-		parts.push(o.hdr ? m.library_stream_hdr_on() : m.library_stream_hdr_off());
+		parts.push(
+			o.hdr ? m.lib_host_override_hdr_on() : m.lib_host_override_hdr_off(),
+		);
 	if (o.gamepad) parts.push(padLabel(o.gamepad));
 	return parts.length ? parts.join(" · ") : null;
 }

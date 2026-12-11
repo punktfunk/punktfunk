@@ -853,7 +853,7 @@
 	"notice_audio_muted_device": "Badge over the stream for a few seconds after the player muted the speakers.",
 	"notice_mic_muted": "Pill over the stream for a few seconds after the player muted the microphone.",
 	"notice_mic_live": "Pill over the stream for a few seconds after the player opened the microphone.",
-	"grant_level_full": "This device's access level on the host, shown on the in-stream chip. Same words as the web console's access_level_full.",
+	"grant_level_full": "This device's access level on the host, shown on the in-stream chip.",
 	"grant_level_controller": "Access level: only controller input reaches the host.",
 	"grant_level_view": "Access level: the stream shows, no input reaches the host.",
 	"grant_level_custom": "Access level: a grant set that is none of the three presets.",

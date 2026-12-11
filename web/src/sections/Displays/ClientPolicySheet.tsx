@@ -56,7 +56,7 @@ export function overlaySummary(overlay: ClientOverlay | undefined): string {
 	if (pinned.identity) parts.push(identityLabel(pinned.identity));
 	if (pinned.keep_alive) parts.push(keepLabel(pinned.keep_alive));
 	const screen = screenOf(overlay);
-	if (screen === "own") parts.push(m.display_own_screen());
+	if (screen === "own") parts.push(m.screen_own());
 	else if (screen) parts.push(m.display_mirrors({ connector: screen.monitor }));
 	if (overlay?.max_mode)
 		parts.push(m.display_capped({ mode: overlay.max_mode }));
@@ -111,9 +111,9 @@ const isRole = (v: string): v is Role => Object.hasOwn(ROLES, v);
 
 const roleLabel = (r: Role): string =>
 	({
-		only: m.display_role_only(),
-		main: m.display_role_main(),
-		second: m.display_role_second(),
+		only: m.screen_role_only(),
+		main: m.screen_role_main(),
+		second: m.screen_role_second(),
 	})[r];
 
 const roleHint = (r: Role): string =>
@@ -150,7 +150,7 @@ export function screenChoices(
 	return [
 		...(roles
 			? (Object.keys(ROLES) as Role[]).map((r) => [r, roleLabel(r)] as const)
-			: ([["own", m.display_own_screen()]] as const)),
+			: ([["own", m.screen_own()]] as const)),
 		...heads.map((c) => [c, c] as const),
 	];
 }
@@ -327,7 +327,7 @@ export const ClientPolicySheet: FC<{
 										options={[
 											[
 												FOLLOW,
-												`${m.display_follow_host()} · ${hostPin ?? (followRole ? roleLabel(followRole) : m.display_own_screen())}`,
+												`${m.display_follow_host()} · ${hostPin ?? (followRole ? roleLabel(followRole) : m.screen_own())}`,
 											],
 											...screenChoices(
 												monitors.data?.monitors ?? [],

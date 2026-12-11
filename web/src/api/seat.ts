@@ -132,7 +132,7 @@ export const whose = (name: string, you: boolean): Whose =>
 		: {
 				own: m.profile_view_own({ name }),
 				hidden: m.profile_view_hidden_badge({ name }),
-				hide: m.profile_view_hide({ name }),
+				hide: m.lib_hide_for({ name }),
 				show: m.profile_view_show({ name }),
 				sourceOff: m.profile_view_source_off_own({ name }),
 				library: m.seat_library_of({ name }),

@@ -23,10 +23,10 @@ export const formatBytes = (n: number, locale: string): string => {
 };
 
 const formatEta = (s: number): string => {
-	if (s < 60) return m.library_install_eta_soon();
+	if (s < 60) return m.lib_download_eta_soon();
 	const minutes = Math.round(s / 60);
-	if (minutes < 60) return m.library_install_eta_min({ minutes });
-	return m.library_install_eta_hours({
+	if (minutes < 60) return m.lib_download_eta_minutes({ minutes });
+	return m.lib_download_eta_hours({
 		hours: Math.floor(minutes / 60),
 		minutes: minutes % 60,
 	});
@@ -36,16 +36,14 @@ const formatEta = (s: number): string => {
 export const progressLine = (d: Download, locale: string): string => {
 	const parts: string[] = [
 		d.total_bytes
-			? m.library_install_progress({
+			? m.lib_download_progress({
 					done: formatBytes(d.done_bytes, locale),
 					total: formatBytes(d.total_bytes, locale),
 				})
-			: m.library_install_so_far({ done: formatBytes(d.done_bytes, locale) }),
+			: m.lib_download_so_far({ done: formatBytes(d.done_bytes, locale) }),
 	];
 	if (d.state === "downloading" && d.rate_bps != null) {
-		parts.push(
-			m.library_install_rate({ rate: formatBytes(d.rate_bps, locale) }),
-		);
+		parts.push(m.lib_download_rate({ rate: formatBytes(d.rate_bps, locale) }));
 	}
 	if (d.state === "downloading" && d.eta_s != null)
 		parts.push(formatEta(d.eta_s));
@@ -184,11 +182,11 @@ const InstallControls: FC<{
 	};
 	const remove = async () => {
 		const ok = await confirm({
-			title: m.library_install_remove_confirm({ title: entry.title }),
+			title: m.lib_remove_confirm_title({ title: entry.title }),
 			description: m.library_install_remove_body({
 				size: formatBytes(entry.install.size_bytes ?? 0, locale),
 			}),
-			confirmLabel: m.library_install_remove(),
+			confirmLabel: m.lib_download_remove(),
 			destructive: true,
 		});
 		if (ok) await run(() => actions.uninstall.mutateAsync({ id }));
@@ -277,7 +275,7 @@ const InstallControls: FC<{
 							disabled={busy}
 							onClick={remove}
 						>
-							{m.library_install_remove()}
+							{m.lib_download_remove()}
 						</Button>
 					)}
 				</div>
