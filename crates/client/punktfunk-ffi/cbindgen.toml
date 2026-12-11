@@ -47,15 +47,16 @@ exclude = [
     "HOST_CAP2_SCROLL",
 ]
 # Reached by no exported SIGNATURE, so cbindgen's sweep misses it — but a C embedder needs the
-# vocabulary: `punktfunk_connection_end_reason` writes one of these as a bare byte (deliberately,
-# so the JNI/Swift sides can marshal a `u8` rather than an enum), which without this would leave
-# the header documenting names it never defines.
+# vocabulary: `punktfunk_connection_end_reason` and `punktfunk_end_class` each write one as a bare
+# byte (deliberately, so the JNI/Swift sides can marshal a `u8` rather than an enum), which without
+# this would leave the header documenting names it never defines.
 # `ScrollSource`/`ScrollPhase` are reached by no exported signature either — an embedder
 # packs a normalized scroll event by hand (kind SCROLL, flags = source | phase << 8) and
 # needs the named vocabulary, same case as PunktfunkEndReason above.
-include = ["PunktfunkEndReason", "ScrollSource", "ScrollPhase"]
+include = ["PunktfunkEndReason", "PunktfunkEndClass", "ScrollSource", "ScrollPhase"]
 
 [export.rename]
+"Redial" = "PunktfunkRedial"
 "InputEvent" = "PunktfunkInputEvent"
 "InputKind" = "PunktfunkInputKind"
 "ScrollSource" = "PunktfunkScrollSource"

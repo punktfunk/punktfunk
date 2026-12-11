@@ -48,7 +48,7 @@ impl StreamState {
             cursor: crate::cursor_model::CursorModel::new(Instant::now()),
             force_software,
             canceled: false,
-            redials: 0,
+            redial: Redial::default(),
             ready_announced: false,
             mode_line: String::new(),
             fp_hex: String::new(),
@@ -576,7 +576,7 @@ impl Shell {
                     mode,
                     fingerprint,
                 } => {
-                    st.redials = 0;
+                    st.redial.streamed(Instant::now());
                     self.on_connected(st, connector, mode, fingerprint)
                 }
                 SessionEvent::DecodeFacts(f) => st.facts = f,
@@ -626,6 +626,7 @@ impl Shell {
     /// demote flag: the old one would open a software decoder on good hardware. The host,
     /// port and `launch` ride along verbatim: the resume id is keyed on the host and port,
     /// and pf-vdisplay's reuse keys leave the launch command out, so a kept display is reused.
+    /// Every restart keeps the stream's redial budget; only a dial the player starts takes a new one.
     fn restart(&mut self, stream: &mut Option<StreamState>, r: Restart<'_>) {
         let Some(st) = stream.as_mut() else {
             return;
@@ -640,18 +641,18 @@ impl Shell {
             params.mode = c.mode();
         }
         params.redial_wait = r.dial.wait();
-        let redials = match r.dial {
-            Dial::Redial { wait, attempt } => {
+        let redial = match r.dial {
+            Dial::Redial { wait, redial } => {
                 tracing::info!(
-                    attempt,
+                    attempt = redial.asked(),
                     wait_ms = wait.as_millis() as u64,
                     "connection lost — dialing the host again"
                 );
-                attempt
+                redial
             }
             Dial::Wake { settle_until } => {
                 params.settle_until = Some(settle_until);
-                0
+                st.redial.clone()
             }
             Dial::Fallback { exclude } => {
                 tracing::warn!(
@@ -660,14 +661,14 @@ impl Shell {
                     "decode ladder exhausted — reconnecting with reduced codec caps"
                 );
                 params.exclude_codecs = exclude;
-                0
+                st.redial.clone()
             }
         };
         let force_software = Arc::new(AtomicBool::new(false));
         params.force_software = force_software.clone();
         self.end_stream(stream, SessionPhase::Reconnecting(r.phase));
         let mut next = self.start_stream(params, force_software, None);
-        next.redials = redials;
+        next.redial = redial;
         *stream = Some(next);
     }
 

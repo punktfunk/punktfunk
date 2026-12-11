@@ -37,7 +37,7 @@ use pf_client_core::session::{self, DecodeFacts, SessionEvent, SessionHandle, Se
 use pf_client_core::trust::{MouseMode, PresentPriority, StatsVerbosity, TouchMode};
 use pf_client_core::video::VulkanDecodeDevice;
 use pf_client_core::video::{DecodeHealth, DecodedFrame, DecodedImage};
-use punktfunk_core::client::{NativeClient, PunktfunkEndReason};
+use punktfunk_core::client::{NativeClient, Redial};
 use punktfunk_core::config::{CompositorPref, Mode};
 use punktfunk_core::hud::{self, HudLine, StatsSnapshot};
 use punktfunk_core::quic::HdrMeta;
@@ -397,9 +397,9 @@ struct StreamState {
     /// User canceled this connect: skip capture/attach on a late `Connected` and
     /// route its end back silently.
     canceled: bool,
-    /// Redials of a lost session this stream is: 0 for a plain dial, and again once it
-    /// connects. A loss, or a failed redial, dials attempt `redials + 1` next.
-    redials: u32,
+    /// The redial budget this stream carries: new for a plain dial, handed on from the stream
+    /// it redials. A loss, or a failed redial, asks it for the next wait.
+    redial: Redial,
     ready_announced: bool,
     mode_line: String,
     /// The stats line's preset field ([`SessionParams::hud_preset`]); `None` shows nothing.

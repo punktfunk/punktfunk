@@ -139,6 +139,21 @@ int main(void) {
         }
     }
     {
+        /* A typed close outranks the reason, and a budget's first wait is at once. */
+        PunktfunkRedial *r = punktfunk_redial_new();
+        int64_t first = punktfunk_redial_next_ms(r);
+        punktfunk_redial_streamed(r);
+        punktfunk_redial_free(r);
+        if (punktfunk_end_class(PUNKTFUNK_END_REASON_LOST, 0) != PUNKTFUNK_END_CLASS_LOST
+            || punktfunk_end_class(PUNKTFUNK_END_REASON_HOST_ERROR,
+                                   PUNKTFUNK_STATUS_REJECTED_ACCESS_EXPIRED)
+                   != PUNKTFUNK_END_CLASS_ACCESS_EXPIRED
+            || first != 0 || punktfunk_redial_next_ms(NULL) != -1) {
+            fprintf(stderr, "FAIL: punktfunk_end_class or the redial budget\n");
+            return 1;
+        }
+    }
+    {
         /* The screen calls link from C; a null connection is a status and writes nothing. */
         PunktfunkScreen screens[PUNKTFUNK_SCREENS_MAX];
         PunktfunkFrame frame;

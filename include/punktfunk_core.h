@@ -492,7 +492,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 86
+#define PUNKTFUNK_ABI_VERSION 87
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -1637,6 +1637,58 @@ typedef uint8_t PunktfunkEndReason;
 #endif // __cplusplus
 #endif
 
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// What a session's end means to the player ([`end_class`]). Unknown, Local, GameExited and
+// HostEnded are clean ends; whether one says anything is the front-end's choice.
+//
+// Values are C ABI and JNI: append only, never renumber.
+enum PunktfunkEndClass
+#if defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+  : uint8_t
+#endif // defined(__cplusplus) || __STDC_VERSION__ >= 202311L
+ {
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+    // No verdict: the close raced the read. Clean.
+    PUNKTFUNK_END_CLASS_UNKNOWN = 0,
+#endif
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+    // This client closed it. Clean.
+    PUNKTFUNK_END_CLASS_LOCAL = 1,
+#endif
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+    // The host's launched game exited. Clean.
+    PUNKTFUNK_END_CLASS_GAME_EXITED = 2,
+#endif
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+    // The host ended the session. Clean.
+    PUNKTFUNK_END_CLASS_HOST_ENDED = 3,
+#endif
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+    // The host closed with a failure it did not name.
+    PUNKTFUNK_END_CLASS_HOST_ERROR = 4,
+#endif
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+    // The link died. The only class a front-end redials.
+    PUNKTFUNK_END_CLASS_LOST = 5,
+#endif
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+    // This device's access to the host ran out.
+    PUNKTFUNK_END_CLASS_ACCESS_EXPIRED = 6,
+#endif
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+    // The host named another reason, and sometimes added its own sentence.
+    PUNKTFUNK_END_CLASS_REJECTED = 7,
+#endif
+};
+#ifndef __cplusplus
+#if __STDC_VERSION__ >= 202311L
+typedef enum PunktfunkEndClass PunktfunkEndClass;
+#else
+typedef uint8_t PunktfunkEndClass;
+#endif // __STDC_VERSION__ >= 202311L
+#endif // __cplusplus
+#endif
+
 // What produced the distance. `flags` low byte.
 typedef enum {
     // Source not reported; treated as detent-counted wheel units.
@@ -1724,6 +1776,12 @@ typedef struct PunktfunkLibraryWatch PunktfunkLibraryWatch;
 
 // Opaque session handle. C sees only the pointer.
 typedef struct PunktfunkSession PunktfunkSession;
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// The redial budget of one stream: the wait before dialing its host again after a lost link or
+// a redial that did not connect. A front-end that dials again on its own makes a new one.
+typedef struct PunktfunkRedial PunktfunkRedial;
+#endif
 
 // Log sink for [`punktfunk_set_log_callback`]. `level` 1..=5 (error…trace).
 // `target` and `message` are NUL-terminated UTF-8, borrowed for this call —
@@ -3286,10 +3344,44 @@ PunktfunkStatus punktfunk_connection_end_reason(PunktfunkConnection *c, uint8_t 
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
-// Milliseconds to wait before redial `attempt` (0-based) of a session that ended with
-// `end_reason` (`PUNKTFUNK_END_REASON_*`); `-1` means stay ended. Only `LOST` redials, on
-// one schedule every client shares. The redial reuses the dial that started the session.
-int64_t punktfunk_redial_delay_ms(uint8_t end_reason, uint32_t attempt);
+// The class (`PUNKTFUNK_END_CLASS_*`) of a session that ended with `end_reason`
+// (`PUNKTFUNK_END_REASON_*`) and the typed close `reject_status` (`PUNKTFUNK_STATUS_REJECTED_*`,
+// `0` for none): what [`punktfunk_connection_end_reason`] and
+// `punktfunk_connection_end_reject` wrote. A typed close outranks the reason. Only
+// `PUNKTFUNK_END_CLASS_LOST` asks a [`punktfunk_redial_new`] budget for a redial.
+uint8_t punktfunk_end_class(uint8_t end_reason, int32_t reject_status);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// A redial budget for one stream. A redial that connects carries it on; a dial the player starts
+// takes a new one. Free with [`punktfunk_redial_free`]. Never returns NULL.
+PunktfunkRedial *punktfunk_redial_new(void);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Free a budget from [`punktfunk_redial_new`]. NULL is a no-op.
+//
+// # Safety
+// `r` was returned by [`punktfunk_redial_new`] and is not used after this call.
+void punktfunk_redial_free(PunktfunkRedial *r);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Milliseconds to wait before dialing again after a lost link or a redial that did not
+// connect; `-1` once the budget is spent, and for NULL: say the connection is lost.
+//
+// # Safety
+// `r` is NULL or a live handle from [`punktfunk_redial_new`].
+int64_t punktfunk_redial_next_ms(PunktfunkRedial *r);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// A redial connected and its stream is up. A minute of streaming fills the budget again.
+// NULL is a no-op.
+//
+// # Safety
+// `r` is NULL or a live handle from [`punktfunk_redial_new`].
+void punktfunk_redial_streamed(PunktfunkRedial *r);
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)

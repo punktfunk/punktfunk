@@ -168,7 +168,7 @@ final class SessionModel: ObservableObject {
     private static var activeHosts: [ObjectIdentifier: StoredHost.ID] = [:]
 
     /// One connect's arguments, kept so a lost session or a waking host can dial them again,
-    /// and which redial attempt that is.
+    /// and the redial budget the dial carries.
     struct Redial {
         var host: StoredHost
         let effective: EffectiveSettings
@@ -177,7 +177,8 @@ final class SessionModel: ObservableObject {
         let launchID: String?
         let profileID: String?
         let shelf: LibraryTarget?
-        var attempt: UInt32 = 0
+        /// New for a dial the player starts; a loss redial carries the lost session's on.
+        var budget = RedialBudget()
         var allowTofu = false
         /// Auto-wake was on: a host that refuses setup before streaming is dialed again.
         var autoWake = false
@@ -417,6 +418,8 @@ final class SessionModel: ObservableObject {
                  autoWake: Bool = false,
                  /// When the host first refused as still waking; nil on a first dial.
                  wakeSince: ContinuousClock.Instant? = nil,
+                 /// The redial budget a redial carries on; nil starts a new one.
+                 budget: RedialBudget? = nil,
                  /// A wake redial's launch hold, still up from the dial it repeats. nil raises
                  /// the launch's own from `LaunchedEntry`.
                  hold: LaunchHoldTarget? = nil,
@@ -443,7 +446,8 @@ final class SessionModel: ObservableObject {
         let attempt = connectSeq
         lastDial = Redial(
             host: host, effective: effective, gamepad: gamepad, overrides: overrides,
-            launchID: launchID, profileID: profileID, shelf: shelf, allowTofu: allowTofu,
+            launchID: launchID, profileID: profileID, shelf: shelf,
+            budget: budget ?? RedialBudget(), allowTofu: allowTofu,
             autoWake: autoWake && !requestAccess, wakeSince: wakeSince)
         phase = .connecting
         activeHost = host
@@ -657,6 +661,7 @@ final class SessionModel: ObservableObject {
             + " pen=\(conn.hostSupportsPen)"
             + " pq=\(learnedPQ)"
         sessionLog.info("\(landed, privacy: .public)")
+        lastDial?.budget.streamed()
         redial = nil
         if trusted {
             connection = conn
@@ -1051,31 +1056,30 @@ final class SessionModel: ObservableObject {
         }
     }
 
-    /// Dial a lost session again on the schedule every client shares: the dial that started it,
-    /// to the host's record as it is now, pinned as the session proved. The host resumes the
-    /// session it still holds. A redial that can't reach the host is the next attempt, and a
-    /// spent schedule says the connection is lost.
+    /// Dial a lost session again after the wait its budget gives: the dial that started it, to
+    /// the host's record as it is now, pinned as the session proved. The host resumes the session
+    /// it still holds. A redial that can't reach the host asks the budget again, and a spent
+    /// budget says the connection is lost.
     private func redialAfterLoss(_ plan: Redial) {
-        guard let wait = PunktfunkConnection.SessionEndReason.lost.redialDelay(attempt: plan.attempt)
-        else {
+        guard let wait = plan.budget.next() else {
             redial = nil
             errorMessage = L10n.appleEndedLost(host: plan.host.displayName)
             return
         }
-        var next = plan
-        next.attempt += 1
-        redial = next
-        sessionLog.info("connection lost — redial \(next.attempt) after \(wait, privacy: .public)")
+        redial = plan
+        let seq = connectSeq
+        sessionLog.info("connection lost — dialing again after \(wait, privacy: .public)")
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: wait)
-            guard let self, self.redial?.attempt == next.attempt, self.phase == .idle else { return }
+            guard let self, self.connectSeq == seq, self.redial != nil, self.phase == .idle
+            else { return }
             self.connect(
-                to: next.host.redialed(
-                    current: self.currentRecord?(next.host.id), pin: next.host.pinnedSHA256),
-                effective: next.effective, gamepad: next.gamepad,
-                overrides: next.overrides, launchID: next.launchID, profileID: next.profileID,
-                shelf: next.shelf,
-                onUnreachable: { [weak self] in self?.redialAfterLoss(next) })
+                to: plan.host.redialed(
+                    current: self.currentRecord?(plan.host.id), pin: plan.host.pinnedSHA256),
+                effective: plan.effective, gamepad: plan.gamepad,
+                overrides: plan.overrides, launchID: plan.launchID, profileID: plan.profileID,
+                shelf: plan.shelf, budget: plan.budget,
+                onUnreachable: { [weak self] in self?.redialAfterLoss(plan) })
         }
     }
 
@@ -1083,9 +1087,9 @@ final class SessionModel: ObservableObject {
     private var sinceFirstWake: Duration? { lastDial?.wakeSince.map { ContinuousClock.Instant.now - $0 } }
 
     /// Dial `plan` again after `wait`, to the host's record as it is now: the core's answer for
-    /// a woken host that answered before it could stream. The connect overlay stays up for the
-    /// redial, and Cancel ends it. The launch hold still up rides into the redial; one the player
-    /// dismissed stays down.
+    /// a woken host that answered before it could stream, on the same redial budget. The connect
+    /// overlay stays up for the redial, and Cancel ends it. The launch hold still up rides into the
+    /// redial; one the player dismissed stays down.
     private func redialWhileWaking(_ plan: Redial, after wait: Duration) {
         var next = plan
         next.wakeSince = next.wakeSince ?? .now
@@ -1102,7 +1106,7 @@ final class SessionModel: ObservableObject {
                 overrides: next.overrides, launchID: next.launchID, profileID: next.profileID,
                 shelf: next.shelf,
                 allowTofu: next.allowTofu, autoWake: next.autoWake, wakeSince: next.wakeSince,
-                hold: self.launchHold)
+                budget: next.budget, hold: self.launchHold)
         }
     }
 

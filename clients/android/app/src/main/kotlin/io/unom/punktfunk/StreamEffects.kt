@@ -1,6 +1,7 @@
 package io.unom.punktfunk
 
 import android.app.Activity
+import android.content.Context
 import android.widget.Toast
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -23,7 +24,7 @@ import io.unom.punktfunk.kit.GamepadRouter
 import io.unom.punktfunk.kit.NativeBridge
 import io.unom.punktfunk.kit.R
 import io.unom.punktfunk.kit.SessionAccess
-import io.unom.punktfunk.kit.SessionEndReason
+import io.unom.punktfunk.kit.SessionEndClass
 import io.unom.punktfunk.kit.VideoDecoders
 import io.unom.punktfunk.kit.library.LibraryClient
 import io.unom.punktfunk.kit.library.RunningGame
@@ -179,8 +180,8 @@ internal fun rememberStatsLines(
  * the connection idle-times out (core's `DEFAULT_IDLE_TIMEOUT`). The moment the session is dead
  * this drops back to the menu, so the user can wake the host instead of being stranded on a
  * frozen picture. The keep-alive holds a merely quiet connection open, so this fires only on a
- * dead peer. Keyed on [handle], so it stops the moment the screen goes (the handle is freed
- * later, in onDispose).
+ * dead peer. The core's [SessionEndClass] says what the end tells the player ([endedLine]). Keyed
+ * on [handle], so it stops the moment the screen goes (the handle is freed later, in onDispose).
  */
 @Composable
 internal fun SessionWatchEffect(
@@ -190,7 +191,7 @@ internal fun SessionWatchEffect(
     ui: StreamUi,
     peripherals: StreamPeripherals,
     wakeRedial: () -> Boolean,
-    onSessionEnded: (SessionEndReason) -> Unit,
+    onSessionEnded: (SessionEndClass) -> Unit,
 ) {
     val context = LocalContext.current
     LaunchedEffect(handle) {
@@ -207,8 +208,6 @@ internal fun SessionWatchEffect(
         )?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
         while (true) {
             delay(1000)
-            // Access first, ended second: a session about to close on its expiry gets its final
-            // countdown read, which is what lets the ended branch word that close honestly.
             NativeBridge.nativeAccessState(handle)?.let { st ->
                 val grants = st.getOrNull(0) ?: SessionAccess.ALL
                 val seq = st.getOrNull(2) ?: 0
@@ -262,38 +261,34 @@ internal fun SessionWatchEffect(
                 }
             }
             if (NativeBridge.nativeSessionEnded(handle)) {
-                // WHY it ended decides what the user is told: only a connection that actually
-                // died says the host may be asleep. A quit game or a deliberate host end is not
-                // a failure, and must not read like one.
-                val reason = SessionEndReason.fromNative(NativeBridge.nativeEndReason(handle))
+                val end = SessionEndClass.fromNative(NativeBridge.nativeEndClass(handle))
                 // A woken host that refused before streaming is dialed again; that dial says why.
-                if (reason == SessionEndReason.HOST_ERROR && wakeRedial()) return@LaunchedEffect
-                when {
-                    // Dying inside the countdown's final stretch IS the typed expiry close,
-                    // recognized off the countdown because the end-reason byte has no expiry code.
-                    ui.accessRemaining in 1..75 ->
-                        Toast.makeText(
-                            context,
-                            context.getString(R.string.android_grant_expired),
-                            Toast.LENGTH_LONG,
-                        ).show()
-                    // The redial says what happens next; this only says why the picture went.
-                    reason == SessionEndReason.LOST ->
-                        Toast.makeText(context, context.getString(R.string.ended_lost_reconnecting), Toast.LENGTH_SHORT).show()
-                    reason == SessionEndReason.HOST_ERROR ->
-                        Toast.makeText(
-                            context,
-                            context.getString(R.string.ended_host_error),
-                            Toast.LENGTH_LONG,
-                        ).show()
-                    // Deliberate endings — the player quit the game, the host was stopped, or we
-                    // closed it. Leaving the stream IS the feedback; a toast would only add noise.
-                    else -> {}
+                if (end == SessionEndClass.REJECTED && wakeRedial()) return@LaunchedEffect
+                // A lost link's redial says what happens next; this only says why the picture went.
+                if (end == SessionEndClass.LOST) {
+                    Toast.makeText(context, context.getString(R.string.ended_lost_reconnecting), Toast.LENGTH_SHORT).show()
+                } else {
+                    endedLine(context, handle, end)?.let { Toast.makeText(context, it, Toast.LENGTH_LONG).show() }
                 }
-                onSessionEnded(reason)
+                onSessionEnded(end)
                 return@LaunchedEffect
             }
         }
+    }
+}
+
+/**
+ * What the player is told when a session ends as [end]; null for a clean end, where leaving the
+ * stream is the feedback. A typed close says the host's own sentence when it sent one, else its
+ * token's message. Ask before [handle] is closed.
+ */
+internal fun endedLine(context: Context, handle: Long, end: SessionEndClass): String? = when (end) {
+    SessionEndClass.UNKNOWN, SessionEndClass.LOCAL,
+    SessionEndClass.GAME_EXITED, SessionEndClass.HOST_ENDED -> null
+    SessionEndClass.HOST_ERROR -> context.getString(R.string.ended_host_error)
+    SessionEndClass.LOST -> context.getString(R.string.ended_lost)
+    SessionEndClass.ACCESS_EXPIRED, SessionEndClass.REJECTED -> NativeBridge.nativeEndRejectSaid(handle).ifBlank {
+        context.getString(ConnectErrors.connectMessage(NativeBridge.nativeEndReject(handle), requestAccess = false))
     }
 }
 
@@ -358,7 +353,7 @@ internal fun KeepAliveEffects(
     keepAliveSpan: Long?,
     decoded: IntArray?,
     endAway: (deliberate: Boolean) -> Unit,
-    onSessionEnded: (SessionEndReason) -> Unit,
+    onSessionEnded: (SessionEndClass) -> Unit,
 ) {
     val handle = session.handle
     val context = LocalContext.current
@@ -412,7 +407,7 @@ internal fun KeepAliveEffects(
                 Lifecycle.Event.ON_STOP -> when {
                     (context as? Activity)?.isChangingConfigurations == true -> {}
                     keepAlive -> away = true
-                    else -> onSessionEnded(SessionEndReason.LOCAL)
+                    else -> onSessionEnded(SessionEndClass.LOCAL)
                 }
                 Lifecycle.Event.ON_START -> away = false
                 else -> {}

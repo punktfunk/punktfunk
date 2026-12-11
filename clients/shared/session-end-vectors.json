@@ -1,0 +1,128 @@
+{
+  "$comment": "How a session's end is classed, and when a lost session is dialed again. punktfunk_core::client::end_class and Redial (crates/core/punktfunk-core/src/client/session_end.rs) own both rules, and the core replays every case. classes is the byte each class has in the C ABI and the JNI; the Apple and Android tests check their enums against it. A class case gives the coarse end reason and the typed close, a RejectReason token or null; expect is the class. A redial case runs its steps on one new budget: lost asks for the next wait (a lost link, or a redial that did not connect) and want_ms is that wait, null once the budget is spent; streamed says a redial connected. at_ms is the step's time from the case's start. A case marked abi does not depend on the clock: the Apple client replays it through the C exports.",
+  "version": 1,
+  "classes": {
+    "unknown": 0,
+    "local": 1,
+    "game-exited": 2,
+    "host-ended": 3,
+    "host-error": 4,
+    "lost": 5,
+    "access-expired": 6,
+    "rejected": 7
+  },
+  "class_cases": [
+    { "name": "no-verdict-is-unknown", "reason": "none", "reject": null, "expect": "unknown" },
+    { "name": "this-client-closed-it", "reason": "local", "reject": null, "expect": "local" },
+    { "name": "the-game-exited", "reason": "game-exited", "reject": null, "expect": "game-exited" },
+    { "name": "the-host-ended-it", "reason": "host-ended", "reject": null, "expect": "host-ended" },
+    { "name": "an-unnamed-host-failure", "reason": "host-error", "reject": null, "expect": "host-error" },
+    { "name": "a-lost-link", "reason": "lost", "reject": null, "expect": "lost" },
+    {
+      "name": "an-expired-grant-reads-as-expired-not-as-a-host-fault",
+      "reason": "host-error",
+      "reject": "access-expired",
+      "expect": "access-expired"
+    },
+    {
+      "name": "a-setup-failure-names-itself",
+      "reason": "host-error",
+      "reject": "setup-failed",
+      "expect": "rejected"
+    },
+    {
+      "name": "a-host-going-to-sleep-names-itself",
+      "reason": "host-error",
+      "reject": "host-power",
+      "expect": "rejected"
+    },
+    {
+      "name": "a-typed-close-outranks-a-lost-link",
+      "reason": "lost",
+      "reject": "access-expired",
+      "expect": "access-expired"
+    },
+    {
+      "name": "a-typed-close-is-never-redialed",
+      "reason": "lost",
+      "reject": "profile-locked",
+      "expect": "rejected"
+    }
+  ],
+  "redial_cases": [
+    {
+      "name": "five-losses-wait-0-1-2-4-8-s-then-stop",
+      "abi": true,
+      "steps": [
+        { "at_ms": 0, "ev": "lost", "want_ms": 0 },
+        { "at_ms": 100, "ev": "lost", "want_ms": 1000 },
+        { "at_ms": 1200, "ev": "lost", "want_ms": 2000 },
+        { "at_ms": 3300, "ev": "lost", "want_ms": 4000 },
+        { "at_ms": 7400, "ev": "lost", "want_ms": 8000 },
+        { "at_ms": 15500, "ev": "lost", "want_ms": null },
+        { "at_ms": 16000, "ev": "lost", "want_ms": null }
+      ]
+    },
+    {
+      "name": "a-redial-that-streams-under-a-minute-keeps-counting",
+      "abi": true,
+      "steps": [
+        { "at_ms": 0, "ev": "lost", "want_ms": 0 },
+        { "at_ms": 500, "ev": "streamed" },
+        { "at_ms": 30500, "ev": "lost", "want_ms": 1000 },
+        { "at_ms": 32000, "ev": "streamed" },
+        { "at_ms": 50000, "ev": "lost", "want_ms": 2000 }
+      ]
+    },
+    {
+      "name": "time-without-a-stream-never-refills",
+      "abi": true,
+      "steps": [
+        { "at_ms": 0, "ev": "lost", "want_ms": 0 },
+        { "at_ms": 1000, "ev": "lost", "want_ms": 1000 },
+        { "at_ms": 2000, "ev": "lost", "want_ms": 2000 },
+        { "at_ms": 4000, "ev": "lost", "want_ms": 4000 },
+        { "at_ms": 8000, "ev": "lost", "want_ms": 8000 },
+        { "at_ms": 200000, "ev": "lost", "want_ms": null }
+      ]
+    },
+    {
+      "name": "a-minute-of-streaming-refills-the-budget",
+      "steps": [
+        { "at_ms": 0, "ev": "lost", "want_ms": 0 },
+        { "at_ms": 100, "ev": "lost", "want_ms": 1000 },
+        { "at_ms": 1500, "ev": "streamed" },
+        { "at_ms": 61500, "ev": "lost", "want_ms": 0 },
+        { "at_ms": 61600, "ev": "lost", "want_ms": 1000 }
+      ]
+    },
+    {
+      "name": "a-stream-just-short-of-a-minute-does-not-refill",
+      "steps": [
+        { "at_ms": 0, "ev": "lost", "want_ms": 0 },
+        { "at_ms": 100, "ev": "streamed" },
+        { "at_ms": 60099, "ev": "lost", "want_ms": 1000 }
+      ]
+    },
+    {
+      "name": "four-losses-then-a-minute-of-streaming-start-over",
+      "steps": [
+        { "at_ms": 0, "ev": "lost", "want_ms": 0 },
+        { "at_ms": 1, "ev": "lost", "want_ms": 1000 },
+        { "at_ms": 2, "ev": "lost", "want_ms": 2000 },
+        { "at_ms": 3, "ev": "lost", "want_ms": 4000 },
+        { "at_ms": 4, "ev": "streamed" },
+        { "at_ms": 70000, "ev": "lost", "want_ms": 0 }
+      ]
+    },
+    {
+      "name": "the-minute-counts-from-the-first-streamed",
+      "steps": [
+        { "at_ms": 0, "ev": "lost", "want_ms": 0 },
+        { "at_ms": 1000, "ev": "streamed" },
+        { "at_ms": 50000, "ev": "streamed" },
+        { "at_ms": 61000, "ev": "lost", "want_ms": 0 }
+      ]
+    }
+  ]
+}

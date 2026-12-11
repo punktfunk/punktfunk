@@ -103,3 +103,15 @@ that did so is present until it leaves or a time limit passes.
 session up. A **cycle** is one keeper and its session.
 
 **Display gate** (Windows): the check, once per seat start, that the seat's session can stream.
+
+## Sessions
+
+**Typed close**: the reason a host names when it closes or refuses a session, such as an expired
+grant or a locked profile, with an optional sentence of its own.
+
+**End class**: what a session's end means to the player. The core reads it from the end reason
+and the typed close together. A client words its end message from it, and redials only a lost link.
+
+**Redial budget**: the waits before a client dials a lost session's host again: 0, 1, 2, 4 and
+8 s, then the connection is lost. A redial that connects carries it on, and a minute of streaming
+fills it again.

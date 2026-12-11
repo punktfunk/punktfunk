@@ -1,19 +1,19 @@
 //! Why a stream is dialled again without the player. The pump ends a stream with one terminal
-//! [`SessionEvent`]; three dial the same host again: a lost link on the shared redial schedule,
+//! [`SessionEvent`]; three dial the same host again: a lost link on the stream's [`Redial`],
 //! a woken host that isn't ready yet inside its settle window, and a codec out of decode rungs
 //! with that codec excluded. [`restart_for`] decides from the event and [`RestartFacts`];
 //! `Shell::restart` in `stream.rs` performs it. `None` ends the stream as the event says.
 //! The table test pins every branch.
 
 use super::session::WAKE_SETTLE;
-use super::{PunktfunkEndReason, SessionEvent, StreamState};
+use super::{Redial, SessionEvent, StreamState};
 use std::time::{Duration, Instant};
 
 /// How the stream's host is dialled again.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Dial {
-    /// After `wait`; `attempt` counts the redial schedule from 1.
-    Redial { wait: Duration, attempt: u32 },
+    /// After `wait`, carrying the budget that gave it on to the next stream.
+    Redial { wait: Duration, redial: Redial },
     /// Dialled again while the host refuses, until `settle_until`.
     Wake { settle_until: Instant },
     /// Advertising none of the codecs in `exclude`.
@@ -44,8 +44,8 @@ pub(crate) struct Restart<'a> {
 
 /// What the stream knows when a terminal event lands.
 pub(crate) struct RestartFacts {
-    /// Redials of a lost session this stream already is.
-    pub redials: u32,
+    /// The stream's redial budget, as it stands before this event.
+    pub redial: Redial,
     /// The player cancelled the dial from the console.
     pub canceled: bool,
     /// The params' settle window, set once a wake re-dial opened it.
@@ -58,7 +58,7 @@ pub(crate) struct RestartFacts {
 impl RestartFacts {
     pub(super) fn of(st: &StreamState) -> RestartFacts {
         RestartFacts {
-            redials: st.redials,
+            redial: st.redial.clone(),
             canceled: st.canceled,
             settle_until: st.params.settle_until,
             exclude_codecs: st.params.exclude_codecs,
@@ -79,15 +79,13 @@ pub(crate) fn restart_for<'a>(ev: &'a SessionEvent, f: &RestartFacts) -> Option<
             ..
         } if !f.canceled => {
             let lost = matches!(ev, SessionEvent::Lost(_));
-            if !lost && f.redials == 0 {
+            if !lost && f.redial.asked() == 0 {
                 return None;
             }
-            let wait = PunktfunkEndReason::Lost.redial_delay(f.redials)?;
+            let mut redial = f.redial.clone();
+            let wait = redial.next(f.now)?;
             Some(Restart {
-                dial: Dial::Redial {
-                    wait,
-                    attempt: f.redials + 1,
-                },
+                dial: Dial::Redial { wait, redial },
                 release: lost,
                 connector_mode: true,
                 phase: pf_l10n::client::notice_reconnecting(),
@@ -140,8 +138,16 @@ mod tests {
     fn each_terminal_event_restarts_as_the_shell_does() {
         let now = Instant::now();
         let s = Duration::from_secs;
-        let at = |redials| RestartFacts {
-            redials,
+        // A budget that already handed out `asked` waits.
+        let budget = |asked| {
+            let mut r = Redial::default();
+            for _ in 0..asked {
+                r.next(now);
+            }
+            r
+        };
+        let at = |asked| RestartFacts {
+            redial: budget(asked),
             canceled: false,
             settle_until: None,
             exclude_codecs: 0,
@@ -151,11 +157,11 @@ mod tests {
             canceled: true,
             ..at(redials)
         };
-        let redial = |wait, attempt, release| {
+        let redial = |wait, asked, release| {
             Some(Restart {
                 dial: Dial::Redial {
                     wait: s(wait),
-                    attempt,
+                    redial: budget(asked),
                 },
                 release,
                 connector_mode: true,
@@ -286,7 +292,7 @@ mod tests {
         let four = Duration::from_secs(4);
         let redial = Dial::Redial {
             wait: four,
-            attempt: 4,
+            redial: Redial::default(),
         };
         assert_eq!(redial.wait(), four);
         let wake = Dial::Wake {

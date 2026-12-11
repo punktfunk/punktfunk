@@ -48,6 +48,8 @@ pub mod sc1_ble;
 /// cbindgen:ignore
 pub mod sc2;
 mod screens;
+mod session_end;
+pub use self::session_end::{end_class, PunktfunkEndClass, Redial};
 use crate::rumble;
 /// cbindgen:ignore
 mod touch_surface;
@@ -216,19 +218,6 @@ impl PunktfunkEndReason {
     /// evidence of it.
     pub fn is_normal(self) -> bool {
         !matches!(self, Self::HostError | Self::Lost)
-    }
-
-    /// How long to wait before redial `attempt` (0-based) of a session that ended this way;
-    /// `None` once the schedule is spent, and for every ending but [`Self::Lost`]: a host
-    /// that closed the session meant it. Every shell redials on this one schedule.
-    pub fn redial_delay(self, attempt: u32) -> Option<Duration> {
-        const SCHEDULE_S: [u64; 5] = [0, 1, 2, 4, 8];
-        if self != Self::Lost {
-            return None;
-        }
-        SCHEDULE_S
-            .get(attempt as usize)
-            .map(|&s| Duration::from_secs(s))
     }
 }
 
@@ -1354,6 +1343,12 @@ impl NativeClient {
         crate::reject::RejectReason::from_close_code(
             self.shared.end_reject_code.load(Ordering::SeqCst),
         )
+    }
+
+    /// [`end_class`] of this session: its end reason and typed close, read together. Ask once
+    /// [`is_session_ended`](Self::is_session_ended).
+    pub fn end_class(&self) -> PunktfunkEndClass {
+        end_class(self.end_reason(), self.end_reject())
     }
 
     /// What the host said about that close, in its own words — already stripped of
@@ -2626,31 +2621,6 @@ mod probe_tests {
         drop(gone);
         let miss = NativeClient::probe_identity("127.0.0.1", port, Duration::from_millis(300));
         assert_eq!(miss, None);
-    }
-}
-
-#[cfg(test)]
-mod redial_tests {
-    use super::PunktfunkEndReason;
-
-    /// Only a lost connection redials, five times, with the waits growing.
-    #[test]
-    fn only_a_lost_session_redials() {
-        let lost = PunktfunkEndReason::Lost;
-        let waits: Vec<u64> = (0..)
-            .map_while(|a| lost.redial_delay(a))
-            .map(|d| d.as_secs())
-            .collect();
-        assert_eq!(waits, [0, 1, 2, 4, 8]);
-        for other in [
-            PunktfunkEndReason::None,
-            PunktfunkEndReason::Local,
-            PunktfunkEndReason::GameExited,
-            PunktfunkEndReason::HostEnded,
-            PunktfunkEndReason::HostError,
-        ] {
-            assert_eq!(other.redial_delay(0), None);
-        }
     }
 }
 

@@ -17,7 +17,7 @@ import io.unom.punktfunk.kit.NativeBridge
 import io.unom.punktfunk.kit.PadSensors
 import io.unom.punktfunk.kit.Sc2Capture
 import io.unom.punktfunk.kit.SessionAccess
-import io.unom.punktfunk.kit.SessionEndReason
+import io.unom.punktfunk.kit.SessionEndClass
 import io.unom.punktfunk.kit.Shortcuts
 import io.unom.punktfunk.models.ActiveSession
 import io.unom.punktfunk.kit.deviceBodyVibrator
@@ -43,7 +43,7 @@ internal class StreamPeripherals(
     private val videoView: () -> SurfaceView?,
     private val containerSize: () -> IntSize,
     private val video: () -> VideoFrame,
-    private val onSessionEnded: (SessionEndReason) -> Unit,
+    private val onSessionEnded: (SessionEndClass) -> Unit,
 ) {
     private val handle = session.handle
     private val settings = session.settings
@@ -85,7 +85,7 @@ internal class StreamPeripherals(
         ui.padPresent = Gamepad.pads().isNotEmpty()
         // End stream from a pad (by default the exit chord held 1 s) is a deliberate quit: signal
         // it so the host skips the keep-alive linger, unlike a host-ended / backgrounded drop.
-        activity?.requestStreamExit = { NativeBridge.nativeDisconnectQuit(handle); onSessionEnded(SessionEndReason.LOCAL) }
+        activity?.requestStreamExit = { NativeBridge.nativeDisconnectQuit(handle); onSessionEnded(SessionEndClass.LOCAL) }
         router.onExitChord = { activity?.requestStreamExit?.invoke() }
         // "Keep holding to leave…" while an End stream hold counts down. Runs on the main thread.
         router.onExitArmed = { armed -> ui.exitArming = armed }
