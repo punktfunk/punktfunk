@@ -22,6 +22,7 @@ members = [
     "crates/client/pf-client-video",
     "crates/client/pf-presenter",
     "crates/client/pf-console-ui",
+    "crates/client/pf-console-app",
     "crates/host/punktfunk-host",
     # The capability-carrying PyroWave encode worker. A SEPARATE binary by design — never a
     # hardlink of, or a subcommand of, punktfunk-host (design/gpu-priority-capability-worker.md).

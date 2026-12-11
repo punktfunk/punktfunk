@@ -1,0 +1,10 @@
+//! The program the console clients share: the Switch, PS5 and webOS apps, each in its own repo.
+//!
+//! Below the run loop sit the model (`core`), the logger, the services, the session's stage and
+//! pump, and the console service that answers `pf-console-ui`. All three clients use that half.
+//! Above it sit the run loop, the media assembly and the `Platform` value; the Switch and PS5 run
+//! the crate's, and webOS keeps its own run loop and media assembly over the lower half.
+//!
+//! A module keeps the path it has in the clients, so a client replaces its file with a re-export.
+//! The crate names no console SDK and holds no `unsafe`; a client's own crates do both.
+#![forbid(unsafe_code)]
