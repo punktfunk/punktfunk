@@ -3814,6 +3814,7 @@ version = "0.49.0"
 dependencies = [
  "anyhow",
  "image",
+ "miniz_oxide 0.8.9",
  "pf-client-core",
  "pf-console-ui",
  "pf-l10n",

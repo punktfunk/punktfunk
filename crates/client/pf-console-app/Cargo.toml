@@ -25,6 +25,8 @@ ureq = { workspace = true }
 rustls = { workspace = true }
 # Covers are cached as small JPEGs; a host sends JPEG or PNG.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# A client ships its third-party notices deflated; the Licences screen inflates them.
+miniz_oxide = "0.8"
 
 [dev-dependencies]
 # `en-XA`, the pseudo-language the tests word in to find text that does not come from pf-l10n.
