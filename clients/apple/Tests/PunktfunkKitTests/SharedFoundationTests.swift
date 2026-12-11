@@ -177,6 +177,24 @@ final class SharedFoundationTests: XCTestCase {
         let cases: [Case]
         /// Cases for `pq`, the host's ML-DSA-87 certificate fingerprint beside `fp`.
         let rollover: [Case]
+        // swiftlint:disable:next identifier_name
+        let for_host: [ForHost]
+
+        /// The link an emitter writes for a saved host and a library id.
+        struct ForHost: Decodable {
+            struct Host: Decodable {
+                let id: UUID
+                let addr: String
+                let port: UInt16
+                let fp: String?
+            }
+
+            let name: String
+            let host: Host
+            let launch: String?
+            let preset: String?
+            let emit: String
+        }
     }
 
     /// `clients/shared/deeplink-vectors.json`, read from the source tree rather than copied into
@@ -204,6 +222,23 @@ final class SharedFoundationTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(file.rollover.count, 7, "the rollover cases are the contract")
 
         for testCase in file.cases + file.rollover { try assertVector(testCase) }
+    }
+
+    func testDeepLinkForHostVectors() throws {
+        let file = try JSONDecoder().decode(VectorFile.self, from: Data(contentsOf: Self.vectorFileURL))
+        XCTAssertFalse(file.for_host.isEmpty)
+        for row in file.for_host {
+            var host = StoredHost(
+                id: row.host.id, name: "", address: row.host.addr, port: row.host.port)
+            host.pinnedSHA256 = row.host.fp.map { hex in
+                Data(stride(from: 0, to: hex.count, by: 2).map { i in
+                    let at = hex.index(hex.startIndex, offsetBy: i)
+                    return UInt8(hex[at..<hex.index(at, offsetBy: 2)], radix: 16)!
+                })
+            }
+            let link = DeepLink.forHost(host, launch: row.launch, preset: row.preset)
+            XCTAssertEqual(link.urlString, row.emit, row.name)
+        }
     }
 
     private func assertVector(_ testCase: VectorFile.Case) throws {

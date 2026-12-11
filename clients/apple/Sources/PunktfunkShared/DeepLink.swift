@@ -210,10 +210,14 @@ public struct DeepLink: Equatable, Sendable {
         DeepLink(route: .browse, hostRef: host.uuidString)
     }
 
+    /// The desktop tile's library id (`pf-client-core`'s `DESKTOP_ID`). A store reference never
+    /// starts with a NUL, and the parser refuses one.
+    public static let desktopID = "\u{0}desktop"
+
     /// The self-emitted form for a saved host: id first (address-independent), with the address
     /// and pins alongside so a link whose record is gone still finds the host at that address,
     /// behind a confirmation, or names it in a notice ("Copy link", and any shortcut written from
-    /// a card).
+    /// a card). The desktop tile is no title: its link is the host's.
     public static func forHost(
         _ host: StoredHost, launch: String? = nil, preset: String? = nil
     ) -> DeepLink {
@@ -222,7 +226,7 @@ public struct DeepLink: Equatable, Sendable {
             fp: host.pinnedSHA256.map(Self.hexLower),
             pq: host.pqPin.map { Self.hexLower($0.sha256) },
             host: DeepLinkAddress(host.address, host.port),
-            launch: (launch?.isEmpty ?? true) ? nil : launch,
+            launch: (launch?.isEmpty ?? true) || launch == desktopID ? nil : launch,
             preset: (preset?.isEmpty ?? true) ? nil : preset)
     }
 
