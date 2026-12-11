@@ -69,13 +69,14 @@ fun parseHostRecord(record: String): DiscoveredHost? {
 /**
  * Reduce a raw `os` TXT value to the trusted grammar (pf-client-core's `sanitize_os`, mirrored):
  * lowercase slash-separated tokens of `[a-z0-9._-]`, each ≤ 32 chars, at most 5. mDNS is
- * unauthenticated input; a value that sanitizes to nothing becomes "" (no icon, like an older host).
+ * unauthenticated input; a token of dots alone is dropped, and a value that sanitizes to nothing
+ * becomes "" (no icon, like an older host).
  */
 fun sanitizeOsChain(raw: String): String =
     raw.lowercase()
         .split('/')
         .map { token -> token.filter { it in 'a'..'z' || it in '0'..'9' || it in "._-" }.take(32) }
-        .filter { it.isNotEmpty() }
+        .filter { token -> token.any { it != '.' } }
         .take(5)
         .joinToString("/")
 
