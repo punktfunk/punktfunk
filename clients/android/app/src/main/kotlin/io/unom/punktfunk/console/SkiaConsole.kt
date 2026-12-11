@@ -308,9 +308,7 @@ object SkiaConsole {
             for (dh in list) {
                 val kh = services.store.all().firstOrNull { it.matches(dh) } ?: continue
                 if (services.store.learnName(kh, dh.name)) changed = true
-                if (dh.mac.isNotEmpty() && dh.mac.toSet() != kh.mac.toSet()) {
-                    services.store.learnMac(kh, dh.mac); changed = true
-                }
+                if (services.store.learnMac(kh, dh.mac)) changed = true
                 dh.mgmtPort?.let { if (it != kh.mgmtPort) { services.store.learnMgmtPort(kh, it); changed = true } }
                 if (dh.os.isNotEmpty() && dh.os != kh.os) { services.store.learnOs(kh, dh.os); changed = true }
             }

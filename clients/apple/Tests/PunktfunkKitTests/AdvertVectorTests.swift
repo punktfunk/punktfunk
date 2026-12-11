@@ -29,6 +29,18 @@ final class AdvertVectorTests: XCTestCase {
         for c in cases { try assertAgrees(c) }
     }
 
+    /// `wake_mac`: the wake MACs a saved host keeps after an advert.
+    func testEveryWakeMacRowAgrees() throws {
+        let rows = try XCTUnwrap(try vectors()["wake_mac"] as? [[String: Any]])
+        XCTAssertFalse(rows.isEmpty)
+        for row in rows {
+            var host = StoredHost(name: "Desk", address: "10.0.0.2")
+            host.macAddresses = try XCTUnwrap(row["saved"] as? [String])
+            _ = host.learnMacs(try XCTUnwrap(row["advert"] as? [String]))
+            XCTAssertEqual(host.wakeMacs, try XCTUnwrap(row["expect"] as? [String]), row["name"] as? String ?? "?")
+        }
+    }
+
     /// One case: whether its advert is its saved host, by `DiscoveredHost.matches`. A side with
     /// no `pq` key, or an empty one, has no ML-DSA-87 pin.
     private func assertAgrees(_ c: [String: Any]) throws {

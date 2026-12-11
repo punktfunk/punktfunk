@@ -192,6 +192,15 @@ public struct StoredHost: Identifiable, Codable, Hashable, Sendable {
     /// Wake-capable, in a form the wake helper accepts (empty when none learned yet).
     public var wakeMacs: [String] { macAddresses ?? [] }
 
+    /// Take an advert's wake MACs when none are saved. `true` if anything changed. An advert never
+    /// replaces a saved MAC: the fingerprint it matched on is broadcast in clear, and a sleeping
+    /// host sends no advert to correct a wrong one. Mirrors the Rust `apply_advert`.
+    public mutating func learnMacs(_ advertised: [String]) -> Bool {
+        guard !advertised.isEmpty, wakeMacs.isEmpty else { return false }
+        macAddresses = advertised
+        return true
+    }
+
     /// Take `advertised` as the host's own name. `name` moves with it only while it is still the
     /// name the host last advertised, so a name the player typed stays. `true` if anything
     /// changed. Mirrors the Rust `KnownHost::follow_advert_name`.

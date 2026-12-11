@@ -430,18 +430,20 @@ class KnownHostStore(context: Context) {
     }
 
     /**
-     * Learn/refresh [host]'s Wake-on-LAN MAC(s) from its live advert (called while online).
-     * No-op when the record is gone, the list is empty, or it's unchanged — so it doesn't churn
-     * prefs on every discovery tick.
+     * Learn [host]'s Wake-on-LAN MAC(s) from its live advert, once; true if it saved them. No-op
+     * when the record is gone, the list is empty, or a MAC is saved: the fingerprint an advert matched on is broadcast in
+     * clear, and a sleeping host sends no advert to correct a wrong MAC. As `apply_advert` in
+     * `pf-client-core`.
      *
      * Keyed by the record the caller matched, re-read by its id: an address names more than one
      * record once a dual-boot box has both its OS installs saved.
      */
-    fun learnMac(host: KnownHost, mac: List<String>) {
-        if (mac.isEmpty()) return
-        val h = byId(host.id) ?: return
-        if (h.mac == mac) return
+    fun learnMac(host: KnownHost, mac: List<String>): Boolean {
+        if (mac.isEmpty()) return false
+        val h = byId(host.id) ?: return false
+        if (h.mac.isNotEmpty()) return false
         save(h.copy(mac = mac))
+        return true
     }
 
     /**
