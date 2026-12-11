@@ -43,6 +43,7 @@ export async function confirmPassword(
 		throw createError({
 			statusCode: 503,
 			statusMessage: "auth not configured",
+			data: { code: "auth_not_configured" },
 		});
 	}
 	const ip = peerAddress(event);

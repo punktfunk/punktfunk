@@ -2002,5 +2002,9 @@
 	"person_emulators_description_own": "Emulators your games run in, from copies you already have.",
 	"person_store_subtitle": "Install and remove the plugins that run on your desktop.",
 	"person_store_install_external_note": "unom hasn't reviewed this plugin. It's checked for tampering, but it runs on your desktop, as you.",
-	"person_store_update_all_external_note": "Some of these come from catalogs unom hasn't reviewed ({sources}). They run on your desktop, as you."
+	"person_store_update_all_external_note": "Some of these come from catalogs unom hasn't reviewed ({sources}). They run on your desktop, as you.",
+	"refusal_host_unreachable": "Couldn't reach the host. Check that it's running.",
+	"refusal_host_token_missing": "The console has no management token for the host. Set PUNKTFUNK_MGMT_TOKEN and restart the console.",
+	"refusal_host_token_rejected": "The host didn't accept the console's management token. Check PUNKTFUNK_MGMT_TOKEN.",
+	"refusal_auth_not_configured": "No console password is set"
 }

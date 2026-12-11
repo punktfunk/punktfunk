@@ -119,6 +119,7 @@ export function mgmtBearer(): string {
 			statusCode: 503,
 			statusMessage:
 				"management token not configured (PUNKTFUNK_MGMT_TOKEN / ~/.config/punktfunk/mgmt-token)",
+			data: { code: "host_token_missing" },
 		});
 	}
 	return `Bearer ${token}`;
@@ -132,6 +133,7 @@ export function assertHostTokenAccepted(res: { status: number }): void {
 			statusCode: 502,
 			statusMessage:
 				"management API rejected the host token (check PUNKTFUNK_MGMT_TOKEN)",
+			data: { code: "host_token_rejected" },
 		});
 	}
 }

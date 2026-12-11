@@ -1837,5 +1837,9 @@
 	"person_emulators_description_own": "Emulatori con cui vengono eseguiti i tuoi giochi, usando copie che hai già.",
 	"person_store_subtitle": "Installa e rimuovi i plugin che vengono eseguiti sul tuo desktop.",
 	"person_store_install_external_note": "unom non ha verificato questo plugin. Si controlla che non sia stato manomesso, ma viene eseguito sul tuo desktop, come te.",
-	"person_store_update_all_external_note": "Alcuni provengono da cataloghi che unom non ha verificato ({sources}). Vengono eseguiti sul tuo desktop, come te."
+	"person_store_update_all_external_note": "Alcuni provengono da cataloghi che unom non ha verificato ({sources}). Vengono eseguiti sul tuo desktop, come te.",
+	"refusal_host_unreachable": "Impossibile raggiungere l’host. Controlla che sia in esecuzione.",
+	"refusal_host_token_missing": "La console non ha un token di gestione per l’host. Imposta PUNKTFUNK_MGMT_TOKEN e riavvia la console.",
+	"refusal_host_token_rejected": "L’host non ha accettato il token di gestione della console. Controlla PUNKTFUNK_MGMT_TOKEN.",
+	"refusal_auth_not_configured": "Non è impostata alcuna password per la console"
 }

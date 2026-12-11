@@ -1611,5 +1611,9 @@
 	"person_emulators_description_own": "The same line when they play on their own account: they can point at a copy they have, but not install one.",
 	"person_store_subtitle": "Under the Plugins heading in a person's own console, on a desktop the computer made for them.",
 	"person_store_install_external_note": "In the dialog that confirms installing a plugin from a catalog unom has not reviewed, in a person's own console. 'unom' stays lowercase.",
-	"person_store_update_all_external_note": "In the dialog that confirms updating several plugins, when some come from catalogs unom has not reviewed. {sources} is a list of catalog names. 'unom' stays lowercase."
+	"person_store_update_all_external_note": "In the dialog that confirms updating several plugins, when some come from catalogs unom has not reviewed. {sources} is a list of catalog names. 'unom' stays lowercase.",
+	"refusal_host_unreachable": "Toast when the console's own server can't connect to the host it manages.",
+	"refusal_host_token_missing": "Toast when the console has no token to call the host with. PUNKTFUNK_MGMT_TOKEN is an environment variable name and stays as written.",
+	"refusal_host_token_rejected": "Toast when the host answers the console's token with 401. PUNKTFUNK_MGMT_TOKEN is an environment variable name and stays as written.",
+	"refusal_auth_not_configured": "Shown in a password dialog when the console has no password to check against, so it refuses every confirmation."
 }

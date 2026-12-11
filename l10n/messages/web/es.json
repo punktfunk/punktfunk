@@ -1849,5 +1849,9 @@
 	"person_emulators_description_own": "Emuladores en los que se ejecutan tus juegos, a partir de copias que ya tienes.",
 	"person_store_subtitle": "Instala y elimina los plugins que se ejecutan en tu escritorio.",
 	"person_store_install_external_note": "unom no ha revisado este plugin. Se comprueba que no esté manipulado, pero se ejecuta en tu escritorio, como tú.",
-	"person_store_update_all_external_note": "Algunos proceden de catálogos que unom no ha revisado ({sources}). Se ejecutan en tu escritorio, como tú."
+	"person_store_update_all_external_note": "Algunos proceden de catálogos que unom no ha revisado ({sources}). Se ejecutan en tu escritorio, como tú.",
+	"refusal_host_unreachable": "No se pudo conectar con el host. Comprueba que esté en marcha.",
+	"refusal_host_token_missing": "La consola no tiene un token de administración para el host. Asigna PUNKTFUNK_MGMT_TOKEN y reinicia la consola.",
+	"refusal_host_token_rejected": "El host no aceptó el token de administración de la consola. Revisa PUNKTFUNK_MGMT_TOKEN.",
+	"refusal_auth_not_configured": "No hay ninguna contraseña de la consola configurada"
 }

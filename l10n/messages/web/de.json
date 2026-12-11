@@ -1824,5 +1824,9 @@
 	"person_emulators_description_own": "Emulatoren, in denen deine Spiele laufen, aus Kopien, die du schon hast.",
 	"person_store_subtitle": "Installiere und entferne die Plugins, die auf deinem Desktop laufen.",
 	"person_store_install_external_note": "unom hat dieses Plugin nicht geprüft. Es wird auf Manipulationen kontrolliert, läuft aber auf deinem Desktop mit deinen Rechten.",
-	"person_store_update_all_external_note": "Einige stammen aus Katalogen, die unom nicht geprüft hat ({sources}). Sie laufen auf deinem Desktop mit deinen Rechten."
+	"person_store_update_all_external_note": "Einige stammen aus Katalogen, die unom nicht geprüft hat ({sources}). Sie laufen auf deinem Desktop mit deinen Rechten.",
+	"refusal_host_unreachable": "Der Host ist nicht erreichbar. Prüfe, ob er läuft.",
+	"refusal_host_token_missing": "Die Konsole hat kein Verwaltungstoken für den Host. Setze PUNKTFUNK_MGMT_TOKEN und starte die Konsole neu.",
+	"refusal_host_token_rejected": "Der Host hat das Verwaltungstoken der Konsole nicht akzeptiert. Prüfe PUNKTFUNK_MGMT_TOKEN.",
+	"refusal_auth_not_configured": "Für die Konsole ist kein Passwort festgelegt"
 }
