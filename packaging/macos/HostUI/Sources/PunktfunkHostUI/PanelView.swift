@@ -189,7 +189,7 @@ private struct PinBox: View {
             VStack(spacing: 8) {
                 Group {
                     if let device = store.pairBoundTo {
-                        Text(L10n.trayMacPairBoundFor(name: device.name))
+                        Text(L10n.pairingNativeBoundFor(name: device.name))
                     } else {
                         Text(L10n.trayMacPairEnter)
                     }
@@ -236,8 +236,8 @@ private struct PendingRow: View {
     private var remote: Bool { device.source == "wan" }
 
     private var badge: LocalizedStringResource {
-        device.relayed ? L10n.trayMacPendingThroughWeb
-            : device.unfamiliarOrigin ? L10n.trayMacPendingFromNewPage : L10n.trayMacPendingFromInternet
+        device.relayed ? L10n.pairingPendingThroughWebClient
+            : device.unfamiliarOrigin ? L10n.pairingPendingFromNewPage : L10n.pairingPendingFromInternet
     }
 
     var body: some View {
@@ -248,15 +248,15 @@ private struct PendingRow: View {
                 Text(device.name).fontWeight(.medium).lineLimit(1)
                 Spacer(minLength: 4)
                 if remote {
-                    Button(L10n.trayMacPendingArm) { store.pair(for: device) }
+                    Button(L10n.pairingPendingArm) { store.pair(for: device) }
                         .help(Text(L10n.trayMacPendingRemoteHint))
                 } else {
-                    Button(L10n.trayMacPendingApprove) { store.confirm = .approve(id: device.id) }
+                    Button(L10n.pairingPendingApprove) { store.confirm = .approve(id: device.id) }
                 }
                 Button { store.deny(device) } label: { Image(systemName: "xmark") }
                     .buttonStyle(.borderless)
-                    .help(Text(L10n.trayMacPendingDeny))
-                    .accessibilityLabel(Text(L10n.trayMacPendingDeny))
+                    .help(Text(L10n.pairingPendingDeny))
+                    .accessibilityLabel(Text(L10n.pairingPendingDeny))
             }
             .controlSize(.small)
             // The code tells two devices of one name apart; a remote knock can't be approved, so
@@ -286,16 +286,16 @@ private struct PendingRow: View {
     private var approveBox: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 6) {
-                Text(L10n.trayMacPendingCode).font(.caption).foregroundStyle(.secondary)
+                Text(L10n.pairingPendingCode).font(.caption).foregroundStyle(.secondary)
                 Text(Format.deviceCode(device.fingerprint)).font(.title3.monospaced())
-                Text(L10n.trayMacPendingCodeHint).font(.caption).foregroundStyle(.secondary)
+                Text(L10n.pairingPendingCodeHint).font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Button(L10n.trayMacPendingGuest) { store.approve(device, guest: true) }
                         .help(Text(L10n.trayMacPendingGuestHint))
                     Spacer()
                     Button(L10n.commonCancel) { store.confirm = nil }.keyboardShortcut(.cancelAction)
-                    Button(L10n.trayMacPendingApprove) { store.approve(device, guest: false) }
+                    Button(L10n.pairingPendingApprove) { store.approve(device, guest: false) }
                         .keyboardShortcut(.defaultAction)
                         .buttonStyle(.borderedProminent)
                 }

@@ -35,5 +35,16 @@
 	"common_dismiss": "Ausblenden",
 	"common_next": "Weiter",
 	"common_retry": "Erneut versuchen",
-	"common_undo": "Rückgängig"
+	"common_undo": "Rückgängig",
+	"pairing_native_bound_for": "PIN für {name}",
+	"pairing_pending_approve": "Freigeben",
+	"pairing_pending_deny": "Ablehnen",
+	"pairing_pending_from_internet": "Aus dem Internet",
+	"pairing_pending_arm": "Per PIN koppeln",
+	"pairing_pending_through_web_client": "Über den Web-Client",
+	"pairing_pending_from_new_page": "Von einer unbekannten Website",
+	"pairing_pending_code": "Gerätecode",
+	"pairing_pending_code_hint": "Vergleiche ihn mit dem Code auf dem Gerät, falls es einen anzeigt.",
+	"setting_clipboard": "Geteilte Zwischenablage",
+	"setting_tray_autostart": "Tray-Autostart"
 }

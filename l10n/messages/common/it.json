@@ -35,5 +35,16 @@
 	"common_dismiss": "Ignora",
 	"common_next": "Avanti",
 	"common_retry": "Riprova",
-	"common_undo": "Annulla"
+	"common_undo": "Annulla",
+	"pairing_native_bound_for": "PIN per {name}",
+	"pairing_pending_approve": "Approva",
+	"pairing_pending_deny": "Rifiuta",
+	"pairing_pending_from_internet": "Da internet",
+	"pairing_pending_arm": "Associa con PIN",
+	"pairing_pending_through_web_client": "Tramite il client web",
+	"pairing_pending_from_new_page": "Da un sito sconosciuto",
+	"pairing_pending_code": "Codice del dispositivo",
+	"pairing_pending_code_hint": "Confrontalo con il codice sul dispositivo, se ne mostra uno.",
+	"setting_clipboard": "Appunti condivisi",
+	"setting_tray_autostart": "Avvio automatico nell’area di notifica"
 }

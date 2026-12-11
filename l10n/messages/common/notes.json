@@ -23,5 +23,16 @@
 	"common_dismiss": "Button verb: closes a notice for now.",
 	"common_next": "Button verb: goes to the next step.",
 	"common_retry": "Button that tries a failed action again.",
-	"common_undo": "A button on a notice that takes back what was just done."
+	"common_undo": "A button on a notice that takes back what was just done.",
+	"pairing_native_bound_for": "Above a PIN only one waiting device may use, in the web console and the macOS menu bar panel. name: the device's name.",
+	"pairing_pending_approve": "Button that accepts a waiting device, in the web console and the macOS menu bar panel.",
+	"pairing_pending_deny": "Button that turns a waiting device away; icon-only in the web console (aria-label and tooltip).",
+	"pairing_pending_from_internet": "Badge on a waiting device: the request came over the internet, not the local network.",
+	"pairing_pending_arm": "Button on a waiting device where Approve is not offered; shows a PIN made for that device.",
+	"pairing_pending_through_web_client": "Badge on a waiting device: the request came through the Punktfunk web client.",
+	"pairing_pending_from_new_page": "Badge on a waiting device: the request came from a web page this host has not seen before.",
+	"pairing_pending_code": "Label above the code that identifies a waiting device, before approving it.",
+	"pairing_pending_code_hint": "Under the device code, before approving the device.",
+	"setting_clipboard": "Setting label: copy and paste between a device and this host. Web console Streaming tab, setup's rows.",
+	"setting_tray_autostart": "Setting label: start the status icon at sign-in. Web console System tab, the Windows install wizard."
 }

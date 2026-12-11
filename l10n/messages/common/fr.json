@@ -35,5 +35,16 @@
 	"common_dismiss": "Ignorer",
 	"common_next": "Suivant",
 	"common_retry": "Réessayer",
-	"common_undo": "Annuler"
+	"common_undo": "Annuler",
+	"pairing_native_bound_for": "PIN pour {name}",
+	"pairing_pending_approve": "Approuver",
+	"pairing_pending_deny": "Refuser",
+	"pairing_pending_from_internet": "Depuis Internet",
+	"pairing_pending_arm": "Associer avec un PIN",
+	"pairing_pending_through_web_client": "Via le client web",
+	"pairing_pending_from_new_page": "Depuis un site inconnu",
+	"pairing_pending_code": "Code de l’appareil",
+	"pairing_pending_code_hint": "Comparez-le au code affiché sur l’appareil, s’il en affiche un.",
+	"setting_clipboard": "Presse-papiers partagé",
+	"setting_tray_autostart": "Icône de la zone de notification au démarrage"
 }
