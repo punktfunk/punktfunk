@@ -34,6 +34,13 @@ pub fn text_to_utf16(wire: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Whether a copy is secret. `exclude`: it carries `ExcludeClipboardContentFromMonitorProcessing`.
+/// `history`: the bytes of its `CanIncludeInClipboardHistory`, which is secret unless it holds a
+/// DWORD other than 0. Password managers set either to keep a copy out of clipboard history.
+pub fn concealed(exclude: bool, history: Option<&[u8]>) -> bool {
+    exclude || history.is_some_and(|d| d.get(..4).is_none_or(|v| v == [0; 4]))
+}
+
 // CF_HTML: ASCII `Key:Value\r\n` offsets, then HTML. Offsets are bytes from
 // buffer start and live *inside* the header, so digit width changes the
 // length. Fixed 10-digit zero-pad (Chromium/Firefox/LibreOffice) makes the
@@ -300,6 +307,18 @@ pub fn dib_to_png(dib: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copy_kept_out_of_history_is_concealed() {
+        assert!(concealed(true, None));
+        assert!(concealed(false, Some(&0u32.to_le_bytes())));
+        assert!(
+            concealed(false, Some(&[])),
+            "a history format that can't be read"
+        );
+        assert!(!concealed(false, Some(&1u32.to_le_bytes())));
+        assert!(!concealed(false, None));
+    }
 
     #[test]
     fn text_round_trips_and_handles_terminator() {
