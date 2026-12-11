@@ -28,6 +28,8 @@ pub struct Rules {
     apple: Vec<String>,
     /// `read_elsewhere`: a key, or a prefix ending in `_`, and the repository that reads it.
     elsewhere: Vec<(String, String)>,
+    /// `twins`: keys that may say what another key says, each with its reason.
+    twins: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -114,6 +116,15 @@ impl Rules {
                 })
                 .ok_or("read_elsewhere maps a key, or a prefix ending in _, to a repository")?,
         };
+        let twins = match v.get("twins") {
+            None => Vec::new(),
+            Some(o) => o
+                .as_obj()
+                .ok_or("twins maps a key to its reason")?
+                .iter()
+                .map(|(k, _)| k.clone())
+                .collect(),
+        };
         Ok(Rules {
             roles,
             label,
@@ -124,6 +135,7 @@ impl Rules {
             debt,
             apple,
             elsewhere,
+            twins,
         })
     }
 
@@ -410,6 +422,61 @@ fn stale_elsewhere(rules: &Rules, parts: &[Part]) -> Vec<String> {
         .collect()
 }
 
+/// A sentence of four words or more is written once: a second key with its text reads the
+/// first. Text equal to a `common` message lives only in `common`. `twins` lists the keys
+/// allowed to repeat one.
+fn duplicate_texts(rules: &Rules, parts: &[Part]) -> Vec<String> {
+    let mut by_text: BTreeMap<Vec<String>, Vec<(&Part, &catalog::Entry)>> = BTreeMap::new();
+    for part in parts {
+        for e in &part.source.entries {
+            by_text.entry(e.msg.texts()).or_default().push((part, e));
+        }
+    }
+    let mut out = Vec::new();
+    for (texts, keys) in by_text.iter().filter(|(_, k)| k.len() > 1) {
+        let shared = keys.iter().find(|(p, _)| p.name == "common");
+        let long = texts.iter().map(|t| t.split_whitespace().count()).max() >= Some(4);
+        let mut first = None;
+        for (part, e) in keys {
+            if part.name == "common" || rules.twins.contains(&e.key) {
+                continue;
+            }
+            let other = match (shared, first) {
+                (Some((_, c)), _) => &c.key,
+                (None, Some(f)) if long => f,
+                _ => {
+                    first = Some(&e.key);
+                    continue;
+                }
+            };
+            out.push(format!(
+                "{}: {}: says what {other} says; read that one, or list it in rules.json twins with why",
+                part.source.path, e.key
+            ));
+        }
+    }
+    out
+}
+
+/// `twins` entries that name no key, or a key whose text no other key has.
+fn stale_twins(rules: &Rules, parts: &[Part]) -> Vec<String> {
+    let entries: Vec<&catalog::Entry> = parts.iter().flat_map(|p| &p.source.entries).collect();
+    rules
+        .twins
+        .iter()
+        .filter_map(|k| {
+            let Some(e) = entries.iter().find(|e| e.key == *k) else {
+                return Some(format!("rules.json: twins: {k}: no part has this key"));
+            };
+            let texts = e.msg.texts();
+            let shared = entries
+                .iter()
+                .any(|o| o.key != *k && o.msg.texts() == texts);
+            (!shared).then(|| format!("rules.json: twins: {k}: no other key says this; drop it"))
+        })
+        .collect()
+}
+
 fn glossary(root: &Path) -> Vec<String> {
     let v = match std::fs::read_to_string(root.join("glossary.json")) {
         Ok(text) => json::parse(&text),
@@ -645,6 +712,8 @@ pub fn run(root: &Path) -> Report {
     if let Some(rules) = &rules {
         problems.extend(stale_debt(rules, &cat.parts));
         problems.extend(stale_elsewhere(rules, &cat.parts));
+        problems.extend(duplicate_texts(rules, &cat.parts));
+        problems.extend(stale_twins(rules, &cat.parts));
     }
     for part in &cat.parts {
         for tr in &part.translations {
@@ -852,6 +921,44 @@ mod tests {
         assert!(unused_in(&host, &seen, &[]).is_empty());
         let generated = [part("apple", &[("apple_usage_microphone", "1")], &[])];
         assert!(unused_in(&generated, &seen, &[]).is_empty());
+    }
+
+    #[test]
+    fn a_sentence_is_written_once() {
+        let parts = [
+            part("common", &[("common_off", "Off")], &[]),
+            part(
+                "a",
+                &[
+                    ("a_off", "Off"),
+                    ("a_one", "Pick a host to start."),
+                    ("a_two", "Pick a host to start."),
+                    ("a_short", "Not now"),
+                    ("a_brief", "Not now"),
+                ],
+                &[],
+            ),
+        ];
+        let mut r = rules();
+        r.twins.clear();
+        let said = |k: &str, o: &str| {
+            format!("messages/a/en.json: {k}: says what {o} says; read that one, or list it in rules.json twins with why")
+        };
+        assert_eq!(
+            duplicate_texts(&r, &parts),
+            [said("a_off", "common_off"), said("a_two", "a_one")]
+        );
+        r.twins = vec![
+            "a_off".into(),
+            "a_two".into(),
+            "a_gone".into(),
+            "a_short".into(),
+        ];
+        assert!(duplicate_texts(&r, &parts).is_empty());
+        assert_eq!(
+            stale_twins(&r, &parts),
+            ["rules.json: twins: a_gone: no part has this key"]
+        );
     }
 
     #[test]
