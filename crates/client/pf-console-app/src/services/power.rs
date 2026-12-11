@@ -5,23 +5,13 @@
 //! Empty body, no parameters — the id selects a fixed host-side behaviour. On `202` the host
 //! ends every live session with a typed close, waits about a second so the response flushes,
 //! then acts, so there is nothing for this client to wait around for.
+use pf_client_core::host_actions::ActionInfo;
 use serde::Deserialize;
 
 use crate::services::library::{agent_within, base_url, classify, get_json, LibraryError};
 use crate::services::store::{self, ExitAction};
 
-/// One entry of `GET /api/v1/actions`, trimmed to the two flags this client acts on. Every
-/// other field (title, group, danger) is the host describing a row we don't render.
-#[derive(Debug, Deserialize)]
-struct ActionInfo {
-    id: String,
-    /// Whether this host can run it right now — a VM that cannot suspend lists sleep as
-    /// unavailable rather than offering a dead switch.
-    available: bool,
-    /// Whether THIS pairing may invoke it: the `GRANT_POWER` bit of its live access mask.
-    permitted: bool,
-}
-
+/// `GET /api/v1/actions`, each row as the client core reads it.
 #[derive(Debug, Deserialize)]
 struct ActionList {
     actions: Vec<ActionInfo>,
@@ -63,16 +53,8 @@ pub fn probe_rights(
     identity: &(String, String),
     pin: Option<[u8; 32]>,
 ) -> Result<PowerRights, LibraryError> {
-    let usable = |actions: &[ActionInfo], id: &str| {
-        actions
-            .iter()
-            .any(|a| a.id == id && a.available && a.permitted)
-    };
     match fetch_actions(addr, mgmt_port, identity, pin) {
-        Ok(actions) => Ok(PowerRights {
-            sleep: usable(&actions, "power.sleep"),
-            shutdown: usable(&actions, "power.shutdown"),
-        }),
+        Ok(actions) => Ok(rights(&actions)),
         // 401/403 is the host answering and offering us nothing — an access mask with no Host
         // power grant, which is a real answer. Everything else is passed up for the caller to
         // classify: a 404 (host older than the actions route) is not the same as a refusal,
@@ -83,6 +65,20 @@ pub fn probe_rights(
             tracing::debug!("power rights probe ({addr}:{mgmt_port}): {e}");
             Err(e)
         }
+    }
+}
+
+/// What the host's rows let this pairing do: an action counts when the host can run it now
+/// (`available`) and this pairing holds its grant ([`ActionInfo::offerable`]).
+fn rights(actions: &[ActionInfo]) -> PowerRights {
+    let usable = |id: &str| {
+        actions
+            .iter()
+            .any(|a| a.id == id && a.available && a.offerable())
+    };
+    PowerRights {
+        sleep: usable("power.sleep"),
+        shutdown: usable("power.shutdown"),
     }
 }
 
@@ -178,5 +174,37 @@ impl ExitPlan {
             Ok(()) => tracing::info!("exit action accepted"),
             Err(e) => tracing::warn!("exit action refused: {e}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An action counts only when the host can run it now and this pairing holds its grant; a
+    /// row the host omits counts as neither.
+    #[test]
+    fn an_action_is_usable_when_available_and_granted() {
+        let list: ActionList = serde_json::from_str(
+            r#"{"actions": [
+                {"id": "power.sleep", "title": "Sleep", "available": false, "permitted": true},
+                {"id": "power.shutdown", "title": "Shut down", "available": true, "permitted": true},
+                {"id": "power.reboot", "title": "Restart", "available": true, "permitted": true}
+            ]}"#,
+        )
+        .expect("the host's rows decode");
+        let got = rights(&list.actions);
+        assert_eq!(
+            got,
+            PowerRights {
+                sleep: false,
+                shutdown: true
+            }
+        );
+        let ungranted: ActionList = serde_json::from_str(
+            r#"{"actions": [{"id": "power.shutdown", "available": true, "permitted": false}]}"#,
+        )
+        .expect("the host's rows decode");
+        assert_eq!(rights(&ungranted.actions), PowerRights::default());
     }
 }

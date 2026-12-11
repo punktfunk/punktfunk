@@ -1,17 +1,13 @@
 //! Game-library fetch from the host's management REST API: `GET
 //! https://<host>:<mgmt_port>/api/v1/library`, mTLS-authenticated by this device's
 //! paired identity (no bearer token — the host authorizes by client certificate).
-//! A trimmed port of `pf-client-core::library`: the same wire shape, core's TLS config and
-//! pinning verifier, and core's ureq transport (`punktfunk_core::tls::ureq_agent`).
+//! The page walk, the URL and the default port are `pf_client_core::library`'s; the TLS config,
+//! the pin check and the ureq transport are core's (`punktfunk_core::tls`). What stays here is
+//! the console's own: its error classes, its budgets and its cover fetch.
 use std::sync::Arc;
 
 pub use crate::core::model::GameEntry;
-
-/// The management API's default port — matches the host's `mgmt::DEFAULT_PORT`. A
-/// discovered host may advertise a different one via its mDNS `mgmt` TXT record
-/// (`discovery::DiscoveredHost::mgmt_port`); saved-but-not-advertising hosts (or an
-/// older host with no mgmt TXT at all) fall back here.
-pub const DEFAULT_MGMT_PORT: u16 = 47990;
+pub use pf_client_core::library::{base_url, DEFAULT_MGMT_PORT};
 
 /// Errors surfaced to the UI so it can explain what to do next.
 ///
@@ -77,15 +73,6 @@ fn phrase(line: &str) -> String {
         .map_or_else(String::new, |c| c.to_lowercase().chain(chars).collect())
 }
 
-/// `https://addr:port`, IPv6 literals bracketed.
-pub fn base_url(addr: &str, mgmt_port: u16) -> String {
-    if addr.contains(':') {
-        format!("https://[{addr}]:{mgmt_port}")
-    } else {
-        format!("https://{addr}:{mgmt_port}")
-    }
-}
-
 /// Builds mTLS `ureq::Agent` reusable across requests (avoids repeated TLS handshakes).
 /// Exposed for `console::model` to build once outside its per-game art loop.
 pub fn agent(
@@ -146,74 +133,59 @@ pub fn get_json<T: serde::de::DeserializeOwned>(
 fn read_json<T: serde::de::DeserializeOwned>(
     answer: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
 ) -> Result<T, LibraryError> {
-    let body = answer
+    decode(&read_body(answer)?)
+}
+
+/// One answer's body, with its failure sorted for the UI.
+fn read_body(
+    answer: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+) -> Result<String, LibraryError> {
+    answer
         .map_err(classify)?
         .body_mut()
         .read_to_string()
-        .map_err(|e| LibraryError::BadReply(format!("read body: {e}")))?;
-    serde_json::from_str(&body).map_err(|e| LibraryError::BadReply(format!("bad JSON: {e}")))
+        .map_err(|e| LibraryError::BadReply(format!("read body: {e}")))
 }
 
-/// One answer of `GET /api/v1/library/page`.
-#[derive(serde::Deserialize)]
-struct LibraryPage {
-    items: Vec<GameEntry>,
-    #[serde(default)]
-    next_cursor: Option<String>,
+fn decode<T: serde::de::DeserializeOwned>(body: &str) -> Result<T, LibraryError> {
+    serde_json::from_str(body).map_err(|e| LibraryError::BadReply(format!("bad JSON: {e}")))
 }
 
-/// Titles a request: the host's ceiling for one page.
-const PAGE_LIMIT: u32 = 200;
-
-/// 500 pages of 200 is 100 000 titles. A host whose cursor never runs out stops here.
-const MAX_PAGES: usize = 500;
-
-/// The whole catalog, a page at a time, so no answer grows with the library. `get` takes the
-/// cursor of the page before. Any page failing fails the walk: half a catalog is not one.
-fn walk_pages(
-    mut get: impl FnMut(Option<&str>) -> Result<LibraryPage, LibraryError>,
-) -> Result<Vec<GameEntry>, LibraryError> {
-    let mut games = Vec::new();
-    let mut cursor: Option<String> = None;
-    for _ in 0..MAX_PAGES {
-        let page = get(cursor.as_deref())?;
-        games.extend(page.items);
-        match page.next_cursor {
-            // A cursor that does not move would ask for the same page forever.
-            Some(next) if !next.is_empty() && cursor.as_deref() != Some(next.as_str()) => {
-                cursor = Some(next)
-            }
-            _ => break,
-        }
-    }
-    Ok(games)
-}
-
-/// Fetch the host's library, walked by `GET /api/v1/library/page` on one connection; `budget`
-/// bounds each page. A host older than that route refuses it on this lane, so `GET
-/// /api/v1/library` answers whole instead.
-fn fetch_games(
+/// The host's library on one connection, `budget` bounding each page ([`walk_catalog`]).
+/// Blocking: [`load_games_async`] runs it off the menu thread.
+pub fn fetch_games(
     addr: &str,
     mgmt_port: u16,
     identity: &(String, String),
     pin: Option<[u8; 32]>,
     budget: std::time::Duration,
 ) -> Result<Vec<GameEntry>, LibraryError> {
+    use pf_client_core::library::PAGE_LIMIT;
     let agent = agent_within(identity, pin, budget)?;
     let base = base_url(addr, mgmt_port);
-    let walked = walk_pages(|cursor| {
-        let page = agent
-            .get(format!("{base}/api/v1/library/page"))
-            .query("limit", PAGE_LIMIT.to_string());
-        read_json(match cursor {
-            Some(c) => page.query("cursor", c).call(),
-            None => page.call(),
-        })
-    });
-    match walked {
-        Err(LibraryError::NotPaired | LibraryError::Http(404)) => {
-            read_json(agent.get(format!("{base}/api/v1/library")).call())
-        }
+    walk_catalog(
+        |cursor| {
+            let page = agent
+                .get(format!("{base}/api/v1/library/page"))
+                .query("limit", PAGE_LIMIT.to_string());
+            read_body(match cursor {
+                Some(c) => page.query("cursor", c).call(),
+                None => page.call(),
+            })
+        },
+        || read_body(agent.get(format!("{base}/api/v1/library")).call()),
+    )
+}
+
+/// The catalog by the client core's page walk ([`pf_client_core::library::walk_pages`]): `page`
+/// answers the body of `GET /api/v1/library/page` after a cursor. A host older than that route
+/// refuses it on this lane, so `whole` answers `GET /api/v1/library` instead.
+fn walk_catalog(
+    page: impl FnMut(Option<&str>) -> Result<String, LibraryError>,
+    whole: impl FnOnce() -> Result<String, LibraryError>,
+) -> Result<Vec<GameEntry>, LibraryError> {
+    match pf_client_core::library::walk_pages(page, LibraryError::BadReply) {
+        Err(LibraryError::NotPaired | LibraryError::Http(404)) => decode(&whole()?),
         walked => walked,
     }
 }
@@ -413,47 +385,53 @@ mod tests {
         );
     }
 
-    fn page(ids: &[&str], next: Option<&str>) -> Result<LibraryPage, LibraryError> {
-        let items: Vec<_> = ids
-            .iter()
-            .map(
-                |id| serde_json::json!({"id": id, "title": id, "store": "custom", "hidden": false}),
-            )
-            .collect();
+    fn page(ids: &[&str], next: Option<&str>) -> Result<String, LibraryError> {
+        let items: Vec<_> = ids.iter().map(|id| game(id)).collect();
         let body =
             serde_json::json!({"items": items, "next_cursor": next, "total": 4, "platforms": []});
-        Ok(serde_json::from_value(body).expect("a page decodes"))
+        Ok(body.to_string())
+    }
+
+    fn game(id: &str) -> serde_json::Value {
+        serde_json::json!({"id": id, "title": id, "store": "custom", "hidden": false})
     }
 
     fn ids(games: &[GameEntry]) -> Vec<&str> {
         games.iter().map(|g| g.id.as_str()).collect()
     }
 
+    fn no_whole() -> Result<String, LibraryError> {
+        panic!("a host with the paged route is not asked for the whole library")
+    }
+
     #[test]
     fn a_walk_follows_the_cursor_to_the_last_page() {
         let mut asked = Vec::new();
-        let games = walk_pages(|cursor| {
+        let page = |cursor: Option<&str>| {
             asked.push(cursor.map(str::to_string));
             match cursor {
                 None => page(&["a", "b"], Some("c1")),
                 Some("c1") => page(&["c"], Some("c2")),
                 _ => page(&["d"], None),
             }
-        })
-        .expect("the walk ends");
+        };
+        let games = walk_catalog(page, no_whole).expect("the walk ends");
         assert_eq!(ids(&games), ["a", "b", "c", "d"]);
         assert_eq!(asked, [None, Some("c1".into()), Some("c2".into())]);
     }
 
+    /// A host older than the paged route refuses it on the paired lane or does not know it; the
+    /// whole library answers. Any other refusal stands.
     #[test]
-    fn a_walk_ends_on_a_cursor_that_does_not_move() {
-        let mut calls = 0;
-        let games = walk_pages(|_| {
-            calls += 1;
-            page(&["a"], Some("stuck"))
-        })
-        .expect("the walk ends");
-        assert_eq!((calls, games.len()), (2, 2));
+    fn a_host_without_the_paged_route_answers_whole() {
+        let whole = || Ok(serde_json::json!([game("a"), game("b")]).to_string());
+        for refused in [LibraryError::NotPaired, LibraryError::Http(404)] {
+            let mut refusal = Some(refused);
+            let games = walk_catalog(|_| Err(refusal.take().expect("one page asked")), whole);
+            assert_eq!(ids(&games.expect("the whole library")), ["a", "b"]);
+        }
+        let failed = walk_catalog(|_| Err(LibraryError::Http(500)), no_whole);
+        assert!(matches!(failed, Err(LibraryError::Http(500))));
     }
 
     /// A pin mismatch is told apart from an unreachable host however ureq delivers it — typed,
@@ -489,10 +467,18 @@ mod tests {
 
     #[test]
     fn a_failed_page_fails_the_walk() {
-        let walked = walk_pages(|cursor| match cursor {
+        let page = |cursor: Option<&str>| match cursor {
             None => page(&["a"], Some("c1")),
             Some(_) => Err(LibraryError::Http(500)),
-        });
-        assert!(matches!(walked, Err(LibraryError::Http(500))));
+        };
+        assert!(matches!(
+            walk_catalog(page, no_whole),
+            Err(LibraryError::Http(500))
+        ));
+        let garbled = walk_catalog(|_| Ok("{".into()), no_whole);
+        assert!(
+            matches!(garbled, Err(LibraryError::BadReply(_))),
+            "a page that does not decode"
+        );
     }
 }

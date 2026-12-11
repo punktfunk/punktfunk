@@ -7,9 +7,9 @@ use pf_client_core::display_targets::{Pick, Targets};
 use crate::services::library::{agent, base_url, classify, get_json, LibraryError};
 use crate::services::store::shared;
 
-/// The floor between two asks of one host: each is a TLS handshake, and `in_use_by` moves only
-/// as devices start and end streams. The desktop's TTL.
-pub const REFRESH_FLOOR: Duration = Duration::from_secs(20);
+/// The floor between two asks of one host: the client core's rate for the same rows. Each ask
+/// is a TLS handshake, and `in_use_by` moves only as devices start and end streams.
+pub const REFRESH_FLOOR: Duration = pf_client_core::display_targets::TTL;
 
 /// The host's answer as sent, `may_choose` and `role` included; `null` is no answer.
 type Answer = Option<Targets>;
