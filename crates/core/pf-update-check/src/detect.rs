@@ -53,6 +53,10 @@ impl Product {
 /// `CHANNEL=stable|canary` for the sysext updater.
 const SYSEXT_CONF: &str = "/etc/punktfunk-sysext.conf";
 
+/// The updater, which only the host image from the signed feed carries
+/// (`packaging/bazzite/build-sysext.sh`).
+const SYSEXT_UPDATER: &str = "/usr/bin/punktfunk-sysext";
+
 /// Present on rpm-ostree and bootc boxes.
 pub const OSTREE_BOOTED: &str = "/run/ostree-booted";
 
@@ -278,7 +282,8 @@ pub fn parse_marker(text: &str, ostree_booted: bool) -> Option<(InstallKind, Cha
     Some((kind, channel))
 }
 
-/// One-line, copy-pastable "how to update" hint. No placeholders.
+/// One-line "how to update" hint. Copy-pastable, except where an image is rebuilt by hand.
+/// A sysext's hint reads the box: [`sysext_command`].
 ///
 /// The apt, dnf and zypper hints refresh the repo metadata, then upgrade every installed
 /// `punktfunk*` package, the set pf-update's one-click apply upgrades, so the console and plugin
@@ -294,15 +299,7 @@ pub fn update_command(kind: InstallKind, product: Product) -> String {
              disk image, then drag Punktfunk Host into Applications)"
             .into(),
         (InstallKind::Flatpak, _) => "flatpak update --user io.unom.punktfunk".into(),
-        // The signed feed carries the host image only; the client sysext is a local rebuild.
-        (InstallKind::Sysext, Product::Host) => "sudo punktfunk-sysext update   (an image you \
-             built with packaging/arch/build-sysext.sh: rebuild it the same way)"
-            .into(),
-        (InstallKind::Sysext, Product::Client) => {
-            "rebuild the client sysext: bash packaging/arch/build-sysext.sh <new .pkg.tar.zst> \
-             && sudo cp punktfunk-client.raw /var/lib/extensions/ && sudo systemd-sysext refresh"
-                .into()
-        }
+        (InstallKind::Sysext, _) => sysext_command(product, Path::new(SYSEXT_UPDATER).exists()),
         (InstallKind::RpmOstree, Product::Host) => {
             "sudo /usr/share/punktfunk/update-punktfunk.sh   (staged; reboot to finish)".into()
         }
@@ -330,9 +327,44 @@ pub fn update_command(kind: InstallKind, product: Product) -> String {
     }
 }
 
+/// A sysext's hint. Only the host image from the signed feed has an `updater`. Any other image
+/// was wrapped by hand from a pacman package and is rebuilt the same way.
+fn sysext_command(product: Product, updater: bool) -> String {
+    let (which, image) = match product {
+        Product::Host if updater => return "sudo punktfunk-sysext update".into(),
+        Product::Host => ("host", "punktfunk"),
+        Product::Client => ("client", "punktfunk-client"),
+    };
+    format!(
+        "rebuild the {which} sysext: bash packaging/arch/build-sysext.sh <new .pkg.tar.zst> \
+         && sudo cp {image}.raw /var/lib/extensions/ && sudo systemd-sysext refresh"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A feed image never names the script that wraps a pacman package, and an image without
+    /// the updater never names a command the box lacks.
+    #[test]
+    fn a_sysext_hint_names_only_what_the_image_has() {
+        assert_eq!(
+            sysext_command(Product::Host, true),
+            "sudo punktfunk-sysext update"
+        );
+        let by_hand = sysext_command(Product::Host, false);
+        assert!(by_hand.contains("cp punktfunk.raw "), "{by_hand}");
+        // The feed carries the host image only, so the updater beside a client changes nothing.
+        for updater in [true, false] {
+            let client = sysext_command(Product::Client, updater);
+            assert!(client.contains("cp punktfunk-client.raw "), "{client}");
+        }
+        for rebuilt in [by_hand, sysext_command(Product::Client, true)] {
+            assert!(rebuilt.contains("build-sysext.sh"), "{rebuilt}");
+            assert!(!rebuilt.contains("punktfunk-sysext"), "{rebuilt}");
+        }
+    }
 
     #[test]
     fn a_system_copy_is_behind_when_its_branch_moved_on() {

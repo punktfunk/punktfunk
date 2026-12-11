@@ -54,6 +54,5 @@ mod tests {
     #[test]
     fn hints_upgrade_every_punktfunk_package() {
         assert!(channel_hint(InstallKind::Apt).contains("'punktfunk*'"));
-        assert!(channel_hint(InstallKind::Sysext).contains("punktfunk-sysext update"));
     }
 }
