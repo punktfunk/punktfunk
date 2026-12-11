@@ -1373,14 +1373,12 @@ impl NativeClient {
             .filter(|text| !text.is_empty())
     }
 
-    /// The host message that close is, with its values (`reason_id`, `reason_params`), from a
-    /// host that sent them; else `None`. Word it by its id, and fall back to
-    /// [`end_reject_said`](Self::end_reject_said) when this build lacks the message.
+    /// Everything the host said with that close: its sentence and, from a host that sent its
+    /// `Refused` frame, the message that sentence is with its values. `None` when it said
+    /// nothing. Word it by its id, and fall back to its sentence when this build lacks the
+    /// message.
     pub fn end_reject_words(&self) -> Option<&crate::quic::Refused> {
-        self.shared
-            .end_reject_said
-            .get()
-            .filter(|said| !said.reason_id.is_empty())
+        self.shared.end_reject_said.get()
     }
 
     /// [`crate::reject::wake_redial_delay`] for how this session ended: its typed close, and

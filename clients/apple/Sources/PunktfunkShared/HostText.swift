@@ -3,12 +3,12 @@ import Foundation
 /// A sentence the host sent by the id of its message, worded in the app's language.
 ///
 /// The host names the message beside its English: an API error's code and params, a seat line's
-/// `detail_id`, a launch verdict's id, a close code's `reject_<token>`. An id this build has no
-/// message for, such as a newer host's, reads as the host's own English.
+/// `detail_id`, a launch verdict's id, a close code's `reject_<token>`, a refusal's `close_*` id.
+/// An id this build has no message for, such as a newer host's, reads as the host's own English.
 /// `clients/shared/host-text-vectors.json` pins the sentences for every client.
 public enum HostText {
     /// What a host may ask this app to say. Any other message is the app's own.
-    private static let ids = ["apierr_", "launch_", "seatline_", "reject_"]
+    private static let ids = ["apierr_", "launch_", "seatline_", "reject_", "close_"]
 
     /// The text a lookup returns for a key the catalog lacks.
     private static let missing = "\u{1}"
@@ -76,6 +76,9 @@ public enum HostText {
         "apierr_unlock_locked_out_device_seconds": { L10n.apierrUnlockLockedOutDeviceSeconds(count: $0) },
         "apierr_unlock_locked_out_password_minutes": { L10n.apierrUnlockLockedOutPasswordMinutes(count: $0) },
         "apierr_unlock_locked_out_password_seconds": { L10n.apierrUnlockLockedOutPasswordSeconds(count: $0) },
+        "close_lock_pin_wait_hours": { L10n.closeLockPinWaitHours(count: $0) },
+        "close_lock_pin_wait_minutes": { L10n.closeLockPinWaitMinutes(count: $0) },
+        "close_lock_pin_wait_seconds": { L10n.closeLockPinWaitSeconds(count: $0) },
     ]
 
     /// The messages with two placeholders. The accessor takes them in the order the English shows;

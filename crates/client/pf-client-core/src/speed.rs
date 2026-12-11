@@ -108,7 +108,7 @@ fn connect_for_probe(
         match e {
             // The host said why: "pair again" and "update" call for different next steps.
             punktfunk_core::PunktfunkError::Rejected(reason, said) => {
-                crate::trust::reject_message(reason, Some(&said.reason))
+                crate::trust::reject_message(reason, Some(&said))
             }
             punktfunk_core::PunktfunkError::Crypto => {
                 pf_l10n::client::dial_fingerprint_changed().to_string()

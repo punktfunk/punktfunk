@@ -7,13 +7,13 @@ import org.json.JSONObject
  * A sentence the host sent by the id of its message, worded in the app's language.
  *
  * The host names the message beside its English: an API error's `code` and `params`, a seat
- * line's `detail_id`, a launch verdict's id. An id this build has no message for, such as a newer
- * host's, reads as the host's own English. `clients/shared/host-text-vectors.json` pins the
+ * line's `detail_id`, a launch verdict's id, a refusal's `close_*` id. An id this build has no
+ * message for, such as a newer host's, reads as the host's own English. `clients/shared/host-text-vectors.json` pins the
  * sentences for every client.
  */
 object HostText {
     /** What a host may ask this app to say. Any other message is the app's own. */
-    private val IDS = listOf("apierr_", "launch_", "seatline_", "reject_")
+    private val IDS = listOf("apierr_", "launch_", "seatline_", "reject_", "close_")
 
     /**
      * The messages with several placeholders, by the names they take in the order the English

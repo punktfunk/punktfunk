@@ -10,9 +10,7 @@ use punktfunk_core::PunktfunkError;
 /// sentence knows more than its reason code, so `trust` lets it win.
 fn connect_message(err: &PunktfunkError) -> String {
     match err {
-        PunktfunkError::Rejected(reason, said) => {
-            trust::reject_message(*reason, Some(&said.reason))
-        }
+        PunktfunkError::Rejected(reason, said) => trust::reject_message(*reason, Some(said)),
         PunktfunkError::Timeout => client::error_host_timeout().into(),
         PunktfunkError::Io(e) => {
             tracing::warn!(error = %e, "host unreachable");

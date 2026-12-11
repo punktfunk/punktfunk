@@ -797,7 +797,7 @@ fn dial(
             // Host said why it turned us away — show that verbatim: "denied on the
             // host" and "timed out" call for different next steps.
             PunktfunkError::Rejected(reason, said) => {
-                crate::trust::reject_message(reason, Some(&said.reason))
+                crate::trust::reject_message(reason, Some(&said))
             }
             other => {
                 tracing::warn!(error = %other, "connect failed");
@@ -1820,7 +1820,7 @@ impl Pump {
                 self.not_ready = self.params.not_ready(Some(reason), self.total_frames);
                 Some(crate::trust::reject_message(
                     reason,
-                    self.connector.end_reject_said(),
+                    self.connector.end_reject_words(),
                 ))
             }
             End::GameExited | End::Local | End::HostEnded => None,
