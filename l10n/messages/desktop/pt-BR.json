@@ -71,7 +71,6 @@
 	"desktop_lib_failed_http": "O host {host} recusou a solicitação (HTTP {code}). Tente novamente mais tarde.",
 	"desktop_lib_failed_unreachable": "O host {host} não respondeu. Verifique se ele está ligado e tente novamente.",
 	"desktop_lib_stale_unpaired": "Mostrando a última biblioteca conhecida. Pareie novamente para atualizá-la.",
-	"desktop_ring_editor_hint": "Clique em um botão para alterá-lo ou arraste um sobre outro para trocar os dois.",
 	"desktop_ring_editor_open_hint": "{keys}, um giro com dois dedos ou {pad} abre as ações rápidas em uma transmissão.",
 	"desktop_ring_reset_title": "Redefinir ações rápidas?",
 	"desktop_ring_reset_body": "As ações rápidas voltam ao padrão e as combinações de teclas que você adicionou são removidas.",

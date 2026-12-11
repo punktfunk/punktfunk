@@ -501,6 +501,7 @@
 	"ring_host_note": "Note under each host power action in the action picker.",
 	"ring_editor_title": "Title of the screen that edits the in-stream quick actions ring.",
 	"ring_editor_hint_tap": "Under the ring editor on a touch screen only (phones and tablets).",
+	"ring_editor_hint_click": "Under the ring editor where a pointer clicks: the desktop apps and the Mac.",
 	"ring_editor_preset_owns": "Under the quick actions editor while a preset is being edited.",
 	"ring_picker_title": "Title of the list that picks one ring slot's action.",
 	"ring_editor_shortcuts": "Section header in the ring editor: the player's own key chords.",

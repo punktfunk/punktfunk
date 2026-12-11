@@ -680,6 +680,7 @@
 	"ring_host_note": "Only where the host offers it",
 	"ring_editor_title": "Quick actions",
 	"ring_editor_hint_tap": "Tap a button to change it. Drag one onto another to swap them.",
+	"ring_editor_hint_click": "Click a button to change it, or drag one onto another to swap the two.",
 	"ring_editor_preset_owns": "This preset has its own quick actions instead of the default ones.",
 	"ring_picker_title": "Choose an action",
 	"ring_editor_shortcuts": "Key combinations",

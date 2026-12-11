@@ -78,7 +78,6 @@
 	"desktop_lib_failed_http": "{host} hat die Anfrage abgelehnt (HTTP {code}). Versuch es später noch einmal.",
 	"desktop_lib_failed_unreachable": "{host} hat nicht geantwortet. Prüfe, ob er eingeschaltet ist, und versuch es dann noch einmal.",
 	"desktop_lib_stale_unpaired": "Angezeigt wird die zuletzt bekannte Bibliothek. Kopple erneut, um sie zu aktualisieren.",
-	"desktop_ring_editor_hint": "Klicke auf eine Schaltfläche, um sie zu ändern, oder ziehe sie auf eine andere, um beide zu tauschen.",
 	"desktop_ring_editor_open_hint": "{keys}, eine Zwei-Finger-Drehung oder {pad} öffnet die Schnellaktionen im Stream.",
 	"desktop_ring_reset_title": "Schnellaktionen zurücksetzen?",
 	"desktop_ring_reset_body": "Die Schnellaktionen werden auf den Standard zurückgesetzt und die Tastenkombinationen entfernt, die du hinzugefügt hast.",

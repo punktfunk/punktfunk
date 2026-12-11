@@ -637,6 +637,7 @@
 	"ring_host_note": "Seulement là où l’hôte le propose",
 	"ring_editor_title": "Actions rapides",
 	"ring_editor_hint_tap": "Touchez un bouton pour le modifier. Faites-en glisser un sur un autre pour les échanger.",
+	"ring_editor_hint_click": "Cliquez sur un bouton pour le modifier, ou faites-en glisser un sur un autre pour échanger les deux.",
 	"ring_editor_preset_owns": "Ce préréglage a ses propres actions rapides, à la place de celles par défaut.",
 	"ring_picker_title": "Choisir une action",
 	"ring_editor_shortcuts": "Combinaisons de touches",

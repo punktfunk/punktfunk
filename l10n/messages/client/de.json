@@ -656,6 +656,7 @@
 	"ring_host_note": "Nur wenn der Host es anbietet",
 	"ring_editor_title": "Schnellaktionen",
 	"ring_editor_hint_tap": "Tippe auf eine Schaltfläche, um sie zu ändern. Ziehe eine auf eine andere, um sie zu tauschen.",
+	"ring_editor_hint_click": "Klicke auf eine Schaltfläche, um sie zu ändern, oder ziehe sie auf eine andere, um beide zu tauschen.",
 	"ring_editor_preset_owns": "Diese Voreinstellung nutzt eigene Schnellaktionen statt der Standardaktionen.",
 	"ring_picker_title": "Aktion auswählen",
 	"ring_editor_shortcuts": "Tastenkombinationen",

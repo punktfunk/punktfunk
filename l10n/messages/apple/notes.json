@@ -51,7 +51,6 @@
 	"apple_menu_stop_sharing_clipboard": "Mac menu item. Title case in English.",
 	"apple_menu_quick_actions": "Mac menu item: open the quick actions ring. Title case in English.",
 	"apple_menu_toggle_fullscreen": "Mac menu item. Title case in English.",
-	"apple_ring_editor_hint_click": "Under the ring editor on a Mac.",
 	"apple_ring_no_touch_tv": "Why touch actions are dimmed on Apple TV.",
 	"apple_ring_no_touch_mac": "Why touch actions are dimmed on a Mac.",
 	"apple_ring_keyboard_mac": "Why the on-screen keyboard action is dimmed on a Mac: its own keyboard already reaches the host.",

@@ -18,7 +18,7 @@ import SwiftUI
 
 #if os(macOS)
 /// The instruction names the pointer the reader holds: a click on a Mac, a tap elsewhere.
-private var pickHint: String { String(localized: L10n.appleRingEditorHintClick) }
+private var pickHint: String { String(localized: L10n.ringEditorHintClick) }
 #else
 private var pickHint: String { String(localized: L10n.ringEditorHintTap) }
 #endif

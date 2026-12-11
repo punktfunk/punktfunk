@@ -71,7 +71,6 @@
 	"desktop_lib_failed_http": "{host} ha rifiutato la richiesta (HTTP {code}). Riprova più tardi.",
 	"desktop_lib_failed_unreachable": "{host} non ha risposto. Controlla che sia acceso, poi riprova.",
 	"desktop_lib_stale_unpaired": "Viene mostrata l’ultima libreria nota. Associa di nuovo l’host per aggiornarla.",
-	"desktop_ring_editor_hint": "Fai clic su un pulsante per cambiarlo, oppure trascinalo su un altro per scambiarli.",
 	"desktop_ring_editor_open_hint": "Durante lo streaming apri le azioni rapide con {keys}, una rotazione a due dita o {pad}.",
 	"desktop_ring_reset_title": "Ripristinare le azioni rapide?",
 	"desktop_ring_reset_body": "Le azioni rapide tornano a quelle predefinite e le combinazioni di tasti che hai aggiunto vengono rimosse.",

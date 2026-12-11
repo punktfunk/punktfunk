@@ -71,7 +71,6 @@
 	"desktop_lib_failed_http": "L’hôte {host} a refusé la requête (HTTP {code}). Réessayez plus tard.",
 	"desktop_lib_failed_unreachable": "L’hôte {host} n’a pas répondu. Vérifiez qu’il est allumé, puis réessayez.",
 	"desktop_lib_stale_unpaired": "Voici la dernière bibliothèque connue. Associez de nouveau l’hôte pour la mettre à jour.",
-	"desktop_ring_editor_hint": "Cliquez sur un bouton pour le modifier, ou faites-en glisser un sur un autre pour échanger les deux.",
 	"desktop_ring_editor_open_hint": "{keys}, un pivotement à deux doigts ou {pad} ouvre les actions rapides pendant un stream.",
 	"desktop_ring_reset_title": "Réinitialiser les actions rapides ?",
 	"desktop_ring_reset_body": "Les actions rapides reprennent leur configuration par défaut, et les combinaisons de touches que vous avez ajoutées sont supprimées.",

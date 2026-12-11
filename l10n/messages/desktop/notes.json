@@ -33,7 +33,6 @@
 	"desktop_lib_failed_http": "Library error page. {host}: the host's name. {code}: the HTTP status number.",
 	"desktop_lib_failed_unreachable": "Library error page. {host}: the host's name.",
 	"desktop_lib_stale_unpaired": "Banner over a cached game list when the host no longer accepts this device.",
-	"desktop_ring_editor_hint": "Under the ring editor in the desktop apps.",
 	"desktop_ring_editor_open_hint": "Under the quick actions editor. {keys} is a keyboard chord, {pad} a controller chord.",
 	"desktop_ring_reset_title": "Alert title before the ring is reset.",
 	"desktop_ring_reset_body": "Alert body before quick actions are reset.",

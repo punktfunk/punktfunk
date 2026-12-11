@@ -637,6 +637,7 @@
 	"ring_host_note": "Solo dove l’host lo offre",
 	"ring_editor_title": "Azioni rapide",
 	"ring_editor_hint_tap": "Tocca un pulsante per cambiarlo. Trascinane uno su un altro per scambiarli.",
+	"ring_editor_hint_click": "Fai clic su un pulsante per cambiarlo, oppure trascinalo su un altro per scambiarli.",
 	"ring_editor_preset_owns": "Questo preset usa azioni rapide proprie al posto di quelle predefinite.",
 	"ring_picker_title": "Scegli un’azione",
 	"ring_editor_shortcuts": "Combinazioni di tasti",
