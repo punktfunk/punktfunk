@@ -214,26 +214,26 @@ mod tests {
     }
 }
 
-/// The record a row or a launch names: the one holding `fp_hex`, else the one at `addr:port`
-/// whose pin names no other host. A dual-boot box's two systems share one address.
-pub fn record_for<'a>(
-    hosts: &'a [crate::core::model::KnownHost],
+/// The index of the record a row, a launch or a dial names, by the rule every punktfunk client
+/// keeps (`trust::KnownHosts::resolve_index`): the record pinned to `fp_hex`, else the unpinned
+/// placeholder at `addr:port`, never a record pinned to another fingerprint. A dual-boot box's
+/// two systems share one address. An empty `fp_hex` takes the record saved at the address.
+pub fn resolve(
+    hosts: &[crate::core::model::KnownHost],
     fp_hex: &str,
     addr: &str,
     port: u16,
-) -> Option<&'a crate::core::model::KnownHost> {
-    let pinned = |h: &&crate::core::model::KnownHost| trust::same_pin(&h.fp_hex, fp_hex);
-    hosts.iter().find(|h| pinned(h) == Some(true)).or_else(|| {
-        hosts
-            .iter()
-            .find(|h| h.addr == addr && h.port == port && pinned(h) != Some(false))
-    })
+) -> Option<usize> {
+    let known = trust::KnownHosts {
+        hosts: hosts.iter().map(to_shared_host).collect(),
+    };
+    known.resolve_index(Some(fp_hex).filter(|fp| !fp.is_empty()), addr, port)
 }
 
 /// The settings one launch runs with: the global document with the resolved profile applied
 /// — one-off ?? per-title ?? host default, the shared resolver's own precedence — then this
 /// console's caps. The single merge point every launch goes through. The host is the record
-/// [`record_for`] finds.
+/// [`resolve`] finds.
 pub fn launch_settings(
     state: &Persisted,
     fp_hex: &str,
@@ -243,7 +243,7 @@ pub fn launch_settings(
     one_off: Option<&str>,
 ) -> Settings {
     let id = launch.unwrap_or(DESKTOP_PIN_ID);
-    let host = record_for(&state.known_hosts, fp_hex, addr, port);
+    let host = resolve(&state.known_hosts, fp_hex, addr, port).map(|i| &state.known_hosts[i]);
     let per_title = host.and_then(|h| h.game_profile(id));
     let bound = host.and_then(|h| h.preset_id.as_deref());
     let catalog = presets::PresetsFile {
@@ -489,6 +489,25 @@ mod launch_tests {
             dangling.bitrate_kbps, 34_000,
             "a dangling title binding falls back to the host default"
         );
+    }
+
+    /// At a dual-boot box's address, a launch takes the bindings of the system its pin names,
+    /// not the first record saved there.
+    #[test]
+    fn a_launch_takes_the_bindings_of_the_system_it_names() {
+        let mut work = StreamPreset::new("Work");
+        work.overrides.bitrate_kbps = Some(34_000);
+        let pid = work.id.clone();
+        let mut state = state_with(work, |h| h.set_fingerprint([1; 32]));
+        let mut other = host_record();
+        other.set_fingerprint([2; 32]);
+        other.preset_id = Some(pid);
+        state.known_hosts.push(other);
+        let global = state.settings.bitrate_kbps;
+        let launch =
+            |fp: u8| launch_settings(&state, &hex([fp; 32]), "10.0.0.2", 47989, None, None);
+        assert_eq!(launch(2).bitrate_kbps, 34_000);
+        assert_eq!(launch(1).bitrate_kbps, global);
     }
 
     /// A preset's host screen survives the document and is what the launch asks for; the

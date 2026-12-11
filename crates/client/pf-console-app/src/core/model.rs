@@ -124,9 +124,11 @@ impl KnownHost {
 
 /// Saves a host this console just paired with, by the shared store's rule
 /// (`trust::KnownHosts::upsert_trusted`): the record holding its pin is refreshed and moves to
-/// its address, an unpinned placeholder there is retired into it, and a record with another pin
-/// stays, as a dual-boot box's other system does. `wol_auto` and the exit action stay with
-/// their record; a new one takes the retired placeholder's.
+/// its address unless the player kept that, an unpinned placeholder there is retired into it,
+/// and a record with another pin stays, as a dual-boot box's other system does. The record
+/// takes `new`'s ML-DSA-87 pin, `None` included: a pairing starts it over, as
+/// `trust::save_paired` does. `wol_auto` and the exit action stay with their record; a new one
+/// takes the retired placeholder's.
 ///
 /// Returns the record when the console held nothing of this host, so the caller can seed what a
 /// first sighting gets ([`seed_new_host_profiles`]). `None` when the pin was saved already, or
@@ -134,6 +136,7 @@ impl KnownHost {
 pub fn upsert_paired(hosts: &mut Vec<KnownHost>, new: KnownHost) -> Option<&mut KnownHost> {
     use pf_client_core::trust::same_pin;
     let pin = new.fp_hex.clone();
+    let pq = new.pq();
     let placeholder = hosts
         .iter()
         .find(|h| h.addr == new.addr && h.port == new.port && h.fp_hex.is_empty());
@@ -145,6 +148,10 @@ pub fn upsert_paired(hosts: &mut Vec<KnownHost>, new: KnownHost) -> Option<&mut 
         (h.wol_auto, h.exit_action)
     });
     with_shared(hosts, fresh, |shared| shared.upsert_trusted(new.shared));
+    let paired = hosts
+        .iter_mut()
+        .filter(|h| same_pin(&h.fp_hex, &pin) == Some(true));
+    paired.for_each(|h| h.set_pq(pq));
     if known {
         return None;
     }
@@ -671,6 +678,26 @@ mod tests {
         );
     }
 
+    /// A sweep moves a saved host to where its certificate answered, unless the player kept its
+    /// address. A pairing elsewhere leaves a kept address too.
+    #[test]
+    fn a_kept_address_stays_when_the_host_answers_elsewhere() {
+        use pf_client_core::trust::Answered;
+        let mut hosts = vec![paired_at("10.0.0.2", 1)];
+        hosts[0].keep_addr = true;
+        let asked = vec![hosts[0].shared.clone()];
+        let found = [Answered {
+            at: Some(("10.0.0.7".into(), 47_989)),
+            who: None,
+        }];
+        let fresh = (false, ExitAction::None);
+        let (up, changed) = with_shared(&mut hosts, fresh, |known| known.settle(&asked, &found));
+        assert_eq!((up, changed), (vec![true], false));
+        assert_eq!(hosts[0].addr, "10.0.0.2", "a kept address stays");
+        upsert_paired(&mut hosts, paired_at("10.0.0.7", 1));
+        assert_eq!((hosts.len(), hosts[0].addr.as_str()), (1, "10.0.0.2"));
+    }
+
     /// The LAN and Tailscale records an older build saved fold into the first: one card, both
     /// addresses, the second record's bindings where the first had none, and the default host
     /// and selection that named the second now name the first.
@@ -715,8 +742,8 @@ mod tests {
         assert!(!state.fold_twin_hosts(), "nothing left to fold");
     }
 
-    /// The upsert keeps a record's ML-DSA-87 pin, and the pairing then writes its own over
-    /// every record of the host. Unpairing drops both pins.
+    /// A pairing writes the ML-DSA-87 pin it answered and clears an old one when it answered
+    /// none. Unpairing drops both pins.
     #[test]
     fn a_pairing_starts_the_ml_dsa_pin_over() {
         let at = |pq: Option<PqPin>| {
@@ -724,20 +751,24 @@ mod tests {
             h.set_pq(pq);
             h
         };
-        let first = Some(PqPin::Confirmed([1; 32]));
         let mut state = Persisted {
-            known_hosts: vec![at(first)],
+            known_hosts: vec![at(Some(PqPin::Confirmed([1; 32])))],
             ..Persisted::default()
         };
         let second = Some(PqPin::Pending([2; 32]));
         upsert_paired(&mut state.known_hosts, at(second));
-        assert_eq!(state.known_hosts[0].pq(), first, "the upsert keeps it");
-        state.keep_pq_pin(&[0x5a; 32], second);
         assert_eq!(
             state.known_hosts[0].pq(),
             second,
             "the pairing writes its own"
         );
+        upsert_paired(&mut state.known_hosts, at(None));
+        assert_eq!(
+            state.known_hosts[0].pq(),
+            None,
+            "one without a pin clears it"
+        );
+        state.keep_pq_pin(&[0x5a; 32], second);
 
         let host = &mut state.known_hosts[0];
         host.unpair();
