@@ -37,10 +37,11 @@ pub fn access_message(err: &PunktfunkError) -> String {
     }
 }
 
-/// Extract `PunktfunkError` from anyhow chain for user-facing messages.
-pub fn friendly(err: &anyhow::Error) -> String {
+/// Why `err` stopped an operation, for the player: a core error in its own words, else
+/// `fallback`. The caller logs the chain; it never reaches the screen.
+pub fn friendly(err: &anyhow::Error, fallback: &str) -> String {
     err.downcast_ref::<PunktfunkError>()
-        .map_or_else(|| format!("{err:#}"), connect_message)
+        .map_or_else(|| fallback.into(), connect_message)
 }
 
 #[cfg(test)]
@@ -68,6 +69,17 @@ mod tests {
             }
         });
         assert!(!pair_message(&PunktfunkError::Timeout).starts_with('['));
+    }
+
+    #[test]
+    fn an_untyped_error_reads_as_the_fallback() {
+        let err = anyhow::anyhow!("decoder open: CreateDecoder returned 0x811d0209");
+        assert_eq!(
+            friendly(&err, "Couldn't start the stream"),
+            "Couldn't start the stream"
+        );
+        let typed = anyhow::Error::new(PunktfunkError::Timeout).context("connect");
+        assert_eq!(friendly(&typed, "unused"), client::error_host_timeout());
     }
 
     #[test]
