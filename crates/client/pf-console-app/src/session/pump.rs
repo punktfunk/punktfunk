@@ -135,9 +135,13 @@ impl VideoPump {
     }
 
     /// The video thread's body: feed `first`, then pump until `stop`, a closed session, or a frame
-    /// handed over for a new decoder.
+    /// handed over for a new decoder. The decoder was opened for `first`, so it starts it even
+    /// when it announces a new format: asking for another decoder there never ends.
     pub fn run(mut self, first: Option<Frame>, stop: &AtomicBool) {
-        let mut ended = first.is_some_and(|frame| !self.deliver(frame, stop));
+        if let Some(frame) = first {
+            self.on_frame(&frame);
+        }
+        let mut ended = false;
         while !ended && !stop.load(Ordering::Relaxed) {
             match self.client.next_frame(FRAME_WAIT) {
                 Ok(frame) => ended = !self.deliver(frame, stop),
