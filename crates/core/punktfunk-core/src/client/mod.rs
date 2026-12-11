@@ -48,6 +48,8 @@ pub mod sc1_ble;
 /// cbindgen:ignore
 pub mod sc2;
 mod screens;
+mod session_end;
+pub use self::session_end::{end_class, PunktfunkEndClass, Redial};
 use crate::rumble;
 /// cbindgen:ignore
 mod touch_surface;
@@ -1354,6 +1356,12 @@ impl NativeClient {
         crate::reject::RejectReason::from_close_code(
             self.shared.end_reject_code.load(Ordering::SeqCst),
         )
+    }
+
+    /// [`end_class`] of this session: its end reason and typed close, read together. Ask once
+    /// [`is_session_ended`](Self::is_session_ended).
+    pub fn end_class(&self) -> PunktfunkEndClass {
+        end_class(self.end_reason(), self.end_reject())
     }
 
     /// What the host said about that close, in its own words — already stripped of
