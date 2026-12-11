@@ -302,6 +302,13 @@ pub(super) fn run_apply(
         }
     };
 
+    // The helper writes its result, then exits non-zero on a failure. A leftover record from an
+    // older run does not count.
+    let fresh: Option<HelperResult> = std::fs::read(HELPER_RESULT)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .filter(|r: &HelperResult| r.finished_unix + 5 >= started_unix);
+
     if !status.success() {
         let mut err = String::new();
         if let Some(mut stderr) = child.stderr.take() {
@@ -325,35 +332,23 @@ pub(super) fn run_apply(
                 ))
             });
         }
-        return Err((
-            "applying",
-            format!(
-                "update helper failed ({status}) — see \
-                 `journalctl -u punktfunk-update.service`. {err}"
-            ),
-        )
-            .into());
+        if fresh.as_ref().is_none_or(|r| r.ok) {
+            return Err((
+                "applying",
+                format!(
+                    "update helper failed ({status}) — see \
+                     `journalctl -u punktfunk-update.service`. {err}"
+                ),
+            )
+                .into());
+        }
     }
 
-    // Unit exit 0 is not enough: a leftover record from an old run must not count.
-    let result: HelperResult = std::fs::read(HELPER_RESULT)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .ok_or((
-            "applying",
-            format!("the update helper wrote no readable result at {HELPER_RESULT}"),
-        ))?;
-    if result.finished_unix + 5 < started_unix {
-        return Err((
-            "applying",
-            format!(
-                "the update helper's result record predates this run \
-                 ({} < {started_unix}) — it never wrote one",
-                result.finished_unix
-            ),
-        )
-            .into());
-    }
+    // Unit exit 0 is not enough: the helper must have written a result for this run.
+    let result = fresh.ok_or((
+        "applying",
+        format!("the update helper wrote no result for this run at {HELPER_RESULT}"),
+    ))?;
     if !result.ok {
         return Err(jobs::ApplyFailed {
             stage: "applying",
@@ -367,6 +362,9 @@ pub(super) fn run_apply(
     }
 
     let current = crate::version::get();
+    // The build on disk, which the helper proved runs. It can be newer than this process even
+    // when this run changed nothing, after an earlier restart that never came.
+    let on_disk = result.after_version.split_whitespace().last();
     if result.staged {
         // rpm-ostree: new deployment activates on reboot. Durable now; do not restart.
         let _ = jobs::write_json_atomic(
@@ -385,7 +383,7 @@ pub(super) fn run_apply(
         );
         return Ok(());
     }
-    if !result.changed {
+    if !result.changed && on_disk.is_none_or(|v| v == current) {
         // Nothing newer on the channel (announce leads the mirrors). Not an error.
         let _ = jobs::write_json_atomic(
             &jobs::result_path(),
@@ -404,13 +402,8 @@ pub(super) fn run_apply(
         return Ok(());
     }
 
-    // On-disk binary changed and the helper already proved it runs. Intent crosses the restart.
-    let to = result
-        .after_version
-        .split_whitespace()
-        .last()
-        .unwrap_or(target_version)
-        .to_string();
+    // The intent crosses the restart.
+    let to = on_disk.unwrap_or(target_version).to_string();
     jobs::write_json_atomic(
         &jobs::intent_path(),
         &IntentRecord {
@@ -427,9 +420,9 @@ pub(super) fn run_apply(
 
     stage("restarting");
     // Web console and plugin runner first (own units), then us. `--no-block`: this process is
-    // the one restarting. `try-restart` leaves an opted-out runner off.
+    // the one restarting. `try-restart` leaves a console or runner the operator turned off off.
     for args in [
-        ["restart", "punktfunk-web.service"],
+        ["try-restart", "punktfunk-web.service"],
         ["try-restart", "punktfunk-scripting.service"],
         ["restart", "punktfunk-host.service"],
     ] {
