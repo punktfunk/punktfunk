@@ -1001,14 +1001,26 @@ impl Commands<'_> {
 }
 
 /// The dial's Controller type step: Automatic, then `own`, the kinds this console's pads are,
-/// then the shared order ([`GamepadType::next_on_dial`]).
+/// then the shared order ([`GamepadType::next_on_dial`]) without the kinds `own` already
+/// visited, so each kind comes once a turn.
 fn next_on_dial(kind: GamepadType, own: &[GamepadType]) -> GamepadType {
-    let after_own = || GamepadType::Auto.next_on_dial();
+    let shared_after = |mut k: GamepadType| loop {
+        k = k.next_on_dial();
+        if k == GamepadType::Auto || !own.contains(&k) {
+            return k;
+        }
+    };
     match kind {
-        GamepadType::Auto => own.first().copied().unwrap_or_else(after_own),
+        GamepadType::Auto => own
+            .first()
+            .copied()
+            .unwrap_or_else(|| shared_after(GamepadType::Auto)),
         _ => match own.iter().position(|&k| k == kind) {
-            Some(i) => own.get(i + 1).copied().unwrap_or_else(after_own),
-            None => kind.next_on_dial(),
+            Some(i) => own
+                .get(i + 1)
+                .copied()
+                .unwrap_or_else(|| shared_after(GamepadType::Auto)),
+            None => shared_after(kind),
         },
     }
 }
@@ -1363,5 +1375,15 @@ mod tests {
             [&[GamepadType::Auto][..], &nintendo, &shared].concat()
         );
         assert_eq!(walk(&[]), [&[GamepadType::Auto][..], &shared].concat());
+        // A console whose own pad is also a shared kind meets it once, first.
+        assert_eq!(
+            walk(&[GamepadType::DualSense]),
+            [
+                GamepadType::Auto,
+                GamepadType::DualSense,
+                GamepadType::XboxOne,
+                GamepadType::DualShock4
+            ]
+        );
     }
 }
