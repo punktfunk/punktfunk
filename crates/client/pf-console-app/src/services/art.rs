@@ -77,6 +77,10 @@ const COVER_MAX_W: u32 = 480;
 const COVER_MAX_H: u32 = 720;
 /// Re-encode quality. A cover is photographic and is seen from a couch.
 const COVER_QUALITY: u8 = 85;
+/// The largest cover decoded at all: a Steam hero is 3840 wide. Body size is no bound, since a
+/// 10 MB PNG can expand past a TV's whole memory budget.
+const DECODE_MAX_SIDE: u32 = 4096;
+const DECODE_MAX_ALLOC: u64 = 96 << 20;
 
 /// What [`shrink_cover`] makes of a cover's bytes.
 enum Shrink {
@@ -89,7 +93,8 @@ enum Shrink {
     Undecodable,
 }
 
-/// A cover re-encoded small, as JPEG.
+/// A cover re-encoded small, as JPEG; one past [`DECODE_MAX_SIDE`] or [`DECODE_MAX_ALLOC`] is
+/// not decoded at all.
 ///
 /// Only task that actually removes work: a full-size PNG costs ~99 ms to decode here,
 /// re-decoded on every library visit. Sixty of them = six seconds, three-core CPU.
@@ -105,7 +110,16 @@ fn shrink_cover(bytes: &[u8]) -> Shrink {
     if small {
         return Shrink::Keep;
     }
-    let Ok(img) = image::load_from_memory(bytes) else {
+    let Ok(mut reader) = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()
+    else {
+        return Shrink::Undecodable;
+    };
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(DECODE_MAX_SIDE);
+    limits.max_image_height = Some(DECODE_MAX_SIDE);
+    limits.max_alloc = Some(DECODE_MAX_ALLOC);
+    reader.limits(limits);
+    let Ok(img) = reader.decode() else {
         return Shrink::Undecodable;
     };
     let img = if img.width() > COVER_MAX_W || img.height() > COVER_MAX_H {
@@ -261,5 +275,34 @@ mod tests {
         assert_eq!(host_key("fe80::1", 9777), "fe80__1_9777");
         assert_eq!(cache_name("steam:570"), "steam_570");
         assert!(cache_dir("10.0.0.2", 9777).ends_with("art-cache/10_0_0_2_9777"));
+    }
+
+    /// A PNG of `w` × `h` zero pixels in `color`, encoded fast.
+    fn png(w: u32, h: u32, color: image::ExtendedColorType) -> Vec<u8> {
+        use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+        use image::ImageEncoder as _;
+        let pixels = vec![0u8; w as usize * h as usize * usize::from(color.bits_per_pixel() / 8)];
+        let mut out = Vec::new();
+        PngEncoder::new_with_quality(&mut out, CompressionType::Fast, FilterType::NoFilter)
+            .write_image(&pixels, w, h, color)
+            .expect("a PNG encodes");
+        out
+    }
+
+    /// A cover wider or taller than 4096 px is not decoded at all, however few bytes it is.
+    #[test]
+    fn a_cover_over_4096_px_on_a_side_is_refused() {
+        let wide = png(4097, 1, image::ExtendedColorType::Rgb8);
+        assert!(matches!(shrink_cover(&wide), Shrink::Undecodable));
+        let fits = png(4096, 1, image::ExtendedColorType::Rgb8);
+        assert!(matches!(shrink_cover(&fits), Shrink::Shrunk(_)));
+    }
+
+    /// A cover that would take more than 96 MiB decoded is not decoded, even inside 4096 px:
+    /// 3600 × 3600 at 16 bits a channel is 99 MiB.
+    #[test]
+    fn a_cover_over_96_mib_decoded_is_refused() {
+        let deep = png(3600, 3600, image::ExtendedColorType::Rgba16);
+        assert!(matches!(shrink_cover(&deep), Shrink::Undecodable));
     }
 }
