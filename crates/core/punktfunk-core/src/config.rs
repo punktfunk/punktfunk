@@ -138,93 +138,94 @@ pub fn hz_label(mhz: u32) -> String {
     }
 }
 
-/// Client compositor preference on [`Hello`](crate::quic::Hello); [`Welcome`](crate::quic::Welcome)
-/// echoes the backend actually chosen. A concrete value is used only if that backend is
-/// available now; otherwise the host auto-detects. Older peers omit the byte.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum CompositorPref {
-    #[default]
-    Auto,
-    Kwin,
-    Wlroots,
-    Mutter,
-    /// Nested process; available wherever the binary is installed.
-    Gamescope,
-    Hyprland,
-    /// The Windows virtual display, that host's only backend. A Welcome echo, never a choice.
-    Windows,
-    /// niri with virtual outputs (the biri fork today).
-    Niri,
-    /// Umbriel, Noctalia's wlroots compositor: native virtual outputs.
-    Umbriel,
-    /// mango, a dwl-based wlroots compositor: named headless outputs over its IPC.
-    Mango,
+/// One row per [`CompositorPref`]: variant, wire byte, name, aliases, and whether a player may
+/// pick it. Every table below comes from these rows, so a new compositor cannot miss one.
+/// A byte never changes: it is on the wire.
+macro_rules! compositor_names {
+    ($(
+        $(#[$meta:meta])*
+        $variant:ident = $byte:literal, $name:literal, [$($alias:literal),*], $pickable:literal;
+    )*) => {
+        /// Client compositor preference on [`Hello`](crate::quic::Hello);
+        /// [`Welcome`](crate::quic::Welcome) echoes the backend actually chosen. A concrete value
+        /// is used only if that backend is available now; otherwise the host auto-detects. Older
+        /// peers omit the byte.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+        pub enum CompositorPref {
+            $($(#[$meta])* $variant,)*
+        }
+
+        impl CompositorPref {
+            /// Every row, in table order.
+            pub const ALL: &[CompositorPref] = &[$(Self::$variant),*];
+
+            pub fn to_u8(self) -> u8 {
+                match self {
+                    $(Self::$variant => $byte,)*
+                }
+            }
+
+            /// Unknown bytes decode to `Auto`, so a future concrete value still lets the host
+            /// decide.
+            pub fn from_u8(v: u8) -> Self {
+                match v {
+                    $($byte => Self::$variant,)*
+                    _ => Self::Auto,
+                }
+            }
+
+            /// The name a row goes by: the CLI and config value, and what the host echoes.
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $name,)*
+                }
+            }
+
+            /// A compositor's name or an alias of it, trimmed and in any case. `None` on an
+            /// unknown name, so a caller can refuse it instead of silently taking `Auto`.
+            pub fn from_name(s: &str) -> Option<Self> {
+                Some(match s.trim().to_ascii_lowercase().as_str() {
+                    $($name $(| $alias)* => Self::$variant,)*
+                    _ => return None,
+                })
+            }
+
+            /// Whether a player may ask for this compositor. `Windows` is a Welcome echo, never a
+            /// choice.
+            pub fn pickable(self) -> bool {
+                match self {
+                    $(Self::$variant => $pickable,)*
+                }
+            }
+
+            /// The spellings that name this row besides its name.
+            #[cfg(test)]
+            fn aliases(self) -> &'static [&'static str] {
+                match self {
+                    $(Self::$variant => &[$($alias),*],)*
+                }
+            }
+        }
+    };
 }
 
-impl CompositorPref {
-    pub fn to_u8(self) -> u8 {
-        match self {
-            CompositorPref::Auto => 0,
-            CompositorPref::Kwin => 1,
-            CompositorPref::Wlroots => 2,
-            CompositorPref::Mutter => 3,
-            CompositorPref::Gamescope => 4,
-            CompositorPref::Hyprland => 5,
-            CompositorPref::Windows => 6,
-            CompositorPref::Niri => 7,
-            CompositorPref::Umbriel => 8,
-            CompositorPref::Mango => 9,
-        }
-    }
-
-    /// Unknown bytes decode to `Auto` so a future concrete value still lets the host decide.
-    pub fn from_u8(v: u8) -> Self {
-        match v {
-            1 => CompositorPref::Kwin,
-            2 => CompositorPref::Wlroots,
-            3 => CompositorPref::Mutter,
-            4 => CompositorPref::Gamescope,
-            5 => CompositorPref::Hyprland,
-            6 => CompositorPref::Windows,
-            7 => CompositorPref::Niri,
-            8 => CompositorPref::Umbriel,
-            9 => CompositorPref::Mango,
-            _ => CompositorPref::Auto,
-        }
-    }
-
-    /// A compositor's name or alias, trimmed and in any case. `None` on an unknown name, so a
-    /// caller can refuse it instead of silently taking `Auto`.
-    pub fn from_name(s: &str) -> Option<Self> {
-        Some(match s.trim().to_ascii_lowercase().as_str() {
-            "auto" | "detect" | "default" => CompositorPref::Auto,
-            "kwin" | "kde" | "plasma" => CompositorPref::Kwin,
-            "wlroots" | "sway" | "river" | "wlr" => CompositorPref::Wlroots,
-            "mutter" | "gnome" => CompositorPref::Mutter,
-            "gamescope" => CompositorPref::Gamescope,
-            "hyprland" | "hypr" => CompositorPref::Hyprland,
-            "windows" => CompositorPref::Windows,
-            "niri" | "biri" => CompositorPref::Niri,
-            "umbriel" => CompositorPref::Umbriel,
-            "mango" | "mangowm" | "mangowc" => CompositorPref::Mango,
-            _ => return None,
-        })
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            CompositorPref::Auto => "auto",
-            CompositorPref::Kwin => "kwin",
-            CompositorPref::Wlroots => "wlroots",
-            CompositorPref::Mutter => "mutter",
-            CompositorPref::Gamescope => "gamescope",
-            CompositorPref::Hyprland => "hyprland",
-            CompositorPref::Windows => "windows",
-            CompositorPref::Niri => "niri",
-            CompositorPref::Umbriel => "umbriel",
-            CompositorPref::Mango => "mango",
-        }
-    }
+compositor_names! {
+    #[default]
+    Auto = 0, "auto", ["detect", "default"], true;
+    Kwin = 1, "kwin", ["kde", "plasma"], true;
+    /// Nested process; available wherever the binary is installed.
+    Gamescope = 4, "gamescope", [], true;
+    Mutter = 3, "mutter", ["gnome"], true;
+    Wlroots = 2, "wlroots", ["sway", "river", "wlr"], true;
+    Hyprland = 5, "hyprland", ["hypr"], true;
+    /// niri with virtual outputs (the biri fork today).
+    Niri = 7, "niri", ["biri"], true;
+    /// Umbriel, Noctalia's wlroots compositor: native virtual outputs.
+    Umbriel = 8, "umbriel", [], true;
+    /// mango, a dwl-based wlroots compositor: named headless outputs over its IPC.
+    Mango = 9, "mango", ["mangowm", "mangowc"], true;
+    /// The Windows virtual display, that host's only backend. A Welcome echo, never a choice.
+    Windows = 6, "windows", [], false;
 }
 
 /// Client gamepad preference on [`Hello`](crate::quic::Hello); [`Welcome`](crate::quic::Welcome)
@@ -1013,18 +1014,7 @@ mod tests {
 
     #[test]
     fn compositor_pref_wire_and_names() {
-        for p in [
-            CompositorPref::Auto,
-            CompositorPref::Kwin,
-            CompositorPref::Wlroots,
-            CompositorPref::Mutter,
-            CompositorPref::Gamescope,
-            CompositorPref::Hyprland,
-            CompositorPref::Windows,
-            CompositorPref::Niri,
-            CompositorPref::Umbriel,
-            CompositorPref::Mango,
-        ] {
+        for &p in CompositorPref::ALL {
             assert_eq!(CompositorPref::from_u8(p.to_u8()), p);
             assert_eq!(CompositorPref::from_name(p.as_str()), Some(p));
         }
@@ -1043,6 +1033,48 @@ mod tests {
         assert_eq!(CompositorPref::from_name("nope"), None);
         // Unknown wire byte degrades to Auto.
         assert_eq!(CompositorPref::from_u8(200), CompositorPref::Auto);
+    }
+
+    /// Each compositor's wire byte and name. Both are on the wire and in files, and never move.
+    #[test]
+    fn each_compositor_keeps_its_wire_byte_and_name() {
+        use CompositorPref::*;
+        let wire = [
+            (Auto, 0, "auto"),
+            (Kwin, 1, "kwin"),
+            (Wlroots, 2, "wlroots"),
+            (Mutter, 3, "mutter"),
+            (Gamescope, 4, "gamescope"),
+            (Hyprland, 5, "hyprland"),
+            (Windows, 6, "windows"),
+            (Niri, 7, "niri"),
+            (Umbriel, 8, "umbriel"),
+            (Mango, 9, "mango"),
+        ];
+        assert_eq!(wire.len(), CompositorPref::ALL.len());
+        for (p, byte, name) in wire {
+            assert_eq!(p.to_u8(), byte, "{name}");
+            assert_eq!(CompositorPref::from_u8(byte), p, "{name}");
+            assert_eq!(p.as_str(), name);
+        }
+    }
+
+    /// Every row answers to its name and each alias, carries one byte, and shares none of them
+    /// with another row. A player may pick every row but the Welcome's echo of a Windows host.
+    #[test]
+    fn every_row_is_named_and_numbered_once() {
+        let mut spellings = std::collections::HashSet::new();
+        let mut bytes = std::collections::HashSet::new();
+        for &p in CompositorPref::ALL {
+            assert!(bytes.insert(p.to_u8()), "{p:?} shares its byte");
+            assert_eq!(CompositorPref::from_u8(p.to_u8()), p);
+            let own = std::iter::once(p.as_str()).chain(p.aliases().iter().copied());
+            for spelling in own {
+                assert_eq!(CompositorPref::from_name(spelling), Some(p), "{spelling}");
+                assert!(spellings.insert(spelling), "{spelling} names two rows");
+            }
+            assert_eq!(p.pickable(), p != CompositorPref::Windows, "{p:?}");
+        }
     }
 
     /// Every spelling a compositor is named by. Every reader of a pin takes every one of them.
