@@ -296,7 +296,7 @@ pub(crate) async fn set_display_settings(ApiJson(body): ApiJson<serde_json::Valu
     let serde_json::Value::Object(mut body) = body else {
         return api_error(
             StatusCode::BAD_REQUEST,
-            "Couldn't read the display policy — it isn't a JSON object",
+            "read the display policy: not a JSON object",
         );
     };
     // The overlay map never rides the policy object. A console that fetched
@@ -306,11 +306,7 @@ pub(crate) async fn set_display_settings(ApiJson(body): ApiJson<serde_json::Valu
         .remove("clients")
         .is_some_and(|c| c != serde_json::json!({}))
     {
-        return api_error(
-            StatusCode::BAD_REQUEST,
-            "Per-device display settings are saved on their own — this request carried them \
-             with the host policy.",
-        );
+        return api_error_coded(StatusCode::BAD_REQUEST, "display_clients_with_policy");
     }
     // The layout in effect: a named preset decides it over the stored field.
     let manual = || {
@@ -342,13 +338,7 @@ async fn arrange_live(fresh: bool) {
 fn refused_on_seat() -> Option<Response> {
     crate::vdisplay::policy::prefs()
         .follows_contract()
-        .then(|| {
-            api_error_coded(
-                StatusCode::CONFLICT,
-                "seat_display_read_only",
-                "A seat's display settings can't be changed here. Change them in the host's web console.",
-            )
-        })
+        .then(|| api_error_coded(StatusCode::CONFLICT, "seat_display_read_only"))
 }
 
 /// Lay `body` over the stored policy in one store transaction ([`merged`]), then re-aim
@@ -379,14 +369,13 @@ fn write(body: serde_json::Map<String, serde_json::Value>) -> Option<Response> {
     if let Some(e) = malformed {
         return Some(api_error(
             StatusCode::BAD_REQUEST,
-            &format!("Couldn't read the display policy — {e}"),
+            &format!("read the display policy: {e}"),
         ));
     }
     if let Err(e) = stored {
         return Some(api_error_logged(
             StatusCode::INTERNAL_SERVER_ERROR,
             "display_policy_not_saved",
-            "Couldn't save the display settings",
             &format!("{e:#}"),
         ));
     }
@@ -534,7 +523,6 @@ pub(crate) async fn set_display_client(
         return api_error_logged(
             StatusCode::INTERNAL_SERVER_ERROR,
             "device_display_not_saved",
-            "Couldn't save the display settings for this device",
             &format!("{e:#}"),
         );
     }
@@ -544,11 +532,7 @@ pub(crate) async fn set_display_client(
 
 /// What a device without `GRANT_DISPLAY` is told when it picks a screen.
 pub(super) fn screen_choice_refused() -> Response {
-    api_error_coded(
-        StatusCode::FORBIDDEN,
-        "screen_choice_not_granted",
-        "Only the host's owner can change the screen for this device.",
-    )
+    api_error_coded(StatusCode::FORBIDDEN, "screen_choice_not_granted")
 }
 
 /// A paired device `me` writes the pick of its row `key` ([`device_pick`]), while its live
@@ -579,7 +563,6 @@ fn set_own_pick(st: &MgmtState, me: &str, key: &str, body: serde_json::Value) ->
         return api_error_logged(
             StatusCode::INTERNAL_SERVER_ERROR,
             "device_display_not_saved",
-            "Couldn't save the display settings for this device",
             &format!("{e:#}"),
         );
     }
@@ -656,7 +639,6 @@ pub(crate) async fn delete_display_client(Path(fingerprint): Path<String>) -> Re
             return api_error_logged(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "device_display_not_cleared",
-                "Couldn't clear the display settings for this device",
                 &format!("{e:#}"),
             );
         }
@@ -1222,7 +1204,6 @@ pub(crate) async fn set_display_layout(ApiJson(req): ApiJson<DisplayLayoutReques
         return api_error_logged(
             StatusCode::INTERNAL_SERVER_ERROR,
             "display_layout_not_saved",
-            "Couldn't save the display layout",
             &format!("{e:#}"),
         );
     }
@@ -1279,7 +1260,6 @@ pub(crate) async fn create_custom_preset(
         Err(e) => api_error_logged(
             StatusCode::INTERNAL_SERVER_ERROR,
             "display_preset_not_saved",
-            "Couldn't save the preset",
             &e,
         ),
     }
@@ -1314,7 +1294,6 @@ pub(crate) async fn update_custom_preset(
         Err(e) => api_error_logged(
             StatusCode::INTERNAL_SERVER_ERROR,
             "display_preset_not_saved",
-            "Couldn't save the preset",
             &e,
         ),
     }
@@ -1344,7 +1323,6 @@ pub(crate) async fn delete_custom_preset(Path(id): Path<String>) -> Response {
         Err(e) => api_error_logged(
             StatusCode::INTERNAL_SERVER_ERROR,
             "display_preset_not_deleted",
-            "Couldn't delete the preset",
             &e,
         ),
     }

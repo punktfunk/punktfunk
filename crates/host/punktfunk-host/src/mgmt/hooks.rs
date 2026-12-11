@@ -18,20 +18,13 @@ fn refuses_secret_file(windows: bool, lane: AuthLane, cfg: &crate::hooks::HooksC
     windows && lane == AuthLane::Person && cfg.hooks.iter().any(|h| h.hmac_secret_file.is_some())
 }
 
-/// What any other lane reads where the person's lane is open: the code of its host message
-/// `apierr_<code>`, and its English. Where it is closed, [`crate::hooks::own_account_refusal`].
-const SET_BY_PERSON: (&str, &str) = (
-    "hooks_own_account_person",
-    "Only the person whose account this profile uses can set its hooks, from their own desktop.",
-);
+/// What any other lane reads where the person's lane is open. Where it is closed,
+/// [`crate::hooks::own_account_refusal`].
+const SET_BY_PERSON: Code = Code("hooks_own_account_person");
 
 /// What a person on a Windows seat reads for a hook that names a secret file: their seat host is
 /// SYSTEM, and would read any file as the key of a webhook they direct.
-const PERSON_SECRET_FILE: (&str, &str) = (
-    "hooks_secret_file_person",
-    "Your hooks can't sign a webhook with a secret file on this host. Remove the secret file, \
-     then save again.",
-);
+const PERSON_SECRET_FILE: Code = Code("hooks_secret_file_person");
 
 /// Get the hook configuration
 ///
@@ -83,29 +76,29 @@ pub(crate) async fn set_hooks(
     ApiJson(cfg): ApiJson<crate::hooks::HooksConfig>,
 ) -> Response {
     if !theirs(lane) {
-        if let Some(why) = crate::hooks::own_account_refusal() {
-            let (code, why) = match st.person {
-                Some(_) => SET_BY_PERSON,
-                None => ("hooks_own_account", why),
+        if let Some(refusal) = crate::hooks::own_account_refusal() {
+            let said = if st.person.is_some() {
+                SET_BY_PERSON
+            } else {
+                refusal
             };
-            return api_error_coded(StatusCode::FORBIDDEN, code, why);
+            return api_error_coded(StatusCode::FORBIDDEN, said.0);
         }
     }
     if let Err(e) = cfg.validate() {
         return api_error(StatusCode::BAD_REQUEST, &e);
     }
     if refuses_secret_file(cfg!(windows), lane, &cfg) {
-        let (code, why) = PERSON_SECRET_FILE;
-        return api_error_coded(StatusCode::BAD_REQUEST, code, why);
+        return api_error_coded(StatusCode::BAD_REQUEST, PERSON_SECRET_FILE.0);
     }
-    if let Some(why) = cfg
+    if let Some(said) = cfg
         .hooks
         .iter()
         .any(|h| h.elevated)
-        .then(crate::hooks::elevated_refused)
+        .then(crate::hooks::elevated_refusal)
         .flatten()
     {
-        return api_error_coded(StatusCode::BAD_REQUEST, why.0, why.1);
+        return api_error_coded(StatusCode::BAD_REQUEST, said.0);
     }
     match crate::hooks::store().set(cfg, lane == AuthLane::Person) {
         Ok(()) => {
@@ -115,7 +108,6 @@ pub(crate) async fn set_hooks(
         Err(e) => api_error_logged(
             StatusCode::INTERNAL_SERVER_ERROR,
             "hooks_not_saved",
-            "Couldn't save the hooks",
             &format!("{e:#}"),
         ),
     }

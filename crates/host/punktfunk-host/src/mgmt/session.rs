@@ -188,17 +188,11 @@ pub(crate) async fn set_session_access(
         (None, Some(level)) => match super::native::grants_for_level(level) {
             Some(g) => g,
             None => {
-                return api_error(
-                    StatusCode::BAD_REQUEST,
-                    "Access level must be full, controller or view.",
-                )
+                return api_error_coded(StatusCode::BAD_REQUEST, "session_access_level_invalid")
             }
         },
         (None, None) => {
-            return api_error(
-                StatusCode::BAD_REQUEST,
-                "Send an access level or a grants mask.",
-            )
+            return api_error_coded(StatusCode::BAD_REQUEST, "session_access_level_missing")
         }
     };
     let Some(controls) = crate::session_status::controls(id) else {
@@ -278,11 +272,7 @@ pub(crate) async fn set_session_player(
         .slot
         .is_some_and(|s| s as usize >= punktfunk_core::input::MAX_PADS)
     {
-        return api_error_coded(
-            StatusCode::BAD_REQUEST,
-            "player_number_too_high",
-            "That player number is higher than this host has controllers for.",
-        );
+        return api_error_coded(StatusCode::BAD_REQUEST, "player_number_too_high");
     }
     let Some(controls) = crate::session_status::controls(id) else {
         return no_such_session();
@@ -434,21 +424,13 @@ pub(crate) async fn stream_session_pads(Path(id): Path<u64>) -> Response {
 
 /// One id, one 404 — never a reach across to another session.
 fn no_such_session() -> Response {
-    api_error_coded(
-        StatusCode::NOT_FOUND,
-        "session_not_streaming",
-        "That stream isn't running.",
-    )
+    api_error_coded(StatusCode::NOT_FOUND, "session_not_streaming")
 }
 
 /// The session is live but its plane cannot carry this. GameStream has no message for a
 /// mute, an access change or a player slot, so the honest answer is that it did not happen.
 fn not_on_this_plane() -> Response {
-    api_error_coded(
-        StatusCode::CONFLICT,
-        "session_gamestream_cannot",
-        "Moonlight streams don't support that. End the stream, or ask the person using it.",
-    )
+    api_error_coded(StatusCode::CONFLICT, "session_gamestream_cannot")
 }
 
 /// Who may end which launched game. The operator, the plugin runner and a person on their own
@@ -539,11 +521,7 @@ pub(crate) async fn end_game(
     let fp = device.as_ref().map(|d| d.0 .0.as_str());
     let ender = GameEnder::of(&st, lane, fp, loopback.is_some_and(|l| l.0 .0));
     if ender.refused {
-        return api_error_coded(
-            StatusCode::FORBIDDEN,
-            "device_access_expired",
-            "This device's access to the host has expired.",
-        );
+        return api_error_coded(StatusCode::FORBIDDEN, "device_access_expired");
     }
     let app = req.app_id.as_deref();
     let mut ended = crate::gamelease::end_pending(ender.scope(), app);
@@ -568,11 +546,7 @@ pub(crate) async fn end_game(
         }
     }
     if ended == 0 {
-        return api_error_coded(
-            StatusCode::CONFLICT,
-            "no_game_to_end",
-            "No game is waiting to be ended",
-        );
+        return api_error_coded(StatusCode::CONFLICT, "no_game_to_end");
     }
     tracing::info!(app_id = ?req.app_id, ended, device = ?ender.scope(), "management API: game ended");
     Json(EndGameResult { ended }).into_response()
@@ -611,12 +585,7 @@ pub(crate) async fn launch_game(
         AuthLane::Admin => {}
         AuthLane::Cert if super::downloads::granted(&st, fp, GRANT_LAUNCH) => {
             if !loopback.is_some_and(|l| l.0 .0) {
-                return api_error_coded(
-                    StatusCode::FORBIDDEN,
-                    "local_not_this_device",
-                    "This host starts games on its own screen only when asked from the host \
-                     computer itself.",
-                );
+                return api_error_coded(StatusCode::FORBIDDEN, "local_not_this_device");
             }
         }
         _ => return not_allowed_to_start_games(),
@@ -658,45 +627,21 @@ pub(crate) async fn launch_game(
 fn refusal(refused: crate::desk::Refused) -> Response {
     use crate::desk::Refused;
     match refused {
-        Refused::NoSuchGame => api_error_coded(
-            StatusCode::NOT_FOUND,
-            "local_no_such_game",
-            "This game is no longer in the library.",
-        ),
-        Refused::NobodySignedIn => api_error_coded(
-            StatusCode::CONFLICT,
-            "local_nobody_signed_in",
-            "Nobody is signed in on this host. Sign in, then start the game again.",
-        ),
-        Refused::NoSession => api_error_coded(
-            StatusCode::CONFLICT,
-            "local_no_session",
-            "No desktop is running on this host. Sign in, then start the game again.",
-        ),
-        Refused::NotInSteam => api_error_coded(
-            StatusCode::CONFLICT,
-            "local_not_in_steam",
-            "This game isn't in Steam yet. Add its source to Steam in the Punktfunk panel.",
-        ),
+        Refused::NoSuchGame => api_error_coded(StatusCode::NOT_FOUND, "local_no_such_game"),
+        Refused::NobodySignedIn => api_error_coded(StatusCode::CONFLICT, "local_nobody_signed_in"),
+        Refused::NoSession => api_error_coded(StatusCode::CONFLICT, "local_no_session"),
+        Refused::NotInSteam => api_error_coded(StatusCode::CONFLICT, "local_not_in_steam"),
     }
 }
 
 /// A seat, the owner's headless row or the door: no screen of its own.
 fn no_desk() -> Response {
-    api_error_coded(
-        StatusCode::CONFLICT,
-        "local_no_desk",
-        "This host has no screen of its own to play on.",
-    )
+    api_error_coded(StatusCode::CONFLICT, "local_no_desk")
 }
 
 /// A device without the launch grant, or one a locked owner profile doesn't let in.
 fn not_allowed_to_start_games() -> Response {
-    api_error_coded(
-        StatusCode::FORBIDDEN,
-        "device_not_allowed_to_start_games",
-        "This device isn't allowed to start games on this host.",
-    )
+    api_error_coded(StatusCode::FORBIDDEN, "device_not_allowed_to_start_games")
 }
 
 /// What `owner` plays at the desk: its library view, and the profile its play time goes to.
@@ -1002,11 +947,7 @@ fn seat_profile_state(view: &crate::library::View, own_account: bool) -> Session
 
 /// The refusal for session settings `as` a profile that plays on the owner's host.
 fn plays_on_the_host() -> Response {
-    api_error_coded(
-        StatusCode::CONFLICT,
-        "profile_session_settings_host",
-        "This profile plays on the host's own desktop, so it uses the host's session settings.",
-    )
+    api_error_coded(StatusCode::CONFLICT, "profile_session_settings_host")
 }
 
 #[utoipa::path(
@@ -1070,11 +1011,7 @@ pub(crate) async fn set_session_settings(
 ) -> Response {
     use super::library::Whose;
     if pf_paths::seat::role().follows_contract() {
-        return api_error_coded(
-            StatusCode::CONFLICT,
-            "seat_session_settings_read_only",
-            "A seat's session settings can't be changed here. Change the Seat defaults on the box.",
-        );
+        return api_error_coded(StatusCode::CONFLICT, "seat_session_settings_read_only");
     }
     let scoped = match who.scope(&st).await {
         Ok(s) => s,
@@ -1089,7 +1026,6 @@ pub(crate) async fn set_session_settings(
         return api_error_logged(
             StatusCode::INTERNAL_SERVER_ERROR,
             "session_settings_not_saved",
-            "Couldn't save the session settings",
             &format!("{e:#}"),
         );
     }
@@ -1135,32 +1071,23 @@ pub(crate) async fn clear_session_settings(
 ) -> Response {
     use super::library::Whose;
     if pf_paths::seat::role().follows_contract() {
-        return api_error_coded(
-            StatusCode::CONFLICT,
-            "seat_session_settings_read_only",
-            "A seat's session settings can't be changed here. Change the Seat defaults on the box.",
-        );
+        return api_error_coded(StatusCode::CONFLICT, "seat_session_settings_read_only");
     }
     let scoped = match who.scope(&st).await {
         Ok(s) => s,
         Err(refused) => return refused,
     };
-    let own_account =
-        match scoped.whose {
-            Whose::Seat { own_account } => own_account,
-            Whose::Shares => return plays_on_the_host(),
-            Whose::Here | Whose::Owner => return api_error_coded(
-                StatusCode::BAD_REQUEST,
-                "session_settings_need_profile",
-                "The host's own session settings can't be removed. Change them instead, or pick a \
-                 profile.",
-            ),
-        };
+    let own_account = match scoped.whose {
+        Whose::Seat { own_account } => own_account,
+        Whose::Shares => return plays_on_the_host(),
+        Whose::Here | Whose::Owner => {
+            return api_error_coded(StatusCode::BAD_REQUEST, "session_settings_need_profile")
+        }
+    };
     if let Err(e) = crate::session_settings::clear_profile(&scoped.view) {
         return api_error_logged(
             StatusCode::INTERNAL_SERVER_ERROR,
             "session_settings_not_saved",
-            "Couldn't save the session settings",
             &format!("{e:#}"),
         );
     }

@@ -239,16 +239,12 @@ pub(crate) async fn force_update_check(State(st): State<Arc<MgmtState>>) -> Resp
     }
     match update::force_check().await {
         Ok(snap) => Json(status_from(snap)).into_response(),
-        Err(update::ForceError::Disabled) => api_error_coded(
-            StatusCode::CONFLICT,
-            "update_checks_disabled",
-            "Update checks are disabled on this host (PUNKTFUNK_UPDATE_CHECK=0)",
-        ),
-        Err(update::ForceError::TooSoon) => api_error_coded(
-            StatusCode::TOO_MANY_REQUESTS,
-            "update_check_too_soon",
-            "A forced update check ran less than 30 s ago — try again shortly",
-        ),
+        Err(update::ForceError::Disabled) => {
+            api_error_coded(StatusCode::CONFLICT, "update_checks_disabled")
+        }
+        Err(update::ForceError::TooSoon) => {
+            api_error_coded(StatusCode::TOO_MANY_REQUESTS, "update_check_too_soon")
+        }
     }
 }
 
@@ -300,37 +296,24 @@ fn apply_here(st: &MgmtState, force: bool) -> Option<Response> {
         || !crate::session_status::snapshot().is_empty();
     let refused = update::start_apply(force, session_active).err()?;
     Some(match refused {
-        update::ApplyError::Unsupported => api_error_coded(
-            StatusCode::CONFLICT,
-            "update_no_one_click",
-            "This host can't update in one click. Update it with the command shown on the Host page.",
-        ),
-        update::ApplyError::DiskImage => api_error_coded(
-            StatusCode::CONFLICT,
-            "update_disk_image",
-            "Punktfunk Host can't update itself. Download the new disk image, then drag the app \
-             into Applications.",
-        ),
-        update::ApplyError::Disabled => api_error_coded(
-            StatusCode::CONFLICT,
-            "update_apply_disabled",
-            "One-click updates are disabled on this host (PUNKTFUNK_UPDATE_APPLY=0)",
-        ),
+        update::ApplyError::Unsupported => {
+            api_error_coded(StatusCode::CONFLICT, "update_no_one_click")
+        }
+        update::ApplyError::DiskImage => api_error_coded(StatusCode::CONFLICT, "update_disk_image"),
+        update::ApplyError::Disabled => {
+            api_error_coded(StatusCode::CONFLICT, "update_apply_disabled")
+        }
         update::ApplyError::JobRunning => api_error(
             StatusCode::CONFLICT,
             "an update is already being applied — poll GET /update/status",
         ),
-        // The code is the console's cue to offer the forced update; the text stays the API's.
-        update::ApplyError::SessionActive => api_error_coded(
-            StatusCode::CONFLICT,
-            "update_session_active",
-            "a streaming session is active — pass {\"force\": true} to update anyway (the stream will drop)",
-        ),
-        update::ApplyError::NothingToApply => api_error_coded(
-            StatusCode::CONFLICT,
-            "update_none_known",
-            "No newer release is known for this channel — run a check first",
-        ),
+        // The console offers the forced update on this code; `{"force": true}` takes it.
+        update::ApplyError::SessionActive => {
+            api_error_coded(StatusCode::CONFLICT, "update_session_active")
+        }
+        update::ApplyError::NothingToApply => {
+            api_error_coded(StatusCode::CONFLICT, "update_none_known")
+        }
     })
 }
 

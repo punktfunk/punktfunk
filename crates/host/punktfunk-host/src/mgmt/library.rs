@@ -41,20 +41,12 @@ pub(super) async fn box_library_is_read_only(
     let write = !matches!(*req.method(), Method::GET | Method::HEAD);
     let person = req.extensions().get::<AuthLane>() == Some(&AuthLane::Person);
     if custom && write && pf_paths::seat::own_account() && !person {
-        let (code, why) = if person_lane {
-            (
-                "library_own_account_person",
-                "Only the person whose account this profile uses can add its own games, from \
-                 their own desktop.",
-            )
+        let said = if person_lane {
+            Code("library_own_account_person")
         } else {
-            (
-                "library_own_account",
-                "Games can't be added to a profile on someone's own account, because they would \
-                 run as that person.",
-            )
+            Code("library_own_account")
         };
-        return api_error_coded(StatusCode::FORBIDDEN, code, why);
+        return api_error_coded(StatusCode::FORBIDDEN, said.0);
     }
     let provider = path.starts_with("/api/v1/library/provider/");
     let own = (custom && crate::library::keeps_own_titles())
@@ -67,11 +59,7 @@ pub(super) async fn box_library_is_read_only(
 
 /// The 409 a seat host answers a write to the box's library with.
 fn seat_library_read_only() -> Response {
-    api_error_coded(
-        StatusCode::CONFLICT,
-        "seat_library_read_only",
-        "This seat plays the box's library, so it can't be changed here. Change it on the box.",
-    )
+    api_error_coded(StatusCode::CONFLICT, "seat_library_read_only")
 }
 
 /// Refuse a custom-entry write that carries an operator-privileged field on a lane that may
@@ -204,7 +192,6 @@ impl axum::extract::FromRequestParts<Arc<MgmtState>> for AsProfile {
             return Err(api_error_coded(
                 StatusCode::FORBIDDEN,
                 "profile_layer_console_only",
-                "This profile's settings can only be changed in the host's web console.",
             ));
         }
         Ok(who)
@@ -213,11 +200,7 @@ impl axum::extract::FromRequestParts<Arc<MgmtState>> for AsProfile {
 
 /// The 404 for a profile id this host doesn't hold, or one the asker may not see.
 pub(super) fn profile_unknown() -> Response {
-    api_error_coded(
-        StatusCode::NOT_FOUND,
-        "profile_unknown",
-        "That profile is no longer on this host. Pick another one.",
-    )
+    api_error_coded(StatusCode::NOT_FOUND, "profile_unknown")
 }
 
 /// Where the profile a call names plays.
@@ -575,13 +558,7 @@ pub(crate) async fn get_library_page(
         None => None,
         Some(c) => match decode_cursor(c) {
             Some(key) => Some(key),
-            None => {
-                return api_error_coded(
-                    StatusCode::BAD_REQUEST,
-                    "library_page_marker_invalid",
-                    "Couldn't load that page of the list. Load the list again from the start.",
-                )
-            }
+            None => return api_error_coded(StatusCode::BAD_REQUEST, "library_page_marker_invalid"),
         },
     };
     let limit = q.limit.unwrap_or(PAGE_DEFAULT).clamp(1, PAGE_MAX) as usize;
@@ -978,7 +955,6 @@ pub(crate) async fn update_custom_game(
         Ok(MutateOutcome::StoreClaimed { .. }) => api_error_coded(
             StatusCode::INTERNAL_SERVER_ERROR,
             "library_entry_not_updated",
-            "Couldn't update the entry",
         ),
         Err(e) => host_error("library change refused", &e),
     }
@@ -1026,7 +1002,6 @@ pub(crate) async fn delete_custom_game(
         Ok(MutateOutcome::StoreClaimed { .. }) => api_error_coded(
             StatusCode::INTERNAL_SERVER_ERROR,
             "library_entry_not_deleted",
-            "Couldn't delete the entry",
         ),
         Err(e) => host_error("library change refused", &e),
     }
@@ -1052,12 +1027,7 @@ fn not_the_plugins_row(
     }
     let row = crate::library::get_custom(id)?;
     let own = who.is_some_and(|Extension(PluginIdentity(me))| row.provider == Some(me));
-    (!own).then(|| {
-        api_error(
-            StatusCode::FORBIDDEN,
-            "A plugin can change only the library rows it publishes.",
-        )
-    })
+    (!own).then(|| api_error_coded(StatusCode::FORBIDDEN, "library_entries_publisher_only"))
 }
 
 /// A seat host's own titles, as the box may see them
@@ -1272,11 +1242,7 @@ fn reconcile_provider_now(
             StatusCode::CONFLICT,
             &format!("store `{store}` is already claimed by provider `{provider}`"),
         ),
-        Ok(_) => api_error_coded(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "library_not_updated",
-            "Couldn't update the library",
-        ),
+        Ok(_) => api_error_coded(StatusCode::INTERNAL_SERVER_ERROR, "library_not_updated"),
         Err(e) => host_error("library change refused", &e),
     }
 }
@@ -1612,11 +1578,7 @@ fn override_refused(e: crate::library::OverrideError) -> Response {
         ),
         E::Invalid("none") => invalid("none stands alone, and only a game's entry takes it".into()),
         E::Invalid(field) => invalid(format!("{field} is not a value the host knows")),
-        E::NameTaken => api_error_coded(
-            StatusCode::CONFLICT,
-            "library_override_name_taken",
-            "Another shared override already has this name. Pick a different one.",
-        ),
+        E::NameTaken => api_error_coded(StatusCode::CONFLICT, "library_override_name_taken"),
         E::NoSuchSet => api_error(StatusCode::NOT_FOUND, "no shared override with that id"),
         E::Save(e) => host_error("library change refused", &e),
     }

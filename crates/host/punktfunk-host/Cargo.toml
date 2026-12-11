@@ -28,6 +28,8 @@ pf-update-check = { path = "../../core/pf-update-check" }
 pf-paths = { path = "../pf-paths" }
 # The seat supervisor's ledger and pipe frames: the service runs it, placement reads it.
 pf-seats = { path = "../pf-seats" }
+# `host`: the English an API error carries beside its code is the message `apierr_<code>`.
+pf-l10n = { path = "../../../l10n", features = ["host"] }
 # Windows owner/DACL checks (planted secrets, admin-only staging dirs).
 pf-paths-win = { path = "../pf-paths-win" }
 # Process-wide host config global.

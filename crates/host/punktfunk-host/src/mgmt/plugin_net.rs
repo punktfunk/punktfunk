@@ -64,32 +64,16 @@ async fn bounded<T: Send + 'static>(
 /// The answer to a call that did nothing. A 503 carries `params.reason`, which the kit reads.
 fn refused(e: NetError) -> Response {
     let unreachable = |refusal: NetRefusal, reason: &str| {
-        let (status, (code, text)) = net_said(refusal);
-        ApiError::coded(code, text)
+        let (status, said) = net_said(refusal);
+        ApiError::coded(said.0)
             .param("reason", reason)
             .respond(status)
     };
     match e {
-        NetError::NotGranted => api_error_coded(
-            StatusCode::FORBIDDEN,
-            "net_not_granted",
-            "The plugin isn't allowed to use that path",
-        ),
-        NetError::Denied => api_error_coded(
-            StatusCode::FORBIDDEN,
-            "net_denied",
-            "The computer sharing the folder didn't allow access to that path",
-        ),
-        NetError::Missing => api_error_coded(
-            StatusCode::NOT_FOUND,
-            "net_missing",
-            "There's no file or folder at that path",
-        ),
-        NetError::Offset => api_error_coded(
-            StatusCode::CONFLICT,
-            "net_offset",
-            "The file changed size while it was being written. Write it again from the start.",
-        ),
+        NetError::NotGranted => api_error_coded(StatusCode::FORBIDDEN, "net_not_granted"),
+        NetError::Denied => api_error_coded(StatusCode::FORBIDDEN, "net_denied"),
+        NetError::Missing => api_error_coded(StatusCode::NOT_FOUND, "net_missing"),
+        NetError::Offset => api_error_coded(StatusCode::CONFLICT, "net_offset"),
         NetError::SignedOut => unreachable(NetRefusal::SignedOut, "signed_out"),
         NetError::Offline => unreachable(NetRefusal::Offline, "offline"),
         NetError::Invalid(why) => api_error(StatusCode::BAD_REQUEST, why),

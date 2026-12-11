@@ -268,11 +268,7 @@ pub(crate) async fn post_device_token(
     let spki = b64.decode(&req.device_key).unwrap_or_default();
     let alg = crate::https::DeviceKey::parse(&spki).map(|k| k.alg);
     if st.native.as_ref().is_some_and(|n| n.refuses(alg)) {
-        return api_error_coded(
-            StatusCode::UNAUTHORIZED,
-            "device_key_retired",
-            "This host no longer accepts this browser's key. Pair this browser with the host again.",
-        );
+        return api_error_coded(StatusCode::UNAUTHORIZED, "device_key_retired");
     }
     // One error for a key that proved nothing, deliberately. Telling "this key is not paired"
     // apart from "that signature is wrong" would let an unauthenticated caller enumerate
@@ -283,18 +279,8 @@ pub(crate) async fn post_device_token(
         Err(Unproven::Refused) => {
             return api_error(unauthorized, "the device signature was not accepted")
         }
-        Err(Unproven::Moved) => {
-            return api_error_coded(
-                unauthorized,
-                "device_key_moved",
-                "This browser now uses a newer key. Reload the page.",
-            )
-        }
-        Err(Unproven::Expired) => return api_error_coded(
-            unauthorized,
-            "device_access_expired",
-            "This device's access to the host has expired. Ask the host's owner to grant it again.",
-        ),
+        Err(Unproven::Moved) => return api_error_coded(unauthorized, "device_key_moved"),
+        Err(Unproven::Expired) => return api_error_coded(unauthorized, "device_access_expired"),
     };
     let next_key = req
         .next_key

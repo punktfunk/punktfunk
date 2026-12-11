@@ -44,11 +44,7 @@ pub(crate) async fn proxy_profile_seat(
     body: axum::body::Bytes,
 ) -> Response {
     if proxy_refuses(&method, &rest) {
-        return api_error_coded(
-            StatusCode::FORBIDDEN,
-            "seat_part_is_box",
-            "That belongs to the whole host, not to one seat. Change it for the host instead.",
-        );
+        return api_error_coded(StatusCode::FORBIDDEN, "seat_part_is_box");
     }
     let seats = seats_now(&st).await;
     let (_, seat) = match seat_of(&st, &id, &seats) {
@@ -56,21 +52,13 @@ pub(crate) async fn proxy_profile_seat(
         Err(refusal) => return refused(refusal),
     };
     let Some(row) = seats.seat(&seat).map(|(s, _)| s.clone()) else {
-        return api_error_coded(
-            StatusCode::NOT_FOUND,
-            "seat_gone",
-            "This profile's seat no longer exists.",
-        );
+        return api_error_coded(StatusCode::NOT_FOUND, "seat_gone");
     };
     // The owner's session starts on demand: the console asked for its library, and nobody has
     // logged in to make it.
     if row.kind.is_owner() && needs_start(&row.runtime.state) {
         start_seat(&seat);
-        return api_error_coded(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "owner_session_starting",
-            "The owner's session is starting. Try again in a moment.",
-        );
+        return api_error_coded(StatusCode::SERVICE_UNAVAILABLE, "owner_session_starting");
     }
     let call = super::owner::Forwarded {
         method: method.as_str().to_string(),
@@ -136,11 +124,7 @@ fn caller_of(method: &Method, rest: &str, id: &str) -> crate::seats::Caller {
 
 /// The 502 for a seat host that didn't answer the proxy.
 fn seat_no_answer() -> Response {
-    api_error_coded(
-        StatusCode::BAD_GATEWAY,
-        "seat_no_answer_start",
-        "The seat didn't answer. Start it, then try again.",
-    )
+    api_error_coded(StatusCode::BAD_GATEWAY, "seat_no_answer_start")
 }
 
 /// A seat host's answer, relayed on the console's origin. Only JSON and images keep their

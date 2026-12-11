@@ -80,31 +80,18 @@ pub(crate) struct ProfileDeviceAdd {
 }
 
 fn own_account() -> Response {
-    api_error_coded(
-        StatusCode::CONFLICT,
-        "profile_lock_own_account",
-        "This profile opens with its account password, so it can't be locked.",
-    )
+    api_error_coded(StatusCode::CONFLICT, "profile_lock_own_account")
 }
 
 fn unreadable() -> Response {
-    api_error_coded(
-        StatusCode::CONFLICT,
-        "profile_locks_unreadable",
-        "This host couldn't read its profile locks, so every profile stays locked. Fix or remove profile-locks.json, then try again.",
-    )
+    api_error_coded(StatusCode::CONFLICT, "profile_locks_unreadable")
 }
 
 /// A profile that shares `owner`'s desktop opens with the owner's lock.
 fn shared(owner: &str) -> Response {
-    ApiError::coded(
-        "profile_lock_shared",
-        format!(
-            "This profile shares {owner}'s desktop, so it opens with that profile's lock. Change the lock there."
-        ),
-    )
-    .param("owner", owner)
-    .respond(StatusCode::CONFLICT)
+    ApiError::coded("profile_lock_shared")
+        .param("owner", owner)
+        .respond(StatusCode::CONFLICT)
 }
 
 /// The profiles, when `id` is one that takes a lock and the lock file reads.
@@ -293,7 +280,7 @@ pub(crate) async fn lock_profile(
     let fps: Vec<String> = asked.iter().map(|f| f.to_ascii_lowercase()).collect();
     let too_many = fps.len() > pf_seats::unlock::MAX_DEVICES;
     if too_many || !fps.iter().all(|f| pf_seats::unlock::valid_fingerprint(f)) {
-        return api_error(StatusCode::BAD_REQUEST, "That isn't a device fingerprint.");
+        return api_error_coded(StatusCode::BAD_REQUEST, "device_fingerprint_invalid");
     }
     if pin
         .as_deref()
@@ -341,22 +328,16 @@ pub(crate) async fn lock_profile(
     });
     match locked {
         Ok(Ok(())) => state(&st, &profiles, &id).await,
-        Ok(Err(StatusCode::CONFLICT)) => api_error_coded(
-            StatusCode::CONFLICT,
-            "profile_locked_already",
-            "This profile is already locked. To let another device open it, add that device to the profile.",
-        ),
+        Ok(Err(StatusCode::CONFLICT)) => {
+            api_error_coded(StatusCode::CONFLICT, "profile_locked_already")
+        }
         Ok(Err(_)) => full(),
         Err(e) => edit_error(e),
     }
 }
 
 fn full() -> Response {
-    api_error_coded(
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "profile_devices_full",
-        "This profile can't take more devices. Sign one out first.",
-    )
+    api_error_coded(StatusCode::UNPROCESSABLE_ENTITY, "profile_devices_full")
 }
 
 /// Unlock a profile
@@ -417,11 +398,7 @@ pub(crate) async fn set_profile_pin(
 }
 
 fn pin_invalid() -> Response {
-    api_error_coded(
-        StatusCode::BAD_REQUEST,
-        "profile_pin_invalid",
-        "A PIN is 4 to 8 digits.",
-    )
+    api_error_coded(StatusCode::BAD_REQUEST, "profile_pin_invalid")
 }
 
 /// `pin`, a valid one, under a fresh salt. Off the async workers: the hash is slow.
@@ -485,7 +462,7 @@ pub(crate) async fn add_profile_device(
 ) -> Response {
     let fp = body.fingerprint.to_ascii_lowercase();
     if !pf_seats::unlock::valid_fingerprint(&fp) {
-        return api_error(StatusCode::BAD_REQUEST, "That isn't a device fingerprint.");
+        return api_error_coded(StatusCode::BAD_REQUEST, "device_fingerprint_invalid");
     }
     let profiles = match lockable(&st, &id).await {
         Ok(profiles) => profiles,
@@ -529,7 +506,6 @@ async fn paired_devices(
             return Err(api_error_coded(
                 StatusCode::NOT_FOUND,
                 "profile_device_not_paired",
-                "That device isn't paired with this host.",
             ));
         };
         found.push(crate::native::unlock::device(fp, label.as_deref()));
@@ -610,11 +586,7 @@ pub(super) fn challenge(st: &MgmtState, id: &str, fp: &str) -> Response {
             profile: Some(id.to_string()),
         })
         .into_response(),
-        None => api_error_coded(
-            StatusCode::CONFLICT,
-            "profile_no_unlock_key",
-            "This device isn't set up to unlock this profile.",
-        ),
+        None => api_error_coded(StatusCode::CONFLICT, "profile_no_unlock_key"),
     }
 }
 

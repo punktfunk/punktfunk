@@ -96,10 +96,10 @@ pub(crate) struct RemoveEmulatorRequest {
     pub purge: bool,
 }
 
-/// A hermir failure as an API error, by what went wrong rather than where. `what` is the sentence
-/// for a person, the English of the host message `apierr_<code>`; the error goes to the log.
-pub(crate) fn hermir_err(e: &hermir::Error, (code, what): (&str, &str)) -> Response {
-    api_error_logged(hermir_status(e), code, what, e)
+/// A hermir failure as an API error, by what went wrong rather than where. `said` is the
+/// sentence for a person; the error goes to the log.
+pub(crate) fn hermir_err(e: &hermir::Error, said: Code) -> Response {
+    api_error_logged(hermir_status(e), said.0, e)
 }
 
 fn hermir_status(e: &hermir::Error) -> StatusCode {
@@ -174,7 +174,7 @@ fn statuses() -> hermir::Result<Vec<EmulatorStatus>> {
 pub(crate) async fn get_emulators() -> Response {
     match blocking("emulator_manager", statuses).await {
         Ok(Ok(rows)) => Json(rows).into_response(),
-        Ok(Err(e)) => hermir_err(&e, ("emulators_not_listed", "Couldn't list the emulators")),
+        Ok(Err(e)) => hermir_err(&e, Code("emulators_not_listed")),
         Err(r) => r,
     }
 }
@@ -218,10 +218,7 @@ pub(crate) async fn install_emulator(Path(id): Path<String>) -> Response {
             })
             .into_response()
         }
-        Ok(Err(e)) => hermir_err(
-            &e,
-            ("emulator_not_installed", "Couldn't install the emulator"),
-        ),
+        Ok(Err(e)) => hermir_err(&e, Code("emulator_not_installed")),
         Err(r) => r,
     }
 }
@@ -262,7 +259,7 @@ pub(crate) async fn prepare_emulator(
     if let Some(p) = req.platform.as_deref()
         && !valid_platform(p)
     {
-        return api_error(StatusCode::BAD_REQUEST, "That isn't a platform id");
+        return api_error_coded(StatusCode::BAD_REQUEST, "emulator_platform_invalid");
     }
     let plugin = who.map(|Extension(w)| w.0);
     let firmware = match req.firmware_dir.as_deref() {
@@ -313,10 +310,7 @@ pub(crate) async fn prepare_emulator(
                 .collect::<Vec<_>>(),
         )
         .into_response(),
-        Ok(Err(e)) => hermir_err(
-            &e,
-            ("emulator_not_prepared", "Couldn't set up the emulator"),
-        ),
+        Ok(Err(e)) => hermir_err(&e, Code("emulator_not_prepared")),
         Err(r) => r,
     }
 }
@@ -325,10 +319,8 @@ pub(crate) async fn prepare_emulator(
 /// list included: it is SYSTEM, and a plugin's state or game folder is the seat account's to
 /// point anywhere. Its emulators are the box's copies.
 fn seat_write_refusal(lane: AuthLane, seat: bool) -> Option<Response> {
-    (seat && !lane.is_operator()).then(|| {
-        let (code, why) = super::own_account::EMULATORS_YET;
-        api_error_coded(StatusCode::FORBIDDEN, code, why)
-    })
+    (seat && !lane.is_operator())
+        .then(|| api_error_coded(StatusCode::FORBIDDEN, super::own_account::EMULATORS_YET.0))
 }
 
 /// A platform id or alias: `ps2`, `ngc`, `Sony - PlayStation 2`.
@@ -607,7 +599,7 @@ pub(crate) async fn remove_emulator(
             emit(EventKind::EmulatorsChanged { id });
             StatusCode::NO_CONTENT.into_response()
         }
-        Ok(Err(e)) => hermir_err(&e, ("emulator_not_removed", "Couldn't remove the emulator")),
+        Ok(Err(e)) => hermir_err(&e, Code("emulator_not_removed")),
         Err(r) => r,
     }
 }
@@ -636,13 +628,7 @@ pub(crate) struct EmulatorRegistry(hermir::Registry);
 pub(crate) async fn get_emulator_registry() -> Response {
     match blocking("emulator_manager", crate::emulators::registry).await {
         Ok(Ok(r)) => Json(EmulatorRegistry(r)).into_response(),
-        Ok(Err(e)) => hermir_err(
-            &e,
-            (
-                "emulator_registry_not_read",
-                "Couldn't read the emulator catalog",
-            ),
-        ),
+        Ok(Err(e)) => hermir_err(&e, Code("emulator_registry_not_read")),
         Err(r) => r,
     }
 }
@@ -676,9 +662,9 @@ async fn seat_saves(
         return Ok(None);
     };
     if pf_paths::seat::box_library_dir().is_some() {
-        return Err(api_error(
+        return Err(api_error_coded(
             StatusCode::CONFLICT,
-            "A seat host answers for its own saves; ask the host with the plugins",
+            "emulator_saves_on_seat_host",
         ));
     }
     let seat = st.app.profiles.get().and_then(|profiles| {
@@ -691,12 +677,7 @@ async fn seat_saves(
                 _ => None,
             })
     });
-    let no_seat = || {
-        api_error(
-            StatusCode::NOT_FOUND,
-            "That profile has no seat on this box",
-        )
-    };
+    let no_seat = || api_error_coded(StatusCode::NOT_FOUND, "emulator_profile_no_seat");
     let Some(seat) = seat else {
         return Err(no_seat());
     };
@@ -760,7 +741,7 @@ pub(crate) async fn get_emulator_firmware(
     Query(q): Query<PlatformQuery>,
 ) -> Response {
     if !valid_platform(&q.platform) {
-        return api_error(StatusCode::BAD_REQUEST, "That isn't a platform id");
+        return api_error_coded(StatusCode::BAD_REQUEST, "emulator_platform_invalid");
     }
     let seat = match seat_saves(&st, q.profile).await {
         Ok(seat) => seat,
@@ -773,17 +754,8 @@ pub(crate) async fn get_emulator_firmware(
     .await;
     match checked {
         Ok(Some(Ok(status))) => Json(status.map(firmware_view)).into_response(),
-        Ok(Some(Err(e))) => hermir_err(
-            &e,
-            (
-                "emulator_firmware_not_checked",
-                "Couldn't check the firmware",
-            ),
-        ),
-        Ok(None) => api_error(
-            StatusCode::NOT_FOUND,
-            "That seat hasn't checked this platform's firmware yet",
-        ),
+        Ok(Some(Err(e))) => hermir_err(&e, Code("emulator_firmware_not_checked")),
+        Ok(None) => api_error_coded(StatusCode::NOT_FOUND, "emulator_seat_firmware_unchecked"),
         Err(r) => r,
     }
 }
@@ -1150,7 +1122,7 @@ pub(crate) async fn get_emulator_saves(
         return api_error(status, why);
     }
     if !valid_platform(&q.platform) {
-        return api_error(StatusCode::BAD_REQUEST, "That isn't a platform id");
+        return api_error_coded(StatusCode::BAD_REQUEST, "emulator_platform_invalid");
     }
     let seat = match seat_saves(&st, q.profile).await {
         Ok(seat) => seat,
@@ -1192,7 +1164,7 @@ pub(crate) async fn get_emulator_saves(
                 .collect::<Vec<_>>(),
         )
         .into_response(),
-        Ok(Err(e)) => hermir_err(&e, ("emulator_saves_not_listed", "Couldn't list the saves")),
+        Ok(Err(e)) => hermir_err(&e, Code("emulator_saves_not_listed")),
         Err(r) => r,
     }
 }
@@ -1237,7 +1209,7 @@ pub(crate) async fn export_emulator_saves(
         return api_error(status, why);
     }
     if !valid_platform(&req.platform) {
-        return api_error(StatusCode::BAD_REQUEST, "That isn't a platform id");
+        return api_error_coded(StatusCode::BAD_REQUEST, "emulator_platform_invalid");
     }
     let seat = match seat_saves(&st, q.profile).await {
         Ok(seat) => seat,
@@ -1325,10 +1297,7 @@ pub(crate) async fn export_emulator_saves(
                 .collect::<Vec<_>>(),
         )
         .into_response(),
-        Ok(Err(e)) => hermir_err(
-            &e,
-            ("emulator_saves_not_exported", "Couldn't export the saves"),
-        ),
+        Ok(Err(e)) => hermir_err(&e, Code("emulator_saves_not_exported")),
         Err(r) => r,
     }
 }
@@ -1374,7 +1343,7 @@ pub(crate) async fn import_emulator_saves(
         return api_error(status, why);
     }
     if !valid_platform(&req.platform) {
-        return api_error(StatusCode::BAD_REQUEST, "That isn't a platform id");
+        return api_error_coded(StatusCode::BAD_REQUEST, "emulator_platform_invalid");
     }
     let seat = match seat_saves(&st, q.profile).await {
         Ok(seat) => seat,
@@ -1474,10 +1443,7 @@ pub(crate) async fn import_emulator_saves(
     .await;
     match imported {
         Ok(Ok(steps)) => Json(steps).into_response(),
-        Ok(Err(e)) => hermir_err(
-            &e,
-            ("emulator_saves_not_imported", "Couldn't restore the saves"),
-        ),
+        Ok(Err(e)) => hermir_err(&e, Code("emulator_saves_not_imported")),
         Err(r) => r,
     }
 }
@@ -1512,10 +1478,10 @@ pub(crate) async fn install_emulator_content(
         return refused;
     }
     if !valid_platform(&req.platform) {
-        return api_error(StatusCode::BAD_REQUEST, "That isn't a platform id");
+        return api_error_coded(StatusCode::BAD_REQUEST, "emulator_platform_invalid");
     }
     if !matches!(req.kind.as_str(), "update" | "dlc") {
-        return api_error(StatusCode::BAD_REQUEST, "The kind is `update` or `dlc`");
+        return api_error_coded(StatusCode::BAD_REQUEST, "emulator_kind_invalid");
     }
     let plugin = who.map(|Extension(w)| w.0);
     let named = req.files.clone();
@@ -1606,13 +1572,7 @@ pub(crate) async fn install_emulator_content(
                 .collect::<Vec<_>>(),
         )
         .into_response(),
-        Ok(Err(e)) => hermir_err(
-            &e,
-            (
-                "emulator_addons_not_installed",
-                "Couldn't install the update or DLC",
-            ),
-        ),
+        Ok(Err(e)) => hermir_err(&e, Code("emulator_addons_not_installed")),
         Err(r) => r,
     }
 }
@@ -1656,12 +1616,7 @@ pub(crate) async fn adopt_emulator(
     ApiJson(req): ApiJson<AdoptRequest>,
 ) -> Response {
     if pf_paths::seat::own_account() && !req.forget && lane != AuthLane::Person {
-        return api_error_coded(
-            StatusCode::FORBIDDEN,
-            "emulator_adopt_own_account",
-            "An emulator copy can't be added by hand to a profile on someone's own account, \
-             because it would run as that person.",
-        );
+        return api_error_coded(StatusCode::FORBIDDEN, "emulator_adopt_own_account");
     }
     let target = id.clone();
     let adopted = blocking("emulator_manager", move || {
@@ -1680,13 +1635,7 @@ pub(crate) async fn adopt_emulator(
             }))
             .into_response()
         }
-        Ok(Err(e)) => hermir_err(
-            &e,
-            (
-                "emulator_copy_not_adopted",
-                "Couldn't use that emulator copy",
-            ),
-        ),
+        Ok(Err(e)) => hermir_err(&e, Code("emulator_copy_not_adopted")),
         Err(r) => r,
     }
 }

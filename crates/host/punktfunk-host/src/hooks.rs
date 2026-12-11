@@ -12,6 +12,7 @@
 //! Absolute script paths must pass ownership/writability checks. Logs use sanitized
 //! labels — command lines and webhook URLs may contain credentials.
 
+use crate::mgmt::shared::Code;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -202,35 +203,21 @@ pub(crate) fn elevated_on() -> bool {
     !crate::planted::quarantine_planted_secret(&path) && path.is_file()
 }
 
-/// Why an `elevated` command won't run on this host, as the operator's next move. `None` when it
-/// may. The console can't turn it on: its password must not become administrator rights.
-pub(crate) fn elevated_refusal() -> Option<&'static str> {
-    elevated_refused().map(|(_, why)| why)
-}
-
-/// [`elevated_refusal`] with the code of its host message `apierr_<code>`.
-pub(crate) fn elevated_refused() -> Option<(&'static str, &'static str)> {
+/// Why an `elevated` command won't run on this host, as the host message `apierr_<code>` that
+/// words it. `None` when it may. The console can't turn it on: its password must not become
+/// administrator rights.
+pub(crate) fn elevated_refusal() -> Option<Code> {
     if !cfg!(windows) {
-        return Some((
-            "hooks_elevated_windows_only",
-            "Running commands as administrator works only on Windows hosts.",
-        ));
+        return Some(Code("hooks_elevated_windows_only"));
     }
-    (!elevated_on()).then_some((
-        "hooks_elevated_off",
-        "Running commands as administrator is off on this host. To turn it on, run this once in \
-         PowerShell as administrator: punktfunk-host hooks elevated on",
-    ))
+    (!elevated_on()).then_some(Code("hooks_elevated_off"))
 }
 
-/// Why this host takes no hooks from a lane other than its person's, as the console says it.
-/// `None` where it does. A seat on a person's own account takes them from that person alone: the
+/// Why this host takes no hooks from a lane other than its person's, as the host message
+/// `apierr_<code>` that words it. `None` where it does. A seat on a person's own account takes them from that person alone: the
 /// console's password must not run commands as them.
-pub(crate) fn own_account_refusal() -> Option<&'static str> {
-    pf_paths::seat::own_account().then_some(
-        "Hooks can't be set for a profile on someone's own account, because they would run as \
-         that person.",
-    )
+pub(crate) fn own_account_refusal() -> Option<Code> {
+    pf_paths::seat::own_account().then_some(Code("hooks_own_account"))
 }
 
 /// `punktfunk-host hooks elevated on|off`. The config dir admits administrators alone, so a
@@ -829,7 +816,7 @@ fn run_hook_process(
     use std::os::unix::process::CommandExt;
     let label = cmd_label(cmd);
     if let Some(why) = elevated.then(elevated_refusal).flatten() {
-        tracing::warn!(cmd = %label, reason = why, "elevated command skipped");
+        tracing::warn!(cmd = %label, reason = why.0, "elevated command skipped");
         return false;
     }
     let mut c = std::process::Command::new("/bin/sh");
@@ -908,7 +895,7 @@ fn run_hook_process(
     use std::io::Write;
     let label = cmd_label(cmd);
     if let Some(why) = elevated.then(elevated_refusal).flatten() {
-        tracing::warn!(cmd = %label, reason = why, "elevated command skipped");
+        tracing::warn!(cmd = %label, reason = why.0, "elevated command skipped");
         return false;
     }
     let stamp = format!(

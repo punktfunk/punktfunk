@@ -67,11 +67,7 @@ pub(crate) async fn client_logs_upload(
         .and_then(|n| n.effective(&fp, now_unix))
         .is_none()
     {
-        return api_error_coded(
-            StatusCode::FORBIDDEN,
-            "device_access_expired",
-            "This device's access to the host has expired.",
-        );
+        return api_error_coded(StatusCode::FORBIDDEN, "device_access_expired");
     }
     // Auth already proved membership; a race with unpair between the gate and here falls
     // back to the fingerprint prefix.
@@ -98,7 +94,6 @@ pub(crate) async fn client_logs_upload(
         Err(e) => api_error_logged(
             StatusCode::INTERNAL_SERVER_ERROR,
             "log_bundle_not_stored",
-            "Couldn't save the logs",
             &e,
         ),
     }
@@ -149,12 +144,7 @@ pub(crate) async fn client_logs_get(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             api_error(StatusCode::NOT_FOUND, "no bundle with that id")
         }
-        Err(e) => api_error_logged(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "log_bundle_not_read",
-            "Couldn't read the log bundle",
-            &e,
-        ),
+        Err(e) => api_error_logged(StatusCode::INTERNAL_SERVER_ERROR, "log_bundle_not_read", &e),
     }
 }
 
@@ -189,7 +179,6 @@ pub(crate) async fn client_logs_delete(
         Err(e) => api_error_logged(
             StatusCode::INTERNAL_SERVER_ERROR,
             "log_bundle_not_deleted",
-            "Couldn't delete the log bundle",
             &e,
         ),
     }

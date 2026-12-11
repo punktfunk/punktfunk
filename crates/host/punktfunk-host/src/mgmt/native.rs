@@ -352,11 +352,7 @@ pub(crate) async fn arm_native_pairing(
         );
     };
     if np.pairing_refused() {
-        return api_error_coded(
-            StatusCode::CONFLICT,
-            "seat_pairing_on_box",
-            "This is a seat. Pair devices with the box in its console.",
-        );
+        return api_error_coded(StatusCode::CONFLICT, "seat_pairing_on_box");
     }
     // 400 must not leave a window open — validate grants before `arm_for`.
     if let Some(resp) = req.grants.and_then(reject_reserved) {
@@ -484,7 +480,6 @@ pub(crate) async fn unpair_native_client(
         Err(e) => api_error_logged(
             StatusCode::INTERNAL_SERVER_ERROR,
             "paired_devices_not_saved",
-            "Couldn't save the paired-device list",
             &e,
         ),
     }
@@ -603,7 +598,6 @@ pub(crate) async fn update_native_client_access(
         Err(e) => api_error_logged(
             StatusCode::INTERNAL_SERVER_ERROR,
             "paired_devices_not_saved",
-            "Couldn't save the paired-device list",
             &e,
         ),
     }
@@ -651,7 +645,6 @@ pub(crate) async fn unpair_all_native_clients(State(st): State<Arc<MgmtState>>) 
         Err(e) => api_error_logged(
             StatusCode::INTERNAL_SERVER_ERROR,
             "paired_devices_not_saved",
-            "Couldn't save the paired-device list",
             &e,
         ),
     }
@@ -767,43 +760,25 @@ pub(crate) async fn approve_pending_device(
                 "management API: pending device approved (delegated pairing)");
             Json(NativeClient::from_record(*client)).into_response()
         }
-        Ok(crate::native_pairing::ApproveOutcome::NotFound) => api_error_coded(
-            StatusCode::NOT_FOUND,
-            "pending_request_expired",
-            "No pending request with that id (it may have expired — have the device retry)",
-        ),
+        Ok(crate::native_pairing::ApproveOutcome::NotFound) => {
+            api_error_coded(StatusCode::NOT_FOUND, "pending_request_expired")
+        }
         Ok(crate::native_pairing::ApproveOutcome::WanNeedsBoundPin {
             relayed,
             unfamiliar_origin,
         }) => {
-            let (code, text) = if relayed {
-                (
-                    "device_admit_relayed",
-                    "Couldn't approve this device — the request came through the web client, so \
-                     its name can't be trusted. Create a PIN for this device and give it to the \
-                     person using it.",
-                )
+            let said = if relayed {
+                Code("device_admit_relayed")
             } else if unfamiliar_origin {
-                (
-                    "device_admit_unfamiliar_origin",
-                    "Couldn't admit this device: it asked from a page this host doesn't know yet, \
-                     so the name it sent proves nothing. Arm a PIN bound to its fingerprint \
-                     instead, then read the PIN out to whoever is holding it.",
-                )
+                Code("device_admit_unfamiliar_origin")
             } else {
-                (
-                    "device_admit_internet",
-                    "Couldn't approve this device — the request came from the internet, so its \
-                     name can't be trusted. Create a PIN for this device and give it to the \
-                     person using it.",
-                )
+                Code("device_admit_internet")
             };
-            api_error_coded(StatusCode::CONFLICT, code, text)
+            api_error_coded(StatusCode::CONFLICT, said.0)
         }
         Err(e) => api_error_logged(
             StatusCode::INTERNAL_SERVER_ERROR,
             "paired_devices_not_saved",
-            "Couldn't save the paired-device list",
             &e,
         ),
     }

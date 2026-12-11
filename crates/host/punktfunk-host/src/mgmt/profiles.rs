@@ -530,19 +530,11 @@ pub(super) async fn seats_now(st: &MgmtState) -> Arc<Snapshot> {
 
 /// Why a profile on a person's own Linux account is never started from here.
 fn opens_with_password() -> Response {
-    api_error_coded(
-        StatusCode::CONFLICT,
-        "profile_opens_with_password",
-        "This profile opens with its account password.",
-    )
+    api_error_coded(StatusCode::CONFLICT, "profile_opens_with_password")
 }
 
 fn not_a_person() -> Response {
-    api_error_coded(
-        StatusCode::CONFLICT,
-        "profile_not_password",
-        "This profile doesn't open with an account password.",
-    )
+    api_error_coded(StatusCode::CONFLICT, "profile_not_password")
 }
 
 /// The person's own Linux account `id` plays on, from the door's ledger; `None` for a profile
@@ -578,7 +570,6 @@ async fn ask_door(st: &MgmtState, command: Command) -> Result<CommandResult, Res
             Err(api_error_coded(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "seat_supervisor_unreachable",
-                "Couldn't reach the seat supervisor. Try again in a moment.",
             ))
         }
     }
@@ -588,7 +579,6 @@ pub(super) fn unexpected() -> Response {
     api_error_coded(
         StatusCode::INTERNAL_SERVER_ERROR,
         "seat_supervisor_unexpected",
-        "The seat supervisor answered something unexpected.",
     )
 }
 
@@ -638,7 +628,8 @@ pub(super) fn refused((status, error): Refusal) -> Response {
     error.respond(status)
 }
 
-/// The status a supervisor refusal reads as, and its sentence for the console.
+/// The status a supervisor refusal reads as, and its body. A refusal that names a message says
+/// that message's English; any other says the supervisor's words.
 pub(super) fn seat_error(e: SeatError) -> Refusal {
     let status = match e.code {
         ErrorCode::Capacity => StatusCode::UNPROCESSABLE_ENTITY,
@@ -650,9 +641,11 @@ pub(super) fn seat_error(e: SeatError) -> Refusal {
     };
     let sentence = e.sentence().to_owned();
     let error = match e.said {
+        // The message's English; the supervisor's own words for a code this host has no message for.
         Some(code) => ApiError {
+            error: english(&code, &e.params).unwrap_or(sentence),
+            code: Some(code),
             params: (!e.params.is_empty()).then_some(e.params),
-            ..ApiError::coded(&code, sentence)
         },
         None => ApiError::plain(sentence),
     };
@@ -699,10 +692,7 @@ fn backend_status(code: Option<&str>) -> StatusCode {
 fn seats_off() -> Refusal {
     (
         StatusCode::CONFLICT,
-        ApiError::coded(
-            "seats_off_for_desktop",
-            "Turn seats on before adding an Own desktop profile.",
-        ),
+        ApiError::coded("seats_off_for_desktop"),
     )
 }
 
@@ -777,10 +767,7 @@ fn adopt_user(
     if !pf_seats::model::valid_owner_account(account) {
         return Err((
             StatusCode::BAD_REQUEST,
-            ApiError::coded(
-                "account_name_lowercase",
-                "Enter the account's Linux user name, in lowercase.",
-            ),
+            ApiError::coded("account_name_lowercase"),
         ));
     }
     created(sup.ask(Command::AdoptUser {
@@ -818,19 +805,13 @@ fn bindable_account(
     let Some(account) = take_turns::local_account(name) else {
         return Err((
             StatusCode::BAD_REQUEST,
-            ApiError::coded(
-                "windows_account_missing",
-                "There's no Windows account with that name on this host.",
-            ),
+            ApiError::coded("windows_account_missing"),
         ));
     };
     if !take_turns::bindable(&account, ledger, bound) {
         return Err((
             StatusCode::CONFLICT,
-            ApiError::coded(
-                "windows_account_taken",
-                "Another profile already uses that Windows account.",
-            ),
+            ApiError::coded("windows_account_taken"),
         ));
     }
     Ok(account)
@@ -864,10 +845,7 @@ fn reseal(id: &str, password: Secret) -> Result<(), Refusal> {
 fn reseal_refusal() -> Refusal {
     (
         StatusCode::CONFLICT,
-        ApiError::coded(
-            "profile_no_password_to_update",
-            "Only an Own desktop profile that uses an existing Windows account has a password to update.",
-        ),
+        ApiError::coded("profile_no_password_to_update"),
     )
 }
 
@@ -987,14 +965,10 @@ pub(super) fn edit_error(e: EditError) -> Response {
     match e {
         EditError::NotFound => api_error(StatusCode::NOT_FOUND, &text),
         EditError::Invalid(_) => api_error(StatusCode::BAD_REQUEST, &text),
-        EditError::NameMissing => {
-            api_error_coded(StatusCode::BAD_REQUEST, "profile_name_missing", &text)
-        }
-        EditError::NameTaken => api_error_coded(StatusCode::CONFLICT, "profile_name_taken", &text),
-        EditError::Owner => {
-            api_error_coded(StatusCode::CONFLICT, "profile_owner_not_removable", &text)
-        }
-        EditError::Full => ApiError::coded("profile_limit", text)
+        EditError::NameMissing => api_error_coded(StatusCode::BAD_REQUEST, "profile_name_missing"),
+        EditError::NameTaken => api_error_coded(StatusCode::CONFLICT, "profile_name_taken"),
+        EditError::Owner => api_error_coded(StatusCode::CONFLICT, "profile_owner_not_removable"),
+        EditError::Full => ApiError::coded("profile_limit")
             .param("count", crate::profiles::PROFILES_MAX)
             .respond(StatusCode::UNPROCESSABLE_ENTITY),
         EditError::Store(e) => host_error("profile store refused", &format!("{e:#}")),
@@ -1168,11 +1142,7 @@ pub(crate) async fn wake_profile(
     }
     let fp = device.map(|Extension(PairedDevice(fp))| fp);
     if lane != AuthLane::Admin && !may_wake(st.native.as_deref(), profiles, &p.id, fp.as_deref()) {
-        return api_error_coded(
-            StatusCode::FORBIDDEN,
-            "device_not_allowed_to_wake_seat",
-            "This device isn't allowed to start another profile's desktop.",
-        );
+        return api_error_coded(StatusCode::FORBIDDEN, "device_not_allowed_to_wake_seat");
     }
     // A take-turns profile has no ledger row: waking a switchable seat attaches its Windows
     // account to the console. The host that runs the switch does not survive it, so the client
@@ -1317,11 +1287,7 @@ pub(crate) async fn create_profile(
     }
     // A Linux seat is the door's; elsewhere the ledger says whether seats are on.
     if input.seat && cfg!(target_os = "linux") && st.door.is_none() {
-        return api_error_coded(
-            StatusCode::CONFLICT,
-            "profile_seat_needs_door",
-            "Turn on Reachable without logging in before adding an Own desktop profile.",
-        );
+        return api_error_coded(StatusCode::CONFLICT, "profile_seat_needs_door");
     }
     let made = if input.seat {
         // Vetted before the seat's account exists: a refused profile must leave none behind.
@@ -1399,28 +1365,22 @@ fn seat_profile(
 /// Why a seat can't sign in to the existing account the input names, if it names one.
 fn adopt_refusal(input: &ProfileCreate) -> Option<Refusal> {
     input.seat_account.as_ref()?;
-    let (status, code, why) = if !input.seat {
+    let (status, said) = if !input.seat {
         (
             StatusCode::BAD_REQUEST,
-            "existing_account_needs_desktop",
-            "To use an existing account, pick Own desktop.",
+            Code("existing_account_needs_desktop"),
         )
     } else if !cfg!(any(windows, target_os = "linux")) {
         (
             StatusCode::CONFLICT,
-            "existing_account_seat_platforms",
-            "A seat on an existing account needs a Linux or Windows Server host.",
+            Code("existing_account_seat_platforms"),
         )
     } else if input.seat_password.is_none() {
-        (
-            StatusCode::BAD_REQUEST,
-            "account_password_missing",
-            "Enter the account's password.",
-        )
+        (StatusCode::BAD_REQUEST, Code("account_password_missing"))
     } else {
         return None;
     };
-    Some((status, ApiError::coded(code, why)))
+    Some((status, ApiError::coded(said.0)))
 }
 
 /// Make a take-turns profile bound to the local Windows account `account`, by its SID. Windows
@@ -1434,11 +1394,7 @@ async fn create_take_turns(
     account: String,
 ) -> Response {
     if !cfg!(windows) {
-        return api_error_coded(
-            StatusCode::CONFLICT,
-            "take_turns_windows_only",
-            "Own account profiles need a Windows host.",
-        );
+        return api_error_coded(StatusCode::CONFLICT, "take_turns_windows_only");
     }
     let store = profiles.clone();
     let made = blocking("windows_accounts", move || {
@@ -1674,11 +1630,7 @@ pub(crate) async fn set_profile_avatar(
         Ok(Ok(_)) => StatusCode::NO_CONTENT.into_response(),
         Ok(Err(e)) => {
             tracing::warn!(error = %format!("{e:#}"), "profile picture refused");
-            api_error_coded(
-                StatusCode::BAD_REQUEST,
-                "profile_picture_invalid",
-                "Couldn't save the picture. Use a PNG or JPEG under 1 MB.",
-            )
+            api_error_coded(StatusCode::BAD_REQUEST, "profile_picture_invalid")
         }
         Err(resp) => resp,
     }
@@ -1762,13 +1714,7 @@ pub(super) fn seat_of(
             let row = row.to_string();
             Ok((p, row))
         }
-        None => Err((
-            StatusCode::CONFLICT,
-            ApiError::coded(
-                "profile_has_no_seat",
-                "This profile plays on the host's own desktop, so it has no seat to start or stop.",
-            ),
-        )),
+        None => Err((StatusCode::CONFLICT, ApiError::coded("profile_has_no_seat"))),
     }
 }
 
@@ -1896,11 +1842,9 @@ pub(crate) async fn end_profile_session(
     .await;
     match ended {
         Ok(true) => {}
-        Ok(false) => return api_error_coded(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "seat_no_answer_stop",
-            "The seat didn't answer. Stop the seat instead to disconnect whoever is playing there.",
-        ),
+        Ok(false) => {
+            return api_error_coded(StatusCode::SERVICE_UNAVAILABLE, "seat_no_answer_stop")
+        }
         Err(resp) => return resp,
     }
     let Some(profiles) = st.app.profiles.get() else {
@@ -1938,10 +1882,7 @@ pub(crate) async fn unlock_challenge(
     Path(id): Path<String>,
 ) -> Response {
     let Some(Extension(PairedDevice(fp))) = device else {
-        return api_error(
-            StatusCode::FORBIDDEN,
-            "Only a paired device asks for its own unlock challenge.",
-        );
+        return api_error_coded(StatusCode::FORBIDDEN, "unlock_challenge_device_only");
     };
     let seat = match person_seat(&st, &id).await {
         Ok(Some(seat)) => seat,
@@ -2029,7 +1970,7 @@ pub(crate) async fn sign_out_profile_device(
     Path((id, fingerprint)): Path<(String, String)>,
 ) -> Response {
     if !pf_seats::unlock::valid_fingerprint(&fingerprint) {
-        return api_error(StatusCode::BAD_REQUEST, "That isn't a device fingerprint.");
+        return api_error_coded(StatusCode::BAD_REQUEST, "device_fingerprint_invalid");
     }
     sign_out(&st, &id, Some(fingerprint)).await
 }
@@ -2212,15 +2153,15 @@ mod tests {
                 (StatusCode::TOO_MANY_REQUESTS, ApiError::plain(wait))
             );
         }
-        for taken in both("account_taken", "Another profile.") {
-            assert_eq!(
-                seat_error(taken.said("account_taken")),
-                (
-                    StatusCode::CONFLICT,
-                    ApiError::coded("account_taken", "Another profile.")
-                )
-            );
+        for mut taken in both("account_taken", "Another profile.") {
+            taken.params.insert("account".into(), "Ben".into());
+            let (status, said) = seat_error(taken.said("account_taken"));
+            assert_eq!(status, StatusCode::CONFLICT);
+            assert_eq!(said.error, "Another profile already uses Ben.");
+            assert_eq!(said.code.as_deref(), Some("account_taken"));
         }
+        let unknown = SeatError::new(ErrorCode::Backend, "Words.").said("no_such_message");
+        assert_eq!(seat_error(unknown).1.error, "Words.");
         for (code, status) in [
             ("account_locked", StatusCode::BAD_REQUEST),
             ("unlock_locked_out", StatusCode::TOO_MANY_REQUESTS),

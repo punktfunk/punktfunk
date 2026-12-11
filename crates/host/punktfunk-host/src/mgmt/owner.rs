@@ -428,16 +428,12 @@ impl Answer {
             Answer::Stream(code, content_type, body) => {
                 with_type((status(code), body).into_response(), content_type)
             }
-            Answer::Starting => api_error_coded(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "seat_session_starting",
-                "That session is starting. Try again in a moment.",
-            ),
-            Answer::Down | Answer::NoSeat => api_error_coded(
-                StatusCode::BAD_GATEWAY,
-                "seat_host_no_answer",
-                "That host didn't answer. Try again in a moment.",
-            ),
+            Answer::Starting => {
+                api_error_coded(StatusCode::SERVICE_UNAVAILABLE, "seat_session_starting")
+            }
+            Answer::Down | Answer::NoSeat => {
+                api_error_coded(StatusCode::BAD_GATEWAY, "seat_host_no_answer")
+            }
         }
     }
 
@@ -580,11 +576,7 @@ pub(crate) async fn pass_on(
 
 /// A door with no owner row: the switch that made the door made none, or one was removed.
 pub(crate) fn no_owner(status: StatusCode) -> Response {
-    api_error_coded(
-        status,
-        "door_no_owner",
-        "This box has no owner's host to answer that. Turn Reachable without logging in off and on again.",
-    )
+    api_error_coded(status, "door_no_owner")
 }
 
 #[cfg(test)]

@@ -9,27 +9,17 @@ use axum::extract::Request;
 use axum::http::Method;
 use axum::middleware::Next;
 
-/// The code of each sentence's host message `apierr_<code>`, and its English.
-const PLUGINS: (&str, &str) = (
-    "plugins_own_account",
-    "This profile plays on someone's existing Linux account, where plugins don't run yet.",
-);
-const EMULATORS: (&str, &str) = (
-    "emulators_own_account",
-    "The console doesn't manage emulators inside a profile that uses an existing Linux account.",
-);
+/// What a write to a plugin or an emulator route answers there.
+const PLUGINS: Code = Code("plugins_own_account");
+const EMULATORS: Code = Code("emulators_own_account");
 
 /// What any other lane reads where the person's lane is open.
-const PLUGINS_BY_PERSON: (&str, &str) = (
-    "plugins_own_account_person",
-    "This profile plays on someone's existing account, so they install its plugins themselves, \
-     from their own desktop.",
-);
+const PLUGINS_BY_PERSON: Code = Code("plugins_own_account_person");
 
 /// Why `method` on `path` is refused there, if it is: a write to a route that runs code as the
 /// person ([`Scope::ProfileExec`]), read as the router reads the path. Hooks refuse themselves,
 /// on every system. A catalog refresh only fetches the catalogs, so it stays with the reads.
-pub(super) fn refusal(method: &Method, path: &str) -> Option<(&'static str, &'static str)> {
+pub(super) fn refusal(method: &Method, path: &str) -> Option<Code> {
     if matches!(*method, Method::GET | Method::HEAD)
         || matches!(path, "/api/v1/store/refresh" | "/api/v1/hooks")
     {
@@ -45,10 +35,7 @@ pub(super) fn refusal(method: &Method, path: &str) -> Option<(&'static str, &'st
 }
 
 /// What the person reads in their own session: emulators there come in a later version.
-pub(super) const EMULATORS_YET: (&str, &str) = (
-    "emulators_own_account_yet",
-    "Emulators can't be managed here yet.",
-);
+pub(super) const EMULATORS_YET: Code = Code("emulators_own_account_yet");
 
 /// What the person does with their own emulators: point at a copy of their own, and answer its
 /// first-run questions. Installs stay the box's, and the save exchange stays off.
@@ -85,20 +72,15 @@ pub(super) async fn gate(State(st): State<Arc<MgmtState>>, req: Request, next: N
     {
         Some(PLUGINS) if their_plugins(lane, path) => next.run(req).await,
         Some(PLUGINS) if person => {
-            let (code, why) = super::store::REVIEWED_ONLY;
-            api_error_coded(StatusCode::FORBIDDEN, code, why)
+            api_error_coded(StatusCode::FORBIDDEN, super::store::REVIEWED_ONLY.0)
         }
-        Some(PLUGINS) if st.person.is_some() => api_error_coded(
-            StatusCode::FORBIDDEN,
-            PLUGINS_BY_PERSON.0,
-            PLUGINS_BY_PERSON.1,
-        ),
+        Some(PLUGINS) if st.person.is_some() => {
+            api_error_coded(StatusCode::FORBIDDEN, PLUGINS_BY_PERSON.0)
+        }
         Some(EMULATORS) if !cfg!(target_os = "linux") => next.run(req).await,
         Some(EMULATORS) if person && theirs => next.run(req).await,
-        Some(EMULATORS) if person => {
-            api_error_coded(StatusCode::FORBIDDEN, EMULATORS_YET.0, EMULATORS_YET.1)
-        }
-        Some((code, why)) => api_error_coded(StatusCode::FORBIDDEN, code, why),
+        Some(EMULATORS) if person => api_error_coded(StatusCode::FORBIDDEN, EMULATORS_YET.0),
+        Some(said) => api_error_coded(StatusCode::FORBIDDEN, said.0),
         None => next.run(req).await,
     }
 }
