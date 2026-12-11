@@ -4,14 +4,16 @@
 //! Core owns the rest of a loss. The pump reports each AU's arrival to it
 //! (`NativeClient::recovery_on_au`), which returns the gap this module reads, asks the host to
 //! repair the lost range and asks again with a keyframe if no restart comes. This module decides
-//! only what the decoder is fed until one does, by the decoder's class (`reanchor::AuAdmission`).
+//! what the decoder is fed until one does, by the decoder's class (`reanchor::AuAdmission`), and
+//! what the pump reports of each picture the decoder took ([`decoded`]).
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use punktfunk_core::client::Decoded;
 use punktfunk_core::packet::FLAG_SOF;
-use punktfunk_core::reanchor::{AuAdmission, Resume};
+use punktfunk_core::reanchor::{AnchorEvidence, AuAdmission, LocalRecovery, Resume};
 
 use crate::core::media::{NotReady, VideoSink, VideoSinkCaps};
 use crate::session::StreamStats;
@@ -170,6 +172,20 @@ impl Recovery {
     }
 }
 
+/// What the pump hands core (`NativeClient::recovery_on_decoded`) once the decoder took a whole
+/// AU with these wire flags. Core lifts its freeze on a restart and tells the host it landed. A
+/// console decoder keeps no reference ledger, recovery SEI or decode order of its own; an
+/// intra-only one decodes every picture as a keyframe.
+pub fn decoded(wire: u32, caps: VideoSinkCaps) -> Decoded {
+    Decoded {
+        flags: wire,
+        keyframe: caps.intra_only,
+        evidence: AnchorEvidence::Unavailable,
+        local: LocalRecovery::NONE,
+        decode_order: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -309,6 +325,20 @@ mod tests {
         assert_eq!(seen(r.gate(&head(5, ANCHOR, 0), STRICT)), Seen::Resumed);
         assert!(!r.holding());
         assert_eq!(r.hold_totals().0, 1, "one hold begun");
+    }
+
+    /// Core hears of every picture the decoder took, so a restart lifts its freeze and reaches
+    /// the host as an acknowledgement. An intra-only picture restarts decoding by itself.
+    #[test]
+    fn a_taken_au_is_reported_for_core_to_acknowledge() {
+        let idr = decoded(IDR, STRICT);
+        assert_eq!((idr.flags, idr.keyframe), (IDR, false));
+        assert_eq!(idr.evidence, AnchorEvidence::Unavailable);
+        let intra = VideoSinkCaps {
+            intra_only: true,
+            ..STRICT
+        };
+        assert!(decoded(P, intra).keyframe);
     }
 
     struct Closed;
