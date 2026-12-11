@@ -315,6 +315,25 @@ pub(crate) fn kind_for_comm(comm: &str) -> Option<(ActiveKind, u8)> {
     })
 }
 
+/// The `XDG_CURRENT_DESKTOP` a live session of `kind` stores. `scroll` is a sway fork that
+/// keeps its own name, which portal routing reads.
+#[cfg(target_os = "linux")]
+pub(crate) fn xdg_name_for(kind: ActiveKind, scroll: bool) -> Option<&'static str> {
+    match kind {
+        ActiveKind::DesktopKde => Some("KDE"),
+        ActiveKind::DesktopGnome => Some("GNOME"),
+        ActiveKind::DesktopWlroots if scroll => Some("scroll"),
+        ActiveKind::DesktopWlroots => Some("sway"),
+        // Real desktop name so portal routing (`[Hyprland]`) and xdph's own checks fire.
+        ActiveKind::DesktopHyprland => Some("Hyprland"),
+        ActiveKind::DesktopNiri => Some("niri"),
+        ActiveKind::DesktopUmbriel => Some("umbriel"),
+        ActiveKind::DesktopMango => Some("mango"),
+        ActiveKind::Gaming => Some("gamescope"),
+        ActiveKind::None => None,
+    }
+}
+
 /// Graphical session live for this uid. Authority is the running compositor; a desktop outranks a
 /// lingering gamescope. Cheap (`/proc` + socket scan).
 #[cfg(target_os = "linux")]
@@ -363,19 +382,7 @@ pub fn detect_active_session() -> ActiveSession {
         | ActiveKind::DesktopMango => find_wayland_socket(&env, &xdg_runtime_dir, uid),
         _ => None,
     };
-    let xdg_current_desktop = match kind {
-        ActiveKind::DesktopKde => Some("KDE".to_string()),
-        ActiveKind::DesktopGnome => Some("GNOME".to_string()),
-        ActiveKind::DesktopWlroots if winning_scroll => Some("scroll".to_string()),
-        ActiveKind::DesktopWlroots => Some("sway".to_string()),
-        // Real desktop name so portal routing (`[Hyprland]`) and xdph's own checks fire.
-        ActiveKind::DesktopHyprland => Some("Hyprland".to_string()),
-        ActiveKind::DesktopNiri => Some("niri".to_string()),
-        ActiveKind::DesktopUmbriel => Some("umbriel".to_string()),
-        ActiveKind::DesktopMango => Some("mango".to_string()),
-        ActiveKind::Gaming => Some("gamescope".to_string()),
-        ActiveKind::None => None,
-    };
+    let xdg_current_desktop = xdg_name_for(kind, winning_scroll).map(str::to_string);
     let hyprland_signature = match kind {
         ActiveKind::DesktopHyprland => find_hypr_signature(&env, &xdg_runtime_dir, uid),
         _ => None,
