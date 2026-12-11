@@ -107,6 +107,8 @@
 	"android_companion_group_leave": "Quitter",
 	"android_companion_armed_a11y": "Appuyez à nouveau pour confirmer",
 	"android_key_held_a11y": "Maintenue",
+	"android_key_symbols_a11y": "Symboles",
+	"android_key_letters_a11y": "Lettres",
 	"android_companion_trackpad_hint": "Touchez pour cliquer. Faites glisser deux doigts pour faire défiler. Touchez avec deux doigts pour un clic droit.",
 	"android_companion_show_controller": "Afficher la manette",
 	"android_pad_group_gamepads": "Manettes",

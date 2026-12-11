@@ -107,6 +107,8 @@
 	"android_companion_group_leave": "Sair",
 	"android_companion_armed_a11y": "Pressione novamente para confirmar",
 	"android_key_held_a11y": "Mantida pressionada",
+	"android_key_symbols_a11y": "Símbolos",
+	"android_key_letters_a11y": "Letras",
 	"android_companion_trackpad_hint": "Toque para clicar. Arraste com dois dedos para rolar. Toque com dois dedos para clicar com o botão direito.",
 	"android_companion_show_controller": "Mostrar o controle",
 	"android_pad_group_gamepads": "Controles",

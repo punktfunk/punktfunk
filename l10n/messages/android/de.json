@@ -107,6 +107,8 @@
 	"android_companion_group_leave": "Verlassen",
 	"android_companion_armed_a11y": "Zum Bestätigen erneut drücken",
 	"android_key_held_a11y": "Eingerastet",
+	"android_key_symbols_a11y": "Symbole",
+	"android_key_letters_a11y": "Buchstaben",
 	"android_companion_trackpad_hint": "Tippe zum Klicken. Zieh mit zwei Fingern zum Scrollen. Tippe mit zwei Fingern für einen Rechtsklick.",
 	"android_companion_show_controller": "Controller zeigen",
 	"android_pad_group_gamepads": "Controller",

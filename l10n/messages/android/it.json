@@ -107,6 +107,8 @@
 	"android_companion_group_leave": "Esci",
 	"android_companion_armed_a11y": "Premi di nuovo per confermare",
 	"android_key_held_a11y": "Tenuto premuto",
+	"android_key_symbols_a11y": "Simboli",
+	"android_key_letters_a11y": "Lettere",
 	"android_companion_trackpad_hint": "Tocca per fare clic. Trascina con due dita per scorrere. Tocca con due dita per fare clic destro.",
 	"android_companion_show_controller": "Mostra il controller",
 	"android_pad_group_gamepads": "Controller",

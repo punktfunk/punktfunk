@@ -7,11 +7,13 @@ import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import io.unom.punktfunk.kit.Gamepad
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -133,6 +135,24 @@ class CompanionPanelTest {
         compose.onAllNodesWithText("Ctrl")[0].performClick()
         compose.onAllNodesWithText("Ctrl")[0].performClick()
         assertEquals(listOf(0x11 to true, 0x11 to false), keys)
+    }
+
+    @Test
+    fun theSymbolsKeyKeepsALatchedModifier() {
+        show(CompanionPage.KEYBOARD)
+        compose.onNodeWithText("Ctrl").performClick()
+        compose.onNodeWithContentDescription("Symbols").performClick()
+        compose.onNodeWithText("Esc").performClick()
+        assertEquals(listOf(0x11 to true, 0x1B to true, 0x1B to false, 0x11 to false), keys)
+        compose.onNodeWithContentDescription("Letters").performClick()
+        compose.onNodeWithText("a").assertExists()
+    }
+
+    @Test
+    fun theNarrowLayersHoldEveryKeyInRowsOfTenUnits() {
+        val narrow = (LETTERS + SYMBOLS).flatten().map { it.vk }.toSet()
+        assertTrue(narrow.containsAll(KEY_ROWS.flatten().map { it.vk }))
+        for (row in LETTERS + SYMBOLS) assertEquals(10.0, row.sumOf { it.weight.toDouble() }, 0.001)
     }
 
     @Test
