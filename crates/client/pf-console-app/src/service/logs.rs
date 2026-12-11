@@ -91,3 +91,23 @@ fn post_log(target: &HostTarget, build: &str) -> Result<String, String> {
         }),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    /// A tail cut to the budget starts on a whole line and says the older lines went; an empty
+    /// log is no log.
+    #[test]
+    fn a_log_tail_starts_on_a_whole_line() {
+        let dir = std::env::temp_dir().join(format!("pf-log-tail-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("client.log");
+        std::fs::write(&path, "first line\nsecond line\nthird\n").unwrap();
+        let tail = super::log_tail(&path, 12).unwrap();
+        assert_eq!(tail, "… older log lines truncated …\nthird\n");
+        assert_eq!(super::log_tail(&path, 1024).unwrap().lines().count(), 3);
+        std::fs::write(&path, "\n").unwrap();
+        let none: String = pf_l10n::console::console_logs_none().into();
+        assert_eq!(super::log_tail(&path, 1024), Err(none));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

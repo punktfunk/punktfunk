@@ -1,0 +1,531 @@
+//! The service as the shell drives it: a command on the bus, a tick, then the document, the
+//! rows and the shelf. No test reaches the network: a sweep never starts on its own, and a
+//! worker's answer is handed to the channel the tick drains.
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::mpsc::{channel, Sender};
+use std::sync::Arc;
+use std::time::Instant;
+
+use pf_client_core::display_targets::{DisplayTarget, Targets};
+use pf_client_core::library::GameOverrides;
+use pf_client_core::trust::Answered;
+use pf_console_ui::{ConsoleCmd, ConsoleHandles, LibraryPhase, RequestKey};
+use punktfunk_core::client::{PairedHost, PqPin};
+
+use super::workers::{PairOutcome, Swept};
+use super::{Browse, Client, Service};
+use crate::core::model::{GameEntry, KnownHost, Persisted, DESKTOP_PIN_ID};
+use crate::services::discovery::DiscoveredHost;
+use crate::services::library::{GamesLoaded, LibraryError};
+use crate::services::power::PowerRights;
+use crate::services::store::console::ConsoleStore;
+use crate::services::store::shared::{hex, known_host_key};
+use crate::services::store::StateWriter;
+
+const PIN: [u8; 32] = [0xab; 32];
+const OTHER: [u8; 32] = [0x22; 32];
+
+/// What a scripted browse hears next, and how often it was asked to start over.
+#[derive(Default)]
+struct Air {
+    adverts: Vec<DiscoveredHost>,
+    settled: Option<Instant>,
+    rescans: u32,
+}
+
+struct Scripted(Rc<RefCell<Air>>);
+
+impl Browse for Scripted {
+    fn poll(&mut self) -> Vec<DiscoveredHost> {
+        std::mem::take(&mut self.0.borrow_mut().adverts)
+    }
+    fn settled(&self) -> Option<Instant> {
+        self.0.borrow().settled
+    }
+    fn rescan(&mut self) {
+        self.0.borrow_mut().rescans += 1;
+    }
+}
+
+/// A service over `state`, with its sweep held open: [`Run::sweep`] hands in its answers.
+struct Run {
+    service: Service,
+    handles: ConsoleHandles,
+    air: Rc<RefCell<Air>>,
+    sweep: Sender<Swept>,
+}
+
+impl Run {
+    fn new(state: Persisted) -> Run {
+        let handles = ConsoleHandles::new();
+        let writer = Arc::new(StateWriter::spawn(state.clone()));
+        let store = Arc::new(ConsoleStore::new(state, writer));
+        let air = Rc::new(RefCell::new(Air::default()));
+        let client = Client {
+            build: "punktfunk-test".into(),
+            notices: &[],
+            video_caps: 0,
+            browse: Some(Box::new(Scripted(air.clone()))),
+        };
+        let identity = (String::new(), String::new());
+        let mut service = Service::new(handles.clone(), store, identity, client);
+        let (sweep, rx) = channel();
+        service.sweep = Some(rx);
+        Run {
+            service,
+            handles,
+            air,
+            sweep,
+        }
+    }
+
+    /// Sends `cmd` as the shell does, and serves it.
+    fn send(&mut self, cmd: ConsoleCmd) {
+        self.handles.bus.send(cmd);
+        self.service.tick();
+    }
+
+    /// Takes in what the background answered, as the next service tick does.
+    fn serve(&mut self) {
+        self.service.last_tick = None;
+        self.service.tick();
+    }
+
+    fn doc(&self) -> Persisted {
+        self.service.store.snapshot()
+    }
+}
+
+fn paired(name: &str, addr: &str, pin: [u8; 32]) -> KnownHost {
+    let mut h = KnownHost::default();
+    (h.name, h.addr, h.port) = (name.into(), addr.into(), 9777);
+    h.set_fingerprint(pin);
+    h
+}
+
+fn hosts(known_hosts: Vec<KnownHost>) -> Persisted {
+    Persisted {
+        known_hosts,
+        ..Persisted::default()
+    }
+}
+
+fn advert(addr: &str, fp_hex: &str) -> DiscoveredHost {
+    DiscoveredHost {
+        key: String::new(),
+        fullname: String::new(),
+        name: "Desk".into(),
+        addr: addr.into(),
+        port: 9777,
+        fp_hex: fp_hex.into(),
+        pq_hex: String::new(),
+        pair: String::new(),
+        mgmt_port: None,
+        mac: Vec::new(),
+        os: String::new(),
+        wire: Vec::new(),
+    }
+}
+
+/// A finished pairing saves the host under the pin it answered with, keeps the post-quantum
+/// pin it returned, and gives a new host its Desktop card. Unpairing drops both pins and keeps
+/// the card, and an unpaired host is no default.
+#[test]
+fn a_pairing_saves_the_host_under_the_pin_it_answered_with() {
+    let mut run = Run::new(Persisted::default());
+    let (tx, rx) = channel();
+    run.service.pair = Some(rx);
+    let pq = PqPin::Pending([0xcd; 32]);
+    let outcome = PairOutcome {
+        req: RequestKey::default(),
+        name: "Desk".into(),
+        addr: "192.0.2.7".into(),
+        port: 9777,
+        mgmt_port: Some(47990),
+        mac: vec!["aa:bb:cc:dd:ee:ff".into()],
+        os: "linux".into(),
+        result: Ok(PairedHost {
+            host: PIN,
+            pq: Some(pq),
+        }),
+    };
+    tx.send(outcome).unwrap();
+    run.serve();
+    let doc = run.doc();
+    let [host] = doc.known_hosts.as_slice() else {
+        panic!("one host saved");
+    };
+    assert_eq!((host.fingerprint(), host.pq()), (Some(PIN), Some(pq)));
+    assert_eq!((host.name.as_str(), host.mgmt_port), ("Desk", Some(47990)));
+    assert!(host.game_profile(DESKTOP_PIN_ID).is_some());
+
+    run.service.store.edit(|s| {
+        s.settings.default_host = s.known_hosts[0].id.clone();
+        s.settings.default_host.is_some()
+    });
+    run.send(ConsoleCmd::UnpairHost { key: hex(PIN) });
+    let doc = run.doc();
+    assert!(!doc.known_hosts[0].is_paired());
+    assert_eq!(doc.settings.default_host, None);
+}
+
+/// The card's edits change the record in place: a rename and a new address keep the pin, and
+/// an added address joins the card. Forgetting the host clears every pointer to it.
+#[test]
+fn card_edits_keep_the_record_until_it_is_forgotten() {
+    let mut desk = paired("Desk", "192.0.2.7", PIN);
+    desk.id = Some("desk".into());
+    let mut doc = hosts(vec![desk]);
+    doc.settings.default_host = Some("desk".into());
+    doc.selected_host = Some(("192.0.2.9".into(), 9800));
+    doc.last_host_key = Some(hex(PIN));
+    let mut run = Run::new(doc);
+    let key = hex(PIN);
+    run.send(ConsoleCmd::UpdateHost {
+        key: key.clone(),
+        name: "Study".into(),
+        addr: "192.0.2.9:9800".into(),
+        port: 9777,
+    });
+    run.send(ConsoleCmd::AddHostAddress {
+        key: key.clone(),
+        addr: "10.0.0.9".into(),
+        port: Some(9777),
+    });
+    let doc = run.doc();
+    let h = &doc.known_hosts[0];
+    assert_eq!(
+        (h.name.as_str(), h.addr.as_str(), h.port),
+        ("Study", "192.0.2.9", 9800)
+    );
+    assert_eq!(h.fingerprint(), Some(PIN));
+    assert!(h.added_addrs.iter().any(|a| a.addr == "10.0.0.9"));
+
+    run.send(ConsoleCmd::ForgetHost { key });
+    let doc = run.doc();
+    assert!(doc.known_hosts.is_empty());
+    assert_eq!(doc.settings.default_host, None);
+    assert_eq!((doc.selected_host, doc.last_host_key), (None, None));
+}
+
+/// An advert carrying a saved host's pin lights that host's card wherever it advertises, and
+/// teaches the record a wake address it lacks but never replaces one. An advert no saved host
+/// names is a card of its own. The Rescan tile starts the browse over.
+#[test]
+fn an_advert_lights_its_saved_host_and_teaches_it_a_wake_address() {
+    let mut run = Run::new(hosts(vec![paired("Desk", "100.64.0.7", PIN)]));
+    let mut home = advert("192.0.2.7", &hex(PIN));
+    home.mac = vec!["aa:bb:cc:dd:ee:ff".into()];
+    home.mgmt_port = Some(48000);
+    run.air.borrow_mut().adverts = vec![home.clone(), advert("192.0.2.8", &hex(OTHER))];
+    run.serve();
+    let rows = run.service.rows();
+    assert_eq!(rows.len(), 2);
+    assert!(rows[0].saved && rows[0].online);
+    assert_eq!(rows[0].mgmt_port, 48000);
+    assert!(!rows[1].saved);
+    assert_eq!(run.doc().known_hosts[0].mac, home.mac);
+
+    home.mac = vec!["11:22:33:44:55:66".into()];
+    run.air.borrow_mut().adverts = vec![home];
+    run.serve();
+    assert_eq!(run.doc().known_hosts[0].mac, ["aa:bb:cc:dd:ee:ff"]);
+
+    run.send(ConsoleCmd::Probe);
+    assert_eq!(run.air.borrow().rescans, 1);
+}
+
+fn game(id: &str, overrides: Option<GameOverrides>) -> GameEntry {
+    GameEntry {
+        id: id.into(),
+        title: id.into(),
+        art: Default::default(),
+        icon: None,
+        overrides,
+    }
+}
+
+/// A loaded library reaches the shelf it was asked for, each title with what its host set for
+/// it, and the launch reads those overrides back only for that host.
+#[test]
+fn a_loaded_library_reaches_the_shelf_with_the_hosts_overrides() {
+    let mut run = Run::new(hosts(vec![paired("Desk", "192.0.2.7", PIN)]));
+    let req = RequestKey {
+        host: hex(PIN),
+        epoch: 7,
+    };
+    run.handles.library.begin_for_test(&req);
+    let (tx, rx) = channel();
+    run.service.games = Some((req, rx));
+    let set = GameOverrides {
+        lines: Some(720),
+        ..Default::default()
+    };
+    let loaded = GamesLoaded {
+        host: "192.0.2.7".into(),
+        port: 9777,
+        mgmt_port: 47990,
+        identity: (String::new(), String::new()),
+        fingerprint: Some(PIN),
+        result: Ok(vec![
+            game("steam:1", Some(set.clone())),
+            game("steam:2", None),
+        ]),
+    };
+    tx.send(loaded).unwrap();
+    run.serve();
+    let (_, shelf) = run.handles.library.shelf_for_test();
+    // The shelf leads with the shell's own Desktop tile, keyed behind a NUL.
+    let titles: Vec<_> = shelf
+        .iter()
+        .filter(|g| !g.id.starts_with('\0'))
+        .map(|g| (g.id.as_str(), g.store.as_str(), g.overrides.is_some()))
+        .collect();
+    assert_eq!(
+        titles,
+        [("steam:1", "steam", true), ("steam:2", "steam", false)]
+    );
+    assert_eq!(run.service.game_overrides(&hex(PIN), "steam:1"), Some(set));
+    assert_eq!(run.service.game_overrides(&hex(OTHER), "steam:1"), None);
+    assert!(run.service.rows()[0].online, "the host just answered");
+}
+
+/// A library that failed offers Retry only where asking again could answer differently.
+#[test]
+fn a_failed_library_offers_a_retry_only_where_asking_again_can_help() {
+    let errors = [
+        (LibraryError::Unreachable("down".into()), true),
+        (LibraryError::NotPaired, false),
+    ];
+    for (error, retry) in errors {
+        let mut run = Run::new(hosts(vec![paired("Desk", "192.0.2.7", PIN)]));
+        let req = RequestKey {
+            host: hex(PIN),
+            epoch: 3,
+        };
+        run.handles.library.begin_for_test(&req);
+        let (tx, rx) = channel();
+        run.service.games = Some((req, rx));
+        let loaded = GamesLoaded {
+            host: "192.0.2.7".into(),
+            port: 9777,
+            mgmt_port: 47990,
+            identity: (String::new(), String::new()),
+            fingerprint: Some(PIN),
+            result: Err(error),
+        };
+        tx.send(loaded).unwrap();
+        run.serve();
+        let (phase, _) = run.handles.library.shelf_for_test();
+        assert!(matches!(phase, LibraryPhase::Error { can_retry, .. } if can_retry == retry));
+    }
+}
+
+/// The console enters on the paired host its document selected: by the address a Switch saves,
+/// else by the key a TV saves.
+#[test]
+fn the_console_enters_on_the_selected_paired_host() {
+    let mut doc = hosts(vec![
+        paired("Desk", "192.0.2.7", PIN),
+        paired("Study", "192.0.2.8", OTHER),
+    ]);
+    doc.selected_host = Some(("192.0.2.8".into(), 9777));
+    let entered = |doc: &Persisted| Run::new(doc.clone()).service.selected_row().map(|r| r.name);
+    assert_eq!(entered(&doc).as_deref(), Some("Study"));
+    doc.selected_host = None;
+    doc.last_host_key = Some(hex(PIN));
+    assert_eq!(entered(&doc).as_deref(), Some("Desk"));
+    doc.known_hosts[0].unpair();
+    doc.last_host_key = Some(known_host_key(&doc.known_hosts[0]));
+    assert_eq!(entered(&doc), None);
+    let run = Run::new(doc);
+    assert_eq!(run.service.saved_row_at(0), None);
+    assert_eq!(
+        run.service.row_named(OTHER).map(|r| r.name).as_deref(),
+        Some("Study")
+    );
+}
+
+/// Profile edits reach the record and the carousel: a bind names only a profile the document
+/// holds, a pinned profile rides as a card behind its host, and deleting a profile clears every
+/// binding to it.
+#[test]
+fn profile_edits_reach_the_record_and_the_carousel() {
+    let mut run = Run::new(hosts(vec![paired("Desk", "192.0.2.7", PIN)]));
+    let key = hex(PIN);
+    let bind = |game: Option<&str>, id: &str| ConsoleCmd::BindPreset {
+        key: hex(PIN),
+        game: game.map(Into::into),
+        preset_id: Some(id.into()),
+    };
+    run.send(ConsoleCmd::SavePreset {
+        id: "p1".into(),
+        name: "Couch".into(),
+        overrides: serde_json::json!({ "bitrate_kbps": 20000 }),
+    });
+    run.send(bind(Some("steam:1"), "nope"));
+    assert_eq!(run.doc().known_hosts[0].game_profile("steam:1"), None);
+    run.send(bind(Some("steam:1"), "p1"));
+    run.send(bind(None, "p1"));
+    run.send(ConsoleCmd::SetPin {
+        key: key.clone(),
+        preset_id: "p1".into(),
+        pin: true,
+    });
+    let doc = run.doc();
+    assert_eq!(doc.known_hosts[0].game_profile("steam:1"), Some("p1"));
+    assert_eq!(doc.known_hosts[0].preset_id.as_deref(), Some("p1"));
+    let rows = run.service.rows();
+    let keys: Vec<_> = rows.iter().map(|r| r.key.clone()).collect();
+    assert_eq!(keys, [key.clone(), format!("{key}\0p1")]);
+    assert_eq!(
+        rows[0].bound_preset.as_ref().map(|c| c.bitrate_kbps),
+        Some(Some(20000))
+    );
+
+    let pick = pf_client_core::profiles::ProfilePick {
+        id: "anna".into(),
+        ..Default::default()
+    };
+    run.send(ConsoleCmd::SetProfile {
+        key,
+        profile: Some(pick.clone()),
+    });
+    assert_eq!(run.doc().known_hosts[0].profile, Some(pick));
+
+    run.send(ConsoleCmd::DeletePreset { id: "p1".into() });
+    let doc = run.doc();
+    assert!(doc.profiles.is_empty());
+    assert_eq!(doc.known_hosts[0].game_profile("steam:1"), None);
+    assert_eq!(doc.known_hosts[0].preset_id, None);
+}
+
+/// The Licences screen reads the client's notices; notices that do not inflate say so.
+#[test]
+fn the_licences_screen_reads_the_clients_notices() {
+    let deflated = miniz_oxide::deflate::compress_to_vec(b"MIT License", 6);
+    assert_eq!(super::notices_text(&deflated), "MIT License");
+    assert_eq!(
+        super::notices_text(b"\xff\xff"),
+        pf_l10n::client::about_notices_unavailable()
+    );
+}
+
+/// A sweep's answer lights the pip and offers the power rows the pairing holds. A host with no
+/// wake address is not woken.
+#[test]
+fn a_sweep_answer_offers_the_power_rows_the_pairing_holds() {
+    let desk = paired("Desk", "192.0.2.7", PIN);
+    let mut run = Run::new(hosts(vec![desk.clone()]));
+    let swept = Swept {
+        key: hex(PIN),
+        online: true,
+        rights: Some(PowerRights {
+            sleep: true,
+            shutdown: false,
+        }),
+        screens: None,
+        asked: desk.shared.clone(),
+        found: Answered {
+            at: Some(("192.0.2.7".into(), 9777)),
+            who: None,
+        },
+    };
+    run.sweep.send(swept).unwrap();
+    run.serve();
+    let row = &run.service.rows()[0];
+    assert!(row.online && !row.can_wake);
+    let actions: Vec<_> = row.actions.iter().map(|a| a.id.as_str()).collect();
+    assert_eq!(actions, ["power.sleep"]);
+
+    run.send(ConsoleCmd::Wake {
+        key: hex(PIN),
+        then_connect: false,
+        req: RequestKey::default(),
+    });
+    assert!(
+        run.service.wake_cancel.is_none(),
+        "no wake address, no wake"
+    );
+}
+
+/// A pin a speed test's dial changed is kept on the host's record.
+#[test]
+fn a_pin_a_speed_tests_dial_changed_is_kept() {
+    let mut run = Run::new(hosts(vec![paired("Desk", "192.0.2.7", PIN)]));
+    let pin = PqPin::Confirmed([0xcd; 32]);
+    run.service.pq_kept_tx.send((PIN, pin)).unwrap();
+    run.serve();
+    assert_eq!(run.doc().known_hosts[0].pq(), Some(pin));
+}
+
+/// A paired card shows the screens its host last answered with, and a pick's read-back
+/// replaces them.
+#[test]
+fn a_paired_card_shows_the_screens_its_host_answered() {
+    let mut run = Run::new(hosts(vec![paired("Desk", "192.0.2.7", PIN)]));
+    let targets = |may_choose| Targets {
+        locked: false,
+        may_choose,
+        host_default: DisplayTarget::Own,
+        yours: None,
+        targets: Vec::new(),
+        role: None,
+    };
+    let swept = Swept {
+        key: hex(PIN),
+        online: true,
+        rights: None,
+        screens: Some(Some(targets(false))),
+        asked: paired("Desk", "192.0.2.7", PIN).shared,
+        found: Answered::default(),
+    };
+    run.sweep.send(swept).unwrap();
+    run.serve();
+    assert_eq!(run.service.rows()[0].screens, Some(targets(false)));
+    run.service
+        .picked_tx
+        .send((hex(PIN), targets(true)))
+        .unwrap();
+    run.serve();
+    assert_eq!(run.service.rows()[0].screens, Some(targets(true)));
+}
+
+/// The input test turns on and off from the shell.
+#[test]
+fn the_pad_test_turns_on_and_off_from_the_shell() {
+    let mut run = Run::new(Persisted::default());
+    run.send(ConsoleCmd::PadTest { on: true });
+    assert!(run.service.pad_test());
+    run.send(ConsoleCmd::PadTest { on: false });
+    assert!(!run.service.pad_test());
+}
+
+/// `base_url` brackets a bare IPv6 itself, and a pasted port is the one to dial.
+#[test]
+fn a_typed_address_is_stored_bare() {
+    let typed = |addr: &str| super::records::typed(addr.into(), 9777);
+    assert_eq!(typed(" desk.lan:9800 "), ("desk.lan".into(), 9800));
+    assert_eq!(typed("[fd00::1]"), ("fd00::1".into(), 9777));
+    assert_eq!(typed("192.168.1.20"), ("192.168.1.20".into(), 9777));
+}
+
+/// A host saved at its VPN address is the one advertising at home, not a second card.
+/// With no pin on the record, the address decides.
+#[test]
+fn an_advert_is_its_saved_host_by_pin_wherever_it_is() {
+    let pin = "ab".repeat(32);
+    let advert = advert("192.168.1.9", &pin);
+    let mut saved = KnownHost::default();
+    (saved.addr, saved.port, saved.fp_hex) = ("100.64.0.7".into(), 9777, pin);
+    assert!(super::rows::same_host(&saved, &advert));
+    saved.fp_hex = "cd".repeat(32);
+    saved.addr = "192.168.1.9".into();
+    assert!(
+        !super::rows::same_host(&saved, &advert),
+        "the other system at that address"
+    );
+    saved.fp_hex.clear();
+    assert!(super::rows::same_host(&saved, &advert));
+}

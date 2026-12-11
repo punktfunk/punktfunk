@@ -14,6 +14,8 @@ mod logs;
 mod profiles;
 mod records;
 mod rows;
+#[cfg(test)]
+mod tests;
 mod workers;
 
 use std::collections::HashMap;
