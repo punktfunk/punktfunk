@@ -60,10 +60,12 @@ pub fn canary_run(version: &str) -> Option<u64> {
     }
 }
 
-/// Short commit a package version ends in: the hex after the last `.g`
-/// (`0.44.0~ci36279.g013e2b1d` → `013e2b1d`).
+/// Short commit in a canary package version: the hex after the last `.g`
+/// (`0.44.0~ci36279.g013e2b1d` → `013e2b1d`). An RPM build's dist tag follows the commit
+/// (`…g013e2b1d.fc45`) and is not part of it.
 pub fn commit_of(version: &str) -> Option<&str> {
-    let (_, sha) = version.rsplit_once(".g")?;
+    let (_, rest) = version.rsplit_once(".g")?;
+    let sha = rest.split('.').next()?;
     (sha.len() >= 7 && sha.bytes().all(|b| b.is_ascii_hexdigit())).then_some(sha)
 }
 
@@ -237,6 +239,23 @@ mod tests {
             deb,
             Channel::Canary
         ));
+        // What an RPM's binary reports: the spec's release ends in the dist tag.
+        let fedora = "0.44.0-0.ci36281.g013e2b1d.fc45";
+        assert!(!is_newer(
+            "0.44.36287",
+            Some(36287),
+            sha,
+            fedora,
+            Channel::Canary
+        ));
+        assert!(is_newer(
+            "0.44.36300",
+            Some(36300),
+            next,
+            fedora,
+            Channel::Canary
+        ));
+        assert_eq!(commit_of(fedora), Some("013e2b1d"));
         assert_eq!(commit_of(deb), Some("013e2b1d"));
         assert_eq!(commit_of("0.35.0+gad2aee123"), None);
         assert_eq!(commit_of("0.44.36287"), None);
