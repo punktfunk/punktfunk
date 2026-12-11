@@ -1038,8 +1038,9 @@ mod pin_tests {
             // accident: one alias set is decided (the union), until then this reader refuses it
             ("kde", None),
             ("plasma", None),
-            // accident: this reader has no arm for mutter, and its alias, so the desktop decides
+            // wanted: a mutter pin falls through, so the GNOME desktop picks libei
             ("mutter", None),
+            // accident: no arm for mutter's alias, which falls through as mutter does
             ("gnome", None),
             ("wlroots", Some(WlrVirtual)),
             ("sway", Some(WlrVirtual)),
@@ -1105,6 +1106,16 @@ mod pin_tests {
         for (desktop, want) in rows {
             assert_eq!(backend(None, desktop), *want, "{desktop:?}");
         }
+    }
+
+    /// The sniff reads names in a fixed order. A desktop that names two takes the one it reads
+    /// first, wherever that one stands in the name.
+    #[test]
+    fn a_desktop_that_names_two_takes_the_one_the_sniff_reads_first() {
+        assert_eq!(backend(None, "KDE:umbriel"), Backend::KwinFakeInput);
+        assert_eq!(backend(None, "umbriel:KDE"), Backend::KwinFakeInput);
+        assert_eq!(backend(None, "umbriel:niri"), Backend::WlrLayout);
+        assert_eq!(backend(None, "niri:umbriel"), Backend::WlrLayout);
     }
 
     /// A pin outranks the desktop, and the desktop is read only when the pin names no backend.
