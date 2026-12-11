@@ -1087,7 +1087,8 @@ impl ServiceState {
                 let progress = |kbps| console.advance_speed(&key, SpeedPhase::Progress { kbps });
                 // The whole check, not just the speed: the takeover lists what it found.
                 let run = pf_client_core::speed::run_network_check_with;
-                match run(&addr, port, fp, identity, progress) {
+                let codecs = pf_client_core::video::decodable_codecs();
+                match run(&addr, port, fp, identity, codecs, progress) {
                     Ok(r) => {
                         tracing::info!(
                             host = %host_name,

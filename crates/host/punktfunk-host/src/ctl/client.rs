@@ -81,7 +81,7 @@ pub fn read_capped(body: impl std::io::Read, limit: u64) -> std::io::Result<Vec<
 
 /// A JSON or error answer, decoded, at most 10 MiB. Past that, or unreadable, it is empty.
 fn body_text(resp: &mut ureq::http::Response<ureq::Body>) -> String {
-    pf_update_check::feed::read_capped(resp, 10 << 20)
+    pf_update_check::body::read_capped(resp, 10 << 20)
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .unwrap_or_default()
 }

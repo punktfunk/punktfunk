@@ -102,7 +102,7 @@ pub fn fetch_hidden(
 }
 
 /// Hide (`hidden`) or show title `id` for `profile` on the host `api` reaches. Blocking.
-#[cfg(desktop)]
+#[cfg(fetch)]
 pub fn set_hidden(api: &crate::library::HostApi, profile: &str, id: &str, hidden: bool) -> Outcome {
     let https = match crate::library::agent(&api.identity, api.pin) {
         Ok(a) => a,
@@ -117,7 +117,7 @@ pub fn set_hidden(api: &crate::library::HostApi, profile: &str, id: &str, hidden
 }
 
 /// [`fetch_hidden`] over `api`'s lanes. Blocking.
-#[cfg(desktop)]
+#[cfg(fetch)]
 pub fn fetch_hidden_from(
     api: &crate::library::HostApi,
     profile: &str,

@@ -196,7 +196,8 @@ fn run_headless_cli(args: &[String], identity: (String, String)) {
         let fp = trust::KnownHosts::load()
             .find_by_addr(&host, port)
             .map(|k| k.fp_hex.clone());
-        match pf_client_core::speed::run_speed_probe(&host, port, fp.as_deref(), identity) {
+        let codecs = pf_client_core::video::decodable_codecs();
+        match pf_client_core::speed::run_speed_probe(&host, port, fp.as_deref(), identity, codecs) {
             Ok(r) => {
                 let mbps = f64::from(r.ceiling_kbps) / 1000.0;
                 let recommended =

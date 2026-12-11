@@ -1,6 +1,6 @@
 //! `wake_and_wait` against a QUIC endpoint on loopback: the wait ends where the host answers
 //! as itself, and a stranger at its address never ends it.
-#![cfg(any(target_os = "linux", windows))]
+#![cfg(desktop)]
 
 use pf_client_core::orchestrate::{wake_and_wait, HostTarget, Woken};
 use punktfunk_core::quic::{endpoint, v2::registry::ALPN};

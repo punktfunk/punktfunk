@@ -139,7 +139,7 @@ fn fetch_art(url: &str, etag: Option<&str>) -> Fetch {
         tracing::debug!(url = %log_url, ctype = %declared, "art store: refusing a cover that is not an image");
         return Fetch::Refused;
     }
-    match pf_update_check::feed::read_capped(&mut resp, MAX_ART_BYTES) {
+    match pf_update_check::body::read_capped(&mut resp, MAX_ART_BYTES) {
         Ok(bytes) => match sniff_image_type(&bytes) {
             Some(ctype) => Fetch::Fresh {
                 bytes,

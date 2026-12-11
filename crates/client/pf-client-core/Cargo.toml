@@ -17,9 +17,9 @@ repository.workspace = true
 # this crate is data — `trust::Settings`, the menu-event vocabulary + synthesizer, the
 # library model, the deep-link grammar, the overlay action/session-phase types. Those
 # modules are gated `cfg(portable)` in lib.rs (build.rs); the session pump, decoders,
-# audio, SDL gamepad service and the ureq fetches stay desktop-only, so this block carries
-# only what the portable modules touch. `quic` (not `ureq-tls`): `trust` names
-# `NativeClient`/`endpoint` for identity + pairing; nothing here fetches over HTTPS.
+# audio and SDL gamepad service stay desktop-only, so this block carries only what the
+# portable modules touch. `quic`: `trust` names `NativeClient`/`endpoint` for identity +
+# pairing. The ureq fetches come with the `fetch` feature, which a console title turns on.
 # Apple targets take the same subset: the console crate builds for the Mac, iOS and tvOS, and so
 # does the PS5 homebrew title (`all(target_os = "freebsd", target_vendor = "sie"), target_os = "horizon"`).
 [dependencies]
@@ -37,6 +37,10 @@ anyhow = "1"
 tracing = "0.1"
 # `presets` mints preset ids and host-record uuids.
 rand = "0.10"
+# The `fetch` feature, as the Linux/Windows table below declares it.
+ureq = { workspace = true, optional = true, features = ["gzip"] }
+rustls = { workspace = true, optional = true, features = ["logging", "tls12"] }
+pf-update-check = { path = "../../core/pf-update-check", optional = true, default-features = false }
 
 # The web client (design/web-client-implementation-plan.md WP0.1), `wasm32-unknown-emscripten`.
 # The same portable subset Android takes, minus `quic`: WebTransport IS the QUIC layer there, so
@@ -67,8 +71,8 @@ opus = { version = "0.4", optional = true }
 # workspace's (quinn's) 0.23; the pinning verifier is core's `tls::PinVerify` (`library::agent`).
 ureq = { workspace = true, optional = true, features = ["gzip"] }
 # Signed update-manifest fetch/verify + the install-kind ladder, shared with the host so one
-# trust rule serves both (crates/core/pf-update-check).
-pf-update-check = { path = "../../core/pf-update-check", optional = true }
+# trust rule serves both (crates/core/pf-update-check). `fetch` takes only its capped body read.
+pf-update-check = { path = "../../core/pf-update-check", optional = true, default-features = false }
 rustls = { workspace = true, optional = true, features = ["logging", "tls12"] }
 # Art-cache keys (`art_cache`): the SHA-256 of a poster URL. Already in the tree —
 # punktfunk-core's `tls` hashes certificates with the same version.
@@ -160,7 +164,7 @@ async-channel = { version = "2.3", optional = true }
 
 [features]
 # `desktop` separates the full Linux/Windows stack — session pump, the native decode ladder,
-# audio, SDL gamepads, the ureq fetches — from the PORTABLE subset the console shell needs
+# audio, SDL gamepads, and `fetch` below — from the PORTABLE subset the console shell needs
 # (settings, menu events, the library model, deep links, the log ring). ON by default, so every
 # desktop consumer is unchanged; `--no-default-features` yields the portable half.
 #
@@ -174,13 +178,20 @@ async-channel = { version = "2.3", optional = true }
 # crates/client/pf-presenter). One that wants the portable half does not name `desktop`.
 default = ["desktop", "pyrowave"]
 desktop = [
-    "punktfunk-core/ureq-tls",
+    "fetch", "pf-update-check/verify",
     "dep:pf-client-video", "pf-client-video/desktop", "dep:async-channel",
-    "dep:libc", "dep:opus", "discovery", "dep:ureq", "dep:pf-update-check", "dep:rustls",
+    "dep:libc", "dep:opus", "discovery",
     "dep:tracing-subscriber", "dep:tracing-log",
     "dep:pipewire", "dep:sdl3", "dep:zbus", "dep:x11rb", "dep:socket2",
     "dep:pf-dmabuf",
     "dep:wasapi", "dep:winreg", "dep:windows", "d3d11va",
+]
+# `fetch` is the host's management API over pinned HTTPS (library, profiles, host actions,
+# screens, log send), the speed test and the access chip, without the media and pad stack of
+# `desktop`, which includes it. A console title says `features = ["fetch"]`.
+fetch = [
+    "punktfunk-core/ureq-tls", "dep:ureq", "dep:rustls",
+    "dep:pf-update-check", "pf-update-check/http",
 ]
 # pf-client-video's DXVA device and native rung, without the rest of `desktop`, which
 # includes it.
@@ -196,7 +207,7 @@ discovery = ["dep:mdns-sd", "dep:async-channel"]
 # Forwards to pf-client-video, which `desktop` pulls.
 pyrowave = ["pf-client-video?/pyrowave"]
 
-# build.rs names the `portable` and `desktop` module gates.
+# build.rs names the `portable`, `fetch` and `desktop` module gates.
 [build-dependencies]
 cfg_aliases = "0.2"
 

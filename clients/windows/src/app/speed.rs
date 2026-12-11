@@ -82,6 +82,7 @@ fn start_probe(svc: &Svc) {
                 target.host.port,
                 target.host.pin(),
                 identity,
+                pf_client_core::video::decodable_codecs(),
                 |_| {},
             );
             if shared.speed_gen.load(Ordering::SeqCst) != generation {

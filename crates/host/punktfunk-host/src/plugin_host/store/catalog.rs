@@ -9,7 +9,7 @@
 
 use super::index::{pinned_algs, verify_signatures, Index, MAX_INDEX_BYTES};
 use super::sources::Source;
-use pf_update_check::feed::read_capped;
+use pf_update_check::body::read_capped;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 

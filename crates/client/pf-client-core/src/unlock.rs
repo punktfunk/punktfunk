@@ -271,7 +271,7 @@ pub fn key_proof(
 
 /// [`Gate::Key`]: a challenge from `api`'s host, then [`key_proof`]. `api` must pin the box.
 /// Blocks; signing shows the system's sheet.
-#[cfg(desktop)]
+#[cfg(fetch)]
 pub fn key_unlock(
     api: &crate::library::HostApi,
     profile_id: &str,

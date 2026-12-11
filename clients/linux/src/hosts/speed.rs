@@ -120,6 +120,7 @@ pub fn push(
                     req.host.port,
                     req.host.pin(),
                     identity,
+                    pf_client_core::video::decodable_codecs(),
                     progress,
                 )
             };

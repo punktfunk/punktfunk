@@ -74,7 +74,7 @@ pub fn known_label(id: &str) -> Option<&'static str> {
     })
 }
 
-#[cfg(desktop)]
+#[cfg(fetch)]
 #[derive(Deserialize, Default)]
 struct ActionList {
     #[serde(default)]
@@ -84,7 +84,7 @@ struct ActionList {
 /// `GET /api/v1/actions`. Empty on any miss, never an error — same contract as [`crate::library::fetch_running`].
 ///
 /// An older host has no such route. A missing menu row is cheaper than failing the host card.
-#[cfg(desktop)]
+#[cfg(fetch)]
 pub fn fetch_actions(
     addr: &str,
     mgmt_port: u16,
@@ -105,7 +105,7 @@ pub fn fetch_actions(
 /// `Ok(())` is 202 Accepted (any 2xx): the host then ends every session and acts at least 1 s
 /// later, up to about 11 s while seats and displays drain.
 /// Any other status becomes [`crate::library::LibraryError::Http`].
-#[cfg(desktop)]
+#[cfg(fetch)]
 pub fn invoke(
     addr: &str,
     mgmt_port: u16,
@@ -128,7 +128,7 @@ pub fn invoke(
 /// [`invoke`] with the sentence every shell shows, in `Ok` or `Err` by outcome. The cached
 /// rows go first: whatever the host said about itself is about to be wrong. A 202 is the
 /// last word, so there is nothing to poll.
-#[cfg(desktop)]
+#[cfg(fetch)]
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     host_name: &str,
@@ -156,24 +156,24 @@ pub fn run(
 
 /// 300 s. Grant and suspend-capability change when an operator edits access, not
 /// minute-to-minute; each refresh is a TLS handshake against an idle host.
-#[cfg(desktop)]
+#[cfg(fetch)]
 pub const TTL: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// Settled before a menu draws: a row that appears under a cursor already moving toward
 /// it can shut the machine down. One cache so the console, GTK, and Windows tiles agree.
-#[cfg(desktop)]
+#[cfg(fetch)]
 static ACTIONS: crate::library::FpCache<ActionInfo> =
     crate::library::FpCache::new(TTL, "punktfunk-hostactions");
 
 /// Offerable rows last stored for this fingerprint. Empty until [`refresh`] answers, and for no-route / no-grant hosts.
-#[cfg(desktop)]
+#[cfg(fetch)]
 pub fn cached(fp_hex: &str) -> Vec<ActionInfo> {
     ACTIONS.get(fp_hex)
 }
 
 /// Ask the host for its rows unless [`TTL`] says the last answer still stands.
 /// Idempotent; call it on any shell tick.
-#[cfg(desktop)]
+#[cfg(fetch)]
 pub fn refresh(addr: &str, mgmt_port: u16, stream_port: u16, fp_hex: &str) {
     ACTIONS.refresh(
         addr,
@@ -185,7 +185,7 @@ pub fn refresh(addr: &str, mgmt_port: u16, stream_port: u16, fp_hex: &str) {
 }
 
 /// Drop the cache after [`invoke`]: otherwise the menu still offers Sleep until [`TTL`] lapses on an already-asleep host.
-#[cfg(desktop)]
+#[cfg(fetch)]
 pub fn invalidate(fp_hex: &str) {
     ACTIONS.invalidate(fp_hex);
 }

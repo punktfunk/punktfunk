@@ -64,7 +64,7 @@ pub use punktfunk_core::decoder_pref;
 pub mod console;
 #[cfg(all(desktop, target_os = "linux"))]
 pub mod keymap;
-// Library model (`GameEntry`, `Artwork`, running set) is portable; the ureq fetches stay desktop-gated.
+// Library model (`GameEntry`, `Artwork`, running set) is portable; the ureq fetches need `fetch`.
 #[cfg(portable)]
 pub mod library;
 // Library sort/group policy, shared by every Rust shell so the console and the two desktop
@@ -79,16 +79,16 @@ pub mod library_cache;
 pub mod art_cache;
 /// A network check's findings in words, for every shell.
 pub mod findings;
-// Host power actions (`design/host-actions.md`). Android gets the row type and labels; ureq stays desktop-gated (Android uses OkHttp).
+// Host power actions (`design/host-actions.md`). Android gets the row type and labels; ureq needs `fetch` (Android uses OkHttp).
 #[cfg(portable)]
 pub mod host_actions;
 // A sentence the host sent by the id of its message, worded in this app's language.
 #[cfg(portable)]
 pub mod host_text;
-// Which host screen this device streams (`design/screen-pick.md`); ureq stays desktop-gated.
+// Which host screen this device streams (`design/screen-pick.md`); ureq needs `fetch`.
 #[cfg(portable)]
 pub mod display_targets;
-// Log ring (note/render, std only) on every platform. `send_to_host` stays desktop-gated;
+// Log ring (note/render, std only) on every platform. `send_to_host` needs `fetch`;
 // Android posts via OkHttp (`SendLogs`).
 #[cfg(portable)]
 pub mod logring;
@@ -106,7 +106,7 @@ pub mod connect;
 pub mod orchestrate;
 // Session grant snapshot, overlay chip, and AccessUpdate toast (`design/per-client-access.md`).
 // Presentation only; Apple/Android mirror the rules.
-#[cfg(desktop)]
+#[cfg(fetch)]
 pub mod access;
 // Host OS-identity from mDNS `os=` TXT: sanitize + icon-walk order. Apple/Android mirror it rather than link it.
 pub mod os;
@@ -153,9 +153,9 @@ pub mod session;
 #[cfg(portable)]
 pub mod settings;
 // One decode-less connect and one host burst — the shared half of every "Test network
-// speed…" row. Desktop-gated with `video`, whose codec advertisement the probe connect
-// sends; Android measures through its own JNI session instead.
-#[cfg(desktop)]
+// speed…" row. The caller names the codecs it decodes; Android measures through its own JNI
+// session instead.
+#[cfg(fetch)]
 pub mod speed;
 // The XDG and System32 path rules, as the host's pf-paths applies them.
 mod paths;
