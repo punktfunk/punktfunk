@@ -335,8 +335,8 @@ impl Drop for MangoDisplay {
 }
 
 impl VirtualDisplay for MangoDisplay {
-    fn name(&self) -> &'static str {
-        "mango"
+    fn kind(&self) -> crate::DisplayKind {
+        crate::DisplayKind::Own(crate::Compositor::Mango)
     }
 
     fn heads(&self) -> Result<Vec<crate::monitors::PhysicalMonitor>> {
@@ -419,7 +419,7 @@ impl VirtualDisplay for MangoDisplay {
             }
             let (name, listed) = pick_output(self.last_slot, &heads);
             let seq = journal::push(
-                "mango",
+                crate::Compositor::Mango.id(),
                 Undo::RemoveOutput {
                     name: name.clone(),
                     instance: instance(),

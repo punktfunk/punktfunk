@@ -215,7 +215,10 @@ pub(crate) fn disable_other_heads(ours: &str, pending: &mut Vec<u64>) {
                 asleep: head_powered(name) == Some(false),
             })
             .collect();
-        pending.push(journal::push("umbriel", Undo::EnableHeads { heads }))
+        pending.push(journal::push(
+            crate::Compositor::Umbriel.id(),
+            Undo::EnableHeads { heads },
+        ))
     };
     crate::monitors::disable_for_exclusive(
         "umbriel",
@@ -293,7 +296,12 @@ pub(crate) fn undo(undo: &Undo) -> Result<()> {
             )
         }
         Undo::RemoveOutput { name, instance } => {
-            if journal::foreign_output("umbriel", name, instance, &ipc::instance()) {
+            if journal::foreign_output(
+                crate::Compositor::Umbriel.id(),
+                name,
+                instance,
+                &ipc::instance(),
+            ) {
                 return Ok(());
             }
             if head(&ipc::outputs()?, name).is_none() {

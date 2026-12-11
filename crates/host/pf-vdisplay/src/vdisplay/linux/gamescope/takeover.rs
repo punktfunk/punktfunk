@@ -100,7 +100,7 @@ impl Takeover {
             boot: crate::proc::boot_id(),
             step: step.clone(),
         };
-        let seq = journal::push("gamescope", undo);
+        let seq = journal::push(crate::Compositor::Gamescope.id(), undo);
         self.owed.push(Owed { seq, step });
     }
 

@@ -1055,8 +1055,8 @@ impl PfVdisplayDisplay {
 }
 
 impl VirtualDisplay for PfVdisplayDisplay {
-    fn name(&self) -> &'static str {
-        "pf-vdisplay"
+    fn kind(&self) -> crate::DisplayKind {
+        crate::DisplayKind::Own(crate::Compositor::Windows)
     }
 
     fn set_client_identity(&mut self, fingerprint: Option<[u8; 32]>) {

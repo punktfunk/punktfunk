@@ -316,8 +316,8 @@ mod tests {
     fn an_embedded_portal_voids_both_the_composite_and_the_starvation_signal() {
         struct Fake(Option<pf_vdisplay::PortalCursorMode>);
         impl crate::vdisplay::VirtualDisplay for Fake {
-            fn name(&self) -> &'static str {
-                "fake"
+            fn kind(&self) -> crate::vdisplay::DisplayKind {
+                crate::vdisplay::DisplayKind::Own(crate::vdisplay::Compositor::Hyprland)
             }
             fn create(
                 &mut self,

@@ -294,8 +294,8 @@ fn unscaled(name: &str) -> bool {
 }
 
 impl VirtualDisplay for NiriDisplay {
-    fn name(&self) -> &'static str {
-        "niri"
+    fn kind(&self) -> crate::DisplayKind {
+        crate::DisplayKind::Own(crate::Compositor::Niri)
     }
 
     /// Every head niri lists: what the journal reads back after an `EnableHeads` undo.
@@ -425,7 +425,7 @@ impl VirtualDisplay for NiriDisplay {
         self.pending_cast = None;
         let name = head_name(self.last_slot, listed);
         let seq = journal::push(
-            "niri",
+            crate::Compositor::Niri.id(),
             Undo::RemoveOutput {
                 name: name.clone(),
                 instance: ipc::instance(),
@@ -443,7 +443,7 @@ impl VirtualDisplay for NiriDisplay {
             // niri named it otherwise: the journal and the guard follow the name it lists.
             journal::done(output.seq);
             output.seq = journal::push(
-                "niri",
+                crate::Compositor::Niri.id(),
                 Undo::RemoveOutput {
                     name: made.clone(),
                     instance: ipc::instance(),

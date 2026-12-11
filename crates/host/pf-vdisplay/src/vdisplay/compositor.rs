@@ -42,6 +42,8 @@ struct Facts {
     /// The wire value. macOS has none.
     pref: CompositorPref,
     id: &'static str,
+    /// The name its own virtual display goes by ([`DisplayKind::name`]).
+    display_name: &'static str,
     label: &'static str,
     /// The host OS it runs on. [`Compositor::all`] lists the Linux rows.
     os: Os,
@@ -119,6 +121,7 @@ impl Compositor {
             Compositor::Kwin => &Facts {
                 pref: CompositorPref::Kwin,
                 id: "kwin",
+                display_name: "kwin",
                 label: "KWin / KDE Plasma",
                 os: Os::Linux,
                 session: Session::Desktop(ActiveKind::DesktopKde),
@@ -141,6 +144,7 @@ impl Compositor {
             Compositor::Gamescope => &Facts {
                 pref: CompositorPref::Gamescope,
                 id: "gamescope",
+                display_name: "gamescope",
                 label: "gamescope",
                 os: Os::Linux,
                 session: Session::Nested(ActiveKind::Gaming),
@@ -161,6 +165,7 @@ impl Compositor {
             Compositor::Mutter => &Facts {
                 pref: CompositorPref::Mutter,
                 id: "mutter",
+                display_name: "mutter",
                 label: "Mutter / GNOME",
                 os: Os::Linux,
                 session: Session::Desktop(ActiveKind::DesktopGnome),
@@ -178,6 +183,7 @@ impl Compositor {
             Compositor::Wlroots => &Facts {
                 pref: CompositorPref::Wlroots,
                 id: "wlroots",
+                display_name: "wlroots",
                 label: "wlroots (Sway / River)",
                 os: Os::Linux,
                 session: Session::Desktop(ActiveKind::DesktopWlroots),
@@ -194,6 +200,7 @@ impl Compositor {
             Compositor::Hyprland => &Facts {
                 pref: CompositorPref::Hyprland,
                 id: "hyprland",
+                display_name: "hyprland",
                 label: "Hyprland",
                 os: Os::Linux,
                 session: Session::Desktop(ActiveKind::DesktopHyprland),
@@ -213,6 +220,7 @@ impl Compositor {
             Compositor::Niri => &Facts {
                 pref: CompositorPref::Niri,
                 id: "niri",
+                display_name: "niri",
                 label: "niri",
                 os: Os::Linux,
                 session: Session::Desktop(ActiveKind::DesktopNiri),
@@ -229,6 +237,7 @@ impl Compositor {
             Compositor::Umbriel => &Facts {
                 pref: CompositorPref::Umbriel,
                 id: "umbriel",
+                display_name: "umbriel",
                 label: "Umbriel",
                 os: Os::Linux,
                 session: Session::Desktop(ActiveKind::DesktopUmbriel),
@@ -244,6 +253,7 @@ impl Compositor {
             Compositor::Mango => &Facts {
                 pref: CompositorPref::Mango,
                 id: "mango",
+                display_name: "mango",
                 label: "mango",
                 os: Os::Linux,
                 session: Session::Desktop(ActiveKind::DesktopMango),
@@ -259,6 +269,8 @@ impl Compositor {
             Compositor::Windows => &Facts {
                 pref: CompositorPref::Windows,
                 id: "windows",
+                // The display driver's name, which the registry and the journal key on.
+                display_name: "pf-vdisplay",
                 label: "Windows virtual display",
                 os: Os::Windows,
                 session: Session::System,
@@ -280,6 +292,7 @@ impl Compositor {
                 // No wire byte names macOS: the Welcome echoes `Auto`.
                 pref: CompositorPref::Auto,
                 id: "macos",
+                display_name: "macos",
                 label: "macOS display",
                 os: Os::Mac,
                 session: Session::System,
@@ -391,23 +404,39 @@ impl Compositor {
     }
 }
 
-/// Whether the backend named `backend` ([`VirtualDisplay::name`]) runs its virtual display at
-/// a rate that is not whole hertz, 59.94 Hz say. Any other backend is asked for whole hertz
-/// and a session on it is told so, so its modes compare as whole ones.
-pub fn runs_fractional_rates(backend: &str) -> bool {
-    // These two depend on what is installed: the gamescope build, the display driver.
-    #[cfg(target_os = "linux")]
-    if backend == "gamescope" {
-        return gamescope::gamescope_runs_exact_rates();
+/// What one display is: a virtual display of a compositor's own, or a mirror of one of its
+/// heads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayKind {
+    Own(Compositor),
+    Mirror(Compositor),
+}
+
+impl DisplayKind {
+    /// The compositor that produces the display's stream.
+    pub fn compositor(self) -> Compositor {
+        match self {
+            DisplayKind::Own(c) | DisplayKind::Mirror(c) => c,
+        }
     }
-    #[cfg(target_os = "windows")]
-    if backend == "pf-vdisplay" {
-        return manager::runs_exact_rates();
+
+    /// The name a display goes by: a registry key, a journal and a log field. A mirror is
+    /// `mirror` on every compositor.
+    pub fn name(self) -> &'static str {
+        match self {
+            DisplayKind::Own(c) => c.facts().display_name,
+            DisplayKind::Mirror(_) => "mirror",
+        }
     }
-    matches!(
-        backend,
-        "wlroots" | "hyprland" | "mutter" | "niri" | "umbriel" | "mango" | "kwin"
-    )
+
+    /// Whether the display runs at a rate that is not whole hertz, 59.94 Hz say. A mirrored
+    /// head is asked for no rate and runs its own, so it is asked for whole hertz.
+    pub fn runs_fractional_rates(self) -> bool {
+        match self {
+            DisplayKind::Own(c) => c.runs_fractional_rates(),
+            DisplayKind::Mirror(_) => false,
+        }
+    }
 }
 
 /// Backends usable now: gamescope if its binary exists, plus the live or pinned
@@ -621,7 +650,7 @@ mod tests {
         assert!(Compositor::all().contains(&Compositor::Mango));
         assert!(Compositor::Mango.honours_keep_monitors());
         assert!(Compositor::Mango.places_launch_workspace());
-        assert!(runs_fractional_rates("mango"));
+        assert!(DisplayKind::Own(Compositor::Mango).runs_fractional_rates());
     }
 
     /// Muffin has no virtual-output API: there is no `PUNKTFUNK_COMPOSITOR`
@@ -932,9 +961,11 @@ mod tests {
             match r.fractional_rates {
                 Rates::Fixed(want) => assert_eq!(c.runs_fractional_rates(), want, "{c:?}"),
                 Rates::Probed(name) => {
+                    let own = DisplayKind::Own(c);
+                    assert_eq!(own.name(), name, "{c:?}");
                     assert_eq!(
                         c.runs_fractional_rates(),
-                        runs_fractional_rates(name),
+                        own.runs_fractional_rates(),
                         "{c:?}"
                     )
                 }
@@ -992,18 +1023,19 @@ mod tests {
         );
     }
 
-    /// The by-name form of the fractional-rate answer, for a caller that holds only a name.
+    /// The fractional-rate answer a display gives by its kind, for a caller that holds a display.
     #[test]
-    fn the_fractional_rate_check_by_name_answers_as_it_does_today() {
-        for name in [
-            "kwin", "mutter", "wlroots", "hyprland", "niri", "umbriel", "mango",
-        ] {
-            assert!(runs_fractional_rates(name), "{name}");
+    fn the_fractional_rate_check_by_kind_answers_as_it_does_today() {
+        use Compositor::*;
+        for c in [Kwin, Mutter, Wlroots, Hyprland, Niri, Umbriel, Mango] {
+            assert!(DisplayKind::Own(c).runs_fractional_rates(), "{c:?}");
         }
-        // wanted: a mirror and macOS take whole hertz, as does any name this list leaves out
-        for name in ["mirror", "macos", "nope"] {
-            assert!(!runs_fractional_rates(name), "{name}");
+        // wanted: a mirror and macOS take whole hertz, a mirror of any compositor
+        for c in Compositor::all().into_iter().chain([Windows]) {
+            assert!(!DisplayKind::Mirror(c).runs_fractional_rates(), "{c:?}");
         }
+        #[cfg(target_os = "macos")]
+        assert!(!DisplayKind::Own(MacOs).runs_fractional_rates());
     }
 
     /// The last-resort desktop sniff, as `detect` calls it: on the uppercased desktop name.

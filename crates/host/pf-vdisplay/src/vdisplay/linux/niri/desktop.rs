@@ -233,7 +233,10 @@ pub(crate) fn disable_other_heads(ours: &str, pending: &mut Vec<u64>) {
                     asleep: false,
                 })
                 .collect();
-            pending.push(journal::push("niri", Undo::EnableHeads { heads }));
+            pending.push(journal::push(
+                crate::Compositor::Niri.id(),
+                Undo::EnableHeads { heads },
+            ));
         },
     );
 }
@@ -301,7 +304,12 @@ pub(crate) fn undo(undo: &Undo) -> Result<()> {
             )
         }
         Undo::RemoveOutput { name, instance } => {
-            if journal::foreign_output("niri", name, instance, &ipc::instance()) {
+            if journal::foreign_output(
+                crate::Compositor::Niri.id(),
+                name,
+                instance,
+                &ipc::instance(),
+            ) {
                 return Ok(());
             }
             if !ipc::outputs()?.iter().any(|o| o.name == *name) {

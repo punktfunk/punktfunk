@@ -274,7 +274,7 @@ pub(super) fn build_pipeline_with_retry(
         crate::session_plan::CaptureBackend::IddPush
     ) {
         Some(
-            vd.create(display_mode_for(req.intent.mode(), vd.name()))
+            vd.create(display_mode_for(req.intent.mode(), vd.kind()))
                 .context("acquire virtual output for the session (retry-hold lease)")?,
         )
     } else {
@@ -410,22 +410,22 @@ pub(super) fn is_permanent_build_error(chain: &str) -> bool {
 }
 
 /// Session mode with refresh × the display multiple ([`HostConfig::vdisplay_hz_mult_for`]) for
-/// the `compositor` that creates the display. Wire rate is still [`stream_mhz`]. DWM composes on
-/// the display's own fixed tick, which the automatic multiple is for; KWin's unpaced cast records
-/// each commit, so it gets none. gamescope paints on the game's commit, so a multiple would only
-/// raise its frame limit: none there, set or not.
+/// a display of `kind`. Wire rate is still [`stream_mhz`]. DWM composes on the display's own
+/// fixed tick, which the automatic multiple is for; KWin's unpaced cast records each commit, so
+/// it gets none. gamescope's own display paints on the game's commit, so a multiple would only
+/// raise its frame limit: none there, set or not. A mirror of a gamescope head takes one.
 ///
 /// [`HostConfig::vdisplay_hz_mult_for`]: pf_host_config::HostConfig::vdisplay_hz_mult_for
 pub(super) fn display_mode_for(
     session: punktfunk_core::Mode,
-    compositor: &str,
+    kind: pf_vdisplay::DisplayKind,
 ) -> punktfunk_core::Mode {
-    let mult = if compositor == pf_vdisplay::Compositor::Gamescope.id() {
+    let mult = if kind == pf_vdisplay::DisplayKind::Own(pf_vdisplay::Compositor::Gamescope) {
         1
     } else {
         pf_host_config::config().vdisplay_hz_mult_for(session.refresh_hz, cfg!(windows))
     };
-    let fractional = pf_vdisplay::runs_fractional_rates(compositor);
+    let fractional = kind.runs_fractional_rates();
     // A backend that takes the fraction runs the multiple of the exact rate, 119.88 Hz under
     // a 59.94 Hz session. The others keep whole hertz, so their modes compare as they did.
     let mhz = if fractional {
@@ -483,9 +483,9 @@ pub(in crate::native) fn frame_interval(mhz: u32) -> std::time::Duration {
     std::time::Duration::from_nanos(punktfunk_core::config::millihz_period_ns(mhz))
 }
 
-/// The virtual display is gamescope's: it paints on the game's commit.
+/// The virtual display is gamescope's own: it paints on the game's commit.
 pub(super) fn is_gamescope(vd: &dyn crate::vdisplay::VirtualDisplay) -> bool {
-    vd.name() == pf_vdisplay::Compositor::Gamescope.id()
+    vd.kind() == pf_vdisplay::DisplayKind::Own(pf_vdisplay::Compositor::Gamescope)
 }
 
 /// Log a display that runs below the rate the session asked. A mirrored head
@@ -649,7 +649,7 @@ pub(super) fn build_pipeline(
     first_frame_budget: Option<std::time::Duration>,
     trace: Option<&crate::bringup::Trace>,
 ) -> Result<Pipeline> {
-    let display_mode = display_mode_for(req.intent.mode(), vd.name());
+    let display_mode = display_mode_for(req.intent.mode(), vd.kind());
     #[cfg(target_os = "linux")]
     crate::capture::prewarm_fused_convert(&req.terms.encoder);
     let vout = crate::vdisplay::registry::acquire(vd, display_mode, quit.clone(), supersedes)
@@ -670,7 +670,7 @@ pub(super) fn reattach_pipeline(
     keepalive: Box<dyn Send>,
     req: &BuildRequest,
 ) -> Result<Pipeline> {
-    let display_mode = display_mode_for(req.intent.mode(), vd.name());
+    let display_mode = display_mode_for(req.intent.mode(), vd.kind());
     attach_pipeline(
         vd,
         lease.into_output(keepalive),
@@ -728,7 +728,7 @@ fn attach_pipeline(
         );
     }
     // A mirrored KWin head is still KWin's stream: its id 0 hides the pointer.
-    let cursor_id0_hides = vd.producer() == pf_vdisplay::Compositor::Kwin.id();
+    let cursor_id0_hides = vd.kind().compositor() == pf_vdisplay::Compositor::Kwin;
     let producer_is_gamescope = is_gamescope(vd.as_ref());
     let mut capturer = crate::capture::capture_virtual_output(
         vout,
@@ -827,6 +827,7 @@ mod tests {
     use super::*;
     use crate::capture::Capturer;
     use crate::native::bitrate::pyrowave_mode_kbps;
+    use pf_vdisplay::{Compositor, DisplayKind};
 
     /// The stream runs at the display's own cadence where the display runs the session's
     /// whole rate or a multiple, and is told so: a display that stayed at 60 Hz under a
@@ -1147,18 +1148,18 @@ mod tests {
             refresh_mhz: 0,
         };
         let cfg = pf_host_config::config();
-        let display = display_mode_for(session, "kwin");
+        let display = display_mode_for(session, DisplayKind::Own(Compositor::Kwin));
         assert_eq!((display.width, display.height), (2560, 1440));
         assert_eq!(
             display.refresh_hz,
             60 * cfg.vdisplay_hz_mult_for(60, cfg!(windows))
         );
         assert_eq!(
-            display_mode_for(session, "pf-vdisplay").refresh_hz,
+            display_mode_for(session, DisplayKind::Own(Compositor::Windows)).refresh_hz,
             60 * cfg.vdisplay_hz_mult_for(60, cfg!(windows))
         );
         assert_eq!(
-            display_mode_for(session, "gamescope").refresh_hz,
+            display_mode_for(session, DisplayKind::Own(Compositor::Gamescope)).refresh_hz,
             60,
             "gamescope paints on commit: no multiplier"
         );
@@ -1170,17 +1171,16 @@ mod tests {
     fn only_a_backend_that_runs_fractions_gets_one() {
         let session = punktfunk_core::Mode::exact(2560, 1440, 59_940);
         let mult = |c| pf_host_config::config().vdisplay_hz_mult_for(60, cfg!(windows)) * c;
-        for id in [
-            "wlroots", "hyprland", "mutter", "kwin", "niri", "umbriel", "mango",
-        ] {
+        use Compositor::*;
+        for c in [Wlroots, Hyprland, Mutter, Kwin, Niri, Umbriel, Mango] {
             assert_eq!(
-                display_mode_for(session, id).millihz(),
+                display_mode_for(session, DisplayKind::Own(c)).millihz(),
                 mult(59_940),
-                "{id}"
+                "{c:?}"
             );
         }
-        // A mirrored head is asked for no rate: it runs its own.
-        let display = display_mode_for(session, "mirror");
+        // A mirrored head is asked for no rate: it runs its own. A gamescope head too.
+        let display = display_mode_for(session, DisplayKind::Mirror(Gamescope));
         assert_eq!((display.millihz(), display.refresh_mhz), (mult(60_000), 0));
     }
 

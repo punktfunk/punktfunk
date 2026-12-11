@@ -303,12 +303,12 @@ pub enum IdleWatch {
 /// Per-compositor virtual-output backend. [`create`](Self::create) is RAII (drop the keepalive).
 /// Setters are instance-local, not process env, so concurrent sessions cannot stomp.
 pub trait VirtualDisplay: Send {
-    /// Backend pin name (`"kwin"`, `"wlroots"`, `"mutter"`).
-    fn name(&self) -> &'static str;
-    /// Compositor id of the PipeWire producer; the capture's per-producer contracts key on it.
-    /// Equal to [`name`](Self::name) except where a backend streams another compositor's head.
-    fn producer(&self) -> &'static str {
-        self.name()
+    /// What this display is: its compositor's own virtual display, or a mirror of one of its
+    /// heads. The capture's per-producer contracts key on the kind's compositor.
+    fn kind(&self) -> DisplayKind;
+    /// The name it goes by ([`DisplayKind::name`]): a registry key, a journal and a log field.
+    fn name(&self) -> &'static str {
+        self.kind().name()
     }
     /// Create a virtual output of the given mode. Teardown is RAII: drop the returned
     /// [`VirtualOutput`]'s `keepalive`.

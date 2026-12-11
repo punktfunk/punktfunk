@@ -239,8 +239,8 @@ impl Drop for UmbrielDisplay {
 }
 
 impl VirtualDisplay for UmbrielDisplay {
-    fn name(&self) -> &'static str {
-        "umbriel"
+    fn kind(&self) -> crate::DisplayKind {
+        crate::DisplayKind::Own(crate::Compositor::Umbriel)
     }
 
     /// Every head Umbriel lists: what the journal reads back after an `EnableHeads` undo.
@@ -327,7 +327,7 @@ impl VirtualDisplay for UmbrielDisplay {
         );
         let name = head_name(self.last_slot, listed);
         let seq = journal::push(
-            "umbriel",
+            crate::Compositor::Umbriel.id(),
             Undo::RemoveOutput {
                 name: name.clone(),
                 instance: ipc::instance(),

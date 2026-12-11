@@ -411,8 +411,8 @@ impl VirtualDisplay for HyprlandDisplay {
         Ok(Some(SessionCast::Deferred(self.deferred_cast(name))))
     }
 
-    fn name(&self) -> &'static str {
-        "hyprland"
+    fn kind(&self) -> crate::DisplayKind {
+        crate::DisplayKind::Own(crate::Compositor::Hyprland)
     }
 
     /// A keep-alive reconnect recasts the kept head at its name, for the device that owns it.
@@ -522,7 +522,12 @@ impl VirtualDisplay for HyprlandDisplay {
         match undo {
             Undo::EnableHeads { heads } => restore_heads(heads),
             Undo::RemoveOutput { name, instance } => {
-                if journal::foreign_output("hyprland", name, instance, &hypr_instance()) {
+                if journal::foreign_output(
+                    crate::Compositor::Hyprland.id(),
+                    name,
+                    instance,
+                    &hypr_instance(),
+                ) {
                     return Ok(());
                 }
                 if monitor(name, true)?.is_none() {
@@ -552,7 +557,7 @@ impl VirtualDisplay for HyprlandDisplay {
         // A head `hyprctl` cannot list counts as listed: the create fails on that anyway.
         let name = head_name(self.last_slot, |n| !matches!(monitor(n, true), Ok(None)));
         let seq = journal::push(
-            "hyprland",
+            crate::Compositor::Hyprland.id(),
             Undo::RemoveOutput {
                 name: name.clone(),
                 instance: hypr_instance(),
@@ -1349,7 +1354,11 @@ fn disable_other_heads(ours: &str, pending: &mut Vec<u64>) {
         focus_output,
         |plan| {
             let dark = |name: &str| monitor_dpms(name) == Some(false);
-            pending.push(journal::push_heads_asleep("hyprland", plan, dark))
+            pending.push(journal::push_heads_asleep(
+                crate::Compositor::Hyprland.id(),
+                plan,
+                dark,
+            ))
         },
     );
 }

@@ -212,8 +212,8 @@ pub(crate) struct OwnScreen {
 }
 
 impl VirtualDisplay for OwnScreen {
-    fn name(&self) -> &'static str {
-        "macos"
+    fn kind(&self) -> crate::DisplayKind {
+        crate::DisplayKind::Own(crate::Compositor::MacOs)
     }
 
     fn set_hdr(&mut self, on: bool) {

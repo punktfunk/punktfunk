@@ -103,12 +103,8 @@ pub(crate) fn streamed() -> Vec<(String, Option<String>)> {
 }
 
 impl VirtualDisplay for MirrorDisplay {
-    fn name(&self) -> &'static str {
-        "mirror"
-    }
-
-    fn producer(&self) -> &'static str {
-        self.compositor.id()
+    fn kind(&self) -> crate::DisplayKind {
+        crate::DisplayKind::Mirror(self.compositor)
     }
 
     fn set_hw_cursor(&mut self, on: bool) {
@@ -388,7 +384,8 @@ mod tests {
     #[test]
     fn a_mirror_names_the_compositor_that_produces_its_stream() {
         let kwin = MirrorDisplay::new(Compositor::Kwin, "DP-1".into()).unwrap();
-        assert_eq!((kwin.name(), kwin.producer()), ("mirror", "kwin"));
+        let producer = kwin.kind().compositor().id();
+        assert_eq!((kwin.name(), producer), ("mirror", "kwin"));
     }
 
     fn head(connector: &str) -> monitors::PhysicalMonitor {
@@ -473,7 +470,8 @@ mod tests {
             (Compositor::Windows, "windows"),
         ] {
             let mirror = MirrorDisplay::new(compositor, "DP-1".into()).unwrap();
-            assert_eq!((mirror.name(), mirror.producer()), ("mirror", producer));
+            let made_by = mirror.kind().compositor().id();
+            assert_eq!((mirror.name(), made_by), ("mirror", producer));
         }
     }
 

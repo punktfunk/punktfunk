@@ -21,7 +21,7 @@ impl StreamState {
     ) -> Option<Next> {
         use super::pipeline::{display_mode_for, display_rate};
         let cur_target = self.live.capturer.display().map(|d| d.target_id())?;
-        let display = display_mode_for(intent.mode(), self.display.vd.name());
+        let display = display_mode_for(intent.mode(), self.display.vd.kind());
         let vout = match crate::vdisplay::registry::acquire(
             &mut self.display.vd,
             display,

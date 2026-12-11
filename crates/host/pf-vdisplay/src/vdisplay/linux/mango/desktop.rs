@@ -289,7 +289,10 @@ pub(crate) fn disable_other_heads(ours: &str, pending: &mut Vec<u64>) {
                 }
             })
             .collect();
-        pending.push(journal::push("mango", Undo::EnableHeads { heads }))
+        pending.push(journal::push(
+            crate::Compositor::Mango.id(),
+            Undo::EnableHeads { heads },
+        ))
     };
     crate::monitors::disable_for_exclusive(
         "mango",
@@ -373,7 +376,12 @@ pub(crate) fn undo(undo: &Undo) -> Result<()> {
             )
         }
         Undo::RemoveOutput { name, instance } => {
-            if journal::foreign_output("mango", name, instance, &super::instance()) {
+            if journal::foreign_output(
+                crate::Compositor::Mango.id(),
+                name,
+                instance,
+                &super::instance(),
+            ) {
                 return Ok(());
             }
             super::disable(name)
