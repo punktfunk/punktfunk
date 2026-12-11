@@ -95,7 +95,6 @@
 	"apierr_door_switch_not_started": "No se pudo cambiar este ajuste. Comprueba que systemd esté en ejecución.",
 	"apierr_door_update_group_restart": "Reinicia el equipo host para terminar de añadir a {user} al grupo punktfunk-update.",
 	"apierr_driver_install": "Windows no pudo instalar el controlador de pantalla de los puestos.",
-	"apierr_driver_missing": "El controlador de pantalla de los puestos no está instalado en este host. Reinstala Punktfunk y vuelve a intentarlo.",
 	"apierr_emulator_addons_not_installed": "No se pudo instalar la actualización o el DLC",
 	"apierr_emulator_adopt_own_account": "No se puede añadir a mano una copia de emulador a un perfil que usa la cuenta propia de una persona, porque se ejecutaría como esa persona.",
 	"apierr_emulator_copy_not_adopted": "No se pudo usar esa copia del emulador",

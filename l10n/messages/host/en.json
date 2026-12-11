@@ -95,7 +95,6 @@
 	"apierr_door_switch_not_started": "Couldn't change this setting. Check that systemd is running.",
 	"apierr_door_update_group_restart": "Restart the host computer to finish adding {user} to the punktfunk-update group.",
 	"apierr_driver_install": "Windows couldn't install the seat display driver.",
-	"apierr_driver_missing": "The seat display driver isn't installed on this host. Reinstall Punktfunk, then try again.",
 	"apierr_emulator_addons_not_installed": "Couldn't install the update or DLC",
 	"apierr_emulator_adopt_own_account": "An emulator copy can't be added by hand to a profile on someone's own account, because it would run as that person.",
 	"apierr_emulator_copy_not_adopted": "Couldn't use that emulator copy",

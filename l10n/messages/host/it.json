@@ -95,7 +95,6 @@
 	"apierr_door_switch_not_started": "Impossibile modificare questa impostazione. Verifica che systemd sia in esecuzione.",
 	"apierr_door_update_group_restart": "Riavvia il computer host per completare l’aggiunta di {user} al gruppo punktfunk-update.",
 	"apierr_driver_install": "Windows non è riuscito a installare il driver dello schermo della postazione.",
-	"apierr_driver_missing": "Il driver dello schermo della postazione non è installato su questo host. Reinstalla Punktfunk, poi riprova.",
 	"apierr_emulator_addons_not_installed": "Impossibile installare l’aggiornamento o il DLC",
 	"apierr_emulator_adopt_own_account": "Una copia dell’emulatore non si può aggiungere a mano a un profilo che usa l’account di una persona, perché verrebbe eseguita come quella persona.",
 	"apierr_emulator_copy_not_adopted": "Impossibile usare quella copia dell’emulatore",

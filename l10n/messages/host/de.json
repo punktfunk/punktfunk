@@ -95,7 +95,6 @@
 	"apierr_door_switch_not_started": "Diese Einstellung ließ sich nicht ändern. Prüfe, ob systemd läuft.",
 	"apierr_door_update_group_restart": "Starte den Host-Rechner neu, um die Aufnahme von {user} in die Gruppe punktfunk-update abzuschließen.",
 	"apierr_driver_install": "Windows konnte den Seat-Anzeigetreiber nicht installieren.",
-	"apierr_driver_missing": "Der Seat-Anzeigetreiber ist auf diesem Host nicht installiert. Installiere Punktfunk neu und versuch es dann erneut.",
 	"apierr_emulator_addons_not_installed": "Das Update oder der DLC konnte nicht installiert werden",
 	"apierr_emulator_adopt_own_account": "Zu einem Profil auf dem eigenen Konto einer Person lässt sich keine Emulator-Kopie von Hand hinzufügen, weil sie als diese Person laufen würde.",
 	"apierr_emulator_copy_not_adopted": "Diese Emulator-Kopie konnte nicht verwendet werden",

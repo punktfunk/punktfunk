@@ -3,7 +3,8 @@
 //! The ids are read off the live source of the host, the seat supervisor, the virtual display
 //! crate and the update helper: each literal with a message prefix, the code each coding call
 //! takes, and the codes in `("code", "Sentence")` pairs under `PAIRS_IN`. A coded site names its
-//! code and values only: its English is the message's.
+//! code and values only: its English is the message's. Every message is sent by a site, but for
+//! the action labels the clients word.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -366,9 +367,8 @@ fn sent_by_sources() -> Sent {
     sent
 }
 
-#[test]
-fn every_id_the_host_sends_has_a_message() {
-    let en = messages();
+/// What the sources send, with the codes that go through a variable and the reject reasons.
+fn sent_everything() -> Sent {
     let mut sent = sent_by_sources();
     for code in INDIRECT {
         assert!(
@@ -381,6 +381,13 @@ fn every_id_the_host_sends_has_a_message() {
     for reason in punktfunk_core::reject::RejectReason::ALL {
         sent.ids.insert(reason.message_id(), "reject.rs".into());
     }
+    sent
+}
+
+#[test]
+fn every_id_the_host_sends_has_a_message() {
+    let en = messages();
+    let sent = sent_everything();
     let missing: Vec<_> = sent
         .ids
         .iter()
@@ -393,11 +400,30 @@ fn every_id_the_host_sends_has_a_message() {
         sent.ids.len() > 200 && sent.codes.len() > 150,
         "the scan found the sites"
     );
-    let unsent: Vec<_> = en
-        .keys()
-        .filter(|key| !sent.ids.contains_key(*key) && !sent.codes.contains_key(*key))
+}
+
+/// The host messages the clients word on their own: an action's label, and the question before
+/// it runs. No host site sends them.
+const LABELS: &[&str] = &[
+    "host_power_confirm_title",
+    "host_power_reboot",
+    "host_power_restart_service",
+    "host_power_shutdown",
+    "host_power_sleep",
+    "hostaction_display_next",
+    "hostaction_update",
+];
+
+/// A host message that no site sends is dead: its sentence is kept in six languages for nothing.
+#[test]
+fn every_host_message_is_sent() {
+    let sent = sent_everything();
+    let unsent: Vec<_> = messages()
+        .into_keys()
+        .filter(|key| !sent.ids.contains_key(key) && !sent.codes.contains_key(key))
+        .filter(|key| !LABELS.contains(&key.as_str()))
         .collect();
-    eprintln!("messages no site sends: {unsent:?}");
+    assert!(unsent.is_empty(), "messages no site sends: {unsent:#?}");
 }
 
 /// A site that sends a code says nothing else in English: the sentence is the message's, so

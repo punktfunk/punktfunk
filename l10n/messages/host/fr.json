@@ -95,7 +95,6 @@
 	"apierr_door_switch_not_started": "Impossible de modifier ce réglage. Vérifiez que systemd est en cours d’exécution.",
 	"apierr_door_update_group_restart": "Redémarrez l’ordinateur hôte pour terminer l’ajout de l’utilisateur {user} au groupe punktfunk-update.",
 	"apierr_driver_install": "Windows n’a pas pu installer le pilote d’affichage des postes.",
-	"apierr_driver_missing": "Le pilote d’affichage des postes n’est pas installé sur cet hôte. Réinstallez Punktfunk, puis réessayez.",
 	"apierr_emulator_addons_not_installed": "Impossible d’installer la mise à jour ou le DLC",
 	"apierr_emulator_adopt_own_account": "Une copie d’émulateur ne peut pas être ajoutée à la main à un profil qui utilise le compte personnel de quelqu’un, car elle s’exécuterait sous l’identité de cette personne.",
 	"apierr_emulator_copy_not_adopted": "Impossible d’utiliser cette copie de l’émulateur",
