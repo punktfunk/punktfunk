@@ -543,7 +543,8 @@ fn lone(text: &str) -> bool {
 }
 
 /// writing.md's style rules, in every language of every part. `source` is the part's English:
-/// a key whose English is a lone error sentence ends without a full stop in every language.
+/// a key whose English is a lone error sentence ends without a full stop in every language. An
+/// armed line is a label and a dash, never a question; English alone is held to it.
 fn style(source: &File, file: &File) -> Vec<String> {
     let mark = APOSTROPHE.iter().find(|(lang, ..)| *lang == file.lang);
     let mut out = Vec::new();
@@ -562,6 +563,12 @@ fn style(source: &File, file: &File) -> Vec<String> {
                 .iter()
                 .any(|t| lone(t) && ERROR_LEADS.iter().any(|l| t.starts_with(l)))
         });
+        if file.lang == "en" && texts.iter().any(|t| t.contains("? Press again")) {
+            out.push(format!(
+                "{}: {}: an armed line reads \"End game — press again\" (writing.md §4d)",
+                file.path, e.key
+            ));
+        }
         if error && texts.iter().any(|t| lone(t) && t.ends_with('.')) {
             out.push(format!(
                 "{}: {}: a lone error sentence ends without a full stop (writing.md §4)",
@@ -1038,6 +1045,22 @@ mod tests {
         };
         assert_eq!(style(&en, &en), [said("messages/a/en.json")]);
         assert_eq!(style(&en, &de), [said("messages/a/de.json")]);
+    }
+
+    #[test]
+    fn an_armed_line_is_no_question() {
+        let en = file(
+            "messages/a/en.json",
+            "en",
+            &[
+                ("a_asked", "End game? Press again"),
+                ("a_armed", "End game — press again"),
+            ],
+        );
+        assert_eq!(
+            style(&en, &en),
+            ["messages/a/en.json: a_asked: an armed line reads \"End game — press again\" (writing.md §4d)"]
+        );
     }
 
     #[test]

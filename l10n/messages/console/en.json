@@ -55,7 +55,6 @@
 	"console_card_unpair_armed": "Unpair — press again",
 	"console_card_unpaired_body": "Unpaired {host}. Pair again to connect.",
 	"console_card_remove_armed": "Remove host — press again",
-	"console_card_action_armed": "{action} — press again",
 	"console_card_removed": "Removed {host}",
 	"console_card_add_host": "Add host",
 	"console_card_added": "Added {host}",

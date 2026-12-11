@@ -646,7 +646,7 @@ impl CardMenu {
             Action::MakeDefault => pf_l10n::console::console_card_default_host_off().into(),
             Action::Host(i) => match self.host().actions.get(i) {
                 Some(act) if self.armed == Some(a) => {
-                    pf_l10n::console::console_card_action_armed(&act.label)
+                    pf_l10n::client::ring_host_action_confirm(&act.label)
                 }
                 Some(act) => act.label.clone(),
                 None => String::new(),

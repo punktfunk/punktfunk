@@ -490,7 +490,7 @@ private var againHint: String { String(localized: L10n.ringPressAgain) }
 func confirmHint(_ s: SlotSpec) -> String {
     switch s.id {
     case "end_stream": return String(localized: L10n.ringEndStreamConfirm)
-    case "end_game": return String(localized: L10n.ringEndGameConfirm)
+    case "end_game": return String(localized: L10n.libEndGameArmed)
     case "host:power.sleep": return String(localized: L10n.ringHostSleepConfirm)
     case "host:power.reboot": return String(localized: L10n.ringHostRebootConfirm)
     case "host:power.shutdown": return String(localized: L10n.ringHostShutdownConfirm)

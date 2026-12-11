@@ -55,7 +55,6 @@
 	"console_card_unpair_armed": "Dissocier — appuyez à nouveau",
 	"console_card_unpaired_body": "Cet appareil n’est plus associé à {host}. Associez-vous de nouveau pour vous connecter.",
 	"console_card_remove_armed": "Retirer l’hôte — appuyez à nouveau",
-	"console_card_action_armed": "{action} — appuyez à nouveau",
 	"console_card_removed": "Hôte retiré : {host}",
 	"console_card_add_host": "Ajouter l’hôte",
 	"console_card_added": "Hôte ajouté : {host}",

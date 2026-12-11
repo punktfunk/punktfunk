@@ -121,7 +121,7 @@ fn preview_host_label(id: &str) -> &str {
 fn confirm_text(slot: &SlotId, label: &str) -> String {
     match slot {
         SlotId::EndStream => c::ring_end_stream_confirm().into(),
-        SlotId::EndGame => c::ring_end_game_confirm().into(),
+        SlotId::EndGame => c::lib_end_game_armed().into(),
         SlotId::Host(id) if id == "power.sleep" => c::ring_host_sleep_confirm().into(),
         SlotId::Host(id) if id == "power.reboot" => c::ring_host_reboot_confirm().into(),
         SlotId::Host(id) if id == "power.shutdown" => c::ring_host_shutdown_confirm().into(),
@@ -1930,7 +1930,7 @@ mod tests {
         r.fire(&SlotId::EndStream);
         assert_eq!(r.take_command(), None, "the first press only arms");
         assert_eq!(r.armed.as_deref(), Some("end_stream"));
-        assert_eq!(r.hint.as_deref(), Some("End stream? Press again"));
+        assert_eq!(r.hint.as_deref(), Some("End stream — press again"));
         r.fire(&SlotId::EndStream);
         assert_eq!(r.take_command(), Some(RingCommand::EndStream));
         assert!(!r.open());

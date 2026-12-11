@@ -55,7 +55,6 @@
 	"console_card_unpair_armed": "Entkoppeln – erneut drücken",
 	"console_card_unpaired_body": "{host} ist entkoppelt. Kopple ihn erneut, um dich wieder zu verbinden.",
 	"console_card_remove_armed": "Host entfernen – erneut drücken",
-	"console_card_action_armed": "{action} – erneut drücken",
 	"console_card_removed": "{host} entfernt",
 	"console_card_add_host": "Host hinzufügen",
 	"console_card_added": "{host} hinzugefügt",

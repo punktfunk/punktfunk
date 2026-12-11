@@ -52,7 +52,6 @@
 	"console_card_unpair_armed": "The Unpair row after one press: a second press confirms.",
 	"console_card_unpaired_body": "Notice after unpairing. {host} is the host's name.",
 	"console_card_remove_armed": "The Remove host row after one press: a second press confirms.",
-	"console_card_action_armed": "A host action's row after one press: a second press confirms. {action} is the action's name.",
 	"console_card_removed": "Notice after a host was removed. {host} is its name.",
 	"console_card_add_host": "Menu item on a found host: saves it to the list.",
 	"console_card_added": "Notice after a found host was saved. {host} is its name.",
