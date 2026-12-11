@@ -184,7 +184,6 @@
 	"console_pad_ds_haptics": "Controller access list (Android console): a row that plays a test tone through the pad.",
 	"console_pad_grant": "Row action and hint: asks the system for the access the row names.",
 	"console_pad_test": "Row action and hint: runs the row's test (a rumble pulse, a haptics tone).",
-	"console_pad_none_connected_a11y": "Screen-reader text for the Controllers tab's empty card.",
 	"console_pad_grants_card_a11y": "Screen-reader text for the last card on Android's Controllers tab.",
 	"console_pad_grants_card_title": "Title of the last card on Android's Controllers tab.",
 	"console_pad_grants_card_line": "Line under 'Not showing?' on the Controllers tab.",

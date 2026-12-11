@@ -212,7 +212,6 @@
 	"console_pad_ds_haptics": "Test haptique DualSense",
 	"console_pad_grant": "Autoriser",
 	"console_pad_test": "Tester",
-	"console_pad_none_connected_a11y": "Aucune manette connectée",
 	"console_pad_grants_card_a11y": "Manette absente ? Ouvre la liste des accès",
 	"console_pad_grants_card_title": "Manette absente ?",
 	"console_pad_grants_card_line": "Certaines ont d’abord besoin d’un accès",

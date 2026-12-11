@@ -122,13 +122,13 @@ export const EmulatorsCard: FC = () => {
 	const install = useInstallEmulator({
 		mutation: {
 			onSuccess: refresh,
-			onError: () => toast.error(m.emulators_install_failed()),
+			onError: () => toast.error(m.apierr_emulator_not_installed()),
 		},
 	});
 	const remove = useRemoveEmulator({
 		mutation: {
 			onSuccess: refresh,
-			onError: () => toast.error(m.emulators_remove_failed()),
+			onError: () => toast.error(m.apierr_emulator_not_removed()),
 		},
 	});
 	const busy = install.isPending || remove.isPending;

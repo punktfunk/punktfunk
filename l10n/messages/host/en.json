@@ -65,7 +65,7 @@
 	"apierr_devices_full": "This profile has too many signed-in devices. Sign one out in the web console, then try again.",
 	"apierr_display_clients_with_policy": "A device's display settings are saved on their own, not with the host's.",
 	"apierr_display_layout_not_saved": "Couldn't save the display layout",
-	"apierr_display_next_fixed_by_settings": "The host's settings file sets which monitor is streamed.",
+	"apierr_display_next_fixed_by_settings": "The host's settings file sets which screen is streamed.",
 	"apierr_display_next_monitors_unread": "Couldn't read the host's monitors.",
 	"apierr_display_next_no_other_monitor": "The host has no other monitor to stream.",
 	"apierr_display_next_not_saved": "Couldn't save the streamed monitor",

@@ -212,7 +212,6 @@
 	"console_pad_ds_haptics": "Autoteste de resposta tátil do DualSense",
 	"console_pad_grant": "Conceder",
 	"console_pad_test": "Testar",
-	"console_pad_none_connected_a11y": "Nenhum controle conectado",
 	"console_pad_grants_card_a11y": "O controle não aparece? Abre a lista de acesso",
 	"console_pad_grants_card_title": "Não aparece?",
 	"console_pad_grants_card_line": "Alguns precisam de acesso primeiro",

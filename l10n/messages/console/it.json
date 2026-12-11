@@ -212,7 +212,6 @@
 	"console_pad_ds_haptics": "Autotest del feedback aptico DualSense",
 	"console_pad_grant": "Consenti",
 	"console_pad_test": "Test",
-	"console_pad_none_connected_a11y": "Nessun controller connesso",
 	"console_pad_grants_card_a11y": "Il controller non compare? Apre l’elenco degli accessi",
 	"console_pad_grants_card_title": "Non compare?",
 	"console_pad_grants_card_line": "Alcuni richiedono prima l’accesso",

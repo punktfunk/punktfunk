@@ -65,7 +65,7 @@
 	"apierr_devices_full": "Este perfil tiene demasiados dispositivos con sesión iniciada. Cierra la sesión de uno en la consola web y vuelve a intentarlo.",
 	"apierr_display_clients_with_policy": "Los ajustes de pantalla de un dispositivo se guardan por separado, no junto con los del host.",
 	"apierr_display_layout_not_saved": "No se pudo guardar la disposición de las pantallas",
-	"apierr_display_next_fixed_by_settings": "El archivo de ajustes del host fija qué monitor se transmite.",
+	"apierr_display_next_fixed_by_settings": "El archivo de ajustes del host fija qué pantalla se transmite.",
 	"apierr_display_next_monitors_unread": "No se pudieron leer los monitores del host.",
 	"apierr_display_next_no_other_monitor": "El host no tiene otro monitor que transmitir.",
 	"apierr_display_next_not_saved": "No se pudo guardar el monitor transmitido",
