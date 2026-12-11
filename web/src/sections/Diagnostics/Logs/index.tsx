@@ -1,9 +1,10 @@
 import { toast } from "@unom/ui/toast";
-import { Download } from "lucide-react";
+import { ArrowUpRight, Download, MessageSquareWarning } from "lucide-react";
 import { type FC, useEffect, useMemo, useState } from "react";
 import { ApiError } from "@/api/fetcher";
 import { useGetDiagnostics } from "@/api/gen/diagnostics/diagnostics";
-import { useGetHostInfo } from "@/api/gen/host/host";
+import { useListGpus } from "@/api/gen/gpu/gpu";
+import { useGetHostInfo, useListCompositors } from "@/api/gen/host/host";
 import { useListProfiles } from "@/api/gen/profiles/profiles";
 import { isFullSeat } from "@/api/seat";
 import { Button } from "@/components/ui/button";
@@ -22,6 +23,7 @@ import {
 	shareLogs,
 } from "./export";
 import { LogsCard, type SourceChoice } from "./LogsCard";
+import { reportUrl } from "./report";
 import {
 	deviceSource,
 	HOST_SOURCE,
@@ -60,6 +62,14 @@ export const SectionLogs: FC = () => {
 	// Every seat with a host of its own: its log is a source like the box's, one chip each.
 	const profiles = useListProfiles({ query: { retry: false } });
 	const info = useGetHostInfo();
+	// The compositor and GPU the report link names. A door forwards these to the owner's host and
+	// would start a stopped one, so a door's report names the version and system only. A host
+	// that refuses either still gets the link, so neither query retries.
+	const plain = info.data?.door === false;
+	const compositors = useListCompositors({
+		query: { enabled: plain, retry: false },
+	});
+	const gpus = useListGpus({ query: { enabled: plain, retry: false } });
 	const seats = useMemo<SeatSource[]>(
 		() =>
 			(profiles.data ?? [])
@@ -206,10 +216,23 @@ export const SectionLogs: FC = () => {
 		<LogsView
 			checks={<ChecksSection />}
 			actions={
-				<Button variant="outline" onClick={onExportAll} disabled={exporting}>
-					<Download className="size-4" />
-					{exporting ? m.logs_export_all_working() : m.logs_export_all()}
-				</Button>
+				<div className="flex flex-wrap gap-2">
+					<Button asChild variant="outline">
+						<a
+							href={reportUrl(info.data, compositors.data, gpus.data)}
+							target="_blank"
+							rel="noreferrer"
+						>
+							<MessageSquareWarning className="size-4" />
+							{m.logs_report_problem()}
+							<ArrowUpRight className="size-3 shrink-0" aria-hidden />
+						</a>
+					</Button>
+					<Button variant="outline" onClick={onExportAll} disabled={exporting}>
+						<Download className="size-4" />
+						{exporting ? m.logs_export_all_working() : m.logs_export_all()}
+					</Button>
+				</div>
 			}
 			viewer={
 				<LogsCard

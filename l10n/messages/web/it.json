@@ -832,6 +832,7 @@
 	"logs_export_all": "Esporta tutto",
 	"logs_export_all_working": "Raccolta in corso…",
 	"logs_export_all_failed": "Impossibile creare l’esportazione",
+	"logs_report_problem": "Segnala un problema",
 	"logs_empty_plugins": "Ancora nessun output dai plugin. I log dei plugin compaiono qui quando si avvia il runner dei plugin.",
 	"logs_follow": "Segui",
 	"logs_pause": "Pausa",

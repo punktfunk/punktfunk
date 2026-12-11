@@ -794,6 +794,7 @@
 	"logs_export_all": "Alles exportieren",
 	"logs_export_all_working": "Wird gesammelt…",
 	"logs_export_all_failed": "Export konnte nicht erstellt werden",
+	"logs_report_problem": "Problem melden",
 	"logs_empty_plugins": "Noch keine Plugin-Ausgabe. Plugin-Logs erscheinen hier, sobald der Plugin-Runner startet.",
 	"logs_follow": "Folgen",
 	"logs_pause": "Pause",
