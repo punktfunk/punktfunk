@@ -1149,4 +1149,43 @@ mod tests {
             assert!(compositor_from_pin(name).is_some(), "{name}");
         }
     }
+
+    /// Every row has an id, a display name and a wire byte of its own, and its wire value names
+    /// the same row again. No process name or desktop name is in two rows, and the desktop
+    /// sniff reads each row that has a desktop name, once.
+    #[test]
+    fn every_row() {
+        use std::collections::HashSet;
+        let rows: Vec<Compositor> = CompositorPref::ALL
+            .iter()
+            .filter_map(|&p| Compositor::from_pref(p))
+            .collect();
+        let (mut ids, mut names, mut bytes) = (HashSet::new(), HashSet::new(), HashSet::new());
+        let (mut comms, mut desktops) = (HashSet::new(), HashSet::new());
+        for &c in &rows {
+            let pref = c.as_pref();
+            assert!(ids.insert(c.id()), "{c:?} id");
+            assert!(
+                names.insert(DisplayKind::Own(c).name()),
+                "{c:?} display name"
+            );
+            assert!(bytes.insert(pref.to_u8()), "{c:?} wire byte");
+            assert_eq!(CompositorPref::from_u8(pref.to_u8()), pref, "{c:?}");
+            assert_eq!(CompositorPref::from_name(c.id()), Some(pref), "{c:?}");
+            assert_eq!(Compositor::from_pref(pref), Some(c), "{c:?}");
+            for &comm in c.comm() {
+                assert!(comms.insert(comm), "{comm} in two rows");
+            }
+            for &desktop in c.facts().xdg {
+                assert!(desktops.insert(desktop), "{desktop} in two rows");
+            }
+            let sniffed = SNIFF_ORDER.iter().filter(|&&s| s == c).count();
+            assert_eq!(
+                sniffed,
+                usize::from(!c.facts().xdg.is_empty()),
+                "{c:?} sniff"
+            );
+        }
+        assert!(!names.contains(DisplayKind::Mirror(Compositor::Kwin).name()));
+    }
 }

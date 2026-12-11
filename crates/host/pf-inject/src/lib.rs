@@ -387,6 +387,12 @@ fn backend_from_id(id: &str) -> Option<Backend> {
     })
 }
 
+/// Whether `id` names an input backend, in a spelling [`set_backend_id`] takes.
+#[cfg(target_os = "linux")]
+pub fn knows_backend_id(id: &str) -> bool {
+    backend_from_id(id).is_some()
+}
+
 /// Point input at the backend this session's video resolved to; the two must not diverge.
 /// `id` is `pf_vdisplay::input_backend_id` (`gamescope`/`kwin`/`libei`/`wlr`/`wlr-layout`).
 ///
