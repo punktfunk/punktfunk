@@ -672,7 +672,7 @@ fn stream(
         // What the dial shows follows what its slots changed.
         let tier = hud.tier.label();
         let kind = pad_type.to_core();
-        if follow_pad_mouse(client, dial.target(client), &mut facts)
+        if SessionFacts::read(client, dial.target(client)).onto(&mut facts)
             || facts.stats_tier != tier
             || facts.pad_type != kind
         {
@@ -980,6 +980,12 @@ impl Commands<'_> {
             RingCommand::Keyboard if self.system_keyboard => *self.keyboard = true,
             RingCommand::Keyboard => self.dial.typing = !self.dial.typing,
             RingCommand::Shortcut(keys) => send_chord(client, &keys),
+            // This console's speakers only: the host and a joined session keep the sound.
+            RingCommand::ToggleStreamMute => {
+                let muted = client.audio_mute() & punktfunk_core::client::AUDIO_MUTE_LOCAL != 0;
+                client.set_audio_muted(!muted);
+            }
+            RingCommand::ToggleScrollInvert => client.set_invert_scroll(!client.invert_scroll()),
             // Guide and Quick Access: the input thread taps them on the dial's pad.
             RingCommand::TapButton(bit) => {
                 let pad = self.dial.opener;
@@ -1059,28 +1065,48 @@ fn type_text(app: &mut App, client: &NativeClient, input: &InputThread) {
     );
 }
 
-/// Copies the controller-mouse facts the dial shows for `target` from the session; whether they
-/// changed.
-fn follow_pad_mouse(client: &NativeClient, target: u16, facts: &mut RingFacts) -> bool {
-    let now = (
-        client.access_grants() & punktfunk_core::quic::GRANT_POINTER != 0,
-        target,
-        client.pad_mouse_mode(target),
-    );
-    if (
-        facts.pointer_granted,
-        facts.pad_mouse_target,
-        facts.pad_mouse,
-    ) == now
-    {
-        return false;
+/// What the dial shows of the session: the pointer grant, the controller mouse of the pads it
+/// acts on, the mute and the scroll direction.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SessionFacts {
+    pointer_granted: bool,
+    pad_mouse_target: u16,
+    pad_mouse: PadMouseMode,
+    audio_mute: u8,
+    invert_scroll: bool,
+}
+
+impl SessionFacts {
+    /// The session as it is now, with the controller mouse of the pads in `target`.
+    fn read(client: &NativeClient, target: u16) -> Self {
+        Self {
+            pointer_granted: client.access_grants() & punktfunk_core::quic::GRANT_POINTER != 0,
+            pad_mouse_target: target,
+            pad_mouse: client.pad_mouse_mode(target),
+            audio_mute: client.audio_mute(),
+            invert_scroll: client.invert_scroll(),
+        }
     }
-    (
-        facts.pointer_granted,
-        facts.pad_mouse_target,
-        facts.pad_mouse,
-    ) = now;
-    true
+
+    /// Writes these into `facts`; whether anything changed.
+    fn onto(self, facts: &mut RingFacts) -> bool {
+        let shown = Self {
+            pointer_granted: facts.pointer_granted,
+            pad_mouse_target: facts.pad_mouse_target,
+            pad_mouse: facts.pad_mouse,
+            audio_mute: facts.audio_mute,
+            invert_scroll: facts.invert_scroll,
+        };
+        if shown == self {
+            return false;
+        }
+        facts.pointer_granted = self.pointer_granted;
+        facts.pad_mouse_target = self.pad_mouse_target;
+        facts.pad_mouse = self.pad_mouse;
+        facts.audio_mute = self.audio_mute;
+        facts.invert_scroll = self.invert_scroll;
+        true
+    }
 }
 
 /// What the presenter reported over the session, for a test run's `perf.json`, and over the
@@ -1241,6 +1267,30 @@ fn end_test_run(app: &mut App, ok: bool, detail: &str) -> Option<StreamOutcome> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The dial shows the session's own mute and scroll direction, and redraws only when one
+    /// changed.
+    #[test]
+    fn the_dial_shows_the_sessions_mute_and_scroll_direction() {
+        let mut facts = RingFacts::default();
+        let live = SessionFacts {
+            pointer_granted: true,
+            pad_mouse_target: 0b1,
+            pad_mouse: PadMouseMode::Off,
+            audio_mute: punktfunk_core::client::AUDIO_MUTE_LOCAL,
+            invert_scroll: true,
+        };
+        assert!(live.onto(&mut facts));
+        assert_eq!(facts.audio_mute, punktfunk_core::client::AUDIO_MUTE_LOCAL);
+        assert!(facts.invert_scroll);
+        assert!(!live.onto(&mut facts), "nothing new");
+        let unmuted = SessionFacts {
+            audio_mute: 0,
+            ..live
+        };
+        assert!(unmuted.onto(&mut facts));
+        assert_eq!(facts.audio_mute, 0);
+    }
 
     /// A host that refused the game says so over the picture, once; a game the player got says
     /// nothing.
