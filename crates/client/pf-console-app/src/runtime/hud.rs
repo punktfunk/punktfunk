@@ -127,8 +127,8 @@ impl StatsOverlay {
     }
 }
 
-/// How long a notice stays up.
-pub(super) const NOTICE_FOR: Duration = Duration::from_secs(4);
+/// How long a notice stays up: the desktop client's notice time.
+pub(super) const NOTICE_FOR: Duration = Duration::from_secs(6);
 
 /// One line on a pill, bottom centre of a `width` × `height` canvas, over the picture.
 pub(super) fn draw_notice(

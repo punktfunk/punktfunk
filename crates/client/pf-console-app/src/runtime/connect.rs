@@ -86,10 +86,12 @@ pub(super) fn follows_output(settings: &store::Settings) -> bool {
 }
 
 /// The mode to ask for: the document's explicit pick, or the console's own output where it
-/// says "Native" (`0`). The host refuses a 0×0 request.
+/// says "Native" (`0`). A Native rate is the output's exact one, 119.88 Hz say; a picked rate
+/// is whole hertz. The host refuses a 0×0 request.
 pub(super) fn stream_mode(settings: &store::Settings, native: Mode) -> Mode {
     let explicit = !follows_output(settings);
-    Mode {
+    let native_rate = settings.refresh_hz == 0;
+    let whole = Mode {
         width: if explicit {
             settings.width
         } else {
@@ -100,12 +102,17 @@ pub(super) fn stream_mode(settings: &store::Settings, native: Mode) -> Mode {
         } else {
             native.height
         },
-        refresh_hz: if settings.refresh_hz == 0 {
+        refresh_hz: if native_rate {
             native.refresh_hz
         } else {
             settings.refresh_hz
         },
         refresh_mhz: 0,
+    };
+    if native_rate {
+        whole.stating(native.refresh_mhz)
+    } else {
+        whole
     }
 }
 
@@ -438,6 +445,23 @@ mod tests {
         );
         assert!(own.hdr_enabled);
         assert_eq!(own.gamepad_type(), GamepadType::DualSense);
+    }
+
+    /// A 119.88 Hz output is asked for as that under Native, at any size; a picked rate is whole.
+    #[test]
+    fn a_native_rate_is_the_outputs_exact_one() {
+        let output = Mode::exact(3840, 2160, 119_880);
+        let mut s = store::Settings::default();
+        assert_eq!(stream_mode(&s, output).millihz(), 119_880);
+        s.width = 1920;
+        s.height = 1080;
+        let sized = stream_mode(&s, output);
+        assert_eq!(
+            (sized.width, sized.refresh_hz, sized.millihz()),
+            (1920, 120, 119_880)
+        );
+        s.refresh_hz = 60;
+        assert_eq!(stream_mode(&s, output).millihz(), 60_000);
     }
 
     /// "Native" (0) dials the console's output; an explicit pick dials itself.
