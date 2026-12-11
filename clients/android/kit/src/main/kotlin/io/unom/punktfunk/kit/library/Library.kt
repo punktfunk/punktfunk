@@ -248,6 +248,22 @@ data class TitleInstall(
     val freeBytes: Long? = null,
 ) {
     val missing: Boolean get() = state == "missing"
+
+    /** The wire's shape, which the library cache stores too. */
+    fun toJson(): JSONObject = JSONObject().put("state", state).apply {
+        sizeBytes?.let { put("size_bytes", it) }
+        freeBytes?.let { put("free_bytes", it) }
+    }
+
+    companion object {
+        fun from(o: JSONObject?): TitleInstall? = o?.let {
+            TitleInstall(
+                state = it.optString("state"),
+                sizeBytes = if (it.has("size_bytes")) it.optLong("size_bytes") else null,
+                freeBytes = if (it.has("free_bytes")) it.optLong("free_bytes") else null,
+            )
+        }
+    }
 }
 
 /**
@@ -887,13 +903,7 @@ object LibraryClient {
                         (0 until g.length()).mapNotNull { g.optString(it).ifBlank { null } }
                     } ?: emptyList(),
                     stats = GameStats.from(o.optJSONObject("stats")),
-                    install = o.optJSONObject("install")?.let { i ->
-                        TitleInstall(
-                            state = i.optString("state"),
-                            sizeBytes = if (i.has("size_bytes")) i.optLong("size_bytes") else null,
-                            freeBytes = if (i.has("free_bytes")) i.optLong("free_bytes") else null,
-                        )
-                    },
+                    install = TitleInstall.from(o.optJSONObject("install")),
                     overrides = GameOverrides.from(o.optJSONObject("overrides")),
                 ),
             )
