@@ -2,7 +2,6 @@
 	"desktop_dial_wake_sent": "Waiting for “{host}” to come online…",
 	"desktop_dial_waking_unnamed": "Waking the host…",
 	"desktop_hosts_added_click": "Added {host}. Click it to connect.",
-	"desktop_hosts_preset_hint": "The settings used when you click this host. To use others once, choose “Connect with” in the card's menu.",
 	"desktop_hosts_save_failed": "Couldn't save the host — {reason}",
 	"desktop_link_unpaired_host": "{host} isn't paired with this device yet. Pair it to continue.",
 	"desktop_pair_arm_title": "Get a PIN from the host",
@@ -48,12 +47,6 @@
 	"desktop_hostcard_no_presets": "No presets yet",
 	"desktop_hostcard_no_presets_hint": "Make one in Settings to connect with other settings.",
 	"desktop_hostcard_connect_with_hint": "The settings used when you click this host's card.",
-	"desktop_hostcard_badge_pin": "PIN",
-	"desktop_hostcard_badge_open": "Open",
-	"desktop_hostcard_badge_trusted": "Trusted",
-	"desktop_hostcard_pin_tiles": "Pin cards",
-	"desktop_hostcard_pin_tile": "Pin card: {preset}",
-	"desktop_hostcard_unpin_tile": "Unpin card: {preset}",
 	"desktop_speedtest_title_host": "Network speed test · {host}",
 	"desktop_speedtest_measuring_short": "Measuring…",
 	"desktop_speedtest_burst_body": "{host} is sending a short burst of test data to this device.",
@@ -203,6 +196,5 @@
 	"desktop_disconnecting": "Disconnecting…",
 	"desktop_notice_amd_hdr_driver": "This AMD graphics driver ({version}) can show HDR as a green picture. Update it to AMD Software 25.9.1 or newer, or set Video decoder to Direct3D 11 in Settings.",
 	"desktop_hosts_field_mac_hint": "Used to wake the host from sleep. Detected automatically while the host is on. Separate several with commas.",
-	"desktop_hosts_preset": "Preset",
 	"desktop_shortcut_description": "Stream from {label}"
 }

@@ -310,11 +310,6 @@ jobs:
           cargo test --locked -p pf-seats --lib -- --ignored
           --skip the_login_stack --skip the_helper_opens_one_session
 
-      # The message files in l10n/: one line per problem (a key in two parts, a lost
-      # placeholder, a missing plural category, over budget, a retired term).
-      - name: Message check
-        run: cargo run -p pf-l10n --locked -- check
-
       # Discovery without the desktop bundle. The workspace test above enables `desktop`,
       # which includes this feature, so it never compiles the feature on its own.
       # Clippy with warnings denied: `cargo check` would stay green on a warning.
@@ -720,6 +715,31 @@ jobs:
   # Deliberately UNFILTERED and in ci.yml rather than nix.yml: it needs no Nix, takes well under a
   # minute, and the whole point is that the drift arrives through commits that look unrelated to
   # Nix. The Nix-toolchain gates (flake eval + building the bun packages) live in nix.yml.
+  # The message files in l10n/: one line per problem (a key in two parts, a lost placeholder, a
+  # missing plural category, over budget, a retired term, a key no source names). Unfiltered,
+  # as the text census is: a Kotlin-, Swift- or TypeScript-only change can drop a key's reader.
+  messages:
+    runs-on: ubuntu-24.04
+    container:
+      image: 192.168.1.58:5010/punktfunk-rust-ci:latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Restore only, the rust job's download cache: resolving the workspace reads every
+      # dependency's manifest, the git ones included.
+      - name: Restore cargo home
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /usr/local/cargo/registry
+            /usr/local/cargo/git
+          key: cargo-home-ci-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-home-ci-
+      - name: Message check
+        run: |
+          git config --global --add safe.directory "$PWD"
+          cargo run -p pf-l10n --locked -- check
+
   bun-nix:
     runs-on: ubuntu-24.04
     container:

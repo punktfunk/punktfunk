@@ -108,8 +108,6 @@
 	"browser_ring_mic_unsupported": "Indisponible dans ce navigateur",
 	"browser_ring_menu_hint_tv": "{remote} sur la télécommande, ou {pad} sur une manette",
 	"browser_ring_menu_hint": "{keys}, ou {pad} sur une manette",
-	"browser_controls_open_menu_pad": "Ouvrir le menu des actions rapides (manette)",
-	"browser_controls_release_pad": "Libérer la saisie, ou maintenir pour se déconnecter (manette)",
 	"browser_stats_scale_pct_hint": "Règle la taille de l’incrustation des statistiques, en plus du zoom du navigateur.",
 	"browser_resolution_window": "Suivre la fenêtre",
 	"browser_custom_size_hint": "Largeur × hauteur en pixels. Une modification s’applique quand vous quittez le champ.",

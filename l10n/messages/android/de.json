@@ -71,7 +71,6 @@
 	"android_keycapture_service_description": "Lässt einen Stream jedes Tastenkürzel übernehmen, auch Alt+Tab und die Windows-Taste. Tasten gehen nur an den Computer, von dem du streamst, und nur solange ein Stream zu sehen ist; außerhalb eines Streams gehen alle Tasten unverändert durch. Nichts wird gespeichert.",
 	"android_remote_pointer_hint": "Fernbedienungszeiger – {select}: Klick · {play_pause}: Rechtsklick · {select} halten: Beenden",
 	"android_controls_remote_pointer": "Fernbedienung als Maus ein- oder ausschalten",
-	"android_grant_expired": "Dein Zugriff auf diesen Host ist abgelaufen.",
 	"android_keepalive_streaming": "Stream läuft",
 	"android_keepalive_background": "Stream läuft im Hintergrund",
 	"android_keepalive_end_now": "Jetzt beenden",

@@ -2,7 +2,6 @@
 	"desktop_dial_wake_sent": "In attesa che “{host}” sia online…",
 	"desktop_dial_waking_unnamed": "Riattivazione dell’host in corso…",
 	"desktop_hosts_added_click": "Host {host} aggiunto. Fai clic per connetterti.",
-	"desktop_hosts_preset_hint": "Le impostazioni usate quando fai clic su questo host. Per usarne altre una sola volta, scegli “Connetti con” nel menu della scheda.",
 	"desktop_hosts_save_failed": "Impossibile salvare l’host — {reason}",
 	"desktop_link_unpaired_host": "L’host {host} non è ancora associato a questo dispositivo. Associalo per continuare.",
 	"desktop_pair_arm_title": "Ottieni un PIN dall’host",
@@ -48,12 +47,6 @@
 	"desktop_hostcard_no_presets": "Ancora nessun preset",
 	"desktop_hostcard_no_presets_hint": "Creane uno in Impostazioni per connetterti con altre impostazioni.",
 	"desktop_hostcard_connect_with_hint": "Le impostazioni usate quando fai clic sulla scheda di questo host.",
-	"desktop_hostcard_badge_pin": "PIN",
-	"desktop_hostcard_badge_open": "Aperto",
-	"desktop_hostcard_badge_trusted": "Attendibile",
-	"desktop_hostcard_pin_tiles": "Fissa schede",
-	"desktop_hostcard_pin_tile": "Fissa la scheda: {preset}",
-	"desktop_hostcard_unpin_tile": "Non fissare più la scheda: {preset}",
 	"desktop_speedtest_title_host": "Test di velocità della rete · {host}",
 	"desktop_speedtest_measuring_short": "Misurazione in corso…",
 	"desktop_speedtest_burst_body": "{host} sta inviando a questo dispositivo una breve raffica di dati di prova.",
@@ -190,6 +183,5 @@
 	"desktop_disconnecting": "Disconnessione in corso…",
 	"desktop_notice_amd_hdr_driver": "Con questo driver grafico AMD ({version}) l’HDR può apparire come un’immagine verde. Aggiornalo ad AMD Software 25.9.1 o versioni successive, oppure imposta “Decoder video” su Direct3D 11 in Impostazioni.",
 	"desktop_hosts_field_mac_hint": "Serve a riattivare l’host dalla sospensione. Viene rilevato in automatico quando l’host è acceso. Separa più indirizzi con virgole.",
-	"desktop_hosts_preset": "Preset",
 	"desktop_shortcut_description": "Streaming da {label}"
 }

@@ -46,8 +46,6 @@
 	"browser_ring_mic_unsupported": "State of Microphone in the quick actions menu.",
 	"browser_ring_menu_hint_tv": "Foot of the quick actions menu on a TV: how to open it. {remote} and {pad} are key or button chords, untranslated.",
 	"browser_ring_menu_hint": "Foot of the quick actions menu: how to open it. {keys} is a keyboard chord, {pad} a controller chord.",
-	"browser_controls_open_menu_pad": "Stream controls row for the controller chord, in the browser's flat list.",
-	"browser_controls_release_pad": "Stream controls row for the controller escape chord, in the browser's flat list.",
 	"browser_resolution_window": "Browser option of Resolution: the stream takes the browser window's size.",
 	"browser_resize_stream": "Browser switch under Resolution while it follows the window.",
 	"browser_video_backend": "Browser setting label: the graphics API that draws the video (WebGPU or WebGL2).",

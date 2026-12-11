@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use crate::apple::camel;
+use crate::apple::{self, camel};
 use crate::catalog::{self, Catalog, File, Message, Part};
 use crate::json::{self, Json};
 use crate::plural;
@@ -516,8 +516,10 @@ fn missing(cat: &Catalog) -> Vec<String> {
 }
 
 /// File extensions whose text can name a message: Rust `key()`, Kotlin and XML `R.string.key`
-/// or `@string/key`, Swift `L10n.camelKey`, TypeScript `m.key(`.
-const SOURCES: [&str; 9] = ["rs", "kt", "java", "swift", "ts", "tsx", "js", "jsx", "xml"];
+/// or `@string/key`, Swift `L10n.camelKey`, TypeScript `m.key(`, a packaging script's key.
+const SOURCES: [&str; 10] = [
+    "rs", "kt", "java", "swift", "ts", "tsx", "js", "jsx", "xml", "sh",
+];
 
 /// Keys of `parts` that a text in `texts` names as a whole word, snake_case or camelCase.
 fn named<'p>(parts: &'p [Part], texts: &[String]) -> BTreeSet<&'p str> {
@@ -534,14 +536,22 @@ fn named<'p>(parts: &'p [Part], texts: &[String]) -> BTreeSet<&'p str> {
         .collect()
 }
 
-/// Keys of `parts` that `seen` lacks and no `read_elsewhere` entry covers, one line each. A key
-/// built at run time is listed too; the list is a lead, not a verdict.
+/// The part whose ids the host builds from a code at run time; its `message_ids` test owns it.
+const HOST: &str = "host";
+
+/// Keys of `parts` that `seen` lacks, no `read_elsewhere` entry covers and the Apple generator
+/// does not read, one line each. The host's part is left to the host.
 fn unused_in(parts: &[Part], seen: &BTreeSet<&str>, elsewhere: &[(String, String)]) -> Vec<String> {
-    let read = |key: &str| seen.contains(key) || elsewhere.iter().any(|(e, _)| covers(e, key));
+    let read = |key: &str| {
+        seen.contains(key) || apple::reads(key) || elsewhere.iter().any(|(e, _)| covers(e, key))
+    };
     let mut out = Vec::new();
-    for part in parts {
+    for part in parts.iter().filter(|p| p.name != HOST) {
         for e in part.source.entries.iter().filter(|e| !read(&e.key)) {
-            out.push(format!("{}: {}", part.source.path, e.key));
+            out.push(format!(
+                "{}: {}: no source file names this key; delete it in every language",
+                part.source.path, e.key
+            ));
         }
     }
     out
@@ -570,10 +580,11 @@ fn tracked(dir: &Path, skip: Option<&Path>) -> Result<Vec<String>, String> {
         .collect())
 }
 
-/// The messages no tracked source file names (`check --unused`). It reads the repository the
-/// l10n directory sits in, outside `l10n/` itself, as `git ls-files` lists it.
+/// The messages no tracked source file names. It reads the repository the l10n directory sits
+/// in, outside `l10n/` itself, as `git ls-files` lists it. A key built at run time is listed too:
+/// name it whole where it is built.
 pub fn unused(root: &Path) -> Result<Vec<String>, String> {
-    let (cat, _) = catalog::load(root, false);
+    let (cat, _) = catalog::load(root, true);
     let repo = root.parent().ok_or("the l10n directory has no parent")?;
     let texts = tracked(repo, Some(root.strip_prefix(repo).unwrap_or(root)))?;
     let elsewhere = Rules::from_json(&cat.rules)
@@ -828,15 +839,25 @@ mod tests {
         ]
         .map(String::from);
         let seen = named(&parts, &sources);
+        let line = |k: &str| {
+            format!("messages/a/en.json: {k}: no source file names this key; delete it in every language")
+        };
         assert_eq!(
             unused_in(&parts, &seen, &[]),
-            ["messages/a/en.json: a_none", "messages/a/en.json: a_part"]
+            [line("a_none"), line("a_part")]
         );
         let elsewhere = [("a_none".into(), "r".into()), ("a_p_".into(), "r".into())];
-        assert_eq!(
-            unused_in(&parts, &seen, &elsewhere),
-            ["messages/a/en.json: a_part"]
-        );
+        assert_eq!(unused_in(&parts, &seen, &elsewhere), [line("a_part")]);
+        let host = [part("host", &[("apierr_x", "1")], &[])];
+        assert!(unused_in(&host, &seen, &[]).is_empty());
+        let generated = [part("apple", &[("apple_usage_microphone", "1")], &[])];
+        assert!(unused_in(&generated, &seen, &[]).is_empty());
+    }
+
+    #[test]
+    fn every_key_is_read() {
+        let lines = unused(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+        assert!(lines.is_empty(), "{}", lines.join("\n"));
     }
 
     #[test]

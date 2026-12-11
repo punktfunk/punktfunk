@@ -1,14 +1,14 @@
 //! `pf-l10n`: checks the message files and writes them out for Android and Apple.
 //!
 //! ```text
-//! pf-l10n check   [--root <l10n dir>] [--missing] [--unused] [--also <checkout>]...
+//! pf-l10n check   [--root <l10n dir>] [--missing] [--also <checkout>]...
 //! pf-l10n android [--root <l10n dir>] --out <res dir> --parts common,client,android
 //! pf-l10n apple   [--root <l10n dir>] --out <dir> --parts common,client,apple
 //! ```
 //!
 //! `--root` defaults to the directory this binary was built from. `check` prints one line per
-//! problem and exits 1 on any; `--missing` adds the untranslated keys and `--unused` the keys
-//! no tracked source names (`git ls-files`), which never fail. `--also` names a checkout of a
+//! problem and exits 1 on any, a key no tracked source names (`git ls-files`) among them;
+//! `--missing` adds the untranslated keys, which never fail. `--also` names a checkout of a
 //! repository `rules.json` `read_elsewhere` lists, and fails on a key it covers that no file in
 //! those checkouts names. The generators refuse a tree that does not compile, as the build does.
 
@@ -38,7 +38,6 @@ struct Args {
     out: Option<PathBuf>,
     parts: Vec<String>,
     missing: bool,
-    unused: bool,
     also: Vec<PathBuf>,
 }
 
@@ -52,7 +51,6 @@ fn parse_args(mut argv: impl Iterator<Item = String>) -> Result<Args, String> {
         out: None,
         parts: Vec::new(),
         missing: false,
-        unused: false,
         also: Vec::new(),
     };
     while let Some(flag) = argv.next() {
@@ -62,7 +60,6 @@ fn parse_args(mut argv: impl Iterator<Item = String>) -> Result<Args, String> {
             "--out" => args.out = Some(value()?.into()),
             "--parts" => args.parts = value()?.split(',').map(str::to_owned).collect(),
             "--missing" => args.missing = true,
-            "--unused" => args.unused = true,
             "--also" => args.also.push(value()?.into()),
             other => return Err(format!("unknown flag {other}")),
         }
@@ -84,6 +81,7 @@ fn run(args: Result<Args, String>) -> Result<ExitCode, String> {
     let args = args?;
     if args.command == "check" {
         let mut report = check::run(&args.root);
+        report.problems.extend(check::unused(&args.root)?);
         if !args.also.is_empty() {
             report.problems.extend(check::also(&args.root, &args.also)?);
         }
@@ -93,12 +91,6 @@ fn run(args: Result<Args, String>) -> Result<ExitCode, String> {
         if args.missing {
             for line in &report.missing {
                 println!("missing: {line}");
-            }
-        }
-        if args.unused {
-            match check::unused(&args.root) {
-                Ok(lines) => lines.iter().for_each(|line| println!("unused: {line}")),
-                Err(e) => eprintln!("pf-l10n: --unused: {e}"),
             }
         }
         return Ok(if report.problems.is_empty() {

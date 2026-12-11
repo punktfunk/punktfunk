@@ -2,7 +2,6 @@
 	"desktop_dial_wake_sent": "En attente que « {host} » soit en ligne…",
 	"desktop_dial_waking_unnamed": "Réveil de l’hôte…",
 	"desktop_hosts_added_click": "Hôte ajouté : {host}. Cliquez dessus pour vous connecter.",
-	"desktop_hosts_preset_hint": "Paramètres utilisés au clic sur cet hôte. Pour en changer ponctuellement, choisissez « Se connecter avec » dans le menu de la carte.",
 	"desktop_hosts_save_failed": "Impossible d’enregistrer l’hôte — {reason}",
 	"desktop_link_unpaired_host": "L’hôte {host} n’est pas encore associé à cet appareil. Associez-le pour continuer.",
 	"desktop_pair_arm_title": "Obtenir un PIN sur l’hôte",
@@ -48,12 +47,6 @@
 	"desktop_hostcard_no_presets": "Aucun préréglage pour l’instant",
 	"desktop_hostcard_no_presets_hint": "Créez-en un dans Paramètres pour vous connecter avec d’autres paramètres.",
 	"desktop_hostcard_connect_with_hint": "Les paramètres utilisés quand vous cliquez sur la carte de cet hôte.",
-	"desktop_hostcard_badge_pin": "PIN",
-	"desktop_hostcard_badge_open": "Ouvert",
-	"desktop_hostcard_badge_trusted": "De confiance",
-	"desktop_hostcard_pin_tiles": "Épingler des cartes",
-	"desktop_hostcard_pin_tile": "Épingler la carte : {preset}",
-	"desktop_hostcard_unpin_tile": "Désépingler la carte : {preset}",
 	"desktop_speedtest_title_host": "Test de débit du réseau · {host}",
 	"desktop_speedtest_measuring_short": "Mesure en cours…",
 	"desktop_speedtest_burst_body": "L’hôte {host} envoie une courte rafale de données de test à cet appareil.",
@@ -190,6 +183,5 @@
 	"desktop_disconnecting": "Déconnexion…",
 	"desktop_notice_amd_hdr_driver": "Ce pilote graphique AMD ({version}) peut afficher une image verte en HDR. Mettez-le à jour vers AMD Software 25.9.1 ou plus récent, ou réglez « Décodeur vidéo » sur Direct3D 11 dans Paramètres.",
 	"desktop_hosts_field_mac_hint": "Sert à réveiller l’hôte. L’adresse est détectée automatiquement quand l’hôte est allumé. Séparez-en plusieurs par des virgules.",
-	"desktop_hosts_preset": "Préréglage",
 	"desktop_shortcut_description": "Diffuser depuis {label}"
 }
