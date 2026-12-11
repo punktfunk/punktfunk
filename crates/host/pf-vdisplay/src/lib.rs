@@ -1571,7 +1571,7 @@ mod tests {
                 applies_device_scale: false,
                 label: "gamescope",
                 id: "gamescope",
-                // accident: gamescope sits second here and in no other list's order
+                // the order the /compositors list shows
                 position: Some(1),
                 input_backend: "gamescope",
                 // wanted: it reports only the real DRM head, so a name proves nothing
@@ -1886,10 +1886,123 @@ mod tests {
             ("gamescope", None),
             ("XFCE", None),
             ("kde", Some(Kwin)),
+            // The sniff reads names in a fixed order: Cinnamon, niri, Umbriel, mango, KDE, GNOME,
+            // Hyprland, then the wlroots set. A desktop that names two takes the one it reads
+            // first, wherever that one stands in the name.
+            ("X-Cinnamon:niri", None),
+            ("niri:X-Cinnamon", None),
+            ("niri:umbriel", Some(Niri)),
+            ("umbriel:niri", Some(Niri)),
+            ("umbriel:mango", Some(Umbriel)),
+            ("mango:umbriel", Some(Umbriel)),
+            ("mango:KDE", Some(Mango)),
+            ("KDE:mango", Some(Mango)),
+            ("KDE:GNOME", Some(Kwin)),
+            ("GNOME:KDE", Some(Kwin)),
+            ("GNOME:Hyprland", Some(Mutter)),
+            ("Hyprland:GNOME", Some(Mutter)),
+            ("Hyprland:sway", Some(Hyprland)),
+            ("sway:Hyprland", Some(Hyprland)),
+            ("GNOME:niri", Some(Niri)),
+            ("wlroots", Some(Wlroots)),
         ];
         for (desktop, want) in rows {
             let got = compositor_from_xdg(&desktop.to_ascii_uppercase()).ok();
             assert_eq!(got, *want, "{desktop:?}");
+        }
+    }
+
+    /// The desktop name each kind of live session stores, and whether the winner is scroll.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_session_kind_stores_its_desktop_name() {
+        use ActiveKind as K;
+        let rows: &[(K, bool, Option<&str>)] = &[
+            (K::DesktopKde, false, Some("KDE")),
+            (K::DesktopGnome, false, Some("GNOME")),
+            (K::DesktopWlroots, false, Some("sway")),
+            (K::DesktopWlroots, true, Some("scroll")),
+            // Portal routing reads the real name `Hyprland`.
+            (K::DesktopHyprland, false, Some("Hyprland")),
+            (K::DesktopNiri, false, Some("niri")),
+            (K::DesktopUmbriel, false, Some("umbriel")),
+            (K::DesktopMango, false, Some("mango")),
+            (K::Gaming, false, Some("gamescope")),
+            (K::None, false, None),
+        ];
+        for (kind, scroll, want) in rows {
+            assert_eq!(session::xdg_name_for(*kind, *scroll), *want, "{kind:?}");
+        }
+    }
+
+    /// The sockets and signatures a session of each kind is searched for.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_session_kind_gets_its_own_lookups() {
+        use session::Lookups;
+        use ActiveKind as K;
+        const NONE: Lookups = Lookups {
+            wayland: false,
+            hyprland_signature: false,
+            sway_socket: false,
+            niri_socket: false,
+            umbriel_socket: false,
+        };
+        let rows = [
+            (
+                K::DesktopKde,
+                Lookups {
+                    wayland: true,
+                    ..NONE
+                },
+            ),
+            (K::DesktopGnome, NONE),
+            (
+                K::DesktopWlroots,
+                Lookups {
+                    wayland: true,
+                    sway_socket: true,
+                    ..NONE
+                },
+            ),
+            (
+                K::DesktopHyprland,
+                Lookups {
+                    wayland: true,
+                    hyprland_signature: true,
+                    ..NONE
+                },
+            ),
+            (
+                K::DesktopNiri,
+                Lookups {
+                    wayland: true,
+                    niri_socket: true,
+                    ..NONE
+                },
+            ),
+            // accident: Umbriel's socket is found per call and mango's is not looked up here,
+            // while sway, Hyprland and niri keep theirs in the stored session
+            (
+                K::DesktopUmbriel,
+                Lookups {
+                    wayland: true,
+                    umbriel_socket: true,
+                    ..NONE
+                },
+            ),
+            (
+                K::DesktopMango,
+                Lookups {
+                    wayland: true,
+                    ..NONE
+                },
+            ),
+            (K::Gaming, NONE),
+            (K::None, NONE),
+        ];
+        for (kind, want) in rows {
+            assert_eq!(session::lookups_for(kind), want, "{kind:?}");
         }
     }
 
