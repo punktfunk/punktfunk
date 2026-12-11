@@ -555,3 +555,32 @@ fn an_advert_is_its_saved_host_by_the_post_quantum_pin() {
     assert_eq!(rows.len(), 2, "another host at the saved address");
     assert!(!rows[0].online);
 }
+
+/// A sweep moves a host to where its own certificate answered, at that address's own port, and
+/// the address the console enters on follows it. A host whose address the player kept never
+/// moves.
+#[test]
+fn a_sweep_moves_a_host_where_it_answered_unless_its_address_is_kept() {
+    let mut desk = paired("Desk", "192.0.2.7", PIN);
+    desk.give_addr("100.64.0.2", Some(9800));
+    let mut study = paired("Study", "192.0.2.8", OTHER);
+    study.give_addr("10.0.0.8", Some(9777));
+    study.keep_addr = true;
+    let mut doc = hosts(vec![desk.clone(), study.clone()]);
+    doc.selected_host = Some(("192.0.2.7".into(), 9777));
+    let mut run = Run::new(doc);
+    let at = |addr: &str, port| Answered {
+        at: Some((addr.into(), port)),
+        who: None,
+    };
+    run.service.swept = vec![
+        (desk.shared, at("100.64.0.2", 9800)),
+        (study.shared, at("10.0.0.8", 9777)),
+    ];
+    run.service.settle_sweep();
+    let doc = run.doc();
+    let (desk, study) = (&doc.known_hosts[0], &doc.known_hosts[1]);
+    assert_eq!((desk.addr.as_str(), desk.port), ("100.64.0.2", 9800));
+    assert_eq!(doc.selected_host, Some(("100.64.0.2".into(), 9800)));
+    assert_eq!((study.addr.as_str(), study.port), ("192.0.2.8", 9777));
+}
