@@ -327,12 +327,13 @@ impl VideoStage {
             .map(|d| i32::try_from(d).unwrap_or(i32::MAX))
     }
 
-    /// Sample decoder backlog for the heartbeat, at most once per [`BACKLOG_SAMPLE`].
+    /// Sample decoder backlog for the heartbeat, at most once per [`BACKLOG_SAMPLE`], behind
+    /// each feed: a query ahead of it would delay the frame's release to the decoder.
     ///
     /// **Diagnostic only** — it steers nothing: smooth and stuttery sessions both read 0-1. The
     /// heartbeat reads `last_backlog`, which only this updates. Skipped while holding: a held
     /// stage feeds nothing, so the depth means nothing.
-    pub fn sample_backlog(&mut self) {
+    fn sample_backlog(&mut self) {
         if self.holding()
             || self
                 .backlog_sampled
@@ -344,7 +345,8 @@ impl VideoStage {
         self.last_backlog = self.sink.queue_depth();
     }
 
-    /// Present one delivery or skip it. Owns AU reassembly, timeline, and timestamp mapping.
+    /// Present one delivery or skip it, then sample the backlog. Owns AU reassembly, timeline,
+    /// and timestamp mapping.
     pub fn submit(&mut self, frame: &WireFrame<'_>) -> SinkResult {
         let PartStep::Feed {
             partial,
@@ -374,6 +376,7 @@ impl VideoStage {
             self.parts.drop_open();
             self.abandon_open_au();
         }
+        self.sample_backlog();
         result
     }
 
@@ -782,6 +785,45 @@ mod tests {
             "stamped on the new clock: {}",
             stamps[0]
         );
+    }
+
+    /// A decoder whose queue depth is the number of AUs fed to it so far.
+    #[derive(Default)]
+    struct CountingSink(std::sync::atomic::AtomicU32);
+
+    impl VideoSink for CountingSink {
+        fn name(&self) -> &'static str {
+            "counting"
+        }
+        fn caps(&self) -> VideoSinkCaps {
+            VideoSinkCaps::FEED_ONLY
+        }
+        fn feed(&self, _au: &[u8], _pts_ns: u64, _flags: FeedFlags) -> anyhow::Result<()> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+        fn queue_depth(&self) -> Option<u32> {
+            Some(self.0.load(Ordering::Relaxed))
+        }
+    }
+
+    /// The backlog is sampled behind the feed of the same delivery, never ahead of it.
+    #[test]
+    fn the_backlog_is_sampled_after_the_feed() {
+        let mut s = VideoStage::new(
+            Box::new(CountingSink::default()),
+            Arc::new(StreamStats::default()),
+            &SinkConfig {
+                stream_hz: 60,
+                present_priority: PresentPriority::Latency,
+                report_decode_latency: false,
+            },
+        );
+        assert!(matches!(
+            s.submit(&frame(1, None, true, false)),
+            SinkResult::Presented { .. }
+        ));
+        assert_eq!(s.backlog_depth(), Some(1));
     }
 
     /// The sampler feeds the heartbeat and steers nothing: a deep queue only updates the reading,

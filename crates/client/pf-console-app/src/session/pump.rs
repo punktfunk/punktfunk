@@ -283,9 +283,8 @@ impl VideoPump {
                 }
             }
         }
-        // After the feed: the backlog query and the heartbeat's lines would otherwise delay the
-        // frame's release to the decoder.
-        self.stage.sample_backlog();
+        // After the feed: the heartbeat's lines would otherwise delay the frame's release to the
+        // decoder.
         self.heartbeat(false);
     }
 
