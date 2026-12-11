@@ -295,6 +295,48 @@ fn which(bin: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// Every spelling an `apps.json` entry's `compositor` answers for. The pin reader takes the
+    /// full alias set; a spelling this reader refuses and that one takes is marked.
+    #[test]
+    fn an_apps_json_entry_answers_every_spelling_as_it_does_today() {
+        use crate::vdisplay::Compositor::*;
+        let rows: &[(&str, Option<crate::vdisplay::Compositor>)] = &[
+            ("kwin", Some(Kwin)),
+            ("kde", Some(Kwin)),
+            // accident: one alias set is decided (the union), until then this reader refuses it
+            ("plasma", None),
+            ("mutter", Some(Mutter)),
+            ("gnome", Some(Mutter)),
+            ("wlroots", Some(Wlroots)),
+            ("sway", Some(Wlroots)),
+            // accident: one alias set is decided (the union), until then this reader refuses it
+            ("wlr", None),
+            ("river", Some(Wlroots)),
+            ("hyprland", Some(Hyprland)),
+            // accident: one alias set is decided (the union), until then this reader refuses it
+            ("hypr", None),
+            ("niri", Some(Niri)),
+            ("biri", Some(Niri)),
+            ("umbriel", Some(Umbriel)),
+            ("mango", Some(Mango)),
+            ("mangowm", Some(Mango)),
+            ("mangowc", Some(Mango)),
+            ("gamescope", Some(Gamescope)),
+            // wanted: an entry with no compositor auto-detects; these four are wire values
+            ("auto", None),
+            ("detect", None),
+            ("default", None),
+            ("windows", None),
+            ("KWin", Some(Kwin)),
+            // accident: the pin readers trim a spelling and this one does not
+            (" kwin ", None),
+            ("nope", None),
+        ];
+        for (spelling, want) in rows {
+            assert_eq!(parse_compositor(spelling), *want, "{spelling:?}");
+        }
+    }
+
     #[test]
     fn default_catalog_has_desktop() {
         let apps = catalog();

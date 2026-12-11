@@ -232,6 +232,44 @@ mod tests {
     /// The mode and the followers are the process's: one test switches at a time.
     static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+    /// A seat has a desktop only for the pin spelled exactly `kwin`.
+    #[test]
+    fn a_seat_has_a_desktop_only_for_the_exact_kwin_pin() {
+        let rows: &[(Option<&str>, bool)] = &[
+            (None, false),
+            (Some("kwin"), true),
+            // accident: one alias set is decided (the union), until then this check refuses them
+            (Some("kde"), false),
+            (Some("plasma"), false),
+            (Some("KWin"), false),
+            (Some(" kwin "), false),
+            // wanted: a seat runs KWin or gamescope, and nothing else
+            (Some("mutter"), false),
+            (Some("gnome"), false),
+            (Some("wlroots"), false),
+            (Some("sway"), false),
+            (Some("wlr"), false),
+            (Some("river"), false),
+            (Some("hyprland"), false),
+            (Some("hypr"), false),
+            (Some("niri"), false),
+            (Some("biri"), false),
+            (Some("umbriel"), false),
+            (Some("mango"), false),
+            (Some("mangowm"), false),
+            (Some("mangowc"), false),
+            (Some("gamescope"), false),
+            (Some("auto"), false),
+            (Some("detect"), false),
+            (Some("default"), false),
+            (Some("windows"), false),
+            (Some("nope"), false),
+        ];
+        for (pin, want) in rows {
+            assert_eq!(pin_names_desktop(*pin), *want, "{pin:?}");
+        }
+    }
+
     /// Two switches asked at once run one after the other: each session hears a mode while it
     /// is the mode, and the saved mode is the last one heard.
     #[test]
