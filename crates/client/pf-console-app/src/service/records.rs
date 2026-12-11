@@ -3,7 +3,7 @@
 //! the whole document.
 //!
 //! [`ConsoleStore::edit`]: crate::services::store::console::ConsoleStore::edit
-use pf_client_core::trust::{same_pin, HostEdit, TypedAdd};
+use pf_client_core::trust::{self, same_pin, HostEdit, TypedAdd};
 use punktfunk_core::client::PairedHost;
 
 use super::workers::PairOutcome;
@@ -129,7 +129,7 @@ impl Service {
     /// host new to this console gets a Desktop profile card, unless this console already plays
     /// every host in Desktop mouse mode.
     pub(super) fn remember_paired(&mut self, outcome: PairOutcome, paired: PairedHost) -> String {
-        let key = shared::host_key(&shared::hex(paired.host), &outcome.addr, outcome.port);
+        let key = shared::host_key(&trust::hex(&paired.host), &outcome.addr, outcome.port);
         let seeds = crate::core::settings::default_document().mouse_mode
             != pf_client_core::trust::MouseMode::Desktop.as_name();
         self.store.edit(|state| {

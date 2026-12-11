@@ -26,7 +26,7 @@ pub fn advert<'a>(
     use crate::services::store::shared;
     let mut host = advert_from_txt(fullname, port, v4, txt)?;
     host.fp_hex = shared::parse_fp(&host.fp_hex)
-        .map(shared::hex)
+        .map(|fp| pf_client_core::trust::hex(&fp))
         .unwrap_or_default();
     Some(host)
 }

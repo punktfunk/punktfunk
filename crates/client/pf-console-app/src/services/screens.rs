@@ -5,7 +5,7 @@ use std::time::Duration;
 use pf_client_core::display_targets::{Pick, Targets};
 
 use crate::services::library::{agent, base_url, classify, get_json, phrase, LibraryError};
-use crate::services::store::shared;
+use pf_client_core::trust;
 
 /// The floor between two asks of one host: the client core's rate for the same rows. Each ask
 /// is a TLS handshake, and `in_use_by` moves only as devices start and end streams.
@@ -78,7 +78,7 @@ fn refusal(code: u16, body: &str) -> String {
 fn pick_request(cert_pem: &str, pick: &Pick) -> Result<(String, String), LibraryError> {
     let device = punktfunk_core::quic::endpoint::fingerprint_of_pem(cert_pem)
         .map_err(|e| LibraryError::Identity(format!("client cert fingerprint: {e}")))?;
-    let path = format!("/api/v1/display/clients/{}", shared::hex(device));
+    let path = format!("/api/v1/display/clients/{}", trust::hex(&device));
     Ok((path, serde_json::json!(pick).to_string()))
 }
 
@@ -116,7 +116,7 @@ mod tests {
     #[test]
     fn a_pick_writes_this_devices_row() {
         let (cert, _) = punktfunk_core::quic::endpoint::generate_identity().unwrap();
-        let fp = shared::hex(punktfunk_core::quic::endpoint::fingerprint_of_pem(&cert).unwrap());
+        let fp = trust::hex(&punktfunk_core::quic::endpoint::fingerprint_of_pem(&cert).unwrap());
         let role = Pick {
             screen: DisplayTarget::Own,
             topology: Some("extend".into()),

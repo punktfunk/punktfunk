@@ -608,7 +608,7 @@ fn stream(
         mode: (mode.width, mode.height, mode.refresh_hz),
         native_mode: (output_w, output_h, app.display.refresh().hz()),
         addr: target.host.clone(),
-        fp_hex: crate::services::store::shared::hex(target.fingerprint),
+        fp_hex: pf_client_core::trust::hex(&target.fingerprint),
         pad_type: settings.gamepad_type().to_core(),
         ..RingFacts::default()
     };

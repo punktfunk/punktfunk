@@ -319,6 +319,7 @@ pub(super) fn exit_plan(
 mod tests {
     use super::*;
     use crate::core::model::GamepadType;
+    use pf_client_core::trust::hex;
 
     fn record(addr: &str, fp: u8) -> crate::core::model::KnownHost {
         let mut h = crate::core::model::KnownHost {
@@ -360,7 +361,7 @@ mod tests {
         let unpinned = target(&state, want("10.0.0.3", String::new())).unwrap();
         assert_eq!((unpinned.pq, unpinned.saved), (None, true));
         assert!(target(&state, want("10.0.0.9", String::new())).is_err());
-        let unsaved = target(&state, want("10.0.0.9", shared::hex([0x33; 32]))).unwrap();
+        let unsaved = target(&state, want("10.0.0.9", hex(&[0x33; 32]))).unwrap();
         assert_eq!(
             (unsaved.fingerprint, unsaved.pq, unsaved.saved),
             ([0x33; 32], None, false)
@@ -375,12 +376,12 @@ mod tests {
         let mut host = record("10.0.0.2", 1);
         host.set_pq(Some(PqPin::Confirmed([2; 32])));
         state.known_hosts.push(host);
-        let found = target(&state, want("10.0.0.7", shared::hex([1; 32]))).unwrap();
+        let found = target(&state, want("10.0.0.7", hex(&[1; 32]))).unwrap();
         assert_eq!(
             (found.fingerprint, found.pq, found.saved),
             ([1; 32], Some(PqPin::Confirmed([2; 32])), true),
         );
-        let sibling = target(&state, want("10.0.0.2", shared::hex([3; 32]))).unwrap();
+        let sibling = target(&state, want("10.0.0.2", hex(&[3; 32]))).unwrap();
         assert_eq!(
             (sibling.fingerprint, sibling.pq, sibling.saved),
             ([3; 32], None, false)

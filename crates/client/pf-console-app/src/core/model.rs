@@ -101,11 +101,7 @@ impl KnownHost {
 
     /// Pins `fp` as the host's certificate: the record is paired from here on.
     pub fn set_fingerprint(&mut self, fp: [u8; 32]) {
-        use std::fmt::Write;
-        self.fp_hex = fp.iter().fold(String::with_capacity(64), |mut s, b| {
-            let _ = write!(s, "{b:02x}");
-            s
-        });
+        self.fp_hex = pf_client_core::trust::hex(&fp);
         self.paired = true;
     }
 

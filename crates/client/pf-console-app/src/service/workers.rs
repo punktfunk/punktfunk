@@ -174,7 +174,10 @@ impl Service {
         };
         self.note_reachable(loaded.fingerprint, &loaded.host, loaded.port, true);
         self.overrides = (
-            loaded.fingerprint.map(shared::hex).unwrap_or_default(),
+            loaded
+                .fingerprint
+                .map(|fp| trust::hex(&fp))
+                .unwrap_or_default(),
             games
                 .iter()
                 .filter_map(|g| Some((g.id.clone(), g.overrides.clone()?)))
@@ -462,7 +465,7 @@ impl Service {
         online: bool,
     ) {
         let state = self.store.snapshot();
-        let fp_hex = fingerprint.map(shared::hex).unwrap_or_default();
+        let fp_hex = fingerprint.as_ref().map(trust::hex).unwrap_or_default();
         let key = shared::resolve(&state.known_hosts, &fp_hex, addr, port).map_or_else(
             || shared::host_key(&fp_hex, addr, port),
             |i| shared::known_host_key(&state.known_hosts[i]),

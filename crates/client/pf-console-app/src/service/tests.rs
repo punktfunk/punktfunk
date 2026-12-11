@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use pf_client_core::display_targets::{DisplayTarget, Targets};
 use pf_client_core::library::GameOverrides;
-use pf_client_core::trust::Answered;
+use pf_client_core::trust::{hex, Answered};
 use pf_console_ui::{ConsoleCmd, ConsoleHandles, LibraryPhase, RequestKey};
 use punktfunk_core::client::{PairedHost, PqPin};
 
@@ -20,7 +20,7 @@ use crate::services::discovery::DiscoveredHost;
 use crate::services::library::{GamesLoaded, LibraryError};
 use crate::services::power::PowerRights;
 use crate::services::store::console::ConsoleStore;
-use crate::services::store::shared::{hex, known_host_key};
+use crate::services::store::shared::known_host_key;
 use crate::services::store::StateWriter;
 
 const PIN: [u8; 32] = [0xab; 32];
@@ -176,7 +176,7 @@ fn a_pairing_saves_the_host_under_the_pin_it_answered_with() {
         s.settings.default_host = s.known_hosts[0].id.clone();
         s.settings.default_host.is_some()
     });
-    run.send(ConsoleCmd::UnpairHost { key: hex(PIN) });
+    run.send(ConsoleCmd::UnpairHost { key: hex(&PIN) });
     let doc = run.doc();
     assert!(!doc.known_hosts[0].is_paired());
     assert_eq!(doc.settings.default_host, None);
@@ -191,9 +191,9 @@ fn card_edits_keep_the_record_until_it_is_forgotten() {
     let mut doc = hosts(vec![desk]);
     doc.settings.default_host = Some("desk".into());
     doc.selected_host = Some(("192.0.2.9".into(), 9800));
-    doc.last_host_key = Some(hex(PIN));
+    doc.last_host_key = Some(hex(&PIN));
     let mut run = Run::new(doc);
-    let key = hex(PIN);
+    let key = hex(&PIN);
     run.send(ConsoleCmd::UpdateHost {
         key: key.clone(),
         name: "Study".into(),
@@ -227,10 +227,10 @@ fn card_edits_keep_the_record_until_it_is_forgotten() {
 #[test]
 fn an_advert_lights_its_saved_host_and_teaches_it_a_wake_address() {
     let mut run = Run::new(hosts(vec![paired("Desk", "100.64.0.7", PIN)]));
-    let mut home = advert("192.0.2.7", &hex(PIN));
+    let mut home = advert("192.0.2.7", &hex(&PIN));
     home.mac = vec!["aa:bb:cc:dd:ee:ff".into()];
     home.mgmt_port = Some(48000);
-    run.air.borrow_mut().adverts = vec![home.clone(), advert("192.0.2.8", &hex(OTHER))];
+    run.air.borrow_mut().adverts = vec![home.clone(), advert("192.0.2.8", &hex(&OTHER))];
     run.serve();
     let rows = run.service.rows();
     assert_eq!(rows.len(), 2);
@@ -264,7 +264,7 @@ fn game(id: &str, overrides: Option<GameOverrides>) -> GameEntry {
 fn a_loaded_library_reaches_the_shelf_with_the_hosts_overrides() {
     let mut run = Run::new(hosts(vec![paired("Desk", "192.0.2.7", PIN)]));
     let req = RequestKey {
-        host: hex(PIN),
+        host: hex(&PIN),
         epoch: 7,
     };
     run.handles.library.begin_for_test(&req);
@@ -298,8 +298,8 @@ fn a_loaded_library_reaches_the_shelf_with_the_hosts_overrides() {
         titles,
         [("steam:1", "steam", true), ("steam:2", "steam", false)]
     );
-    assert_eq!(run.service.game_overrides(&hex(PIN), "steam:1"), Some(set));
-    assert_eq!(run.service.game_overrides(&hex(OTHER), "steam:1"), None);
+    assert_eq!(run.service.game_overrides(&hex(&PIN), "steam:1"), Some(set));
+    assert_eq!(run.service.game_overrides(&hex(&OTHER), "steam:1"), None);
     assert!(run.service.rows()[0].online, "the host just answered");
 }
 
@@ -313,7 +313,7 @@ fn a_failed_library_offers_a_retry_only_where_asking_again_can_help() {
     for (error, retry) in errors {
         let mut run = Run::new(hosts(vec![paired("Desk", "192.0.2.7", PIN)]));
         let req = RequestKey {
-            host: hex(PIN),
+            host: hex(&PIN),
             epoch: 3,
         };
         run.handles.library.begin_for_test(&req);
@@ -346,7 +346,7 @@ fn the_console_enters_on_the_selected_paired_host() {
     let entered = |doc: &Persisted| Run::new(doc.clone()).service.selected_row().map(|r| r.name);
     assert_eq!(entered(&doc).as_deref(), Some("Study"));
     doc.selected_host = None;
-    doc.last_host_key = Some(hex(PIN));
+    doc.last_host_key = Some(hex(&PIN));
     assert_eq!(entered(&doc).as_deref(), Some("Desk"));
     doc.known_hosts[0].unpair();
     doc.last_host_key = Some(known_host_key(&doc.known_hosts[0]));
@@ -365,9 +365,9 @@ fn the_console_enters_on_the_selected_paired_host() {
 #[test]
 fn profile_edits_reach_the_record_and_the_carousel() {
     let mut run = Run::new(hosts(vec![paired("Desk", "192.0.2.7", PIN)]));
-    let key = hex(PIN);
+    let key = hex(&PIN);
     let bind = |game: Option<&str>, id: &str| ConsoleCmd::BindPreset {
-        key: hex(PIN),
+        key: hex(&PIN),
         game: game.map(Into::into),
         preset_id: Some(id.into()),
     };
@@ -431,7 +431,7 @@ fn a_sweep_answer_offers_the_power_rows_the_pairing_holds() {
     let desk = paired("Desk", "192.0.2.7", PIN);
     let mut run = Run::new(hosts(vec![desk.clone()]));
     let swept = Swept {
-        key: hex(PIN),
+        key: hex(&PIN),
         online: true,
         rights: Some(PowerRights {
             sleep: true,
@@ -452,7 +452,7 @@ fn a_sweep_answer_offers_the_power_rows_the_pairing_holds() {
     assert_eq!(actions, ["power.sleep"]);
 
     run.send(ConsoleCmd::Wake {
-        key: hex(PIN),
+        key: hex(&PIN),
         then_connect: false,
         req: RequestKey::default(),
     });
@@ -486,7 +486,7 @@ fn a_paired_card_shows_the_screens_its_host_answered() {
         role: None,
     };
     let swept = Swept {
-        key: hex(PIN),
+        key: hex(&PIN),
         online: true,
         rights: None,
         screens: Some(Some(targets(false))),
@@ -498,7 +498,7 @@ fn a_paired_card_shows_the_screens_its_host_answered() {
     assert_eq!(run.service.rows()[0].screens, Some(targets(false)));
     run.service
         .picked_tx
-        .send((hex(PIN), targets(true)))
+        .send((hex(&PIN), targets(true)))
         .unwrap();
     run.serve();
     assert_eq!(run.service.rows()[0].screens, Some(targets(true)));
@@ -534,7 +534,7 @@ fn an_advert_is_its_saved_host_by_pin_wherever_it_is() {
         run.serve();
         run.service.rows().len()
     };
-    let home = advert("192.168.1.9", &hex(PIN));
+    let home = advert("192.168.1.9", &hex(&PIN));
     assert_eq!(cards(paired("Desk", "100.64.0.7", PIN), home.clone()), 1);
     assert_eq!(cards(paired("Desk", "192.168.1.9", OTHER), home.clone()), 2);
     let mut typed = KnownHost::default();
@@ -560,7 +560,7 @@ fn an_advert_is_its_saved_host_by_the_post_quantum_pin() {
 
     let mut run = Run::new(hosts(vec![desk]));
     let mut other = advert("100.64.0.7", "");
-    other.pq_hex = hex([0xef; 32]);
+    other.pq_hex = hex(&[0xef; 32]);
     run.air.borrow_mut().adverts = vec![other];
     run.serve();
     let rows = run.service.rows();
@@ -627,8 +627,8 @@ fn an_advert_not_heard_again_leaves_the_carousel() {
     let now = Instant::now();
     let quiet = now - crate::services::discovery::ADVERT_FOR - std::time::Duration::from_secs(1);
     run.service.discovered = vec![
-        (advert("192.0.2.7", &hex(PIN)), quiet),
-        (advert("192.0.2.8", &hex(OTHER)), now),
+        (advert("192.0.2.7", &hex(&PIN)), quiet),
+        (advert("192.0.2.8", &hex(&OTHER)), now),
     ];
     run.serve();
     let rows = run.service.rows();
@@ -638,7 +638,7 @@ fn an_advert_not_heard_again_leaves_the_carousel() {
     run.air.borrow_mut().settled = Some(Instant::now());
     run.serve();
     assert_eq!(run.service.rows().len(), 1);
-    run.air.borrow_mut().adverts = vec![advert("192.0.2.8", &hex(OTHER))];
+    run.air.borrow_mut().adverts = vec![advert("192.0.2.8", &hex(&OTHER))];
     run.serve();
     assert_eq!(run.service.rows().len(), 2, "heard in the settled round");
 }
@@ -652,7 +652,7 @@ fn a_loaded_library_lights_the_system_that_answered() {
         paired("Linux", "192.0.2.7", OTHER),
     ]));
     let req = RequestKey {
-        host: hex(OTHER),
+        host: hex(&OTHER),
         epoch: 9,
     };
     run.handles.library.begin_for_test(&req);

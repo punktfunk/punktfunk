@@ -66,17 +66,8 @@ pub fn store_of(id: &str) -> &str {
     id.split_once(':').map_or(id, |(store, _)| store)
 }
 
-/// A pinned fingerprint as the lowercase hex the shell's rows and links carry.
-pub fn hex(bytes: [u8; 32]) -> String {
-    use std::fmt::Write;
-    bytes.iter().fold(String::with_capacity(64), |mut s, b| {
-        let _ = write!(s, "{b:02x}");
-        s
-    })
-}
-
-/// The inverse: a fingerprint the shell handed back, or `None` for anything that is not
-/// exactly 32 bytes of hex.
+/// A fingerprint the shell handed back, as [`trust::hex`] writes it, or `None` for anything
+/// that is not exactly 32 bytes of hex.
 ///
 /// Strict on purpose. This is the pin a session is verified against, so a short, odd-length or
 /// non-hex string has to fail rather than silently produce a shorter key that would either be
@@ -95,6 +86,7 @@ pub fn parse_fp(fp_hex: &str) -> Option<[u8; 32]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pf_client_core::trust::hex;
 
     /// Host records reach the shell named and reachable, with `paired` following the fingerprint
     /// and the hex being the full 32 bytes.
@@ -195,7 +187,7 @@ mod tests {
     #[test]
     fn fingerprints_round_trip_and_refuse_junk() {
         let fp = [0xab; 32];
-        assert_eq!(parse_fp(&hex(fp)), Some(fp));
+        assert_eq!(parse_fp(&hex(&fp)), Some(fp));
         assert_eq!(parse_fp(""), None, "an unpaired row carries no pin");
         assert_eq!(
             parse_fp(&"ab".repeat(31)),
@@ -368,6 +360,7 @@ pub fn migrate_mouse_mode(state: &mut Persisted) -> bool {
 mod launch_tests {
     use super::*;
     use pf_client_core::presets::StreamPreset;
+    use pf_client_core::trust::hex;
 
     /// The one host every test in here uses, at the address they all assert against.
     fn host_record() -> crate::core::model::KnownHost {
@@ -505,7 +498,7 @@ mod launch_tests {
         state.known_hosts.push(other);
         let global = state.settings.bitrate_kbps;
         let launch =
-            |fp: u8| launch_settings(&state, &hex([fp; 32]), "10.0.0.2", 47989, None, None);
+            |fp: u8| launch_settings(&state, &hex(&[fp; 32]), "10.0.0.2", 47989, None, None);
         assert_eq!(launch(2).bitrate_kbps, 34_000);
         assert_eq!(launch(1).bitrate_kbps, global);
     }
