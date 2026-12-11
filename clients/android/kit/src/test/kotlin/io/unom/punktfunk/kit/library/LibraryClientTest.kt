@@ -251,10 +251,13 @@ class LibraryClientTest {
         assertEquals(listOf("mldsa-cert" to pq), w.sent)
     }
 
-    /** A stream port that did not answer, or refused the paired certificate, leaves HTTPS to decide. */
+    /**
+     * A stream port that did not answer, refused the paired certificate, or carries no such method
+     * (405) leaves HTTPS to decide.
+     */
     @Test
     fun https_decides_when_the_stream_port_gave_no_answer_or_a_refusal() {
-        for (tunnel in listOf(null, status(401), status(403))) {
+        for (tunnel in listOf(null, status(401), status(403), status(405))) {
             val w = Wires(tunnel = tunnel, https = status(200, "https"))
             call(w, streamPort = 9777).use { assertEquals("https", it.body.string()) }
             assertEquals("https 192.168.1.9:47990/api/v1/library?x=1", w.calls.last())

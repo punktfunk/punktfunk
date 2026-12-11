@@ -1014,8 +1014,9 @@ internal typealias Wire = (
 /**
  * Sends each request to the pinned [host] with [certs]: over its stream port ([tunnel]) when
  * [streamPort] > 0, then over HTTPS to its management port ([https]). The stream port's answer
- * stands, except 401 and 403: a host that predates stamping the client certificate on its tunnel
- * refuses the paired certificate there. That refusal stands only when HTTPS can't be reached either.
+ * stands, except 401, 403 and 405: a stream port that doesn't stamp the client certificate
+ * refuses the paired certificate, and one without PUT or PATCH answers 405. That refusal stands
+ * only when HTTPS can't be reached either.
  * HTTPS that finds another host than the pinned one fails the call with an
  * [SSLPeerUnverifiedException]. Any other origin passes straight through.
  */
@@ -1042,7 +1043,7 @@ internal class HostLanes(
         } else {
             null
         }
-        if (tunnelled != null && tunnelled.code != 401 && tunnelled.code != 403) return tunnelled
+        if (tunnelled != null && tunnelled.code !in setOf(401, 403, 405)) return tunnelled
         val reply = send(https, req.url.port, dialMs(chain))
         if (reply != null && reply.first > 0) {
             tunnelled?.close()
