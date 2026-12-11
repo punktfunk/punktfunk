@@ -444,7 +444,7 @@ fn a_person_s_own_linux_account_refuses_every_plugin_and_emulator_write() {
         "This profile plays on someone's existing Linux account, where plugins don't run yet.",
     );
     let emulators = Some(
-        "The console doesn't manage emulators inside a profile that uses an existing Linux account.",
+        "The web console doesn't manage emulators for a profile on someone's own Linux account.",
     );
     let writes = [
         (Method::POST, "/api/v1/store/install", plugins),

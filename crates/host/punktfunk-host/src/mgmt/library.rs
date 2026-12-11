@@ -70,7 +70,7 @@ fn seat_library_read_only() -> Response {
     api_error_coded(
         StatusCode::CONFLICT,
         "seat_library_read_only",
-        "This seat plays the box's library, so it can't be changed here. Change it on the box.",
+        "This seat uses the host's library, so it can't be changed here. Change it in the host's web console.",
     )
 }
 

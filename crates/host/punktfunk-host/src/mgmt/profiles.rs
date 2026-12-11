@@ -578,7 +578,7 @@ async fn ask_door(st: &MgmtState, command: Command) -> Result<CommandResult, Res
             Err(api_error_coded(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "seat_supervisor_unreachable",
-                "Couldn't reach the seat supervisor. Try again in a moment.",
+                "Couldn't reach the seat service. Try again in a moment.",
             ))
         }
     }
@@ -588,7 +588,7 @@ pub(super) fn unexpected() -> Response {
     api_error_coded(
         StatusCode::INTERNAL_SERVER_ERROR,
         "seat_supervisor_unexpected",
-        "The seat supervisor answered something unexpected.",
+        "The seat service answered something unexpected.",
     )
 }
 
@@ -638,7 +638,8 @@ pub(super) fn refused((status, error): Refusal) -> Response {
     error.respond(status)
 }
 
-/// The status a supervisor refusal reads as, and its sentence for the console.
+/// The status a supervisor refusal reads as, and its body. A refusal that names a message says
+/// that message's English; any other says the supervisor's words.
 pub(super) fn seat_error(e: SeatError) -> Refusal {
     let status = match e.code {
         ErrorCode::Capacity => StatusCode::UNPROCESSABLE_ENTITY,
@@ -650,9 +651,11 @@ pub(super) fn seat_error(e: SeatError) -> Refusal {
     };
     let sentence = e.sentence().to_owned();
     let error = match e.said {
+        // The message's English; the supervisor's own words for a code this host has no message for.
         Some(code) => ApiError {
+            error: english(&code, &e.params).unwrap_or(sentence),
+            code: Some(code),
             params: (!e.params.is_empty()).then_some(e.params),
-            ..ApiError::coded(&code, sentence)
         },
         None => ApiError::plain(sentence),
     };
@@ -2212,15 +2215,15 @@ mod tests {
                 (StatusCode::TOO_MANY_REQUESTS, ApiError::plain(wait))
             );
         }
-        for taken in both("account_taken", "Another profile.") {
-            assert_eq!(
-                seat_error(taken.said("account_taken")),
-                (
-                    StatusCode::CONFLICT,
-                    ApiError::coded("account_taken", "Another profile.")
-                )
-            );
+        for mut taken in both("account_taken", "Another profile.") {
+            taken.params.insert("account".into(), "Ben".into());
+            let (status, said) = seat_error(taken.said("account_taken"));
+            assert_eq!(status, StatusCode::CONFLICT);
+            assert_eq!(said.error, "Another profile already uses Ben.");
+            assert_eq!(said.code.as_deref(), Some("account_taken"));
         }
+        let unknown = SeatError::new(ErrorCode::Backend, "Words.").said("no_such_message");
+        assert_eq!(seat_error(unknown).1.error, "Words.");
         for (code, status) in [
             ("account_locked", StatusCode::BAD_REQUEST),
             ("unlock_locked_out", StatusCode::TOO_MANY_REQUESTS),

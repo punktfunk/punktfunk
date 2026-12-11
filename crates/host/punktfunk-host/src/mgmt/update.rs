@@ -247,7 +247,7 @@ pub(crate) async fn force_update_check(State(st): State<Arc<MgmtState>>) -> Resp
         Err(update::ForceError::TooSoon) => api_error_coded(
             StatusCode::TOO_MANY_REQUESTS,
             "update_check_too_soon",
-            "A forced update check ran less than 30 s ago — try again shortly",
+            "An update check just ran. Try again in 30 seconds.",
         ),
     }
 }
@@ -320,16 +320,16 @@ fn apply_here(st: &MgmtState, force: bool) -> Option<Response> {
             StatusCode::CONFLICT,
             "an update is already being applied — poll GET /update/status",
         ),
-        // The code is the console's cue to offer the forced update; the text stays the API's.
+        // The console offers the forced update on this code; `{"force": true}` takes it.
         update::ApplyError::SessionActive => api_error_coded(
             StatusCode::CONFLICT,
             "update_session_active",
-            "a streaming session is active — pass {\"force\": true} to update anyway (the stream will drop)",
+            "A stream is running. Updating now ends it.",
         ),
         update::ApplyError::NothingToApply => api_error_coded(
             StatusCode::CONFLICT,
             "update_none_known",
-            "No newer release is known for this channel — run a check first",
+            "No newer version is known yet. Check for updates first.",
         ),
     })
 }

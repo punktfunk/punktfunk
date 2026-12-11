@@ -237,14 +237,14 @@ async fn act(id: String, action: Action, by: Option<String>) -> Response {
         return api_error_coded(
             StatusCode::NOT_FOUND,
             "title_not_in_library",
-            "That title isn't in the library.",
+            "That game isn't in the library.",
         );
     };
     let (Some(provider), Some(external)) = (entry.provider.clone(), entry.external_id.clone())
     else {
         return conflict(
             "title_not_plugin_installed",
-            "That title isn't one a plugin installs.",
+            "No plugin installs that game.",
         );
     };
     let title = entry.title.clone();
@@ -253,26 +253,26 @@ async fn act(id: String, action: Action, by: Option<String>) -> Response {
     let refused = match action {
         Action::Start if !missing && !pending => Some((
             "title_already_installed",
-            "That title is already on this host.".into(),
+            "That game is already on this host.".into(),
         )),
         Action::Pause if !downloads::get(&id).is_some_and(|d| d.state.live()) => Some((
             "title_not_downloading",
-            "That title isn't downloading.".into(),
+            "That game isn't downloading.".into(),
         )),
         Action::Cancel if !pending => Some((
             "title_not_downloading",
-            "That title isn't downloading.".into(),
+            "That game isn't downloading.".into(),
         )),
         Action::Uninstall if entry.install.is_none() => Some((
             "title_files_not_removable",
-            "That title's files aren't ones its plugin can remove.".into(),
+            "That game's plugin didn't install its files, so it can't remove them.".into(),
         )),
         Action::Uninstall if pending => Some((
             "title_still_downloading",
-            "That title is still downloading. Cancel the download instead.".into(),
+            "That game is still downloading. Cancel the download instead.".into(),
         )),
         Action::Uninstall if missing => {
-            Some(("title_not_on_host", "That title isn't on this host.".into()))
+            Some(("title_not_on_host", "That game isn't on this host.".into()))
         }
         Action::Uninstall if in_use(&id) => Some(("title_in_use", format!("Quit {title} first."))),
         _ => None,
@@ -297,13 +297,13 @@ async fn act(id: String, action: Action, by: Option<String>) -> Response {
         Ok(Err(Refusal::NotServed)) => {
             return conflict(
                 "plugin_cannot_install",
-                "The plugin that lists this title isn't running, or can't install titles.",
+                "The plugin that lists this game isn't running, or can't install games.",
             )
         }
         Ok(Err(Refusal::NotMine)) => {
             return conflict(
                 "plugin_forgot_title",
-                "The plugin that listed this title doesn't know it any more.",
+                "The plugin that listed this game no longer lists it.",
             )
         }
         // The plugin's own words: an app shows them as they are.

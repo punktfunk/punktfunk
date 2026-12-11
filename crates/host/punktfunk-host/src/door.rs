@@ -352,7 +352,7 @@ mod linux {
                 ApiError::coded(
                     "door_update_group_restart",
                     format!(
-                        "Restart the computer to finish adding {user} to the punktfunk-update group. The host started before it."
+                        "Restart the host computer to finish adding {user} to the punktfunk-update group."
                     ),
                 )
                 .param("user", user),

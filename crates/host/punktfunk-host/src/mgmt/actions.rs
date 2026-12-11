@@ -189,7 +189,7 @@ fn probe(verb: Verb) -> Availability {
 /// What a power action answers on a host with no power backend.
 const POWER_UNSUPPORTED: (&str, &str) = (
     "host_power_unsupported",
-    "Host power actions are not supported on this host platform",
+    "This host's operating system doesn't support power actions",
 );
 
 /// The enabled, unmanaged head after `current` in `(x, y, connector)` order, wrapping; the
@@ -421,8 +421,7 @@ pub(crate) async fn invoke_action(
         return api_error_coded(
             StatusCode::FORBIDDEN,
             "device_not_allowed_host_power",
-            "This device's access does not include host power — ask the host's operator to \
-             enable the Host power grant",
+            "This device isn't allowed to sleep, restart or shut down the host. Ask the host's owner to give it Host power access.",
         );
     }
     if !crate::power::supported() {
@@ -447,7 +446,7 @@ pub(crate) async fn invoke_action(
         return api_error_coded(
             StatusCode::CONFLICT,
             "host_action_in_flight",
-            "A host action is already in flight — the host is on its way down",
+            "Another host action is already under way",
         );
     }
     let invoker = device

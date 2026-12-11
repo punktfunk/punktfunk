@@ -319,7 +319,7 @@ async fn answer(st: &MgmtState) -> Response {
             None => api_error_coded(
                 StatusCode::BAD_GATEWAY,
                 "owner_settings_unreadable",
-                "The owner's host answered with settings this console can't read.",
+                "Couldn't read the host settings from the owner's session",
             ),
         },
         other => other.into_response(),

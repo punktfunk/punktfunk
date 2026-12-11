@@ -315,6 +315,7 @@
 	"apierr_update_disk_image": "Punktfunk Host non può aggiornarsi da solo. Scarica la nuova immagine disco, poi trascina l’app in Applicazioni.",
 	"apierr_update_no_one_click": "Questo host non si può aggiornare con un clic. Aggiornalo con il comando indicato nella pagina “Host”.",
 	"apierr_update_none_known": "Non è ancora nota una versione più recente. Controlla prima se ci sono aggiornamenti.",
+	"apierr_update_session_active": "È in corso uno streaming. Aggiornare adesso lo interromperebbe.",
 	"apierr_vc_runtime": "Manca il runtime Microsoft Visual C++. Installa Microsoft Visual C++ 2015–2022 Redistributable (x64) da Microsoft, poi riprova.",
 	"apierr_windows_account_missing": "Su questo host non c’è alcun account Windows con quel nome.",
 	"apierr_windows_account_taken": "Un altro profilo usa già quell’account Windows.",

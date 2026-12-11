@@ -120,7 +120,7 @@ fn supervisor_error(e: SeatError) -> Response {
             api_error_coded(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "seat_supervisor_unreachable",
-                "Couldn't reach the seat supervisor. Try again in a moment.",
+                "Couldn't reach the seat service. Try again in a moment.",
             )
         }
     }

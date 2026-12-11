@@ -70,7 +70,7 @@ pub(crate) async fn client_logs_upload(
         return api_error_coded(
             StatusCode::FORBIDDEN,
             "device_access_expired",
-            "This device's access to the host has expired.",
+            "This device's access to the host has expired. Ask the host's owner to grant it again.",
         );
     }
     // Auth already proved membership; a race with unpair between the gate and here falls

@@ -530,22 +530,20 @@ pub(crate) async fn install_plugin(
             };
             if let Some(why) = entry.incompatibility() {
                 let refusal = match why {
-                        index::Incompatible::Platforms(list) => ApiError::coded(
+                    index::Incompatible::Platforms(list) => {
+                        let platforms = list.join(", ");
+                        ApiError::coded(
                             "plugin_needs_platform",
-                            format!(
-                                "This plugin doesn't run on this host's operating system. It supports {}.",
-                                list.join(", ")
-                            ),
+                            format!("This plugin doesn't run on this host's operating system. It supports {platforms}."),
                         )
-                        .param("platforms", list.join(", ")),
-                        index::Incompatible::Host(min) => ApiError::coded(
-                            "plugin_needs_newer_host",
-                            format!(
-                            "This plugin needs Punktfunk {min} or newer. Update this host, then try again."
-                        ),
-                        )
-                        .param("version", min),
-                    };
+                        .param("platforms", platforms)
+                    }
+                    index::Incompatible::Host(version) => ApiError::coded(
+                        "plugin_needs_newer_host",
+                        format!("This plugin needs Punktfunk {version} or newer. Update this host, then try again."),
+                    )
+                    .param("version", version),
+                };
                 return refusal.respond(StatusCode::BAD_REQUEST);
             }
             match jobs::Plan::from_entry(&entry, source, verified) {

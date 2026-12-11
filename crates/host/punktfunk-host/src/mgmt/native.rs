@@ -355,7 +355,7 @@ pub(crate) async fn arm_native_pairing(
         return api_error_coded(
             StatusCode::CONFLICT,
             "seat_pairing_on_box",
-            "This is a seat. Pair devices with the box in its console.",
+            "This is a seat. Pair devices in the host's own web console.",
         );
     }
     // 400 must not leave a window open — validate grants before `arm_for`.
@@ -770,7 +770,7 @@ pub(crate) async fn approve_pending_device(
         Ok(crate::native_pairing::ApproveOutcome::NotFound) => api_error_coded(
             StatusCode::NOT_FOUND,
             "pending_request_expired",
-            "No pending request with that id (it may have expired — have the device retry)",
+            "That request has expired. The device needs to request access again.",
         ),
         Ok(crate::native_pairing::ApproveOutcome::WanNeedsBoundPin {
             relayed,
@@ -786,9 +786,7 @@ pub(crate) async fn approve_pending_device(
             } else if unfamiliar_origin {
                 (
                     "device_admit_unfamiliar_origin",
-                    "Couldn't admit this device: it asked from a page this host doesn't know yet, \
-                     so the name it sent proves nothing. Arm a PIN bound to its fingerprint \
-                     instead, then read the PIN out to whoever is holding it.",
+                    "Couldn't approve this device — the request came from a web page this host doesn't know, so its name can't be trusted. Create a PIN for this device and give it to the person using it.",
                 )
             } else {
                 (

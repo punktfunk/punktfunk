@@ -393,12 +393,12 @@ pub(crate) async fn submit_pairing_pin(
         SubmitOutcome::NoWaiter => api_error_coded(
             StatusCode::CONFLICT,
             "pairing_no_pin_wait",
-            "No pairing handshake is waiting for a PIN",
+            "No device is waiting for a PIN",
         ),
         SubmitOutcome::NoMatch => api_error_coded(
             StatusCode::CONFLICT,
             "pairing_request_gone",
-            "The selected pairing ceremony is no longer waiting — refresh and retry",
+            "That pairing request is no longer waiting. Refresh the page, then try again.",
         ),
     }
 }

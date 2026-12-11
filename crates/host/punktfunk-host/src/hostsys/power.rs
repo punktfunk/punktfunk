@@ -66,7 +66,7 @@ fn restart_probe() -> Availability {
         Some(_) => Availability::yes(),
         None => Availability::refused(
             "host_restart_no_user_service",
-            "The host is not running as its user service, so nothing would start it again",
+            "The host isn't running as its user service, so nothing would start it again",
         ),
     }
 }
@@ -210,7 +210,7 @@ fn os_probe(verb: PowerVerb) -> Availability {
         ),
         Ok(ans) if ans == "na" => Availability::refused(
             "host_power_not_supported_here",
-            "This machine does not support it",
+            "This host doesn't support it",
         ),
         Ok(ans) => Availability::no(format!("logind answered {ans:?}")),
         Err(e) => Availability::no(format!("no logind: {e}")),
@@ -243,7 +243,7 @@ fn os_probe(verb: PowerVerb) -> Availability {
             } else {
                 Availability::refused(
                     "host_power_sleep_not_supported",
-                    "This machine does not support sleep",
+                    "This host doesn't support sleep",
                 )
             }
         }
@@ -253,7 +253,7 @@ fn os_probe(verb: PowerVerb) -> Availability {
         }
         PowerVerb::Restart => Availability::refused(
             "host_restart_no_service",
-            "The host is not running under the Punktfunk service, so nothing would start it again",
+            "The host isn't running as the Punktfunk service, so nothing would start it again",
         ),
     }
 }
@@ -431,7 +431,7 @@ fn os_probe(_verb: PowerVerb) -> Availability {
 fn unsupported() -> Availability {
     Availability::refused(
         "host_power_unsupported",
-        "Host power actions are not supported on this host platform",
+        "This host's operating system doesn't support power actions",
     )
 }
 

@@ -583,7 +583,7 @@ pub(crate) fn no_owner(status: StatusCode) -> Response {
     api_error_coded(
         status,
         "door_no_owner",
-        "This box has no owner's host to answer that. Turn Reachable without logging in off and on again.",
+        "This host has no record of its owner's account. Turn Reachable without logging in off and on again.",
     )
 }
 

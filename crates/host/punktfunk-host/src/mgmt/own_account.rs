@@ -16,7 +16,7 @@ const PLUGINS: (&str, &str) = (
 );
 const EMULATORS: (&str, &str) = (
     "emulators_own_account",
-    "The console doesn't manage emulators inside a profile that uses an existing Linux account.",
+    "The web console doesn't manage emulators for a profile on someone's own Linux account.",
 );
 
 /// What any other lane reads where the person's lane is open.

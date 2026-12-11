@@ -37,9 +37,6 @@ const PREFIXES: &[&str] = &[
 /// Literals with a message prefix that are not message ids.
 const NOT_IDS: &[&str] = &["launch_workspace"];
 
-/// A code the host sends with no message: the web console matches it itself.
-const NO_MESSAGE: &[&str] = &["update_session_active"];
-
 /// Codes the supervisor sends through a variable, so no call names them. Each must still be a
 /// literal in the source.
 const INDIRECT: &[&str] = &[
@@ -190,21 +187,57 @@ struct Sent {
     ids: BTreeMap<String, String>,
     codes: BTreeMap<String, String>,
     literals: BTreeSet<String>,
+    /// Each code a site sends with an English sentence beside it: the code, the sentence as
+    /// the string it makes, and the file.
+    beside: BTreeSet<(String, String, String)>,
+}
+
+/// A string literal's text as the string it makes: a line continuation and `\n` resolved.
+fn unescape(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        match (c, chars.clone().next()) {
+            ('\\', Some('\n')) => {
+                chars.next();
+                while chars.clone().next().is_some_and(char::is_whitespace) {
+                    chars.next();
+                }
+            }
+            ('\\', Some(escaped)) => {
+                chars.next();
+                out.push(if escaped == 'n' { '\n' } else { escaped });
+            }
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 fn scan(rel: &str, src: &str, sent: &mut Sent) {
     let src = live(src);
     let lits = literals(&src);
-    // The literal that starts at `from`, past whitespace only.
+    // The index of the literal that starts at `from`, past whitespace only.
     let literal_at = |from: usize| {
         lits.iter()
-            .find(|(start, ..)| *start >= from)
-            .filter(|(start, ..)| src[from..*start].trim().is_empty())
-            .map(|(.., text)| *text)
-            .filter(|text| snake(text))
+            .position(|(start, ..)| *start >= from)
+            .filter(|&k| src[from..lits[k].0].trim().is_empty())
+            .filter(|&k| snake(lits[k].2))
     };
-    let mut code = |key: String| {
-        sent.codes.entry(key).or_insert_with(|| rel.to_string());
+    // The English right after literal `k`: `"code", "Sentence"` or `"code", format!("Sentence")`.
+    let english_after = |k: usize| {
+        let (next, _, text) = *lits.get(k + 1)?;
+        let gap: String = src[lits[k].1..next].split_whitespace().collect();
+        let plain = matches!(gap.as_str(), "," | ",format!(" | ",&format!(");
+        (plain && !snake(text)).then(|| unescape(text))
+    };
+    let mut code = |key: String, k: usize| {
+        sent.codes
+            .entry(key.clone())
+            .or_insert_with(|| rel.to_string());
+        if let Some(english) = english_after(k) {
+            sent.beside.insert((key, english, rel.to_string()));
+        }
     };
     let pairs = PAIRS_IN.iter().any(|dir| rel.starts_with(dir));
     for (k, (start, end, text)) in lits.iter().enumerate() {
@@ -230,7 +263,7 @@ fn scan(rel: &str, src: &str, sent: &mut Sent) {
             && (gap == "," || gap == ",format!(")
             && sentence.starts_with(char::is_uppercase)
         {
-            code(format!("apierr_{text}"));
+            code(format!("apierr_{text}"), k);
         }
     }
     let calls = |name: &str| {
@@ -240,29 +273,29 @@ fn scan(rel: &str, src: &str, sent: &mut Sent) {
     };
     for name in CODE_CALLS {
         for at in calls(name) {
-            if let Some(text) = literal_at(at) {
-                code(format!("apierr_{text}"));
+            if let Some(k) = literal_at(at) {
+                code(format!("apierr_{}", lits[k].2), k);
             }
         }
     }
     for name in STATUS_CALLS {
         for at in calls(name) {
             let comma = src[at..].find(',').map(|c| at + c + 1);
-            if let Some(text) = comma.and_then(literal_at) {
-                code(format!("apierr_{text}"));
+            if let Some(k) = comma.and_then(literal_at) {
+                code(format!("apierr_{}", lits[k].2), k);
             }
         }
     }
     for name in ["blocking(", "worker_stopped("] {
         for at in calls(name) {
-            if let Some(text) = literal_at(at) {
-                code(format!("apierr_worker_{text}_stopped"));
+            if let Some(k) = literal_at(at) {
+                code(format!("apierr_worker_{}_stopped", lits[k].2), k);
             }
         }
     }
     for at in calls("code: Some(") {
-        if let Some(text) = literal_at(at) {
-            code(format!("hostupdate_{text}"));
+        if let Some(k) = literal_at(at) {
+            code(format!("hostupdate_{}", lits[k].2), k);
         }
     }
 }
@@ -282,9 +315,8 @@ fn walk(dir: &Path, files: &mut Vec<PathBuf>) {
     }
 }
 
-#[test]
-fn every_id_the_host_sends_has_a_message() {
-    let en = messages();
+/// What every source file in [`SOURCES`] sends.
+fn sent_by_sources() -> Sent {
     let root = repo();
     let mut sent = Sent::default();
     for dir in SOURCES {
@@ -299,6 +331,13 @@ fn every_id_the_host_sends_has_a_message() {
             scan(&rel, &std::fs::read_to_string(&path).unwrap(), &mut sent);
         }
     }
+    sent
+}
+
+#[test]
+fn every_id_the_host_sends_has_a_message() {
+    let en = messages();
+    let mut sent = sent_by_sources();
     for code in INDIRECT {
         assert!(
             sent.literals.contains(*code),
@@ -315,7 +354,6 @@ fn every_id_the_host_sends_has_a_message() {
         .iter()
         .chain(&sent.codes)
         .filter(|(key, _)| !en.contains_key(*key))
-        .filter(|(key, _)| !NO_MESSAGE.iter().any(|c| key.ends_with(c)))
         .map(|(key, file)| format!("{key} ({file})"))
         .collect();
     assert!(missing.is_empty(), "sent with no message: {missing:#?}");
@@ -328,6 +366,24 @@ fn every_id_the_host_sends_has_a_message() {
         .filter(|key| !sent.ids.contains_key(*key) && !sent.codes.contains_key(*key))
         .collect();
     eprintln!("messages no site sends: {unsent:?}");
+}
+
+/// The English a site sends beside a code is the English of its message, so a client that has no
+/// message for the code shows what the web console shows.
+#[test]
+fn a_coded_sentence_is_its_message() {
+    let en = messages();
+    let sent = sent_by_sources();
+    let off: Vec<_> = sent
+        .beside
+        .iter()
+        .filter_map(|(code, english, file)| {
+            let message = en.get(code)?.as_str()?;
+            (message != english).then(|| format!("{code} ({file}): {english:?}, not {message:?}"))
+        })
+        .collect();
+    assert!(off.is_empty(), "English that is not its message: {off:#?}");
+    assert!(sent.beside.len() > 100, "the scan found the sentences");
 }
 
 /// A stopped worker's sentence is the English its message has, so a client without the message

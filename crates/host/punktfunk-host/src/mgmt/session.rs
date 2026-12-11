@@ -542,7 +542,7 @@ pub(crate) async fn end_game(
         return api_error_coded(
             StatusCode::FORBIDDEN,
             "device_access_expired",
-            "This device's access to the host has expired.",
+            "This device's access to the host has expired. Ask the host's owner to grant it again.",
         );
     }
     let app = req.app_id.as_deref();
@@ -571,7 +571,7 @@ pub(crate) async fn end_game(
         return api_error_coded(
             StatusCode::CONFLICT,
             "no_game_to_end",
-            "No game is waiting to be ended",
+            "There's no game to end",
         );
     }
     tracing::info!(app_id = ?req.app_id, ended, device = ?ender.scope(), "management API: game ended");
@@ -1073,7 +1073,7 @@ pub(crate) async fn set_session_settings(
         return api_error_coded(
             StatusCode::CONFLICT,
             "seat_session_settings_read_only",
-            "A seat's session settings can't be changed here. Change the Seat defaults on the box.",
+            "A seat's session settings can't be changed here. Change them in the host's web console.",
         );
     }
     let scoped = match who.scope(&st).await {
@@ -1138,7 +1138,7 @@ pub(crate) async fn clear_session_settings(
         return api_error_coded(
             StatusCode::CONFLICT,
             "seat_session_settings_read_only",
-            "A seat's session settings can't be changed here. Change the Seat defaults on the box.",
+            "A seat's session settings can't be changed here. Change them in the host's web console.",
         );
     }
     let scoped = match who.scope(&st).await {

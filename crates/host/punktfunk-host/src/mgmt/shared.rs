@@ -65,6 +65,23 @@ impl ApiError {
     }
 }
 
+/// The English of the host message `apierr_<code>` filled with `params`, whatever language the
+/// host runs in. `None` for a code with no message. A `count` param picks the plural form.
+pub(crate) fn english(code: &str, params: &BTreeMap<String, String>) -> Option<String> {
+    pf_l10n::with_language("en", || {
+        let message = pf_l10n::get(&format!("apierr_{code}"))?;
+        let args: Vec<(&str, &dyn std::fmt::Display)> = params
+            .iter()
+            .map(|(name, value)| (name.as_str(), value as &dyn std::fmt::Display))
+            .collect();
+        let count = params.get("count").and_then(|n| n.parse::<u64>().ok());
+        Some(match count {
+            Some(n) => message.format_count(n, &args),
+            None => message.format(&args),
+        })
+    })
+}
+
 /// A sentence for a person whose cause is an error chain: the chain goes to the log.
 pub(crate) fn api_error_logged(
     status: StatusCode,
