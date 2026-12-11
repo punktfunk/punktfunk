@@ -97,7 +97,7 @@ fn ask_every_time_forgets_the_pick() {
     );
     assert_eq!(
         fx.toast.as_deref(),
-        Some("Desk asks who\u{2019}s playing each time")
+        Some("Desk asks who's playing each time")
     );
 }
 

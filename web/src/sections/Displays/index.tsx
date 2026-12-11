@@ -195,7 +195,7 @@ export const SectionDisplays: FC = () => {
 	const renamePreset = async (p: CustomPreset) => {
 		const name = (
 			await promptText({
-				title: m.display_preset_edit(),
+				title: m.common_rename(),
 				label: m.display_preset_name(),
 				defaultValue: p.name,
 			})
@@ -217,7 +217,7 @@ export const SectionDisplays: FC = () => {
 	const removePreset = async (p: CustomPreset) => {
 		const ok = await confirm({
 			title: m.display_preset_delete_confirm(),
-			confirmLabel: m.display_preset_delete(),
+			confirmLabel: m.common_delete(),
 			destructive: true,
 		});
 		if (ok) deletePreset.mutate({ id: p.id }, { onSuccess: invalidate });

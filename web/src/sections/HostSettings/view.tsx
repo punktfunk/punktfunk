@@ -140,8 +140,8 @@ const SettingRow: FC<{
 					<Button
 						size="sm"
 						variant="ghost"
-						title={m.host_settings_reset()}
-						aria-label={`${m.host_settings_reset()} ${labelOf(row)}`}
+						title={m.common_reset()}
+						aria-label={`${m.common_reset()} ${labelOf(row)}`}
 						disabled={busy}
 						onClick={() => onSet(row.id, null)}
 					>

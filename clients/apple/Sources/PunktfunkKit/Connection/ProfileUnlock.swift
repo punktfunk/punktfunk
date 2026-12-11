@@ -199,7 +199,7 @@ public struct ProfileUnlock: Sendable, CustomStringConvertible {
 
         /// The prompt's error line.
         public var line: String {
-            String(localized: self == .empty ? L10n.unlockPinErrorEmpty : L10n.unlockPinErrorShape)
+            String(localized: self == .empty ? L10n.unlockPinErrorEmpty : L10n.apierrProfilePinInvalid)
         }
     }
 

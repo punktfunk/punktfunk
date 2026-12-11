@@ -83,7 +83,7 @@ const Adopt: FC<{ id: string; onDone: () => void }> = ({ id, onDone }) => {
 					type="submit"
 					disabled={!exe.trim() || adopt.isPending}
 				>
-					{m.emulators_adopt_add()}
+					{m.common_add()}
 				</Button>
 			</form>
 			<PasswordConfirmDialog
@@ -91,7 +91,7 @@ const Adopt: FC<{ id: string; onDone: () => void }> = ({ id, onDone }) => {
 				id="emulator-adopt-password"
 				title={m.emulators_adopt_confirm_title()}
 				body={m.emulators_adopt_confirm_body()}
-				submitLabel={m.emulators_adopt_add()}
+				submitLabel={m.common_add()}
 				failedText={m.emulators_adopt_failed()}
 				onSubmit={async (password) => {
 					// The console's server reads the password from the body and strips it.
@@ -122,13 +122,13 @@ export const EmulatorsCard: FC = () => {
 	const install = useInstallEmulator({
 		mutation: {
 			onSuccess: refresh,
-			onError: () => toast.error(m.emulators_install_failed()),
+			onError: () => toast.error(m.apierr_emulator_not_installed()),
 		},
 	});
 	const remove = useRemoveEmulator({
 		mutation: {
 			onSuccess: refresh,
-			onError: () => toast.error(m.emulators_remove_failed()),
+			onError: () => toast.error(m.apierr_emulator_not_removed()),
 		},
 	});
 	const busy = install.isPending || remove.isPending;

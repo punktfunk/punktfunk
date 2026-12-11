@@ -151,8 +151,8 @@ const PadRow: FC<{
 				<Button
 					variant="ghost"
 					size="icon"
-					aria-label={m.action_rename()}
-					title={m.action_rename()}
+					aria-label={m.common_rename()}
+					title={m.common_rename()}
 					disabled={busy}
 					onClick={() => onRename(pad)}
 				>

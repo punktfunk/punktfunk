@@ -230,6 +230,7 @@ pub(crate) fn disable_other_heads(ours: &str, pending: &mut Vec<u64>) {
                     name: name.clone(),
                     mode: None,
                     at: None,
+                    asleep: false,
                 })
                 .collect();
             pending.push(journal::push("niri", Undo::EnableHeads { heads }));

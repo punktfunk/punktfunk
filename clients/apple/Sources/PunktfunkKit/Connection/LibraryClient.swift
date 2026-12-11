@@ -433,10 +433,10 @@ public struct HostDownload: Codable, Hashable, Sendable {
     public func stopped(title: String) -> String? {
         switch state {
         case "failed":
-            return error.map { L10n.libDownloadFailedWhy(title: title, why: $0) }
-                ?? L10n.libDownloadFailed(title: title)
-        case "cancelled": return L10n.libDownloadCancelled(title: title)
-        case "paused": return L10n.libDownloadPaused(title: title)
+            return error.map { L10n.launchDownloadFailedReason(title: title, reason: $0) }
+                ?? L10n.launchDownloadFailed(title: title)
+        case "cancelled": return L10n.launchDownloadCancelled(title: title)
+        case "paused": return L10n.launchDownloadPaused(title: title)
         default: return nil
         }
     }
@@ -801,7 +801,7 @@ public enum LibraryClient {
     /// its own words, any other failure under the desk it was for.
     public static func wakeFailedLine(_ displayName: String, _ error: Error) -> String {
         if let error = error as? LibraryError, case .http(403) = error {
-            return String(localized: L10n.profileWakeRefused)
+            return String(localized: L10n.apierrDeviceNotAllowedToWakeSeat)
         }
         return L10n.appleProfileWakeFailed(name: displayName)
     }

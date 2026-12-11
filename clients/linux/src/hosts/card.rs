@@ -9,7 +9,7 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use pf_client_core::host_status::{Found, Tile};
 use pf_client_core::library::initials;
-use pf_l10n::{client, desktop};
+use pf_l10n::client;
 use std::cell::RefCell;
 use std::collections::HashSet;
 
@@ -343,7 +343,10 @@ fn menu(
         return (menu, actions);
     }
     if m.status == Status::Streaming {
-        menu.append(Some(desktop::desktop_disconnect()), Some("card.disconnect"));
+        menu.append(
+            Some(pf_l10n::common::common_disconnect()),
+            Some("card.disconnect"),
+        );
     }
     if !presets.is_empty() && !local {
         let with = gio::Menu::new();

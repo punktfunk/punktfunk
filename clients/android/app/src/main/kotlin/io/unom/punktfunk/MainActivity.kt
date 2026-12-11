@@ -357,7 +357,7 @@ class MainActivity : FragmentActivity() {
             if (!targetsHost(link, live)) {
                 Toast.makeText(
                     this,
-                    getString(R.string.android_already_streaming),
+                    getString(R.string.link_session_running),
                     Toast.LENGTH_LONG,
                 ).show()
             }

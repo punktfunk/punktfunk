@@ -435,10 +435,10 @@ data class Download(
     /** Why a launch that waited on it didn't start the title; null while it may still. */
     fun stopped(title: String): Say? = when (state) {
         "failed" ->
-            error?.let { say(R.string.lib_download_failed_why, title, it) }
-                ?: say(R.string.lib_download_failed, title)
-        "cancelled" -> say(R.string.lib_download_cancelled, title)
-        "paused" -> say(R.string.lib_download_paused, title)
+            error?.let { say(R.string.launch_download_failed_reason, title, it) }
+                ?: say(R.string.launch_download_failed, title)
+        "cancelled" -> say(R.string.launch_download_cancelled, title)
+        "paused" -> say(R.string.launch_download_paused, title)
         else -> null
     }
 }

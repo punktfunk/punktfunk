@@ -342,7 +342,7 @@ export const MediaTab: FC<TabProps> = ({
 												disabled={pick.isPending}
 												onClick={() => store(kind, null)}
 											>
-												{m.library_media_reset()}
+												{m.common_reset()}
 											</Button>
 										)}
 									</SlotHead>

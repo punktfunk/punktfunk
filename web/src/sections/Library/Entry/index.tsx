@@ -191,7 +191,7 @@ const Missing: FC = () => (
 	<Section maxWidth={false}>
 		<Card>
 			<CardContent className="space-y-3 pt-card">
-				<p>{m.library_entry_missing()}</p>
+				<p>{m.apierr_local_no_such_game()}</p>
 				<Link
 					to="/library"
 					className="text-sm text-muted-foreground underline hover:text-foreground"
@@ -318,7 +318,7 @@ const EntryEditor: FC<{
 		const ok = await confirm({
 			title: m.library_delete_confirm(),
 			description: m.library_delete_body(),
-			confirmLabel: m.library_delete(),
+			confirmLabel: m.common_delete(),
 			destructive: true,
 		});
 		if (!ok) return;

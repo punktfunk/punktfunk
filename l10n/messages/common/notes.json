@@ -34,5 +34,6 @@
 	"pairing_pending_code": "Label above the code that identifies a waiting device, before approving it.",
 	"pairing_pending_code_hint": "Under the device code, before approving the device.",
 	"setting_clipboard": "Setting label: copy and paste between a device and this host. Web console Streaming tab, setup's rows.",
-	"setting_tray_autostart": "Setting label: start the status icon at sign-in. Web console System tab, the Windows install wizard."
+	"setting_tray_autostart": "Setting label: start the status icon at sign-in. Web console System tab, the Windows install wizard.",
+	"common_error": "Generic error line in a failed card or dialog when the host gave no reason."
 }

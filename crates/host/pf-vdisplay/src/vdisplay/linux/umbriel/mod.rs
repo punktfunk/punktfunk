@@ -248,6 +248,19 @@ impl VirtualDisplay for UmbrielDisplay {
         list_monitors()
     }
 
+    fn sleep_heads(&mut self, names: &[String]) -> Result<()> {
+        crate::monitors::power_heads(names, false, desktop::set_dpms, desktop::head_powered)
+    }
+
+    fn wake_heads(&mut self, names: &[String]) -> Result<()> {
+        crate::monitors::power_heads(names, true, desktop::set_dpms, desktop::head_powered)
+    }
+
+    /// Umbriel wakes no head on input.
+    fn idle_watch(&self) -> Option<crate::backend::IdleWatch> {
+        Some(crate::backend::IdleWatch::Wayland)
+    }
+
     fn placing(&self) -> crate::Placing {
         crate::Placing::Registry
     }

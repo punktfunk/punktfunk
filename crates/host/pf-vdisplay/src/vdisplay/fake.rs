@@ -45,6 +45,8 @@ pub(crate) enum Call {
     ScaleHeads(Vec<String>),
     TakeTopologyRestore,
     Undo(crate::topology_journal::Undo),
+    SleepHeads(Vec<String>),
+    WakeHeads(Vec<String>),
     SetFirstInGroup(bool),
     KeptDisplayAlive(u32),
     ResizeKept(Option<String>, Mode),
@@ -69,6 +71,8 @@ pub(crate) struct Script {
     pub(crate) restore: bool,
     /// A successful create journals this for `take_undo_seqs` (Linux, where the journal is).
     pub(crate) undo: Option<crate::topology_journal::Undo>,
+    /// What `idle_watch` answers: `None` is a desk whose compositor wakes its own heads.
+    pub(crate) idle_watch: Option<crate::backend::IdleWatch>,
     /// `undo` of exactly this fails; every other undo succeeds.
     pub(crate) fail_undo: Option<crate::topology_journal::Undo>,
     /// The next `undo` logs its call, then blocks until this gate's sender sends or drops.
@@ -155,6 +159,7 @@ impl FakeDisplay {
                     ownership: DisplayOwnership::Owned,
                     restore: false,
                     undo: None,
+                    idle_watch: None,
                     fail_undo: None,
                     undo_gate: None,
                     heads: Vec::new(),
@@ -441,6 +446,20 @@ impl VirtualDisplay for FakeDisplay {
             anyhow::bail!("scripted to fail");
         }
         Ok(())
+    }
+
+    fn sleep_heads(&mut self, names: &[String]) -> Result<()> {
+        self.log(Call::SleepHeads(names.to_vec()));
+        Ok(())
+    }
+
+    fn wake_heads(&mut self, names: &[String]) -> Result<()> {
+        self.log(Call::WakeHeads(names.to_vec()));
+        Ok(())
+    }
+
+    fn idle_watch(&self) -> Option<crate::backend::IdleWatch> {
+        self.answer(|s| s.idle_watch)
     }
 
     fn heads(&self) -> Result<Vec<crate::monitors::PhysicalMonitor>> {

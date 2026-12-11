@@ -10,8 +10,6 @@
 	"browser_device_key": "Este navegador não conseguiu abrir sua chave de dispositivo. Permita que este site armazene dados e tente novamente.",
 	"browser_dial_reaching": "Procurando o host",
 	"browser_dial_starting_stream": "Iniciando a transmissão",
-	"browser_error_title": "Algo deu errado",
-	"browser_gate_failed_title": "Não foi possível iniciar a transmissão",
 	"browser_host_https": "Um host Punktfunk só responde por https",
 	"browser_host_status": "O host respondeu com um erro ({status})",
 	"browser_legacy_identity": "Este host ainda usa uma identidade antiga, com a qual um navegador não consegue parear. Mudar para a nova exige desparear os outros dispositivos dele, reiniciar o host e pareá-los de novo.",
@@ -43,7 +41,6 @@
 	"browser_nav_console": "Interface para controle",
 	"browser_nav_console_hint": "Feita para TV e controle",
 	"browser_hostcard_stream_desktop": "Transmitir área de trabalho",
-	"browser_hostcard_rename": "Renomear",
 	"browser_hostcard_rename_a11y": "Nome de {address}",
 	"browser_hostcard_rename_hint": "{save_key} para salvar, {cancel_key} para cancelar",
 	"browser_hostcard_wake_a11y": "Ativar {host}",
@@ -70,31 +67,12 @@
 	"browser_announce_trust_a11y": "Este não é o host pareado com este navegador",
 	"browser_announce_link_a11y": "Um link pede conexão com {name}",
 	"browser_announce_library_loading_a11y": "Carregando a biblioteca",
-	"browser_announce_titles_a11y": [{
-		"declarations": ["input count", "local n = count: plural"],
-		"selectors": ["n"],
-		"match": {
-			"n=one": "{count} jogo",
-			"n=many": "{count} jogos",
-			"n=other": "{count} jogos"
-		}
-	}],
 	"browser_announce_streaming_a11y": "Streaming",
 	"browser_announce_settings_a11y": "Configurações",
 	"browser_lib_running_now": "Em execução agora: {title}",
-	"browser_lib_title_count": [{
-		"declarations": ["input count", "local n = count: plural"],
-		"selectors": ["n"],
-		"match": {
-			"n=one": "{count} jogo",
-			"n=many": "{count} jogos",
-			"n=other": "{count} jogos"
-		}
-	}],
 	"browser_lib_search_a11y": "Pesquisar na biblioteca",
 	"browser_lib_not_connected": "Sem conexão com {host}",
 	"browser_lib_not_connected_this_host": "Sem conexão com este host",
-	"browser_lib_connect": "Conectar",
 	"browser_lib_load_failed_desktop": "{why} Você ainda pode transmitir a área de trabalho.",
 	"browser_ring_menu_a11y": "Ações rápidas",
 	"browser_ring_fullscreen": "Tela cheia",
@@ -112,7 +90,6 @@
 	"browser_resolution_window": "Acompanhar a janela",
 	"browser_custom_size_hint": "Largura × altura em pixels. A alteração vale quando você sai do campo.",
 	"browser_resize_stream": "Acompanhar o redimensionamento da janela",
-	"browser_resize_stream_hint": "A transmissão acompanha o tamanho da janela. Cada redimensionamento interrompe a imagem por um instante.",
 	"browser_video_backend": "Renderizador de vídeo",
 	"browser_video_backend_auto": "Automático",
 	"browser_video_backend_hint": "O modo Automático usa WebGPU se o navegador suportar. Se já houve uma transmissão, recarregue a página para aplicar a mudança.",

@@ -517,6 +517,20 @@ check("update: a native update lands and clears that cache",
 client._client_is_flatpak, update._native_update_state = _real_is_flatpak, _real_native_state
 client._run_client = _real_run_client
 
+
+# ---- a client that did not answer is never "up to date" ----------------------------------
+async def _silent(_args, timeout=20.0, env_extra=None):
+    return -1, "", ""
+
+
+client._run_client = _silent
+check("update: an unanswered check is an error",
+      asyncio.run(update._native_update_state()) == {"error": "client-unavailable"})
+client._client_is_flatpak = lambda: False
+got = asyncio.run(main.Plugin().update_client())
+check("update: an unanswered client is unreachable, not manual", got["error"] == "client-unavailable")
+client._client_is_flatpak, client._run_client = _real_is_flatpak, _real_run_client
+
 # ---- _upsert_configset_entry (Steam Input layout binding) --------------------------------
 #
 # It edits a file holding HUNDREDS of other games' controller bindings, in place. Every

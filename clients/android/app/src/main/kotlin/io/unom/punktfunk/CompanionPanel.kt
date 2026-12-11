@@ -401,7 +401,7 @@ private class ActionGroup(val id: String, @StringRes val title: Int, val slots: 
 @Composable
 private fun ActionTile(spec: SlotSpec, armed: Boolean, onTap: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    val armedState = stringResource(R.string.android_companion_armed_a11y)
+    val armedState = stringResource(R.string.ring_armed_a11y)
     val (fill, tint) = when {
         armed -> scheme.errorContainer to scheme.onErrorContainer
         !spec.enabled -> scheme.surfaceVariant.copy(alpha = 0.45f) to scheme.onSurface.copy(alpha = 0.38f)

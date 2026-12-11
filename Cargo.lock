@@ -4237,6 +4237,7 @@ dependencies = [
  "utoipa",
  "wayland-backend",
  "wayland-client",
+ "wayland-protocols",
  "wayland-protocols-wlr",
  "wayland-scanner",
  "windows 0.62.2",

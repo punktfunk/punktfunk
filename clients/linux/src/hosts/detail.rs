@@ -78,7 +78,7 @@ impl Ctx {
             }
         });
         if let Err(e) = saved {
-            self.toast(desktop::desktop_hostcard_save_failed(format!("{e:#}")));
+            self.toast(desktop::desktop_hosts_save_failed(format!("{e:#}")));
         }
     }
 
@@ -990,7 +990,7 @@ fn forget_identity(ctx: &Ctx, anchor: &adw::ActionRow) {
         move || {
             let host = ctx.host.borrow().clone();
             let unpaired = pf_client_core::orchestrate::unpair_host(|known| host.index(known));
-            ctx.stored(unpaired, desktop::desktop_hostcard_save_failed);
+            ctx.stored(unpaired, desktop::desktop_hosts_save_failed);
         },
     );
 }
@@ -1041,7 +1041,7 @@ mod tests {
         );
         t.may_choose = false;
         let said: Vec<String> = t.rows().iter().map(|r| under(r, t.note())).collect();
-        assert_eq!(said, [client::screen_host_decides()]);
+        assert_eq!(said, [pf_l10n::host::apierr_screen_choice_not_granted()]);
     }
 
     /// Under a binding that pins the screen, the section is the preset's row, checked and

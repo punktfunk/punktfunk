@@ -295,7 +295,6 @@
 	"wizard_coexist_title": "Funciona junto a tu otro host de transmisión",
 	"wizard_tristate_on": "Activado",
 	"wizard_tristate_off": "Desactivado",
-	"wizard_bind_keep": "Mantener el ajuste actual",
 	"wizard_bind_loopback": "Solo este equipo",
 	"wizard_bind_lan": "Esta red local",
 	"wizard_bind_address": "Una dirección concreta",

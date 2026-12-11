@@ -498,7 +498,7 @@ export const HookForm: FC<{
 						{m.common_cancel()}
 					</Button>
 					<Button disabled={!ready} onClick={commit}>
-						{m.automation_hook_save()}
+						{m.common_done()}
 					</Button>
 				</DialogFooter>
 			</DialogContent>

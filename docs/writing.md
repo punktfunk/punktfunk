@@ -415,10 +415,12 @@ Good: `Select the card to pair it.`
 - Sentence case everywhere. Mac menu-bar items and App Intents titles keep Apple's title case.
   Bad: `Copy Link` Good: `Copy link`
 - US spelling. Bad: `No colour` Good: `No color`
+- An apostrophe is `'` in English, `’` in French and Italian. `pf-l10n check` fails on the other.
 - Units: `Mbit/s`, `Gbit/s`, `ms`, `Hz`, `GB`. Bad: `Bitrate in Mbps`
   Good: `Bitrate in Mbit/s`
 - A hint or a body ends each sentence with a period; a label or an option does not. An error
-  message follows §4: no trailing period on a lone sentence.
+  message follows §4: no trailing period on a lone sentence. `pf-l10n check` fails on one that
+  starts `Couldn't`, `Can't`, `Wrong` or `Something went wrong`.
   Bad: `Add its MAC address under Connection to wake it`
   Good: `Add its MAC address under Connection to wake it.`
 - No `Please`, no `!`, no `failed to` / `could not` / `cannot` /

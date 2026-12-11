@@ -10,8 +10,6 @@
 	"browser_device_key": "This browser couldn't open its device key. Allow this site to store data, then try again.",
 	"browser_dial_reaching": "Looking for the host",
 	"browser_dial_starting_stream": "Starting the stream",
-	"browser_error_title": "Something went wrong",
-	"browser_gate_failed_title": "Couldn't start the stream",
 	"browser_host_https": "A Punktfunk host only answers over https",
 	"browser_host_status": "The host answered with an error ({status})",
 	"browser_legacy_identity": "This host still uses an older identity, which a browser can't pair with. Switching it to the new one means unpairing its other devices, restarting the host and pairing them again.",
@@ -43,7 +41,6 @@
 	"browser_nav_console": "Controller interface",
 	"browser_nav_console_hint": "Built for a TV and a controller",
 	"browser_hostcard_stream_desktop": "Stream desktop",
-	"browser_hostcard_rename": "Rename",
 	"browser_hostcard_rename_a11y": "Name for {address}",
 	"browser_hostcard_rename_hint": "{save_key} to save, {cancel_key} to cancel",
 	"browser_hostcard_wake_a11y": "Wake {host}",
@@ -76,43 +73,12 @@
 	"browser_announce_trust_a11y": "This isn't the host this browser paired with",
 	"browser_announce_link_a11y": "A link asks to connect to {name}",
 	"browser_announce_library_loading_a11y": "Loading the library",
-	"browser_announce_titles_a11y": [
-		{
-			"declarations": [
-				"input count",
-				"local n = count: plural"
-			],
-			"selectors": [
-				"n"
-			],
-			"match": {
-				"n=one": "{count} game",
-				"n=other": "{count} games"
-			}
-		}
-	],
 	"browser_announce_streaming_a11y": "Streaming",
 	"browser_announce_settings_a11y": "Settings",
 	"browser_lib_running_now": "Running now: {title}",
-	"browser_lib_title_count": [
-		{
-			"declarations": [
-				"input count",
-				"local n = count: plural"
-			],
-			"selectors": [
-				"n"
-			],
-			"match": {
-				"n=one": "{count} game",
-				"n=other": "{count} games"
-			}
-		}
-	],
 	"browser_lib_search_a11y": "Search the library",
 	"browser_lib_not_connected": "Not connected to {host}",
 	"browser_lib_not_connected_this_host": "Not connected to this host",
-	"browser_lib_connect": "Connect",
 	"browser_lib_load_failed_desktop": "{why} You can still stream the desktop.",
 	"browser_ring_menu_a11y": "Quick actions",
 	"browser_ring_fullscreen": "Fullscreen",
@@ -130,7 +96,6 @@
 	"browser_resolution_window": "Follow the window",
 	"browser_custom_size_hint": "Width × height in pixels. A change applies when you leave the field.",
 	"browser_resize_stream": "Follow window resizes",
-	"browser_resize_stream_hint": "The stream resizes with the window. Each resize interrupts the picture for a moment.",
 	"browser_video_backend": "Video renderer",
 	"browser_video_backend_auto": "Automatic",
 	"browser_video_backend_hint": "Automatic uses WebGPU if the browser has it. After a stream has played, reload the page to apply a change.",

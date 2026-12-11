@@ -297,9 +297,9 @@ impl Targets {
     /// Why nothing in [`Self::rows`] can be picked: the settings file, else the missing grant.
     pub fn note(&self) -> Option<&'static str> {
         if self.locked {
-            Some(pf_l10n::client::screen_locked_hint())
+            Some(pf_l10n::host::apierr_display_next_fixed_by_settings())
         } else if !self.may_choose {
-            Some(pf_l10n::client::screen_host_decides())
+            Some(pf_l10n::host::apierr_screen_choice_not_granted())
         } else {
             None
         }

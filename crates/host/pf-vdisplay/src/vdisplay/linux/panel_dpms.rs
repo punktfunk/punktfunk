@@ -782,6 +782,31 @@ fn wake_kwin_head(connector: &str) -> bool {
     !s.set_mode(DPMS_MODE_ON, Some(&named)).is_empty()
 }
 
+/// The connectors KWin reports powered off; none off KWin. Read before a virtual output is
+/// created: KWin lights every screen when a new output appears.
+pub(crate) fn kwin_dark_heads() -> Vec<String> {
+    let Ok(s) = Session::connect() else {
+        return Vec::new();
+    };
+    let dark = |o: &&OutputState| o.mode.is_some_and(|m| m != DPMS_MODE_ON);
+    let outputs = s.state.outputs.values().filter(dark);
+    outputs.filter_map(|o| o.connector.clone()).collect()
+}
+
+/// KWin DPMS off for the outputs named `names`, once no virtual output of ours is left: KWin
+/// finishes an off only when every output takes it. Its input filter wakes them again.
+pub(crate) fn kwin_sleep_heads(names: &[String]) -> anyhow::Result<()> {
+    let mut s = Session::connect().map_err(|e| anyhow::anyhow!("KWin DPMS: {e}"))?;
+    let named = |o: &OutputState| o.connector.as_ref().is_some_and(|c| names.contains(c));
+    let globals: Vec<u32> = (s.state.outputs.iter())
+        .filter(|(_, o)| named(o))
+        .map(|(g, _)| *g)
+        .collect();
+    anyhow::ensure!(!globals.is_empty(), "KWin lists none of {names:?}");
+    s.set_mode(DPMS_MODE_OFF, Some(&globals));
+    Ok(())
+}
+
 /// `kscreen-doctor --dpms <on|off>` through `kscreen_verdict`, which owns the budget:
 /// `Some(true)` succeeded, `Some(false)` refused, `None` killed at budget (applies first,
 /// then waits — a kill usually means it landed).
@@ -902,6 +927,7 @@ mod tests {
                     name: "DP-1".into(),
                     mode: None,
                     at: None,
+                    asleep: false,
                 }],
             };
             assert_eq!(sway.take_calls(), [Call::Undo(woken)]);

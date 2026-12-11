@@ -324,7 +324,7 @@ const UntrustedOriginCard: FC<{ href: string; onRetry: () => void }> = ({
 			</Button>
 			<Button variant="ghost" size="sm" onClick={onRetry}>
 				<RefreshCw className="size-4" />
-				{m.plugin_retry()}
+				{m.common_retry()}
 			</Button>
 		</div>
 	</div>
@@ -350,7 +350,7 @@ const OfflineCard: FC<{ title: string; onRetry: () => void }> = ({
 			</pre>
 			<Button variant="outline" size="sm" onClick={onRetry}>
 				<RefreshCw className="size-4" />
-				{m.plugin_retry()}
+				{m.common_retry()}
 			</Button>
 		</div>
 	</div>

@@ -180,7 +180,7 @@ pub const PIN_LEN: std::ops::RangeInclusive<usize> = 4..=8;
 /// `typed` as the PIN the wire carries: [`PIN_LEN`] ASCII digits, a full-width digit read as
 /// its ASCII one. `Err` is the prompt's error line for anything else.
 pub fn pin_digits(typed: &[u8]) -> Result<Zeroizing<Vec<u8>>, &'static str> {
-    let shape = pf_l10n::client::unlock_pin_error_shape();
+    let shape = pf_l10n::host::apierr_profile_pin_invalid();
     if typed.is_empty() {
         return Err(pf_l10n::client::unlock_pin_error_empty());
     }
@@ -208,7 +208,7 @@ pub fn pin_unlock(
     key: Option<&DeviceKey>,
 ) -> Result<ProfileUnlock, &'static str> {
     let pin = pin_digits(typed)?;
-    secret_unlock(pin, on, key).map_err(|_| pf_l10n::client::unlock_pin_error_shape())
+    secret_unlock(pin, on, key).map_err(|_| pf_l10n::host::apierr_profile_pin_invalid())
 }
 
 /// `secret` as a kind-1 unlock, with [`prompt_unlock`]'s switch. `Err` when the wire refuses it.

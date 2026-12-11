@@ -1,7 +1,7 @@
 // The update row at the top while an update waits, and About at the bottom: the version and the
 // explicit check. Both read the one check `useUpdate` runs per panel open.
 import { ButtonItem, Field, PanelSection, PanelSectionRow } from "@decky/ui";
-import { FC } from "react";
+import { FC, useState } from "react";
 import { FaDownload } from "react-icons/fa";
 import type { UpdateInfo } from "../backend";
 import { t } from "../i18n";
@@ -22,7 +22,10 @@ function updateLabel(info: UpdateInfo): string {
   }
 }
 
+/** The update row. A client this panel can't update shows the command that does, and the
+ *  one-time command that would let the panel do it from then on. */
 export const UpdateSection: FC<{ info: UpdateInfo | null; check: Check }> = ({ info, check }) => {
+  const [busy, setBusy] = useState(false);
   const banner = updateBanner(info);
   if (!info || banner === "none") {
     return null;
@@ -34,18 +37,28 @@ export const UpdateSection: FC<{ info: UpdateInfo | null; check: Check }> = ({ i
           <Field
             focusable
             label={info.client_latest || t("decky_newer_version")}
-            description={info.client_opt_in || info.client_command}
+            description={info.client_command || t("decky_client_manual")}
           />
         </PanelSectionRow>
+        {info.client_opt_in && (
+          <PanelSectionRow>
+            <Field focusable label={t("decky_update_opt_in")} description={info.client_opt_in} />
+          </PanelSectionRow>
+        )}
       </PanelSection>
     );
   }
+  const update = () => {
+    setBusy(true);
+    void applyUpdate(info, check).finally(() => setBusy(false));
+  };
   return (
     <PanelSection title={t("decky_section_update")}>
       <PanelSectionRow>
         <ButtonItem
           layout="below"
-          onClick={() => applyUpdate(info, check)}
+          disabled={busy}
+          onClick={update}
           label={updateLabel(info)}
           description={t("decky_update_hint")}
         >
@@ -70,9 +83,11 @@ export const AboutSection: FC<{ info: UpdateInfo | null; checking: boolean; chec
         description={
           !info
             ? "…"
-            : info.channel
-              ? `v${info.current} · ${info.channel}`
-              : t("decky_version_dev", { version: info.current })
+            : info.channel === "canary"
+              ? t("decky_version_canary", { version: info.current })
+              : info.channel
+                ? t("decky_version_stable", { version: info.current })
+                : t("decky_version_dev", { version: info.current })
         }
       />
     </PanelSectionRow>

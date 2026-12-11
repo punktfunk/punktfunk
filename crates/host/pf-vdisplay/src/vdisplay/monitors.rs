@@ -271,6 +271,18 @@ pub(crate) fn heads_to_darken(
         .collect()
 }
 
+/// The heads of `asleep` to put back to sleep after a stream: the ones listed and enabled
+/// again. `None` while a managed output is enabled: a stream still has the desk, and its
+/// screens stay as they are. A managed output that is turned off is a parked one, which mango
+/// keeps listed, and holds no desk.
+pub(crate) fn heads_to_sleep(asleep: &[String], listed: &[PhysicalMonitor]) -> Option<Vec<String>> {
+    if listed.iter().any(|m| m.managed && m.enabled) {
+        return None;
+    }
+    let back = |name: &&String| listed.iter().any(|m| m.connector == **name && m.enabled);
+    Some(asleep.iter().filter(back).cloned().collect())
+}
+
 /// How long a head's disable, or the call that undoes it, has to show in the compositor's
 /// listing. A miss is reported, never assumed.
 pub(crate) const DISABLE_BUDGET: std::time::Duration = std::time::Duration::from_secs(3);
@@ -280,7 +292,8 @@ pub(crate) const DISABLE_BUDGET: std::time::Duration = std::time::Duration::from
 /// the session down. `tag` prefixes the log lines.
 ///
 /// `journal(plan)` runs before the first head goes dark, with every head about to: the
-/// write-ahead record of what to re-enable. `refocus(ours)` runs once anything went dark: the
+/// write-ahead record of what to re-enable. `tag` is the backend's name, whose wake watch
+/// ends here. `refocus(ours)` runs once anything went dark: the
 /// compositor re-homes workspaces and picks a new focus, and launches must still land on the
 /// stream.
 pub(crate) fn disable_for_exclusive(
@@ -312,6 +325,9 @@ pub(crate) fn disable_for_exclusive(
         return Vec::new();
     }
     journal(&targets);
+    // The plan above records a head asleep under a wake watch as asleep, so the watch can go.
+    #[cfg(target_os = "linux")]
+    crate::wake_watch::cancel(tag);
     let disabled: Vec<String> = targets
         .into_iter()
         .filter(|name| match disable(name) {
@@ -333,6 +349,37 @@ pub(crate) fn disable_for_exclusive(
         refocus(ours);
     }
     disabled
+}
+
+/// Power `names` on or off through `set` and read each back through `powered` within
+/// [`DISABLE_BUDGET`]: the heads a wake watch ([`crate::wake_watch`]) sleeps and wakes. Every
+/// head is tried; the error names the ones that did not take it.
+pub(crate) fn power_heads(
+    names: &[String],
+    on: bool,
+    set: impl Fn(&str, bool) -> Result<bool>,
+    powered: impl Fn(&str) -> Option<bool>,
+) -> Result<()> {
+    let mut wrong = Vec::new();
+    for name in names {
+        if let Err(e) = set(name, on) {
+            wrong.push(format!("{name} ({e:#})"));
+            continue;
+        }
+        let deadline = std::time::Instant::now() + DISABLE_BUDGET;
+        while powered(name) != Some(on) {
+            if std::time::Instant::now() >= deadline {
+                wrong.push(format!("{name} (reads {:?})", powered(name)));
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+    if wrong.is_empty() {
+        return Ok(());
+    }
+    let state = if on { "on" } else { "off" };
+    anyhow::bail!("not powered {state}: {}", wrong.join(", "))
 }
 
 /// Blank every head but a managed sibling's for a gamescope `exclusive` stream
@@ -518,6 +565,29 @@ mod tests {
             heads_to_darken(&heads, "PF-1-1", &["hdmi-a-1".into()]),
             ["DP-1"]
         );
+    }
+
+    /// A head asleep before the stream is slept again once it is enabled, and never while a
+    /// managed output is enabled. A parked managed output does not hold the desk.
+    #[test]
+    fn only_a_head_that_is_back_on_a_free_desk_is_put_to_sleep() {
+        let asleep = ["DP-1".to_string(), "DP-3".to_string(), "DP-9".to_string()];
+        let mut off = mon("DP-3");
+        off.enabled = false;
+        let desk = [mon("DP-1"), mon("HDMI-A-1"), off];
+        assert_eq!(heads_to_sleep(&asleep, &desk), Some(vec!["DP-1".into()]));
+        let mut sibling = mon("PF-1-2");
+        sibling.managed = true;
+        assert_eq!(
+            heads_to_sleep(&asleep, &[mon("DP-1"), sibling.clone()]),
+            None
+        );
+        sibling.enabled = false;
+        assert_eq!(
+            heads_to_sleep(&asleep, &[mon("DP-1"), sibling]),
+            Some(vec!["DP-1".into()])
+        );
+        assert_eq!(heads_to_sleep(&[], &desk), Some(Vec::new()));
     }
 
     /// Only heads the primitive accepted come back; the whole plan is journaled before the

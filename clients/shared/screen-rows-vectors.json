@@ -58,7 +58,7 @@
       "rows": [
         {"kind": "role", "id": "second", "label": {"key": "screen_role_second"}, "hint": {"key": "screen_role_second_hint"}, "detail": "", "header": null, "checked": true, "pickable": false, "reason": null, "put": null}
       ],
-      "note": {"key": "screen_host_decides"},
+      "note": {"key": "apierr_screen_choice_not_granted"},
       "card": {"key": "screen_role_second"}
     },
     {
@@ -67,14 +67,14 @@
       "rows": [
         {"kind": "monitor", "id": "HDMI-A-1", "label": "LG TV", "hint": null, "detail": "HDMI-A-1 · 3840x2160@60", "header": null, "checked": true, "pickable": false, "reason": null, "put": null}
       ],
-      "note": {"key": "screen_locked_hint"},
+      "note": {"key": "apierr_display_next_fixed_by_settings"},
       "card": {"key": "screen_streams", "args": {"screen": "LG TV"}}
     },
     {
       "name": "the host decides and lists nothing checked: the note alone",
       "targets": {"may_choose": false, "host_default": "own", "yours": {"monitor": "HDMI-A-2"}, "targets": [{"id": "own", "label": "Own screen"}, {"id": "HDMI-A-1", "label": "LG TV", "connector": "HDMI-A-1", "mode": "3840x2160@60", "primary": true, "enabled": true, "in_use_by": null}], "role": {"yours": null, "host_default": "only", "offered": ["only", "main", "second"]}},
       "rows": [],
-      "note": {"key": "screen_host_decides"},
+      "note": {"key": "apierr_screen_choice_not_granted"},
       "card": {"key": "screen_streams", "args": {"screen": "HDMI-A-2"}}
     },
     {
@@ -95,7 +95,7 @@
       "rows": [
         {"kind": "monitor", "id": "HDMI-A-1", "label": "LG TV", "hint": null, "detail": "HDMI-A-1 · 3840x2160@60", "header": null, "checked": true, "pickable": false, "reason": null, "put": null}
       ],
-      "note": {"key": "screen_locked_hint"},
+      "note": {"key": "apierr_display_next_fixed_by_settings"},
       "card": {"key": "screen_streams", "args": {"screen": "LG TV"}}
     },
     {
@@ -197,7 +197,7 @@
       "rows": [
         {"kind": "role", "id": "second", "label": {"key": "screen_role_second"}, "hint": {"key": "screen_role_second_hint"}, "detail": "", "header": null, "checked": true, "pickable": false, "reason": null, "put": null}
       ],
-      "note": {"key": "screen_host_decides"},
+      "note": {"key": "apierr_screen_choice_not_granted"},
       "card": {"key": "screen_role_second"}
     },
     {

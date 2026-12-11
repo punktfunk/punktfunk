@@ -213,7 +213,7 @@ export const SectionProfiles: FC = () => {
 			label: m.profiles_pads_rename_label(),
 			defaultValue: pad.label ?? "",
 			placeholder: pad.name,
-			confirmLabel: m.action_rename(),
+			confirmLabel: m.common_rename(),
 		});
 		if (next === null) return;
 		name.mutate({ key: pad.key, data: { label: next.trim() || null } });
@@ -247,7 +247,7 @@ export const SectionProfiles: FC = () => {
 			{ id, file },
 			{
 				onSuccess: refresh,
-				onError: () => toast.error(m.profiles_picture_failed()),
+				onError: () => toast.error(m.apierr_profile_picture_invalid()),
 			},
 		);
 
@@ -332,7 +332,7 @@ export const SectionProfiles: FC = () => {
 						{ id: p.id },
 						{
 							onSuccess: refresh,
-							onError: failed(m.profiles_picture_failed()),
+							onError: failed(m.apierr_profile_picture_invalid()),
 						},
 					)
 				}

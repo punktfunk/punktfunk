@@ -62,7 +62,7 @@ export const SessionSection: FC = () => {
             onClick={() =>
               showModal(
                 <ConfirmModal
-                  strTitle={t("decky_end_game_confirm_title", { title: game.title })}
+                  strTitle={t("lib_end_game_confirm_title", { title: game.title })}
                   strDescription={t("lib_end_game_confirm_body")}
                   strOKButtonText={t("lib_end_game")}
                   onOK={() => void endStreamedGame()}

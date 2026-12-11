@@ -540,7 +540,7 @@ fn editor(
     }
     tools.push({
         let (ui, set_ui) = (ui.clone(), set_ui.clone());
-        choice(client::shortcuts_choose(), d.choosing, move || {
+        choice(pf_l10n::common::common_choose(), d.choosing, move || {
             edit(&ui, &set_ui, |d| {
                 d.choosing = !d.choosing;
                 d.recording = false;
@@ -657,7 +657,7 @@ fn editor(
     if let Some(i) = d.index {
         let (props, sc, ui, set_ui) = (props.clone(), sc.clone(), ui.clone(), set_ui.clone());
         actions.push(
-            button(client::shortcuts_remove())
+            button(pf_l10n::common::common_remove())
                 .on_click(move || {
                     write(&props, &without(&sc, Some(i)));
                     open(&ui, &set_ui, None);

@@ -132,7 +132,7 @@ pub(super) fn checks_until(deadline: Instant) -> Vec<Diagnostic> {
             checks.push(
                 Diagnostic::error(
                     "windows_server",
-                    "Couldn't tell which edition of Windows this is.",
+                    "Couldn't tell which edition of Windows this is",
                 )
                 .worded("seatcheck_edition_unknown"),
             );
@@ -143,7 +143,7 @@ pub(super) fn checks_until(deadline: Instant) -> Vec<Diagnostic> {
         checks.push(
             Diagnostic::error(
                 "probe",
-                "Couldn't read this machine's Remote Desktop and graphics settings.",
+                "Couldn't read this machine's Remote Desktop and graphics settings",
             )
             .worded("seatcheck_probe"),
         );
@@ -300,12 +300,12 @@ fn perform_all(steps: &[Step], seats: RegKey, host_path: &Path) -> WinResult<()>
 /// One step of a switch, against the open Seats key. A refusal names what didn't happen.
 fn perform(step: Step, seats: &RegKey, host_path: &Path) -> WinResult<()> {
     let key_on = |cause: std::io::Error| {
-        refuse("seats_key", "Couldn't turn seats on.", cause).said("seats_key_on")
+        refuse("seats_key", "Couldn't turn seats on", cause).said("seats_key_on")
     };
     let limit = |cause: String| {
         refuse(
             "rdp_firewall",
-            "Couldn't limit Remote Desktop to this machine.",
+            "Couldn't limit Remote Desktop to this machine",
             cause,
         )
         .said("rdp_firewall_limit")
@@ -339,7 +339,7 @@ fn perform(step: Step, seats: &RegKey, host_path: &Path) -> WinResult<()> {
         Step::DenyListener => deny_listener(true).map_err(|cause| {
             refuse(
                 "rdp_listener",
-                "Couldn't turn Remote Desktop back off.",
+                "Couldn't turn Remote Desktop back off",
                 cause,
             )
             .said("rdp_listener_off")
@@ -349,7 +349,7 @@ fn perform(step: Step, seats: &RegKey, host_path: &Path) -> WinResult<()> {
             Ok(())
         }
         Step::RestoreShortcuts => super::steam::unwrap_box_shortcuts().map_err(|cause| {
-            refuse("steam_shortcuts", "Couldn't turn seats off.", cause).said("seats_key_off")
+            refuse("steam_shortcuts", "Couldn't turn seats off", cause).said("seats_key_off")
         }),
         Step::RestoreRegistration => {
             super::steam::restore_registration();
@@ -363,7 +363,7 @@ fn delete_key() -> WinResult<()> {
     RegKey::predef(HKEY_LOCAL_MACHINE)
         .delete_subkey_with_flags(SEATS_KEY, KEY_WOW64_64KEY)
         .map_err(|cause| {
-            refuse("seats_key", "Couldn't turn seats off.", cause).said("seats_key_off")
+            refuse("seats_key", "Couldn't turn seats off", cause).said("seats_key_off")
         })
 }
 
@@ -595,7 +595,7 @@ fn apply(host_path: &Path, allow_rdp_from_network: bool) -> WinResult<()> {
     let (seats, disposition) = RegKey::predef(HKEY_LOCAL_MACHINE)
         .create_subkey_with_flags(SEATS_KEY, KEY_READ | KEY_SET_VALUE | KEY_WOW64_64KEY)
         .map_err(|cause| {
-            refuse("seats_key", "Couldn't turn seats on.", cause).said("seats_key_on")
+            refuse("seats_key", "Couldn't turn seats on", cause).said("seats_key_on")
         })?;
     let recorded = (disposition != RegDisposition::REG_CREATED_NEW_KEY).then(|| recorded(&seats));
     perform_all(
@@ -738,7 +738,7 @@ fn install_driver(dir: &Path, install: bool) -> WinResult<()> {
 /// Turn the Remote Desktop listener on, noting under the Seats key that it was off.
 fn allow_listener(seats: &RegKey) -> WinResult<()> {
     let listener = |cause: std::io::Error| {
-        refuse("rdp_listener", "Couldn't turn on Remote Desktop.", cause).said("rdp_listener_on")
+        refuse("rdp_listener", "Couldn't turn on Remote Desktop", cause).said("rdp_listener_on")
     };
     let terminal_server = RegKey::predef(HKEY_LOCAL_MACHINE)
         .open_subkey_with_flags(
@@ -795,7 +795,7 @@ fn record_scopes(seats: &RegKey) -> WinResult<()> {
     let fail = |cause: String| {
         refuse(
             "rdp_firewall",
-            "Couldn't read Remote Desktop's firewall rules.",
+            "Couldn't read Remote Desktop's firewall rules",
             cause,
         )
         .said("rdp_firewall_read")
@@ -822,7 +822,7 @@ fn restore_scopes(seats: &RegKey) -> WinResult<()> {
     let fail = |cause: String| {
         refuse(
             "rdp_firewall",
-            "Couldn't restore Remote Desktop's firewall rules.",
+            "Couldn't restore Remote Desktop's firewall rules",
             cause,
         )
         .said("rdp_firewall_restore")
@@ -869,7 +869,7 @@ fn open_rdp_rules(seats: &RegKey) -> WinResult<()> {
     let fail = |cause: String| {
         refuse(
             "rdp_firewall",
-            "Couldn't allow Remote Desktop from the network.",
+            "Couldn't allow Remote Desktop from the network",
             cause,
         )
         .said("rdp_firewall_open")
@@ -916,7 +916,7 @@ fn close_rdp_rules(seats: &RegKey) -> WinResult<()> {
     let fail = |cause: String| {
         refuse(
             "rdp_firewall",
-            "Couldn't block Remote Desktop from the network.",
+            "Couldn't block Remote Desktop from the network",
             cause,
         )
         .said("rdp_firewall_close")

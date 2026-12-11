@@ -49,7 +49,7 @@ class LaunchHoldTest {
 
     @Test
     fun theHostsRefusalEndsTheHoldAtOnce() {
-        val english = "Couldn't start that game — it isn't in this host's library anymore."
+        val english = "Couldn't start that game — it isn't in this host's library anymore"
         val refused = HostText.launch("""{"id":"launch_title_not_in_library","message":"$english","params":{}}""")
         assertEquals(Say.Host("launch_title_not_in_library", emptyMap(), english), refused)
         // The first poll says it, whatever /status shows: the hold stops waiting there.

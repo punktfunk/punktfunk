@@ -251,7 +251,6 @@
 	"wizard_coexist_title": "Heading of the coexistence note on the Configure page.",
 	"wizard_tristate_on": "Option of an upgrade's dropdown: turn the setting on.",
 	"wizard_tristate_off": "Option of an upgrade's dropdown: turn the setting off.",
-	"wizard_bind_keep": "Option of 'Web console reachable from' on an upgrade: write nothing, the host.env file decides.",
 	"wizard_bind_loopback": "Option of 'Web console reachable from'.",
 	"wizard_bind_lan": "Option of 'Web console reachable from'.",
 	"wizard_bind_address": "Option of 'Web console reachable from'; enables the address box beside it.",

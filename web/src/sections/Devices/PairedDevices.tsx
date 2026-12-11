@@ -130,7 +130,7 @@ export function usePairedDevices() {
 			description: m.clients_rename_body(),
 			label: m.clients_rename_label(),
 			defaultValue: row.label ?? "",
-			confirmLabel: m.action_rename(),
+			confirmLabel: m.common_rename(),
 		});
 		const data = renameBody(next);
 		if (!data) return;
@@ -344,7 +344,7 @@ export const PairedRowView: FC<{
 		className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1.5 py-3 md:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1.3fr)_minmax(0,0.6fr)_auto]"
 	>
 		<div className="order-1 min-w-0">
-			<Setting label={m.action_rename()} disabled={busy} onClick={onRename}>
+			<Setting label={m.common_rename()} disabled={busy} onClick={onRename}>
 				<span className="truncate font-medium">{r.name || "—"}</span>
 			</Setting>
 			<div

@@ -316,6 +316,19 @@ impl VirtualDisplay for WlrootsDisplay {
         disable_head(name)
     }
 
+    fn sleep_heads(&mut self, names: &[String]) -> Result<()> {
+        crate::monitors::power_heads(names, false, set_dpms, head_powered)
+    }
+
+    fn wake_heads(&mut self, names: &[String]) -> Result<()> {
+        crate::monitors::power_heads(names, true, set_dpms, head_powered)
+    }
+
+    /// sway wakes no head on input: its idle daemon does, and only what that daemon blanked.
+    fn idle_watch(&self) -> Option<crate::backend::IdleWatch> {
+        Some(crate::backend::IdleWatch::Wayland)
+    }
+
     fn scale_heads(&mut self, scales: &[(String, f64)]) -> Result<()> {
         for (name, scale) in scales {
             swaymsg(&["output", name, "scale", &scale.to_string()])
@@ -772,7 +785,8 @@ fn move_workspace_argv(dest: &str) -> [&str; 5] {
 
 /// Disable the heads an `exclusive` session darkens ([`crate::monitors::disable_for_exclusive`]),
 /// with the plan journaled onto `pending` before the first goes dark: a planned head that
-/// refused is lit, so its undo is a no-op. `keep_monitors` stays lit. `managed` is
+/// refused is lit, so its undo is a no-op. A head that reads powered off is journaled as
+/// asleep. `keep_monitors` stays lit. `managed` is
 /// [`is_managed_output`], so a concurrent session's output is never blacked out; the prefix is
 /// blunt and spares sway's own bootstrap `HEADLESS-1` too — a headless box's only screen.
 fn disable_other_heads(ours: &str, pending: &mut Vec<u64>) {
@@ -784,7 +798,10 @@ fn disable_other_heads(ours: &str, pending: &mut Vec<u64>) {
         &keep,
         disable_head,
         focus_output,
-        |plan| pending.push(journal::push_heads("wlroots", plan)),
+        |plan| {
+            let dark = |name: &str| head_powered(name) == Some(false);
+            pending.push(journal::push_heads_asleep("wlroots", plan, dark))
+        },
     );
 }
 

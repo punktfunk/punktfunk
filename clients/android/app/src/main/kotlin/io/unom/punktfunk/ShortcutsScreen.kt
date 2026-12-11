@@ -283,7 +283,7 @@ private fun ShortcutSheet(
                     Text(stringResource(R.string.shortcuts_record))
                 }
                 OutlinedButton(onClick = { recording = false; choosing = !choosing }) {
-                    Text(stringResource(R.string.shortcuts_choose))
+                    Text(stringResource(R.string.common_choose))
                 }
             }
             // Fires on: keys are presses; one button is a hold.
@@ -325,7 +325,7 @@ private fun ShortcutSheet(
             Spacer(Modifier.weight(1f))
             if (old != null) {
                 TextButton(onClick = { onSave(others) }) {
-                    Text(stringResource(R.string.shortcuts_remove), color = MaterialTheme.colorScheme.error)
+                    Text(stringResource(R.string.common_remove), color = MaterialTheme.colorScheme.error)
                 }
             }
         }

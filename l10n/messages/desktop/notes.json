@@ -14,7 +14,6 @@
 	"desktop_console_ui_hint": "Tooltip of the button that opens the controller interface.",
 	"desktop_menu_preferences": "Main menu item that opens the settings window (GTK name).",
 	"desktop_save_failed": "Notice. {reason} is an English error from the file system.",
-	"desktop_hostcard_save_failed": "Notice. {reason} is an English error from the file system.",
 	"desktop_hostcard_remove_failed": "Notice. {reason} is an English error from the file system.",
 	"desktop_hostcard_create_shortcut": "Menu item that adds an app launcher entry for this host.",
 	"desktop_shortcut_added_body": "Notice. {name} is the launcher entry's name (host, or host · preset).",

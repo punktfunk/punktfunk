@@ -247,12 +247,12 @@ export const EntryHeader: FC<EntryHeaderProps> = ({
 								onClick={onDelete}
 							>
 								<Trash2 className="size-4 text-destructive" />
-								{m.library_delete()}
+								{m.common_delete()}
 							</Button>
 						)}
 						{onSave && (
 							<Button size="sm" disabled={blocked} onClick={onSave}>
-								{creating ? m.library_create() : m.library_save()}
+								{creating ? m.common_add() : m.common_save()}
 							</Button>
 						)}
 					</div>
@@ -318,7 +318,7 @@ export const EntryHeader: FC<EntryHeaderProps> = ({
 							</Button>
 						) : (
 							<Button size="sm" disabled={blocked} onClick={onSave}>
-								{creating ? m.library_create() : m.library_save()}
+								{creating ? m.common_add() : m.common_save()}
 							</Button>
 						)}
 					</motion.div>

@@ -382,7 +382,7 @@ export function ThroughputChart({
 					yAxisId="mbps"
 					type="monotone"
 					dataKey="mbps"
-					name={m.stats_mbps()}
+					name={m.common_unit_mbits()}
 					stroke="#1fb6a8"
 					dot={false}
 					isAnimationActive={false}

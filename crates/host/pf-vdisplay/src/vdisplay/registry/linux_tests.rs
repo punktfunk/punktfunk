@@ -414,6 +414,7 @@ fn a_reload_switches_off_again_what_exclusive_switched_off() {
                     name: "DP-1".into(),
                     mode: None,
                     at: None,
+                    asleep: false,
                 }],
             });
         });
@@ -427,6 +428,39 @@ fn a_reload_switches_off_again_what_exclusive_switched_off() {
         registry::reloaded("wlroots");
         arrange::recheck();
         assert!(!fake.take_calls().iter().any(off));
+    });
+}
+
+/// A head journaled as asleep is put back to sleep when a deliberate quit tears the display
+/// down, not only when a linger window runs out.
+#[test]
+fn a_quit_puts_a_head_that_was_asleep_back_to_sleep() {
+    let name = "a_quit_puts_a_head_that_was_asleep_back_to_sleep";
+    in_child(name, &[], || {
+        let fake = FakeDisplay::new("kwin");
+        fake.serve_by_name();
+        fake.script(|s| {
+            let monitor = head("DP-1", 0, 0);
+            s.heads.push(crate::monitors::PhysicalMonitor {
+                managed: false,
+                ..monitor
+            });
+            s.undo = Some(Undo::EnableHeads {
+                heads: vec![Head {
+                    name: "DP-1".into(),
+                    mode: None,
+                    at: None,
+                    asleep: true,
+                }],
+            });
+        });
+        drop(acquire(&fake, MODE, true));
+        let slept = Call::SleepHeads(vec!["DP-1".into()]);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !fake.calls().contains(&slept) {
+            assert!(Instant::now() < deadline, "no sleep in {:?}", fake.calls());
+            std::thread::sleep(Duration::from_millis(5));
+        }
     });
 }
 
@@ -593,6 +627,7 @@ fn a_group_runs_every_undo_its_members_journaled() {
                 name: name.into(),
                 mode: None,
                 at: None,
+                asleep: false,
             }],
         };
         let fake = FakeDisplay::new("kwin");

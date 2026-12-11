@@ -35,7 +35,6 @@
 	"android_ring_screens_note": "Dual-screen handhelds: the panel below, the picture below, or across both",
 	"android_ring_keyboard_not_granted": "The host doesn't allow keyboard input in this stream",
 	"android_ring_send_text_unsupported": "This host doesn't accept typed text",
-	"android_send_text_title": "Send text",
 	"android_hdr_unsupported_hint": "This display can't show HDR10, so streams stay in SDR.",
 	"android_ten_bit_sdr_hdr_hint": "HDR already streams in 10-bit.",
 	"android_codec_auto_av1_hint": "Automatic prefers AV1 on this device.",
@@ -104,7 +103,6 @@
 	"android_companion_group_session": "Stream",
 	"android_companion_group_host": "Host",
 	"android_companion_group_leave": "Leave",
-	"android_companion_armed_a11y": "Press again to confirm",
 	"android_key_held_a11y": "Held",
 	"android_key_symbols_a11y": "Symbols",
 	"android_key_letters_a11y": "Letters",
@@ -128,7 +126,7 @@
 	"android_pad_puck_dongle": "Puck dongle (USB)",
 	"android_pad_sc_captured": "Captured. The host sees a real {name}, so Steam on the host can use its trackpads, gyro and haptics.",
 	"android_pad_rumble_sent": "Sent a rumble to the controller.",
-	"android_pad_rumble_unreachable": "Couldn't reach the controller.",
+	"android_pad_rumble_unreachable": "Couldn't reach the controller",
 	"android_pad_test_rumble": "Test rumble",
 	"android_pad_needs_usb": "Needs USB access to be captured.",
 	"android_pad_grant_usb": "Grant USB access",
@@ -175,9 +173,8 @@
 	"android_pad_ds4_no_haptics": "The haptics test needs a DualSense.",
 	"android_pad_grant_usb_first": "Grant USB access first.",
 	"android_pad_detail_captured": "captured",
-	"android_already_streaming": "A stream is already running. End it first.",
 	"android_launcher_saved": "Launcher file saved.",
-	"android_launcher_save_failed": "Couldn't save the launcher file.",
+	"android_launcher_save_failed": "Couldn't save the launcher file",
 	"android_launcher_files_saved": [
 		{
 			"declarations": [
@@ -193,10 +190,10 @@
 			}
 		}
 	],
-	"android_launcher_files_failed": "Couldn't save all the launcher files.",
+	"android_launcher_files_failed": "Couldn't save all the launcher files",
 	"android_launcher_files_none": "This host's games haven't loaded on this device yet. Open its games, then try again.",
-	"android_save_dialog_failed": "Couldn't open a save dialog on this device.",
-	"android_link_file_unreadable": "Couldn't read a Punktfunk link from that file.",
+	"android_save_dialog_failed": "Couldn't open a save dialog on this device",
+	"android_link_file_unreadable": "Couldn't read a Punktfunk link from that file",
 	"android_link_pair_first": "Pair with {host} first. A link can't pair this device.",
 	"android_link_by_id_only": "This link names {host} by name or address, which another app could fake. Open the host from the list.",
 	"android_link_host_unpaired": "That link points at a host this device hasn't paired with.",

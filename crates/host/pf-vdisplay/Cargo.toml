@@ -69,6 +69,8 @@ bitflags = "2"
 # Umbriel re-lights a returning head over `zwlr_output_manager_v1` (umbriel/output_mgmt.rs).
 # Already in the host's closure through pf-inject.
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+# `ext-idle-notify-v1`, for the wake watch.
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 # The memfd behind the copy `render_request` sends, and the account behind an X socket
 # (`session::x11_live_at`). Already in the host's closure, `net` included, through pf-seats.
 rustix = { version = "1", features = ["fs", "net"] }
