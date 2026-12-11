@@ -63,7 +63,6 @@
 	"link_confirm_guessable": "Der Link gibt den Host über seinen Namen oder seine Adresse an, daher könnte er von jeder App oder Website stammen. In Punktfunk erstellte Verknüpfungen verbinden ohne Nachfrage.",
 	"link_confirm_launch": "Außerdem soll der Host „{game}“ starten.",
 	"link_confirm_title": "Diesen Link öffnen?",
-	"link_copied": "Link kopiert.",
 	"link_copy_failed": "Der Link ließ sich nicht in die Zwischenablage kopieren.",
 	"link_error_bad_fingerprint": "Die Host-Identität im Link ist ungültig.",
 	"link_error_bad_host_param": "Die Host-Adresse im Link ist ungültig.",

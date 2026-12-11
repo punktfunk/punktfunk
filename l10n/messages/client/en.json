@@ -80,7 +80,6 @@
 	"link_confirm_guessable": "It names the host by its name or address, so any app or website could have made it. Shortcuts made in Punktfunk connect without asking.",
 	"link_confirm_launch": "It also asks the host to launch “{game}”.",
 	"link_confirm_title": "Open this link?",
-	"link_copied": "Link copied.",
 	"link_copy_failed": "Couldn't copy the link to the clipboard.",
 	"link_error_bad_fingerprint": "That link's host identity isn't valid.",
 	"link_error_bad_host_param": "That link's host address isn't valid.",

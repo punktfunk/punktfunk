@@ -74,7 +74,6 @@
 	"link_confirm_guessable": "Identifica el host por su nombre o dirección, así que cualquier app o sitio web podría haberlo creado. Los accesos directos creados en Punktfunk se conectan sin preguntar.",
 	"link_confirm_launch": "También pide al host que inicie “{game}”.",
 	"link_confirm_title": "¿Abrir este enlace?",
-	"link_copied": "Enlace copiado.",
 	"link_copy_failed": "No se pudo copiar el enlace al portapapeles.",
 	"link_error_bad_fingerprint": "La identidad del host de ese enlace no es válida.",
 	"link_error_bad_host_param": "La dirección del host de ese enlace no es válida.",

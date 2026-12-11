@@ -57,7 +57,6 @@
 	"link_confirm_asks": "host: the saved host's name; address: its address.",
 	"link_confirm_launch": "game: the game id or title the link names.",
 	"link_confirm_title": "Title of the question before a link that names a host by a guessable name connects.",
-	"link_copied": "Toast after a host's or game's link went to the clipboard.",
 	"link_error_param_too_long": "param: the link parameter's name as it stands in the URL (host-ref, launch, preset, as, name). Never translated.",
 	"link_error_unknown_route": "A link named an action Punktfunk doesn't know. route: the action word from the link, as written.",
 	"link_pin_conflict": "host: the saved host's name.",

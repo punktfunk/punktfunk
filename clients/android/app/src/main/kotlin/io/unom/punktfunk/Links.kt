@@ -51,7 +51,7 @@ internal fun putLinkOnClipboard(context: Context, url: String): Boolean {
 @StringRes
 internal fun linkCopyMessage(copied: Boolean): Int? = when {
     copied && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> null
-    copied -> R.string.link_copied
+    copied -> R.string.hostcard_link_copied
     else -> R.string.link_copy_failed
 }
 

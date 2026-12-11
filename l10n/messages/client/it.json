@@ -74,7 +74,6 @@
 	"link_confirm_guessable": "Identifica l’host tramite nome o indirizzo, quindi potrebbe averlo creato qualsiasi app o sito web. Le scorciatoie create in Punktfunk si connettono senza chiedere conferma.",
 	"link_confirm_launch": "Chiede anche all’host di avviare “{game}”.",
 	"link_confirm_title": "Aprire questo link?",
-	"link_copied": "Link copiato.",
 	"link_copy_failed": "Impossibile copiare il link negli appunti.",
 	"link_error_bad_fingerprint": "L’identità dell’host in questo link non è valida.",
 	"link_error_bad_host_param": "L’indirizzo dell’host in questo link non è valido.",
