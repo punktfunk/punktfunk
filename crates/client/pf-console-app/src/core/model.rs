@@ -133,9 +133,19 @@ impl KnownHost {
 /// Returns the record when the console held nothing of this host, so the caller can seed what a
 /// first sighting gets ([`seed_new_host_profiles`]). `None` when the pin was saved already, or
 /// a placeholder at the address (typed, or unpaired) was retired into the pairing.
-pub fn upsert_paired(hosts: &mut Vec<KnownHost>, new: KnownHost) -> Option<&mut KnownHost> {
+pub fn upsert_paired(hosts: &mut Vec<KnownHost>, mut new: KnownHost) -> Option<&mut KnownHost> {
     use pf_client_core::trust::same_pin;
     let pin = new.fp_hex.clone();
+    // A console's pairing carries the host's advertised name, never one the player typed: a
+    // record the player named keeps that name.
+    let named = |h: &&KnownHost| !h.name.is_empty() && h.name != h.addr;
+    if let Some(h) = hosts
+        .iter()
+        .filter(named)
+        .find(|h| same_pin(&h.fp_hex, &pin) == Some(true))
+    {
+        new.shared.name.clone_from(&h.name);
+    }
     let pq = new.pq();
     let placeholder = hosts
         .iter()
@@ -600,6 +610,22 @@ mod tests {
         assert!(hosts[0].is_paired() && hosts[0].wol_auto);
         assert_eq!(hosts[0].id, h.id);
         assert_eq!(hosts[0].game_profile("doom"), Some("p1"));
+    }
+
+    /// Pairing a host again keeps the name the player gave its record; a record still named
+    /// after its address takes the host's own name.
+    #[test]
+    fn a_re_pair_keeps_the_name_the_player_gave() {
+        let mut hosts = vec![paired_at("10.0.0.2", 1), paired_at("10.0.0.3", 2)];
+        hosts[0].shared.name = "Desk".into();
+        hosts[1].shared.name = "10.0.0.3".into();
+        for (fp, addr) in [(1, "10.0.0.2"), (2, "10.0.0.3")] {
+            let mut again = paired_at(addr, fp);
+            again.shared.name = "DESKTOP-7Q2".into();
+            upsert_paired(&mut hosts, again);
+        }
+        assert_eq!(hosts[0].name, "Desk");
+        assert_eq!(hosts[1].name, "DESKTOP-7Q2");
     }
 
     fn paired_at(addr: &str, fp: u8) -> KnownHost {
