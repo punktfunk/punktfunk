@@ -1058,17 +1058,15 @@ fn pw_thread(
     let result = (|| -> Result<()> {
         let (mainloop, core) = pw_setup::pw_connect("pw audio")?;
 
-        // Which app streams reach the stream sink, and what the operator hears: remembered
-        // outputs lifted, playthrough links and voice-chat pins once the claim reports the host
-        // output. Also names nodes for the driver line.
+        // What the operator hears: playthrough links and voice-chat pins once
+        // the claim reports the host output. Also names nodes for the driver line.
         let bridge = Rc::new(RefCell::new(host_bridge::HostBridge::new(
             sink_name.as_deref().unwrap_or(""),
             mode == CaptureMode::NullSink,
             mode.owns_sink(),
-            mode.owns_sink(),
         )));
-        // Quit flushes the bridge's undo first: a voice pin left behind keeps the app off the
-        // default, and a lift left behind loses the app's remembered output.
+        // Quit flushes the bridge's undo first: a pin left behind would keep a
+        // voice app off the default after the session.
         let quit_seq: Rc<RefCell<Option<spa::utils::result::AsyncSeq>>> =
             Rc::new(RefCell::new(None));
         let _quit_guard = quit_rx.attach(mainloop.loop_(), {
@@ -1202,7 +1200,6 @@ fn pw_thread(
             .global({
                 let watch = watch.clone();
                 let bridge = bridge.clone();
-                let me = Rc::downgrade(&bridge);
                 let core = core.clone();
                 let registry = registry.clone();
                 let capture_name = capture_name.clone();
@@ -1211,7 +1208,6 @@ fn pw_thread(
                     {
                         let mut b = bridge.borrow_mut();
                         b.on_global(global, &registry);
-                        b.watch_targets(&me);
                         b.sync(&core);
                     }
                     sync_quantum();
