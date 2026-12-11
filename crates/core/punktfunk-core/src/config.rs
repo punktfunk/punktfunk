@@ -1043,6 +1043,46 @@ mod tests {
         assert_eq!(CompositorPref::from_u8(200), CompositorPref::Auto);
     }
 
+    /// Every spelling the wire-name reader answers for. The pin reader takes the full alias set;
+    /// a spelling this reader refuses and that one takes is marked as an accident.
+    #[test]
+    fn from_name_answers_every_spelling_as_it_does_today() {
+        use CompositorPref::*;
+        let rows: &[(&str, Option<CompositorPref>)] = &[
+            ("kwin", Some(Kwin)),
+            ("kde", Some(Kwin)),
+            ("plasma", Some(Kwin)),
+            ("mutter", Some(Mutter)),
+            ("gnome", Some(Mutter)),
+            ("wlroots", Some(Wlroots)),
+            ("sway", Some(Wlroots)),
+            ("river", Some(Wlroots)),
+            ("wlr", Some(Wlroots)),
+            ("hyprland", Some(Hyprland)),
+            // accident: one alias set is decided (the union), until then this reader refuses it
+            ("hypr", None),
+            ("niri", Some(Niri)),
+            ("biri", Some(Niri)),
+            ("umbriel", Some(Umbriel)),
+            ("mango", Some(Mango)),
+            // accident: one alias set is decided (the union), until then this reader refuses both
+            ("mangowm", None),
+            ("mangowc", None),
+            ("gamescope", Some(Gamescope)),
+            // wanted: the wire carries these four; a pin and an `apps.json` entry refuse them
+            ("auto", Some(Auto)),
+            ("detect", Some(Auto)),
+            ("default", Some(Auto)),
+            ("windows", Some(Windows)),
+            ("KWin", Some(Kwin)),
+            (" kwin ", Some(Kwin)),
+            ("nope", None),
+        ];
+        for (spelling, want) in rows {
+            assert_eq!(CompositorPref::from_name(spelling), *want, "{spelling:?}");
+        }
+    }
+
     /// False negative kills working gyro; false positive streams ~250 Hz into a void.
     #[test]
     fn pads_without_a_gyro_lack_a_motion_plane() {
