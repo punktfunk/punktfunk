@@ -261,10 +261,6 @@ impl VirtualDisplay for UmbrielDisplay {
         Some(crate::backend::IdleWatch::Wayland)
     }
 
-    fn placing(&self) -> crate::Placing {
-        crate::Placing::Registry
-    }
-
     fn place_heads(&mut self, moves: &[(String, i32, i32)]) -> Result<()> {
         crate::output_mgmt::place(moves)
     }

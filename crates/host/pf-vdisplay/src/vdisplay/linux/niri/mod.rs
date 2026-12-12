@@ -398,10 +398,6 @@ impl VirtualDisplay for NiriDisplay {
         Ok(Some(SessionCast::Live((node_id, None, keepalive))))
     }
 
-    fn placing(&self) -> crate::Placing {
-        crate::Placing::Registry
-    }
-
     /// One output at a time, in niri's logical space: niri moves an output that would overlap.
     fn place_heads(&mut self, moves: &[(String, i32, i32)]) -> Result<()> {
         for (name, x, y) in moves {

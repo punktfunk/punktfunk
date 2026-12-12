@@ -68,6 +68,8 @@ struct Facts {
     primary: bool,
     launch_workspace: bool,
     device_scale: bool,
+    /// Who places a display it makes among the desktop's outputs.
+    placing: Placing,
 }
 
 enum Os {
@@ -263,6 +265,8 @@ impl Compositor {
                 primary: true,
                 launch_workspace: false,
                 device_scale: false,
+                // KWin brings an output back where it last had it among the same outputs.
+                placing: Placing::RegistryRestored,
             },
             Compositor::Gamescope => &Facts {
                 pref: CompositorPref::Gamescope,
@@ -292,6 +296,8 @@ impl Compositor {
                 primary: false,
                 launch_workspace: false,
                 device_scale: false,
+                // One output: nothing to place.
+                placing: Placing::Compositor,
             },
             Compositor::Mutter => &Facts {
                 pref: CompositorPref::Mutter,
@@ -318,6 +324,7 @@ impl Compositor {
                 primary: true,
                 launch_workspace: false,
                 device_scale: true,
+                placing: Placing::Registry,
             },
             Compositor::Wlroots => &Facts {
                 pref: CompositorPref::Wlroots,
@@ -342,6 +349,7 @@ impl Compositor {
                 primary: false,
                 launch_workspace: true,
                 device_scale: false,
+                placing: Placing::Registry,
             },
             Compositor::Hyprland => &Facts {
                 pref: CompositorPref::Hyprland,
@@ -370,6 +378,7 @@ impl Compositor {
                 primary: false,
                 launch_workspace: true,
                 device_scale: false,
+                placing: Placing::Registry,
             },
             Compositor::Niri => &Facts {
                 pref: CompositorPref::Niri,
@@ -394,6 +403,7 @@ impl Compositor {
                 primary: false,
                 launch_workspace: true,
                 device_scale: true,
+                placing: Placing::Registry,
             },
             Compositor::Umbriel => &Facts {
                 pref: CompositorPref::Umbriel,
@@ -418,6 +428,7 @@ impl Compositor {
                 primary: false,
                 launch_workspace: true,
                 device_scale: false,
+                placing: Placing::Registry,
             },
             Compositor::Mango => &Facts {
                 pref: CompositorPref::Mango,
@@ -442,6 +453,8 @@ impl Compositor {
                 primary: false,
                 launch_workspace: true,
                 device_scale: false,
+                // mango places its outputs itself and ignores a place that does not change.
+                placing: Placing::Compositor,
             },
             Compositor::Windows => &Facts {
                 pref: CompositorPref::Windows,
@@ -470,6 +483,8 @@ impl Compositor {
                 primary: true,
                 launch_workspace: false,
                 device_scale: false,
+                // Its manager lays out the group.
+                placing: Placing::Compositor,
             },
             #[cfg(target_os = "macos")]
             Compositor::MacOs => &Facts {
@@ -495,6 +510,8 @@ impl Compositor {
                 primary: true,
                 launch_workspace: false,
                 device_scale: false,
+                // macOS picks the place.
+                placing: Placing::Compositor,
             },
         }
     }
@@ -595,6 +612,11 @@ impl Compositor {
         self.facts().settles_env
     }
 
+    /// Who places a display it makes among the desktop's outputs.
+    pub fn placing(self) -> Placing {
+        self.facts().placing
+    }
+
     /// Process names a live session of it runs under.
     pub(crate) fn comm(self) -> &'static [&'static str] {
         self.facts().comm
@@ -655,6 +677,14 @@ impl DisplayKind {
         match self {
             DisplayKind::Own(c) => c.facts().display_name,
             DisplayKind::Mirror(_) => "mirror",
+        }
+    }
+
+    /// Who places the display among the desktop's outputs. A mirror is a head already placed.
+    pub fn placing(self) -> Placing {
+        match self {
+            DisplayKind::Own(c) => c.placing(),
+            DisplayKind::Mirror(_) => Placing::Compositor,
         }
     }
 
@@ -1503,6 +1533,47 @@ mod tests {
         }
         #[cfg(target_os = "macos")]
         assert!(!DisplayKind::Own(MacOs).runs_fractional_rates());
+    }
+
+    /// Who places each compositor's outputs, and a mirror of it. On Linux each backend answers
+    /// the same through the trait.
+    #[test]
+    fn each_compositor_says_who_places_its_outputs() {
+        use Compositor::*;
+        use Placing::{Compositor as ByCompositor, Registry, RegistryRestored};
+        let table = [
+            (Kwin, RegistryRestored),
+            (Gamescope, ByCompositor),
+            (Mutter, Registry),
+            (Wlroots, Registry),
+            (Hyprland, Registry),
+            (Niri, Registry),
+            (Umbriel, Registry),
+            (Mango, ByCompositor),
+        ];
+        assert_eq!(table.map(|(c, _)| c).to_vec(), Compositor::all());
+        for (c, want) in table.into_iter().chain([(Windows, ByCompositor)]) {
+            assert_eq!(c.placing(), want, "{c:?}");
+            assert_eq!(DisplayKind::Own(c).placing(), want, "{c:?}");
+            assert_eq!(
+                DisplayKind::Mirror(c).placing(),
+                ByCompositor,
+                "mirror of {c:?}"
+            );
+        }
+        #[cfg(target_os = "macos")]
+        assert_eq!(MacOs.placing(), ByCompositor);
+        #[cfg(target_os = "linux")]
+        for (c, want) in table {
+            let own = crate::backend(c).unwrap();
+            assert_eq!(own.placing(), want, "{c:?} through its backend");
+            let mirror = crate::open_mirror(c, "HDMI-A-1").unwrap();
+            assert_eq!(
+                mirror.placing(),
+                ByCompositor,
+                "mirror of {c:?} through its backend"
+            );
+        }
     }
 
     /// The last-resort desktop sniff, as `detect` calls it: on the uppercased desktop name.

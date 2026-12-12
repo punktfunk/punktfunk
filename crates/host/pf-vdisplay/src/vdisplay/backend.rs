@@ -10,7 +10,8 @@
 
 use super::*;
 
-/// Who places a backend's outputs on its desktop ([`VirtualDisplay::placing`]).
+/// Who places a display's outputs on its desktop: a column of the compositor's row
+/// ([`Compositor::placing`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Placing {
     /// The compositor, or nobody: one output, or a compositor that arranges its own.
@@ -448,9 +449,10 @@ pub trait VirtualDisplay: Send {
     fn client_identity(&self) -> Option<[u8; 32]> {
         None
     }
-    /// Who places this backend's outputs on its desktop. Default: the compositor.
+    /// Who places this display's outputs on its desktop: its kind's row. A test double answers
+    /// by its script.
     fn placing(&self) -> Placing {
-        Placing::Compositor
+        self.kind().placing()
     }
     /// Move each named head to its `(x, y)` in desktop units, in this order. The registry calls
     /// it unless [`placing`](Self::placing) is [`Placing::Compositor`]. A name may be a monitor

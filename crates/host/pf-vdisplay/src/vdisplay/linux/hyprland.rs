@@ -268,10 +268,6 @@ pub fn probe() -> Result<()> {
 }
 
 impl VirtualDisplay for HyprlandDisplay {
-    fn placing(&self) -> crate::Placing {
-        crate::Placing::Registry
-    }
-
     /// Re-issue each head's rule at its place, at the scale the head shows now: a scale set by
     /// hand since the create stays. A config reload keeps both. Hyprland puts a monitor on
     /// `auto` right of every placed one, so a lit monitor of the player's is held at its place
