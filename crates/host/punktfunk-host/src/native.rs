@@ -2831,15 +2831,15 @@ async fn start_clipboard(
     }
 }
 
-/// The clipboard a session on `compositor` shares. gamescope keeps its own, on its Xwayland;
-/// the desktop the process env names is somebody else's.
+/// The clipboard a session on `compositor` shares. One that keeps its own (gamescope, on its
+/// Xwayland) gets that; the desktop the process env names is somebody else's.
 fn clip_target(
     compositor: Option<crate::vdisplay::Compositor>,
     gamescope_xwayland: &pf_clipboard::GamescopeXwayland,
 ) -> pf_clipboard::ClipTarget {
     match compositor {
         None => pf_clipboard::ClipTarget::None,
-        Some(crate::vdisplay::Compositor::Gamescope) => {
+        Some(c) if c.has_own_clipboard() => {
             pf_clipboard::ClipTarget::Gamescope(gamescope_xwayland.clone())
         }
         Some(_) => pf_clipboard::ClipTarget::Session,

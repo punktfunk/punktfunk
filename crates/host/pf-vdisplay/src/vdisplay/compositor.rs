@@ -59,6 +59,7 @@ struct Facts {
     output: Output,
     pointer: Pointer,
     pen: bool,
+    own_clipboard: bool,
     keep_monitors: bool,
     rates: Rates,
     primary: bool,
@@ -201,6 +202,7 @@ impl Compositor {
                 output: Output::Many,
                 pointer: Pointer::Painted,
                 pen: true,
+                own_clipboard: false,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: true,
@@ -222,6 +224,7 @@ impl Compositor {
                 pointer: Pointer::OwnSeat,
                 // Its clients send the pen as touch.
                 pen: false,
+                own_clipboard: true,
                 // Its exclusive darken is a panel hold, not the list.
                 keep_monitors: false,
                 #[cfg(target_os = "linux")]
@@ -247,6 +250,7 @@ impl Compositor {
                 // A virtual stream drops the software cursor (mutter#4939).
                 pointer: Pointer::Metadata,
                 pen: true,
+                own_clipboard: false,
                 // Mutter's sole-monitor config never reads the list.
                 keep_monitors: false,
                 rates: Rates::Exact,
@@ -268,6 +272,7 @@ impl Compositor {
                 output: Output::Many,
                 pointer: Pointer::Painted,
                 pen: true,
+                own_clipboard: false,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -291,6 +296,7 @@ impl Compositor {
                 output: Output::Many,
                 pointer: Pointer::Painted,
                 pen: true,
+                own_clipboard: false,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -311,6 +317,7 @@ impl Compositor {
                 output: Output::Many,
                 pointer: Pointer::Painted,
                 pen: true,
+                own_clipboard: false,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -330,6 +337,7 @@ impl Compositor {
                 output: Output::Many,
                 pointer: Pointer::Painted,
                 pen: true,
+                own_clipboard: false,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -349,6 +357,7 @@ impl Compositor {
                 output: Output::Many,
                 pointer: Pointer::Painted,
                 pen: true,
+                own_clipboard: false,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -369,6 +378,7 @@ impl Compositor {
                 output: Output::Many,
                 pointer: Pointer::Metadata,
                 pen: true,
+                own_clipboard: false,
                 // The display driver never reads the list.
                 keep_monitors: false,
                 #[cfg(target_os = "windows")]
@@ -394,6 +404,7 @@ impl Compositor {
                 output: Output::Many,
                 pointer: Pointer::Metadata,
                 pen: true,
+                own_clipboard: false,
                 keep_monitors: true,
                 rates: Rates::Whole,
                 primary: true,
@@ -475,6 +486,12 @@ impl Compositor {
     /// It reads the uinput tablet the pen lands on.
     pub fn pen_reaches(self) -> bool {
         self.facts().pen
+    }
+
+    /// It keeps a clipboard of its own, on its Xwayland, where every other compositor shares
+    /// the session's.
+    pub fn has_own_clipboard(self) -> bool {
+        self.facts().own_clipboard
     }
 
     /// Process names a live session of it runs under.
@@ -1336,7 +1353,7 @@ mod tests {
             ];
             assert_eq!(pointer, pointer_reads(&r.pointer), "{c:?} pointer");
             assert_eq!(c.pen_reaches(), r.pen, "{c:?} pen");
-            let own_clipboard = c == Gamescope;
+            let own_clipboard = c.has_own_clipboard();
             assert_eq!(
                 own_clipboard,
                 matches!(r.clipboard, Clip::OwnXwayland),
