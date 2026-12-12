@@ -100,16 +100,14 @@ pub struct WlrootsDisplay {
     display_mm: Option<(u16, u16)>,
 }
 
-/// Put `name` at `scale`, the one that fits the client's glass, when sway brought it up at
-/// scale 1. Any other scale is an `output` rule in the sway config and stays.
-fn fit_scale(name: &str, scale: f64) {
+/// Put `name` at the scale [`scale_to_set`] answers for `fits`, the one that fits the client's
+/// glass.
+fn fit_scale(name: &str, fits: Option<f64>) {
     let heads = list_monitors().unwrap_or_default();
-    let unscaled = |m: &crate::monitors::PhysicalMonitor| {
-        m.connector == name && crate::panel_scale::same(m.scale, 1.0)
-    };
-    if !heads.iter().any(unscaled) {
+    let shown = heads.iter().find(|m| m.connector == name).map(|m| m.scale);
+    let Some(scale) = scale_to_set(shown, fits) else {
         return;
-    }
+    };
     match swaymsg(&["output", name, "scale", &scale.to_string()]) {
         Ok(_) => tracing::info!(output = %name, scale, "sway: output scaled to fit the client"),
         Err(e) => tracing::warn!(
@@ -117,6 +115,12 @@ fn fit_scale(name: &str, scale: f64) {
             "sway kept the output at scale 1"
         ),
     }
+}
+
+/// The scale to put a new output at, or `None` to leave it: `fits` while sway shows the output
+/// at 1. Any other shown scale is an `output` rule in the sway config and stays.
+fn scale_to_set(shown: Option<f64>, fits: Option<f64>) -> Option<f64> {
+    fits.filter(|_| shown.is_some_and(|s| crate::panel_scale::same(s, 1.0)))
 }
 
 /// Watch the compositor for config reloads, once per host, on its IPC socket. A reload drops
@@ -442,11 +446,10 @@ impl VirtualDisplay for WlrootsDisplay {
             .with_context(|| format!("swaymsg output {name} mode --custom {m}"))?;
         swaymsg(&["output", &name, "enable"])
             .with_context(|| format!("swaymsg output {name} enable"))?;
-        if let Some(scale) =
-            crate::panel_scale::for_panel((mode.width, mode.height), self.display_mm)
-        {
-            fit_scale(&name, scale);
-        }
+        fit_scale(
+            &name,
+            crate::panel_scale::for_panel((mode.width, mode.height), self.display_mm),
+        );
 
         focus_output(&name);
         tracing::info!(
