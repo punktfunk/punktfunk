@@ -882,8 +882,7 @@ impl StreamState {
         // runs on under its Game Mode. A switch to the compositor the stream is on moves
         // nothing: the capture-loss rebuild followed it first.
         let leaves_its_apps = sw.compositor != self.display.compositor
-            && (sw.env.is_some()
-                || self.display.compositor == crate::vdisplay::Compositor::Gamescope);
+            && (sw.env.is_some() || self.display.compositor.session().is_game_mode());
         if let Some(g) = self.game_life.as_ref().filter(|_| leaves_its_apps) {
             g.shared().end_with_session();
         }

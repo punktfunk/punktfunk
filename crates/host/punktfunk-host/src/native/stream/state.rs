@@ -764,7 +764,7 @@ impl StreamState {
             }));
             self.following = Some(following);
             // A switch while this session was starting went by unheard.
-            let built_in_game = self.display.compositor == crate::vdisplay::Compositor::Gamescope;
+            let built_in_game = self.display.compositor.session().is_game_mode();
             if game != built_in_game {
                 if joined {
                     self.facts
@@ -786,7 +786,7 @@ impl StreamState {
         self.ends.session_rx = session_rx;
         let stop = self.facts.life.stop_flag().clone();
         // A switch while this session was starting went by unheard.
-        let left_game_mode = self.display.compositor == crate::vdisplay::Compositor::Gamescope
+        let left_game_mode = self.display.compositor.session().is_game_mode()
             && crate::vdisplay::box_left_game_mode();
         self._watcher = std::thread::Builder::new()
             .name("punktfunk1-watcher".into())

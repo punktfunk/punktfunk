@@ -91,16 +91,16 @@ fn no_live_session(pinned: Option<&str>, recover: bool) -> anyhow::Error {
 /// Isolated planes: own pinned injector, env-routed audio, per-session mic
 /// (`design/gamescope-multiuser.md`).
 ///
-/// Only a gamescope bare spawn qualifies — managed/attach are single-occupant,
-/// shared-desktop backends want shared planes. `PUNKTFUNK_GAMESCOPE_ISOLATE`
-/// turns it off. The resolve paths and `serve_session`'s plane setup must
-/// never disagree about this predicate.
+/// Only a bare spawn of a compositor the host starts itself (gamescope) qualifies —
+/// managed/attach are single-occupant, shared-desktop backends want shared planes.
+/// `PUNKTFUNK_GAMESCOPE_ISOLATE` turns it off. The resolve paths and `serve_session`'s
+/// plane setup must never disagree about this predicate.
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 pub(crate) fn session_is_isolated(
     compositor: crate::vdisplay::Compositor,
     route: Option<&crate::vdisplay::GamescopeRoute>,
 ) -> bool {
-    compositor == crate::vdisplay::Compositor::Gamescope
+    compositor.session().is_nested()
         && matches!(route, Some(crate::vdisplay::GamescopeRoute::Spawn))
         && pf_host_config::config().gamescope_isolate
 }

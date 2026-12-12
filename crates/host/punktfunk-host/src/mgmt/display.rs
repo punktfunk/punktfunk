@@ -107,13 +107,16 @@ fn session_terms() -> SessionTerms {
     }
 }
 
-/// Whether a gamescope backend is usable on this host. Cached: see the call site.
+/// Whether a compositor the host starts itself, gamescope, is usable on this host. Cached: see
+/// the call site.
 fn gamescope_present() -> bool {
     #[cfg(target_os = "linux")]
     {
         static PRESENT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *PRESENT.get_or_init(|| {
-            crate::vdisplay::available().contains(&crate::vdisplay::Compositor::Gamescope)
+            crate::vdisplay::available()
+                .iter()
+                .any(|c| c.session().is_nested())
         })
     }
     #[cfg(not(target_os = "linux"))]

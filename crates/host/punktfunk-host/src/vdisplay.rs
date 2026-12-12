@@ -61,9 +61,10 @@ pub(crate) fn session_topology(
 }
 
 /// Whether a session on `compositor` plays on the desk, the desktop that holds the box's
-/// monitors, where a device's own screen takes a role: not a contract `seat`, not gamescope,
-/// not a macOS without virtual displays (its own screen is the main display), and heads that
-/// read (`physical`) list a physical monitor. Heads that cannot be read keep it.
+/// monitors, where a device's own screen takes a role: not a contract `seat`, not a compositor
+/// the host starts itself (gamescope), not a macOS without virtual displays (its own screen is
+/// the main display), and heads that read (`physical`) list a physical monitor. Heads that
+/// cannot be read keep it.
 pub(crate) fn on_the_desk(
     seat: bool,
     compositor: Option<Compositor>,
@@ -73,7 +74,8 @@ pub(crate) fn on_the_desk(
     if compositor == Some(Compositor::MacOs) && !creates_displays() {
         return false;
     }
-    !seat && compositor != Some(Compositor::Gamescope) && physical != Some(false)
+    let nested = compositor.is_some_and(|c| c.session().is_nested());
+    !seat && !nested && physical != Some(false)
 }
 
 /// [`on_the_desk`] for a session on `compositor` now. Only on Linux, Windows and macOS hosts.

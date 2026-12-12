@@ -72,7 +72,7 @@ enum Os {
 
 /// How a session on a compositor comes to be, and the kind a live one shows as.
 #[derive(Clone, Copy)]
-pub(crate) enum Session {
+pub enum Session {
     /// A desktop someone logged into. The host attaches to it.
     Desktop(ActiveKind),
     /// A compositor the host can start itself. A live one it did not start is the box's own.
@@ -88,6 +88,17 @@ impl Session {
             Session::Desktop(kind) | Session::Nested(kind) => Some(kind),
             Session::System => None,
         }
+    }
+
+    /// A compositor the host can start itself: a session on it brings its own input, launches
+    /// and screen, and plays on no desk.
+    pub fn is_nested(self) -> bool {
+        matches!(self, Session::Nested(_))
+    }
+
+    /// The box's Game Mode: Steam owns its screen, and leaving it ends its apps.
+    pub fn is_game_mode(self) -> bool {
+        matches!(self, Session::Nested(ActiveKind::Gaming))
     }
 }
 
@@ -362,7 +373,8 @@ impl Compositor {
         self.facts().pref
     }
 
-    pub(crate) fn session(self) -> Session {
+    /// How a session on it comes to be.
+    pub fn session(self) -> Session {
         self.facts().session
     }
 
@@ -1209,8 +1221,8 @@ mod tests {
             let c = r.compositor;
             // stands its own session up; a Game Mode of its own; the host OS's own desktop
             let session = [
-                c == Gamescope,
-                c == Gamescope,
+                c.session().is_nested(),
+                c.session().is_game_mode(),
                 matches!(c.session(), Session::System),
             ];
             assert_eq!(session, session_reads(&r.session), "{c:?} session");

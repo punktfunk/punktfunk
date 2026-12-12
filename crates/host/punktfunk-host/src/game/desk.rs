@@ -276,7 +276,7 @@ pub(crate) fn has_desk(role: HostRole) -> bool {
 
 /// How a desk launch starts on this box. Windows and macOS start every title themselves
 /// (`host_starts`): the macOS host runs in the logged-in user's session. Linux needs a live
-/// session (`session`); in the gamescope Steam owns, a Steam title (`steam_cmd`) or a title with
+/// session (`session`); in the Game Mode Steam owns, a Steam title (`steam_cmd`) or a title with
 /// a Steam entry of its own (`has_entry`) goes to that Steam, and any other title has no way in.
 fn route(
     host_starts: bool,
@@ -290,8 +290,10 @@ fn route(
     }
     match session {
         None => Err(Refused::NoSession),
-        Some(Compositor::Gamescope) if steam_owns && (steam_cmd || has_entry) => Ok(Via::Steam),
-        Some(Compositor::Gamescope) if steam_owns => Err(Refused::NotInSteam),
+        Some(c) if c.session().is_game_mode() && steam_owns && (steam_cmd || has_entry) => {
+            Ok(Via::Steam)
+        }
+        Some(c) if c.session().is_game_mode() && steam_owns => Err(Refused::NotInSteam),
         Some(_) => Ok(Via::Host),
     }
 }
@@ -330,7 +332,7 @@ pub(crate) fn start(
     let session = live_session();
     #[cfg(target_os = "linux")]
     let (steam_owns, steam_cmd) = (
-        session == Some(Compositor::Gamescope) && crate::vdisplay::steam_owns_desk(),
+        session.is_some_and(|c| c.session().is_game_mode()) && crate::vdisplay::steam_owns_desk(),
         (target.command.as_deref()).is_some_and(crate::vdisplay::launch_is_steam),
     );
     #[cfg(not(target_os = "linux"))]
