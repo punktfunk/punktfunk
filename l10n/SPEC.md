@@ -75,8 +75,8 @@ text counts as its characters.
 
 ## TypeScript-only parts
 
-The parts `rules.json` lists under `typescript_only` (`web`, `browser`, `decky`) are read by
-Paraglide alone. `check` holds them to valid JSON, the key rules, matching placeholders and,
+The parts `rules.json` lists under `typescript_only` (`web`, `decky`) are read by Paraglide
+alone. `check` holds them to valid JSON, the key rules, matching placeholders and,
 when `rules.json` `budgets.parts` names the part, its own length budget; markup, several
 selectors and functions are Paraglide's to read. Paraglide reads a plural category the message
 lacks as the message's key, so their plurals end in `<n>=*`, not `<n>=other`.
