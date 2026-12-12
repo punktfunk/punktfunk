@@ -748,14 +748,11 @@ fn on_set_feature(request: &Request) -> NTSTATUS {
                 let n = src.len().min(64);
                 g[..n].copy_from_slice(&src[..n]);
             }
-            // Deck feedback: Steam drives rumble (0xEB) and trackpad haptic pulses (0x8F) via
-            // SET_FEATURE on the unnumbered report — the PS identities get theirs as OUTPUT
-            // reports instead. Publish them to the host through the same output slot + seq the
-            // output path uses, re-prefixed with the report-id 0 byte so the host's
-            // `parse_steam_output` sees the exact wire shape the Linux UHID path delivers.
-            // Untagged: the Deck host expects plain frames.
+            // Deck feedback: Steam sends rumble (0xEB) and trackpad haptics (0x8F pulse, 0xEA
+            // tick/click) as SET_FEATURE. Republish them untagged through the output slot, report
+            // id 0 back in front: the host's `parse_steam_output` reads the Linux UHID shape.
             if family == Some(Family::SteamDeck)
-                && matches!(src.first(), Some(&0xEB) | Some(&0x8F))
+                && matches!(src.first(), Some(&0xEB) | Some(&0x8F) | Some(&0xEA))
                 && let Some(view) = CHANNEL.data()
             {
                 let mut out = [0u8; 64];

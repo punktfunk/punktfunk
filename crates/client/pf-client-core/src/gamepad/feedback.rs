@@ -7,7 +7,7 @@
 use super::ds5::Ds5Feedback;
 use crate::switch_rumble;
 use punktfunk_core::config::GamepadPref;
-use punktfunk_core::quic::{HidOutput, HID_RAW_OUTPUT};
+use punktfunk_core::quic::{HidOutput, HID_RAW_FEATURE, HID_RAW_OUTPUT};
 
 /// `audio_caps` bit0: the pad renders the host's haptics audio through its coils.
 const CAP_HAPTICS: u8 = 0x01;
@@ -60,6 +60,8 @@ pub(super) struct HidTarget {
     /// A Switch Pro Controller that plays the host's rumble reports: rumble is on, and SDL
     /// has not refused one.
     pub(super) switch_hd: bool,
+    /// A Deck's built-in controller declared as a Deck: it plays the host's trackpad haptics.
+    pub(super) deck: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -74,6 +76,8 @@ pub(super) enum HidPlan {
     Raw { kind: u8, data: Vec<u8> },
     /// A Switch rumble report, for a [`switch_rumble::Pacer`].
     SwitchRumble([u8; switch_rumble::REPORT_LEN]),
+    /// A trackpad haptic for a Deck's built-in controller, as the 65-byte feature frame it takes.
+    DeckHaptic([u8; 65]),
     /// This pad has nowhere to put it.
     Ignore,
 }
@@ -100,6 +104,11 @@ pub(super) fn hid_plan(hid: HidOutput, t: HidTarget) -> HidPlan {
         }
         HidOutput::HidRaw { kind, data, .. } if t.sc2 => HidPlan::Raw { kind, data },
         HidOutput::HidRaw {
+            kind: HID_RAW_FEATURE,
+            data,
+            ..
+        } if t.deck => deck_haptic(&data).map_or(HidPlan::Ignore, HidPlan::DeckHaptic),
+        HidOutput::HidRaw {
             kind: HID_RAW_OUTPUT,
             data,
             ..
@@ -114,6 +123,18 @@ pub(super) fn hid_plan(hid: HidOutput, t: HidTarget) -> HidPlan {
     }
 }
 
+/// A host write for a Deck as the frame SDL would send, or `None` unless it is a trackpad haptic
+/// (`0x8F` pulse, `0xEA` tick/click) after report id 0. Settings, lizard mode and firmware
+/// commands never reach the pad.
+fn deck_haptic(data: &[u8]) -> Option<[u8; 65]> {
+    if !matches!(data, [0, 0x8F | 0xEA, ..]) || data.len() > 65 {
+        return None;
+    }
+    let mut frame = [0u8; 65];
+    frame[..data.len()].copy_from_slice(data);
+    Some(frame)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -125,12 +146,14 @@ mod tests {
         audio_caps: 0,
         sc2: false,
         switch_hd: false,
+        deck: false,
     };
     const XBOX: HidTarget = HidTarget {
         dualsense: false,
         audio_caps: 0,
         sc2: false,
         switch_hd: false,
+        deck: false,
     };
 
     #[test]
@@ -303,6 +326,35 @@ mod tests {
         let mut subcmd = tick;
         subcmd[0] = 0x01;
         assert_eq!(hid_plan(raw(0, &subcmd), pro), Ignore);
+    }
+
+    /// A Deck plays the host's trackpad haptics as 65-byte frames and nothing else it is sent.
+    #[test]
+    fn a_deck_takes_only_trackpad_haptics() {
+        let raw = |kind: u8, data: &[u8]| HidOutput::HidRaw {
+            pad: 0,
+            kind,
+            data: data.to_vec(),
+        };
+        let deck = HidTarget { deck: true, ..XBOX };
+        let click = [0, 0xEA, 2, 0x02, 2];
+        let mut frame = [0u8; 65];
+        frame[..5].copy_from_slice(&click);
+        assert_eq!(hid_plan(raw(1, &click), deck), DeckHaptic(frame));
+        let pulse = [0, 0x8F, 8, 1, 0x90, 1, 0, 0, 1, 0, 0];
+        assert!(matches!(hid_plan(raw(1, &pulse), deck), DeckHaptic(_)));
+        assert_eq!(hid_plan(raw(1, &click), XBOX), Ignore, "not a Deck");
+        assert_eq!(hid_plan(raw(0, &click), deck), Ignore, "an output report");
+        let mut long = [0u8; 66];
+        long[1] = 0xEA;
+        for refused in [
+            &[0, 0x87, 3, 0x30, 0x18, 0][..], // settings
+            &[0, 0x81, 0],                    // lizard mode off
+            &[0xEA, 2, 0x02, 2],              // no report id
+            &long,
+        ] {
+            assert_eq!(hid_plan(raw(1, refused), deck), Ignore, "{refused:?}");
+        }
     }
 
     /// The tag is allocated on the wire, and no client renders it.

@@ -318,7 +318,7 @@ impl SteamDeckGadget {
         }
     }
 
-    /// Take rumble (and other) feedback the host wrote since the last call.
+    /// Take the rumble level and trackpad haptics the host's stack wrote since the last call.
     pub fn service(&mut self) -> super::steam_proto::SteamFeedback {
         self.feedback
             .lock()
@@ -495,9 +495,9 @@ fn handle_control(
                     framed.push(0);
                     framed.extend_from_slice(&data);
                     let fb = super::steam_proto::parse_steam_output(&framed);
-                    if fb.rumble.is_some() {
+                    if fb.rumble.is_some() || !fb.raw.is_empty() {
                         if let Ok(mut g) = feedback.lock() {
-                            *g = fb;
+                            g.merge(fb);
                         }
                         if let Some(ring) = ring {
                             ring.sound();

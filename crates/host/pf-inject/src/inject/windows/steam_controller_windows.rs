@@ -9,12 +9,12 @@
 
 use super::gamepad_raii::SwDeviceProfile;
 use super::pad_shm::ShmPad;
-use crate::steam_proto::{sc_merge_frame, sc_serial, ScState, SteamFeedback};
+use crate::steam_proto::{feature_reports, sc_merge_frame, sc_serial, ScState, SteamFeedback};
 use crate::triton_proto::Sc2Identity;
 use crate::uhid_manager::{PadFeedback, PadProto, UhidManager};
 use anyhow::Result;
 use pf_driver_proto::gamepad::DEVTYPE_STEAMCONTROLLER;
-use punktfunk_core::quic::{HidOutput, RichInput, HID_RAW_FEATURE};
+use punktfunk_core::quic::{HidOutput, RichInput};
 use std::time::Instant;
 
 /// INF hardware id. A package rename must not touch it.
@@ -73,16 +73,7 @@ impl ScWinPad {
                 fb.forward_sc_set(bytes.get(1..).unwrap_or_default());
             }
         });
-        let hidout = fb
-            .raw
-            .into_iter()
-            .map(|data| HidOutput::HidRaw {
-                pad: idx,
-                kind: HID_RAW_FEATURE,
-                data,
-            })
-            .collect();
-        (hidout, resync)
+        (feature_reports(idx, fb.raw), resync)
     }
 }
 
