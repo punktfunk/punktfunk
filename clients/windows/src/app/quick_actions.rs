@@ -199,7 +199,7 @@ impl Component for QuickActions {
         let mut parts: Vec<View> = vec![
             muted(
                 &props.pal,
-                [desktop::desktop_ring_editor_hint().to_string()]
+                [client::ring_editor_hint_click().to_string()]
                     .into_iter()
                     .chain(opens)
                     .collect::<Vec<_>>()

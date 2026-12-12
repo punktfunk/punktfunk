@@ -446,7 +446,7 @@ impl AppModel {
                 dialog.present(Some(&self.window));
             }
             Ok(LinkStep::Pair(req)) => {
-                self.toast(&desktop::desktop_link_unpaired_host(&req.host.name));
+                self.toast(&client::link_unpaired_host(&req.host.name));
                 self.begin(req.clone(), false);
                 gate::pin_dialog(&self.window, sender, self.identity.clone(), req);
             }

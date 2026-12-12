@@ -55,7 +55,6 @@
 	"console_card_unpair_armed": "Dissocia — premi di nuovo",
 	"console_card_unpaired_body": "Associazione con {host} rimossa. Associalo di nuovo per connetterti.",
 	"console_card_remove_armed": "Rimuovi host — premi di nuovo",
-	"console_card_action_armed": "{action} — premi di nuovo",
 	"console_card_removed": "Host rimosso: {host}",
 	"console_card_add_host": "Aggiungi host",
 	"console_card_added": "Host aggiunto: {host}",

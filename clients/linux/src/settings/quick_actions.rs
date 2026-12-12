@@ -240,8 +240,8 @@ fn editor_page(shared: &Shared) -> adw::NavigationPage {
         .map(|(keys, pad)| desktop::desktop_ring_editor_open_hint(&keys, &pad));
     let caption = gtk::Label::builder()
         .label(match opens {
-            Some(opens) => format!("{} {opens}", desktop::desktop_ring_editor_hint()),
-            None => desktop::desktop_ring_editor_hint().into(),
+            Some(opens) => format!("{} {opens}", client::ring_editor_hint_click()),
+            None => client::ring_editor_hint_click().into(),
         })
         .wrap(true)
         .xalign(0.0)

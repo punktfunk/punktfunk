@@ -182,7 +182,6 @@
 	"android_launcher_files_none": "Les jeux de cet hôte ne sont pas encore chargés sur cet appareil. Ouvrez ses jeux, puis réessayez.",
 	"android_save_dialog_failed": "Impossible d’ouvrir une boîte de dialogue d’enregistrement sur cet appareil",
 	"android_link_file_unreadable": "Impossible de lire un lien Punktfunk dans ce fichier",
-	"android_link_pair_first": "Associez d’abord cet appareil à {host}. Un lien ne peut pas effectuer l’association.",
 	"android_link_by_id_only": "Ce lien désigne {host} par son nom ou son adresse, qu’une autre app pourrait usurper. Ouvrez l’hôte depuis la liste.",
 	"android_link_host_unpaired": "Ce lien pointe vers un hôte auquel cet appareil n’est pas associé.",
 	"android_overlay_app_capped": "⚠ app limitée à {rate} Hz par le système",

@@ -270,7 +270,7 @@ impl Shell {
         if !confirmed && host.as_ref().is_none_or(|a| a.danger) {
             let label = host.as_ref().map_or("", |a| a.label());
             let ask = match slot {
-                SlotId::EndGame => c::ring_end_game_confirm().into(),
+                SlotId::EndGame => c::lib_end_game_armed().into(),
                 SlotId::Host(id) if id == "power.sleep" => c::ring_host_sleep_confirm().into(),
                 SlotId::Host(id) if id == "power.reboot" => c::ring_host_reboot_confirm().into(),
                 SlotId::Host(id) if id == "power.shutdown" => {

@@ -1264,7 +1264,7 @@ fn route_link(
         }
         Ok(step @ LinkStep::Connect { .. }) => set_link_confirm.call(Some(Box::new(step))),
         Ok(LinkStep::Pair(req)) => {
-            set_status.call(desktop::desktop_link_unpaired_host(&req.host.name));
+            set_status.call(client::link_unpaired_host(&req.host.name));
             let request = pair::route_offers(&req);
             let connect = Connect::start(req.clone(), false, false);
             pair::open(ctx, req, Some(connect), request, set_screen);

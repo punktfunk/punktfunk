@@ -55,7 +55,6 @@
 	"console_card_unpair_armed": "Desemparejar — pulsa de nuevo",
 	"console_card_unpaired_body": "Se desemparejó {host}. Vuelve a emparejarlo para conectarte.",
 	"console_card_remove_armed": "Eliminar host — pulsa de nuevo",
-	"console_card_action_armed": "{action} — pulsa de nuevo",
 	"console_card_removed": "Se eliminó {host}",
 	"console_card_add_host": "Añadir host",
 	"console_card_added": "Se añadió {host}",

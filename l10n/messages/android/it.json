@@ -182,7 +182,6 @@
 	"android_launcher_files_none": "I giochi di questo host non sono ancora stati caricati su questo dispositivo. Apri i suoi giochi, poi riprova.",
 	"android_save_dialog_failed": "Impossibile aprire una finestra di salvataggio su questo dispositivo",
 	"android_link_file_unreadable": "Impossibile leggere un link Punktfunk da quel file",
-	"android_link_pair_first": "Associa prima {host}. Un link non può associare questo dispositivo.",
 	"android_link_by_id_only": "Questo link identifica {host} tramite nome o indirizzo, che un’altra app potrebbe falsificare. Apri l’host dall’elenco.",
 	"android_link_host_unpaired": "Quel link punta a un host con cui questo dispositivo non è associato.",
 	"android_overlay_app_capped": "⚠ app limitata a {rate} Hz dal sistema",

@@ -777,7 +777,7 @@ internal fun fireShortcut(
 private fun confirmText(ctx: Context, slot: SlotId, label: String): String {
     val message = when {
         slot == SlotId.EndStream -> R.string.ring_end_stream_confirm
-        slot == SlotId.EndGame -> R.string.ring_end_game_confirm
+        slot == SlotId.EndGame -> R.string.lib_end_game_armed
         slot is SlotId.Host && slot.actionId == "power.sleep" -> R.string.ring_host_sleep_confirm
         slot is SlotId.Host && slot.actionId == "power.reboot" -> R.string.ring_host_reboot_confirm
         slot is SlotId.Host && slot.actionId == "power.shutdown" -> R.string.ring_host_shutdown_confirm

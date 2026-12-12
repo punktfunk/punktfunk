@@ -1060,7 +1060,7 @@ mod session_main {
             .or_else(|| known_host.and_then(|h| trust::parse_hex32(&h.fp_hex)));
         let Some(pin) = pin else {
             emit(SessionLine::Error {
-                msg: &pf_l10n::desktop::desktop_link_unpaired_host(format!("{addr}:{port}")),
+                msg: &pf_l10n::client::link_unpaired_host(format!("{addr}:{port}")),
                 trust_rejected: Some(true),
                 refused: None,
             });
