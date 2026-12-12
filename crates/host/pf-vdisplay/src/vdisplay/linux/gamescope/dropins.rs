@@ -428,12 +428,14 @@ mod tests {
             std::fs::write(path, body).unwrap();
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
         };
+        // The line lands inside the shim's second one-second read, and the fake outlives it as
+        // gamescope does. A fake that exits with its line can be gone before the shim looks.
         let fake = dir.join("fake-gamescope");
         script(
             &fake,
             "#!/bin/bash\nprintf '%s\\n' \"$@\" > \"$PF_T/argv\"\n\
              while [ $# -gt 0 ]; do [ \"$1\" = -R ] && r=\"$2\"; shift; done\n\
-             sleep 1; echo ':7 gamescope-7' > \"$r\"\n",
+             sleep 1.5; echo ':7 gamescope-7' > \"$r\"; sleep 0.5\n",
         );
         script(
             &bin.join("systemd-notify"),
