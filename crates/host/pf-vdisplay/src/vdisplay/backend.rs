@@ -474,9 +474,9 @@ pub trait VirtualDisplay: Send {
     /// Move each named head to its `(x, y)` in desktop units, in this order. The registry calls
     /// it unless [`placing`](Self::placing) is [`Placing::Compositor`]. A name may be a monitor
     /// of the player's, held where it is; a backend that cannot move one leaves it. Default:
-    /// moves nothing.
+    /// refuses, naming the backend, so a pass no backend ran is not taken for one that did.
     fn place_heads(&mut self, _moves: &[(String, i32, i32)]) -> Result<()> {
-        Ok(())
+        anyhow::bail!("{} places no heads", self.name())
     }
     /// Where each named head sits once a pass is done, moved or not, for a backend that
     /// re-issues its heads' places later. Default: nothing to keep.
@@ -529,9 +529,10 @@ pub trait VirtualDisplay: Send {
     fn disable_head(&mut self, name: &str) -> Result<()> {
         anyhow::bail!("{} switches no head off ({name})", self.name())
     }
-    /// Set each named head's scale: a config reload put the default back. Default: nothing.
+    /// Set each named head's scale: a config reload put the default back. Default: refuses,
+    /// naming the backend.
     fn scale_heads(&mut self, _scales: &[(String, f64)]) -> Result<()> {
-        Ok(())
+        anyhow::bail!("{} scales no heads", self.name())
     }
     /// Whether this [`create`](Self::create) is the first display in its group. Mutter exclusive
     /// `ApplyMonitorsConfig` applies only on first; a later sibling extends, because a fresh
@@ -689,5 +690,24 @@ mod tests {
                 assert!(said.is_empty(), "no join asked, nothing said: {said}");
             },
         );
+    }
+
+    /// A backend that leaves head placing and scaling to the trait refuses both by its name,
+    /// so the registry logs a pass that reaches it as not run.
+    #[test]
+    fn a_backend_that_places_no_heads_refuses_by_name() {
+        struct Bare;
+        impl VirtualDisplay for Bare {
+            fn kind(&self) -> DisplayKind {
+                DisplayKind::Own(crate::Compositor::Mango)
+            }
+            fn create(&mut self, _screen: &crate::Screen) -> Result<VirtualOutput> {
+                anyhow::bail!("not made")
+            }
+        }
+        let placed = Bare.place_heads(&[("PF-1".into(), 0, 0)]);
+        assert_eq!(placed.unwrap_err().to_string(), "mango places no heads");
+        let scaled = Bare.scale_heads(&[("PF-1".into(), 1.5)]);
+        assert_eq!(scaled.unwrap_err().to_string(), "mango scales no heads");
     }
 }
