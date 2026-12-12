@@ -325,7 +325,7 @@ mod tests {
             }
             fn create(
                 &mut self,
-                _mode: pf_vdisplay::Mode,
+                _screen: &pf_vdisplay::Screen,
             ) -> anyhow::Result<crate::vdisplay::VirtualOutput> {
                 anyhow::bail!("this test never creates a display")
             }

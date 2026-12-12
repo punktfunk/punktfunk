@@ -15,7 +15,7 @@ pub(crate) mod desktop;
 mod events;
 pub(crate) mod ipc;
 
-use super::{Mode, SessionCast, VirtualDisplay, VirtualOutput};
+use super::{SessionCast, VirtualDisplay, VirtualOutput};
 use crate::output_name::{head_name, is_managed_output};
 use crate::topology_journal::{self as journal, Undo};
 use anyhow::{bail, Context, Result};
@@ -258,8 +258,6 @@ pub struct NiriDisplay {
     /// The output the last `create` or recast used: the next `create` carries its workspace
     /// over.
     prev_output: Option<String>,
-    /// The size the picture has on the client's glass ([`VirtualDisplay::set_display_mm`]).
-    display_mm: Option<(u16, u16)>,
 }
 
 impl Drop for NiriDisplay {
@@ -280,7 +278,6 @@ impl NiriDisplay {
             join_live: false,
             pending_undo: Vec::new(),
             prev_output: None,
-            display_mm: None,
         })
     }
 }
@@ -353,10 +350,6 @@ impl VirtualDisplay for NiriDisplay {
         crate::panel_scale::for_panel(px, mm).unwrap_or(1.0)
     }
 
-    fn set_display_mm(&mut self, mm: Option<(u16, u16)>) {
-        self.display_mm = mm;
-    }
-
     fn topology(&self) -> Option<crate::policy::Topology> {
         Some(crate::create_topology(self.topology, self.client_fp))
     }
@@ -419,7 +412,8 @@ impl VirtualDisplay for NiriDisplay {
         Ok(())
     }
 
-    fn create(&mut self, mode: Mode) -> Result<VirtualOutput> {
+    fn create(&mut self, screen: &crate::Screen) -> Result<VirtualOutput> {
+        let mode = screen.mode();
         probe()?;
         reclaim_leftovers_once();
         self.last_slot = crate::identity::resolve_slot(
@@ -483,7 +477,7 @@ impl VirtualDisplay for NiriDisplay {
         let picked = crate::policy::prefs()
             .get()
             .scale_for(crate::policy::fp_hex(self.client_fp).as_deref());
-        let fits = crate::panel_scale::for_panel((width, height), self.display_mm);
+        let fits = crate::panel_scale::for_panel((width, height), screen.glass().picture);
         if let Some(scale) = scale_to_set(picked, shown_scale(&name), fits) {
             desktop::apply_scale(&name, scale);
         }

@@ -277,13 +277,14 @@ mod live_tests {
             .try_init();
         let mut vd = crate::vdisplay::open(crate::vdisplay::Compositor::Windows)
             .expect("open the pf-vdisplay backend");
+        let mode = punktfunk_core::Mode {
+            width: 1920,
+            height: 1080,
+            refresh_hz: 60,
+            refresh_mhz: 0,
+        };
         let vout = vd
-            .create(punktfunk_core::Mode {
-                width: 1920,
-                height: 1080,
-                refresh_hz: 60,
-                refresh_mhz: 0,
-            })
+            .create(&crate::vdisplay::Screen::without_client(vd.kind(), mode))
             .expect("create a virtual display");
         let want = OutputFormat {
             gpu: true,
@@ -398,13 +399,14 @@ mod live_tests {
         );
         let mut vd = crate::vdisplay::open(crate::vdisplay::Compositor::Windows)
             .expect("open the pf-vdisplay backend");
+        let mode = punktfunk_core::Mode {
+            width: 1920,
+            height: 1080,
+            refresh_hz: 60,
+            refresh_mhz: 0,
+        };
         let vout = vd
-            .create(punktfunk_core::Mode {
-                width: 1920,
-                height: 1080,
-                refresh_hz: 60,
-                refresh_mhz: 0,
-            })
+            .create(&crate::vdisplay::Screen::without_client(vd.kind(), mode))
             .expect("create a virtual display");
         let pid = vout
             .win_capture

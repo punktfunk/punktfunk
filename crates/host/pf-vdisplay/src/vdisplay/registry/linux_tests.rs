@@ -47,7 +47,15 @@ fn in_child(test: &str, env: &[(&str, &str)], body: fn()) {
 
 fn acquire(fake: &FakeDisplay, mode: Mode, quit_now: bool) -> VirtualOutput {
     let quit = Arc::new(AtomicBool::new(quit_now));
-    registry::acquire(&mut fake.boxed(), mode, quit, None).expect("acquire")
+    registry::acquire(
+        &mut fake.boxed(),
+        mode,
+        None,
+        crate::Glass::default(),
+        quit,
+        None,
+    )
+    .expect("acquire")
 }
 
 /// Backend and lifecycle of every pooled display, in pool order.
@@ -214,7 +222,15 @@ fn a_failed_first_cast_pairs_created_with_released() {
         });
         log_events(&fake);
         let quit = Arc::new(AtomicBool::new(false));
-        assert!(registry::acquire(&mut fake.boxed(), MODE, quit, None).is_err());
+        assert!(registry::acquire(
+            &mut fake.boxed(),
+            MODE,
+            None,
+            crate::Glass::default(),
+            quit,
+            None
+        )
+        .is_err());
         let notes: Vec<Call> = fake
             .take_calls()
             .into_iter()
@@ -666,9 +682,16 @@ fn a_create_that_fails_mid_group_leaves_the_group_as_it_was() {
 
         fake.script(|s| s.fail_create = Some("the compositor refused the output"));
         let quit = Arc::new(AtomicBool::new(false));
-        let err = registry::acquire(&mut fake.boxed(), MODE, quit, None)
-            .err()
-            .expect("the create fails");
+        let err = registry::acquire(
+            &mut fake.boxed(),
+            MODE,
+            None,
+            crate::Glass::default(),
+            quit,
+            None,
+        )
+        .err()
+        .expect("the create fails");
         assert_eq!(err.to_string(), "the compositor refused the output");
         let mut want = created(false, MODE);
         want.pop();
@@ -713,6 +736,49 @@ fn a_kept_display_is_reused_without_a_create() {
         assert_ne!(again.pool_gen, first_gen, "a reuse re-stamps the lease");
         assert_eq!(pool(), [("kwin", lifecycle::State::Active { refs: 1 })]);
     });
+}
+
+/// Each backend call an acquire makes hands on the client's glass: the create, a kept
+/// display's rejoin, and a kept display's move to a new mode.
+#[test]
+fn an_acquire_hands_the_backend_the_clients_glass() {
+    in_child(
+        "an_acquire_hands_the_backend_the_clients_glass",
+        KEPT,
+        || {
+            let fake = FakeDisplay::new("kwin");
+            fake.script(|s| {
+                s.can_resize = true;
+                s.resizes = true;
+            });
+            let on = |mm| crate::Glass {
+                picture: Some(mm),
+                monitor: Some((598, 336)),
+            };
+            let quit = || Arc::new(AtomicBool::new(false));
+            let handed = |mode, glass| {
+                let out = registry::acquire(&mut fake.boxed(), mode, None, glass, quit(), None);
+                drop(out.expect("acquire"));
+                let last = fake.take_calls().into_iter().find(|c| {
+                    matches!(
+                        c,
+                        Call::Create(_) | Call::RejoinKept(_) | Call::ResizeKept(..)
+                    )
+                });
+                (last, fake.glass())
+            };
+            let made = handed(MODE, on((286, 179)));
+            assert_eq!(made, (Some(Call::Create(MODE)), Some(on((286, 179)))));
+            let rejoined = handed(MODE, on((143, 90)));
+            assert_eq!(
+                rejoined,
+                (Some(Call::RejoinKept(None)), Some(on((143, 90))))
+            );
+            let resized = handed(SMALL, on((344, 215)));
+            let want = Some(Call::ResizeKept(None, SMALL));
+            assert_eq!(resized, (want, Some(on((344, 215)))));
+        },
+    );
 }
 
 /// A kept display whose compositor is gone is torn down, restore first, and the
@@ -1238,7 +1304,15 @@ fn a_mode_switch_successor_takes_the_group_from_the_display_it_replaces() {
 
         fake.script(|s| s.restore = false);
         let quit = Arc::new(AtomicBool::new(false));
-        let new = registry::acquire(&mut fake.boxed(), SMALL, quit, Some(old_gen)).expect("create");
+        let new = registry::acquire(
+            &mut fake.boxed(),
+            SMALL,
+            None,
+            crate::Glass::default(),
+            quit,
+            Some(old_gen),
+        )
+        .expect("create");
         assert_eq!(fake.take_calls(), created(true, SMALL));
         // The old lease drop looks like a disconnect, so the display lingers.
         drop(old);
@@ -1276,8 +1350,15 @@ fn a_lone_joiners_mode_switch_leaves_one_display_of_its_own() {
 
             joiner.script(|s| s.join_live = false);
             let quit = Arc::new(AtomicBool::new(false));
-            let own = registry::acquire(&mut joiner.boxed(), QHD, quit, Some(generation))
-                .expect("its own display");
+            let own = registry::acquire(
+                &mut joiner.boxed(),
+                QHD,
+                None,
+                crate::Glass::default(),
+                quit,
+                Some(generation),
+            )
+            .expect("its own display");
             drop(joined);
             registry::retire(generation);
             assert_eq!(modes(), [QHD]);
@@ -1771,8 +1852,15 @@ fn a_mode_switch_during_a_pending_reload() {
             });
         });
         let quit = Arc::new(AtomicBool::new(false));
-        let _new =
-            registry::acquire(&mut fake.boxed(), SMALL, quit, Some(leaving)).expect("create");
+        let _new = registry::acquire(
+            &mut fake.boxed(),
+            SMALL,
+            None,
+            crate::Glass::default(),
+            quit,
+            Some(leaving),
+        )
+        .expect("create");
         drop(leaves);
         registry::retire(leaving);
         assert_eq!(places(), [(0, 0), (0, 0)]);

@@ -92,8 +92,6 @@ pub struct MutterDisplay {
     /// The last `create`'s connector (`Meta-N`), set by its session thread once
     /// identified. A joiner records that connector.
     join_name: Option<crate::backend::JoinName>,
-    /// The size the picture has on the client's glass ([`VirtualDisplay::set_display_mm`]).
-    display_mm: Option<(u16, u16)>,
 }
 
 impl MutterDisplay {
@@ -106,7 +104,6 @@ impl MutterDisplay {
             last_slot: None,
             join_live: false,
             join_name: None,
-            display_mm: None,
         })
     }
 }
@@ -218,10 +215,6 @@ impl VirtualDisplay for MutterDisplay {
         crate::panel_scale::for_panel(px, mm).unwrap_or(1.0)
     }
 
-    fn set_display_mm(&mut self, mm: Option<(u16, u16)>) {
-        self.display_mm = mm;
-    }
-
     fn topology(&self) -> Option<crate::policy::Topology> {
         Some(crate::create_topology(self.topology, self.client_fp))
     }
@@ -265,7 +258,8 @@ impl VirtualDisplay for MutterDisplay {
         ))
     }
 
-    fn create(&mut self, mode: Mode) -> Result<VirtualOutput> {
+    fn create(&mut self, screen: &crate::Screen) -> Result<VirtualOutput> {
+        let mode = screen.mode();
         // RecordVirtual owns EDID identity, so the slot never lands on
         // the monitor. Host-persist scale under `scale_key` instead.
         self.last_slot = crate::identity::resolve_slot(
@@ -282,7 +276,7 @@ impl VirtualDisplay for MutterDisplay {
         let operators = crate::policy::prefs()
             .get()
             .scale_for(crate::policy::fp_hex(self.client_fp).as_deref());
-        let fits = crate::panel_scale::for_panel((mode.width, mode.height), self.display_mm);
+        let fits = crate::panel_scale::for_panel((mode.width, mode.height), screen.glass().picture);
         let remembered_scale = scale_to_set(saved, operators, fits);
         if let Some(scale) = remembered_scale {
             let fitted = saved.is_none() && operators.is_none();
@@ -2479,7 +2473,10 @@ mod tests {
             refresh_mhz: 0,
         };
         let mut vd = MutterDisplay::new().expect("construct the Mutter backend");
-        let out = vd.create(mode).expect("create the Mutter virtual monitor");
+        let screen = crate::Screen::without_client(vd.kind(), mode);
+        let out = vd
+            .create(&screen)
+            .expect("create the Mutter virtual monitor");
         assert!(out.node_id > 0, "a real PipeWire node id");
         assert_eq!(
             out.preferred_mode,

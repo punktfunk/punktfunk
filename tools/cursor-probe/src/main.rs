@@ -66,13 +66,14 @@ mod linux {
                 "METADATA (out-of-band)"
             }
         );
+        let mode = pf_vdisplay::Mode {
+            width: W,
+            height: H,
+            refresh_hz: 60,
+            refresh_mhz: 0,
+        };
         let vout = vd
-            .create(pf_vdisplay::Mode {
-                width: W,
-                height: H,
-                refresh_hz: 60,
-                refresh_mhz: 0,
-            })
+            .create(&pf_vdisplay::Screen::without_client(vd.kind(), mode))
             .context("create the virtual output")?;
         println!("cursor-probe: node_id = {}", vout.node_id);
 

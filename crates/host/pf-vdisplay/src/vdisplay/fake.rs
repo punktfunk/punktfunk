@@ -35,8 +35,6 @@ pub(crate) enum Call {
     SetJoinLive(bool),
     SetQuitFlag,
     SetClientHdr(Option<pf_frame::HdrMeta>),
-    SetDisplayMm(Option<(u16, u16)>),
-    SetMonitorMm(Option<(u16, u16)>),
     SetHdr(bool),
     SetHwCursor(bool),
     PlaceHeads(Vec<(String, i32, i32)>),
@@ -123,6 +121,8 @@ struct Shared {
     casts: u32,
     restore: Option<Box<dyn FnOnce() + Send>>,
     undo_seqs: Vec<u64>,
+    /// The glass of the last screen `create`, `resize_kept` or `rejoin_kept` was handed.
+    glass: Option<crate::Glass>,
 }
 
 /// The fakes [`crate::backend_by_id`] answers by name ([`FakeDisplay::serve_by_name`]).
@@ -187,6 +187,7 @@ impl FakeDisplay {
                 casts: 0,
                 restore: None,
                 undo_seqs: Vec::new(),
+                glass: None,
             })),
         }
     }
@@ -219,6 +220,11 @@ impl FakeDisplay {
     /// Append to the log. A test's own marker is a [`Call::Note`], in order with the calls.
     pub(crate) fn log(&self, call: Call) {
         self.shared().calls.push(call);
+    }
+
+    /// The glass of the last screen it was handed, `None` before any.
+    pub(crate) fn glass(&self) -> Option<crate::Glass> {
+        self.shared().glass
     }
 
     fn shared(&self) -> std::sync::MutexGuard<'_, Shared> {
@@ -259,9 +265,11 @@ impl VirtualDisplay for FakeDisplay {
         self.name
     }
 
-    fn create(&mut self, mode: Mode) -> Result<VirtualOutput> {
+    fn create(&mut self, screen: &crate::Screen) -> Result<VirtualOutput> {
+        let mode = screen.mode();
         let mut s = self.shared();
         s.calls.push(Call::Create(mode));
+        s.glass = Some(screen.glass());
         if let Some(why) = s.script.fail_create {
             anyhow::bail!("{why}");
         }
@@ -366,14 +374,6 @@ impl VirtualDisplay for FakeDisplay {
 
     fn set_client_hdr(&mut self, hdr: Option<pf_frame::HdrMeta>) {
         self.log(Call::SetClientHdr(hdr));
-    }
-
-    fn set_display_mm(&mut self, mm: Option<(u16, u16)>) {
-        self.log(Call::SetDisplayMm(mm));
-    }
-
-    fn set_monitor_mm(&mut self, mm: Option<(u16, u16)>) {
-        self.log(Call::SetMonitorMm(mm));
     }
 
     fn set_hdr(&mut self, on: bool) {
@@ -515,13 +515,15 @@ impl VirtualDisplay for FakeDisplay {
         self.answer(|s| s.can_resize)
     }
 
-    fn resize_kept(&mut self, seat: Option<&str>, mode: Mode) -> bool {
-        self.log(Call::ResizeKept(seat.map(str::to_string), mode));
+    fn resize_kept(&mut self, seat: Option<&str>, screen: &crate::Screen) -> bool {
+        self.log(Call::ResizeKept(seat.map(str::to_string), screen.mode()));
+        self.shared().glass = Some(screen.glass());
         self.answer(|s| s.resizes)
     }
 
-    fn rejoin_kept(&mut self, seat: Option<&str>) {
+    fn rejoin_kept(&mut self, seat: Option<&str>, screen: &crate::Screen) {
         self.log(Call::RejoinKept(seat.map(str::to_string)));
+        self.shared().glass = Some(screen.glass());
     }
 }
 
@@ -681,7 +683,9 @@ mod tests {
         let fake = FakeDisplay::new("fake");
         fake.script(|s| s.restore = true);
         let mut vd = fake.boxed();
-        let out = vd.create(MODE).expect("scripted to succeed");
+        let kind = crate::DisplayKind::Own(crate::Compositor::Kwin);
+        let screen = crate::Screen::without_client(kind, MODE);
+        let out = vd.create(&screen).expect("scripted to succeed");
         assert_eq!(
             (vd.name(), out.node_id, out.ownership),
             ("fake", 1, DisplayOwnership::Owned)
@@ -691,7 +695,7 @@ mod tests {
         drop(out);
         fake.log(Call::Note("torn down".into()));
         fake.script(|s| s.fail_create = Some("no output for you"));
-        let err = vd.create(MODE).err().expect("scripted to fail");
+        let err = vd.create(&screen).err().expect("scripted to fail");
         assert_eq!(err.to_string(), "no output for you");
         assert_eq!(
             fake.take_calls(),
@@ -742,8 +746,6 @@ mod tests {
             Call::SetTopology(Some(crate::policy::Topology::Extend)),
             Call::SetJoinLive(true),
             Call::SetClientHdr(Some(pf_frame::HdrMeta::default())),
-            Call::SetDisplayMm(Some((598, 336))),
-            Call::SetMonitorMm(Some((708, 398))),
             Call::SetHdr(true),
             Call::SetHwCursor(true),
             Call::SetQuitFlag,

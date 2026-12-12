@@ -14,7 +14,7 @@
 //! DeskPad's headers; its mode initializer that takes a transfer function is in neither, and
 //! [`hdr_modes`] checks it.
 
-use crate::panel_scale::Glass;
+use crate::Glass;
 use anyhow::{anyhow, bail, Context, Result};
 use objc2::rc::{autoreleasepool, Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};

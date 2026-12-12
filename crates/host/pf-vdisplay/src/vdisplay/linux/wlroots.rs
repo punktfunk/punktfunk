@@ -21,7 +21,7 @@
 //! portal env via `scripts/headless/prepare-session.sh`, ScreenCast routed to xdpw
 //! (`scripts/headless/portals.conf`).
 
-use super::{DisplayOwnership, Mode, VirtualDisplay, VirtualOutput};
+use super::{DisplayOwnership, VirtualDisplay, VirtualOutput};
 use crate::monitors::DISABLE_BUDGET;
 use crate::topology_journal::{self as journal, Head, Undo};
 use anyhow::{anyhow, bail, Context, Result};
@@ -96,8 +96,6 @@ pub struct WlrootsDisplay {
     pending_undo: Vec<u64>,
     /// `mode_conflict: join` admitted this session.
     join_live: bool,
-    /// The size the picture has on the client's glass ([`VirtualDisplay::set_display_mm`]).
-    display_mm: Option<(u16, u16)>,
 }
 
 /// Put `name` at the scale [`scale_to_set`] answers for `fits`, the one that fits the client's
@@ -210,7 +208,6 @@ impl WlrootsDisplay {
             hw_cursor: false,
             pending_undo: Vec::new(),
             join_live: false,
-            display_mm: None,
         })
     }
 
@@ -260,10 +257,6 @@ impl VirtualDisplay for WlrootsDisplay {
 
     fn start_scale(&self, px: (u32, u32), mm: Option<(u16, u16)>) -> f64 {
         crate::panel_scale::for_panel(px, mm).unwrap_or(1.0)
-    }
-
-    fn set_display_mm(&mut self, mm: Option<(u16, u16)>) {
-        self.display_mm = mm;
     }
 
     fn topology(&self) -> Option<crate::policy::Topology> {
@@ -388,7 +381,8 @@ impl VirtualDisplay for WlrootsDisplay {
         Ok(Some(crate::backend::SessionCast::Deferred(cast)))
     }
 
-    fn create(&mut self, mode: Mode) -> Result<VirtualOutput> {
+    fn create(&mut self, screen: &crate::Screen) -> Result<VirtualOutput> {
+        let mode = screen.mode();
         watch_reloads();
         // Sway names the output itself, so the slot never reaches the compositor.
         self.last_slot = crate::identity::resolve_slot(
@@ -448,7 +442,7 @@ impl VirtualDisplay for WlrootsDisplay {
             .with_context(|| format!("swaymsg output {name} enable"))?;
         fit_scale(
             &name,
-            crate::panel_scale::for_panel((mode.width, mode.height), self.display_mm),
+            crate::panel_scale::for_panel((mode.width, mode.height), screen.glass().picture),
         );
 
         focus_output(&name);
@@ -1582,7 +1576,7 @@ mod tests {
         );
     }
 
-    const MODE: Mode = Mode {
+    const MODE: crate::Mode = crate::Mode {
         width: 1920,
         height: 1080,
         refresh_hz: 60,
@@ -1624,7 +1618,8 @@ esac
         let (bin, path) = crate::fake::fake_tool(test, "swaymsg", FAKE_SWAYMSG);
         crate::fake::in_child(module_path!(), test, &[("PATH", &path)], || {
             let mut vd = WlrootsDisplay::new().unwrap();
-            let err = vd.create(MODE).err().expect("create_output fails");
+            let screen = crate::Screen::without_client(vd.kind(), MODE);
+            let err = vd.create(&screen).err().expect("create_output fails");
             assert!(
                 format!("{err:#}").starts_with("swaymsg create_output"),
                 "{err:#}"

@@ -49,6 +49,10 @@ pub use backend::{
     DisplayOwnership, IdleWatch, Placing, SessionIsolation, SessionParams, VirtualDisplay,
     VirtualOutput,
 };
+/// A screen the registry asks a backend for: its mode, its glass, whose it is.
+#[path = "vdisplay/screen.rs"]
+mod screen;
+pub use screen::{Glass, Screen};
 /// What a backend changed on the desk, journaled before the step so teardown — or the next
 /// host, after a crash — takes it back ([`VirtualDisplay::undo`]).
 #[path = "vdisplay/topology_journal.rs"]

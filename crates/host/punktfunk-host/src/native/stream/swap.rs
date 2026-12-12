@@ -304,14 +304,15 @@ pub(super) mod tests {
         }
     }
 
-    /// What the fake's display was asked: the HDR, cursor and join it was last told, and how
-    /// many displays.
+    /// What the fake's display was asked: the HDR, cursor and join it was last told, how many
+    /// displays, and the glass of the last screen it was handed.
     #[derive(Default)]
     pub(in crate::native::stream) struct DisplayAsks {
         pub(in crate::native::stream) hdr: Option<bool>,
         pub(in crate::native::stream) hw_cursor: Option<bool>,
         pub(in crate::native::stream) join_live: Option<bool>,
         pub(in crate::native::stream) creates: u32,
+        pub(in crate::native::stream) glass: Option<crate::vdisplay::Glass>,
     }
 
     /// A display that never comes up: a capture would attach to one next, which no test box
@@ -326,9 +327,12 @@ pub(super) mod tests {
         }
         fn create(
             &mut self,
-            _mode: pf_vdisplay::Mode,
+            screen: &crate::vdisplay::Screen,
         ) -> anyhow::Result<crate::vdisplay::VirtualOutput> {
-            self.0.lock().unwrap().creates += 1;
+            let mut asks = self.0.lock().unwrap();
+            asks.creates += 1;
+            asks.glass = Some(screen.glass());
+            drop(asks);
             std::thread::sleep(CREATE_TAKES);
             anyhow::bail!("the test display never comes up")
         }

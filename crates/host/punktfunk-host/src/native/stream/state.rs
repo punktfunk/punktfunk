@@ -496,6 +496,8 @@ impl StreamState {
             plan: self.plan,
             wire_seq_base: self.clock.next_au(),
             screen: 0,
+            who: self.display.vd_params.client_fp,
+            glass: self.display.vd_params.glass(),
         }
     }
 
@@ -1184,6 +1186,8 @@ fn build_first(
         plan,
         wire_seq_base: 0,
         screen: 0,
+        who: display.vd_params.client_fp,
+        glass: display.vd_params.glass(),
     };
     build_pipeline_with_retry(
         &mut display.vd,

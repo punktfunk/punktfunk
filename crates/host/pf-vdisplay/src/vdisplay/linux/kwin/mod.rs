@@ -12,7 +12,7 @@
 //! Headless tests use `KWIN_WAYLAND_NO_PERMISSION_CHECKS=1`. `createVirtualOutput` needs the
 //! DRM or nested Wayland backend, or VirtualBackend from KWin 6.5.4.
 
-use super::{Mode, VirtualDisplay, VirtualOutput};
+use super::{VirtualDisplay, VirtualOutput};
 use crate::proc::StopFlag;
 use crate::topology_journal::{self as journal, Head, Undo};
 use crate::wl_pump::{pump_until, sync_barrier, Pumped, SyncDone};
@@ -109,8 +109,6 @@ pub struct KwinDisplay {
     /// `wl_output.name` of the last `create` (`Virtual-<name>`): what a joiner streams and
     /// what the registry's arrangement pass moves.
     join_name: Option<String>,
-    /// The size the picture has on the client's glass ([`VirtualDisplay::set_display_mm`]).
-    display_mm: Option<(u16, u16)>,
 }
 
 impl Drop for KwinDisplay {
@@ -192,10 +190,6 @@ impl VirtualDisplay for KwinDisplay {
 
     fn start_scale(&self, px: (u32, u32), mm: Option<(u16, u16)>) -> f64 {
         crate::panel_scale::for_panel(px, mm).unwrap_or(1.0)
-    }
-
-    fn set_display_mm(&mut self, mm: Option<(u16, u16)>) {
-        self.display_mm = mm;
     }
 
     fn topology(&self) -> Option<crate::policy::Topology> {
@@ -283,7 +277,8 @@ impl VirtualDisplay for KwinDisplay {
         outputs::place(moves)
     }
 
-    fn create(&mut self, mode: Mode) -> Result<VirtualOutput> {
+    fn create(&mut self, screen: &crate::Screen) -> Result<VirtualOutput> {
+        let mode = screen.mode();
         // One create at a time: a shared identity names every device's screen 0
         // `Virtual-punktfunk`, and resolving by name and size would otherwise hand a concurrent
         // sibling's output to us.
@@ -459,7 +454,12 @@ impl VirtualDisplay for KwinDisplay {
             (dims, exact, mode.refresh_hz, ran.unwrap_or(BIRTH_MHZ))
         };
         // Before the topology: it places outputs by their scaled size.
-        fit_scale(mgmt.as_mut(), &our_prefix, final_dims, self.display_mm);
+        fit_scale(
+            mgmt.as_mut(),
+            &our_prefix,
+            final_dims,
+            screen.glass().picture,
+        );
         self.apply_topology(
             mgmt.as_mut(),
             &name,
@@ -1564,7 +1564,8 @@ mod tests {
     #[test]
     #[ignore = "needs a live KWin and PipeWire; run with --ignored"]
     fn live_kwin_fits_the_scale_and_keeps_one_set_by_hand() {
-        use super::{mgmt, KwinDisplay, Mode, VirtualDisplay};
+        use super::{mgmt, KwinDisplay, VirtualDisplay};
+        use crate::Mode;
         let name = format!("Virtual-{}", super::VOUT_NAME);
         let mode = Mode {
             width: 1920,
@@ -1580,32 +1581,39 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(500));
         };
         let mut vd = KwinDisplay::new().unwrap();
+        // The screen a device asks for on glass `picture` millimetres large.
+        let on = |picture| {
+            let glass = crate::Glass {
+                picture,
+                monitor: None,
+            };
+            crate::Screen::resolve(vd.kind(), mode, None, glass)
+        };
+        let (fitting, no_size) = (on(Some((286, 179))), on(None));
 
         // Whatever an earlier run left, the host owns the output at 1.
-        let out = vd.create(mode).expect("create");
+        let out = vd.create(&no_size).expect("create");
         by_hand(1.0);
         for key in [format!("kwin:{name}").as_str(), super::LAST_SCALE_KEY] {
             crate::identity::scales().lock().unwrap().set(key, 1.0);
         }
         gone(out);
 
-        vd.set_display_mm(Some((286, 179)));
-        let out = vd.create(mode).expect("create");
+        let out = vd.create(&fitting).expect("create");
         assert_eq!(scale(), Some(1.25), "fitted");
         gone(out);
-        let out = vd.create(mode).expect("create");
+        let out = vd.create(&fitting).expect("create");
         assert_eq!(scale(), Some(1.25), "KWin brought the host's scale back");
         by_hand(2.0);
         gone(out);
-        let out = vd.create(mode).expect("create");
+        let out = vd.create(&fitting).expect("create");
         assert_eq!(scale(), Some(2.0), "a scale set by hand stays");
         gone(out);
-        vd.set_display_mm(None);
-        let out = vd.create(mode).expect("create");
+        let out = vd.create(&no_size).expect("create");
         assert_eq!(scale(), Some(2.0), "also for a device that states no size");
         by_hand(1.25);
         gone(out);
-        let _out = vd.create(mode).expect("create");
+        let _out = vd.create(&no_size).expect("create");
         assert_eq!(
             scale(),
             Some(1.0),
@@ -1620,7 +1628,8 @@ mod tests {
     #[test]
     #[ignore = "needs a live KWin and PipeWire; run with --ignored"]
     fn live_kwin_mode_switch_lands_on_the_new_output() {
-        use super::{KwinDisplay, Mode, VirtualDisplay};
+        use super::{KwinDisplay, VirtualDisplay};
+        use crate::Mode;
         let filter = tracing_subscriber::EnvFilter::try_from_default_env()
             .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("pf_vdisplay=info"));
         let _ = tracing_subscriber::fmt()
@@ -1641,10 +1650,12 @@ mod tests {
         };
         let name = format!("Virtual-{}", super::VOUT_NAME);
         let mut vd = KwinDisplay::new().unwrap();
-        let mut live = vd.create(mode(modes[0])).expect("first create");
+        let kind = vd.kind();
+        let screen = |m| crate::Screen::without_client(kind, mode(m));
+        let mut live = vd.create(&screen(modes[0])).expect("first create");
         for i in 1..=8 {
             let want = modes[i % modes.len()];
-            let next = vd.create(mode(want)).expect("mode-switch create");
+            let next = vd.create(&screen(want)).expect("mode-switch create");
             drop(std::mem::replace(&mut live, next));
             // KWin re-applies its stored setup once the predecessor is gone.
             std::thread::sleep(std::time::Duration::from_millis(500));

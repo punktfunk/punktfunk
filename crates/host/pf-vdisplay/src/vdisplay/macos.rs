@@ -21,8 +21,8 @@
 use crate::backend::{VirtualDisplay, VirtualOutput};
 use crate::macos_virtual::{Display, Spec};
 use crate::monitors::PhysicalMonitor;
-use crate::panel_scale::Glass;
 use crate::policy::Topology;
+use crate::Glass;
 use crate::{Compositor, Mode};
 use anyhow::{bail, Context, Result};
 use objc2_core_foundation::CFString;
@@ -207,7 +207,6 @@ pub(crate) struct OwnScreen {
     slot: Option<u32>,
     join: bool,
     hdr: bool,
-    glass: Glass,
     live: Weak<Screen>,
 }
 
@@ -218,14 +217,6 @@ impl VirtualDisplay for OwnScreen {
 
     fn set_hdr(&mut self, on: bool) {
         self.hdr = on;
-    }
-
-    fn set_display_mm(&mut self, mm: Option<(u16, u16)>) {
-        self.glass.picture = mm;
-    }
-
-    fn set_monitor_mm(&mut self, mm: Option<(u16, u16)>) {
-        self.glass.monitor = mm;
     }
 
     fn hdr(&self) -> bool {
@@ -256,7 +247,8 @@ impl VirtualDisplay for OwnScreen {
         self.join
     }
 
-    fn create(&mut self, mode: Mode) -> Result<VirtualOutput> {
+    fn create(&mut self, asked: &crate::Screen) -> Result<VirtualOutput> {
+        let (mode, glass) = (asked.mode(), asked.glass());
         if let Some(screen) = self.live.upgrade() {
             let asked = (mode.width, mode.height, mode.refresh_hz);
             // An SDR display takes no HDR mode, nor the reverse: that one is made again.
@@ -266,7 +258,7 @@ impl VirtualDisplay for OwnScreen {
                     return Ok(output(screen, l.id, mode.millihz()));
                 }
                 let start = Instant::now();
-                match screen.change(mode, self.glass) {
+                match screen.change(mode, glass) {
                     Ok(()) => {
                         tracing::info!(
                             display_id = l.id,
@@ -294,7 +286,7 @@ impl VirtualDisplay for OwnScreen {
             return Ok(output(screen, l.id, l.mode.2.saturating_mul(1000)));
         }
         wake_displays();
-        match self.make(mode) {
+        match self.make(mode, glass) {
             Ok(out) => Ok(out),
             Err(e) => {
                 let Some(head) = list_monitors().ok().and_then(|h| mirror_instead(&h)) else {
@@ -307,7 +299,7 @@ impl VirtualDisplay for OwnScreen {
                 );
                 let mut mirror = crate::mirror::MirrorDisplay::new(Compositor::MacOs, head)?;
                 mirror.set_client_identity(self.client);
-                let mut out = mirror.create(mode)?;
+                let mut out = mirror.create(asked)?;
                 // ScreenCaptureKit fits the display into the asked size, as a virtual display
                 // would have delivered it.
                 if let Some((_, _, hz)) = out.preferred_mode {
@@ -320,7 +312,7 @@ impl VirtualDisplay for OwnScreen {
 }
 
 impl OwnScreen {
-    fn make(&mut self, mode: Mode) -> Result<VirtualOutput> {
+    fn make(&mut self, mode: Mode, glass: Glass) -> Result<VirtualOutput> {
         let (width, height) = (mode.width, mode.height);
         self.slot = crate::identity::resolve_slot(
             self.client,
@@ -338,7 +330,7 @@ impl OwnScreen {
             product: PRODUCT,
             serial,
             hdr: self.hdr,
-            glass: self.glass,
+            glass,
         })?;
         let id = display.id();
         settle(SETTLE, "come online", || {
@@ -1093,13 +1085,16 @@ mod tests {
             topology: Some(Topology::Extend),
             ..OwnScreen::default()
         };
-        let mode = |w, h| Mode {
-            width: w,
-            height: h,
-            refresh_hz: 60,
-            refresh_mhz: 60_000,
+        let mode = |w, h| {
+            let mode = Mode {
+                width: w,
+                height: h,
+                refresh_hz: 60,
+                refresh_mhz: 60_000,
+            };
+            crate::Screen::without_client(crate::DisplayKind::Own(Compositor::MacOs), mode)
         };
-        let first = screen.create(mode(1280, 720)).expect("create");
+        let first = screen.create(&mode(1280, 720)).expect("create");
         let id = first.cg_display.expect("display id");
         assert_eq!(first.preferred_mode.map(|m| (m.0, m.1)), Some((1280, 720)));
         let ours = list_monitors()
@@ -1110,20 +1105,20 @@ mod tests {
             ours.expect("listed").managed,
             "the console hides it as one of ours"
         );
-        let again = screen.create(mode(1280, 720)).expect("same mode");
+        let again = screen.create(&mode(1280, 720)).expect("same mode");
         assert_eq!(
             again.cg_display,
             Some(id),
             "the same mode keeps the display"
         );
-        let bigger = screen.create(mode(1920, 1080)).expect("new mode");
+        let bigger = screen.create(&mode(1920, 1080)).expect("new mode");
         let id2 = bigger.cg_display.expect("display id");
         assert!(id2 != id && !listed(id), "a new mode replaces the display");
         assert_eq!(
             bigger.preferred_mode.map(|m| (m.0, m.1)),
             Some((1920, 1080))
         );
-        let smaller = screen.create(mode(1600, 900)).expect("smaller mode");
+        let smaller = screen.create(&mode(1600, 900)).expect("smaller mode");
         assert_eq!(
             smaller.cg_display,
             Some(id2),
@@ -1137,7 +1132,7 @@ mod tests {
             join: true,
             ..OwnScreen::default()
         };
-        let joined = joiner.create(mode(1280, 720)).expect("join");
+        let joined = joiner.create(&mode(1280, 720)).expect("join");
         assert_eq!(
             joined.cg_display,
             Some(id2),
@@ -1160,23 +1155,26 @@ mod tests {
         if !creates_displays() {
             return;
         }
-        let own = |picture| OwnScreen {
+        let own = || OwnScreen {
             topology: Some(Topology::Extend),
-            glass: Glass {
-                picture,
-                monitor: None,
-            },
             ..OwnScreen::default()
         };
-        // `screen`'s output at `width`x`height`, its pixels to a point and its points.
-        let head = |screen: &mut OwnScreen, width, height| {
+        // `screen`'s output at `width`x`height` for a picture `picture` millimetres large, its
+        // pixels to a point and its points.
+        let head = |screen: &mut OwnScreen, picture, width, height| {
             let mode = Mode {
                 width,
                 height,
                 refresh_hz: 60,
                 refresh_mhz: 60_000,
             };
-            let out = screen.create(mode).expect("create");
+            let glass = Glass {
+                picture: Some(picture),
+                monitor: None,
+            };
+            let kind = crate::DisplayKind::Own(Compositor::MacOs);
+            let asked = crate::Screen::resolve(kind, mode, None, glass);
+            let out = screen.create(&asked).expect("create");
             let id = out.cg_display.expect("display id");
             assert_eq!(
                 out.preferred_mode.map(|m| (m.0, m.1)),
@@ -1186,24 +1184,22 @@ mod tests {
             let points = (points.width as u32, points.height as u32);
             (out, read(id, 0).scale, points)
         };
-        let mut tablet = own(Some((262, 197)));
-        let (first, scale, points) = head(&mut tablet, 2732, 2048);
+        let mut tablet = own();
+        let (first, scale, points) = head(&mut tablet, (262, 197), 2732, 2048);
         assert_eq!((scale, points), (2.0, (1366, 1024)));
-        let (smaller, scale, points) = head(&mut tablet, 2048, 1536);
+        let (smaller, scale, points) = head(&mut tablet, (262, 197), 2048, 1536);
         assert_eq!(smaller.cg_display, first.cg_display, "changed in place");
         assert_eq!((scale, points), (2.0, (1024, 768)));
         // A window of 1600x1200 on that glass is as dense as the glass: at the first size the
         // same pixels read 1.
-        tablet.set_display_mm(Some((153, 115)));
-        let (window, scale, points) = head(&mut tablet, 1600, 1200);
+        let (window, scale, points) = head(&mut tablet, (153, 115), 1600, 1200);
         assert_eq!(window.cg_display, first.cg_display, "changed in place");
         assert_eq!((scale, points), (2.0, (800, 600)));
-        tablet.set_display_mm(Some((262, 197)));
-        let (coarse, scale, points) = head(&mut tablet, 1366, 1024);
+        let (coarse, scale, points) = head(&mut tablet, (262, 197), 1366, 1024);
         assert_eq!(coarse.cg_display, first.cg_display, "changed in place");
         assert_eq!((scale, points), (1.0, (1366, 1024)));
         drop((first, smaller, window, coarse));
-        let (_desk, scale, points) = head(&mut own(Some((598, 336))), 1920, 1080);
+        let (_desk, scale, points) = head(&mut own(), (598, 336), 1920, 1080);
         assert_eq!((scale, points), (1.0, (1920, 1080)));
     }
 }

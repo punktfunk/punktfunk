@@ -45,15 +45,8 @@ const MAC_SIZED_ABOVE_INCHES: f64 = 6.5;
 #[cfg(any(target_os = "macos", test))]
 const MM_SLACK: f64 = 0.02;
 
-/// What a client says of the glass a picture is on, in millimetres, width then height.
 #[cfg(any(target_os = "macos", test))]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Glass {
-    /// The size the picture has on the glass. `None` is unknown.
-    pub(crate) picture: Option<(u16, u16)>,
-    /// The size of the whole monitor the picture is on. `None` takes the picture for it.
-    pub(crate) monitor: Option<(u16, u16)>,
-}
+pub(crate) use crate::Glass;
 
 /// The monitor a picture is part of, as macOS would meet it: the pixels it holds at the
 /// picture's density, long side first, and that side's inches. A picture with no size is a

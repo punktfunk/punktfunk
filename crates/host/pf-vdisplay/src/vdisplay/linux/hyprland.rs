@@ -108,8 +108,6 @@ pub struct HyprlandDisplay {
     hdr: bool,
     /// The client panel's volume, the HDR head's mastering target when known.
     client_hdr: Option<pf_frame::HdrMeta>,
-    /// The size the picture has on the client's glass ([`VirtualDisplay::set_display_mm`]).
-    display_mm: Option<(u16, u16)>,
 }
 
 /// One streamed head's monitor rule, which a config reload and a move re-issue.
@@ -212,7 +210,6 @@ impl HyprlandDisplay {
             join_live: false,
             hdr: false,
             client_hdr: None,
-            display_mm: None,
         })
     }
 
@@ -404,10 +401,6 @@ impl VirtualDisplay for HyprlandDisplay {
         clean_scale(crate::panel_scale::for_panel((width, height), mm), mode)
     }
 
-    fn set_display_mm(&mut self, mm: Option<(u16, u16)>) {
-        self.display_mm = mm;
-    }
-
     fn set_client_hdr(&mut self, hdr: Option<pf_frame::HdrMeta>) {
         self.client_hdr = hdr;
     }
@@ -504,7 +497,8 @@ impl VirtualDisplay for HyprlandDisplay {
         Ok(Some(self.recast(name)))
     }
 
-    fn create(&mut self, mode: Mode) -> Result<VirtualOutput> {
+    fn create(&mut self, screen: &crate::Screen) -> Result<VirtualOutput> {
+        let mode = screen.mode();
         preflight_once();
         self.last_slot = crate::identity::resolve_slot(
             self.client_fp,
@@ -535,7 +529,7 @@ impl VirtualDisplay for HyprlandDisplay {
 
         // Client mode is also the frame clock: a headless output is timer-paced from it.
         let scale = clean_scale(
-            crate::panel_scale::for_panel((mode.width, mode.height), self.display_mm),
+            crate::panel_scale::for_panel((mode.width, mode.height), screen.glass().picture),
             mode,
         );
         let hdr = self.hdr.then(|| HdrRule::new(self.client_hdr));
@@ -2858,7 +2852,8 @@ esac
                 std::fs::write(home.join("remove-answer"), answer).unwrap();
                 let _ = std::fs::remove_file(home.join("hyprctl.log"));
                 let mut vd = HyprlandDisplay::new().unwrap();
-                let err = vd.create(MODE).err().expect("the dispatch is refused");
+                let screen = crate::Screen::without_client(vd.kind(), MODE);
+                let err = vd.create(&screen).err().expect("the dispatch is refused");
                 let err = format!("{err:#}");
                 assert!(
                     err.starts_with("hyprctl output create headless PF-"),

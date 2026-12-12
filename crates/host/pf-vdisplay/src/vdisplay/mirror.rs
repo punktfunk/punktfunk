@@ -6,14 +6,14 @@
 //! no topology, no reuse — the registry must not disable, re-position, or restore
 //! a monitor the user is sitting in front of.
 //!
-//! `create()` ignores the requested [`Mode`]. A panel runs at the mode the user
-//! set; the client scales. Which head a session mirrors is the device's screen
+//! `create()` ignores the [`Screen`](crate::Screen) it is handed. A panel runs at the mode
+//! the user set; the client scales. Which head a session mirrors is the device's screen
 //! (`policy::DisplayTarget`); [`streamed`] lists the heads live mirrors hold, so a
 //! second device is not handed a head another one streams.
 
 use super::backend::{DisplayOwnership, VirtualDisplay, VirtualOutput};
 use super::monitors;
-use crate::{Compositor, Mode};
+use crate::Compositor;
 use anyhow::{bail, Context, Result};
 
 /// An existing-head recording: PipeWire node plus optional remote fd.
@@ -129,7 +129,7 @@ impl VirtualDisplay for MirrorDisplay {
         DisplayOwnership::External
     }
 
-    fn create(&mut self, _mode: Mode) -> Result<VirtualOutput> {
+    fn create(&mut self, _screen: &crate::Screen) -> Result<VirtualOutput> {
         #[cfg(target_os = "windows")]
         return self.create_windows();
         #[cfg(target_os = "macos")]

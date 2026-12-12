@@ -313,7 +313,8 @@ impl VirtualDisplay for UmbrielDisplay {
         Ok(None)
     }
 
-    fn create(&mut self, mode: Mode) -> Result<VirtualOutput> {
+    fn create(&mut self, screen: &crate::Screen) -> Result<VirtualOutput> {
+        let mode = screen.mode();
         probe()?;
         reclaim_leftovers_once();
         self.last_slot = crate::identity::resolve_slot(

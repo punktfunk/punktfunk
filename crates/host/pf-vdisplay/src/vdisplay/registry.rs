@@ -70,6 +70,9 @@ pub fn topology_str() -> String {
 /// returned [`VirtualOutput`](super::VirtualOutput) holds the session capture
 /// and a registry lease; the registry retains the compositor output.
 ///
+/// The [`Screen`](super::Screen) the backend is handed is built here: `mode`, made for `who`
+/// (a device, or a further screen's own identity; `None` for nobody's), on `glass`.
+///
 /// Windows calls `vd.create` through [`manager`](super::manager). Linux uses
 /// the pool below and splits Hyprland's ScreenCast from its named output.
 ///
@@ -86,12 +89,15 @@ pub fn topology_str() -> String {
 pub fn acquire(
     vd: &mut Box<dyn super::VirtualDisplay>,
     mode: super::Mode,
+    who: Option<[u8; 32]>,
+    glass: super::Glass,
     quit: std::sync::Arc<std::sync::atomic::AtomicBool>,
     supersedes: Option<u64>,
 ) -> Result<super::VirtualOutput> {
+    let screen = super::Screen::resolve(vd.kind(), mode, who, glass);
     #[cfg(target_os = "linux")]
     {
-        linux::acquire(vd, mode, quit, supersedes, false)
+        linux::acquire(vd, &screen, quit, supersedes, false)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -100,7 +106,7 @@ pub fn acquire(
         // Supersede is Linux-pool-only; the manager resizes in place.
         let _ = supersedes;
         vd.set_quit_flag(quit);
-        vd.create(mode)
+        vd.create(&screen)
     }
 }
 
@@ -1814,7 +1820,9 @@ mod linux {
         let Some(mode) = park_mode_for(&held, shape, mode, resizable) else {
             return Ok(None);
         };
-        let out = acquire(vd, mode, Arc::new(AtomicBool::new(false)), None, true)?;
+        // A pre-warm is nobody's screen yet, and no client has said what glass it is on.
+        let screen = crate::Screen::resolve(vd.kind(), mode, None, crate::Glass::default());
+        let out = acquire(vd, &screen, Arc::new(AtomicBool::new(false)), None, true)?;
         // Dropping the output releases the lease, which parks the entry; the compositor
         // keepalive stays in the pool.
         drop(out);
@@ -2016,11 +2024,12 @@ mod linux {
     /// behind it, so the lease drop keeps it instead of applying the keep-alive policy.
     pub(super) fn acquire(
         vd: &mut Box<dyn VirtualDisplay>,
-        mode: Mode,
+        screen: &crate::Screen,
         quit: Arc<AtomicBool>,
         supersedes: Option<u64>,
         park: bool,
     ) -> Result<VirtualOutput> {
+        let mode = screen.mode();
         ensure_timer();
         let backend = vd.name();
         // Reuse keys: isolation must match; epoch is current. The launch command is deliberately
@@ -2041,7 +2050,7 @@ mod linux {
         // Held across the reuse probe and the create below: a second create on this seat is a
         // second compositor under one Steam home, and a waiter must see what the first publishes.
         let _seat = create_slot(backend, &isolation);
-        if let Some(out) = try_reuse(vd, mode, &isolation, cur_epoch, park, &quit) {
+        if let Some(out) = try_reuse(vd, screen, &isolation, cur_epoch, park, &quit) {
             return Ok(out);
         }
 
@@ -2086,7 +2095,7 @@ mod linux {
         // receive a complete output.
         vd.set_session_cast_handoff(true);
         let making = arrange::Making::new(backend);
-        let real = vd.create(mode);
+        let real = vd.create(screen);
         vd.set_session_cast_handoff(false);
         let real = real?;
 
@@ -2120,7 +2129,7 @@ mod linux {
     /// or remove just misses.
     fn try_reuse(
         vd: &mut Box<dyn VirtualDisplay>,
-        mode: Mode,
+        screen: &crate::Screen,
         isolation: &Option<String>,
         cur_epoch: u64,
         park: bool,
@@ -2131,6 +2140,7 @@ mod linux {
         if !vd.ownership().pooled() {
             return None;
         }
+        let mode = screen.mode();
         let backend = vd.name();
         let r = reg();
         // A backend that can move a kept display to another mode is offered one whose only
@@ -2190,11 +2200,11 @@ mod linux {
         // only hears that another session takes it.
         let resized = if cand_mode == mode {
             if alive {
-                vd.rejoin_kept(cand_seat.as_deref());
+                vd.rejoin_kept(cand_seat.as_deref(), screen);
             }
             true
         } else {
-            alive && vd.resize_kept(cand_seat.as_deref(), mode)
+            alive && vd.resize_kept(cand_seat.as_deref(), screen)
         };
         if alive && !resized {
             tracing::info!(
@@ -2935,7 +2945,15 @@ mod tests {
         };
         let fake = FakeDisplay::new("pf-vdisplay");
         let quit = Arc::new(AtomicBool::new(false));
-        let out = super::acquire(&mut fake.boxed(), mode, quit, Some(7)).expect("create");
+        let out = super::acquire(
+            &mut fake.boxed(),
+            mode,
+            None,
+            crate::Glass::default(),
+            quit,
+            Some(7),
+        )
+        .expect("create");
         assert_eq!(out.node_id, 1);
         assert_eq!(fake.take_calls(), [Call::SetQuitFlag, Call::Create(mode)]);
     }
@@ -2957,9 +2975,25 @@ mod tests {
                 refresh_hz: 60,
                 refresh_mhz: 0,
             };
-            super::acquire(&mut fake.boxed(), mode, quit(), None).expect("create");
+            super::acquire(
+                &mut fake.boxed(),
+                mode,
+                None,
+                crate::Glass::default(),
+                quit(),
+                None,
+            )
+            .expect("create");
             fake.script(|s| s.ownership = crate::DisplayOwnership::External);
-            super::acquire(&mut fake.boxed(), mode, quit(), None).expect("join");
+            super::acquire(
+                &mut fake.boxed(),
+                mode,
+                None,
+                crate::Glass::default(),
+                quit(),
+                None,
+            )
+            .expect("join");
             let notes: Vec<_> = (fake.take_calls().into_iter())
                 .filter(|c| matches!(c, Call::Note(_)))
                 .collect();

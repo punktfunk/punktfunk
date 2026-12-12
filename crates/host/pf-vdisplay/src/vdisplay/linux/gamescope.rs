@@ -78,9 +78,6 @@ pub struct GamescopeDisplay {
     cmd: Option<String>,
     /// Set before `create`. Gamescope cannot enable HDR live, so this is part of the reuse key.
     hdr: bool,
-    /// The size the picture has on the client's glass ([`VirtualDisplay::set_display_mm`]).
-    /// Not a reuse key: a running gamescope takes another size.
-    display_mm: Option<(u16, u16)>,
     /// `None` falls through to bare spawn. Must not be read from the process env.
     route: Option<crate::GamescopeRoute>,
     /// Bare-spawn only (`design/gamescope-multiuser.md`). Managed/attach stay shared-plane.
@@ -183,10 +180,6 @@ impl VirtualDisplay for GamescopeDisplay {
         self.hdr = on;
     }
 
-    fn set_display_mm(&mut self, mm: Option<(u16, u16)>) {
-        self.display_mm = mm;
-    }
-
     fn hdr(&self) -> bool {
         // Reuse key: a kept SDR spawn has no HDR flags; handing it to HDR would negotiate PQ over SDR.
         self.hdr
@@ -248,19 +241,20 @@ impl VirtualDisplay for GamescopeDisplay {
         self.ownership() == DisplayOwnership::Spawned && gamescope_can_resize_output()
     }
 
-    fn resize_kept(&mut self, seat: Option<&str>, mode: Mode) -> bool {
+    /// The glass is not a reuse key: a running gamescope takes another size.
+    fn resize_kept(&mut self, seat: Option<&str>, screen: &crate::Screen) -> bool {
         if !self.can_resize_kept() {
             return false;
         }
         stop_unwatched_session();
         // The size first, so Steam fits its interface to the new mode on the new screen.
-        set_output_size(seat, self.display_mm);
-        resize_kept_output(seat, mode)
+        set_output_size(seat, screen.glass().picture);
+        resize_kept_output(seat, screen.mode())
     }
 
-    fn rejoin_kept(&mut self, seat: Option<&str>) {
+    fn rejoin_kept(&mut self, seat: Option<&str>, screen: &crate::Screen) {
         stop_unwatched_session();
-        set_output_size(seat, self.display_mm);
+        set_output_size(seat, screen.glass().picture);
     }
 
     fn set_join_live(&mut self, on: bool) {
@@ -287,7 +281,8 @@ impl VirtualDisplay for GamescopeDisplay {
         Ok(Some(crate::backend::SessionCast::Live(cast)))
     }
 
-    fn create(&mut self, mode: Mode) -> Result<VirtualOutput> {
+    fn create(&mut self, screen: &crate::Screen) -> Result<VirtualOutput> {
+        let (mode, mm) = (screen.mode(), screen.glass().picture);
         // Sampled once so managed hold, exclusive session-free, and spawn darken cannot disagree.
         let exclusive = crate::create_topology(self.topology, self.client_fp)
             == crate::policy::Topology::Exclusive;
@@ -303,11 +298,11 @@ impl VirtualDisplay for GamescopeDisplay {
                          and relaunching it would end the owner's stream"
                     );
                 }
-                let out = create_managed_session(&client, mode, self.hdr, self.display_mm)?;
+                let out = create_managed_session(&client, mode, self.hdr, mm)?;
                 // A joiner looks at a session sized for its owner's screen.
                 if !self.join_live {
                     takeover().owner = self.client_fp;
-                    tell_box_session_size(self.display_mm);
+                    tell_box_session_size(mm);
                 }
                 // Idling autologin leaves the CRTC configured. The hold cannot ride
                 // `pending_restore`: this route is `SessionManaged`, so the registry never picks
@@ -316,24 +311,30 @@ impl VirtualDisplay for GamescopeDisplay {
                 Ok(out)
             }
             Some(crate::GamescopeRoute::Attach { node }) => {
-                let out = create_attach(&node, mode, self.hdr, self.display_mm)?;
+                let out = create_attach(&node, mode, self.hdr, mm)?;
                 // A node the operator named is not ours to describe.
                 if !self.join_live && attaches_box_session(&node) {
-                    tell_box_session_size(self.display_mm);
+                    tell_box_session_size(mm);
                 }
                 Ok(out)
             }
             // No resolver on this path: bare spawn, the ladder default.
-            Some(crate::GamescopeRoute::Spawn) | None => self.create_spawn(mode, exclusive),
+            Some(crate::GamescopeRoute::Spawn) | None => self.create_spawn(mode, mm, exclusive),
         })
     }
 }
 
 impl GamescopeDisplay {
-    /// Bare headless gamescope at `mode`, running [`VirtualDisplay::set_launch_command`]. The
-    /// output owns the process. `exclusive` is the topology `create` sampled. Our held managed
-    /// session stops first ([`stop_unwatched_session`]), which also frees Steam's one instance.
-    fn create_spawn(&mut self, mode: Mode, exclusive: bool) -> Result<VirtualOutput> {
+    /// Bare headless gamescope at `mode`, running [`VirtualDisplay::set_launch_command`], told
+    /// the picture is `mm` large on the client's glass. The output owns the process.
+    /// `exclusive` is the topology `create` sampled. Our held managed session stops first
+    /// ([`stop_unwatched_session`]), which also frees Steam's one instance.
+    fn create_spawn(
+        &mut self,
+        mode: Mode,
+        mm: Option<(u16, u16)>,
+        exclusive: bool,
+    ) -> Result<VirtualOutput> {
         // Diagnostic only: warns on known-deadlock-prone versions.
         check_gamescope_version();
         stop_unwatched_session();
@@ -363,19 +364,12 @@ impl GamescopeDisplay {
         }
         let inst = SPAWN_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let log = spawn_log_path(inst);
-        let child = spawn(
-            mode,
-            app,
-            inst,
-            self.hdr,
-            self.display_mm,
-            self.isolation.as_ref(),
-        )
-        .inspect_err(|_| {
-            if freed_desktop_steam {
-                give_desktop_steam_back();
-            }
-        })?;
+        let child =
+            spawn(mode, app, inst, self.hdr, mm, self.isolation.as_ref()).inspect_err(|_| {
+                if freed_desktop_steam {
+                    give_desktop_steam_back();
+                }
+            })?;
         let mut proc = GamescopeProc {
             child,
             freed_desktop_steam,

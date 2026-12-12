@@ -1025,8 +1025,6 @@ pub struct PfVdisplayDisplay {
     /// Client HDR volume (`None` = unknown/SDR → driver EDID defaults). Advertised in the
     /// created monitor's EDID so host apps tone-map to the client's panel.
     client_hdr: Option<pf_frame::HdrMeta>,
-    /// The picture's size on the client's glass: the created monitor's EDID declares it.
-    display_mm: Option<(u16, u16)>,
     /// The session's HDR verdict. Not a reuse key: the capture sets a console display's depth.
     hdr: bool,
     /// Declare an IddCx hardware cursor on the ADD.
@@ -1045,7 +1043,6 @@ impl PfVdisplayDisplay {
             client_fp: None,
             topology: None,
             client_hdr: None,
-            display_mm: None,
             hdr: false,
             hw_cursor: false,
             quit: None,
@@ -1069,10 +1066,6 @@ impl VirtualDisplay for PfVdisplayDisplay {
 
     fn set_client_hdr(&mut self, hdr: Option<pf_frame::HdrMeta>) {
         self.client_hdr = hdr;
-    }
-
-    fn set_display_mm(&mut self, mm: Option<(u16, u16)>) {
-        self.display_mm = mm;
     }
 
     fn set_hdr(&mut self, on: bool) {
@@ -1100,8 +1093,10 @@ impl VirtualDisplay for PfVdisplayDisplay {
     }
 
     /// A joiner gets a reference on the display it was admitted to, and no display of its own.
-    /// With nothing left to join it creates, as every other backend does.
-    fn create(&mut self, mode: Mode) -> Result<VirtualOutput> {
+    /// With nothing left to join it creates, as every other backend does. The created
+    /// monitor's EDID declares the size `screen`'s picture has on the client's glass.
+    fn create(&mut self, screen: &crate::Screen) -> Result<VirtualOutput> {
+        let mode = screen.mode();
         if self.join_live {
             if let Some(shared) = super::manager::vdm().join(mode, self.client_fp) {
                 return Ok(shared);
@@ -1112,7 +1107,7 @@ impl VirtualDisplay for PfVdisplayDisplay {
             self.client_fp,
             self.topology,
             self.client_hdr,
-            self.display_mm,
+            screen.glass().picture,
             self.hdr,
             self.hw_cursor,
             self.quit.clone(),
@@ -1366,6 +1361,11 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
+    /// The screen `vd`'s client asks for at `mode`, with no glass.
+    fn screen_of(vd: &PfVdisplayDisplay, mode: Mode) -> crate::Screen {
+        crate::Screen::resolve(vd.kind(), mode, vd.client_fp, crate::Glass::default())
+    }
+
     /// Without a pinned devnode the console host matches by name, and the seat install
     /// carries the same name: the remoting enumerator's nodes are a seat's, never cycled here.
     #[test]
@@ -1603,12 +1603,15 @@ mod tests {
         let _policy = ExclusiveTopology::force();
         let mut vd = PfVdisplayDisplay::new().expect("open pf-vdisplay");
         let vout = vd
-            .create(Mode {
-                width: 1920,
-                height: 1080,
-                refresh_hz: 60,
-                refresh_mhz: 0,
-            })
+            .create(&screen_of(
+                &vd,
+                Mode {
+                    width: 1920,
+                    height: 1080,
+                    refresh_hz: 60,
+                    refresh_mhz: 0,
+                },
+            ))
             .expect("create virtual display");
         assert_eq!(vout.preferred_mode, Some((1920, 1080, 60)));
         thread::sleep(Duration::from_secs(3));
@@ -1665,12 +1668,15 @@ mod tests {
         let _policy = ExclusiveTopology::force();
         let mut vd = PfVdisplayDisplay::new().expect("open pf-vdisplay");
         let vout = vd
-            .create(Mode {
-                width: 1920,
-                height: 1080,
-                refresh_hz: 60,
-                refresh_mhz: 0,
-            })
+            .create(&screen_of(
+                &vd,
+                Mode {
+                    width: 1920,
+                    height: 1080,
+                    refresh_hz: 60,
+                    refresh_mhz: 0,
+                },
+            ))
             .expect("create virtual display");
         let wc = vout.win_capture.as_ref().expect("no capture target");
         let target_id = wc.target_id;
@@ -1869,12 +1875,15 @@ mod tests {
         let mut vd1 = PfVdisplayDisplay::new().expect("open pf-vdisplay (member 1)");
         vd1.set_client_identity(Some([0xA1; 32]));
         let out1 = vd1
-            .create(Mode {
-                width: 1920,
-                height: 1080,
-                refresh_hz: 60,
-                refresh_mhz: 0,
-            })
+            .create(&screen_of(
+                &vd1,
+                Mode {
+                    width: 1920,
+                    height: 1080,
+                    refresh_hz: 60,
+                    refresh_mhz: 0,
+                },
+            ))
             .expect("create member 1");
         thread::sleep(Duration::from_secs(2));
         // Member 1's isolate was injected to fail. If the panel is already dark here, IddCx
@@ -1890,12 +1899,15 @@ mod tests {
         let mut vd2 = PfVdisplayDisplay::new().expect("open pf-vdisplay (member 2)");
         vd2.set_client_identity(Some([0xB2; 32]));
         let out2 = vd2
-            .create(Mode {
-                width: 1280,
-                height: 720,
-                refresh_hz: 60,
-                refresh_mhz: 0,
-            })
+            .create(&screen_of(
+                &vd2,
+                Mode {
+                    width: 1280,
+                    height: 720,
+                    refresh_hz: 60,
+                    refresh_mhz: 0,
+                },
+            ))
             .expect("create member 2");
         thread::sleep(Duration::from_secs(2));
         let during = active_physicals();
@@ -2043,12 +2055,15 @@ mod tests {
         );
         let mut vd = PfVdisplayDisplay::new().expect("open pf-vdisplay");
         let vout = vd
-            .create(Mode {
-                width: 1920,
-                height: 1080,
-                refresh_hz: 60,
-                refresh_mhz: 0,
-            })
+            .create(&screen_of(
+                &vd,
+                Mode {
+                    width: 1920,
+                    height: 1080,
+                    refresh_hz: 60,
+                    refresh_mhz: 0,
+                },
+            ))
             .expect("create virtual display");
         thread::sleep(Duration::from_secs(2));
         let with_virtual = active_targets();
@@ -2089,12 +2104,15 @@ mod tests {
         println!("spike: CCD active paths visible before create: {active0:?}");
         let mut vd = PfVdisplayDisplay::new().expect("open pf-vdisplay");
         let first = vd
-            .create(Mode {
-                width: 1920,
-                height: 1080,
-                refresh_hz: 60,
-                refresh_mhz: 0,
-            })
+            .create(&screen_of(
+                &vd,
+                Mode {
+                    width: 1920,
+                    height: 1080,
+                    refresh_hz: 60,
+                    refresh_mhz: 0,
+                },
+            ))
             .expect("create virtual display");
         let t1 = first
             .win_capture
@@ -2105,12 +2123,15 @@ mod tests {
                                                // A window-drag-shaped mode the ADD never advertised.
         let t0 = std::time::Instant::now();
         let second = vd
-            .create(Mode {
-                width: 2356,
-                height: 1332,
-                refresh_hz: 60,
-                refresh_mhz: 0,
-            })
+            .create(&screen_of(
+                &vd,
+                Mode {
+                    width: 2356,
+                    height: 1332,
+                    refresh_hz: 60,
+                    refresh_mhz: 0,
+                },
+            ))
             .expect("in-place resize acquire");
         let resize_ms = t0.elapsed().as_millis();
         let wc2 = second.win_capture.as_ref().expect("no capture target");
