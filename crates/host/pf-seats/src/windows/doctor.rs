@@ -471,7 +471,7 @@ fn steam_client_row(seat: &Seat, box_steam: bool, seat_steam: bool) -> Diagnosti
         (false, _) => (
             DiagnosticLevel::Info,
             "seatcheck_steam_client_none",
-            "No Steam: the PC has none to copy.",
+            "This seat has no Steam because the host has none it can copy.",
         ),
         (true, true) => (
             DiagnosticLevel::Info,
@@ -1383,7 +1383,10 @@ mod tests {
             };
             seat_pick(&seat(12), &facts, "steam_client").unwrap()
         };
-        let none = (Info, "No Steam: the PC has none to copy.".to_string());
+        let none = (
+            Info,
+            "This seat has no Steam because the host has none it can copy.".to_string(),
+        );
         assert_eq!(row(false, false), none);
         assert_eq!(row(false, true), none);
         assert_eq!(

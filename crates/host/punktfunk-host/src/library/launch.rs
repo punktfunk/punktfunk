@@ -132,13 +132,13 @@ pub fn launch_refusal(view: &View, id: &str) -> (&'static str, &'static str) {
     if elsewhere && !held_back(view, id) {
         (
             "launch_title_not_on_desktop",
-            "Couldn't start that title — this desktop doesn't have its emulator, launcher or game \
-             files.",
+            "Couldn't start that game — this desktop doesn't have its emulator, launcher or game \
+             files",
         )
     } else {
         (
             "launch_title_not_in_library",
-            "Couldn't start that title — this host doesn't have it in its library any more",
+            "Couldn't start that game — it isn't in this host's library anymore",
         )
     }
 }
