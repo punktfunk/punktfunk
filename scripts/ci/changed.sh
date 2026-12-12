@@ -46,6 +46,7 @@ classify() {
                 scripts/ci/check-unsafe-hygiene.sh|scripts/ci/check-android-jni-names.sh|\
                 clients/android/kit/src/main/kotlin/io/unom/punktfunk/kit/NativeBridge.kt|\
                 scripts/unsafe-census.py|scripts/ci/unsafe-census-baseline.json|\
+                scripts/ci/compositor-census.py|scripts/ci/compositor-census-baseline.json|\
                 packaging/windows/drivers/*.rs|packaging/windows/drivers/*/*.inx|\
                 clients/windows/*.rs|packaging/windows/pf-vkhdr-layer/*.rs|\
                 scripts/ci/check-workflow-paths.py|scripts/ci/cargo_graph.py|\
@@ -169,6 +170,8 @@ self_test() {
     check driver-script 'packaging/windows/drivers/deploy-dev.ps1' \
         'rust=false rust_arm64=false web=false docs_site=false sdk_plugin_kit=false decky_typecheck=false'
     check unsafe-census 'scripts/ci/unsafe-census-baseline.json' \
+        'rust=true rust_arm64=false web=false docs_site=false sdk_plugin_kit=false decky_typecheck=false'
+    check compositor-census 'scripts/ci/compositor-census-baseline.json' \
         'rust=true rust_arm64=false web=false docs_site=false sdk_plugin_kit=false decky_typecheck=false'
     check workflow-paths 'scripts/ci/cargo_graph.py' \
         'rust=true rust_arm64=false web=false docs_site=false sdk_plugin_kit=false decky_typecheck=false'
