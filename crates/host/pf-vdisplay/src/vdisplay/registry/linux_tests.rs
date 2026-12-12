@@ -1442,6 +1442,73 @@ fn serve_screen(fake: &FakeDisplay, k: u8, shared: bool) {
     });
 }
 
+/// A compositor whose row does not place keeps its own layout. Its display opens as it would
+/// without the console's pin, and the log says once that the pin did not apply.
+#[test]
+fn a_saved_layout_a_compositor_will_not_place_is_said_once() {
+    let name = "a_saved_layout_a_compositor_will_not_place_is_said_once";
+    in_child(name, &[], || {
+        std::fs::write(
+            pf_paths::config_dir().join("display-settings.json"),
+            br#"{"layout":{"mode":"manual","positions":{"1":{"x":1920,"y":0}}}}"#,
+        )
+        .unwrap();
+        let fake = FakeDisplay::new("mango");
+        fake.script(|s| s.identity_slot = Some(1));
+        let (first, said) = crate::fake::logged(|| acquire(&fake, MODE, false));
+        assert_eq!(
+            said.matches("display layout not applied").count(),
+            1,
+            "{said}"
+        );
+        assert!(said.contains("INFO"), "{said}");
+        assert!(said.contains(r#"backend="mango""#), "{said}");
+        assert!(said.contains(r#"asked="a saved layout""#), "{said}");
+        assert!(said.contains("places its own outputs"), "{said}");
+        assert_eq!(fake.take_calls(), created(true, MODE));
+        assert_eq!(modes(), [MODE]);
+
+        fake.script(|s| s.identity_slot = Some(2));
+        let (_second, said) = crate::fake::logged(|| acquire(&fake, MODE, false));
+        assert!(said.is_empty(), "once per backend: {said}");
+        drop(first);
+    });
+}
+
+/// With no pin and one screen, a compositor that does not place has nothing to say. A client's
+/// second screen is the arrangement it would have been asked for.
+#[test]
+fn a_client_arrangement_a_compositor_will_not_place_is_said_once() {
+    let name = "a_client_arrangement_a_compositor_will_not_place_is_said_once";
+    in_child(name, &[], || {
+        note_two(0, 1080);
+        let fake = FakeDisplay::new("mango");
+        serve_screen(&fake, 0, true);
+        let (_first, said) = crate::fake::logged(|| acquire(&fake, MODE, false));
+        assert!(said.is_empty(), "one display, nothing to arrange: {said}");
+
+        serve_screen(&fake, 1, true);
+        let (_second, said) = crate::fake::logged(|| acquire(&fake, MODE, false));
+        assert_eq!(
+            said.matches("display layout not applied").count(),
+            1,
+            "{said}"
+        );
+        assert!(
+            said.contains(r#"asked="a client's screen arrangement""#),
+            "{said}"
+        );
+        assert!(!fake
+            .calls()
+            .iter()
+            .any(|c| matches!(c, Call::PlaceHeads(_))));
+        assert_eq!(modes(), [MODE, MODE]);
+
+        let (_third, said) = crate::fake::logged(|| acquire(&fake, MODE, false));
+        assert!(said.is_empty(), "once per backend: {said}");
+    });
+}
+
 /// Under a shared identity no display has a slot: the client's screens are still told apart
 /// and arranged.
 #[test]

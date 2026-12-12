@@ -144,6 +144,7 @@ fn run(
     how: How,
 ) {
     if vd.placing() == Placing::Compositor {
+        say_unplaced(vd, group);
         return;
     }
     let made = made.map(|generation| Made {
@@ -161,6 +162,46 @@ fn run(
         group: group.to_string(),
         made: unread.or(carried),
     });
+}
+
+/// A compositor whose row does not place lays out its outputs itself. The log says so once per
+/// backend when `group` holds a console layout pin or two screens of one client, which a
+/// placing compositor would have honoured.
+fn say_unplaced(vd: &dyn VirtualDisplay, group: &str) {
+    let layout = policy::prefs()
+        .configured_effective()
+        .map(|e| e.layout)
+        .unwrap_or_default();
+    let asked = {
+        let es = super::reg().entries.lock().unwrap();
+        let members: Vec<&Entry> = es.iter().filter(|e| in_group(e, group, None)).collect();
+        let pinned = members.iter().any(|e| {
+            let member = crate::layout::Member {
+                identity_slot: e.identity_slot,
+                width: 0,
+            };
+            crate::layout::pin(&member, &layout).is_some()
+        });
+        let arranged = members.len() > 1
+            && members.iter().any(|e| {
+                let device = crate::identity::screen_of(policy::fp_hex(e.client));
+                let asks = device.and_then(|(d, _)| crate::client_screens::noted(&d));
+                asks.is_some_and(|asks| asks.len() > 1)
+            });
+        match (pinned, arranged) {
+            (true, _) => "a saved layout",
+            (false, true) => "a client's screen arrangement",
+            (false, false) => return,
+        }
+    };
+    if crate::backend::first_time("layout", vd.kind()) {
+        tracing::info!(
+            backend = vd.name(),
+            asked,
+            cause = "the compositor places its own outputs",
+            "display layout not applied"
+        );
+    }
 }
 
 /// The display the pass queued over `group` takes as just made.
