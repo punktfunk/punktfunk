@@ -696,6 +696,18 @@ pub(super) fn reattach_pipeline(
     )
 }
 
+/// The producer a `kind` display is captured as. A mirrored KWin head is still KWin's stream:
+/// its id 0 hides the pointer. A mirrored gamescope head is captured as Other.
+#[cfg(target_os = "linux")]
+fn producer_of(kind: pf_vdisplay::DisplayKind) -> pf_capture::Producer {
+    match pf_capture::Producer::of(kind.compositor()) {
+        pf_capture::Producer::Gamescope if matches!(kind, pf_vdisplay::DisplayKind::Mirror(_)) => {
+            pf_capture::Producer::Other
+        }
+        producer => producer,
+    }
+}
+
 /// Capture + encoder on an acquired output. Consumes `vout`: the capturer owns its keepalive.
 fn attach_pipeline(
     vd: &mut Box<dyn crate::vdisplay::VirtualDisplay>,
@@ -744,17 +756,8 @@ fn attach_pipeline(
             "session rate with a fraction"
         );
     }
-    // A mirrored KWin head is still KWin's stream: its id 0 hides the pointer. A mirrored
-    // gamescope head is captured as Other.
     #[cfg(target_os = "linux")]
-    let producer = match pf_capture::Producer::of(vd.kind().compositor()) {
-        pf_capture::Producer::Gamescope
-            if matches!(vd.kind(), pf_vdisplay::DisplayKind::Mirror(_)) =>
-        {
-            pf_capture::Producer::Other
-        }
-        producer => producer,
-    };
+    let producer = producer_of(vd.kind());
     #[cfg(not(target_os = "linux"))]
     let _ = vd;
     let mut capturer = crate::capture::capture_virtual_output(
