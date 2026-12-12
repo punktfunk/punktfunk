@@ -278,22 +278,14 @@ impl VirtualDisplay for MutterDisplay {
             (mode.width, mode.height),
             crate::policy::Identity::Shared,
         );
-        // The scale someone gave this device's screen by hand in the desktop, else the one
-        // the operator set for the device, else the one that fits the client's glass. Mutter
-        // mints a fresh EDID serial every session, so its monitors.xml never brings one back.
-        let saved = crate::identity::scales()
-            .lock()
-            .unwrap()
-            .get(&scale_key)
-            .or_else(|| {
-                crate::policy::prefs()
-                    .get()
-                    .scale_for(crate::policy::fp_hex(self.client_fp).as_deref())
-            });
+        let saved = crate::identity::scales().lock().unwrap().get(&scale_key);
+        let operators = crate::policy::prefs()
+            .get()
+            .scale_for(crate::policy::fp_hex(self.client_fp).as_deref());
         let fits = crate::panel_scale::for_panel((mode.width, mode.height), self.display_mm);
-        let remembered_scale = saved.or(fits);
+        let remembered_scale = scale_to_set(saved, operators, fits);
         if let Some(scale) = remembered_scale {
-            let fitted = saved.is_none();
+            let fitted = saved.is_none() && operators.is_none();
             tracing::info!(scale, fitted, "mutter: starting the client's screen scaled");
         }
         let (setup_tx, setup_rx) = std::sync::mpsc::channel::<Result<Reported, String>>();
@@ -1604,6 +1596,14 @@ fn on_own_runtime<T: Send>(work: impl std::future::Future<Output = Result<T>> + 
         .join()
         .unwrap_or_else(|_| Err(anyhow!("DisplayConfig thread panicked")))
     })
+}
+
+/// The scale to start the client's screen at: the one someone gave this device's screen by
+/// hand in the desktop (`saved`), else the one the operator set for the device, else the one
+/// that fits the client's glass. `None` leaves Mutter its own. Mutter mints a fresh EDID serial
+/// every session, so its monitors.xml never brings one back.
+fn scale_to_set(saved: Option<f64>, operators: Option<f64>, fits: Option<f64>) -> Option<f64> {
+    saved.or(operators).or(fits)
 }
 
 /// Snap `want` to a scale that gives the mode an integral logical size.
