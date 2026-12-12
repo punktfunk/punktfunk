@@ -70,6 +70,10 @@ struct Facts {
     device_scale: bool,
     /// Who places a display it makes among the desktop's outputs.
     placing: Placing,
+    /// A second session can join a live display of it (`mode_conflict: join`). Linux backends
+    /// give the joiner a second capture ([`VirtualDisplay::join_cast`]); Windows and macOS share
+    /// the display inside their own `create`.
+    shares: bool,
 }
 
 enum Os {
@@ -267,6 +271,7 @@ impl Compositor {
                 device_scale: false,
                 // KWin brings an output back where it last had it among the same outputs.
                 placing: Placing::RegistryRestored,
+                shares: true,
             },
             Compositor::Gamescope => &Facts {
                 pref: CompositorPref::Gamescope,
@@ -298,6 +303,7 @@ impl Compositor {
                 device_scale: false,
                 // One output: nothing to place.
                 placing: Placing::Compositor,
+                shares: true,
             },
             Compositor::Mutter => &Facts {
                 pref: CompositorPref::Mutter,
@@ -325,6 +331,7 @@ impl Compositor {
                 launch_workspace: false,
                 device_scale: true,
                 placing: Placing::Registry,
+                shares: true,
             },
             Compositor::Wlroots => &Facts {
                 pref: CompositorPref::Wlroots,
@@ -350,6 +357,7 @@ impl Compositor {
                 launch_workspace: true,
                 device_scale: false,
                 placing: Placing::Registry,
+                shares: true,
             },
             Compositor::Hyprland => &Facts {
                 pref: CompositorPref::Hyprland,
@@ -379,6 +387,7 @@ impl Compositor {
                 launch_workspace: true,
                 device_scale: false,
                 placing: Placing::Registry,
+                shares: true,
             },
             Compositor::Niri => &Facts {
                 pref: CompositorPref::Niri,
@@ -404,6 +413,7 @@ impl Compositor {
                 launch_workspace: true,
                 device_scale: true,
                 placing: Placing::Registry,
+                shares: true,
             },
             Compositor::Umbriel => &Facts {
                 pref: CompositorPref::Umbriel,
@@ -429,6 +439,8 @@ impl Compositor {
                 launch_workspace: true,
                 device_scale: false,
                 placing: Placing::Registry,
+                // Captured directly: there is no node to give a second session.
+                shares: false,
             },
             Compositor::Mango => &Facts {
                 pref: CompositorPref::Mango,
@@ -455,6 +467,8 @@ impl Compositor {
                 device_scale: false,
                 // mango places its outputs itself and ignores a place that does not change.
                 placing: Placing::Compositor,
+                // Captured directly: there is no node to give a second session.
+                shares: false,
             },
             Compositor::Windows => &Facts {
                 pref: CompositorPref::Windows,
@@ -485,6 +499,8 @@ impl Compositor {
                 device_scale: false,
                 // Its manager lays out the group.
                 placing: Placing::Compositor,
+                // A joiner takes a hold on the display inside `create`.
+                shares: true,
             },
             #[cfg(target_os = "macos")]
             Compositor::MacOs => &Facts {
@@ -512,6 +528,8 @@ impl Compositor {
                 device_scale: false,
                 // macOS picks the place.
                 placing: Placing::Compositor,
+                // `create` hands the joiner the first live display.
+                shares: true,
             },
         }
     }
@@ -617,6 +635,11 @@ impl Compositor {
         self.facts().placing
     }
 
+    /// A second session can join a live display of it.
+    pub fn shares(self) -> bool {
+        self.facts().shares
+    }
+
     /// Process names a live session of it runs under.
     pub(crate) fn comm(self) -> &'static [&'static str] {
         self.facts().comm
@@ -685,6 +708,15 @@ impl DisplayKind {
         match self {
             DisplayKind::Own(c) => c.placing(),
             DisplayKind::Mirror(_) => Placing::Compositor,
+        }
+    }
+
+    /// A second session can join the display while it is live. A mirror streams one head and
+    /// shares nothing.
+    pub fn shares(self) -> bool {
+        match self {
+            DisplayKind::Own(c) => c.shares(),
+            DisplayKind::Mirror(_) => false,
         }
     }
 
@@ -1573,6 +1605,40 @@ mod tests {
                 ByCompositor,
                 "mirror of {c:?} through its backend"
             );
+        }
+    }
+
+    /// Which compositors let a second session join a live display. On Linux a backend keeps the
+    /// ask exactly where its row says it can share, and a mirror keeps none.
+    #[test]
+    fn each_compositor_says_whether_a_live_display_can_be_shared() {
+        use Compositor::*;
+        let table = [
+            (Kwin, true),
+            (Gamescope, true),
+            (Mutter, true),
+            (Wlroots, true),
+            (Hyprland, true),
+            (Niri, true),
+            (Umbriel, false),
+            (Mango, false),
+        ];
+        assert_eq!(table.map(|(c, _)| c).to_vec(), Compositor::all());
+        for (c, want) in table.into_iter().chain([(Windows, true)]) {
+            assert_eq!(c.shares(), want, "{c:?}");
+            assert_eq!(DisplayKind::Own(c).shares(), want, "{c:?}");
+            assert!(!DisplayKind::Mirror(c).shares(), "mirror of {c:?}");
+        }
+        #[cfg(target_os = "macos")]
+        assert!(MacOs.shares());
+        #[cfg(target_os = "linux")]
+        for (c, want) in table {
+            let mut own = crate::backend(c).unwrap();
+            own.set_join_live(true);
+            assert_eq!(own.join_live(), want, "{c:?} through its backend");
+            let mut mirror = crate::open_mirror(c, "HDMI-A-1").unwrap();
+            mirror.set_join_live(true);
+            assert!(!mirror.join_live(), "mirror of {c:?} through its backend");
         }
     }
 

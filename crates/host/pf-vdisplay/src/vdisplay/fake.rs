@@ -571,6 +571,41 @@ pub(crate) fn in_child(module: &str, test: &str, env: &[(&str, &str)], body: fn(
     assert!(ran, "the child ran no test");
 }
 
+/// What [`logged`] writes into.
+struct LogSink(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for LogSink {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Run `body` under a subscriber that keeps every event, and return the text it logged.
+pub(crate) fn logged<T>(body: impl FnOnce() -> T) -> (T, String) {
+    let sink = Arc::new(Mutex::new(Vec::new()));
+    let writer = {
+        let sink = Arc::clone(&sink);
+        move || LogSink(Arc::clone(&sink))
+    };
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(writer)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .finish();
+    let out = tracing::subscriber::with_default(subscriber, body);
+    let text =
+        String::from_utf8_lossy(&sink.lock().unwrap_or_else(|e| e.into_inner())).into_owned();
+    (out, text)
+}
+
 /// A fake `tool` for `test`'s [`in_child`]: `script` is its `sh` body. Returns its directory,
 /// for the caller to remove, and the `PATH` that puts it first.
 #[cfg(target_os = "linux")]
@@ -695,7 +730,7 @@ mod tests {
             route: Some(crate::GamescopeRoute::Spawn),
             isolation: Some(iso.clone()),
         };
-        let fake = FakeDisplay::new("fake");
+        let fake = FakeDisplay::new("kwin");
         params.apply(&mut *fake.boxed());
         let calls = fake.take_calls();
         let want = [

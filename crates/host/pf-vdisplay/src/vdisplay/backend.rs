@@ -269,10 +269,18 @@ pub struct SessionParams {
 
 impl SessionParams {
     /// Hand every field to `vd`'s setter, and record whose further screen this is. Call it
-    /// before `vd`'s next `create`.
+    /// before `vd`'s next `create`. A join asked of a display that can't be shared still goes
+    /// to the setter: the session gets a display of its own, and the log says so once.
     pub fn apply(&self, vd: &mut dyn VirtualDisplay) {
         if let (Some(screen), Some((device, index))) = (self.client_fp, self.screen_of) {
             crate::identity::remember_screen_of(screen, device, index);
+        }
+        if self.join_live && !vd.kind().shares() && first_time("join", vd.kind()) {
+            tracing::warn!(
+                backend = vd.name(),
+                cause = "the compositor can't share a live display",
+                "live display not joined"
+            );
         }
         vd.set_client_identity(self.client_fp);
         vd.set_topology(self.topology);
@@ -287,6 +295,19 @@ impl SessionParams {
         vd.set_gamescope_route(self.route.clone());
         vd.set_session_isolation(self.isolation.clone());
     }
+}
+
+/// Whether `line` is new for `kind` in this process. A "can't" is said once per backend: a
+/// rebuild hands the same params to `apply` again.
+pub(crate) fn first_time(line: &'static str, kind: DisplayKind) -> bool {
+    static SAID: std::sync::Mutex<Vec<(&'static str, DisplayKind)>> =
+        std::sync::Mutex::new(Vec::new());
+    let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+    let new = !said.contains(&(line, kind));
+    if new {
+        said.push((line, kind));
+    }
+    new
 }
 
 /// The interface a desk reports local input through, for [`VirtualDisplay::idle_watch`].
@@ -603,5 +624,80 @@ pub(crate) fn exclusive_wanted(
             false
         }
         Topology::Exclusive => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake::{in_child, logged, Call, FakeDisplay};
+    use std::sync::{atomic::AtomicBool, Arc};
+
+    fn joining() -> SessionParams {
+        SessionParams {
+            screen: None,
+            topology: None,
+            client_fp: None,
+            screen_of: None,
+            client_hdr: None,
+            display_mm: None,
+            monitor_mm: None,
+            hdr: false,
+            hw_cursor: false,
+            join_live: true,
+            quit: Arc::new(AtomicBool::new(false)),
+            launch: None,
+            route: None,
+            isolation: None,
+        }
+    }
+
+    /// A join asked of a compositor that can't share is said once per backend. The setter is
+    /// still handed it, so the session's outcome is what it was: a display of its own.
+    #[test]
+    fn a_join_a_compositor_cannot_share_is_said_once() {
+        in_child(
+            module_path!(),
+            "a_join_a_compositor_cannot_share_is_said_once",
+            &[],
+            || {
+                let params = joining();
+                let mango = FakeDisplay::new("mango");
+                let ((), said) = logged(|| {
+                    params.apply(&mut *mango.boxed());
+                    params.apply(&mut *mango.boxed());
+                });
+                assert_eq!(said.matches("live display not joined").count(), 1, "{said}");
+                assert!(said.contains("WARN"), "{said}");
+                assert!(said.contains(r#"backend="mango""#), "{said}");
+                assert!(said.contains("can't share a live display"), "{said}");
+                assert_eq!(
+                    mango
+                        .take_calls()
+                        .iter()
+                        .filter(|c| **c == Call::SetJoinLive(true))
+                        .count(),
+                    2,
+                    "the setter is handed the join each time"
+                );
+                assert!(!mango.boxed().join_live(), "it opens a display of its own");
+
+                let ((), said) = logged(|| params.apply(&mut *FakeDisplay::new("umbriel").boxed()));
+                assert_eq!(said.matches("live display not joined").count(), 1, "{said}");
+                assert!(said.contains(r#"backend="umbriel""#), "{said}");
+
+                let ((), said) = logged(|| params.apply(&mut *FakeDisplay::new("kwin").boxed()));
+                assert!(
+                    said.is_empty(),
+                    "a compositor that shares says nothing: {said}"
+                );
+                let alone = SessionParams {
+                    join_live: false,
+                    ..joining()
+                };
+                let ((), said) = logged(|| alone.apply(&mut *FakeDisplay::new("niri").boxed()));
+                assert!(said.is_empty(), "no join asked, nothing said: {said}");
+            },
+        );
     }
 }
