@@ -412,15 +412,16 @@ pub(super) fn is_permanent_build_error(chain: &str) -> bool {
 /// Session mode with refresh × the display multiple ([`HostConfig::vdisplay_hz_mult_for`]) for
 /// a display of `kind`. Wire rate is still [`stream_mhz`]. DWM composes on the display's own
 /// fixed tick, which the automatic multiple is for; KWin's unpaced cast records each commit, so
-/// it gets none. gamescope's own display paints on the game's commit, so a multiple would only
-/// raise its frame limit: none there, set or not. A mirror of a gamescope head takes one.
+/// it gets none. A display of its own that is the game's one output (gamescope) paints on the
+/// game's commit, so a multiple would only raise its frame limit: none there, set or not. A
+/// mirror of that head takes one.
 ///
 /// [`HostConfig::vdisplay_hz_mult_for`]: pf_host_config::HostConfig::vdisplay_hz_mult_for
 pub(super) fn display_mode_for(
     session: punktfunk_core::Mode,
     kind: pf_vdisplay::DisplayKind,
 ) -> punktfunk_core::Mode {
-    let mult = if kind == pf_vdisplay::DisplayKind::Own(pf_vdisplay::Compositor::Gamescope) {
+    let mult = if matches!(kind, pf_vdisplay::DisplayKind::Own(c) if c.output().is_the_game()) {
         1
     } else {
         pf_host_config::config().vdisplay_hz_mult_for(session.refresh_hz, cfg!(windows))

@@ -56,6 +56,7 @@ struct Facts {
     /// Portal units a switch to it restarts so they re-read the session's environment, in
     /// restart order.
     restarts_portal: &'static [&'static str],
+    output: Output,
     keep_monitors: bool,
     rates: Rates,
     primary: bool,
@@ -99,6 +100,23 @@ impl Session {
     /// The box's Game Mode: Steam owns its screen, and leaving it ends its apps.
     pub fn is_game_mode(self) -> bool {
         matches!(self, Session::Nested(ActiveKind::Gaming))
+    }
+}
+
+/// The outputs a compositor gives a session.
+#[derive(Clone, Copy)]
+pub enum Output {
+    /// A virtual display of its own for each screen a session asks for.
+    Many,
+    /// One output, the nested game's: it paints on the game's commit, a new mode respawns the
+    /// game, and further screens wait until the session moves.
+    Game,
+}
+
+impl Output {
+    /// The display is the game's one output.
+    pub fn is_the_game(self) -> bool {
+        matches!(self, Output::Game)
     }
 }
 
@@ -146,6 +164,7 @@ impl Compositor {
                     "xdg-desktop-portal-kde.service",
                     "xdg-desktop-portal.service",
                 ],
+                output: Output::Many,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: true,
@@ -163,6 +182,7 @@ impl Compositor {
                 // Found by its process alone: the desktop sniff names no gamescope.
                 xdg: &[],
                 restarts_portal: &[],
+                output: Output::Game,
                 // Its exclusive darken is a panel hold, not the list.
                 keep_monitors: false,
                 #[cfg(target_os = "linux")]
@@ -184,6 +204,7 @@ impl Compositor {
                 xdg: &["GNOME"],
                 // Input takes Mutter's own EIS, so no portal reads the environment.
                 restarts_portal: &[],
+                output: Output::Many,
                 // Mutter's sole-monitor config never reads the list.
                 keep_monitors: false,
                 rates: Rates::Exact,
@@ -202,6 +223,7 @@ impl Compositor {
                 comm: &["sway", "river", "scroll"],
                 xdg: &["SWAY", "SCROLL", "WLROOTS"],
                 restarts_portal: &[],
+                output: Output::Many,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -222,6 +244,7 @@ impl Compositor {
                     "xdg-desktop-portal-hyprland.service",
                     "xdg-desktop-portal.service",
                 ],
+                output: Output::Many,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -239,6 +262,7 @@ impl Compositor {
                 comm: &["niri", "biri"],
                 xdg: &["NIRI"],
                 restarts_portal: &[],
+                output: Output::Many,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -255,6 +279,7 @@ impl Compositor {
                 comm: &["umbriel"],
                 xdg: &["UMBRIEL"],
                 restarts_portal: &[],
+                output: Output::Many,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -271,6 +296,7 @@ impl Compositor {
                 comm: &["mango"],
                 xdg: &["MANGO"],
                 restarts_portal: &[],
+                output: Output::Many,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -288,6 +314,7 @@ impl Compositor {
                 comm: &[],
                 xdg: &[],
                 restarts_portal: &[],
+                output: Output::Many,
                 // The display driver never reads the list.
                 keep_monitors: false,
                 #[cfg(target_os = "windows")]
@@ -310,6 +337,7 @@ impl Compositor {
                 comm: &[],
                 xdg: &[],
                 restarts_portal: &[],
+                output: Output::Many,
                 keep_monitors: true,
                 rates: Rates::Whole,
                 primary: true,
@@ -376,6 +404,11 @@ impl Compositor {
     /// How a session on it comes to be.
     pub fn session(self) -> Session {
         self.facts().session
+    }
+
+    /// The outputs it gives a session.
+    pub fn output(self) -> Output {
+        self.facts().output
     }
 
     /// Process names a live session of it runs under.
@@ -1227,7 +1260,7 @@ mod tests {
             ];
             assert_eq!(session, session_reads(&r.session), "{c:?} session");
             // the game's one output
-            let game = c == Gamescope;
+            let game = c.output().is_the_game();
             assert_eq!(game, matches!(r.output, Out::Game), "{c:?} output");
             // cursor metadata in the capture; a pointer seat of its own; paints it in
             let pointer = [

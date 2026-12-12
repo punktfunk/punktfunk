@@ -1155,7 +1155,7 @@ fn server_hello(n: &Negotiation<'_>, t: &SessionTerms, welcome: Welcome) -> Serv
     // session that can never leave gamescope is not offered them.
     if matches!(n.source, Punktfunk1Source::Virtual)
         && t.compositor
-            .is_some_and(|c| c != crate::vdisplay::Compositor::Gamescope || can_leave_gamescope())
+            .is_some_and(|c| !c.output().is_the_game() || can_leave_gamescope())
         && t.tenure.offers_screens()
     {
         offered = offered.with(punktfunk_core::quic::v2::registry::FEATURE_SCREENS);
@@ -1452,7 +1452,7 @@ async fn admit_mode(
             hello.mode.refresh_hz = m.2;
             // On gamescope the owner's game is the shared screen; this client's own title
             // would land in it.
-            if display.compositor == Some(crate::vdisplay::Compositor::Gamescope)
+            if display.compositor.is_some_and(|c| c.output().is_the_game())
                 && hello.launch.take().is_some()
             {
                 tracing::info!(
