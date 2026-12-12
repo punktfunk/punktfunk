@@ -427,3 +427,7 @@ pub(crate) fn arrangement_key(asks: &[ScreenAsk]) -> String {
 #[cfg(test)]
 #[path = "arrangement_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "placing_tests.rs"]
+mod placing_tests;
