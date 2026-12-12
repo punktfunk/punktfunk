@@ -777,6 +777,11 @@ impl DisplayKind {
         }
     }
 
+    /// Whether the display is a head of the compositor's, mirrored, and not one of its own.
+    pub(crate) fn mirrors(self) -> bool {
+        matches!(self, DisplayKind::Mirror(_))
+    }
+
     /// How a new screen of the display gets its scale. A mirrored head keeps the scale it has.
     pub(crate) fn scale_order(self) -> Order {
         match self {

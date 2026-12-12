@@ -119,7 +119,8 @@ pub struct Screen {
 
 impl Screen {
     /// The screen `who` asks of a `kind` display at `mode`, on `glass`. `who` is a device's
-    /// identity, or a further screen's own.
+    /// identity, or a further screen's own. A compositor of its own that takes no scale says
+    /// once per process that the glass goes unused.
     pub(crate) fn resolve(
         kind: DisplayKind,
         mode: Mode,
@@ -127,6 +128,14 @@ impl Screen {
         glass: Glass,
     ) -> Screen {
         let order = kind.scale_order();
+        let unused = glass.picture.is_some() && order == Order::TakesNone && !kind.mirrors();
+        if unused && crate::backend::first_time("scale", kind) {
+            tracing::info!(
+                backend = kind.name(),
+                cause = "the compositor takes no scale from the host",
+                "scale for the client's glass not set"
+            );
+        }
         let asked_key = (order == Order::SavedThenOperatorsThenFits).then(|| {
             let size = (mode.width, mode.height);
             scale_key(who, size, crate::policy::Identity::Shared)
@@ -345,7 +354,72 @@ mod scale_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{in_steps, kwin_scale, last_for};
+    use super::{in_steps, kwin_scale, last_for, Glass, Screen};
+    use crate::fake::{in_child, logged, Call, FakeDisplay};
+    use crate::{Compositor, DisplayKind, Mode};
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+
+    /// A compositor of its own that takes no scale says once per backend that the client's
+    /// glass went unused. The display is still made, and handed the glass.
+    #[test]
+    fn a_compositor_that_takes_no_scale_is_said_once() {
+        in_child(
+            module_path!(),
+            "a_compositor_that_takes_no_scale_is_said_once",
+            &[],
+            || {
+                let mode = Mode {
+                    width: 3840,
+                    height: 2160,
+                    refresh_hz: 60,
+                    refresh_mhz: 0,
+                };
+                let glass = Glass {
+                    picture: Some((598, 336)),
+                    monitor: None,
+                };
+                let mango = FakeDisplay::new("mango");
+                let quit = || Arc::new(AtomicBool::new(false));
+                let ((), said) = logged(|| {
+                    for _ in 0..2 {
+                        let out = crate::registry::acquire(
+                            &mut mango.boxed(),
+                            mode,
+                            None,
+                            glass,
+                            quit(),
+                            None,
+                        );
+                        drop(out.expect("acquire"));
+                    }
+                });
+                assert_eq!(
+                    said.matches("scale for the client's glass not set").count(),
+                    1,
+                    "{said}"
+                );
+                assert!(said.contains(r#"backend="mango""#), "{said}");
+                assert!(mango.take_calls().contains(&Call::Create(mode)));
+                assert_eq!(mango.glass(), Some(glass));
+
+                let quiet = |kind, glass| logged(|| Screen::resolve(kind, mode, None, glass)).1;
+                let umbriel = DisplayKind::Own(Compositor::Umbriel);
+                assert!(
+                    quiet(umbriel, Glass::default()).is_empty(),
+                    "no glass, nothing unused"
+                );
+                assert!(!quiet(umbriel, glass).is_empty());
+                for kind in [
+                    DisplayKind::Own(Compositor::Gamescope),
+                    DisplayKind::Mirror(Compositor::Mango),
+                    DisplayKind::Own(Compositor::Kwin),
+                ] {
+                    assert!(quiet(kind, glass).is_empty(), "{kind:?} says nothing");
+                }
+            },
+        );
+    }
 
     /// `last` counts only on a lone output, before two outputs of ours were ever seen at once.
     #[test]
