@@ -2334,6 +2334,21 @@ mod linux {
             .map_or(1.0, |h| h.scale)
     }
 
+    /// An `exclusive` create on a compositor that lights the heads again when it reloads its
+    /// config, with nothing watching for one: the log says so once per backend.
+    fn say_reload_relights(vd: &dyn VirtualDisplay) {
+        let exclusive = crate::create_topology(vd.topology(), vd.client_identity())
+            == policy::Topology::Exclusive;
+        let relights = vd.kind().reload().relights_unwatched();
+        if exclusive && relights && crate::backend::first_time("reload", vd.kind()) {
+            tracing::info!(
+                backend = vd.name(),
+                cause = "a config reload lights the heads again and nothing watches for one",
+                "darkened desk not kept across a config reload"
+            );
+        }
+    }
+
     /// File a fresh poolable display in the pool, place it in its group, and attach the
     /// session cast. A failed attach marks the entry failed so the next acquire recreates.
     #[allow(clippy::too_many_arguments)]
@@ -2351,6 +2366,7 @@ mod linux {
     ) -> Result<VirtualOutput> {
         let r = reg();
         let backend = vd.name();
+        say_reload_relights(&**vd);
         let identity_slot = vd.last_identity_slot();
         let node_id = real.node_id;
         let preferred_mode = real.preferred_mode;

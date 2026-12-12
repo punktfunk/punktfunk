@@ -284,9 +284,9 @@ pub(super) fn plan(ask: &RebuildAsk, f: &RebuildFacts) -> Option<RebuildPlan> {
             },
             ..at_live
         },
-        // A new mode respawns gamescope's nested game. A session that followed a switch onto it
-        // keeps its display, and the client hears the mode that runs.
-        RebuildAsk::Mode(_) if f.compositor == Compositor::Gamescope => return None,
+        // A new mode respawns the nested game on its one output. A session that followed a
+        // switch onto it keeps its display, and the client hears the mode that runs.
+        RebuildAsk::Mode(_) if f.compositor.output().is_the_game() => return None,
         RebuildAsk::Mode(ask) => RebuildPlan {
             in_place: f.windows && idd_push,
             intent: ask,

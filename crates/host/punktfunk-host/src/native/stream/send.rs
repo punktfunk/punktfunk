@@ -323,16 +323,17 @@ pub(super) struct SendStats {
 
 /// Whether this session may accept a mid-stream `Reconfigure`.
 ///
-/// Off for gamescope (a resize respawns the nested game), a per-client-mode identity (the mode
-/// is part of the slot key, so a resize is a different display), and a `shared` display, a
-/// monitor mirror (`design/per-monitor-portal-capture.md`), whose mode belongs to someone else.
-/// The client scales. A `mode_conflict: join` session is asked at each switch instead.
+/// Off on the game's one output (a resize respawns the nested game), a per-client-mode identity
+/// (the mode is part of the slot key, so a resize is a different display), and a `shared`
+/// display, a monitor mirror (`design/per-monitor-portal-capture.md`), whose mode belongs to
+/// someone else. The client scales. A `mode_conflict: join` session is asked at each switch
+/// instead.
 pub(crate) fn reconfig_allowed(
     compositor: Option<crate::vdisplay::Compositor>,
     per_client_mode: bool,
     shared: bool,
 ) -> bool {
-    compositor != Some(crate::vdisplay::Compositor::Gamescope) && !per_client_mode && !shared
+    !compositor.is_some_and(|c| c.output().is_the_game()) && !per_client_mode && !shared
 }
 
 /// The send loop's idle tick: with no AU in hand it still revisits `stop`, the FEC target and

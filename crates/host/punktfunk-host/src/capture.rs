@@ -164,7 +164,7 @@ pub fn open_portal_monitor(
 /// implementation so the facade takes two arguments. `codec` and `encoder` are the session's
 /// codec and encode resolution — Linux reads them for the zero-copy policy and the gamescope
 /// tiled offer, other platforms ignore them; `encoder` is owned because the direct-capture
-/// policy runs lazily. `kwin`/`gamescope` carry PipeWire producer contracts node ids and
+/// policy runs lazily. `producer` (Linux) carries the PipeWire producer contract node ids and
 /// remote fds cannot reveal. `stream_hz` is the wire rate, which a display created at a
 /// multiple of it cannot tell the capture. `screen` is the session's screen the output shows,
 /// `0` the first: absolute input for it aims at this head. `gamescope_cursor` reads the
@@ -176,8 +176,8 @@ pub(crate) struct VirtualCaptureRequest {
     pub codec: Option<crate::encode::Codec>,
     pub encoder: std::sync::Arc<crate::encode::Resolved>,
     pub capture: crate::session_plan::CaptureBackend,
-    pub kwin: bool,
-    pub gamescope: bool,
+    #[cfg(target_os = "linux")]
+    pub producer: pf_capture::Producer,
     pub stream_hz: u32,
     pub screen: u8,
     pub gamescope_cursor: bool,
@@ -264,8 +264,7 @@ pub fn capture_virtual_output(
         codec,
         encoder,
         capture: _capture,
-        kwin,
-        gamescope,
+        producer,
         stream_hz,
         screen,
         gamescope_cursor,
@@ -284,6 +283,7 @@ pub fn capture_virtual_output(
     // The encoder modifier probe keys on bit depth: HDR and 10-bit SDR both ride
     // the packed 10-bit fourccs.
     let bit_depth = if want.hdr || want.ten_bit_sdr { 10 } else { 8 };
+    let gamescope = producer == pf_capture::Producer::Gamescope;
     let gamescope_tiled = gamescope && pf_vdisplay::gamescope_tiled_capture(None);
     let planar_tiled = gamescope && pf_vdisplay::gamescope_tiled_planar_capture(None);
     // NVENC copies a producer's planar frame; an older gamescope composites it through system
@@ -336,13 +336,6 @@ pub fn capture_virtual_output(
         std::sync::Arc::new(move || pf_vdisplay::gamescope_xwayland_cursor_targets(seat.as_deref()))
             as pf_capture::GamescopeCursorTargets
     });
-    let producer = if kwin {
-        pf_capture::Producer::Kwin
-    } else if gamescope {
-        pf_capture::Producer::Gamescope
-    } else {
-        pf_capture::Producer::Other
-    };
     pf_capture::open_virtual_output(
         vout.remote_fd,
         vout.node_id,
@@ -402,11 +395,12 @@ pub fn capture_virtual_output(
 /// Windows: IDD-push enables advanced colour, so the platform answer.
 /// macOS: the capture composes PQ from any display, so the display decides: a virtual one
 /// must take an HDR mode, a mirrored one is captured as it stands.
-/// Linux + gamescope: host knob, `packaging/gamescope` 10-bit BT.2020/PQ, a
-/// spawned (not attached-foreign) sub-mode, and no earlier virtual-output HDR
-/// downgrade latched. Hyprland and wlroots: direct capture of a head lit in
-/// BT.2020 PQ ([`direct_capture_hdr`], which asks `encoder`). Anything else on Linux is 8-bit;
-/// GNOME 50+ portal HDR is the GameStream plane (`gamestream::launch_hdr_capable`).
+/// The compositor's row says where the answer comes from. On Linux, our own build (gamescope):
+/// host knob, `packaging/gamescope` 10-bit BT.2020/PQ, a spawned (not attached-foreign)
+/// sub-mode, and no earlier virtual-output HDR downgrade latched. Direct capture (Hyprland,
+/// wlroots): a head lit in BT.2020 PQ ([`direct_capture_hdr`], which asks `encoder`). Anything
+/// else on Linux is 8-bit; GNOME 50+ portal HDR is the GameStream plane
+/// (`gamestream::launch_hdr_capable`).
 pub fn capturer_supports_hdr_for(
     compositor: Option<crate::vdisplay::Compositor>,
     gamescope_route: Option<&crate::vdisplay::GamescopeRoute>,
@@ -414,14 +408,13 @@ pub fn capturer_supports_hdr_for(
 ) -> bool {
     #[cfg(target_os = "linux")]
     {
-        use crate::vdisplay::Compositor;
         match compositor {
-            Some(Compositor::Gamescope) => {
+            Some(c) if c.hdr().is_own_build() => {
                 return pf_host_config::config().gamescope_hdr
                     && pf_vdisplay::gamescope_hdr_available(gamescope_route)
                     && !pf_capture::hdr_capture_failed(pf_capture::HdrSource::VirtualOutput);
             }
-            Some(c @ (Compositor::Hyprland | Compositor::Wlroots)) => {
+            Some(c) if c.hdr().captured_directly() => {
                 return direct_capture_hdr(encoder, c);
             }
             _ => {}
@@ -436,9 +429,9 @@ pub fn capturer_supports_hdr_for(
 }
 
 /// Direct capture's HDR answer. A pinned head must already be lit in BT.2020 PQ (its
-/// `wp_color_management_v1` description); a Hyprland headless output is created in HDR
-/// by its backend. Needs an encoder that reads packed 10-bit RGB off a dmabuf, and no
-/// virtual-output latch from a rule or offer that did not take.
+/// `wp_color_management_v1` description); a headless output is in HDR where the row says
+/// its backend makes it so (Hyprland). Needs an encoder that reads packed 10-bit RGB off a
+/// dmabuf, and no virtual-output latch from a rule or offer that did not take.
 ///
 /// The compositor must advertise the globals an HDR capture binds: the portal a failed
 /// open falls back to is SDR, and the client already renders by the Welcome's colour.
@@ -459,22 +452,21 @@ fn direct_capture_hdr(
     }
     match pf_vdisplay::capture_monitor() {
         Some(head) => pf_capture::output_hdr(&head) == Some(true),
-        None => compositor == crate::vdisplay::Compositor::Hyprland,
+        None => compositor.hdr().headless_in_pq(),
     }
 }
 
-/// Does the source composite 10-bit SDR itself? Our gamescope from `+pfhdr26`, which offers
-/// its 10-bit formats under BT.709, and Windows composing the virtual display in SDR wide
-/// colour (FP16). Such a session needs no widening opt-in.
+/// Does the source composite 10-bit SDR itself? As the row says: our own gamescope build from
+/// `+pfhdr26`, which offers its 10-bit formats under BT.709, and a capturer that composes it,
+/// Windows composing the virtual display in SDR wide colour (FP16). Such a session needs no
+/// widening opt-in.
 pub fn capturer_delivers_sdr10_for(
     compositor: Option<crate::vdisplay::Compositor>,
     gamescope_route: Option<&crate::vdisplay::GamescopeRoute>,
 ) -> bool {
     match compositor {
-        Some(crate::vdisplay::Compositor::Gamescope) => {
-            pf_vdisplay::gamescope_sdr10_capture(gamescope_route)
-        }
-        Some(crate::vdisplay::Compositor::Windows) => pf_capture::capturer_delivers_sdr10(),
+        Some(c) if c.hdr().is_own_build() => pf_vdisplay::gamescope_sdr10_capture(gamescope_route),
+        Some(c) if c.hdr().sdr10_from_capturer() => pf_capture::capturer_delivers_sdr10(),
         _ => false,
     }
 }
@@ -495,12 +487,10 @@ pub fn capture_virtual_output(
     use anyhow::Context as _;
     let VirtualCaptureRequest {
         output,
-        // Encode resolution and PipeWire producers are other platforms' concerns.
+        // Encode resolution is other platforms' concern.
         codec: _codec,
         encoder: _encoder,
         capture: _capture,
-        kwin: _kwin,
-        gamescope: _gamescope,
         stream_hz,
         screen,
         gamescope_cursor: _gamescope_cursor,
@@ -601,8 +591,6 @@ pub fn capture_virtual_output(
         codec: _codec,
         encoder: _encoder,
         capture: _capture,
-        kwin: _kwin,
-        gamescope: _gamescope,
         stream_hz: _stream_hz,
         screen: _screen,
         gamescope_cursor: _gamescope_cursor,

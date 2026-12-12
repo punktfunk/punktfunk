@@ -168,10 +168,6 @@ impl VirtualDisplay for MutterDisplay {
         Some(crate::backend::IdleWatch::Mutter)
     }
 
-    fn placing(&self) -> crate::Placing {
-        crate::Placing::Registry
-    }
-
     /// One temporary config: each monitor named at its place, the rest where Mutter shows them,
     /// the whole shifted to start at the origin. Under [`TOPOLOGY_LOCK`], so it reads and
     /// replaces the layout a session's own config left.

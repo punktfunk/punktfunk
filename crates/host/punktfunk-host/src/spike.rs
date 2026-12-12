@@ -248,8 +248,8 @@ pub fn run(opts: Options) -> Result<()> {
                     capture: crate::session_plan::CaptureBackend::resolve(
                         crate::vdisplay::mirrors_pinned(),
                     ),
-                    kwin: compositor == crate::vdisplay::Compositor::Kwin,
-                    gamescope: compositor == crate::vdisplay::Compositor::Gamescope,
+                    #[cfg(target_os = "linux")]
+                    producer: pf_capture::Producer::of(compositor),
                     stream_hz: opts.fps,
                     screen: 0,
                     gamescope_cursor: false,

@@ -76,13 +76,25 @@ fn edid_lock_available() -> bool {
 }
 
 /// What the session's backends act on: a listed monitor kept lit under `exclusive`, a launch
-/// on a workspace of its own (`vdisplay::claim_workspace`), a device's screen at its own scale.
+/// on a workspace of its own (`vdisplay::claim_workspace`), a device's screen at its own scale,
+/// the console's layout.
 #[cfg(target_os = "linux")]
 #[derive(Clone, Copy)]
 struct SessionTerms {
     keep_monitors: bool,
     launch_workspace: bool,
     scale: bool,
+    layout: bool,
+}
+
+/// Whether the console's layout acts on any of `backends`: one where the registry places the
+/// displays it makes ([`Compositor::placing`]). A compositor that places its own outputs would
+/// store a pin and ignore it.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn any_places(backends: &[Compositor]) -> bool {
+    backends
+        .iter()
+        .any(|c| c.placing() != crate::vdisplay::Placing::Compositor)
 }
 
 /// [`SessionTerms`] as of the current session epoch. `available()` walks /proc and forks, so
@@ -100,6 +112,7 @@ fn session_terms() -> SessionTerms {
                 keep_monitors: backends.iter().any(|c| c.honours_keep_monitors()),
                 launch_workspace: backends.iter().any(|c| c.places_launch_workspace()),
                 scale: backends.iter().any(|c| c.applies_device_scale()),
+                layout: any_places(&backends),
             };
             *last = Some((epoch, terms));
             terms
@@ -107,13 +120,16 @@ fn session_terms() -> SessionTerms {
     }
 }
 
-/// Whether a gamescope backend is usable on this host. Cached: see the call site.
+/// Whether a compositor the host starts itself, gamescope, is usable on this host. Cached: see
+/// the call site.
 fn gamescope_present() -> bool {
     #[cfg(target_os = "linux")]
     {
         static PRESENT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *PRESENT.get_or_init(|| {
-            crate::vdisplay::available().contains(&crate::vdisplay::Compositor::Gamescope)
+            crate::vdisplay::available()
+                .iter()
+                .any(|c| c.session().is_nested())
         })
     }
     #[cfg(not(target_os = "linux"))]
@@ -142,13 +158,24 @@ pub(crate) fn display_settings_state() -> DisplaySettingsState {
         })
     })
     .collect();
+    #[cfg(target_os = "linux")]
+    let session = session_terms();
     let mut enforced: Vec<String> = vec![
         "keep_alive".into(),
         "topology".into(),
         "mode_conflict".into(),
         "identity".into(),
-        "layout".into(),
     ];
+    // Where `Compositor::placing` says the registry places, or the host's own manager lays out
+    // the group (Windows). A compositor that places its own outputs would store the pins and
+    // ignore them; macOS puts a display where it likes.
+    #[cfg(target_os = "linux")]
+    let lays_out = session.layout;
+    #[cfg(not(target_os = "linux"))]
+    let lays_out = cfg!(not(target_os = "macos"));
+    if lays_out {
+        enforced.push("layout".into());
+    }
     // `game_session: dedicated` routes a launch to its own headless gamescope
     // (`compositor_route.rs`), so without the binary the axis stores and does nothing.
     // Probed once: `available()` forks `gamescope --version` and walks /proc, and an
@@ -177,8 +204,6 @@ pub(crate) fn display_settings_state() -> DisplaySettingsState {
         enforced.push("screen".into());
         enforced.push("capture_monitor".into());
     }
-    #[cfg(target_os = "linux")]
-    let session = session_terms();
     // Only backends where `Compositor::places_launch_workspace` holds. Elsewhere the axis
     // would store and do nothing — the dead control this gate exists to prevent.
     #[cfg(target_os = "linux")]
@@ -194,7 +219,7 @@ pub(crate) fn display_settings_state() -> DisplaySettingsState {
     // A macOS display ends with its session and sits where macOS puts it; its `exclusive`
     // reads the keep-list.
     if cfg!(target_os = "macos") {
-        enforced.retain(|f| f != "keep_alive" && f != "layout");
+        enforced.retain(|f| f != "keep_alive");
         enforced.push("keep_monitors".into());
     }
     // What acts per device. The rest are stored and served but read inside a backend

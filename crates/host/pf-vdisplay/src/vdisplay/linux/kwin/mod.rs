@@ -279,10 +279,6 @@ impl VirtualDisplay for KwinDisplay {
         ))
     }
 
-    fn placing(&self) -> crate::Placing {
-        crate::Placing::RegistryRestored
-    }
-
     fn place_heads(&mut self, moves: &[(String, i32, i32)]) -> Result<()> {
         outputs::place(moves)
     }

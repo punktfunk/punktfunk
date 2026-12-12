@@ -59,6 +59,8 @@ wayland-scanner = "0.31"
 wayland-backend = "0.3"
 # The scanner emits `bitflags::bitflags!` for linux-dmabuf's tranche/flag bitfields.
 bitflags = "2"
+# The compositor a virtual output's PipeWire producer is named from (`Producer::of`).
+pf-vdisplay = { path = "../pf-vdisplay" }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 pf-paths-win = { path = "../pf-paths-win" }

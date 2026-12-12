@@ -273,8 +273,9 @@ impl RebuildBudget {
     }
 
     /// The budget for `compositor` has run out. Checked per attempt: re-detection can move it.
+    /// A compositor the host starts itself gets the longer one.
     pub(crate) fn expired(&self, compositor: Option<crate::vdisplay::Compositor>) -> bool {
-        let budget = if compositor == Some(crate::vdisplay::Compositor::Gamescope) {
+        let budget = if compositor.is_some_and(|c| c.session().is_nested()) {
             GAMESCOPE_REBUILD_BUDGET
         } else {
             REBUILD_BUDGET

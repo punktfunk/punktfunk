@@ -432,10 +432,7 @@ impl StreamState {
         match plan.display {
             Some(DisplayChange::Switch(to)) => {
                 let route = crate::vdisplay::resolve_gamescope_route(to, false);
-                if matches!(
-                    to,
-                    crate::vdisplay::Compositor::Kwin | crate::vdisplay::Compositor::Mutter
-                ) {
+                if to.settles_env() {
                     crate::vdisplay::settle_desktop_portal(to);
                 }
                 let hdr = self.follow_to(to, route.as_ref(), plan.intent.mode());
@@ -882,8 +879,7 @@ impl StreamState {
         // runs on under its Game Mode. A switch to the compositor the stream is on moves
         // nothing: the capture-loss rebuild followed it first.
         let leaves_its_apps = sw.compositor != self.display.compositor
-            && (sw.env.is_some()
-                || self.display.compositor == crate::vdisplay::Compositor::Gamescope);
+            && (sw.env.is_some() || self.display.compositor.session().is_game_mode());
         if let Some(g) = self.game_life.as_ref().filter(|_| leaves_its_apps) {
             g.shared().end_with_session();
         }
@@ -1118,10 +1114,7 @@ impl StreamState {
         let rebuilt_route = crate::vdisplay::resolve_gamescope_route(c, false);
         let mut reopened = false;
         if c != self.display.compositor {
-            if matches!(
-                c,
-                crate::vdisplay::Compositor::Kwin | crate::vdisplay::Compositor::Mutter
-            ) {
+            if c.settles_env() {
                 crate::vdisplay::settle_desktop_portal(c);
             }
             let params = &self.display.vd_params;

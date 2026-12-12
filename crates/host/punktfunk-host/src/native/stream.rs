@@ -52,6 +52,9 @@ use self::send::{send_loop, AuMeta, ChunkMsg, FrameMsg, SendMsg, SendStats};
 pub(crate) use self::send::reconfig_allowed;
 use self::session_watch::{session_watch_enabled, session_watcher_loop, SessionSwitch};
 pub(super) use self::state::session_client_label;
+// `game/desk.rs` finds a launched game's window the way a stream does.
+#[cfg(target_os = "linux")]
+pub(crate) use self::state::window_source;
 use self::state::StreamState;
 // `geometry.rs`'s `tenure_rows` reads the rebuild plan off the stream's fake.
 #[cfg(test)]

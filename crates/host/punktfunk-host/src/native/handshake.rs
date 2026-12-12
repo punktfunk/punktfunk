@@ -391,7 +391,7 @@ pub(super) fn cursor_forward(
         // Same CUDA prediction `SessionPlan` makes; it picks the backend.
         let cuda_planned = !encoder.zero_copy_is_vaapi() && crate::zerocopy::enabled();
         let _ = worker;
-        compositor.is_some_and(|c| c != crate::vdisplay::Compositor::Gamescope)
+        compositor.is_some_and(|c| c.pointer().carries_metadata())
             && encoder.cursor_blend_capable(codec, cuda_planned, bit_depth == 10, hdr)
     }
     #[cfg(target_os = "windows")]
@@ -418,10 +418,11 @@ pub(super) fn cursor_forward(
     }
 }
 
-/// Whether the session's compositor reads the uinput tablet pen batches land on. gamescope
-/// reads none, so its clients send the pen as touch.
+/// Whether the session's compositor reads the uinput tablet pen batches land on: its row says.
+/// One that reads none (gamescope) has its clients send the pen as touch. No compositor yet
+/// counts as one that reads it.
 fn pen_reaches(compositor: Option<crate::vdisplay::Compositor>) -> bool {
-    compositor != Some(crate::vdisplay::Compositor::Gamescope)
+    compositor.is_none_or(|c| c.pen_reaches())
 }
 
 /// [`pen_reaches`], and the compositor has said it reads uinput devices: `negotiate_compositor`
@@ -1155,7 +1156,7 @@ fn server_hello(n: &Negotiation<'_>, t: &SessionTerms, welcome: Welcome) -> Serv
     // session that can never leave gamescope is not offered them.
     if matches!(n.source, Punktfunk1Source::Virtual)
         && t.compositor
-            .is_some_and(|c| c != crate::vdisplay::Compositor::Gamescope || can_leave_gamescope())
+            .is_some_and(|c| !c.output().is_the_game() || can_leave_gamescope())
         && t.tenure.offers_screens()
     {
         offered = offered.with(punktfunk_core::quic::v2::registry::FEATURE_SCREENS);
@@ -1452,7 +1453,7 @@ async fn admit_mode(
             hello.mode.refresh_hz = m.2;
             // On gamescope the owner's game is the shared screen; this client's own title
             // would land in it.
-            if display.compositor == Some(crate::vdisplay::Compositor::Gamescope)
+            if display.compositor.is_some_and(|c| c.output().is_the_game())
                 && hello.launch.take().is_some()
             {
                 tracing::info!(
@@ -1779,11 +1780,12 @@ impl FormatFacts {
         }
     }
 
-    /// gamescope names the HDR state of what it shows; every other source streams what its
-    /// display is lit in. A capture another session shares stays in its range: the stream asks
-    /// before each move ([`crate::vdisplay::admission::move_format`]).
+    /// A source whose row says it names the HDR state of what it shows (gamescope) is followed;
+    /// every other source streams what its display is lit in. A capture another session shares
+    /// stays in its range: the stream asks before each move
+    /// ([`crate::vdisplay::admission::move_format`]).
     pub(super) fn follows_content(&self) -> bool {
-        self.follows && self.compositor == Some(crate::vdisplay::Compositor::Gamescope)
+        self.follows && self.compositor.is_some_and(|c| c.hdr().follows_content())
     }
 
     /// The facts of a session that moved to `compositor` on `route`. `content_hdr` is what the

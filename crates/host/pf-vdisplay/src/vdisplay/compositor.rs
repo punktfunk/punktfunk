@@ -56,11 +56,26 @@ struct Facts {
     /// Portal units a switch to it restarts so they re-read the session's environment, in
     /// restart order.
     restarts_portal: &'static [&'static str],
+    output: Output,
+    pointer: Pointer,
+    pen: bool,
+    own_clipboard: bool,
+    windows: WindowList,
+    hdr: Hdr,
+    settles_env: bool,
     keep_monitors: bool,
     rates: Rates,
     primary: bool,
     launch_workspace: bool,
     device_scale: bool,
+    /// Who places a display it makes among the desktop's outputs.
+    placing: Placing,
+    /// A second session can join a live display of it (`mode_conflict: join`). Linux backends
+    /// give the joiner a second capture ([`VirtualDisplay::join_cast`]); Windows and macOS share
+    /// the display inside their own `create`.
+    shares: bool,
+    /// What a config reload does to the heads its `exclusive` sessions switched off.
+    reload: Reload,
 }
 
 enum Os {
@@ -72,7 +87,7 @@ enum Os {
 
 /// How a session on a compositor comes to be, and the kind a live one shows as.
 #[derive(Clone, Copy)]
-pub(crate) enum Session {
+pub enum Session {
     /// A desktop someone logged into. The host attaches to it.
     Desktop(ActiveKind),
     /// A compositor the host can start itself. A live one it did not start is the box's own.
@@ -88,6 +103,133 @@ impl Session {
             Session::Desktop(kind) | Session::Nested(kind) => Some(kind),
             Session::System => None,
         }
+    }
+
+    /// A compositor the host can start itself: a session on it brings its own input, launches
+    /// and screen, and plays on no desk.
+    pub fn is_nested(self) -> bool {
+        matches!(self, Session::Nested(_))
+    }
+
+    /// The box's Game Mode: Steam owns its screen, and leaving it ends its apps.
+    pub fn is_game_mode(self) -> bool {
+        matches!(self, Session::Nested(ActiveKind::Gaming))
+    }
+}
+
+/// The outputs a compositor gives a session.
+#[derive(Clone, Copy)]
+pub enum Output {
+    /// A virtual display of its own for each screen a session asks for.
+    Many,
+    /// One output, the nested game's: it paints on the game's commit, a new mode respawns the
+    /// game, and further screens wait until the session moves.
+    Game,
+}
+
+impl Output {
+    /// The display is the game's one output.
+    pub fn is_the_game(self) -> bool {
+        matches!(self, Output::Game)
+    }
+}
+
+/// Where a compositor's HDR answer comes from, before a display exists.
+#[derive(Clone, Copy)]
+pub enum Hdr {
+    /// Our own build: 10-bit BT.2020 PQ, 10-bit SDR, and an HDR state that names what it shows.
+    OwnBuild,
+    /// Direct capture of a head lit in PQ. `headless_pq`: a headless output it makes is in PQ.
+    Direct { headless_pq: bool },
+    /// The capturer's own answer. `sdr10`: the capturer composes 10-bit SDR.
+    Capturer { sdr10: bool },
+}
+
+impl Hdr {
+    /// HDR comes from our own build of the compositor.
+    pub fn is_own_build(self) -> bool {
+        matches!(self, Hdr::OwnBuild)
+    }
+
+    /// HDR comes from direct capture of a head lit in PQ.
+    pub fn captured_directly(self) -> bool {
+        matches!(self, Hdr::Direct { .. })
+    }
+
+    /// A headless output the compositor makes is lit in PQ.
+    pub fn headless_in_pq(self) -> bool {
+        matches!(self, Hdr::Direct { headless_pq: true })
+    }
+
+    /// The capturer composes 10-bit SDR itself.
+    pub fn sdr10_from_capturer(self) -> bool {
+        matches!(self, Hdr::Capturer { sdr10: true })
+    }
+
+    /// The source names the HDR state of what it shows, so the stream follows the content.
+    pub fn follows_content(self) -> bool {
+        matches!(self, Hdr::OwnBuild)
+    }
+}
+
+/// What a config reload of the compositor does to the heads an `exclusive` session switched off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reload {
+    /// It lights them again, and the host switches them off again.
+    Reapplied,
+    /// It lights them again, and nothing watches for the reload.
+    Relights,
+    /// Nothing for the host to do: a reload does not light them, or no head is switched off.
+    Nothing,
+}
+
+impl Reload {
+    /// A reload lights the heads again and the host does not switch them off again.
+    pub fn relights_unwatched(self) -> bool {
+        matches!(self, Reload::Relights)
+    }
+}
+
+/// Where a game lease finds the game's window.
+#[derive(Clone, Copy)]
+pub enum WindowList {
+    /// The compositor's own list of toplevel windows.
+    Toplevels,
+    /// The focused-app atom, which names a Steam title's app id.
+    FocusAtom,
+    /// Nowhere the host reads on this compositor.
+    None,
+}
+
+/// How the pointer reaches a session's stream.
+#[derive(Clone, Copy)]
+pub enum Pointer {
+    /// The compositor paints it into the stream, or hands it over as cursor metadata.
+    Painted,
+    /// Cursor metadata only: the host draws it.
+    Metadata,
+    /// A seat of its own: the capture carries no cursor metadata, the host reads the pointer
+    /// from the nested Xwayland, and the nested seat owns it.
+    OwnSeat,
+}
+
+impl Pointer {
+    /// The capture carries the pointer as cursor metadata.
+    pub fn carries_metadata(self) -> bool {
+        match self {
+            Pointer::Painted | Pointer::Metadata => true,
+            Pointer::OwnSeat => false,
+        }
+    }
+
+    /// The pointer has a seat of its own, which the host reads and never parks.
+    pub fn has_own_seat(self) -> bool {
+        matches!(self, Pointer::OwnSeat)
+    }
+
+    /// The compositor can paint the pointer into the stream itself.
+    pub fn paints_in(self) -> bool {
+        matches!(self, Pointer::Painted)
     }
 }
 
@@ -135,11 +277,22 @@ impl Compositor {
                     "xdg-desktop-portal-kde.service",
                     "xdg-desktop-portal.service",
                 ],
+                output: Output::Many,
+                pointer: Pointer::Painted,
+                pen: true,
+                own_clipboard: false,
+                windows: WindowList::Toplevels,
+                hdr: Hdr::Capturer { sdr10: false },
+                settles_env: true,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: true,
                 launch_workspace: false,
                 device_scale: false,
+                // KWin brings an output back where it last had it among the same outputs.
+                placing: Placing::RegistryRestored,
+                shares: true,
+                reload: Reload::Nothing,
             },
             Compositor::Gamescope => &Facts {
                 pref: CompositorPref::Gamescope,
@@ -152,6 +305,14 @@ impl Compositor {
                 // Found by its process alone: the desktop sniff names no gamescope.
                 xdg: &[],
                 restarts_portal: &[],
+                output: Output::Game,
+                pointer: Pointer::OwnSeat,
+                // Its clients send the pen as touch.
+                pen: false,
+                own_clipboard: true,
+                windows: WindowList::FocusAtom,
+                hdr: Hdr::OwnBuild,
+                settles_env: false,
                 // Its exclusive darken is a panel hold, not the list.
                 keep_monitors: false,
                 #[cfg(target_os = "linux")]
@@ -161,6 +322,10 @@ impl Compositor {
                 primary: false,
                 launch_workspace: false,
                 device_scale: false,
+                // One output: nothing to place.
+                placing: Placing::Compositor,
+                shares: true,
+                reload: Reload::Nothing,
             },
             Compositor::Mutter => &Facts {
                 pref: CompositorPref::Mutter,
@@ -173,12 +338,23 @@ impl Compositor {
                 xdg: &["GNOME"],
                 // Input takes Mutter's own EIS, so no portal reads the environment.
                 restarts_portal: &[],
+                output: Output::Many,
+                // A virtual stream drops the software cursor (mutter#4939).
+                pointer: Pointer::Metadata,
+                pen: true,
+                own_clipboard: false,
+                windows: WindowList::Toplevels,
+                hdr: Hdr::Capturer { sdr10: false },
+                settles_env: true,
                 // Mutter's sole-monitor config never reads the list.
                 keep_monitors: false,
                 rates: Rates::Exact,
                 primary: true,
                 launch_workspace: false,
                 device_scale: true,
+                placing: Placing::Registry,
+                shares: true,
+                reload: Reload::Nothing,
             },
             Compositor::Wlroots => &Facts {
                 pref: CompositorPref::Wlroots,
@@ -191,11 +367,22 @@ impl Compositor {
                 comm: &["sway", "river", "scroll"],
                 xdg: &["SWAY", "SCROLL", "WLROOTS"],
                 restarts_portal: &[],
+                output: Output::Many,
+                pointer: Pointer::Painted,
+                pen: true,
+                own_clipboard: false,
+                windows: WindowList::Toplevels,
+                hdr: Hdr::Direct { headless_pq: false },
+                settles_env: false,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
                 launch_workspace: true,
                 device_scale: false,
+                placing: Placing::Registry,
+                shares: true,
+                // The host watches for the reload and switches them off again.
+                reload: Reload::Reapplied,
             },
             Compositor::Hyprland => &Facts {
                 pref: CompositorPref::Hyprland,
@@ -211,11 +398,22 @@ impl Compositor {
                     "xdg-desktop-portal-hyprland.service",
                     "xdg-desktop-portal.service",
                 ],
+                output: Output::Many,
+                pointer: Pointer::Painted,
+                pen: true,
+                own_clipboard: false,
+                windows: WindowList::Toplevels,
+                hdr: Hdr::Direct { headless_pq: true },
+                // Its portal restarts, but a switch never settles it.
+                settles_env: false,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
                 launch_workspace: true,
                 device_scale: false,
+                placing: Placing::Registry,
+                shares: true,
+                reload: Reload::Reapplied,
             },
             Compositor::Niri => &Facts {
                 pref: CompositorPref::Niri,
@@ -228,11 +426,21 @@ impl Compositor {
                 comm: &["niri", "biri"],
                 xdg: &["NIRI"],
                 restarts_portal: &[],
+                output: Output::Many,
+                pointer: Pointer::Painted,
+                pen: true,
+                own_clipboard: false,
+                windows: WindowList::Toplevels,
+                hdr: Hdr::Capturer { sdr10: false },
+                settles_env: false,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
                 launch_workspace: true,
                 device_scale: true,
+                placing: Placing::Registry,
+                shares: true,
+                reload: Reload::Reapplied,
             },
             Compositor::Umbriel => &Facts {
                 pref: CompositorPref::Umbriel,
@@ -244,11 +452,24 @@ impl Compositor {
                 comm: &["umbriel"],
                 xdg: &["UMBRIEL"],
                 restarts_portal: &[],
+                output: Output::Many,
+                pointer: Pointer::Painted,
+                pen: true,
+                own_clipboard: false,
+                windows: WindowList::Toplevels,
+                // It captures directly but answers as the capturer does.
+                hdr: Hdr::Capturer { sdr10: false },
+                settles_env: false,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
                 launch_workspace: true,
                 device_scale: false,
+                placing: Placing::Registry,
+                // Captured directly: there is no node to give a second session.
+                shares: false,
+                // A reload lights them again, and the host does not watch for one.
+                reload: Reload::Relights,
             },
             Compositor::Mango => &Facts {
                 pref: CompositorPref::Mango,
@@ -260,11 +481,24 @@ impl Compositor {
                 comm: &["mango"],
                 xdg: &["MANGO"],
                 restarts_portal: &[],
+                output: Output::Many,
+                pointer: Pointer::Painted,
+                pen: true,
+                own_clipboard: false,
+                windows: WindowList::Toplevels,
+                // It captures directly but answers as the capturer does.
+                hdr: Hdr::Capturer { sdr10: false },
+                settles_env: false,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
                 launch_workspace: true,
                 device_scale: false,
+                // mango places its outputs itself and ignores a place that does not change.
+                placing: Placing::Compositor,
+                // Captured directly: there is no node to give a second session.
+                shares: false,
+                reload: Reload::Relights,
             },
             Compositor::Windows => &Facts {
                 pref: CompositorPref::Windows,
@@ -277,6 +511,13 @@ impl Compositor {
                 comm: &[],
                 xdg: &[],
                 restarts_portal: &[],
+                output: Output::Many,
+                pointer: Pointer::Metadata,
+                pen: true,
+                own_clipboard: false,
+                windows: WindowList::None,
+                hdr: Hdr::Capturer { sdr10: true },
+                settles_env: false,
                 // The display driver never reads the list.
                 keep_monitors: false,
                 #[cfg(target_os = "windows")]
@@ -286,6 +527,11 @@ impl Compositor {
                 primary: true,
                 launch_workspace: false,
                 device_scale: false,
+                // Its manager lays out the group.
+                placing: Placing::Compositor,
+                // A joiner takes a hold on the display inside `create`.
+                shares: true,
+                reload: Reload::Nothing,
             },
             #[cfg(target_os = "macos")]
             Compositor::MacOs => &Facts {
@@ -299,11 +545,23 @@ impl Compositor {
                 comm: &[],
                 xdg: &[],
                 restarts_portal: &[],
+                output: Output::Many,
+                pointer: Pointer::Metadata,
+                pen: true,
+                own_clipboard: false,
+                windows: WindowList::None,
+                hdr: Hdr::Capturer { sdr10: false },
+                settles_env: false,
                 keep_monitors: true,
                 rates: Rates::Whole,
                 primary: true,
                 launch_workspace: false,
                 device_scale: false,
+                // macOS picks the place.
+                placing: Placing::Compositor,
+                // `create` hands the joiner the first live display.
+                shares: true,
+                reload: Reload::Nothing,
             },
         }
     }
@@ -362,8 +620,61 @@ impl Compositor {
         self.facts().pref
     }
 
-    pub(crate) fn session(self) -> Session {
+    /// How a session on it comes to be.
+    pub fn session(self) -> Session {
         self.facts().session
+    }
+
+    /// The outputs it gives a session.
+    pub fn output(self) -> Output {
+        self.facts().output
+    }
+
+    /// How the pointer reaches a session's stream.
+    pub fn pointer(self) -> Pointer {
+        self.facts().pointer
+    }
+
+    /// It reads the uinput tablet the pen lands on.
+    pub fn pen_reaches(self) -> bool {
+        self.facts().pen
+    }
+
+    /// It keeps a clipboard of its own, on its Xwayland, where every other compositor shares
+    /// the session's.
+    pub fn has_own_clipboard(self) -> bool {
+        self.facts().own_clipboard
+    }
+
+    /// Where a game lease finds the game's window on it.
+    pub fn windows(self) -> WindowList {
+        self.facts().windows
+    }
+
+    /// Where its HDR answer comes from, before a display exists.
+    pub fn hdr(self) -> Hdr {
+        self.facts().hdr
+    }
+
+    /// A switch onto it pushes its environment into the user manager and portal. Not the
+    /// portal restart list: a compositor can have portal units and no settle.
+    pub fn settles_env(self) -> bool {
+        self.facts().settles_env
+    }
+
+    /// Who places a display it makes among the desktop's outputs.
+    pub fn placing(self) -> Placing {
+        self.facts().placing
+    }
+
+    /// A second session can join a live display of it.
+    pub fn shares(self) -> bool {
+        self.facts().shares
+    }
+
+    /// What a config reload does to the heads its `exclusive` sessions switched off.
+    pub fn reload(self) -> Reload {
+        self.facts().reload
     }
 
     /// Process names a live session of it runs under.
@@ -426,6 +737,32 @@ impl DisplayKind {
         match self {
             DisplayKind::Own(c) => c.facts().display_name,
             DisplayKind::Mirror(_) => "mirror",
+        }
+    }
+
+    /// Who places the display among the desktop's outputs. A mirror is a head already placed.
+    pub fn placing(self) -> Placing {
+        match self {
+            DisplayKind::Own(c) => c.placing(),
+            DisplayKind::Mirror(_) => Placing::Compositor,
+        }
+    }
+
+    /// A second session can join the display while it is live. A mirror streams one head and
+    /// shares nothing.
+    pub fn shares(self) -> bool {
+        match self {
+            DisplayKind::Own(c) => c.shares(),
+            DisplayKind::Mirror(_) => false,
+        }
+    }
+
+    /// What a config reload does to the heads this display's `exclusive` session switched off.
+    /// A mirror switches none off.
+    pub fn reload(self) -> Reload {
+        match self {
+            DisplayKind::Own(c) => c.reload(),
+            DisplayKind::Mirror(_) => Reload::Nothing,
         }
     }
 
@@ -1013,6 +1350,244 @@ mod tests {
         assert!(!admission::shares_capture(None));
     }
 
+    /// What the host asks of each compositor, one row each. A column's value says what each
+    /// read the host makes of it answers, and each read is checked against what the host reads.
+    #[test]
+    fn host_fact_rows() {
+        use Compositor::*;
+
+        enum Sess {
+            Desktop,
+            GameMode,
+            System,
+        }
+        enum Out {
+            Many,
+            Game,
+        }
+        enum Ptr {
+            Painted,
+            Metadata,
+            OwnSeat,
+        }
+        enum Clip {
+            Session,
+            OwnXwayland,
+        }
+        #[derive(Debug, PartialEq)]
+        enum Win {
+            Toplevels,
+            FocusAtom,
+            None,
+        }
+        enum Hdr {
+            OwnBuild,
+            Direct { headless_pq: bool },
+            Capturer { sdr10: bool },
+        }
+        struct Row {
+            compositor: Compositor,
+            session: Sess,
+            output: Out,
+            pointer: Ptr,
+            pen: bool,
+            clipboard: Clip,
+            windows: Win,
+            hdr: Hdr,
+            settles_env: bool,
+        }
+        let rows = [
+            Row {
+                compositor: Kwin,
+                session: Sess::Desktop,
+                output: Out::Many,
+                pointer: Ptr::Painted,
+                pen: true,
+                clipboard: Clip::Session,
+                windows: Win::Toplevels,
+                hdr: Hdr::Capturer { sdr10: false },
+                settles_env: true,
+            },
+            Row {
+                compositor: Gamescope,
+                session: Sess::GameMode,
+                output: Out::Game,
+                pointer: Ptr::OwnSeat,
+                // wanted: its clients send the pen as touch
+                pen: false,
+                clipboard: Clip::OwnXwayland,
+                windows: Win::FocusAtom,
+                hdr: Hdr::OwnBuild,
+                settles_env: false,
+            },
+            Row {
+                compositor: Mutter,
+                session: Sess::Desktop,
+                output: Out::Many,
+                // wanted: a virtual stream drops the software cursor (mutter#4939)
+                pointer: Ptr::Metadata,
+                pen: true,
+                clipboard: Clip::Session,
+                windows: Win::Toplevels,
+                hdr: Hdr::Capturer { sdr10: false },
+                settles_env: true,
+            },
+            Row {
+                compositor: Wlroots,
+                session: Sess::Desktop,
+                output: Out::Many,
+                pointer: Ptr::Painted,
+                pen: true,
+                clipboard: Clip::Session,
+                windows: Win::Toplevels,
+                hdr: Hdr::Direct { headless_pq: false },
+                settles_env: false,
+            },
+            Row {
+                compositor: Hyprland,
+                session: Sess::Desktop,
+                output: Out::Many,
+                pointer: Ptr::Painted,
+                pen: true,
+                clipboard: Clip::Session,
+                windows: Win::Toplevels,
+                hdr: Hdr::Direct { headless_pq: true },
+                // accident: its row restarts Hyprland's portal, and a switch never settles it
+                settles_env: false,
+            },
+            Row {
+                compositor: Niri,
+                session: Sess::Desktop,
+                output: Out::Many,
+                pointer: Ptr::Painted,
+                pen: true,
+                clipboard: Clip::Session,
+                windows: Win::Toplevels,
+                hdr: Hdr::Capturer { sdr10: false },
+                settles_env: false,
+            },
+            Row {
+                compositor: Umbriel,
+                session: Sess::Desktop,
+                output: Out::Many,
+                pointer: Ptr::Painted,
+                pen: true,
+                clipboard: Clip::Session,
+                windows: Win::Toplevels,
+                // accident: it captures directly and gets the capturer's answer
+                hdr: Hdr::Capturer { sdr10: false },
+                settles_env: false,
+            },
+            Row {
+                compositor: Mango,
+                session: Sess::Desktop,
+                output: Out::Many,
+                pointer: Ptr::Painted,
+                pen: true,
+                clipboard: Clip::Session,
+                windows: Win::Toplevels,
+                // accident: it captures directly and gets the capturer's answer
+                hdr: Hdr::Capturer { sdr10: false },
+                settles_env: false,
+            },
+            Row {
+                compositor: Windows,
+                session: Sess::System,
+                output: Out::Many,
+                pointer: Ptr::Metadata,
+                pen: true,
+                clipboard: Clip::Session,
+                windows: Win::None,
+                hdr: Hdr::Capturer { sdr10: true },
+                settles_env: false,
+            },
+            #[cfg(target_os = "macos")]
+            Row {
+                compositor: MacOs,
+                session: Sess::System,
+                output: Out::Many,
+                pointer: Ptr::Metadata,
+                pen: true,
+                clipboard: Clip::Session,
+                windows: Win::None,
+                hdr: Hdr::Capturer { sdr10: false },
+                settles_env: false,
+            },
+        ];
+
+        let listed: Vec<Compositor> = CompositorPref::ALL
+            .iter()
+            .filter_map(|&p| Compositor::from_pref(p))
+            .collect();
+        for &c in &listed {
+            assert!(rows.iter().any(|r| r.compositor == c), "{c:?} has no row");
+        }
+        // macOS has no wire value: its row is the one more on a macOS build.
+        let macos = usize::from(cfg!(target_os = "macos"));
+        assert_eq!(rows.len(), listed.len() + macos);
+
+        // Each column's reads: what the host asks of the row, in the order the checks read it.
+        let session_reads = |s: &Sess| match s {
+            Sess::Desktop => [false, false, false],
+            Sess::GameMode => [true, true, false],
+            Sess::System => [false, false, true],
+        };
+        let pointer_reads = |p: &Ptr| match p {
+            Ptr::Painted => [true, false, true],
+            Ptr::Metadata => [true, false, false],
+            Ptr::OwnSeat => [false, true, false],
+        };
+        let hdr_reads = |h: &Hdr| match *h {
+            Hdr::OwnBuild => [true, false, false, false, true],
+            Hdr::Direct { headless_pq } => [false, true, headless_pq, false, false],
+            Hdr::Capturer { sdr10 } => [false, false, false, sdr10, false],
+        };
+        for r in &rows {
+            let c = r.compositor;
+            // stands its own session up; a Game Mode of its own; the host OS's own desktop
+            let session = [
+                c.session().is_nested(),
+                c.session().is_game_mode(),
+                matches!(c.session(), Session::System),
+            ];
+            assert_eq!(session, session_reads(&r.session), "{c:?} session");
+            // the game's one output
+            let game = c.output().is_the_game();
+            assert_eq!(game, matches!(r.output, Out::Game), "{c:?} output");
+            // cursor metadata in the capture; a pointer seat of its own; paints it in
+            let pointer = [
+                c.pointer().carries_metadata(),
+                c.pointer().has_own_seat(),
+                c.pointer().paints_in(),
+            ];
+            assert_eq!(pointer, pointer_reads(&r.pointer), "{c:?} pointer");
+            assert_eq!(c.pen_reaches(), r.pen, "{c:?} pen");
+            let own_clipboard = c.has_own_clipboard();
+            assert_eq!(
+                own_clipboard,
+                matches!(r.clipboard, Clip::OwnXwayland),
+                "{c:?} clipboard"
+            );
+            let windows = match c.windows() {
+                WindowList::Toplevels => Win::Toplevels,
+                WindowList::FocusAtom => Win::FocusAtom,
+                WindowList::None => Win::None,
+            };
+            assert_eq!(windows, r.windows, "{c:?} windows");
+            // gamescope's own build; direct capture; a headless head made in PQ; 10-bit SDR
+            // from the capturer; HDR follows the content
+            let hdr = [
+                c.hdr().is_own_build(),
+                c.hdr().captured_directly(),
+                c.hdr().headless_in_pq(),
+                c.hdr().sdr10_from_capturer(),
+                c.hdr().follows_content(),
+            ];
+            assert_eq!(hdr, hdr_reads(&r.hdr), "{c:?} hdr");
+            assert_eq!(c.settles_env(), r.settles_env, "{c:?} settles env");
+        }
+    }
+
     /// The `/compositors` list is `all()`, in this order.
     #[test]
     fn the_compositor_list_keeps_its_order() {
@@ -1036,6 +1611,109 @@ mod tests {
         }
         #[cfg(target_os = "macos")]
         assert!(!DisplayKind::Own(MacOs).runs_fractional_rates());
+    }
+
+    /// Who places each compositor's outputs, and a mirror of it. On Linux each backend answers
+    /// the same through the trait.
+    #[test]
+    fn each_compositor_says_who_places_its_outputs() {
+        use Compositor::*;
+        use Placing::{Compositor as ByCompositor, Registry, RegistryRestored};
+        let table = [
+            (Kwin, RegistryRestored),
+            (Gamescope, ByCompositor),
+            (Mutter, Registry),
+            (Wlroots, Registry),
+            (Hyprland, Registry),
+            (Niri, Registry),
+            (Umbriel, Registry),
+            (Mango, ByCompositor),
+        ];
+        assert_eq!(table.map(|(c, _)| c).to_vec(), Compositor::all());
+        for (c, want) in table.into_iter().chain([(Windows, ByCompositor)]) {
+            assert_eq!(c.placing(), want, "{c:?}");
+            assert_eq!(DisplayKind::Own(c).placing(), want, "{c:?}");
+            assert_eq!(
+                DisplayKind::Mirror(c).placing(),
+                ByCompositor,
+                "mirror of {c:?}"
+            );
+        }
+        #[cfg(target_os = "macos")]
+        assert_eq!(MacOs.placing(), ByCompositor);
+        #[cfg(target_os = "linux")]
+        for (c, want) in table {
+            let own = crate::backend(c).unwrap();
+            assert_eq!(own.placing(), want, "{c:?} through its backend");
+            let mirror = crate::open_mirror(c, "HDMI-A-1").unwrap();
+            assert_eq!(
+                mirror.placing(),
+                ByCompositor,
+                "mirror of {c:?} through its backend"
+            );
+        }
+    }
+
+    /// Which compositors let a second session join a live display. On Linux a backend keeps the
+    /// ask exactly where its row says it can share, and a mirror keeps none.
+    #[test]
+    fn each_compositor_says_whether_a_live_display_can_be_shared() {
+        use Compositor::*;
+        let table = [
+            (Kwin, true),
+            (Gamescope, true),
+            (Mutter, true),
+            (Wlroots, true),
+            (Hyprland, true),
+            (Niri, true),
+            (Umbriel, false),
+            (Mango, false),
+        ];
+        assert_eq!(table.map(|(c, _)| c).to_vec(), Compositor::all());
+        for (c, want) in table.into_iter().chain([(Windows, true)]) {
+            assert_eq!(c.shares(), want, "{c:?}");
+            assert_eq!(DisplayKind::Own(c).shares(), want, "{c:?}");
+            assert!(!DisplayKind::Mirror(c).shares(), "mirror of {c:?}");
+        }
+        #[cfg(target_os = "macos")]
+        assert!(MacOs.shares());
+        #[cfg(target_os = "linux")]
+        for (c, want) in table {
+            let mut own = crate::backend(c).unwrap();
+            own.set_join_live(true);
+            assert_eq!(own.join_live(), want, "{c:?} through its backend");
+            let mut mirror = crate::open_mirror(c, "HDMI-A-1").unwrap();
+            mirror.set_join_live(true);
+            assert!(!mirror.join_live(), "mirror of {c:?} through its backend");
+        }
+    }
+
+    /// What a config reload does to the heads each compositor's `exclusive` session switched
+    /// off. Only Hyprland, niri and wlroots watch for one; Umbriel and mango do not.
+    #[test]
+    fn each_compositor_says_what_a_reload_does_to_its_darkened_heads() {
+        use Compositor::*;
+        use Reload::*;
+        let table = [
+            (Kwin, Nothing),
+            (Gamescope, Nothing),
+            (Mutter, Nothing),
+            (Wlroots, Reapplied),
+            (Hyprland, Reapplied),
+            (Niri, Reapplied),
+            (Umbriel, Relights),
+            (Mango, Relights),
+        ];
+        assert_eq!(table.map(|(c, _)| c).to_vec(), Compositor::all());
+        for (c, want) in table.into_iter().chain([(Windows, Nothing)]) {
+            assert_eq!(c.reload(), want, "{c:?}");
+            assert_eq!(DisplayKind::Own(c).reload(), want, "{c:?}");
+            assert_eq!(DisplayKind::Mirror(c).reload(), Nothing, "mirror of {c:?}");
+        }
+        assert_eq!(
+            table.iter().filter(|(_, r)| r.relights_unwatched()).count(),
+            2
+        );
     }
 
     /// The last-resort desktop sniff, as `detect` calls it: on the uppercased desktop name.

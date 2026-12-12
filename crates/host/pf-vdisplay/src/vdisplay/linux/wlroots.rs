@@ -228,10 +228,6 @@ pub fn is_available() -> bool {
 }
 
 impl VirtualDisplay for WlrootsDisplay {
-    fn placing(&self) -> crate::Placing {
-        crate::Placing::Registry
-    }
-
     fn place_heads(&mut self, moves: &[(String, i32, i32)]) -> Result<()> {
         for (name, x, y) in moves {
             swaymsg(&["output", name, "position", &x.to_string(), &y.to_string()])

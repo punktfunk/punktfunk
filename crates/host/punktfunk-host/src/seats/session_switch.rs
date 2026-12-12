@@ -66,11 +66,12 @@ pub(crate) fn follow(follower: Follower) -> (Following, bool) {
     (Following(id), GAME.load(Ordering::Relaxed))
 }
 
-/// The injector for `compositor` on a seat. Its desktop keeps the backend the runner picked.
+/// The injector for `compositor` on a seat. Its desktop keeps the backend the runner picked; a
+/// compositor the host starts itself takes its own.
 pub(crate) fn input_backend_id(compositor: crate::vdisplay::Compositor) -> String {
-    let gamescope = compositor == crate::vdisplay::Compositor::Gamescope;
+    let nested = compositor.session().is_nested();
     match DESKTOP_INPUT.get().cloned().flatten() {
-        Some(id) if pf_paths::seat::role().runs_seat_session() && !gamescope => id,
+        Some(id) if pf_paths::seat::role().runs_seat_session() && !nested => id,
         _ => crate::vdisplay::input_backend_id(compositor).to_string(),
     }
 }

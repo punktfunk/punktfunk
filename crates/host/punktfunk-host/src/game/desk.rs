@@ -276,7 +276,7 @@ pub(crate) fn has_desk(role: HostRole) -> bool {
 
 /// How a desk launch starts on this box. Windows and macOS start every title themselves
 /// (`host_starts`): the macOS host runs in the logged-in user's session. Linux needs a live
-/// session (`session`); in the gamescope Steam owns, a Steam title (`steam_cmd`) or a title with
+/// session (`session`); in the Game Mode Steam owns, a Steam title (`steam_cmd`) or a title with
 /// a Steam entry of its own (`has_entry`) goes to that Steam, and any other title has no way in.
 fn route(
     host_starts: bool,
@@ -290,8 +290,10 @@ fn route(
     }
     match session {
         None => Err(Refused::NoSession),
-        Some(Compositor::Gamescope) if steam_owns && (steam_cmd || has_entry) => Ok(Via::Steam),
-        Some(Compositor::Gamescope) if steam_owns => Err(Refused::NotInSteam),
+        Some(c) if c.session().is_game_mode() && steam_owns && (steam_cmd || has_entry) => {
+            Ok(Via::Steam)
+        }
+        Some(c) if c.session().is_game_mode() && steam_owns => Err(Refused::NotInSteam),
         Some(_) => Ok(Via::Host),
     }
 }
@@ -330,7 +332,7 @@ pub(crate) fn start(
     let session = live_session();
     #[cfg(target_os = "linux")]
     let (steam_owns, steam_cmd) = (
-        session == Some(Compositor::Gamescope) && crate::vdisplay::steam_owns_desk(),
+        session.is_some_and(|c| c.session().is_game_mode()) && crate::vdisplay::steam_owns_desk(),
         (target.command.as_deref()).is_some_and(crate::vdisplay::launch_is_steam),
     );
     #[cfg(not(target_os = "linux"))]
@@ -755,11 +757,14 @@ fn run(n: u64, target: LaunchTarget, owner: LaunchOwner, at: At, cancel: &Atomic
         return refused(n, not_started(&target.game.title));
     }
     #[cfg(target_os = "linux")]
-    let window = window(
+    let window = crate::native::window_source(
         at,
+        None,
+        None,
         target.detect.steam_appid.or_else(|| {
             (target.command.as_deref()).and_then(crate::vdisplay::steam_appid_from_launch)
         }),
+        crate::library::OnWindow::default(),
     );
     #[cfg(windows)]
     let window = Some(crate::gamelease::WindowSource::Desktop);
@@ -780,26 +785,6 @@ fn run(n: u64, target: LaunchTarget, owner: LaunchOwner, at: At, cancel: &Atomic
         Box::new(move || ended(n)),
     );
     opened(n, claim, lease, said);
-}
-
-/// Where the lease looks for the game's window, with no placement: the desktop's windows, or
-/// the focused Steam app of a gamescope.
-#[cfg(target_os = "linux")]
-fn window(
-    compositor: Compositor,
-    steam_appid: Option<u32>,
-) -> Option<crate::gamelease::WindowSource> {
-    use crate::gamelease::WindowSource;
-    match compositor {
-        Compositor::Gamescope => {
-            steam_appid.map(|appid| WindowSource::Gamescope { seat: None, appid })
-        }
-        Compositor::Windows => None,
-        compositor => Some(WindowSource::Toplevels {
-            compositor,
-            stage: None,
-        }),
-    }
 }
 
 /// The refusal for a title the host started nothing for.

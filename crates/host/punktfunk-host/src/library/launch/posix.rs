@@ -331,9 +331,10 @@ pub fn desk_command(cmd: &str) -> Result<DeskCommand> {
 ///   `own_workspace` an empty workspace on it; capture also focused the head,
 ///   but portal handshake / encoder / first frame sit in between and can steal
 ///   focus back.
-/// * **gamescope (managed / SteamOS / attach)** — spawn inside the running
-///   session ([`crate::vdisplay::launch_into_gamescope_session`]). `steam
-///   steam://…` also forwards over Steam's pipe.
+/// * **gamescope (managed / SteamOS / attach)**, a compositor the host starts
+///   itself — spawn inside the running session
+///   ([`crate::vdisplay::launch_into_gamescope_session`]). `steam steam://…`
+///   also forwards over Steam's pipe.
 /// * **gamescope (bare spawn)** — only after a keep-alive reuse, which spawned
 ///   nothing. A fresh spawn nests via `set_launch_command`
 ///   ([`crate::vdisplay::launch_is_nested`]).
@@ -359,7 +360,7 @@ pub fn launch_session_command(
     };
     let steam_forwarder = crate::vdisplay::launch_is_steam(cmd);
     let (child, group_leader) = match compositor {
-        crate::vdisplay::Compositor::Gamescope => (
+        _ if compositor.session().is_nested() => (
             crate::vdisplay::launch_into_gamescope_session(cmd, seat)?,
             false,
         ),
