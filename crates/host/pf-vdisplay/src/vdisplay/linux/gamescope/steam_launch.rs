@@ -289,13 +289,16 @@ pub(super) fn free_box_session_for_exclusive(steam: bool, exclusive: bool) -> bo
     !steam && exclusive
 }
 
-/// Steam URI → insert `-gamepadui` so nested Steam is Big Picture. Idempotent. Custom cmds unchanged.
+/// Steam URI → insert `-gamepadui -steamos3`, so a game's nested Steam runs as Game Mode runs it.
+/// Only `-steamos3` gives its Quick Access Menu the performance overlay levels; without it Steam
+/// offers one FPS toggle. Idempotent. Custom commands, and a launcher that names `-gamepadui`
+/// itself, are unchanged: a seat picks `-steamos3` for its home launch by its mode.
 pub(super) fn shape_dedicated_command(app: &str) -> String {
     let mut it = app.split_whitespace();
     if it.next() == Some("steam") {
         let rest: Vec<&str> = it.collect();
         if !rest.contains(&"-gamepadui") && rest.iter().any(|t| t.starts_with("steam://")) {
-            return format!("steam -gamepadui {}", rest.join(" "));
+            return format!("steam -gamepadui -steamos3 {}", rest.join(" "));
         }
     }
     app.to_string()
@@ -638,15 +641,22 @@ mod tests {
 
     #[test]
     fn dedicated_command_shaping() {
-        // Steam URI → -gamepadui inserted so the nested Steam is Big Picture (not the desktop UI).
+        // Steam URI → Big Picture in SteamOS mode, which carries the overlay levels.
         assert_eq!(
             shape_dedicated_command("steam steam://rungameid/570"),
-            "steam -gamepadui steam://rungameid/570"
+            "steam -gamepadui -steamos3 steam://rungameid/570"
         );
-        // Idempotent: an already-gamepadui command is left alone.
+        // Idempotent, and a command that names -gamepadui itself is left alone.
+        let shaped = shape_dedicated_command("steam steam://rungameid/570");
+        assert_eq!(shape_dedicated_command(&shaped), shaped);
         assert_eq!(
             shape_dedicated_command("steam -gamepadui steam://rungameid/570"),
             "steam -gamepadui steam://rungameid/570"
+        );
+        // The Big Picture launcher keeps its own flags: a seat's home picks -steamos3 by mode.
+        assert_eq!(
+            shape_dedicated_command("steam -gamepadui steam://open/bigpicture"),
+            "steam -gamepadui steam://open/bigpicture"
         );
         // Non-Steam launches and operator custom commands are untouched.
         assert_eq!(shape_dedicated_command("vkcube"), "vkcube");
