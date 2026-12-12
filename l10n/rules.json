@@ -119,6 +119,7 @@
     "player_raw_mouse": "client-web",
     "player_raw_mouse_hint": "client-web",
     "console_calibration_": "client-webos",
+    "console_keyboard_prompt": "client-switch",
     "console_notice_reconnecting_attempt": "client-webos",
     "console_notice_recovering": "client-webos",
     "console_webos_": "client-webos"

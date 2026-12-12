@@ -150,5 +150,14 @@
 	"browser_notice_no_hdr": "This browser can't show HDR video, so the stream is in SDR.",
 	"browser_codec_fallback": "This browser can't decode {from}, so the stream uses {to}.",
 	"browser_codec_fallback_pinned": "This browser can't decode {from}, so the stream uses {to} instead of the codec you picked.",
-	"browser_exit_menu": "Open Menu, then choose End stream to leave"
+	"browser_exit_menu": "Open Menu, then choose End stream to leave",
+	"browser_unsupported_title": "This browser can't run the client",
+	"browser_action_not_granted": "This device's access does not include it",
+	"browser_action_not_on_host": "Not on this host",
+	"browser_action_done": "Done. The host is doing it now, and ends every stream first.",
+	"browser_log_sent": "Sent. The host's console lists it under this device as {id}.",
+	"browser_host_actions": "Host actions",
+	"browser_host_actions_body": "What this device may do to the host.",
+	"browser_leave_console": "Leave console mode",
+	"browser_loading": "Loading"
 }

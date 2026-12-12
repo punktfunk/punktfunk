@@ -116,6 +116,7 @@
 	"console_ring_reset_toast": "Acciones rápidas restablecidas",
 	"console_hint_lift": "Coger",
 	"console_hint_put_down": "Dejar",
+	"console_keyboard_prompt": "Texto para escribir en el host",
 	"console_hint_drop_here": "Soltar aquí",
 	"console_hint_toggle": "Alternar",
 	"console_hint_page": "Página",

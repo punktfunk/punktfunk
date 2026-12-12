@@ -116,6 +116,7 @@
 	"console_ring_reset_toast": "Azioni rapide ripristinate",
 	"console_hint_lift": "Solleva",
 	"console_hint_put_down": "Posa",
+	"console_keyboard_prompt": "Testo da digitare sull’host",
 	"console_hint_drop_here": "Rilascia qui",
 	"console_hint_toggle": "Attiva/disattiva",
 	"console_hint_page": "Pagina",
