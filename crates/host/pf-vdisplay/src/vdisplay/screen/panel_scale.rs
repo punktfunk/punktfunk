@@ -18,7 +18,7 @@ const MIN_LOGICAL_AREA: f64 = 800.0 * 480.0;
 
 /// The scale for a `px` picture that is `mm` large on the client. `None` leaves the screen
 /// at 1: the client states no size, or the picture reads right unscaled.
-pub(crate) fn for_panel(px: (u32, u32), mm: Option<(u16, u16)>) -> Option<f64> {
+pub(super) fn for_panel(px: (u32, u32), mm: Option<(u16, u16)>) -> Option<f64> {
     let (w_mm, h_mm) = mm.filter(|&(w, h)| w > 0 && h > 0)?;
     let (w, h) = (f64::from(px.0), f64::from(px.1));
     let diag_inches = f64::from(w_mm).hypot(f64::from(h_mm)) / 25.4;
@@ -108,7 +108,7 @@ impl Monitor {
 ///
 /// 2 needs both sides of the picture to halve to whole points and 800x450 points of
 /// desktop, the least macOS makes a default.
-pub(crate) fn backing_for_panel(px: (u32, u32), glass: Glass) -> u32 {
+pub(super) fn backing_for_panel(px: (u32, u32), glass: Glass) -> u32 {
     let halves = px.0 % 2 == 0 && px.1 % 2 == 0;
     let roomy = px.0.max(px.1) / 2 >= 800 && px.0.min(px.1) / 2 >= 450;
     let monitor = Monitor::around(px, glass);
@@ -130,7 +130,7 @@ pub(crate) fn backing_for_panel(px: (u32, u32), glass: Glass) -> u32 {
 }
 
 /// Whether two scales are the same setting. Compositors report a scale in 1/120 or 1/256 steps.
-pub(crate) fn same(a: f64, b: f64) -> bool {
+pub(super) fn same(a: f64, b: f64) -> bool {
     (a - b).abs() < 0.01
 }
 

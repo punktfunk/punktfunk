@@ -12,9 +12,14 @@
 //! [`Screen::note`] a scale to remember. The scale-map key a screen's scale lives under is
 //! picked here too.
 
-use crate::identity::scales;
-use crate::panel_scale::{backing_for_panel, for_panel, same};
+#[path = "screen/panel_scale.rs"]
+mod panel_scale;
+#[path = "screen/scale_map.rs"]
+mod scale_map;
+
 use crate::{DisplayKind, Mode};
+use panel_scale::{backing_for_panel, for_panel, same};
+use scale_map::{scale_key, scales, sized_scale_key};
 
 /// What a client says of the glass a picture is on, in millimetres, width then height.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -65,6 +70,9 @@ impl Order {
         )
     }
 }
+
+/// Proof that a call comes from the screen. Only this module can make one.
+pub(crate) struct ByScreen(());
 
 /// What the compositor shows of a screen a backend made.
 #[derive(Clone, Copy, Debug)]
@@ -121,7 +129,7 @@ impl Screen {
         let order = kind.scale_order();
         let asked_key = (order == Order::SavedThenOperatorsThenFits).then(|| {
             let size = (mode.width, mode.height);
-            crate::identity::scale_key(who, size, crate::policy::Identity::Shared)
+            scale_key(who, size, crate::policy::Identity::Shared)
         });
         Screen {
             mode,
@@ -184,7 +192,8 @@ impl Screen {
         };
         if self.order.reads_operators() {
             let device = crate::policy::fp_hex(self.who);
-            given.operators = crate::policy::prefs().get().scale_for(device.as_deref());
+            let policy = crate::policy::prefs().get();
+            given.operators = policy.operators_scale(device.as_deref(), ByScreen(()));
         }
         match self.order {
             Order::FitsUnlessSetByHand => {
@@ -240,7 +249,7 @@ impl Screen {
             Order::SavedThenOperatorsThenFits => self.asked_key.clone(),
             Order::Saved => {
                 let per_client = crate::policy::Identity::PerClient;
-                crate::identity::sized_scale_key(self.who, live.made, per_client)
+                sized_scale_key(self.who, live.made, per_client)
             }
             _ => None,
         }

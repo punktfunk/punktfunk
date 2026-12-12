@@ -407,7 +407,7 @@ pub struct ClientOverlay {
     /// serial per session, so its own `monitors.xml` never rematches — without this the
     /// operator re-sets the scale on every connect.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scale: Option<f64>,
+    scale: Option<f64>,
     /// Largest mode this device is granted, `WIDTHxHEIGHT@HZ`. A phone asking for 4K120
     /// on a weak host degrades every other session; the operator caps it once and the
     /// client is told the smaller mode rather than silently given one.
@@ -613,6 +613,16 @@ impl DisplayPolicy {
         self.clients.get(fp?)
     }
 
+    /// The scale the operator set for this device's first screen. Only the screen can make
+    /// the `ByScreen` this takes, so no backend reads the operator's scale.
+    pub(crate) fn operators_scale(
+        &self,
+        fp: Option<&str>,
+        _: crate::screen::ByScreen,
+    ) -> Option<f64> {
+        self.overlay_for(fp)?.scale
+    }
+
     /// `host.effective() ⊕ clients[fp]`, field-wise.
     ///
     /// `layout` and `max_displays` stay host-wide — they describe the desktop
@@ -661,11 +671,6 @@ impl DisplayPolicy {
             .filter(|o| may_choose || o.set_by != Some(SetBy::Device))
             .and_then(|o| o.topology)
             .unwrap_or(self.effective().topology)
-    }
-
-    /// Scale to create this device's screen at, if the operator set one.
-    pub fn scale_for(&self, fp: Option<&str>) -> Option<f64> {
-        self.overlay_for(fp).and_then(|o| o.scale)
     }
 
     /// Clamp a requested mode to this device's cap.

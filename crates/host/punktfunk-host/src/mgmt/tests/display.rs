@@ -438,13 +438,9 @@ fn a_host_wide_put_keeps_every_key_it_omits() {
         keep_alive: KeepAlive::Duration { seconds: 30 },
         ..DisplayPolicy::default()
     };
-    stored.clients.insert(
-        "aa11".into(),
-        ClientOverlay {
-            keep_alive: Some(KeepAlive::Forever),
-            ..ClientOverlay::default()
-        },
-    );
+    let mut kept = ClientOverlay::default();
+    kept.keep_alive = Some(KeepAlive::Forever);
+    stored.clients.insert("aa11".into(), kept);
     let stored = stored.sanitized();
 
     assert_eq!(
@@ -621,11 +617,9 @@ async fn a_device_writes_only_its_own_pick() {
 
     let (screen, topology) =
         pick(json!({"screen": {"monitor": "HDMI-A-1"}, "topology": "primary"}));
-    let mut row = ClientOverlay {
-        keep_alive: Some(KeepAlive::Forever),
-        topology: Some(Topology::Exclusive),
-        ..ClientOverlay::default()
-    };
+    let mut row = ClientOverlay::default();
+    row.keep_alive = Some(KeepAlive::Forever);
+    row.topology = Some(Topology::Exclusive);
     row.set_device_pick(screen, topology);
     assert_eq!(
         row.keep_alive,

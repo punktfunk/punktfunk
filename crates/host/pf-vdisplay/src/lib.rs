@@ -488,10 +488,6 @@ pub mod client_screens;
 #[path = "vdisplay/arrangement.rs"]
 pub(crate) mod arrangement;
 
-// The scale that fits a client's screen. A screen's scale order reads it.
-#[path = "vdisplay/panel_scale.rs"]
-pub(crate) mod panel_scale;
-
 /// Concrete topology (never [`policy::Topology::Auto`]). `Auto` is **extend**
 /// under a `PUNKTFUNK_COMPOSITOR` pin (host is not the sole desktop), else
 /// **exclusive** (promote the virtual output to sole).
@@ -759,7 +755,7 @@ fn session_is_a_foreign_gamescope(mirror_pinned: bool, route: Option<&GamescopeR
     mirror_pinned || matches!(route, Some(GamescopeRoute::Attach { .. }))
 }
 
-// Per-client stable display-id map (EDID serial / KWin output name / Mutter ScaleMap).
+// Per-client stable display-id map (EDID serial / KWin output name / remembered scale key).
 // `allow(dead_code)` covers helpers no current backend reaches; re-test without
 // it on Linux, where dead_code is enforced.
 #[allow(dead_code)]

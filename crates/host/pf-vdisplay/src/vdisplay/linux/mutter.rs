@@ -13,8 +13,8 @@
 //! pin, a live `gnome-shell`, or else the stored `XDG_CURRENT_DESKTOP=GNOME`.
 //!
 //! GNOME cannot rematch a virtual monitor (Mutter mints a fresh EDID
-//! serial per RecordVirtual). Scale is host-persisted
-//! ([`identity::ScaleMap`](crate::identity)) and reapplied at connect.
+//! serial per RecordVirtual). The host remembers the scale for the screen
+//! ([`crate::Screen`]) and reapplies it at connect.
 
 use super::{Mode, VirtualDisplay, VirtualOutput};
 use anyhow::{anyhow, bail, Context, Result};
@@ -371,8 +371,7 @@ impl Drop for StopGuard {
 /// node, hold the connection until stopped. `first_in_group` gates the
 /// topology apply (a later sibling extends rather than re-clobbering).
 /// `remembered_scale` is requested at connect; a scale the desktop moves to afterwards is
-/// noted for `screen` (GNOME cannot persist it — see [`identity::ScaleMap`](crate::identity)).
-/// `screen` is the one `create` was handed.
+/// noted for `screen`, the one `create` was handed: GNOME cannot persist it.
 // Held across setup/teardown awaits: this OS thread owns a single-future
 // runtime, so the guard blocks sibling session threads, not a shared
 // executor (see TOPOLOGY_LOCK).
