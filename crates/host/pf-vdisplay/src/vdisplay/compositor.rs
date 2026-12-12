@@ -1013,6 +1013,250 @@ mod tests {
         assert!(!admission::shares_capture(None));
     }
 
+    /// What the host asks of each compositor, one row each. A column's value says what each
+    /// read the host makes of it answers, and each read is checked against what the host reads.
+    #[test]
+    fn host_fact_rows() {
+        use Compositor::*;
+
+        enum Sess {
+            Desktop,
+            GameMode,
+            System,
+        }
+        enum Out {
+            Many,
+            Game,
+        }
+        enum Ptr {
+            Painted,
+            Metadata,
+            OwnSeat,
+        }
+        enum Clip {
+            Session,
+            OwnXwayland,
+        }
+        #[derive(Debug, PartialEq)]
+        enum Win {
+            Toplevels,
+            FocusAtom,
+            None,
+        }
+        enum Hdr {
+            OwnBuild,
+            Direct { headless_pq: bool },
+            Capturer { sdr10: bool },
+        }
+        struct Row {
+            compositor: Compositor,
+            session: Sess,
+            output: Out,
+            pointer: Ptr,
+            pen: bool,
+            clipboard: Clip,
+            windows: Win,
+            hdr: Hdr,
+            settles_env: bool,
+        }
+        let rows = [
+            Row {
+                compositor: Kwin,
+                session: Sess::Desktop,
+                output: Out::Many,
+                pointer: Ptr::Painted,
+                pen: true,
+                clipboard: Clip::Session,
+                windows: Win::Toplevels,
+                hdr: Hdr::Capturer { sdr10: false },
+                settles_env: true,
+            },
+            Row {
+                compositor: Gamescope,
+                session: Sess::GameMode,
+                output: Out::Game,
+                pointer: Ptr::OwnSeat,
+                // wanted: its clients send the pen as touch
+                pen: false,
+                clipboard: Clip::OwnXwayland,
+                windows: Win::FocusAtom,
+                hdr: Hdr::OwnBuild,
+                settles_env: false,
+            },
+            Row {
+                compositor: Mutter,
+                session: Sess::Desktop,
+                output: Out::Many,
+                // wanted: a virtual stream drops the software cursor (mutter#4939)
+                pointer: Ptr::Metadata,
+                pen: true,
+                clipboard: Clip::Session,
+                windows: Win::Toplevels,
+                hdr: Hdr::Capturer { sdr10: false },
+                settles_env: true,
+            },
+            Row {
+                compositor: Wlroots,
+                session: Sess::Desktop,
+                output: Out::Many,
+                pointer: Ptr::Painted,
+                pen: true,
+                clipboard: Clip::Session,
+                windows: Win::Toplevels,
+                hdr: Hdr::Direct { headless_pq: false },
+                settles_env: false,
+            },
+            Row {
+                compositor: Hyprland,
+                session: Sess::Desktop,
+                output: Out::Many,
+                pointer: Ptr::Painted,
+                pen: true,
+                clipboard: Clip::Session,
+                windows: Win::Toplevels,
+                hdr: Hdr::Direct { headless_pq: true },
+                // accident: its row restarts Hyprland's portal, and a switch never settles it
+                settles_env: false,
+            },
+            Row {
+                compositor: Niri,
+                session: Sess::Desktop,
+                output: Out::Many,
+                pointer: Ptr::Painted,
+                pen: true,
+                clipboard: Clip::Session,
+                windows: Win::Toplevels,
+                hdr: Hdr::Capturer { sdr10: false },
+                settles_env: false,
+            },
+            Row {
+                compositor: Umbriel,
+                session: Sess::Desktop,
+                output: Out::Many,
+                pointer: Ptr::Painted,
+                pen: true,
+                clipboard: Clip::Session,
+                windows: Win::Toplevels,
+                // accident: it captures directly and gets the capturer's answer
+                hdr: Hdr::Capturer { sdr10: false },
+                settles_env: false,
+            },
+            Row {
+                compositor: Mango,
+                session: Sess::Desktop,
+                output: Out::Many,
+                pointer: Ptr::Painted,
+                pen: true,
+                clipboard: Clip::Session,
+                windows: Win::Toplevels,
+                // accident: it captures directly and gets the capturer's answer
+                hdr: Hdr::Capturer { sdr10: false },
+                settles_env: false,
+            },
+            Row {
+                compositor: Windows,
+                session: Sess::System,
+                output: Out::Many,
+                pointer: Ptr::Metadata,
+                pen: true,
+                clipboard: Clip::Session,
+                windows: Win::None,
+                hdr: Hdr::Capturer { sdr10: true },
+                settles_env: false,
+            },
+            #[cfg(target_os = "macos")]
+            Row {
+                compositor: MacOs,
+                session: Sess::System,
+                output: Out::Many,
+                pointer: Ptr::Metadata,
+                pen: true,
+                clipboard: Clip::Session,
+                windows: Win::None,
+                hdr: Hdr::Capturer { sdr10: false },
+                settles_env: false,
+            },
+        ];
+
+        let listed: Vec<Compositor> = CompositorPref::ALL
+            .iter()
+            .filter_map(|&p| Compositor::from_pref(p))
+            .collect();
+        for &c in &listed {
+            assert!(rows.iter().any(|r| r.compositor == c), "{c:?} has no row");
+        }
+        // macOS has no wire value: its row is the one more on a macOS build.
+        let macos = usize::from(cfg!(target_os = "macos"));
+        assert_eq!(rows.len(), listed.len() + macos);
+
+        // Each column's reads: what the host asks of the row, in the order the checks read it.
+        let session_reads = |s: &Sess| match s {
+            Sess::Desktop => [false, false, false],
+            Sess::GameMode => [true, true, false],
+            Sess::System => [false, false, true],
+        };
+        let pointer_reads = |p: &Ptr| match p {
+            Ptr::Painted => [true, false, true],
+            Ptr::Metadata => [true, false, false],
+            Ptr::OwnSeat => [false, true, false],
+        };
+        let hdr_reads = |h: &Hdr| match *h {
+            Hdr::OwnBuild => [true, false, false, false, true],
+            Hdr::Direct { headless_pq } => [false, true, headless_pq, false, false],
+            Hdr::Capturer { sdr10 } => [false, false, false, sdr10, false],
+        };
+        for r in &rows {
+            let c = r.compositor;
+            // stands its own session up; a Game Mode of its own; the host OS's own desktop
+            let session = [
+                c == Gamescope,
+                c == Gamescope,
+                matches!(c.session(), Session::System),
+            ];
+            assert_eq!(session, session_reads(&r.session), "{c:?} session");
+            // the game's one output
+            let game = c == Gamescope;
+            assert_eq!(game, matches!(r.output, Out::Game), "{c:?} output");
+            // cursor metadata in the capture; a pointer seat of its own; paints it in
+            let pointer = [
+                c != Gamescope,
+                c == Gamescope,
+                matches!(c, Kwin | Wlroots | Hyprland | Niri | Umbriel | Mango),
+            ];
+            assert_eq!(pointer, pointer_reads(&r.pointer), "{c:?} pointer");
+            assert_eq!(c != Gamescope, r.pen, "{c:?} pen");
+            let own_clipboard = c == Gamescope;
+            assert_eq!(
+                own_clipboard,
+                matches!(r.clipboard, Clip::OwnXwayland),
+                "{c:?} clipboard"
+            );
+            let windows = match c {
+                Gamescope => Win::FocusAtom,
+                Windows => Win::None,
+                #[cfg(target_os = "macos")]
+                MacOs => Win::None,
+                _ => Win::Toplevels,
+            };
+            assert_eq!(windows, r.windows, "{c:?} windows");
+            // gamescope's own build; direct capture; a headless head made in PQ; 10-bit SDR
+            // from the capturer; HDR follows the content
+            let hdr = [
+                c == Gamescope,
+                matches!(c, Hyprland | Wlroots),
+                c == Hyprland,
+                c == Windows,
+                c == Gamescope,
+            ];
+            assert_eq!(hdr, hdr_reads(&r.hdr), "{c:?} hdr");
+            assert_eq!(
+                matches!(c, Kwin | Mutter),
+                r.settles_env,
+                "{c:?} settles env"
+            );
+        }
+    }
+
     /// The `/compositors` list is `all()`, in this order.
     #[test]
     fn the_compositor_list_keeps_its_order() {
