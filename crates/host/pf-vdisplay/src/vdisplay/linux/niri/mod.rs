@@ -295,7 +295,11 @@ fn shown_scale(name: &str) -> Option<f64> {
 /// The scale to put a new output at, or `None` to leave it: the operator's scale for this
 /// device, else the one that fits the client's glass while niri shows the output at 1. Any
 /// other shown scale is a rule in niri's config and stays.
-fn scale_to_set(operators: Option<f64>, shown: Option<f64>, fits: Option<f64>) -> Option<f64> {
+pub(crate) fn scale_to_set(
+    operators: Option<f64>,
+    shown: Option<f64>,
+    fits: Option<f64>,
+) -> Option<f64> {
     let unscaled = shown.is_some_and(|s| crate::panel_scale::same(s, 1.0));
     operators.or(fits.filter(|_| unscaled))
 }

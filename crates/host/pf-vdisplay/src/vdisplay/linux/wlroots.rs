@@ -119,7 +119,7 @@ fn fit_scale(name: &str, fits: Option<f64>) {
 
 /// The scale to put a new output at, or `None` to leave it: `fits` while sway shows the output
 /// at 1. Any other shown scale is an `output` rule in the sway config and stays.
-fn scale_to_set(shown: Option<f64>, fits: Option<f64>) -> Option<f64> {
+pub(crate) fn scale_to_set(shown: Option<f64>, fits: Option<f64>) -> Option<f64> {
     fits.filter(|_| shown.is_some_and(|s| crate::panel_scale::same(s, 1.0)))
 }
 

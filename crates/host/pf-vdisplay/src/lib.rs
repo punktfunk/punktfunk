@@ -489,6 +489,10 @@ pub(crate) mod arrangement;
 #[cfg(any(target_os = "linux", target_os = "macos", test))]
 #[path = "vdisplay/panel_scale.rs"]
 pub(crate) mod panel_scale;
+// Each compositor's scale order, pinned as a table.
+#[cfg(test)]
+#[path = "vdisplay/scale_tests.rs"]
+mod scale_tests;
 
 /// Concrete topology (never [`policy::Topology::Auto`]). `Auto` is **extend**
 /// under a `PUNKTFUNK_COMPOSITOR` pin (host is not the sole desktop), else

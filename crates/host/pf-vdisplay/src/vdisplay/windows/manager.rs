@@ -725,7 +725,7 @@ fn settle_scale(mon: &mut Monitor) {
 
 /// The scale, in percent, the host asks a display that just arrived for: the one `saved` for
 /// its device at its size. `None` leaves the display at the scale Windows gives it.
-fn percent_to_set(saved: Option<f64>) -> Option<u32> {
+pub(crate) fn percent_to_set(saved: Option<f64>) -> Option<u32> {
     saved.map(|scale| (scale * 100.0).round() as u32)
 }
 

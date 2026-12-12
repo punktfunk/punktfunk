@@ -532,7 +532,7 @@ fn fit_scale(
 /// one. KWin files one stored setup for all its virtual outputs until two exist at once, so
 /// that happens only on a lone output (`others` is `Some(false)`) before two were ever seen
 /// together (`apart`).
-fn last_for(others: Option<bool>, apart: bool, last: Option<f64>) -> Option<f64> {
+pub(crate) fn last_for(others: Option<bool>, apart: bool, last: Option<f64>) -> Option<f64> {
     last.filter(|_| others == Some(false) && !apart)
 }
 
@@ -540,7 +540,12 @@ fn last_for(others: Option<bool>, apart: bool, last: Option<f64>) -> Option<f64>
 /// output, `fits` the scale the client's glass wants. `here` is the scale the host set last
 /// on an output of this name (`None`: never, so KWin's own 1). `last` is [`last_for`]. Any
 /// other scale is the player's and stays.
-fn scale_to_set(at: f64, here: Option<f64>, last: Option<f64>, fits: Option<f64>) -> Option<f64> {
+pub(crate) fn scale_to_set(
+    at: f64,
+    here: Option<f64>,
+    last: Option<f64>,
+    fits: Option<f64>,
+) -> Option<f64> {
     use crate::panel_scale::same;
     let want = fits.unwrap_or(1.0);
     let ours = same(at, here.unwrap_or(1.0)) || last.is_some_and(|l| same(at, l));

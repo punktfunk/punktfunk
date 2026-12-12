@@ -1602,7 +1602,11 @@ fn on_own_runtime<T: Send>(work: impl std::future::Future<Output = Result<T>> + 
 /// hand in the desktop (`saved`), else the one the operator set for the device, else the one
 /// that fits the client's glass. `None` leaves Mutter its own. Mutter mints a fresh EDID serial
 /// every session, so its monitors.xml never brings one back.
-fn scale_to_set(saved: Option<f64>, operators: Option<f64>, fits: Option<f64>) -> Option<f64> {
+pub(crate) fn scale_to_set(
+    saved: Option<f64>,
+    operators: Option<f64>,
+    fits: Option<f64>,
+) -> Option<f64> {
     saved.or(operators).or(fits)
 }
 
@@ -1611,7 +1615,7 @@ fn scale_to_set(saved: Option<f64>, operators: Option<f64>, fits: Option<f64>) -
 /// is not an integer, and virtual monitors report no `supported-scales`.
 /// Searches nearby logical widths that keep the aspect; falls back to
 /// `want` (caller retries at derived). Pure, unit-tested.
-fn snap_integral_scale(want: f64, width: u32, height: u32) -> f64 {
+pub(crate) fn snap_integral_scale(want: f64, width: u32, height: u32) -> f64 {
     if !want.is_finite() || want <= 0.0 {
         return 1.0;
     }

@@ -1767,7 +1767,7 @@ fn apply_monitor_rule(
 /// The scale Hyprland takes for `mode` without a warning on screen, nearest `fits`: a count
 /// of 120ths that divides both sides into whole pixels. 1 when `fits` is `None` or no such
 /// scale lies within a quarter of it.
-fn clean_scale(fits: Option<f64>, mode: Mode) -> f64 {
+pub(crate) fn clean_scale(fits: Option<f64>, mode: Mode) -> f64 {
     let Some(fits) = fits else {
         return 1.0;
     };
