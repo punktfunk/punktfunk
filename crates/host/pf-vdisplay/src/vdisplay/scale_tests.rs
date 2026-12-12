@@ -9,8 +9,8 @@
 //! beside the scale a fresh create settles at: nothing saved, no operator's scale, the output
 //! shown at 1, then the backend's own snap.
 
-use super::decide;
-use crate::{Compositor, DisplayKind, VirtualDisplay};
+use super::{decide, Screen};
+use crate::{Compositor, DisplayKind};
 
 const KWIN: DisplayKind = DisplayKind::Own(Compositor::Kwin);
 const MUTTER: DisplayKind = DisplayKind::Own(Compositor::Mutter);
@@ -413,7 +413,7 @@ struct Predict {
     kind: DisplayKind,
     px: (u32, u32),
     mm: Option<(u16, u16)>,
-    /// `start_scale`: the scale the pass keeps room for.
+    /// [`Screen::predict`]: the scale the pass keeps room for.
     predicted: f64,
     /// The scale a fresh create settles at.
     settled: f64,
@@ -486,13 +486,10 @@ const PREDICT_ROWS: &[Predict] = &[
 ];
 
 #[cfg(target_os = "macos")]
-const NEVER_READ: &str = "never read: no arrangement pass runs on macOS";
-
-#[cfg(target_os = "macos")]
 const MACOS_PREDICT_ROWS: &[Predict] = &[
     predict(MACOS, FHD, None, 1.0, 1.0),
-    predict(MACOS, UHD, INCH_27, 1.0, 2.0).because(NEVER_READ),
-    predict(MACOS, LAPTOP, INCH_13, 1.0, 2.0).because(NEVER_READ),
+    predict(MACOS, UHD, INCH_27, 2.0, 2.0),
+    predict(MACOS, LAPTOP, INCH_13, 2.0, 2.0),
 ];
 #[cfg(not(target_os = "macos"))]
 const MACOS_PREDICT_ROWS: &[Predict] = &[];
@@ -502,10 +499,10 @@ fn predict_rows() {
     let mut ran = 0;
     for row in PREDICT_ROWS.iter().chain(MACOS_PREDICT_ROWS) {
         let (kind, px, mm) = (row.kind, row.px, row.mm);
-        let (Some(predicted), Some(settled)) = (start_scale(kind, px, mm), settled(kind, px, mm))
-        else {
+        let Some(settled) = settled(kind, px, mm) else {
             continue;
         };
+        let predicted = Screen::predict(kind, px, mm);
         ran += 1;
         let at = format!("{kind:?}, {px:?} on {mm:?}");
         assert_eq!((predicted, settled), (row.predicted, row.settled), "{at}");
@@ -519,28 +516,45 @@ fn predict_rows() {
     assert!(ran > 0, "no backend of this OS has a row");
 }
 
-/// `kind`'s own `start_scale`. `None` where that backend is not built.
-fn start_scale(kind: DisplayKind, px: (u32, u32), mm: Option<(u16, u16)>) -> Option<f64> {
-    let vd: Box<dyn VirtualDisplay> = match kind {
-        DisplayKind::Mirror(c) => {
-            Box::new(crate::mirror::MirrorDisplay::new(c, "DP-1".into()).ok()?)
+/// A screen still to build is kept the room a fresh create of it settles at, on every
+/// compositor and glass. Mutter's snap is the one step a prediction leaves out.
+#[test]
+fn predict_equals_a_fresh_settle() {
+    let kinds = [
+        KWIN, MUTTER, HYPRLAND, NIRI, SWAY, MANGO, UMBRIEL, GAMESCOPE, WINDOWS, MIRROR,
+    ];
+    #[cfg(target_os = "macos")]
+    let kinds = [&kinds[..], &[MACOS]].concat();
+    let sizes = [
+        (FHD, None),
+        (UHD, INCH_27),
+        (UHD, INCH_32),
+        (LAPTOP, INCH_13),
+        ((2560, 1440), INCH_27),
+        ((1366, 768), INCH_13),
+    ];
+    let mut ran = 0;
+    for kind in kinds {
+        for (px, mm) in sizes {
+            let Some(settled) = settled(kind, px, mm) else {
+                continue;
+            };
+            ran += 1;
+            let predicted = Screen::predict(kind, px, mm);
+            #[cfg(target_os = "linux")]
+            let predicted = if kind == MUTTER {
+                crate::mutter::snap_integral_scale(predicted, px.0, px.1)
+            } else {
+                predicted
+            };
+            assert_eq!(predicted, settled, "{kind:?}, {px:?} on {mm:?}");
         }
-        // The Windows backend answers the trait's default, and its constructor needs the driver.
-        DisplayKind::Own(Compositor::Windows) => {
-            Box::new(crate::fake::FakeDisplay::new("pf-vdisplay"))
-        }
-        #[cfg(target_os = "macos")]
-        DisplayKind::Own(Compositor::MacOs) => Box::<crate::macos::OwnScreen>::default(),
-        #[cfg(target_os = "linux")]
-        DisplayKind::Own(c) => crate::backend(c).ok()?,
-        #[cfg(not(target_os = "linux"))]
-        DisplayKind::Own(_) => return None,
-    };
-    Some(vd.start_scale(px, mm))
+    }
+    assert!(ran > 0, "no backend of this OS settles");
 }
 
 /// The scale a fresh create of `kind` settles at: what it asks for, then its snap, else the 1
-/// it shows. `None` where that backend is not built.
+/// it shows. `None` for Mutter off Linux, where its snap is not built.
 fn settled(kind: DisplayKind, px: (u32, u32), mm: Option<(u16, u16)>) -> Option<f64> {
     let fresh = Given {
         px,
@@ -549,6 +563,11 @@ fn settled(kind: DisplayKind, px: (u32, u32), mm: Option<(u16, u16)>) -> Option<
         others: Some(false),
         ..NOTHING
     };
+    // Mutter's snap builds on Linux only.
+    #[cfg(not(target_os = "linux"))]
+    if kind == MUTTER {
+        return None;
+    }
     let asked = asked(kind, &fresh)?;
     #[cfg(target_os = "linux")]
     let asked = if kind == MUTTER {

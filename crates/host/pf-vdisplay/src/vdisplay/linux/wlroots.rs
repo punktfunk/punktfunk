@@ -248,10 +248,6 @@ impl VirtualDisplay for WlrootsDisplay {
         self.topology = topology;
     }
 
-    fn start_scale(&self, px: (u32, u32), mm: Option<(u16, u16)>) -> f64 {
-        crate::panel_scale::for_panel(px, mm).unwrap_or(1.0)
-    }
-
     fn topology(&self) -> Option<crate::policy::Topology> {
         Some(crate::create_topology(self.topology, self.client_fp))
     }

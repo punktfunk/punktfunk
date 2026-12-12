@@ -138,6 +138,27 @@ impl Screen {
         Screen::resolve(kind, mode, None, Glass::default())
     }
 
+    /// The scale a `kind` screen of `px` pixels, `mm` large on the client's glass, starts at
+    /// before anything is set or saved for it: the room an arrangement pass keeps for a screen
+    /// still to build. A fresh output shows 1, alone. Mutter snaps the scale afterwards to one
+    /// that divides the mode, a logical pixel or two away.
+    pub(crate) fn predict(kind: DisplayKind, px: (u32, u32), mm: Option<(u16, u16)>) -> f64 {
+        let fresh = Given {
+            px,
+            glass: Glass {
+                picture: mm,
+                monitor: None,
+            },
+            operators: None,
+            saved: None,
+            shown: Some(1.0),
+            last: None,
+            others: Some(false),
+            apart: false,
+        };
+        decide(kind.scale_order(), &fresh).unwrap_or(1.0)
+    }
+
     /// The mode asked for.
     pub fn mode(&self) -> Mode {
         self.mode

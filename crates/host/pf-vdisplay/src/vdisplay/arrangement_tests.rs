@@ -308,7 +308,8 @@ fn an_unbuilt_screen_left_of_screen_0_reserves_its_fitted_size() {
         plan(&desktop)[0].map(|p| (p.x, p.y))
     };
     let fitted: fn(&ScreenAsk) -> (i32, i32) = |a| {
-        let s = crate::panel_scale::for_panel((a.w, a.h), a.panel_mm).unwrap_or(1.0);
+        let kwin = crate::DisplayKind::Own(crate::Compositor::Kwin);
+        let s = crate::Screen::predict(kwin, (a.w, a.h), a.panel_mm);
         let side = |px: u32| crate::layout::desktop_extent(px.into(), s);
         (side(a.w), side(a.h))
     };
