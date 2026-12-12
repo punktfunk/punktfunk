@@ -85,6 +85,8 @@ use stream::{
     SessionContext, StreamCommon, SynthAbrContext,
 };
 mod wiring;
+#[cfg(target_os = "linux")]
+pub(crate) use stream::window_source;
 pub use stream::{Content, KeyframeAnswer, SynthAbrShape, DEFAULT_IDR_PCT};
 use wiring::SessionWiring;
 /// Every `PUNKTFUNK_*` read of the plane.

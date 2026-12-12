@@ -757,11 +757,14 @@ fn run(n: u64, target: LaunchTarget, owner: LaunchOwner, at: At, cancel: &Atomic
         return refused(n, not_started(&target.game.title));
     }
     #[cfg(target_os = "linux")]
-    let window = window(
+    let window = crate::native::window_source(
         at,
+        None,
+        None,
         target.detect.steam_appid.or_else(|| {
             (target.command.as_deref()).and_then(crate::vdisplay::steam_appid_from_launch)
         }),
+        crate::library::OnWindow::default(),
     );
     #[cfg(windows)]
     let window = Some(crate::gamelease::WindowSource::Desktop);
@@ -782,26 +785,6 @@ fn run(n: u64, target: LaunchTarget, owner: LaunchOwner, at: At, cancel: &Atomic
         Box::new(move || ended(n)),
     );
     opened(n, claim, lease, said);
-}
-
-/// Where the lease looks for the game's window, with no placement: the desktop's windows, or
-/// the focused Steam app of a gamescope.
-#[cfg(target_os = "linux")]
-fn window(
-    compositor: Compositor,
-    steam_appid: Option<u32>,
-) -> Option<crate::gamelease::WindowSource> {
-    use crate::gamelease::WindowSource;
-    match compositor {
-        Compositor::Gamescope => {
-            steam_appid.map(|appid| WindowSource::Gamescope { seat: None, appid })
-        }
-        Compositor::Windows => None,
-        compositor => Some(WindowSource::Toplevels {
-            compositor,
-            stage: None,
-        }),
-    }
 }
 
 /// The refusal for a title the host started nothing for.

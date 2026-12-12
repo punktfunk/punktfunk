@@ -110,7 +110,7 @@ pub use routing::{
 mod compositor;
 #[cfg(target_os = "linux")]
 pub use compositor::in_use;
-pub use compositor::{available, detect, Compositor, DisplayKind};
+pub use compositor::{available, detect, Compositor, DisplayKind, WindowList};
 
 /// Serializes this crate's process-env reads against its env writers.
 ///

@@ -1637,10 +1637,11 @@ pub(super) fn announce_gap_since(
     );
 }
 
-/// Where this session's lease looks for the game's window: the compositor's own window list,
-/// gamescope's focused-app atom for a Steam title, or the Windows desktop. `None` when gamescope
-/// runs something other than a Steam title.
-fn window_source(
+/// Where a lease looks for the game's window, as the compositor's row says: its own window
+/// list, staged on the streamed `head` when there is one; the focused-app atom for a Steam
+/// title (gamescope); or the Windows desktop. `None` when the atom has no Steam title to name.
+/// The stream and the desk launch both ask here.
+pub(crate) fn window_source(
     #[cfg(target_os = "linux")] compositor: crate::vdisplay::Compositor,
     #[cfg(target_os = "linux")] head: Option<crate::session_status::StreamedHead>,
     #[cfg(target_os = "linux")] seat: Option<String>,
@@ -1650,22 +1651,16 @@ fn window_source(
     #[cfg(target_os = "linux")]
     {
         use crate::gamelease::WindowSource;
-        use crate::vdisplay::Compositor;
-        match compositor {
-            Compositor::Hyprland
-            | Compositor::Wlroots
-            | Compositor::Niri
-            | Compositor::Umbriel
-            | Compositor::Mango
-            | Compositor::Kwin
-            | Compositor::Mutter => Some(WindowSource::Toplevels {
+        use crate::vdisplay::WindowList;
+        match compositor.windows() {
+            WindowList::Toplevels => Some(WindowSource::Toplevels {
                 compositor,
                 stage: head.map(|head| crate::gamelease::WindowStage { head, on_window }),
             }),
-            Compositor::Gamescope => {
+            WindowList::FocusAtom => {
                 steam_appid.map(|appid| WindowSource::Gamescope { seat, appid })
             }
-            Compositor::Windows => None,
+            WindowList::None => None,
         }
     }
     #[cfg(windows)]

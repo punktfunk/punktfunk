@@ -60,6 +60,7 @@ struct Facts {
     pointer: Pointer,
     pen: bool,
     own_clipboard: bool,
+    windows: WindowList,
     keep_monitors: bool,
     rates: Rates,
     primary: bool,
@@ -121,6 +122,17 @@ impl Output {
     pub fn is_the_game(self) -> bool {
         matches!(self, Output::Game)
     }
+}
+
+/// Where a game lease finds the game's window.
+#[derive(Clone, Copy)]
+pub enum WindowList {
+    /// The compositor's own list of toplevel windows.
+    Toplevels,
+    /// The focused-app atom, which names a Steam title's app id.
+    FocusAtom,
+    /// Nowhere the host reads on this compositor.
+    None,
 }
 
 /// How the pointer reaches a session's stream.
@@ -203,6 +215,7 @@ impl Compositor {
                 pointer: Pointer::Painted,
                 pen: true,
                 own_clipboard: false,
+                windows: WindowList::Toplevels,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: true,
@@ -225,6 +238,7 @@ impl Compositor {
                 // Its clients send the pen as touch.
                 pen: false,
                 own_clipboard: true,
+                windows: WindowList::FocusAtom,
                 // Its exclusive darken is a panel hold, not the list.
                 keep_monitors: false,
                 #[cfg(target_os = "linux")]
@@ -251,6 +265,7 @@ impl Compositor {
                 pointer: Pointer::Metadata,
                 pen: true,
                 own_clipboard: false,
+                windows: WindowList::Toplevels,
                 // Mutter's sole-monitor config never reads the list.
                 keep_monitors: false,
                 rates: Rates::Exact,
@@ -273,6 +288,7 @@ impl Compositor {
                 pointer: Pointer::Painted,
                 pen: true,
                 own_clipboard: false,
+                windows: WindowList::Toplevels,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -297,6 +313,7 @@ impl Compositor {
                 pointer: Pointer::Painted,
                 pen: true,
                 own_clipboard: false,
+                windows: WindowList::Toplevels,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -318,6 +335,7 @@ impl Compositor {
                 pointer: Pointer::Painted,
                 pen: true,
                 own_clipboard: false,
+                windows: WindowList::Toplevels,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -338,6 +356,7 @@ impl Compositor {
                 pointer: Pointer::Painted,
                 pen: true,
                 own_clipboard: false,
+                windows: WindowList::Toplevels,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -358,6 +377,7 @@ impl Compositor {
                 pointer: Pointer::Painted,
                 pen: true,
                 own_clipboard: false,
+                windows: WindowList::Toplevels,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -379,6 +399,7 @@ impl Compositor {
                 pointer: Pointer::Metadata,
                 pen: true,
                 own_clipboard: false,
+                windows: WindowList::None,
                 // The display driver never reads the list.
                 keep_monitors: false,
                 #[cfg(target_os = "windows")]
@@ -405,6 +426,7 @@ impl Compositor {
                 pointer: Pointer::Metadata,
                 pen: true,
                 own_clipboard: false,
+                windows: WindowList::None,
                 keep_monitors: true,
                 rates: Rates::Whole,
                 primary: true,
@@ -492,6 +514,11 @@ impl Compositor {
     /// the session's.
     pub fn has_own_clipboard(self) -> bool {
         self.facts().own_clipboard
+    }
+
+    /// Where a game lease finds the game's window on it.
+    pub fn windows(self) -> WindowList {
+        self.facts().windows
     }
 
     /// Process names a live session of it runs under.
@@ -1359,12 +1386,10 @@ mod tests {
                 matches!(r.clipboard, Clip::OwnXwayland),
                 "{c:?} clipboard"
             );
-            let windows = match c {
-                Gamescope => Win::FocusAtom,
-                Windows => Win::None,
-                #[cfg(target_os = "macos")]
-                MacOs => Win::None,
-                _ => Win::Toplevels,
+            let windows = match c.windows() {
+                WindowList::Toplevels => Win::Toplevels,
+                WindowList::FocusAtom => Win::FocusAtom,
+                WindowList::None => Win::None,
             };
             assert_eq!(windows, r.windows, "{c:?} windows");
             // gamescope's own build; direct capture; a headless head made in PQ; 10-bit SDR
