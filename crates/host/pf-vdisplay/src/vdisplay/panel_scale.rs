@@ -36,22 +36,17 @@ pub(crate) fn for_panel(px: (u32, u32), mm: Option<(u16, u16)>) -> Option<f64> {
 }
 
 /// Points per inch macOS aims a monitor's desktop at.
-#[cfg(any(target_os = "macos", test))]
 const MAC_POINTS_PER_INCH: f64 = 110.0;
 /// macOS reads a panel no longer than this as one with no size: a phone, a handheld.
-#[cfg(any(target_os = "macos", test))]
 const MAC_SIZED_ABOVE_INCHES: f64 = 6.5;
 /// A monitor worked out from whole millimetres is this far off at most.
-#[cfg(any(target_os = "macos", test))]
 const MM_SLACK: f64 = 0.02;
 
-#[cfg(any(target_os = "macos", test))]
-pub(crate) use crate::Glass;
+use crate::Glass;
 
 /// The monitor a picture is part of, as macOS would meet it: the pixels it holds at the
 /// picture's density, long side first, and that side's inches. A picture with no size is a
 /// monitor with none.
-#[cfg(any(target_os = "macos", test))]
 struct Monitor {
     long: f64,
     short: f64,
@@ -60,7 +55,6 @@ struct Monitor {
     exact: bool,
 }
 
-#[cfg(any(target_os = "macos", test))]
 impl Monitor {
     fn around(px: (u32, u32), glass: Glass) -> Monitor {
         let (w, h) = (f64::from(px.0), f64::from(px.1));
@@ -114,7 +108,6 @@ impl Monitor {
 ///
 /// 2 needs both sides of the picture to halve to whole points and 800x450 points of
 /// desktop, the least macOS makes a default.
-#[cfg(any(target_os = "macos", test))]
 pub(crate) fn backing_for_panel(px: (u32, u32), glass: Glass) -> u32 {
     let halves = px.0 % 2 == 0 && px.1 % 2 == 0;
     let roomy = px.0.max(px.1) / 2 >= 800 && px.0.min(px.1) / 2 >= 450;
@@ -137,7 +130,6 @@ pub(crate) fn backing_for_panel(px: (u32, u32), glass: Glass) -> u32 {
 }
 
 /// Whether two scales are the same setting. Compositors report a scale in 1/120 or 1/256 steps.
-#[cfg(target_os = "linux")]
 pub(crate) fn same(a: f64, b: f64) -> bool {
     (a - b).abs() < 0.01
 }

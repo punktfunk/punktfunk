@@ -1096,18 +1096,16 @@ impl VirtualDisplay for PfVdisplayDisplay {
     /// With nothing left to join it creates, as every other backend does. The created
     /// monitor's EDID declares the size `screen`'s picture has on the client's glass.
     fn create(&mut self, screen: &crate::Screen) -> Result<VirtualOutput> {
-        let mode = screen.mode();
         if self.join_live {
-            if let Some(shared) = super::manager::vdm().join(mode, self.client_fp) {
+            if let Some(shared) = super::manager::vdm().join(screen.mode(), self.client_fp) {
                 return Ok(shared);
             }
         }
         super::manager::vdm().acquire(
-            mode,
+            screen,
             self.client_fp,
             self.topology,
             self.client_hdr,
-            screen.glass().picture,
             self.hdr,
             self.hw_cursor,
             self.quit.clone(),

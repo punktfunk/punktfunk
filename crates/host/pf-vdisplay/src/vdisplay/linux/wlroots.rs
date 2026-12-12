@@ -98,12 +98,11 @@ pub struct WlrootsDisplay {
     join_live: bool,
 }
 
-/// Put `name` at the scale [`scale_to_set`] answers for `fits`, the one that fits the client's
-/// glass.
-fn fit_scale(name: &str, fits: Option<f64>) {
+/// Put `name`, made at `made`, at the scale `screen` answers for the one sway shows.
+fn fit_scale(name: &str, made: (u32, u32), screen: &crate::Screen) {
     let heads = list_monitors().unwrap_or_default();
     let shown = heads.iter().find(|m| m.connector == name).map(|m| m.scale);
-    let Some(scale) = scale_to_set(shown, fits) else {
+    let Some(scale) = screen.scale(&crate::screen::Live::new(made, shown)) else {
         return;
     };
     match swaymsg(&["output", name, "scale", &scale.to_string()]) {
@@ -113,12 +112,6 @@ fn fit_scale(name: &str, fits: Option<f64>) {
             "sway kept the output at scale 1"
         ),
     }
-}
-
-/// The scale to put a new output at, or `None` to leave it: `fits` while sway shows the output
-/// at 1. Any other shown scale is an `output` rule in the sway config and stays.
-pub(crate) fn scale_to_set(shown: Option<f64>, fits: Option<f64>) -> Option<f64> {
-    fits.filter(|_| shown.is_some_and(|s| crate::panel_scale::same(s, 1.0)))
 }
 
 /// Watch the compositor for config reloads, once per host, on its IPC socket. A reload drops
@@ -440,10 +433,7 @@ impl VirtualDisplay for WlrootsDisplay {
             .with_context(|| format!("swaymsg output {name} mode --custom {m}"))?;
         swaymsg(&["output", &name, "enable"])
             .with_context(|| format!("swaymsg output {name} enable"))?;
-        fit_scale(
-            &name,
-            crate::panel_scale::for_panel((mode.width, mode.height), screen.glass().picture),
-        );
+        fit_scale(&name, (mode.width, mode.height), screen);
 
         focus_output(&name);
         tracing::info!(

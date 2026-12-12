@@ -398,7 +398,13 @@ impl VirtualDisplay for HyprlandDisplay {
             refresh_hz: 0,
             refresh_mhz: 0,
         };
-        clean_scale(crate::panel_scale::for_panel((width, height), mm), mode)
+        let glass = crate::Glass {
+            picture: mm,
+            monitor: None,
+        };
+        let screen = crate::Screen::resolve(self.kind(), mode, None, glass);
+        let live = crate::screen::Live::new((width, height), Some(1.0));
+        screen.scale(&live).unwrap_or(1.0)
     }
 
     fn set_client_hdr(&mut self, hdr: Option<pf_frame::HdrMeta>) {
@@ -528,10 +534,11 @@ impl VirtualDisplay for HyprlandDisplay {
             .with_context(|| format!("waiting for headless output {name} to appear"))?;
 
         // Client mode is also the frame clock: a headless output is timer-paced from it.
-        let scale = clean_scale(
-            crate::panel_scale::for_panel((mode.width, mode.height), screen.glass().picture),
-            mode,
-        );
+        // Hyprland's order always answers: 1 with nothing to fit.
+        let made = (mode.width, mode.height);
+        let scale = screen
+            .scale(&crate::screen::Live::new(made, None))
+            .unwrap_or(1.0);
         let hdr = self.hdr.then(|| HdrRule::new(self.client_hdr));
         let colour = apply_monitor_rule(&name, mode, scale, hdr)
             .with_context(|| format!("set monitor rule for {name}"))?;
@@ -1758,26 +1765,6 @@ fn apply_monitor_rule(
     set_monitor_rule(name, mode, scale, None, None).map(|()| None)
 }
 
-/// The scale Hyprland takes for `mode` without a warning on screen, nearest `fits`: a count
-/// of 120ths that divides both sides into whole pixels. 1 when `fits` is `None` or no such
-/// scale lies within a quarter of it.
-pub(crate) fn clean_scale(fits: Option<f64>, mode: Mode) -> f64 {
-    let Some(fits) = fits else {
-        return 1.0;
-    };
-    // Hyprland's own test, in its arithmetic: a side over the scale, compared as doubles.
-    let whole = |n: u32| {
-        let scale = f64::from(n) / 120.0;
-        (f64::from(mode.width) / scale).fract() == 0.0
-            && (f64::from(mode.height) / scale).fract() == 0.0
-    };
-    let near = (fits * 120.0).round() as u32;
-    (0..=30)
-        .flat_map(|off| [near.saturating_sub(off), near + off])
-        .find(|n| *n > 120 && whole(*n))
-        .map_or(1.0, |n| f64::from(n) / 120.0)
-}
-
 /// The monitor rule for `name` as `hyprctl keyword monitor` takes it, then as `hyprctl eval`.
 fn rule_forms(
     name: &str,
@@ -1811,9 +1798,9 @@ fn rule_forms(
 /// `hyprctl eval 'hl.monitor{…}'` when `keyword` is rejected or its mode never takes effect.
 /// Either way, confirm the output adopted the mode — some forms print `ok` for a command
 /// they ignored. A headless output starts at 0×0; if neither form yields a
-/// usable size, the compositor could not back the mode. `scale` is one [`clean_scale`]
-/// answered. `colour` appends the HDR keys to both forms; `at` places the head, `None`
-/// lets Hyprland (`auto`).
+/// usable size, the compositor could not back the mode. `scale` is one the screen's
+/// order answered ([`crate::Screen`]). `colour` appends the HDR keys to both forms; `at`
+/// places the head, `None` lets Hyprland (`auto`).
 fn set_monitor_rule(
     name: &str,
     mode: Mode,
@@ -2776,26 +2763,6 @@ mod tests {
         refresh_hz: 60,
         refresh_mhz: 0,
     };
-
-    #[test]
-    fn a_fitted_scale_divides_the_mode_into_whole_pixels() {
-        let at = |width, height| Mode {
-            width,
-            height,
-            ..MODE
-        };
-        assert_eq!(clean_scale(None, at(3840, 2160)), 1.0);
-        assert_eq!(clean_scale(Some(1.5), at(3840, 2160)), 1.5);
-        assert_eq!(clean_scale(Some(1.25), at(1920, 1080)), 1.25);
-        // 1.75 leaves 2194.29 pixels across: 200/120 is the nearest that does not.
-        assert_eq!(clean_scale(Some(1.75), at(3840, 2160)), 200.0 / 120.0);
-        // 1.5 leaves 1706.67 across 2560: 1.6 gives 1600x900.
-        assert_eq!(clean_scale(Some(1.5), at(2560, 1440)), 1.6);
-        // No clean scale within a quarter of 1.5: 1366 has too few divisors.
-        assert_eq!(clean_scale(Some(1.5), at(1366, 768)), 1.0);
-        // 250/120 divides 850 on paper, but 850 / (250.0 / 120.0) is 407.99999999999994.
-        assert_eq!(clean_scale(Some(2.25), at(850, 600)), 2.0);
-    }
 
     /// A move keeps a scale the player set by hand, and the rule's own when the head shows it.
     #[test]

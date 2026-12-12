@@ -3,6 +3,7 @@
 //! desktop name).
 
 use super::*;
+use crate::screen::Order;
 use punktfunk_core::CompositorPref;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,7 +68,8 @@ struct Facts {
     rates: Rates,
     primary: bool,
     launch_workspace: bool,
-    device_scale: bool,
+    /// How a new screen of it gets its scale ([`crate::Screen`]).
+    scale: Order,
     /// Who places a display it makes among the desktop's outputs.
     placing: Placing,
     /// A second session can join a live display of it (`mode_conflict: join`). Linux backends
@@ -288,7 +290,7 @@ impl Compositor {
                 rates: Rates::Exact,
                 primary: true,
                 launch_workspace: false,
-                device_scale: false,
+                scale: Order::FitsUnlessSetByHand,
                 // KWin brings an output back where it last had it among the same outputs.
                 placing: Placing::RegistryRestored,
                 shares: true,
@@ -321,7 +323,7 @@ impl Compositor {
                 rates: Rates::Whole,
                 primary: false,
                 launch_workspace: false,
-                device_scale: false,
+                scale: Order::TellsSize,
                 // One output: nothing to place.
                 placing: Placing::Compositor,
                 shares: true,
@@ -351,7 +353,7 @@ impl Compositor {
                 rates: Rates::Exact,
                 primary: true,
                 launch_workspace: false,
-                device_scale: true,
+                scale: Order::SavedThenOperatorsThenFits,
                 placing: Placing::Registry,
                 shares: true,
                 reload: Reload::Nothing,
@@ -378,7 +380,7 @@ impl Compositor {
                 rates: Rates::Exact,
                 primary: false,
                 launch_workspace: true,
-                device_scale: false,
+                scale: Order::FitsAtOne,
                 placing: Placing::Registry,
                 shares: true,
                 // The host watches for the reload and switches them off again.
@@ -410,7 +412,7 @@ impl Compositor {
                 rates: Rates::Exact,
                 primary: false,
                 launch_workspace: true,
-                device_scale: false,
+                scale: Order::FitsInSteps(120),
                 placing: Placing::Registry,
                 shares: true,
                 reload: Reload::Reapplied,
@@ -437,7 +439,7 @@ impl Compositor {
                 rates: Rates::Exact,
                 primary: false,
                 launch_workspace: true,
-                device_scale: true,
+                scale: Order::OperatorsThenFitsAtOne,
                 placing: Placing::Registry,
                 shares: true,
                 reload: Reload::Reapplied,
@@ -464,7 +466,7 @@ impl Compositor {
                 rates: Rates::Exact,
                 primary: false,
                 launch_workspace: true,
-                device_scale: false,
+                scale: Order::TakesNone,
                 placing: Placing::Registry,
                 // Captured directly: there is no node to give a second session.
                 shares: false,
@@ -493,7 +495,7 @@ impl Compositor {
                 rates: Rates::Exact,
                 primary: false,
                 launch_workspace: true,
-                device_scale: false,
+                scale: Order::TakesNone,
                 // mango places its outputs itself and ignores a place that does not change.
                 placing: Placing::Compositor,
                 // Captured directly: there is no node to give a second session.
@@ -526,7 +528,7 @@ impl Compositor {
                 rates: Rates::Whole,
                 primary: true,
                 launch_workspace: false,
-                device_scale: false,
+                scale: Order::Saved,
                 // Its manager lays out the group.
                 placing: Placing::Compositor,
                 // A joiner takes a hold on the display inside `create`.
@@ -556,7 +558,7 @@ impl Compositor {
                 rates: Rates::Whole,
                 primary: true,
                 launch_workspace: false,
-                device_scale: false,
+                scale: Order::Backing,
                 // macOS picks the place.
                 placing: Placing::Compositor,
                 // `create` hands the joiner the first live display.
@@ -609,7 +611,7 @@ impl Compositor {
     /// the screen back at the scale it was left at; KWin gives every virtual output streamed
     /// alone one shared scale.
     pub fn applies_device_scale(self) -> bool {
-        self.facts().device_scale
+        self.facts().scale.reads_operators()
     }
 
     pub fn label(self) -> &'static str {
@@ -772,6 +774,14 @@ impl DisplayKind {
         match self {
             DisplayKind::Own(c) => c.runs_fractional_rates(),
             DisplayKind::Mirror(_) => false,
+        }
+    }
+
+    /// How a new screen of the display gets its scale. A mirrored head keeps the scale it has.
+    pub(crate) fn scale_order(self) -> Order {
+        match self {
+            DisplayKind::Own(c) => c.facts().scale,
+            DisplayKind::Mirror(_) => Order::TakesNone,
         }
     }
 }

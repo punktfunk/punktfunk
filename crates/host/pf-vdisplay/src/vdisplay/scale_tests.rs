@@ -1,15 +1,15 @@
 //! Each compositor's scale order, pinned as data: the scale the host asks a new display's
 //! compositor for, from what a create knows. `None` leaves the scale the compositor shows.
 //!
-//! `scale_rows` hands each row to that compositor's own function through an adapter built where
-//! the backend builds: the Linux rows run on Linux, the Windows rows on Windows, the macOS rows
-//! on a Mac. An adapter only passes arguments; a rule an answer needs lives in the backend's
-//! function. A row that pins an accident or a decision says which in its verdict.
+//! `scale_rows` hands each row to [`decide`] under that compositor's scale order, on every
+//! OS. The adapter only passes arguments; a rule an answer needs lives in `decide`. A row that
+//! pins an accident or a decision says which in its verdict.
 //!
 //! `predict_rows` puts the scale an arrangement pass keeps room for, before a screen is built,
 //! beside the scale a fresh create settles at: nothing saved, no operator's scale, the output
 //! shown at 1, then the backend's own snap.
 
+use super::decide;
 use crate::{Compositor, DisplayKind, VirtualDisplay};
 
 const KWIN: DisplayKind = DisplayKind::Own(Compositor::Kwin);
@@ -390,69 +390,22 @@ fn scale_rows() {
     assert!(ran > 0, "no backend of this OS has a row");
 }
 
-/// What the host asks `kind`'s compositor for, by that backend's own function. `None` where
-/// that backend is not built.
+/// What the host asks `kind`'s compositor for: `decide` under its row's order.
 fn asked(kind: DisplayKind, given: &Given) -> Option<Option<f64>> {
-    let DisplayKind::Own(compositor) = kind else {
-        return Some(None);
+    let given = super::Given {
+        px: given.px,
+        glass: crate::Glass {
+            picture: given.mm,
+            monitor: given.monitor_mm,
+        },
+        operators: given.operators,
+        saved: given.saved,
+        shown: given.shown,
+        last: given.last,
+        others: given.others,
+        apart: given.apart,
     };
-    match compositor {
-        #[cfg(target_os = "linux")]
-        Compositor::Kwin => {
-            let last = crate::kwin::last_for(given.others, given.apart, given.last);
-            let fits = fits(given);
-            let at = given.shown;
-            Some(at.and_then(|at| crate::kwin::scale_to_set(at, given.saved, last, fits)))
-        }
-        #[cfg(target_os = "linux")]
-        Compositor::Mutter => Some(crate::mutter::scale_to_set(
-            given.saved,
-            given.operators,
-            fits(given),
-        )),
-        #[cfg(target_os = "linux")]
-        Compositor::Hyprland => {
-            let mode = crate::Mode {
-                width: given.px.0,
-                height: given.px.1,
-                refresh_hz: 0,
-                refresh_mhz: 0,
-            };
-            Some(Some(crate::hyprland::clean_scale(fits(given), mode)))
-        }
-        #[cfg(target_os = "linux")]
-        Compositor::Niri => Some(crate::niri::scale_to_set(
-            given.operators,
-            given.shown,
-            fits(given),
-        )),
-        #[cfg(target_os = "linux")]
-        Compositor::Wlroots => Some(crate::wlroots::scale_to_set(given.shown, fits(given))),
-        // Their create sets no scale.
-        #[cfg(target_os = "linux")]
-        Compositor::Mango | Compositor::Umbriel | Compositor::Gamescope => Some(None),
-        #[cfg(target_os = "windows")]
-        Compositor::Windows => {
-            let percent = crate::manager::percent_to_set(given.saved);
-            Some(percent.map(|p| f64::from(p) / 100.0))
-        }
-        #[cfg(target_os = "macos")]
-        Compositor::MacOs => {
-            let glass = crate::panel_scale::Glass {
-                picture: given.mm,
-                monitor: given.monitor_mm,
-            };
-            let backing = crate::panel_scale::backing_for_panel(given.px, glass);
-            Some(Some(f64::from(backing)))
-        }
-        _ => None,
-    }
-}
-
-/// The panel rule on the row's size and glass, as each Linux create calls it.
-#[cfg(target_os = "linux")]
-fn fits(given: &Given) -> Option<f64> {
-    crate::panel_scale::for_panel(given.px, given.mm)
+    Some(decide(kind.scale_order(), &given))
 }
 
 /// The arrangement's room for a screen still to build, beside a fresh create's scale.

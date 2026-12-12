@@ -289,18 +289,6 @@ fn shown_scale(name: &str) -> Option<f64> {
     ours.and_then(|o| o.logical).map(|l| l.scale)
 }
 
-/// The scale to put a new output at, or `None` to leave it: the operator's scale for this
-/// device, else the one that fits the client's glass while niri shows the output at 1. Any
-/// other shown scale is a rule in niri's config and stays.
-pub(crate) fn scale_to_set(
-    operators: Option<f64>,
-    shown: Option<f64>,
-    fits: Option<f64>,
-) -> Option<f64> {
-    let unscaled = shown.is_some_and(|s| crate::panel_scale::same(s, 1.0));
-    operators.or(fits.filter(|_| unscaled))
-}
-
 impl VirtualDisplay for NiriDisplay {
     fn kind(&self) -> crate::DisplayKind {
         crate::DisplayKind::Own(crate::Compositor::Niri)
@@ -474,11 +462,8 @@ impl VirtualDisplay for NiriDisplay {
                 "niri: the virtual output came up at another size — streaming what it has"
             );
         }
-        let picked = crate::policy::prefs()
-            .get()
-            .scale_for(crate::policy::fp_hex(self.client_fp).as_deref());
-        let fits = crate::panel_scale::for_panel((width, height), screen.glass().picture);
-        if let Some(scale) = scale_to_set(picked, shown_scale(&name), fits) {
+        let live = crate::screen::Live::new((width, height), shown_scale(&name));
+        if let Some(scale) = screen.scale(&live) {
             desktop::apply_scale(&name, scale);
         }
         focus_output(&name);

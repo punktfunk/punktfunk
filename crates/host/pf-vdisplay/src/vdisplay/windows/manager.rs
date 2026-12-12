@@ -124,6 +124,8 @@ struct Monitor {
     /// later read that differs is a scale someone set by hand. `None` before the first look
     /// and for a display [`settle_scale`] leaves alone.
     scale_seen: Option<u32>,
+    /// The screen the acquire that made the monitor asked for. Its scale is remembered for it.
+    screen: crate::Screen,
 }
 
 /// Where a further screen's monitor sits: as screen `index` of client `anchor`'s list `asks`
@@ -136,11 +138,12 @@ struct Beside {
 }
 
 impl Monitor {
-    /// The monitor an ADD reply describes, at the origin with no GDI name yet, asked and
-    /// recorded at `mode` until the read-back. `cursor_excluded` comes from the reply: the
-    /// driver's per-target declare registry is ground truth.
+    /// The monitor an ADD reply describes for `screen`, at the origin with no GDI name yet,
+    /// asked and recorded at `mode` until the read-back. `cursor_excluded` comes from the reply:
+    /// the driver's per-target declare registry is ground truth.
     fn arrived(
         added: &AddedMonitor,
+        screen: &crate::Screen,
         mode: Mode,
         render_pin: Option<LUID>,
         hw_cursor: bool,
@@ -163,6 +166,7 @@ impl Monitor {
             client_fp: None,
             beside: None,
             scale_seen: None,
+            screen: screen.clone(),
         }
     }
 
@@ -212,7 +216,8 @@ struct Ask {
     /// The session's topology; `None` reads `client_fp`'s ([`topology_action`]).
     topology: Option<crate::policy::Topology>,
     client_hdr: Option<pf_frame::HdrMeta>,
-    display_mm: Option<(u16, u16)>,
+    /// The screen asked for: its mode is `mode`, its glass the size the monitor declares.
+    screen: crate::Screen,
     hw_cursor: bool,
     quit: Option<Arc<AtomicBool>>,
     /// An HDR session in a seat: [`VirtualDisplayManager::isolate_group_first`] writes it.
@@ -662,14 +667,10 @@ fn committed_mode_or(key: CcdTargetKey, requested: Mode) -> Mode {
     }
 }
 
-/// The name `mon`'s desktop scale is remembered under: its device and its size
-/// ([`crate::identity::sized_scale_key`]). `None` for a device with no identity of its own.
-fn scale_name(mon: &Monitor) -> Option<String> {
-    crate::identity::sized_scale_key(
-        mon.client_fp,
-        (mon.requested_mode.width, mon.requested_mode.height),
-        crate::policy::Identity::PerClient,
-    )
+/// What `mon` shows: the size it was asked at and the desktop scale it runs at, in percent.
+fn live(mon: &Monitor, percent: Option<u32>) -> crate::screen::Live<'static> {
+    let made = (mon.requested_mode.width, mon.requested_mode.height);
+    crate::screen::Live::new(made, percent.map(|p| f64::from(p) / 100.0))
 }
 
 /// Puts a monitor that just arrived at the desktop scale remembered for its device at that
@@ -679,16 +680,13 @@ fn scale_name(mon: &Monitor) -> Option<String> {
 /// that arrives at a scale set by hand, with nothing remembered yet, has that scale remembered.
 ///
 /// A scale the display does not offer lands on the nearest one it does. A seat session keeps
-/// the scale of its own Windows account and is left alone, and so is a display of a device
-/// with no identity of its own.
+/// the scale of its own Windows account and is left alone, and so is a display whose screen
+/// remembers no scale: one of a device with no identity of its own.
 fn settle_scale(mon: &mut Monitor) {
     mon.scale_seen = None;
-    if in_seat_session() {
+    if in_seat_session() || !mon.screen.remembers(&live(mon, None)) {
         return;
     }
-    let Some(name) = scale_name(mon) else {
-        return;
-    };
     let key = mon.ccd_key();
     let Some(steps) = pf_win_display::scale::read(key) else {
         return;
@@ -700,12 +698,8 @@ fn settle_scale(mon: &mut Monitor) {
         );
         return;
     }
-    let remembered = percent_to_set(
-        crate::identity::scales()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&name),
-    );
+    let remembered = mon.screen.scale(&live(mon, steps.percent()));
+    let remembered = remembered.map(|scale| (scale * 100.0).round() as u32);
     match steps.on_arrival(remembered) {
         Arrival::MoveTo(step) if pf_win_display::scale::write(key, step) => tracing::info!(
             target = %key,
@@ -717,16 +711,10 @@ fn settle_scale(mon: &mut Monitor) {
             percent = remembered,
             "remembered scale not applied"
         ),
-        Arrival::Remember(percent) => remember(&name, percent),
+        Arrival::Remember(percent) => remember(mon, percent),
         Arrival::Nothing => {}
     }
     mon.scale_seen = pf_win_display::scale::read(key).and_then(|s| s.percent());
-}
-
-/// The scale, in percent, the host asks a display that just arrived for: the one `saved` for
-/// its device at its size. `None` leaves the display at the scale Windows gives it.
-pub(crate) fn percent_to_set(saved: Option<f64>) -> Option<u32> {
-    saved.map(|scale| (scale * 100.0).round() as u32)
 }
 
 /// Notes the desktop scale a monitor runs at after a resize in place, and leaves it there. The
@@ -742,7 +730,10 @@ fn note_scale(mon: &mut Monitor) {
 /// not the scale last noted for it: someone set it by hand since then. A display a game
 /// moved to another size is skipped, since Windows changes the scale with the size.
 fn remember_scale(mon: &mut Monitor) {
-    let (Some(seen), Some(name)) = (mon.scale_seen, scale_name(mon)) else {
+    let Some(seen) = mon
+        .scale_seen
+        .filter(|_| mon.screen.remembers(&live(mon, None)))
+    else {
         return;
     };
     let key = mon.ccd_key();
@@ -754,16 +745,13 @@ fn remember_scale(mon: &mut Monitor) {
     let Some(now) = now.filter(|&now| now != seen) else {
         return;
     };
-    remember(&name, now);
+    remember(mon, now);
     mon.scale_seen = Some(now);
 }
 
-/// Stores `percent` as the desktop scale remembered under `name`.
-fn remember(name: &str, percent: u32) {
-    crate::identity::scales()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .set(name, f64::from(percent) / 100.0);
+/// Remembers `percent` as `mon`'s desktop scale, for its screen.
+fn remember(mon: &Monitor, percent: u32) {
+    mon.screen.note(&live(mon, Some(percent)));
     tracing::info!(percent, "display scale remembered for its device");
 }
 
@@ -1259,19 +1247,19 @@ impl VirtualDisplayManager {
     /// generation. A device that dies under the ADD or whose seat adapter left is retired once
     /// that transition commits, then reopened outside any and climbed once more. `hdr` is the
     /// session's verdict, which only a seat needs this early. `topology` is the session's, which
-    /// a group's first monitor applies.
+    /// a group's first monitor applies. The monitor is made at `screen`'s mode.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn acquire(
         &'static self,
-        mode: Mode,
+        screen: &crate::Screen,
         client_fp: Option<[u8; 32]>,
         topology: Option<crate::policy::Topology>,
         client_hdr: Option<pf_frame::HdrMeta>,
-        display_mm: Option<(u16, u16)>,
         hdr: bool,
         hw_cursor: bool,
         quit: Option<Arc<AtomicBool>>,
     ) -> Result<VirtualOutput> {
+        let mode = screen.mode();
         warn_outside_console_session();
         self.ensure_linger_timer();
         let slot =
@@ -1282,7 +1270,7 @@ impl VirtualDisplayManager {
             client_fp,
             topology,
             client_hdr,
-            display_mm,
+            screen: screen.clone(),
             hw_cursor,
             quit,
             seat_hdr: hdr && in_seat_session(),
@@ -1547,14 +1535,22 @@ impl VirtualDisplayManager {
             render_pin,
             ask.slot,
             ask.client_hdr,
-            ask.display_mm,
+            ask.screen.glass().picture,
             hw_cursor,
         )?;
         self.refuse_cross_slot(dev, slot_plan, &added)?;
         let generation = self.generation.fetch_add(1, Ordering::Relaxed);
+        let arrived = Monitor::arrived(
+            &added,
+            &ask.screen,
+            ask.mode,
+            render_pin,
+            hw_cursor,
+            generation,
+        );
         Ok(Monitor {
             client_fp: ask.client_fp,
-            ..Monitor::arrived(&added, ask.mode, render_pin, hw_cursor, generation)
+            ..arrived
         })
     }
 
@@ -1581,14 +1577,17 @@ impl VirtualDisplayManager {
             render_pin,
             ask.slot,
             ask.client_hdr,
-            ask.display_mm,
+            ask.screen.glass().picture,
             old.hw_cursor,
         )?;
+        let (hw_cursor, generation) = (old.hw_cursor, old.generation);
+        let arrived =
+            Monitor::arrived(&added, &old.screen, mode, render_pin, hw_cursor, generation);
         Ok(Monitor {
             position: old.position,
             client_fp: old.client_fp,
             beside: old.beside.clone(),
-            ..Monitor::arrived(&added, mode, render_pin, old.hw_cursor, old.generation)
+            ..arrived
         })
     }
 
@@ -3291,6 +3290,10 @@ mod tests {
                 client_fp: None,
                 beside: None,
                 scale_seen: None,
+                screen: crate::Screen::without_client(
+                    crate::DisplayKind::Own(crate::Compositor::Windows),
+                    m(1920, 1080, 60),
+                ),
             };
             let life = lifecycle::State::Active { refs: 1 };
             let joined = 0;
@@ -3325,9 +3328,9 @@ mod tests {
         }
         let hold = ccd.hold_next_isolate();
         let acquire = std::thread::spawn(move || {
+            let kind = crate::DisplayKind::Own(crate::Compositor::Windows);
             mgr.acquire(
-                m(1920, 1080, 60),
-                None,
+                &crate::Screen::without_client(kind, m(1920, 1080, 60)),
                 None,
                 None,
                 None,

@@ -22,7 +22,6 @@ use crate::backend::{VirtualDisplay, VirtualOutput};
 use crate::macos_virtual::{Display, Spec};
 use crate::monitors::PhysicalMonitor;
 use crate::policy::Topology;
-use crate::Glass;
 use crate::{Compositor, Mode};
 use anyhow::{bail, Context, Result};
 use objc2_core_foundation::CFString;
@@ -248,7 +247,11 @@ impl VirtualDisplay for OwnScreen {
     }
 
     fn create(&mut self, asked: &crate::Screen) -> Result<VirtualOutput> {
-        let (mode, glass) = (asked.mode(), asked.glass());
+        let (mode, picture) = (asked.mode(), asked.glass().picture);
+        let made = (mode.width, mode.height);
+        // macOS's order always answers: 1 or 2 pixels to a point.
+        let backing = asked.scale(&crate::screen::Live::new(made, None));
+        let backing = backing.map_or(1, |b| b as u32);
         if let Some(screen) = self.live.upgrade() {
             let asked = (mode.width, mode.height, mode.refresh_hz);
             // An SDR display takes no HDR mode, nor the reverse: that one is made again.
@@ -258,7 +261,7 @@ impl VirtualDisplay for OwnScreen {
                     return Ok(output(screen, l.id, mode.millihz()));
                 }
                 let start = Instant::now();
-                match screen.change(mode, glass) {
+                match screen.change(mode, backing) {
                     Ok(()) => {
                         tracing::info!(
                             display_id = l.id,
@@ -286,7 +289,7 @@ impl VirtualDisplay for OwnScreen {
             return Ok(output(screen, l.id, l.mode.2.saturating_mul(1000)));
         }
         wake_displays();
-        match self.make(mode, glass) {
+        match self.make(mode, picture, backing) {
             Ok(out) => Ok(out),
             Err(e) => {
                 let Some(head) = list_monitors().ok().and_then(|h| mirror_instead(&h)) else {
@@ -312,7 +315,14 @@ impl VirtualDisplay for OwnScreen {
 }
 
 impl OwnScreen {
-    fn make(&mut self, mode: Mode, glass: Glass) -> Result<VirtualOutput> {
+    /// A new display at `mode` for a picture `picture` large on the client's glass, drawing
+    /// `backing` pixels to a point.
+    fn make(
+        &mut self,
+        mode: Mode,
+        picture: Option<(u16, u16)>,
+        backing: u32,
+    ) -> Result<VirtualOutput> {
         let (width, height) = (mode.width, mode.height);
         self.slot = crate::identity::resolve_slot(
             self.client,
@@ -330,7 +340,8 @@ impl OwnScreen {
             product: PRODUCT,
             serial,
             hdr: self.hdr,
-            glass,
+            picture,
+            backing,
         })?;
         let id = display.id();
         settle(SETTLE, "come online", || {
@@ -534,13 +545,13 @@ impl Screen {
         screen
     }
 
-    /// Change the display to `mode` where it stands, for a picture on the client's `glass`,
-    /// then mirror again each head the change let go.
-    fn change(&self, mode: Mode, glass: Glass) -> Result<()> {
+    /// Change the display to `mode` where it stands, drawing `backing` pixels to a point, then
+    /// mirror again each head the change let go.
+    fn change(&self, mode: Mode, backing: u32) -> Result<()> {
         let display = self.display.lock().unwrap_or_else(|e| e.into_inner());
         let display = display.as_ref().context("the display is gone")?;
         let (id, width, height) = (display.id(), mode.width, mode.height);
-        if !display.apply(width, height, f64::from(mode.millihz()) / 1000.0, glass)? {
+        if !display.apply(width, height, f64::from(mode.millihz()) / 1000.0, backing)? {
             bail!("the display refused {width}x{height}");
         }
         settle(SETTLE, "take the mode", || {
@@ -1168,7 +1179,7 @@ mod tests {
                 refresh_hz: 60,
                 refresh_mhz: 60_000,
             };
-            let glass = Glass {
+            let glass = crate::Glass {
                 picture: Some(picture),
                 monitor: None,
             };

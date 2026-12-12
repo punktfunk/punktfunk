@@ -14,7 +14,6 @@
 //! DeskPad's headers; its mode initializer that takes a transfer function is in neither, and
 //! [`hdr_modes`] checks it.
 
-use crate::Glass;
 use anyhow::{anyhow, bail, Context, Result};
 use objc2::rc::{autoreleasepool, Allocated, Retained};
 use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
@@ -48,9 +47,11 @@ pub(crate) struct Spec<'a> {
     pub serial: u32,
     /// Its modes are HDR: macOS gives the display headroom above white. Needs [`hdr_modes`].
     pub hdr: bool,
-    /// The glass the client shows the picture on. The picture's size there is the panel this
-    /// display declares; with none, the mode sized at [`DPI`].
-    pub glass: Glass,
+    /// The size the picture has on the client's glass, the panel this display declares. With
+    /// none, the mode sized at [`DPI`].
+    pub picture: Option<(u16, u16)>,
+    /// Pixels to a point of its first mode, 1 or 2 ([`Display::apply`]).
+    pub backing: u32,
 }
 
 /// Which classes make the displays.
@@ -316,7 +317,7 @@ impl Display {
             if id == 0 {
                 bail!("the virtual display has no display id");
             }
-            if !display.apply(spec.width, spec.height, spec.refresh_hz, spec.glass)? {
+            if !display.apply(spec.width, spec.height, spec.refresh_hz, spec.backing)? {
                 bail!("the virtual display refused its first mode");
             }
             Ok(display)
@@ -333,21 +334,20 @@ impl Display {
 
     /// Set the display's one mode, HDR on an HDR display: `false` when CoreGraphics refuses it,
     /// or when the mode is past `max`, which macOS refuses by dropping the display to 1x1. A
-    /// SkyLight mode draws [`crate::panel_scale::backing_for_panel`] pixels to a point for a
-    /// picture on `glass`; a CoreGraphics one draws one. One mode only: CoreGraphics lists of
-    /// two aborted the WindowServer, ending the desktop session (macOS 27.2).
+    /// SkyLight mode draws `backing` pixels to a point, the screen's scale; a CoreGraphics one
+    /// draws one. One mode only: CoreGraphics lists of two aborted the WindowServer, ending the
+    /// desktop session (macOS 27.2).
     pub(crate) fn apply(
         &self,
         width: u32,
         height: u32,
         refresh_hz: f64,
-        glass: Glass,
+        backing: u32,
     ) -> Result<bool> {
         let object = self.object.as_deref().context("the display is gone")?;
         if width > self.max.0 || height > self.max.1 {
             return Ok(false);
         }
-        let backing = crate::panel_scale::backing_for_panel((width, height), glass);
         let points = (width / backing, height / backing);
         autoreleasepool(|_| match self.route {
             Route::SkyLight => {
@@ -379,7 +379,7 @@ fn make_skylight(spec: &Spec) -> Result<(Retained<AnyObject>, u32)> {
     let config_class = AnyClass::get(SKY_CONFIG).context("find SLVirtualDisplayConfiguration")?;
     let display_class = AnyClass::get(SKY_DISPLAY).context("find SLVirtualDisplay")?;
     let name: &NSString = &NSString::from_str(spec.name);
-    let (w, h) = panel_mm(spec.width, spec.height, spec.glass.picture);
+    let (w, h) = panel_mm(spec.width, spec.height, spec.picture);
     let chroma = Chroma(SRGB.map(|(x, y)| PairF(x as f32, y as f32)));
     // SAFETY: `alloc` on a class `available` found; the initializer takes the allocation and
     // the types `skylight_checks` verified, and answers nil with an error on failure. The
@@ -472,7 +472,7 @@ fn make_coregraphics(spec: &Spec) -> Result<(Retained<AnyObject>, u32)> {
     let queue: &dispatch2::DispatchQueue = &dispatch2::DispatchQueue::global_queue(
         dispatch2::GlobalQueueIdentifier::QualityOfService(dispatch2::DispatchQoS::UserInitiated),
     );
-    let (w, h) = panel_mm(spec.width, spec.height, spec.glass.picture);
+    let (w, h) = panel_mm(spec.width, spec.height, spec.picture);
     let size = CGSize::new(w, h);
     let [red, green, blue, white] = SRGB.map(|(x, y)| CGPoint::new(x, y));
     let d = &*descriptor;
