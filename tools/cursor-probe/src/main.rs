@@ -77,11 +77,7 @@ mod linux {
         println!("cursor-probe: node_id = {}", vout.node_id);
 
         // Encode-backend facts don't matter to the metadata question; all-off = CPU-friendly.
-        let producer = match compositor {
-            pf_vdisplay::Compositor::Kwin => pf_capture::Producer::Kwin,
-            pf_vdisplay::Compositor::Gamescope => pf_capture::Producer::Gamescope,
-            _ => pf_capture::Producer::Other,
-        };
+        let producer = pf_capture::Producer::of(compositor);
         let mut cap = pf_capture::open_virtual_output(
             vout.remote_fd,
             vout.node_id,

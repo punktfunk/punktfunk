@@ -54,10 +54,6 @@ pub(crate) fn capture_virtual_output(
         codec: _codec,
         encoder: _encoder,
         capture: _capture,
-        // Linux-only (`SPA_META_Cursor`, pool depth). IDD-push has no such meta; hide is
-        // CURSOR_SUPPRESSED.
-        kwin: _kwin,
-        gamescope: _gamescope,
         // The driver paces its own encodes (`pf_frame::pace`).
         stream_hz,
         screen,
@@ -307,8 +303,6 @@ mod live_tests {
                 codec: None,
                 encoder: crate::encode::resolve(),
                 capture: crate::session_plan::CaptureBackend::IddPush,
-                kwin: false,
-                gamescope: false,
                 stream_hz: 60,
                 screen: 0,
                 gamescope_cursor: false,
@@ -436,8 +430,6 @@ mod live_tests {
                 codec: None,
                 encoder: crate::encode::resolve(),
                 capture: crate::session_plan::CaptureBackend::IddPush,
-                kwin: false,
-                gamescope: false,
                 stream_hz: 60,
                 screen: 0,
                 gamescope_cursor: false,

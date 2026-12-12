@@ -482,11 +482,6 @@ pub(in crate::native) fn frame_interval(mhz: u32) -> std::time::Duration {
     std::time::Duration::from_nanos(punktfunk_core::config::millihz_period_ns(mhz))
 }
 
-/// The virtual display is gamescope's own: it paints on the game's commit.
-pub(super) fn is_gamescope(vd: &dyn crate::vdisplay::VirtualDisplay) -> bool {
-    vd.kind() == pf_vdisplay::DisplayKind::Own(pf_vdisplay::Compositor::Gamescope)
-}
-
 /// Log a display that runs below the rate the session asked. A mirrored head
 /// ([`DisplayOwnership::External`]) was asked for none and runs at its own: that is a fact
 /// about the head, not a compositor refusing a request.
@@ -726,9 +721,19 @@ fn attach_pipeline(
             "session rate with a fraction"
         );
     }
-    // A mirrored KWin head is still KWin's stream: its id 0 hides the pointer.
-    let cursor_id0_hides = vd.kind().compositor() == pf_vdisplay::Compositor::Kwin;
-    let producer_is_gamescope = is_gamescope(vd.as_ref());
+    // A mirrored KWin head is still KWin's stream: its id 0 hides the pointer. A mirrored
+    // gamescope head is captured as Other.
+    #[cfg(target_os = "linux")]
+    let producer = match pf_capture::Producer::of(vd.kind().compositor()) {
+        pf_capture::Producer::Gamescope
+            if matches!(vd.kind(), pf_vdisplay::DisplayKind::Mirror(_)) =>
+        {
+            pf_capture::Producer::Other
+        }
+        producer => producer,
+    };
+    #[cfg(not(target_os = "linux"))]
+    let _ = vd;
     let mut capturer = crate::capture::capture_virtual_output(
         vout,
         crate::capture::VirtualCaptureRequest {
@@ -736,8 +741,8 @@ fn attach_pipeline(
             codec: Some(plan.codec),
             encoder: encoder.clone(),
             capture: plan.capture,
-            kwin: cursor_id0_hides,
-            gamescope: producer_is_gamescope,
+            #[cfg(target_os = "linux")]
+            producer,
             stream_hz: built.hz(),
             screen,
             gamescope_cursor: plan.gamescope_cursor,

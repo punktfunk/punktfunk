@@ -164,7 +164,7 @@ pub fn open_portal_monitor(
 /// implementation so the facade takes two arguments. `codec` and `encoder` are the session's
 /// codec and encode resolution — Linux reads them for the zero-copy policy and the gamescope
 /// tiled offer, other platforms ignore them; `encoder` is owned because the direct-capture
-/// policy runs lazily. `kwin`/`gamescope` carry PipeWire producer contracts node ids and
+/// policy runs lazily. `producer` (Linux) carries the PipeWire producer contract node ids and
 /// remote fds cannot reveal. `stream_hz` is the wire rate, which a display created at a
 /// multiple of it cannot tell the capture. `screen` is the session's screen the output shows,
 /// `0` the first: absolute input for it aims at this head. `gamescope_cursor` reads the
@@ -176,8 +176,8 @@ pub(crate) struct VirtualCaptureRequest {
     pub codec: Option<crate::encode::Codec>,
     pub encoder: std::sync::Arc<crate::encode::Resolved>,
     pub capture: crate::session_plan::CaptureBackend,
-    pub kwin: bool,
-    pub gamescope: bool,
+    #[cfg(target_os = "linux")]
+    pub producer: pf_capture::Producer,
     pub stream_hz: u32,
     pub screen: u8,
     pub gamescope_cursor: bool,
@@ -264,8 +264,7 @@ pub fn capture_virtual_output(
         codec,
         encoder,
         capture: _capture,
-        kwin,
-        gamescope,
+        producer,
         stream_hz,
         screen,
         gamescope_cursor,
@@ -284,6 +283,7 @@ pub fn capture_virtual_output(
     // The encoder modifier probe keys on bit depth: HDR and 10-bit SDR both ride
     // the packed 10-bit fourccs.
     let bit_depth = if want.hdr || want.ten_bit_sdr { 10 } else { 8 };
+    let gamescope = producer == pf_capture::Producer::Gamescope;
     let gamescope_tiled = gamescope && pf_vdisplay::gamescope_tiled_capture(None);
     let planar_tiled = gamescope && pf_vdisplay::gamescope_tiled_planar_capture(None);
     // NVENC copies a producer's planar frame; an older gamescope composites it through system
@@ -336,13 +336,6 @@ pub fn capture_virtual_output(
         std::sync::Arc::new(move || pf_vdisplay::gamescope_xwayland_cursor_targets(seat.as_deref()))
             as pf_capture::GamescopeCursorTargets
     });
-    let producer = if kwin {
-        pf_capture::Producer::Kwin
-    } else if gamescope {
-        pf_capture::Producer::Gamescope
-    } else {
-        pf_capture::Producer::Other
-    };
     pf_capture::open_virtual_output(
         vout.remote_fd,
         vout.node_id,
@@ -494,12 +487,10 @@ pub fn capture_virtual_output(
     use anyhow::Context as _;
     let VirtualCaptureRequest {
         output,
-        // Encode resolution and PipeWire producers are other platforms' concerns.
+        // Encode resolution is other platforms' concern.
         codec: _codec,
         encoder: _encoder,
         capture: _capture,
-        kwin: _kwin,
-        gamescope: _gamescope,
         stream_hz,
         screen,
         gamescope_cursor: _gamescope_cursor,
@@ -600,8 +591,6 @@ pub fn capture_virtual_output(
         codec: _codec,
         encoder: _encoder,
         capture: _capture,
-        kwin: _kwin,
-        gamescope: _gamescope,
         stream_hz: _stream_hz,
         screen: _screen,
         gamescope_cursor: _gamescope_cursor,

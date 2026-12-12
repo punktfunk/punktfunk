@@ -747,8 +747,7 @@ fn open_gs_mirror_source(
             codec: Some(plan.codec),
             encoder: cfg.encoder.clone(),
             capture: plan.capture,
-            kwin: compositor == crate::vdisplay::Compositor::Kwin,
-            gamescope: compositor == crate::vdisplay::Compositor::Gamescope,
+            producer: pf_capture::Producer::of(compositor),
             stream_hz: cfg.fps,
             screen: 0,
             gamescope_cursor: false,
@@ -969,8 +968,8 @@ fn gs_capture_output(
             codec: Some(plan.codec),
             encoder: cfg.encoder.clone(),
             capture: plan.capture,
-            kwin: compositor == crate::vdisplay::Compositor::Kwin,
-            gamescope: compositor == crate::vdisplay::Compositor::Gamescope,
+            #[cfg(target_os = "linux")]
+            producer: pf_capture::Producer::of(compositor),
             stream_hz: cfg.fps,
             screen: 0,
             gamescope_cursor: crate::session_plan::gamescope_cursor_for(

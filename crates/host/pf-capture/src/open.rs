@@ -235,6 +235,22 @@ pub enum Producer {
     Other,
 }
 
+#[cfg(target_os = "linux")]
+impl Producer {
+    /// The producer of a display on `compositor`; a mirror counts as its compositor. No
+    /// wildcard: a new compositor names its producer here.
+    pub fn of(compositor: pf_vdisplay::Compositor) -> Producer {
+        use pf_vdisplay::Compositor as C;
+        match compositor {
+            C::Kwin => Producer::Kwin,
+            C::Gamescope => Producer::Gamescope,
+            C::Mutter | C::Wlroots | C::Hyprland | C::Niri | C::Umbriel | C::Mango | C::Windows => {
+                Producer::Other
+            }
+        }
+    }
+}
+
 /// A compositor output [`open_virtual_output`] captures with `ext-image-copy-capture-v1`
 /// before its PipeWire node.
 #[cfg(target_os = "linux")]
@@ -491,5 +507,24 @@ mod tests {
 
         let e = open(None);
         assert!(e.downcast_ref::<NoPipeWireNode>().is_some(), "{e:#}");
+    }
+
+    #[test]
+    fn every_linux_compositor_names_its_producer() {
+        use pf_vdisplay::Compositor as C;
+        let rows = [
+            (C::Kwin, Producer::Kwin),
+            (C::Gamescope, Producer::Gamescope),
+            (C::Mutter, Producer::Other),
+            (C::Wlroots, Producer::Other),
+            (C::Hyprland, Producer::Other),
+            (C::Niri, Producer::Other),
+            (C::Umbriel, Producer::Other),
+            (C::Mango, Producer::Other),
+        ];
+        assert_eq!(rows.len(), C::all().len(), "a row per Linux compositor");
+        for (c, want) in rows {
+            assert_eq!(Producer::of(c), want, "{c:?}");
+        }
     }
 }

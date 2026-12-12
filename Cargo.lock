@@ -3708,6 +3708,7 @@ dependencies = [
  "pf-host-config",
  "pf-paths-win",
  "pf-portal",
+ "pf-vdisplay",
  "pf-win-display",
  "pf-zerocopy",
  "pipewire",
