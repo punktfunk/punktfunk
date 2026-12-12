@@ -19,7 +19,7 @@ use punktfunk_core::audio::pad_mix;
 use punktfunk_core::client::{ActuatorQuirks, NativeClient, RumbleCommand};
 use punktfunk_core::config::GamepadPref;
 use punktfunk_core::input::{gamepad as wire, InputEvent, InputKind};
-use punktfunk_core::quic::{HidOutput, RichInput};
+use punktfunk_core::quic::{HidOutput, RichInput, HID_RAW_FEATURE};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
@@ -482,6 +482,8 @@ struct Slot {
     coils_muted: bool,
     /// Raw passthrough for a Steam Controller declared as itself, either generation.
     sc2: Option<crate::sc2_capture::Sc2Capture>,
+    /// A second handle on a Deck's node for the host's trackpad haptics, opened at the first.
+    deck_hid: Option<crate::sc2_capture::Dev>,
     /// The host sent raw writes or Switch rumble reports, so those own the motors and wire
     /// rumble is skipped.
     raw_rumble: bool,
@@ -524,6 +526,7 @@ impl Slot {
             trigger_rumble_logged: false,
             coils_muted: false,
             sc2: None,
+            deck_hid: None,
             raw_rumble: false,
             hd: None,
             hd_refused: false,
@@ -1932,6 +1935,7 @@ impl Worker {
             audio_caps: slot.audio_caps,
             sc2: slot.sc2.is_some(),
             switch_hd: rumble && slot.pref == GamepadPref::SwitchPro && !slot.hd_refused,
+            deck: slot.pref == GamepadPref::SteamDeck && slot.declared == GamepadPref::SteamDeck,
         };
         match hid_plan(hid, target) {
             HidPlan::Effect(packet) => {
@@ -1956,6 +1960,20 @@ impl Worker {
                 slot.hd
                     .get_or_insert_with(|| switch_rumble::Pacer::not_before(start))
                     .take(report, now);
+            }
+            // SDL's Deck driver plays rumble only, so the haptic takes a handle of its own.
+            HidPlan::DeckHaptic(frame) => {
+                if slot.deck_hid.is_none() {
+                    let path = slot.pad.path();
+                    slot.deck_hid = path.and_then(|p| crate::sc2_capture::Dev::open(&p));
+                }
+                let sent = slot
+                    .deck_hid
+                    .as_ref()
+                    .map(|d| d.write(HID_RAW_FEATURE, &frame));
+                if sent.is_none_or(|n| n < 0) {
+                    tracing::debug!(pad = slot.index, "deck trackpad haptic not written");
+                }
             }
             HidPlan::Ignore => {}
         }

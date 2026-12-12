@@ -8,14 +8,17 @@
 //! interface); hidclass mirrors that into the HID child as `bInterfaceNumber`,
 //! and Steam Input claims on it. Missing `MI_` → hidapi reports interface 0.
 //!
-//! Steam writes rumble (`0xEB`) and trackpad haptics (`0x8F`) via SET_FEATURE;
+//! Steam writes rumble (`0xEB`) and trackpad haptics (`0x8F`, `0xEA`) via SET_FEATURE;
 //! the driver republishes them into the output slot (report-id-0 prefixed).
 //! [`parse_steam_output`] reads the same wire shape as Linux. No gamepad-mode
 //! entry pulse — that gate is Linux-evdev only.
 
 use super::gamepad_raii::SwDeviceProfile;
 use super::pad_shm::ShmPad;
-use super::steam_proto::{neutral_deck_report, parse_steam_output, DeckEncoder, SteamState};
+use super::steam_proto::{
+    feature_reports, neutral_deck_report, parse_steam_output, DeckEncoder, SteamFeedback,
+    SteamState,
+};
 use crate::uhid_manager::{PadFeedback, PadProto, UhidManager};
 use anyhow::Result;
 use punktfunk_core::quic::RichInput;
@@ -64,16 +67,13 @@ impl DeckWinPad {
         self.shm.publish(&r);
     }
 
-    fn service(&mut self) -> (Option<(u16, u16)>, bool) {
-        let mut rumble = None;
-        let resync = self.shm.poll(|bytes, _| {
-            // Last rumble-carrying report wins. `0x8F` trackpad-haptic reports
-            // carry none and must not clear it.
-            if let Some(r) = parse_steam_output(bytes).rumble {
-                rumble = Some(r);
-            }
-        });
-        (rumble, resync)
+    /// Last rumble-carrying report wins; trackpad haptics queue behind it.
+    fn service(&mut self) -> (SteamFeedback, bool) {
+        let mut fb = SteamFeedback::default();
+        let resync = self
+            .shm
+            .poll(|bytes, _| fb.merge(parse_steam_output(bytes)));
+        (fb, resync)
     }
 }
 
@@ -115,16 +115,17 @@ impl PadProto for DeckWinProto {
         pad.write_state(st);
     }
 
-    /// Rumble on the 0xCA plane. No lightbar / adaptive triggers, so `hidout`
-    /// stays empty — same as Linux.
-    fn service(&self, pad: &mut DeckWinPad, _idx: u8) -> PadFeedback {
+    /// Rumble on the 0xCA plane, the trackpad haptics for the client's Deck on 0xCD — same as
+    /// Linux.
+    fn service(&self, pad: &mut DeckWinPad, idx: u8) -> PadFeedback {
         // `Some` means a rumble-carrying report landed, even at an unchanged
         // level — that is the rumble-plane activity signal.
-        let (rumble, resync) = pad.service();
+        let (fb, resync) = pad.service();
+        let rumble = fb.rumble;
         PadFeedback {
             // No trigger motors on this protocol — see `PadFeedback::rumble`.
             rumble: rumble.map(|(low, high)| (low, high, 0, 0)),
-            hidout: Vec::new(),
+            hidout: feature_reports(idx, fb.raw),
             rumble_drove: Some(rumble.is_some()),
             resync,
         }

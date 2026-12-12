@@ -14,14 +14,14 @@
 //! answer `err = 0` or the kernel stalls ~5 s per command.
 
 use super::steam_proto::{
-    btn, parse_steam_output, sc_merge_frame, serial_reply, serialize_deck_state,
+    btn, feature_reports, parse_steam_output, sc_merge_frame, serial_reply, serialize_deck_state,
     serialize_sc_state, ScState, SteamFeedback, SteamModel, SteamState, STEAMDECK_RDESC,
     STEAM_REPORT_LEN, STEAM_VENDOR,
 };
 use crate::uhid_abi::{UhidDevice, UhidEvent};
 use crate::uhid_manager::{PadFeedback, PadProto, UhidManager};
 use anyhow::Result;
-use punktfunk_core::quic::{HidOutput, RichInput, HID_RAW_FEATURE};
+use punktfunk_core::quic::RichInput;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -142,17 +142,13 @@ impl SteamDeckPad {
     }
 
     /// Non-blocking. Answer GET_REPORT with the serial; `poll` acks SET_REPORT. A Deck's `0xEB`
-    /// write is rumble; a Steam Controller's writes go back for the physical pad.
+    /// write is rumble and its trackpad haptics go back; a Steam Controller's writes go back.
     pub fn service(&mut self) -> SteamFeedback {
         let mut fb = SteamFeedback::default();
         let model = self.model;
         self.dev.poll(|dev, ev| match ev {
             UhidEvent::Output(data) | UhidEvent::SetReport(data) => match model {
-                SteamModel::Deck => {
-                    if let Some(r) = parse_steam_output(data).rumble {
-                        fb.rumble = Some(r);
-                    }
-                }
+                SteamModel::Deck => fb.merge(parse_steam_output(data)),
                 // `data` leads with report id 0.
                 SteamModel::Controller => fb.forward_sc_set(data.get(1..).unwrap_or_default()),
             },
@@ -182,11 +178,11 @@ impl DeckTransport {
             DeckTransport::Usbip(u) => u.write_state(st),
         }
     }
-    fn service(&mut self) -> Option<(u16, u16)> {
+    fn service(&mut self) -> SteamFeedback {
         match self {
-            DeckTransport::Uhid(p) => p.service().rumble,
-            DeckTransport::Gadget(g) => g.service().rumble,
-            DeckTransport::Usbip(u) => u.service().rumble,
+            DeckTransport::Uhid(p) => p.service(),
+            DeckTransport::Gadget(g) => g.service(),
+            DeckTransport::Usbip(u) => u.service(),
         }
     }
     fn in_mode_entry(&self) -> bool {
@@ -310,13 +306,14 @@ impl PadProto for SteamProto {
         pad.write_state(st);
     }
 
-    /// Handshake + rumble. No host→client rich feedback, so `hidout` stays empty.
-    fn service(&self, pad: &mut DeckTransport, _idx: u8) -> PadFeedback {
-        let rumble = pad.service();
+    /// Handshake, rumble, and the trackpad haptics for the client's Deck on 0xCD.
+    fn service(&self, pad: &mut DeckTransport, idx: u8) -> PadFeedback {
+        let fb = pad.service();
+        let rumble = fb.rumble;
         PadFeedback {
             // No trigger motors on this protocol — see `PadFeedback::rumble`.
             rumble: rumble.map(|(low, high)| (low, high, 0, 0)),
-            hidout: Vec::new(),
+            hidout: feature_reports(idx, fb.raw),
             // `Some` iff `0xEB` this poll. Arms abandoned-rumble force-off; hidraw never surfaces a stop.
             rumble_drove: Some(rumble.is_some()),
             resync: false,
@@ -452,17 +449,8 @@ impl PadProto for ScProto {
     /// Serial GET_REPORT, and the stack's feature SETs back to the physical pad on 0xCD. The pad
     /// has no motors: its haptics are among those writes.
     fn service(&self, pad: &mut ScTransport, idx: u8) -> PadFeedback {
-        let hidout = pad
-            .service()
-            .into_iter()
-            .map(|data| HidOutput::HidRaw {
-                pad: idx,
-                kind: HID_RAW_FEATURE,
-                data,
-            })
-            .collect();
         PadFeedback {
-            hidout,
+            hidout: feature_reports(idx, pad.service()),
             ..PadFeedback::default()
         }
     }

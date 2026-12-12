@@ -212,7 +212,8 @@ pub(crate) fn served(
     }
 }
 
-/// What Steam wrote, parsed: the Deck's rumble; a Steam Controller's writes for its pad.
+/// What Steam wrote, parsed: the Deck's rumble and trackpad haptics; a Steam Controller's
+/// writes for its pad.
 fn feedback(model: SteamModel, outputs: Vec<Output>) -> SteamFeedback {
     let mut fb = SteamFeedback::default();
     for output in outputs {
@@ -227,10 +228,7 @@ fn feedback(model: SteamModel, outputs: Vec<Output>) -> SteamFeedback {
         match model {
             SteamModel::Deck => {
                 // `parse_steam_output` expects `[report-id(0), cmd, …]`; EP0 OUT data is `[cmd, …]`.
-                let framed = [&[0][..], &data].concat();
-                if let Some(r) = parse_steam_output(&framed).rumble {
-                    fb.rumble = Some(r);
-                }
+                fb.merge(parse_steam_output(&[&[0][..], &data].concat()));
             }
             SteamModel::Controller => fb.forward_sc_set(&data),
         }
