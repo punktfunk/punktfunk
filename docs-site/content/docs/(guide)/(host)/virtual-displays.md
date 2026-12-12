@@ -138,9 +138,10 @@ host** or an answer for this device only:
 - **Largest screen this device gets**, such as `2560x1440@60`. The device is told the smaller mode
   when it asks for more, in its own screen's shape: a 2560×1600 device under `1920x1080@60` gets
   1728×1080;
-- **Scale its screen at** (GNOME and niri hosts): the starting scale, until you change the scale in the
-  desktop. On KDE, set the scale in System Settings while the device streams; KDE keeps it for
-  that device.
+- **Scale its screen at** (GNOME and niri hosts): the scale the device's first screen starts at.
+  On GNOME it holds until you change the scale in Settings; the host then keeps yours. On niri it
+  applies on every connect, over a scale from niri's config. On KDE, set the scale in System
+  Settings while the device streams; KDE keeps it for that device.
 
 **Follow the host in everything** removes the device's overrides.
 
