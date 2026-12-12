@@ -15,6 +15,7 @@ publish = false
 [features]
 # One feature per part of messages/. `common` is always compiled; the TypeScript-only parts
 # (rules.json) have none. A new Rust part needs its feature here.
+browser = []
 client = []
 console = []
 desktop = []

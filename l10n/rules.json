@@ -5,7 +5,6 @@
     ],
     "typescript_only": [
       "web",
-      "browser",
       "decky"
     ],
     "apple": [

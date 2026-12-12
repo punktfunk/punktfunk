@@ -88,5 +88,20 @@
 	"browser_host_actions": "Label of the library's button that opens the host actions sheet (sleep, restart, send logs).",
 	"browser_host_actions_body": "Under the host's name at the top of the host actions sheet.",
 	"browser_leave_console": "Button in a corner of console mode, for a mouse: back to the page's own screens.",
-	"browser_loading": "What a screen reader says for the page's spinner."
+	"browser_loading": "What a screen reader says for the page's spinner.",
+	"browser_server_pass_unknown": "Shown when the page's server refuses a stream: it holds no pass for this browser that covers the host.",
+	"browser_server_pairing_over": "Shown when the page's server ends a pairing that ran past its three minutes.",
+	"browser_server_streams_full": "Shown when the page's server carries as many streams as it allows.",
+	"browser_server_pairing_full": "Shown when the page's server is already pairing as many browsers as it allows.",
+	"browser_server_pairing_here": "Shown when another browser at the same address is already pairing through the page's server.",
+	"browser_server_pairing_hourly": "Shown when the page's server has used up its pairing requests for the hour.",
+	"browser_server_unreachable": "The page's server answer when nothing answered at the host's address.",
+	"browser_server_not_a_host": "Shown when the address a person typed answered, but not as a Punktfunk host.",
+	"browser_server_identity_old": "Shown for a host added by address whose identity is too old to prove itself; the server's own host list can still reach it.",
+	"browser_server_address_only": "Shown when a person adds a host by something other than an IP address on the server's network.",
+	"browser_server_own_address": "Shown when a person adds the page's server itself as a host.",
+	"browser_server_reload": "Shown when the page asks its server in a way an older version of the page did.",
+	"browser_server_no_such_host": "Shown when the page names a host its server doesn't list.",
+	"browser_server_listed_only": "Shown when the page's server is set to reach only the hosts in its list.",
+	"browser_server_pin_changed": "Shown when a host's certificate no longer matches the one the page's server pinned. pins.json is a file name: never translated."
 }

@@ -36,7 +36,8 @@ compare, parse or key a map on a message.
 | `console` | The controller interface, and the own text of the TV and console clients |
 | `desktop` | The GTK and WinUI shells |
 | `apple`, `android` | Text only that platform has |
-| `browser`, `decky` | The browser client's shell and the Decky plugin (TypeScript-only) |
+| `browser` | The browser client's shell, and the sentences its page server answers with |
+| `decky` | The Decky plugin (TypeScript-only) |
 | `host` | What the host sends as an id: reject reasons, API errors, diagnostics |
 | `tools` | Setup, the Windows wizard, the tray, the updater |
 | `web` | The web console (TypeScript-only) |
