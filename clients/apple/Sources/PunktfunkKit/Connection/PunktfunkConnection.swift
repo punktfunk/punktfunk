@@ -538,6 +538,7 @@ public final class PunktfunkConnection: @unchecked Sendable {
         case windows = 6
         case niri = 7
         case umbriel = 8
+        case mango = 9
 
         /// Loose name parsing for env/dev hooks: the same names as the host's
         /// `CompositorPref::from_name`.
@@ -548,10 +549,11 @@ public final class PunktfunkConnection: @unchecked Sendable {
             case "wlroots", "sway", "river", "wlr": self = .wlroots
             case "mutter", "gnome": self = .mutter
             case "gamescope": self = .gamescope
-            case "hyprland": self = .hyprland
+            case "hyprland", "hypr": self = .hyprland
             case "windows": self = .windows
             case "niri", "biri": self = .niri
             case "umbriel": self = .umbriel
+            case "mango", "mangowm", "mangowc": self = .mango
             default: return nil
             }
         }
@@ -568,6 +570,7 @@ public final class PunktfunkConnection: @unchecked Sendable {
             case .windows: return "windows"
             case .niri: return "niri"
             case .umbriel: return "umbriel"
+            case .mango: return "mango"
             }
         }
     }

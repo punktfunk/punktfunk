@@ -169,8 +169,8 @@ impl KwinDisplay {
 static CREATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 impl VirtualDisplay for KwinDisplay {
-    fn name(&self) -> &'static str {
-        "kwin"
+    fn kind(&self) -> crate::DisplayKind {
+        crate::DisplayKind::Own(crate::Compositor::Kwin)
     }
 
     /// Also reports the slot `create` will resolve for this device, read without taking one, so
@@ -622,7 +622,8 @@ fn journal_heads(
     let mut held = HELD_DARK.lock().unwrap_or_else(|e| e.into_inner());
     held.extend(heads.iter().map(|h| h.name.clone()));
     drop(held);
-    (!heads.is_empty()).then(|| journal::push("kwin", Undo::EnableHeads { heads }))
+    (!heads.is_empty())
+        .then(|| journal::push(crate::Compositor::Kwin.id(), Undo::EnableHeads { heads }))
 }
 
 /// The heads of `expected` that are `dark` now and no `Exclusive` holds dark.

@@ -62,18 +62,13 @@ fn config_path() -> Option<std::path::PathBuf> {
     Some(pf_paths::config_dir().join("apps.json"))
 }
 
+/// The backend an entry's `compositor` names, in every spelling a pin takes. `None` for a name
+/// that picks no backend, and the entry auto-detects.
 fn parse_compositor(s: &str) -> Option<crate::vdisplay::Compositor> {
-    use crate::vdisplay::Compositor::*;
-    match s.to_ascii_lowercase().as_str() {
-        "kwin" | "kde" => Some(Kwin),
-        "mutter" | "gnome" => Some(Mutter),
-        "gamescope" => Some(Gamescope),
-        "hyprland" => Some(Hyprland),
-        "niri" | "biri" => Some(Niri),
-        "umbriel" => Some(Umbriel),
-        "mango" | "mangowm" | "mangowc" => Some(Mango),
-        "wlroots" | "sway" | "river" => Some(Wlroots),
-        _ => None,
+    use punktfunk_core::config::CompositorPref as P;
+    match P::from_name(s)? {
+        P::Auto | P::Windows => None,
+        named => crate::vdisplay::Compositor::from_pref(named),
     }
 }
 
@@ -294,6 +289,44 @@ fn which(bin: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every spelling an `apps.json` entry's `compositor` answers for. It takes the spellings a
+    /// pin takes, and refuses the wire's `auto`, `detect`, `default` and `windows`.
+    #[test]
+    fn an_apps_json_entry_answers_every_spelling_as_it_does_today() {
+        use crate::vdisplay::Compositor::*;
+        let rows: &[(&str, Option<crate::vdisplay::Compositor>)] = &[
+            ("kwin", Some(Kwin)),
+            ("kde", Some(Kwin)),
+            ("plasma", Some(Kwin)),
+            ("mutter", Some(Mutter)),
+            ("gnome", Some(Mutter)),
+            ("wlroots", Some(Wlroots)),
+            ("sway", Some(Wlroots)),
+            ("wlr", Some(Wlroots)),
+            ("river", Some(Wlroots)),
+            ("hyprland", Some(Hyprland)),
+            ("hypr", Some(Hyprland)),
+            ("niri", Some(Niri)),
+            ("biri", Some(Niri)),
+            ("umbriel", Some(Umbriel)),
+            ("mango", Some(Mango)),
+            ("mangowm", Some(Mango)),
+            ("mangowc", Some(Mango)),
+            ("gamescope", Some(Gamescope)),
+            // wanted: an entry with no compositor auto-detects; these four are wire values
+            ("auto", None),
+            ("detect", None),
+            ("default", None),
+            ("windows", None),
+            ("KWin", Some(Kwin)),
+            (" kwin ", Some(Kwin)),
+            ("nope", None),
+        ];
+        for (spelling, want) in rows {
+            assert_eq!(parse_compositor(spelling), *want, "{spelling:?}");
+        }
+    }
 
     #[test]
     fn default_catalog_has_desktop() {

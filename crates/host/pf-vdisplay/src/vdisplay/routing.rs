@@ -186,7 +186,7 @@ pub fn input_backend_id(chosen: Compositor) -> &'static str {
     }
 }
 
-/// Resolve the gamescope route when `chosen` is gamescope.
+/// Resolve the gamescope route when `chosen` is a compositor the host starts: gamescope.
 ///
 /// Return value, not an env write: two sessions connecting at once would
 /// otherwise clobber each other. Caller must put it on the backend via
@@ -205,7 +205,7 @@ pub fn resolve_gamescope_route(
     chosen: Compositor,
     dedicated_launch: bool,
 ) -> Option<GamescopeRoute> {
-    if chosen != Compositor::Gamescope {
+    if !matches!(chosen.session(), crate::compositor::Session::Nested(_)) {
         return None;
     }
     // A seat owns no box session to manage or attach to: its gamescope is always its own. The
@@ -310,14 +310,15 @@ pub fn wants_dedicated_game_session(
     }
 }
 
-/// True when `vd.create` nests the launch (gamescope bare-spawn). The session
-/// must not also spawn it — the game would start twice.
+/// True when `vd.create` nests the launch: a compositor the host starts, on a bare spawn. The
+/// session must not also spawn it — the game would start twice.
 ///
 /// Takes this session's [`GamescopeRoute`], not process env, so a concurrent
 /// session cannot change the answer.
 #[cfg(target_os = "linux")]
 pub fn launch_is_nested(compositor: Compositor, route: Option<&GamescopeRoute>) -> bool {
-    compositor == Compositor::Gamescope && matches!(route, Some(GamescopeRoute::Spawn))
+    matches!(compositor.session(), crate::compositor::Session::Nested(_))
+        && matches!(route, Some(GamescopeRoute::Spawn))
 }
 
 /// Launch `cmd` into a live managed/attach session, or into a kept bare spawn. A fresh spawn
@@ -344,7 +345,7 @@ pub fn launch_into_gamescope_session(cmd: &str, seat: Option<&str>) -> Result<st
 #[cfg(target_os = "linux")]
 pub fn focus_streamed_output(compositor: Compositor, name: &str) -> bool {
     match compositor {
-        Compositor::Hyprland if hyprland::is_managed_output(name) => {
+        Compositor::Hyprland if output_name::is_managed_output(name) => {
             hyprland::focus_output(name);
             true
         }
@@ -352,16 +353,16 @@ pub fn focus_streamed_output(compositor: Compositor, name: &str) -> bool {
             wlroots::focus_output(name);
             true
         }
-        // niri mints its outputs from Hyprland's counter.
-        Compositor::Niri if hyprland::is_managed_output(name) => {
+        // niri names its outputs as Hyprland does ([`output_name`]).
+        Compositor::Niri if output_name::is_managed_output(name) => {
             niri::focus_output(name);
             true
         }
-        Compositor::Umbriel if hyprland::is_managed_output(name) => {
+        Compositor::Umbriel if output_name::is_managed_output(name) => {
             umbriel::focus_output(name);
             true
         }
-        Compositor::Mango if hyprland::is_managed_output(name) => {
+        Compositor::Mango if output_name::is_managed_output(name) => {
             mango::focus_output(name);
             true
         }
@@ -558,20 +559,20 @@ pub fn claim_workspace(
     want: Option<i64>,
 ) -> Option<WorkspaceClaim> {
     let placed = match compositor {
-        Compositor::Hyprland if hyprland::is_managed_output(name) => {
+        Compositor::Hyprland if output_name::is_managed_output(name) => {
             hyprland::claim_workspace(name, want)
         }
         Compositor::Wlroots if wlroots::is_managed_output(name) => {
             wlroots::claim_workspace(name, want)
         }
-        Compositor::Niri if hyprland::is_managed_output(name) => {
+        Compositor::Niri if output_name::is_managed_output(name) => {
             niri::desktop::claim_workspace(name, want)
         }
-        Compositor::Umbriel if hyprland::is_managed_output(name) => {
+        Compositor::Umbriel if output_name::is_managed_output(name) => {
             umbriel::desktop::claim_workspace(name, want)
         }
         // mango's tags: a launch's own tag on the streamed output.
-        Compositor::Mango if hyprland::is_managed_output(name) => {
+        Compositor::Mango if output_name::is_managed_output(name) => {
             mango::desktop::claim_workspace(name, want)
         }
         // No `_` arm: a new backend must decide here. KWin is a later step: its desktops span

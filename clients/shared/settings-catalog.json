@@ -39,7 +39,7 @@
     { "key": "ten_bit_sdr", "category": "display", "advanced": true, "default": false, "preset": true, "on": ["desktop", "android", "apple", "webos", "ps5"] },
     { "key": "vsync", "category": "display", "advanced": true, "preset": true, "on": ["desktop", "apple"] },
     { "key": "allow_vrr", "category": "display", "advanced": true, "default": true, "preset": true, "on": ["desktop", "apple"] },
-    { "key": "compositor", "category": "display", "advanced": true, "options": ["auto", "kwin", "mutter", "hyprland", "niri", "umbriel", "wlroots", "gamescope"], "default": "auto", "preset": true, "on": ["desktop", "android", "apple", "webos", "web", "tizen", "ps5"] },
+    { "key": "compositor", "category": "display", "advanced": true, "options": ["auto", "kwin", "mutter", "hyprland", "niri", "umbriel", "mango", "wlroots", "gamescope"], "default": "auto", "preset": true, "on": ["desktop", "android", "apple", "webos", "web", "tizen", "ps5"] },
     { "key": "decoder", "category": "display", "advanced": true, "options": ["auto", "native-vulkan", "native-vaapi", "native-d3d11va", "software"], "default": "auto", "preset": false, "on": ["desktop"] },
     { "key": "low_latency", "category": "display", "advanced": true, "default": true, "preset": true, "on": ["android"] },
     { "key": "keep_awake", "category": "display", "advanced": true, "default": true, "preset": false, "on": ["desktop", "android", "apple"] },

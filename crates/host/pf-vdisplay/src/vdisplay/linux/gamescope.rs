@@ -171,8 +171,8 @@ impl VirtualDisplay for GamescopeDisplay {
         self.topology = topology;
     }
 
-    fn name(&self) -> &'static str {
-        "gamescope"
+    fn kind(&self) -> crate::DisplayKind {
+        crate::DisplayKind::Own(crate::Compositor::Gamescope)
     }
 
     fn set_launch_command(&mut self, cmd: Option<String>) {

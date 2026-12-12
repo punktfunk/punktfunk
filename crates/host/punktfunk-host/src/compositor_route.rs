@@ -381,4 +381,15 @@ mod tests {
             Some(Hyprland)
         );
     }
+
+    /// Every Linux compositor routes input to a backend id the injector takes. The two crates
+    /// cannot see each other, so only this test holds the pair together.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn every_linux_compositor_names_an_input_backend_the_injector_knows() {
+        for c in crate::vdisplay::Compositor::all() {
+            let id = crate::vdisplay::input_backend_id(c);
+            assert!(crate::inject::knows_backend_id(id), "{c:?} gives {id}");
+        }
+    }
 }

@@ -240,6 +240,18 @@ impl FakeDisplay {
 }
 
 impl VirtualDisplay for FakeDisplay {
+    /// The own display of the compositor whose display goes by this fake's name. A fake named
+    /// after no compositor, as `fake` is, has no kind.
+    fn kind(&self) -> crate::DisplayKind {
+        punktfunk_core::CompositorPref::ALL
+            .iter()
+            .filter_map(|&p| crate::Compositor::from_pref(p))
+            .map(crate::DisplayKind::Own)
+            .find(|kind| kind.name() == self.name)
+            .unwrap_or_else(|| panic!("the fake `{}` stands for no compositor", self.name))
+    }
+
+    /// The name the test gave it, which may be no compositor's.
     fn name(&self) -> &'static str {
         self.name
     }

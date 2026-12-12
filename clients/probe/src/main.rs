@@ -338,7 +338,12 @@ fn parse_argv(argv: Vec<String>) -> Args {
         Some(s) => match CompositorPref::from_name(s) {
             Some(c) => c,
             None => {
-                eprintln!("--compositor: auto, kwin, mutter, hyprland, niri, umbriel, wlroots or gamescope");
+                let names: Vec<_> = CompositorPref::ALL
+                    .iter()
+                    .filter(|p| p.pickable())
+                    .map(|p| p.as_str())
+                    .collect();
+                eprintln!("--compositor must be one of: {}", names.join(", "));
                 std::process::exit(2);
             }
         },

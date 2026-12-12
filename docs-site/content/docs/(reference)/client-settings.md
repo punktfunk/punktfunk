@@ -42,8 +42,8 @@ screens, from the next session:
 
 The three roles are a screen the host makes for this device at its resolution. Monitors are listed
 by name and current mode; a greyed one is streamed by another device or switched off. The host
-offers no **Main screen** on Sway, Hyprland, niri and Umbriel, which have no main screen. With
-another device already streaming, the first one decides what the monitors do
+offers no **Main screen** on Sway, Hyprland, niri, Umbriel and mango, which have no main screen.
+With another device already streaming, the first one decides what the monitors do
 ([Two devices at once](/docs/virtual-displays#two-devices-at-once)). When the host's settings file
 fixes the screen for every device, the section says so and offers no choice. Only Linux and Windows
 hosts list monitors. A [seat](/docs/profiles#what-a-seat-can-do), or a host with no monitors, shows

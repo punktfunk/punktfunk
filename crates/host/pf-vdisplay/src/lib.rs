@@ -105,261 +105,12 @@ pub use routing::{
     GamescopeHdrContent, TabletIdentity, WorkspaceClaim,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Compositor {
-    /// KWin / Plasma 6 — `zkde_screencast` virtual output.
-    Kwin,
-    /// wlroots proper (Sway / scroll / River) — headless `swaymsg create_output`.
-    Wlroots,
-    /// Mutter / GNOME — headless backend + Mutter DBus `RecordVirtual`.
-    Mutter,
-    /// gamescope — spawned headless at the client's size/refresh; capture its PipeWire node.
-    Gamescope,
-    /// Hyprland — `hyprctl output create` + xdph ScreenCast. Distinct from
-    /// [`Wlroots`]: it serves the wlr client protocols without wlroots (0.42+), so
-    /// virtual-input is shared but IPC and portal are not.
-    Hyprland,
-    /// niri — `CreateVirtualOutput` over its JSON IPC socket. Only a niri that serves that
-    /// request can host (the biri fork today); `design/niri-support.md`.
-    Niri,
-    /// Umbriel, Noctalia's wlroots compositor — `output-create` over its JSON IPC socket,
-    /// captured directly (no portal). `design/umbriel-support.md`.
-    Umbriel,
-    /// mango, a dwl-based wlroots compositor: a named headless output over its JSON IPC socket,
-    /// moded over output management and captured directly (no portal).
-    Mango,
-    /// The pf-vdisplay IddCx driver — a Windows host's only backend. Never in [`Compositor::all`].
-    Windows,
-    /// A macOS host: a session's own screen is a virtual display where macOS offers one, else
-    /// a mirror of the main display (`vdisplay/macos.rs`). Never in [`Compositor::all`].
-    #[cfg(target_os = "macos")]
-    MacOs,
-}
-
-impl Compositor {
-    /// Wire / management id: the [`punktfunk_core::CompositorPref`] spelling. macOS has no
-    /// wire byte and is `macos`.
-    pub fn id(self) -> &'static str {
-        #[cfg(target_os = "macos")]
-        if self == Compositor::MacOs {
-            return "macos";
-        }
-        self.as_pref().as_str()
-    }
-
-    /// True unless this backend can stand a session up from nothing ([`Compositor::Gamescope`]).
-    /// Desktop backends attach over IPC; with no compositor running, `create` can only fail.
-    pub fn needs_live_session(self) -> bool {
-        !matches!(self, Compositor::Gamescope)
-    }
-
-    /// Keeps a `keep_monitors` head lit under `exclusive`: its exclusive path filters through
-    /// `monitors::darkens`. Mutter's sole-monitor config and Windows never read the list.
-    pub fn honours_keep_monitors(self) -> bool {
-        #[cfg(target_os = "macos")]
-        if self == Compositor::MacOs {
-            return true;
-        }
-        matches!(
-            self,
-            Compositor::Kwin
-                | Compositor::Hyprland
-                | Compositor::Wlroots
-                | Compositor::Niri
-                | Compositor::Umbriel
-                | Compositor::Mango
-        )
-    }
-
-    /// Runs its virtual display at a rate that is not whole hertz ([`runs_fractional_rates`]).
-    pub fn runs_fractional_rates(self) -> bool {
-        runs_fractional_rates(match self {
-            Compositor::Windows => "pf-vdisplay",
-            other => other.id(),
-        })
-    }
-
-    /// Makes the streamed screen the desktop's main one under `primary`. The tiling backends
-    /// only focus it, so there `primary` is `extend` (`exclusive_wanted`).
-    pub fn has_primary(self) -> bool {
-        #[cfg(target_os = "macos")]
-        if self == Compositor::MacOs {
-            return true;
-        }
-        matches!(
-            self,
-            Compositor::Kwin | Compositor::Mutter | Compositor::Windows
-        )
-    }
-
-    /// Puts a launch on a workspace of its own (`claim_workspace`).
-    pub fn places_launch_workspace(self) -> bool {
-        matches!(
-            self,
-            Compositor::Hyprland
-                | Compositor::Wlroots
-                | Compositor::Niri
-                | Compositor::Umbriel
-                | Compositor::Mango
-        )
-    }
-
-    /// Starts a device's screen at the scale the console set for it: Mutter and niri. A Windows
-    /// host only puts the screen back at the scale it was left at; KWin gives every virtual
-    /// output streamed alone one shared scale.
-    pub fn applies_device_scale(self) -> bool {
-        matches!(self, Compositor::Mutter | Compositor::Niri)
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Compositor::Kwin => "KWin / KDE Plasma",
-            Compositor::Wlroots => "wlroots (Sway / River)",
-            Compositor::Mutter => "Mutter / GNOME",
-            Compositor::Gamescope => "gamescope",
-            Compositor::Hyprland => "Hyprland",
-            Compositor::Niri => "niri",
-            Compositor::Umbriel => "Umbriel",
-            Compositor::Mango => "mango",
-            Compositor::Windows => "Windows virtual display",
-            #[cfg(target_os = "macos")]
-            Compositor::MacOs => "macOS display",
-        }
-    }
-
-    pub fn as_pref(self) -> punktfunk_core::CompositorPref {
-        use punktfunk_core::CompositorPref as P;
-        match self {
-            Compositor::Kwin => P::Kwin,
-            Compositor::Wlroots => P::Wlroots,
-            Compositor::Mutter => P::Mutter,
-            Compositor::Gamescope => P::Gamescope,
-            Compositor::Hyprland => P::Hyprland,
-            Compositor::Niri => P::Niri,
-            Compositor::Umbriel => P::Umbriel,
-            Compositor::Mango => P::Mango,
-            Compositor::Windows => P::Windows,
-            // No wire byte names macOS: the Welcome echoes `Auto`.
-            #[cfg(target_os = "macos")]
-            Compositor::MacOs => P::Auto,
-        }
-    }
-
-    /// `Wlroots` names the exact backend here; `pick_compositor` (host `native`) widens it
-    /// to Hyprland too, because clients before the Hyprland byte sent it for both.
-    pub fn from_pref(p: punktfunk_core::CompositorPref) -> Option<Compositor> {
-        use punktfunk_core::CompositorPref as P;
-        Some(match p {
-            P::Auto => return None,
-            P::Kwin => Compositor::Kwin,
-            P::Wlroots => Compositor::Wlroots,
-            P::Mutter => Compositor::Mutter,
-            P::Gamescope => Compositor::Gamescope,
-            P::Hyprland => Compositor::Hyprland,
-            P::Niri => Compositor::Niri,
-            P::Umbriel => Compositor::Umbriel,
-            P::Mango => Compositor::Mango,
-            P::Windows => Compositor::Windows,
-        })
-    }
-
-    /// Every Linux backend, in stable UI/enumeration order.
-    pub fn all() -> [Compositor; 8] {
-        [
-            Compositor::Kwin,
-            Compositor::Gamescope,
-            Compositor::Mutter,
-            Compositor::Wlroots,
-            Compositor::Hyprland,
-            Compositor::Niri,
-            Compositor::Umbriel,
-            Compositor::Mango,
-        ]
-    }
-}
-
-/// Whether the backend named `backend` ([`VirtualDisplay::name`]) runs its virtual display at
-/// a rate that is not whole hertz, 59.94 Hz say. Any other backend is asked for whole hertz
-/// and a session on it is told so, so its modes compare as whole ones.
-pub fn runs_fractional_rates(backend: &str) -> bool {
-    // These two depend on what is installed: the gamescope build, the display driver.
-    #[cfg(target_os = "linux")]
-    if backend == "gamescope" {
-        return gamescope::gamescope_runs_exact_rates();
-    }
-    #[cfg(target_os = "windows")]
-    if backend == "pf-vdisplay" {
-        return manager::runs_exact_rates();
-    }
-    matches!(
-        backend,
-        "wlroots" | "hyprland" | "mutter" | "niri" | "umbriel" | "mango" | "kwin"
-    )
-}
-
-/// Backends usable now: gamescope if its binary exists, plus the live or pinned
-/// session's compositor. **Not cheap, not memoized** — re-walks `/proc`, and
-/// unexempted probes fork `gamescope --version` or do a Wayland/D-Bus roundtrip.
-/// Cache if this is a hot path; do not block the async runtime.
-///
-/// Live/pinned session wins over each backend's env-reading probe. Those probes
-/// miss a host started outside the session; the session is stored only by a connect
-/// or [`detect`] ([`apply_session_env`]). Listing a live-but-ungranted KWin and failing at
-/// `create` beats "no usable compositor" on a box that is running KDE.
-pub fn available() -> Vec<Compositor> {
-    #[cfg(target_os = "linux")]
-    {
-        let live = compositor_for_kind(detect_active_session().kind);
-        // Operator pin is what `detect` returns and what the host drives.
-        let pinned = pf_host_config::config()
-            .compositor
-            .as_deref()
-            .and_then(compositor_from_pin);
-        Compositor::all()
-            .into_iter()
-            .filter(|&c| {
-                // Live or pinned ⇒ usable without the env-reading probe. KWin's probe also
-                // checks the `zkde_screencast` grant; listing an ungranted KWin and failing
-                // at create beats "no usable compositor" on a running KDE box.
-                live == Some(c)
-                    || pinned == Some(c)
-                    || match c {
-                        Compositor::Kwin => kwin::is_available(),
-                        Compositor::Gamescope => gamescope::is_available(),
-                        Compositor::Mutter => mutter::is_available(),
-                        Compositor::Wlroots => wlroots::is_available(),
-                        Compositor::Hyprland => hyprland::is_available(),
-                        Compositor::Niri => niri::is_available(),
-                        Compositor::Umbriel => umbriel::is_available(),
-                        Compositor::Mango => mango::is_available(),
-                        Compositor::Windows => false,
-                    }
-            })
-            .collect()
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        Vec::new()
-    }
-}
-
-/// Backend named by an explicit `PUNKTFUNK_COMPOSITOR` pin, aliases included.
-/// [`detect`] errors on `None`; [`available`] ignores a typo.
-fn compositor_from_pin(v: &str) -> Option<Compositor> {
-    Some(match v.trim().to_ascii_lowercase().as_str() {
-        "kwin" | "kde" | "plasma" => Compositor::Kwin,
-        // `hyprland` is its own backend; `wlroots`/`sway`/`wlr` stay wlroots-proper.
-        "hyprland" | "hypr" => Compositor::Hyprland,
-        // biri is the niri fork with virtual outputs; one backend serves both.
-        "niri" | "biri" => Compositor::Niri,
-        "umbriel" => Compositor::Umbriel,
-        "mango" | "mangowm" | "mangowc" => Compositor::Mango,
-        "wlroots" | "sway" | "wlr" | "river" => Compositor::Wlroots,
-        "mutter" | "gnome" => Compositor::Mutter,
-        "gamescope" => Compositor::Gamescope,
-        _ => return None,
-    })
-}
+/// Each compositor's facts and how the host picks the one it drives.
+#[path = "vdisplay/compositor.rs"]
+mod compositor;
+#[cfg(target_os = "linux")]
+pub use compositor::in_use;
+pub use compositor::{available, detect, Compositor, DisplayKind};
 
 /// Serializes this crate's process-env reads against its env writers.
 ///
@@ -372,117 +123,6 @@ pub static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub fn with_env_lock<R>(f: impl FnOnce() -> R) -> R {
     let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     f()
-}
-
-/// Compositor to drive: `PUNKTFUNK_COMPOSITOR` pin, else the live session
-/// ([`detect_active_session`]), else a last-resort read of the stored session's
-/// `XDG_CURRENT_DESKTOP` ([`pf_host_config::session::current_desktop`]).
-///
-/// A live session is stored as a connect stores it. A unit started before its desktop
-/// inherits no `WAYLAND_DISPLAY`, so the console's reads would otherwise reach no
-/// compositor until a client connects. A macOS host is always [`Compositor::MacOs`].
-pub fn detect() -> Result<Compositor> {
-    #[cfg(target_os = "macos")]
-    {
-        Ok(Compositor::MacOs)
-    }
-    // Variants are Linux backends. Off Linux, do not fall through to the XDG
-    // sniff: `mgmt/display.rs` puts that error verbatim on `/display/monitors`.
-    // The operator pin is gated with it — a Wayland name cannot be honoured here.
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        anyhow::bail!(
-            "compositor detection is Linux-only; on {} the host enumerates displays through the OS \
-             display API instead (`vdisplay::monitors::list_windows`)",
-            std::env::consts::OS
-        )
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if let Some(v) = pf_host_config::config().compositor.as_deref() {
-            return compositor_from_pin(v).ok_or_else(|| unknown_pin_error(v));
-        }
-        let active = detect_active_session();
-        if let Some(c) = compositor_for_kind(active.kind) {
-            apply_session_env(&active);
-            return Ok(c);
-        }
-        let desktop = pf_host_config::session::current_desktop()
-            .unwrap_or_default()
-            .to_ascii_uppercase();
-        compositor_from_xdg(&desktop)
-    }
-}
-
-/// The backend [`detect`] picks from the pin or the live session, read without storing the
-/// session: for wording an error after the fact.
-#[cfg(target_os = "linux")]
-pub fn in_use() -> Option<Compositor> {
-    match pf_host_config::config().compositor.as_deref() {
-        Some(v) => compositor_from_pin(v),
-        None => compositor_for_kind(detect_active_session().kind),
-    }
-}
-
-/// Error for a `PUNKTFUNK_COMPOSITOR` value that names no backend.
-///
-/// `cinnamon`/`muffin` get their own answer: the bare list invites `mutter`
-/// (Muffin is a Mutter fork), which then fails inside `org.gnome.Mutter.ScreenCast`.
-/// There is no working desktop value; name the gamescope route instead.
-#[cfg(target_os = "linux")]
-fn unknown_pin_error(v: &str) -> anyhow::Error {
-    const ACCEPTED: &str = "kwin|wlroots|hyprland|mutter|gamescope|niri|umbriel|mango";
-    if matches!(
-        v.trim().to_ascii_lowercase().as_str(),
-        "cinnamon" | "muffin"
-    ) {
-        return anyhow::anyhow!(
-            "PUNKTFUNK_COMPOSITOR='{v}' names no backend — Muffin has no virtual-output API and \
-             'mutter' does not substitute for it (Muffin is a Mutter fork that serves none of \
-             `RecordVirtual`). Use PUNKTFUNK_COMPOSITOR=gamescope. See \
-             https://docs.punktfunk.unom.io/docs/debian#cinnamon-linux-mint-and-lmde"
-        );
-    }
-    anyhow::anyhow!("unknown PUNKTFUNK_COMPOSITOR '{v}' ({ACCEPTED})")
-}
-
-/// Last-resort `XDG_CURRENT_DESKTOP` sniff as a pure function of the (uppercased)
-/// value so the error branches are testable without mutating process env.
-/// Called only by [`detect`] after pin and live-session detection are empty.
-#[cfg(target_os = "linux")]
-fn compositor_from_xdg(desktop: &str) -> Result<Compositor> {
-    // CINNAMON before GNOME is load-bearing: a session advertising both would
-    // match GNOME, get Mutter, and fail inside `org.gnome.Mutter.ScreenCast`.
-    // The more specific desktop wins.
-    if desktop.contains("CINNAMON") {
-        anyhow::bail!(
-            "Cinnamon (XDG_CURRENT_DESKTOP='{desktop}') has no virtual-output API — its \
-             compositor Muffin serves no `RecordVirtual`. Set PUNKTFUNK_COMPOSITOR=gamescope in \
-             host.env for a headless gamescope per connect. See \
-             https://docs.punktfunk.unom.io/docs/debian#cinnamon-linux-mint-and-lmde"
-        )
-    } else if desktop.contains("NIRI") {
-        // Before GNOME: a niri session may advertise `niri:GNOME`.
-        Ok(Compositor::Niri)
-    } else if desktop.contains("UMBRIEL") {
-        Ok(Compositor::Umbriel)
-    } else if desktop.contains("MANGO") {
-        Ok(Compositor::Mango)
-    } else if desktop.contains("KDE") {
-        Ok(Compositor::Kwin)
-    } else if desktop.contains("GNOME") {
-        Ok(Compositor::Mutter)
-    } else if desktop.contains("HYPRLAND") {
-        Ok(Compositor::Hyprland)
-    } else if desktop.contains("SWAY") || desktop.contains("SCROLL") || desktop.contains("WLROOTS")
-    {
-        Ok(Compositor::Wlroots)
-    } else {
-        anyhow::bail!(
-            "compositor not detected: no live graphical session for this uid and \
-             XDG_CURRENT_DESKTOP='{desktop}'; set PUNKTFUNK_COMPOSITOR"
-        )
-    }
 }
 
 /// Attach-only probes: while held, `create` may only attach to a live output
@@ -1155,6 +795,11 @@ mod portal_cast;
 #[path = "vdisplay/linux/hyprland.rs"]
 mod hyprland;
 
+/// The `PF-` names of the heads the host names itself.
+#[cfg(target_os = "linux")]
+#[path = "vdisplay/linux/output_name.rs"]
+mod output_name;
+
 #[cfg(target_os = "linux")]
 #[path = "vdisplay/linux/niri/mod.rs"]
 mod niri;
@@ -1257,98 +902,6 @@ mod wlroots;
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn xdg_sniff_maps_known_desktops() {
-        assert_eq!(compositor_from_xdg("KDE").unwrap(), Compositor::Kwin);
-        assert_eq!(compositor_from_xdg("GNOME").unwrap(), Compositor::Mutter);
-        assert_eq!(
-            compositor_from_xdg("UBUNTU:GNOME").unwrap(),
-            Compositor::Mutter
-        );
-        assert_eq!(
-            compositor_from_xdg("HYPRLAND").unwrap(),
-            Compositor::Hyprland
-        );
-        assert_eq!(compositor_from_xdg("SWAY").unwrap(), Compositor::Wlroots);
-        assert_eq!(compositor_from_xdg("SCROLL").unwrap(), Compositor::Wlroots);
-        assert_eq!(compositor_from_xdg("NIRI").unwrap(), Compositor::Niri);
-        assert_eq!(compositor_from_xdg("NIRI:GNOME").unwrap(), Compositor::Niri);
-        assert_eq!(compositor_from_xdg("UMBRIEL").unwrap(), Compositor::Umbriel);
-        assert_eq!(compositor_from_xdg("MANGO").unwrap(), Compositor::Mango);
-    }
-
-    /// The operator pin and the wire byte both name Umbriel.
-    #[test]
-    fn umbriel_is_named_by_its_pin_and_its_byte() {
-        assert_eq!(compositor_from_pin(" Umbriel "), Some(Compositor::Umbriel));
-        let byte = punktfunk_core::CompositorPref::from_u8(8);
-        assert_eq!(Compositor::from_pref(byte), Some(Compositor::Umbriel));
-        assert_eq!(Compositor::Umbriel.id(), "umbriel");
-        assert!(Compositor::all().contains(&Compositor::Umbriel));
-    }
-
-    /// mango: its pin under each project name, the wire byte, and the desk integration it
-    /// implements.
-    #[test]
-    fn mango_is_named_by_its_pin_and_its_byte() {
-        for pin in ["mango", " MangoWM ", "mangowc"] {
-            assert_eq!(compositor_from_pin(pin), Some(Compositor::Mango), "{pin}");
-        }
-        let byte = punktfunk_core::CompositorPref::from_u8(9);
-        assert_eq!(Compositor::from_pref(byte), Some(Compositor::Mango));
-        assert_eq!(Compositor::Mango.id(), "mango");
-        assert!(Compositor::all().contains(&Compositor::Mango));
-        assert!(Compositor::Mango.honours_keep_monitors());
-        assert!(Compositor::Mango.places_launch_workspace());
-        assert!(runs_fractional_rates("mango"));
-    }
-
-    /// Muffin has no virtual-output API: there is no `PUNKTFUNK_COMPOSITOR`
-    /// that makes Cinnamon host a virtual display. The error must name gamescope.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn cinnamon_is_told_to_use_gamescope_not_to_pick_a_backend() {
-        // Mint/LMDE set `X-Cinnamon`; the GNOME-compatibility token must not win.
-        for v in ["X-CINNAMON", "CINNAMON", "X-CINNAMON:GNOME-FLASHBACK"] {
-            let err = compositor_from_xdg(v)
-                .expect_err("Cinnamon cannot host a virtual display")
-                .to_string();
-            assert!(err.contains("gamescope"), "no gamescope route named: {err}");
-            assert!(err.contains("Muffin"), "does not say why: {err}");
-        }
-    }
-
-    /// An explicit `cinnamon`/`muffin` pin must not list `mutter` (Muffin is a
-    /// Mutter fork). A typo still gets the ordinary accepted-values list.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn pinning_cinnamon_explains_instead_of_listing_backends() {
-        for v in ["cinnamon", "Cinnamon", "muffin", " MUFFIN "] {
-            let err = unknown_pin_error(v).to_string();
-            assert!(err.contains("gamescope"), "no working route named: {err}");
-            assert!(
-                err.contains("Muffin"),
-                "does not explain why it cannot work: {err}"
-            );
-        }
-        let typo = unknown_pin_error("kwim").to_string();
-        assert!(
-            typo.contains("kwin|wlroots|hyprland|mutter|gamescope|niri|umbriel|mango"),
-            "{typo}"
-        );
-        assert!(!typo.contains("Muffin"), "{typo}");
-    }
-
-    /// Unknown desktop keeps the generic advice; the Cinnamon arm must not swallow it.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn unknown_desktop_keeps_the_generic_error() {
-        let err = compositor_from_xdg("XFCE").unwrap_err().to_string();
-        assert!(err.contains("PUNKTFUNK_COMPOSITOR"), "{err}");
-        assert!(!err.contains("Muffin"), "{err}");
-    }
-
     #[test]
     fn active_kind_maps_to_its_backend() {
         assert_eq!(
@@ -1385,24 +938,6 @@ mod tests {
         );
         // No live session → no backend; the caller maps this to handshake error / fallback.
         assert_eq!(compositor_for_kind(ActiveKind::None), None);
-    }
-
-    /// The console greys out a setting no backend here can honour; niri honours these three.
-    #[test]
-    fn niri_claims_the_desktop_integration_it_implements() {
-        let niri = Compositor::Niri;
-        assert!(niri.honours_keep_monitors());
-        assert!(niri.places_launch_workspace());
-        assert!(niri.applies_device_scale());
-    }
-
-    /// Umbriel honours the same two; it has no runtime scale action.
-    #[test]
-    fn umbriel_claims_the_desktop_integration_it_implements() {
-        let umbriel = Compositor::Umbriel;
-        assert!(umbriel.honours_keep_monitors());
-        assert!(umbriel.places_launch_workspace());
-        assert!(!umbriel.applies_device_scale());
     }
 
     /// Spawn-vs-attach for [`gamescope_hdr_available`] /
@@ -1491,18 +1026,149 @@ mod tests {
         });
     }
 
-    /// Only the backends that can make the streamed screen the main one offer `primary`.
+    /// Each backend that builds without a running compositor names itself as its compositor's id.
+    /// The Windows backend (`pf-vdisplay`) opens the display driver and the macOS one (`macos`)
+    /// needs a Mac, so neither is built here.
+    #[cfg(target_os = "linux")]
     #[test]
-    fn primary_is_real_where_the_desktop_has_a_main_screen() {
-        let with: Vec<_> = Compositor::all()
-            .iter()
-            .copied()
-            .chain([Compositor::Windows])
-            .filter(|c| c.has_primary())
-            .collect();
-        assert_eq!(
-            with,
-            [Compositor::Kwin, Compositor::Mutter, Compositor::Windows]
-        );
+    fn each_backend_names_itself_by_its_compositors_id() {
+        use Compositor::*;
+        for (c, name) in [
+            (Kwin, "kwin"),
+            (Gamescope, "gamescope"),
+            (Mutter, "mutter"),
+            (Wlroots, "wlroots"),
+            (Hyprland, "hyprland"),
+            (Niri, "niri"),
+            (Umbriel, "umbriel"),
+            (Mango, "mango"),
+        ] {
+            let backend = backend(c).expect("a backend with no compositor to reach");
+            assert_eq!(backend.name(), name, "{c:?}");
+            // The journal replays a backend by `id()`; a name that differs opens nothing.
+            assert_eq!(backend.name(), c.id(), "{c:?}");
+        }
+    }
+
+    /// The process names a live session is read from, with the priority a desktop wins by.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_name_makes_its_session_kind_live() {
+        use ActiveKind as K;
+        let rows: &[(&str, Option<(ActiveKind, u8)>)] = &[
+            ("gamescope", Some((K::Gaming, 1))),
+            ("gamescope-wl", Some((K::Gaming, 1))),
+            ("kwin_wayland", Some((K::DesktopKde, 4))),
+            ("gnome-shell", Some((K::DesktopGnome, 4))),
+            ("sway", Some((K::DesktopWlroots, 4))),
+            ("river", Some((K::DesktopWlroots, 4))),
+            ("scroll", Some((K::DesktopWlroots, 4))),
+            ("Hyprland", Some((K::DesktopHyprland, 4))),
+            ("hyprland", Some((K::DesktopHyprland, 4))),
+            ("niri", Some((K::DesktopNiri, 4))),
+            ("biri", Some((K::DesktopNiri, 4))),
+            ("umbriel", Some((K::DesktopUmbriel, 4))),
+            ("mango", Some((K::DesktopMango, 4))),
+            // wanted: any other process makes no session live
+            ("plasmashell", None),
+            ("Xorg", None),
+        ];
+        for (comm, want) in rows {
+            assert_eq!(session::kind_for_comm(comm), *want, "{comm}");
+        }
+    }
+
+    /// The desktop name each kind of live session stores, and whether the winner is scroll.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_session_kind_stores_its_desktop_name() {
+        use ActiveKind as K;
+        let rows: &[(K, bool, Option<&str>)] = &[
+            (K::DesktopKde, false, Some("KDE")),
+            (K::DesktopGnome, false, Some("GNOME")),
+            (K::DesktopWlroots, false, Some("sway")),
+            (K::DesktopWlroots, true, Some("scroll")),
+            // Portal routing reads the real name `Hyprland`.
+            (K::DesktopHyprland, false, Some("Hyprland")),
+            (K::DesktopNiri, false, Some("niri")),
+            (K::DesktopUmbriel, false, Some("umbriel")),
+            (K::DesktopMango, false, Some("mango")),
+            (K::Gaming, false, Some("gamescope")),
+            (K::None, false, None),
+        ];
+        for (kind, scroll, want) in rows {
+            assert_eq!(session::xdg_name_for(*kind, *scroll), *want, "{kind:?}");
+        }
+    }
+
+    /// The sockets and signatures a session of each kind is searched for.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_session_kind_gets_its_own_lookups() {
+        use session::Lookups;
+        use ActiveKind as K;
+        const NONE: Lookups = Lookups {
+            wayland: false,
+            hyprland_signature: false,
+            sway_socket: false,
+            niri_socket: false,
+            umbriel_socket: false,
+        };
+        let rows = [
+            (
+                K::DesktopKde,
+                Lookups {
+                    wayland: true,
+                    ..NONE
+                },
+            ),
+            (K::DesktopGnome, NONE),
+            (
+                K::DesktopWlroots,
+                Lookups {
+                    wayland: true,
+                    sway_socket: true,
+                    ..NONE
+                },
+            ),
+            (
+                K::DesktopHyprland,
+                Lookups {
+                    wayland: true,
+                    hyprland_signature: true,
+                    ..NONE
+                },
+            ),
+            (
+                K::DesktopNiri,
+                Lookups {
+                    wayland: true,
+                    niri_socket: true,
+                    ..NONE
+                },
+            ),
+            // accident: Umbriel's socket is found per call and mango's is not looked up here,
+            // while sway, Hyprland and niri keep theirs in the stored session
+            (
+                K::DesktopUmbriel,
+                Lookups {
+                    wayland: true,
+                    umbriel_socket: true,
+                    ..NONE
+                },
+            ),
+            (
+                K::DesktopMango,
+                Lookups {
+                    wayland: true,
+                    ..NONE
+                },
+            ),
+            (K::Gaming, NONE),
+            (K::None, NONE),
+        ];
+        for (kind, want) in rows {
+            assert_eq!(session::lookups_for(kind), want, "{kind:?}");
+        }
     }
 }

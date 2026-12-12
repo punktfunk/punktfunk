@@ -125,8 +125,8 @@ pub fn is_available() -> bool {
 }
 
 impl VirtualDisplay for MutterDisplay {
-    fn name(&self) -> &'static str {
-        "mutter"
+    fn kind(&self) -> crate::DisplayKind {
+        crate::DisplayKind::Own(crate::Compositor::Mutter)
     }
 
     fn set_first_in_group(&mut self, first: bool) {
@@ -627,7 +627,7 @@ fn session_thread(
         settle_topology(None, vconn.as_deref()).await;
         if let Some((seq, names)) = asleep {
             // Off this thread: the sleep and its wake watch build runtimes of their own.
-            crate::topology_journal::sleep_later("mutter", names);
+            crate::topology_journal::sleep_later(crate::Compositor::Mutter.id(), names);
             crate::topology_journal::done(seq);
         }
     });
@@ -659,7 +659,10 @@ fn journal_asleep(pre: &CurrentState) -> (u64, Vec<String>) {
         asleep: true,
     });
     let heads = heads.collect();
-    (push("mutter", Undo::EnableHeads { heads }), names)
+    (
+        push(crate::Compositor::Mutter.id(), Undo::EnableHeads { heads }),
+        names,
+    )
 }
 
 /// Write the desk's `PowerSaveMode`. It is one mode for every monitor.

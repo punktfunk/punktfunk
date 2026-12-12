@@ -286,8 +286,8 @@ impl VirtualDisplay for WlrootsDisplay {
         )
     }
 
-    fn name(&self) -> &'static str {
-        "wlroots"
+    fn kind(&self) -> crate::DisplayKind {
+        crate::DisplayKind::Own(crate::Compositor::Wlroots)
     }
 
     fn set_hw_cursor(&mut self, on: bool) {
@@ -345,7 +345,12 @@ impl VirtualDisplay for WlrootsDisplay {
         match undo {
             Undo::EnableHeads { heads } => restore_heads(heads),
             Undo::RemoveOutput { name, instance } => {
-                if journal::foreign_output("wlroots", name, instance, &sway_instance()) {
+                if journal::foreign_output(
+                    crate::Compositor::Wlroots.id(),
+                    name,
+                    instance,
+                    &sway_instance(),
+                ) {
                     return Ok(());
                 }
                 if !output_names()?.contains(name) {
@@ -412,7 +417,7 @@ impl VirtualDisplay for WlrootsDisplay {
                     // Journaled the moment sway names it: the one step that cannot be written
                     // ahead of itself.
                     let seq = journal::push(
-                        "wlroots",
+                        crate::Compositor::Wlroots.id(),
                         Undo::RemoveOutput {
                             name: name.clone(),
                             instance: sway_instance(),
@@ -800,7 +805,11 @@ fn disable_other_heads(ours: &str, pending: &mut Vec<u64>) {
         focus_output,
         |plan| {
             let dark = |name: &str| head_powered(name) == Some(false);
-            pending.push(journal::push_heads_asleep("wlroots", plan, dark))
+            pending.push(journal::push_heads_asleep(
+                crate::Compositor::Wlroots.id(),
+                plan,
+                dark,
+            ))
         },
     );
 }

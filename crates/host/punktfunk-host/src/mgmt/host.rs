@@ -882,7 +882,7 @@ fn merged_status(
 /// A compositor backend and whether it is usable now.
 #[derive(Serialize, ToSchema)]
 pub(crate) struct AvailableCompositor {
-    /// Stable id (`kwin` | `gamescope` | `mutter` | `wlroots` | `hyprland` | `niri` | `umbriel`);
+    /// Stable id (`kwin` | `gamescope` | `mutter` | `wlroots` | `hyprland` | `niri` | `umbriel` | `mango`);
     /// pass to `--compositor`.
     id: String,
     label: String,

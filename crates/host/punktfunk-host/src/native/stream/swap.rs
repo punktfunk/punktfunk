@@ -321,8 +321,8 @@ pub(super) mod tests {
     const CREATE_TAKES: Duration = Duration::from_millis(3);
 
     impl crate::vdisplay::VirtualDisplay for NullDisplay {
-        fn name(&self) -> &'static str {
-            "null"
+        fn kind(&self) -> crate::vdisplay::DisplayKind {
+            crate::vdisplay::DisplayKind::Own(crate::vdisplay::Compositor::Kwin)
         }
         fn create(
             &mut self,

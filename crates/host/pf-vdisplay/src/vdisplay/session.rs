@@ -11,6 +11,7 @@
 //! Evidence: `design/gamemode-and-dedicated-sessions.md`.
 
 use super::*;
+use crate::compositor::Session;
 
 /// Upper bound for one `systemctl --user` / `dbus-update-activation-environment`.
 /// A restarting session bus never answers; unbounded that hangs the stream thread.
@@ -156,18 +157,10 @@ fn scrub_desktop_manager_env() {
 #[cfg(not(target_os = "linux"))]
 fn scrub_desktop_manager_env() {}
 
-/// Desktop compositor whose kept PipeWire outputs die with the instance. `Gaming` / `None` are not.
+/// A kind whose compositor is a desktop, so its kept PipeWire outputs die with the instance.
+/// `Gaming` and `None` are not.
 pub(crate) fn is_desktop_kind(kind: ActiveKind) -> bool {
-    matches!(
-        kind,
-        ActiveKind::DesktopKde
-            | ActiveKind::DesktopGnome
-            | ActiveKind::DesktopWlroots
-            | ActiveKind::DesktopHyprland
-            | ActiveKind::DesktopNiri
-            | ActiveKind::DesktopUmbriel
-            | ActiveKind::DesktopMango
-    )
+    compositor_for_kind(kind).is_some_and(|c| matches!(c.session(), Session::Desktop(_)))
 }
 
 /// Graphical session live for this uid right now. Probed from the running compositor, not a static
@@ -217,18 +210,11 @@ impl ActiveSession {
     }
 }
 
+/// The compositor whose row a live session of `kind` shows as. `None` for no session.
 pub fn compositor_for_kind(kind: ActiveKind) -> Option<Compositor> {
-    match kind {
-        ActiveKind::Gaming => Some(Compositor::Gamescope),
-        ActiveKind::DesktopKde => Some(Compositor::Kwin),
-        ActiveKind::DesktopGnome => Some(Compositor::Mutter),
-        ActiveKind::DesktopWlroots => Some(Compositor::Wlroots),
-        ActiveKind::DesktopHyprland => Some(Compositor::Hyprland),
-        ActiveKind::DesktopNiri => Some(Compositor::Niri),
-        ActiveKind::DesktopUmbriel => Some(Compositor::Umbriel),
-        ActiveKind::DesktopMango => Some(Compositor::Mango),
-        ActiveKind::None => None,
-    }
+    Compositor::all()
+        .into_iter()
+        .find(|c| c.session().kind() == Some(kind))
 }
 
 /// Session-scoped vars, sampled once under [`ENV_LOCK`].
@@ -295,6 +281,88 @@ fn default_bus(env: &EnvProbe, runtime: &str) -> String {
         .unwrap_or_else(|| format!("unix:path={runtime}/bus"))
 }
 
+/// The session kind a process named `comm` makes live, read from the row that names it, with
+/// its priority. A desktop (4) outranks a lingering gamescope (1). `None` for any other process.
+#[cfg(target_os = "linux")]
+pub(crate) fn kind_for_comm(comm: &str) -> Option<(ActiveKind, u8)> {
+    let c = Compositor::all()
+        .into_iter()
+        .find(|c| c.comm().contains(&comm))?;
+    match c.session() {
+        Session::Desktop(kind) => Some((kind, 4)),
+        Session::Nested(kind) => Some((kind, 1)),
+        Session::System => None,
+    }
+}
+
+/// Which sockets and signatures [`detect_active_session`] looks for in a session of one kind.
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Lookups {
+    pub(crate) wayland: bool,
+    pub(crate) hyprland_signature: bool,
+    pub(crate) sway_socket: bool,
+    pub(crate) niri_socket: bool,
+    /// Umbriel's socket is found per call, to name the compositor's pid; it is not stored.
+    pub(crate) umbriel_socket: bool,
+}
+
+/// The lookups a session of `kind` gets: its own socket, and the Wayland display of a desktop
+/// that serves one. GNOME and Game Mode get none. Every kind is answered here.
+#[cfg(target_os = "linux")]
+pub(crate) fn lookups_for(kind: ActiveKind) -> Lookups {
+    const NONE: Lookups = Lookups {
+        wayland: false,
+        hyprland_signature: false,
+        sway_socket: false,
+        niri_socket: false,
+        umbriel_socket: false,
+    };
+    const WAYLAND: Lookups = Lookups {
+        wayland: true,
+        ..NONE
+    };
+    match kind {
+        ActiveKind::DesktopKde | ActiveKind::DesktopMango => WAYLAND,
+        ActiveKind::DesktopWlroots => Lookups {
+            sway_socket: true,
+            ..WAYLAND
+        },
+        ActiveKind::DesktopHyprland => Lookups {
+            hyprland_signature: true,
+            ..WAYLAND
+        },
+        ActiveKind::DesktopNiri => Lookups {
+            niri_socket: true,
+            ..WAYLAND
+        },
+        ActiveKind::DesktopUmbriel => Lookups {
+            umbriel_socket: true,
+            ..WAYLAND
+        },
+        ActiveKind::DesktopGnome | ActiveKind::Gaming | ActiveKind::None => NONE,
+    }
+}
+
+/// The `XDG_CURRENT_DESKTOP` a live session of `kind` stores. `scroll` is a sway fork that
+/// keeps its own name, which portal routing reads.
+#[cfg(target_os = "linux")]
+pub(crate) fn xdg_name_for(kind: ActiveKind, scroll: bool) -> Option<&'static str> {
+    match kind {
+        ActiveKind::DesktopKde => Some("KDE"),
+        ActiveKind::DesktopGnome => Some("GNOME"),
+        ActiveKind::DesktopWlroots if scroll => Some("scroll"),
+        ActiveKind::DesktopWlroots => Some("sway"),
+        // Real desktop name so portal routing (`[Hyprland]`) and xdph's own checks fire.
+        ActiveKind::DesktopHyprland => Some("Hyprland"),
+        ActiveKind::DesktopNiri => Some("niri"),
+        ActiveKind::DesktopUmbriel => Some("umbriel"),
+        ActiveKind::DesktopMango => Some("mango"),
+        ActiveKind::Gaming => Some("gamescope"),
+        ActiveKind::None => None,
+    }
+}
+
 /// Graphical session live for this uid. Authority is the running compositor; a desktop outranks a
 /// lingering gamescope. Cheap (`/proc` + socket scan).
 #[cfg(target_os = "linux")]
@@ -318,23 +386,13 @@ pub fn detect_active_session() -> ActiveSession {
         let Some(comm) = crate::proc::match_name(&pid_path) else {
             continue;
         };
-        let (k, prio) = match comm.as_str() {
-            "gamescope" | "gamescope-wl" => (ActiveKind::Gaming, 1),
-            "kwin_wayland" => (ActiveKind::DesktopKde, 4),
-            "gnome-shell" => (ActiveKind::DesktopGnome, 4),
-            // Own backend (hyprctl + xdph), not the sway/river wlroots family.
-            "Hyprland" | "hyprland" => (ActiveKind::DesktopHyprland, 4),
-            // scroll is a sway fork: same IPC, `scrollmsg`, `scroll-ipc.*` socket.
-            "sway" | "river" | "scroll" => (ActiveKind::DesktopWlroots, 4),
-            // biri is the niri fork with virtual outputs; `biri-altinstall` keeps its own name.
-            "niri" | "biri" => (ActiveKind::DesktopNiri, 4),
-            "umbriel" => {
-                umbriels.push(pid);
-                (ActiveKind::DesktopUmbriel, 4)
-            }
-            "mango" => (ActiveKind::DesktopMango, 4),
-            _ => continue,
+        let Some((k, prio)) = kind_for_comm(comm.as_str()) else {
+            continue;
         };
+        // A kind found by its Umbriel socket keeps every pid; the socket's listener picks one.
+        if lookups_for(k).umbriel_socket {
+            umbriels.push(pid);
+        }
         // Lowest pid among same-priority hits, so `/proc` order cannot flap `winning_pid`
         // and look like a compositor restart.
         if prio > best || (prio == best && winning_pid.is_some_and(|w| pid < w)) {
@@ -345,39 +403,27 @@ pub fn detect_active_session() -> ActiveSession {
         }
     }
 
-    let wayland_display = match kind {
-        ActiveKind::DesktopKde
-        | ActiveKind::DesktopWlroots
-        | ActiveKind::DesktopHyprland
-        | ActiveKind::DesktopNiri
-        | ActiveKind::DesktopUmbriel
-        | ActiveKind::DesktopMango => find_wayland_socket(&env, &xdg_runtime_dir, uid),
-        _ => None,
+    let lookups = lookups_for(kind);
+    let wayland_display = if lookups.wayland {
+        find_wayland_socket(&env, &xdg_runtime_dir, uid)
+    } else {
+        None
     };
-    let xdg_current_desktop = match kind {
-        ActiveKind::DesktopKde => Some("KDE".to_string()),
-        ActiveKind::DesktopGnome => Some("GNOME".to_string()),
-        ActiveKind::DesktopWlroots if winning_scroll => Some("scroll".to_string()),
-        ActiveKind::DesktopWlroots => Some("sway".to_string()),
-        // Real desktop name so portal routing (`[Hyprland]`) and xdph's own checks fire.
-        ActiveKind::DesktopHyprland => Some("Hyprland".to_string()),
-        ActiveKind::DesktopNiri => Some("niri".to_string()),
-        ActiveKind::DesktopUmbriel => Some("umbriel".to_string()),
-        ActiveKind::DesktopMango => Some("mango".to_string()),
-        ActiveKind::Gaming => Some("gamescope".to_string()),
-        ActiveKind::None => None,
+    let xdg_current_desktop = xdg_name_for(kind, winning_scroll).map(str::to_string);
+    let hyprland_signature = if lookups.hyprland_signature {
+        find_hypr_signature(&env, &xdg_runtime_dir, uid)
+    } else {
+        None
     };
-    let hyprland_signature = match kind {
-        ActiveKind::DesktopHyprland => find_hypr_signature(&env, &xdg_runtime_dir, uid),
-        _ => None,
+    let sway_socket = if lookups.sway_socket {
+        find_sway_socket(&env, &xdg_runtime_dir, uid, winning_pid)
+    } else {
+        None
     };
-    let sway_socket = match kind {
-        ActiveKind::DesktopWlroots => find_sway_socket(&env, &xdg_runtime_dir, uid, winning_pid),
-        _ => None,
-    };
-    let niri_socket = match kind {
-        ActiveKind::DesktopNiri => find_niri_socket(&env, &xdg_runtime_dir, uid, winning_pid),
-        _ => None,
+    let niri_socket = if lookups.niri_socket {
+        find_niri_socket(&env, &xdg_runtime_dir, uid, winning_pid)
+    } else {
+        None
     };
     // A `niri msg` child shares the compositor's name; the socket names the compositor itself,
     // and counts only while that compositor runs.
@@ -390,7 +436,7 @@ pub fn detect_active_session() -> ActiveSession {
     }
     // A `umbriel msg` child shares the compositor's name too; the socket's holder is the
     // compositor. Its socket is found per call ([`umbriel_socket`]), not stored.
-    if kind == ActiveKind::DesktopUmbriel {
+    if lookups.umbriel_socket {
         winning_pid = find_umbriel_socket(&env, &xdg_runtime_dir, uid, wayland_display.as_deref())
             .and_then(|s| listener_pid(&s, &umbriels))
             .or_else(|| {
@@ -892,8 +938,8 @@ pub fn try_recover_session() -> bool {
 }
 
 /// Mid-stream switch to a desktop: push the live session env into systemd `--user` / D-Bus
-/// activation, and on KWin and Hyprland restart the portal so it re-reads it. Best-effort.
-/// GNOME uses Mutter's direct EIS (no xdg portal), so it only needs the env push.
+/// activation, and restart the portal units `chosen`'s row names
+/// ([`Compositor::restarts_portal`]), so they re-read the env. Best-effort.
 #[cfg(target_os = "linux")]
 pub fn settle_desktop_portal(chosen: Compositor) {
     const VARS: &[&str] = &[
@@ -910,34 +956,15 @@ pub fn settle_desktop_portal(chosen: Compositor) {
     let mut activation = std::process::Command::new("dbus-update-activation-environment");
     activation.arg("--systemd").args(VARS);
     let _ = crate::proc::status_within(&mut activation, SYSTEMD_BUDGET);
-    // On KWin, libei input rides the xdg RemoteDesktop portal (fake_input does not), which keys
-    // the backend off its *startup* `XDG_CURRENT_DESKTOP`. Restart, then wait 600 ms for it to
-    // re-read before the injector reopens. Plasma 5.24 and later name the KDE backend's unit
-    // `plasma-xdg-desktop-portal-kde`.
-    if chosen == Compositor::Kwin {
+    let units = chosen.restarts_portal();
+    if !units.is_empty() {
         let _ = crate::proc::status_within(
-            std::process::Command::new("systemctl").args([
-                "--user",
-                "try-restart",
-                "plasma-xdg-desktop-portal-kde.service",
-                "xdg-desktop-portal-kde.service",
-                "xdg-desktop-portal.service",
-            ]),
+            std::process::Command::new("systemctl")
+                .args(["--user", "try-restart"])
+                .args(units),
             SYSTEMD_BUDGET,
         );
-        std::thread::sleep(std::time::Duration::from_millis(600));
-    }
-    // xdph ScreenCast may still hold the old Wayland/instance env; restart it the same way.
-    if chosen == Compositor::Hyprland {
-        let _ = crate::proc::status_within(
-            std::process::Command::new("systemctl").args([
-                "--user",
-                "try-restart",
-                "xdg-desktop-portal-hyprland.service",
-                "xdg-desktop-portal.service",
-            ]),
-            SYSTEMD_BUDGET,
-        );
+        // The portal needs 600 ms to re-read before the injector reopens.
         std::thread::sleep(std::time::Duration::from_millis(600));
     }
     tracing::info!(

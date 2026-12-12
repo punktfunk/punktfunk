@@ -147,6 +147,7 @@ pub fn display(b: &mut Build) {
             "Hyprland",
             "niri",
             "Umbriel",
+            "mango",
             "wlroots (Sway, River)",
             "gamescope",
         ],

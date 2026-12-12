@@ -35,7 +35,13 @@ pub(crate) fn in_game_mode() -> bool {
 
 /// Whether the seat has a desktop to switch to: its runner pins KWin, else gamescope only.
 fn has_desktop() -> bool {
-    pf_host_config::config().compositor.as_deref() == Some("kwin")
+    pin_names_desktop(pf_host_config::config().compositor.as_deref())
+}
+
+/// Whether the `PUNKTFUNK_COMPOSITOR` pin names KWin, in any spelling a pin takes.
+fn pin_names_desktop(pin: Option<&str>) -> bool {
+    use punktfunk_core::config::CompositorPref;
+    pin.and_then(CompositorPref::from_name) == Some(CompositorPref::Kwin)
 }
 
 /// A session's place among the followers. Dropping it, at the session's end, leaves.
@@ -226,6 +232,43 @@ mod tests {
 
     /// The mode and the followers are the process's: one test switches at a time.
     static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// A seat has a desktop only for a pin that names KWin, in any spelling a pin takes.
+    #[test]
+    fn a_seat_has_a_desktop_only_for_a_kwin_pin() {
+        let rows: &[(Option<&str>, bool)] = &[
+            (None, false),
+            (Some("kwin"), true),
+            (Some("kde"), true),
+            (Some("plasma"), true),
+            (Some("KWin"), true),
+            (Some(" kwin "), true),
+            // wanted: a seat runs KWin or gamescope, and nothing else
+            (Some("mutter"), false),
+            (Some("gnome"), false),
+            (Some("wlroots"), false),
+            (Some("sway"), false),
+            (Some("wlr"), false),
+            (Some("river"), false),
+            (Some("hyprland"), false),
+            (Some("hypr"), false),
+            (Some("niri"), false),
+            (Some("biri"), false),
+            (Some("umbriel"), false),
+            (Some("mango"), false),
+            (Some("mangowm"), false),
+            (Some("mangowc"), false),
+            (Some("gamescope"), false),
+            (Some("auto"), false),
+            (Some("detect"), false),
+            (Some("default"), false),
+            (Some("windows"), false),
+            (Some("nope"), false),
+        ];
+        for (pin, want) in rows {
+            assert_eq!(pin_names_desktop(*pin), *want, "{pin:?}");
+        }
+    }
 
     /// Two switches asked at once run one after the other: each session hears a mode while it
     /// is the mode, and the saved mode is the last one heard.

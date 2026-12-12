@@ -145,7 +145,7 @@ impl DeskHead {
             primary: self.ipc.as_ref().is_some_and(|m| m.active),
             enabled: self.lit() || self.asleep(),
             extent: None,
-            managed: crate::hyprland::is_managed_output(self.name()),
+            managed: crate::output_name::is_managed_output(self.name()),
             connector: self.head.name.clone(),
         }
     }
@@ -289,7 +289,10 @@ pub(crate) fn disable_other_heads(ours: &str, pending: &mut Vec<u64>) {
                 }
             })
             .collect();
-        pending.push(journal::push("mango", Undo::EnableHeads { heads }))
+        pending.push(journal::push(
+            crate::Compositor::Mango.id(),
+            Undo::EnableHeads { heads },
+        ))
     };
     crate::monitors::disable_for_exclusive(
         "mango",
@@ -373,7 +376,12 @@ pub(crate) fn undo(undo: &Undo) -> Result<()> {
             )
         }
         Undo::RemoveOutput { name, instance } => {
-            if journal::foreign_output("mango", name, instance, &super::instance()) {
+            if journal::foreign_output(
+                crate::Compositor::Mango.id(),
+                name,
+                instance,
+                &super::instance(),
+            ) {
                 return Ok(());
             }
             super::disable(name)
@@ -497,7 +505,7 @@ pub(super) fn evict(output: &str) {
     let Ok(desk) = desk() else { return };
     let Some(dest) = desk
         .iter()
-        .filter(|d| d.lit() && !crate::hyprland::is_managed_output(d.name()))
+        .filter(|d| d.lit() && !crate::output_name::is_managed_output(d.name()))
         .max_by_key(|d| d.ipc.as_ref().is_some_and(|m| m.active))
     else {
         return;
