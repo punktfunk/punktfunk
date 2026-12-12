@@ -62,6 +62,7 @@ struct Facts {
     own_clipboard: bool,
     windows: WindowList,
     hdr: Hdr,
+    settles_env: bool,
     keep_monitors: bool,
     rates: Rates,
     primary: bool,
@@ -256,6 +257,7 @@ impl Compositor {
                 own_clipboard: false,
                 windows: WindowList::Toplevels,
                 hdr: Hdr::Capturer { sdr10: false },
+                settles_env: true,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: true,
@@ -280,6 +282,7 @@ impl Compositor {
                 own_clipboard: true,
                 windows: WindowList::FocusAtom,
                 hdr: Hdr::OwnBuild,
+                settles_env: false,
                 // Its exclusive darken is a panel hold, not the list.
                 keep_monitors: false,
                 #[cfg(target_os = "linux")]
@@ -308,6 +311,7 @@ impl Compositor {
                 own_clipboard: false,
                 windows: WindowList::Toplevels,
                 hdr: Hdr::Capturer { sdr10: false },
+                settles_env: true,
                 // Mutter's sole-monitor config never reads the list.
                 keep_monitors: false,
                 rates: Rates::Exact,
@@ -332,6 +336,7 @@ impl Compositor {
                 own_clipboard: false,
                 windows: WindowList::Toplevels,
                 hdr: Hdr::Direct { headless_pq: false },
+                settles_env: false,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -358,6 +363,8 @@ impl Compositor {
                 own_clipboard: false,
                 windows: WindowList::Toplevels,
                 hdr: Hdr::Direct { headless_pq: true },
+                // Its portal restarts, but a switch never settles it.
+                settles_env: false,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -381,6 +388,7 @@ impl Compositor {
                 own_clipboard: false,
                 windows: WindowList::Toplevels,
                 hdr: Hdr::Capturer { sdr10: false },
+                settles_env: false,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -404,6 +412,7 @@ impl Compositor {
                 windows: WindowList::Toplevels,
                 // It captures directly but answers as the capturer does.
                 hdr: Hdr::Capturer { sdr10: false },
+                settles_env: false,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -427,6 +436,7 @@ impl Compositor {
                 windows: WindowList::Toplevels,
                 // It captures directly but answers as the capturer does.
                 hdr: Hdr::Capturer { sdr10: false },
+                settles_env: false,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -450,6 +460,7 @@ impl Compositor {
                 own_clipboard: false,
                 windows: WindowList::None,
                 hdr: Hdr::Capturer { sdr10: true },
+                settles_env: false,
                 // The display driver never reads the list.
                 keep_monitors: false,
                 #[cfg(target_os = "windows")]
@@ -478,6 +489,7 @@ impl Compositor {
                 own_clipboard: false,
                 windows: WindowList::None,
                 hdr: Hdr::Capturer { sdr10: false },
+                settles_env: false,
                 keep_monitors: true,
                 rates: Rates::Whole,
                 primary: true,
@@ -575,6 +587,12 @@ impl Compositor {
     /// Where its HDR answer comes from, before a display exists.
     pub fn hdr(self) -> Hdr {
         self.facts().hdr
+    }
+
+    /// A switch onto it pushes its environment into the user manager and portal. Not the
+    /// portal restart list: a compositor can have portal units and no settle.
+    pub fn settles_env(self) -> bool {
+        self.facts().settles_env
     }
 
     /// Process names a live session of it runs under.
@@ -1458,11 +1476,7 @@ mod tests {
                 c.hdr().follows_content(),
             ];
             assert_eq!(hdr, hdr_reads(&r.hdr), "{c:?} hdr");
-            assert_eq!(
-                matches!(c, Kwin | Mutter),
-                r.settles_env,
-                "{c:?} settles env"
-            );
+            assert_eq!(c.settles_env(), r.settles_env, "{c:?} settles env");
         }
     }
 

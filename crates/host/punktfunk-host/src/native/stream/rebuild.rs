@@ -432,10 +432,7 @@ impl StreamState {
         match plan.display {
             Some(DisplayChange::Switch(to)) => {
                 let route = crate::vdisplay::resolve_gamescope_route(to, false);
-                if matches!(
-                    to,
-                    crate::vdisplay::Compositor::Kwin | crate::vdisplay::Compositor::Mutter
-                ) {
+                if to.settles_env() {
                     crate::vdisplay::settle_desktop_portal(to);
                 }
                 let hdr = self.follow_to(to, route.as_ref(), plan.intent.mode());
@@ -1117,10 +1114,7 @@ impl StreamState {
         let rebuilt_route = crate::vdisplay::resolve_gamescope_route(c, false);
         let mut reopened = false;
         if c != self.display.compositor {
-            if matches!(
-                c,
-                crate::vdisplay::Compositor::Kwin | crate::vdisplay::Compositor::Mutter
-            ) {
+            if c.settles_env() {
                 crate::vdisplay::settle_desktop_portal(c);
             }
             let params = &self.display.vd_params;
