@@ -1780,11 +1780,12 @@ impl FormatFacts {
         }
     }
 
-    /// gamescope names the HDR state of what it shows; every other source streams what its
-    /// display is lit in. A capture another session shares stays in its range: the stream asks
-    /// before each move ([`crate::vdisplay::admission::move_format`]).
+    /// A source whose row says it names the HDR state of what it shows (gamescope) is followed;
+    /// every other source streams what its display is lit in. A capture another session shares
+    /// stays in its range: the stream asks before each move
+    /// ([`crate::vdisplay::admission::move_format`]).
     pub(super) fn follows_content(&self) -> bool {
-        self.follows && self.compositor == Some(crate::vdisplay::Compositor::Gamescope)
+        self.follows && self.compositor.is_some_and(|c| c.hdr().follows_content())
     }
 
     /// The facts of a session that moved to `compositor` on `route`. `content_hdr` is what the

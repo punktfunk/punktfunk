@@ -61,6 +61,7 @@ struct Facts {
     pen: bool,
     own_clipboard: bool,
     windows: WindowList,
+    hdr: Hdr,
     keep_monitors: bool,
     rates: Rates,
     primary: bool,
@@ -121,6 +122,44 @@ impl Output {
     /// The display is the game's one output.
     pub fn is_the_game(self) -> bool {
         matches!(self, Output::Game)
+    }
+}
+
+/// Where a compositor's HDR answer comes from, before a display exists.
+#[derive(Clone, Copy)]
+pub enum Hdr {
+    /// Our own build: 10-bit BT.2020 PQ, 10-bit SDR, and an HDR state that names what it shows.
+    OwnBuild,
+    /// Direct capture of a head lit in PQ. `headless_pq`: a headless output it makes is in PQ.
+    Direct { headless_pq: bool },
+    /// The capturer's own answer. `sdr10`: the capturer composes 10-bit SDR.
+    Capturer { sdr10: bool },
+}
+
+impl Hdr {
+    /// HDR comes from our own build of the compositor.
+    pub fn is_own_build(self) -> bool {
+        matches!(self, Hdr::OwnBuild)
+    }
+
+    /// HDR comes from direct capture of a head lit in PQ.
+    pub fn captured_directly(self) -> bool {
+        matches!(self, Hdr::Direct { .. })
+    }
+
+    /// A headless output the compositor makes is lit in PQ.
+    pub fn headless_in_pq(self) -> bool {
+        matches!(self, Hdr::Direct { headless_pq: true })
+    }
+
+    /// The capturer composes 10-bit SDR itself.
+    pub fn sdr10_from_capturer(self) -> bool {
+        matches!(self, Hdr::Capturer { sdr10: true })
+    }
+
+    /// The source names the HDR state of what it shows, so the stream follows the content.
+    pub fn follows_content(self) -> bool {
+        matches!(self, Hdr::OwnBuild)
     }
 }
 
@@ -216,6 +255,7 @@ impl Compositor {
                 pen: true,
                 own_clipboard: false,
                 windows: WindowList::Toplevels,
+                hdr: Hdr::Capturer { sdr10: false },
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: true,
@@ -239,6 +279,7 @@ impl Compositor {
                 pen: false,
                 own_clipboard: true,
                 windows: WindowList::FocusAtom,
+                hdr: Hdr::OwnBuild,
                 // Its exclusive darken is a panel hold, not the list.
                 keep_monitors: false,
                 #[cfg(target_os = "linux")]
@@ -266,6 +307,7 @@ impl Compositor {
                 pen: true,
                 own_clipboard: false,
                 windows: WindowList::Toplevels,
+                hdr: Hdr::Capturer { sdr10: false },
                 // Mutter's sole-monitor config never reads the list.
                 keep_monitors: false,
                 rates: Rates::Exact,
@@ -289,6 +331,7 @@ impl Compositor {
                 pen: true,
                 own_clipboard: false,
                 windows: WindowList::Toplevels,
+                hdr: Hdr::Direct { headless_pq: false },
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -314,6 +357,7 @@ impl Compositor {
                 pen: true,
                 own_clipboard: false,
                 windows: WindowList::Toplevels,
+                hdr: Hdr::Direct { headless_pq: true },
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -336,6 +380,7 @@ impl Compositor {
                 pen: true,
                 own_clipboard: false,
                 windows: WindowList::Toplevels,
+                hdr: Hdr::Capturer { sdr10: false },
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -357,6 +402,8 @@ impl Compositor {
                 pen: true,
                 own_clipboard: false,
                 windows: WindowList::Toplevels,
+                // It captures directly but answers as the capturer does.
+                hdr: Hdr::Capturer { sdr10: false },
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -378,6 +425,8 @@ impl Compositor {
                 pen: true,
                 own_clipboard: false,
                 windows: WindowList::Toplevels,
+                // It captures directly but answers as the capturer does.
+                hdr: Hdr::Capturer { sdr10: false },
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -400,6 +449,7 @@ impl Compositor {
                 pen: true,
                 own_clipboard: false,
                 windows: WindowList::None,
+                hdr: Hdr::Capturer { sdr10: true },
                 // The display driver never reads the list.
                 keep_monitors: false,
                 #[cfg(target_os = "windows")]
@@ -427,6 +477,7 @@ impl Compositor {
                 pen: true,
                 own_clipboard: false,
                 windows: WindowList::None,
+                hdr: Hdr::Capturer { sdr10: false },
                 keep_monitors: true,
                 rates: Rates::Whole,
                 primary: true,
@@ -519,6 +570,11 @@ impl Compositor {
     /// Where a game lease finds the game's window on it.
     pub fn windows(self) -> WindowList {
         self.facts().windows
+    }
+
+    /// Where its HDR answer comes from, before a display exists.
+    pub fn hdr(self) -> Hdr {
+        self.facts().hdr
     }
 
     /// Process names a live session of it runs under.
@@ -1395,11 +1451,11 @@ mod tests {
             // gamescope's own build; direct capture; a headless head made in PQ; 10-bit SDR
             // from the capturer; HDR follows the content
             let hdr = [
-                c == Gamescope,
-                matches!(c, Hyprland | Wlroots),
-                c == Hyprland,
-                c == Windows,
-                c == Gamescope,
+                c.hdr().is_own_build(),
+                c.hdr().captured_directly(),
+                c.hdr().headless_in_pq(),
+                c.hdr().sdr10_from_capturer(),
+                c.hdr().follows_content(),
             ];
             assert_eq!(hdr, hdr_reads(&r.hdr), "{c:?} hdr");
             assert_eq!(

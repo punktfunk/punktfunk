@@ -402,11 +402,12 @@ pub fn capture_virtual_output(
 /// Windows: IDD-push enables advanced colour, so the platform answer.
 /// macOS: the capture composes PQ from any display, so the display decides: a virtual one
 /// must take an HDR mode, a mirrored one is captured as it stands.
-/// Linux + gamescope: host knob, `packaging/gamescope` 10-bit BT.2020/PQ, a
-/// spawned (not attached-foreign) sub-mode, and no earlier virtual-output HDR
-/// downgrade latched. Hyprland and wlroots: direct capture of a head lit in
-/// BT.2020 PQ ([`direct_capture_hdr`], which asks `encoder`). Anything else on Linux is 8-bit;
-/// GNOME 50+ portal HDR is the GameStream plane (`gamestream::launch_hdr_capable`).
+/// The compositor's row says where the answer comes from. On Linux, our own build (gamescope):
+/// host knob, `packaging/gamescope` 10-bit BT.2020/PQ, a spawned (not attached-foreign)
+/// sub-mode, and no earlier virtual-output HDR downgrade latched. Direct capture (Hyprland,
+/// wlroots): a head lit in BT.2020 PQ ([`direct_capture_hdr`], which asks `encoder`). Anything
+/// else on Linux is 8-bit; GNOME 50+ portal HDR is the GameStream plane
+/// (`gamestream::launch_hdr_capable`).
 pub fn capturer_supports_hdr_for(
     compositor: Option<crate::vdisplay::Compositor>,
     gamescope_route: Option<&crate::vdisplay::GamescopeRoute>,
@@ -414,14 +415,13 @@ pub fn capturer_supports_hdr_for(
 ) -> bool {
     #[cfg(target_os = "linux")]
     {
-        use crate::vdisplay::Compositor;
         match compositor {
-            Some(Compositor::Gamescope) => {
+            Some(c) if c.hdr().is_own_build() => {
                 return pf_host_config::config().gamescope_hdr
                     && pf_vdisplay::gamescope_hdr_available(gamescope_route)
                     && !pf_capture::hdr_capture_failed(pf_capture::HdrSource::VirtualOutput);
             }
-            Some(c @ (Compositor::Hyprland | Compositor::Wlroots)) => {
+            Some(c) if c.hdr().captured_directly() => {
                 return direct_capture_hdr(encoder, c);
             }
             _ => {}
@@ -436,9 +436,9 @@ pub fn capturer_supports_hdr_for(
 }
 
 /// Direct capture's HDR answer. A pinned head must already be lit in BT.2020 PQ (its
-/// `wp_color_management_v1` description); a Hyprland headless output is created in HDR
-/// by its backend. Needs an encoder that reads packed 10-bit RGB off a dmabuf, and no
-/// virtual-output latch from a rule or offer that did not take.
+/// `wp_color_management_v1` description); a headless output is in HDR where the row says
+/// its backend makes it so (Hyprland). Needs an encoder that reads packed 10-bit RGB off a
+/// dmabuf, and no virtual-output latch from a rule or offer that did not take.
 ///
 /// The compositor must advertise the globals an HDR capture binds: the portal a failed
 /// open falls back to is SDR, and the client already renders by the Welcome's colour.
@@ -459,22 +459,21 @@ fn direct_capture_hdr(
     }
     match pf_vdisplay::capture_monitor() {
         Some(head) => pf_capture::output_hdr(&head) == Some(true),
-        None => compositor == crate::vdisplay::Compositor::Hyprland,
+        None => compositor.hdr().headless_in_pq(),
     }
 }
 
-/// Does the source composite 10-bit SDR itself? Our gamescope from `+pfhdr26`, which offers
-/// its 10-bit formats under BT.709, and Windows composing the virtual display in SDR wide
-/// colour (FP16). Such a session needs no widening opt-in.
+/// Does the source composite 10-bit SDR itself? As the row says: our own gamescope build from
+/// `+pfhdr26`, which offers its 10-bit formats under BT.709, and a capturer that composes it,
+/// Windows composing the virtual display in SDR wide colour (FP16). Such a session needs no
+/// widening opt-in.
 pub fn capturer_delivers_sdr10_for(
     compositor: Option<crate::vdisplay::Compositor>,
     gamescope_route: Option<&crate::vdisplay::GamescopeRoute>,
 ) -> bool {
     match compositor {
-        Some(crate::vdisplay::Compositor::Gamescope) => {
-            pf_vdisplay::gamescope_sdr10_capture(gamescope_route)
-        }
-        Some(crate::vdisplay::Compositor::Windows) => pf_capture::capturer_delivers_sdr10(),
+        Some(c) if c.hdr().is_own_build() => pf_vdisplay::gamescope_sdr10_capture(gamescope_route),
+        Some(c) if c.hdr().sdr10_from_capturer() => pf_capture::capturer_delivers_sdr10(),
         _ => false,
     }
 }
