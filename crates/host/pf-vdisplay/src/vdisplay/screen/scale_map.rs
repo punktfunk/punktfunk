@@ -90,7 +90,7 @@ impl ScaleMap {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
             Err(e) => {
                 tracing::warn!(path = %path.display(), error = %e,
-                        "display-scale.json could not be read — remembered scales do not apply");
+                        "display-scale.json not read — remembered scales do not apply");
                 Default::default()
             }
         };
