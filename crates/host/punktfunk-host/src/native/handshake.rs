@@ -418,10 +418,11 @@ pub(super) fn cursor_forward(
     }
 }
 
-/// Whether the session's compositor reads the uinput tablet pen batches land on. gamescope
-/// reads none, so its clients send the pen as touch.
+/// Whether the session's compositor reads the uinput tablet pen batches land on: its row says.
+/// One that reads none (gamescope) has its clients send the pen as touch. No compositor yet
+/// counts as one that reads it.
 fn pen_reaches(compositor: Option<crate::vdisplay::Compositor>) -> bool {
-    compositor != Some(crate::vdisplay::Compositor::Gamescope)
+    compositor.is_none_or(|c| c.pen_reaches())
 }
 
 /// [`pen_reaches`], and the compositor has said it reads uinput devices: `negotiate_compositor`

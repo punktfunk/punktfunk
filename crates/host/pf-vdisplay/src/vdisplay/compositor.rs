@@ -58,6 +58,7 @@ struct Facts {
     restarts_portal: &'static [&'static str],
     output: Output,
     pointer: Pointer,
+    pen: bool,
     keep_monitors: bool,
     rates: Rates,
     primary: bool,
@@ -199,6 +200,7 @@ impl Compositor {
                 ],
                 output: Output::Many,
                 pointer: Pointer::Painted,
+                pen: true,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: true,
@@ -218,6 +220,8 @@ impl Compositor {
                 restarts_portal: &[],
                 output: Output::Game,
                 pointer: Pointer::OwnSeat,
+                // Its clients send the pen as touch.
+                pen: false,
                 // Its exclusive darken is a panel hold, not the list.
                 keep_monitors: false,
                 #[cfg(target_os = "linux")]
@@ -242,6 +246,7 @@ impl Compositor {
                 output: Output::Many,
                 // A virtual stream drops the software cursor (mutter#4939).
                 pointer: Pointer::Metadata,
+                pen: true,
                 // Mutter's sole-monitor config never reads the list.
                 keep_monitors: false,
                 rates: Rates::Exact,
@@ -262,6 +267,7 @@ impl Compositor {
                 restarts_portal: &[],
                 output: Output::Many,
                 pointer: Pointer::Painted,
+                pen: true,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -284,6 +290,7 @@ impl Compositor {
                 ],
                 output: Output::Many,
                 pointer: Pointer::Painted,
+                pen: true,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -303,6 +310,7 @@ impl Compositor {
                 restarts_portal: &[],
                 output: Output::Many,
                 pointer: Pointer::Painted,
+                pen: true,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -321,6 +329,7 @@ impl Compositor {
                 restarts_portal: &[],
                 output: Output::Many,
                 pointer: Pointer::Painted,
+                pen: true,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -339,6 +348,7 @@ impl Compositor {
                 restarts_portal: &[],
                 output: Output::Many,
                 pointer: Pointer::Painted,
+                pen: true,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -358,6 +368,7 @@ impl Compositor {
                 restarts_portal: &[],
                 output: Output::Many,
                 pointer: Pointer::Metadata,
+                pen: true,
                 // The display driver never reads the list.
                 keep_monitors: false,
                 #[cfg(target_os = "windows")]
@@ -382,6 +393,7 @@ impl Compositor {
                 restarts_portal: &[],
                 output: Output::Many,
                 pointer: Pointer::Metadata,
+                pen: true,
                 keep_monitors: true,
                 rates: Rates::Whole,
                 primary: true,
@@ -458,6 +470,11 @@ impl Compositor {
     /// How the pointer reaches a session's stream.
     pub fn pointer(self) -> Pointer {
         self.facts().pointer
+    }
+
+    /// It reads the uinput tablet the pen lands on.
+    pub fn pen_reaches(self) -> bool {
+        self.facts().pen
     }
 
     /// Process names a live session of it runs under.
@@ -1318,7 +1335,7 @@ mod tests {
                 c.pointer().paints_in(),
             ];
             assert_eq!(pointer, pointer_reads(&r.pointer), "{c:?} pointer");
-            assert_eq!(c != Gamescope, r.pen, "{c:?} pen");
+            assert_eq!(c.pen_reaches(), r.pen, "{c:?} pen");
             let own_clipboard = c == Gamescope;
             assert_eq!(
                 own_clipboard,
