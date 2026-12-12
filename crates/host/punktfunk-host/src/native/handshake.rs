@@ -391,7 +391,7 @@ pub(super) fn cursor_forward(
         // Same CUDA prediction `SessionPlan` makes; it picks the backend.
         let cuda_planned = !encoder.zero_copy_is_vaapi() && crate::zerocopy::enabled();
         let _ = worker;
-        compositor.is_some_and(|c| c != crate::vdisplay::Compositor::Gamescope)
+        compositor.is_some_and(|c| c.pointer().carries_metadata())
             && encoder.cursor_blend_capable(codec, cuda_planned, bit_depth == 10, hdr)
     }
     #[cfg(target_os = "windows")]

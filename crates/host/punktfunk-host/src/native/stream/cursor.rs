@@ -118,7 +118,6 @@ impl StreamState {
         c: crate::vdisplay::Compositor,
         route: Option<&crate::vdisplay::GamescopeRoute>,
     ) -> bool {
-        let gamescope = c == crate::vdisplay::Compositor::Gamescope;
         self.plan.cursor_blend = crate::session_plan::cursor_blend_for(
             self.plan.cursor_forward,
             c,
@@ -128,12 +127,17 @@ impl StreamState {
             route,
             &self.facts.terms.encoder,
         );
-        self.plan.gamescope_cursor = crate::session_plan::gamescope_cursor_for(gamescope, route);
+        self.plan.gamescope_cursor =
+            crate::session_plan::gamescope_cursor_for(c.pointer().has_own_seat(), route);
         self.plan.sdr10_native = crate::session_plan::sdr10_native_for(&self.plan, c, route);
         (
             self.display.gamescope_composite,
             self.display.metadata_composite,
-        ) = composite_plan(&self.plan, self.display.cursor_fwd.is_some(), gamescope);
+        ) = composite_plan(
+            &self.plan,
+            self.display.cursor_fwd.is_some(),
+            !c.pointer().carries_metadata(),
+        );
         self.plan.cursor_forward || self.display.metadata_composite
     }
 
@@ -246,7 +250,7 @@ impl StreamState {
     /// frame means the player steers; the flip does not reset that.
     #[cfg(target_os = "linux")]
     pub(super) fn park_seat_pointer(&mut self) {
-        if self.display.compositor == pf_vdisplay::Compositor::Gamescope
+        if self.display.compositor.pointer().has_own_seat()
             || self.display.park_attempts >= PARK_ATTEMPTS_MAX
             || std::time::Instant::now() < self.display.next_park_at
         {

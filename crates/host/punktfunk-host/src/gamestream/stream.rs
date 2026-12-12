@@ -795,14 +795,14 @@ fn resolve_gs_app(app: Option<&super::apps::AppEntry>) -> Option<crate::library:
     })
 }
 
-/// Cursor-as-metadata where the encoder draws the pointer and the compositor is not gamescope,
-/// which carries no metadata cursor either way. Shared by `set_hw_cursor` and the pooled
+/// Cursor-as-metadata where the encoder draws the pointer and the compositor's capture carries
+/// the pointer as metadata (gamescope's carries none). Shared by `set_hw_cursor` and the pooled
 /// mirror.
 fn host_composites_metadata_cursor(
     compositor: crate::vdisplay::Compositor,
     cfg: &StreamConfig,
 ) -> bool {
-    compositor != crate::vdisplay::Compositor::Gamescope && gs_cursor_blend(compositor, None, cfg)
+    compositor.pointer().carries_metadata() && gs_cursor_blend(compositor, None, cfg)
 }
 
 /// [`cursor_blend_for`](crate::session_plan::cursor_blend_for) at this plane's shape: no
@@ -962,7 +962,6 @@ fn gs_capture_output(
     route: Option<&crate::vdisplay::GamescopeRoute>,
 ) -> Result<Box<dyn Capturer>> {
     let plan = gs_session_plan(cfg, gs_cursor_blend(compositor, route, cfg));
-    let gamescope = compositor == crate::vdisplay::Compositor::Gamescope;
     let mut capturer = capture::capture_virtual_output(
         vout,
         capture::VirtualCaptureRequest {
@@ -971,10 +970,13 @@ fn gs_capture_output(
             encoder: cfg.encoder.clone(),
             capture: plan.capture,
             kwin: compositor == crate::vdisplay::Compositor::Kwin,
-            gamescope,
+            gamescope: compositor == crate::vdisplay::Compositor::Gamescope,
             stream_hz: cfg.fps,
             screen: 0,
-            gamescope_cursor: crate::session_plan::gamescope_cursor_for(gamescope, route),
+            gamescope_cursor: crate::session_plan::gamescope_cursor_for(
+                compositor.pointer().has_own_seat(),
+                route,
+            ),
             mirrored: plan.mirrored,
             #[cfg(target_os = "macos")]
             framing: None,

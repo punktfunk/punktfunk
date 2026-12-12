@@ -368,8 +368,8 @@ pub(crate) fn resolve_topology(capture: CaptureBackend) -> SessionTopology {
 /// so they cannot drift.
 ///
 /// * **Linux**: the encoder is the compositing stage. Blend for a cursor-forward
-///   session (capture-mouse flip needs the host composite on demand), for
-///   gamescope (no pointer in the capture; XFixes must be drawn), and for a
+///   session (capture-mouse flip needs the host composite on demand), for a
+///   capture with no cursor metadata (gamescope: XFixes must be drawn), and for a
 ///   no-channel session whose compositor cannot embed the pointer
 ///   ([`compositor_embeds_pointer`]) when the backend can composite. A blend
 ///   costs the zero-CSC encode sources (RGB-direct, producer NV12): a
@@ -402,7 +402,7 @@ pub(crate) fn cursor_blend_for(
     }
     #[cfg(target_os = "linux")]
     {
-        if compositor == pf_vdisplay::Compositor::Gamescope {
+        if !compositor.pointer().carries_metadata() {
             // gamescope capture has no SPA_META_Cursor; skip the blend-capable term or a
             // gamescope that paints its own pointer loses native-NV12 for a blend that
             // never receives an overlay.
@@ -442,21 +442,13 @@ pub(crate) fn encoder_blends_cursor(
 }
 
 /// Whether a no-channel session can leave the pointer to the compositor (portal
-/// `Embedded`, KWin `POINTER_EMBEDDED`). Mutter cannot: a virtual stream drops its
-/// software cursor whenever a physical head holds a hardware one, and cursor-only
-/// motion schedules no re-record (mutter#4939). Gamescope has its own arm.
+/// `Embedded`, KWin `POINTER_EMBEDDED`): its row says it paints the pointer in. Mutter
+/// cannot: a virtual stream drops its software cursor whenever a physical head holds a
+/// hardware one, and cursor-only motion schedules no re-record (mutter#4939). Gamescope
+/// has its own arm.
 #[cfg(target_os = "linux")]
 pub(crate) fn compositor_embeds_pointer(compositor: pf_vdisplay::Compositor) -> bool {
-    use pf_vdisplay::Compositor;
-    matches!(
-        compositor,
-        Compositor::Kwin
-            | Compositor::Wlroots
-            | Compositor::Hyprland
-            | Compositor::Niri
-            | Compositor::Umbriel
-            | Compositor::Mango
-    )
+    compositor.pointer().paints_in()
 }
 
 /// Gamescope keeps the cursor on a hardware plane and does not paint it into

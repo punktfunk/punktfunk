@@ -57,6 +57,7 @@ struct Facts {
     /// restart order.
     restarts_portal: &'static [&'static str],
     output: Output,
+    pointer: Pointer,
     keep_monitors: bool,
     rates: Rates,
     primary: bool,
@@ -120,6 +121,38 @@ impl Output {
     }
 }
 
+/// How the pointer reaches a session's stream.
+#[derive(Clone, Copy)]
+pub enum Pointer {
+    /// The compositor paints it into the stream, or hands it over as cursor metadata.
+    Painted,
+    /// Cursor metadata only: the host draws it.
+    Metadata,
+    /// A seat of its own: the capture carries no cursor metadata, the host reads the pointer
+    /// from the nested Xwayland, and the nested seat owns it.
+    OwnSeat,
+}
+
+impl Pointer {
+    /// The capture carries the pointer as cursor metadata.
+    pub fn carries_metadata(self) -> bool {
+        match self {
+            Pointer::Painted | Pointer::Metadata => true,
+            Pointer::OwnSeat => false,
+        }
+    }
+
+    /// The pointer has a seat of its own, which the host reads and never parks.
+    pub fn has_own_seat(self) -> bool {
+        matches!(self, Pointer::OwnSeat)
+    }
+
+    /// The compositor can paint the pointer into the stream itself.
+    pub fn paints_in(self) -> bool {
+        matches!(self, Pointer::Painted)
+    }
+}
+
 /// The order the desktop sniff reads names in: a desktop that names two compositors takes the
 /// one read first, wherever it stands in the name. niri is read before GNOME, as a niri session
 /// may say both.
@@ -165,6 +198,7 @@ impl Compositor {
                     "xdg-desktop-portal.service",
                 ],
                 output: Output::Many,
+                pointer: Pointer::Painted,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: true,
@@ -183,6 +217,7 @@ impl Compositor {
                 xdg: &[],
                 restarts_portal: &[],
                 output: Output::Game,
+                pointer: Pointer::OwnSeat,
                 // Its exclusive darken is a panel hold, not the list.
                 keep_monitors: false,
                 #[cfg(target_os = "linux")]
@@ -205,6 +240,8 @@ impl Compositor {
                 // Input takes Mutter's own EIS, so no portal reads the environment.
                 restarts_portal: &[],
                 output: Output::Many,
+                // A virtual stream drops the software cursor (mutter#4939).
+                pointer: Pointer::Metadata,
                 // Mutter's sole-monitor config never reads the list.
                 keep_monitors: false,
                 rates: Rates::Exact,
@@ -224,6 +261,7 @@ impl Compositor {
                 xdg: &["SWAY", "SCROLL", "WLROOTS"],
                 restarts_portal: &[],
                 output: Output::Many,
+                pointer: Pointer::Painted,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -245,6 +283,7 @@ impl Compositor {
                     "xdg-desktop-portal.service",
                 ],
                 output: Output::Many,
+                pointer: Pointer::Painted,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -263,6 +302,7 @@ impl Compositor {
                 xdg: &["NIRI"],
                 restarts_portal: &[],
                 output: Output::Many,
+                pointer: Pointer::Painted,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -280,6 +320,7 @@ impl Compositor {
                 xdg: &["UMBRIEL"],
                 restarts_portal: &[],
                 output: Output::Many,
+                pointer: Pointer::Painted,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -297,6 +338,7 @@ impl Compositor {
                 xdg: &["MANGO"],
                 restarts_portal: &[],
                 output: Output::Many,
+                pointer: Pointer::Painted,
                 keep_monitors: true,
                 rates: Rates::Exact,
                 primary: false,
@@ -315,6 +357,7 @@ impl Compositor {
                 xdg: &[],
                 restarts_portal: &[],
                 output: Output::Many,
+                pointer: Pointer::Metadata,
                 // The display driver never reads the list.
                 keep_monitors: false,
                 #[cfg(target_os = "windows")]
@@ -338,6 +381,7 @@ impl Compositor {
                 xdg: &[],
                 restarts_portal: &[],
                 output: Output::Many,
+                pointer: Pointer::Metadata,
                 keep_monitors: true,
                 rates: Rates::Whole,
                 primary: true,
@@ -409,6 +453,11 @@ impl Compositor {
     /// The outputs it gives a session.
     pub fn output(self) -> Output {
         self.facts().output
+    }
+
+    /// How the pointer reaches a session's stream.
+    pub fn pointer(self) -> Pointer {
+        self.facts().pointer
     }
 
     /// Process names a live session of it runs under.
@@ -1264,9 +1313,9 @@ mod tests {
             assert_eq!(game, matches!(r.output, Out::Game), "{c:?} output");
             // cursor metadata in the capture; a pointer seat of its own; paints it in
             let pointer = [
-                c != Gamescope,
-                c == Gamescope,
-                matches!(c, Kwin | Wlroots | Hyprland | Niri | Umbriel | Mango),
+                c.pointer().carries_metadata(),
+                c.pointer().has_own_seat(),
+                c.pointer().paints_in(),
             ];
             assert_eq!(pointer, pointer_reads(&r.pointer), "{c:?} pointer");
             assert_eq!(c != Gamescope, r.pen, "{c:?} pen");

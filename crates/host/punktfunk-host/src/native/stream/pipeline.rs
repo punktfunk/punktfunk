@@ -116,10 +116,8 @@ pub(super) fn plan_for(
     )
     .mirroring(tenure.mirrors());
     // After resolve: a self-painting gamescope node would otherwise get a second XFixes pointer.
-    plan.gamescope_cursor = crate::session_plan::gamescope_cursor_for(
-        compositor == pf_vdisplay::Compositor::Gamescope,
-        route,
-    );
+    plan.gamescope_cursor =
+        crate::session_plan::gamescope_cursor_for(compositor.pointer().has_own_seat(), route);
     plan.sdr10_native = crate::session_plan::sdr10_native_for(&plan, compositor, route);
     plan.studio_asked = terms.studio_asked;
     plan.pyrowave_bpp = terms.pyrowave_bpp;
@@ -153,7 +151,7 @@ pub(in crate::native) fn prepare_display(
     let (_, metadata_composite) = super::cursor::composite_plan(
         &plan,
         terms.cursor_forward,
-        compositor == pf_vdisplay::Compositor::Gamescope,
+        !compositor.pointer().carries_metadata(),
     );
     let mut vd = crate::vdisplay::open_for(compositor, client_identity, terms.wanted.clone())?;
     crate::vdisplay::SessionParams {

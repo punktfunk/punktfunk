@@ -944,7 +944,7 @@ fn display_request(
     let (gamescope_composite, metadata_composite) = composite_plan(
         plan,
         cursor_fwd.is_some(),
-        compositor == pf_vdisplay::Compositor::Gamescope,
+        !compositor.pointer().carries_metadata(),
     );
     if gamescope_composite {
         tracing::info!("gamescope cursor: compositing the XFixes-sourced pointer into the video");

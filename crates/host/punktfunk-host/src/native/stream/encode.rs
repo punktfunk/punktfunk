@@ -313,10 +313,10 @@ impl StreamState {
             self.capture_rebuilds = 0; // a delivered SOURCE frame clears the loss counter
         }
         // Re-arm the park schedule for a (re)built display: pin the seat pointer to the
-        // streamed surface (see `park_seat_pointer`). Not gamescope — its nested seat owns
-        // the pointer and its cursor comes from the XFixes source regardless of seat position.
+        // streamed surface (see `park_seat_pointer`). Not on a pointer seat of its own
+        // (gamescope): the nested seat owns the pointer, read from XFixes wherever it sits.
         #[cfg(target_os = "linux")]
-        if self.display.compositor != pf_vdisplay::Compositor::Gamescope
+        if !self.display.compositor.pointer().has_own_seat()
             && self.display.parked_display
                 != Some((self.live.cur_node_id, self.live.cur_display_gen))
         {
