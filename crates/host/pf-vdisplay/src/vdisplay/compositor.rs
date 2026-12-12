@@ -607,9 +607,10 @@ impl Compositor {
         self.facts().launch_workspace
     }
 
-    /// Starts a device's screen at the scale the console set for it. A Windows host only puts
-    /// the screen back at the scale it was left at; KWin gives every virtual output streamed
-    /// alone one shared scale.
+    /// Starts a device's first screen at the scale the console set for it, and a further screen
+    /// at none. On Mutter a scale set in the desktop wins over the console's; on niri the
+    /// console's wins over one from niri's config. A Windows host only puts the screen back at
+    /// the scale it was left at; KWin gives every virtual output streamed alone one shared scale.
     pub fn applies_device_scale(self) -> bool {
         self.facts().scale.reads_operators()
     }
