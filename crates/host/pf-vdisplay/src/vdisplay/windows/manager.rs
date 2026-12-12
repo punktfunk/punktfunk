@@ -700,11 +700,12 @@ fn settle_scale(mon: &mut Monitor) {
         );
         return;
     }
-    let remembered = crate::identity::scales()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&name)
-        .map(|scale| (scale * 100.0).round() as u32);
+    let remembered = percent_to_set(
+        crate::identity::scales()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&name),
+    );
     match steps.on_arrival(remembered) {
         Arrival::MoveTo(step) if pf_win_display::scale::write(key, step) => tracing::info!(
             target = %key,
@@ -720,6 +721,12 @@ fn settle_scale(mon: &mut Monitor) {
         Arrival::Nothing => {}
     }
     mon.scale_seen = pf_win_display::scale::read(key).and_then(|s| s.percent());
+}
+
+/// The scale, in percent, the host asks a display that just arrived for: the one `saved` for
+/// its device at its size. `None` leaves the display at the scale Windows gives it.
+fn percent_to_set(saved: Option<f64>) -> Option<u32> {
+    saved.map(|scale| (scale * 100.0).round() as u32)
 }
 
 /// Notes the desktop scale a monitor runs at after a resize in place, and leaves it there. The
