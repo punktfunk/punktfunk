@@ -74,11 +74,11 @@ export const levelOfMask = (mask: number): AccessLevel => {
 export const levelLabel = (level: AccessLevel): string => {
 	switch (level) {
 		case "full":
-			return m.access_level_full();
+			return m.grant_level_full();
 		case "controller":
-			return m.access_level_controller();
+			return m.grant_level_controller();
 		case "view":
-			return m.access_level_view();
+			return m.grant_level_view();
 		case "custom":
 			return m.access_level_custom();
 	}
@@ -311,11 +311,11 @@ export const AccessPicker: FC<{
 						<SelectValue />
 					</SelectTrigger>
 					<SelectContent>
-						<SelectItem value="full">{m.access_level_full()}</SelectItem>
+						<SelectItem value="full">{m.grant_level_full()}</SelectItem>
 						<SelectItem value="controller">
-							{m.access_level_controller()}
+							{m.grant_level_controller()}
 						</SelectItem>
-						<SelectItem value="view">{m.access_level_view()}</SelectItem>
+						<SelectItem value="view">{m.grant_level_view()}</SelectItem>
 						{/* Only mounted while the toggles hold a non-preset mask — "Custom" is a
 						    state the presets can't express, not a preset to pick. */}
 						{level === "custom" && (

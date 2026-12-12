@@ -7,6 +7,7 @@
 		"pathPattern": [
 			"../l10n/messages/web/{locale}.json",
 			"../l10n/messages/common/{locale}.json",
+			"../l10n/messages/client/{locale}.json",
 			"../l10n/messages/host/{locale}.json"
 		]
 	}

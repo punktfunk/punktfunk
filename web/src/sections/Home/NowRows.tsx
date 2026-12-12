@@ -330,9 +330,9 @@ export const SessionRowView: FC<
 									value={row.access_level}
 									onChange={(level) => onAccess(row, level)}
 									options={[
-										{ value: "full", label: m.access_level_full() },
-										{ value: "controller", label: m.access_level_controller() },
-										{ value: "view", label: m.access_level_view() },
+										{ value: "full", label: m.grant_level_full() },
+										{ value: "controller", label: m.grant_level_controller() },
+										{ value: "view", label: m.grant_level_view() },
 										// Only while the live mask is one the three presets cannot name.
 										...(row.access_level === "custom"
 											? [

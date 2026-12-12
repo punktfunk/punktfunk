@@ -71,7 +71,8 @@ classify() {
             esac
             case "$path" in
                 web/*|api/openapi.json|scripts/ci/retry.sh|clients/shared/library-id-vectors.json|\
-                l10n/messages/web/*|l10n/messages/common/*|l10n/messages/host/*|l10n/vectors.json|\
+                l10n/messages/web/*|l10n/messages/common/*|l10n/messages/client/*|l10n/messages/host/*|\
+                l10n/vectors.json|\
                 crates/host/punktfunk-host/src/library/custom.rs|plugin-kit/src/wire.ts|\
                 crates/host/punktfunk-host/src/mgmt/owner.rs|\
                 crates/core/punktfunk-core/testdata/grant-vectors.json|\
@@ -148,7 +149,7 @@ self_test() {
     check host 'crates/host/punktfunk-host/src/main.rs' \
         'rust=true rust_arm64=false web=false docs_site=false sdk_plugin_kit=false decky_typecheck=false'
     # The rust job runs pf-l10n's tests over the message files.
-    check messages 'l10n/messages/client/en.json' \
+    check messages 'l10n/messages/desktop/en.json' \
         'rust=true rust_arm64=false web=false docs_site=false sdk_plugin_kit=false decky_typecheck=false'
     check workspace-tool 'tools/loss-harness/src/main.rs' \
         'rust=true rust_arm64=false web=false docs_site=false sdk_plugin_kit=false decky_typecheck=false'
@@ -209,11 +210,11 @@ self_test() {
         'rust=false rust_arm64=false web=false docs_site=false sdk_plugin_kit=true decky_typecheck=false'
     check openapi 'api/openapi.json' \
         'rust=true rust_arm64=false web=true docs_site=false sdk_plugin_kit=true decky_typecheck=false'
-    # pf-l10n's tests are the message check; the console compiles three of its parts.
+    # pf-l10n's tests are the message check; the console compiles four of its parts.
     check l10n-web 'l10n/messages/web/en.json' \
         'rust=true rust_arm64=false web=true docs_site=false sdk_plugin_kit=false decky_typecheck=false'
     check l10n-client 'l10n/messages/client/en.json' \
-        'rust=true rust_arm64=false web=false docs_site=false sdk_plugin_kit=false decky_typecheck=false'
+        'rust=true rust_arm64=false web=true docs_site=false sdk_plugin_kit=false decky_typecheck=false'
     check platforms 'packaging/platforms.json' \
         'rust=true rust_arm64=false web=false docs_site=false sdk_plugin_kit=false decky_typecheck=false'
     check workflow '.gitea/workflows/ci.yml' \
