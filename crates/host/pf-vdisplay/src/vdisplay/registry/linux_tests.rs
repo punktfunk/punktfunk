@@ -1721,3 +1721,157 @@ fn the_record_waits_for_every_screen_to_show() {
         assert_eq!(heads, [(0, 0), (0, 1080)]);
     });
 }
+
+/// A desktop compositor restart drains a display a joiner shares. When the joiner's session
+/// rebuilds first, it finds nothing to join and makes a display of its own, and the owner's
+/// session then makes another: two displays where there was one. An accident: the join the
+/// operator chose holds only while the owner's display stands.
+#[test]
+fn a_compositor_restart_under_a_joined_display() {
+    in_child("a_compositor_restart_under_a_joined_display", &[], || {
+        let owner = FakeDisplay::new("kwin");
+        owner.script(|s| s.output_name = Some("Virtual-1"));
+        let owned = acquire(&owner, MODE, false);
+        let joiner = FakeDisplay::new("kwin");
+        joiner.script(|s| s.join_live = true);
+        let joined = acquire(&joiner, MODE, false);
+        assert_eq!(joined.pool_gen, owned.pool_gen);
+
+        crate::session::bump_session_epoch();
+        registry::invalidate_backend("kwin");
+        assert!(pool().is_empty());
+        drop((owned, joined));
+        joiner.take_calls();
+        let _joiner = acquire(&joiner, MODE, false);
+        assert!(joiner.take_calls().contains(&Call::Create(MODE)));
+        let _owner = acquire(&owner, MODE, false);
+        let active = ("kwin", lifecycle::State::Active { refs: 1 });
+        assert_eq!(pool(), [active, active]);
+    });
+}
+
+/// A mode switch between a config reload and the reaper's tick. The new display's own pass
+/// restores, since the reload is pending: the display that stays goes back to its recorded place,
+/// and the new one takes the place the reload left the replaced one at, read live. Both land on
+/// the origin. An accident: a restore means the replaced display's recorded place.
+#[test]
+fn a_mode_switch_during_a_pending_reload() {
+    in_child("a_mode_switch_during_a_pending_reload", KEPT, || {
+        let (fake, [_stays, leaves]) = sway_two_in_a_row();
+        let leaving = leaves.pool_gen.expect("pooled");
+        swapped_by_a_reload(&fake);
+        registry::reloaded("wlroots");
+        fake.script(|s| {
+            s.output_name = Some("HEADLESS-c");
+            let c = head("HEADLESS-c", 3840, 0);
+            s.heads.push(crate::monitors::PhysicalMonitor {
+                width: SMALL.width,
+                height: SMALL.height,
+                ..c
+            });
+        });
+        let quit = Arc::new(AtomicBool::new(false));
+        let _new =
+            registry::acquire(&mut fake.boxed(), SMALL, quit, Some(leaving)).expect("create");
+        drop(leaves);
+        registry::retire(leaving);
+        assert_eq!(places(), [(0, 0), (0, 0)]);
+    });
+}
+
+/// A config reload lights a monitor `topology: exclusive` switched off, while the group holds
+/// only kept displays. The reaper's pass switches it off again, with nobody streaming. Wanted: a
+/// group with an exclusive member keeps the monitors off until it empties, kept members included.
+#[test]
+fn a_reload_with_only_kept_displays() {
+    in_child("a_reload_with_only_kept_displays", KEPT, || {
+        let fake = FakeDisplay::new("wlroots");
+        fake.serve_by_name();
+        fake.script(|s| {
+            s.placing = crate::Placing::Registry;
+            s.output_name = Some("HEADLESS-a");
+            s.heads.push(head("HEADLESS-a", 0, 0));
+            let monitor = head("DP-1", 1920, 0);
+            s.heads.push(crate::monitors::PhysicalMonitor {
+                managed: false,
+                ..monitor
+            });
+            s.undo = Some(Undo::EnableHeads {
+                heads: vec![Head {
+                    name: "DP-1".into(),
+                    mode: None,
+                    at: None,
+                    asleep: false,
+                }],
+            });
+        });
+        drop(acquire(&fake, MODE, false));
+        assert!(matches!(
+            pool().as_slice(),
+            [("wlroots", lifecycle::State::Lingering { .. })]
+        ));
+        fake.take_calls();
+        registry::reloaded("wlroots");
+        arrange::recheck();
+        let off = |c: &Call| matches!(c, Call::DisableHead(_));
+        let calls: Vec<Call> = fake.take_calls().into_iter().filter(off).collect();
+        assert_eq!(calls, [Call::DisableHead("DP-1".into())]);
+    });
+}
+
+/// A switch to Game Mode drains the desktop's displays. Only a live display keeps its device's
+/// identity slot out of the least-recently-used pick, so with every slot taken, a device that
+/// connects meanwhile takes the slot of the device in Game Mode, and that device comes back on
+/// another slot: the desktop's saved setup for its display no longer applies. An accident, met
+/// only with all fifteen slots taken.
+#[test]
+fn a_device_back_from_game_mode_and_its_slot() {
+    in_child("a_device_back_from_game_mode_and_its_slot", &[], || {
+        let first = owned_by(1);
+        assert_eq!(first.last_identity_slot(), Some(1));
+        let shown = acquire(&first, MODE, false);
+        for n in 2..=15 {
+            owned_by(n);
+        }
+        crate::session::bump_session_epoch();
+        registry::invalidate_backend("kwin");
+        drop(shown);
+
+        let other = owned_by(16);
+        assert_eq!(other.last_identity_slot(), Some(1));
+        let _other = acquire(&other, MODE, false);
+        let back = owned_by(1);
+        assert_eq!(back.last_identity_slot(), Some(2));
+    });
+}
+
+/// A kept display a resize moved to another mode is reported at the rate the session asked for.
+/// The rate its create reported is dropped and `resize_kept` answers no rate, so a gamescope
+/// that runs whole hertz, asked for 59.94, is reported at 59.94. An accident: the capture is
+/// told a rate the compositor does not run.
+#[test]
+fn a_resized_kept_display_and_its_rate() {
+    in_child("a_resized_kept_display_and_its_rate", KEPT, || {
+        let fake = spawning("gamescope");
+        fake.script(|s| {
+            s.can_resize = true;
+            s.resizes = true;
+            s.refresh_mhz = Some(60_000);
+        });
+        let fractional = Mode {
+            refresh_mhz: 59_940,
+            ..SMALL
+        };
+        assert!(registry::park(&mut fake.boxed(), MODE).expect("park"));
+        let out = acquire(&fake, MODE, false);
+        assert_eq!(
+            out.refresh_mhz,
+            Some(60_000),
+            "the rate its create reported"
+        );
+        drop(out);
+        let out = acquire(&fake, fractional, false);
+        assert!(fake.calls().contains(&Call::ResizeKept(None, fractional)));
+        assert_eq!(out.refresh_mhz, Some(59_940));
+    });
+}

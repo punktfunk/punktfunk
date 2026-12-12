@@ -99,6 +99,8 @@ pub(crate) struct Script {
     /// A created output's `output_name`. With one, `session_cast_for` returns a cast on node
     /// 1001, 1002, … in order.
     pub(crate) output_name: Option<&'static str>,
+    /// A created output's `refresh_mhz`: the rate it runs, as its compositor reports it.
+    pub(crate) refresh_mhz: Option<u32>,
     /// `session_cast_for` fails after logging its call.
     pub(crate) cast_fails: bool,
     /// `session_cast_for` defers its cast to the capture, as Hyprland and sway do.
@@ -172,6 +174,7 @@ impl FakeDisplay {
                     can_resize: false,
                     resizes: false,
                     output_name: None,
+                    refresh_mhz: None,
                     cast_fails: false,
                     defers_cast: false,
                     identity_slot: None,
@@ -279,6 +282,7 @@ impl VirtualDisplay for FakeDisplay {
             Box::new(OnDrop(self.clone(), Call::KeepaliveDropped(node))),
         );
         out.ownership = s.script.ownership;
+        out.refresh_mhz = s.script.refresh_mhz;
         #[cfg(target_os = "linux")]
         {
             out.output_name = s.script.output_name.map(str::to_string);
