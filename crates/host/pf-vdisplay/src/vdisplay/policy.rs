@@ -402,12 +402,13 @@ pub struct ClientOverlay {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(deprecated)]
     pub capture_monitor: Option<String>,
-    /// Scale this device's screen is created at, when the desktop has not already
-    /// remembered one for it (`display-management.md` §5.4). Mutter mints a fresh EDID
-    /// serial per session, so its own `monitors.xml` never rematches — without this the
-    /// operator re-sets the scale on every connect.
+    /// Scale this device's first screen starts at, on Mutter and niri. A further screen gets
+    /// none. On Mutter a scale set in the desktop for that screen wins over this one: Mutter
+    /// mints a fresh EDID serial per session, so the host remembers that scale where Mutter's
+    /// `monitors.xml` can't. On niri this one wins over a scale from niri's config. Other
+    /// desktops do not read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scale: Option<f64>,
+    scale: Option<f64>,
     /// Largest mode this device is granted, `WIDTHxHEIGHT@HZ`. A phone asking for 4K120
     /// on a weak host degrades every other session; the operator caps it once and the
     /// client is told the smaller mode rather than silently given one.
@@ -613,6 +614,16 @@ impl DisplayPolicy {
         self.clients.get(fp?)
     }
 
+    /// The scale the operator set for this device's first screen. Only the screen can make
+    /// the `ByScreen` this takes, so no backend reads the operator's scale.
+    pub(crate) fn operators_scale(
+        &self,
+        fp: Option<&str>,
+        _: crate::screen::ByScreen,
+    ) -> Option<f64> {
+        self.overlay_for(fp)?.scale
+    }
+
     /// `host.effective() ⊕ clients[fp]`, field-wise.
     ///
     /// `layout` and `max_displays` stay host-wide — they describe the desktop
@@ -661,11 +672,6 @@ impl DisplayPolicy {
             .filter(|o| may_choose || o.set_by != Some(SetBy::Device))
             .and_then(|o| o.topology)
             .unwrap_or(self.effective().topology)
-    }
-
-    /// Scale to create this device's screen at, if the operator set one.
-    pub fn scale_for(&self, fp: Option<&str>) -> Option<f64> {
-        self.overlay_for(fp).and_then(|o| o.scale)
     }
 
     /// Clamp a requested mode to this device's cap.

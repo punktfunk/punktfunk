@@ -49,6 +49,10 @@ pub use backend::{
     DisplayOwnership, IdleWatch, Placing, SessionIsolation, SessionParams, VirtualDisplay,
     VirtualOutput,
 };
+/// A screen the registry asks a backend for: its mode, its glass, whose it is.
+#[path = "vdisplay/screen.rs"]
+mod screen;
+pub use screen::{Glass, Screen};
 /// What a backend changed on the desk, journaled before the step so teardown — or the next
 /// host, after a crash — takes it back ([`VirtualDisplay::undo`]).
 #[path = "vdisplay/topology_journal.rs"]
@@ -484,12 +488,6 @@ pub mod client_screens;
 #[path = "vdisplay/arrangement.rs"]
 pub(crate) mod arrangement;
 
-// The scale that fits a client's screen. The Linux and macOS backends call it; its tests run
-// anywhere.
-#[cfg(any(target_os = "linux", target_os = "macos", test))]
-#[path = "vdisplay/panel_scale.rs"]
-pub(crate) mod panel_scale;
-
 /// Concrete topology (never [`policy::Topology::Auto`]). `Auto` is **extend**
 /// under a `PUNKTFUNK_COMPOSITOR` pin (host is not the sole desktop), else
 /// **exclusive** (promote the virtual output to sole).
@@ -757,7 +755,7 @@ fn session_is_a_foreign_gamescope(mirror_pinned: bool, route: Option<&GamescopeR
     mirror_pinned || matches!(route, Some(GamescopeRoute::Attach { .. }))
 }
 
-// Per-client stable display-id map (EDID serial / KWin output name / Mutter ScaleMap).
+// Per-client stable display-id map (EDID serial / KWin output name / remembered scale key).
 // `allow(dead_code)` covers helpers no current backend reaches; re-test without
 // it on Linux, where dead_code is enforced.
 #[allow(dead_code)]

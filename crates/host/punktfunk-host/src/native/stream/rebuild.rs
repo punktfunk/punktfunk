@@ -597,7 +597,11 @@ impl StreamState {
                         .unwrap_or_else(|| self.display.vd_params.clone())
                 };
                 params.apply(&mut *vd);
-                let req = self.build_request(plan.intent, plan.rate_kbps);
+                let req = BuildRequest {
+                    who: params.client_fp,
+                    glass: params.glass(),
+                    ..self.build_request(plan.intent, plan.rate_kbps)
+                };
                 let pipe = build_on(&mut vd, &req, &self.facts.life, None, build, trace)?;
                 Ok(Built::pipeline(pipe, Some(vd)))
             }
@@ -905,16 +909,14 @@ impl StreamState {
     /// The client's latest accepted mode and view: in place on Windows IDD-push, else a full
     /// rebuild; a new view alone reopens the encoder; the mode and view the session already runs
     /// rebuild nothing. A failed rebuild stays on what runs and tells the client so. PyroWave
-    /// re-resolves its pin for the new picture. What the asks say of the glass goes to the
-    /// display first, so the rebuild scales the desktop for it.
+    /// re-resolves its pin for the new picture. What the asks say of the glass goes into the
+    /// session's parameters first, so the rebuild's acquire hands the display that glass.
     pub(super) fn on_mode_switch(&mut self) {
         let Some(asked) = self.ends.reconfig.try_iter().last() else {
             return;
         };
         let params = &mut self.display.vd_params;
         crate::native::wiring::SizesOnGlass::settle(self.ends.glass.try_iter(), params);
-        self.display.vd.set_display_mm(params.display_mm);
-        self.display.vd.set_monitor_mm(params.monitor_mm);
         let new_mode = asked.mode();
         if let Ok(Rebuilt::Kept(e)) | Err(e) = self.rebuild(RebuildAsk::Mode(asked)) {
             tracing::warn!(error = %format!("{e:#}"), ?new_mode,
@@ -2485,6 +2487,31 @@ pub(crate) mod tests {
         assert_eq!(switch(&moved), (Some((443, 249)), Some((708, 398))));
         assert_eq!(switch(&[picture(None)]), (None, Some((708, 398))));
         assert_eq!(switch(&[monitor(None)]), (None, None));
+    }
+
+    /// The display a mode switch rebuilds on is handed the glass the ask stated, picture and
+    /// monitor both.
+    #[test]
+    fn a_rebuild_hands_the_backend_the_clients_glass() {
+        use crate::native::wiring::SizesOnGlass;
+        let mut f = super::super::swap::tests::fake();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (mm_tx, mm_rx) = std::sync::mpsc::channel();
+        (f.st.ends.reconfig, f.st.ends.glass) = (rx, mm_rx);
+        let sizes = SizesOnGlass {
+            picture: Some(Some((286, 179))),
+            monitor: Some(Some((344, 215))),
+        };
+        mm_tx.send(sizes).expect("the loop's end is open");
+        tx.send(ask(wide(), None)).expect("the loop's end is open");
+        f.st.on_mode_switch();
+        let asks = f.display.lock().unwrap();
+        assert!(asks.creates > 0, "the rebuild reached the display");
+        let glass = crate::vdisplay::Glass {
+            picture: Some((286, 179)),
+            monitor: Some((344, 215)),
+        };
+        assert_eq!(asks.glass, Some(glass));
     }
 
     /// U12: a mode switch runs no format rule at the new size: the depth and chroma stay under

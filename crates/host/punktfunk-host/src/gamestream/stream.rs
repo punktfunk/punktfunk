@@ -731,13 +731,14 @@ fn open_gs_mirror_source(
     let mut vd = crate::vdisplay::open_mirror(compositor, connector)?;
     vd.set_hw_cursor(metadata_cursor);
     // Panel runs at the owner's mode; the client scales. Pass the client's anyway.
+    let mode = punktfunk_core::Mode {
+        width: cfg.width,
+        height: cfg.height,
+        refresh_hz: cfg.fps,
+        refresh_mhz: 0,
+    };
     let vout = vd
-        .create(punktfunk_core::Mode {
-            width: cfg.width,
-            height: cfg.height,
-            refresh_hz: cfg.fps,
-            refresh_mhz: 0,
-        })
+        .create(&crate::vdisplay::Screen::without_client(vd.kind(), mode))
         .context("start mirroring the pinned monitor")?;
     let plan = gs_session_plan(cfg, metadata_cursor);
     crate::capture::capture_virtual_output(
@@ -923,6 +924,9 @@ fn open_gs_virtual_source(
             refresh_hz,
             refresh_mhz: 0,
         },
+        // A GameStream client says nothing of whose device it is or of its glass.
+        None,
+        crate::vdisplay::Glass::default(),
         // Quit App / management stop / game exit skip linger; only a real drop lingers.
         life.quit.clone(),
         None,

@@ -13,8 +13,8 @@
 //! pin, a live `gnome-shell`, or else the stored `XDG_CURRENT_DESKTOP=GNOME`.
 //!
 //! GNOME cannot rematch a virtual monitor (Mutter mints a fresh EDID
-//! serial per RecordVirtual). Scale is host-persisted
-//! ([`identity::ScaleMap`](crate::identity)) and reapplied at connect.
+//! serial per RecordVirtual). The host remembers the scale for the screen
+//! ([`crate::Screen`]) and reapplies it at connect.
 
 use super::{Mode, VirtualDisplay, VirtualOutput};
 use anyhow::{anyhow, bail, Context, Result};
@@ -92,8 +92,6 @@ pub struct MutterDisplay {
     /// The last `create`'s connector (`Meta-N`), set by its session thread once
     /// identified. A joiner records that connector.
     join_name: Option<crate::backend::JoinName>,
-    /// The size the picture has on the client's glass ([`VirtualDisplay::set_display_mm`]).
-    display_mm: Option<(u16, u16)>,
 }
 
 impl MutterDisplay {
@@ -106,7 +104,6 @@ impl MutterDisplay {
             last_slot: None,
             join_live: false,
             join_name: None,
-            display_mm: None,
         })
     }
 }
@@ -214,14 +211,6 @@ impl VirtualDisplay for MutterDisplay {
         self.topology = topology;
     }
 
-    fn start_scale(&self, px: (u32, u32), mm: Option<(u16, u16)>) -> f64 {
-        crate::panel_scale::for_panel(px, mm).unwrap_or(1.0)
-    }
-
-    fn set_display_mm(&mut self, mm: Option<(u16, u16)>) {
-        self.display_mm = mm;
-    }
-
     fn topology(&self) -> Option<crate::policy::Topology> {
         Some(crate::create_topology(self.topology, self.client_fp))
     }
@@ -265,37 +254,21 @@ impl VirtualDisplay for MutterDisplay {
         ))
     }
 
-    fn create(&mut self, mode: Mode) -> Result<VirtualOutput> {
+    fn create(&mut self, screen: &crate::Screen) -> Result<VirtualOutput> {
+        let mode = screen.mode();
         // RecordVirtual owns EDID identity, so the slot never lands on
-        // the monitor. Host-persist scale under `scale_key` instead.
+        // the monitor. The host keeps the screen's scale instead (`Screen::note`).
         self.last_slot = crate::identity::resolve_slot(
             self.client_fp,
             (mode.width, mode.height),
             crate::policy::Identity::Shared,
         );
-        let scale_key = crate::identity::scale_key(
-            self.client_fp,
-            (mode.width, mode.height),
-            crate::policy::Identity::Shared,
-        );
-        // The scale someone gave this device's screen by hand in the desktop, else the one
-        // the operator set for the device, else the one that fits the client's glass. Mutter
-        // mints a fresh EDID serial every session, so its monitors.xml never brings one back.
-        let saved = crate::identity::scales()
-            .lock()
-            .unwrap()
-            .get(&scale_key)
-            .or_else(|| {
-                crate::policy::prefs()
-                    .get()
-                    .scale_for(crate::policy::fp_hex(self.client_fp).as_deref())
-            });
-        let fits = crate::panel_scale::for_panel((mode.width, mode.height), self.display_mm);
-        let remembered_scale = saved.or(fits);
+        let made = (mode.width, mode.height);
+        let remembered_scale = screen.scale(&crate::screen::Live::new(made, None));
         if let Some(scale) = remembered_scale {
-            let fitted = saved.is_none();
-            tracing::info!(scale, fitted, "mutter: starting the client's screen scaled");
+            tracing::info!(scale, "mutter: starting the client's screen scaled");
         }
+        let screen = screen.clone();
         let (setup_tx, setup_rx) = std::sync::mpsc::channel::<Result<Reported, String>>();
         let stop = Arc::new(AtomicBool::new(false));
         let stop_thread = stop.clone();
@@ -323,7 +296,7 @@ impl VirtualDisplay for MutterDisplay {
                     mode,
                     first_in_group,
                     hw_cursor,
-                    scale_key,
+                    screen,
                     remembered_scale,
                     client_fp,
                     topology,
@@ -398,8 +371,7 @@ impl Drop for StopGuard {
 /// node, hold the connection until stopped. `first_in_group` gates the
 /// topology apply (a later sibling extends rather than re-clobbering).
 /// `remembered_scale` is requested at connect; a scale the desktop moves to afterwards is
-/// recorded under `scale_key` (GNOME cannot persist it — see
-/// [`identity::ScaleMap`](crate::identity)).
+/// noted for `screen`, the one `create` was handed: GNOME cannot persist it.
 // Held across setup/teardown awaits: this OS thread owns a single-future
 // runtime, so the guard blocks sibling session threads, not a shared
 // executor (see TOPOLOGY_LOCK).
@@ -410,7 +382,7 @@ fn session_thread(
     mode: Mode,
     first_in_group: bool,
     hw_cursor: bool,
-    scale_key: String,
+    screen: crate::Screen,
     remembered_scale: Option<f64>,
     // Whose display this is, for the per-device topology (§6.1). `None` is the host policy.
     client_fp: Option<[u8; 32]>,
@@ -595,13 +567,13 @@ fn session_thread(
             ticks = ticks.wrapping_add(1);
             if ticks % 25 == 0 {
                 if let Some((dc, _, vconn)) = &tracked {
-                    persist_scale_change(dc, vconn, &scale_key, &mut known).await;
+                    persist_scale_change(dc, vconn, &screen, mode, &mut known).await;
                 }
             }
         }
         // Before Stop: the virtual output must still exist to be read.
         if let Some((dc, _, vconn)) = &tracked {
-            persist_scale_change(dc, vconn, &scale_key, &mut known).await;
+            persist_scale_change(dc, vconn, &screen, mode, &mut known).await;
         }
 
         // Stop the screencast; do not ApplyMonitorsConfig — a reconfig
@@ -1611,7 +1583,7 @@ fn on_own_runtime<T: Send>(work: impl std::future::Future<Output = Result<T>> + 
 /// is not an integer, and virtual monitors report no `supported-scales`.
 /// Searches nearby logical widths that keep the aspect; falls back to
 /// `want` (caller retries at derived). Pure, unit-tested.
-fn snap_integral_scale(want: f64, width: u32, height: u32) -> f64 {
+pub(crate) fn snap_integral_scale(want: f64, width: u32, height: u32) -> f64 {
     if !want.is_finite() || want <= 0.0 {
         return 1.0;
     }
@@ -1798,9 +1770,15 @@ fn scale_baseline(observed: Option<f64>, requested: Option<f64>) -> f64 {
         .unwrap_or(1.0)
 }
 
-/// Persist a mid-stream scale change (GNOME Settings) under `scale_key`
-/// so the next connect reapplies it. Read failures are skipped.
-async fn persist_scale_change(dc: &zbus::Proxy<'_>, vconn: &str, scale_key: &str, known: &mut f64) {
+/// Note a mid-stream scale change (GNOME Settings) for `screen`, made at `mode`, so the next
+/// connect reapplies it. Read failures are skipped.
+async fn persist_scale_change(
+    dc: &zbus::Proxy<'_>,
+    vconn: &str,
+    screen: &crate::Screen,
+    mode: Mode,
+    known: &mut f64,
+) {
     let Ok(state) = get_state(dc).await else {
         return;
     };
@@ -1808,10 +1786,8 @@ async fn persist_scale_change(dc: &zbus::Proxy<'_>, vconn: &str, scale_key: &str
         return;
     };
     if (cur - *known).abs() > 1e-3 {
-        crate::identity::scales()
-            .lock()
-            .unwrap()
-            .set(scale_key, cur);
+        let made = (mode.width, mode.height);
+        screen.note(&crate::screen::Live::new(made, Some(cur)));
         *known = cur;
         tracing::info!(
             scale = cur,
@@ -2475,7 +2451,10 @@ mod tests {
             refresh_mhz: 0,
         };
         let mut vd = MutterDisplay::new().expect("construct the Mutter backend");
-        let out = vd.create(mode).expect("create the Mutter virtual monitor");
+        let screen = crate::Screen::without_client(vd.kind(), mode);
+        let out = vd
+            .create(&screen)
+            .expect("create the Mutter virtual monitor");
         assert!(out.node_id > 0, "a real PipeWire node id");
         assert_eq!(
             out.preferred_mode,

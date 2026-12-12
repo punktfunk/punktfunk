@@ -697,6 +697,8 @@ fn run_screen(base: ScreenBase, mut run: ScreenRun) {
                 plan,
                 wire_seq_base: au_seq,
                 screen: run.index,
+                who: params.client_fp,
+                glass: params.glass(),
             };
             build_pipeline_with_retry(&mut vd, &req, &quit, &run.stop, None, 1..=4, None)
         };

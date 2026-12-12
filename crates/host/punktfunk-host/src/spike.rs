@@ -225,13 +225,14 @@ pub fn run(opts: Options) -> Result<()> {
             let mut vd = crate::vdisplay::open_for(compositor, None, None)
                 .context("open virtual display")?;
             vd.set_hdr(hdr);
+            let mode = punktfunk_core::Mode {
+                width: opts.width,
+                height: opts.height,
+                refresh_hz: opts.fps,
+                refresh_mhz: 0,
+            };
             let vout = vd
-                .create(punktfunk_core::Mode {
-                    width: opts.width,
-                    height: opts.height,
-                    refresh_hz: opts.fps,
-                    refresh_mhz: 0,
-                })
+                .create(&crate::vdisplay::Screen::without_client(vd.kind(), mode))
                 .context("create virtual output")?;
             // `OutputFormat::resolve` hard-codes `pyrowave: false` (GameStream never
             // negotiates it). On Linux that flag is raw-dmabuf passthrough; overwrite

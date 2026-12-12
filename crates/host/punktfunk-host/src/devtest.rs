@@ -656,7 +656,8 @@ pub fn mirror_test(args: &[String]) -> Result<()> {
         refresh_hz: 60,
         refresh_mhz: 0,
     };
-    let vout = vd.create(mode).context("open the mirror display")?;
+    let screen = crate::vdisplay::Screen::without_client(vd.kind(), mode);
+    let vout = vd.create(&screen).context("open the mirror display")?;
     println!(
         "mirror-test: node_id={} preferred={:?} ownership={:?}",
         vout.node_id, vout.preferred_mode, vout.ownership

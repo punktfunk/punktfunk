@@ -12,7 +12,7 @@
 //! Headless tests use `KWIN_WAYLAND_NO_PERMISSION_CHECKS=1`. `createVirtualOutput` needs the
 //! DRM or nested Wayland backend, or VirtualBackend from KWin 6.5.4.
 
-use super::{Mode, VirtualDisplay, VirtualOutput};
+use super::{VirtualDisplay, VirtualOutput};
 use crate::proc::StopFlag;
 use crate::topology_journal::{self as journal, Head, Undo};
 use crate::wl_pump::{pump_until, sync_barrier, Pumped, SyncDone};
@@ -109,8 +109,6 @@ pub struct KwinDisplay {
     /// `wl_output.name` of the last `create` (`Virtual-<name>`): what a joiner streams and
     /// what the registry's arrangement pass moves.
     join_name: Option<String>,
-    /// The size the picture has on the client's glass ([`VirtualDisplay::set_display_mm`]).
-    display_mm: Option<(u16, u16)>,
 }
 
 impl Drop for KwinDisplay {
@@ -188,14 +186,6 @@ impl VirtualDisplay for KwinDisplay {
 
     fn set_topology(&mut self, topology: Option<crate::policy::Topology>) {
         self.topology = topology;
-    }
-
-    fn start_scale(&self, px: (u32, u32), mm: Option<(u16, u16)>) -> f64 {
-        crate::panel_scale::for_panel(px, mm).unwrap_or(1.0)
-    }
-
-    fn set_display_mm(&mut self, mm: Option<(u16, u16)>) {
-        self.display_mm = mm;
     }
 
     fn topology(&self) -> Option<crate::policy::Topology> {
@@ -283,7 +273,8 @@ impl VirtualDisplay for KwinDisplay {
         outputs::place(moves)
     }
 
-    fn create(&mut self, mode: Mode) -> Result<VirtualOutput> {
+    fn create(&mut self, screen: &crate::Screen) -> Result<VirtualOutput> {
+        let mode = screen.mode();
         // One create at a time: a shared identity names every device's screen 0
         // `Virtual-punktfunk`, and resolving by name and size would otherwise hand a concurrent
         // sibling's output to us.
@@ -459,7 +450,7 @@ impl VirtualDisplay for KwinDisplay {
             (dims, exact, mode.refresh_hz, ran.unwrap_or(BIRTH_MHZ))
         };
         // Before the topology: it places outputs by their scaled size.
-        fit_scale(mgmt.as_mut(), &our_prefix, final_dims, self.display_mm);
+        fit_scale(mgmt.as_mut(), &our_prefix, final_dims, screen);
         self.apply_topology(
             mgmt.as_mut(),
             &name,
@@ -481,70 +472,35 @@ impl VirtualDisplay for KwinDisplay {
     }
 }
 
-/// Scale-map key of the scale the host set last on any KWin output.
-const LAST_SCALE_KEY: &str = "kwin";
-
-/// Scale-map key set to 1 once two outputs of ours were seen at once. From then on KWin keeps
-/// a stored setup per output name, so [`LAST_SCALE_KEY`] no longer comes back on a lone one.
-const APART_KEY: &str = "kwin-apart";
-
-/// Start our output at the scale that fits the client's glass, unless the player scaled it.
-/// KWin files a scale under an output's name and brings it back, the host's own included,
-/// so the scale map keeps what the host set: any other scale on the output is the player's.
+/// Put our output at the scale `screen` answers for what KWin shows, and remember it. KWin
+/// files a scale under an output's name and brings it back, the host's own included, so the
+/// scale map keeps what the host set: any other scale on the output is the player's.
 fn fit_scale(
     mut sess: Option<&mut mgmt::Session>,
     ours: &str,
     dims: (u32, u32),
-    display_mm: Option<(u16, u16)>,
+    screen: &crate::Screen,
 ) {
     let Some((.., at)) = mgmt::actual_dims(sess.as_deref_mut(), ours) else {
         return;
     };
-    let others = mgmt::others_of_ours(sess.as_deref_mut(), ours);
-    let key = format!("kwin:{ours}");
-    let (here, last) = {
-        let mut scales = crate::identity::scales().lock().unwrap();
-        if others == Some(true) && scales.get(APART_KEY).is_none() {
-            scales.set(APART_KEY, 1.0);
-        }
-        let apart = scales.get(APART_KEY).is_some();
-        (
-            scales.get(&key),
-            last_for(others, apart, scales.get(LAST_SCALE_KEY)),
-        )
+    let live = crate::screen::Live {
+        output: Some(ours),
+        others: mgmt::others_of_ours(sess.as_deref_mut(), ours),
+        ..crate::screen::Live::new(dims, Some(at))
     };
-    let fits = crate::panel_scale::for_panel(dims, display_mm);
-    let Some(want) = scale_to_set(at, here, last, fits) else {
+    let Some(want) = screen.scale(&live) else {
         return;
     };
     if let Err(why) = mgmt::set_scale(sess, ours, want) {
         tracing::warn!(ours, want, at, %why, "KWin kept the output's scale");
         return;
     }
-    let fitted = fits.is_some();
-    tracing::info!(ours, scale = want, fitted, "KWin: output scale set");
-    let mut scales = crate::identity::scales().lock().unwrap();
-    scales.set(&key, want);
-    scales.set(LAST_SCALE_KEY, want);
-}
-
-/// The scale the host set last on any output, `last`, when KWin can have given it to this
-/// one. KWin files one stored setup for all its virtual outputs until two exist at once, so
-/// that happens only on a lone output (`others` is `Some(false)`) before two were ever seen
-/// together (`apart`).
-fn last_for(others: Option<bool>, apart: bool, last: Option<f64>) -> Option<f64> {
-    last.filter(|_| others == Some(false) && !apart)
-}
-
-/// The scale to put our output at, or `None` to leave it. `at` is the scale KWin gave the
-/// output, `fits` the scale the client's glass wants. `here` is the scale the host set last
-/// on an output of this name (`None`: never, so KWin's own 1). `last` is [`last_for`]. Any
-/// other scale is the player's and stays.
-fn scale_to_set(at: f64, here: Option<f64>, last: Option<f64>, fits: Option<f64>) -> Option<f64> {
-    use crate::panel_scale::same;
-    let want = fits.unwrap_or(1.0);
-    let ours = same(at, here.unwrap_or(1.0)) || last.is_some_and(|l| same(at, l));
-    (ours && !same(at, want)).then_some(want)
+    tracing::info!(ours, scale = want, "KWin: output scale set");
+    screen.note(&crate::screen::Live {
+        shown: Some(want),
+        ..live
+    });
 }
 
 /// The rate KWin gives a virtual output it creates, in millihertz.
@@ -1425,48 +1381,7 @@ fn await_created(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        last_for, mode_satisfies, scale_to_set, to_relight, union_restore, MANAGED_PREFIX,
-    };
-
-    /// `last` counts only on a lone output, before two outputs of ours were ever seen at once.
-    #[test]
-    fn the_last_scale_counts_only_while_kwin_shares_one_setup() {
-        let l = Some(1.25);
-        assert_eq!(last_for(Some(false), false, l), l);
-        assert_eq!(last_for(Some(true), false, l), None);
-        assert_eq!(last_for(None, false, l), None);
-        assert_eq!(last_for(Some(false), true, l), None);
-    }
-
-    #[test]
-    fn the_host_scales_only_an_output_it_or_kwin_scaled_last() {
-        // (KWin's scale, the host's on this name, the host's last, what fits) → what to set.
-        let h = Some(1.5);
-        let cases = [
-            ((1.0, None, None, Some(1.5)), Some(1.5)), // KWin's own 1: fit it
-            ((1.5, h, h, Some(1.5)), None),            // the host's 1.5 came back
-            ((1.5, h, h, Some(2.5)), Some(2.5)),       // another device on that output
-            ((1.5, h, h, None), Some(1.0)),            // a device that states no size
-            ((1.0, None, None, None), None),
-            ((1.25, None, None, Some(1.5)), None), // set before the host scaled anything
-            ((2.0, h, h, Some(1.5)), None),        // changed since the host's 1.5
-            ((1.0, h, h, Some(1.5)), None),        // put back to 100 % by hand
-            // KWin brought another output's scale back on this name.
-            ((1.5, None, h, Some(2.5)), Some(2.5)),
-            ((1.5, Some(2.5), h, Some(2.5)), Some(2.5)),
-            ((2.0, None, h, Some(2.5)), None),
-            // A new name beside a scaled one starts at KWin's own 1.
-            ((1.0, None, h, Some(2.5)), Some(2.5)),
-        ];
-        for ((at, here, last, fits), want) in cases {
-            assert_eq!(
-                scale_to_set(at, here, last, fits),
-                want,
-                "{at} {here:?} {last:?} {fits:?}"
-            );
-        }
-    }
+    use super::{mode_satisfies, to_relight, union_restore, MANAGED_PREFIX};
 
     /// KWin's stored setup can disable physicals between create and the exclusive
     /// apply's enumeration. The pre-create snapshot must reach the restore list;
@@ -1559,7 +1474,8 @@ mod tests {
     #[test]
     #[ignore = "needs a live KWin and PipeWire; run with --ignored"]
     fn live_kwin_fits_the_scale_and_keeps_one_set_by_hand() {
-        use super::{mgmt, KwinDisplay, Mode, VirtualDisplay};
+        use super::{mgmt, KwinDisplay, VirtualDisplay};
+        use crate::Mode;
         let name = format!("Virtual-{}", super::VOUT_NAME);
         let mode = Mode {
             width: 1920,
@@ -1575,32 +1491,41 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(500));
         };
         let mut vd = KwinDisplay::new().unwrap();
+        // The screen a device asks for on glass `picture` millimetres large.
+        let on = |picture| {
+            let glass = crate::Glass {
+                picture,
+                monitor: None,
+            };
+            crate::Screen::resolve(vd.kind(), mode, None, glass)
+        };
+        let (fitting, no_size) = (on(Some((286, 179))), on(None));
 
         // Whatever an earlier run left, the host owns the output at 1.
-        let out = vd.create(mode).expect("create");
+        let out = vd.create(&no_size).expect("create");
         by_hand(1.0);
-        for key in [format!("kwin:{name}").as_str(), super::LAST_SCALE_KEY] {
-            crate::identity::scales().lock().unwrap().set(key, 1.0);
-        }
+        let at_one = crate::screen::Live {
+            output: Some(&name),
+            ..crate::screen::Live::new((mode.width, mode.height), Some(1.0))
+        };
+        no_size.note(&at_one);
         gone(out);
 
-        vd.set_display_mm(Some((286, 179)));
-        let out = vd.create(mode).expect("create");
+        let out = vd.create(&fitting).expect("create");
         assert_eq!(scale(), Some(1.25), "fitted");
         gone(out);
-        let out = vd.create(mode).expect("create");
+        let out = vd.create(&fitting).expect("create");
         assert_eq!(scale(), Some(1.25), "KWin brought the host's scale back");
         by_hand(2.0);
         gone(out);
-        let out = vd.create(mode).expect("create");
+        let out = vd.create(&fitting).expect("create");
         assert_eq!(scale(), Some(2.0), "a scale set by hand stays");
         gone(out);
-        vd.set_display_mm(None);
-        let out = vd.create(mode).expect("create");
+        let out = vd.create(&no_size).expect("create");
         assert_eq!(scale(), Some(2.0), "also for a device that states no size");
         by_hand(1.25);
         gone(out);
-        let _out = vd.create(mode).expect("create");
+        let _out = vd.create(&no_size).expect("create");
         assert_eq!(
             scale(),
             Some(1.0),
@@ -1615,7 +1540,8 @@ mod tests {
     #[test]
     #[ignore = "needs a live KWin and PipeWire; run with --ignored"]
     fn live_kwin_mode_switch_lands_on_the_new_output() {
-        use super::{KwinDisplay, Mode, VirtualDisplay};
+        use super::{KwinDisplay, VirtualDisplay};
+        use crate::Mode;
         let filter = tracing_subscriber::EnvFilter::try_from_default_env()
             .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("pf_vdisplay=info"));
         let _ = tracing_subscriber::fmt()
@@ -1636,10 +1562,12 @@ mod tests {
         };
         let name = format!("Virtual-{}", super::VOUT_NAME);
         let mut vd = KwinDisplay::new().unwrap();
-        let mut live = vd.create(mode(modes[0])).expect("first create");
+        let kind = vd.kind();
+        let screen = |m| crate::Screen::without_client(kind, mode(m));
+        let mut live = vd.create(&screen(modes[0])).expect("first create");
         for i in 1..=8 {
             let want = modes[i % modes.len()];
-            let next = vd.create(mode(want)).expect("mode-switch create");
+            let next = vd.create(&screen(want)).expect("mode-switch create");
             drop(std::mem::replace(&mut live, next));
             // KWin re-applies its stored setup once the predecessor is gone.
             std::thread::sleep(std::time::Duration::from_millis(500));

@@ -397,7 +397,8 @@ impl VirtualDisplay for MangoDisplay {
         output_name.is_some() && crate::identity::may_reuse(identity_slot, self.client_fp)
     }
 
-    fn create(&mut self, mode: Mode) -> Result<VirtualOutput> {
+    fn create(&mut self, screen: &crate::Screen) -> Result<VirtualOutput> {
+        let mode = screen.mode();
         probe()?;
         self.last_slot = crate::identity::resolve_slot(
             self.client_fp,
@@ -625,7 +626,8 @@ mod tests {
         };
         let mut display = MangoDisplay::default();
         display.topology = Some(Topology::Exclusive);
-        let out = display.create(mode).unwrap();
+        let screen = crate::Screen::without_client(display.kind(), mode);
+        let out = display.create(&screen).unwrap();
         let name = out.output_name.clone().unwrap();
         let h = head(&name).unwrap();
         eprintln!("ours: {h:?}");
@@ -710,7 +712,7 @@ mod tests {
         }
         let mut again = MangoDisplay::default();
         again.topology = Some(Topology::Extend);
-        let out = again.create(mode).unwrap();
+        let out = again.create(&screen).unwrap();
         assert_eq!(out.output_name.as_deref(), Some(name.as_str()));
         if let Some(id) = &window {
             std::thread::sleep(Duration::from_millis(300));
@@ -739,8 +741,9 @@ mod tests {
         let (mut a, mut b) = (MangoDisplay::default(), MangoDisplay::default());
         a.topology = Some(Topology::Extend);
         b.topology = Some(Topology::Extend);
-        let one = a.create(mode).unwrap();
-        let two = b.create(mode).unwrap();
+        let screen = crate::Screen::without_client(a.kind(), mode);
+        let one = a.create(&screen).unwrap();
+        let two = b.create(&screen).unwrap();
         let n1 = one.output_name.clone().unwrap();
         let n2 = two.output_name.clone().unwrap();
         assert_ne!(n1, n2);

@@ -22,9 +22,12 @@ impl StreamState {
         use super::pipeline::{display_mode_for, display_rate};
         let cur_target = self.live.capturer.display().map(|d| d.target_id())?;
         let display = display_mode_for(intent.mode(), self.display.vd.kind());
+        let params = &self.display.vd_params;
         let vout = match crate::vdisplay::registry::acquire(
             &mut self.display.vd,
             display,
+            params.client_fp,
+            params.glass(),
             self.facts.life.quit_flag().clone(),
             None,
         ) {

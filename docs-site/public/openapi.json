@@ -13613,7 +13613,7 @@
               "null"
             ],
             "format": "double",
-            "description": "Scale this device's screen is created at, when the desktop has not already\nremembered one for it (`display-management.md` §5.4). Mutter mints a fresh EDID\nserial per session, so its own `monitors.xml` never rematches — without this the\noperator re-sets the scale on every connect."
+            "description": "Scale this device's first screen starts at, on Mutter and niri. A further screen gets\nnone. On Mutter a scale set in the desktop for that screen wins over this one: Mutter\nmints a fresh EDID serial per session, so the host remembers that scale where Mutter's\n`monitors.xml` can't. On niri this one wins over a scale from niri's config. Other\ndesktops do not read it."
           },
           "screen": {
             "oneOf": [

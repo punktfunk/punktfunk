@@ -82,13 +82,14 @@ fn exp_real_capture() {
     let mut vd = pf_vdisplay::open(Compositor::MacOs).expect("virtual display backend");
     vd.set_hdr(true);
     vd.set_topology(Some(topo));
+    let mode = Mode {
+        width: W as u32,
+        height: H as u32,
+        refresh_hz: HZ,
+        refresh_mhz: HZ * 1000,
+    };
     let out = vd
-        .create(Mode {
-            width: W as u32,
-            height: H as u32,
-            refresh_hz: HZ,
-            refresh_mhz: HZ * 1000,
-        })
+        .create(&pf_vdisplay::Screen::without_client(vd.kind(), mode))
         .expect("create the display");
     let id = out.cg_display.expect("a CoreGraphics display");
     std::thread::sleep(Duration::from_millis(1500));
@@ -551,13 +552,14 @@ fn exp_real_live() {
     let mut vd = pf_vdisplay::open(Compositor::MacOs).expect("virtual display backend");
     vd.set_hdr(true);
     vd.set_topology(Some(Topology::Exclusive));
+    let mode = Mode {
+        width: W as u32,
+        height: H as u32,
+        refresh_hz: HZ,
+        refresh_mhz: HZ * 1000,
+    };
     let out = vd
-        .create(Mode {
-            width: W as u32,
-            height: H as u32,
-            refresh_hz: HZ,
-            refresh_mhz: HZ * 1000,
-        })
+        .create(&pf_vdisplay::Screen::without_client(vd.kind(), mode))
         .expect("create the display");
     let id = out.cg_display.expect("a CoreGraphics display");
     std::thread::sleep(Duration::from_millis(1500));

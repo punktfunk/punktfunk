@@ -247,9 +247,10 @@ pub struct SessionParams {
     pub screen_of: Option<([u8; 32], u8)>,
     /// [`VirtualDisplay::set_client_hdr`].
     pub client_hdr: Option<pf_frame::HdrMeta>,
-    /// [`VirtualDisplay::set_display_mm`].
+    /// The size the picture has on the client's glass, in millimetres. The acquire hands it on
+    /// in the [`Screen`](crate::Screen) it builds ([`Self::glass`]).
     pub display_mm: Option<(u16, u16)>,
-    /// [`VirtualDisplay::set_monitor_mm`].
+    /// The size of the whole monitor the picture is on, in millimetres ([`Self::glass`]).
     pub monitor_mm: Option<(u16, u16)>,
     /// [`VirtualDisplay::set_hdr`]: the session's HDR verdict, not its depth.
     pub hdr: bool,
@@ -268,9 +269,10 @@ pub struct SessionParams {
 }
 
 impl SessionParams {
-    /// Hand every field to `vd`'s setter, and record whose further screen this is. Call it
-    /// before `vd`'s next `create`. A join asked of a display that can't be shared still goes
-    /// to the setter: the session gets a display of its own, and the log says so once.
+    /// Hand every field but the glass to `vd`'s setter, and record whose further screen this is.
+    /// Call it before `vd`'s next acquire, which takes the glass. A join asked of a display that
+    /// can't be shared still goes to the setter: the session gets a display of its own, and the
+    /// log says so once.
     pub fn apply(&self, vd: &mut dyn VirtualDisplay) {
         if let (Some(screen), Some((device, index))) = (self.client_fp, self.screen_of) {
             crate::identity::remember_screen_of(screen, device, index);
@@ -286,14 +288,20 @@ impl SessionParams {
         vd.set_topology(self.topology);
         vd.set_join_live(self.join_live);
         vd.set_client_hdr(self.client_hdr);
-        vd.set_display_mm(self.display_mm);
-        vd.set_monitor_mm(self.monitor_mm);
         vd.set_hdr(self.hdr);
         vd.set_hw_cursor(self.hw_cursor);
         vd.set_quit_flag(self.quit.clone());
         vd.set_launch_command(self.launch.clone());
         vd.set_gamescope_route(self.route.clone());
         vd.set_session_isolation(self.isolation.clone());
+    }
+
+    /// The glass the client shows this session's picture on.
+    pub fn glass(&self) -> crate::Glass {
+        crate::Glass {
+            picture: self.display_mm,
+            monitor: self.monitor_mm,
+        }
     }
 }
 
@@ -332,9 +340,9 @@ pub trait VirtualDisplay: Send {
     fn name(&self) -> &'static str {
         self.kind().name()
     }
-    /// Create a virtual output of the given mode. Teardown is RAII: drop the returned
+    /// Create a virtual output for `screen`, at its mode. Teardown is RAII: drop the returned
     /// [`VirtualOutput`]'s `keepalive`.
-    fn create(&mut self, mode: Mode) -> Result<VirtualOutput>;
+    fn create(&mut self, screen: &crate::Screen) -> Result<VirtualOutput>;
     /// Let the registry take a successful create's session-scoped cast. niri then returns
     /// the named output without its cast; direct callers keep the cast on their
     /// [`VirtualOutput`].
@@ -410,18 +418,6 @@ pub trait VirtualDisplay: Send {
     /// EDID. Default no-op: Windows pf-vdisplay mints per-monitor EDIDs from it and Hyprland
     /// writes it into its HDR monitor rule.
     fn set_client_hdr(&mut self, _hdr: Option<pf_frame::HdrMeta>) {}
-    /// The size the picture has on the client's glass, in millimetres. Windows and macOS
-    /// declare that panel at the next [`create`](Self::create) and scale the desktop as they
-    /// would on it. A Linux compositor takes no size, so its backend starts the screen at the
-    /// scale `panel_scale::for_panel` answers. gamescope has no desktop scale: its display
-    /// reports the size, and Steam scales its own interface. `None` keeps the backend's own
-    /// size and scale. Default no-op: mango and Umbriel.
-    fn set_display_mm(&mut self, _mm: Option<(u16, u16)>) {}
-    /// The size of the whole monitor the picture is on, in millimetres: larger than
-    /// [`set_display_mm`](Self::set_display_mm)'s for a window. macOS scales a window as it
-    /// scales that monitor. `None` takes the picture for the whole monitor. Default no-op:
-    /// every other backend scales from the picture's size alone.
-    fn set_monitor_mm(&mut self, _mm: Option<(u16, u16)>) {}
     /// Stream negotiated HDR (10-bit BT.2020/PQ, `bit_depth >= 10` in Welcome). Distinct from
     /// [`set_client_hdr`](Self::set_client_hdr) (panel volume for EDID). Default no-op; gamescope
     /// adds `--hdr-enabled --hdr-debug-force-support` so nested WSI surfaces are HDR and capture
@@ -478,9 +474,9 @@ pub trait VirtualDisplay: Send {
     /// Move each named head to its `(x, y)` in desktop units, in this order. The registry calls
     /// it unless [`placing`](Self::placing) is [`Placing::Compositor`]. A name may be a monitor
     /// of the player's, held where it is; a backend that cannot move one leaves it. Default:
-    /// moves nothing.
+    /// refuses, naming the backend, so a pass no backend ran is not taken for one that did.
     fn place_heads(&mut self, _moves: &[(String, i32, i32)]) -> Result<()> {
-        Ok(())
+        anyhow::bail!("{} places no heads", self.name())
     }
     /// Where each named head sits once a pass is done, moved or not, for a backend that
     /// re-issues its heads' places later. Default: nothing to keep.
@@ -488,12 +484,6 @@ pub trait VirtualDisplay: Send {
     /// No session streams this backend's desktop group any more: its displays linger, are
     /// pinned, or are gone. Default: nothing to end.
     fn group_idle(&mut self) {}
-    /// The scale a display of `px` pixels that is `mm` large on the client starts at here,
-    /// before any scale set by hand: the room a pass keeps for a screen still to build.
-    /// Default: 1, for a backend that fits no scale.
-    fn start_scale(&self, _px: (u32, u32), _mm: Option<(u16, u16)>) -> f64 {
-        1.0
-    }
     /// Topology restore this [`create`](Self::create) prepared, for the one backend that does not
     /// journal it (gamescope's darken hold). Registry lifts it into the group so it runs once,
     /// when the last display in the group tears down. Called after `create`; the backend must not
@@ -539,9 +529,10 @@ pub trait VirtualDisplay: Send {
     fn disable_head(&mut self, name: &str) -> Result<()> {
         anyhow::bail!("{} switches no head off ({name})", self.name())
     }
-    /// Set each named head's scale: a config reload put the default back. Default: nothing.
+    /// Set each named head's scale: a config reload put the default back. Default: refuses,
+    /// naming the backend.
     fn scale_heads(&mut self, _scales: &[(String, f64)]) -> Result<()> {
-        Ok(())
+        anyhow::bail!("{} scales no heads", self.name())
     }
     /// Whether this [`create`](Self::create) is the first display in its group. Mutter exclusive
     /// `ApplyMonitorsConfig` applies only on first; a later sibling extends, because a fresh
@@ -593,15 +584,15 @@ pub trait VirtualDisplay: Send {
     fn can_resize_kept(&self) -> bool {
         false
     }
-    /// Move the kept display on `seat` to `mode`, blocking until the compositor reports it.
-    /// `false` (the default, and any refusal or timeout) leaves the caller its retire-and-spawn.
-    fn resize_kept(&mut self, _seat: Option<&str>, _mode: Mode) -> bool {
+    /// Move the kept display on `seat` to `screen`'s mode, blocking until the compositor
+    /// reports it. `false` (the default, and any refusal or timeout) leaves the caller its
+    /// retire-and-spawn.
+    fn resize_kept(&mut self, _seat: Option<&str>, _screen: &crate::Screen) -> bool {
         false
     }
-    /// The kept display on `seat` goes to this session at the mode it already has. Default
-    /// no-op; gamescope tells it the size of the screen now showing it
-    /// ([`set_display_mm`](Self::set_display_mm)).
-    fn rejoin_kept(&mut self, _seat: Option<&str>) {}
+    /// The kept display on `seat` goes to this session as `screen`, at the mode it already
+    /// has. Default no-op; gamescope tells it the size of `screen`'s picture on the glass.
+    fn rejoin_kept(&mut self, _seat: Option<&str>, _screen: &crate::Screen) {}
 }
 
 /// Whether the session's `topology`, else `client_fp`'s ([`crate::create_topology`]), darkens
@@ -699,5 +690,24 @@ mod tests {
                 assert!(said.is_empty(), "no join asked, nothing said: {said}");
             },
         );
+    }
+
+    /// A backend that leaves head placing and scaling to the trait refuses both by its name,
+    /// so the registry logs a pass that reaches it as not run.
+    #[test]
+    fn a_backend_that_places_no_heads_refuses_by_name() {
+        struct Bare;
+        impl VirtualDisplay for Bare {
+            fn kind(&self) -> DisplayKind {
+                DisplayKind::Own(crate::Compositor::Mango)
+            }
+            fn create(&mut self, _screen: &crate::Screen) -> Result<VirtualOutput> {
+                anyhow::bail!("not made")
+            }
+        }
+        let placed = Bare.place_heads(&[("PF-1".into(), 0, 0)]);
+        assert_eq!(placed.unwrap_err().to_string(), "mango places no heads");
+        let scaled = Bare.scale_heads(&[("PF-1".into(), 1.5)]);
+        assert_eq!(scaled.unwrap_err().to_string(), "mango scales no heads");
     }
 }

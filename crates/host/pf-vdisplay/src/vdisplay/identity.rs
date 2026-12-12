@@ -8,8 +8,8 @@
 //!
 //! Persist path: `<config>/display-identity.json` (migrates
 //! `pf-vdisplay-identity.json`). GNOME cannot rematch a virtual monitor and Windows
-//! rematches only an unchanged EDID, so [`ScaleMap`] stores scale under the same
-//! [`identity_key`].
+//! rematches only an unchanged EDID, so a screen's remembered scale ([`crate::Screen`]) is
+//! keyed by the same [`identity_key`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -347,7 +347,7 @@ impl DisplayIdentityMap {
 /// Write one of this module's files under `config_dir()` (the identity and scale maps): the
 /// parent is `create_private_dir` (0700 on Unix), never `create_dir_all`. A write that fails is
 /// logged, not dropped: the next start re-derives what it should have found.
-fn write_private(path: &std::path::Path, bytes: &[u8], what: &str) {
+pub(crate) fn write_private(path: &std::path::Path, bytes: &[u8], what: &str) {
     if let Some(dir) = path.parent() {
         let _ = pf_paths::create_private_dir(dir);
     }
@@ -538,27 +538,10 @@ fn live_slot_ids() -> BTreeSet<u32> {
     }
 }
 
-const SCALE_FILE: &str = "display-scale.json";
-
-/// Scale-map key: [`identity_key`], or `"shared"` for Shared/anonymous, under the device's
-/// own identity policy. A shared further screen keys by its index, `"shared-s<index>"`: screen 1
-/// of every device alike. Neither collides with an identity key, which is 64 hex chars.
-pub(crate) fn scale_key(
-    fp: Option<[u8; 32]>,
-    mode: (u32, u32),
-    default: crate::policy::Identity,
-) -> String {
-    let key = scale_key_for(identity_policy_for(fp, default), fp, mode);
-    match screen_of(crate::policy::fp_hex(fp)) {
-        Some((_, k)) if k != 0 && key == "shared" => format!("shared-s{k}"),
-        _ => key,
-    }
-}
-
 /// The identity axis for `fp`: its device's own overlay (a further screen's device), else the
 /// host's, else `default`. The slot and the scale key both resolve through here, so they
 /// cannot disagree.
-fn identity_policy_for(
+pub(crate) fn identity_policy_for(
     fp: Option<[u8; 32]>,
     default: crate::policy::Identity,
 ) -> crate::policy::Identity {
@@ -569,110 +552,6 @@ fn identity_policy_for(
                 .identity
         })
         .unwrap_or(default)
-}
-
-/// [`scale_key`] with policy already resolved (no global prefs).
-fn scale_key_for(
-    policy: crate::policy::Identity,
-    fp: Option<[u8; 32]>,
-    mode: (u32, u32),
-) -> String {
-    use crate::policy::Identity;
-    match (policy, fp) {
-        (Identity::Shared, _) | (_, None) => "shared".to_string(),
-        (Identity::PerClient, Some(fp)) => identity_key(fp, mode, false),
-        (Identity::PerClientMode, Some(fp)) => identity_key(fp, mode, true),
-    }
-}
-
-/// The scale-map key of a Windows host: the device and the size of its display. Windows keeps
-/// a scale per display size already, and the host only stops it being forgotten. `None` for
-/// a device with no identity of its own, whose display other devices use too.
-pub(crate) fn sized_scale_key(
-    fp: Option<[u8; 32]>,
-    mode: (u32, u32),
-    default: crate::policy::Identity,
-) -> Option<String> {
-    sized_scale_key_for(identity_policy_for(fp, default), fp, mode)
-}
-
-/// [`sized_scale_key`] with policy already resolved (no global prefs).
-fn sized_scale_key_for(
-    policy: crate::policy::Identity,
-    fp: Option<[u8; 32]>,
-    mode: (u32, u32),
-) -> Option<String> {
-    if policy == crate::policy::Identity::Shared {
-        return None;
-    }
-    Some(identity_key(fp?, mode, true))
-}
-
-/// Client-key → desktop-scale, for the desktops that forget it. GNOME never rematches
-/// `RecordVirtual` EDIDs (fresh serial, no override). Windows files a scale under the exact
-/// EDID, which changes with the mode, the refresh rate and the client's panel. On both the
-/// host stores the scale and its backend reapplies it. KDE keeps the scale once the id is
-/// stable, the host's own included: the `kwin:<output>` and `kwin` keys are the scales the
-/// host set last, on that output and on any, which tell them from one the player set.
-pub(crate) struct ScaleMap {
-    path: PathBuf,
-    map: std::collections::BTreeMap<String, f64>,
-}
-
-impl ScaleMap {
-    fn load() -> Self {
-        Self::load_from(pf_paths::config_dir().join(SCALE_FILE))
-    }
-
-    /// Empty on first run. One unreadable value loses only its entry; a non-finite scale or
-    /// one outside 0.25..=8.0 (a hand-edited file can store anything) is dropped too. A file
-    /// that is not a map, or that the OS refused, keeps nothing and says so.
-    fn load_from(path: PathBuf) -> Self {
-        let raw: std::collections::BTreeMap<String, serde_json::Value> = match std::fs::read(&path)
-        {
-            Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
-                tracing::warn!(path = %path.display(), error = %e,
-                        "display-scale.json is not a map — every remembered scale is forgotten");
-                Default::default()
-            }),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
-            Err(e) => {
-                tracing::warn!(path = %path.display(), error = %e,
-                        "display-scale.json could not be read — remembered scales do not apply");
-                Default::default()
-            }
-        };
-        let map = raw
-            .into_iter()
-            .filter_map(|(k, v)| {
-                let s = v.as_f64()?;
-                (s.is_finite() && (0.25..=8.0).contains(&s)).then_some((k, s))
-            })
-            .collect();
-        Self { path, map }
-    }
-
-    pub(crate) fn get(&self, key: &str) -> Option<f64> {
-        self.map.get(key).copied()
-    }
-
-    pub(crate) fn set(&mut self, key: &str, scale: f64) {
-        if !scale.is_finite() || !(0.25..=8.0).contains(&scale) {
-            return;
-        }
-        self.map.insert(key.to_string(), scale);
-        let Ok(bytes) = serde_json::to_vec_pretty(&self.map) else {
-            return;
-        };
-        write_private(&self.path, &bytes, "the remembered scale");
-    }
-}
-
-/// Process-wide scale map, loaded once. The Mutter and KWin backends and the Windows manager
-/// use it.
-pub(crate) fn scales() -> &'static Mutex<ScaleMap> {
-    static MAP: OnceLock<Mutex<ScaleMap>> = OnceLock::new();
-    MAP.get_or_init(|| Mutex::new(ScaleMap::load()))
 }
 
 #[cfg(target_os = "linux")]
@@ -1127,67 +1006,8 @@ mod tests {
         assert!(identity_key(fp(0xab), (1920, 1080), true).ends_with("@1920x1080"));
     }
 
-    #[test]
-    fn scale_key_follows_the_identity_policy() {
-        use crate::policy::Identity;
-        assert_eq!(
-            scale_key_for(Identity::Shared, Some(fp(1)), (1920, 1080)),
-            "shared"
-        );
-        assert_eq!(
-            scale_key_for(Identity::PerClient, None, (1920, 1080)),
-            "shared"
-        );
-        let pc = scale_key_for(Identity::PerClient, Some(fp(1)), (1920, 1080));
-        assert_eq!(pc, identity_key(fp(1), (1920, 1080), false));
-        let pcm = scale_key_for(Identity::PerClientMode, Some(fp(1)), (1920, 1080));
-        assert!(pcm.ends_with("@1920x1080"));
-    }
-
-    #[test]
-    fn a_sized_scale_key_names_a_device_and_a_size_or_nothing() {
-        use crate::policy::Identity;
-        let size = (3840, 2160);
-        let sized = identity_key(fp(1), size, true);
-        for policy in [Identity::PerClient, Identity::PerClientMode] {
-            assert_eq!(
-                sized_scale_key_for(policy, Some(fp(1)), size),
-                Some(sized.clone())
-            );
-            assert_eq!(sized_scale_key_for(policy, None, size), None);
-        }
-        assert_eq!(
-            sized_scale_key_for(Identity::Shared, Some(fp(1)), size),
-            None
-        );
-    }
-
-    /// A tablet whose overlay says per-client remembers its own scale on a shared-identity
-    /// host: the key follows the same per-device identity the slot does.
-    #[test]
-    fn scale_key_follows_the_devices_own_identity_overlay() {
-        crate::fake::in_child(
-            module_path!(),
-            "scale_key_follows_the_devices_own_identity_overlay",
-            &[],
-            || {
-                let fp = fp(7);
-                let hex = crate::policy::fp_hex(Some(fp)).unwrap();
-                let doc = format!(
-                    r#"{{"identity":"shared","clients":{{"{hex}":{{"identity":"per-client"}}}}}}"#
-                );
-                std::fs::write(pf_paths::config_dir().join("display-settings.json"), doc).unwrap();
-                let key = scale_key(Some(fp), (1920, 1080), crate::policy::Identity::Shared);
-                assert_eq!(
-                    key,
-                    scale_key_for(crate::policy::Identity::PerClient, Some(fp), (1920, 1080))
-                );
-            },
-        );
-    }
-
     /// A further screen follows its device's own identity overlay and counts as a display of
-    /// its device. Under a shared identity it keeps a scale of its own, by its index.
+    /// its device.
     #[test]
     fn a_further_screen_follows_its_device() {
         crate::fake::in_child(
@@ -1212,52 +1032,8 @@ mod tests {
                     crate::policy::fp_hex(Some(fp(4))).as_deref()
                 ));
                 assert!(!belongs_to(None, None));
-                assert_eq!(
-                    scale_key(Some(fp(9)), mode, shared),
-                    identity_key(fp(9), mode, false)
-                );
                 assert_eq!(resolve_slot(Some(fp(5)), mode, shared), None);
-                assert_eq!(scale_key(Some(fp(5)), mode, shared), "shared-s2");
-                assert_eq!(scale_key(Some(fp(4)), mode, shared), "shared");
             },
         );
-    }
-
-    #[test]
-    fn one_bad_scale_entry_costs_only_itself() {
-        // A hand-edited or half-written value loses its own entry, not every client's scale.
-        let dir = std::env::temp_dir().join(format!("pf-scale-bad-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join("scale.json");
-        std::fs::write(&path, br#"{"a": 1.5, "b": "1.5", "c": 100.0}"#).unwrap();
-        let m = ScaleMap::load_from(path);
-        assert_eq!(m.get("a"), Some(1.5));
-        assert_eq!(m.get("b"), None);
-        assert_eq!(m.get("c"), None);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn scale_map_roundtrips_and_rejects_junk() {
-        // Its own dir: `set` hardens the parent, which must not be the shared temp root.
-        let dir = std::env::temp_dir().join(format!("pf-scale-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let path = dir.join("scale.json");
-        let mut m = ScaleMap {
-            path: path.clone(),
-            map: Default::default(),
-        };
-        assert_eq!(m.get("k"), None);
-        m.set("k", 1.5);
-        m.set("bad-nan", f64::NAN);
-        m.set("bad-range", 100.0);
-        assert_eq!(m.get("k"), Some(1.5));
-        assert_eq!(m.get("bad-nan"), None);
-        assert_eq!(m.get("bad-range"), None);
-        let bytes = std::fs::read(&path).unwrap();
-        let reread: std::collections::BTreeMap<String, f64> =
-            serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(reread.get("k"), Some(&1.5));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

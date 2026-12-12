@@ -15,7 +15,7 @@ pub(crate) mod desktop;
 mod events;
 pub(crate) mod ipc;
 
-use super::{Mode, SessionCast, VirtualDisplay, VirtualOutput};
+use super::{SessionCast, VirtualDisplay, VirtualOutput};
 use crate::output_name::{head_name, is_managed_output};
 use crate::topology_journal::{self as journal, Undo};
 use anyhow::{bail, Context, Result};
@@ -258,8 +258,6 @@ pub struct NiriDisplay {
     /// The output the last `create` or recast used: the next `create` carries its workspace
     /// over.
     prev_output: Option<String>,
-    /// The size the picture has on the client's glass ([`VirtualDisplay::set_display_mm`]).
-    display_mm: Option<(u16, u16)>,
 }
 
 impl Drop for NiriDisplay {
@@ -280,17 +278,15 @@ impl NiriDisplay {
             join_live: false,
             pending_undo: Vec::new(),
             prev_output: None,
-            display_mm: None,
         })
     }
 }
 
-/// Whether niri brought `name` up at scale 1. Any other scale is a rule in niri's config.
-fn unscaled(name: &str) -> bool {
+/// The scale niri shows `name` at. `None` when niri lists no such output, or lists it off.
+fn shown_scale(name: &str) -> Option<f64> {
     let outputs = ipc::outputs().unwrap_or_default();
     let ours = outputs.into_iter().find(|o| o.name == name);
-    ours.and_then(|o| o.logical)
-        .is_some_and(|l| crate::panel_scale::same(l.scale, 1.0))
+    ours.and_then(|o| o.logical).map(|l| l.scale)
 }
 
 impl VirtualDisplay for NiriDisplay {
@@ -336,14 +332,6 @@ impl VirtualDisplay for NiriDisplay {
 
     fn set_topology(&mut self, topology: Option<crate::policy::Topology>) {
         self.topology = topology;
-    }
-
-    fn start_scale(&self, px: (u32, u32), mm: Option<(u16, u16)>) -> f64 {
-        crate::panel_scale::for_panel(px, mm).unwrap_or(1.0)
-    }
-
-    fn set_display_mm(&mut self, mm: Option<(u16, u16)>) {
-        self.display_mm = mm;
     }
 
     fn topology(&self) -> Option<crate::policy::Topology> {
@@ -408,7 +396,8 @@ impl VirtualDisplay for NiriDisplay {
         Ok(())
     }
 
-    fn create(&mut self, mode: Mode) -> Result<VirtualOutput> {
+    fn create(&mut self, screen: &crate::Screen) -> Result<VirtualOutput> {
+        let mode = screen.mode();
         probe()?;
         reclaim_leftovers_once();
         self.last_slot = crate::identity::resolve_slot(
@@ -469,15 +458,8 @@ impl VirtualDisplay for NiriDisplay {
                 "niri: the virtual output came up at another size — streaming what it has"
             );
         }
-        // The operator's scale for this device, else the one that fits the client's glass.
-        let picked = crate::policy::prefs()
-            .get()
-            .scale_for(crate::policy::fp_hex(self.client_fp).as_deref());
-        let fits = || {
-            crate::panel_scale::for_panel((width, height), self.display_mm)
-                .filter(|_| unscaled(&name))
-        };
-        if let Some(scale) = picked.or_else(fits) {
+        let live = crate::screen::Live::new((width, height), shown_scale(&name));
+        if let Some(scale) = screen.scale(&live) {
             desktop::apply_scale(&name, scale);
         }
         focus_output(&name);

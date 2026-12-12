@@ -58,6 +58,11 @@ pub(super) struct BuildRequest {
     pub(super) wire_seq_base: u32,
     /// The session's screen this build shows, `0` the first ([`super::screens`]).
     pub(super) screen: u8,
+    /// Whose screen the display is acquired for: the session's
+    /// [`client_fp`](crate::vdisplay::SessionParams::client_fp).
+    pub(super) who: Option<[u8; 32]>,
+    /// The glass the client shows this screen on ([`crate::vdisplay::SessionParams::glass`]).
+    pub(super) glass: crate::vdisplay::Glass,
 }
 
 /// The session a Welcome-time [`prepare_display`] builds for, as the handshake settled it.
@@ -154,7 +159,7 @@ pub(in crate::native) fn prepare_display(
         !compositor.pointer().carries_metadata(),
     );
     let mut vd = crate::vdisplay::open_for(compositor, client_identity, terms.wanted.clone())?;
-    crate::vdisplay::SessionParams {
+    let params = crate::vdisplay::SessionParams {
         screen: terms.wanted.clone(),
         topology: terms.topology,
         client_fp: client_identity,
@@ -170,8 +175,8 @@ pub(in crate::native) fn prepare_display(
         launch: None,
         route: None,
         isolation: None,
-    }
-    .apply(&mut *vd);
+    };
+    params.apply(&mut *vd);
     let mode = terms.intent.mode();
     let _idd_setup_guard = crate::windows::idd::setup_guard(
         plan.capture,
@@ -189,6 +194,8 @@ pub(in crate::native) fn prepare_display(
         plan,
         wire_seq_base: 0,
         screen: 0,
+        who: params.client_fp,
+        glass: params.glass(),
         terms,
     };
     let pipeline = build_pipeline_with_retry(&mut vd, &req, quit, stop, None, 1..=8, Some(trace))?;
@@ -272,8 +279,15 @@ pub(super) fn build_pipeline_with_retry(
         crate::session_plan::CaptureBackend::IddPush
     ) {
         Some(
-            vd.create(display_mode_for(req.intent.mode(), vd.kind()))
-                .context("acquire virtual output for the session (retry-hold lease)")?,
+            crate::vdisplay::registry::acquire(
+                vd,
+                display_mode_for(req.intent.mode(), vd.kind()),
+                req.who,
+                req.glass,
+                quit.clone(),
+                None,
+            )
+            .context("acquire virtual output for the session (retry-hold lease)")?,
         )
     } else {
         None
@@ -646,8 +660,15 @@ pub(super) fn build_pipeline(
     let display_mode = display_mode_for(req.intent.mode(), vd.kind());
     #[cfg(target_os = "linux")]
     crate::capture::prewarm_fused_convert(&req.terms.encoder);
-    let vout = crate::vdisplay::registry::acquire(vd, display_mode, quit.clone(), supersedes)
-        .context("create virtual output")?;
+    let vout = crate::vdisplay::registry::acquire(
+        vd,
+        display_mode,
+        req.who,
+        req.glass,
+        quit.clone(),
+        supersedes,
+    )
+    .context("create virtual output")?;
     if let Some(t) = trace {
         t.mark("display_acquired");
     }
@@ -675,6 +696,18 @@ pub(super) fn reattach_pipeline(
     )
 }
 
+/// The producer a `kind` display is captured as. A mirrored KWin head is still KWin's stream:
+/// its id 0 hides the pointer. A mirrored gamescope head is captured as Other.
+#[cfg(target_os = "linux")]
+fn producer_of(kind: pf_vdisplay::DisplayKind) -> pf_capture::Producer {
+    match pf_capture::Producer::of(kind.compositor()) {
+        pf_capture::Producer::Gamescope if matches!(kind, pf_vdisplay::DisplayKind::Mirror(_)) => {
+            pf_capture::Producer::Other
+        }
+        producer => producer,
+    }
+}
+
 /// Capture + encoder on an acquired output. Consumes `vout`: the capturer owns its keepalive.
 fn attach_pipeline(
     vd: &mut Box<dyn crate::vdisplay::VirtualDisplay>,
@@ -694,6 +727,8 @@ fn attach_pipeline(
         plan,
         wire_seq_base,
         screen,
+        who: _,
+        glass: _,
     } = *req;
     let (encoder, pyrowave_max_kbps, client_hdr) =
         (&terms.encoder, terms.pyrowave_max_kbps, terms.client_hdr());
@@ -721,17 +756,8 @@ fn attach_pipeline(
             "session rate with a fraction"
         );
     }
-    // A mirrored KWin head is still KWin's stream: its id 0 hides the pointer. A mirrored
-    // gamescope head is captured as Other.
     #[cfg(target_os = "linux")]
-    let producer = match pf_capture::Producer::of(vd.kind().compositor()) {
-        pf_capture::Producer::Gamescope
-            if matches!(vd.kind(), pf_vdisplay::DisplayKind::Mirror(_)) =>
-        {
-            pf_capture::Producer::Other
-        }
-        producer => producer,
-    };
+    let producer = producer_of(vd.kind());
     #[cfg(not(target_os = "linux"))]
     let _ = vd;
     let mut capturer = crate::capture::capture_virtual_output(
