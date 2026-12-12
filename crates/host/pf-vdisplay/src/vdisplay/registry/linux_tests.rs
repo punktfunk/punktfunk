@@ -1442,6 +1442,9 @@ fn serve_screen(fake: &FakeDisplay, k: u8, shared: bool) {
     });
 }
 
+/// The line a compositor that does not place logs for a layout it can't apply.
+const NOT_APPLIED: &str = "display layout not applied";
+
 /// A compositor whose row does not place keeps its own layout. Its display opens as it would
 /// without the console's pin, and the log says once that the pin did not apply.
 #[test]
@@ -1456,11 +1459,7 @@ fn a_saved_layout_a_compositor_will_not_place_is_said_once() {
         let fake = FakeDisplay::new("mango");
         fake.script(|s| s.identity_slot = Some(1));
         let (first, said) = crate::fake::logged(|| acquire(&fake, MODE, false));
-        assert_eq!(
-            said.matches("display layout not applied").count(),
-            1,
-            "{said}"
-        );
+        assert_eq!(said.matches(NOT_APPLIED).count(), 1, "{said}");
         assert!(said.contains("INFO"), "{said}");
         assert!(said.contains(r#"backend="mango""#), "{said}");
         assert!(said.contains(r#"asked="a saved layout""#), "{said}");
@@ -1471,6 +1470,11 @@ fn a_saved_layout_a_compositor_will_not_place_is_said_once() {
         fake.script(|s| s.identity_slot = Some(2));
         let (_second, said) = crate::fake::logged(|| acquire(&fake, MODE, false));
         assert!(said.is_empty(), "once per backend: {said}");
+        assert_eq!(
+            modes(),
+            [MODE, MODE],
+            "the second display was made, not reused"
+        );
         drop(first);
     });
 }
@@ -1485,15 +1489,14 @@ fn a_client_arrangement_a_compositor_will_not_place_is_said_once() {
         let fake = FakeDisplay::new("mango");
         serve_screen(&fake, 0, true);
         let (_first, said) = crate::fake::logged(|| acquire(&fake, MODE, false));
-        assert!(said.is_empty(), "one display, nothing to arrange: {said}");
+        assert!(
+            !said.contains(NOT_APPLIED),
+            "one display, nothing to arrange: {said}"
+        );
 
         serve_screen(&fake, 1, true);
         let (_second, said) = crate::fake::logged(|| acquire(&fake, MODE, false));
-        assert_eq!(
-            said.matches("display layout not applied").count(),
-            1,
-            "{said}"
-        );
+        assert_eq!(said.matches(NOT_APPLIED).count(), 1, "{said}");
         assert!(
             said.contains(r#"asked="a client's screen arrangement""#),
             "{said}"
@@ -1505,7 +1508,62 @@ fn a_client_arrangement_a_compositor_will_not_place_is_said_once() {
         assert_eq!(modes(), [MODE, MODE]);
 
         let (_third, said) = crate::fake::logged(|| acquire(&fake, MODE, false));
-        assert!(said.is_empty(), "once per backend: {said}");
+        assert!(!said.contains(NOT_APPLIED), "once per backend: {said}");
+    });
+}
+
+/// An `exclusive` create on a compositor that lights its darkened heads again on a config
+/// reload, with nothing watching for one, is said once per backend. A compositor the host
+/// watches, or any other topology, says nothing, and no display differs.
+#[test]
+fn a_reload_that_relights_a_darkened_desk_is_said_once() {
+    let name = "a_reload_that_relights_a_darkened_desk_is_said_once";
+    in_child(name, &[], || {
+        let serving = |backend: &'static str, topology| {
+            let fake = FakeDisplay::new(backend);
+            fake.script(|s| s.topology = Some(topology));
+            fake
+        };
+        use crate::policy::Topology::{Exclusive, Extend};
+        let extend = serving("mango", Extend);
+        let (_lit, said) = crate::fake::logged(|| acquire(&extend, MODE, false));
+        assert!(said.is_empty(), "extend darkens nothing: {said}");
+
+        let mango = serving("mango", Exclusive);
+        mango.script(|s| s.identity_slot = Some(1));
+        let (_first, said) = crate::fake::logged(|| acquire(&mango, QHD, false));
+        assert_eq!(
+            said.matches("not kept across a config reload").count(),
+            1,
+            "{said}"
+        );
+        assert!(said.contains("INFO"), "{said}");
+        assert!(said.contains(r#"backend="mango""#), "{said}");
+        assert!(said.contains("nothing watches for one"), "{said}");
+        assert_eq!(mango.take_calls(), created(false, QHD));
+
+        mango.script(|s| s.identity_slot = Some(2));
+        let (_second, said) = crate::fake::logged(|| acquire(&mango, UHD, false));
+        assert!(!said.contains(NOT_APPLIED), "once per backend: {said}");
+        assert_eq!(modes(), [MODE, QHD, UHD]);
+
+        let umbriel = serving("umbriel", Exclusive);
+        let (_third, said) = crate::fake::logged(|| acquire(&umbriel, MODE, false));
+        assert_eq!(
+            said.matches("not kept across a config reload").count(),
+            1,
+            "{said}"
+        );
+        assert!(said.contains(r#"backend="umbriel""#), "{said}");
+
+        for backend in ["hyprland", "kwin"] {
+            let watched = serving(backend, Exclusive);
+            let (_held, said) = crate::fake::logged(|| acquire(&watched, MODE, false));
+            assert!(
+                said.is_empty(),
+                "{backend} is watched or has no reload: {said}"
+            );
+        }
     });
 }
 

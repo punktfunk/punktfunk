@@ -74,6 +74,8 @@ struct Facts {
     /// give the joiner a second capture ([`VirtualDisplay::join_cast`]); Windows and macOS share
     /// the display inside their own `create`.
     shares: bool,
+    /// What a config reload does to the heads its `exclusive` sessions switched off.
+    reload: Reload,
 }
 
 enum Os {
@@ -167,6 +169,24 @@ impl Hdr {
     /// The source names the HDR state of what it shows, so the stream follows the content.
     pub fn follows_content(self) -> bool {
         matches!(self, Hdr::OwnBuild)
+    }
+}
+
+/// What a config reload of the compositor does to the heads an `exclusive` session switched off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reload {
+    /// It lights them again, and the host switches them off again.
+    Reapplied,
+    /// It lights them again, and nothing watches for the reload.
+    Relights,
+    /// Nothing for the host to do: a reload does not light them, or no head is switched off.
+    Nothing,
+}
+
+impl Reload {
+    /// A reload lights the heads again and the host does not switch them off again.
+    pub fn relights_unwatched(self) -> bool {
+        matches!(self, Reload::Relights)
     }
 }
 
@@ -272,6 +292,7 @@ impl Compositor {
                 // KWin brings an output back where it last had it among the same outputs.
                 placing: Placing::RegistryRestored,
                 shares: true,
+                reload: Reload::Nothing,
             },
             Compositor::Gamescope => &Facts {
                 pref: CompositorPref::Gamescope,
@@ -304,6 +325,7 @@ impl Compositor {
                 // One output: nothing to place.
                 placing: Placing::Compositor,
                 shares: true,
+                reload: Reload::Nothing,
             },
             Compositor::Mutter => &Facts {
                 pref: CompositorPref::Mutter,
@@ -332,6 +354,7 @@ impl Compositor {
                 device_scale: true,
                 placing: Placing::Registry,
                 shares: true,
+                reload: Reload::Nothing,
             },
             Compositor::Wlroots => &Facts {
                 pref: CompositorPref::Wlroots,
@@ -358,6 +381,8 @@ impl Compositor {
                 device_scale: false,
                 placing: Placing::Registry,
                 shares: true,
+                // The host watches for the reload and switches them off again.
+                reload: Reload::Reapplied,
             },
             Compositor::Hyprland => &Facts {
                 pref: CompositorPref::Hyprland,
@@ -388,6 +413,7 @@ impl Compositor {
                 device_scale: false,
                 placing: Placing::Registry,
                 shares: true,
+                reload: Reload::Reapplied,
             },
             Compositor::Niri => &Facts {
                 pref: CompositorPref::Niri,
@@ -414,6 +440,7 @@ impl Compositor {
                 device_scale: true,
                 placing: Placing::Registry,
                 shares: true,
+                reload: Reload::Reapplied,
             },
             Compositor::Umbriel => &Facts {
                 pref: CompositorPref::Umbriel,
@@ -441,6 +468,8 @@ impl Compositor {
                 placing: Placing::Registry,
                 // Captured directly: there is no node to give a second session.
                 shares: false,
+                // A reload lights them again, and the host does not watch for one.
+                reload: Reload::Relights,
             },
             Compositor::Mango => &Facts {
                 pref: CompositorPref::Mango,
@@ -469,6 +498,7 @@ impl Compositor {
                 placing: Placing::Compositor,
                 // Captured directly: there is no node to give a second session.
                 shares: false,
+                reload: Reload::Relights,
             },
             Compositor::Windows => &Facts {
                 pref: CompositorPref::Windows,
@@ -501,6 +531,7 @@ impl Compositor {
                 placing: Placing::Compositor,
                 // A joiner takes a hold on the display inside `create`.
                 shares: true,
+                reload: Reload::Nothing,
             },
             #[cfg(target_os = "macos")]
             Compositor::MacOs => &Facts {
@@ -530,6 +561,7 @@ impl Compositor {
                 placing: Placing::Compositor,
                 // `create` hands the joiner the first live display.
                 shares: true,
+                reload: Reload::Nothing,
             },
         }
     }
@@ -640,6 +672,11 @@ impl Compositor {
         self.facts().shares
     }
 
+    /// What a config reload does to the heads its `exclusive` sessions switched off.
+    pub fn reload(self) -> Reload {
+        self.facts().reload
+    }
+
     /// Process names a live session of it runs under.
     pub(crate) fn comm(self) -> &'static [&'static str] {
         self.facts().comm
@@ -717,6 +754,15 @@ impl DisplayKind {
         match self {
             DisplayKind::Own(c) => c.shares(),
             DisplayKind::Mirror(_) => false,
+        }
+    }
+
+    /// What a config reload does to the heads this display's `exclusive` session switched off.
+    /// A mirror switches none off.
+    pub fn reload(self) -> Reload {
+        match self {
+            DisplayKind::Own(c) => c.reload(),
+            DisplayKind::Mirror(_) => Reload::Nothing,
         }
     }
 
@@ -1640,6 +1686,34 @@ mod tests {
             mirror.set_join_live(true);
             assert!(!mirror.join_live(), "mirror of {c:?} through its backend");
         }
+    }
+
+    /// What a config reload does to the heads each compositor's `exclusive` session switched
+    /// off. Only Hyprland, niri and wlroots watch for one; Umbriel and mango do not.
+    #[test]
+    fn each_compositor_says_what_a_reload_does_to_its_darkened_heads() {
+        use Compositor::*;
+        use Reload::*;
+        let table = [
+            (Kwin, Nothing),
+            (Gamescope, Nothing),
+            (Mutter, Nothing),
+            (Wlroots, Reapplied),
+            (Hyprland, Reapplied),
+            (Niri, Reapplied),
+            (Umbriel, Relights),
+            (Mango, Relights),
+        ];
+        assert_eq!(table.map(|(c, _)| c).to_vec(), Compositor::all());
+        for (c, want) in table.into_iter().chain([(Windows, Nothing)]) {
+            assert_eq!(c.reload(), want, "{c:?}");
+            assert_eq!(DisplayKind::Own(c).reload(), want, "{c:?}");
+            assert_eq!(DisplayKind::Mirror(c).reload(), Nothing, "mirror of {c:?}");
+        }
+        assert_eq!(
+            table.iter().filter(|(_, r)| r.relights_unwatched()).count(),
+            2
+        );
     }
 
     /// The last-resort desktop sniff, as `detect` calls it: on the uppercased desktop name.
