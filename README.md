@@ -81,7 +81,7 @@ uninstalling are [/docs/updating](https://docs.punktfunk.unom.io/docs/updating) 
 | iPhone, iPad, Apple TV | The **Apple app** on the [App Store](https://apps.apple.com/app/id6779991756) |
 | Linux desktop / laptop | **`punktfunk-client`** — Flatpak (any distro), or apt / rpm / pacman |
 | Steam Deck | The **Decky plugin** in Gaming Mode; the Flatpak in Desktop Mode |
-| Android phone or TV | The **Android app** on Google Play |
+| Android phone or TV | The **Android app** on Google Play, or the Amazon Appstore on Fire TV |
 | Windows | Native **`punktfunk-client`** — signed installer (portable zip and MSIX too) |
 | LG webOS TV | **`client-webos`**, in its own repo |
 | Scripts and launchers | **`punktfunk`**, the headless CLI in the Linux client packages |
