@@ -316,7 +316,8 @@ impl VirtualDisplay for OwnScreen {
 
 impl OwnScreen {
     /// A new display at `mode` for a picture `picture` large on the client's glass, drawing
-    /// `backing` pixels to a point.
+    /// `backing` pixels to a point. A display made for a client then has the live displays
+    /// arranged around it ([`arrange_live`]).
     fn make(
         &mut self,
         mode: Mode,
@@ -378,8 +379,8 @@ impl OwnScreen {
             refresh_hz: mode.refresh_hz,
         });
         self.live = Arc::downgrade(&screen);
-        if let Some(device) = crate::identity::device_of(self.client.map(hex::encode)) {
-            place_further(&device);
+        if self.client.is_some() {
+            arrange_live(Some(screen.entry));
         }
         Ok(output(screen, id, mode.millihz()))
     }
@@ -737,72 +738,77 @@ impl Restore {
     }
 }
 
-/// Move each live further screen of `device` (hex) beside that device's first screen as the
-/// client's monitors sit ([`crate::client_screens::place_screens`]), clear of every other
-/// display. Nothing moves without the first screen or the client's screen list.
-pub fn place_further(device: &str) {
-    use crate::client_screens::{place_screens, Spot};
-    let Some(asks) = crate::client_screens::noted(device) else {
-        return;
-    };
-    // (display, the client's number for its screen) for each live display of `device`.
-    let ours: Vec<(u32, u8)> = (live().into_iter())
+/// Arrange the live virtual displays again: device `_device`'s client moved one of its screens.
+pub fn place_further(_device: &str) {
+    arrange_live(None);
+}
+
+/// Arrange every live virtual display through the shared pass ([`crate::registry::pass`]):
+/// after a create, which made the display of live entry `made`, and after a client moved a
+/// screen. A device's first screen is handed as placed, never as new: macOS picks its place,
+/// and the pass places the further screens around it. No display carries a console pin.
+pub(crate) fn arrange_live(made: Option<u64>) {
+    use crate::registry::pass;
+    // Lock order: the pass's own lock, then `LIVE`, which `live()` lets go at once. No display
+    // configuration is open while either is taken.
+    let one = pass::Arranging::take();
+    let seen: Vec<pass::Seen> = (live().into_iter())
         .filter(|l| l.screen.strong_count() > 0)
-        .filter_map(|l| {
-            let (owner, index) = crate::identity::screen_of(l.client.map(hex::encode))?;
-            (owner == device).then_some((l.id, index))
+        .map(|l| {
+            let screen = crate::identity::screen_of(l.client.map(hex::encode));
+            let further = screen.as_ref().is_some_and(|&(_, index)| index != 0);
+            pass::Seen {
+                name: Some(l.id.to_string()),
+                pin: None,
+                active: true,
+                screen,
+                place: None,
+                made: further && made == Some(l.entry),
+            }
         })
         .collect();
-    let shown = |index: u8| ours.iter().find(|o| o.1 == index).map(|o| o.0);
-    let Some(first) = shown(0) else {
-        return;
+    let group = pass::Group {
+        name: "macos",
+        seen: &seen,
+        left: None,
+        left_place: None,
+        was: None,
+        placing: Compositor::MacOs.placing(),
+        fresh: false,
+        restore: false,
+        // A display of ours outside the live set, being made or let go, stays in the way.
+        ours_off_desk: &|| false,
     };
-    let rect = |id: u32| {
-        let b = CGDisplayBounds(id);
-        let (x, y) = (b.origin.x as i32, b.origin.y as i32);
-        crate::layout::Rect {
-            x,
-            y,
-            w: b.size.width as i32,
-            h: b.size.height as i32,
-        }
-    };
-    let spots: Vec<Spot> = (asks.iter())
-        .map(|a| match shown(a.index) {
-            Some(id) if id == first => Spot::At(rect(id)),
-            Some(id) => Spot::Size(rect(id).w, rect(id).h),
-            None => Spot::Unbuilt,
-        })
-        .collect();
-    let mine = |id: &u32| ours.iter().any(|o| o.0 == *id);
-    let others: Vec<_> = (active().unwrap_or_default().into_iter())
-        .filter(|id| !mine(id))
-        .map(rect)
-        .collect();
-    let placed = place_screens(&asks, &spots, &others);
-    let moves: Vec<(u32, i32, i32)> = (asks.iter().zip(&placed))
-        .filter_map(|(a, p)| {
-            let id = shown(a.index).filter(|&id| id != first)?;
-            let p = p.as_ref()?;
-            Some((id, p.x, p.y)).filter(|_| (p.x, p.y) != (rect(id).x, rect(id).y))
-        })
-        .collect();
-    if moves.is_empty() {
-        return;
+    pass::pass(&one, &mut MacDesk, &group);
+}
+
+/// The Mac's desktop as the arrangement pass asks it: every online head, and one display
+/// configuration that carries every move.
+struct MacDesk;
+
+impl crate::registry::pass::Desk for MacDesk {
+    fn heads(&mut self) -> Result<Vec<PhysicalMonitor>> {
+        list_monitors()
     }
-    let result = configure(|cfg| {
-        for &(id, x, y) in &moves {
-            // SAFETY: `cfg` is the open configuration `configure` passes in.
-            check(unsafe { CGConfigureDisplayOrigin(cfg, id, x, y) })?;
-        }
-        Ok(())
-    });
-    match result {
-        Ok(()) => tracing::info!(
-            ?moves,
-            "further screens placed as the client's monitors sit"
-        ),
-        Err(e) => tracing::warn!(error = %format!("{e:#}"), "further screens not placed"),
+
+    fn place_heads(&mut self, moves: &[(String, i32, i32)]) -> Result<()> {
+        let moves: Vec<(u32, i32, i32)> = (moves.iter())
+            .filter_map(|(head, x, y)| Some((head.parse().ok()?, *x, *y)))
+            .collect();
+        configure(|cfg| {
+            for &(id, x, y) in &moves {
+                // SAFETY: `cfg` is the open configuration `configure` passes in.
+                check(unsafe { CGConfigureDisplayOrigin(cfg, id, x, y) })?;
+            }
+            Ok(())
+        })
+    }
+
+    fn note_places(&mut self, _places: &[(String, i32, i32)]) {}
+
+    fn unbuilt(&self, a: &crate::client_screens::ScreenAsk) -> (i32, i32) {
+        let mac = Compositor::MacOs;
+        crate::registry::pass::unbuilt(mac.placing(), crate::DisplayKind::Own(mac), a)
     }
 }
 

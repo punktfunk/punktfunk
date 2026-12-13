@@ -351,7 +351,6 @@ pub(crate) fn budget_display_count(req: Option<[u8; 32]>) -> u32 {
 }
 
 // The arrangement pass every system's holder of displays feeds.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
 #[path = "registry/pass.rs"]
 pub(crate) mod pass;
 

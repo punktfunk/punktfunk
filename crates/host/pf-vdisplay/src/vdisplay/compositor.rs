@@ -615,9 +615,10 @@ impl Compositor {
                 primary: true,
                 launch_workspace: false,
                 scale: Order::Backing,
-                // macOS picks the place. The origin is the main display's place.
+                // macOS picks a device's first screen's place, and the pass places the further
+                // screens around it. Points, not pixels. The origin is the main display's place.
                 placing: Placing {
-                    places: false,
+                    places: true,
                     holds_others: false,
                     brings_back: false,
                     in_pixels: false,
@@ -1734,7 +1735,7 @@ mod tests {
             );
         }
         #[cfg(target_os = "macos")]
-        assert_eq!(MacOs.placing(), p(false, false, false, false, true));
+        assert_eq!(MacOs.placing(), p(true, false, false, false, true));
         #[cfg(target_os = "linux")]
         for (c, want) in table {
             let own = crate::backend(c).unwrap();

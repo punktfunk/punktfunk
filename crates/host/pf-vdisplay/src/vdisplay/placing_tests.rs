@@ -1,10 +1,10 @@
 //! What the shared plan answers on one desk when Windows or macOS hands it its displays, beside
-//! what macOS's own arranger answers today. A row is a desk and its answers, one per display in
-//! the desk's order: `None` leaves the display where it is, else the place it moves to.
+//! what macOS answered before it ran the plan. macOS runs the plan at a create and after a
+//! client moves a screen, nowhere else. A row is a desk and its answers, one per display in the
+//! desk's order: `None` leaves the display where it is, else the place it moves to.
 //!
-//! macOS's answer of today comes from a copy of its `place_further` (`macos.rs`), which a test
-//! can't call on every system. A row's verdict says what a Windows user saw change when Windows
-//! moved onto the plan.
+//! macOS's answer before the plan comes from a copy of the arranger it ran. A row's verdict says
+//! what a Windows user saw change when Windows moved onto the plan.
 
 use super::*;
 use crate::layout::pin;
@@ -67,7 +67,7 @@ struct Row {
     desk: Desk,
     /// The plan with Windows' members.
     windows: Answer,
-    /// macOS today, then the plan with macOS's members.
+    /// macOS before the plan, then the plan macOS runs.
     mac: [Answer; 2],
     /// What a Windows user saw change when Windows moved onto the plan; `None` for no change.
     verdict: Option<&'static str>,
@@ -202,6 +202,8 @@ static ROWS: &[Row] = &[
         [&[None], &[None]],
         None,
     ),
+    // On a Mac this desk needs its main display, which sits at the origin (Apple,
+    // `CGMainDisplayID`), unlit: asleep or mirroring another (`macos::list_monitors`).
     row(
         "one display alone, away from the origin",
         Desk {
@@ -228,6 +230,8 @@ static ROWS: &[Row] = &[
         [&[None], &[None]],
         None,
     ),
+    // Not on a Mac: a display's origin is placed without overlapping or leaving a gap between
+    // displays (Apple, `CGConfigureDisplayOrigin`).
     row(
         "one display on top of the player's monitor",
         Desk {
@@ -517,7 +521,7 @@ static ROWS: &[Row] = &[
             pins: &[],
         },
         &[None, Some((2560, 0))],
-        [&[None, None], &[None, Some((2560, 0))]],
+        [&[None, None], &[None, None]],
         None,
     ),
     row(
@@ -739,6 +743,8 @@ static ROWS: &[Row] = &[
         ],
         None,
     ),
+    // Not on a Mac: a display's origin is placed without leaving a gap between displays (Apple,
+    // `CGConfigureDisplayOrigin`), and macOS hands the pass no pin.
     row(
         "the console pins a first screen at the edge of the desktop",
         Desk {
@@ -783,7 +789,8 @@ fn moved(desk: &Desk, to: impl Iterator<Item = (i32, i32)>) -> Vec<Option<(i32, 
         .collect()
 }
 
-/// macOS's `place_further`, run for each device whose screen was just made or moved.
+/// macOS's arranger before the plan, run for each device whose screen was just made or moved:
+/// each further screen placed around the device's first screen, every other display in the way.
 fn mac_today(desk: &Desk) -> Vec<Option<(i32, i32)>> {
     let ds = desk.displays;
     let mut rect: Vec<Rect> = ds.iter().map(|d| d.at).collect();
@@ -907,6 +914,17 @@ fn plan_with(
 /// On a Mac the origin is the main display's place.
 const MAC_ORIGIN_IS_PRIMARY: bool = true;
 
+/// The plan macOS runs with its members: at a create and after a client moves a screen. A
+/// display that leaves and a saved layout run none, so nothing moves.
+fn mac_plan(desk: &Desk) -> Vec<Option<(i32, i32)>> {
+    match desk.change {
+        Change::Join | Change::Move => {
+            plan_with(desk, &mac_members(desk), false, MAC_ORIGIN_IS_PRIMARY)
+        }
+        Change::Leave | Change::Save => vec![None; desk.displays.len()],
+    }
+}
+
 #[test]
 fn placing_rows() {
     let windows = crate::Compositor::Windows.placing();
@@ -921,7 +939,7 @@ fn placing_rows() {
         let got = [
             plan_with(desk, &win, windows.brings_back, windows.origin_is_primary),
             mac_today(desk),
-            plan_with(desk, &mac_members(desk), false, MAC_ORIGIN_IS_PRIMARY),
+            mac_plan(desk),
         ];
         assert!(
             !origin_taken(desk, &[]) || origin_taken(desk, &got[0]),
