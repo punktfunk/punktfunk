@@ -28,28 +28,16 @@ const MAX_REBUILDS: u32 = 4;
 
 /// Place the display of a client's screen from the screens the client last named
 /// ([`client_screens::note`]): the create arranged a new display, so only a screen the client
-/// `moved` is arranged again here, by the registry on Linux and Windows and beside the device's
-/// first screen on macOS. Answers where the display is now, in desktop units.
+/// `moved` is arranged again here, by the registry. Answers where the registry has display
+/// `display_gen` now, in desktop units, and the origin for an output with no generation.
 fn place(
     vd: &mut dyn crate::vdisplay::VirtualDisplay,
-    _fp: [u8; 32],
-    base: &ScreenBase,
-    _ask: &Screen,
     display_gen: Option<u64>,
     moved: bool,
 ) -> (i32, i32) {
-    #[cfg(not(target_os = "macos"))]
-    if let Some(generation) = display_gen.filter(|_| moved) {
-        crate::vdisplay::registry::arrange(vd, generation);
+    if moved {
+        crate::vdisplay::registry::arrange(vd, display_gen);
     }
-    #[cfg(target_os = "macos")]
-    if let Some(device) = base.params.client_fp.filter(|_| moved) {
-        crate::vdisplay::place_further(&hex::encode(device));
-    }
-    #[cfg(target_os = "macos")]
-    let _ = vd;
-    #[cfg(not(target_os = "macos"))]
-    let _ = base;
     let display = |generation| {
         let snap = crate::vdisplay::registry::snapshot();
         snap.displays
@@ -663,7 +651,7 @@ fn run_screen(base: ScreenBase, mut run: ScreenRun) {
             }
         };
         let delivered = pipe.geometry.delivered();
-        let (x, y) = place(&mut *vd, fp, &base, &run.ask, pipe.display_gen, false);
+        let (x, y) = place(&mut *vd, pipe.display_gen, false);
         let mut cfg = StreamConfig {
             stream: run.stream,
             epoch,
@@ -699,7 +687,7 @@ fn run_screen(base: ScreenBase, mut run: ScreenRun) {
         }
         tracing::info!(screen = run.index, ?delivered, x, y, "screen built");
         let sent_before = au_seq;
-        match stream_screen(&base, &mut run, &mut *vd, fp, pipe, epoch, &mut au_seq) {
+        match stream_screen(&base, &mut run, &mut *vd, pipe, epoch, &mut au_seq) {
             Ended::Stop => break,
             Ended::Rebuild => {
                 lost = losses_in_a_row(lost, au_seq != sent_before);
@@ -787,7 +775,6 @@ fn stream_screen(
     base: &ScreenBase,
     run: &mut ScreenRun,
     vd: &mut dyn crate::vdisplay::VirtualDisplay,
-    fp: [u8; 32],
     pipe: Pipeline,
     epoch: u8,
     au_seq: &mut u32,
@@ -813,7 +800,7 @@ fn stream_screen(
         let moved = run.moved.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(ask) = moved {
             run.ask = ask;
-            let (x, y) = place(vd, fp, base, &ask, display_gen, true);
+            let (x, y) = place(vd, display_gen, true);
             if let Some(b) = run.built.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
                 (b.x, b.y) = (x, y);
             }

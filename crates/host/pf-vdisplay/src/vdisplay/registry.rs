@@ -127,14 +127,20 @@ pub fn park(vd: &mut Box<dyn super::VirtualDisplay>, mode: super::Mode) -> Resul
     Ok(linux::park(vd, mode)?.is_some())
 }
 
-/// Arrange the desktop of display `generation` again, after its client moved one of its screens
-/// ([`crate::client_screens::note`]). A compositor that places its own outputs is left alone. On
-/// Windows the manager runs the pass inside its own transition.
-pub fn arrange(vd: &mut dyn super::VirtualDisplay, generation: u64) {
+/// Arrange a display's desktop again, after its client moved one of its screens
+/// ([`crate::client_screens::note`]). On Linux that is the pool's group of display `generation`,
+/// none when the pool holds no generation for it, and a compositor that places its own outputs
+/// is left alone. Windows' manager runs the pass inside its own transition; macOS runs it over
+/// every live virtual display.
+pub fn arrange(vd: &mut dyn super::VirtualDisplay, generation: Option<u64>) {
     #[cfg(target_os = "linux")]
-    linux::arrange_again(vd, generation);
+    if let Some(generation) = generation {
+        linux::arrange_again(vd, generation);
+    }
     #[cfg(target_os = "windows")]
     super::manager::arrange(false);
+    #[cfg(target_os = "macos")]
+    crate::macos::arrange_live(None);
     #[cfg(not(target_os = "linux"))]
     let _ = (vd, generation);
 }

@@ -738,11 +738,6 @@ impl Restore {
     }
 }
 
-/// Arrange the live virtual displays again: device `_device`'s client moved one of its screens.
-pub fn place_further(_device: &str) {
-    arrange_live(None);
-}
-
 /// Arrange every live virtual display through the shared pass ([`crate::registry::pass`]):
 /// after a create, which made the display of live entry `made`, and after a client moved a
 /// screen. A device's first screen is handed as placed, never as new: macOS picks its place,
