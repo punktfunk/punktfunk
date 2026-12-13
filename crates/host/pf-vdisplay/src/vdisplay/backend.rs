@@ -135,11 +135,12 @@ pub struct VirtualOutput {
     /// retrying the same dead node. `None` on a fresh create or a non-poolable output.
     #[cfg(target_os = "linux")]
     pub reused_gen: Option<u64>,
-    /// Generation of this display (fresh or reused, unlike `reused_gen`): the Linux pool's or
-    /// the Windows monitor's, which a joiner's output shares with its owner's. A mid-stream mode
-    /// switch [`registry::retire`](crate::registry::retire)s the superseded one;
+    /// Generation of this display (fresh or reused, unlike `reused_gen`): the Linux pool's, the
+    /// Windows monitor's or the macOS live entry's, which a joiner's output shares with its
+    /// owner's. [`registry::snapshot`](crate::registry::snapshot) lists the display under it. A
+    /// mid-stream mode switch [`registry::retire`](crate::registry::retire)s the superseded one;
     /// [`registry::shared`](crate::registry::shared) counts its holders. `None` for an output
-    /// neither tracks.
+    /// none of them tracks.
     pub pool_gen: Option<u64>,
     /// Created at a sacrificial size so KWin rebuilds its format offer (refresh cap only updates
     /// on a size change while recording). Capturer holds frames until renegotiation to
