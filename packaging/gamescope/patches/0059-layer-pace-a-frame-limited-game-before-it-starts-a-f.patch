@@ -1,0 +1,157 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: unom <packages@unom.io>
+Date: Sun, 13 Dec 2026 12:00:00 +0100
+Subject: [PATCH 59/62] layer: pace a frame-limited game before it starts a
+ frame
+
+With the frame limiter on, a game is shown only FIFO or has its presents
+turned into FIFO, and the compositor holds each finished commit until
+the limiter's next tick. The game sampled its input before that wait,
+and it queues more frames behind the held one. At a limit equal to the
+game's rate the picture is 20 to 70 ms older than without the limiter.
+
+The layer keeps the limiter's clock for each swapchain instead. A
+present takes the next release, one refresh cycle after the last. A game
+that waits for presentation leaves vkWaitForPresentKHR at that release,
+so its own frame queue stays empty. Any other game leaves
+vkQueuePresentKHR there. The commit reaches the compositor as MAILBOX
+and is latched when it arrives.
+
+The game still sees FIFO where it did, and still runs at the limit.
+---
+ layer/VkLayer_FROG_gamescope_wsi.cpp | 83 +++++++++++++++++++++++++++-
+ 1 file changed, 81 insertions(+), 2 deletions(-)
+
+diff --git a/layer/VkLayer_FROG_gamescope_wsi.cpp b/layer/VkLayer_FROG_gamescope_wsi.cpp
+--- a/layer/VkLayer_FROG_gamescope_wsi.cpp
++++ b/layer/VkLayer_FROG_gamescope_wsi.cpp
+@@ -806,6 +806,17 @@ namespace GamescopeWSILayer {
+   };
+   static vkroots::ObjectMap<VkSurfaceKHR, GamescopeSurfaceData> gamescopeSurfaces;
+ 
++  // The frame limiter's clock for one swapchain. A present takes the next release, one refresh
++  // cycle after the last, and the game starts its next frame there. No finished frame waits.
++  struct PresentPace {
++    std::mutex mutex;
++    uint64_t release = 0;
++    uint64_t presents = 0;
++    // `presents` at the last vkWaitForPresent call, zero before the first.
++    uint64_t waitedAt = 0;
++    std::array<std::pair<uint64_t, uint64_t>, 8> ids = {}; // present id, its release
++  };
++
+   struct GamescopeSwapchainData {
+     gamescope_swapchain *object;
+     wl_display* display;
+@@ -826,8 +837,49 @@ namespace GamescopeWSILayer {
+     std::unique_ptr<std::mutex> presentTimingMutex = std::make_unique<std::mutex>();
+     std::vector<VkPastPresentationTimingGOOGLE> pastPresentTimings;
+     uint64_t refreshCycle = 16'666'666;
++    std::unique_ptr<PresentPace> pace = std::make_unique<PresentPace>();
+   };
+   static vkroots::ObjectMap<VkSwapchainKHR, GamescopeSwapchainData> gamescopeSwapchains;
++
++  static void sleepUntilMonotonic(uint64_t nanos) {
++    timespec ts = { time_t(nanos / 1'000'000'000), long(nanos % 1'000'000'000) };
++    while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr) == EINTR) {}
++  }
++
++  // Takes this present's release. Returns it when the present call itself must wait for it:
++  // a game that waits for presentation is held there instead, so its own frame queue stays empty.
++  static uint64_t takePresentRelease(GamescopeSwapchainData& swapchain, uint64_t presentId) {
++    PresentPace& pace = *swapchain.pace;
++    std::lock_guard lock(pace.mutex);
++    pace.release = std::max(getTimeMonotonic(), pace.release + swapchain.refreshCycle);
++    pace.presents++;
++    if (presentId)
++      pace.ids[pace.presents % pace.ids.size()] = { presentId, pace.release };
++    const bool waits = pace.waitedAt && pace.presents - pace.waitedAt <= 4;
++    return waits ? 0 : pace.release;
++  }
++
++  // Holds a finished present wait until the limiter releases that present.
++  static VkResult holdPresentWait(VkSwapchainKHR swapchain, uint64_t presentId, uint64_t start, uint64_t timeout, VkResult result) {
++    if (result != VK_SUCCESS)
++      return result;
++    uint64_t release = 0;
++    if (auto gamescopeSwapchain = gamescopeSwapchains.find(swapchain)) {
++      PresentPace& pace = *gamescopeSwapchain->pace;
++      std::lock_guard lock(pace.mutex);
++      pace.waitedAt = pace.presents;
++      for (const auto& [id, idRelease] : pace.ids) {
++        if (id == presentId)
++          release = idRelease;
++      }
++    }
++    if (!release)
++      return result;
++    // The swapchain may be gone after the sleep.
++    const uint64_t deadline = timeout > UINT64_MAX - start ? UINT64_MAX : start + timeout;
++    sleepUntilMonotonic(std::min(release, deadline));
++    return release <= deadline ? VK_SUCCESS : VK_TIMEOUT;
++  }
+   static constexpr gamescope_swapchain_listener s_swapchainListener = {
+     .past_present_timing = [](
+             void *data,
+@@ -2275,6 +2327,7 @@ namespace GamescopeWSILayer {
+         return false;
+       }();
+ 
++      uint64_t presentRelease = 0;
+       for (uint32_t i = 0; i < presentInfo.swapchainCount; i++) {
+         if (auto gamescopeSwapchain = gamescopeSwapchains.find(presentInfo.pSwapchains[i])) {
+           auto gamescopeSurface = gamescopeSurfaces.find(gamescopeSwapchain->surface);
+@@ -2283,8 +2336,11 @@ namespace GamescopeWSILayer {
+               gamescope_swapchain_override_window_content(gamescopeSwapchain->object, gamescopeSwapchain->serverId, gamescopeSurface->window);
+             }
+             VkPresentModeKHR presentMode = oOriginalPresentModeInfo ? oOriginalPresentModeInfo->pPresentModes[i] : gamescopeSwapchain->presentMode;
+-            if (forceFifo && !frameLimiterAware)
+-              presentMode = VK_PRESENT_MODE_FIFO_KHR;
++            // The limiter paces the game here, so the compositor latches each commit on arrival.
++            if (forceFifo) {
++              presentMode = VK_PRESENT_MODE_MAILBOX_KHR;
++              presentRelease = std::max(presentRelease, takePresentRelease(*gamescopeSwapchain, presentId(i)));
++            }
+             gamescope_swapchain_set_present_mode(gamescopeSwapchain->object, uint32_t(presentMode));
+           }
+         }
+@@ -2295,6 +2351,8 @@ namespace GamescopeWSILayer {
+         presentInfo.pResults = driverResults.data();
+       VkResult result = pDispatch.QueuePresentKHR(queue, &presentInfo);
+       const bool driverFailed = result < VK_SUCCESS;
++      if (presentRelease && !driverFailed)
++        sleepUntilMonotonic(presentRelease);
+ 
+       for (uint32_t i = 0; i < presentInfo.swapchainCount; i++) {
+         VkSwapchainKHR swapchain = presentInfo.pSwapchains[i];
+@@ -2455,6 +2513,27 @@ namespace GamescopeWSILayer {
+         device, count, infos, timestamps, maxDeviation);
+     }
+ 
++    static VkResult WaitForPresentKHR(
++      const vkroots::VkDeviceDispatch& pDispatch,
++            VkDevice                   device,
++            VkSwapchainKHR             swapchain,
++            uint64_t                   presentId,
++            uint64_t                   timeout) {
++      const uint64_t start = getTimeMonotonic();
++      VkResult result = pDispatch.WaitForPresentKHR(device, swapchain, presentId, timeout);
++      return holdPresentWait(swapchain, presentId, start, timeout, result);
++    }
++
++    static VkResult WaitForPresent2KHR(
++      const vkroots::VkDeviceDispatch& pDispatch,
++            VkDevice                   device,
++            VkSwapchainKHR             swapchain,
++      const VkPresentWait2InfoKHR*     pPresentWait2Info) {
++      const uint64_t start = getTimeMonotonic();
++      VkResult result = pDispatch.WaitForPresent2KHR(device, swapchain, pPresentWait2Info);
++      return holdPresentWait(swapchain, pPresentWait2Info->presentId, start, pPresentWait2Info->timeout, result);
++    }
++
+     static VkResult GetPastPresentationTimingGOOGLE(
+       const vkroots::VkDeviceDispatch &      pDispatch,
+             VkDevice                        device,
+-- 
+2.47.0
+
