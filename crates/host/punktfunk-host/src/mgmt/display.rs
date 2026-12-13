@@ -92,9 +92,7 @@ struct SessionTerms {
 /// store a pin and ignore it.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn any_places(backends: &[Compositor]) -> bool {
-    backends
-        .iter()
-        .any(|c| c.placing() != crate::vdisplay::Placing::Compositor)
+    backends.iter().any(|c| c.placing().places)
 }
 
 /// [`SessionTerms`] as of the current session epoch. `available()` walks /proc and forks, so

@@ -12,7 +12,7 @@ use super::super::pass::{self, Arranging, Desk, Group, Seen};
 use super::super::pool::{in_group, Entry};
 use crate::client_screens::ScreenAsk;
 use crate::layout::Placement;
-use crate::{lifecycle, policy, Placing, VirtualDisplay};
+use crate::{lifecycle, policy, VirtualDisplay};
 
 /// A display an acquire made, and where the display it replaces sat.
 #[derive(Clone, Copy)]
@@ -127,7 +127,7 @@ fn run(
     leaving: Option<u64>,
     how: How,
 ) {
-    if vd.placing() == Placing::Compositor {
+    if !vd.placing().places {
         say_unplaced(vd, group);
         return;
     }
@@ -210,7 +210,7 @@ pub(in crate::registry) fn recheck() {
                 .retain(|b| *b != backend);
             continue;
         };
-        if vd.placing() != Placing::Compositor {
+        if vd.placing().places {
             // A desktop backend's group is its name.
             pass(&mut *vd, backend, None, None, How::Restore);
             // A player's monitor the reload put on a recorded place is moved off later.
@@ -230,7 +230,7 @@ pub(in crate::registry) fn recheck() {
         let Some(mut vd) = crate::backend_by_id(c.backend) else {
             continue;
         };
-        if vd.placing() != Placing::Compositor {
+        if vd.placing().places {
             pass(&mut *vd, &c.group, c.made, None, How::Keep);
         }
     }
@@ -278,11 +278,8 @@ impl Desk for Backend<'_> {
         self.vd.note_places(places);
     }
 
-    /// At the scale the backend's row starts a screen at.
     fn unbuilt(&self, a: &ScreenAsk) -> (i32, i32) {
-        let scale = crate::Screen::predict(self.vd.kind(), (a.w, a.h), a.panel_mm);
-        let side = |px: u32| crate::layout::desktop_extent(i64::from(px), scale);
-        (side(a.w), side(a.h))
+        pass::unbuilt(self.vd.placing(), self.vd.kind(), a)
     }
 }
 

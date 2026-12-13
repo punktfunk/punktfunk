@@ -89,6 +89,18 @@ pub(crate) struct Placed {
     pub was: Option<Placement>,
 }
 
+/// The size a screen still to build takes on a desktop: its mode where the desktop positions in
+/// pixels, else the mode over the scale `kind`'s row starts it at.
+pub(crate) fn unbuilt(placing: Placing, kind: crate::DisplayKind, a: &ScreenAsk) -> (i32, i32) {
+    let scale = if placing.in_pixels {
+        1.0
+    } else {
+        crate::Screen::predict(kind, (a.w, a.h), a.panel_mm)
+    };
+    let side = |px: u32| crate::layout::desktop_extent(i64::from(px), scale);
+    (side(a.w), side(a.h))
+}
+
 /// One pass over `group`. `None` when the desktop listed no heads. A fresh pass takes every
 /// display as new, every client's arrangement as changed, and no place as brought back by the
 /// compositor.
@@ -164,7 +176,7 @@ pub(crate) fn pass(_one: &Arranging, desk: &mut dyn Desk, group: &Group) -> Opti
     let device_active = |d: &str| {
         (seen.iter()).any(|s| s.active && s.screen.as_ref().is_some_and(|(sd, _)| sd == d))
     };
-    let restores = group.placing == Placing::RegistryRestored && !fresh;
+    let restores = group.placing.brings_back && !fresh;
     // The display a mode switch replaces: read apart from the one replacing it, else where the
     // last pass left it. KWin brings the replaced place back itself, a by-hand one included.
     let was = (group.was)
@@ -209,6 +221,7 @@ pub(crate) fn pass(_one: &Arranging, desk: &mut dyn Desk, group: &Group) -> Opti
         clients: &clients,
         lit: &lit,
         restores,
+        origin_is_primary: group.placing.origin_is_primary,
         unbuilt: &unbuilt,
     };
     let sighted = arrangement::sighted_plan(&desktop);
@@ -235,7 +248,7 @@ pub(crate) fn pass(_one: &Arranging, desk: &mut dyn Desk, group: &Group) -> Opti
     // Hyprland, sway and niri put an output with no place of its own right of every placed
     // one. Before a move, each other output on the desktop is placed where it is, leftmost
     // first, so that none of them moves.
-    if !ordered.is_empty() && group.placing == Placing::Registry {
+    if !ordered.is_empty() && group.placing.holds_others {
         let moved = |h: &&PhysicalMonitor| ordered.iter().any(|(n, ..)| *n == h.connector);
         let mut hold: Vec<(String, i32, i32)> = (heads.iter().filter(on_desk))
             .filter(|h| !moved(h))

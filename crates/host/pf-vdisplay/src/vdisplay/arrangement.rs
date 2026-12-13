@@ -10,10 +10,13 @@
 //! when its screen 0 does.
 //!
 //! A device's kept screen that its session does not use yields: the session's screens are
-//! placed as if it were gone, and it moves past the row if one lands on it. A group alone on
-//! the desktop reaches neither left of nor above the origin, and a lone member sits at it.
-//! Nothing moves while the read misses a held display, or shows two members for one client
-//! screen (a mode switch in flight).
+//! placed as if it were gone, and it moves past the row if one lands on it. A lone member alone
+//! on the desktop sits at the origin. A larger group alone on the desktop reaches neither left
+//! of nor above the origin, unless the display at the origin is the desktop's primary. Then the
+//! group is not shifted, and the origin stays taken: by a member pinned there or taking the
+//! place of a display that sat there, else by the display live there, a console pin elsewhere
+//! notwithstanding. Nothing moves while the read misses a held display, or shows two members
+//! for one client screen (a mode switch in flight).
 
 use crate::client_screens::{place_screens, ScreenAsk, Spot};
 use crate::layout::{Placement, Rect};
@@ -59,6 +62,9 @@ pub(crate) struct Desktop<'a> {
     /// The compositor brings a new output back where it last had it for this set of outputs
     /// ([`Client::restored`] says whether it had one).
     pub restores: bool,
+    /// The display at the origin is the desktop's primary: whatever sits at the origin stays
+    /// there, and a group alone on the desktop is not shifted.
+    pub origin_is_primary: bool,
     /// The size a screen still to build takes on this desktop.
     pub unbuilt: &'a dyn Fn(&ScreenAsk) -> (i32, i32),
 }
@@ -106,12 +112,29 @@ pub(crate) fn sighted_plan(desktop: &Desktop) -> Option<Vec<Option<Placement>>> 
                 .count()
                 > 1
     };
-    let ms: Vec<Member> = (desktop.members.iter())
+    let mut ms: Vec<Member> = (desktop.members.iter())
         .map(|m| Member {
             live: m.live.filter(|_| !doubled(m)),
             ..*m
         })
         .collect();
+    // Where the display at the origin is the primary, the origin stays taken: by a lit output, by
+    // a member pinned there or taking a place there, else by the member live there, held as if
+    // pinned. Windows refuses a desktop with nothing at the origin.
+    let at_zero = |r: &Rect| (r.x, r.y) == (0, 0);
+    let fixed_at_zero = |m: &Member| !m.unused && m.pin.or(m.was) == Some(Placement { x: 0, y: 0 });
+    let held = desktop.origin_is_primary
+        && !desktop.lit.iter().any(at_zero)
+        && !ms.iter().any(fixed_at_zero);
+    let holder = (ms.iter_mut().filter(|_| held)).find(|m| m.live.as_ref().is_some_and(at_zero));
+    if let Some(m) = holder {
+        *m = Member {
+            pin: Some(Placement { x: 0, y: 0 }),
+            unused: false,
+            screen: m.screen.filter(|_| !m.unused),
+            ..*m
+        };
+    }
     let ms = ms.as_slice();
     let n = ms.len();
     // A held display the read missed sits somewhere unknown, so any move could land on it.
@@ -251,7 +274,7 @@ pub(crate) fn sighted_plan(desktop: &Desktop) -> Option<Vec<Option<Placement>>> 
         }
     }
     if desktop.lit.is_empty() {
-        origin(ms, &mut at, &whole, &building);
+        origin(ms, &mut at, &whole, &building, desktop.origin_is_primary);
     }
     // A kept screen its device's session does not use moves past the row if one lands on it.
     for i in 0..n {
@@ -340,13 +363,23 @@ fn settle(
 /// unused shifted so none (`whole`, the screens still to build, included) reaches left of or
 /// above the origin. A pin holds the desktop where it is. So does a display that stays put
 /// while its device places nothing: `building` names the devices with screens still to build.
-fn origin(ms: &[Member], at: &mut [Option<Rect>], whole: &[Rect], building: &[&str]) {
+/// Where the display at the origin is the primary (`origin_is_primary`), nothing is shifted.
+fn origin(
+    ms: &[Member],
+    at: &mut [Option<Rect>],
+    whole: &[Rect],
+    building: &[&str],
+    origin_is_primary: bool,
+) {
     let held: Vec<usize> = (0..ms.len()).filter(|&i| !ms[i].unused).collect();
     if held.iter().any(|&i| ms[i].pin.is_some()) {
         return;
     }
     if let ([i], true) = (held.as_slice(), whole.is_empty()) {
         at[*i] = at[*i].map(|r| Rect { x: 0, y: 0, ..r });
+        return;
+    }
+    if origin_is_primary {
         return;
     }
     let rects = (held.iter().filter_map(|&i| at[i])).chain(whole.iter().copied());

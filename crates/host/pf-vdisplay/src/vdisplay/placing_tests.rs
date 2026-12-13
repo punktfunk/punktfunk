@@ -74,7 +74,8 @@ struct Row {
     windows: [Answer; 2],
     /// macOS today, then the plan with macOS's members.
     mac: [Answer; 2],
-    /// What a Windows user sees change; set exactly when the two Windows answers differ.
+    /// What a Windows user sees change; set exactly when what Windows did today, which refuses a
+    /// layout with no display at the origin, differs from the plan.
     verdict: Option<&'static str>,
     /// The plan with Windows' members when Windows brings a known display back, if that differs.
     windows_restoring: Option<Answer>,
@@ -341,9 +342,9 @@ static ROWS: &[Row] = &[
             lit: &[],
             pins: &[],
         },
-        [&[None, Some((-1920, 0))], &[Some((1920, 0)), Some((0, 0))]],
-        [&[None, Some((-1920, 0))], &[Some((1920, 0)), Some((0, 0))]],
-        Some("The left screen takes the origin and the first screen moves right of it. Today the first screen keeps the origin and the left screen sits left of it."),
+        [&[None, Some((-1920, 0))], &[None, Some((-1920, 0))]],
+        [&[None, Some((-1920, 0))], &[None, Some((-1920, 0))]],
+        None,
     ),
     row(
         "a further screen above its first screen, beside the host's own monitor",
@@ -370,9 +371,9 @@ static ROWS: &[Row] = &[
             lit: &[],
             pins: &[],
         },
-        [&[None, Some((0, -1080))], &[Some((0, 1080)), Some((0, 0))]],
-        [&[None, Some((0, -1080))], &[Some((0, 1080)), Some((0, 0))]],
-        Some("The upper screen takes the origin and the first screen moves below it. Today the first screen keeps the origin and the upper screen sits above it."),
+        [&[None, Some((0, -1080))], &[None, Some((0, -1080))]],
+        [&[None, Some((0, -1080))], &[None, Some((0, -1080))]],
+        None,
     ),
     row(
         "a further screen at its first screen's own corner, beside the host's own monitor",
@@ -466,7 +467,7 @@ static ROWS: &[Row] = &[
         None,
     ),
     row(
-        "the console pins a first screen, on a host with no monitor of its own",
+        "the console pins the first screen at the origin elsewhere, on a host with no monitor of its own",
         Desk {
             change: Change::Join,
             displays: &[made(0, 0, r(0, 0, 2560, 1440)), made(0, 1, r(2560, 0, 1920, 1080))],
@@ -474,7 +475,7 @@ static ROWS: &[Row] = &[
             lit: &[],
             pins: &[(1, 1920, 0)],
         },
-        [&[Some((1920, 0)), Some((4480, 0))], &[Some((1920, 0)), Some((4480, 0))]],
+        [&[Some((1920, 0)), Some((4480, 0))], &[None, None]],
         [&[None, None], &[None, None]],
         None,
     ),
@@ -503,9 +504,9 @@ static ROWS: &[Row] = &[
             lit: &[],
             pins: &[(2, 0, 1440)],
         },
-        [&[Some((1920, 0)), Some((0, 1440))], &[Some((1920, 0)), Some((0, 1440))]],
+        [&[Some((1920, 0)), Some((0, 1440))], &[None, Some((0, 1440))]],
         [&[None, None], &[None, None]],
-        None,
+        Some("The pinned screen goes to its pin below the first screen, which stays at the origin. Today Windows refuses the layout, which leaves no display at the origin, and nothing moves."),
     ),
     row(
         "a third display joins a manual layout that pins one display and leaves one left of the pin",
@@ -522,7 +523,7 @@ static ROWS: &[Row] = &[
         },
         [&[None, Some((4480, 0)), Some((6400, 0))], &[None, None, None]],
         [&[None, None, None], &[None, None, None]],
-        Some("A display the layout does not pin keeps its place, and the new one joins the end of the row. Today the unpinned display moves right of the pinned one."),
+        None,
     ),
     row(
         "the middle display of a row of three leaves",
@@ -549,6 +550,23 @@ static ROWS: &[Row] = &[
         [&[Some((0, 0)), Some((1920, 0))], &[None, None]],
         [&[None, None], &[None, None]],
         Some("The two displays left stay where they are. Today they slide left to close the gap at the origin."),
+    ),
+    row(
+        "a host with no monitor of its own, its second display made primary, then a third display joins",
+        Desk {
+            change: Change::Join,
+            displays: &[
+                on(0, 0, r(-2560, 0, 2560, 1440)),
+                on(1, 0, r(0, 0, 1920, 1080)),
+                made(2, 0, r(1920, 0, 1920, 1080)),
+            ],
+            devices: &[steady(QHD), steady(FHD), fresh(FHD)],
+            lit: &[],
+            pins: &[],
+        },
+        [&[Some((0, 0)), Some((2560, 0)), Some((4480, 0))], &[None, None, None]],
+        [&[None, None, None], &[None, None, None]],
+        Some("The display made primary in Windows' settings keeps the origin, and the new one joins the end of the row. Today the group goes back in a row from the origin, and the first display takes the origin and the primary."),
     ),
     row(
         "a display moved by hand below another, then a third display joins",
@@ -581,7 +599,7 @@ static ROWS: &[Row] = &[
         },
         [&[Some((0, 0)), Some((2560, 0))], &[None, Some((4072, 0))]],
         [&[None, Some((4072, 0))], &[None, Some((4072, 0))]],
-        Some("The first screen stays right of the host's own monitor. Today it moves on top of that monitor. If Windows brings both screens back where they were, both stay there."),
+        Some("The first screen stays right of the host's own monitor. Today it moves on top of that monitor."),
     )
     .restoring(&[None, None]),
     row(
@@ -739,13 +757,13 @@ static ROWS: &[Row] = &[
         },
         [
             &[None, Some((-3840, 0)), Some((2560, 1440))],
-            &[Some((3840, 0)), Some((0, 0)), Some((6400, 1440))],
+            &[None, Some((-3840, 0)), Some((2560, 1440))],
         ],
         [
             &[None, Some((-3840, 0)), Some((2560, 1440))],
-            &[Some((3840, 0)), Some((0, 0)), Some((6400, 1440))],
+            &[None, Some((-3840, 0)), Some((2560, 1440))],
         ],
-        Some("The far-left screen takes the origin and the rest of the group moves right of it. Today the first screen keeps the origin and the far-left screen sits left of it."),
+        None,
     ),
     row(
         "the console pins a first screen at the edge of the desktop",
@@ -759,8 +777,8 @@ static ROWS: &[Row] = &[
             lit: &[],
             pins: &[(1, i32::MAX - 10, 0)],
         },
-        [&[None, Some((i32::MAX, 0))], &[None, Some((i32::MAX, 0))]],
-        [&[None, None], &[None, Some((i32::MAX, 0))]],
+        [&[None, Some((i32::MAX, 0))], &[None, None]],
+        [&[None, None], &[Some((3840, 0)), None]],
         None,
     ),
 ];
@@ -807,6 +825,25 @@ fn moved(desk: &Desk, to: impl Iterator<Item = (i32, i32)>) -> Vec<Option<(i32, 
     (desk.displays.iter().zip(to))
         .map(|(d, p)| (p != (d.at.x, d.at.y)).then_some(p))
         .collect()
+}
+
+/// Whether a display sits at the origin once `answer` moves the desk's displays.
+fn origin_taken(desk: &Desk, answer: &[Option<(i32, i32)>]) -> bool {
+    let moved = (desk.displays.iter().enumerate())
+        .map(|(i, d)| answer.get(i).copied().flatten().unwrap_or((d.at.x, d.at.y)));
+    let lit = desk.lit.iter().map(|l| (l.x, l.y));
+    moved.chain(lit).any(|at| at == (0, 0))
+}
+
+/// What Windows did with `answer`: it refuses a layout with no display at the origin, and then
+/// nothing moves.
+fn on_glass(desk: &Desk, answer: Answer) -> Answer {
+    const NOTHING: &[Option<(i32, i32)>] = &[None; 8];
+    if origin_taken(desk, answer) {
+        answer
+    } else {
+        &NOTHING[..answer.len()]
+    }
 }
 
 /// The Windows manager's `apply_group_layout`. Windows arranges the group when a display joins
@@ -946,7 +983,14 @@ fn mac_members(desk: &Desk) -> Vec<Member<'static>> {
         .collect()
 }
 
-fn plan_with(desk: &Desk, members: &[Member], restores: bool) -> Vec<Option<(i32, i32)>> {
+/// The plan with `members`, on a desktop that brings a known display back when `restores`, and
+/// whose primary is the display at the origin when `origin_is_primary`.
+fn plan_with(
+    desk: &Desk,
+    members: &[Member],
+    restores: bool,
+    origin_is_primary: bool,
+) -> Vec<Option<(i32, i32)>> {
     let clients: Vec<Client> = (desk.devices.iter().zip(NAMES))
         .map(|(d, device)| Client {
             device,
@@ -960,6 +1004,7 @@ fn plan_with(desk: &Desk, members: &[Member], restores: bool) -> Vec<Option<(i32
         clients: &clients,
         lit: desk.lit,
         restores,
+        origin_is_primary,
         unbuilt: &at_mode,
     };
     (plan(&desktop).into_iter())
@@ -967,21 +1012,35 @@ fn plan_with(desk: &Desk, members: &[Member], restores: bool) -> Vec<Option<(i32
         .collect()
 }
 
+/// On a Mac the origin is the main display's place.
+const MAC_ORIGIN_IS_PRIMARY: bool = true;
+
 #[test]
 fn placing_rows() {
+    let windows_origin = crate::Compositor::Windows.placing().origin_is_primary;
+    #[cfg(target_os = "macos")]
+    assert_eq!(
+        crate::Compositor::MacOs.placing().origin_is_primary,
+        MAC_ORIGIN_IS_PRIMARY
+    );
     for row in ROWS {
         let desk = &row.desk;
         let win = windows_members(desk);
         let got = [
             windows_today(desk),
-            plan_with(desk, &win, WINDOWS_RESTORES),
+            plan_with(desk, &win, WINDOWS_RESTORES, windows_origin),
             mac_today(desk),
-            plan_with(desk, &mac_members(desk), false),
+            plan_with(desk, &mac_members(desk), false, MAC_ORIGIN_IS_PRIMARY),
         ];
+        assert!(
+            !origin_taken(desk, &[]) || origin_taken(desk, &got[1]),
+            "{}: the plan leaves a display at the origin",
+            row.label
+        );
         let want = [row.windows[0], row.windows[1], row.mac[0], row.mac[1]];
         assert_eq!(got, want.map(<[_]>::to_vec), "{}", row.label);
         assert_eq!(
-            plan_with(desk, &win, true),
+            plan_with(desk, &win, true, windows_origin),
             row.windows_restoring.unwrap_or(row.windows[1]),
             "{}: Windows brings a known display back",
             row.label
@@ -989,8 +1048,8 @@ fn placing_rows() {
         assert_ne!(row.windows_restoring, Some(row.windows[1]), "{}", row.label);
         assert_eq!(
             row.verdict.is_some(),
-            row.windows[0] != row.windows[1],
-            "{}: a verdict exactly when the Windows answers differ",
+            on_glass(desk, row.windows[0]) != row.windows[1],
+            "{}: a verdict exactly when what Windows did differs from the plan",
             row.label
         );
     }

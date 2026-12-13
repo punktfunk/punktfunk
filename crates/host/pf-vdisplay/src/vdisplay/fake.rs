@@ -59,6 +59,22 @@ pub(crate) enum Call {
     Note(String),
 }
 
+/// A desktop the arrangement pass places, holding every other output first, as on sway.
+pub(crate) const HOLDING: crate::Placing = crate::Placing {
+    places: true,
+    holds_others: true,
+    brings_back: false,
+    in_pixels: false,
+    origin_is_primary: false,
+};
+
+/// A desktop the arrangement pass places that brings a set of outputs back, as on KWin.
+pub(crate) const RESTORING: crate::Placing = crate::Placing {
+    holds_others: false,
+    brings_back: true,
+    ..HOLDING
+};
+
 /// What a [`FakeDisplay`] answers. [`FakeDisplay::script`] edits it between calls.
 pub(crate) struct Script {
     /// `create` fails with this message. `None` creates node 1, 2, … in order.
@@ -82,7 +98,7 @@ pub(crate) struct Script {
     pub(crate) auto_place: bool,
     /// The heads `place_heads` named.
     pub(crate) placed: Vec<String>,
-    /// `placing`.
+    /// `placing`: none by default, a compositor that places its own outputs.
     pub(crate) placing: crate::Placing,
     /// `isolation_key`.
     pub(crate) isolation: Option<String>,
@@ -167,7 +183,13 @@ impl FakeDisplay {
                     heads: Vec::new(),
                     auto_place: false,
                     placed: Vec::new(),
-                    placing: crate::Placing::Compositor,
+                    placing: crate::Placing {
+                        places: false,
+                        holds_others: false,
+                        brings_back: false,
+                        in_pixels: false,
+                        origin_is_primary: false,
+                    },
                     isolation: None,
                     sole_instance: false,
                     alive: true,

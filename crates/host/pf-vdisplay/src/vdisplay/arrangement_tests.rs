@@ -70,6 +70,7 @@ fn run_on(
         clients: &clients,
         lit,
         restores,
+        origin_is_primary: false,
         unbuilt: &at_mode,
     };
     let got = plan(&desktop);
@@ -303,6 +304,7 @@ fn an_unbuilt_screen_left_of_screen_0_reserves_its_fitted_size() {
             clients: &clients,
             lit: &[],
             restores: false,
+            origin_is_primary: false,
             unbuilt,
         };
         plan(&desktop)[0].map(|p| (p.x, p.y))
@@ -672,4 +674,34 @@ fn a_new_screen_on_an_unrecorded_set_takes_the_clients_place() {
         [None, None],
         "restored"
     );
+}
+
+/// Where the display at the origin is the primary, a display coming back to the origin takes
+/// it again, and the display Windows promoted there meanwhile moves to the end of the row.
+#[test]
+fn a_display_back_at_the_origin_takes_it_from_the_promoted_one() {
+    let members = [
+        Member {
+            live: Some(r(0, 0, 1920, 1080)),
+            ..Default::default()
+        },
+        Member {
+            live: Some(r(1920, 0, 2560, 1440)),
+            new: true,
+            was: Some(Placement { x: 0, y: 0 }),
+            ..Default::default()
+        },
+    ];
+    let desktop = Desktop {
+        members: &members,
+        clients: &[],
+        lit: &[],
+        restores: false,
+        origin_is_primary: true,
+        unbuilt: &at_mode,
+    };
+    let got: Vec<_> = (plan(&desktop).iter())
+        .map(|p| p.map(|p| (p.x, p.y)))
+        .collect();
+    assert_eq!(got, [Some((2560, 0)), Some((0, 0))]);
 }

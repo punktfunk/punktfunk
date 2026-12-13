@@ -70,7 +70,7 @@ struct Facts {
     launch_workspace: bool,
     /// How a new screen of it gets its scale ([`crate::Screen`]).
     scale: Order,
-    /// Who places a display it makes among the desktop's outputs.
+    /// How the arrangement pass places a display it makes among the desktop's outputs.
     placing: Placing,
     /// A second session can join a live display of it (`mode_conflict: join`). Linux backends
     /// give the joiner a second capture ([`VirtualDisplay::join_cast`]); Windows and macOS share
@@ -292,7 +292,13 @@ impl Compositor {
                 launch_workspace: false,
                 scale: Order::FitsUnlessSetByHand,
                 // KWin brings an output back where it last had it among the same outputs.
-                placing: Placing::RegistryRestored,
+                placing: Placing {
+                    places: true,
+                    holds_others: false,
+                    brings_back: true,
+                    in_pixels: false,
+                    origin_is_primary: false,
+                },
                 shares: true,
                 reload: Reload::Nothing,
             },
@@ -325,7 +331,13 @@ impl Compositor {
                 launch_workspace: false,
                 scale: Order::TellsSize,
                 // One output: nothing to place.
-                placing: Placing::Compositor,
+                placing: Placing {
+                    places: false,
+                    holds_others: false,
+                    brings_back: false,
+                    in_pixels: false,
+                    origin_is_primary: false,
+                },
                 shares: true,
                 reload: Reload::Nothing,
             },
@@ -354,7 +366,13 @@ impl Compositor {
                 primary: true,
                 launch_workspace: false,
                 scale: Order::SavedThenOperatorsThenFits,
-                placing: Placing::Registry,
+                placing: Placing {
+                    places: true,
+                    holds_others: true,
+                    brings_back: false,
+                    in_pixels: false,
+                    origin_is_primary: false,
+                },
                 shares: true,
                 reload: Reload::Nothing,
             },
@@ -381,7 +399,13 @@ impl Compositor {
                 primary: false,
                 launch_workspace: true,
                 scale: Order::FitsAtOne,
-                placing: Placing::Registry,
+                placing: Placing {
+                    places: true,
+                    holds_others: true,
+                    brings_back: false,
+                    in_pixels: false,
+                    origin_is_primary: false,
+                },
                 shares: true,
                 // The host watches for the reload and switches them off again.
                 reload: Reload::Reapplied,
@@ -413,7 +437,13 @@ impl Compositor {
                 primary: false,
                 launch_workspace: true,
                 scale: Order::FitsInSteps(120),
-                placing: Placing::Registry,
+                placing: Placing {
+                    places: true,
+                    holds_others: true,
+                    brings_back: false,
+                    in_pixels: false,
+                    origin_is_primary: false,
+                },
                 shares: true,
                 reload: Reload::Reapplied,
             },
@@ -440,7 +470,13 @@ impl Compositor {
                 primary: false,
                 launch_workspace: true,
                 scale: Order::OperatorsThenFitsAtOne,
-                placing: Placing::Registry,
+                placing: Placing {
+                    places: true,
+                    holds_others: true,
+                    brings_back: false,
+                    in_pixels: false,
+                    origin_is_primary: false,
+                },
                 shares: true,
                 reload: Reload::Reapplied,
             },
@@ -467,7 +503,13 @@ impl Compositor {
                 primary: false,
                 launch_workspace: true,
                 scale: Order::TakesNone,
-                placing: Placing::Registry,
+                placing: Placing {
+                    places: true,
+                    holds_others: true,
+                    brings_back: false,
+                    in_pixels: false,
+                    origin_is_primary: false,
+                },
                 // Captured directly: there is no node to give a second session.
                 shares: false,
                 // A reload lights them again, and the host does not watch for one.
@@ -497,7 +539,13 @@ impl Compositor {
                 launch_workspace: true,
                 scale: Order::TakesNone,
                 // mango places its outputs itself and ignores a place that does not change.
-                placing: Placing::Compositor,
+                placing: Placing {
+                    places: false,
+                    holds_others: false,
+                    brings_back: false,
+                    in_pixels: false,
+                    origin_is_primary: false,
+                },
                 // Captured directly: there is no node to give a second session.
                 shares: false,
                 reload: Reload::Relights,
@@ -529,8 +577,16 @@ impl Compositor {
                 primary: true,
                 launch_workspace: false,
                 scale: Order::Saved,
-                // Its manager lays out the group.
-                placing: Placing::Compositor,
+                // Its manager lays out the group. Windows treats the display at (0,0) as primary, and
+                // positions every display in pixels. Whether it brings a set back is read on a
+                // Windows box.
+                placing: Placing {
+                    places: false,
+                    holds_others: false,
+                    brings_back: false,
+                    in_pixels: true,
+                    origin_is_primary: true,
+                },
                 // A joiner takes a hold on the display inside `create`.
                 shares: true,
                 reload: Reload::Nothing,
@@ -559,8 +615,14 @@ impl Compositor {
                 primary: true,
                 launch_workspace: false,
                 scale: Order::Backing,
-                // macOS picks the place.
-                placing: Placing::Compositor,
+                // macOS picks the place. The origin is the main display's place.
+                placing: Placing {
+                    places: false,
+                    holds_others: false,
+                    brings_back: false,
+                    in_pixels: false,
+                    origin_is_primary: true,
+                },
                 // `create` hands the joiner the first live display.
                 shares: true,
                 reload: Reload::Nothing,
@@ -665,7 +727,7 @@ impl Compositor {
         self.facts().settles_env
     }
 
-    /// Who places a display it makes among the desktop's outputs.
+    /// How the arrangement pass places a display it makes among the desktop's outputs.
     pub fn placing(self) -> Placing {
         self.facts().placing
     }
@@ -743,11 +805,18 @@ impl DisplayKind {
         }
     }
 
-    /// Who places the display among the desktop's outputs. A mirror is a head already placed.
+    /// How the arrangement pass places the display among the desktop's outputs. A mirror is a
+    /// head already placed, and the pass knows nothing of it.
     pub fn placing(self) -> Placing {
         match self {
             DisplayKind::Own(c) => c.placing(),
-            DisplayKind::Mirror(_) => Placing::Compositor,
+            DisplayKind::Mirror(_) => Placing {
+                places: false,
+                holds_others: false,
+                brings_back: false,
+                in_pixels: false,
+                origin_is_primary: false,
+            },
         }
     }
 
@@ -1629,34 +1698,43 @@ mod tests {
         assert!(!DisplayKind::Own(MacOs).runs_fractional_rates());
     }
 
-    /// Who places each compositor's outputs, and a mirror of it. On Linux each backend answers
-    /// the same through the trait.
+    /// How the arrangement pass places each compositor's outputs, and a mirror of it. On Linux
+    /// each backend answers the same through the trait.
     #[test]
     fn each_compositor_says_who_places_its_outputs() {
         use Compositor::*;
-        use Placing::{Compositor as ByCompositor, Registry, RegistryRestored};
+        // Places, holds the others, brings a set back, in pixels, the origin is primary.
+        let p = |places, holds_others, brings_back, in_pixels, origin_is_primary| Placing {
+            places,
+            holds_others,
+            brings_back,
+            in_pixels,
+            origin_is_primary,
+        };
+        let by_compositor = p(false, false, false, false, false);
         let table = [
-            (Kwin, RegistryRestored),
-            (Gamescope, ByCompositor),
-            (Mutter, Registry),
-            (Wlroots, Registry),
-            (Hyprland, Registry),
-            (Niri, Registry),
-            (Umbriel, Registry),
-            (Mango, ByCompositor),
+            (Kwin, p(true, false, true, false, false)),
+            (Gamescope, by_compositor),
+            (Mutter, p(true, true, false, false, false)),
+            (Wlroots, p(true, true, false, false, false)),
+            (Hyprland, p(true, true, false, false, false)),
+            (Niri, p(true, true, false, false, false)),
+            (Umbriel, p(true, true, false, false, false)),
+            (Mango, by_compositor),
         ];
         assert_eq!(table.map(|(c, _)| c).to_vec(), Compositor::all());
-        for (c, want) in table.into_iter().chain([(Windows, ByCompositor)]) {
+        let windows = p(false, false, false, true, true);
+        for (c, want) in table.into_iter().chain([(Windows, windows)]) {
             assert_eq!(c.placing(), want, "{c:?}");
             assert_eq!(DisplayKind::Own(c).placing(), want, "{c:?}");
             assert_eq!(
                 DisplayKind::Mirror(c).placing(),
-                ByCompositor,
+                by_compositor,
                 "mirror of {c:?}"
             );
         }
         #[cfg(target_os = "macos")]
-        assert_eq!(MacOs.placing(), ByCompositor);
+        assert_eq!(MacOs.placing(), p(false, false, false, false, true));
         #[cfg(target_os = "linux")]
         for (c, want) in table {
             let own = crate::backend(c).unwrap();
@@ -1664,7 +1742,7 @@ mod tests {
             let mirror = crate::open_mirror(c, "HDMI-A-1").unwrap();
             assert_eq!(
                 mirror.placing(),
-                ByCompositor,
+                by_compositor,
                 "mirror of {c:?} through its backend"
             );
         }
