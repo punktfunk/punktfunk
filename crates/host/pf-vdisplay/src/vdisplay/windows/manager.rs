@@ -120,23 +120,12 @@ struct Monitor {
     /// Device whose acquire created this monitor. Its `keep_alive` overlay decides
     /// the linger at release ([`linger_for`]); `None` follows the host.
     client_fp: Option<[u8; 32]>,
-    /// A further screen of a client, held beside its first ([`VirtualDisplayManager::place_beside`]).
-    beside: Option<Beside>,
     /// The desktop scale, in percent, the display ran at when the host last noted it. A
     /// later read that differs is a scale someone set by hand. `None` before the first look
     /// and for a display [`settle_scale`] leaves alone.
     scale_seen: Option<u32>,
     /// The screen the acquire that made the monitor asked for. Its scale is remembered for it.
     screen: crate::Screen,
-}
-
-/// Where a further screen's monitor sits: as screen `index` of client `anchor`'s list `asks`
-/// sits on the client, beside that client's first monitor ([`crate::client_screens`]).
-#[derive(Clone, Debug)]
-struct Beside {
-    anchor: Option<[u8; 32]>,
-    index: u8,
-    asks: Arc<[ScreenAsk]>,
 }
 
 impl Monitor {
@@ -166,7 +155,6 @@ impl Monitor {
             position: (0, 0),
             generation,
             client_fp: None,
-            beside: None,
             scale_seen: None,
             screen: screen.clone(),
         }
@@ -1588,7 +1576,6 @@ impl VirtualDisplayManager {
         Ok(Monitor {
             position: old.position,
             client_fp: old.client_fp,
-            beside: old.beside.clone(),
             ..arrived
         })
     }
@@ -2054,79 +2041,6 @@ impl VirtualDisplayManager {
         }
     }
 
-    /// Arrange live slots' desktop origins (`auto-row` default, console `manual`
-    /// pins win), put each further screen beside its client's first as the client's monitors
-    /// sit, and commit them in one CCD apply. A pinned further screen stays on its pin. No-ops
-    /// for a single member.
-    #[allow(dead_code)]
-    fn apply_group_layout(&self, inner: &mut MgrInner) {
-        use crate::client_screens::{place_groups, Beside as Record, Shown};
-        use crate::layout::{arrange, pin, Member, Rect};
-        if inner.slots.len() < 2 {
-            return;
-        }
-        let layout_policy = crate::policy::prefs().get().effective().layout;
-        // Members in acquire (generation) order — the auto-row order; identity slot 0 = anonymous (no
-        // manual pin can address it, so it always auto-rows). `(slot, generation, key, width,
-        // height)` copied out so the arrangement below can write back through `get_mut`.
-        let mut ordered: Vec<(u32, u64, CcdTargetKey, i32, i32)> = inner
-            .slots
-            .iter()
-            .map(|(slot, s)| {
-                let m = &s.mon;
-                let (w, h) = (m.mode.width as i32, m.mode.height as i32);
-                (*slot, m.generation, m.ccd_key(), w, h)
-            })
-            .collect();
-        ordered.sort_by_key(|&(_, generation, ..)| generation);
-        let members: Vec<Member> = ordered
-            .iter()
-            .map(|&(slot, _, _, width, _)| Member {
-                identity_slot: (slot != 0).then_some(slot),
-                width,
-            })
-            .collect();
-        let mut placements = arrange(&members, &layout_policy);
-        let shown: Vec<Shown> = ordered
-            .iter()
-            .zip(&placements)
-            .zip(&members)
-            .filter_map(|((&(slot, _, _, w, h), p), member)| {
-                let m = &inner.slots.get(&slot)?.mon;
-                Some(Shown {
-                    rect: Rect {
-                        x: p.x,
-                        y: p.y,
-                        w,
-                        h,
-                    },
-                    fp: m.client_fp,
-                    pinned: pin(member, &layout_policy).is_some(),
-                    beside: m.beside.as_ref().map(|b| Record {
-                        anchor: b.anchor,
-                        index: b.index,
-                        asks: &b.asks,
-                    }),
-                })
-            })
-            .collect();
-        let moved = place_groups(&shown);
-        for (p, at) in placements.iter_mut().zip(moved) {
-            *p = at.unwrap_or(*p);
-        }
-        let positions: Vec<(CcdTargetKey, i32, i32)> = ordered
-            .iter()
-            .zip(&placements)
-            .map(|(&(_, _, target, ..), p)| (target, p.x, p.y))
-            .collect();
-        pf_win_display::win_display::apply_source_positions(&positions);
-        for (&(slot, ..), p) in ordered.iter().zip(&placements) {
-            if let Some(s) = inner.slots.get_mut(&slot) {
-                s.mon.position = (p.x, p.y);
-            }
-        }
-    }
-
     /// Wait for Windows to auto-activate a freshly-ADDed IDD target into its OWN display path and
     /// return its GDI name — the capture target. The ladder's resolve rung, for the fresh CREATE,
     /// the mid-stream re-arrival and a join that never resolved. `None` on a GPU-less box
@@ -2285,7 +2199,7 @@ impl VirtualDisplayManager {
             }
             Topology::Primary => {
                 // A sibling already holds primary; the new member
-                // just extends. Group layout arranges it.
+                // just extends. The arrangement pass places it.
                 tracing::info!(
                     "display topology=primary — sibling slot holds primary; new member extends"
                 );
@@ -3160,41 +3074,6 @@ pub(crate) struct ManagedInfo {
 }
 
 impl VirtualDisplayManager {
-    /// Record client `fp`'s monitor as screen `index` of the list `asks` (screen 0 first) of
-    /// client `anchor`, then arrange the group through the shared pass, which places it from the
-    /// client's noted screens. `None` records nothing and arranges nothing. Where `fp`'s monitor
-    /// sits now, `None` without one.
-    pub(crate) fn place_beside(
-        &self,
-        fp: [u8; 32],
-        anchor: Option<[u8; 32]>,
-        at: Option<(u8, &[ScreenAsk])>,
-    ) -> Option<(i32, i32)> {
-        let mut inner = self.transition();
-        let slot = *inner
-            .slots
-            .iter()
-            .find(|(_, s)| s.mon.client_fp == Some(fp))?
-            .0;
-        if let Some((index, asks)) = at {
-            let asks: Arc<[ScreenAsk]> = asks.into();
-            for s in inner.slots.values_mut() {
-                if let Some(b) = s.mon.beside.as_mut().filter(|b| b.anchor == anchor) {
-                    b.asks = asks.clone();
-                }
-            }
-            if let Some(s) = inner.slots.get_mut(&slot) {
-                s.mon.beside = Some(Beside {
-                    anchor,
-                    index,
-                    asks,
-                });
-            }
-            self.arrange_group(&mut inner, None, None, false);
-        }
-        inner.slots.get(&slot).map(|s| s.mon.position)
-    }
-
     /// Each Active slot and the device on it, as the last commit left them.
     fn held_slots(&self) -> Vec<(u32, Option<[u8; 32]>)> {
         self.view.lock().unwrap().held()
@@ -3216,15 +3095,6 @@ impl VirtualDisplayManager {
             slot.is_none_or(|g| g == s.mon.generation) && s.life.force_release()
         })
     }
-}
-
-/// [`VirtualDisplayManager::place_beside`] on the process manager.
-pub fn place_beside(
-    fp: [u8; 32],
-    anchor: Option<[u8; 32]>,
-    at: Option<(u8, &[ScreenAsk])>,
-) -> Option<(i32, i32)> {
-    vdm().place_beside(fp, anchor, at)
 }
 
 /// Arrange the process manager's group again, through its transition: a client moved a screen,
@@ -3400,7 +3270,6 @@ mod tests {
                 position: (0, 0),
                 generation,
                 client_fp: None,
-                beside: None,
                 scale_seen: None,
                 screen: crate::Screen::without_client(
                     crate::DisplayKind::Own(crate::Compositor::Windows),

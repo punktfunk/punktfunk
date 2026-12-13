@@ -87,9 +87,8 @@ pub fn arrange(members: &[Member], layout: &Layout) -> Vec<Placement> {
 /// Pins verbatim; unpinned members row out past the rightmost pinned edge.
 ///
 /// The cursor is seeded from every pin, so an already-placed unpinned `x`
-/// shifts when a pinned sibling arrives later in acquire order. Linux reads only the pins
-/// ([`pin`]): its registry arranges the rest ([`crate::arrangement`]). Windows'
-/// `apply_group_layout` (`windows/manager.rs`) re-applies the whole group.
+/// shifts when a pinned sibling arrives later in acquire order. The arrangement pass reads only
+/// the pins ([`pin`]) and arranges the rest itself ([`crate::arrangement`]).
 /// Seeding from preceding pins only restores incremental stability by
 /// bringing the overlap back — the wrong trade.
 fn arrange_manual(members: &[Member], layout: &Layout) -> Vec<Placement> {

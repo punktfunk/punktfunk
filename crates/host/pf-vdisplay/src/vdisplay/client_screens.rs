@@ -620,7 +620,7 @@ fn past_everything(rect: Rect, taken: &[Rect]) -> Rect {
 }
 
 /// A further screen's record, as the display that shows it holds it.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg(test)]
 pub(crate) struct Beside<'a> {
     /// The device whose first screen this one sits beside.
     pub anchor: Option<[u8; 32]>,
@@ -631,7 +631,7 @@ pub(crate) struct Beside<'a> {
 }
 
 /// A display in a desktop's group, as [`place_groups`] reads it.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg(test)]
 pub(crate) struct Shown<'a> {
     /// Where the layout puts it, at its desktop size.
     pub rect: Rect,
@@ -646,7 +646,7 @@ pub(crate) struct Shown<'a> {
 /// A new origin for each further screen in `shown`, beside its device's first screen as the
 /// client's monitors sit ([`place_screens`]), clear of everything else; `None` for the rest,
 /// for a pinned one, and for a further screen whose first screen or record is not there.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn place_groups(shown: &[Shown]) -> Vec<Option<Placement>> {
     let n = shown.len();
     let first_of = |anchor: Option<[u8; 32]>| {

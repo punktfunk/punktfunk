@@ -477,8 +477,8 @@ pub mod registry;
 pub(crate) mod layout;
 pub use layout::desktop_extent;
 
-// A client's screens on the desktop as its monitors sit. The Windows manager, the Linux
-// registry and the macOS backend place a session's further screens with it.
+// A client's screens on the desktop as its monitors sit. The arrangement pass and the macOS
+// backend place a session's further screens with it.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 #[path = "vdisplay/client_screens.rs"]
 pub mod client_screens;
