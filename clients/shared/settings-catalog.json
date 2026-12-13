@@ -49,7 +49,7 @@
     { "key": "audio_channels", "category": "audio", "advanced": false, "options": ["2", "6", "8"], "default": "2", "preset": true, "on": ["desktop", "android", "apple", "webos", "web", "tizen", "ps5"] },
     { "key": "mic_enabled", "category": "audio", "advanced": false, "default": false, "preset": true, "on": ["desktop", "android", "apple", "web", "tizen"] },
     { "key": "audio_format", "category": "audio", "advanced": true, "options": ["opus", "lossless441", "lossless48", "lossless882", "lossless96", "lossless1764"], "default": "opus", "preset": true, "on": ["desktop", "android", "apple", "web", "tizen"] },
-    { "key": "keep_host_audio", "category": "audio", "advanced": true, "default": false, "preset": true, "on": ["desktop", "android", "apple", "web", "tizen"] },
+    { "key": "audio_output", "category": "audio", "advanced": true, "options": ["client", "both", "host"], "default": "client", "preset": true, "on": ["desktop", "android", "apple", "web", "tizen"] },
     { "key": "echo_cancel", "category": "audio", "advanced": true, "default": true, "preset": true, "on": ["desktop", "android", "apple", "web", "tizen"] },
     { "key": "audio_route", "category": "audio", "advanced": true, "options": ["software", "ndlopus"], "default": "software", "preset": false, "on": ["webos"] },
     { "key": "spatial_audio", "category": "audio", "advanced": false, "default": true, "preset": false, "on": ["apple"] },

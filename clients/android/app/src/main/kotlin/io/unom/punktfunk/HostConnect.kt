@@ -225,11 +225,11 @@ suspend fun connectToHost(context: Context, spec: DialSpec, unlock: Unlock? = nu
     val tenBitSdr = settings.tenBitSdr
     // "Automatic" resolves to a concrete pad type from the connected controller's VID/PID.
     val gamepadPref = Gamepad.resolvePref(settings.gamepad)
-    // The requested audio format as the two Hello fields — `0`/`0` when the user chose Standard,
-    // which keeps the lossless capability bit OFF (see `audioFormatWire`). Sent at every channel
-    // count: the host's frame ladder is channel-aware and decides with the connection's real
-    // datagram size in hand, so this side does not pre-empt it with an MTU it never measured.
-    val (audioRateHz, audioBits) = settings.audioFormatWire()
+    // The requested audio format as the two Hello fields — `0`/`0` for Standard, or for a muted
+    // host-only session, which keeps the lossless capability bit OFF (see `audioFormatWire`). Sent
+    // at every channel count: the host's frame ladder decides with the real datagram size in hand.
+    val (audioRateHz, audioBits) =
+        if (settings.audioOutput == AudioOutput.HOST) AUDIO_FORMAT_WIRE_UNSPECIFIED else settings.audioFormatWire()
     // NonCancellable: a cancelled withContext drops its result, and the dial cannot be
     // interrupted — the session would open with nobody to close it.
     return withContext(Dispatchers.IO + NonCancellable) {
@@ -301,9 +301,9 @@ suspend fun connectToHost(context: Context, spec: DialSpec, unlock: Unlock? = nu
             // Tier-A pad audio: ask for the 0xD1 plane only when a setting would render it, so a
             // user with it off does not make the host provision endpoints it will never feed.
             padAudioOk = settings.padHaptics || settings.padSpeaker,
-            // "Keep host audio playing": the host taps its own default output rather than
-            // silencing it for the session. Free to ask for — an older host just ignores it.
-            keepHostAudio = settings.keepHostAudio,
+            // The host taps its own default output rather than silencing it for the session.
+            // Free to ask for — an older host just ignores it.
+            keepHostAudio = settings.audioOutput != AudioOutput.CLIENT,
             // Only a mouse wears the host's pointer; without one the channel costs a Linux host
             // an encoder blend for nothing.
             clientCursor = settings.mouseMode == MouseMode.DESKTOP && hasPhysicalMouse(),

@@ -260,6 +260,9 @@ final class SettingsCatalogTests: XCTestCase {
         case "audio_format":
             return groups("AudioFormatChoice\\.([a-z0-9]+)\\.rawValue", in: try table("audioFormats"))
                 .map { $0[0] }
+        case "audio_output":
+            return groups("AudioOutput\\.([a-z]+)\\.rawValue", in: try table("audioOutputs"))
+                .map { $0[0] }
         case "touch_mode":
             return picker(sections, "Picker(L10n.playerTouchMode", "TouchInputMode")
         case "mouse_mode":

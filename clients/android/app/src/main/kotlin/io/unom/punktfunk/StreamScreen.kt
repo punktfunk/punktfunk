@@ -148,7 +148,11 @@ fun StreamScreen(
             readTouchpad = { HostTouchpad.read(handle) },
             initialMicMuted = MicMuteMemory.muted(context),
             keepMicMuted = { MicMuteMemory.keep(context, it) },
-        ).also { it.seed() }
+        ).also {
+            it.seed()
+            // Host only: the host plays, and the stream's mute control can bring this device in.
+            if (initialSettings.audioOutput == AudioOutput.HOST) it.muteStream(true)
+        }
     }
 
     LaunchedEffect(ui.micHint) {

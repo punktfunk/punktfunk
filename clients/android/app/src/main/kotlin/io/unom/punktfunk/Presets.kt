@@ -53,7 +53,7 @@ data class SettingsOverlay(
     val audioFormat: String? = null,
     val micEnabled: Boolean? = null,
     val echoCancel: Boolean? = null,
-    val keepHostAudio: Boolean? = null,
+    val audioOutput: AudioOutput? = null,
     /** The role or monitor a connect with this preset asks for ([Settings.hostScreen]); null is
      *  the pick on the host's card. */
     val hostScreen: String? = null,

@@ -142,6 +142,7 @@ class SettingsCatalogTest {
         "compositor" -> COMPOSITOR_OPTIONS.map { SettingsFields.COMPOSITOR_NAMES[it.first] }
         "audio_channels" -> AUDIO_CHANNEL_OPTIONS.map { it.first.toString() }
         "audio_format" -> AUDIO_FORMAT_OPTIONS.map { it.first }
+        "audio_output" -> AUDIO_OUTPUT_OPTIONS.map { it.first.storedName }
         "touch_mode" -> TOUCH_MODE_OPTIONS.map { it.first.name.lowercase() }
         "mouse_mode" -> MOUSE_MODE_OPTIONS.map { it.first.storedName }
         "gamepad" -> GAMEPAD_OPTIONS.map { o -> Gamepad.PREFS.first { it.wire == o.first }.name }

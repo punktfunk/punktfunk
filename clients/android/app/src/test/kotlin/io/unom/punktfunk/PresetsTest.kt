@@ -189,7 +189,7 @@ class PresetsTest {
             width = 3840, height = 2160, hz = 120, bitrateKbps = 80_000, renderScale = 1.5,
             codec = "av1", hdrEnabled = false, tenBitSdr = true, compositor = 4,
             audioChannels = 6, audioFormat = AUDIO_FORMAT_LOSSLESS_96, micEnabled = true,
-            echoCancel = false, keepHostAudio = true, touchMode = TouchMode.POINTER,
+            echoCancel = false, audioOutput = AudioOutput.HOST, touchMode = TouchMode.POINTER,
             mouseMode = MouseMode.CAPTURE, invertScroll = true, overlayActions = "ring-blob", shortcuts = "shortcuts-blob",
             gamepad = 6, gamepadForwarding = false, systemButtons = "local", guideGesture = "on",
             statsVerbosity = StatsVerbosity.DETAILED, lowLatencyMode = false,

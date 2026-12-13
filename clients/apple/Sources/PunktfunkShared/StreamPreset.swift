@@ -122,7 +122,9 @@ public struct SettingsOverlay: Codable, Equatable, Sendable {
     public var audioFormat: String?
     public var micEnabled: Bool?
     public var echoCancel: Bool?
-    public var keepHostAudio: Bool?
+    /// An `AudioOutput` raw value. A preset saved before the choice holds `keep_host_audio`
+    /// instead, which decodes here: on was both.
+    public var audioOutput: String?
     public var touchMode: String?
     public var mouseMode: String?
     public var invertScroll: Bool?
@@ -161,6 +163,9 @@ public struct SettingsOverlay: Codable, Equatable, Sendable {
 
     // MARK: Codable
 
+    /// The switch `audio_output` replaced. Decoded into `audioOutput`, never encoded.
+    static let legacyKeepHostAudio = "keep_host_audio"
+
     /// Every overlay key, as serialized. `SharedFoundationTests` walks it through the decode,
     /// encode, `OverlayField.clear` and `isOverridden` switches.
     enum Key: String, CaseIterable {
@@ -180,7 +185,7 @@ public struct SettingsOverlay: Codable, Equatable, Sendable {
         case audioFormat = "audio_format"
         case micEnabled = "mic_enabled"
         case echoCancel = "echo_cancel"
-        case keepHostAudio = "keep_host_audio"
+        case audioOutput = "audio_output"
         case touchMode = "touch_mode"
         case mouseMode = "mouse_mode"
         case invertScroll = "invert_scroll"
@@ -225,7 +230,10 @@ public struct SettingsOverlay: Codable, Equatable, Sendable {
         audioFormat = str(.audioFormat)
         micEnabled = bool(.micEnabled)
         echoCancel = bool(.echoCancel)
-        keepHostAudio = bool(.keepHostAudio)
+        let legacyHostAudio = try? c.decodeIfPresent(
+            Bool.self, forKey: AnyKey(Self.legacyKeepHostAudio))
+        audioOutput = str(.audioOutput)
+            ?? legacyHostAudio.map { ($0 ? AudioOutput.both : .client).rawValue }
         touchMode = str(.touchMode)
         mouseMode = str(.mouseMode)
         invertScroll = bool(.invertScroll)
@@ -245,7 +253,7 @@ public struct SettingsOverlay: Codable, Equatable, Sendable {
         vsync = bool(.vsync)
         allowVRR = bool(.allowVRR)
         modifierLayout = str(.modifierLayout)
-        let known = Set(Key.allCases.map(\.rawValue))
+        let known = Set(Key.allCases.map(\.rawValue) + [Self.legacyKeepHostAudio])
         for key in c.allKeys where !known.contains(key.stringValue) {
             extra[key.stringValue] = try c.decode(JSONValue.self, forKey: key)
         }
@@ -272,7 +280,7 @@ public struct SettingsOverlay: Codable, Equatable, Sendable {
         try c.encodeIfPresent(audioFormat, forKey: AnyKey(Key.audioFormat.rawValue))
         try c.encodeIfPresent(micEnabled, forKey: AnyKey(Key.micEnabled.rawValue))
         try c.encodeIfPresent(echoCancel, forKey: AnyKey(Key.echoCancel.rawValue))
-        try c.encodeIfPresent(keepHostAudio, forKey: AnyKey(Key.keepHostAudio.rawValue))
+        try c.encodeIfPresent(audioOutput, forKey: AnyKey(Key.audioOutput.rawValue))
         try c.encodeIfPresent(touchMode, forKey: AnyKey(Key.touchMode.rawValue))
         try c.encodeIfPresent(mouseMode, forKey: AnyKey(Key.mouseMode.rawValue))
         try c.encodeIfPresent(invertScroll, forKey: AnyKey(Key.invertScroll.rawValue))
@@ -336,7 +344,7 @@ public enum OverlayField {
         case "audio_format": overlay.audioFormat = nil
         case "mic_enabled": overlay.micEnabled = nil
         case "echo_cancel": overlay.echoCancel = nil
-        case "keep_host_audio": overlay.keepHostAudio = nil
+        case "audio_output": overlay.audioOutput = nil
         case "touch_mode": overlay.touchMode = nil
         case "mouse_mode": overlay.mouseMode = nil
         case "invert_scroll": overlay.invertScroll = nil
@@ -383,7 +391,7 @@ public enum OverlayField {
         case "audio_format": return o.audioFormat != nil
         case "mic_enabled": return o.micEnabled != nil
         case "echo_cancel": return o.echoCancel != nil
-        case "keep_host_audio": return o.keepHostAudio != nil
+        case "audio_output": return o.audioOutput != nil
         case "touch_mode": return o.touchMode != nil
         case "mouse_mode": return o.mouseMode != nil
         case "invert_scroll": return o.invertScroll != nil

@@ -131,17 +131,8 @@ data class Settings(
      * Only meaningful while [micEnabled] is on.
      */
     val echoCancel: Boolean = true,
-    /**
-     * Ask the host to leave ITS OWN audio devices alone for this session
-     * (`CLIENT_CAP_KEEP_HOST_AUDIO`): it captures whatever its default playback device already is,
-     * so the speakers or headphones on the host PC keep playing while this device hears the same
-     * audio. Off — the default — has the host park playback on a silent endpoint, which is why the
-     * host goes quiet the moment a stream starts.
-     *
-     * REQUEST-only: there is no host-cap echo, so an older host ignores the ask and re-routes as it
-     * always did ("audio still works, the host went quiet"), never a broken session.
-     */
-    val keepHostAudio: Boolean = false,
+    /** Where the stream's sound plays: the cross-client `audio_output` ([AudioOutput]). */
+    val audioOutput: AudioOutput = AudioOutput.CLIENT,
     /**
      * The screen a preset asks the host for, as the cross-client `host_screen` spells it: `only`,
      * `main`, `second` or `monitor:<connector>`. Empty is the pick on the host's card. Only a
@@ -381,6 +372,18 @@ data class Settings(
 
 /** [Settings.touchMode] values; persisted by name. */
 enum class TouchMode { TRACKPAD, POINTER, TOUCH, OFF }
+
+/**
+ * Where the stream's sound plays — the cross-client `audio_output` (the Rust `AudioOutput`).
+ * Past [CLIENT] the host keeps its own speakers or headphones playing
+ * (`CLIENT_CAP_KEEP_HOST_AUDIO`, a request an older host ignores). [HOST] also asks for Opus and
+ * starts this device muted; the stream's mute control unmutes it.
+ */
+enum class AudioOutput(val storedName: String, @StringRes val label: Int) {
+    CLIENT("client", R.string.player_audio_output_client),
+    BOTH("both", R.string.player_audio_output_both),
+    HOST("host", R.string.player_audio_output_host),
+}
 
 /**
  * How a physical mouse drives the host — the cross-client mouse model (the Rust `MouseMode`,
@@ -1335,6 +1338,7 @@ val TOUCH_MODE_OPTIONS = listOf(
 
 /** (mode, label) for the physical-mouse model. */
 val MOUSE_MODE_OPTIONS = MouseMode.entries.map { it to it.label }
+val AUDIO_OUTPUT_OPTIONS = AudioOutput.entries.map { it to it.label }
 
 /**
  * (GamepadPref wire byte, label) for the emulated pad the host creates. NOT positional: the wire

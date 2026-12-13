@@ -96,9 +96,9 @@ enum SettingsFields {
         .init(name: "echo_cancel", key: DefaultsKey.echoCancel,
               overlay: \.echoCancel, effective: \.echoCancel)
     }
-    static var keepHostAudio: SettingsField<Bool> {
-        .init(name: "keep_host_audio", key: DefaultsKey.keepHostAudio,
-              overlay: \.keepHostAudio, effective: \.keepHostAudio)
+    static var audioOutput: SettingsField<String> {
+        .init(name: "audio_output", key: DefaultsKey.audioOutput,
+              overlay: \.audioOutput, effective: \.audioOutput)
     }
     static var touchMode: SettingsField<String> {
         .init(name: "touch_mode", key: DefaultsKey.touchMode,
@@ -209,7 +209,7 @@ extension SettingsView {
         base.audioFormat = audioFormat
         base.micEnabled = micEnabled
         base.echoCancel = echoCancel
-        base.keepHostAudio = keepHostAudio
+        base.audioOutput = audioOutput
         base.gamepadType = gamepadType
         base.gamepadForwarding = gamepadForwarding
         base.systemButtons = systemButtons

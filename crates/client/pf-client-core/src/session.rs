@@ -79,9 +79,10 @@ pub struct SessionParams {
     pub pad_speaker: String,
     /// Per-host clipboard share. The bridge also needs `HOST_CAP_CLIPBOARD`.
     pub clipboard: bool,
-    /// Ask the host to keep its default playback device (not a silent endpoint).
-    /// Request-only — an older host ignores it.
-    pub keep_host_audio: bool,
+    /// Where the sound plays. Past `Client` the host keeps its own devices playing
+    /// (`CLIENT_CAP_KEEP_HOST_AUDIO`, a request an older host ignores); `Host` also asks for
+    /// Opus and starts this device muted.
+    pub audio_output: crate::trust::AudioOutput,
     /// The role or monitor a preset asks for this connect only; `None` takes the host card's
     /// pick. The host may not grant it, and the first window says why.
     pub screen_wish: Option<punktfunk_core::quic::v2::hello::ScreenWish>,
@@ -285,7 +286,7 @@ impl SessionParams {
             pad_haptics: settings.pad_haptics,
             pad_speaker: settings.pad_speaker.clone(),
             clipboard,
-            keep_host_audio: settings.keep_host_audio,
+            audio_output: settings.audio_output(),
             screen_wish: punktfunk_core::quic::v2::hello::ScreenWish::parse(&settings.host_screen),
             video_fit: punktfunk_core::video_fit::VideoFit::from_name(&settings.video_fit),
             cursor_forward: settings.mouse_mode() == crate::trust::MouseMode::Desktop,
@@ -688,7 +689,7 @@ fn client_caps(params: &SessionParams, pad_audio_on: bool) -> u8 {
     let bit = |on: bool, cap: u8| if on { cap } else { 0 };
     bit(params.cursor_forward, CLIENT_CAP_CURSOR)
         | bit(pad_audio_on, CLIENT_CAP_PAD_AUDIO)
-        | bit(params.keep_host_audio, CLIENT_CAP_KEEP_HOST_AUDIO)
+        | bit(params.audio_output.host_plays(), CLIENT_CAP_KEEP_HOST_AUDIO)
 }
 
 /// Dial the host. `Err` is the terminal event the pump sends instead of `Connected`; a host
@@ -700,12 +701,12 @@ fn dial(
     plan: &ConnectPlan,
     ev_tx: &async_channel::Sender<SessionEvent>,
 ) -> Result<Arc<NativeClient>, SessionEvent> {
-    // Lossless opt-in, filtered by what this box can play: PCM it can't render spends
-    // megabits ABR can't reclaim. `Some` past here is "ask", which sets the capability
-    // bit (`AUDIO_FORMAT_UNSPECIFIED`). Asked at every channel count: the host picks the
-    // frame that fits its datagram, or answers Opus.
+    // Lossless opt-in, filtered by what this box can play: PCM it can't render, or a muted
+    // `Host` session, spends megabits ABR can't reclaim. `Some` past here is "ask", which sets
+    // the capability bit. Asked at every channel count: the host picks the frame or answers Opus.
     let hires = requested_audio_format(&params.audio_format)
-        .filter(|&(rate, _)| audio::can_render_at(rate));
+        .filter(|&(rate, _)| audio::can_render_at(rate))
+        .filter(|_| params.audio_output != crate::trust::AudioOutput::Host);
     if let Some((rate, bits)) = hires {
         tracing::info!(rate, bits, "asking the host for the lossless audio plane");
     }
@@ -1294,6 +1295,10 @@ fn pump(
     #[cfg(windows)]
     if let Some(msg) = amd_vulkan_hdr_notice(&decoder, params.vulkan.as_ref(), &connector) {
         let _ = ev_tx.send_blocking(SessionEvent::Notice(msg));
+    }
+    // `Host` starts this device muted; the stream's mute toggle can unmute it.
+    if params.audio_output == crate::trust::AudioOutput::Host {
+        connector.set_audio_muted(true);
     }
     let planes = spawn_plane_threads(
         &connector,

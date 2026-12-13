@@ -659,6 +659,24 @@ final class SharedFoundationTests: XCTestCase {
         }
     }
 
+    /// A preset or a store from before the choice reads the switch it had: on is both.
+    func testTheLegacyHostAudioSwitchReadsAsBoth() throws {
+        let legacy = try JSONDecoder().decode(
+            SettingsOverlay.self, from: Data(#"{"keep_host_audio":true}"#.utf8))
+        XCTAssertEqual(legacy.audioOutput, AudioOutput.both.rawValue)
+        XCTAssertTrue(legacy.extra.isEmpty)
+        let again = try JSONSerialization.jsonObject(with: JSONEncoder().encode(legacy))
+        XCTAssertEqual(again as? [String: String], ["audio_output": "both"])
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "audio-output-legacy"))
+        defaults.removePersistentDomain(forName: "audio-output-legacy")
+        XCTAssertEqual(EffectiveSettings.storedAudioOutput(defaults), "client")
+        defaults.set(true, forKey: DefaultsKey.keepHostAudio)
+        XCTAssertEqual(EffectiveSettings.storedAudioOutput(defaults), "both")
+        defaults.set("host", forKey: DefaultsKey.audioOutput)
+        XCTAssertEqual(EffectiveSettings.storedAudioOutput(defaults), "host")
+        defaults.removePersistentDomain(forName: "audio-output-legacy")
+    }
+
     /// The defaults that live as raw strings in the dependency-free module still name a case.
     func testStringDefaultsNameRealCases() {
         XCTAssertNotNil(TouchInputMode(rawValue: SettingDefault.touchMode))

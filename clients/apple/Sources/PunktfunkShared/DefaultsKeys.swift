@@ -126,12 +126,10 @@ public enum DefaultsKey {
     /// speaker/mic or mic channel also bypasses it (the voice processor only follows the
     /// system default devices) — see SessionAudio's topology note.
     public static let echoCancel = "punktfunk.echoCancel"
-    /// Ask the host to leave ITS OWN audio devices alone for this session
-    /// (`PUNKTFUNK_CLIENT_CAP_KEEP_HOST_AUDIO`): it captures whatever its default playback
-    /// device already is, so the speakers/headphones on the host PC keep playing while this
-    /// device hears the same audio. Off (the default): the host parks
-    /// playback on a silent endpoint and goes quiet for the session. Best-effort: an older
-    /// host ignores the ask and re-routes as it always did.
+    /// Where the stream's sound plays: an `AudioOutput` raw value, read through
+    /// `EffectiveSettings.storedAudioOutput`.
+    public static let audioOutput = "punktfunk.audioOutput"
+    /// The switch `audioOutput` replaced: on meant both. Read only while `audioOutput` is unset.
     public static let keepHostAudio = "punktfunk.keepHostAudio"
     public static let speakerUID = "punktfunk.speakerUID"
     public static let micUID = "punktfunk.micUID"
@@ -383,7 +381,7 @@ public enum SettingDefault {
     public static let spatialAudio = true
     public static let screen = ScreenCurve.flat.rawValue
     public static let echoCancel = true
-    public static let keepHostAudio = false
+    public static let audioOutput = AudioOutput.client.rawValue
     public static let touchMode = "trackpad"
     public static let mouseMode = "capture"
     public static let invertScroll = false
@@ -443,7 +441,8 @@ public enum SettingDefault {
         DefaultsKey.systemButtons, DefaultsKey.guideGesture, DefaultsKey.bitrateKbps,
         DefaultsKey.audioChannels, DefaultsKey.audioFormat, DefaultsKey.codec,
         DefaultsKey.pyrowaveBpp, DefaultsKey.micEnabled, DefaultsKey.spatialAudio,
-        DefaultsKey.screen, DefaultsKey.echoCancel, DefaultsKey.keepHostAudio,
+        DefaultsKey.screen, DefaultsKey.echoCancel, DefaultsKey.audioOutput,
+        DefaultsKey.keepHostAudio,
         DefaultsKey.speakerUID, DefaultsKey.micUID, DefaultsKey.micChannel,
         DefaultsKey.presentPriority, DefaultsKey.smoothBuffer, DefaultsKey.vsync,
         DefaultsKey.allowVRR, DefaultsKey.hdrEnabled, DefaultsKey.enable444,

@@ -5,6 +5,7 @@ use super::{
     setting_combo, setting_toggle, Cx,
 };
 use crate::trust::Settings;
+use pf_client_core::trust::AudioOutput;
 // The audio-format and channel tables live in `pf_client_core::audio_format`, not here: the
 // stored values also reach the wire, and the Apple and Android clients share them verbatim so
 // one preset round-trips. The resolved channel count drives the WASAPI render layout.
@@ -33,10 +34,23 @@ pub(super) fn audio_section(cx: &Cx) -> Vec<View> {
     let format_combo = setting_combo(cx, scope, "audio_format", af_names, af_i, |s, i| {
         s.audio_format = AUDIO_FORMATS[i].0.to_string();
     });
-    let keep_host_audio_toggle =
-        setting_toggle(cx, scope, "keep_host_audio", s.keep_host_audio, |s, on| {
-            s.keep_host_audio = on
-        });
+    let ao_names = AudioOutput::ALL
+        .iter()
+        .map(|o| o.label().to_string())
+        .collect();
+    let ao_i = AudioOutput::ALL.iter().position(|o| *o == s.audio_output());
+    let output_combo = setting_combo(
+        cx,
+        scope,
+        "audio_output",
+        ao_names,
+        ao_i.unwrap_or(0),
+        |s, i| {
+            s.audio_output = AudioOutput::ALL[i.min(AudioOutput::ALL.len() - 1)]
+                .as_name()
+                .to_string();
+        },
+    );
     let mic_toggle = setting_toggle(cx, scope, "mic_enabled", s.mic_enabled, |s, on| {
         s.mic_enabled = on
     });
@@ -159,9 +173,9 @@ pub(super) fn audio_section(cx: &Cx) -> Vec<View> {
         described_overridable(cx, &rows::AUDIO_FORMAT, format_combo, &format_hint),
         described_overridable(
             cx,
-            &rows::KEEP_HOST_AUDIO,
-            keep_host_audio_toggle,
-            client::player_keep_host_audio_hint(),
+            &rows::AUDIO_OUTPUT,
+            output_combo,
+            client::player_audio_output_hint(),
         ),
         described_overridable(
             cx,
@@ -172,14 +186,14 @@ pub(super) fn audio_section(cx: &Cx) -> Vec<View> {
     ];
     let changed = [
         s.audio_format != d.audio_format,
-        s.keep_host_audio != d.keep_host_audio,
+        s.audio_output() != d.audio_output(),
         s.echo_cancel != d.echo_cancel,
     ];
     out.extend(advanced_group(
         cx,
         advanced,
         changed.into_iter().filter(|c| *c).count(),
-        ["audio_format", "keep_host_audio", "echo_cancel"]
+        ["audio_format", "audio_output", "echo_cancel"]
             .into_iter()
             .any(|f| cx.overrides(f)),
     ));

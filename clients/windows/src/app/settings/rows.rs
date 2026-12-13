@@ -86,7 +86,7 @@ rows! {
     MIC: "mic_enabled", pf_l10n::client::player_mic_enabled(), "audio", false;
     MIC_DEVICE: "mic_device", pf_l10n::client::player_mic_device(), "audio", false;
     AUDIO_FORMAT: "audio_format", pf_l10n::client::player_audio_format(), "audio", true;
-    KEEP_HOST_AUDIO: "keep_host_audio", pf_l10n::client::player_keep_host_audio(), "audio", true;
+    AUDIO_OUTPUT: "audio_output", pf_l10n::client::player_audio_output(), "audio", true;
     ECHO_CANCEL: "echo_cancel", pf_l10n::client::player_echo_cancel(), "audio", true;
 
     GAMEPAD: "gamepad", pf_l10n::client::player_gamepad(), "controllers", false;
@@ -214,8 +214,8 @@ mod tests {
     ];
 
     /// Lists the pages draw from the shared core (`StartIn`, `StatsVerbosity`, `HudCorner`,
-    /// `TouchMode`, the render-scale stops, the audio formats) or build inline: the console
-    /// and the Linux dialog pin the core's, so there is no table here to read.
+    /// `TouchMode`, `AudioOutput`, the render-scale stops, the audio formats) or build inline:
+    /// the console and the Linux dialog pin the core's, so there is no table here to read.
     const NOT_HERE: &[&str] = &[
         "start_in",
         "stats_verbosity",
@@ -225,6 +225,7 @@ mod tests {
         "touch_mode",
         "mouse_mode",
         "audio_format",
+        "audio_output",
         "gamepad_ui_mode",
     ];
 

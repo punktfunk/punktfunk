@@ -11,7 +11,9 @@ use pf_client_core::display_targets::{host_screen_choices, HostScreenChoice, Tar
 use pf_client_core::presets::SettingsOverlay;
 use pf_client_core::settings::Label;
 use pf_client_core::start;
-use pf_client_core::trust::{HudCorner, MouseMode, Settings, StatsVerbosity, TouchMode};
+use pf_client_core::trust::{
+    AudioOutput, HudCorner, MouseMode, Settings, StatsVerbosity, TouchMode,
+};
 use pf_l10n::{client as m, common, console};
 use std::borrow::Cow;
 
@@ -60,9 +62,9 @@ pub enum RowId {
     Audio,
     /// Cross-client `audio_format` key.
     AudioFormat,
-    /// `CLIENT_CAP_KEEP_HOST_AUDIO`. [`RowId::facts`] lists the clients that offer it, Android
-    /// included.
-    KeepHostAudio,
+    /// Cross-client `audio_output` key. [`RowId::facts`] lists the clients that offer it,
+    /// Android included.
+    AudioOutput,
     Mic,
     EchoCancel,
     /// Off, a Vision Pro plays the game's mix straight to the ears instead of from the
@@ -377,11 +379,10 @@ impl RowId {
                 on: SESSION,
                 ..preset("volume-2", "audio_format")
             },
-            RowId::KeepHostAudio => RowFacts {
+            RowId::AudioOutput => RowFacts {
                 advanced: true,
                 on: SESSION,
-                store: flag(|s| s.keep_host_audio, |s| &mut s.keep_host_audio),
-                ..preset("volume-2", "keep_host_audio")
+                ..preset("volume-2", "audio_output")
             },
             RowId::Mic => RowFacts {
                 on: SESSION,
@@ -1024,7 +1025,7 @@ pub(super) const TABS: [(Section, &[RowId]); 7] = [
             RowId::Mic,
             RowId::SpatialAudio,
             RowId::AudioFormat,
-            RowId::KeepHostAudio,
+            RowId::AudioOutput,
             RowId::EchoCancel,
             RowId::AudioRoute,
         ],
@@ -1785,7 +1786,11 @@ fn row_spec_base(id: RowId, ctx: &Ctx, presets: &[PresetEntry]) -> RowSpec {
             m::player_audio_format(),
             audio_format_label(&s.audio_format).into(),
         ),
-        RowId::KeepHostAudio => (None, m::player_keep_host_audio(), extra()),
+        RowId::AudioOutput => (
+            None,
+            m::player_audio_output(),
+            s.audio_output().label().into(),
+        ),
         RowId::Mic => (None, m::player_mic_enabled(), extra()),
         RowId::EchoCancel => (None, m::player_echo_cancel(), extra()),
         RowId::SpatialAudio => (None, m::player_spatial_audio(), extra()),
@@ -2002,7 +2007,7 @@ pub fn detail(id: RowId, ctx: &Ctx) -> Cow<'static, str> {
             )
         }
         RowId::AudioFormat => m::player_audio_format_hint().into(),
-        RowId::KeepHostAudio => m::player_keep_host_audio_hint().into(),
+        RowId::AudioOutput => m::player_audio_output_hint().into(),
         RowId::Mic => match chord(Action::Slot(SlotId::Mic), keys_first) {
             Some(keys) => two(
                 m::player_mic_enabled_hint(),
@@ -2315,6 +2320,11 @@ pub fn adjust(id: RowId, delta: i32, wrap: bool, ctx: &mut Ctx) -> bool {
             step_option(cur, AUDIO.len(), delta, wrap).map(|i| s.audio_channels = AUDIO[i].0)
         }
         RowId::AudioFormat => step_str(AUDIO_FORMATS, &mut s.audio_format, delta, wrap),
+        RowId::AudioOutput => {
+            let cur = AudioOutput::ALL.iter().position(|o| *o == s.audio_output());
+            step_option(cur, AudioOutput::ALL.len(), delta, wrap)
+                .map(|i| s.audio_output = AudioOutput::ALL[i].as_name().to_string())
+        }
         RowId::Pad => {
             // Automatic first, then connected pads by stable key.
             let keys: Vec<String> = std::iter::once(String::new())
@@ -2490,6 +2500,10 @@ pub(super) fn stored_options(
         RowId::Screen => ids(&SCREENS),
         RowId::Audio => AUDIO.iter().map(|(n, _)| n.to_string()).collect(),
         RowId::AudioFormat => ids(AUDIO_FORMATS),
+        RowId::AudioOutput => AudioOutput::ALL
+            .iter()
+            .map(|o| o.as_name().into())
+            .collect(),
         RowId::AudioRoute => ids(&WEBOS_AUDIO_ROUTES),
         RowId::Touch => TouchMode::ALL.iter().map(|m| m.as_name().into()).collect(),
         RowId::Mouse => MouseMode::ALL.iter().map(|m| m.as_name().into()).collect(),
@@ -2534,6 +2548,7 @@ pub(super) fn stored_default(id: RowId, device: &crate::screens::Device) -> Opti
         RowId::SmoothBuffer => field("smooth_buffer"),
         RowId::Audio => field("audio_channels"),
         RowId::AudioFormat => field("audio_format"),
+        RowId::AudioOutput => Some(s.audio_output().as_name().into()),
         RowId::PadType => field("gamepad"),
         RowId::SystemButtons => field("system_buttons"),
         RowId::Touch => field("touch_mode"),

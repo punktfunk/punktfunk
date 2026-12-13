@@ -128,7 +128,12 @@ public enum ConsoleSettings {
         .string("audio_format", DefaultsKey.audioFormat, SettingDefault.audioFormat),
         .bool("mic_enabled", DefaultsKey.micEnabled, SettingDefault.micEnabled),
         .bool("echo_cancel", DefaultsKey.echoCancel, SettingDefault.echoCancel),
-        .bool("keep_host_audio", DefaultsKey.keepHostAudio, SettingDefault.keepHostAudio),
+        // An install from before the choice reads the switch it had.
+        Field(
+            write: { j, d in j["audio_output"] = EffectiveSettings.storedAudioOutput(d) },
+            read: { j, d in
+                if let v = j["audio_output"] as? String { d.set(v, forKey: DefaultsKey.audioOutput) }
+            }),
         .string("speaker_device", DefaultsKey.speakerUID, SettingDefault.speakerUID),
         .string("mic_device", DefaultsKey.micUID, SettingDefault.micUID),
         .string("touch_mode", DefaultsKey.touchMode, SettingDefault.touchMode),
