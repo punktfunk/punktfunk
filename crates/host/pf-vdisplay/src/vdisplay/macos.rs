@@ -387,13 +387,14 @@ impl OwnScreen {
 }
 
 /// The output streaming display `id`, at the rate it reads back, else `asked_mhz`, the rate it
-/// was set to.
+/// was set to. Its generation is the live entry, the row [`snapshot`] lists it under.
 fn output(screen: Arc<Screen>, id: u32, asked_mhz: u32) -> VirtualOutput {
     let head = read(id, 0);
     let mhz = Some(head.refresh_mhz)
         .filter(|&m| m > 0)
         .unwrap_or(asked_mhz);
     let refresh_hz = mhz.saturating_add(500) / 1000;
+    let entry = screen.entry;
     let mut out = VirtualOutput::owned(
         0,
         Some((head.width, head.height, refresh_hz)),
@@ -401,6 +402,7 @@ fn output(screen: Arc<Screen>, id: u32, asked_mhz: u32) -> VirtualOutput {
     );
     out.refresh_mhz = Some(mhz).filter(|&m| m > 0);
     out.cg_display = Some(id);
+    out.pool_gen = Some(entry);
     out
 }
 
