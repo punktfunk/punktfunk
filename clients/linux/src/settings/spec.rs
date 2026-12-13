@@ -216,8 +216,8 @@ specs! {
         Audio, false, Device;
     AUDIO_FORMAT: "audio_format", client::player_audio_format(),
         client::player_audio_format_hint(), Audio, true, Stream;
-    KEEP_HOST_AUDIO: "keep_host_audio", client::player_keep_host_audio(),
-        client::player_keep_host_audio_hint(), Audio, true, Stream;
+    AUDIO_OUTPUT: "audio_output", client::player_audio_output(),
+        client::player_audio_output_hint(), Audio, true, Stream;
     ECHO_CANCEL: "echo_cancel", client::player_echo_cancel(), client::player_echo_cancel_hint(),
         Audio, true, Stream;
 
@@ -284,7 +284,7 @@ mod tests {
     /// The stored value of each entry of a row's list, in the order the dialog offers them.
     fn options(key: &str) -> Option<Vec<String>> {
         use pf_client_core::start::StartIn;
-        use pf_client_core::trust::{HudCorner, StatsVerbosity};
+        use pf_client_core::trust::{AudioOutput, HudCorner, StatsVerbosity};
         fn strs(table: &[&str]) -> Vec<String> {
             table.iter().map(|s| s.to_string()).collect()
         }
@@ -309,6 +309,10 @@ mod tests {
             "touch_mode" => strs(TOUCH_MODES),
             "mouse_mode" => strs(MOUSE_MODES),
             "audio_format" => AUDIO_FORMATS.iter().map(|(v, _)| v.to_string()).collect(),
+            "audio_output" => AudioOutput::ALL
+                .iter()
+                .map(|o| o.as_name().into())
+                .collect(),
             "gamepad" => strs(GAMEPADS),
             "system_buttons" => strs(SYSTEM_BUTTONS),
             _ => return None,
@@ -326,6 +330,7 @@ mod tests {
                     .into(),
             ),
             "stats_verbosity" => Some(format!("{:?}", s.stats_verbosity()).to_lowercase()),
+            "audio_output" => Some(s.audio_output().as_name().into()),
             _ => match serde_json::to_value(s).ok()?.get(key)? {
                 Value::Bool(b) => Some(b.to_string()),
                 Value::Number(n) => n.as_f64().map(|n| n.to_string()),

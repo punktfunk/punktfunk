@@ -57,6 +57,13 @@ enum SettingsOptions {
          AudioFormatChoice.lossless1764.rawValue),
     ]
 
+    /// Where the stream's sound plays, in the catalogue's order.
+    static let audioOutputs: [(label: String, tag: String)] = [
+        (String(localized: L10n.playerAudioOutputClient), AudioOutput.client.rawValue),
+        (String(localized: L10n.playerAudioOutputBoth), AudioOutput.both.rawValue),
+        (String(localized: L10n.playerAudioOutputHost), AudioOutput.host.rawValue),
+    ]
+
     /// Virtual-pad types — the `tag` is the wire value (`PunktfunkConnection.GamepadType` raw).
     /// This picks the pad the HOST presents to the game, so it does not depend on what this
     /// device can capture. Keep in step with pf-console-ui's `PAD_TYPES` and the Linux shell's

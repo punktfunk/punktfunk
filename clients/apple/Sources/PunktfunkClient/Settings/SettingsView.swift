@@ -74,7 +74,9 @@ struct SettingsView: View {
     @AppStorage(DefaultsKey.fullscreenAlways) var fullscreenAlways = SettingDefault.fullscreenAlways
     @AppStorage(DefaultsKey.micEnabled) var micEnabled = SettingDefault.micEnabled
     @AppStorage(DefaultsKey.echoCancel) var echoCancel = SettingDefault.echoCancel
-    @AppStorage(DefaultsKey.keepHostAudio) var keepHostAudio = SettingDefault.keepHostAudio
+    // The absent-key default reads the pre-choice keepHostAudio switch.
+    @AppStorage(DefaultsKey.audioOutput) var audioOutput =
+        EffectiveSettings.storedAudioOutput(.standard)
     @AppStorage(DefaultsKey.audioChannels) var audioChannels = SettingDefault.audioChannels
     @AppStorage(DefaultsKey.audioFormat) var audioFormat = SettingDefault.audioFormat
     @AppStorage(DefaultsKey.codec) var codec = SettingDefault.codec

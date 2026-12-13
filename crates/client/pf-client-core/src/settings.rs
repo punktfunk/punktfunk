@@ -71,6 +71,57 @@ impl TouchMode {
     }
 }
 
+/// Where the stream's sound plays: catalogue `audio_output`, stored stringly in
+/// `Settings::audio_output` and read through [`Settings::audio_output()`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AudioOutput {
+    /// This device alone. The host parks its playback on a silent endpoint.
+    Client,
+    /// This device and the host's own speakers or headphones.
+    Both,
+    /// The host's own speakers or headphones. This device starts the stream muted.
+    Host,
+}
+
+impl AudioOutput {
+    pub const ALL: [AudioOutput; 3] = [AudioOutput::Client, AudioOutput::Both, AudioOutput::Host];
+
+    pub fn from_name(s: &str) -> Option<AudioOutput> {
+        AudioOutput::ALL.into_iter().find(|o| o.as_name() == s)
+    }
+
+    pub fn as_name(self) -> &'static str {
+        match self {
+            AudioOutput::Client => "client",
+            AudioOutput::Both => "both",
+            AudioOutput::Host => "host",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        use pf_l10n::client as m;
+        match self {
+            AudioOutput::Client => m::player_audio_output_client(),
+            AudioOutput::Both => m::player_audio_output_both(),
+            AudioOutput::Host => m::player_audio_output_host(),
+        }
+    }
+
+    /// The host keeps its own devices playing: `CLIENT_CAP_KEEP_HOST_AUDIO`.
+    pub fn host_plays(self) -> bool {
+        self != AudioOutput::Client
+    }
+
+    /// What the `keep_host_audio` switch this choice replaced meant: on was both.
+    pub fn from_keep_host_audio(on: bool) -> AudioOutput {
+        if on {
+            AudioOutput::Both
+        } else {
+            AudioOutput::Client
+        }
+    }
+}
+
 /// How a physical mouse drives the host (design/remote-desktop-sweep.md). Stored
 /// stringly in [`Settings::mouse_mode`]; parsed with [`MouseMode::from_name`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -228,9 +279,12 @@ pub struct Settings {
     /// resolves to Opus rather than ending a session.
     #[serde(default = "default_audio_format")]
     pub audio_format: String,
-    /// Ask the host to leave its own audio devices alone (`CLIENT_CAP_KEEP_HOST_AUDIO`).
-    /// Off (default): the host parks playback on a silent endpoint. Best-effort; older
-    /// hosts ignore it.
+    /// Catalogue `audio_output`: `client`, `both` or `host`. Empty in a store written before
+    /// the choice existed; [`Settings::audio_output()`] then reads `keep_host_audio`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub audio_output: String,
+    /// The switch `audio_output` replaced: on meant both. Read only while `audio_output` is
+    /// empty, and kept so that store still reads the same.
     #[serde(default)]
     pub keep_host_audio: bool,
     /// Preferred video codec: `"auto"` (host decides), `"hevc"`, `"h264"`, `"av1"`, or
@@ -791,6 +845,12 @@ impl Settings {
         MouseMode::from_name(&self.mouse_mode)
     }
 
+    /// The stored choice, else the legacy `keep_host_audio` switch.
+    pub fn audio_output(&self) -> AudioOutput {
+        AudioOutput::from_name(&self.audio_output)
+            .unwrap_or(AudioOutput::from_keep_host_audio(self.keep_host_audio))
+    }
+
     /// The stream asks for a screen per monitor; any other value is this monitor.
     pub fn all_screens(&self) -> bool {
         self.screens == "all"
@@ -850,6 +910,7 @@ impl Default for Settings {
             echo_cancel: true,
             audio_channels: 2,
             audio_format: default_audio_format(),
+            audio_output: String::new(),
             keep_host_audio: false,
             codec: "auto".into(),
             decoder: "auto".into(),
@@ -1507,6 +1568,21 @@ mod tests {
         assert_eq!(round.stats_verbosity(), StatsVerbosity::Detailed);
         // Lowercase so the file stays readable.
         assert!(serde_json::to_string(&s).unwrap().contains("\"detailed\""));
+    }
+
+    /// A store from before the choice reads the switch it had; a stored choice wins over it.
+    #[test]
+    fn audio_output_reads_the_legacy_switch() {
+        let fresh: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(fresh.audio_output(), AudioOutput::Client);
+        let on: Settings = serde_json::from_str(r#"{"keep_host_audio":true}"#).unwrap();
+        assert_eq!(on.audio_output(), AudioOutput::Both);
+        let picked: Settings =
+            serde_json::from_str(r#"{"keep_host_audio":true,"audio_output":"host"}"#).unwrap();
+        assert_eq!(picked.audio_output(), AudioOutput::Host);
+        let round: Settings = serde_json::from_str(&serde_json::to_string(&on).unwrap()).unwrap();
+        assert_eq!(round.audio_output(), AudioOutput::Both);
+        assert!(AudioOutput::Host.host_plays() && !AudioOutput::Client.host_plays());
     }
 
     /// An older store reads the default quality, the dial carries it in hundredths held inside

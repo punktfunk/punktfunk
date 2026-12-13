@@ -1173,6 +1173,23 @@ public final class PunktfunkConnection: @unchecked Sendable {
         return set
     }
 
+    /// Mute this device's speakers. The host keeps sending, and the drain queues silence of
+    /// the same length, so an unmute lands in step. False when the session is gone.
+    @discardableResult
+    public func setAudioMuted(_ muted: Bool) -> Bool {
+        withLiveHandle(or: false) { h in punktfunk_connection_set_audio_muted(h, muted) == statusOK }
+    }
+
+    /// This device's own mute (`setAudioMuted`). The host operator's mute is a separate bit: the
+    /// host stops encoding, so nothing arrives to silence.
+    public var audioMuted: Bool {
+        withLiveHandle(or: false) { h in
+            var mask: UInt8 = 0
+            let local = UInt8(PUNKTFUNK_AUDIO_MUTE_LOCAL)
+            return punktfunk_connection_audio_mute(h, &mask) == statusOK && mask & local != 0
+        }
+    }
+
     /// Whether this stream holds the screen awake right now: always with `keepAwake` (the
     /// "Keep screen awake" setting) on, else only while the player's input is recent. The core
     /// answers, since every input leaves through it. True once closed.

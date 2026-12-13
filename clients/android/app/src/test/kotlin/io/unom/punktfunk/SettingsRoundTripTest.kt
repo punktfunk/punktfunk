@@ -43,7 +43,7 @@ class SettingsRoundTripTest {
         codec = "av1",
         micEnabled = true,
         echoCancel = false,
-        keepHostAudio = true,
+        audioOutput = AudioOutput.HOST,
         statsVerbosity = StatsVerbosity.DETAILED,
         touchMode = TouchMode.POINTER,
         gamepadUiEnabled = false,

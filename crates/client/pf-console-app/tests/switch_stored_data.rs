@@ -15,7 +15,7 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use pf_client_core::presets::{SettingsOverlay, StreamPreset};
 use pf_client_core::profiles::ProfilePick;
-use pf_client_core::trust::{self, AddedAddr, StatsVerbosity};
+use pf_client_core::trust::{self, AddedAddr, AudioOutput, StatsVerbosity};
 use pf_console_app::core::caps::VideoCaps;
 use pf_console_app::core::model::{CodecPref, ExitAction, GamepadType, KnownHost, Persisted};
 use pf_console_app::services::paths::{self, AppFacts};
@@ -307,8 +307,9 @@ fn a_stored_document_loads_with_every_field() {
         ("smooth", 2)
     );
     assert_eq!(
-        (s.audio_format.as_str(), s.keep_host_audio),
-        ("lossless48", true)
+        (s.audio_format.as_str(), s.audio_output()),
+        ("lossless48", AudioOutput::Both),
+        "the switch from before the choice reads as both"
     );
     assert_eq!(s.extra[HANDHELD_GYRO_KEY], "controller");
     assert_eq!(s.default_host.as_deref(), Some(DESK_ID));

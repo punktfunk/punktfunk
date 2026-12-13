@@ -36,7 +36,7 @@ class SettingsFieldsTest {
         hdrEnabled = false, hdrWithoutHeadroom = true, tenBitSdr = true, compositor = 2, gamepad = 3,
         gamepadForwarding = false,
         systemButtons = "host", guideGesture = "off", audioChannels = 6, audioFormat = AUDIO_FORMAT_LOSSLESS_96,
-        codec = "av1", micEnabled = true, echoCancel = false, keepHostAudio = true, hostScreen = "second",
+        codec = "av1", micEnabled = true, echoCancel = false, audioOutput = AudioOutput.HOST, hostScreen = "second",
         statsVerbosity = StatsVerbosity.DETAILED, advancedStats = true, hudPlacement = "bottomTrailing",
         statsScalePct = 150, exitHint = false, showAdvanced = true, touchMode = TouchMode.TOUCH, gamepadUiEnabled = false,
         reduceUiResolution = true, gamepadUiMode = GAMEPAD_UI_ALWAYS, uiPalette = "crimson",
@@ -87,5 +87,15 @@ class SettingsFieldsTest {
         val cleared = SettingsFields.PRESET.fold(back) { o, f -> o.clear(f.key) }
         assertEquals(emptySet<String>(), cleared.overridden())
         assertEquals(0, cleared.toJson().length())
+    }
+
+    /** A preset saved before the choice reads the switch it had: on is both. */
+    @Test
+    fun theLegacyHostAudioSwitchReadsAsBoth() {
+        val legacy = JSONObject().put("keep_host_audio", true)
+        assertEquals(AudioOutput.BOTH, SettingsOverlay.fromJson(legacy).audioOutput)
+        assertEquals(null, SettingsOverlay.fromJson(JSONObject()).audioOutput)
+        val picked = JSONObject().put("keep_host_audio", true).put("audio_output", "host")
+        assertEquals(AudioOutput.HOST, SettingsOverlay.fromJson(picked).audioOutput)
     }
 }

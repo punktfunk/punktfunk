@@ -1355,7 +1355,7 @@ extension SettingsView {
                 .settingsFooter()
         }
         advancedSection(
-            changed: audioChanged, fields: ["audio_format", "keep_host_audio", "echo_cancel"]
+            changed: audioChanged, fields: ["audio_format", "audio_output", "echo_cancel"]
         ) {
             // Offered at every channel count: surround negotiates a shorter frame, and the
             // caption states the cases that genuinely do not fit.
@@ -1364,8 +1364,10 @@ extension SettingsView {
                     L10n.playerAudioFormat, options: SettingsOptions.audioFormats,
                     selection: scoped(SettingsFields.audioFormat))
             }
-            described(L10n.playerKeepHostAudioHint, field: "keep_host_audio") {
-                Toggle(L10n.playerKeepHostAudio, isOn: scoped(SettingsFields.keepHostAudio))
+            described(L10n.playerAudioOutputHint, field: "audio_output") {
+                settingPicker(
+                    L10n.playerAudioOutput, options: SettingsOptions.audioOutputs,
+                    selection: scoped(SettingsFields.audioOutput))
             }
             #if !os(tvOS)
             described(echoCancelCaption, field: "echo_cancel") {
@@ -1378,7 +1380,7 @@ extension SettingsView {
 
     private var audioChanged: Int {
         let e = effective, d = EffectiveSettings()
-        var changed = [e.audioFormat != d.audioFormat, e.keepHostAudio != d.keepHostAudio]
+        var changed = [e.audioFormat != d.audioFormat, e.audioOutput != d.audioOutput]
         #if !os(tvOS)
         changed.append(e.echoCancel != d.echoCancel)
         #endif

@@ -1414,10 +1414,10 @@ private fun AudioSettings(s: Settings, update: (String, Settings) -> Unit, onMic
     AdvancedGroup(
         changed = changedCount(
             s.audioFormat != d.audioFormat,
-            s.keepHostAudio != d.keepHostAudio,
+            s.audioOutput != d.audioOutput,
             s.echoCancel != d.echoCancel,
         ),
-        fields = setOf("audio_format", "keep_host_audio", "echo_cancel"),
+        fields = setOf("audio_format", "audio_output", "echo_cancel"),
     ) {
         // Offered at every channel count: surround negotiates a shorter frame, or one sent in
         // parts. 7.1 above 96 kHz fits neither and the host answers Opus, so the caption says so.
@@ -1431,13 +1431,13 @@ private fun AudioSettings(s: Settings, update: (String, Settings) -> Unit, onMic
             field = "audio_format",
             caption = if (overLimit) "$hint $limit" else hint,
         ) { f -> update("audio_format", s.copy(audioFormat = f)) }
-        ToggleRow(
-            title = stringResource(R.string.player_keep_host_audio),
-            subtitle = stringResource(R.string.player_keep_host_audio_hint),
-            checked = s.keepHostAudio,
-            field = "keep_host_audio",
-            onCheckedChange = { on -> update("keep_host_audio", s.copy(keepHostAudio = on)) },
-        )
+        SettingDropdown(
+            label = stringResource(R.string.player_audio_output),
+            options = AUDIO_OUTPUT_OPTIONS.worded(),
+            selected = s.audioOutput,
+            field = "audio_output",
+            caption = stringResource(R.string.player_audio_output_hint),
+        ) { o -> update("audio_output", s.copy(audioOutput = o)) }
         ToggleRow(
             title = stringResource(R.string.player_echo_cancel),
             subtitle = stringResource(R.string.player_echo_cancel_hint),

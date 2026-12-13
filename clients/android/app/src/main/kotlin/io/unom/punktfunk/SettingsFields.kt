@@ -68,8 +68,8 @@ internal object SettingsFields {
             overlay({ it.micEnabled }, { o, v -> o.copy(micEnabled = v) })),
         field("echoCancel", "echo_cancel", BoolKind, { it.echoCancel }, { s, v -> s.copy(echoCancel = v) },
             overlay({ it.echoCancel }, { o, v -> o.copy(echoCancel = v) })),
-        field("keepHostAudio", "keep_host_audio", BoolKind, { it.keepHostAudio }, { s, v -> s.copy(keepHostAudio = v) },
-            overlay({ it.keepHostAudio }, { o, v -> o.copy(keepHostAudio = v) })),
+        field("audioOutput", "audio_output", AudioOutputKind, { it.audioOutput }, { s, v -> s.copy(audioOutput = v) },
+            overlay({ it.audioOutput }, { o, v -> o.copy(audioOutput = v) })),
         // A preset's alone: the host card holds the default. Pinning it empty clears the pin.
         field("hostScreen", "host_screen", StrKind, { it.hostScreen }, { s, v -> s.copy(hostScreen = v) },
             overlay({ it.hostScreen }, { o, v -> o.copy(hostScreen = v?.ifEmpty { null }) }), global = false),
@@ -148,6 +148,7 @@ internal object SettingsFields {
     private const val K_HUD = "stats_hud_enabled"
     private const val K_TRACKPAD = "trackpad_mode"
     private const val K_POINTER_CAPTURE = "pointer_capture"
+    private const val K_KEEP_HOST_AUDIO = "keep_host_audio"
 
     /**
      * One field. [name] is the Kotlin property (the reflection check keys on it), [key] the JSON
@@ -321,6 +322,19 @@ internal object SettingsFields {
         override fun read(p: SharedPreferences, k: String, def: MouseMode): MouseMode =
             p.getString(k, null)?.let(::parse)
                 ?: if (p.getBoolean(K_POINTER_CAPTURE, false)) MouseMode.CAPTURE else MouseMode.DESKTOP
+    }
+
+    /**
+     * Migration: the pre-choice Boolean `keep_host_audio` (true = both), in prefs and in a preset
+     * saved before the choice existed.
+     */
+    object AudioOutputKind : EnumKind<AudioOutput>(AudioOutput.entries, { it.storedName }) {
+        private fun legacy(on: Boolean) = if (on) AudioOutput.BOTH else AudioOutput.CLIENT
+        override fun read(p: SharedPreferences, k: String, def: AudioOutput): AudioOutput =
+            p.getString(k, null)?.let(::parse)
+                ?: if (p.contains(K_KEEP_HOST_AUDIO)) legacy(p.getBoolean(K_KEEP_HOST_AUDIO, false)) else def
+        override fun read(j: JSONObject, k: String): AudioOutput? =
+            super.read(j, k) ?: if (j.has(K_KEEP_HOST_AUDIO)) legacy(j.optBoolean(K_KEEP_HOST_AUDIO)) else null
     }
 
     /** The console spells an index field by name; an unknown name reads as absent. */

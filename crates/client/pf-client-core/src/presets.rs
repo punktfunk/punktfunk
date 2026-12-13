@@ -13,7 +13,8 @@
 //! Design: `design/client-settings-profiles.md`.
 
 use crate::trust::{
-    config_dir, load_json, read_json, write_atomic, FileStamp, Settings, StatsVerbosity,
+    config_dir, load_json, read_json, write_atomic, AudioOutput, FileStamp, Settings,
+    StatsVerbosity,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -73,6 +74,10 @@ pub struct SettingsOverlay {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audio_format: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_output: Option<String>,
+    /// The switch `audio_output` replaced, in a preset saved before it: on meant both. Read
+    /// only while `audio_output` is `None`; a pin or a clear of `audio_output` drops it.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub keep_host_audio: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mic_enabled: Option<bool>,
@@ -120,12 +125,14 @@ pub struct SettingsOverlay {
 
 /// Hands `$m` the overlay's field names: first those that `apply`, `clear`, `pin` and
 /// `overrides` treat alike, then after `;` the two that `apply` and `pin` treat by hand.
+/// `audio_output` and its legacy `keep_host_audio` are outside it: every function treats them
+/// by hand.
 macro_rules! overlay_fields {
     ($m:ident) => {
         $m! {
             width height refresh_hz match_window bitrate_kbps pyrowave_bpp render_scale video_fit
             screens codec hdr_enabled enable_444 ten_bit_sdr compositor audio_channels
-            audio_format keep_host_audio mic_enabled echo_cancel touch_mode mouse_mode
+            audio_format mic_enabled echo_cancel touch_mode mouse_mode
             invert_scroll overlay_actions shortcuts inhibit_shortcuts gamepad gamepad_forwarding
             system_buttons guide_gesture fullscreen_on_stream present_priority smooth_buffer vsync
             allow_vrr; host_screen stats_verbosity
@@ -151,7 +158,18 @@ impl SettingsOverlay {
             // Through the setter so the legacy `show_stats` bool stays coherent.
             s.set_stats_verbosity(v);
         }
+        if let Some(v) = self.audio_output() {
+            s.audio_output = v.into();
+        }
         s
+    }
+
+    /// The `audio_output` this overlay holds: its own, else the legacy switch's.
+    fn audio_output(&self) -> Option<&str> {
+        let legacy = self.keep_host_audio.map(AudioOutput::from_keep_host_audio);
+        self.audio_output
+            .as_deref()
+            .or(legacy.map(AudioOutput::as_name))
     }
 
     /// Drop one override by serialised field name. `resolution` is the alias
@@ -164,6 +182,10 @@ impl SettingsOverlay {
                         self.width = None;
                         self.height = None;
                         self.match_window = None;
+                    }
+                    "audio_output" => {
+                        self.audio_output = None;
+                        self.keep_host_audio = None;
                     }
                     $(stringify!($f) => self.$f = None,)*
                     $(stringify!($h) => self.$h = None,)*
@@ -192,6 +214,10 @@ impl SettingsOverlay {
                         self.host_screen = Some(s.host_screen.clone()).filter(|v| !v.is_empty());
                     }
                     "stats_verbosity" => self.stats_verbosity = Some(s.stats_verbosity()),
+                    "audio_output" => {
+                        self.audio_output = Some(s.audio_output().as_name().into());
+                        self.keep_host_audio = None;
+                    }
                     $(stringify!($f) => self.$f = Some(s.$f.clone()),)*
                     _ => return false,
                 }
@@ -209,6 +235,7 @@ impl SettingsOverlay {
                     "resolution" => {
                         self.width.is_some() || self.height.is_some() || self.match_window.is_some()
                     }
+                    "audio_output" => self.audio_output().is_some(),
                     $(stringify!($f) => self.$f.is_some(),)*
                     $(stringify!($h) => self.$h.is_some(),)*
                     _ => false,
@@ -480,7 +507,7 @@ pub(crate) mod tests {
             "compositor",
             "audio_channels",
             "audio_format",
-            "keep_host_audio",
+            "audio_output",
             "mic_enabled",
             "echo_cancel",
             "touch_mode",
@@ -748,6 +775,24 @@ pub(crate) mod tests {
 
         assert!(o.clear("overlay_actions"));
         assert!(o.is_empty());
+    }
+
+    /// A preset saved with the old switch applies it as the choice it meant, and a pin or a
+    /// clear of `audio_output` replaces it.
+    #[test]
+    fn a_legacy_host_audio_preset_applies_as_both() {
+        let base = Settings::default();
+        let mut o: SettingsOverlay = serde_json::from_str(r#"{"keep_host_audio":true}"#).unwrap();
+        assert!(o.overrides("audio_output"));
+        assert_eq!(o.apply(&base).audio_output(), AudioOutput::Both);
+        let host = Settings {
+            audio_output: "host".into(),
+            ..base.clone()
+        };
+        o.pin("audio_output", &host);
+        assert_eq!(o.keep_host_audio, None);
+        assert_eq!(o.apply(&base).audio_output(), AudioOutput::Host);
+        assert!(o.clear("audio_output") && o.is_empty());
     }
 
     /// Unmodelled keys survive load→save in `extra` without applying. This

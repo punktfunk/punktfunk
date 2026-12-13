@@ -69,7 +69,10 @@ public struct ConnectOffer: Equatable, Sendable {
         if pyroWave { videoCodecs |= PunktfunkConnection.codecPyroWave }
         let desktopMouse = (MouseInputMode(rawValue: effective.mouseMode) ?? .capture) == .desktop
         let presentCaps: UInt8 = mac && desktopMouse ? PunktfunkConnection.clientCapCursor : 0
-        let (audioRateHz, audioBits) = effective.audioFormatChoice.wire
+        // Host only: this device starts muted, so lossless would spend megabits on silence.
+        let output = effective.audioOutputChoice
+        let format = output == .host ? AudioFormatChoice.opus : effective.audioFormatChoice
+        let (audioRateHz, audioBits) = format.wire
         return ConnectOffer(
             width: mode.width, height: mode.height, hz: mode.hz,
             compositor: PunktfunkConnection.Compositor(
@@ -82,7 +85,7 @@ public struct ConnectOffer: Equatable, Sendable {
                 tenBit: tenBit, hdr: hdr, chroma444: effective.enable444 && decode444),
             videoCodecs: videoCodecs, preferredCodec: preferredCodec,
             clientCaps: presentCaps
-                | (effective.keepHostAudio ? PunktfunkConnection.clientCapKeepHostAudio : 0),
+                | (output.hostPlays ? PunktfunkConnection.clientCapKeepHostAudio : 0),
             videoFit: VideoFit(name: effective.videoFit).wire)
     }
 

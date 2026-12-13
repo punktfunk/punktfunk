@@ -131,15 +131,20 @@ final class ConnectOfferTests: XCTestCase {
     }
 
     /// Only the Mac draws the host cursor, and only in the desktop mouse model. Keeping host audio
-    /// is a request on every platform.
+    /// is a request on every platform, and host only asks for Opus.
     func testClientCapsFollowThePlatform() {
         var s = EffectiveSettings()
         XCTAssertEqual(offer(s, mac: true).clientCaps, 0)
         s.mouseMode = MouseInputMode.desktop.rawValue
         XCTAssertEqual(offer(s, mac: true).clientCaps, PunktfunkConnection.clientCapCursor)
         XCTAssertEqual(offer(s, mac: false).clientCaps, 0)
-        s.keepHostAudio = true
+        s.audioOutput = AudioOutput.both.rawValue
         XCTAssertEqual(offer(s, mac: false).clientCaps, PunktfunkConnection.clientCapKeepHostAudio)
+        s.audioFormat = AudioFormatChoice.lossless96.rawValue
+        XCTAssertEqual(offer(s, mac: false).audioRateHz, 96_000)
+        s.audioOutput = AudioOutput.host.rawValue
+        XCTAssertEqual(offer(s, mac: false).clientCaps, PunktfunkConnection.clientCapKeepHostAudio)
+        XCTAssertEqual(offer(s, mac: false).audioRateHz, AudioFormatChoice.opus.wire.rateHz)
     }
 
     // MARK: - Failure wording

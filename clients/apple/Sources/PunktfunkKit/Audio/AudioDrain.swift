@@ -44,6 +44,13 @@ enum AudioDrain {
         // hold. Until then a session whose host never sends audio keeps the long timeout below
         // rather than waking two hundred times a second to do nothing.
         var decoded = false
+        // A muted session queues silence of the same length, so the ring keeps its cadence.
+        var silence: [Float] = []
+        func write(_ samples: UnsafePointer<Float>, _ count: Int) {
+            guard connection.audioMuted else { return ring.write(samples, count: count) }
+            if silence.count < count { silence = [Float](repeating: 0, count: count) }
+            silence.withUnsafeBufferPointer { ring.write($0.baseAddress!, count: count) }
+        }
         // Core decodes both planes (libopus multistream for Opus surround) and hands back
         // interleaved f32 in wire channel order.
         // Per-iteration autorelease pool: no runloop on this thread (see Stage2Pipeline).
@@ -75,7 +82,7 @@ enum AudioDrain {
                     ring.noteAvOffset(av.offsetMS)
                 }
                 if let base = pcm.samples.baseAddress {
-                    ring.write(base, count: pcm.samples.count)
+                    write(base, pcm.samples.count)
                 }
             }
             let played: Bool
@@ -119,7 +126,7 @@ enum AudioDrain {
                 do {
                     _ = try connection.withAudioPlc { plc in
                         if let base = plc.samples.baseAddress {
-                            ring.write(base, count: plc.samples.count)
+                            write(base, plc.samples.count)
                         }
                     }
                 } catch {

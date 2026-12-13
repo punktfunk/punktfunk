@@ -25,8 +25,8 @@ mod messages;
 mod probe;
 
 pub use crate::settings::{
-    effective_settings, resolve_preset, HudCorner, MouseMode, PresentPriority, Settings,
-    StatsVerbosity, TouchMode,
+    effective_settings, resolve_preset, AudioOutput, HudCorner, MouseMode, PresentPriority,
+    Settings, StatsVerbosity, TouchMode,
 };
 #[cfg(not(target_family = "wasm"))]
 pub use hosts::save_paired;

@@ -1260,6 +1260,8 @@ final class SessionModel: ObservableObject {
         // Devices and the mic switch come from the session's resolved settings ("" = system
         // default), so a preset that turns the mic on applies to the uplink too.
         let audio = SessionAudio(connection: conn)
+        // Host only: the host plays, and this device stays silent for the session.
+        if settings.audioOutputChoice == .host { conn.setAudioMuted(true) }
         // The saved mute reaches the UI and the engine's latch before any engine exists, so no
         // audio leaves ahead of it, and the mic permission prompt can answer whenever.
         micMuted = micAvailable && UserDefaults.standard.bool(forKey: DefaultsKey.micMuted)

@@ -5,7 +5,7 @@ use crate::settings::choice::set_row_subtitle;
 use crate::settings::field::Field;
 use crate::settings::spec::{self, Page, Spec};
 use crate::settings::tables::*;
-use crate::trust::Settings;
+use crate::trust::{AudioOutput, Settings};
 use adw::prelude::*;
 use pf_client_core::audio::AudioDevice;
 use pf_l10n::client;
@@ -106,12 +106,22 @@ pub fn audio(b: &mut Build) {
             s.audio_format = at(AUDIO_FORMATS, i).0.to_string()
         }),
     );
-    let (field, _) = Field::switch(
-        &spec::KEEP_HOST_AUDIO,
-        |s| s.keep_host_audio,
-        |s, v| s.keep_host_audio = v,
+    let labels: Vec<&str> = AudioOutput::ALL.iter().map(|o| o.label()).collect();
+    let output = b.choice(&spec::AUDIO_OUTPUT, &labels);
+    b.put(
+        &mut p,
+        None,
+        Field::choice(
+            &spec::AUDIO_OUTPUT,
+            &output,
+            |s| {
+                (AudioOutput::ALL.iter())
+                    .position(|o| *o == s.audio_output())
+                    .unwrap_or(0) as u32
+            },
+            |s, i| s.audio_output = at(&AudioOutput::ALL, i).as_name().to_string(),
+        ),
     );
-    b.put(&mut p, None, field);
     b.put(&mut p, None, echo_field);
     b.finish(p);
 }

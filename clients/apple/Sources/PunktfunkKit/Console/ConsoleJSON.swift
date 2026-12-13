@@ -395,7 +395,7 @@ public enum ConsoleJSON {
         ("audio_format", { $0.audioFormat }),
         ("mic_enabled", { $0.micEnabled }),
         ("echo_cancel", { $0.echoCancel }),
-        ("keep_host_audio", { $0.keepHostAudio }),
+        ("audio_output", { $0.audioOutput }),
         ("touch_mode", { $0.touchMode }),
         ("mouse_mode", { $0.mouseMode }),
         ("invert_scroll", { $0.invertScroll }),

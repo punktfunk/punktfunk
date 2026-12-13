@@ -39,7 +39,8 @@ public struct EffectiveSettings: Equatable, Sendable {
     public var audioFormat = SettingDefault.audioFormat
     public var micEnabled = SettingDefault.micEnabled
     public var echoCancel = SettingDefault.echoCancel
-    public var keepHostAudio = SettingDefault.keepHostAudio
+    /// An `AudioOutput` raw value; `audioOutputChoice` resolves it.
+    public var audioOutput = SettingDefault.audioOutput
     public var touchMode = SettingDefault.touchMode
     public var mouseMode = SettingDefault.mouseMode
     public var invertScroll = SettingDefault.invertScroll
@@ -120,7 +121,7 @@ public struct EffectiveSettings: Equatable, Sendable {
         audioFormat = str(DefaultsKey.audioFormat, audioFormat)
         micEnabled = bool(DefaultsKey.micEnabled, micEnabled)
         echoCancel = bool(DefaultsKey.echoCancel, echoCancel)
-        keepHostAudio = bool(DefaultsKey.keepHostAudio, keepHostAudio)
+        audioOutput = Self.storedAudioOutput(defaults)
         touchMode = str(DefaultsKey.touchMode, touchMode)
         mouseMode = str(DefaultsKey.mouseMode, mouseMode)
         invertScroll = bool(DefaultsKey.invertScroll, invertScroll)
@@ -147,6 +148,13 @@ public struct EffectiveSettings: Equatable, Sendable {
         micChannel = int(DefaultsKey.micChannel, micChannel)
         pointerCapture = bool(DefaultsKey.pointerCapture, pointerCapture)
         spatialAudio = bool(DefaultsKey.spatialAudio, spatialAudio)
+    }
+
+    /// The audio output as stored, else the pre-choice `keepHostAudio` switch: on was both.
+    public static func storedAudioOutput(_ defaults: UserDefaults) -> String {
+        if let raw = defaults.string(forKey: DefaultsKey.audioOutput) { return raw }
+        return defaults.bool(forKey: DefaultsKey.keepHostAudio)
+            ? AudioOutput.both.rawValue : SettingDefault.audioOutput
     }
 
     /// The stats tier as stored, migrating the pre-tier `hudEnabled` bool: written once, here,
@@ -205,7 +213,7 @@ public struct EffectiveSettings: Equatable, Sendable {
         if let v = overlay.audioFormat { s.audioFormat = v }
         if let v = overlay.micEnabled { s.micEnabled = v }
         if let v = overlay.echoCancel { s.echoCancel = v }
-        if let v = overlay.keepHostAudio { s.keepHostAudio = v }
+        if let v = overlay.audioOutput { s.audioOutput = v }
         if let v = overlay.touchMode { s.touchMode = v }
         if let v = overlay.mouseMode { s.mouseMode = v }
         if let v = overlay.invertScroll { s.invertScroll = v }
@@ -345,6 +353,22 @@ public enum AudioFormatChoice: String, CaseIterable, Sendable {
 public extension EffectiveSettings {
     /// This session's requested format, resolved from the stored string.
     var audioFormatChoice: AudioFormatChoice { AudioFormatChoice(setting: audioFormat) }
+    /// Where this session's sound plays; an unknown stored value plays on this device.
+    var audioOutputChoice: AudioOutput { AudioOutput(rawValue: audioOutput) ?? .client }
+}
+
+/// Where the stream's sound plays: the cross-client `audio_output`, raw values shared with
+/// `pf_client_core::settings::AudioOutput` and Android's `AudioOutput`.
+public enum AudioOutput: String, CaseIterable, Sendable {
+    /// This device alone. The host parks its playback on a silent endpoint.
+    case client
+    /// This device and the host's own speakers or headphones.
+    case both
+    /// The host's own speakers or headphones. This device asks for Opus and starts muted.
+    case host
+
+    /// The host keeps its own devices playing: `PUNKTFUNK_CLIENT_CAP_KEEP_HOST_AUDIO`.
+    public var hostPlays: Bool { self != .client }
 }
 
 /// What a single connect was told to use, before any store is consulted.
