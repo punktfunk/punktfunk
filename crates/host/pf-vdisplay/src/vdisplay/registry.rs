@@ -343,6 +343,11 @@ pub(crate) fn budget_display_count(req: Option<[u8; 32]>) -> u32 {
     linux::budget_display_count(req)
 }
 
+// The arrangement pass every system's holder of displays feeds.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[path = "registry/pass.rs"]
+pub(crate) mod pass;
+
 /// Pure pool rules (entry, group, reuse, expiry, snapshot). No OS API — `mod
 /// linux` owns the global and the backend calls — so the sweep is unit-tested
 /// on every host this crate builds on.

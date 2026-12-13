@@ -1,21 +1,18 @@
-//! One arrangement pass over a Linux desktop's group of displays: read where the compositor has
-//! each output, ask [`arrangement::sighted_plan`], move what it answers, and keep the places for
-//! `/display/state`. A pass runs after each display joins its group, after a client moves a
-//! screen, and once more [`RECHECK_AFTER`] later, for a compositor that rearranged since. A
-//! display that leaves queues one pass [`RECHECK_AFTER`] later. After a compositor reloads its
-//! config, a pass puts the group back as the last pass left it ([`reloaded`]).
+//! The Linux pool's side of the arrangement pass ([`crate::registry::pass`]): which displays
+//! form a group, when a pass runs, and what a compositor's reload asks of it. A pass runs after
+//! each display joins its group, after a client moves a screen, and once more [`RECHECK_AFTER`]
+//! later, for a compositor that rearranged since. A display that leaves queues one pass
+//! [`RECHECK_AFTER`] later. After a compositor reloads its config, a pass puts the group back as
+//! the last pass left it ([`reloaded`]).
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use super::super::pass::{self, Arranging, Desk, Group, Seen};
 use super::super::pool::{in_group, Entry};
-use crate::arrangement::{self, Client, Desktop, Member};
 use crate::client_screens::ScreenAsk;
-use crate::layout::{Placement, Rect};
+use crate::layout::Placement;
 use crate::{lifecycle, policy, Placing, VirtualDisplay};
-
-/// One pass at a time: two would each read the desktop before the other's moves.
-static ARRANGE: Mutex<()> = Mutex::new(());
 
 /// A display an acquire made, and where the display it replaces sat.
 #[derive(Clone, Copy)]
@@ -104,19 +101,6 @@ pub(in crate::registry) fn after_leave(backend: &'static str, group: String) {
         group,
         made: None,
     });
-}
-
-/// A group member as the pool has it.
-struct Seen {
-    generation: u64,
-    name: Option<String>,
-    pin: Option<Placement>,
-    active: bool,
-    /// The device (fingerprint hex) and the client's index of the screen it shows.
-    screen: Option<(String, u8)>,
-    /// Where the last pass left it, and the scale it read.
-    place: Option<(i32, i32)>,
-    scale: f64,
 }
 
 /// Arrange `group`, then once more a little later. `made` is the display this acquire just
@@ -252,10 +236,59 @@ pub(in crate::registry) fn recheck() {
     }
 }
 
-/// One pass. Answers `made` when the read could not show it (KWin names a mode switch's new
-/// output as it names the old one), with the place it takes, for the recheck. An afresh pass
-/// takes every display as new, every client's arrangement as changed, and no place as brought
-/// back by the compositor.
+/// A Linux backend answers a pass's asks with its own trait methods.
+struct Backend<'a> {
+    vd: &'a mut dyn VirtualDisplay,
+    group: &'a str,
+    /// Each member's head and the scale the host recorded for it, when a config reload may have
+    /// put that scale back to 1.
+    rescale: Vec<(String, f64)>,
+}
+
+impl Desk for Backend<'_> {
+    /// A reload puts a scale the compositor had at 1 back to 1; the read puts back the one
+    /// recorded.
+    fn heads(&mut self) -> anyhow::Result<Vec<crate::monitors::PhysicalMonitor>> {
+        let heads = self.vd.heads()?;
+        let one = |v: f64| (v - 1.0).abs() < 1e-6;
+        let reset: Vec<(String, f64)> = (self.rescale.iter())
+            .filter(|(name, scale)| {
+                let shown = heads.iter().find(|h| h.connector == *name);
+                shown.is_some_and(|h| one(h.scale) && !one(*scale))
+            })
+            .cloned()
+            .collect();
+        if reset.is_empty() {
+            return Ok(heads);
+        }
+        match self.vd.scale_heads(&reset) {
+            Ok(()) => Ok(self.vd.heads().unwrap_or(heads)),
+            Err(e) => {
+                tracing::warn!(group = self.group, error = %format!("{e:#}"), "scales not put back after a config reload");
+                Ok(heads)
+            }
+        }
+    }
+
+    fn place_heads(&mut self, moves: &[(String, i32, i32)]) -> anyhow::Result<()> {
+        self.vd.place_heads(moves)
+    }
+
+    fn note_places(&mut self, places: &[(String, i32, i32)]) {
+        self.vd.note_places(places);
+    }
+
+    /// At the scale the backend's row starts a screen at.
+    fn unbuilt(&self, a: &ScreenAsk) -> (i32, i32) {
+        let scale = crate::Screen::predict(self.vd.kind(), (a.w, a.h), a.panel_mm);
+        let side = |px: u32| crate::layout::desktop_extent(i64::from(px), scale);
+        (side(a.w), side(a.h))
+    }
+}
+
+/// One pass over the pool's `group`. Answers `made` when the read could not show it (KWin names
+/// a mode switch's new output as it names the old one), with the place it takes, for the
+/// recheck.
 fn pass(
     vd: &mut dyn VirtualDisplay,
     group: &str,
@@ -263,9 +296,9 @@ fn pass(
     leaving: Option<u64>,
     how: How,
 ) -> Option<Made> {
-    let _one = ARRANGE.lock().unwrap_or_else(|e| e.into_inner());
-    let fresh = how == How::Afresh;
-    // Taken under ARRANGE: no pass between the reload and its restore keeps the reload's places.
+    let one = Arranging::take();
+    // Taken in this pass's turn: no pass between the reload and its restore keeps the reload's
+    // places.
     let restore = {
         let mut reloaded = RELOADED.lock().unwrap_or_else(|e| e.into_inner());
         let pending = reloaded.contains(&vd.name());
@@ -279,31 +312,38 @@ fn pass(
         .map(|e| e.layout)
         .unwrap_or_default();
     let name_of = |e: &Entry| e.join_name.as_ref().and_then(|n| n.get().cloned());
-    let (seen, left, left_place, undo) = {
+    let is_made = |e: &Entry| made.is_some_and(|m| m.generation == e.generation);
+    let (seen, pooled, left, left_place, undo) = {
         let es = super::reg().entries.lock().unwrap();
-        let seen: Vec<Seen> = (es.iter().filter(|e| in_group(e, group, leaving)))
+        let members: Vec<&Entry> = es.iter().filter(|e| in_group(e, group, leaving)).collect();
+        let seen: Vec<Seen> = (members.iter())
             .map(|e| {
                 let member = crate::layout::Member {
                     identity_slot: e.identity_slot,
                     width: 0,
                 };
                 Seen {
-                    generation: e.generation,
                     name: name_of(e),
                     pin: crate::layout::pin(&member, &layout_policy),
                     active: matches!(e.life, lifecycle::State::Active { .. }),
                     screen: crate::identity::screen_of(policy::fp_hex(e.client)),
                     place: e.place,
-                    scale: e.scale,
+                    made: is_made(e),
                 }
             })
             .collect();
+        let pooled: Vec<(u64, f64)> = members.iter().map(|e| (e.generation, e.scale)).collect();
         let leaver = es.iter().find(|e| Some(e.generation) == leaving);
-        let left: Vec<String> = leaver.and_then(name_of).into_iter().collect();
-        let undo: Vec<u64> = (es.iter().filter(|e| in_group(e, group, leaving)))
+        let undo: Vec<u64> = (members.iter())
             .flat_map(|e| e.undo_seqs.iter().copied())
             .collect();
-        (seen, left, leaver.and_then(|e| e.place), undo)
+        (
+            seen,
+            pooled,
+            leaver.and_then(name_of),
+            leaver.and_then(|e| e.place),
+            undo,
+        )
     };
     if seen.is_empty() {
         return None;
@@ -311,242 +351,49 @@ fn pass(
     if restore {
         crate::topology_journal::redo(&undo, vd);
     }
-    let mut heads = match vd.heads() {
-        Ok(heads) => heads,
-        Err(e) => {
-            tracing::debug!(group, error = %format!("{e:#}"), "display group not arranged: no head list");
-            return made;
-        }
-    };
-    // A reload puts a scale the compositor had at 1 back to 1; put back the one recorded.
-    let reset: Vec<(String, f64)> = (seen.iter())
+    let rescale: Vec<(String, f64)> = (seen.iter().zip(&pooled))
         .filter(|_| restore)
-        .filter_map(|s| {
-            let name = s.name.clone()?;
-            let shown = heads.iter().find(|h| h.connector == name)?.scale;
-            let one = |v: f64| (v - 1.0).abs() < 1e-6;
-            (one(shown) && !one(s.scale)).then_some((name, s.scale))
-        })
+        .filter_map(|(s, &(_, scale))| Some((s.name.clone()?, scale)))
         .collect();
-    if !reset.is_empty() {
-        match vd.scale_heads(&reset) {
-            Ok(()) => heads = vd.heads().unwrap_or(heads),
-            Err(e) => {
-                tracing::warn!(group, error = %format!("{e:#}"), "scales not put back after a config reload")
-            }
-        }
-    }
-    // A name the read shows twice (a mode switch in flight, a shared identity) is left alone.
-    let read = |name: &str| {
-        let mut named = heads.iter().filter(|h| h.connector == name);
-        match (named.next(), named.next()) {
-            (Some(h), None) if h.enabled => Some(h),
-            _ => None,
-        }
-    };
-    let rect_of = |h: &crate::monitors::PhysicalMonitor| {
-        let (w, height) = h.desktop_size();
-        Rect {
-            x: h.x,
-            y: h.y,
-            w,
-            h: height,
-        }
-    };
-    let live: Vec<Option<(Rect, f64)>> = (seen.iter())
-        .map(|s| {
-            let h = read(s.name.as_deref()?)?;
-            Some((rect_of(h), h.scale))
-        })
-        .collect();
-    let noted: Vec<(String, std::sync::Arc<[ScreenAsk]>)> = {
-        let mut devices: Vec<&String> = seen
-            .iter()
-            .filter_map(|s| s.screen.as_ref().map(|(d, _)| d))
-            .collect();
-        devices.sort();
-        devices.dedup();
-        (devices.into_iter())
-            .filter_map(|d| Some((d.clone(), crate::client_screens::noted(d)?)))
-            .collect()
-    };
-    let names: Vec<&str> = seen.iter().filter_map(|s| s.name.as_deref()).collect();
-    // Every output the compositor lists, the host's own monitors included: KWin brings an
-    // arrangement back only for the very set it stored it for.
-    let mut outputs: Vec<&str> = heads.iter().map(|h| h.connector.as_str()).collect();
-    outputs.sort();
-    let set = outputs.join(",");
-    let keys: Vec<String> = noted
-        .iter()
-        .map(|(_, asks)| arrangement::arrangement_key(asks))
-        .collect();
-    let clients: Vec<Client> = {
-        let record = crate::identity::arranged()
+    let placing = vd.placing();
+    let backend = vd.name();
+    let making = || {
+        MAKING
             .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        (noted.iter().zip(&keys))
-            .map(|((device, asks), key)| Client {
-                device,
-                asks,
-                changed: fresh || record.get(&set, device) != Some(key.as_str()),
-                restored: !fresh && record.exact(&set, device),
-            })
-            .collect()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&backend)
     };
-    let device_active = |d: &str| {
-        (seen.iter()).any(|s| s.active && s.screen.as_ref().is_some_and(|(sd, _)| sd == d))
+    let mut desk = Backend { vd, group, rescale };
+    let asked = Group {
+        name: group,
+        seen: &seen,
+        left,
+        left_place,
+        was: made.and_then(|m| m.was),
+        placing,
+        fresh: how == How::Afresh,
+        restore,
+        making: &making,
     };
-    let is_made = |s: &Seen| made.is_some_and(|m| m.generation == s.generation);
-    let restores = vd.placing() == Placing::RegistryRestored && !fresh;
-    // The display a mode switch replaces: read apart from the one replacing it, else where the
-    // last pass left it. KWin brings the replaced place back itself, a by-hand one included.
-    let was = (made.and_then(|m| m.was))
-        .or_else(|| (left.first().and_then(|n| read(n))).map(|h| Placement { x: h.x, y: h.y }))
-        .or(left_place
-            .filter(|_| !restores)
-            .map(|(x, y)| Placement { x, y }));
-    let members: Vec<Member> = (seen.iter().zip(&live))
-        .map(|(s, l)| {
-            let screen = (s.screen.as_ref())
-                .filter(|(d, _)| noted.iter().any(|(n, _)| n == d))
-                .map(|(d, k)| (d.as_str(), *k));
-            Member {
-                live: l.map(|(r, _)| r),
-                pin: s.pin,
-                new: fresh || is_made(s),
-                unused: !s.active && screen.is_some_and(|(d, _)| device_active(d)),
-                screen,
-                was: was.filter(|_| is_made(s)).or_else(|| {
-                    let recorded = s.place.filter(|_| restore);
-                    recorded.map(|(x, y)| Placement { x, y })
-                }),
-            }
-        })
-        .collect();
-    // An output that looks like ours outside the group, while a create is in flight, is that
-    // create's: its own pass places it. Otherwise it is a screen on the desktop, like the
-    // `HEADLESS-1` a headless sway starts with.
-    let making = MAKING
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .contains(&vd.name());
-    let on_desk = |h: &&crate::monitors::PhysicalMonitor| {
-        let theirs = h.managed && making && !names.contains(&h.connector.as_str());
-        h.enabled && !theirs && !left.contains(&h.connector)
+    let Some(placed) = pass::pass(&one, &mut desk, &asked) else {
+        return made;
     };
-    let lit: Vec<Rect> = (heads.iter().filter(on_desk))
-        .filter(|h| !names.contains(&h.connector.as_str()))
-        .map(rect_of)
-        .collect();
-    // A screen still to build, at the scale its row starts it at.
-    let unbuilt = |a: &ScreenAsk| {
-        let scale = crate::Screen::predict(vd.kind(), (a.w, a.h), a.panel_mm);
-        let side = |px: u32| crate::layout::desktop_extent(i64::from(px), scale);
-        (side(a.w), side(a.h))
-    };
-    let desktop = Desktop {
-        members: &members,
-        clients: &clients,
-        lit: &lit,
-        restores,
-        unbuilt: &unbuilt,
-    };
-    let sighted = arrangement::sighted_plan(&desktop);
-    let targets = sighted.clone().unwrap_or_else(|| vec![None; members.len()]);
-    let moves: Vec<(usize, Rect)> = (targets.iter().enumerate())
-        .filter_map(|(i, t)| {
-            let (r, _) = live[i]?;
-            t.map(|p| {
-                (
-                    i,
-                    Rect {
-                        x: p.x,
-                        y: p.y,
-                        ..r
-                    },
-                )
-            })
-        })
-        .collect();
-    let now: Vec<Option<Rect>> = members.iter().map(|m| m.live).collect();
-    let mut ordered: Vec<(String, i32, i32)> = (arrangement::move_order(&now, &moves).into_iter())
-        .filter_map(|(i, r)| Some((seen[i].name.clone()?, r.x, r.y)))
-        .collect();
-    // Hyprland, sway and niri put an output with no place of its own right of every placed
-    // one. Before a move, each other output on the desktop is placed where it is, leftmost
-    // first, so that none of them moves.
-    if !ordered.is_empty() && vd.placing() == Placing::Registry {
-        let moved =
-            |h: &&crate::monitors::PhysicalMonitor| ordered.iter().any(|(n, ..)| *n == h.connector);
-        let mut hold: Vec<(String, i32, i32)> = (heads.iter().filter(on_desk))
-            .filter(|h| !moved(h))
-            .map(|h| (h.connector.clone(), h.x, h.y))
-            .collect();
-        hold.sort_by_key(|&(_, x, y)| (x, y));
-        ordered.splice(0..0, hold);
-    }
-    let placed = ordered.is_empty()
-        || {
-            let done = vd.place_heads(&ordered);
-            if let Err(e) = &done {
-                tracing::warn!(group, ?ordered, error = %format!("{e:#}"), "display group not arranged");
-            } else {
-                tracing::info!(group, ?ordered, "display group arranged");
-            }
-            done.is_ok()
-        };
-    if placed && sighted.is_some() {
-        // A device is arranged once each screen its client asked for shows on one display the
-        // read found, and no display of it in use went unread.
-        let read_all = |c: &Client| {
-            let used = |m: &&Member| !m.unused && m.screen.is_some_and(|(d, _)| d == c.device);
-            let shows = |index: u8| {
-                (members.iter().filter(used))
-                    .filter(|m| m.live.is_some() && m.screen.is_some_and(|(_, k)| k == index))
-                    .count()
-                    == 1
-            };
-            members.iter().filter(used).all(|m| m.live.is_some())
-                && c.asks.iter().all(|a| shows(a.index))
-        };
-        let mut record = crate::identity::arranged()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        for (c, key) in clients.iter().zip(&keys) {
-            if read_all(c) {
-                record.set(&set, c.device, key);
-            }
-        }
-    }
-    // Where each read display is now: where the pass moved it, else where it was.
-    let at: Vec<Option<(i32, i32)>> = (0..seen.len())
-        .map(|i| {
-            let (r, _) = live[i]?;
-            let to = targets[i].filter(|_| placed);
-            Some(to.map_or((r.x, r.y), |p| (p.x, p.y)))
-        })
-        .collect();
-    let finals: Vec<(String, i32, i32)> = (seen.iter().zip(&at))
-        .filter_map(|(s, a)| {
-            let (x, y) = (*a)?;
-            Some((s.name.clone()?, x, y))
-        })
-        .collect();
-    vd.note_places(&finals);
     // `/display/state` shows where each display is, at the scale it shows now.
     {
         let mut es = super::reg().entries.lock().unwrap();
-        for (i, s) in seen.iter().enumerate() {
-            let (Some(to), Some((_, scale))) = (at[i], live[i]) else {
+        for (&(generation, _), at) in pooled.iter().zip(&placed.at) {
+            let Some((to, scale)) = *at else {
                 continue;
             };
-            let Some(e) = es.iter_mut().find(|e| e.generation == s.generation) else {
+            let Some(e) = es.iter_mut().find(|e| e.generation == generation) else {
                 continue;
             };
             e.place = Some(to);
             e.scale = scale;
         }
     }
-    let unread = (seen.iter().zip(&live)).any(|(s, l)| is_made(s) && l.is_none());
-    made.filter(|_| unread).map(|m| Made { was, ..m })
+    made.filter(|_| placed.unread).map(|m| Made {
+        was: placed.was,
+        ..m
+    })
 }
