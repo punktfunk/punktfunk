@@ -104,8 +104,8 @@ export function toBoxes(
 				!mon.enabled,
 		});
 	}
-	// A group the host arranges reports the compositor's places; one it does not (Windows,
-	// gamescope) reports its own space from (0, 0). A group that would land on something drawn
+	// A group the host arranges reports the compositor's places; one it does not (gamescope)
+	// reports its own space from (0, 0). A group that would land on something drawn
 	// moves right of it all. Only the first group that takes the screen stays over the monitors
 	// (live groups first): that overlap is the point.
 	const groups = new Map<number, ApiDisplayInfo[]>();

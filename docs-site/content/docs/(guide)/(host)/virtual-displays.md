@@ -111,9 +111,9 @@ identity each device gets: see [Persistent scaling](#persistent-scaling).
 
 Under **Advanced**: 1 to 16 (default 4). Several devices become monitors of one desktop, side by
 side. Drag a streamed screen on the map to place it; the host then keeps each device where you put
-it. On Linux the screen moves at once, on Windows when the next screen connects or leaves, and a Mac
-host does not move streamed screens from the map. **Arrange automatically**, under **Advanced**,
-places them again: devices side by side, each device's screens as its monitors sit.
+it. On Linux and Windows the screen moves at once, and a Mac host does not move streamed screens
+from the map. **Arrange automatically**, under **Advanced**, places them again: devices side by
+side, each device's screens as its monitors sit.
 
 A device that streams several screens gets them side by side as its own monitors sit. On KDE
 Plasma, screens you rearrange in System Settings stay there until the device's monitors move or

@@ -1,7 +1,7 @@
 //! Pure display-arrangement: members in acquire order plus a [`Layout`] policy
-//! become each member's top-left origin. No I/O, no OS types. The registry
-//! readout and the per-backend position apply both consume this, so the math
-//! lives in one place. Design: `design/display-management.md`.
+//! become each member's top-left origin. No I/O, no OS types. The registry's
+//! `/display/state` readout consumes this for a display no arrangement pass has
+//! placed. Design: `design/display-management.md`.
 //!
 //! Auto-row is left-to-right, top-aligned: member *i* at `x = Σ widths[0..i]`,
 //! `y = 0`. Manual sits a member on its identity-slot pin, or packs it
@@ -70,8 +70,8 @@ pub fn pin(m: &Member, layout: &Layout) -> Option<Placement> {
     pin_of(m, layout).filter(|_| matches!(layout.mode, LayoutMode::Manual))
 }
 
-/// One [`Placement`] per member, same order: the Windows group layout, and the state readout
-/// for a display no Linux pass has placed.
+/// One [`Placement`] per member, same order: where `/display/state` shows a display no
+/// arrangement pass has placed.
 pub fn arrange(members: &[Member], layout: &Layout) -> Vec<Placement> {
     match layout.mode {
         LayoutMode::AutoRow => (0..members.len())
