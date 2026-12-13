@@ -477,16 +477,11 @@ pub mod registry;
 pub(crate) mod layout;
 pub use layout::desktop_extent;
 
-// A client's screens on the desktop as its monitors sit. The arrangement pass and the macOS
-// backend place a session's further screens with it.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
-#[path = "vdisplay/client_screens.rs"]
-pub mod client_screens;
-
-// Where each display of a group goes in one arrangement pass, on Linux and Windows.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+// How a group of displays is arranged on every system: the plan, the placing rule it asks and
+// the pass that moves the displays. The host notes a client's screen list in `client_screens`.
 #[path = "vdisplay/arrangement.rs"]
 pub(crate) mod arrangement;
+pub use arrangement::client_screens;
 
 /// Concrete topology (never [`policy::Topology::Auto`]). `Auto` is **extend**
 /// under a `PUNKTFUNK_COMPOSITOR` pin (host is not the sole desktop), else

@@ -342,7 +342,7 @@ fn along(d: f64, desk: i32, wire: f64) -> i32 {
 
 /// One screen of a client's list as the desktop has it, for [`place_screens`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Spot {
+pub(super) enum Spot {
     /// Not built: placed nowhere.
     Unbuilt,
     /// Built at this desktop size, to be placed.
@@ -358,8 +358,9 @@ pub(crate) enum Spot {
 /// screen 0; along that edge its offset converts at that screen's own ratio. One that would
 /// overlap, or land on the wrong side of a screen it touches on the client, slides along the
 /// edge, else steps away. One that touches no placed screen converts at screen 0's ratio and
-/// is pushed clear. A screen [`Spot::At`] a rect answers that rect; an unbuilt one `None`.
-pub(crate) fn place_screens(
+/// is pushed clear. A screen [`Spot::At`] a rect answers that rect; an unbuilt one `None`. Only
+/// the arrangement plan asks it.
+pub(super) fn place_screens(
     asks: &[ScreenAsk],
     spots: &[Spot],
     others: &[Rect],

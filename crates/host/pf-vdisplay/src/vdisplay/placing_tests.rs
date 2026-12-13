@@ -1,10 +1,8 @@
-//! What the shared plan answers on one desk when Windows or macOS hands it its displays, beside
-//! what macOS answered before it ran the plan. macOS runs the plan at a create and after a
-//! client moves a screen, nowhere else. A row is a desk and its answers, one per display in the
-//! desk's order: `None` leaves the display where it is, else the place it moves to.
-//!
-//! macOS's answer before the plan comes from a copy of the arranger it ran. A row's verdict says
-//! what a Windows user saw change when Windows moved onto the plan.
+//! What the shared plan answers on one desk when Windows or macOS hands it its displays. macOS
+//! runs the plan at a create and after a client moves a screen, nowhere else. A row is a desk
+//! and its answers, one per display in the desk's order: `None` leaves the display where it is,
+//! else the place it moves to. A row's verdict says what a Windows user saw change when Windows
+//! moved onto the plan.
 
 use super::*;
 use crate::layout::pin;
@@ -67,8 +65,8 @@ struct Row {
     desk: Desk,
     /// The plan with Windows' members.
     windows: Answer,
-    /// macOS before the plan, then the plan macOS runs.
-    mac: [Answer; 2],
+    /// The plan macOS runs.
+    mac: Answer,
     /// What a Windows user saw change when Windows moved onto the plan; `None` for no change.
     verdict: Option<&'static str>,
 }
@@ -77,7 +75,7 @@ const fn row(
     label: &'static str,
     desk: Desk,
     windows: Answer,
-    mac: [Answer; 2],
+    mac: Answer,
     verdict: Option<&'static str>,
 ) -> Row {
     Row {
@@ -199,7 +197,7 @@ static ROWS: &[Row] = &[
             pins: &[],
         },
         &[None],
-        [&[None], &[None]],
+        &[None],
         None,
     ),
     // On a Mac this desk needs its main display, which sits at the origin (Apple,
@@ -214,7 +212,7 @@ static ROWS: &[Row] = &[
             pins: &[],
         },
         &[Some((0, 0))],
-        [&[None], &[Some((0, 0))]],
+        &[Some((0, 0))],
         Some("A display alone on the desktop moves to the origin. Today it stays where Windows put it."),
     ),
     row(
@@ -227,7 +225,7 @@ static ROWS: &[Row] = &[
             pins: &[],
         },
         &[None],
-        [&[None], &[None]],
+        &[None],
         None,
     ),
     // Not on a Mac: a display's origin is placed without overlapping or leaving a gap between
@@ -242,7 +240,7 @@ static ROWS: &[Row] = &[
             pins: &[],
         },
         &[Some((1920, 0))],
-        [&[None], &[Some((1920, 0))]],
+        &[Some((1920, 0))],
         Some("A display Windows put on top of the player's monitor moves right of it. Today it stays on top."),
     ),
     row(
@@ -255,7 +253,7 @@ static ROWS: &[Row] = &[
             pins: &[],
         },
         &[None, None],
-        [&[None, None], &[None, None]],
+        &[None, None],
         None,
     ),
     row(
@@ -271,7 +269,7 @@ static ROWS: &[Row] = &[
             pins: &[],
         },
         &[None, None],
-        [&[None, None], &[None, None]],
+        &[None, None],
         Some("Both displays stay right of the player's monitor. Today the row starts at the origin, on top of the monitor."),
     ),
     row(
@@ -287,7 +285,7 @@ static ROWS: &[Row] = &[
             pins: &[],
         },
         &[None, None],
-        [&[None, None], &[None, None]],
+        &[None, None],
         Some("Both screens stay right of the host's own monitor. Today the row starts at the origin, on top of that monitor."),
     ),
     row(
@@ -300,7 +298,7 @@ static ROWS: &[Row] = &[
             pins: &[],
         },
         &[None, None],
-        [&[None, None], &[None, None]],
+        &[None, None],
         None,
     ),
     row(
@@ -316,7 +314,7 @@ static ROWS: &[Row] = &[
             pins: &[],
         },
         &[None, Some((-408, 982))],
-        [&[None, Some((-408, 982))], &[None, Some((-408, 982))]],
+        &[None, Some((-408, 982))],
         Some("The first screen stays right of the host's own monitor, and the left screen slides down below that monitor. Today the first screen moves on top of the host's monitor."),
     ),
     row(
@@ -329,7 +327,7 @@ static ROWS: &[Row] = &[
             pins: &[],
         },
         &[None, Some((-1920, 0))],
-        [&[None, Some((-1920, 0))], &[None, Some((-1920, 0))]],
+        &[None, Some((-1920, 0))],
         None,
     ),
     row(
@@ -345,7 +343,7 @@ static ROWS: &[Row] = &[
             pins: &[],
         },
         &[None, Some((1512, -1080))],
-        [&[None, Some((1512, -1080))], &[None, Some((1512, -1080))]],
+        &[None, Some((1512, -1080))],
         Some("The first screen stays right of the host's own monitor, with the upper screen above it. Today the first screen moves on top of the host's monitor."),
     ),
     row(
@@ -358,7 +356,7 @@ static ROWS: &[Row] = &[
             pins: &[],
         },
         &[None, Some((0, -1080))],
-        [&[None, Some((0, -1080))], &[None, Some((0, -1080))]],
+        &[None, Some((0, -1080))],
         None,
     ),
     row(
@@ -374,7 +372,7 @@ static ROWS: &[Row] = &[
             pins: &[],
         },
         &[None, None],
-        [&[None, None], &[None, None]],
+        &[None, None],
         Some("Both screens stay right of the host's own monitor. Today the row starts at the origin, on top of that monitor."),
     ),
     row(
@@ -387,7 +385,7 @@ static ROWS: &[Row] = &[
             pins: &[],
         },
         &[None, None],
-        [&[None, None], &[None, None]],
+        &[None, None],
         None,
     ),
     row(
@@ -404,7 +402,7 @@ static ROWS: &[Row] = &[
             pins: &[],
         },
         &[None, None, None],
-        [&[None, None, None], &[None, None, None]],
+        &[None, None, None],
         None,
     ),
     row(
@@ -420,7 +418,7 @@ static ROWS: &[Row] = &[
             pins: &[],
         },
         &[None, Some((4072, 0))],
-        [&[None, Some((4072, 0))], &[None, Some((4072, 0))]],
+        &[None, Some((4072, 0))],
         Some("A screen its client moves to the first screen's corner goes right of the first screen. Today it stays where it was."),
     ),
     row(
@@ -433,7 +431,7 @@ static ROWS: &[Row] = &[
             pins: &[],
         },
         &[None, Some((2560, 0))],
-        [&[None, Some((2560, 0))], &[None, Some((2560, 0))]],
+        &[None, Some((2560, 0))],
         Some("A screen its client moves to the first screen's corner goes right of the first screen. Today it stays where it was."),
     ),
     row(
@@ -449,7 +447,7 @@ static ROWS: &[Row] = &[
             pins: &[(1, 0, 982)],
         },
         &[Some((0, 982)), Some((2560, 982))],
-        [&[None, None], &[None, None]],
+        &[None, None],
         None,
     ),
     row(
@@ -462,7 +460,7 @@ static ROWS: &[Row] = &[
             pins: &[(1, 1920, 0)],
         },
         &[None, None],
-        [&[None, None], &[None, None]],
+        &[None, None],
         None,
     ),
     row(
@@ -478,7 +476,7 @@ static ROWS: &[Row] = &[
             pins: &[(2, 1512, 1440)],
         },
         &[Some((3432, 0)), Some((1512, 1440))],
-        [&[None, None], &[None, None]],
+        &[None, None],
         None,
     ),
     row(
@@ -491,7 +489,7 @@ static ROWS: &[Row] = &[
             pins: &[(2, 0, 1440)],
         },
         &[None, Some((0, 1440))],
-        [&[None, None], &[None, None]],
+        &[None, None],
         Some("The pinned screen goes to its pin below the first screen, which stays at the origin. Today Windows refuses the layout, which leaves no display at the origin, and nothing moves."),
     ),
     row(
@@ -508,7 +506,7 @@ static ROWS: &[Row] = &[
             pins: &[(1, 1920, 0)],
         },
         &[None, None, None],
-        [&[None, None, None], &[None, None, None]],
+        &[None, None, None],
         None,
     ),
     row(
@@ -521,7 +519,7 @@ static ROWS: &[Row] = &[
             pins: &[],
         },
         &[None, Some((2560, 0))],
-        [&[None, None], &[None, None]],
+        &[None, None],
         None,
     ),
     row(
@@ -534,7 +532,7 @@ static ROWS: &[Row] = &[
             pins: &[],
         },
         &[None, None],
-        [&[None, None], &[None, None]],
+        &[None, None],
         Some("The two displays left stay where they are. Today they slide left to close the gap at the origin."),
     ),
     row(
@@ -551,7 +549,7 @@ static ROWS: &[Row] = &[
             pins: &[],
         },
         &[None, None, None],
-        [&[None, None, None], &[None, None, None]],
+        &[None, None, None],
         Some("The display made primary in Windows' settings keeps the origin, and the new one joins the end of the row. Today the group goes back in a row from the origin, and the first display takes the origin and the primary."),
     ),
     row(
@@ -568,7 +566,7 @@ static ROWS: &[Row] = &[
             pins: &[],
         },
         &[None, None, None],
-        [&[None, None, None], &[None, None, None]],
+        &[None, None, None],
         Some("A display moved by hand in Windows' settings stays where it was put. Today the next display to join puts it back in the row."),
     ),
     row(
@@ -584,7 +582,7 @@ static ROWS: &[Row] = &[
             pins: &[],
         },
         &[None, Some((4072, 0))],
-        [&[None, Some((4072, 0))], &[None, Some((4072, 0))]],
+        &[None, Some((4072, 0))],
         Some("The first screen stays right of the host's own monitor. Today it moves on top of that monitor."),
     ),
     row(
@@ -597,7 +595,7 @@ static ROWS: &[Row] = &[
             pins: &[],
         },
         &[None, Some((2560, 0))],
-        [&[None, Some((2560, 0))], &[None, Some((2560, 0))]],
+        &[None, Some((2560, 0))],
         None,
     ),
     row(
@@ -613,7 +611,7 @@ static ROWS: &[Row] = &[
             pins: &[],
         },
         &[None, Some((1512, 1440))],
-        [&[None, Some((1512, 1440))], &[None, Some((1512, 1440))]],
+        &[None, Some((1512, 1440))],
         Some("The first screen stays right of the host's own monitor and the moved screen goes below it. Today the first screen moves on top of the host's monitor."),
     ),
     row(
@@ -626,7 +624,7 @@ static ROWS: &[Row] = &[
             pins: &[],
         },
         &[None, Some((0, 1440))],
-        [&[None, Some((0, 1440))], &[None, Some((0, 1440))]],
+        &[None, Some((0, 1440))],
         None,
     ),
     row(
@@ -639,7 +637,7 @@ static ROWS: &[Row] = &[
             pins: &[(1, 1920, 0), (2, 0, 0)],
         },
         &[Some((1920, 0)), Some((0, 0))],
-        [&[None, None], &[None, None]],
+        &[None, None],
         Some("A layout saved in the console applies at once. Today it waits until a display joins or leaves."),
     ),
     row(
@@ -657,10 +655,7 @@ static ROWS: &[Row] = &[
             pins: &[],
         },
         &[None, Some((6400, 0)), Some((2560, 0)), None],
-        [
-            &[None, Some((6400, 0)), Some((2560, 0)), None],
-            &[None, Some((6400, 0)), Some((2560, 0)), None],
-        ],
+        &[None, Some((6400, 0)), Some((2560, 0)), None],
         None,
     ),
     row(
@@ -677,7 +672,7 @@ static ROWS: &[Row] = &[
             pins: &[],
         },
         &[None, None, Some((2560, 1080))],
-        [&[None, None, Some((2560, 1080))], &[None, None, Some((2560, 1080))]],
+        &[None, None, Some((2560, 1080))],
         None,
     ),
     row(
@@ -694,7 +689,7 @@ static ROWS: &[Row] = &[
             pins: &[(2, -3024, 500)],
         },
         &[None, None, Some((2560, 0))],
-        [&[None, Some((6400, 0)), Some((2560, 0))], &[None, Some((6400, 0)), Some((2560, 0))]],
+        &[None, Some((6400, 0)), Some((2560, 0))],
         None,
     ),
     row(
@@ -707,7 +702,7 @@ static ROWS: &[Row] = &[
             pins: &[],
         },
         &[None, None],
-        [&[None, None], &[None, None]],
+        &[None, None],
         None,
     ),
     row(
@@ -720,7 +715,7 @@ static ROWS: &[Row] = &[
             pins: &[],
         },
         &[None, None],
-        [&[None, None], &[None, None]],
+        &[None, None],
         None,
     ),
     row(
@@ -737,10 +732,7 @@ static ROWS: &[Row] = &[
             pins: &[],
         },
         &[None, Some((-3840, 0)), Some((2560, 1440))],
-        [
-            &[None, Some((-3840, 0)), Some((2560, 1440))],
-            &[None, Some((-3840, 0)), Some((2560, 1440))],
-        ],
+        &[None, Some((-3840, 0)), Some((2560, 1440))],
         None,
     ),
     // Not on a Mac: a display's origin is placed without leaving a gap between displays (Apple,
@@ -758,7 +750,7 @@ static ROWS: &[Row] = &[
             pins: &[(1, i32::MAX - 10, 0)],
         },
         &[None, None],
-        [&[None, None], &[Some((3840, 0)), None]],
+        &[Some((3840, 0)), None],
         None,
     ),
 ];
@@ -780,64 +772,6 @@ fn layout(desk: &Desk) -> Layout {
         LayoutMode::Manual
     };
     Layout { mode, positions }
-}
-
-/// Where each display ends up, `None` where that is where it is.
-fn moved(desk: &Desk, to: impl Iterator<Item = (i32, i32)>) -> Vec<Option<(i32, i32)>> {
-    (desk.displays.iter().zip(to))
-        .map(|(d, p)| (p != (d.at.x, d.at.y)).then_some(p))
-        .collect()
-}
-
-/// macOS's arranger before the plan, run for each device whose screen was just made or moved:
-/// each further screen placed around the device's first screen, every other display in the way.
-fn mac_today(desk: &Desk) -> Vec<Option<(i32, i32)>> {
-    let ds = desk.displays;
-    let mut rect: Vec<Rect> = ds.iter().map(|d| d.at).collect();
-    for (device, dev) in desk.devices.iter().enumerate() {
-        let runs = match desk.change {
-            Change::Join => ds.iter().any(|d| d.device == device && d.new),
-            Change::Move => dev.changed,
-            Change::Leave | Change::Save => false,
-        };
-        if !runs {
-            continue;
-        }
-        let asks = dev.asks;
-        let ours: Vec<(usize, u8)> = (ds.iter().enumerate())
-            .filter(|(_, d)| d.device == device)
-            .map(|(id, d)| (id, d.index))
-            .collect();
-        let shown = |index: u8| ours.iter().find(|o| o.1 == index).map(|o| o.0);
-        let Some(first) = shown(0) else {
-            continue;
-        };
-        let spots: Vec<Spot> = (asks.iter())
-            .map(|a| match shown(a.index) {
-                Some(id) if id == first => Spot::At(rect[id]),
-                Some(id) => Spot::Size(rect[id].w, rect[id].h),
-                None => Spot::Unbuilt,
-            })
-            .collect();
-        let mine = |id: &usize| ours.iter().any(|o| o.0 == *id);
-        let others: Vec<Rect> = (0..ds.len())
-            .filter(|id| !mine(id))
-            .map(|id| rect[id])
-            .chain(desk.lit.iter().copied())
-            .collect();
-        let placed = place_screens(asks, &spots, &others);
-        let moves: Vec<(usize, i32, i32)> = (asks.iter().zip(&placed))
-            .filter_map(|(a, p)| {
-                let id = shown(a.index).filter(|&id| id != first)?;
-                let p = p.as_ref()?;
-                Some((id, p.x, p.y)).filter(|_| (p.x, p.y) != (rect[id].x, rect[id].y))
-            })
-            .collect();
-        for (id, x, y) in moves {
-            rect[id] = Rect { x, y, ..rect[id] };
-        }
-    }
-    moved(desk, rect.iter().map(|r| (r.x, r.y)))
 }
 
 /// The members the Windows manager's slots hand the plan.
@@ -938,7 +872,6 @@ fn placing_rows() {
         let win = windows_members(desk);
         let got = [
             plan_with(desk, &win, windows.brings_back, windows.origin_is_primary),
-            mac_today(desk),
             mac_plan(desk),
         ];
         assert!(
@@ -946,7 +879,7 @@ fn placing_rows() {
             "{}: the plan leaves a display at the origin",
             row.label
         );
-        let want = [row.windows, row.mac[0], row.mac[1]];
+        let want = [row.windows, row.mac];
         let changed = row.verdict.unwrap_or("no change on Windows");
         assert_eq!(got, want.map(<[_]>::to_vec), "{}: {changed}", row.label);
     }

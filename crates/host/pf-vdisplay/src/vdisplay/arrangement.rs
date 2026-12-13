@@ -1,5 +1,6 @@
-//! Where each display of a desktop's group goes in one arrangement pass. Pure: the registry
-//! reads the compositor, asks [`sighted_plan`], and moves what it answers.
+//! Where each display of a desktop's group goes in one arrangement pass. The plan is pure:
+//! [`pass`] reads the desktop, asks [`sighted_plan`], and moves what it answers. Nothing outside
+//! this module asks the plan or the placing rule ([`client_screens`]) but through the pass.
 //!
 //! A member keeps the place the compositor has for it unless it is new where the compositor
 //! brings no place back, its place is not valid, or its client's arrangement changed. A console
@@ -20,6 +21,14 @@
 
 use crate::client_screens::{place_screens, ScreenAsk, Spot};
 use crate::layout::{Placement, Rect};
+
+// A client's screens on the desktop as its monitors sit, and the placing rule the plan asks.
+#[path = "client_screens.rs"]
+pub mod client_screens;
+
+// The pass every system's holder of displays feeds: read the desktop, plan, move.
+#[path = "registry/pass.rs"]
+pub(crate) mod pass;
 
 /// One member of the group.
 #[derive(Clone, Copy, Debug, Default)]
@@ -97,13 +106,13 @@ fn row_end(r: Rect, taken: impl Iterator<Item = Rect>) -> Rect {
 
 /// [`sighted_plan`], a blind plan moving nothing.
 #[cfg(test)]
-pub(crate) fn plan(desktop: &Desktop) -> Vec<Option<Placement>> {
+fn plan(desktop: &Desktop) -> Vec<Option<Placement>> {
     sighted_plan(desktop).unwrap_or_else(|| vec![None; desktop.members.len()])
 }
 
 /// Where each member goes, `None` leaving it where it is. `None` for the whole when a held
 /// display went unread and nothing could be planned.
-pub(crate) fn sighted_plan(desktop: &Desktop) -> Option<Vec<Option<Placement>>> {
+fn sighted_plan(desktop: &Desktop) -> Option<Vec<Option<Placement>>> {
     let shown = |m: &Member| !m.unused && m.screen.is_some();
     let doubled = |m: &Member| {
         shown(m)

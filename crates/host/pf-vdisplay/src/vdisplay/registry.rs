@@ -357,8 +357,7 @@ pub(crate) fn budget_display_count(req: Option<[u8; 32]>) -> u32 {
 }
 
 // The arrangement pass every system's holder of displays feeds.
-#[path = "registry/pass.rs"]
-pub(crate) mod pass;
+pub(crate) use crate::arrangement::pass;
 
 /// Pure pool rules (entry, group, reuse, expiry, snapshot). No OS API — `mod
 /// linux` owns the global and the backend calls — so the sweep is unit-tested
