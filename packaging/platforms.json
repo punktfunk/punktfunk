@@ -286,6 +286,7 @@
       "docs": "/docs/install-client#android",
       "floor": "Android 9 or newer",
       "url": "https://play.google.com/store/apps/details?id=io.unom.punktfunk",
+      "amazon": "https://www.amazon.com/dp/B0HVK5DJX7",
       "apk": "https://git.unom.io/api/packages/unom/generic/punktfunk-android/latest/punktfunk-android.apk"
     }
   ]

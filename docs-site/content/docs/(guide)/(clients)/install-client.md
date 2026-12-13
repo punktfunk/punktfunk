@@ -18,6 +18,7 @@ These links are the **stable** channel. For builds of `main`, see [Release Chann
 | Mac (macOS 14+) | [`.dmg`](#macos) |
 | iPhone, iPad, Apple TV (17+), Apple Vision Pro | [App Store](#ios-ipados-apple-tv) |
 | Android 9+ phone or TV | [Google Play or APK](#android) |
+| Amazon Fire TV or Fire tablet | [Amazon Appstore](#android) |
 | LG webOS TV (webOS 5+) | [Homebrew Channel](#lg-webos-tv-community) |
 | Samsung TV (2024+) | [Samsung TV](/docs/samsung-tv) (preview) |
 | A browser | [Browser client](/docs/browser-client) (preview) |
@@ -109,6 +110,11 @@ Store build.
 **[Get Punktfunk on Google Play](https://play.google.com/store/apps/details?id=io.unom.punktfunk)**.
 The same app runs on phones, tablets and Android TV.
 
+On a Fire TV or Fire tablet,
+**[get Punktfunk from the Amazon Appstore](https://www.amazon.com/dp/B0HVK5DJX7)**. Amazon signs
+its copy with its own key, so a sideloaded APK doesn't update to it: uninstall the APK first,
+which forgets the paired hosts.
+
 To skip Play, install the signed APK:
 
 ```text
@@ -140,7 +146,7 @@ A client and a host don't need the same version. To update the host, see [Updati
 | Windows MSIX or portable | Add the newer `.msix`, or unzip the newer build over the old one. An MSIX named `unom.Punktfunk` is the older package and doesn't upgrade: remove it as below first. |
 | macOS `.dmg` | Drag the newer app over the old one |
 | iPhone, iPad, Apple TV | App Store, or TestFlight for the beta |
-| Android | Google Play. For the APK, install the newer one over it. |
+| Android | Google Play or the Amazon Appstore. For the APK, install the newer one over it. |
 | Steam Deck (Decky) | The panel's update button: [Steam Deck → Updating](/docs/steam-deck#updating) |
 | LG webOS | The Homebrew Channel, or install the newer `.ipk` |
 
