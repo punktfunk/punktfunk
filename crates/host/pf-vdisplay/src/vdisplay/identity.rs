@@ -556,13 +556,18 @@ pub(crate) fn identity_policy_for(
 
 const ARRANGED_FILE: &str = "display-arrangement.json";
 
+/// Most entries the arrangement record keeps. A macOS display gets a new name at every create,
+/// so a Mac host adds an entry per session; a host that reuses its output names stays far below.
+const ARRANGED_MAX: usize = 256;
+
 /// Each set of outputs and device → the client arrangement
 /// ([`crate::arrangement::arrangement_key`]) the host last arranged that set from. KWin brings
 /// a set's arrangement back when the set comes back; while the device's arrangement still
-/// matches, the host keeps what KWin brought back, a by-hand one included.
+/// matches, the host keeps what KWin brought back, a by-hand one included. Entries keep the
+/// order they were written in, and past [`ARRANGED_MAX`] the one written longest ago goes.
 pub(crate) struct ArrangedMap {
     path: PathBuf,
-    map: BTreeMap<String, String>,
+    map: indexmap::IndexMap<String, String>,
 }
 
 impl ArrangedMap {
@@ -572,13 +577,13 @@ impl ArrangedMap {
             Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|e| {
                 tracing::warn!(path = %path.display(), error = %e,
                     "display-arrangement.json is not a map — every display group is arranged anew");
-                BTreeMap::new()
+                indexmap::IndexMap::new()
             }),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => indexmap::IndexMap::new(),
             Err(e) => {
                 tracing::warn!(path = %path.display(), error = %e,
                     "display-arrangement.json unreadable — every display group is arranged anew");
-                BTreeMap::new()
+                indexmap::IndexMap::new()
             }
         };
         Self { path, map }
@@ -597,12 +602,14 @@ impl ArrangedMap {
         !set.is_empty() && self.map.contains_key(&format!("{set}|{device}"))
     }
 
+    /// Record `arrangement` for `device` on the set `set`, and as its newest anywhere. Both
+    /// entries become the newest written; the oldest go past [`ARRANGED_MAX`].
     pub(crate) fn set(&mut self, set: &str, device: &str, arrangement: &str) {
         if set.is_empty() {
             return;
         }
         let keys = [format!("{set}|{device}"), format!("|{device}")];
-        let fresh = |map: &BTreeMap<String, String>| {
+        let fresh = |map: &indexmap::IndexMap<String, String>| {
             keys.iter()
                 .all(|k| map.get(k).map(String::as_str) == Some(arrangement))
         };
@@ -610,7 +617,11 @@ impl ArrangedMap {
             return;
         }
         for key in &keys {
+            self.map.shift_remove(key);
             self.map.insert(key.clone(), arrangement.to_string());
+        }
+        while self.map.len() > ARRANGED_MAX {
+            self.map.shift_remove_index(0);
         }
         let Ok(bytes) = serde_json::to_vec_pretty(&self.map) else {
             return;
@@ -655,6 +666,37 @@ mod tests {
         );
         assert_eq!(again.get("C", "aa"), Some("0:0,0,1920x1080"));
         assert_eq!(again.get("A", "bb"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_arrangement_record_drops_the_entries_written_longest_ago() {
+        let dir = std::env::temp_dir().join(format!("pf-arranged-cap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut map = ArrangedMap::load_from(dir.join(ARRANGED_FILE));
+        map.set("KEPT", "aa", "0:0,0,2560x1440");
+        // A Mac names each session's displays anew: one set per session.
+        for n in 0..ARRANGED_MAX {
+            map.set(&n.to_string(), "bb", &format!("0:0,0,{n}x1"));
+        }
+        map.set("KEPT", "aa", "0:0,0,1920x1080");
+        for n in ARRANGED_MAX..ARRANGED_MAX + 10 {
+            map.set(&n.to_string(), "bb", &format!("0:0,0,{n}x1"));
+        }
+        let again = ArrangedMap::load_from(dir.join(ARRANGED_FILE));
+        assert_eq!(again.map.len(), ARRANGED_MAX);
+        assert_eq!(
+            again.get("0", "bb"),
+            Some("0:0,0,265x1"),
+            "the oldest set went"
+        );
+        assert!(!again.exact("0", "bb"));
+        assert!(again.exact("265", "bb"));
+        assert_eq!(
+            again.get("KEPT", "aa"),
+            Some("0:0,0,1920x1080"),
+            "a rewrite is new"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

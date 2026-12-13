@@ -4211,6 +4211,7 @@ dependencies = [
  "dispatch2",
  "futures-util",
  "hex",
+ "indexmap",
  "libc",
  "objc2",
  "objc2-app-kit",
