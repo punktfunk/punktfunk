@@ -128,10 +128,15 @@ pub fn park(vd: &mut Box<dyn super::VirtualDisplay>, mode: super::Mode) -> Resul
 }
 
 /// Arrange the desktop of display `generation` again, after its client moved one of its screens
-/// ([`crate::client_screens::note`]). A compositor that places its own outputs is left alone.
-#[cfg(target_os = "linux")]
+/// ([`crate::client_screens::note`]). A compositor that places its own outputs is left alone. On
+/// Windows the manager runs the pass inside its own transition.
 pub fn arrange(vd: &mut dyn super::VirtualDisplay, generation: u64) {
+    #[cfg(target_os = "linux")]
     linux::arrange_again(vd, generation);
+    #[cfg(target_os = "windows")]
+    super::manager::arrange(false);
+    #[cfg(not(target_os = "linux"))]
+    let _ = (vd, generation);
 }
 
 /// The compositor of `backend` reloaded its config: the reaper puts its desktop group back as
@@ -141,13 +146,15 @@ pub(crate) fn reloaded(backend: &'static str) {
     linux::reloaded(backend);
 }
 
-/// Arrange every desktop group in the pool again, after the operator changed the layout: a
-/// saved place applies to the screens already up. `fresh` places each display as if it had
-/// just connected, dropping places made by hand. Elsewhere a layout applies at the next change.
+/// Arrange every desktop group again, after the operator changed the layout: a saved place
+/// applies to the screens already up. `fresh` places each display as if it had just connected,
+/// dropping places made by hand. On macOS a layout does nothing.
 pub fn arrange_all(fresh: bool) {
     #[cfg(target_os = "linux")]
     linux::arrange_all(fresh);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    super::manager::arrange(fresh);
+    #[cfg(target_os = "macos")]
     let _ = fresh;
 }
 
@@ -344,7 +351,7 @@ pub(crate) fn budget_display_count(req: Option<[u8; 32]>) -> u32 {
 }
 
 // The arrangement pass every system's holder of displays feeds.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 #[path = "registry/pass.rs"]
 pub(crate) mod pass;
 

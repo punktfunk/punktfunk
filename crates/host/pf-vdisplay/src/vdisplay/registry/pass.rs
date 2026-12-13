@@ -74,9 +74,9 @@ pub(crate) struct Group<'a> {
     pub fresh: bool,
     /// Put back the places the last passes left: the compositor dropped them.
     pub restore: bool,
-    /// Whether a create is in flight on this desktop, asked once the heads are read. A head that
-    /// looks like ours outside the group is then that create's, not a screen on the desktop.
-    pub making: &'a dyn Fn() -> bool,
+    /// Whether a head that looks like ours outside the group is off the desk, asked once the
+    /// heads are read: on Linux a create in flight's, on Windows one a REMOVE is taking away.
+    pub ours_off_desk: &'a dyn Fn() -> bool,
 }
 
 /// What a pass leaves.
@@ -203,12 +203,12 @@ pub(crate) fn pass(_one: &Arranging, desk: &mut dyn Desk, group: &Group) -> Opti
             }
         })
         .collect();
-    // An output that looks like ours outside the group, while a create is in flight, is that
-    // create's: its own pass places it. Otherwise it is a screen on the desktop, like the
+    // An output that looks like ours outside the group is off the desk when the holder says so
+    // (a create in flight places its own). Otherwise it is a screen on the desktop, like the
     // `HEADLESS-1` a headless sway starts with.
-    let making = (group.making)();
+    let ours_off = (group.ours_off_desk)();
     let on_desk = |h: &&PhysicalMonitor| {
-        let theirs = h.managed && making && !names.contains(&h.connector.as_str());
+        let theirs = h.managed && ours_off && !names.contains(&h.connector.as_str());
         h.enabled && !theirs && !left.contains(&h.connector)
     };
     let lit: Vec<Rect> = (heads.iter().filter(on_desk))

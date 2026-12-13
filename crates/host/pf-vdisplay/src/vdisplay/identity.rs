@@ -633,7 +633,6 @@ pub(crate) fn arranged() -> &'static Mutex<ArrangedMap> {
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn the_arrangement_record_survives_a_restart() {
         let dir = std::env::temp_dir().join(format!("pf-arranged-{}", std::process::id()));

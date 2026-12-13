@@ -1618,15 +1618,13 @@ pub fn desktop_bounds() -> Option<(i32, i32, i32, i32)> {
     acc.map(|(x0, y0, x1, y1)| (x0, y0, x1 - x0, y1 - y0))
 }
 
-/// Place each managed virtual target's SOURCE at the given desktop-space origin, as ONE atomic CCD
-/// `SetDisplayConfig` (design `display-management.md` §6.2 — the Windows arm of the pure
-/// `vdisplay/layout.rs` arrangement; positions come from `arrange`, this only commits them). Windows
-/// treats the source at `(0,0)` as primary, so auto-row's first member lands primary — the group's
-/// designated member. Paths not named stay where they are. Best-effort: a failure leaves the OS
-/// placement (mouse crossing may not match the layout table until the next apply).
+/// Place each named target's source at its desktop position, as one atomic CCD
+/// `SetDisplayConfig`. The positions come from the arrangement pass; this only commits them. The
+/// source at `(0,0)` is the primary. Windows refuses a configuration with no source at `(0,0)`
+/// and then applies nothing. Paths not named stay where they are.
 pub fn apply_source_positions(positions: &[(CcdTargetKey, i32, i32)]) {
-    if positions.len() < 2 {
-        return; // a single (or no) member already sits at the origin
+    if positions.is_empty() {
+        return;
     }
     let Some((paths, mut modes)) = query_active_config() else {
         return;

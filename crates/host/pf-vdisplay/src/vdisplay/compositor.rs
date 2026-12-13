@@ -577,11 +577,11 @@ impl Compositor {
                 primary: true,
                 launch_workspace: false,
                 scale: Order::Saved,
-                // Its manager lays out the group. Windows treats the display at (0,0) as primary, and
-                // positions every display in pixels. Whether it brings a set back is read on a
-                // Windows box.
+                // A path the apply does not name stays. The host applies without saving, so
+                // Windows brings a set back to its own saved place, not the pass's. The display
+                // at (0,0) is primary, and every display is positioned in pixels.
                 placing: Placing {
-                    places: false,
+                    places: true,
                     holds_others: false,
                     brings_back: false,
                     in_pixels: true,
@@ -1723,7 +1723,7 @@ mod tests {
             (Mango, by_compositor),
         ];
         assert_eq!(table.map(|(c, _)| c).to_vec(), Compositor::all());
-        let windows = p(false, false, false, true, true);
+        let windows = p(true, false, false, true, true);
         for (c, want) in table.into_iter().chain([(Windows, windows)]) {
             assert_eq!(c.placing(), want, "{c:?}");
             assert_eq!(DisplayKind::Own(c).placing(), want, "{c:?}");

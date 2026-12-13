@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 /// Each device's newest screen list (fingerprint hex), screen 0 first, as its session last
-/// named it. The Linux registry arranges the device's displays from it.
+/// named it. The arrangement pass arranges the device's displays from it.
 static NOTED: Mutex<BTreeMap<String, Arc<[ScreenAsk]>>> = Mutex::new(BTreeMap::new());
 
 /// Note device `fp`'s screen list in index order, whatever order the session holds it in: a
@@ -33,7 +33,6 @@ pub fn note(fp: [u8; 32], asks: &[ScreenAsk]) {
 }
 
 /// Device `fp`'s noted screen list (fingerprint hex).
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn noted(fp: &str) -> Option<Arc<[ScreenAsk]>> {
     NOTED
         .lock()

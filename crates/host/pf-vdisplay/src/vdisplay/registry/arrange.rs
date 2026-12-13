@@ -370,7 +370,7 @@ fn pass(
         placing,
         fresh: how == How::Afresh,
         restore,
-        making: &making,
+        ours_off_desk: &making,
     };
     let Some(placed) = pass::pass(&one, &mut desk, &asked) else {
         return made;

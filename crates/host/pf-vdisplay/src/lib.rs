@@ -483,8 +483,8 @@ pub use layout::desktop_extent;
 #[path = "vdisplay/client_screens.rs"]
 pub mod client_screens;
 
-// One arrangement pass over a Linux desktop's group of displays.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+// Where each display of a group goes in one arrangement pass, on Linux and Windows.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 #[path = "vdisplay/arrangement.rs"]
 pub(crate) mod arrangement;
 
