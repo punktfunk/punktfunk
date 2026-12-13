@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: unom <packages@unom.io>
+Date: Sun, 13 Dec 2026 12:00:00 +0100
+Subject: [PATCH 60/62] steamcompmgr: wake for a commit that is ready when it
+ arrives
+
+A commit whose explicit-sync acquire point has signalled by the time it
+is imported goes onto the done list directly. Nothing wakes the loop for
+it, and the pass that imported it has handled its done commits already.
+The commit waits for the next pass: up to a refresh cycle on a backend
+whose only other wake is the vblank timer.
+
+Nudge the loop, as the fence waiter does for a commit that was not
+ready.
+---
+ src/steamcompmgr.cpp | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
+--- a/src/steamcompmgr.cpp
++++ b/src/steamcompmgr.cpp
+@@ -9311,7 +9311,11 @@ void update_wayland_res(const std::shared_ptr<CommitDoneList_t> &doneCommits, st
+ 	{
+ 		newCommit->SetFence( fence, mango_nudge, uMangoMsgType, doneCommits );
+ 		if ( bKnownReady )
++		{
+ 			newCommit->Signal();
++			// This pass handled its done commits already. Without a wake this one waits for the next.
++			nudge_steamcompmgr();
++		}
+ 		else if ( !g_ImageWaiter.AddWaitable( newCommit.get() ) )
+ 		{
+ 			// A cached framebuffer can retain its release point until recommit.
+-- 
+2.47.0
+

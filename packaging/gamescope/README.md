@@ -69,6 +69,10 @@ The patches here add the missing half, and nothing else. See
 | `0056-punktfunk-stamp-pfhdr44.patch` | Stamp `+pfhdr44`: an older gamescope refuses `--output-size-mm` and does not start, so the host passes the size only from this level | **No** — ours only, as `0005` |
 | `0057-steamcompmgr-keep-Steam-s-Xwayland-at-a-virtual-outp.patch` | In Game Mode Steam asks `GAMESCOPE_XWAYLAND_MODE_CONTROL` for a 1920x1080 server 0 on any external display larger than 1920x1200, then calls that size native, so its interface and every game at the default resolution are upscaled. A backend with a virtual output keeps server 0 at the output's size and acknowledges the request. Other servers and other backends are unchanged | **No** — a real external display keeps Valve's default |
 | `0058-punktfunk-stamp-pfhdr45.patch` | Stamp `+pfhdr45`, so a banner shows whether the box has `0057` | **No** — ours only, as `0005` |
+| `0059-layer-pace-a-frame-limited-game-before-it-starts-a-f.patch` | With the frame limiter on, the WSI layer gave a game FIFO and the compositor held each finished commit until the limiter's next tick. The game had sampled its input before that wait and queued more frames behind it: at a 60 fps limit the capture showed input 70 ms late, 20 or 37 ms for a game that waits for presentation. The layer keeps the limiter's clock per swapchain and holds the game before its next frame, in `vkWaitForPresentKHR` when the game waits there and in `vkQueuePresentKHR` otherwise. The commit goes to the compositor as MAILBOX and is latched on arrival | **Yes** — upstream's limiter adds the same wait on a real VRR panel |
+| `0060-steamcompmgr-wake-for-a-commit-that-is-ready-when-it.patch` | A commit whose explicit-sync acquire point has signalled when it is imported goes onto the done list with no wake, after the pass has handled that list. It waited for the next pass, up to a refresh cycle on headless, whose only other wake is the vblank timer. The import nudges the loop | **Yes** — a missing wake on any backend |
+| `0061-steamcompmgr-let-the-capture-push-schedule-fall-back.patch` | The push schedule of `0014` only moved later. After a compositor stall a game at exactly the consumer's rate sat ahead of it, and every frame from then on waited for the next vblank. Once a second an early frame is pushed and the schedule restarts from it | **No** — fixes `0014` |
+| `0062-punktfunk-stamp-pfhdr46.patch` | Stamp `+pfhdr46`, so a banner shows whether the box has `0059` to `0061` | **No** — ours only, as `0005` |
 
 ### Why the headless patch matters
 
@@ -190,10 +194,11 @@ The number is a **monotonic patch-set revision**, so one probe answers every cap
 | `+pfhdr43` | …and a key injected over EIS carries its modifiers; under Xwayland 26 `+pfhdr42` types every letter lowercase (no new capability) |
 | `+pfhdr44` | …and `--output-size-mm` with `GAMESCOPE_SET_OUTPUT_SIZE_MM`: the headless display reports the size of the client's screen; the host passes it from this level |
 | `+pfhdr45` | …and in Game Mode Steam's own Xwayland keeps the headless output's size; `+pfhdr44` lets Steam draw itself and default its games at 1080p on a larger client (no new capability) |
+| `+pfhdr46` | …and the frame limiter holds a game before it starts a frame; `+pfhdr45` holds the finished frame, which adds 20 to 70 ms to a game at the client's refresh rate (no new capability) |
 
 Require `+pfhdr10` for headless `--adaptive-sync` with a CLI cap: `+pfhdr9` clears that cap
 on the first paint unless Steam or a control command supplies an override. The Arch package is
-`3.17.0.pfhdr45-1`; its build checks the complete upstream version and capability level.
+`3.17.0.pfhdr46-1`; its build checks the complete upstream version and capability level.
 
 Bump it whenever a patch adds or changes something the host must know about before it spawns.
 
