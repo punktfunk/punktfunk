@@ -262,7 +262,7 @@ fn head(name: &str, x: i32, y: i32) -> crate::monitors::PhysicalMonitor {
 /// A fake KWin whose next create comes up as head `name` at `(x, y)`, beside `heads`.
 fn kwin_head(fake: &FakeDisplay, name: &'static str, (x, y): (i32, i32)) {
     fake.script(|s| {
-        s.placing = crate::Placing::RegistryRestored;
+        s.placing = crate::fake::RESTORING;
         s.output_name = Some(name);
         s.heads.push(head(name, x, y));
     });
@@ -353,7 +353,7 @@ fn sway_two_in_a_row() -> (FakeDisplay, [VirtualOutput; 2]) {
     fake.serve_by_name();
     let up = |name: &'static str, x: i32| {
         fake.script(|s| {
-            s.placing = crate::Placing::Registry;
+            s.placing = crate::fake::HOLDING;
             s.output_name = Some(name);
             s.heads.push(head(name, x, 0));
         });
@@ -417,7 +417,7 @@ fn a_reload_switches_off_again_what_exclusive_switched_off() {
         let fake = FakeDisplay::new("wlroots");
         fake.serve_by_name();
         fake.script(|s| {
-            s.placing = crate::Placing::Registry;
+            s.placing = crate::fake::HOLDING;
             s.output_name = Some("HEADLESS-a");
             s.heads.push(head("HEADLESS-a", 0, 0));
             let monitor = head("DP-1", 1920, 0);
@@ -1715,7 +1715,7 @@ fn a_foreign_headless_output_is_a_screen_on_the_desktop() {
         || {
             let fake = FakeDisplay::new("wlroots");
             fake.script(|s| {
-                s.placing = crate::Placing::Registry;
+                s.placing = crate::fake::HOLDING;
                 s.heads.push(head("HEADLESS-1", 0, 0));
                 s.output_name = Some("HEADLESS-2");
                 s.heads.push(head("HEADLESS-2", 1920, 0));
@@ -1742,7 +1742,7 @@ fn a_move_holds_every_other_output_where_it_is() {
             })
         };
         fake.script(|s| {
-            s.placing = crate::Placing::Registry;
+            s.placing = crate::fake::HOLDING;
             s.auto_place = true;
             let desk = crate::monitors::PhysicalMonitor {
                 managed: false,
@@ -1770,7 +1770,7 @@ fn the_record_waits_for_every_screen_to_show() {
     in_child("the_record_waits_for_every_screen_to_show", &[], || {
         note_two(0, 1080);
         let fake = FakeDisplay::new("wlroots");
-        fake.script(|s| s.placing = crate::Placing::Registry);
+        fake.script(|s| s.placing = crate::fake::HOLDING);
         serve_screen(&fake, 0, false);
         fake.script(|s| {
             s.output_name = Some("HEADLESS-1");
@@ -1876,7 +1876,7 @@ fn a_reload_with_only_kept_displays() {
         let fake = FakeDisplay::new("wlroots");
         fake.serve_by_name();
         fake.script(|s| {
-            s.placing = crate::Placing::Registry;
+            s.placing = crate::fake::HOLDING;
             s.output_name = Some("HEADLESS-a");
             s.heads.push(head("HEADLESS-a", 0, 0));
             let monitor = head("DP-1", 1920, 0);

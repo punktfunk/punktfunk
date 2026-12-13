@@ -92,9 +92,7 @@ struct SessionTerms {
 /// store a pin and ignore it.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn any_places(backends: &[Compositor]) -> bool {
-    backends
-        .iter()
-        .any(|c| c.placing() != crate::vdisplay::Placing::Compositor)
+    backends.iter().any(|c| c.placing().places)
 }
 
 /// [`SessionTerms`] as of the current session epoch. `available()` walks /proc and forks, so
@@ -166,9 +164,9 @@ pub(crate) fn display_settings_state() -> DisplaySettingsState {
         "mode_conflict".into(),
         "identity".into(),
     ];
-    // Where `Compositor::placing` says the registry places, or the host's own manager lays out
-    // the group (Windows). A compositor that places its own outputs would store the pins and
-    // ignore them; macOS puts a display where it likes.
+    // Where the arrangement pass takes a pin: Windows, and a Linux compositor whose
+    // `Compositor::placing` row places. A compositor that places its own outputs would store
+    // the pins and ignore them; macOS puts a display where it likes.
     #[cfg(target_os = "linux")]
     let lays_out = session.layout;
     #[cfg(not(target_os = "linux"))]
@@ -299,7 +297,8 @@ pub(crate) async fn get_display_settings() -> Json<DisplaySettingsState> {
 ///
 /// Persists (validated + clamped). Applies on the next connect/teardown; a running session keeps
 /// the display it opened on. `keep_alive: forever` pins until `POST /display/release`. Switching
-/// the layout from manual to automatic arranges the screens on a Linux desktop again at once.
+/// the layout from manual to automatic arranges the screens again at once, on Windows and on a
+/// Linux desktop whose displays the host places. macOS places its own displays.
 #[utoipa::path(
     put,
     path = "/display/settings",
@@ -706,9 +705,9 @@ pub(crate) struct ApiDisplayInfo {
     group: u32,
     /// Ordinal within the group, acquire order, 0-based.
     display_index: u32,
-    /// Desktop-space top-left. On Linux and macOS where the compositor has it, in
-    /// `/display/monitors`' space; on Windows and gamescope where the host computes it, in the
-    /// group's own space.
+    /// Desktop-space top-left. On Linux, Windows and macOS where the host has read it, in
+    /// `/display/monitors`' space; on gamescope, where the host computes it, in the group's own
+    /// space.
     x: i32,
     y: i32,
     /// The compositor's scale for it: its desktop size is `mode` over this. 1 where positions
@@ -1200,10 +1199,11 @@ pub(crate) struct DisplayLayoutRequest {
 
 /// Arrange virtual displays
 ///
-/// Persist per-identity-slot `(x, y)` offsets and switch the layout to manual. Screens on a Linux
-/// desktop move at once; on Windows the layout applies at the group's next change. Locks current
-/// effective behavior into explicit fields so arranging never silently changes
-/// keep-alive/topology/conflict/identity. See `design/display-management.md`.
+/// Persist per-identity-slot `(x, y)` offsets and switch the layout to manual. Screens move at
+/// once, on Windows and on a Linux desktop whose displays the host places; macOS places its own
+/// displays and takes no layout. Locks current effective behavior into explicit fields so
+/// arranging never silently changes keep-alive/topology/conflict/identity. See
+/// `design/display-management.md`.
 #[utoipa::path(
     put,
     path = "/display/layout",

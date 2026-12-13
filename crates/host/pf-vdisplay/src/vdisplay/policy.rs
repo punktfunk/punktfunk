@@ -131,8 +131,8 @@ pub enum Identity {
     PerClientMode,
 }
 
-/// Arrangement in desktop space. On Linux the registry's pass places each display and
-/// `/display/state` reads where it put them; the Windows manager applies `layout::arrange`.
+/// Arrangement in desktop space. On Linux and Windows the arrangement pass places each display,
+/// and `/display/state` reads where it put them. A Mac takes no layout.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum LayoutMode {

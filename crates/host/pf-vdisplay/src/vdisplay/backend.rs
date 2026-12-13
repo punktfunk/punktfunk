@@ -10,18 +10,23 @@
 
 use super::*;
 
-/// Who places a display's outputs on its desktop: a column of the compositor's row
-/// ([`Compositor::placing`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Placing {
-    /// The compositor, or nobody: one output, or a compositor that arranges its own.
-    #[default]
-    Compositor,
-    /// The registry. A new output comes up wherever the compositor puts it.
-    Registry,
-    /// The registry. The compositor brings a new output back where it last had it among the
-    /// same set of outputs (KWin).
-    RegistryRestored,
+/// What the arrangement pass knows of how a compositor places its outputs: columns of the
+/// compositor's row ([`Compositor::placing`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Placing {
+    /// The pass places its outputs. Without it the compositor arranges its own, or there is
+    /// one output.
+    pub places: bool,
+    /// An output with no place of its own drifts when another moves, so before a move the pass
+    /// places each other output where it is.
+    pub holds_others: bool,
+    /// The compositor brings a new output back where it last had it among the same set of
+    /// outputs.
+    pub brings_back: bool,
+    /// Places and sizes are pixels at any scale: a screen still to build takes its mode.
+    pub in_pixels: bool,
+    /// The display at the origin is the primary one, so the pass never shifts a group off it.
+    pub origin_is_primary: bool,
 }
 
 /// Who owns the session an output lives in, and so who may pool or tear it down. The registry
@@ -466,15 +471,16 @@ pub trait VirtualDisplay: Send {
     fn client_identity(&self) -> Option<[u8; 32]> {
         None
     }
-    /// Who places this display's outputs on its desktop: its kind's row. A test double answers
-    /// by its script.
+    /// How the arrangement pass places this display's outputs: its kind's row. A test double
+    /// answers by its script.
     fn placing(&self) -> Placing {
         self.kind().placing()
     }
     /// Move each named head to its `(x, y)` in desktop units, in this order. The registry calls
-    /// it unless [`placing`](Self::placing) is [`Placing::Compositor`]. A name may be a monitor
-    /// of the player's, held where it is; a backend that cannot move one leaves it. Default:
-    /// refuses, naming the backend, so a pass no backend ran is not taken for one that did.
+    /// it where [`placing`](Self::placing) says it [places](Placing::places). A name may be a
+    /// monitor of the player's, held where it is; a backend that cannot move one leaves it.
+    /// Default: refuses, naming the backend, so a pass no backend ran is not taken for one that
+    /// did.
     fn place_heads(&mut self, _moves: &[(String, i32, i32)]) -> Result<()> {
         anyhow::bail!("{} places no heads", self.name())
     }

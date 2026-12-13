@@ -448,8 +448,6 @@ impl StreamState {
             tell,
             wire: self.shared.screen_wire.clone(),
             life: self.facts.life.clone(),
-            first: Arc::default(),
-            screens: Arc::default(),
         };
         super::screens::ScreenSet::new(base, rx, asked)
     }

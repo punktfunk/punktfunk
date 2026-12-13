@@ -26,67 +26,18 @@ const BUILD_SPACING: std::time::Duration = std::time::Duration::from_millis(1500
 /// Lost captures in a row before a screen gives up and leaves the layout.
 const MAX_REBUILDS: u32 = 4;
 
-/// The first screen, as the Windows manager places the further screens against it.
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-#[derive(Clone, Copy, Default)]
-pub(super) struct FirstScreen {
-    /// The client's screen 0 record: its monitors sit relative to this one.
-    asked: Screen,
-}
-
-/// Whether the client placed its screen `ask` off its first. One at the first's own corner
-/// names no place, and the host places it.
-#[cfg(target_os = "windows")]
-fn placed_off(first: &FirstScreen, ask: &Screen) -> bool {
-    (ask.x, ask.y) != (first.asked.x, first.asked.y)
-}
-
-/// Put the display of the client's screen `ask` beside the first as its monitors sit, and say
-/// where it is. The manager holds the place through every later arrangement.
-#[cfg(target_os = "windows")]
-fn place(
-    _vd: &mut dyn crate::vdisplay::VirtualDisplay,
-    fp: [u8; 32],
-    base: &ScreenBase,
-    ask: &Screen,
-    _display_gen: Option<u64>,
-    _moved: bool,
-) -> (i32, i32) {
-    let first = *base.first.lock().unwrap_or_else(|e| e.into_inner());
-    let asks = base
-        .screens
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    let at = placed_off(&first, ask).then_some((ask.index, asks.as_slice()));
-    crate::vdisplay::manager::place_beside(fp, base.params.client_fp, at).unwrap_or((0, 0))
-}
-
-/// [`place`] from the screens the client last named ([`client_screens::note`]): the create
-/// arranged a new display, so only a screen the client `moved` is arranged again here, by the
-/// registry on Linux and beside the device's first screen on macOS. Answers where the display
-/// is now, in desktop units.
-#[cfg(not(target_os = "windows"))]
+/// Place the display of a client's screen from the screens the client last named
+/// ([`client_screens::note`]): the create arranged a new display, so only a screen the client
+/// `moved` is arranged again here, by the registry. Answers where the registry has display
+/// `display_gen` now, in desktop units, and the origin for an output with no generation.
 fn place(
     vd: &mut dyn crate::vdisplay::VirtualDisplay,
-    _fp: [u8; 32],
-    base: &ScreenBase,
-    _ask: &Screen,
     display_gen: Option<u64>,
     moved: bool,
 ) -> (i32, i32) {
-    #[cfg(target_os = "linux")]
-    if let Some(generation) = display_gen.filter(|_| moved) {
-        crate::vdisplay::registry::arrange(vd, generation);
+    if moved {
+        crate::vdisplay::registry::arrange(vd, display_gen);
     }
-    #[cfg(target_os = "macos")]
-    if let Some(device) = base.params.client_fp.filter(|_| moved) {
-        crate::vdisplay::place_further(&hex::encode(device));
-    }
-    #[cfg(not(target_os = "linux"))]
-    let _ = (vd, moved);
-    #[cfg(not(target_os = "macos"))]
-    let _ = base;
     let display = |generation| {
         let snap = crate::vdisplay::registry::snapshot();
         snap.displays
@@ -124,11 +75,6 @@ pub(super) struct ScreenBase {
     pub(super) tell: tokio::sync::mpsc::UnboundedSender<ScreenTell>,
     pub(super) wire: Arc<ScreenWire>,
     pub(super) life: crate::lifecycle::Lifecycle,
-    /// Kept current by [`ScreenSet::poll`].
-    pub(super) first: Arc<std::sync::Mutex<FirstScreen>>,
-    /// The client's screens as its newest list names them, screen 0 first; kept by
-    /// [`ScreenSet::apply`].
-    pub(super) screens: Arc<std::sync::Mutex<Vec<ScreenAsk>>>,
 }
 
 /// Where a screen slot's stream stands across the loops that run it: the epoch and frame index
@@ -259,9 +205,6 @@ impl ScreenSet {
     /// first screen delivers now, and `first_picture` the size its encoder takes that to. Never
     /// waits on a loop.
     pub(super) fn poll(&mut self, first_mode: punktfunk_core::Mode, first_picture: Picture) {
-        if let Some(base) = self.base.as_ref() {
-            base.first.lock().unwrap_or_else(|e| e.into_inner()).asked = self.first;
-        }
         // Shares go by the pixels each screen encodes, so a first picture that is new or changed
         // size moves them as a screen joining or leaving does.
         let first_moved = self.first_picture.replace(first_picture) != Some(first_picture);
@@ -350,13 +293,11 @@ impl ScreenSet {
         let was = self.first;
         if let Some(first) = plan.first {
             self.first = first;
-            base.first.lock().unwrap_or_else(|e| e.into_inner()).asked = first;
         }
         let asks = screen_asks(Some(&self.first), &list);
         if let Some(fp) = base.params.client_fp {
             client_screens::note(fp, &asks);
         }
-        *base.screens.lock().unwrap_or_else(|e| e.into_inner()) = asks;
         let (stopped, kept) = std::mem::take(&mut self.loops)
             .into_iter()
             .partition::<Vec<_>, _>(|h| plan.stop.contains(&h.ask.index));
@@ -710,7 +651,7 @@ fn run_screen(base: ScreenBase, mut run: ScreenRun) {
             }
         };
         let delivered = pipe.geometry.delivered();
-        let (x, y) = place(&mut *vd, fp, &base, &run.ask, pipe.display_gen, false);
+        let (x, y) = place(&mut *vd, pipe.display_gen, false);
         let mut cfg = StreamConfig {
             stream: run.stream,
             epoch,
@@ -746,7 +687,7 @@ fn run_screen(base: ScreenBase, mut run: ScreenRun) {
         }
         tracing::info!(screen = run.index, ?delivered, x, y, "screen built");
         let sent_before = au_seq;
-        match stream_screen(&base, &mut run, &mut *vd, fp, pipe, epoch, &mut au_seq) {
+        match stream_screen(&base, &mut run, &mut *vd, pipe, epoch, &mut au_seq) {
             Ended::Stop => break,
             Ended::Rebuild => {
                 lost = losses_in_a_row(lost, au_seq != sent_before);
@@ -834,7 +775,6 @@ fn stream_screen(
     base: &ScreenBase,
     run: &mut ScreenRun,
     vd: &mut dyn crate::vdisplay::VirtualDisplay,
-    fp: [u8; 32],
     pipe: Pipeline,
     epoch: u8,
     au_seq: &mut u32,
@@ -860,7 +800,7 @@ fn stream_screen(
         let moved = run.moved.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(ask) = moved {
             run.ask = ask;
-            let (x, y) = place(vd, fp, base, &ask, display_gen, true);
+            let (x, y) = place(vd, display_gen, true);
             if let Some(b) = run.built.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
                 (b.x, b.y) = (x, y);
             }
@@ -1143,8 +1083,6 @@ mod tests {
             tell,
             wire: wire.clone(),
             life: crate::lifecycle::Lifecycle::new(),
-            first: Arc::default(),
-            screens: Arc::default(),
         };
         (base, frames, told, wire)
     }
@@ -1214,29 +1152,6 @@ mod tests {
         assert_eq!(set.loops.len(), 1, "screen 1's loop started");
         assert_eq!(wire.primary_share.load(Ordering::Relaxed), 500);
         set.shutdown();
-    }
-
-    /// A screen the client placed off its first is placed as the client's monitors sit; one on
-    /// top of the first is left to the host.
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn a_screen_sits_where_the_clients_monitor_does() {
-        let first = FirstScreen {
-            asked: Screen {
-                mode: mode(2560, 1440, 60),
-                ..Default::default()
-            },
-        };
-        let left = Screen {
-            index: 1,
-            mode: mode(1920, 1080, 60),
-            x: -1920,
-            y: 240,
-            ..Default::default()
-        };
-        assert!(placed_off(&first, &left));
-        let unplaced = Screen { x: 0, y: 0, ..left };
-        assert!(!placed_off(&first, &unplaced));
     }
 
     /// Each screen of a client has one identity, apart from its other screens' and from
@@ -1615,8 +1530,6 @@ mod tests {
         screens_tx.send(vec![first_left, primary]).unwrap();
         set.poll(one, Picture::of(one));
         assert_eq!(*moved.lock().unwrap(), Some(primary), "the first moved");
-        let first = set.base.as_ref().unwrap().first.lock().unwrap().asked;
-        assert_eq!(first, first_left, "the loop places against the old first");
         drop(gate);
         set.shutdown();
     }

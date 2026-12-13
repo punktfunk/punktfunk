@@ -554,20 +554,17 @@ pub(crate) fn identity_policy_for(
         .unwrap_or(default)
 }
 
-#[cfg(target_os = "linux")]
 const ARRANGED_FILE: &str = "display-arrangement.json";
 
 /// Each set of outputs and device → the client arrangement
 /// ([`crate::arrangement::arrangement_key`]) the host last arranged that set from. KWin brings
 /// a set's arrangement back when the set comes back; while the device's arrangement still
 /// matches, the host keeps what KWin brought back, a by-hand one included.
-#[cfg(target_os = "linux")]
 pub(crate) struct ArrangedMap {
     path: PathBuf,
     map: BTreeMap<String, String>,
 }
 
-#[cfg(target_os = "linux")]
 impl ArrangedMap {
     /// Empty on first run, and when the file is not a map of strings or the OS refused it.
     fn load_from(path: PathBuf) -> Self {
@@ -622,8 +619,7 @@ impl ArrangedMap {
     }
 }
 
-/// Process-wide arrangement record, loaded once. The Linux registry reads and writes it.
-#[cfg(target_os = "linux")]
+/// Process-wide arrangement record, loaded once. The arrangement pass reads and writes it.
 pub(crate) fn arranged() -> &'static Mutex<ArrangedMap> {
     static MAP: OnceLock<Mutex<ArrangedMap>> = OnceLock::new();
     MAP.get_or_init(|| {
@@ -637,7 +633,6 @@ pub(crate) fn arranged() -> &'static Mutex<ArrangedMap> {
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn the_arrangement_record_survives_a_restart() {
         let dir = std::env::temp_dir().join(format!("pf-arranged-{}", std::process::id()));

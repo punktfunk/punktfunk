@@ -127,11 +127,22 @@ pub fn park(vd: &mut Box<dyn super::VirtualDisplay>, mode: super::Mode) -> Resul
     Ok(linux::park(vd, mode)?.is_some())
 }
 
-/// Arrange the desktop of display `generation` again, after its client moved one of its screens
-/// ([`crate::client_screens::note`]). A compositor that places its own outputs is left alone.
-#[cfg(target_os = "linux")]
-pub fn arrange(vd: &mut dyn super::VirtualDisplay, generation: u64) {
-    linux::arrange_again(vd, generation);
+/// Arrange a display's desktop again, after its client moved one of its screens
+/// ([`crate::client_screens::note`]). On Linux that is the pool's group of display `generation`,
+/// none when the pool holds no generation for it, and a compositor that places its own outputs
+/// is left alone. Windows' manager runs the pass inside its own transition; macOS runs it over
+/// every live virtual display.
+pub fn arrange(vd: &mut dyn super::VirtualDisplay, generation: Option<u64>) {
+    #[cfg(target_os = "linux")]
+    if let Some(generation) = generation {
+        linux::arrange_again(vd, generation);
+    }
+    #[cfg(target_os = "windows")]
+    super::manager::arrange(false);
+    #[cfg(target_os = "macos")]
+    crate::macos::arrange_live(None);
+    #[cfg(not(target_os = "linux"))]
+    let _ = (vd, generation);
 }
 
 /// The compositor of `backend` reloaded its config: the reaper puts its desktop group back as
@@ -141,13 +152,15 @@ pub(crate) fn reloaded(backend: &'static str) {
     linux::reloaded(backend);
 }
 
-/// Arrange every desktop group in the pool again, after the operator changed the layout: a
-/// saved place applies to the screens already up. `fresh` places each display as if it had
-/// just connected, dropping places made by hand. Elsewhere a layout applies at the next change.
+/// Arrange every desktop group again, after the operator changed the layout: a saved place
+/// applies to the screens already up. `fresh` places each display as if it had just connected,
+/// dropping places made by hand. On macOS a layout does nothing.
 pub fn arrange_all(fresh: bool) {
     #[cfg(target_os = "linux")]
     linux::arrange_all(fresh);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    super::manager::arrange(fresh);
+    #[cfg(target_os = "macos")]
     let _ = fresh;
 }
 
@@ -342,6 +355,9 @@ pub(crate) fn dark_slots() -> Vec<Option<u32>> {
 pub(crate) fn budget_display_count(req: Option<[u8; 32]>) -> u32 {
     linux::budget_display_count(req)
 }
+
+// The arrangement pass every system's holder of displays feeds.
+pub(crate) use crate::arrangement::pass;
 
 /// Pure pool rules (entry, group, reuse, expiry, snapshot). No OS API — `mod
 /// linux` owns the global and the backend calls — so the sweep is unit-tested

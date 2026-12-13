@@ -1174,7 +1174,7 @@
           "display"
         ],
         "summary": "Arrange virtual displays",
-        "description": "Persist per-identity-slot `(x, y)` offsets and switch the layout to manual. Screens on a Linux\ndesktop move at once; on Windows the layout applies at the group's next change. Locks current\neffective behavior into explicit fields so arranging never silently changes\nkeep-alive/topology/conflict/identity. See `design/display-management.md`.",
+        "description": "Persist per-identity-slot `(x, y)` offsets and switch the layout to manual. Screens move at\nonce, on Windows and on a Linux desktop whose displays the host places; macOS places its own\ndisplays and takes no layout. Locks current effective behavior into explicit fields so\narranging never silently changes keep-alive/topology/conflict/identity. See\n`design/display-management.md`.",
         "operationId": "setDisplayLayout",
         "requestBody": {
           "content": {
@@ -1569,7 +1569,7 @@
           "display"
         ],
         "summary": "Set the display-management policy",
-        "description": "Persists (validated + clamped). Applies on the next connect/teardown; a running session keeps\nthe display it opened on. `keep_alive: forever` pins until `POST /display/release`. Switching\nthe layout from manual to automatic arranges the screens on a Linux desktop again at once.",
+        "description": "Persists (validated + clamped). Applies on the next connect/teardown; a running session keeps\nthe display it opened on. `keep_alive: forever` pins until `POST /display/release`. Switching\nthe layout from manual to automatic arranges the screens again at once, on Windows and on a\nLinux desktop whose displays the host places. macOS places its own displays.",
         "operationId": "setDisplaySettings",
         "requestBody": {
           "content": {
@@ -12542,7 +12542,7 @@
           "x": {
             "type": "integer",
             "format": "int32",
-            "description": "Desktop-space top-left. On Linux and macOS where the compositor has it, in\n`/display/monitors`' space; on Windows and gamescope where the host computes it, in the\ngroup's own space."
+            "description": "Desktop-space top-left. On Linux, Windows and macOS where the host has read it, in\n`/display/monitors`' space; on gamescope, where the host computes it, in the group's own\nspace."
           },
           "y": {
             "type": "integer",
@@ -17410,7 +17410,7 @@
       },
       "LayoutMode": {
         "type": "string",
-        "description": "Arrangement in desktop space. On Linux the registry's pass places each display and\n`/display/state` reads where it put them; the Windows manager applies `layout::arrange`.",
+        "description": "Arrangement in desktop space. On Linux and Windows the arrangement pass places each display,\nand `/display/state` reads where it put them. A Mac takes no layout.",
         "enum": [
           "auto-row",
           "manual"

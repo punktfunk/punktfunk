@@ -1,7 +1,7 @@
 //! Pure display-arrangement: members in acquire order plus a [`Layout`] policy
-//! become each member's top-left origin. No I/O, no OS types. The registry
-//! readout and the per-backend position apply both consume this, so the math
-//! lives in one place. Design: `design/display-management.md`.
+//! become each member's top-left origin. No I/O, no OS types. The registry's
+//! `/display/state` readout consumes this for a display no arrangement pass has
+//! placed. Design: `design/display-management.md`.
 //!
 //! Auto-row is left-to-right, top-aligned: member *i* at `x = Σ widths[0..i]`,
 //! `y = 0`. Manual sits a member on its identity-slot pin, or packs it
@@ -70,8 +70,8 @@ pub fn pin(m: &Member, layout: &Layout) -> Option<Placement> {
     pin_of(m, layout).filter(|_| matches!(layout.mode, LayoutMode::Manual))
 }
 
-/// One [`Placement`] per member, same order: the Windows group layout, and the state readout
-/// for a display no Linux pass has placed.
+/// One [`Placement`] per member, same order: where `/display/state` shows a display no
+/// arrangement pass has placed.
 pub fn arrange(members: &[Member], layout: &Layout) -> Vec<Placement> {
     match layout.mode {
         LayoutMode::AutoRow => (0..members.len())
@@ -87,9 +87,8 @@ pub fn arrange(members: &[Member], layout: &Layout) -> Vec<Placement> {
 /// Pins verbatim; unpinned members row out past the rightmost pinned edge.
 ///
 /// The cursor is seeded from every pin, so an already-placed unpinned `x`
-/// shifts when a pinned sibling arrives later in acquire order. Linux reads only the pins
-/// ([`pin`]): its registry arranges the rest ([`crate::arrangement`]). Windows'
-/// `apply_group_layout` (`windows/manager.rs`) re-applies the whole group.
+/// shifts when a pinned sibling arrives later in acquire order. The arrangement pass reads only
+/// the pins ([`pin`]) and arranges the rest itself ([`crate::arrangement`]).
 /// Seeding from preceding pins only restores incremental stability by
 /// bringing the overlap back — the wrong trade.
 fn arrange_manual(members: &[Member], layout: &Layout) -> Vec<Placement> {
