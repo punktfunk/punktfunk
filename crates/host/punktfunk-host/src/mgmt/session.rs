@@ -25,8 +25,9 @@ use std::sync::atomic::Ordering;
 #[derive(Deserialize, utoipa::IntoParams)]
 pub(crate) struct StopQuery {
     /// Why the host stops. `power` closes every session the way a power action does, so clients
-    /// read that the host is going down; the box's door sends it to its seat hosts. A host that
-    /// predates it, and any other value, stop plainly.
+    /// read that the host is going down. `taken` ends them as a steal does: another device took
+    /// this seat over, and the desktop and its game stay. The box's door sends both to its seat
+    /// hosts. A host that predates them, and any other value, stop plainly.
     reason: Option<String>,
 }
 
@@ -48,6 +49,11 @@ pub(crate) async fn stop_session(
     State(st): State<Arc<MgmtState>>,
     Query(q): Query<StopQuery>,
 ) -> StatusCode {
+    if q.reason.as_deref() == Some("taken") {
+        crate::session_status::take_all();
+        tracing::info!("management API: sessions handed to another device");
+        return StatusCode::NO_CONTENT;
+    }
     // Set before the stop, as in a power action: the sessions read it first and close typed.
     if q.reason.as_deref() == Some("power") {
         crate::power::set_closing(true);

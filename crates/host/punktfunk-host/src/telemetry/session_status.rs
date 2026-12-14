@@ -947,6 +947,14 @@ pub fn stolen(stops: &[Arc<AtomicBool>]) {
     }
 }
 
+/// [`stolen`] for every live session: a door gave this seat to another device
+/// (`DELETE /session?reason=taken`).
+pub fn take_all() {
+    for s in registry().iter() {
+        s.life.end(SessionEndReason::Stolen);
+    }
+}
+
 /// End every session on `plane` for `why`, for a plane whose one session has no per-session
 /// flag (compat). Called before that plane's own teardown, so `why` is the reason its
 /// summary keeps.
@@ -1110,7 +1118,7 @@ pub(crate) mod tests {
         (guard, life)
     }
 
-    fn fake_session(client: &str) -> (LiveSessionGuard, Lifecycle) {
+    pub(crate) fn fake_session(client: &str) -> (LiveSessionGuard, Lifecycle) {
         fake_session_with(
             client,
             Lifecycle::new(),
@@ -1288,6 +1296,23 @@ pub(crate) mod tests {
             "a steal is a drop, not a quit"
         );
         assert!(!other.stopping());
+    }
+
+    /// A take-over ends every session the way a steal ends its victims: as `stolen`, with the
+    /// display left to linger for the device taking over.
+    #[test]
+    fn a_take_over_ends_every_session_as_stolen() {
+        let _registry = registry_lock();
+        let (_g1, one) = fake_session("aabbccddeeff");
+        let (_g2, two) = fake_session("112233445566");
+        take_all();
+        for s in [&one, &two] {
+            assert_eq!(s.reason(), Some(SessionEndReason::Stolen));
+            assert!(
+                !s.quit_flag().load(Ordering::SeqCst),
+                "a take-over is not a quit"
+            );
+        }
     }
 
     /// The compat plane keeps one session and no per-session flag in admission, so a steal

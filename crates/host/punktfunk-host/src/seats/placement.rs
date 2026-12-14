@@ -30,6 +30,11 @@ const LANDING: Duration = Duration::from_secs(120);
 /// How often a held seat's host is asked whether its device is listed yet.
 const LANDING_POLL: Duration = Duration::from_secs(2);
 
+/// How long a take-over waits for the seat's host to list the other device gone. A stream
+/// ends within a frame loop's turn; a seat host slower than this is refused as before.
+const TAKE_WAIT: Duration = Duration::from_secs(5);
+const TAKE_POLL: Duration = Duration::from_millis(100);
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Placement {
     Redirect(Redirect),
@@ -117,6 +122,77 @@ pub(crate) fn place(
         }
     }
     placed
+}
+
+/// [`place`] for a device that asked to take its seat over
+/// ([`punktfunk_core::quic::v2::hello::ClientHello::take_over`]). A seat refused as occupied
+/// has its streams ended as taken and any other device's hold dropped, then is placed again once
+/// its host lists no other device. The asker passed every check a joiner passes, so it may end
+/// a stream on this seat; the desktop and its game stay. Blocking.
+pub(crate) fn place_taking_over(
+    profile: &crate::profiles::Resolved,
+    asker: &Asker,
+    snap: &super::Snapshot,
+    plane: Option<serde_json::Value>,
+    path: Option<SocketAddrV4>,
+) -> Placement {
+    let placed = place(profile, asker, snap, plane.clone(), path);
+    if placed != Placement::Refuse(RejectReason::SeatOccupied) {
+        return placed;
+    }
+    let Some((seat, _)) = snap
+        .row_of(&profile.os_account)
+        .and_then(|id| snap.seat(id))
+    else {
+        return placed;
+    };
+    RESERVED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(seat.id.as_str());
+    let only_mine = || {
+        super::occupants(seat)
+            .is_some_and(|there| there.iter().all(|o| is_mine(asker.fp, &o.client)))
+    };
+    if !emptied(
+        || super::take_sessions(seat),
+        only_mine,
+        TAKE_WAIT,
+        TAKE_POLL,
+    ) {
+        tracing::warn!(seat = %seat.name, "seat take-over: the other device stayed");
+        return placed;
+    }
+    tracing::info!(seat = %seat.name, "seat taken over for another device");
+    place(profile, asker, snap, plane, path)
+}
+
+/// Runs `end`, then asks `gone` every `poll` until it holds, at most `wait`. `false` when `end`
+/// reached nothing or `gone` never held.
+fn emptied(
+    end: impl FnOnce() -> bool,
+    gone: impl Fn() -> bool,
+    wait: Duration,
+    poll: Duration,
+) -> bool {
+    if !end() {
+        return false;
+    }
+    let until = Instant::now() + wait;
+    loop {
+        if gone() {
+            return true;
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(poll);
+    }
+}
+
+/// Whether the occupant `client` (a fingerprint prefix) is the asking device `fp`.
+fn is_mine(fp: Option<&str>, client: &str) -> bool {
+    !client.is_empty() && fp.is_some_and(|fp| fp.starts_with(client))
 }
 
 /// Seat id → the device redirected to it and until when it holds it.
@@ -365,9 +441,7 @@ fn decide(
     else {
         return Placement::Refuse(RejectReason::SeatUnavailable);
     };
-    let mine =
-        |client: &str| !client.is_empty() && asker.fp.is_some_and(|fp| fp.starts_with(client));
-    let other = occupants.iter().find(|o| !mine(&o.client));
+    let other = occupants.iter().find(|o| !is_mine(asker.fp, &o.client));
     let held_by_other = held_by.is_some_and(|fp| asker.fp != Some(fp));
     if (other.is_some() || held_by_other) && !asker.joins && !asker.pad {
         return Placement::Refuse(RejectReason::SeatOccupied);
@@ -737,6 +811,32 @@ mod tests {
             live_holder(&mut held, "a", now + LANDING),
             None,
             "never came"
+        );
+    }
+
+    /// A take-over places again only once the seat's host ended its streams and lists nobody
+    /// else, within its wait.
+    #[test]
+    fn a_take_over_waits_until_the_other_device_is_gone() {
+        let wait = Duration::from_millis(50);
+        let poll = Duration::from_millis(1);
+        let asked = &std::cell::Cell::new(0);
+        let gone_after = |n: u32| {
+            move || {
+                asked.set(asked.get() + 1);
+                asked.get() > n
+            }
+        };
+        assert!(
+            !emptied(|| false, gone_after(0), wait, poll),
+            "a seat host that didn't answer"
+        );
+        assert_eq!(asked.get(), 0, "nothing ended, so nothing is waited for");
+        assert!(emptied(|| true, gone_after(3), wait, poll));
+        assert_eq!(asked.get(), 4);
+        assert!(
+            !emptied(|| true, || false, wait, poll),
+            "a device that stays"
         );
     }
 

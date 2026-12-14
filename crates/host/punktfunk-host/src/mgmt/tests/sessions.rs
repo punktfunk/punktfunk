@@ -668,6 +668,22 @@ async fn stop_session_for_power_closes_as_power() {
     crate::power::set_closing(false);
 }
 
+/// A door taking a seat over for another device ends the seat host's sessions as taken, not
+/// as a quit: the desktop and its game stay for the device taking over.
+#[tokio::test]
+async fn stop_session_for_a_take_over_ends_as_stolen() {
+    use crate::events::SessionEndReason;
+    let _registry = crate::session_status::tests::REGISTRY.lock().await;
+    let app = test_app(test_state(), None);
+    let (_g, live) = crate::session_status::tests::fake_session("aabbccddeeff");
+    let del = axum::http::Request::delete("/api/v1/session?reason=taken")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(send(&app, del).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(live.reason(), Some(SessionEndReason::Stolen));
+    assert!(!live.quit_flag().load(Ordering::SeqCst));
+}
+
 /// A paired device with the launch grant, and its call from this machine: the rest of the
 /// launch route is the operator's alone to reach. `state` carries the profile store, if any.
 fn desk_devices(store: &str, state: Arc<AppState>) -> (Router, String, String) {

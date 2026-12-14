@@ -2787,7 +2787,7 @@ pub(crate) async fn place_profile(
     host: &SessionHost,
     pad: bool,
 ) -> Result<Option<Option<crate::seats::sent::Sent>>> {
-    use crate::seats::placement::{here, place, Asker, Placement};
+    use crate::seats::placement::{here, place, place_taking_over, Asker, Placement};
     if here(&resolved.os_account) {
         unlock::refuse_relayed_browser_here(conn).await?;
         return Ok(None);
@@ -2877,6 +2877,7 @@ pub(crate) async fn place_profile(
             return Err(e);
         }
     };
+    let take_over = first.take_over;
     let who = resolved.clone();
     // The row `place` redirects to, and the device it redirects.
     let row = snap.row_of(&resolved.os_account).map(str::to_owned);
@@ -2896,7 +2897,11 @@ pub(crate) async fn place_profile(
             by_invite,
             pad,
         };
-        place(&who, &asker, &snap, plane, path)
+        if take_over {
+            place_taking_over(&who, &asker, &snap, plane, path)
+        } else {
+            place(&who, &asker, &snap, plane, path)
+        }
     })
     .await
     .context("placement task")?;
