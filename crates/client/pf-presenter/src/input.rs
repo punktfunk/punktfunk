@@ -22,6 +22,7 @@ use crate::touch::{
     view_dmm, Abs, Act, FingerPhase, FrameMode, Gestures, SurfaceUpdate, TouchScrollPhase,
     FRAME_CONTACTS,
 };
+use pf_client_core::shortcuts::{key_events, Phase};
 use pf_client_core::trust::{MouseMode, TouchMode};
 use punktfunk_core::client::{NativeClient, SurfaceTouch};
 use punktfunk_core::input::scroll::{ScrollAccumulator, ScrollEvent, ScrollPhase, ScrollSource};
@@ -681,33 +682,11 @@ impl Capture {
         self.follow_touch_mode();
     }
 
-    /// Down in order, up in reverse so modifiers stay held until the last key. The ups are tap
-    /// releases ([`TAP_RELEASE`]), so the chord stays down long enough for a game to see it.
-    pub fn send_chord(&mut self, vks: &[u8]) {
-        self.send_keys(vks, true);
-        for &vk in vks.iter().rev() {
-            send(
-                &self.connector,
-                InputKind::KeyUp,
-                u32::from(vk),
-                0,
-                0,
-                TAP_RELEASE,
-            );
-        }
-    }
-
-    /// Every down in order, or every plain up in reverse. A held key combination goes down on
-    /// one call and up on a later one.
-    pub fn send_keys(&mut self, vks: &[u8], down: bool) {
-        if down {
-            for &vk in vks {
-                send(&self.connector, InputKind::KeyDown, u32::from(vk), 0, 0, 0);
-            }
-        } else {
-            for &vk in vks.iter().rev() {
-                send(&self.connector, InputKind::KeyUp, u32::from(vk), 0, 0, 0);
-            }
+    /// A key combination on the host: tapped, or held from `Down` until a later `Up`
+    /// ([`key_events`]).
+    pub fn send_keys(&mut self, keys: &[String], phase: Phase) {
+        for event in key_events(keys, phase) {
+            let _ = self.connector.send_input(&event);
         }
     }
 

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use pf_client_core::menu_nav::MenuEvent;
 use pf_client_core::overlay_actions::{OverlayConfig, RingPlatform, SlotId};
 use pf_client_core::ring::{RingCommand, RingFacts, RingInput};
-use pf_client_core::shortcuts::{resolve, Action, Device};
+use pf_client_core::shortcuts::{key_events, resolve, Action, Device, Phase};
 use pf_console_ui::theme;
 use pf_console_ui::widgets::{KeyMsg, Keyboard};
 use punktfunk_core::client::{NativeClient, PunktfunkEndReason, Redial};
@@ -26,7 +26,7 @@ use punktfunk_core::quic::v2::hello::{ScreenEcho, ScreenWish};
 use super::connect::{self, ConnectOutcome};
 use super::hud::{self, StatsOverlay};
 use super::motion::MotionRouter;
-use super::pads::{has_touchpad, key_event, resolve_kind, PadRouter, Routed, SLOTS};
+use super::pads::{has_touchpad, resolve_kind, PadRouter, Routed, SLOTS};
 use super::rich::RichPads;
 use super::rumble::Rumble;
 use super::testrun::Scenario;
@@ -1018,21 +1018,16 @@ fn next_on_dial(kind: GamepadType, own: &[GamepadType]) -> GamepadType {
     }
 }
 
-/// A dial shortcut, typed on the host: every key down in order, then up in reverse, as the
-/// desktop client does. The ups are tap releases ([`punktfunk_core::input::TAP_RELEASE`]), so the
-/// chord stays down long enough for a game to see it. A name this build does not know fires
+/// A dial shortcut, tapped on the host ([`key_events`]). A name this build does not know fires
 /// nothing.
 fn send_chord(client: &NativeClient, keys: &[String]) {
-    use punktfunk_core::input::key_vk;
-    let Some(vks) = keys.iter().map(|k| key_vk(k)).collect::<Option<Vec<u8>>>() else {
+    let events = key_events(keys, Phase::Tap);
+    if events.is_empty() {
         tracing::info!("dial: shortcut {keys:?} names a key this build does not know");
         return;
-    };
-    for &vk in &vks {
-        let _ = client.send_input(&key_event(InputKind::KeyDown, vk));
     }
-    for &vk in vks.iter().rev() {
-        let _ = client.send_input(&key_event(InputKind::KeyUp, vk).tap_release());
+    for event in &events {
+        let _ = client.send_input(event);
     }
     tracing::info!("dial: shortcut {} sent", keys.join("+"));
 }
