@@ -16,7 +16,7 @@ use crate::pointer::Pointer;
 use crate::screens::profiles::ProfileBook;
 use crate::screens::{Ctx, Device, Outbox, Screen, ScreenView};
 use crate::store::{PresetEntry, SettingsStore};
-use crate::theme::{corner, Fonts, Frame, Tone, Type};
+use crate::theme::{corner, Fonts, Frame, Tone, Type, HALF_CAP};
 use crate::widgets::cover::{crop, draw_poster_placeholder};
 use crate::widgets::{blurb, ListMsg, MenuList, RowSpec, TabStrip, TAB_STRIP_H};
 use pf_client_core::console::OverlayAction;
@@ -25,6 +25,11 @@ use pf_client_core::library::InstallAction;
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use pf_client_core::start;
 use skia_safe::{Canvas, Image, Rect};
+
+/// Under this width, in dp, the title card stands its facts under the cover, not beside it.
+const TITLE_STACKS_BELOW: f64 = 600.0;
+/// The share of the card's height a stacked cover takes: the rest holds the facts and verbs.
+const STACKED_COVER: f64 = 0.4;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Action {
@@ -1267,7 +1272,8 @@ impl ScreenView for CardMenu {
 }
 
 /// A poster's card: the cover at the left, cropped to 2:3 as the shelf crops it and drawn at
-/// the frame's opacity, the facts beside it. Returns where its verbs go.
+/// the frame's opacity, the facts beside it. Under [`TITLE_STACKS_BELOW`] the cover shrinks
+/// to [`STACKED_COVER`] of the height and the facts stand under it. Returns where its verbs go.
 fn title_card(
     canvas: &Canvas,
     ui: &Frame,
@@ -1278,7 +1284,9 @@ fn title_card(
     k: f64,
 ) -> Rect {
     let pad = ui.edge(k);
-    let ch = (f64::from(rect.height()) - 24.0 * k).min(420.0 * k);
+    let stacked = f64::from(rect.width()) < TITLE_STACKS_BELOW * k;
+    let room = f64::from(rect.height()) - 24.0 * k;
+    let ch = (room * if stacked { STACKED_COVER } else { 1.0 }).min(420.0 * k);
     let cw = ch * 2.0 / 3.0;
     let art = Rect::from_xywh(
         (f64::from(rect.left) + pad) as f32,
@@ -1304,10 +1312,19 @@ fn title_card(
         None => draw_poster_placeholder(canvas, ui, fonts, Some(game), art, k, 1.0),
     }
     canvas.restore();
-    let x = f64::from(art.right) + 28.0 * k;
-    let w = f64::from(rect.right) - x - pad;
-    let mut y = f64::from(art.top) + 26.0 * k;
     let title = fonts.at(Type::SECTION, k);
+    // Under the cover the title's cap stands 24 below it.
+    let (x, mut y) = match stacked {
+        true => (
+            f64::from(art.left),
+            f64::from(art.bottom) + 24.0 * k + 2.0 * HALF_CAP * title.size(),
+        ),
+        false => (
+            f64::from(art.right) + 28.0 * k,
+            f64::from(art.top) + 26.0 * k,
+        ),
+    };
+    let w = f64::from(rect.right) - x - pad;
     title.draw_clipped(canvas, &game.title, x, y, ui.ink(Tone::FULL), w);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1332,12 +1349,13 @@ fn title_card(
         y += 24.0 * k;
         fact.draw_clipped(canvas, &line, x, y, ui.ink(Tone::SECOND), w);
     }
-    Rect::from_ltrb(
-        (x - 24.0 * k) as f32,
-        (y + 24.0 * k) as f32,
-        rect.right,
-        rect.bottom,
-    )
+    // Stacked, the verbs take the screen's width, as every menu's do.
+    let left = if stacked {
+        f64::from(rect.left)
+    } else {
+        x - 24.0 * k
+    };
+    Rect::from_ltrb(left as f32, (y + 24.0 * k) as f32, rect.right, rect.bottom)
 }
 
 /// Save the found host `host` in the store, and say so.
@@ -1521,6 +1539,31 @@ mod tests {
             icon: "steam".into(),
             ..Default::default()
         }
+    }
+
+    /// Under 600 dp of width the title card stacks its facts under the cover, and its verbs
+    /// take the screen's width as every menu's do. Wider, both stand beside the cover.
+    #[test]
+    fn a_narrow_title_card_stacks_its_facts_under_the_cover() {
+        let ui = crate::theme::Frame::default();
+        let fonts = crate::theme::build_fonts().unwrap();
+        let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 1500)).unwrap();
+        let canvas = surface.canvas();
+        let card = |w: f32, h: f32, k: f64| {
+            title_card(canvas, &ui, &fonts, &game(), None, Rect::from_wh(w, h), k)
+        };
+        assert_eq!(
+            card(780.0, 1500.0, 2.0).left,
+            0.0,
+            "the verbs beside a phone's cover"
+        );
+        let cover_right = ui.edge(1.0) + 420.0 * 2.0 / 3.0;
+        let desk = card(1280.0, 800.0, 1.0);
+        assert_eq!(
+            f64::from(desk.left),
+            cover_right + 4.0,
+            "the verbs left the cover's side"
+        );
     }
 
     /// A cover that is not 2:3 fills the title card's poster as every other cover does,
