@@ -2,7 +2,7 @@
 
 use super::config::StreamConfig;
 use super::consume::{consume_frame, realtime_minus_monotonic_ns};
-use super::ledger::{pool_ask, PoolCensus, PoolLedger};
+use super::ledger::{pool_ask, PoolCensus, PoolLedger, RELIABLE_LINK_RESERVE};
 use super::offers::{
     hdr_modifier_offers, offer_pacing, packed_modifier_offers, planar_modifier_offer,
     probe_producer, DeviceModifiers, ProducerProbe,
@@ -316,7 +316,12 @@ fn listener_state(
         pts_reported: std::time::Instant::now(),
         rt_minus_mono_ns: realtime_minus_monotonic_ns(),
         hdr_pts_enabled: opts.knobs.header_pts,
-        pool: PoolCensus::default(),
+        // Gamescope's capture node is `node.reliable`.
+        pool: PoolCensus::with_reserve(if opts.producer_is_gamescope {
+            RELIABLE_LINK_RESERVE
+        } else {
+            0
+        }),
         passthrough_fallbacks: PassthroughFallbacks::default(),
         cursor: CursorState::new(opts.cursor_id0_hides),
         expect_dims: if opts.expect_exact_dims {
@@ -845,11 +850,12 @@ fn on_process(stream: &dyn StreamBuffers, ud: &mut UserData) {
         return;
     };
     // Producer's actual pool depth, once per distinct value. `build_dmabuf_buffers`
-    // asks for a range; the producer picks. Depth is the deferred-requeue budget:
-    // ≤ SHALLOW_POOL cannot defer, and a requeued buffer may be rewritten mid-encode.
+    // asks for a range; the producer picks. What the pool lends is the deferred-requeue
+    // budget: ≤ SHALLOW_POOL cannot defer, and a requeued buffer may be rewritten mid-encode.
     if let Some(depth) = ud.pool.note_frame() {
         tracing::info!(
             pool_depth = depth,
+            lendable = ud.pool.lendable(),
             high_water = ud.pool.high_water,
             drained,
             "pipewire buffer pool negotiated — the producer's actual count \

@@ -1,8 +1,9 @@
 //! A pool buffer's life on this side, from `add_buffer` to `remove_buffer`: one state per
 //! buffer, and one [`step`] over what the loop thread and the encoder do to it.
 //!
-//! A published buffer stays out of the producer's pool until encode lets go of it. The whole
-//! pool may be out: the producer then has nothing to paint and skips. The encode thread only
+//! A published buffer stays out of the producer's pool until encode lets go of it. A pool
+//! lends every buffer the producer's link does not keep ([`RELIABLE_LINK_RESERVE`]); with
+//! those out, the next arrival goes straight back to the producer. The encode thread only
 //! parks a release and wakes the loop; only the loop thread hands a buffer back.
 
 use super::UserData;
@@ -161,11 +162,11 @@ impl Book {
         self.apply(buf, Event::Dequeued) == Action::Resent
     }
 
-    /// Withhold `buf` under a new generation, unless the pool is too shallow to lend
-    /// ([`SHALLOW_POOL`]) or every other buffer is out.
-    fn hold(&mut self, buf: usize, pool_live: u32) -> Option<u64> {
-        let cap = if pool_live > SHALLOW_POOL {
-            pool_live as usize
+    /// Withhold `buf` under a new generation, unless the pool lends too few
+    /// ([`SHALLOW_POOL`]) or `lendable` other buffers are out.
+    fn hold(&mut self, buf: usize, lendable: u32) -> Option<u64> {
+        let cap = if lendable > SHALLOW_POOL {
+            lendable as usize
         } else {
             0
         };
@@ -234,10 +235,9 @@ fn withheld(state: BufferState) -> bool {
 impl UserData {
     /// Withhold this buffer from the producer until the returned hold drops.
     /// `None` requeues at `.process` return — the producer may then rewrite the dmabuf while
-    /// encode still reads it, so no lane publishes a raw frame under `None`. The cap is the pool
-    /// census: a shortage means the census counts fewer buffers than the pool has, and drops
-    /// the arrival. A pool that can never hold (`holds_possible` false) takes the lane's own
-    /// fallback.
+    /// encode still reads it, so no lane publishes a raw frame under `None`. The cap is what
+    /// the pool lends ([`PoolCensus::lendable`]): with that many out, the arrival drops. A pool
+    /// that can never hold (`holds_possible` false) takes the lane's own fallback.
     /// No queued frame is given up for an arrival: the oldest render out is the next to
     /// finish, and a producer behind a full GPU queue would never see one through.
     /// A buffer the ledger still withholds was re-sent by the producer: it is re-held under
@@ -268,10 +268,10 @@ impl UserData {
         // arrival spends a budget that is current.
         // SAFETY: `stream` is the stream whose `.process` is running on this loop thread.
         unsafe { self.ledger.drain(stream) };
-        let pool_live = self.pool.live;
+        let (pool_live, lendable) = (self.pool.live, self.pool.lendable());
         let (held, withheld) = {
             let mut book = self.ledger.book();
-            (book.hold(buf, pool_live), book.withheld_count())
+            (book.hold(buf, lendable), book.withheld_count())
         };
         self.shared
             .pool
@@ -281,7 +281,8 @@ impl UserData {
             if !self.ledger.logged_shallow.swap(true, Ordering::Relaxed) {
                 tracing::warn!(
                     pool_depth = pool_live,
-                    holds_possible = holds_possible(true, pool_live),
+                    lendable,
+                    holds_possible = holds_possible(true, lendable),
                     "zero-copy: the producer's buffer pool cannot lend a buffer across the \
                      encode — while holds are possible at all this arrival is dropped \
                      (held_drops= on the provenance line); a pool that can never hold takes \
@@ -334,6 +335,8 @@ impl UserData {
 #[derive(Debug, Default, Clone, Copy)]
 pub(super) struct PoolCensus {
     pub(super) live: u32,
+    /// Buffers the producer's link keeps from being lent: [`RELIABLE_LINK_RESERVE`] or none.
+    reserve: u32,
     /// Deepest `live` this session. A depth decision must not follow a renegotiation down to zero.
     pub(super) high_water: u32,
     /// Last logged `live`, so a stable pool logs once per distinct depth.
@@ -341,6 +344,19 @@ pub(super) struct PoolCensus {
 }
 
 impl PoolCensus {
+    /// The pool of a producer whose link keeps `reserve` buffers.
+    pub(super) fn with_reserve(reserve: u32) -> Self {
+        PoolCensus {
+            reserve,
+            ..Self::default()
+        }
+    }
+
+    /// Most buffers this side may withhold at once.
+    pub(super) fn lendable(&self) -> u32 {
+        self.live.saturating_sub(self.reserve)
+    }
+
     pub(super) fn add(&mut self) {
         self.live += 1;
         self.high_water = self.high_water.max(self.live);
@@ -359,23 +375,32 @@ impl PoolCensus {
     }
 }
 
-/// Holds exist for this pool: its buffers may wait in the queue or under the consumer's
-/// import. False means the arrival path imports itself.
-pub(super) fn holds_possible(hold_enabled: bool, pool_live: u32) -> bool {
-    hold_enabled && pool_live > SHALLOW_POOL
+/// Whether a pool that lends `lendable` buffers has holds: its buffers may then wait in the
+/// queue or under the consumer's import. False means the arrival path imports itself.
+pub(super) fn holds_possible(hold_enabled: bool, lendable: u32) -> bool {
+    hold_enabled && lendable > SHALLOW_POOL
 }
 
-/// A pool this shallow lends nothing: the host's frame and one render out would be all of it,
-/// and the producer could paint only once encode let go.
+/// A pool that lends this few lends nothing: the host's frame and one render out would be all
+/// of it, and the producer could paint only once encode let go.
 ///
-/// A deeper pool lends every buffer. One is the host's frame; a producer behind a full GPU
-/// queue has two or three renders out at any frame rate, and a pool of 4 holds no more. With
-/// the whole pool out the producer skips a frame, which costs what dropping one here would.
+/// A deeper pool lends every buffer the producer's link does not keep. One is the host's
+/// frame; a producer behind a full GPU queue has two or three renders out at any frame rate,
+/// and a pool of 4 holds no more. With all of them out the producer skips a frame, which
+/// costs what dropping one here would.
 pub(super) const SHALLOW_POOL: u32 = 2;
 
+/// Buffers no hold takes from the pool of a `node.reliable` producer: gamescope.
+///
+/// A reliable link hands a buffer back to the producer only as a new frame crosses the link,
+/// and two returned buffers wait in the link. A producer left with no buffer sends no frame,
+/// so no buffer comes back and the picture stops for good. Two for the link, one for the
+/// producer to send.
+pub(super) const RELIABLE_LINK_RESERVE: u32 = 3;
+
 /// Pool the raw lane asks for: four encoder holds, the host frame, the capture slot, and two
-/// buffers reserved for the producer. A producer capped below this spends only the holds it
-/// serves.
+/// more. Gamescope serves no deeper pool and its link keeps [`RELIABLE_LINK_RESERVE`], so a
+/// gamescope pool lends five. A producer capped below this spends only the holds it serves.
 const RAW_LANE_POOL_MIN: i32 = 8;
 
 /// Least pool depth this stream asks for: the producer's minimum, deepened to
@@ -620,11 +645,13 @@ impl Drop for BufferHold {
 
 #[cfg(test)]
 mod tests {
-    use super::{pool_ask, Book, PoolCensus, RAW_LANE_POOL_MIN, SHALLOW_POOL};
+    use super::{
+        pool_ask, Book, PoolCensus, RAW_LANE_POOL_MIN, RELIABLE_LINK_RESERVE, SHALLOW_POOL,
+    };
 
     #[derive(Clone, Copy, Debug)]
     enum Op {
-        /// The census: how many buffers the pool has.
+        /// How many buffers the pool lends.
         Pool(u32),
         Add(usize),
         Remove(usize),
@@ -885,6 +912,19 @@ mod tests {
         assert_eq!(book.withheld_count(), 3, "released, not yet requeued");
         assert_eq!(book.drain(), [C, A]);
         assert_eq!(book.withheld_count(), 1);
+    }
+
+    /// Gamescope's pool of 8 lends 5: a sixth hold leaves gamescope no buffer to send, and
+    /// the link then returns none. A plain pool lends all 8.
+    #[test]
+    fn a_reliable_pool_keeps_the_links_reserve() {
+        for (reserve, lent) in [(RELIABLE_LINK_RESERVE, 5), (0, 8)] {
+            let mut pool = PoolCensus::with_reserve(reserve);
+            (0..8).for_each(|_| pool.add());
+            let mut book = Book::default();
+            let held = (0..9).filter(|b| book.hold(*b, pool.lendable()).is_some());
+            assert_eq!(held.count(), lent);
+        }
     }
 
     /// A stable pool logs one line, not one per frame. `.process` runs at capture rate.

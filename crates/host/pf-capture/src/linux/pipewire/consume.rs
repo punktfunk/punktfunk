@@ -349,15 +349,14 @@ impl Path for Portal<'_, '_> {
         &self.ud.shared
     }
 
-    /// The hold cap is the pool census, so a shortage means the census is wrong, not that
-    /// every hold is with the encoder: the frame drops, the guard for that count. A CPU copy
-    /// here would starve the requeues, and a tiled rebuild asks KWin for a new output each
-    /// time. Only a pool that can never hold falls through, or nothing would stream.
+    /// A shortage means every buffer the pool lends is out: the frame drops. A CPU copy here
+    /// would starve the requeues, and a tiled rebuild asks KWin for a new output each time.
+    /// Only a pool that can never hold falls through, or nothing would stream.
     fn hold(&mut self) -> Result<pf_frame::FrameHold, NoHold> {
         if let Some(hold) = self.ud.try_defer(self.pw_buf, self.stream) {
             return Ok(hold);
         }
-        if holds_possible(zerocopy_hold_enabled(), self.ud.pool.live) {
+        if holds_possible(zerocopy_hold_enabled(), self.ud.pool.lendable()) {
             self.ud.held_drops += 1;
             return Err(NoHold::Short);
         }
