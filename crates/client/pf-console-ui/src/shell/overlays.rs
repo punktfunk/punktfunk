@@ -4,6 +4,7 @@ use crate::anim::{approach, springs};
 use crate::coverflow::{card_matrix, PERSPECTIVE};
 use crate::glyphs::{hint_bar, hint_bar_size, Hint, HintKey};
 use crate::theme::{fade, fill, Fonts, Frame, W};
+use crate::widgets::notice::{self, Notice, Stand};
 use crate::widgets::{Lead, Look, Mark, Pill, Size};
 use skia_safe::{gradient, Canvas, Color4f, Image, PathBuilder, Point, RRect, Rect, TileMode, M44};
 
@@ -350,9 +351,9 @@ impl Shell {
             canvas.restore();
         }
     }
-    /// Full-screen connect/wake takeover: aurora, optional spinner, title, one
-    /// detail line, own hint row. `appear` = 1.0 when a wake hands off to a connect
-    /// so the two never blink. Not a centered card.
+    /// Full-screen connect or wake takeover: the takeover field, a notice standing on the
+    /// screen (an optional spinner, the title, one detail line) and its own legend. `appear`
+    /// is 1.0 when a wake hands off to a connect, so the two never blink.
     #[allow(clippy::too_many_arguments)]
     fn draw_takeover(
         &self,
@@ -370,8 +371,6 @@ impl Shell {
     ) -> Vec<(HintKey, Rect)> {
         #[cfg(test)]
         cardprobe::shape(cardprobe::Shape::Plain { spinner });
-        let ui = &self.ui;
-        let cx = w / 2.0;
         // Only while it is arriving: an unbounded layer is a full-screen offscreen per frame,
         // and `appear` is at 1.0 within half a second of a hold that runs for many.
         if appear < 0.999 {
@@ -381,32 +380,18 @@ impl Shell {
         }
         self.draw_takeover_field(canvas, w, h, t);
 
-        let title_y = h / 2.0 + if spinner { 14.0 * k } else { 0.0 };
-        if spinner {
-            crate::theme::spinner(canvas, ui, cx, title_y - 52.0 * k, 22.0 * k, t);
-        }
-        fonts.centered(
-            canvas,
+        let lead = match spinner {
+            true => notice::Lead::Spinner,
+            false => notice::Lead::None,
+        };
+        let n = Notice {
+            lead,
             title,
-            W::SemiBold,
-            23.0 * k,
-            ui.fg(1.0),
-            cx,
-            title_y,
-            w * 0.82,
-        );
-        if !body.is_empty() {
-            fonts.centered(
-                canvas,
-                body,
-                W::Regular,
-                14.0 * k,
-                ui.fg(0.55),
-                cx,
-                title_y + 32.0 * k,
-                w * 0.66,
-            );
-        }
+            line: body,
+            buttons: &[],
+        };
+        let area = Rect::from_wh(w as f32, h as f32);
+        notice::draw(canvas, &self.ui, fonts, &n, Stand::Screen, area, k, t);
         let rects = self.draw_takeover_hints(canvas, w, h, k, fonts, hints);
         canvas.restore();
         rects
