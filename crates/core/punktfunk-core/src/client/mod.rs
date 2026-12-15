@@ -700,14 +700,15 @@ pub struct ConnectParams {
     /// `shutdown` onto it; that races the end reason. `None` = uncancelable.
     pub cancel: Option<Arc<AtomicBool>>,
     /// Called once, on the connecting thread, when the host answers that its operator is
-    /// deciding about this device. From then the dial waits for the host's verdict, up to
-    /// [`APPROVAL_WAIT`], not `timeout`; `cancel` still ends it. `None`: `timeout` stands.
+    /// deciding about this device. From then the dial waits [`APPROVAL_WAIT`] for the host's
+    /// verdict, then `timeout` for a session slot; `cancel` still ends it. `None`: `timeout`
+    /// stands.
     pub on_pending: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
-/// Longest a dial waits on an operator once the host said it is asking. The host answers
-/// sooner: approval, a refusal, or its own timeout.
-pub const APPROVAL_WAIT: Duration = Duration::from_secs(10 * 60);
+/// How long the host parks a knock for its operator (`PENDING_APPROVAL_WAIT` in punktfunk-host)
+/// before it refuses with its own timeout.
+pub const APPROVAL_WAIT: Duration = Duration::from_secs(180);
 
 /// This client's ML-DSA-87 identity and what it holds of one host's ML-DSA-87 pin.
 #[derive(Clone, Debug)]
@@ -873,7 +874,8 @@ impl NativeClient {
                 told_pending = true;
                 if let Some(hook) = &on_pending {
                     hook();
-                    deadline = deadline.max(std::time::Instant::now() + APPROVAL_WAIT);
+                    // An approved device still waits for a slot on a busy host.
+                    deadline = deadline.max(std::time::Instant::now() + APPROVAL_WAIT + timeout);
                 }
             }
             match ready_rx.recv_timeout(READY_POLL) {

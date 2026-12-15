@@ -1936,8 +1936,9 @@ typedef struct {
     // Always `0`. Fills what would otherwise be padding.
     uint8_t reserved4[5];
     // Called once, on the connecting thread, when the host answers that its operator is
-    // deciding about this device: show "waiting for approval". The connect then waits for the
-    // host's verdict, up to ten minutes, not `timeout_ms`. Null: `timeout_ms` stands.
+    // deciding about this device: show "waiting for approval". The connect then waits three
+    // minutes for the host's verdict, the host's own wait, then `timeout_ms` for a session
+    // slot. Null: `timeout_ms` stands.
     void (*on_pending)(void *ctx);
     // Handed back to `on_pending` untouched.
     void *on_pending_ctx;

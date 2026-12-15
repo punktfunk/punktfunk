@@ -76,8 +76,8 @@ graph LR
    refused.
 4. **Admission.** Pick one ([Pairing](/docs/pairing) has both from the user's side):
    - Connect with the identity and let the operator click **Approve** in the console. The connect
-     waits up to `timeout_ms`, or, with `on_pending` set, until the host decides. The host holds
-     the request for 3 minutes.
+     waits up to `timeout_ms`, or, with `on_pending` set, until the host decides: at most
+     3 minutes plus `timeout_ms`.
    - Call `punktfunk_pair_pq` with the PIN the host shows. `CRYPTO` means a wrong PIN.
 
    Store the host fingerprint you get back and pass it as `pin_sha256` on every later connect.
