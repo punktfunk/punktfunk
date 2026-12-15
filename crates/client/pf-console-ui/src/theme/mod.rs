@@ -5,7 +5,8 @@
 //! - `paint`: [`fill`], [`stroke`], [`shaded`], [`layer`], the layer helpers, gradient paints.
 //! - `ink`: the status colours and [`Ink`], per-frame palette state.
 //! - `frame`: [`Frame`], what the shell builds each frame and hands down.
-//! - `surface`: what is drawn under content: [`panel`], focus ring and halo, shadows, spinner.
+//! - `surface`: what is drawn under content: [`panel`], [`card`], focus ring and halo, shadows,
+//!   spinner.
 //! - `text`: [`Fonts`], [`W`] and [`Styled`]: Geist, fallback faces, the paragraph cache.
 //! - `tokens`: the look's names: type styles, tones, outlines, corners, space, fade times.
 //!
@@ -27,7 +28,8 @@ pub use paint::{
     shaded, shaded_stroke, soft_shadow, stroke,
 };
 pub use surface::{
-    drop_shadow, focus_halo, focus_ring, panel, recede_matrix, spinner, PanelStroke,
+    card, drop_shadow, focus_halo, focus_ring, panel, recede_matrix, spinner, CardState,
+    PanelStroke,
 };
 pub use text::{build_fonts, build_fonts_with, Fonts, Styled, W};
 pub use tokens::{

@@ -1,7 +1,7 @@
-//! What is drawn under or round content: [`panel`] and its [`PanelStroke`], the focus ring and
-//! halo, the drop shadow, the spinner, and the recede matrix a neighbouring card is drawn
-//! through. Holds no text and no icon. `recede_matrix_is_identity_at_the_focus` and its
-//! neighbours pin the recede.
+//! What is drawn under or round content: [`panel`] and its [`PanelStroke`], a card's state
+//! ([`card`]), the focus ring and halo, the drop shadow, the spinner, and the recede matrix a
+//! neighbouring card is drawn through. Holds no text and no icon.
+//! `recede_matrix_is_identity_at_the_focus` and its neighbours pin the recede.
 
 use super::frame::Frame;
 use super::paint::{fill, shaded_stroke, stroke};
@@ -52,6 +52,55 @@ pub fn panel(
         }
     }
     canvas.draw_rrect(rr, &sp);
+}
+
+/// How a card stands. A state is the card's ink, `ui` dimmed, and its edge; never a layer.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum CardState {
+    /// In use.
+    Live,
+    /// Kept for someone who is away.
+    Held,
+    /// There, and not in use.
+    Resting,
+    /// Offered, not yet taken: its edge is dashed.
+    Offered,
+}
+
+/// The share of its ink a held or resting card keeps, and keeps while it is focused.
+const QUIET: f32 = 0.45;
+const QUIET_FOCUSED: f32 = 0.8;
+
+impl CardState {
+    /// The share of its ink a card in this state keeps: all of it unless the card is held or
+    /// resting, more while it is focused.
+    pub fn share(self, focused: bool) -> f32 {
+        match (self, focused) {
+            (CardState::Live | CardState::Offered, _) => 1.0,
+            (_, false) => QUIET,
+            (_, true) => QUIET_FOCUSED,
+        }
+    }
+}
+
+/// A card in `rect`: its `edge`, dashed when it is offered. Returns the frame its content
+/// paints with, `ui` dimmed to the state's share ([`CardState::share`], unfocused); place focus
+/// with `ui`. `corner` is design units, as for [`panel`].
+pub fn card(
+    canvas: &Canvas,
+    ui: &Frame,
+    rect: Rect,
+    corner: f32,
+    edge: PanelStroke,
+    state: CardState,
+    k: f32,
+) -> Frame {
+    let edge = match state {
+        CardState::Offered => PanelStroke::EdgeDashed,
+        _ => edge,
+    };
+    panel(canvas, ui, rect, corner, None, edge, k);
+    ui.dim(state.share(false))
 }
 
 /// 4×5 row-major colour matrix: neighbours lose saturation and brightness with
@@ -281,6 +330,16 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A held or resting card keeps a share of its ink, more while focused; a live or offered
+    /// one keeps it all.
+    #[test]
+    fn a_card_state_is_its_ink() {
+        assert_eq!(CardState::Live.share(false), 1.0);
+        assert_eq!(CardState::Offered.share(true), 1.0);
+        assert_eq!(CardState::Resting.share(false), QUIET);
+        assert_eq!(CardState::Held.share(true), QUIET_FOCUSED);
     }
 
     /// A panel is a hairline round a bare field: nothing fills it, the edge draws.
