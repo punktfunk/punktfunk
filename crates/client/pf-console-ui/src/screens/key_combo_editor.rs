@@ -175,7 +175,7 @@ impl KeyTray {
         let target = if shown { 1.0 } else { 0.0 };
         self.tray.step(target, TRAY_K, TRAY_C, dt);
         self.tray.settle(target, 0.001, 0.01);
-        self.flash = approach(self.flash, 0.0, dt, 0.10);
+        self.flash = approach(self.flash, 0.0, dt, 0.08);
         self.tray.pos.clamp(0.0, 1.2)
     }
 

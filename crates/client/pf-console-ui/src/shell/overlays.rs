@@ -245,11 +245,11 @@ impl Shell {
         // The fades and the hold's flight advance first: the card reads them.
         match &mut self.connect {
             Connect::Connecting(c) | Connect::Asking { card: Some(c), .. } => {
-                c.appear = approach(c.appear, 1.0, dt, 0.07);
+                c.appear = approach(c.appear, 1.0, dt, 0.08);
             }
-            Connect::SeatWait(sw) => sw.appear = approach(sw.appear, 1.0, dt, 0.07),
+            Connect::SeatWait(sw) => sw.appear = approach(sw.appear, 1.0, dt, 0.08),
             Connect::Launching(l) => {
-                l.appear = approach(l.appear, 1.0, dt, 0.09);
+                l.appear = approach(l.appear, 1.0, dt, 0.08);
                 l.flight.step_spec(1.0, crate::anim::springs::LAUNCH, dt);
                 l.flight.settle(1.0, 0.001, 0.01);
                 // A title a link launched may sit rows out of the shelf's view.
@@ -1051,14 +1051,14 @@ impl SpeedView {
             (None, Some(t0)) => t0.elapsed().as_secs_f64().clamp(last_s, last_s + RUN_ON_S),
             _ => last_s,
         };
-        self.now = approach(self.now, to, dt, 0.05);
+        self.now = approach(self.now, to, dt, 0.06);
         self.head = approach(self.head, f64::from(last), dt, 0.08);
-        self.figure = approach(self.figure, f64::from(done.unwrap_or(last)), dt, 0.1);
+        self.figure = approach(self.figure, f64::from(done.unwrap_or(last)), dt, 0.08);
         let peak = sp.trace.iter().map(|p| p.1).chain(rec).max().unwrap_or(0);
         let (_, y) = chart_scale(&sp.trace, peak);
         self.y_round = y;
-        self.x_max = approach(self.x_max, self.now.max(2.0).ceil(), dt, 0.15);
-        self.y_max = approach(self.y_max, f64::from(y), dt, 0.15);
+        self.x_max = approach(self.x_max, self.now.max(2.0).ceil(), dt, 0.12);
+        self.y_max = approach(self.y_max, f64::from(y), dt, 0.12);
     }
 
     /// The samples as drawn: the last one at the head's rate, the line run on to now.

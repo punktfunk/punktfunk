@@ -944,7 +944,7 @@ impl MenuList {
                 st.knob = if reduce {
                     target
                 } else {
-                    approach(st.knob, target, dt, 0.05)
+                    approach(st.knob, target, dt, 0.06)
                 };
                 if (st.knob - target).abs() < 0.005 {
                     st.knob = target;
