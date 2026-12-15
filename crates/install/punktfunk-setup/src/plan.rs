@@ -534,11 +534,8 @@ fn start_steps(facts: &Facts, choices: &Choices, console_installed: bool) -> Vec
         ));
     }
     // Only on the run that installs the runner: a re-run must not turn back on a runner the
-    // operator switched off.
-    if console_installed
-        && facts.family == Family::Pacman
-        && facts.missing.iter().any(|m| m == "plugin-runner")
-    {
+    // operator switched off. Every package enables it for each user; this starts it now.
+    if console_installed && facts.missing.iter().any(|m| m == "plugin-runner") {
         units.push("punktfunk-scripting".to_string());
     }
     steps.push(Step {

@@ -33,7 +33,7 @@ REPO
   + sudo firewall-cmd --permanent --add-service=punktfunk-native --add-service=punktfunk-web --add-port=47991/tcp
   + sudo firewall-cmd --reload
 ==> Starting the host and the web console
-  + systemctl --user enable --now punktfunk-host punktfunk-web
+  + systemctl --user enable --now punktfunk-host punktfunk-web punktfunk-scripting
   + certutil -A -d sql:/box/home/.pki/nssdb -n punktfunk-console -t P,, -i /box/config/punktfunk/native-cert.pem
 ==> Checking the host
 
