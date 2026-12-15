@@ -51,6 +51,7 @@ use crate::video::V4l2Summary;
 use crate::video_color::ColorDesc;
 use crate::video_types::display_of;
 use crate::video_types::AnyPlanner;
+use punktfunk_core::quic::Codec;
 
 /// `PUNKTFUNK_DECODER=native-v4l2`.
 pub(crate) const DECODER_PIN: &str = "native-v4l2";
@@ -90,26 +91,22 @@ pub(crate) struct Caps {
 }
 
 impl Caps {
-    fn slot(&self, wire: u8) -> Option<&CodecNode> {
-        match wire {
-            punktfunk_core::quic::CODEC_H264 => self.h264.as_ref(),
-            punktfunk_core::quic::CODEC_HEVC => self.hevc.as_ref(),
-            punktfunk_core::quic::CODEC_AV1 => self.av1.as_ref(),
-            _ => None,
+    fn slot(&self, codec: Codec) -> Option<&CodecNode> {
+        match codec {
+            Codec::H264 => self.h264.as_ref(),
+            Codec::H265 => self.hevc.as_ref(),
+            Codec::Av1 => self.av1.as_ref(),
+            Codec::PyroWave => None,
         }
     }
 
     pub(crate) fn summary(&self) -> V4l2Summary {
         let mut s = V4l2Summary::default();
-        for wire in [
-            punktfunk_core::quic::CODEC_H264,
-            punktfunk_core::quic::CODEC_HEVC,
-            punktfunk_core::quic::CODEC_AV1,
-        ] {
-            if let Some(node) = self.slot(wire) {
-                s.codecs |= wire;
+        for codec in [Codec::H264, Codec::H265, Codec::Av1] {
+            if let Some(node) = self.slot(codec) {
+                s.codecs |= codec.bit();
                 if node.ten_bit {
-                    s.ten_bit |= wire;
+                    s.ten_bit |= codec.bit();
                 }
             }
         }
@@ -127,12 +124,12 @@ pub(crate) fn caps() -> &'static Caps {
     CAPS.get_or_init(probe)
 }
 
-fn wire_fourcc(wire: u8) -> Option<u32> {
-    match wire {
-        punktfunk_core::quic::CODEC_H264 => Some(uapi::V4L2_PIX_FMT_H264),
-        punktfunk_core::quic::CODEC_HEVC => Some(uapi::V4L2_PIX_FMT_HEVC),
-        punktfunk_core::quic::CODEC_AV1 => Some(uapi::V4L2_PIX_FMT_AV1),
-        _ => None,
+fn codec_fourcc(codec: Codec) -> Option<u32> {
+    match codec {
+        Codec::H264 => Some(uapi::V4L2_PIX_FMT_H264),
+        Codec::H265 => Some(uapi::V4L2_PIX_FMT_HEVC),
+        Codec::Av1 => Some(uapi::V4L2_PIX_FMT_AV1),
+        Codec::PyroWave => None,
     }
 }
 
@@ -149,12 +146,12 @@ fn probe() -> Caps {
         let Ok(inputs) = node.formats(Queue::Output) else {
             continue;
         };
-        for (wire, slot) in [
-            (punktfunk_core::quic::CODEC_H264, &mut caps.h264),
-            (punktfunk_core::quic::CODEC_HEVC, &mut caps.hevc),
-            (punktfunk_core::quic::CODEC_AV1, &mut caps.av1),
+        for (codec, slot) in [
+            (Codec::H264, &mut caps.h264),
+            (Codec::H265, &mut caps.hevc),
+            (Codec::Av1, &mut caps.av1),
         ] {
-            let fourcc = wire_fourcc(wire).expect("the three listed codecs map");
+            let fourcc = codec_fourcc(codec).expect("the three listed codecs map");
             if slot.is_some() || !inputs.contains(&fourcc) {
                 continue;
             }
@@ -168,7 +165,7 @@ fn probe() -> Caps {
             if !pictures.contains(&uapi::V4L2_PIX_FMT_NV12) {
                 tracing::info!(
                     node = %path.display(),
-                    codec = crate::video::wire_codec_name(wire),
+                    codec = codec.label(),
                     offered = ?pictures.iter().map(|f| fourcc_name(*f)).collect::<Vec<_>>(),
                     "V4L2 decoder offers no linear NV12 for this codec — not used"
                 );
@@ -312,21 +309,21 @@ pub(crate) enum NativeV4l2Decoder {
 impl NativeV4l2Decoder {
     /// Refuses when no node takes this codec and shape, so the ladder falls
     /// through at construction instead of on the first access unit.
-    pub(crate) fn new(wire: u8, stream: StreamFormat) -> Result<NativeV4l2Decoder> {
+    pub(crate) fn new(codec: Codec, stream: StreamFormat) -> Result<NativeV4l2Decoder> {
         if stream.chroma_format_idc != punktfunk_core::quic::CHROMA_IDC_420 {
             bail!("V4L2 decode is 4:2:0 only");
         }
         let caps = caps();
-        if let Some(node) = caps.slot(wire) {
+        if let Some(node) = caps.slot(codec) {
             if stream.bit_depth > 8 && !node.ten_bit {
                 bail!("the V4L2 decoder offers no linear 10-bit picture format");
             }
             return Ok(NativeV4l2Decoder::Stateful(Box::new(
-                StatefulRung::on_node(wire, node.path.clone()),
+                StatefulRung::on_node(codec, node.path.clone()),
             )));
         }
         match &caps.hevc_stateless {
-            Some(path) if wire == punktfunk_core::quic::CODEC_HEVC => {
+            Some(path) if codec == Codec::H265 => {
                 if stream.bit_depth > 8 {
                     bail!("the stateless V4L2 decoder has no 10-bit picture format we show");
                 }
@@ -376,7 +373,7 @@ impl NativeV4l2Decoder {
 
 /// A stateful decoder node: access units in, pictures out, its own parser.
 pub(crate) struct StatefulRung<D: Opened = Node> {
-    wire: u8,
+    codec: Codec,
     node: PathBuf,
     planner: AnyPlanner,
     session: Option<Session<D>>,
@@ -391,20 +388,19 @@ pub(crate) struct StatefulRung<D: Opened = Node> {
 }
 
 impl<D: Opened> StatefulRung<D> {
-    /// The rung over the decoder at `node`, opened on the first access unit.
-    fn on_node(wire: u8, node: PathBuf) -> StatefulRung<D> {
-        let planner = match wire {
-            punktfunk_core::quic::CODEC_H264 => {
-                AnyPlanner::H264(Box::new(pf_bitstream::h264::H264Planner::new()))
+    /// The rung over the decoder at `node`, opened on the first access unit. A codec with no
+    /// node never gets here ([`Caps::slot`]).
+    fn on_node(codec: Codec, node: PathBuf) -> StatefulRung<D> {
+        let planner = match codec {
+            Codec::H264 => AnyPlanner::H264(Box::new(pf_bitstream::h264::H264Planner::new())),
+            Codec::H265 => AnyPlanner::H265(Box::new(pf_bitstream::h265::H265Planner::new())),
+            Codec::Av1 | Codec::PyroWave => {
+                AnyPlanner::Av1(Box::new(pf_bitstream::av1::Av1Planner::new()))
             }
-            punktfunk_core::quic::CODEC_HEVC => {
-                AnyPlanner::H265(Box::new(pf_bitstream::h265::H265Planner::new()))
-            }
-            _ => AnyPlanner::Av1(Box::new(pf_bitstream::av1::Av1Planner::new())),
         };
         let (release_tx, release_rx) = mpsc::channel();
         StatefulRung {
-            wire,
+            codec,
             node,
             planner,
             session: None,
@@ -590,7 +586,7 @@ impl<D: Opened> StatefulRung<D> {
     /// A new stream shape gets a new node session: the input buffers are
     /// sized for it and the picture format follows its bit depth.
     fn ensure_session(&mut self, shape: Shape) -> Result<&mut Session<D>> {
-        let (wire, path) = (self.wire, &self.node);
+        let (codec, path) = (self.codec, &self.node);
         let retire = |old: Session<D>| {
             tracing::info!(from = ?old.shape, to = ?shape,
                 "V4L2 stream renegotiated — reopening the decoder");
@@ -601,7 +597,7 @@ impl<D: Opened> StatefulRung<D> {
             } else {
                 uapi::V4L2_PIX_FMT_NV12
             };
-            let fourcc = wire_fourcc(wire).expect("construction checked the codec");
+            let fourcc = codec_fourcc(codec).expect("construction checked the codec");
             let node = D::open(path).with_context(|| format!("open {}", path.display()))?;
             let decoder = Stateful::open(node, fourcc, shape.coded.0, shape.coded.1, &[wanted])
                 .map_err(|e| anyhow!("{e}"))
@@ -784,7 +780,7 @@ mod tests {
     }
 
     fn rung() -> StatefulRung<FakeDecoder> {
-        StatefulRung::on_node(punktfunk_core::quic::CODEC_H264, PathBuf::from("fake"))
+        StatefulRung::on_node(Codec::H264, PathBuf::from("fake"))
     }
 
     fn fake(d: &mut StatefulRung<FakeDecoder>) -> &mut FakeDecoder {

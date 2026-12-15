@@ -11,6 +11,7 @@
 //!
 //! Evidence: `design/client-native-decode.md`.
 
+use punktfunk_core::quic::Codec;
 use std::io::BufWriter;
 use std::io::Write;
 use std::path::Path;
@@ -21,21 +22,20 @@ pub struct AuDump {
     offset: u64,
 }
 
-/// Wire codec byte → fixture extension (corpus file names).
-fn codec_ext(codec: u8) -> &'static str {
+/// A codec's fixture extension (corpus file names).
+fn codec_ext(codec: Codec) -> &'static str {
     match codec {
-        punktfunk_core::quic::CODEC_H264 => "h264",
-        punktfunk_core::quic::CODEC_HEVC => "h265",
-        punktfunk_core::quic::CODEC_AV1 => "av1",
-        punktfunk_core::quic::CODEC_PYROWAVE => "pyrowave",
-        _ => "bin",
+        Codec::H264 => "h264",
+        Codec::H265 => "h265",
+        Codec::Av1 => "av1",
+        Codec::PyroWave => "pyrowave",
     }
 }
 
 impl AuDump {
     /// `PUNKTFUNK_DUMP_VIDEO` directory. `None` if unset, or if the files could not
     /// be created (that case is logged).
-    pub fn from_env(codec: u8) -> Option<AuDump> {
+    pub fn from_env(codec: Codec) -> Option<AuDump> {
         let dir = std::env::var_os("PUNKTFUNK_DUMP_VIDEO")?;
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -44,7 +44,7 @@ impl AuDump {
         Self::create(Path::new(&dir), &format!("au-{stamp}"), codec)
     }
 
-    fn create(dir: &Path, base: &str, codec: u8) -> Option<AuDump> {
+    fn create(dir: &Path, base: &str, codec: Codec) -> Option<AuDump> {
         let ext = codec_ext(codec);
         let data_path = dir.join(format!("{base}.{ext}"));
         let idx_path = dir.join(format!("{base}.{ext}.idx"));
@@ -107,7 +107,7 @@ mod tests {
     #[test]
     fn the_capture_is_a_byte_faithful_concatenation_with_a_boundary_index() {
         let dir = std::env::temp_dir().join(format!("pf-au-dump-test-{}", std::process::id()));
-        let mut dump = AuDump::create(&dir, "t", punktfunk_core::quic::CODEC_HEVC)
+        let mut dump = AuDump::create(&dir, "t", Codec::H265)
             .expect("capture files should be creatable in a temp dir");
         assert!(dump.write(&[1, 2, 3], 0x04, true));
         assert!(dump.write(&[9, 8], 0x00, false));

@@ -198,7 +198,7 @@ fn codec_slot(codec: Codec) -> Option<usize> {
     match codec {
         Codec::H265 => Some(0),
         Codec::Av1 => Some(1),
-        _ => None,
+        Codec::H264 | Codec::PyroWave => None,
     }
 }
 
@@ -262,7 +262,7 @@ impl Resolved {
                     })
                 })
             }
-            _ => false,
+            Codec::H264 | Codec::H265 | Codec::Av1 => false,
         }
     }
 
@@ -271,7 +271,7 @@ impl Resolved {
     /// (label HDR / stream SDR). A verdict whose probe could not ask is `false` for this call,
     /// and asked again once [`RETRY_AFTER`] has passed.
     pub fn can_encode_10bit(&self, codec: Codec) -> bool {
-        if !codec.supports_10bit()
+        if !supports_10bit(codec)
             || !cfg!(any(
                 target_os = "linux",
                 target_os = "windows",

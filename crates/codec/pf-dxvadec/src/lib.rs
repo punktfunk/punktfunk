@@ -72,7 +72,6 @@ pub use config::profile_for;
 pub use config::sampled_pool_size;
 pub use config::short_slice_config;
 pub use config::surface_alignment;
-pub use config::Codec;
 pub use config::ConfigFacts;
 pub use config::DxvaProfile;
 pub use config::AV1_VLD_PROFILE0;

@@ -6,8 +6,8 @@
 //! does not own the frame: keep the GPU payload alive until the matching AU
 //! returns from [`poll`](Encoder::poll). Loss recovery routes through
 //! [`EncoderCaps`] (RFI, intra-refresh, cursor blend), not no-op defaults.
-//! Backend selection, capability probes, and the wire codec bits live in
-//! `pf-encode`, which re-exports this module.
+//! Backend selection and capability probes live in `pf-encode`, which re-exports
+//! this module. [`Codec`] and its wire bit are `pf-video-codec`'s.
 //!
 //! Pin split-mode values with `nvenc_split_constants_match_the_sdk`.
 //! Dimension and VBV contracts are in the tests below.
@@ -109,17 +109,7 @@ impl AuChunk {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Codec {
-    H264,
-    H265,
-    Av1,
-    /// Opt-in wired-LAN intra-only wavelet codec (`design/pyrowave-codec-plan.md`).
-    /// Negotiated only via the client's explicit `preferred_codec`, never the
-    /// precedence ladder. Only the `pyrowave` backend emits it; every AU is a
-    /// keyframe.
-    PyroWave,
-}
+pub use pf_video_codec::Codec;
 
 /// Chroma the encoder emits (`PUNKTFUNK_444` + client `VIDEO_CAP_444` + GPU
 /// probe). `Yuv420` is the default. `Yuv444` is HEVC or PyroWave only: the native
@@ -137,25 +127,12 @@ impl ChromaFormat {
     }
 }
 
-impl Codec {
-    /// Wire mapping (`quic::CODEC_*`) is `pf_encode::codec_from_wire` / `codec_to_wire`.
-    pub fn label(self) -> &'static str {
-        match self {
-            Codec::H264 => "h264",
-            Codec::H265 => "hevc",
-            Codec::Av1 => "av1",
-            Codec::PyroWave => "pyrowave",
-        }
-    }
-
-    /// Negotiable 10-bit encode (HEVC Main10 / AV1 10-bit; PyroWave uses 16-bit
-    /// UNORM planes with P010-style studio codes — `design/pyrowave-444-hdr.md`).
-    /// H.264 is always 8-bit (High10 is not an NVENC or VCN encode mode).
-    /// Codec-level gate only: the GPU/backend must still pass
-    /// `pf_encode::can_encode_10bit`.
-    pub fn supports_10bit(self) -> bool {
-        matches!(self, Codec::H265 | Codec::Av1 | Codec::PyroWave)
-    }
+/// Whether `codec` has a negotiable 10-bit encode: HEVC Main10, AV1 10-bit, and PyroWave's
+/// 16-bit UNORM planes with P010-style studio codes (`design/pyrowave-444-hdr.md`). H.264 is
+/// always 8-bit (High10 is not an NVENC or VCN encode mode). Codec-level gate only: the GPU and
+/// backend must still pass `pf_encode::can_encode_10bit`.
+pub fn supports_10bit(codec: Codec) -> bool {
+    matches!(codec, Codec::H265 | Codec::Av1 | Codec::PyroWave)
 }
 
 /// Static capabilities an [`Encoder`] declares so session glue routes
@@ -422,34 +399,6 @@ pub trait Encoder: Send {
     fn flush(&mut self) -> Result<()>;
 }
 
-impl Codec {
-    /// Maximum encodable dimension (px) per side. H.264 is 4096 (level);
-    /// HEVC and AV1 allow 8192. Rejects out-of-range client modes before
-    /// open ([`validate_dimensions`]).
-    pub fn max_dimension(self) -> u32 {
-        match self {
-            Codec::H264 => 4096,
-            // HEVC and AV1 levels cap a picture at 35 651 584 samples, not a side below
-            // 8704; PyroWave has no level. 8192 is the buffer-math guard for all three.
-            Codec::H265 | Codec::Av1 | Codec::PyroWave => 8192,
-        }
-    }
-
-    /// Spec top level/tier bitrate (bits/s): HEVC Level 6.2 High = 800 Mbps; H.264
-    /// High 6.2 ≈ 480 Mbps. Nothing calls it: the direct-NVENC open finds each GPU's
-    /// own ceiling (`nvenc_session::open_at_ceiling`).
-    pub fn max_bitrate_bps(self) -> u64 {
-        match self {
-            Codec::H264 => 480_000_000,
-            Codec::H265 => 800_000_000,
-            Codec::Av1 => 1_200_000_000,
-            // No spec level/tier: the rate is a per-frame byte budget. The host's session
-            // cap (`MAX_BITRATE_KBPS` in punktfunk-host `native/bitrate.rs`).
-            Codec::PyroWave => 8_000_000_000,
-        }
-    }
-}
-
 /// Pixel rate (luma samples/s) at or above which NVENC split-frame encoding
 /// is forced 2-way. Both hosts select through [`resolve_split_mode`], so
 /// Windows and Linux cannot disagree.
@@ -665,12 +614,12 @@ mod tests {
         let raw = include_str!("../../../../clients/shared/render-scale-vectors.json");
         let file: serde_json::Value = serde_json::from_str(raw).expect("vector file parses");
         let all = [Codec::H264, Codec::H265, Codec::Av1, Codec::PyroWave];
-        let codec = |label: &str| all.into_iter().find(|c| c.label() == label);
+        let codec = |label: &str| all.into_iter().find(|c| c.as_str() == label);
         let rows = file["max_dimension"].as_array().expect("max_dimension");
         for c in all {
             let row = rows
                 .iter()
-                .find(|r| r["codec"] == c.label())
+                .find(|r| r["codec"] == c.as_str())
                 .unwrap_or_else(|| panic!("no max_dimension row for {c:?}"));
             assert_eq!(
                 u64::from(c.max_dimension()),

@@ -26,7 +26,6 @@ mod vsync;
 
 pub(crate) use crate::codec_format::codec_mime;
 use async_loop::run_async;
-pub(crate) use setup::codec_label;
 // Shared with the PyroWave lane (`crate::pyro`).
 pub(crate) use async_loop::start_hint;
 // The PyroWave lane's `ASurfaceControl` present.
@@ -228,7 +227,7 @@ pub fn run(
     stats: Arc<crate::stats::VideoStats>,
     opts: DecodeOptions,
 ) {
-    if client.codec == punktfunk_core::quic::CODEC_PYROWAVE {
+    if client.codec == punktfunk_core::quic::Codec::PyroWave {
         crate::pyro::run(client.clone(), window, shutdown.clone(), stats, opts);
     } else {
         run_async(client.clone(), window, shutdown.clone(), stats, opts);

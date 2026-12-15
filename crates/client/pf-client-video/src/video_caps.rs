@@ -9,6 +9,7 @@ use crate::video::{
     native_codec, VulkanDecodeDevice, VIDEO_CODEC_OP_DECODE_AV1, VIDEO_CODEC_OP_DECODE_H265,
 };
 use crate::video_ladder::Os;
+use punktfunk_core::quic::{Codec, CodecPreference};
 
 /// May `auto` enter the VAAPI rung with this presenter? The selected device
 /// must import dma-bufs and must not be NVIDIA. The `native-vaapi` pin bypasses
@@ -93,29 +94,28 @@ pub struct RungEvidence {
     pub note: &'static str,
 }
 
-/// Evidence table for automatic priority. An unknown pair is `verified: false` —
-/// a new codec leg must not inherit a neighbour's confidence.
-pub fn native_evidence(rung: NativeRung, wire: u8) -> RungEvidence {
-    use punktfunk_core::quic::{CODEC_AV1, CODEC_H264, CODEC_HEVC};
-    let (verified, note) = match (rung, wire) {
-        (NativeRung::Vulkan, CODEC_H264) => (
+/// Evidence table for automatic priority, one arm per rung and codec. A pair with no recorded
+/// run is `verified: false`: a new codec leg must not inherit a neighbour's confidence.
+pub fn native_evidence(rung: NativeRung, codec: Codec) -> RungEvidence {
+    let (verified, note) = match (rung, codec) {
+        (NativeRung::Vulkan, Codec::H264) => (
             true,
             "bit-exact vs libavcodec, 250/250 AUs on three drivers + 92-min soak",
         ),
-        (NativeRung::Vulkan, CODEC_HEVC) => (
+        (NativeRung::Vulkan, Codec::H265) => (
             true,
             "bit-exact vs libavcodec incl. Main10/4:4:4, three drivers + HDR and Deck legs",
         ),
-        (NativeRung::Vulkan, CODEC_AV1) => (
+        (NativeRung::Vulkan, Codec::Av1) => (
             true,
             "250/250 bit-identical to libavcodec on an RTX 5070 Ti - one vendor, no soak",
         ),
-        (NativeRung::D3d11va, CODEC_H264 | CODEC_HEVC) => (
+        (NativeRung::D3d11va, Codec::H264 | Codec::H265) => (
             true,
             "frame-hash parity on an RTX 4090 and an AMD iGPU + 30-min soak",
         ),
         // Decode-target must not alias a referenced surface (pf-dxvadec regression test).
-        (NativeRung::D3d11va, CODEC_AV1) => (
+        (NativeRung::D3d11va, Codec::Av1) => (
             true,
             "250/250 delivered frames bit-identical to libavcodec on an RTX 3500 Ada and an \
              Intel Arc, after fixing a decode target that aliased a reference surface on \
@@ -123,7 +123,7 @@ pub fn native_evidence(rung: NativeRung, wire: u8) -> RungEvidence {
         ),
         // Keep `verified` false: flipping it would put VAAPI ahead of Vulkan Video on every GPU
         // that is not NVIDIA or AMD (`prefer_vulkan_first`).
-        (NativeRung::Vaapi, _) => (
+        (NativeRung::Vaapi, Codec::H264 | Codec::H265 | Codec::Av1 | Codec::PyroWave) => (
             false,
             "7 legs bit-identical to libavcodec on RDNA3 (Mesa 26.0.3) and Intel Xe-LP (iHD \
              26.1.2) - H.264, H.265, HEVC Main 10 and AV1, on both the conformance vectors \
@@ -131,22 +131,26 @@ pub fn native_evidence(rung: NativeRung, wire: u8) -> RungEvidence {
              would move `auto` off Vulkan Video on every Linux AMD/Intel client",
         ),
         // rav1d uses two frame contexts so a damaged reference returns an error instead of aborting.
-        (NativeRung::Software, CODEC_H264 | CODEC_AV1) => (
+        (NativeRung::Software, Codec::H264 | Codec::Av1) => (
             false,
             "openh264 has never run on glass; rav1d decodes 1080p and 4K60 AV1 there and \
              survives a mid-stream reference loss, but has no parity check or soak",
         ),
-        _ => (false, "no hardware run recorded for this rung and codec"),
+        (NativeRung::Vulkan | NativeRung::D3d11va, Codec::PyroWave)
+        | (NativeRung::V4l2, Codec::H264 | Codec::H265 | Codec::Av1 | Codec::PyroWave)
+        | (NativeRung::Software, Codec::H265 | Codec::PyroWave) => {
+            (false, "no hardware run recorded for this rung and codec")
+        }
     };
     RungEvidence { verified, note }
 }
 
-/// Can this device run native Vulkan for this wire codec?
+/// Can this device run native Vulkan for this codec?
 ///
 /// [`native_vulkan_gate`] without its `choice` half. Callers that ask what is
 /// below them share this so "Vulkan is available here" cannot mean two things.
-pub fn native_vulkan_usable(wire: u8, video_decode: bool, decode_video_caps: u32) -> bool {
-    native_vulkan_gate("auto", wire, video_decode, decode_video_caps)
+pub fn native_vulkan_usable(codec: Codec, video_decode: bool, decode_video_caps: u32) -> bool {
+    native_vulkan_gate("auto", codec, video_decode, decode_video_caps)
 }
 
 /// Whether `auto` may pick this native rung for this codec and device.
@@ -154,13 +158,13 @@ pub fn native_vulkan_usable(wire: u8, video_decode: bool, decode_video_caps: u32
 /// A verified rung is always admitted. An unverified rung yields only when
 /// `below` is usable and verified for the same codec; yielding to software for
 /// lack of evidence would discard hardware. Pins and demotion bypass this.
-pub fn native_rung_admitted(rung: NativeRung, wire: u8, below: Option<NativeRung>) -> bool {
-    native_evidence(rung, wire).verified
-        || !below.is_some_and(|b| native_evidence(b, wire).verified)
+pub fn native_rung_admitted(rung: NativeRung, codec: Codec, below: Option<NativeRung>) -> bool {
+    native_evidence(rung, codec).verified
+        || !below.is_some_and(|b| native_evidence(b, codec).verified)
 }
 
 /// Native Vulkan admission: `choice` is `native-vulkan` or the auto family
-/// (`auto` / `` / `hardware`), the wire codec is one pf-vkdecode speaks
+/// (`auto` / `` / `hardware`), the codec is one pf-vkdecode speaks
 /// ([`native_codec`]), and the decode family advertises that codec op.
 /// `video_decode` proves the extension stack, never the codec.
 ///
@@ -170,11 +174,11 @@ pub fn native_rung_admitted(rung: NativeRung, wire: u8, below: Option<NativeRung
 /// here.
 pub(crate) fn native_vulkan_gate(
     choice: &str,
-    wire: u8,
+    codec: Codec,
     video_decode: bool,
     decode_video_caps: u32,
 ) -> bool {
-    let Some((_, codec_op)) = native_codec(wire) else {
+    let Some((_, codec_op)) = native_codec(codec) else {
         return false;
     };
     let chosen = choice == "native-vulkan" || is_auto(choice);
@@ -185,17 +189,6 @@ pub(crate) fn native_vulkan_gate(
 /// string read as `auto`.
 pub(crate) fn is_auto(choice: &str) -> bool {
     matches!(choice, "auto" | "" | "hardware")
-}
-
-/// Human name of a `quic::CODEC_*` bit. `?` for an unknown bit — it must not print as a known codec.
-pub fn wire_codec_name(wire: u8) -> &'static str {
-    match wire {
-        punktfunk_core::quic::CODEC_H264 => "H.264",
-        punktfunk_core::quic::CODEC_HEVC => "HEVC",
-        punktfunk_core::quic::CODEC_AV1 => "AV1",
-        punktfunk_core::quic::CODEC_PYROWAVE => "PyroWave",
-        _ => "?",
-    }
 }
 
 /// `quic` codec bits this build can decode on the CPU — the last rung, so
@@ -228,8 +221,8 @@ pub enum RungLoss {
 /// Welcome, so the lever is the next Hello. Drops `negotiated`; for
 /// [`RungLoss::Codec`] also drops codecs with no CPU rung. `caps` is what
 /// the retry advertises, so the pump's `exclude_codecs` cannot disagree.
-pub fn last_rung_verdict(negotiated: u8, advertised: u8, loss: RungLoss) -> LastRungVerdict {
-    let survivors = advertised & !negotiated;
+pub fn last_rung_verdict(negotiated: Codec, advertised: u8, loss: RungLoss) -> LastRungVerdict {
+    let survivors = advertised & !negotiated.bit();
     let caps = match loss {
         RungLoss::Codec => survivors & software_decodable_codecs(),
         RungLoss::Shape => survivors,
@@ -444,7 +437,7 @@ pub fn multi_slice_decodable(vendor_id: Option<u32>) -> bool {
 pub fn ten_bit_decodable(
     vk: Option<&VulkanDecodeDevice>,
     decoder_pref: &str,
-    preferred_codec: u8,
+    preferred_codec: CodecPreference,
 ) -> bool {
     ten_bit_decodable_with(vk, decoder_pref, preferred_codec, v4l2_summary(vk))
 }
@@ -453,7 +446,7 @@ pub fn ten_bit_decodable(
 pub(crate) fn ten_bit_decodable_with(
     vk: Option<&VulkanDecodeDevice>,
     decoder_pref: &str,
-    preferred_codec: u8,
+    preferred_codec: CodecPreference,
     v4l2: V4l2Summary,
 ) -> bool {
     // No device facts: keep the promise and let the rungs decide.
@@ -465,7 +458,7 @@ pub(crate) fn ten_bit_decodable_with(
     #[cfg(not(target_os = "linux"))]
     let platform = v.d3d11_import || v.d3d11_present;
     let hardware = v.video_decode || platform || v4l2.ten_bit != 0;
-    let pyrowave = v.pyrowave_decode && preferred_codec == punktfunk_core::quic::CODEC_PYROWAVE;
+    let pyrowave = v.pyrowave_decode && preferred_codec == CodecPreference::Known(Codec::PyroWave);
     pyrowave || (hardware && !decode_pinned_to_software(decoder_pref))
 }
 
@@ -587,7 +580,7 @@ fn hevc_hardware_decodable(vk: Option<&VulkanDecodeDevice>) -> bool {
 pub(crate) mod tests {
     use super::*;
     use crate::video::{migrate_decoder_pref, QueueLock, VIDEO_CODEC_OP_DECODE_H264};
-    use crate::video_vk_native::NativeCodec;
+    use pf_bitstream::BitstreamCodec;
     use punktfunk_core::quic::{CODEC_AV1, CODEC_H264, CODEC_HEVC, CODEC_PYROWAVE};
 
     /// Only an HDR session on the Vulkan rung with a driver below the floor warns.
@@ -698,13 +691,13 @@ pub(crate) mod tests {
         assert_eq!(sw & CODEC_HEVC, 0, "software HEVC is what M8 dropped");
 
         assert_eq!(
-            last_rung_verdict(CODEC_HEVC, CODEC_H264 | CODEC_HEVC, RungLoss::Codec),
+            last_rung_verdict(Codec::H265, CODEC_H264 | CODEC_HEVC, RungLoss::Codec),
             LastRungVerdict::Retry { caps: CODEC_H264 }
         );
         // Survivors stay on the table — the host picks; we only ever remove.
         assert_eq!(
             last_rung_verdict(
-                CODEC_HEVC,
+                Codec::H265,
                 CODEC_H264 | CODEC_HEVC | CODEC_AV1,
                 RungLoss::Codec
             ),
@@ -713,15 +706,15 @@ pub(crate) mod tests {
             }
         );
         assert_eq!(
-            last_rung_verdict(CODEC_HEVC, CODEC_HEVC, RungLoss::Codec),
+            last_rung_verdict(Codec::H265, CODEC_HEVC, RungLoss::Codec),
             LastRungVerdict::Dead
         );
         for advertised in 0u8..16 {
-            for negotiated in [CODEC_H264, CODEC_HEVC, CODEC_AV1] {
+            for negotiated in [Codec::H264, Codec::H265, Codec::Av1] {
                 if let LastRungVerdict::Retry { caps } =
                     last_rung_verdict(negotiated, advertised, RungLoss::Codec)
                 {
-                    assert_eq!(caps & negotiated, 0, "{negotiated:#x} re-offered");
+                    assert_eq!(caps & negotiated.bit(), 0, "{negotiated:?} re-offered");
                     // A codec with no CPU rung must not be offered again.
                     assert_eq!(caps & !software_decodable_codecs(), 0);
                     assert_ne!(caps, 0, "Retry must carry something to advertise");
@@ -730,7 +723,7 @@ pub(crate) mod tests {
         }
         // PyroWave never demotes; if it reached this rule the answer must be Dead.
         assert_eq!(
-            last_rung_verdict(CODEC_PYROWAVE, CODEC_PYROWAVE, RungLoss::Codec),
+            last_rung_verdict(Codec::PyroWave, CODEC_PYROWAVE, RungLoss::Codec),
             LastRungVerdict::Dead
         );
     }
@@ -740,18 +733,18 @@ pub(crate) mod tests {
     #[test]
     fn a_shape_refusal_may_retry_onto_a_codec_with_no_cpu_rung() {
         assert_eq!(
-            last_rung_verdict(CODEC_H264, CODEC_H264 | CODEC_HEVC, RungLoss::Shape),
+            last_rung_verdict(Codec::H264, CODEC_H264 | CODEC_HEVC, RungLoss::Shape),
             LastRungVerdict::Retry { caps: CODEC_HEVC }
         );
         // Same inputs as `Codec`: hardware H.264 exhausted and no CPU H.264 — HEVC is the same losing bet.
         assert_eq!(
-            last_rung_verdict(CODEC_H264, CODEC_H264 | CODEC_HEVC, RungLoss::Codec),
+            last_rung_verdict(Codec::H264, CODEC_H264 | CODEC_HEVC, RungLoss::Codec),
             LastRungVerdict::Dead
         );
         // PyroWave opt-in survives a shape refusal, but never alone: `resolve_codec` would pick nothing.
         assert_eq!(
             last_rung_verdict(
-                CODEC_H264,
+                Codec::H264,
                 CODEC_H264 | CODEC_HEVC | CODEC_PYROWAVE,
                 RungLoss::Shape
             ),
@@ -760,16 +753,16 @@ pub(crate) mod tests {
             }
         );
         assert_eq!(
-            last_rung_verdict(CODEC_H264, CODEC_H264 | CODEC_PYROWAVE, RungLoss::Shape),
+            last_rung_verdict(Codec::H264, CODEC_H264 | CODEC_PYROWAVE, RungLoss::Shape),
             LastRungVerdict::Dead
         );
         // A shape refusal still never re-offers the codec that raised it.
         for advertised in 0u8..16 {
-            for negotiated in [CODEC_H264, CODEC_HEVC, CODEC_AV1] {
+            for negotiated in [Codec::H264, Codec::H265, Codec::Av1] {
                 if let LastRungVerdict::Retry { caps } =
                     last_rung_verdict(negotiated, advertised, RungLoss::Shape)
                 {
-                    assert_eq!(caps & negotiated, 0, "{negotiated:#x} re-offered");
+                    assert_eq!(caps & negotiated.bit(), 0, "{negotiated:?} re-offered");
                     assert_ne!(caps, 0, "Retry must carry something to advertise");
                 }
             }
@@ -829,7 +822,7 @@ pub(crate) mod tests {
         // Migrated `vulkan` is a name `native_vulkan_gate` admits.
         assert!(native_vulkan_gate(
             &migrate_decoder_pref("vulkan"),
-            CODEC_H264,
+            Codec::H264,
             true,
             VIDEO_CODEC_OP_DECODE_H264
         ));
@@ -890,7 +883,7 @@ pub(crate) mod tests {
         assert!(ten_bit_decodable_with(
             Some(&v),
             "auto",
-            CODEC_HEVC,
+            CodecPreference::Known(Codec::H265),
             V4l2Summary::default()
         ));
         v.d3d11_present = false;
@@ -1061,15 +1054,25 @@ pub(crate) mod tests {
         }
         let none = V4l2Summary::default();
         let vulkan = decode_device(0x10DE, "NVIDIA GeForce RTX 3070 Ti");
-        assert!(ten_bit_decodable_with(Some(&vulkan), "auto", 0, none));
+        assert!(ten_bit_decodable_with(
+            Some(&vulkan),
+            "auto",
+            CodecPreference::None,
+            none
+        ));
         assert!(
-            !ten_bit_decodable_with(Some(&vulkan), "software", 0, none),
+            !ten_bit_decodable_with(Some(&vulkan), "software", CodecPreference::None, none),
             "a software pin makes the hardware unreachable"
         );
 
         let mut soc = decode_device(0x5143, "Turnip Adreno (TM) 750");
         soc.video_decode = false;
-        assert!(!ten_bit_decodable_with(Some(&soc), "auto", 0, none));
+        assert!(!ten_bit_decodable_with(
+            Some(&soc),
+            "auto",
+            CodecPreference::None,
+            none
+        ));
         let eight_bit_only = V4l2Summary {
             codecs: CODEC_H264 | CODEC_HEVC,
             ten_bit: 0,
@@ -1077,14 +1080,19 @@ pub(crate) mod tests {
         assert!(!ten_bit_decodable_with(
             Some(&soc),
             "auto",
-            0,
+            CodecPreference::None,
             eight_bit_only
         ));
         let p010 = V4l2Summary {
             codecs: CODEC_H264 | CODEC_HEVC,
             ten_bit: CODEC_HEVC,
         };
-        assert!(ten_bit_decodable_with(Some(&soc), "auto", 0, p010));
+        assert!(ten_bit_decodable_with(
+            Some(&soc),
+            "auto",
+            CodecPreference::None,
+            p010
+        ));
 
         // PyroWave carries its own depth, but only a player who picked it gets a
         // PyroWave stream. On auto the host builds HEVC Main10 for an 8-bit V4L2 node.
@@ -1092,17 +1100,22 @@ pub(crate) mod tests {
         assert!(!ten_bit_decodable_with(
             Some(&soc),
             "auto",
-            0,
+            CodecPreference::None,
             eight_bit_only
         ));
         assert!(ten_bit_decodable_with(
             Some(&soc),
             "software",
-            CODEC_PYROWAVE,
+            CodecPreference::Known(Codec::PyroWave),
             none
         ));
         // No device facts: the promise stays, as before.
-        assert!(ten_bit_decodable_with(None, "auto", 0, none));
+        assert!(ten_bit_decodable_with(
+            None,
+            "auto",
+            CodecPreference::None,
+            none
+        ));
     }
 
     /// A pin with stray whitespace is still a pin. `"native-vulkan "` matched
@@ -1132,7 +1145,7 @@ pub(crate) mod tests {
         assert!(
             native_vulkan_gate(
                 &resolve_decoder_pref(Some("native-vulkan "), "auto"),
-                punktfunk_core::quic::CODEC_HEVC,
+                Codec::H265,
                 true,
                 VIDEO_CODEC_OP_DECODE_H265,
             ),
@@ -1162,107 +1175,106 @@ pub(crate) mod tests {
         for choice in ["native-vulkan", "auto", "", "hardware"] {
             // Pin and auto family admit both codecs pf-vkdecode speaks.
             assert!(
-                native_vulkan_gate(choice, CODEC_H264, true, H264_OP),
+                native_vulkan_gate(choice, Codec::H264, true, H264_OP),
                 "{choice:?}"
             );
             assert!(
-                native_vulkan_gate(choice, CODEC_HEVC, true, H265_OP),
+                native_vulkan_gate(choice, Codec::H265, true, H265_OP),
                 "{choice:?}"
             );
             // A family that runs both still admits each codec.
             assert!(
-                native_vulkan_gate(choice, CODEC_H264, true, H264_OP | H265_OP),
+                native_vulkan_gate(choice, Codec::H264, true, H264_OP | H265_OP),
                 "{choice:?}"
             );
             assert!(
-                native_vulkan_gate(choice, CODEC_HEVC, true, H264_OP | H265_OP),
+                native_vulkan_gate(choice, Codec::H265, true, H264_OP | H265_OP),
                 "{choice:?}"
             );
             // Each codec needs its own bit.
             assert!(
-                !native_vulkan_gate(choice, CODEC_HEVC, true, H264_OP),
+                !native_vulkan_gate(choice, Codec::H265, true, H264_OP),
                 "{choice:?}"
             );
             assert!(
-                !native_vulkan_gate(choice, CODEC_H264, true, H265_OP),
+                !native_vulkan_gate(choice, Codec::H264, true, H265_OP),
                 "{choice:?}"
             );
             // AV1 is in the auto family. The pin is not a licence to skip the device leg.
             assert!(
-                native_vulkan_gate(choice, CODEC_AV1, true, AV1_OP),
+                native_vulkan_gate(choice, Codec::Av1, true, AV1_OP),
                 "{choice:?}"
             );
             assert!(
-                native_vulkan_gate(choice, CODEC_AV1, true, H264_OP | H265_OP | AV1_OP),
+                native_vulkan_gate(choice, Codec::Av1, true, H264_OP | H265_OP | AV1_OP),
                 "{choice:?}"
             );
             // An AV1 session on a family without the AV1 op would create a session the family cannot run.
             assert!(
-                !native_vulkan_gate(choice, CODEC_AV1, true, H264_OP | H265_OP),
+                !native_vulkan_gate(choice, Codec::Av1, true, H264_OP | H265_OP),
                 "{choice:?}"
             );
             assert!(
-                !native_vulkan_gate(choice, CODEC_AV1, false, AV1_OP),
+                !native_vulkan_gate(choice, Codec::Av1, false, AV1_OP),
                 "{choice:?}"
             );
             // No Vulkan-Video-capable presenter device.
             assert!(
-                !native_vulkan_gate(choice, CODEC_H264, false, H264_OP),
+                !native_vulkan_gate(choice, Codec::H264, false, H264_OP),
                 "{choice:?}"
             );
             assert!(
-                !native_vulkan_gate(choice, CODEC_HEVC, false, H265_OP),
+                !native_vulkan_gate(choice, Codec::H265, false, H265_OP),
                 "{choice:?}"
             );
             // Caps bit is the codec gate, not `video_decode`.
             assert!(
-                !native_vulkan_gate(choice, CODEC_H264, true, 0),
+                !native_vulkan_gate(choice, Codec::H264, true, 0),
                 "{choice:?}"
             );
             assert!(
-                !native_vulkan_gate(choice, CODEC_HEVC, true, 0),
+                !native_vulkan_gate(choice, Codec::H265, true, 0),
                 "{choice:?}"
             );
             assert!(
-                !native_vulkan_gate(choice, CODEC_H264, true, AV1_OP),
+                !native_vulkan_gate(choice, Codec::H264, true, AV1_OP),
                 "{choice:?}"
             );
             assert!(
-                !native_vulkan_gate(choice, CODEC_HEVC, true, AV1_OP),
+                !native_vulkan_gate(choice, Codec::H265, true, AV1_OP),
                 "{choice:?}"
             );
         }
         // Never for an explicit other-backend pin. Legacy spellings never reach this gate.
         for choice in ["native-vaapi", "native-d3d11va", "software"] {
             assert!(
-                !native_vulkan_gate(choice, CODEC_H264, true, H264_OP),
+                !native_vulkan_gate(choice, Codec::H264, true, H264_OP),
                 "{choice:?}"
             );
             assert!(
-                !native_vulkan_gate(choice, CODEC_HEVC, true, H265_OP),
+                !native_vulkan_gate(choice, Codec::H265, true, H265_OP),
                 "{choice:?}"
             );
             assert!(
-                !native_vulkan_gate(choice, CODEC_AV1, true, AV1_OP),
+                !native_vulkan_gate(choice, Codec::Av1, true, AV1_OP),
                 "{choice:?}"
             );
         }
         // Construction sites `expect()` this map: a codec admitted with no decoder would panic.
         assert_eq!(
-            native_codec(CODEC_H264).map(|(c, _)| c),
-            Some(NativeCodec::H264)
+            native_codec(Codec::H264).map(|(c, _)| c),
+            Some(BitstreamCodec::H264)
         );
         assert_eq!(
-            native_codec(CODEC_HEVC).map(|(c, _)| c),
-            Some(NativeCodec::H265)
+            native_codec(Codec::H265).map(|(c, _)| c),
+            Some(BitstreamCodec::H265)
         );
         // AV1 has a decoder here. Whether `auto` may pick it is the gate, not this map.
         assert_eq!(
-            native_codec(CODEC_AV1),
-            Some((NativeCodec::Av1, VIDEO_CODEC_OP_DECODE_AV1))
+            native_codec(Codec::Av1),
+            Some((BitstreamCodec::Av1, VIDEO_CODEC_OP_DECODE_AV1))
         );
-        assert!(native_codec(CODEC_PYROWAVE).is_none());
-        assert!(native_codec(0).is_none());
+        assert!(native_codec(Codec::PyroWave).is_none());
     }
 
     /// Which rung/codec pairs meet the automatic-priority confidence bar.
@@ -1272,20 +1284,28 @@ pub(crate) mod tests {
         for (rung, codec, what) in [
             (
                 NativeRung::Vulkan,
-                CODEC_H264,
+                Codec::H264,
                 "native Vulkan H.264 (M2 WP-D)",
             ),
-            (NativeRung::Vulkan, CODEC_HEVC, "native Vulkan H.265 (M3)"),
+            (NativeRung::Vulkan, Codec::H265, "native Vulkan H.265 (M3)"),
             (
                 NativeRung::Vulkan,
-                CODEC_AV1,
+                Codec::Av1,
                 "native Vulkan AV1 (M7, RTX 5070 Ti)",
             ),
-            (NativeRung::D3d11va, CODEC_H264, "native D3D11VA H.264 (M5)"),
-            (NativeRung::D3d11va, CODEC_HEVC, "native D3D11VA H.265 (M5)"),
             (
                 NativeRung::D3d11va,
-                CODEC_AV1,
+                Codec::H264,
+                "native D3D11VA H.264 (M5)",
+            ),
+            (
+                NativeRung::D3d11va,
+                Codec::H265,
+                "native D3D11VA H.265 (M5)",
+            ),
+            (
+                NativeRung::D3d11va,
+                Codec::Av1,
                 "native D3D11VA AV1 (M7, RTX 3500 Ada + Intel Arc, 2026-08-07)",
             ),
         ] {
@@ -1297,42 +1317,41 @@ pub(crate) mod tests {
         for (rung, codec, why) in [
             (
                 NativeRung::Vaapi,
-                CODEC_H264,
+                Codec::H264,
                 "single-vendor parity without a soak stays below the priority bar",
             ),
             (
                 NativeRung::Vaapi,
-                CODEC_HEVC,
+                Codec::H265,
                 "single-vendor parity without a soak stays below the priority bar",
             ),
             (
                 NativeRung::Vaapi,
-                CODEC_AV1,
+                Codec::Av1,
                 "single-vendor parity without a soak stays below the priority bar",
             ),
             (
                 NativeRung::Software,
-                CODEC_H264,
+                Codec::H264,
                 "openh264 never ran on glass",
             ),
             (
                 NativeRung::Software,
-                CODEC_AV1,
+                Codec::Av1,
                 "rav1d has decoded on glass but has no parity check and no soak",
             ),
         ] {
             assert!(!native_evidence(rung, codec).verified, "{why}");
         }
-        let vaapi_hevc = native_evidence(NativeRung::Vaapi, CODEC_HEVC);
+        let vaapi_hevc = native_evidence(NativeRung::Vaapi, Codec::H265);
         assert!(!vaapi_hevc.verified);
         assert!(
             vaapi_hevc.note.contains("bit-identical"),
             "below-priority evidence is not the same as never having run"
         );
-        // An unknown codec leg is unverified, never a neighbour's evidence.
-        assert!(!native_evidence(NativeRung::Vulkan, CODEC_PYROWAVE).verified);
-        assert!(!native_evidence(NativeRung::Software, CODEC_HEVC).verified);
-        assert!(!native_evidence(NativeRung::D3d11va, 0).verified);
+        // A codec leg with no recorded run is unverified, never a neighbour's evidence.
+        assert!(!native_evidence(NativeRung::Vulkan, Codec::PyroWave).verified);
+        assert!(!native_evidence(NativeRung::Software, Codec::H265).verified);
         // Every answer explains itself in the session log.
         for rung in [
             NativeRung::Vulkan,
@@ -1340,10 +1359,10 @@ pub(crate) mod tests {
             NativeRung::Vaapi,
             NativeRung::Software,
         ] {
-            for codec in [CODEC_H264, CODEC_HEVC, CODEC_AV1, 0] {
+            for &codec in Codec::ALL {
                 assert!(
                     !native_evidence(rung, codec).note.is_empty(),
-                    "{} / {codec} must carry a note",
+                    "{} / {codec:?} must carry a note",
                     rung.name()
                 );
             }
@@ -1355,21 +1374,21 @@ pub(crate) mod tests {
     #[test]
     fn every_rung_runs_and_the_unproven_ones_are_named() {
         let unproven = [
-            (NativeRung::Vaapi, CODEC_H264),
-            (NativeRung::Vaapi, CODEC_HEVC),
-            (NativeRung::Vaapi, CODEC_AV1),
+            (NativeRung::Vaapi, Codec::H264),
+            (NativeRung::Vaapi, Codec::H265),
+            (NativeRung::Vaapi, Codec::Av1),
         ];
         for (rung, codec) in unproven {
             let e = native_evidence(rung, codec);
             assert!(
                 !e.verified,
-                "{} / {codec:#x} reached the automatic-priority bar without a deliberate \
+                "{} / {codec:?} reached the automatic-priority bar without a deliberate \
                  evidence-table promotion",
                 rung.name()
             );
             assert!(
                 e.note.contains("never soaked"),
-                "{} / {codec:#x}: the warning note must name the missing priority \
+                "{} / {codec:?}: the warning note must name the missing priority \
                  coverage, got {:?}",
                 rung.name(),
                 e.note
@@ -1377,12 +1396,12 @@ pub(crate) mod tests {
         }
         // Proven pairs stay proven. Deleting the filter must not relabel them.
         for (rung, codec) in [
-            (NativeRung::Vulkan, CODEC_H264),
-            (NativeRung::Vulkan, CODEC_HEVC),
-            (NativeRung::Vulkan, CODEC_AV1),
-            (NativeRung::D3d11va, CODEC_H264),
-            (NativeRung::D3d11va, CODEC_HEVC),
-            (NativeRung::D3d11va, CODEC_AV1),
+            (NativeRung::Vulkan, Codec::H264),
+            (NativeRung::Vulkan, Codec::H265),
+            (NativeRung::Vulkan, Codec::Av1),
+            (NativeRung::D3d11va, Codec::H264),
+            (NativeRung::D3d11va, Codec::H265),
+            (NativeRung::D3d11va, Codec::Av1),
         ] {
             assert!(native_evidence(rung, codec).verified, "{}", rung.name());
         }
@@ -1393,16 +1412,16 @@ pub(crate) mod tests {
     #[test]
     fn an_unproven_rung_yields_to_a_proven_one_and_to_nothing_else() {
         // Linux Intel/unknown: VAAPI first, proven Vulkan under it — `auto` takes none of them.
-        for codec in [CODEC_H264, CODEC_HEVC, CODEC_AV1] {
+        for codec in [Codec::H264, Codec::H265, Codec::Av1] {
             assert!(
                 !native_rung_admitted(NativeRung::Vaapi, codec, Some(NativeRung::Vulkan)),
-                "codec {codec:#x}: a never-run VAAPI rung must not go first when the \
+                "codec {codec:?}: a never-run VAAPI rung must not go first when the \
                  device can run the proven Vulkan rung for it"
             );
             // Admitted when nothing proven is below it (after Vulkan, or when Vulkan cannot run this codec).
             assert!(
                 native_rung_admitted(NativeRung::Vaapi, codec, None),
-                "codec {codec:#x}: with only the CPU below, the unproven rung runs"
+                "codec {codec:?}: with only the CPU below, the unproven rung runs"
             );
             // Yields to proven code, not to the unverified CPU rung.
             assert!(native_rung_admitted(
@@ -1413,12 +1432,12 @@ pub(crate) mod tests {
         }
         // A proven rung is admitted whatever is below it.
         for (rung, codec) in [
-            (NativeRung::Vulkan, CODEC_H264),
-            (NativeRung::Vulkan, CODEC_HEVC),
-            (NativeRung::Vulkan, CODEC_AV1),
-            (NativeRung::D3d11va, CODEC_H264),
-            (NativeRung::D3d11va, CODEC_HEVC),
-            (NativeRung::D3d11va, CODEC_AV1),
+            (NativeRung::Vulkan, Codec::H264),
+            (NativeRung::Vulkan, Codec::H265),
+            (NativeRung::Vulkan, Codec::Av1),
+            (NativeRung::D3d11va, Codec::H264),
+            (NativeRung::D3d11va, Codec::H265),
+            (NativeRung::D3d11va, Codec::Av1),
         ] {
             for below in [
                 None,
@@ -1428,13 +1447,13 @@ pub(crate) mod tests {
             ] {
                 assert!(
                     native_rung_admitted(rung, codec, below),
-                    "{} / {codec:#x} is proven and must run",
+                    "{} / {codec:?} is proven and must run",
                     rung.name()
                 );
             }
         }
         // CPU is last everywhere, so it always runs. A codec it cannot decode is [`last_rung_verdict`].
-        for codec in [CODEC_H264, CODEC_HEVC, CODEC_AV1] {
+        for codec in [Codec::H264, Codec::H265, Codec::Av1] {
             assert!(native_rung_admitted(NativeRung::Software, codec, None));
         }
     }
@@ -1446,26 +1465,26 @@ pub(crate) mod tests {
         const H264_OP: u32 = VIDEO_CODEC_OP_DECODE_H264;
         const AV1_OP: u32 = VIDEO_CODEC_OP_DECODE_AV1;
         // Mesa/Intel: a decode family that advertises this codec.
-        assert!(native_vulkan_usable(CODEC_H264, true, H264_OP));
+        assert!(native_vulkan_usable(Codec::H264, true, H264_OP));
         // No Vulkan Video, or a family that runs some other codec: neither is a rung to fall onto.
-        assert!(!native_vulkan_usable(CODEC_H264, false, H264_OP));
-        assert!(!native_vulkan_usable(CODEC_H264, true, AV1_OP));
-        assert!(!native_vulkan_usable(CODEC_H264, true, 0));
+        assert!(!native_vulkan_usable(Codec::H264, false, H264_OP));
+        assert!(!native_vulkan_usable(Codec::H264, true, AV1_OP));
+        assert!(!native_vulkan_usable(Codec::H264, true, 0));
         // A codec no native rung speaks is not a Vulkan rung.
-        assert!(!native_vulkan_usable(CODEC_PYROWAVE, true, u32::MAX));
+        assert!(!native_vulkan_usable(Codec::PyroWave, true, u32::MAX));
         // Linux Intel, both ways: H.264 on an H.264-capable device takes Vulkan;
         // AV1 on that device has no proven rung below VAAPI, so VAAPI runs.
         let below =
-            |wire, caps| native_vulkan_usable(wire, true, caps).then_some(NativeRung::Vulkan);
+            |codec, caps| native_vulkan_usable(codec, true, caps).then_some(NativeRung::Vulkan);
         assert!(!native_rung_admitted(
             NativeRung::Vaapi,
-            CODEC_H264,
-            below(CODEC_H264, H264_OP)
+            Codec::H264,
+            below(Codec::H264, H264_OP)
         ));
         assert!(native_rung_admitted(
             NativeRung::Vaapi,
-            CODEC_AV1,
-            below(CODEC_AV1, H264_OP)
+            Codec::Av1,
+            below(Codec::Av1, H264_OP)
         ));
     }
 

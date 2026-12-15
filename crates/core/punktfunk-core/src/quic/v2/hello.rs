@@ -160,7 +160,7 @@ impl V2Message for ClientHello {
             .bytes(9, &features)
             .u8(10, h.audio_channels)
             .u8(11, h.video_codecs)
-            .u8(12, h.preferred_codec)
+            .u8(12, h.preferred_codec.bits())
             .when(h.display_hdr.is_some(), |f| {
                 let mut b = Vec::with_capacity(super::super::HDR_META_BODY_LEN);
                 write_hdr_meta_body(&h.display_hdr.unwrap_or_default(), &mut b);
@@ -244,7 +244,7 @@ impl V2Message for ClientHello {
             video_caps: 0,
             audio_channels: 2,
             video_codecs: 0,
-            preferred_codec: 0,
+            preferred_codec: CodecPreference::None,
             display_hdr: None,
             client_caps: 0,
             max_shard_payload: 0,
@@ -288,7 +288,7 @@ impl V2Message for ClientHello {
                 }
                 10 => h.audio_channels = u8_of(v)?,
                 11 => h.video_codecs = u8_of(v)?,
-                12 => h.preferred_codec = u8_of(v)?,
+                12 => h.preferred_codec = CodecPreference::from_byte(u8_of(v)?),
                 13 => {
                     h.display_hdr =
                         (v.len() == super::super::HDR_META_BODY_LEN).then(|| read_hdr_meta_body(v))
@@ -629,7 +629,7 @@ impl ServerHello {
         let w = &self.welcome;
         w.mode.in_reach()
             && crate::config::picture_in_reach(self.picture)
-            && w.codec & advertised(video_codecs) != 0
+            && w.codec.bit() & advertised(video_codecs) != 0
     }
 }
 
@@ -663,7 +663,7 @@ impl V2Message for ServerHello {
             .bytes(15, &[c.primaries, c.transfer, c.matrix, c.full_range])
             .u8(16, w.chroma_format)
             .u8(17, w.audio_channels)
-            .u8(18, w.codec)
+            .u8(18, w.codec.bit())
             .u16(19, w.mgmt_port)
             .u32(20, w.grants)
             .u32(21, w.expires_in_secs)
@@ -703,7 +703,7 @@ impl V2Message for ServerHello {
             color: ColorInfo::SDR_BT709,
             chroma_format: CHROMA_IDC_420,
             audio_channels: 2,
-            codec: CODEC_HEVC,
+            codec: Codec::H265,
             host_caps: 0,
             mgmt_port: 0,
             grants: GRANT_ALL,
@@ -762,7 +762,7 @@ impl V2Message for ServerHello {
                 }
                 16 => w.chroma_format = u8_of(v)?,
                 17 => w.audio_channels = u8_of(v)?,
-                18 => w.codec = u8_of(v)?,
+                18 => w.codec = Codec::from_peer_bit(u8_of(v)?),
                 19 => w.mgmt_port = u16_of(v)?,
                 20 => w.grants = u32_of(v)?,
                 21 => w.expires_in_secs = u32_of(v)?,
@@ -786,9 +786,6 @@ impl V2Message for ServerHello {
             w.chroma_format = CHROMA_IDC_420;
         }
         w.audio_channels = crate::audio::normalize_channels(w.audio_channels);
-        if !matches!(w.codec, CODEC_H264 | CODEC_AV1 | CODEC_PYROWAVE) {
-            w.codec = CODEC_HEVC;
-        }
         if !crate::audio::pcm::rate_is_supported(w.audio_rate_hz) {
             w.audio_rate_hz = crate::audio::SAMPLE_RATE_HZ;
         }
@@ -880,7 +877,7 @@ mod tests {
                 video_caps: b.2,
                 audio_channels: b.3,
                 video_codecs: b.4,
-                preferred_codec: b.5,
+                preferred_codec: CodecPreference::from_byte(b.5),
                 display_hdr: c.0.map(|p| HdrMeta {
                     display_primaries: [[p[0], p[1]], [p[2], p[3]], [p[0], p[3]]],
                     white_point: [p[1], p[2]],
@@ -967,7 +964,7 @@ mod tests {
                     },
                     chroma_format: c.0,
                     audio_channels: c.1,
-                    codec: c.2,
+                    codec: Codec::from_peer_bit(c.2),
                     host_caps: c.3,
                     mgmt_port: c.4,
                     grants: c.5,
@@ -1014,7 +1011,7 @@ mod tests {
     fn a_welcome_outside_the_offer_is_refused() {
         let mut sh = ServerHello::from_body(&Fields::new().bytes(1, &[7; 16]).into_body()).unwrap();
         sh.welcome.mode = Mode::exact(8192, 8192, 240_000);
-        sh.welcome.codec = CODEC_PYROWAVE;
+        sh.welcome.codec = Codec::PyroWave;
         let offer = CODEC_HEVC | CODEC_PYROWAVE;
         let taken = |change: fn(&mut ServerHello), offer: u8| {
             let mut s = sh.clone();
@@ -1035,7 +1032,7 @@ mod tests {
         );
         assert!(!taken(|s| s.picture = Some((16_385, 1080)), offer));
         assert!(
-            taken(|s| s.welcome.codec = CODEC_HEVC, 0),
+            taken(|s| s.welcome.codec = Codec::H265, 0),
             "no codec byte decodes HEVC"
         );
     }
@@ -1478,7 +1475,7 @@ mod tests {
                 video_caps: VIDEO_CAP_CHACHA20,
                 audio_channels: 2,
                 video_codecs: CODEC_HEVC,
-                preferred_codec: 0,
+                preferred_codec: CodecPreference::None,
                 display_hdr: None,
                 client_caps: 0x40,
                 max_shard_payload: 1408,

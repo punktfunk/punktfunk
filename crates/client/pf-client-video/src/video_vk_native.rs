@@ -24,6 +24,7 @@ use crate::video::{
 };
 use crate::video_types::trim_deliverable;
 use anyhow::{anyhow, bail, Result};
+use pf_bitstream::BitstreamCodec;
 use pf_vkdecode::ash::vk;
 use pf_vkdecode::ash::vk::Handle as _;
 use pf_vkdecode::{
@@ -121,18 +122,6 @@ impl pf_vkdecode::QueueLock for NativeQueueLock {
             l.unlock();
         }
     }
-}
-
-/// Codecs pf-vkdecode can decode, named ash-free so `video.rs` can pick from the wire
-/// codec without this module knowing wire bits.
-///
-/// Membership here is not admission: `video_caps::native_vulkan_gate` decides whether `auto`
-/// may pick a codec. Changing that list does not belong here.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum NativeCodec {
-    H264,
-    H265,
-    Av1,
 }
 
 /// Decoder chosen once from the negotiated codec. Ledger, tokens, status, and teardown
@@ -627,7 +616,7 @@ impl NativeVulkanDecoder {
     /// is the backstop on the hardware-verified path.
     pub(crate) fn new(
         vk: &VulkanDecodeDevice,
-        codec: NativeCodec,
+        codec: BitstreamCodec,
         stream: crate::video::StreamFormat,
     ) -> Result<NativeVulkanDecoder> {
         if !vk.video_decode {
@@ -652,7 +641,7 @@ impl NativeVulkanDecoder {
         // The native Wayland lane copies pictures out; only a presenter that can export asks.
         let copy_out = crate::video::native_scanout_wanted() && vk.dmabuf_import;
         let dec = match codec {
-            NativeCodec::H264 => {
+            BitstreamCodec::H264 => {
                 // SAFETY: the handle contract stated directly above.
                 let mut d = unsafe { VkH264Decoder::new(&handles, lock) }
                     .map_err(|e| anyhow!("VkH264Decoder init: {e}"))?;
@@ -664,7 +653,7 @@ impl NativeVulkanDecoder {
                 }
                 Codec::H264(d)
             }
-            NativeCodec::H265 => {
+            BitstreamCodec::H265 => {
                 // Shape with no pf-vkdecode picture format (4:2:2, 12-bit) needs no driver.
                 let wanted = picture_format("HEVC", stream)?;
                 // SAFETY: the handle contract stated directly above.
@@ -696,7 +685,7 @@ impl NativeVulkanDecoder {
                     })?;
                 Codec::H265(d)
             }
-            NativeCodec::Av1 => {
+            BitstreamCodec::Av1 => {
                 // AV1 profile is (seq_profile, sampling, depth, film grain). Advertising
                 // the AV1 decode op does not offer every profile. Refuse here so the
                 // ladder walks; discovered at first AU the only exit is an error streak.

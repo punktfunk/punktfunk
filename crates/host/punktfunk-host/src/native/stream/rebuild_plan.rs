@@ -208,7 +208,7 @@ pub(super) fn plan(ask: &RebuildAsk, f: &RebuildFacts) -> Option<RebuildPlan> {
             let running = f.bitrate_auto.then_some(f.rate_kbps);
             pyrowave_mode_kbps(running, &intent.picture(), &f.plan, f.pyrowave_max_kbps)
         }
-        _ => f.rate_kbps,
+        Codec::H264 | Codec::H265 | Codec::Av1 => f.rate_kbps,
     };
     let idd_push = f.plan.capture == CaptureBackend::IddPush;
     let rebuilt = Epilogue {

@@ -1,7 +1,7 @@
 # The `Encoder` contract and what the Linux and Windows backends share: the encoder knobs, the
 # slot-RFI and loss-recovery policy, the direct-NVENC session and the PyroWave wire framing.
-# Speaks pf-frame and pf-driver-proto only, so pf-encode (Linux) and pf-encode-win (Windows,
-# inside the IddCx driver) both build on it without QUIC or GPU inventory.
+# Speaks pf-frame, pf-driver-proto and pf-video-codec only, so pf-encode (Linux) and pf-encode-win
+# (Windows, inside the IddCx driver) both build on it without QUIC or GPU inventory.
 [package]
 name = "pf-encode-core"
 version.workspace = true
@@ -13,6 +13,8 @@ publish = false
 
 [dependencies]
 pf-frame = { path = "../pf-frame" }
+# The `Codec` type, re-exported. A leaf with no dependency, so the driver's workspace can take it.
+pf-video-codec = { path = "../../core/pf-video-codec" }
 # The `EncodeKnobs` block the host sends in SET_ENCODE; this crate reads its knobs from it.
 pf-driver-proto = { path = "../pf-driver-proto" }
 anyhow = "1"

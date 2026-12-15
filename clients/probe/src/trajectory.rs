@@ -12,6 +12,7 @@ use anyhow::{Context, Result};
 use punktfunk_core::abr::metrics;
 use punktfunk_core::abr::WindowRecord;
 use punktfunk_core::client::{ConnectParams, NativeClient};
+use punktfunk_core::quic::{Codec, CodecPreference};
 use punktfunk_core::Mode;
 use std::io::Write;
 
@@ -266,7 +267,7 @@ pub fn run(
     decoder_hold: bool,
     tap_test: bool,
     bitrate_kbps: u32,
-    preferred_codec: u8,
+    preferred_codec: CodecPreference,
 ) -> Result<()> {
     let (host, port) = connect
         .rsplit_once(':')
@@ -277,7 +278,7 @@ pub fn run(
         video_codecs: punktfunk_core::quic::CODEC_H264
             | punktfunk_core::quic::CODEC_HEVC
             | punktfunk_core::quic::CODEC_AV1
-            | if preferred_codec == punktfunk_core::quic::CODEC_PYROWAVE {
+            | if preferred_codec == CodecPreference::Known(Codec::PyroWave) {
                 punktfunk_core::quic::CODEC_PYROWAVE
             } else {
                 0
@@ -291,8 +292,8 @@ pub fn run(
     .map_err(|e| anyhow::anyhow!("connect to the host: {e:?}"))?;
     tracing::info!(
         start_kbps = client.current_bitrate_kbps(),
-        pinned = rate_pinned(bitrate_kbps, client.codec),
-        codec = client.codec,
+        pinned = rate_pinned(bitrate_kbps, client.codec.bit()),
+        codec = client.codec.bit(),
         mode = ?client.mode(),
         "trajectory session open"
     );

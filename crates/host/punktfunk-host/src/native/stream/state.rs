@@ -368,7 +368,7 @@ pub(in crate::native) fn video_format(
     chroma: crate::encode::ChromaFormat,
 ) -> punktfunk_core::quic::VideoFormat {
     punktfunk_core::quic::VideoFormat {
-        codec: crate::encode::codec_to_wire(codec),
+        codec,
         bit_depth,
         color,
         chroma_format: crate::encode::chroma_idc(chroma),
@@ -1301,7 +1301,7 @@ fn start_send(
     let stats = SendStats {
         rec: facts.stats.clone(),
         mode: shared.live_mode.clone(),
-        codec: codec.label(),
+        codec: codec.as_str(),
         client: client_label.to_owned(),
         plane: facts.conn.plane(),
         bitrate_kbps: shared.live_bitrate.clone(),

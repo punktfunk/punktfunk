@@ -19,6 +19,7 @@ use crate::video_color::ColorDesc;
 use anyhow::{anyhow, bail, Context as _, Result};
 use pf_bitstream::h264::{H264Planner, PlanError};
 use pf_vkdecode::RecoveryWatch;
+use punktfunk_core::quic::Codec;
 
 /// Own enum, not `ffmpeg::codec::Id` — this rung must not speak FFmpeg.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,11 +29,11 @@ pub(crate) enum SwCodec {
 }
 
 impl SwCodec {
-    pub(crate) fn for_wire(codec: u8) -> Option<SwCodec> {
+    pub(crate) fn for_codec(codec: Codec) -> Option<SwCodec> {
         match codec {
-            punktfunk_core::quic::CODEC_H264 => Some(SwCodec::H264),
-            punktfunk_core::quic::CODEC_AV1 => Some(SwCodec::Av1),
-            _ => None,
+            Codec::H264 => Some(SwCodec::H264),
+            Codec::Av1 => Some(SwCodec::Av1),
+            Codec::H265 | Codec::PyroWave => None,
         }
     }
 }
@@ -45,8 +46,8 @@ impl SwCodec {
 /// unchanged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NoSoftwareRung {
-    /// The `quic::CODEC_*` bit with no CPU decoder.
-    pub codec: u8,
+    /// The codec with no CPU decoder.
+    pub codec: Codec,
     /// `None`: the codec has no CPU decoder (HEVC). `Some`: 8-bit 4:2:0 only,
     /// and this stream is not (10-bit, 4:4:4). One type because Welcome pins
     /// the codec, so a bad shape has the same escape as a missing codec:
@@ -68,7 +69,7 @@ impl NoSoftwareRung {
 
 impl std::fmt::Display for NoSoftwareRung {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let codec = crate::video::wire_codec_name(self.codec);
+        let codec = self.codec.label();
         match self.shape {
             None => write!(
                 f,
@@ -102,8 +103,8 @@ enum Inner {
 impl SoftwareDecoder {
     /// `Err` with [`NoSoftwareRung`] means this build has no rung for `codec`,
     /// not that the rung failed to start.
-    pub(crate) fn new(codec: u8) -> Result<SoftwareDecoder> {
-        let Some(sw) = SwCodec::for_wire(codec) else {
+    pub(crate) fn new(codec: Codec) -> Result<SoftwareDecoder> {
+        let Some(sw) = SwCodec::for_codec(codec) else {
             return Err(NoSoftwareRung { codec, shape: None }.into());
         };
         let inner = match sw {
@@ -111,7 +112,7 @@ impl SoftwareDecoder {
             SwCodec::Av1 => Inner::Av1(Av1Software::new()?),
         };
         tracing::info!(
-            codec = crate::video::wire_codec_name(codec),
+            codec = codec.label(),
             decoder = match sw {
                 SwCodec::H264 => "openh264",
                 SwCodec::Av1 => "rav1d",
@@ -221,7 +222,7 @@ impl H264Software {
                     plan.picture.bit_depth_luma_minus8,
                 ) {
                     return Err(NoSoftwareRung {
-                        codec: punktfunk_core::quic::CODEC_H264,
+                        codec: Codec::H264,
                         shape: Some(shape),
                     }
                     .into());
@@ -407,7 +408,7 @@ impl Av1Software {
         // Main 10, so a mid-session demotion lands here on that stream.
         if let Some(shape) = self.unsupported_sequence(au) {
             return Err(NoSoftwareRung {
-                codec: punktfunk_core::quic::CODEC_AV1,
+                codec: Codec::Av1,
                 shape: Some(shape),
             }
             .into());
@@ -431,7 +432,7 @@ impl Av1Software {
                 // `Err` would look survivable and freeze the session on every following AU.
                 if dav1d_errno(r) == Some(libc::ENOPROTOOPT) {
                     return Err(NoSoftwareRung {
-                        codec: punktfunk_core::quic::CODEC_AV1,
+                        codec: Codec::Av1,
                         shape: Some("10-bit or deeper"),
                     }
                     .into());
@@ -533,7 +534,7 @@ impl Av1Software {
         };
         if let Some(shape) = shape {
             return Err(NoSoftwareRung {
-                codec: punktfunk_core::quic::CODEC_AV1,
+                codec: Codec::Av1,
                 shape: Some(shape),
             }
             .into());
@@ -672,7 +673,7 @@ mod tests {
         })
     }
 
-    fn decode_one(codec: u8, au: &[u8]) -> CpuPlanarFrame {
+    fn decode_one(codec: Codec, au: &[u8]) -> CpuPlanarFrame {
         let mut dec = SoftwareDecoder::new(codec).expect("software decoder");
         dec.decode(au)
             .expect("decode")
@@ -723,7 +724,7 @@ mod tests {
             ),
         ];
         for (name, au, want_color) in fixtures {
-            let f = decode_one(punktfunk_core::quic::CODEC_H264, au);
+            let f = decode_one(Codec::H264, au);
             assert_eq!(f.color, want_color, "{name}: signalling");
             assert_eq!((f.width, f.height), (288, 64), "{name}: dims");
             assert!(f.keyframe, "{name}: the fixture is a single IDR");
@@ -746,11 +747,11 @@ mod tests {
     #[test]
     fn the_601_and_709_fixtures_really_do_carry_different_luma() {
         let f601 = decode_one(
-            punktfunk_core::quic::CODEC_H264,
+            Codec::H264,
             include_bytes!("../tests/bars-601-limited.h264"),
         );
         let f709 = decode_one(
-            punktfunk_core::quic::CODEC_H264,
+            Codec::H264,
             include_bytes!("../tests/bars-709-limited.h264"),
         );
         // Pure red: Y ≈ 76 under 601, ≈ 54 under 709 (then 16..235). Same
@@ -775,17 +776,17 @@ mod tests {
     /// HEVC has no CPU rung. Must be [`NoSoftwareRung`], not a string and not `Ok(None)`.
     #[test]
     fn hevc_is_refused_with_the_typed_no_rung_error() {
-        let err = SoftwareDecoder::new(punktfunk_core::quic::CODEC_HEVC)
+        let err = SoftwareDecoder::new(Codec::H265)
             .err()
             .expect("HEVC must not build a software decoder");
         let typed = err
             .downcast_ref::<NoSoftwareRung>()
             .expect("the refusal must survive as NoSoftwareRung through anyhow");
-        assert_eq!(typed.codec, punktfunk_core::quic::CODEC_HEVC);
+        assert_eq!(typed.codec, Codec::H265);
         assert_eq!(typed.shape, None, "the CODEC is missing, not a shape");
         assert!(err.to_string().contains("HEVC"), "{err}");
-        assert!(SoftwareDecoder::new(punktfunk_core::quic::CODEC_H264).is_ok());
-        assert!(SoftwareDecoder::new(punktfunk_core::quic::CODEC_AV1).is_ok());
+        assert!(SoftwareDecoder::new(Codec::H264).is_ok());
+        assert!(SoftwareDecoder::new(Codec::Av1).is_ok());
     }
 
     /// A shape this rung cannot decode is the same typed refusal as a missing
@@ -809,7 +810,7 @@ mod tests {
             Some("10-bit or deeper")
         );
         let e: anyhow::Error = NoSoftwareRung {
-            codec: punktfunk_core::quic::CODEC_AV1,
+            codec: Codec::Av1,
             shape: Some("10-bit or deeper"),
         }
         .into();
@@ -824,10 +825,7 @@ mod tests {
     /// the range half of the test above non-vacuous.
     #[test]
     fn the_full_range_fixture_is_decoded_wrong_by_the_wrong_range() {
-        let f = decode_one(
-            punktfunk_core::quic::CODEC_H264,
-            include_bytes!("../tests/bars-709-full.h264"),
-        );
+        let f = decode_one(Codec::H264, include_bytes!("../tests/bars-709-full.h264"));
         let wrong = ColorDesc {
             full_range: false,
             ..f.color
@@ -870,7 +868,7 @@ mod tests {
             0x32, 0x16, 0x10, 0x00, 0xba, 0x02, 0x0b, 0x2c, 0x51, 0x41, 0x00, 0x00, 0x08, 0x00,
             0x95, 0xd1, 0xe2, 0x7e, 0xac, 0x4f, 0x04, 0xad, 0xa4, 0x70,
         ];
-        let mut dec = SoftwareDecoder::new(punktfunk_core::quic::CODEC_AV1).expect("av1 decoder");
+        let mut dec = SoftwareDecoder::new(Codec::Av1).expect("av1 decoder");
         let err = dec
             .decode(&TU_10BIT)
             .err()
@@ -879,7 +877,7 @@ mod tests {
             "the refusal must survive as NoSoftwareRung through anyhow — a generic \
                      error here is the permanent freeze this test exists to prevent",
         );
-        assert_eq!(typed.codec, punktfunk_core::quic::CODEC_AV1);
+        assert_eq!(typed.codec, Codec::Av1);
         assert_eq!(typed.shape, Some("10-bit or deeper"));
         // `RungLoss::Shape`: the retry is not narrowed to codecs with a CPU rung.
         assert_eq!(typed.loss(), crate::video::RungLoss::Shape);
@@ -932,7 +930,7 @@ mod tests {
     /// rav1d FFI, I420 copy, and colour — none of which the H.264 leg hits.
     #[test]
     fn software_av1_decodes_and_reports_its_sequence_colour() {
-        let mut dec = SoftwareDecoder::new(punktfunk_core::quic::CODEC_AV1).expect("av1 decoder");
+        let mut dec = SoftwareDecoder::new(Codec::Av1).expect("av1 decoder");
         let mut first = None;
         let (mut units, mut frames) = (0u32, 0u32);
         // Whole vector: send loop + `Dav1dData` drop once per TU, so a leak or

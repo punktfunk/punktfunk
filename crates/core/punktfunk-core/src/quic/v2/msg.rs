@@ -95,6 +95,16 @@ impl FieldValue for Vec<u8> {
     }
 }
 
+/// A codec's bit. A byte no codec has reads as HEVC ([`Codec::from_peer_bit`]).
+impl FieldValue for Codec {
+    fn put(&self, f: Fields, tag: u64) -> Fields {
+        f.u8(tag, self.bit())
+    }
+    fn get(v: &[u8]) -> Result<Self> {
+        u8_of(v).map(Codec::from_peer_bit)
+    }
+}
+
 impl FieldValue for [u8; 32] {
     fn put(&self, f: Fields, tag: u64) -> Fields {
         f.bytes(tag, self)
@@ -719,8 +729,8 @@ pub struct StreamConfig {
     pub stream: u8,
     pub epoch: u8,
     pub mode: Mode,
-    /// One `CODEC_*` bit.
-    pub codec: u8,
+    /// A byte no codec has reads as [`Codec::H265`] ([`Codec::from_peer_bit`]).
+    pub codec: Codec,
     pub bit_depth: u8,
     /// CICP `[primaries, transfer, matrix, full_range]`.
     pub color: [u8; 4],
@@ -1379,7 +1389,7 @@ mod tests {
             stream: 0,
             epoch: 4,
             mode,
-            codec: CODEC_AV1,
+            codec: Codec::Av1,
             bit_depth: 10,
             color: [9, 16, 9, 0],
             chroma_format: CHROMA_IDC_420,
@@ -1626,6 +1636,19 @@ mod tests {
         };
         // Tag 4, four bytes of millihertz.
         assert_eq!(ask(exact).len(), ask(whole).len() + 6);
+    }
+
+    /// An epoch's codec byte that no codec has, two bits and none included, decodes as HEVC.
+    #[test]
+    fn an_unknown_epoch_codec_reads_as_hevc() {
+        let mode = Mode::exact(1920, 1080, 60_000);
+        for byte in [0x00, CODEC_H264 | CODEC_HEVC, 0x10, 0xFF] {
+            let body = mode.put(Fields::new(), 2).u8(3, byte).into_body();
+            let read = StreamConfig::from_body(&body).unwrap();
+            assert_eq!(read.codec, Codec::H265, "{byte:#04x}");
+        }
+        let body = mode.put(Fields::new(), 2).u8(3, CODEC_AV1).into_body();
+        assert_eq!(StreamConfig::from_body(&body).unwrap().codec, Codec::Av1);
     }
 
     /// A peer that predates the tag reads the whole rate; a rate that is not the mode's

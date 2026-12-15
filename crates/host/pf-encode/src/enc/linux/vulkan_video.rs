@@ -2522,7 +2522,9 @@ impl VulkanVideoEncoder {
         if let Some(m) = self.hdr_meta.filter(|_| f.keyframe && self.spec.is_hdr) {
             match self.spec.codec {
                 Codec::Av1 => data.extend_from_slice(&pf_frame::hdr::av1_hdr_metadata_obus(&m)),
-                _ => data.extend_from_slice(&pf_frame::hdr::hevc_hdr_sei_nal(&m)),
+                Codec::H264 | Codec::H265 | Codec::PyroWave => {
+                    data.extend_from_slice(&pf_frame::hdr::hevc_hdr_sei_nal(&m))
+                }
             }
         }
         data.extend_from_slice(std::slice::from_raw_parts(p.add(off), len));

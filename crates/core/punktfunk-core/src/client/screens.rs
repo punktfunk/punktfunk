@@ -323,7 +323,7 @@ mod tests {
     use super::*;
     use crate::config::Mode;
     use crate::packet::{FLAG_PIC, FLAG_SOF};
-    use crate::quic::CODEC_HEVC;
+    use crate::quic::Codec;
 
     fn frame(stream: u8, epoch: u8, index: u32, key: bool) -> Frame {
         Frame {
@@ -350,7 +350,7 @@ mod tests {
                 refresh_hz: 60,
                 refresh_mhz: 0,
             },
-            codec: CODEC_HEVC,
+            codec: Codec::H265,
             ..Default::default()
         }
     }
@@ -387,7 +387,7 @@ mod tests {
         else {
             panic!("the keyframe went on");
         };
-        assert_eq!(first.new_format.map(|f| f.codec), Some(CODEC_HEVC));
+        assert_eq!(first.new_format.map(|f| f.codec), Some(Codec::H265));
         assert_eq!(popped(&s, 2), [1]);
     }
 

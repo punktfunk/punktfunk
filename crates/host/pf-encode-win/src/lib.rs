@@ -1,8 +1,8 @@
 //! Windows encoder backends behind one [`Encoder`] trait: direct-SDK NVENC,
 //! native AMF, native QSV (VPL), Media Foundation, and PyroWave.
 //!
-//! Speaks `pf-frame` only. Backend selection, GPU inventory, and the wire
-//! codec bits stay in `pf-encode`; the adapter a backend should open on
+//! Speaks `pf-frame` only. Backend selection and GPU inventory stay in
+//! `pf-encode`; the adapter a backend should open on
 //! arrives as a `LUID` / vendor-device pair. The contract and the pieces the
 //! Linux backends share live in `pf-encode-core`, re-exported whole so
 //! `pf_encode_win::*` paths keep compiling.

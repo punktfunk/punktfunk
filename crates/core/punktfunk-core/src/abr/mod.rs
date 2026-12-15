@@ -88,7 +88,7 @@ pub struct DriverConfig {
     /// sized in.
     pub refresh_hz: u32,
     /// Codec and sample shape, which a mode switch does not change.
-    pub codec: u8,
+    pub codec: crate::quic::Codec,
     pub bit_depth: u8,
     pub chroma_format: u8,
     /// Audio's wire reservation, spent whether video flows or not.
@@ -232,7 +232,7 @@ pub struct Driver {
     /// rate is a share of it.
     stream_cap_kbps: u32,
     /// A mode switch changes the geometry, not these.
-    codec: u8,
+    codec: crate::quic::Codec,
     bit_depth: u8,
     chroma_format: u8,
     /// The pin an explicit-rate PyroWave session negotiated, when it has one.
@@ -445,7 +445,7 @@ impl Driver {
     /// dropped: its encode time is per pixel, not per bit, so a rise is never the
     /// rate's and a notch that seems to follow only follows the content.
     pub fn on_encode_latency(&mut self, sum_us: u64, count: u32) {
-        if self.codec != crate::quic::CODEC_PYROWAVE {
+        if self.codec != crate::quic::Codec::PyroWave {
             self.window.on_encode_latency(sum_us, count);
         }
     }
@@ -929,7 +929,7 @@ pub fn stream_ceiling_kbps(
     width: u32,
     height: u32,
     refresh_hz: u32,
-    codec: u8,
+    codec: crate::quic::Codec,
     bit_depth: u8,
     chroma_format: u8,
 ) -> u32 {
@@ -939,11 +939,12 @@ pub fn stream_ceiling_kbps(
     if pixel_rate == 0 {
         return u32::MAX;
     }
-    // Milli-bits per pixel so the arithmetic stays integer. H.264 is the
-    // least efficient of the three and is allowed correspondingly more.
+    // Milli-bits per pixel so the arithmetic stays integer. H.264 is the least efficient
+    // codec and is allowed more.
+    use crate::quic::Codec;
     let milli_bpp: u64 = match codec {
-        crate::quic::CODEC_H264 => 1_000,
-        _ => 750,
+        Codec::H264 => 1_000,
+        Codec::H265 | Codec::Av1 | Codec::PyroWave => 750,
     };
     // 10-bit is 25 % more sample depth. 4:4:4 carries twice the samples of
     // 4:2:0; the bound allows it half again.
@@ -1004,7 +1005,7 @@ mod tests {
                 ceiling_cap_kbps: None,
                 stream_cap_kbps: 200_000,
                 refresh_hz: 60,
-                codec: crate::quic::CODEC_HEVC,
+                codec: crate::quic::Codec::H265,
                 bit_depth: 8,
                 chroma_format: crate::quic::CHROMA_IDC_420,
                 audio_reserved_kbps: 0,
@@ -1145,7 +1146,7 @@ mod tests {
             ceiling_cap_kbps: None,
             stream_cap_kbps: 200_000,
             refresh_hz: 60,
-            codec: crate::quic::CODEC_HEVC,
+            codec: crate::quic::Codec::H265,
             bit_depth: 8,
             chroma_format: crate::quic::CHROMA_IDC_420,
             audio_reserved_kbps: 0,
@@ -1196,20 +1197,20 @@ mod tests {
     /// no PyroWave is a Fixed HEVC rate and asks for nothing.
     #[test]
     fn a_pyrowave_player_who_lands_on_hevc_runs_the_controller() {
-        use crate::quic::{session_bitrate_kbps, CODEC_HEVC, CODEC_PYROWAVE};
+        use crate::quic::{session_bitrate_kbps, CodecPreference, CODEC_HEVC, CODEC_PYROWAVE};
         let asks = |preferred: u8, stored: u32| {
             let base = Instant::now();
             let facts = feed::Facts {
                 bitrate_kbps: session_bitrate_kbps(
                     stored,
-                    preferred,
+                    CodecPreference::from_byte(preferred),
                     CODEC_HEVC | CODEC_PYROWAVE,
                     CODEC_HEVC,
                 ),
                 resolved_bitrate_kbps: 20_000,
                 max_mbps: None,
                 probe_kbps: None,
-                codec: CODEC_HEVC,
+                codec: crate::quic::Codec::H265,
                 bit_depth: 8,
                 chroma_format: crate::quic::CHROMA_IDC_420,
                 refresh_hz: 60,
@@ -1242,7 +1243,7 @@ mod tests {
                 ceiling_cap_kbps: None,
                 stream_cap_kbps: 2_000_000,
                 refresh_hz: 60,
-                codec: crate::quic::CODEC_PYROWAVE,
+                codec: crate::quic::Codec::PyroWave,
                 bit_depth: 8,
                 chroma_format: crate::quic::CHROMA_IDC_420,
                 audio_reserved_kbps: 0,
@@ -1428,7 +1429,7 @@ mod tests {
                     ceiling_cap_kbps: None,
                     stream_cap_kbps: 200_000,
                     refresh_hz: 60,
-                    codec: crate::quic::CODEC_HEVC,
+                    codec: crate::quic::Codec::H265,
                     bit_depth: 8,
                     chroma_format: crate::quic::CHROMA_IDC_420,
                     audio_reserved_kbps: 0,
@@ -1464,7 +1465,7 @@ mod tests {
         DriverConfig {
             start_kbps: 0,
             stream_cap_kbps: 1_000_000,
-            codec: crate::quic::CODEC_PYROWAVE,
+            codec: crate::quic::Codec::PyroWave,
             probe: true,
             ramp: true,
             pin_kbps: Some(1_000_000),
@@ -1474,10 +1475,10 @@ mod tests {
 
     /// An explicit 80 Mbit/s HEVC 1080p60 session, against a host that serves the ramp.
     fn fixed_config() -> DriverConfig {
-        use crate::quic::{CHROMA_IDC_420, CODEC_HEVC};
+        use crate::quic::{Codec, CHROMA_IDC_420};
         DriverConfig {
             start_kbps: 0,
-            stream_cap_kbps: stream_ceiling_kbps(1920, 1080, 60, CODEC_HEVC, 8, CHROMA_IDC_420),
+            stream_cap_kbps: stream_ceiling_kbps(1920, 1080, 60, Codec::H265, 8, CHROMA_IDC_420),
             probe: true,
             ramp: true,
             fixed_kbps: Some(80_000),
@@ -1848,7 +1849,7 @@ mod tests {
                 ceiling_cap_kbps: None,
                 stream_cap_kbps: 200_000,
                 refresh_hz: 60,
-                codec: crate::quic::CODEC_HEVC,
+                codec: crate::quic::Codec::H265,
                 bit_depth: 8,
                 chroma_format: crate::quic::CHROMA_IDC_420,
                 audio_reserved_kbps: 0,
@@ -1941,10 +1942,10 @@ mod tests {
     /// Bound cuts an absurd probe ceiling and must not trim a session anyone runs.
     #[test]
     fn the_stream_bound_cuts_the_absurd_and_spares_the_ordinary() {
-        use crate::quic::{CHROMA_IDC_420, CHROMA_IDC_444, CODEC_H264, CODEC_HEVC};
+        use crate::quic::{Codec, CHROMA_IDC_420, CHROMA_IDC_444};
 
         // 1440p120 HEVC Main10 4:2:0: bound must sit under the ~460 Mbps decode knee.
-        let field = stream_ceiling_kbps(2560, 1440, 120, CODEC_HEVC, 10, CHROMA_IDC_420);
+        let field = stream_ceiling_kbps(2560, 1440, 120, Codec::H265, 10, CHROMA_IDC_420);
         assert!(
             field < 657_000,
             "the bound must actually bind on the field case, got {field}"
@@ -1955,7 +1956,7 @@ mod tests {
         );
 
         // 1080p60 HEVC 8-bit: 80–100 Mbps sessions must keep headroom.
-        let ordinary = stream_ceiling_kbps(1920, 1080, 60, CODEC_HEVC, 8, CHROMA_IDC_420);
+        let ordinary = stream_ceiling_kbps(1920, 1080, 60, Codec::H265, 8, CHROMA_IDC_420);
         assert!(
             ordinary >= 90_000,
             "an ordinary 1080p60 session must keep its headroom, got {ordinary}"
@@ -1963,20 +1964,20 @@ mod tests {
 
         // H.264, 10-bit, and 4:4:4 are each allowed more.
         assert!(
-            stream_ceiling_kbps(1920, 1080, 60, CODEC_H264, 8, CHROMA_IDC_420) > ordinary,
+            stream_ceiling_kbps(1920, 1080, 60, Codec::H264, 8, CHROMA_IDC_420) > ordinary,
             "H.264 is allowed more than HEVC"
         );
         assert!(
-            stream_ceiling_kbps(1920, 1080, 60, CODEC_HEVC, 10, CHROMA_IDC_420) > ordinary,
+            stream_ceiling_kbps(1920, 1080, 60, Codec::H265, 10, CHROMA_IDC_420) > ordinary,
             "10-bit is allowed more than 8-bit"
         );
         assert!(
-            stream_ceiling_kbps(1920, 1080, 60, CODEC_HEVC, 8, CHROMA_IDC_444) > ordinary,
+            stream_ceiling_kbps(1920, 1080, 60, Codec::H265, 8, CHROMA_IDC_444) > ordinary,
             "4:4:4 is allowed more than 4:2:0"
         );
         // Degenerate mode must not bound at zero.
         assert_eq!(
-            stream_ceiling_kbps(0, 0, 0, CODEC_HEVC, 8, CHROMA_IDC_420),
+            stream_ceiling_kbps(0, 0, 0, Codec::H265, 8, CHROMA_IDC_420),
             u32::MAX
         );
     }

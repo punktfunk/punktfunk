@@ -50,9 +50,9 @@ pub struct SessionParams {
     /// `String` so an unknown settings-file value resolves to Opus rather than refusing
     /// a connect. `PUNKTFUNK_AUDIO_HIRES` overrides it (`requested_audio_format`).
     pub audio_format: String,
-    /// Soft `quic::CODEC_*` bit (`0` = auto). The host honors it when it can; the
-    /// resolved codec drives the decoder.
-    pub preferred_codec: u8,
+    /// Soft codec wish, none for auto. The host honors it when it can; the resolved codec
+    /// drives the decoder.
+    pub preferred_codec: punktfunk_core::quic::CodecPreference,
     /// `quic::CODEC_*` bits to drop from advertised decode caps. `0` ordinarily; a
     /// [`SessionEvent::CodecFallback`] retry sets it. Codec is fixed at Welcome, so a
     /// fresh Hello is the only lever.
@@ -613,7 +613,7 @@ fn parse_audio_format(raw: &str) -> AudioRequest {
 }
 
 struct ConnectPlan {
-    preferred: u8,
+    preferred: punktfunk_core::quic::CodecPreference,
     pad_speaker_on: bool,
     pad_audio_on: bool,
     advertised_codecs: u8,
@@ -629,7 +629,8 @@ fn connect_plan(params: &SessionParams) -> ConnectPlan {
     #[cfg(all(any(target_os = "linux", windows), feature = "pyrowave"))]
     if crate::env_on("PUNKTFUNK_PREFER_PYROWAVE") == Some(true) {
         if params.vulkan.as_ref().is_some_and(|v| v.pyrowave_decode) {
-            preferred = punktfunk_core::quic::CODEC_PYROWAVE;
+            preferred =
+                punktfunk_core::quic::CodecPreference::Known(punktfunk_core::quic::Codec::PyroWave);
         } else {
             tracing::warn!(
                 "PUNKTFUNK_PREFER_PYROWAVE=1 but the presenter device failed the pyrowave probe — keeping the normal codec preference"
@@ -651,7 +652,8 @@ fn connect_plan(params: &SessionParams) -> ConnectPlan {
     ) & !params.exclude_codecs;
     // Gated on the codec actually being advertised, so a failed probe or a retry that
     // dropped it falls back to the HEVC-gated caps.
-    let pyrowave = preferred == punktfunk_core::quic::CODEC_PYROWAVE
+    let pyrowave = preferred
+        == punktfunk_core::quic::CodecPreference::Known(punktfunk_core::quic::Codec::PyroWave)
         && advertised_codecs & punktfunk_core::quic::CODEC_PYROWAVE != 0;
     // PyroWave decodes 4:4:4 on any GPU, so it asks on the switch alone. The host pins
     // its rate from the chroma it grants.
@@ -823,8 +825,8 @@ fn open_decoder(
 ) -> anyhow::Result<Decoder> {
     let format = connector.video_format();
     tracing::info!(
-        codec = crate::video::wire_codec_name(format.codec),
-        welcome_codec = format.codec,
+        codec = format.codec.label(),
+        welcome_codec = format.codec.bit(),
         "negotiated video codec"
     );
     open_decoder_for(&format, connector.mode(), decoder, vulkan, connector)
@@ -849,7 +851,7 @@ fn open_decoder_for(
     // picks PyroWave (this client's `preferred_codec`, or the host's Encoder pin when that
     // is 0), so a failure here is a failed opt-in.
     #[cfg(all(any(target_os = "linux", windows), feature = "pyrowave"))]
-    let built = if format.codec == punktfunk_core::quic::CODEC_PYROWAVE {
+    let built = if format.codec == punktfunk_core::quic::Codec::PyroWave {
         // Wavelet bitstream has no VUI: the format's colour signalling is the stream's
         // colour contract, and the resolved chroma sizes the plane ring.
         let color = crate::video::ColorDesc {
@@ -1177,7 +1179,7 @@ fn screen_pump(
             .new_format
             .filter(|f| decoder.is_none() || current != Some(*f));
         if let Some(format) = changed {
-            let kept = format.codec != punktfunk_core::quic::CODEC_PYROWAVE
+            let kept = format.codec != punktfunk_core::quic::Codec::PyroWave
                 && decoder
                     .as_mut()
                     .is_some_and(|d| d.reformat(format.codec, stream_format_of(&format)).is_ok());
@@ -1374,8 +1376,8 @@ fn pump(
 }
 
 /// The AV1 receiver rule for a session decoding `codec`.
-fn av1_intake(codec: u8) -> Option<crate::video::av1_intake::Av1Intake> {
-    (codec == punktfunk_core::quic::CODEC_AV1).then(Default::default)
+fn av1_intake(codec: punktfunk_core::quic::Codec) -> Option<crate::video::av1_intake::Av1Intake> {
+    (codec == punktfunk_core::quic::Codec::Av1).then(Default::default)
 }
 
 /// How long a session looks for the app's record of the host to save the host's ML-DSA-87
@@ -1578,7 +1580,7 @@ impl Pump {
             self.av1 = av1_intake(format.codec);
             // The ladder has no PyroWave rung, and a PyroWave decoder keeps the colour it
             // opened with: an HDR switch opens a new one.
-            let moved = if format.codec == punktfunk_core::quic::CODEC_PYROWAVE {
+            let moved = if format.codec == punktfunk_core::quic::Codec::PyroWave {
                 let (mode, vulkan) = (self.connector.mode(), self.params.vulkan.as_ref());
                 open_decoder_for(&format, mode, &self.params.decoder, vulkan, &self.connector).map(
                     |mut decoder| {
@@ -2004,7 +2006,11 @@ impl WindowNotices {
 /// The terminal event when `e` says the negotiated codec ran out of decode rungs;
 /// `None` for any other error. Every refusal site goes through here, so all produce
 /// the same retry.
-fn exhausted(e: &anyhow::Error, negotiated: u8, advertised: u8) -> Option<SessionEvent> {
+fn exhausted(
+    e: &anyhow::Error,
+    negotiated: punktfunk_core::quic::Codec,
+    advertised: u8,
+) -> Option<SessionEvent> {
     let nr = e.downcast_ref::<crate::video::NoSoftwareRung>()?;
     Some(codec_fallback_event(
         negotiated,
@@ -2016,9 +2022,13 @@ fn exhausted(e: &anyhow::Error, negotiated: u8, advertised: u8) -> Option<Sessio
 
 /// The terminal event for a decoder that can't go on: [`exhausted`]'s retry, else a plain
 /// end that names the decode failure, with the cause in the log.
-fn decode_end(e: &anyhow::Error, negotiated: u8, advertised: u8) -> SessionEvent {
+fn decode_end(
+    e: &anyhow::Error,
+    negotiated: punktfunk_core::quic::Codec,
+    advertised: u8,
+) -> SessionEvent {
     exhausted(e, negotiated, advertised).unwrap_or_else(|| {
-        let codec = crate::video::wire_codec_name(negotiated);
+        let codec = negotiated.label();
         tracing::error!(codec, error = %format!("{e:#}"), "video decoder did not start");
         SessionEvent::Ended(Some(pf_l10n::client::ended_decode_failed(codec)))
     })
@@ -2026,14 +2036,14 @@ fn decode_end(e: &anyhow::Error, negotiated: u8, advertised: u8) -> SessionEvent
 
 /// Terminal event for a codec that exhausted the decode ladder, and bump telemetry.
 fn codec_fallback_event(
-    negotiated: u8,
+    negotiated: punktfunk_core::quic::Codec,
     advertised: u8,
     loss: crate::video::RungLoss,
     detail: &str,
 ) -> SessionEvent {
-    use crate::video::{last_rung_verdict, wire_codec_name, LastRungVerdict};
+    use crate::video::{last_rung_verdict, LastRungVerdict};
     CODEC_FALLBACKS.fetch_add(1, Ordering::Relaxed);
-    let codec = wire_codec_name(negotiated);
+    let codec = negotiated.label();
     match last_rung_verdict(negotiated, advertised, loss) {
         LastRungVerdict::Retry { caps } => {
             tracing::warn!(
@@ -2704,12 +2714,12 @@ mod tests {
     #[test]
     fn an_exhausted_codec_produces_a_retry_event_and_moves_the_counter() {
         use crate::video::RungLoss;
-        use punktfunk_core::quic::{CODEC_AV1, CODEC_H264, CODEC_HEVC};
+        use punktfunk_core::quic::{Codec, CODEC_AV1, CODEC_H264, CODEC_HEVC};
         let _guard = FALLBACK_COUNTER.lock().unwrap_or_else(|e| e.into_inner());
         let before = codec_fallbacks();
 
         let ev = codec_fallback_event(
-            CODEC_HEVC,
+            Codec::H265,
             CODEC_H264 | CODEC_HEVC,
             RungLoss::Codec,
             "no software HEVC",
@@ -2731,7 +2741,7 @@ mod tests {
         assert_eq!(codec_fallbacks(), before + 1, "counted exactly once");
 
         match codec_fallback_event(
-            CODEC_HEVC,
+            Codec::H265,
             CODEC_H264 | CODEC_HEVC | CODEC_AV1,
             RungLoss::Codec,
             "x",
@@ -2745,7 +2755,7 @@ mod tests {
         // Nothing left to offer: end honestly instead of a reconnect loop. Still
         // counted — the failure happened.
         let before = codec_fallbacks();
-        match codec_fallback_event(CODEC_HEVC, CODEC_HEVC, RungLoss::Codec, "x") {
+        match codec_fallback_event(Codec::H265, CODEC_HEVC, RungLoss::Codec, "x") {
             SessionEvent::Ended(Some(msg)) => {
                 assert!(msg.contains("HEVC"), "{msg}");
                 assert!(msg.contains("no other codec"), "{msg}");
@@ -2761,10 +2771,10 @@ mod tests {
     #[test]
     fn the_retrys_exclusion_resolves_to_exactly_its_advertised_caps() {
         use crate::video::RungLoss;
-        use punktfunk_core::quic::{CODEC_AV1, CODEC_H264, CODEC_HEVC, CODEC_PYROWAVE};
+        use punktfunk_core::quic::{Codec, CODEC_AV1, CODEC_H264, CODEC_HEVC};
         let _guard = FALLBACK_COUNTER.lock().unwrap_or_else(|e| e.into_inner());
         for advertised in 0u8..16 {
-            for negotiated in [CODEC_H264, CODEC_HEVC, CODEC_AV1, CODEC_PYROWAVE] {
+            for &negotiated in Codec::ALL {
                 for loss in [RungLoss::Codec, RungLoss::Shape] {
                     let SessionEvent::CodecFallback {
                         exclude_codecs,
@@ -2777,9 +2787,13 @@ mod tests {
                     assert_eq!(
                         advertised & !exclude_codecs,
                         retry_caps,
-                        "advertised {advertised:#x} negotiated {negotiated:#x} {loss:?}"
+                        "advertised {advertised:#x} negotiated {negotiated:?} {loss:?}"
                     );
-                    assert_eq!(retry_caps & negotiated, 0, "the failed codec came back");
+                    assert_eq!(
+                        retry_caps & negotiated.bit(),
+                        0,
+                        "the failed codec came back"
+                    );
                 }
             }
         }
@@ -2793,20 +2807,20 @@ mod tests {
     #[test]
     fn only_a_last_rung_refusal_is_exhausted() {
         use crate::video::NoSoftwareRung;
-        use punktfunk_core::quic::{CODEC_H264, CODEC_HEVC};
+        use punktfunk_core::quic::{Codec, CODEC_H264, CODEC_HEVC};
         let _guard = FALLBACK_COUNTER.lock().unwrap_or_else(|e| e.into_inner());
         let advertised = CODEC_H264 | CODEC_HEVC;
         let before = codec_fallbacks();
         let survivable = anyhow::anyhow!("decode error");
-        assert!(exhausted(&survivable, CODEC_HEVC, advertised).is_none());
+        assert!(exhausted(&survivable, Codec::H265, advertised).is_none());
         assert_eq!(codec_fallbacks(), before);
 
         let last_rung = anyhow::Error::from(NoSoftwareRung {
-            codec: CODEC_HEVC,
+            codec: Codec::H265,
             shape: None,
         });
         assert!(matches!(
-            exhausted(&last_rung, CODEC_HEVC, advertised),
+            exhausted(&last_rung, Codec::H265, advertised),
             Some(SessionEvent::CodecFallback {
                 retry_caps: CODEC_H264,
                 ..
@@ -2819,9 +2833,9 @@ mod tests {
     /// words: the codec, never the cause.
     #[test]
     fn a_decoder_that_cannot_start_ends_with_a_plain_message() {
-        use punktfunk_core::quic::{CODEC_H264, CODEC_HEVC};
+        use punktfunk_core::quic::{Codec, CODEC_H264, CODEC_HEVC};
         let e = anyhow::anyhow!("openh264 init");
-        match decode_end(&e, CODEC_H264, CODEC_H264 | CODEC_HEVC) {
+        match decode_end(&e, Codec::H264, CODEC_H264 | CODEC_HEVC) {
             SessionEvent::Ended(Some(msg)) => {
                 assert!(msg.contains("H.264"), "{msg}");
                 assert!(!msg.contains("openh264"), "{msg}");

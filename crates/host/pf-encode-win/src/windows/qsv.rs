@@ -2103,7 +2103,7 @@ pub fn probe_can_encode(codec: Codec, adapter_luid: Option<LUID>) -> bool {
 
 /// 10-bit encode (HEVC Main10 / AV1, P010). H.264 is always false — High10 is never negotiated.
 pub fn probe_can_encode_10bit(codec: Codec, adapter_luid: Option<LUID>) -> bool {
-    if !codec.supports_10bit() {
+    if !super::supports_10bit(codec) {
         return false;
     }
     probe_query(codec, true, adapter_luid)

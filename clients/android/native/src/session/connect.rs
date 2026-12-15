@@ -872,7 +872,7 @@ fn connect(req: ConnectRequest, prompts_unlock: bool, unlock: Option<ProfileUnlo
         // Codecs this device decodes (`VideoDecoders.decodableCodecBits`). The host echoes its
         // pick in `connector.codec`.
         video_codecs: advertised_codecs(video_codecs),
-        preferred_codec,
+        preferred_codec: punktfunk_core::quic::CodecPreference::from_byte(preferred_codec),
         // Android forwards no display volume (the panel tone-maps PQ itself via the Surface
         // dataspace + static metadata); the host keeps its virtual-display EDID defaults.
         display_hdr: None,

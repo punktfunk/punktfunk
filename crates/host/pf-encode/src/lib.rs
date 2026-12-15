@@ -46,26 +46,6 @@ mod resolve;
 pub use open::*;
 pub use resolve::*;
 
-/// `quic::CODEC_*` bit → [`Codec`]. Unknown / `0` maps to HEVC (pre-negotiation
-/// default). Inverse of [`codec_to_wire`].
-pub fn codec_from_wire(bit: u8) -> Codec {
-    match bit {
-        punktfunk_core::quic::CODEC_H264 => Codec::H264,
-        punktfunk_core::quic::CODEC_AV1 => Codec::Av1,
-        punktfunk_core::quic::CODEC_PYROWAVE => Codec::PyroWave,
-        _ => Codec::H265,
-    }
-}
-
-pub fn codec_to_wire(codec: Codec) -> u8 {
-    match codec {
-        Codec::H264 => punktfunk_core::quic::CODEC_H264,
-        Codec::H265 => punktfunk_core::quic::CODEC_HEVC,
-        Codec::Av1 => punktfunk_core::quic::CODEC_AV1,
-        Codec::PyroWave => punktfunk_core::quic::CODEC_PYROWAVE,
-    }
-}
-
 /// HEVC `chroma_format_idc`: `1` (4:2:0) or `3` (4:4:4). Same numeric
 /// value as [`punktfunk_core::quic::Welcome::chroma_format`].
 pub fn chroma_idc(chroma: ChromaFormat) -> u8 {
@@ -257,14 +237,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn codec_wire_roundtrip_and_label() {
-        for c in [Codec::H264, Codec::H265, Codec::Av1, Codec::PyroWave] {
-            assert_eq!(codec_from_wire(codec_to_wire(c)), c);
-        }
-        assert_eq!(codec_from_wire(0), Codec::H265);
-        assert_eq!(Codec::H264.label(), "h264");
-        assert_eq!(Codec::H265.label(), "hevc");
-        assert_eq!(Codec::Av1.label(), "av1");
+    fn chroma_idc_is_the_hevc_value() {
         assert_eq!(chroma_idc(ChromaFormat::Yuv420), 1);
         assert_eq!(chroma_idc(ChromaFormat::Yuv444), 3);
     }

@@ -12,6 +12,7 @@
 
 use crate::video::{native_rung_admitted, native_vulkan_usable, NativeRung, VulkanDecodeDevice};
 use crate::video_caps::{is_auto, v4l2_auto_ok, vaapi_auto_ok};
+use punktfunk_core::quic::Codec;
 
 /// The OS a ladder is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,13 +90,18 @@ pub(crate) enum Note {
 /// AMD and the platform rung first elsewhere, unless that rung is unproven and a
 /// proven Vulkan rung can run ([`native_rung_admitted`]). The platform rung and V4L2
 /// need a presenter that imports their pictures.
-pub(crate) fn ladder(os: Os, choice: &str, wire: u8, vk: Option<&VulkanDecodeDevice>) -> Vec<Step> {
+pub(crate) fn ladder(
+    os: Os,
+    choice: &str,
+    codec: Codec,
+    vk: Option<&VulkanDecodeDevice>,
+) -> Vec<Step> {
     if choice == "software" {
         return vec![Step::Note(Note::SoftwareOnly)];
     }
     let video_decode = vk.is_some_and(|v| v.video_decode);
     let caps = vk.map_or(0, |v| v.decode_video_caps);
-    let usable = native_vulkan_usable(wire, video_decode, caps);
+    let usable = native_vulkan_usable(codec, video_decode, caps);
     let mut steps = Vec::new();
     let pin = os.pins().iter().copied().find(|r| r.name() == choice);
     match pin {
@@ -114,7 +120,7 @@ pub(crate) fn ladder(os: Os, choice: &str, wire: u8, vk: Option<&VulkanDecodeDev
         Os::Linux => {
             // Vulkan sits under VAAPI only where this device runs it.
             let below = usable.then_some(NativeRung::Vulkan);
-            let leads = platform_turn && native_rung_admitted(NativeRung::Vaapi, wire, below);
+            let leads = platform_turn && native_rung_admitted(NativeRung::Vaapi, codec, below);
             let vaapi = open(NativeRung::Vaapi).then(|| {
                 if vaapi_auto_ok(vk) {
                     Step::Try(NativeRung::Vaapi)
@@ -140,7 +146,7 @@ pub(crate) fn ladder(os: Os, choice: &str, wire: u8, vk: Option<&VulkanDecodeDev
         Os::Windows => {
             // Intel advertises Vulkan Video too, so its caps alone would not keep it off
             // that rung. No rung is named below D3D11VA: it is admitted whatever its evidence.
-            let leads = platform_turn && native_rung_admitted(NativeRung::D3d11va, wire, None);
+            let leads = platform_turn && native_rung_admitted(NativeRung::D3d11va, codec, None);
             // A DXVA frame reaches the screen through the Vulkan presenter's win32 import, or
             // as a pool slice on the D3D11 presenter.
             let d3d11 = (open(NativeRung::D3d11va)
@@ -165,11 +171,11 @@ pub(crate) fn ladder(os: Os, choice: &str, wire: u8, vk: Option<&VulkanDecodeDev
 /// V4L2 is never a target.
 pub(crate) fn demotions(
     os: Os,
-    wire: u8,
+    codec: Codec,
     vk: Option<&VulkanDecodeDevice>,
     ran: &[NativeRung],
 ) -> Vec<NativeRung> {
-    let offered: Vec<NativeRung> = ladder(os, "auto", wire, vk)
+    let offered: Vec<NativeRung> = ladder(os, "auto", codec, vk)
         .into_iter()
         .filter_map(Step::rung)
         .collect();
@@ -185,7 +191,7 @@ pub(crate) mod tests {
 
     use anyhow::anyhow;
     use anyhow::Result;
-    use punktfunk_core::quic::{CODEC_AV1, CODEC_H264, CODEC_HEVC};
+    use punktfunk_core::quic::Codec;
 
     use super::{demotions, ladder, Note, Os, Step};
     use crate::video::{
@@ -291,13 +297,8 @@ pub(crate) mod tests {
             }
         }
 
-        fn wire(&self) -> u8 {
-            match self.codec {
-                "h264" => CODEC_H264,
-                "hevc" => CODEC_HEVC,
-                "av1" => CODEC_AV1,
-                other => panic!("codec {other}"),
-            }
+        fn negotiated(&self) -> Codec {
+            Codec::from_name(self.codec).unwrap_or_else(|| panic!("codec {}", self.codec))
         }
 
         fn pref(&self) -> &'static str {
@@ -426,7 +427,12 @@ pub(crate) mod tests {
             refuse,
         }));
         let vk = row.device();
-        let decoder = Decoder::new(row.wire(), row.pref(), vk.as_ref(), StreamFormat::SDR_420_8);
+        let decoder = Decoder::new(
+            row.negotiated(),
+            row.pref(),
+            vk.as_ref(),
+            StreamFormat::SDR_420_8,
+        );
         (decoder, take_tried())
     }
 
@@ -493,8 +499,8 @@ pub(crate) mod tests {
     #[test]
     fn the_ladder_is_the_order_table() {
         for row in rows() {
-            let (os, wire, vk) = (row.os(), row.wire(), row.device());
-            let steps = ladder(os, row.pref(), wire, vk.as_ref());
+            let (os, codec, vk) = (row.os(), row.negotiated(), row.device());
+            let steps = ladder(os, row.pref(), codec, vk.as_ref());
             let tried: Vec<NativeRung> = steps.into_iter().filter_map(Step::rung).collect();
             assert_eq!(cell(&tried, " "), row.tries, "{}", row.label());
 
@@ -502,11 +508,11 @@ pub(crate) mod tests {
             for rung in &tried {
                 // The rungs run so far are the chain itself.
                 let mut chain = vec![*rung];
-                while let Some(&next) = demotions(os, wire, vk.as_ref(), &chain).first() {
+                while let Some(&next) = demotions(os, codec, vk.as_ref(), &chain).first() {
                     chain.push(next);
                 }
                 // A target that does not build passes the session to the next one.
-                let refused = demotions(os, wire, vk.as_ref(), &[*rung]);
+                let refused = demotions(os, codec, vk.as_ref(), &[*rung]);
                 assert_eq!(refused, chain[1..], "{}", row.label());
                 chains.push(cell(&chain, ">"));
             }
@@ -537,7 +543,7 @@ pub(crate) mod tests {
         let e = d.demote_for_presenter().expect_err("HEVC has no CPU rung");
         assert!(e.downcast_ref::<NoSoftwareRung>().is_some(), "{e:#}");
         assert!(take_tried().is_empty(), "no refused rung is built again");
-        d.reformat(CODEC_H264, StreamFormat::SDR_420_8)
+        d.reformat(Codec::H264, StreamFormat::SDR_420_8)
             .expect("H.264 has a CPU rung");
         assert!(
             take_tried().is_empty(),
@@ -554,7 +560,12 @@ pub(crate) mod tests {
         use Step::{Pin, Try};
         let walk = |facts: &'static str| {
             let row = Row::parse(facts);
-            ladder(row.os(), row.pref(), row.wire(), row.device().as_ref())
+            ladder(
+                row.os(),
+                row.pref(),
+                row.negotiated(),
+                row.device().as_ref(),
+            )
         };
         assert_eq!(
             walk("linux intel all yes h264 auto"),

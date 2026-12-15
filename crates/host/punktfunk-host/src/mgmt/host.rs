@@ -132,7 +132,7 @@ pub(crate) struct PortMap {
     audio: Option<u16>,
 }
 
-/// Wire token is the stack's canonical codec name (`Codec::label`). `H265` serializes as `"hevc"`, not `"h265"`.
+/// Wire token is the stack's canonical codec name (`Codec::as_str`). `H265` serializes as `"hevc"`, not `"h265"`.
 #[derive(Clone, Copy, Serialize, Deserialize, ToSchema, PartialEq, Eq, Debug)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum ApiCodec {

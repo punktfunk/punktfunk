@@ -13,14 +13,7 @@ use crate::h264::DisplayCrop;
 use crate::h264::H264Planner;
 use crate::h265;
 use crate::h265::H265Planner;
-
-/// The splitter and planner a fixture takes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Codec {
-    H264,
-    H265,
-    Av1,
-}
+use crate::BitstreamCodec;
 
 /// The packed 4:2:0 layout a golden hashes: luma rows, then interleaved chroma.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,7 +38,8 @@ impl Layout {
 #[derive(Debug, Clone, Copy)]
 pub struct Fixture {
     pub label: &'static str,
-    pub codec: Codec,
+    /// The splitter and planner the fixture takes.
+    pub codec: BitstreamCodec,
     pub layout: Layout,
     pub bytes: &'static [u8],
     /// One SHA-256 per display-order frame; `#` lines are the provenance header.
@@ -63,7 +57,7 @@ pub struct Fixture {
 /// [`Order`] to compare.
 pub const H264: Fixture = Fixture {
     label: "H.264",
-    codec: Codec::H264,
+    codec: BitstreamCodec::H264,
     layout: Layout::Nv12,
     bytes: super::H264_25FPS,
     golden_file: include_str!("../../../pf-vkdecode/tests/data/test-25fps.nv12.sha256"),
@@ -79,7 +73,7 @@ pub const H264: Fixture = Fixture {
 /// named by that AU's references. The vendored vector never reaches that shape.
 pub const H264_LOWDELAY: Fixture = Fixture {
     label: "H.264 (low-delay host stream)",
-    codec: Codec::H264,
+    codec: BitstreamCodec::H264,
     layout: Layout::Nv12,
     bytes: include_bytes!("../../../pf-vkdecode/tests/data/lowdelay-640x480.h264"),
     golden_file: include_str!("../../../pf-vkdecode/tests/data/lowdelay-640x480.nv12.sha256"),
@@ -93,7 +87,7 @@ pub const H264_LOWDELAY: Fixture = Fixture {
 /// The vendored HEVC vector: reorders, one IRAP, no conformance window.
 pub const H265: Fixture = Fixture {
     label: "H.265",
-    codec: Codec::H265,
+    codec: BitstreamCodec::H265,
     layout: Layout::Nv12,
     bytes: super::H265_25FPS,
     golden_file: include_str!("../../../pf-vkdecode/tests/data/test-25fps-h265.nv12.sha256"),
@@ -109,7 +103,7 @@ pub const H265: Fixture = Fixture {
 /// dropped picture is never a reference of that AU.
 pub const H265_LOWDELAY: Fixture = Fixture {
     label: "H.265 (low-delay host stream)",
-    codec: Codec::H265,
+    codec: BitstreamCodec::H265,
     layout: Layout::Nv12,
     bytes: include_bytes!("../../../pf-vkdecode/tests/data/lowdelay-640x480.h265"),
     golden_file: include_str!("../../../pf-vkdecode/tests/data/lowdelay-640x480-h265.nv12.sha256"),
@@ -124,7 +118,7 @@ pub const H265_LOWDELAY: Fixture = Fixture {
 /// serves every rung.
 pub const MAIN10: Fixture = Fixture {
     label: "HEVC Main 10",
-    codec: Codec::H265,
+    codec: BitstreamCodec::H265,
     layout: Layout::P010,
     bytes: include_bytes!("../../../pf-vkdecode/tests/data/test-main10.h265"),
     golden_file: include_str!("../../../pf-vkdecode/tests/data/test-main10.p010.sha256"),
@@ -139,7 +133,7 @@ pub const MAIN10: Fixture = Fixture {
 /// never shown) beside the shown one.
 pub const AV1: Fixture = Fixture {
     label: "AV1",
-    codec: Codec::Av1,
+    codec: BitstreamCodec::Av1,
     layout: Layout::Nv12,
     bytes: super::AV1_25FPS,
     golden_file: include_str!("../../../pf-vkdecode/tests/data/test-25fps-av1.nv12.sha256"),
@@ -154,7 +148,7 @@ pub const AV1: Fixture = Fixture {
 /// Tile Group OBU. A file covers decode, not fragmentation or reassembly.
 pub const AV1_LOWDELAY: Fixture = Fixture {
     label: "AV1 (low-delay host stream, 4K two-tile)",
-    codec: Codec::Av1,
+    codec: BitstreamCodec::Av1,
     layout: Layout::Nv12,
     bytes: include_bytes!("../../../pf-vkdecode/tests/data/lowdelay-3840x2160.ivf.av1"),
     golden_file: include_str!("../../../pf-vkdecode/tests/data/lowdelay-3840x2160-av1.nv12.sha256"),
@@ -184,9 +178,9 @@ impl Fixture {
     /// The stream cut into units: Annex-B access units, or IVF temporal units.
     pub fn split(&self) -> Vec<&'static [u8]> {
         match self.codec {
-            Codec::H264 => super::split_h264_aus(self.bytes),
-            Codec::H265 => super::split_h265_aus(self.bytes),
-            Codec::Av1 => super::split_ivf(self.bytes),
+            BitstreamCodec::H264 => super::split_h264_aus(self.bytes),
+            BitstreamCodec::H265 => super::split_h265_aus(self.bytes),
+            BitstreamCodec::Av1 => super::split_ivf(self.bytes),
         }
     }
 
@@ -202,9 +196,9 @@ impl Fixture {
     pub fn order(&self) -> Order {
         let units = self.split();
         match self.codec {
-            Codec::H264 => order_h264(self, &units),
-            Codec::H265 => order_h265(self, &units),
-            Codec::Av1 => order_av1(self, &units),
+            BitstreamCodec::H264 => order_h264(self, &units),
+            BitstreamCodec::H265 => order_h265(self, &units),
+            BitstreamCodec::Av1 => order_av1(self, &units),
         }
     }
 }

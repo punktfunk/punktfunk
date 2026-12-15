@@ -27,8 +27,8 @@ use punktfunk_core::quic::v2::hello::{ClientHello, Ready, ServerHello};
 use punktfunk_core::quic::v2::io as v2io;
 use punktfunk_core::quic::v2::msg::{decode, V2Message};
 use punktfunk_core::quic::{
-    endpoint, window_report_ppm, BitrateChanged, CursorRenderMode, CursorShape, Hello,
-    ProbeRequest, ProbeResult, Reconfigure, Reconfigured, SetBitrate, Welcome,
+    endpoint, window_report_ppm, BitrateChanged, Codec, CodecPreference, CursorRenderMode,
+    CursorShape, Hello, ProbeRequest, ProbeResult, Reconfigure, Reconfigured, SetBitrate, Welcome,
 };
 use punktfunk_core::session::test_frame;
 use punktfunk_core::{CompositorPref, Mode, PunktfunkError, Session};
@@ -117,8 +117,8 @@ struct Args {
     /// `--codec h264|hevc|av1|pyrowave|auto` — the preferred video codec (soft; the host honors it
     /// when it can emit it, else falls back). The probe always advertises H.264, HEVC and AV1,
     /// and PyroWave only when it is the preference. `auto` (default) = no preference (host
-    /// decides). `0` = auto.
-    preferred_codec: u8,
+    /// decides).
+    preferred_codec: CodecPreference,
     /// `--launch ID` — ask the host to launch a library title in this session (a store-qualified
     /// id from the host's `GET /api/v1/library`, e.g. `steam:570`). Host resolves it; `None` = none.
     launch: Option<String>,
@@ -436,13 +436,10 @@ fn parse_argv(argv: Vec<String>) -> Args {
             }
         },
         audio_out: get("--audio-out").map(String::from),
-        preferred_codec: match get("--codec").unwrap_or("auto") {
-            "h264" | "avc" => punktfunk_core::quic::CODEC_H264,
-            "hevc" | "h265" => punktfunk_core::quic::CODEC_HEVC,
-            "av1" => punktfunk_core::quic::CODEC_AV1,
-            "pyrowave" => punktfunk_core::quic::CODEC_PYROWAVE,
-            _ => 0, // auto — no preference
-        },
+        // Any text that names no codec, `auto` included, is no preference.
+        preferred_codec: get("--codec")
+            .and_then(Codec::from_name)
+            .map_or(CodecPreference::None, CodecPreference::Known),
         launch: get("--launch").map(str::to_string),
         preset: get("--preset").and_then(|s| {
             let (id, name) = s.split_once(':').unwrap_or((s, ""));
@@ -495,12 +492,12 @@ fn parse_argv(argv: Vec<String>) -> Args {
 
 /// Human name for the negotiated `Welcome::codec` (also the natural `--out` file extension). The
 /// bitstream is dumped verbatim, so an H.264 software-host session should be saved as `.h264`.
-fn codec_ext(codec: u8) -> &'static str {
+fn codec_ext(codec: Codec) -> &'static str {
     match codec {
-        punktfunk_core::quic::CODEC_H264 => "h264",
-        punktfunk_core::quic::CODEC_AV1 => "av1",
-        punktfunk_core::quic::CODEC_PYROWAVE => "pyrowave",
-        _ => "h265",
+        Codec::H264 => "h264",
+        Codec::H265 => "h265",
+        Codec::Av1 => "av1",
+        Codec::PyroWave => "pyrowave",
     }
 }
 
@@ -983,12 +980,12 @@ async fn handshake(
                 | punktfunk_core::quic::CODEC_AV1
                 // PyroWave only on request: a host whose Encoder pin is pyrowave would
                 // otherwise pick it for every probe run, changing the dump format.
-                | if args.preferred_codec == punktfunk_core::quic::CODEC_PYROWAVE {
+                | if args.preferred_codec == CodecPreference::Known(Codec::PyroWave) {
                     punktfunk_core::quic::CODEC_PYROWAVE
                 } else {
                     0
                 },
-            // `--codec` soft preference (0 = auto). The host honors it when it can emit it.
+            // `--codec` soft preference. The host honors it when it can emit it.
             preferred_codec: args.preferred_codec,
             // PUNKTFUNK_CLIENT_PEAK_NITS=<nits> advertises a synthetic display volume — the host
             // writes it into the virtual display's EDID (CTA HDR block), so the EDID-forwarding
@@ -1214,7 +1211,7 @@ async fn control_plane(
 /// One line per `StreamConfig`: the stream, its epoch, the mode it delivers and the picture it
 /// encodes when that is not the mode's size.
 fn log_config(cfg: &punktfunk_core::quic::v2::msg::StreamConfig) {
-    tracing::info!(stream = cfg.stream, epoch = cfg.epoch, mode = ?cfg.mode, picture = ?cfg.picture, codec = cfg.codec, "stream config");
+    tracing::info!(stream = cfg.stream, epoch = cfg.epoch, mode = ?cfg.mode, picture = ?cfg.picture, codec = cfg.codec.bit(), "stream config");
 }
 
 /// Log what the host says unasked: each screen layout and each stream's config.

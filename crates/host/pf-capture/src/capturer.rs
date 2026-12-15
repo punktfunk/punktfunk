@@ -444,12 +444,14 @@ impl DriverEncodeParams {
     /// heap's rate is the peak, or the opening rate when that is higher.
     pub fn for_session(facts: SessionFacts) -> Result<Self> {
         use pf_driver_proto::encode::{backend as be, codec as cc};
-        let backend = match (facts.codec, facts.backend) {
-            (Codec::PyroWave, _) => be::PYROWAVE,
-            (_, Some(backend)) => backend,
-            (_, None) => anyhow::bail!(
-                "driver encode: the resolved backend is software, which the driver cannot run"
-            ),
+        let backend = match facts.codec {
+            Codec::PyroWave => be::PYROWAVE,
+            Codec::H264 | Codec::H265 | Codec::Av1 => match facts.backend {
+                Some(backend) => backend,
+                None => anyhow::bail!(
+                    "driver encode: the resolved backend is software, which the driver cannot run"
+                ),
+            },
         };
         let mf_fits = !facts.hdr && !facts.chroma.is_444() && facts.bit_depth <= 8;
         let fallback =

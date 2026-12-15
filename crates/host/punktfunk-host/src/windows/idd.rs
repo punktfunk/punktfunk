@@ -220,13 +220,13 @@ pub(crate) fn open_driver_encoder(
     // The client's ABR climbs no higher than the stream's shape can use; PyroWave keeps its pin.
     let peak_bitrate_bps = match plan.codec {
         crate::encode::Codec::PyroWave => bitrate_bps,
-        codec => {
+        codec @ (crate::encode::Codec::H264
+        | crate::encode::Codec::H265
+        | crate::encode::Codec::Av1) => {
             let (w, h) = framing.out;
-            let (wire, chroma) = (
-                crate::encode::codec_to_wire(codec),
-                crate::encode::chroma_idc(plan.chroma),
-            );
-            let kbps = punktfunk_core::abr::stream_ceiling_kbps(w, h, fps, wire, bit_depth, chroma);
+            let chroma = crate::encode::chroma_idc(plan.chroma);
+            let kbps =
+                punktfunk_core::abr::stream_ceiling_kbps(w, h, fps, codec, bit_depth, chroma);
             u64::from(kbps) * 1000
         }
     };

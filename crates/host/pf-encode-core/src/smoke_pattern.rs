@@ -108,7 +108,7 @@ fn write_views(stem: &str, codec: crate::Codec, aus: &[crate::EncodedFrame], los
     let ext = match codec {
         crate::Codec::H264 => "h264",
         crate::Codec::Av1 => "obu",
-        _ => "h265",
+        crate::Codec::H265 | crate::Codec::PyroWave => "h265",
     };
     let full: Vec<&[u8]> = aus.iter().map(|a| a.data.as_slice()).collect();
     let view: Vec<&[u8]> = aus
@@ -132,8 +132,8 @@ fn csv(v: &[usize]) -> String {
 /// The anchor soak the RFI backends run on hardware, from the environment:
 /// `PF_WAVE_SMOKE=WxH[:8[:fps[:mbps]]]` (NV12 only, default `256x256:8:60:2`), `PF_WAVE_SOAK`
 /// losses (12), one every `PF_WAVE_GAP` frames (40) asked about `PF_WAVE_LAG` frames later (2),
-/// and `PF_WAVE_CODEC=h264` or `av1` over HEVC. `PF_WAVE_CONFIRM=N` hands the encoder the
-/// client's confirmations `N` frames late, so a late ask finds the kept picture.
+/// and `PF_WAVE_CODEC=h264` (or `avc`) or `av1` over HEVC. `PF_WAVE_CONFIRM=N` hands the
+/// encoder the client's confirmations `N` frames late, so a late ask finds the kept picture.
 #[cfg(any(test, feature = "test-support"))]
 pub struct Soak {
     pub w: u32,
@@ -173,10 +173,14 @@ impl Soak {
             h,
             fps: parts.next().map_or(60, |f| f.parse().unwrap()),
             mbps: parts.next().map_or(2, |m| m.parse().unwrap()),
-            codec: match std::env::var("PF_WAVE_CODEC").as_deref() {
-                Ok("h264") => crate::Codec::H264,
-                Ok("av1") => crate::Codec::Av1,
-                _ => crate::Codec::H265,
+            codec: match std::env::var("PF_WAVE_CODEC")
+                .ok()
+                .as_deref()
+                .and_then(crate::Codec::from_name)
+            {
+                Some(crate::Codec::H264) => crate::Codec::H264,
+                Some(crate::Codec::Av1) => crate::Codec::Av1,
+                Some(crate::Codec::H265 | crate::Codec::PyroWave) | None => crate::Codec::H265,
             },
             losses: count("PF_WAVE_SOAK", 12),
             gap: count("PF_WAVE_GAP", 40),

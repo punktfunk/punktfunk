@@ -112,7 +112,7 @@ pub(crate) fn mark(shared: &super::super::ClientShared, f: &mut crate::session::
         f.new_format = Some(format);
         tracing::info!(
             epoch = f.epoch,
-            codec = crate::hud::codec_label(format.codec),
+            codec = format.codec.label(),
             bit_depth = format.bit_depth,
             transfer = format.color.transfer,
             chroma = format.chroma_format,
@@ -208,7 +208,7 @@ pub(super) fn apply(slot: &Mutex<Mode>, events: &PumpTx, (mode, priced): Deliver
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::quic::{CODEC_H264, CODEC_HEVC};
+    use crate::quic::Codec;
 
     fn cfg(epoch: u8, width: u32) -> StreamConfig {
         StreamConfig {
@@ -254,10 +254,10 @@ mod tests {
         a.formats = true;
         assert!(!a.ready(5));
         let mut c = cfg(5, 1280);
-        c.codec = CODEC_H264;
+        c.codec = Codec::H264;
         a.config(c);
         assert!(a.ready(5));
-        assert_eq!(a.format(5).map(|f| f.codec), Some(CODEC_H264));
+        assert_eq!(a.format(5).map(|f| f.codec), Some(Codec::H264));
         assert!(!a.ready(6), "the next epoch waits for its own");
     }
 
@@ -270,11 +270,11 @@ mod tests {
             ..VideoFormat::default()
         };
         for e in 0..=BOOKED as u8 {
-            a.book(e, f(CODEC_HEVC));
+            a.book(e, f(Codec::H265));
         }
         assert_eq!(a.format(0), None, "evicted");
-        a.book(3, f(CODEC_H264));
-        assert_eq!(a.format(3).map(|f| f.codec), Some(CODEC_H264));
+        a.book(3, f(Codec::H264));
+        assert_eq!(a.format(3).map(|f| f.codec), Some(Codec::H264));
         assert_eq!(a.booked.len(), BOOKED);
     }
 
@@ -284,7 +284,7 @@ mod tests {
     fn the_first_frame_in_a_new_format_is_marked_once() {
         let shared = super::super::super::ClientShared::new(Mode::default());
         let hevc = VideoFormat {
-            codec: CODEC_HEVC,
+            codec: Codec::H265,
             ..VideoFormat::default()
         };
         *shared.video_format.lock().unwrap() = hevc;
@@ -292,7 +292,7 @@ mod tests {
             let mut a = shared.anchor.lock().unwrap();
             a.book(0, hevc);
             let mut c = cfg(1, 1280);
-            c.codec = CODEC_H264;
+            c.codec = Codec::H264;
             a.config(c);
         }
         let marked = |epoch| {
@@ -314,9 +314,9 @@ mod tests {
         assert_eq!(marked(1), None, "no format epochs");
         shared.anchor.lock().unwrap().formats = true;
         assert_eq!(marked(0), None);
-        assert_eq!(marked(1), Some(CODEC_H264));
+        assert_eq!(marked(1), Some(Codec::H264));
         assert_eq!(marked(1), None, "marked once");
-        assert_eq!(shared.video_format.lock().unwrap().codec, CODEC_H264);
+        assert_eq!(shared.video_format.lock().unwrap().codec, Codec::H264);
     }
 
     /// An audio config moves the format at its first sequence; a packet of another codec before

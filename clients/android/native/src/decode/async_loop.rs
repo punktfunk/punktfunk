@@ -619,7 +619,7 @@ const CODEC_ASK_WAIT: Duration = Duration::from_secs(3);
 /// `None` without format epochs, on a refusal, past [`CODEC_ASK_WAIT`], or once stopped.
 fn other_codec(client: &NativeClient, shutdown: &AtomicBool) -> Option<Box<Frame>> {
     client
-        .request_codec_change(client.video_format().codec)
+        .request_codec_change(client.video_format().codec.bit())
         .ok()?;
     let deadline = Instant::now() + CODEC_ASK_WAIT;
     while Instant::now() < deadline
@@ -1204,8 +1204,8 @@ impl DecodeTally {
 /// `c2.google.av1.decoder` (every Tensor) and Realtek's, lenient on the rest. Realtek's hangs on
 /// the first wave frame after a loss. `debug.punktfunk.au_admission` = `strict` / `lenient` /
 /// `off` overrides the pick.
-fn admission(codec: u8, decoder: &str) -> Option<DecoderClass> {
-    if codec != punktfunk_core::quic::CODEC_AV1 {
+fn admission(codec: punktfunk_core::quic::Codec, decoder: &str) -> Option<DecoderClass> {
+    if codec != punktfunk_core::quic::Codec::Av1 {
         return None;
     }
     let class = match sysprop(c"debug.punktfunk.au_admission").as_deref() {
@@ -1232,7 +1232,7 @@ static TAILS_BLOCKED: AtomicU8 = AtomicU8::new(0);
 /// reads the delimiter on any decoder. Unset, a Realtek decoder gets the delimiter on H.264 and
 /// HEVC, read once against none: it returns each picture when the next AU is fed. The
 /// `pf.decode` line's `held` counts the outputs that waited either way.
-fn hold_trial(codec: u8, decoder: &str) -> Trial {
+fn hold_trial(codec: punktfunk_core::quic::Codec, decoder: &str) -> Trial {
     let prop = sysprop(c"debug.punktfunk.au_tail");
     if let Some(tail) = prop.as_deref().and_then(Tail::named) {
         log::info!("decode: each AU is fed with tail {}", tail.label());
@@ -1249,7 +1249,7 @@ fn hold_trial(codec: u8, decoder: &str) -> Trial {
 /// The POC widener for this session: HEVC on an Amlogic decoder, which loses a long-term
 /// reference behind a POC lsb wrap and then shows nothing until the next IDR.
 /// `debug.punktfunk.poc_widen` = `on` / `off` overrides the pick.
-fn poc_widener(codec: u8, decoder: &str) -> Option<PocWidener> {
+fn poc_widener(codec: punktfunk_core::quic::Codec, decoder: &str) -> Option<PocWidener> {
     let forced = match sysprop(c"debug.punktfunk.poc_widen").as_deref() {
         Some("on") => Some(true),
         Some("off") => Some(false),
@@ -1286,7 +1286,7 @@ impl Concealer {
 
 /// The concealer for this session ([`crate::codec_format::conceals`]); `strict` is the AV1
 /// receiver rule's class. `debug.punktfunk.conceal` = `on` / `off` overrides the pick.
-fn concealer(codec: u8, decoder: &str, strict: bool) -> Option<Concealer> {
+fn concealer(codec: punktfunk_core::quic::Codec, decoder: &str, strict: bool) -> Option<Concealer> {
     let forced = match sysprop(c"debug.punktfunk.conceal").as_deref() {
         Some("on") => Some(true),
         Some("off") => Some(false),
@@ -1296,7 +1296,7 @@ fn concealer(codec: u8, decoder: &str, strict: bool) -> Option<Concealer> {
         return None;
     }
     log::info!("decode: lost references concealed in the bitstream for {decoder}");
-    Some(if codec == punktfunk_core::quic::CODEC_AV1 {
+    Some(if codec == punktfunk_core::quic::Codec::Av1 {
         Concealer::Av1(Box::default())
     } else {
         Concealer::H265(Box::new(H265Concealer::new()))
@@ -1712,7 +1712,7 @@ impl State {
         // A keyframe needs no reference. Anything else fed after a loss may name the lost AU.
         if piece.keyframe {
             self.loss_open = false;
-            let av1 = ctx.client.video_format().codec == punktfunk_core::quic::CODEC_AV1;
+            let av1 = ctx.client.video_format().codec == punktfunk_core::quic::Codec::Av1;
             self.av1_render = render_after(self.av1_render, av1, || {
                 pf_bitstream::av1::render_size(&frame.data)
             });

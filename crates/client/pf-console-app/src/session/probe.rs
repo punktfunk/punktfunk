@@ -83,7 +83,7 @@ pub fn run_speed_probe(client: &NativeClient, progress: impl FnMut(u32)) -> Spee
     // Logged before the measurement: an empty result says here whether the session was sane.
     tracing::info!(
         "speed test connected: codec={} audio_ch={} resolved_bitrate_kbps={}",
-        client.codec,
+        client.codec.bit(),
         client.audio_channels,
         client.resolved_bitrate_kbps,
     );

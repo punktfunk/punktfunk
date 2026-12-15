@@ -42,6 +42,7 @@ use crate::video_color::ColorDesc;
 use crate::video_types::display_of;
 use crate::video_types::trim_deliverable;
 use crate::video_types::AnyPlanner;
+use pf_bitstream::BitstreamCodec;
 
 /// `PUNKTFUNK_DECODER=native-vaapi`. Skips the vendor order so a box that would
 /// pick Vulkan first can still reach this rung; gating the pin would make the
@@ -198,7 +199,7 @@ impl Session {
 
     /// An error destroys everything made here: the display is shared and outlives
     /// a refused session.
-    fn build(d: &Display, codec: pf_vaapi::Codec, shape: StreamShape) -> Result<Session> {
+    fn build(d: &Display, codec: BitstreamCodec, shape: StreamShape) -> Result<Session> {
         let profile = pf_vaapi::profile_for(codec, shape.chroma_format_idc, shape.bit_depth)
             .map_err(|e| anyhow!("{e}"))?;
         let rt_format = pf_vaapi::rt_format(shape.chroma_format_idc, shape.bit_depth)
@@ -312,15 +313,15 @@ pub(crate) struct NativeVaapiDecoder {
 /// Does the node this rung would open for `presenter_vendor` decode AV1 Profile 0?
 /// Opens and closes a display, so callers ask once and keep the answer.
 pub(crate) fn av1_decodable(presenter_vendor: u32) -> bool {
-    codec_decodable(pf_vaapi::Codec::Av1, "AV1", presenter_vendor)
+    codec_decodable(BitstreamCodec::Av1, "AV1", presenter_vendor)
 }
 
 /// [`av1_decodable`] for HEVC Main: the codec with no CPU rung to fall onto.
 pub(crate) fn hevc_decodable(presenter_vendor: u32) -> bool {
-    codec_decodable(pf_vaapi::Codec::H265, "HEVC", presenter_vendor)
+    codec_decodable(BitstreamCodec::H265, "HEVC", presenter_vendor)
 }
 
-fn codec_decodable(codec: pf_vaapi::Codec, name: &str, presenter_vendor: u32) -> bool {
+fn codec_decodable(codec: BitstreamCodec, name: &str, presenter_vendor: u32) -> bool {
     let answer = pf_vaapi::profile_for(codec, 1, 8)
         .map_err(|e| anyhow!("{e}"))
         .and_then(|profile| {
@@ -341,14 +342,14 @@ fn codec_decodable(codec: pf_vaapi::Codec, name: &str, presenter_vendor: u32) ->
 impl NativeVaapiDecoder {
     /// Tests use render-node name order unless they set `PUNKTFUNK_VAAPI_DEVICE`.
     #[cfg(test)]
-    pub(crate) fn new(codec: pf_vaapi::Codec, stream: StreamFormat) -> Result<NativeVaapiDecoder> {
+    pub(crate) fn new(codec: BitstreamCodec, stream: StreamFormat) -> Result<NativeVaapiDecoder> {
         Self::new_for_presenter(codec, stream, None)
     }
 
     /// Probe [`StreamFormat`] on the presenter's GPU where possible. A first-AU
     /// refusal burns the demotion streak and skips the ladder's fall-through.
     pub(crate) fn new_for_presenter(
-        codec: pf_vaapi::Codec,
+        codec: BitstreamCodec,
         stream: StreamFormat,
         presenter_vendor: Option<u32>,
     ) -> Result<NativeVaapiDecoder> {
@@ -359,9 +360,9 @@ impl NativeVaapiDecoder {
         let va = Libva::load().context("libva")?;
         let display = Display::open_for_vendor(va, presenter_vendor)?;
         let planner = match codec {
-            pf_vaapi::Codec::H264 => AnyPlanner::H264(Box::new(pf_vaapi::H264Planner::new())),
-            pf_vaapi::Codec::H265 => AnyPlanner::H265(Box::new(pf_vaapi::H265Planner::new())),
-            pf_vaapi::Codec::Av1 => AnyPlanner::Av1(Box::new(pf_vaapi::Av1Planner::new())),
+            BitstreamCodec::H264 => AnyPlanner::H264(Box::new(pf_vaapi::H264Planner::new())),
+            BitstreamCodec::H265 => AnyPlanner::H265(Box::new(pf_vaapi::H265Planner::new())),
+            BitstreamCodec::Av1 => AnyPlanner::Av1(Box::new(pf_vaapi::Av1Planner::new())),
         };
         let (release_tx, release_rx) = mpsc::channel();
         Ok(NativeVaapiDecoder {
@@ -549,7 +550,7 @@ impl NativeVaapiDecoder {
             tracing::debug!(warnings = ?plan.warnings, damaged, "native VAAPI plan warnings");
         }
         let planned = PlannedPicture {
-            codec: pf_vaapi::Codec::H264,
+            codec: BitstreamCodec::H264,
             shape,
             damaged,
             keyframe: pic.is_idr,
@@ -592,7 +593,7 @@ impl NativeVaapiDecoder {
             tracing::debug!(warnings = ?plan.warnings, damaged, "native VAAPI plan warnings");
         }
         let planned = PlannedPicture {
-            codec: pf_vaapi::Codec::H265,
+            codec: BitstreamCodec::H265,
             shape,
             damaged,
             keyframe: pic.is_idr,
@@ -708,7 +709,7 @@ impl NativeVaapiDecoder {
         let s = ensure_session(
             display,
             session,
-            pf_vaapi::Codec::Av1,
+            BitstreamCodec::Av1,
             shape,
             &mut self.generation,
         )?;
@@ -925,7 +926,7 @@ fn shape_of_av1(plan: &pf_vaapi::AuPlanAv1) -> StreamShape {
 fn ensure_session<'a>(
     d: &Display,
     slot: &'a mut Option<Session>,
-    codec: pf_vaapi::Codec,
+    codec: BitstreamCodec,
     shape: StreamShape,
     generation: &mut u64,
 ) -> Result<&'a mut Session> {
@@ -967,7 +968,7 @@ fn bind_setup(s: &mut Session, stored: Option<u64>, surface: Option<usize>, fact
 
 /// One H.264/H.265 plan, codec-neutral: what [`NativeVaapiDecoder::decode_planned`] reads.
 struct PlannedPicture<'p> {
-    codec: pf_vaapi::Codec,
+    codec: BitstreamCodec,
     shape: StreamShape,
     damaged: bool,
     keyframe: bool,
@@ -1990,7 +1991,7 @@ mod tests {
     #[test]
     fn a_shape_with_no_profile_is_refused_before_libva_is_loaded() {
         let e = NativeVaapiDecoder::new(
-            pf_vaapi::Codec::H264,
+            BitstreamCodec::H264,
             StreamFormat {
                 chroma_format_idc: 3,
                 bit_depth: 8,
@@ -2087,7 +2088,7 @@ mod tests {
             "the vendored AV1 vector is 250 temporal units"
         );
 
-        let mut decoder = NativeVaapiDecoder::new(pf_vaapi::Codec::Av1, StreamFormat::SDR_420_8)
+        let mut decoder = NativeVaapiDecoder::new(BitstreamCodec::Av1, StreamFormat::SDR_420_8)
             .expect("this box is supposed to have a VAAPI AV1 decode entry point");
         eprintln!("VAAPI AV1 rung constructed: {}", decoder.name());
 
@@ -2156,7 +2157,7 @@ mod tests {
         let path = std::env::var("PF_VAAPI_BENCH_STREAM").expect("PF_VAAPI_BENCH_STREAM");
         let stream = std::fs::read(&path).expect("read the bench stream");
         let units = split_h265_aus(&stream);
-        let mut decoder = NativeVaapiDecoder::new(pf_vaapi::Codec::H265, StreamFormat::SDR_420_8)
+        let mut decoder = NativeVaapiDecoder::new(BitstreamCodec::H265, StreamFormat::SDR_420_8)
             .expect("this box is supposed to have a VAAPI HEVC decode entry point");
         let mut us = Vec::with_capacity(units.len());
         let mut fence_us = Vec::with_capacity(units.len());
@@ -2548,7 +2549,7 @@ mod tests {
 
     /// Decode measurement, not pixels. Shared so the three H.26x legs cannot diverge.
     fn run_annex_b(
-        codec: pf_vaapi::Codec,
+        codec: BitstreamCodec,
         stream: StreamFormat,
         aus: &[&[u8]],
         label: &str,
@@ -2618,12 +2619,8 @@ mod tests {
         let aus = split_h264_aus(H264_25FPS);
         assert_eq!(aus.len(), H26X_AU_COUNT, "the H.264 vector is 250 AUs");
 
-        let (delivered, first) = run_annex_b(
-            pf_vaapi::Codec::H264,
-            StreamFormat::SDR_420_8,
-            &aus,
-            "H.264",
-        );
+        let (delivered, first) =
+            run_annex_b(BitstreamCodec::H264, StreamFormat::SDR_420_8, &aus, "H.264");
         assert_eq!((first.width, first.height), (320, 240), "320x240");
         assert_eq!(
             first.fourcc,
@@ -2651,12 +2648,8 @@ mod tests {
         let aus = split_h265_aus(H265_25FPS);
         assert_eq!(aus.len(), H26X_AU_COUNT, "the H.265 vector is 250 AUs");
 
-        let (delivered, first) = run_annex_b(
-            pf_vaapi::Codec::H265,
-            StreamFormat::SDR_420_8,
-            &aus,
-            "H.265",
-        );
+        let (delivered, first) =
+            run_annex_b(BitstreamCodec::H265, StreamFormat::SDR_420_8, &aus, "H.265");
         assert_eq!((first.width, first.height), (320, 240), "320x240");
         assert_eq!(
             first.fourcc,
@@ -2681,7 +2674,7 @@ mod tests {
         assert_eq!(aus.len(), MAIN10_AU_COUNT, "the Main 10 vector is 50 AUs");
 
         let (delivered, first) = run_annex_b(
-            pf_vaapi::Codec::H265,
+            BitstreamCodec::H265,
             StreamFormat {
                 bit_depth: 10,
                 ..StreamFormat::SDR_420_8
@@ -3419,7 +3412,7 @@ mod parity {
 
     /// Decode `f` through the rung and compare what it delivers, `flush` included, with
     /// libavcodec's goldens in display order.
-    fn parity_run(codec: pf_vaapi::Codec, stream: StreamFormat, f: &Fixture) {
+    fn parity_run(codec: BitstreamCodec, stream: StreamFormat, f: &Fixture) {
         let (aus, goldens, label) = (f.split(), f.goldens(), f.label);
 
         let mut decoder = NativeVaapiDecoder::new(codec, stream)
@@ -3451,7 +3444,7 @@ mod parity {
     fn av1_parity_run(f: &Fixture, frame0_golden: Option<&[u8]>) {
         let (units, goldens, label) = (f.split(), f.goldens(), f.label);
 
-        let mut decoder = NativeVaapiDecoder::new(pf_vaapi::Codec::Av1, StreamFormat::SDR_420_8)
+        let mut decoder = NativeVaapiDecoder::new(BitstreamCodec::Av1, StreamFormat::SDR_420_8)
             .unwrap_or_else(|e| panic!("{label}: this box must host AV1 Profile 0 — {e:#}"));
         let mut readback = Readback::new(&decoder.display);
         let dump_tag = std::env::var("PF_VAAPI_DUMP").ok();
@@ -3504,18 +3497,14 @@ mod parity {
     #[test]
     #[ignore = "needs a machine with a libva runtime and an H.264 VLD entry point"]
     fn h264_every_frame_hashes_bit_identical_to_libavcodec() {
-        parity_run(
-            pf_vaapi::Codec::H264,
-            StreamFormat::SDR_420_8,
-            &parity::H264,
-        );
+        parity_run(BitstreamCodec::H264, StreamFormat::SDR_420_8, &parity::H264);
     }
 
     #[test]
     #[ignore = "needs a machine with a libva runtime and an H.264 VLD entry point"]
     fn low_delay_host_h264_every_frame_hashes_bit_identical_to_libavcodec() {
         parity_run(
-            pf_vaapi::Codec::H264,
+            BitstreamCodec::H264,
             StreamFormat::SDR_420_8,
             &parity::H264_LOWDELAY,
         );
@@ -3537,9 +3526,9 @@ mod parity {
             split_h265_aus(&bytes)
         };
         let codec = if h264 {
-            pf_vaapi::Codec::H264
+            BitstreamCodec::H264
         } else {
-            pf_vaapi::Codec::H265
+            BitstreamCodec::H265
         };
         let mut decoder =
             NativeVaapiDecoder::new(codec, StreamFormat::SDR_420_8).expect("open the rung");
@@ -3569,18 +3558,14 @@ mod parity {
     #[test]
     #[ignore = "needs a machine with a libva runtime and an HEVC Main VLD entry point"]
     fn h265_every_frame_hashes_bit_identical_to_libavcodec() {
-        parity_run(
-            pf_vaapi::Codec::H265,
-            StreamFormat::SDR_420_8,
-            &parity::H265,
-        );
+        parity_run(BitstreamCodec::H265, StreamFormat::SDR_420_8, &parity::H265);
     }
 
     #[test]
     #[ignore = "needs a machine with a libva runtime and an HEVC Main VLD entry point"]
     fn low_delay_host_h265_every_frame_hashes_bit_identical_to_libavcodec() {
         parity_run(
-            pf_vaapi::Codec::H265,
+            BitstreamCodec::H265,
             StreamFormat::SDR_420_8,
             &parity::H265_LOWDELAY,
         );
@@ -3595,7 +3580,7 @@ mod parity {
             bit_depth: 10,
             ..StreamFormat::SDR_420_8
         };
-        parity_run(pf_vaapi::Codec::H265, ten_bit, &parity::MAIN10);
+        parity_run(BitstreamCodec::H265, ten_bit, &parity::MAIN10);
     }
 
     #[test]
@@ -3616,7 +3601,7 @@ mod parity {
     #[ignore = "needs a machine with a libva runtime and an H.264 VLD entry point"]
     fn probe_this_machines_readback_routes() {
         let aus = parity::H264.split();
-        let mut decoder = NativeVaapiDecoder::new(pf_vaapi::Codec::H264, StreamFormat::SDR_420_8)
+        let mut decoder = NativeVaapiDecoder::new(BitstreamCodec::H264, StreamFormat::SDR_420_8)
             .expect("this box is supposed to have a VAAPI H.264 decode entry point");
         let mut frame = None;
         for (index, au) in aus.iter().enumerate() {
@@ -3675,7 +3660,7 @@ mod parity {
     #[ignore = "needs a machine with a libva runtime and an H.264 VLD entry point"]
     fn the_readback_reads_real_pixels_and_the_comparison_can_fail() {
         let (aus, goldens) = (parity::H264.split(), parity::H264.goldens());
-        let mut decoder = NativeVaapiDecoder::new(pf_vaapi::Codec::H264, StreamFormat::SDR_420_8)
+        let mut decoder = NativeVaapiDecoder::new(BitstreamCodec::H264, StreamFormat::SDR_420_8)
             .expect("this box is supposed to have a VAAPI H.264 decode entry point");
         let mut readback = Readback::new(&decoder.display);
 

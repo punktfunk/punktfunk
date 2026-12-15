@@ -163,7 +163,7 @@ impl Opener {
 fn spec_of(client: &NativeClient, smoothing: usize) -> StreamSpec {
     let (mode, format) = (client.mode(), client.video_format());
     StreamSpec {
-        codec: format.codec,
+        codec: format.codec.bit(),
         width: mode.width,
         height: mode.height,
         refresh_hz: mode.refresh_hz,

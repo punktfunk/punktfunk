@@ -2245,7 +2245,7 @@ impl GsLoop<'_> {
                 self.cfg.width,
                 self.cfg.height,
                 self.cfg.fps,
-                self.cfg.codec.label(),
+                self.cfg.codec.as_str(),
                 self.client_label,
             )
         });

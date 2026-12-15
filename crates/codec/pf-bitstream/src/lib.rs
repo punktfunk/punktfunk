@@ -22,6 +22,15 @@ pub mod slots;
 #[cfg(any(test, feature = "test-vectors"))]
 pub mod testing;
 
+/// A codec this crate parses. A decoder's profile table, a planner and a parity fixture each name
+/// one. PyroWave is not here: no hardware decoder takes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BitstreamCodec {
+    H264,
+    H265,
+    Av1,
+}
+
 #[cfg(test)]
 mod plan_error_tests {
     use crate::{h264, h265};

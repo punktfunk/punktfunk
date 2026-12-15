@@ -1712,7 +1712,7 @@ async fn negotiate_session(
     };
     let exact_rate_ok = handshake::runs_exact_rate(n.terms.compositor, tenure.mirrors());
     let format_change_ok = tenure.may_change_format();
-    let codec = crate::encode::codec_from_wire(n.welcome.codec);
+    let codec = n.terms.codec;
     tracing::info!(
         peer = %scope.conn().remote_address(),
         mode = ?n.terms.hello.mode,
@@ -2056,11 +2056,7 @@ fn spawn_control(
         codec,
         live_reconfig_ok: agreed.live_reconfig_ok,
         exact_rate_ok: agreed.exact_rate_ok,
-        // `0` is an older client's byte: it decodes HEVC.
-        client_codecs: match hello.video_codecs {
-            0 => punktfunk_core::quic::CODEC_HEVC,
-            set => set,
-        },
+        client_codecs: punktfunk_core::quic::advertised(hello.video_codecs),
         preferred_codec: hello.preferred_codec,
         // The synthetic source encodes test frames under any codec it is told; the others switch
         // within what the session's resolution emits.

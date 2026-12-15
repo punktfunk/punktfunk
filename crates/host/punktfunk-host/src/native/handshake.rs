@@ -16,6 +16,7 @@ use crate::native::geometry::{Intent, Tenure};
 use crate::vdisplay::policy::{DisplayTarget, Topology};
 use punktfunk_core::abr::budget::FEC_ADAPTIVE_START;
 use punktfunk_core::quic::v2::hello::{Role, RoleEcho, RoleReason, ScreenEcho, ScreenWish};
+use punktfunk_core::quic::CodecPreference;
 
 /// Encode tier and `0xD2` redundancy, budgeted against this session's video kbps.
 ///
@@ -451,18 +452,16 @@ fn touchpad_offer(
 
 /// [`Hello::preferred_codec`] for the negotiation line. `none` is auto; a byte this build
 /// does not know is `unknown` rather than blank.
-fn codec_pref_label(preferred: u8) -> &'static str {
+fn codec_pref_label(preferred: CodecPreference) -> &'static str {
     match preferred {
-        0 => "none",
-        p => match punktfunk_core::hud::codec_label(p) {
-            "" => "unknown",
-            label => label,
-        },
+        CodecPreference::None => "none",
+        CodecPreference::Known(codec) => codec.label(),
+        CodecPreference::Unknown(_) => "unknown",
     }
 }
 
 /// The line under a negotiation whose preference lost, naming the side that lacks the codec.
-/// `preferred` and `picked` are [`punktfunk_core::hud::codec_label`]s.
+/// `preferred` and `picked` are the labels [`crate::encode::Codec::label`] gives.
 fn codec_miss_note(miss: punktfunk_core::quic::CodecMiss, preferred: &str, picked: &str) -> String {
     use punktfunk_core::quic::CodecMiss;
     match miss {
@@ -585,7 +584,6 @@ pub(super) struct Negotiation<'a> {
 pub(in crate::native) struct SessionTerms {
     /// The client's Hello at the mode it gets: capped, then admitted.
     pub(in crate::native) hello: Hello,
-    codec_bit: u8,
     pub(in crate::native) codec: crate::encode::Codec,
     /// How this session holds its display.
     pub(in crate::native) tenure: Tenure,
@@ -673,8 +671,8 @@ pub(super) async fn negotiate(
     // The encoder this handshake advertises and the session keeps; `resolved` is the profile.
     let encoder = crate::encode::resolve();
     // Pairing ran before this future: a client here is paired, or the host is `--open`.
-    let (codec_bit, codec) = pick_codec(&hello, &encoder)?;
-    settle_bitrate(&mut hello, codec_bit);
+    let codec = pick_codec(&hello, &encoder)?;
+    settle_bitrate(&mut hello, codec);
     cap_mode(&n, &mut hello, codec);
     // The client's own intent, at the mode it gets before a join hands it the owner's.
     let asked = Intent::at_hello(hello.mode, n.first.view, &Tenure::of(None, false), codec);
@@ -796,7 +794,6 @@ pub(super) async fn negotiate(
     let (display_mm, monitor_mm) = (n.first.display_mm, n.first.monitor_mm);
     let mut terms = SessionTerms {
         hello,
-        codec_bit,
         codec,
         tenure,
         joined,
@@ -1089,7 +1086,7 @@ fn welcome(n: &Negotiation<'_>, t: &SessionTerms) -> Welcome {
         chroma_format: crate::encode::chroma_idc(t.verdict.chroma),
         audio_channels: t.audio_channels,
         // Negotiated codec; the client must not assume HEVC.
-        codec: t.codec_bit,
+        codec: t.codec,
         host_caps: welcome_host_caps(n, t),
         // `0` keeps the client's saved port: the standalone binary has no management API, and a
         // seat's answers on loopback only, so the box's stays the one its library comes from.
@@ -1240,20 +1237,17 @@ async fn wait_released_within(
     }
 }
 
-/// `encoder`'s codecs ∩ client advertised, honoring preference: the wire bit and the codec.
-/// A client with no preference takes the Encoder row's pinned codec. A software host is
-/// H.264-only — refuse rather than send a stream an HEVC-only client cannot decode.
-fn pick_codec(
-    hello: &Hello,
-    encoder: &crate::encode::Resolved,
-) -> Result<(u8, crate::encode::Codec)> {
+/// `encoder`'s codecs ∩ client advertised, honoring preference. A client with no preference
+/// takes the Encoder row's pinned codec. A software host is H.264-only — refuse rather than
+/// send a stream an HEVC-only client cannot decode.
+fn pick_codec(hello: &Hello, encoder: &crate::encode::Resolved) -> Result<crate::encode::Codec> {
     let host_codecs = encoder.wire_caps();
-    let preferred_bit = match hello.preferred_codec {
-        0 => encoder.pinned_codec(),
-        p => p,
+    let wish = match hello.preferred_codec {
+        CodecPreference::None => CodecPreference::from_byte(encoder.pinned_codec()),
+        asked => asked,
     };
-    let codec_bit =
-            punktfunk_core::quic::resolve_codec(hello.video_codecs, host_codecs, preferred_bit)
+    let codec =
+            punktfunk_core::quic::resolve_codec(hello.video_codecs, host_codecs, wish)
                 .ok_or_else(|| {
                 anyhow!(
                     "no shared video codec: client advertised 0x{:02x}, host can emit 0x{:02x} \
@@ -1262,7 +1256,6 @@ fn pick_codec(
                     host_codecs
                 )
             })?;
-    let codec = crate::encode::codec_from_wire(codec_bit);
     // `preferred=` is the answer to "why not AV1?": the pick alone never says whether the
     // client asked for something else, and this is the line an operator greps.
     let preferred = codec_pref_label(hello.preferred_codec);
@@ -1278,29 +1271,26 @@ fn pick_codec(
         host_codecs,
         hello.preferred_codec,
     ) {
-        tracing::info!(
-            "{}",
-            codec_miss_note(miss, preferred, punktfunk_core::hud::codec_label(codec_bit))
-        );
+        tracing::info!("{}", codec_miss_note(miss, preferred, codec.label()));
     }
-    Ok((codec_bit, codec))
+    Ok(codec)
 }
 
 /// The Hello's rate once the codec is known. The client reads the Welcome's codec through the
 /// same rule, so both ends agree whether the session is Automatic, and every later read of
 /// `hello.bitrate_kbps` sees the result.
-fn settle_bitrate(hello: &mut Hello, codec_bit: u8) {
+fn settle_bitrate(hello: &mut Hello, codec: crate::encode::Codec) {
     let asked_kbps = hello.bitrate_kbps;
     hello.bitrate_kbps = punktfunk_core::quic::session_bitrate_kbps(
         asked_kbps,
         hello.preferred_codec,
         hello.video_codecs,
-        codec_bit,
+        codec.bit(),
     );
     if hello.bitrate_kbps != asked_kbps {
         tracing::info!(
             asked_kbps,
-            codec = punktfunk_core::hud::codec_label(codec_bit),
+            codec = codec.label(),
             "stored rate was for PyroWave — this session runs Automatic"
         );
     }
@@ -1873,7 +1863,8 @@ impl FormatFacts {
         let source_hdr = stream_hdr(lit_hdr, self.content_hdr, shared);
         let depth_reachable = source_hdr || sdr10_chain_ok;
         // Probe may open a tiny encoder: short-circuited behind the cheap gates.
-        let ten_bit_asked = host_wants_10bit && client_supports_10bit && codec.supports_10bit();
+        let ten_bit_asked =
+            host_wants_10bit && client_supports_10bit && crate::encode::supports_10bit(codec);
         let (gpu_can_10bit, display_hdr) =
             ten_bit_gates(ten_bit_asked, depth_reachable, lit_hdr, || {
                 encoder.can_encode_10bit(codec)
@@ -2344,13 +2335,13 @@ pub(crate) mod tests {
         let mut hello = Hello {
             bitrate_kbps: 80_000,
             video_codecs: CODEC_HEVC | CODEC_PYROWAVE,
-            preferred_codec: CODEC_PYROWAVE,
+            preferred_codec: CodecPreference::Known(crate::encode::Codec::PyroWave),
             ..hello_at(mode(1920, 1080, 60))
         };
         let mut on_pyrowave = hello.clone();
-        settle_bitrate(&mut on_pyrowave, CODEC_PYROWAVE);
+        settle_bitrate(&mut on_pyrowave, crate::encode::Codec::PyroWave);
         assert_eq!(on_pyrowave.bitrate_kbps, 80_000, "Fixed stays Fixed");
-        settle_bitrate(&mut hello, CODEC_HEVC);
+        settle_bitrate(&mut hello, crate::encode::Codec::H265);
         assert_eq!(hello.bitrate_kbps, 0);
         let picture = Intent::of(hello.mode, None).picture();
         assert_eq!(
@@ -2393,7 +2384,7 @@ pub(crate) mod tests {
             video_caps: 0,
             audio_channels: 2,
             video_codecs: punktfunk_core::quic::CODEC_HEVC,
-            preferred_codec: punktfunk_core::quic::CODEC_HEVC,
+            preferred_codec: CodecPreference::Known(crate::encode::Codec::H265),
             display_hdr: None,
             client_caps: 0,
             max_shard_payload: 0,
@@ -2414,7 +2405,6 @@ pub(crate) mod tests {
         SessionTerms {
             intent: Intent::of(hello.mode, None),
             hello,
-            codec_bit: punktfunk_core::quic::CODEC_HEVC,
             codec: crate::encode::Codec::H265,
             tenure: Tenure::of(None, false),
             joined: None,
@@ -2901,12 +2891,19 @@ pub(crate) mod tests {
         };
         let client = CODEC_H264 | CODEC_HEVC | CODEC_PYROWAVE;
         let host = client | CODEC_AV1;
-        assert_eq!(codec_pref_label(CODEC_AV1), "AV1");
-        assert_eq!(codec_pref_label(0), "none");
-        assert_eq!(codec_pref_label(0x40), "unknown");
+        let (av1, hevc) = (
+            CodecPreference::Known(crate::encode::Codec::Av1),
+            CodecPreference::Known(crate::encode::Codec::H265),
+        );
+        assert_eq!(codec_pref_label(av1), "AV1");
+        assert_eq!(codec_pref_label(CodecPreference::None), "none");
+        assert_eq!(
+            codec_pref_label(CodecPreference::from_byte(0x40)),
+            "unknown"
+        );
 
         // No hardware AV1 decode: the host encodes it, the Hello never asked for it.
-        let miss = codec_preference_miss(client, host, CODEC_AV1).expect("preference lost");
+        let miss = codec_preference_miss(client, host, av1).expect("preference lost");
         assert_eq!(miss, CodecMiss::Client);
         let client_note = codec_miss_note(miss, "AV1", "HEVC");
         assert_eq!(
@@ -2916,7 +2913,7 @@ pub(crate) mod tests {
         );
 
         // The other direction: a software-encode host against an AV1-capable client.
-        let miss = codec_preference_miss(host, client, CODEC_AV1).expect("preference lost");
+        let miss = codec_preference_miss(host, client, av1).expect("preference lost");
         assert_eq!(miss, CodecMiss::Host);
         let host_note = codec_miss_note(miss, "AV1", "HEVC");
         assert!(host_note.contains("this host cannot encode it"));
@@ -2924,16 +2921,16 @@ pub(crate) mod tests {
 
         // Neither side, and the two honoured cases that must stay silent.
         assert_eq!(
-            codec_preference_miss(client, client, CODEC_AV1),
+            codec_preference_miss(client, client, av1),
             Some(CodecMiss::Both)
         );
-        assert_eq!(codec_preference_miss(client, host, CODEC_HEVC), None);
-        assert_eq!(codec_preference_miss(client, host, 0), None);
-        // A pre-negotiation client (no codec byte) decodes HEVC only.
+        assert_eq!(codec_preference_miss(client, host, hevc), None);
         assert_eq!(
-            codec_preference_miss(0, host, CODEC_AV1),
-            Some(CodecMiss::Client)
+            codec_preference_miss(client, host, CodecPreference::None),
+            None
         );
+        // A pre-negotiation client (no codec byte) decodes HEVC only.
+        assert_eq!(codec_preference_miss(0, host, av1), Some(CodecMiss::Client));
     }
 
     /// AV1 carries 10-bit SDR like HEVC; Linux PyroWave widens RGB→10-bit in its own CSC,

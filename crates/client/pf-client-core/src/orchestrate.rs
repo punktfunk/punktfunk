@@ -2091,7 +2091,10 @@ mod tests {
             "the av1 ceiling, not H.264's"
         );
         assert_eq!(params.pyrowave_bpp_x100, 120);
-        assert_eq!(params.preferred_codec, punktfunk_core::quic::CODEC_AV1);
+        assert_eq!(
+            params.preferred_codec,
+            punktfunk_core::quic::CodecPreference::Known(punktfunk_core::quic::Codec::Av1)
+        );
         assert_ne!(plan.settings.codec, Settings::default().codec);
         assert_eq!(params.exclude_codecs, 0);
         assert_eq!(params.want_444, plan.settings.enable_444);

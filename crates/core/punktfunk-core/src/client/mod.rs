@@ -376,7 +376,7 @@ pub struct NativeClient {
     pub audio_layout: u8,
     /// Host-resolved video codec at connect. Build the decoder from THIS; do not assume HEVC.
     /// Under [`ConnectParams::rebuilds_decoder`] it can move: [`video_format`](Self::video_format).
-    pub codec: u8,
+    pub codec: crate::quic::Codec,
 }
 
 impl NativeClient {
@@ -630,8 +630,9 @@ pub struct ConnectParams {
     pub audio_bitstreams: u8,
     /// Decode bitfield (H264 / HEVC / AV1 / PyroWave); `0` = HEVC only.
     pub video_codecs: u8,
-    /// One codec bit to prefer; `0` = host's choice. The host answers in [`NativeClient::codec`].
-    pub preferred_codec: u8,
+    /// The codec to prefer; [`CodecPreference::None`](crate::quic::CodecPreference::None) is
+    /// the host's choice. The host answers in [`NativeClient::codec`].
+    pub preferred_codec: crate::quic::CodecPreference,
     /// Panel volume for the virtual display's EDID; `None` = unknown/SDR.
     pub display_hdr: Option<HdrMeta>,
     /// Set [`crate::quic::CLIENT_CAP_CURSOR`] only when this embedder draws the pointer: the
@@ -760,7 +761,7 @@ impl ConnectParams {
             video_fit: crate::video_fit::VideoFit::Fit,
             audio_bitstreams: 0,
             video_codecs: 0,
-            preferred_codec: 0,
+            preferred_codec: crate::quic::CodecPreference::None,
             display_hdr: None,
             client_caps: 0,
             frame_parts: false,
@@ -903,7 +904,7 @@ impl NativeClient {
             .recovery
             .lock()
             .unwrap()
-            .set_all_intra(welcome.codec == crate::quic::CODEC_PYROWAVE);
+            .set_all_intra(welcome.codec == crate::quic::Codec::PyroWave);
         let hud = Arc::new(crate::hud::Stats::new(shared.clock_offset.clone()));
         Ok(NativeClient {
             shared,
@@ -942,7 +943,7 @@ impl NativeClient {
                 bitrate_kbps,
                 preferred_codec,
                 offered_codecs,
-                welcome.codec,
+                welcome.codec.bit(),
             ) == 0
                 && welcome.bitrate_kbps > 0,
             asked_444,
@@ -1502,7 +1503,7 @@ impl NativeClient {
         (s.width, s.height, s.refresh_hz) = (m.width, m.height, m.refresh_hz);
         s.refresh_mhz = m.refresh_mhz;
         let f = self.video_format();
-        s.codec = crate::hud::codec_label(f.codec).into();
+        s.codec = f.codec.label().into();
         s.bit_depth = f.bit_depth;
         if f.color.is_hdr() {
             s.hdr = crate::hud::Hdr::Hdr;

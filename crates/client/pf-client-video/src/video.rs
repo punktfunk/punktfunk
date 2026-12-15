@@ -27,8 +27,8 @@ pub use crate::video_caps::{
     decodable_codecs_for, decode_pinned_to_software, hdr_presentable, hevc_444_hardware_decodable,
     last_rung_verdict, multi_slice_decodable, native_evidence, native_rung_admitted,
     native_scanout_wanted, native_vulkan_usable, software_decodable_codecs, ten_bit_decodable,
-    usable_decode_ops, video_caps_for, wire_codec_name, LastRungVerdict, NativeRung, RungEvidence,
-    RungLoss, V4l2Summary, AMD_VULKAN_HDR_DRIVER_FLOOR,
+    usable_decode_ops, video_caps_for, LastRungVerdict, NativeRung, RungEvidence, RungLoss,
+    V4l2Summary, AMD_VULKAN_HDR_DRIVER_FLOOR,
 };
 #[cfg(target_os = "linux")]
 pub use crate::video_caps::{vaapi_av1_decodable, vaapi_hevc_decodable};
@@ -48,10 +48,12 @@ use crate::video_vaapi_native::NativeVaapiDecoder;
 /// the `desktop` half of this crate; re-exported so every desktop call site keeps naming
 /// them here.
 pub use crate::video_vk::{QueueLock, QueueLockGuard, VulkanDecodeDevice};
-use crate::video_vk_native::{NativeCodec, NativeVulkanDecoder};
+use crate::video_vk_native::NativeVulkanDecoder;
+use pf_bitstream::BitstreamCodec;
 /// Lives in punktfunk-core, where every settings screen reads it; re-exported so
 /// desktop callers keep `video::migrate_decoder_pref`.
 pub use punktfunk_core::decoder_pref::migrate_decoder_pref;
+use punktfunk_core::quic::Codec;
 
 /// One decoded frame. `pts_ns` is the host capture timestamp for
 /// capture→displayed latency at present time.
@@ -555,9 +557,9 @@ pub struct Decoder {
     retiring: Option<(Box<dyn Rung>, u32, std::time::Instant)>,
     /// [`Self::set_decode_wake`]'s callback, re-armed on every rung the pump installs.
     wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
-    /// Negotiated `quic::CODEC_*` bit. Every rung map and the software refusal
-    /// key on it, so a demotion rebuilds for the same codec.
-    wire_codec: u8,
+    /// The negotiated codec. Every rung map and the software refusal key on it, so a
+    /// demotion rebuilds for the same codec.
+    codec: Codec,
     /// Consecutive hardware decode errors. One transient (a missing reference after loss) must not demote.
     fails: u32,
     /// When the current error streak started. Count alone is not enough: a
@@ -613,56 +615,47 @@ pub(crate) const VIDEO_CODEC_OP_DECODE_H265: u32 = 0x0000_0002;
 /// reads and the caps bit [`native_codec`] demands for an AV1 session.
 pub(crate) const VIDEO_CODEC_OP_DECODE_AV1: u32 = 0x0000_0004;
 
-/// Native decoder for a wire codec plus the `VkVideoCodecOperationFlagBitsKHR`
+/// The codec `pf-bitstream` parses for `codec`, or `None` if no hardware decoder takes it.
+///
+/// Only the Vulkan rung needs a caps bit with it ([`native_codec`]). DXVA and VAAPI advertise a
+/// profile, which [`crate::video_d3d11_native::NativeD3d11Decoder::new`] and
+/// [`crate::video_vaapi_native::NativeVaapiDecoder::new`] check.
+pub(crate) fn bitstream_codec(codec: Codec) -> Option<BitstreamCodec> {
+    match codec {
+        Codec::H264 => Some(BitstreamCodec::H264),
+        Codec::H265 => Some(BitstreamCodec::H265),
+        Codec::Av1 => Some(BitstreamCodec::Av1),
+        Codec::PyroWave => None,
+    }
+}
+
+/// Native decoder for a codec plus the `VkVideoCodecOperationFlagBitsKHR`
 /// the decode family must advertise, or `None` if pf-vkdecode cannot decode it.
 ///
 /// Returned together: splitting them admits HEVC on an H.264-only family
 /// (`vkCreateVideoSessionKHR` for an unsupported op is UB, not an error).
 /// Presence here is "pf-vkdecode has a decoder", not auto admission ([`native_vulkan_usable`]).
-pub(crate) fn native_codec(wire: u8) -> Option<(NativeCodec, u32)> {
-    match wire {
-        punktfunk_core::quic::CODEC_H264 => Some((NativeCodec::H264, VIDEO_CODEC_OP_DECODE_H264)),
-        punktfunk_core::quic::CODEC_HEVC => Some((NativeCodec::H265, VIDEO_CODEC_OP_DECODE_H265)),
-        punktfunk_core::quic::CODEC_AV1 => Some((NativeCodec::Av1, VIDEO_CODEC_OP_DECODE_AV1)),
-        _ => None,
-    }
+pub(crate) fn native_codec(codec: Codec) -> Option<(BitstreamCodec, u32)> {
+    let parsed = bitstream_codec(codec)?;
+    let op = match parsed {
+        BitstreamCodec::H264 => VIDEO_CODEC_OP_DECODE_H264,
+        BitstreamCodec::H265 => VIDEO_CODEC_OP_DECODE_H265,
+        BitstreamCodec::Av1 => VIDEO_CODEC_OP_DECODE_AV1,
+    };
+    Some((parsed, op))
 }
 
-/// Native DXVA decoder for a wire codec, or `None`. No caps bit: DXVA
-/// advertises a profile GUID, which [`crate::video_d3d11_native::NativeD3d11Decoder::new`] checks.
-#[cfg(windows)]
-fn native_d3d11_codec(wire: u8) -> Option<pf_dxvadec::Codec> {
-    match wire {
-        punktfunk_core::quic::CODEC_H264 => Some(pf_dxvadec::Codec::H264),
-        punktfunk_core::quic::CODEC_HEVC => Some(pf_dxvadec::Codec::H265),
-        punktfunk_core::quic::CODEC_AV1 => Some(pf_dxvadec::Codec::Av1),
-        _ => None,
-    }
-}
-
-/// Native VAAPI decoder for a wire codec, or `None`. No caps bit: VAAPI
-/// advertises a profile/entrypoint pair, which [`crate::video_vaapi_native::NativeVaapiDecoder::new`] queries.
-#[cfg(target_os = "linux")]
-fn native_vaapi_codec(wire: u8) -> Option<pf_vaapi::Codec> {
-    match wire {
-        punktfunk_core::quic::CODEC_H264 => Some(pf_vaapi::Codec::H264),
-        punktfunk_core::quic::CODEC_HEVC => Some(pf_vaapi::Codec::H265),
-        punktfunk_core::quic::CODEC_AV1 => Some(pf_vaapi::Codec::Av1),
-        _ => None,
-    }
-}
-
-/// The ladder's first rung that opens for `wire` and `stream` under `choice`, else the CPU
+/// The ladder's first rung that opens for `codec` and `stream` under `choice`, else the CPU
 /// rung. The walk passes over `refused`. `?` can carry `NoSoftwareRung` (HEVC with no
 /// hardware), typed to the pump ([`last_rung_verdict`]).
 fn first_rung(
     choice: &str,
-    wire: u8,
+    codec: Codec,
     stream: StreamFormat,
     vk: Option<&VulkanDecodeDevice>,
     refused: &[NativeRung],
 ) -> Result<Box<dyn Rung>> {
-    for step in ladder(Os::HOST, choice, wire, vk) {
+    for step in ladder(Os::HOST, choice, codec, vk) {
         let rung = match step {
             Step::Try(rung) | Step::Pin(rung) if refused.contains(&rung) => {
                 tracing::info!(
@@ -673,11 +666,11 @@ fn first_rung(
             }
             Step::Try(rung) | Step::Pin(rung) => rung,
             Step::Note(note) => {
-                log_note(note, choice, wire, vk);
+                log_note(note, choice, codec, vk);
                 continue;
             }
         };
-        match build_rung(rung, wire, stream, vk) {
+        match build_rung(rung, codec, stream, vk) {
             Ok(built) => return Ok(built),
             // A pin's failure warns: it must not be quieter than auto's, which only informs.
             Err(e) if matches!(step, Step::Pin(_)) => {
@@ -691,15 +684,15 @@ fn first_rung(
         }
     }
     // `?` can carry `NoSoftwareRung` (HEVC with no hardware). Stays typed to the pump ([`last_rung_verdict`]).
-    Ok(Box::new(SoftwareDecoder::new(wire)?))
+    Ok(Box::new(SoftwareDecoder::new(codec)?))
 }
 
-/// Build `rung` for `wire` on the presenter's device and log it active. Pin, auto and
+/// Build `rung` for `codec` on the presenter's device and log it active. Pin, auto and
 /// demotion all build here; each keeps its own admission gate and failure log. `Err` is
 /// a rung that cannot run: no decoder for the codec, no device it needs, or a failed init.
 fn build_rung(
     rung: NativeRung,
-    wire: u8,
+    codec: Codec,
     stream: StreamFormat,
     vk: Option<&VulkanDecodeDevice>,
 ) -> Result<Box<dyn Rung>> {
@@ -712,9 +705,9 @@ fn build_rung(
     let built: Box<dyn Rung> = match rung {
         NativeRung::Vulkan => {
             let vk = vk.context("no presenter device")?;
-            let (codec, _) =
-                native_codec(wire).context("no Vulkan Video decoder for this codec")?;
-            Box::new(NativeVulkanDecoder::new(vk, codec, stream)?)
+            let (native, _) =
+                native_codec(codec).context("no Vulkan Video decoder for this codec")?;
+            Box::new(NativeVulkanDecoder::new(vk, native, stream)?)
         }
         #[cfg(windows)]
         NativeRung::D3d11va => {
@@ -723,9 +716,9 @@ fn build_rung(
             let v = vk.filter(|v| v.d3d11_import || v.d3d11_present).context(
                 "the presenter neither imports D3D11 textures nor presents through D3D11",
             )?;
-            let codec = native_d3d11_codec(wire).context("no DXVA decoder for this codec")?;
+            let dxva = bitstream_codec(codec).context("no DXVA decoder for this codec")?;
             let d = crate::video_d3d11_native::NativeD3d11Decoder::new(
-                codec,
+                dxva,
                 stream,
                 v.d3d11_device.as_ref().map(|h| h.device().clone()),
                 v.adapter_luid,
@@ -736,18 +729,18 @@ fn build_rung(
         }
         #[cfg(target_os = "linux")]
         NativeRung::Vaapi => {
-            let codec = native_vaapi_codec(wire).context("no VAAPI decoder for this codec")?;
+            let vaapi = bitstream_codec(codec).context("no VAAPI decoder for this codec")?;
             let vendor = vk.map(|v| v.vendor_id);
             Box::new(NativeVaapiDecoder::new_for_presenter(
-                codec, stream, vendor,
+                vaapi, stream, vendor,
             )?)
         }
         #[cfg(target_os = "linux")]
-        NativeRung::V4l2 => Box::new(crate::video_v4l2::NativeV4l2Decoder::new(wire, stream)?),
+        NativeRung::V4l2 => Box::new(crate::video_v4l2::NativeV4l2Decoder::new(codec, stream)?),
         other => bail!("{} is not a hardware rung on this OS", other.name()),
     };
     tracing::info!(
-        codec = wire_codec_name(wire),
+        codec = codec.label(),
         decoder = built.name(),
         "{} hardware decode active",
         rung.name()
@@ -784,13 +777,13 @@ fn report_au_fault_env(native_rung: bool) {
 /// Name the landed rung and whether its evidence meets the automatic-priority bar.
 /// `info` if verified, `warn` if not, with [`native_evidence`] verbatim.
 /// The `stats:` decode-path tag names the rung but not its provenance.
-fn log_rung(active: &dyn Rung, wire: u8) {
+fn log_rung(active: &dyn Rung, codec: Codec) {
     let (rung, evidence) = match active.id() {
-        Some(id) => (id.name(), Some(native_evidence(id, wire))),
+        Some(id) => (id.name(), Some(native_evidence(id, codec))),
         // PyroWave is not in the evidence table: its own codec and decoder, nothing above or below it.
         None => (active.name(), None),
     };
-    let codec = wire_codec_name(wire);
+    let codec = codec.label();
     match evidence {
         Some(e) if e.verified => tracing::info!(
             rung,
@@ -812,24 +805,23 @@ fn log_rung(active: &dyn Rung, wire: u8) {
 }
 
 /// Say why the walk passes a rung over, when it gets there.
-fn log_note(note: Note, choice: &str, wire: u8, vk: Option<&VulkanDecodeDevice>) {
-    let codec = wire_codec_name(wire);
+fn log_note(note: Note, choice: &str, codec: Codec, vk: Option<&VulkanDecodeDevice>) {
     match note {
         // The gate is an AND of three; name all three. `video_decode=true`
         // beside "refused" is unreadable without the family's advertised ops.
         Note::VulkanPinRefused => tracing::warn!(
-            codec,
+            codec = codec.label(),
             video_decode = vk.is_some_and(|v| v.video_decode),
             decode_video_caps = format_args!("0x{:X}", vk.map_or(0, |v| v.decode_video_caps)),
-            codec_op_needed = format_args!("0x{:X}", native_codec(wire).map_or(0, |(_, op)| op)),
+            codec_op_needed = format_args!("0x{:X}", native_codec(codec).map_or(0, |(_, op)| op)),
             device = vk.map_or("", |v| v.device_name.as_str()),
             "PUNKTFUNK_DECODER=native-vulkan refused (needs an H.264, HEVC or AV1 \
              session and a presenter device whose decode family advertises that \
              codec) — standard ladder"
         ),
         Note::VaapiYields => tracing::info!(
-            codec,
-            evidence = native_evidence(NativeRung::Vaapi, wire).note,
+            codec = codec.label(),
+            evidence = native_evidence(NativeRung::Vaapi, codec).note,
             "native VAAPI is this device's first hardware rung, but it has decoded \
              nothing on any hardware and the rung below it — native Vulkan Video — \
              has, for this codec, on this device: taking Vulkan first \
@@ -857,14 +849,14 @@ impl Decoder {
         self.rung.id() == Some(NativeRung::Vulkan)
     }
 
-    /// Build the decode ladder. `wire` is the Welcome `quic::CODEC_*`; `pref` is
+    /// Build the decode ladder. `codec` is the session's codec; `pref` is
     /// Settings (`hardware` reads as auto); `vk` is the presenter's device.
     /// `PUNKTFUNK_DECODER` wins, then the setting; both default to auto.
     ///
     /// The order is `video_ladder::ladder`'s; the CPU rung follows it. `stream` is
     /// the construction-time shape probe.
     pub fn new(
-        wire: u8,
+        codec: Codec,
         pref: &str,
         vk: Option<&VulkanDecodeDevice>,
         stream: StreamFormat,
@@ -882,18 +874,18 @@ impl Decoder {
                  same hardware path"
             );
         }
-        let rung = first_rung(&choice, wire, stream, vk, &[])?;
+        let rung = first_rung(&choice, codec, stream, vk, &[])?;
         // One exit every rung leaves through, so a session that never reaches the native
         // constructor still reports `PUNKTFUNK_AU_FAULT`.
         report_au_fault_env(rung.id() == Some(NativeRung::Vulkan));
-        log_rung(rung.as_ref(), wire);
+        log_rung(rung.as_ref(), codec);
         Ok(Decoder {
             ran: rung.id().into_iter().collect(),
             refused: Vec::new(),
             retiring: None,
             wake: None,
             rung,
-            wire_codec: wire,
+            codec,
             fails: 0,
             first_fail: None,
             want_keyframe: false,
@@ -905,14 +897,14 @@ impl Decoder {
     }
 
     /// The host changed the stream's codec or picture shape at the frame about to decode:
-    /// walk the ladder again for `wire` and `stream` and install its first rung that opens,
+    /// walk the ladder again for `codec` and `stream` and install its first rung that opens,
     /// as a connect would. A Vulkan rung retires as on a demotion. The rungs run so far were
     /// another format's, but the presenter's refusals stand. `Err` is the typed refusal
     /// when nothing can decode it.
-    pub fn reformat(&mut self, wire: u8, stream: StreamFormat) -> Result<()> {
-        let rung = first_rung(&self.choice, wire, stream, self.vk.as_ref(), &self.refused)?;
-        log_rung(rung.as_ref(), wire);
-        (self.wire_codec, self.stream) = (wire, stream);
+    pub fn reformat(&mut self, codec: Codec, stream: StreamFormat) -> Result<()> {
+        let rung = first_rung(&self.choice, codec, stream, self.vk.as_ref(), &self.refused)?;
+        log_rung(rung.as_ref(), codec);
+        (self.codec, self.stream) = (codec, stream);
         self.ran.clone_from(&self.refused);
         self.install(rung);
         self.want_keyframe = false;
@@ -983,7 +975,7 @@ impl Decoder {
         }
         Ok(Decoder {
             rung: Box::new(rung),
-            wire_codec: punktfunk_core::quic::CODEC_PYROWAVE,
+            codec: Codec::PyroWave,
             fails: 0,
             first_fail: None,
             want_keyframe: false,
@@ -1032,7 +1024,7 @@ impl Decoder {
     /// Demote from the failing `from` rung onto `rung`, built on this session's device.
     /// False when it could not be built: the ladder tries the next one.
     fn demote_into(&mut self, e: &anyhow::Error, from: &str, rung: NativeRung) -> bool {
-        match build_rung(rung, self.wire_codec, self.stream, self.vk.as_ref()) {
+        match build_rung(rung, self.codec, self.stream, self.vk.as_ref()) {
             Ok(built) => {
                 tracing::warn!(error = %format!("{e:#}"), fails = self.fails, from,
                     "hardware decode failing — demoting to {}", rung.name());
@@ -1051,14 +1043,14 @@ impl Decoder {
     /// CPU rung. `Err` is the CPU rung's typed refusal: HEVC has none, so the pump asks for
     /// another codec.
     fn demote(&mut self, e: &anyhow::Error, from: &str) -> Result<()> {
-        for rung in demotions(Os::HOST, self.wire_codec, self.vk.as_ref(), &self.ran) {
+        for rung in demotions(Os::HOST, self.codec, self.vk.as_ref(), &self.ran) {
             if self.demote_into(e, from, rung) {
                 return Ok(());
             }
         }
         tracing::warn!(error = %format!("{e:#}"), fails = self.fails,
             "{from} decode failing — demoting to software");
-        self.install(Box::new(SoftwareDecoder::new(self.wire_codec)?));
+        self.install(Box::new(SoftwareDecoder::new(self.codec)?));
         Ok(())
     }
 
@@ -1211,17 +1203,16 @@ mod tests {
     /// decoder as it was, with the typed refusal the pump turns into a codec ask.
     #[test]
     fn a_new_format_rebuilds_the_decoder_or_leaves_it() {
-        use punktfunk_core::quic::{CODEC_H264, CODEC_HEVC};
         if std::env::var_os("PUNKTFUNK_DECODER").is_some() {
             return;
         }
         let sdr = StreamFormat::SDR_420_8;
-        let mut d = Decoder::new(CODEC_H264, "software", None, sdr).expect("software H.264");
-        let e = d.reformat(CODEC_HEVC, sdr).expect_err("no software HEVC");
+        let mut d = Decoder::new(Codec::H264, "software", None, sdr).expect("software H.264");
+        let e = d.reformat(Codec::H265, sdr).expect_err("no software HEVC");
         assert!(e.downcast_ref::<NoSoftwareRung>().is_some(), "{e:#}");
-        assert_eq!(d.wire_codec, CODEC_H264, "the old decoder stays");
-        d.reformat(CODEC_H264, sdr).expect("software H.264 again");
-        assert_eq!(d.wire_codec, CODEC_H264);
+        assert_eq!(d.codec, Codec::H264, "the old decoder stays");
+        d.reformat(Codec::H264, sdr).expect("software H.264 again");
+        assert_eq!(d.codec, Codec::H264);
     }
 
     /// DXGI packs the four Device Manager fields high to low, 16 bits each.

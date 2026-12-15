@@ -111,14 +111,11 @@ pub fn parse_spike(args: &[String]) -> Result<Options> {
                     .map_err(|_| anyhow::anyhow!("bad --seconds"))?
             }
             "--codec" => {
-                codec = match next()?.as_str() {
-                    "h264" => Codec::H264,
-                    "h265" | "hevc" => Codec::H265,
-                    "av1" => Codec::Av1,
-                    // Needs `pyrowave` and `PUNKTFUNK_ENCODER=pyrowave` (raw-dmabuf passthrough).
-                    "pyrowave" => Codec::PyroWave,
-                    other => bail!("unknown --codec '{other}' (h264|h265|av1|pyrowave)"),
-                }
+                // `pyrowave` needs the `pyrowave` feature and `PUNKTFUNK_ENCODER=pyrowave`
+                // (raw-dmabuf passthrough).
+                let name = next()?;
+                codec = Codec::from_name(&name)
+                    .ok_or_else(|| anyhow!("unknown --codec '{name}' (h264|h265|av1|pyrowave)"))?;
             }
             "--hdr" => hdr = true,
             "--bitrate" => {
@@ -179,7 +176,7 @@ pub fn run(opts: Options) -> Result<()> {
     if hdr && matches!(opts.source, Source::Synthetic | Source::SyntheticNv12) {
         anyhow::bail!("--hdr needs a real source: --source portal or --source virtual");
     }
-    if hdr && !opts.codec.supports_10bit() {
+    if hdr && !encode::supports_10bit(opts.codec) {
         anyhow::bail!("--hdr needs a 10-bit codec (h265, av1 or pyrowave)");
     }
     if hdr && !resolved.can_encode_10bit(opts.codec) {

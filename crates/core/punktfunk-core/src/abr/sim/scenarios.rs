@@ -10,7 +10,7 @@ use super::link::LinkCfg;
 use super::{run, Scenario, SessionCfg};
 use crate::abr::probe::wall_ceiling_kbps;
 use crate::abr::stream_ceiling_kbps;
-use crate::quic::{CODEC_H264, CODEC_HEVC};
+use crate::quic::Codec;
 
 /// `PUNKTFUNK_ABR_PROBE_KBPS` on the webOS client: the burst target it pins
 /// so a 2 Gbps default does not take the picture with it.
@@ -63,12 +63,12 @@ fn wall_respecting_kbps(measured_kbps: u32, sessions: u32, stream_cap_kbps: u32)
 
 /// 4K165 HEVC 8-bit — the G5 sessions' mode.
 fn cap_4k165() -> u32 {
-    stream_ceiling_kbps(3840, 2160, 165, CODEC_HEVC, 8, 0)
+    stream_ceiling_kbps(3840, 2160, 165, Codec::H265, 8, 0)
 }
 
 /// 1080p30 HEVC — Klos54's mode.
 fn cap_1080p30() -> u32 {
-    stream_ceiling_kbps(1920, 1080, 30, CODEC_HEVC, 8, 0)
+    stream_ceiling_kbps(1920, 1080, 30, Codec::H265, 8, 0)
 }
 
 /// Content that fills its target and produces every frame.
@@ -628,7 +628,7 @@ pub(super) fn wan_brownout() -> Scenario {
 
 /// A wired session: the link is never the limit.
 fn lan(name: &'static str, capacity_kbps: u32, refresh_hz: u32) -> Scenario {
-    let cap = stream_ceiling_kbps(3840, 2160, refresh_hz, CODEC_HEVC, 8, 0);
+    let cap = stream_ceiling_kbps(3840, 2160, refresh_hz, Codec::H265, 8, 0);
     Scenario {
         name,
         seed: 0x7A_5600,
@@ -701,7 +701,7 @@ pub(super) fn lan_lone_dead_frame() -> Scenario {
 /// and the ports say the link is 1 Gbit/s before and after it.
 pub(super) fn lan_1g_two_ports() -> Scenario {
     let mut s = lan("lan_1g_two_ports", 1_000_000, 60);
-    let cap = stream_ceiling_kbps(1920, 1080, 60, CODEC_HEVC, 8, 0);
+    let cap = stream_ceiling_kbps(1920, 1080, 60, Codec::H265, 8, 0);
     let c = &mut s.sessions[0].client;
     c.stream_cap_kbps = cap;
     c.ports = Some((1_000, 1_000));
@@ -1510,7 +1510,7 @@ pub(super) fn no_ramp() -> Scenario {
             client: ClientCfg {
                 start_kbps: 20_000,
                 refresh_hz: 60,
-                stream_cap_kbps: stream_ceiling_kbps(1920, 1080, 60, CODEC_H264, 8, 0),
+                stream_cap_kbps: stream_ceiling_kbps(1920, 1080, 60, Codec::H264, 8, 0),
                 probe: false,
                 ..ClientCfg::default()
             },
@@ -1572,7 +1572,7 @@ fn fixed_100m() -> Scenario {
     let c = &mut sc.sessions[0].client;
     c.start_kbps = 80_000;
     c.automatic = false;
-    c.stream_cap_kbps = stream_ceiling_kbps(1920, 1080, 60, CODEC_HEVC, 8, 0);
+    c.stream_cap_kbps = stream_ceiling_kbps(1920, 1080, 60, Codec::H265, 8, 0);
     sc
 }
 
@@ -1806,7 +1806,7 @@ pub(super) fn ramp_unanswered() -> Scenario {
 /// case, ~144 000 frames of ~490 shards each. Not in the baseline table — it
 /// exists to bound the simulator's own runtime.
 pub(super) fn fat_pipe_10min() -> Scenario {
-    let cap = stream_ceiling_kbps(5120, 1440, 240, CODEC_HEVC, 8, 0);
+    let cap = stream_ceiling_kbps(5120, 1440, 240, Codec::H265, 8, 0);
     Scenario {
         name: "fat_pipe_10min",
         seed: 0x7A_5D00,
@@ -1866,7 +1866,7 @@ fn wifi_content_change(
     );
     s.host.fps = 120;
     s.client.refresh_hz = 120;
-    s.client.stream_cap_kbps = stream_ceiling_kbps(3840, 2160, 120, CODEC_HEVC, 8, 0);
+    s.client.stream_cap_kbps = stream_ceiling_kbps(3840, 2160, 120, Codec::H265, 8, 0);
     Scenario {
         name,
         seed,
@@ -2078,7 +2078,7 @@ mod tests {
     #[test]
     fn the_startup_probe_sets_a_ceiling_from_what_it_delivered() {
         let sc = lan_1g();
-        let cap = stream_ceiling_kbps(3840, 2160, 120, CODEC_HEVC, 8, 0);
+        let cap = stream_ceiling_kbps(3840, 2160, 120, Codec::H265, 8, 0);
         let target = crate::abr::probe::probe_target_kbps(cap);
         assert_eq!(target, 1_492_992, "twice the 4K120 stream cap");
         let want = (1_000_000u64.min(u64::from(target)) * 7 / 10).min(u64::from(cap)) as u32;

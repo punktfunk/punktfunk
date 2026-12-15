@@ -12446,7 +12446,7 @@
       },
       "ApiCodec": {
         "type": "string",
-        "description": "Wire token is the stack's canonical codec name (`Codec::label`). `H265` serializes as `\"hevc\"`, not `\"h265\"`.",
+        "description": "Wire token is the stack's canonical codec name (`Codec::as_str`). `H265` serializes as `\"hevc\"`, not `\"h265\"`.",
         "enum": [
           "h264",
           "hevc",

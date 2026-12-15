@@ -568,7 +568,7 @@ fn summary(s: &LiveSession) -> SessionSummary {
         mode: crate::events::mode_str(width, height, fps),
         hdr: s.hdr,
         join: s.join,
-        codec: s.codec.label().to_string(),
+        codec: s.codec.as_str().to_string(),
         bit_depth: s.bit_depth,
         chroma: if s.chroma.is_444() { "4:4:4" } else { "4:2:0" }.to_string(),
         bitrate_kbps: s.bitrate_kbps.load(Ordering::Relaxed),

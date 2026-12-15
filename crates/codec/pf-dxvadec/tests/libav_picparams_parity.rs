@@ -25,6 +25,7 @@ use std::ops::Range;
 use pf_bitstream::testing::split_h264_aus;
 use pf_bitstream::testing::split_h265_aus;
 use pf_bitstream::testing::split_ivf;
+use pf_bitstream::BitstreamCodec;
 use pf_dxvadec::descriptors::BUFFER_BITSTREAM;
 use pf_dxvadec::descriptors::BUFFER_INVERSE_QUANTIZATION_MATRIX;
 use pf_dxvadec::descriptors::BUFFER_PICTURE_PARAMETERS;
@@ -41,7 +42,6 @@ use pf_dxvadec::dxva_av1::UNUSED_INDEX;
 use pf_dxvadec::AuPlan;
 use pf_dxvadec::Av1Planner;
 use pf_dxvadec::BufferDescriptor;
-use pf_dxvadec::Codec;
 use pf_dxvadec::H264Planner;
 use pf_dxvadec::H265Planner;
 use pf_dxvadec::PicParamsAv1;
@@ -931,8 +931,8 @@ fn preflight(capture: &Capture, ours: usize, codec: &str, reserved16: Option<usi
     // Wrong `PFCFG` voids slice-control compare (driver read the other struct). AV1 has
     // no short/long pair; a `_ =>` arm would test `DXVA_Tile_AV1` against HEVC's 1.
     let want = match codec {
-        "h264" => pf_dxvadec::short_slice_config(Codec::H264),
-        "hevc" => pf_dxvadec::short_slice_config(Codec::H265),
+        "h264" => pf_dxvadec::short_slice_config(BitstreamCodec::H264),
+        "hevc" => pf_dxvadec::short_slice_config(BitstreamCodec::H265),
         _ => return,
     };
     for (au, &raw) in &capture.config_bitstream_raw {
@@ -1590,8 +1590,8 @@ fn compare_descriptors(ours: &[OurSubmission], capture: &Capture) -> Findings {
 fn dump(codec: &str, ours: &[OurSubmission]) -> String {
     let mut text = String::new();
     let raw = pf_dxvadec::short_slice_config(match codec {
-        "h264" => Codec::H264,
-        _ => Codec::H265,
+        "h264" => BitstreamCodec::H264,
+        _ => BitstreamCodec::H265,
     });
     let _ = writeln!(text, "PFCFG {codec} 0 {raw}");
     for (au, sub) in ours.iter().enumerate() {
@@ -1974,8 +1974,8 @@ fn the_bitstream_descriptor_is_the_packers_padded_size_and_the_slice_records_til
 fn the_slice_control_descriptor_is_one_ten_byte_short_format_record_per_slice_for_both_codecs() {
     // Short record is 10 bytes (`#[repr(C)] {u32,u32,u16}` is 12). ConfigBitstreamRaw is
     // 2 for H.264 and 1 for HEVC; mismatch makes the driver read a different struct.
-    assert_eq!(pf_dxvadec::short_slice_config(Codec::H264), 2);
-    assert_eq!(pf_dxvadec::short_slice_config(Codec::H265), 1);
+    assert_eq!(pf_dxvadec::short_slice_config(BitstreamCodec::H264), 2);
+    assert_eq!(pf_dxvadec::short_slice_config(BitstreamCodec::H265), 1);
     assert_eq!(size_of::<SliceH264Short>(), 10);
     assert_eq!(size_of::<SliceHevcShort>(), 10);
     for (codec, subs, slices_per_picture, capture_data_size) in [

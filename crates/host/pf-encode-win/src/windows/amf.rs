@@ -1604,7 +1604,7 @@ fn probe_can_encode_on(device: &ID3D11Device, codec: Codec) -> bool {
 /// Can this GPU `Init` `codec` at 10-bit (Main10 / `*ColorBitDepth` 10, P010)? H.264 is always
 /// false (High10 is not a VCN mode).
 pub fn probe_can_encode_10bit(codec: Codec, adapter_luid: Option<LUID>) -> bool {
-    if !codec.supports_10bit() {
+    if !super::supports_10bit(codec) {
         return false;
     }
     let Some(device) = pf_frame::dxgi::probe_device(adapter_luid, Default::default()) else {

@@ -3921,6 +3921,7 @@ dependencies = [
  "nvidia-video-codec-sdk",
  "pf-driver-proto",
  "pf-frame",
+ "pf-video-codec",
  "pyrowave-sys",
  "serde_json",
  "tracing",
@@ -4245,6 +4246,10 @@ dependencies = [
  "windows 0.62.2",
  "x11rb",
 ]
+
+[[package]]
+name = "pf-video-codec"
+version = "0.49.0"
 
 [[package]]
 name = "pf-vkdecode"
@@ -4641,6 +4646,7 @@ dependencies = [
  "libc",
  "opus",
  "pf-l10n",
+ "pf-video-codec",
  "proptest",
  "quinn",
  "quinn-udp",

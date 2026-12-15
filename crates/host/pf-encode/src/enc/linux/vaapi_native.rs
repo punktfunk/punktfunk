@@ -777,11 +777,16 @@ pub fn probe_can_encode(codec: Codec, ten_bit: bool) -> bool {
 pub(crate) fn probe_entrypoint(codec: Codec, ten_bit: bool) -> Option<bool> {
     use pf_vaapi::config::{VA_PROFILE_H264_HIGH, VA_PROFILE_HEVC_MAIN, VA_PROFILE_HEVC_MAIN10};
     use pf_vaapi::enc_h264::{VA_ENTRYPOINT_ENC_SLICE, VA_ENTRYPOINT_ENC_SLICE_LP};
-    let profile = match (codec, ten_bit) {
-        (Codec::H264, false) => VA_PROFILE_H264_HIGH,
-        (Codec::H265, false) => VA_PROFILE_HEVC_MAIN,
-        (Codec::H265, true) => VA_PROFILE_HEVC_MAIN10,
-        _ => return Some(false),
+    let profile = match codec {
+        Codec::H264 => match ten_bit {
+            false => VA_PROFILE_H264_HIGH,
+            true => return Some(false),
+        },
+        Codec::H265 => match ten_bit {
+            false => VA_PROFILE_HEVC_MAIN,
+            true => VA_PROFILE_HEVC_MAIN10,
+        },
+        Codec::Av1 | Codec::PyroWave => return Some(false),
     };
     let node = pf_gpu::linux_render_node();
     let display = match Libva::load().and_then(|va| Display::open_path(va, &node.to_string_lossy()))

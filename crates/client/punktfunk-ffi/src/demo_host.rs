@@ -259,7 +259,8 @@ async fn serve(
     };
     let mut session_id = [0u8; 16];
     rand::rng().fill_bytes(&mut session_id);
-    let Some(codec) = quic::resolve_codec(hello.video_codecs, codecs, hello.preferred_codec) else {
+    let codec = quic::resolve_codec(hello.video_codecs, codecs, hello.preferred_codec);
+    let Some(codec) = codec else {
         conn.close(0u32.into(), b"no shared codec");
         return Err(PunktfunkError::Unsupported("no codec the demo can encode"));
     };
@@ -329,7 +330,7 @@ async fn serve(
         DemoSession {
             generation,
             mode,
-            codec,
+            codec: codec.bit(),
             bitrate_kbps,
             launch: hello.launch.clone(),
         },
@@ -340,7 +341,7 @@ async fn serve(
         width = mode.width,
         height = mode.height,
         hz = mode.refresh_hz,
-        codec,
+        codec = codec.bit(),
         launch = hello.launch.as_deref().unwrap_or("-"),
         "demo session started"
     );

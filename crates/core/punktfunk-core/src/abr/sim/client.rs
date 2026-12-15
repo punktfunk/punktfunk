@@ -332,7 +332,7 @@ impl Client {
                 ceiling_cap_kbps: None,
                 stream_cap_kbps: cfg.stream_cap_kbps,
                 refresh_hz: cfg.refresh_hz,
-                codec: crate::quic::CODEC_HEVC,
+                codec: crate::quic::Codec::H265,
                 bit_depth: 8,
                 chroma_format: crate::quic::CHROMA_IDC_420,
                 audio_reserved_kbps: cfg.audio_kbps,
