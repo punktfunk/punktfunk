@@ -136,7 +136,7 @@ impl Picker {
             look: Look::Modal,
         };
         let list = &mut self.list;
-        let (card, _) = sheet::draw(canvas, ui, fonts, rect, &s, k, |_, inner| {
+        let (card, _) = sheet::draw(canvas, ui, fonts, rect, &s, k, |ui, inner| {
             list.render(canvas, ui, inner, &specs, fonts, k, dt, true);
         });
         self.rect = card;

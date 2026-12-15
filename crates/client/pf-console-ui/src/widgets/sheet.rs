@@ -5,12 +5,16 @@
 //! card edge. Over video ([`Look::Video`]) it draws no scrim: a black plate with a white edge
 //! and a shadow stands at the picture's foot and rises into place. The content paints clipped
 //! to its rectangle, so a list in a sheet scrolls under the sheet's edge.
+//!
+//! The plate is dark on every ground, so the sheet's ink is light on every ground: on a pale
+//! one its edge, title, hints and content paint with the dark look's ink.
 
 use crate::glyphs::{hint_bar, Hint, HintKey};
 use crate::theme::{
     corner, fill, panel, soft_shadow, stroke, Fonts, Frame, PanelStroke, Tone, Type, SHEET_FILL,
 };
 use skia_safe::{Canvas, Color4f, RRect, Rect};
+use std::cell::Cell;
 
 /// The content's inset from the card's sides, dp: rows of the block corner, so the card's
 /// corner nests theirs.
@@ -66,8 +70,26 @@ pub struct Sheet<'a> {
     pub look: Look,
 }
 
+/// The frame a sheet paints with on `ui`'s ground: `None` where `ui`'s ink is light already,
+/// else `ui` with the dark look's ink. Its element ledger starts empty.
+fn ink(ui: &Frame) -> Option<Frame> {
+    let pale = ui.ink.scrim.r > 0.5;
+    pale.then(|| Frame {
+        glyphs: ui.glyphs,
+        opacity: ui.opacity,
+        in_layer: Cell::new(ui.in_layer.get()),
+        ..Frame::new(
+            Frame::default().ink,
+            ui.reduce_motion,
+            ui.reduced_ui,
+            ui.side_inset,
+        )
+    })
+}
+
 /// Draws `s` in `area` and its content through `body`, which takes the frame to paint with
-/// and the content's rectangle, px. Returns the card's rectangle and each hint's box, px.
+/// and the content's rectangle, px. Returns the card's rectangle and each hint's
+/// box, px.
 pub fn draw(
     canvas: &Canvas,
     ui: &Frame,
@@ -77,6 +99,8 @@ pub fn draw(
     k: f64,
     body: impl FnOnce(&Frame, Rect),
 ) -> (Rect, Vec<(HintKey, Rect)>) {
+    let light = ink(ui);
+    let ui = light.as_ref().unwrap_or(ui);
     let kf = k as f32;
     // The hint row's size, from a bar drawn off the canvas.
     let (hints_w, hints_h) = match s.hints.is_empty() {
