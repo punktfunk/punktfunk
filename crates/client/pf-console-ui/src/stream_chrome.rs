@@ -515,21 +515,91 @@ mod tests {
         )
     }
 
-    /// What the stream draws over the picture, one frame each, at the dump's size and scale.
+    /// What the stream draws over the picture, one frame each, at the dump's size and scale:
+    /// the HUD, the exit hint, the resize notice, the ring with its label (opened at the centre
+    /// and at the foot) and its sheet, at half the scale too, as on a large display at 100 %.
     /// `PF_CONSOLE_DUMP=<dir> cargo test -p pf-console-ui --lib -- --ignored dump_stream`.
     #[test]
     #[ignore]
     fn dump_stream() {
+        use crate::ring::Ring;
+        use pf_client_core::menu_nav::MenuEvent;
+        use pf_client_core::ring::{RingFacts, RingInput};
+        use pf_l10n::client as c;
         let d = crate::dump::Dump::from_env((1280, 800));
-        let fonts = test_fonts(&[]);
+        let fonts = test_fonts(&[TEST_FALLBACK]);
         let size = (d.w as u32, d.h as u32);
+        let (w, h) = (size.0 as f32, size.1 as f32);
         let scale = d.k() as f32;
         let mut surface = d.surface();
+
+        let lines = format(&snapshot(), StatsVerbosity::Normal, false);
+        let leave = c::notice_exit_keys("Ctrl+Alt+Shift+Q");
+        let hint = format!("{} · {leave}", c::notice_capture_click());
+        let hud = Hud {
+            stats: Some(&lines),
+            stats_corner: HudCorner::TopRight,
+            stats_scale: 1.0,
+            mic_notice: Some(true),
+            audio_mute: c::notice_audio_muted_host_and_device(),
+            access: Some(c::grant_ends_soon()),
+            pill: Some(&hint),
+        };
+        video(surface.canvas(), size);
+        draw_hud(surface.canvas(), &fonts, &hud, size, scale);
+        d.save(&mut surface, "stream-pills");
+        for (name, alpha) in [("stream-exit-hint", 1.0), ("stream-exit-hint-fading", 0.5)] {
+            video(surface.canvas(), size);
+            draw_hint_pill(
+                surface.canvas(),
+                &fonts,
+                &leave,
+                size.0,
+                size.1,
+                alpha,
+                scale,
+            );
+            d.save(&mut surface, name);
+        }
         for palette in ["violet", "paper"] {
             let c = surface.canvas();
             video(c, size);
             draw_resize_scrim(c, &look(palette), &fonts, size.0, size.1, 0.4, scale);
             d.save(&mut surface, &format!("stream-resize-{palette}"));
+        }
+
+        let facts = RingFacts {
+            mode: (1920, 1080, 60),
+            native_mode: (1920, 1080, 60),
+            mic_available: true,
+            ..RingFacts::default()
+        };
+        let rings = [
+            ("ring-label", (0.5, 0.5), false, "violet", scale),
+            ("ring-bottom", (0.5, 1.0), false, "violet", scale),
+            ("ring-sheet-violet", (0.5, 0.4), true, "violet", scale),
+            ("ring-sheet-paper", (0.5, 0.4), true, "paper", scale),
+            (
+                "ring-sheet-half-scale",
+                (0.5, 0.4),
+                true,
+                "violet",
+                scale / 2.0,
+            ),
+        ];
+        for (name, (x, y), sheet, palette, s) in rings {
+            let ui = look(palette);
+            let mut ring = Ring::new();
+            ring.set_facts(&facts);
+            ring.input(RingInput::Toggle { x: x * w, y: y * h });
+            if sheet {
+                ring.menu(MenuEvent::Confirm); // the lit centre opens the sheet
+            }
+            for _ in 0..90 {
+                video(surface.canvas(), size);
+                ring.render(surface.canvas(), &ui, size.0, size.1, s, &fonts, 1.0 / 60.0);
+            }
+            d.save(&mut surface, name);
         }
     }
 }
