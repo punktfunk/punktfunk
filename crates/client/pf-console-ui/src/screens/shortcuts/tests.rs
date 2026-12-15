@@ -370,6 +370,40 @@ fn a_row_names_the_buttons_of_the_pad_in_hand() {
     }
 }
 
+/// On a pale palette the recorder's prompt is light on its dark plate, as every sheet's is.
+#[test]
+fn the_recorder_prompt_reads_on_a_pale_palette() {
+    let (store, device) = (store(), desktop());
+    let fonts = crate::theme::build_fonts().unwrap();
+    let paper = crate::palette::palette("paper");
+    let ui = crate::theme::Frame::new(crate::theme::Ink::of(paper), false, false, 0.0);
+    let (mut settings, library) = (store.load(), LibraryShared::default());
+    let mut ctx = Ctx {
+        store: &store,
+        device: &device,
+        ui: &ui,
+        ..Ctx::test(&mut settings, &library)
+    };
+    let mut row = ShortcutRowScreen::edit(&ctx, Scope::Global, Client::Desktop, 1);
+    row.start_recording();
+    let mut surface = skia_safe::surfaces::raster_n32_premul((640, 400)).unwrap();
+    let rect = Rect::from_xywh(0.0, 0.0, 640.0, 400.0);
+    let (r, g, b) = paper.ground;
+    surface
+        .canvas()
+        .clear(skia_safe::Color4f::new(r as f32, g as f32, b as f32, 1.0));
+    row.render(surface.canvas(), rect, 1.0, 1.0 / 30.0, &fonts, &mut ctx);
+    // The card is 170 tall, centred: its title band spans y 130..175, its plate shows at its foot.
+    let px = surface.peek_pixels().unwrap();
+    let at = |x: i32, y: i32| skia_safe::Color4f::from(px.get_color((x, y)));
+    let plate = at(80, 270);
+    let best = (130..175)
+        .flat_map(|y| (180..460).map(move |x| (x, y)))
+        .map(|(x, y)| crate::theme::contrast(at(x, y), plate))
+        .fold(1.0, f64::max);
+    assert!(best >= 4.5, "the prompt reaches {best:.2}:1 on its plate");
+}
+
 /// `PF_CONSOLE_DUMP=dir cargo test -p pf-console-ui --lib dump_shortcuts -- --ignored`
 /// writes the page and a row for a look, at `PF_DUMP_SIZE` (1280x800 when unset) and
 /// `PF_DUMP_SCALE` (the shell's rule on the height when unset).

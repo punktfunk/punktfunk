@@ -19,8 +19,9 @@ use crate::model::PadTestState;
 use crate::platform::Platform;
 use crate::pointer::Pointer;
 use crate::screens::{Ctx, Outbox, Screen, ScreenView};
-use crate::theme::{fill, Fonts, W};
+use crate::theme::Fonts;
 use crate::widgets::picker::{Picked, Picker};
+use crate::widgets::sheet::{self, Look, Sheet};
 use crate::widgets::{blurb, KeyTray, ListMsg, MenuList, RowSpec, TrayMsg};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 use pf_client_core::overlay_actions::{
@@ -32,7 +33,7 @@ use pf_client_core::shortcuts::{
 };
 use pf_client_core::trust::Settings;
 use pf_l10n::{client as c, common, console as con};
-use skia_safe::{Canvas, Color4f, Rect};
+use skia_safe::{Canvas, Rect};
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 
@@ -322,6 +323,11 @@ impl ScreenView for ShortcutsScreen {
 }
 
 // --- one shortcut ----------------------------------------------------------------------------
+
+/// The recorder's sheet, dp: its width, its content's height, and the chord's baseline in it.
+const RECORDER_W: f64 = 560.0;
+const RECORDER_H: f64 = 96.0;
+const CHORD_DROP: f64 = 48.0;
 
 /// Every pad button by its stored name, laid out by where it sits on a pad.
 const PAD_GRID: [&[&str]; 5] = [
@@ -866,67 +872,35 @@ impl ShortcutRowScreen {
             .collect()
     }
 
-    /// The prompt and the chord so far, on a card over a scrim.
+    /// The prompt and the chord so far, on a sheet.
     fn draw_recorder(&self, canvas: &Canvas, rect: Rect, k: f64, fonts: &Fonts, ctx: &Ctx) {
-        let ui = ctx.ui;
-        let kf = k as f32;
-        canvas.draw_rect(
-            rect.with_outset((2000.0 * kf, 2000.0 * kf)),
-            &fill(Color4f::new(0.0, 0.0, 0.0, 0.45)),
-        );
-        let w = (560.0 * kf).min(rect.width() * 0.92);
-        let h = 170.0 * kf;
-        let card = Rect::from_xywh(rect.center_x() - w / 2.0, rect.center_y() - h / 2.0, w, h);
-        crate::theme::panel(
-            canvas,
-            ui,
-            card,
-            22.0,
-            Some(crate::theme::SHEET_FILL),
-            crate::theme::PanelStroke::Edge,
-            kf,
-        );
-        let prompt = c::shortcuts_record_prompt();
-        let size = 21.0 * k;
-        let pw = f64::from(fonts.measure(prompt, W::Bold, size));
-        let cx = f64::from(card.center_x());
-        let top = f64::from(card.top);
-        fonts.draw_clipped(
-            canvas,
-            prompt,
-            (cx - pw / 2.0).max(f64::from(card.left) + 16.0 * k),
-            top + 50.0 * k,
-            W::Bold,
-            size,
-            ui.fg(1.0),
-            f64::from(w) - 32.0 * k,
-        );
+        let s = Sheet {
+            title: Some(c::shortcuts_record_prompt()),
+            hints: &[],
+            width: RECORDER_W,
+            height: RECORDER_H,
+            look: Look::Modal,
+        };
         let chord = self.recorder.as_ref().map(|r| r.chord.clone());
-        let Some(buttons) = chord.filter(|b| !b.is_empty()) else {
-            return;
-        };
-        let text = Trigger::Pad {
-            buttons,
-            hold: false,
-        }
-        .chord(self.names);
-        let press = Press::Keys(keep(&text));
-        // Nintendo letters are already the pad's own: the glyph style must not swap them again.
-        let style = match pad_style(ctx) {
-            GlyphStyle::Nintendo => GlyphStyle::Letters,
-            style => style,
-        };
-        let cw = glyphs::chord_width(fonts, press, style, k);
-        glyphs::draw_chord(
-            canvas,
-            ui,
-            fonts,
-            press,
-            style,
-            cx - cw / 2.0,
-            top + 110.0 * k,
-            k,
-        );
+        sheet::draw(canvas, ctx.ui, fonts, rect, &s, k, |ui, inner| {
+            let Some(buttons) = chord.filter(|b| !b.is_empty()) else {
+                return;
+            };
+            let text = Trigger::Pad {
+                buttons,
+                hold: false,
+            }
+            .chord(self.names);
+            let press = Press::Keys(keep(&text));
+            // Nintendo letters are already the pad's own: the glyph style must not swap them again.
+            let style = match pad_style(ctx) {
+                GlyphStyle::Nintendo => GlyphStyle::Letters,
+                style => style,
+            };
+            let cw = glyphs::chord_width(fonts, press, style, k);
+            let (x, top) = (f64::from(inner.center_x()) - cw / 2.0, f64::from(inner.top));
+            glyphs::draw_chord(canvas, ui, fonts, press, style, x, top + CHORD_DROP * k, k);
+        });
     }
 }
 

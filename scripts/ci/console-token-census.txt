@@ -14,9 +14,6 @@ glyphs.rs fg 22
 glyphs.rs text 2
 ring.rs color 6
 ring.rs fade 3
-screens/shortcuts.rs color 1
-screens/shortcuts.rs fg 1
-screens/shortcuts.rs text 2
 shell.rs color 1
 shell/backdrop.rs color 2
 skia_overlay.rs color 3
