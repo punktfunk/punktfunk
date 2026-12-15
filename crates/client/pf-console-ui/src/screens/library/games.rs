@@ -23,7 +23,7 @@ use crate::screens::card_menu::CardMenu;
 use crate::screens::profiles::{paired_hosts, ProfileBook, ProfilesScreen};
 use crate::screens::{ConnectIntent, Ctx, Outbox, Screen, ScreenView};
 use crate::theme::{Fonts, Frame, PanelStroke, W};
-use crate::widgets::{button, button_w, ListMsg, MenuList, RowSpec};
+use crate::widgets::{blurb, button, button_w, ListMsg, MenuList, RowSpec};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use pf_client_core::profiles::ProfilePick;
 use skia_safe::{Canvas, Rect};
@@ -1103,8 +1103,8 @@ impl ScreenView for CustomizeScreen {
         ctx: &mut Ctx,
     ) {
         let ui = ctx.ui;
-        let foot = (crate::widgets::FOOT_DETAIL_H * k) as f32;
-        let list = Rect::from_ltrb(rect.left, rect.top, rect.right, rect.bottom - foot);
+        let lead = pf_l10n::console::console_lib_sections_foot();
+        let list = blurb(canvas, ui, fonts, lead, rect, k);
         let rows: Vec<RowSpec> = crate::library::sections(&ctx.settings.library_sections)
             .iter()
             .enumerate()
@@ -1116,10 +1116,6 @@ impl ScreenView for CustomizeScreen {
             .collect();
         self.list
             .render(canvas, ui, list, &rows, fonts, k, dt, true);
-    }
-
-    fn foot(&self, _ctx: &Ctx) -> Option<std::borrow::Cow<'static, str>> {
-        Some(pf_l10n::console::console_lib_sections_foot().into())
     }
 
     fn title(&self) -> String {

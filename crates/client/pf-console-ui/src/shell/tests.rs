@@ -3079,9 +3079,9 @@ fn an_explainer_reaches_the_shells_tray_in() {
     let library = LibraryShared::default();
     let ctx = crate::screens::Ctx::test(&mut settings, &library);
     let band = (0.0, crate::widgets::FOOT_DETAIL_H as f32);
-    let customize = Screen::Customize(crate::screens::library::CustomizeScreen::new());
-    assert!(customize.view().foot(&ctx).is_some());
-    assert_eq!(customize.pinned(1.0, &ctx), band);
+    let grants = Screen::Grants(crate::screens::grants::GrantsScreen::new());
+    assert!(grants.view().foot(&ctx).is_some());
+    assert_eq!(grants.pinned(1.0, &ctx), band);
     // No saved host to pin to: the screen says so mid-list and explains nothing below.
     let pin = Screen::PinHosts(crate::screens::pin_hosts::PinHostsScreen::new(
         "p1".into(),
