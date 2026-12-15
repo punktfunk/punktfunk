@@ -1878,8 +1878,8 @@ final class StreamLayerUIView: UIView {
         }
         #endif
         #if os(iOS)
-        // Pencil squeeze / double-tap → the pen plane's barrel buttons (no-op while
-        // `penEnabled` is false — PencilStream ignores interactions out of range).
+        // Pencil squeeze and double-tap → PencilStream, which follows the Pencil settings in
+        // iPadOS. Without `penEnabled` the Pencil never enters range, so they reach no host.
         let pencilInteraction = UIPencilInteraction()
         pencilInteraction.delegate = pencil
         addInteraction(pencilInteraction)

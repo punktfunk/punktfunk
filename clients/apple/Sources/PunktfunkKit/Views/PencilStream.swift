@@ -5,11 +5,10 @@
 // datagram self-heals and this file never sends edge events. Three sources feed one stream:
 // UITouch contacts (with coalesced samples for full 240 Hz fidelity), hover (the view's
 // Pencil-only recognizer, or under the pointer lock, where no recognizer fires, the window's
-// own hover events, which carry no hover height), and UIPencilInteraction (squeeze held →
-// barrel 1, double-tap → a momentary barrel 2 — Apple Pencil has no hardware eraser end or
-// barrel buttons, so these mappings are how host-side apps get their stylus button/eraser
-// affordances). `PencilState` holds the range
-// and axis rules; it is pure, so `swift test` runs it on macOS.
+// own hover events, which carry no hover height), and UIPencilInteraction (squeeze and
+// double-tap, which do what the Pencil settings in iPadOS pick — Apple Pencil has no eraser
+// end or barrel buttons, so these gestures are how host apps get them). `PencilState` holds the
+// range and axis rules; it is pure, so `swift test` runs it on macOS.
 //
 // HEARTBEAT (wire contract — see `PUNKTFUNK_PEN_TOUCH_TIMEOUT_MS` in punktfunk_core.h): while
 // the pen is in range or touching, the last sample repeats every ≤100 ms even when nothing
@@ -35,6 +34,8 @@ struct PencilState {
     private(set) var touching = false
     /// Squeeze held (wire BARREL1).
     var squeezeHeld = false
+    /// A double-tap or squeeze switched to the eraser. Every sample carries it as the wire tool.
+    var eraser = false
     /// This device has hovered, so a lift keeps range. Hardware that never hovers leaves range
     /// on lift, or the host would park a phantom hovering pen.
     private(set) var sawHover = false
@@ -54,6 +55,8 @@ struct PencilState {
         if squeezeHeld { bits |= UInt8(PUNKTFUNK_PEN_BARREL1) }
         return bits
     }
+
+    var tool: UInt8 { UInt8(eraser ? PUNKTFUNK_PEN_TOOL_ERASER : PUNKTFUNK_PEN_TOOL_PEN) }
 
     mutating func contact() {
         touching = true
@@ -105,11 +108,12 @@ struct PencilState {
         lapsesAt = nil
     }
 
-    /// Session stop: out of range, and the device forgotten.
+    /// Session stop: out of range, the device forgotten, and the pen back from the eraser.
     mutating func reset() {
         leave()
         sawHover = false
         squeezeHeld = false
+        eraser = false
         rollSeen = false
     }
 
@@ -317,8 +321,14 @@ final class PencilStream: NSObject {
         return s
     }
 
+    /// Sends `batch` with the current tool. A tool change in range makes the host re-enter the pen.
     private func emit(_ batch: [PunktfunkPenSample]) {
         guard !batch.isEmpty else { return }
+        let batch = batch.map { sample -> PunktfunkPenSample in
+            var s = sample
+            s.tool = state.tool
+            return s
+        }
         last = batch[batch.count - 1]
         last.dt_us = 0
         // A run longer than the wire's batch cap is SPLIT into consecutive sends, never
@@ -368,8 +378,7 @@ final class PencilStream: NSObject {
         RunLoop.main.add(timer, forMode: .common)
     }
 
-    /// All-unknown baseline: sentinel angles/distance, tool = pen (the eraser is host-side
-    /// state driven by the squeeze/tap mappings, not a hardware end).
+    /// All-unknown baseline: sentinel angles/distance, tool = pen until `emit` sets it.
     private static func idleSample() -> PunktfunkPenSample {
         PunktfunkPenSample(
             x: 0, y: 0, pressure: 0,
@@ -384,17 +393,24 @@ final class PencilStream: NSObject {
 }
 
 #if os(iOS)
-// Squeeze → barrel 1 held, tap → barrel 2 click. iOS only: the visionOS 27 SDK marks
-// UIPencilInteraction visionOS 26.2+, above the visionOS 26 deployment target.
+// Squeeze and double-tap follow the Pencil settings in iPadOS: the eraser choice flips the tool,
+// off sends nothing, and any other choice is a barrel button (squeeze holds 1, double-tap clicks
+// 2). iOS only: the visionOS 27 SDK marks UIPencilInteraction visionOS 26.2+, above the visionOS
+// 26 deployment target.
 extension PencilStream: UIPencilInteractionDelegate {
+    /// A squeeze set to run a shortcut is iPadOS's own, so it sends nothing too.
     @available(iOS 17.5, *)
     func pencilInteraction(
         _ interaction: UIPencilInteraction, didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze
     ) {
+        let action = UIPencilInteraction.preferredSqueezeAction
         switch squeeze.phase {
         case .began:
+            guard ![.ignore, .switchEraser, .runSystemShortcut].contains(action) else { return }
             state.squeezeHeld = true
         case .ended, .cancelled:
+            if squeeze.phase == .ended, action == .switchEraser { switchEraser() }
+            guard state.squeezeHeld else { return }
             state.squeezeHeld = false
         default:
             return
@@ -406,14 +422,30 @@ extension PencilStream: UIPencilInteractionDelegate {
     }
 
     func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
+        switch UIPencilInteraction.preferredTapAction {
+        case .ignore:
+            return
+        case .switchEraser:
+            switchEraser()
+        default:
+            guard state.inRange || state.touching else { return }
+            // A momentary barrel-2 click: press + release as two state-full samples in ONE
+            // batch — the host's tracker emits the button press and release in order.
+            var press = last
+            press.state = state.stateBits | UInt8(PUNKTFUNK_PEN_BARREL2)
+            var releaseS = last
+            releaseS.state = state.stateBits
+            emit([press, releaseS])
+        }
+    }
+
+    /// Flips between the pen and the eraser. Out of range, the next sample carries the switch.
+    private func switchEraser() {
+        state.eraser.toggle()
         guard state.inRange || state.touching else { return }
-        // A momentary barrel-2 click: press + release as two state-full samples in ONE batch
-        // — the host's tracker emits the button press and release in order.
-        var press = last
-        press.state = state.stateBits | UInt8(PUNKTFUNK_PEN_BARREL2)
-        var releaseS = last
-        releaseS.state = state.stateBits
-        emit([press, releaseS])
+        var s = last
+        s.state = state.stateBits
+        emit([s])
     }
 }
 #endif
