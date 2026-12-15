@@ -3,7 +3,7 @@
 use crate::anim::{approach, springs};
 use crate::coverflow::{card_matrix, PERSPECTIVE};
 use crate::glyphs::{hint_bar, hint_bar_size, Hint, HintKey};
-use crate::theme::{fade, fill, Fonts, Frame, W};
+use crate::theme::{fade, fill, Fonts, Frame, Tone, Type, W};
 use crate::widgets::notice::{self, Notice, Stand};
 use crate::widgets::{Lead, Look, Mark, Pill, Size};
 use skia_safe::{gradient, Canvas, Color4f, Image, PathBuilder, Point, RRect, Rect, TileMode, M44};
@@ -251,11 +251,11 @@ impl Shell {
         // The fades and the hold's flight advance first: the card reads them.
         match &mut self.connect {
             Connect::Connecting(c) | Connect::Asking { card: Some(c), .. } => {
-                c.appear = approach(c.appear, 1.0, dt, 0.08);
+                c.appear = approach(c.appear, 1.0, dt, fade::APPEAR);
             }
-            Connect::SeatWait(sw) => sw.appear = approach(sw.appear, 1.0, dt, 0.08),
+            Connect::SeatWait(sw) => sw.appear = approach(sw.appear, 1.0, dt, fade::APPEAR),
             Connect::Launching(l) => {
-                l.appear = approach(l.appear, 1.0, dt, 0.08);
+                l.appear = approach(l.appear, 1.0, dt, fade::APPEAR);
                 l.flight.step_spec(1.0, crate::anim::springs::LAUNCH, dt);
                 l.flight.settle(1.0, 0.001, 0.01);
                 // A title a link launched may sit rows out of the shelf's view.
@@ -432,30 +432,16 @@ impl Shell {
         let ch = (180.0 * k).min(h * 0.34);
         // Caption, figure, chart and body, centred as one block.
         let top = (h - (96.0 * k + ch + 64.0 * k)) / 2.0;
-        fonts.centered(
-            canvas,
-            title,
-            W::SemiBold,
-            15.0 * k,
-            ui.fg(0.7),
-            cx,
-            top,
-            cw,
-        );
+        let caption = fonts.at(Type::CONTROL, k);
+        caption.centered(canvas, title, ui.ink(Tone::SECOND), cx, top, cw);
         let figure = match (done, sp.trace.is_empty()) {
             (None, true) => "\u{2014}".into(),
             _ => mbps(self.speed_view.figure.round() as u32),
         };
-        fonts.centered(
-            canvas,
-            &figure,
-            W::Bold,
-            44.0 * k,
-            ui.fg(1.0),
-            cx,
-            top + 22.0 * k,
-            cw,
-        );
+        let ink = ui.ink(Tone::FULL);
+        fonts
+            .at(FIGURE, k)
+            .centered(canvas, &figure, ink, cx, top + 22.0 * k, cw);
         let chart = Rect::from_xywh(
             (cx - cw / 2.0) as f32,
             (top + 96.0 * k) as f32,
@@ -474,16 +460,10 @@ impl Shell {
             t,
         );
         let body_top = f64::from(chart.bottom) + 34.0 * k;
-        fonts.centered(
-            canvas,
-            body,
-            W::Regular,
-            14.0 * k,
-            ui.fg(0.55),
-            cx,
-            body_top,
-            cw,
-        );
+        let ink = ui.ink(Tone::THIRD);
+        fonts
+            .at(Type::BODY, k)
+            .centered(canvas, body, ink, cx, body_top, cw);
         let rects = self.draw_takeover_hints(canvas, w, h, k, fonts, hints);
         canvas.restore();
         rects
@@ -585,12 +565,13 @@ impl Shell {
         self.draw_takeover_field(canvas, w, h, t);
         canvas.restore();
 
-        let a = l.appear as f32;
-        let rows: Vec<(&String, f64, f32)> = [
-            (&l.facts, 15.0, 0.7),
-            (&l.host_line, 14.0, 0.7),
-            (&l.developer, 14.0, 0.55),
-            (&l.genres, 14.0, 0.55),
+        // The column's words fade in with `appear`.
+        let copy = ui.dim(l.appear as f32);
+        let rows: Vec<(&String, Type, Tone)> = [
+            (&l.facts, FACTS, Tone::SECOND),
+            (&l.host_line, Type::BODY, Tone::SECOND),
+            (&l.developer, Type::BODY, Tone::THIRD),
+            (&l.genres, Type::BODY, Tone::THIRD),
         ]
         .into_iter()
         .filter(|(text, _, _)| !text.is_empty())
@@ -599,9 +580,13 @@ impl Shell {
         // download's bar and two lines, 66 k. On this device the download follows the answer.
         let downloading = l.download.as_ref().filter(|_| !l.connected || l.local);
         let tail = if downloading.is_some() { 66.0 } else { 38.0 };
-        let rest = (11.0 + rows.iter().map(|(_, size, _)| size + 7.0).sum::<f64>() + tail) * k;
+        let lines: f64 = rows.iter().map(|(_, style, _)| style.size + 7.0).sum();
+        let rest = (11.0 + lines + tail) * k;
+        // A styled handle has no wrapping title: the hero style goes in as its weight and size.
+        let (weight, size) = (Type::HERO.weight, Type::HERO.size * k);
+        let title_ink = copy.ink(Tone::FULL);
         let lay = launch_layout(w, h, k, rest, |dw| {
-            fonts.title_height(&l.title, W::SemiBold, 34.0 * k, ui.fg(a), dw)
+            fonts.title_height(&l.title, weight, size, title_ink, dw)
         });
         let (cw, ch) = (lay.cw, lay.ch);
         let settled = Rect::from_xywh(lay.cover_x as f32, lay.cover_y as f32, cw as f32, ch as f32);
@@ -661,7 +646,7 @@ impl Shell {
                     Some((&src, skia_safe::canvas::SrcRectConstraint::Fast)),
                     card,
                     crate::theme::art_sampling(),
-                    &fill(ui.fg(1.0)),
+                    &fill(ui.ink(Tone::FULL)),
                 );
             }
             None => crate::widgets::cover::draw_poster_placeholder(
@@ -671,51 +656,27 @@ impl Shell {
         canvas.restore();
         canvas.draw_rrect(
             RRect::new_rect_xy(card, corner, corner),
-            &crate::theme::stroke(ui.fg(0.14), k.max(1.0) as f32),
+            &crate::theme::stroke(ui.fg(COVER_EDGE), k.max(1.0) as f32),
         );
         canvas.restore();
 
         // The column, placed from the title's measured height: a wrapped title would
         // otherwise be painted over by the rows placed for one line.
         let (dx, dw) = (lay.col_x, lay.dw);
-        fonts.title(
-            canvas,
-            &l.title,
-            W::SemiBold,
-            34.0 * k,
-            ui.fg(a),
-            dx,
-            lay.col_y,
-            dw,
-        );
+        fonts.title(canvas, &l.title, weight, size, title_ink, dx, lay.col_y, dw);
         let mut y = lay.col_y + lay.title_h + 11.0 * k;
-        for (text, size, alpha) in rows {
-            fonts.leading(
-                canvas,
-                text,
-                W::Regular,
-                size * k,
-                ui.fg(alpha * a),
-                dx,
-                y,
-                dw,
-            );
-            y += (size + 7.0) * k;
+        for (text, style, tone) in rows {
+            fonts
+                .at(style, k)
+                .leading(canvas, text, copy.ink(tone), dx, y, dw);
+            y += (style.size + 7.0) * k;
         }
+        let caption = fonts.at(Type::CAPTION, k);
         match (l.failed.as_deref(), downloading) {
             // Where the spinner was, because the wait is what ended. Brighter than the status
             // line it replaces: this is the one thing on screen the player has to read.
             (Some(why), _) => {
-                fonts.leading(
-                    canvas,
-                    why,
-                    W::Regular,
-                    13.0 * k,
-                    ui.fg(0.92 * a),
-                    dx,
-                    y + 26.0 * k,
-                    dw,
-                );
+                caption.leading(canvas, why, copy.ink(Tone::TEXT), dx, y + 26.0 * k, dw);
             }
             (None, Some(d)) => {
                 // A bar where the spinner was: the wait has a length now, and the player can
@@ -727,7 +688,7 @@ impl Shell {
                     (4.0 * k) as f32,
                 );
                 let r = (2.0 * k) as f32;
-                canvas.draw_rrect(RRect::new_rect_xy(bar, r, r), &fill(ui.fg(0.14 * a)));
+                canvas.draw_rrect(RRect::new_rect_xy(bar, r, r), &fill(copy.fg(TRACK)));
                 let (from, width) = match d.fraction() {
                     Some(f) => (0.0, f as f32),
                     // No total: a segment travels the track.
@@ -739,7 +700,7 @@ impl Shell {
                     bar.width() * width,
                     bar.height(),
                 );
-                canvas.draw_rrect(RRect::new_rect_xy(done, r, r), &fill(ui.fg(0.85 * a)));
+                canvas.draw_rrect(RRect::new_rect_xy(done, r, r), &fill(copy.fg(DONE)));
                 let line = if d.state == "downloading" {
                     format!(
                         "{} \u{b7} {}",
@@ -749,44 +710,33 @@ impl Shell {
                 } else {
                     d.line()
                 };
-                fonts.leading(
-                    canvas,
-                    &line,
-                    W::Regular,
-                    13.0 * k,
-                    ui.fg(0.7 * a),
-                    dx,
-                    y + 36.0 * k,
-                    dw,
-                );
-                fonts.leading(
-                    canvas,
-                    pf_l10n::client::lib_hold_leaving(),
-                    W::Regular,
-                    12.0 * k,
-                    ui.fg(0.55 * a),
-                    dx,
-                    y + 54.0 * k,
-                    dw,
-                );
+                caption.leading(canvas, &line, copy.ink(Tone::SECOND), dx, y + 36.0 * k, dw);
+                let leaving = pf_l10n::client::lib_hold_leaving();
+                let ink = copy.ink(Tone::THIRD);
+                fonts
+                    .at(Type::FINE, k)
+                    .leading(canvas, leaving, ink, dx, y + 54.0 * k, dw);
             }
             (None, None) => {
                 crate::theme::spinner(canvas, ui, dx + 8.0 * k, y + 30.0 * k, 8.0 * k, t);
-                fonts.leading(
-                    canvas,
-                    &hold.body,
-                    W::Regular,
-                    13.0 * k,
-                    ui.fg(0.55 * a),
-                    dx + 24.0 * k,
-                    y + 22.0 * k,
-                    dw,
-                );
+                let ink = copy.ink(Tone::THIRD);
+                caption.leading(canvas, &hold.body, ink, dx + 24.0 * k, y + 22.0 * k, dw);
             }
         }
         self.draw_takeover_hints(canvas, w, h, k, fonts, &hold.keys)
     }
 }
+
+/// The launch hold's facts, a size up from the lines under them: no style is 15 Regular.
+const FACTS: Type = Type {
+    size: 15.0,
+    weight: W::Regular,
+};
+/// The foreground's strength in the hold's cover edge, and in the download bar's track and
+/// its filled part.
+const COVER_EDGE: f32 = 0.14;
+const TRACK: f32 = 0.14;
+const DONE: f32 = 0.85;
 
 /// The launch hold's card: the word beside its spinner, and its one key. Before the dial
 /// lands B cancels it, as it does on the connect card, even once the launch failed; after,
@@ -1011,14 +961,19 @@ impl SpeedView {
             (None, Some(t0)) => t0.elapsed().as_secs_f64().clamp(last_s, last_s + RUN_ON_S),
             _ => last_s,
         };
-        self.now = approach(self.now, to, dt, 0.06);
-        self.head = approach(self.head, f64::from(last), dt, 0.08);
-        self.figure = approach(self.figure, f64::from(done.unwrap_or(last)), dt, 0.08);
+        self.now = approach(self.now, to, dt, fade::STATE);
+        self.head = approach(self.head, f64::from(last), dt, fade::APPEAR);
+        self.figure = approach(
+            self.figure,
+            f64::from(done.unwrap_or(last)),
+            dt,
+            fade::APPEAR,
+        );
         let peak = sp.trace.iter().map(|p| p.1).chain(rec).max().unwrap_or(0);
         let (_, y) = chart_scale(&sp.trace, peak);
         self.y_round = y;
-        self.x_max = approach(self.x_max, self.now.max(2.0).ceil(), dt, 0.12);
-        self.y_max = approach(self.y_max, f64::from(y), dt, 0.12);
+        self.x_max = approach(self.x_max, self.now.max(2.0).ceil(), dt, fade::FIELD);
+        self.y_max = approach(self.y_max, f64::from(y), dt, fade::FIELD);
     }
 
     /// The samples as drawn: the last one at the head's rate, the line run on to now.
@@ -1061,6 +1016,21 @@ fn chart_points(trace: &[(f32, u32)], r: Rect, x_max: f32, y_max: f32) -> Vec<Po
         .collect()
 }
 
+/// The speed test is a picture: the foreground's strength in its gridlines, under its line
+/// from top to foot, in its line, its head and the head's halo; its line's and its rule's
+/// widths, dp; the figure over it.
+const GRID: f32 = 0.16;
+const FILL: [f32; 2] = [0.30, 0.0];
+const LINE: f32 = 0.95;
+const HEAD: f32 = 1.0;
+const HALO: f32 = 0.5;
+const LINE_W: f32 = 2.5;
+const RULE_W: f32 = 1.5;
+const FIGURE: Type = Type {
+    size: 44.0,
+    weight: W::Bold,
+};
+
 /// The burst's throughput over time in `r`, as `view` has it this frame: a smoothed line
 /// over a fading fill, a faint grid at round rates that slides as the scale eases, and once
 /// measured the recommendation as a dashed green rule. While it measures, the head pulses.
@@ -1078,7 +1048,8 @@ fn speed_chart(
 ) {
     let kf = k as f32;
     let (x_max, y_max) = (view.x_max as f32, view.y_max as f32);
-    let grid = crate::theme::stroke(ui.fg(0.16), kf);
+    let grid = crate::theme::stroke(ui.fg(GRID), kf);
+    let (axis_label, axis_ink) = (fonts.at(Type::BADGE, k), ui.ink(Tone::THIRD));
     for i in 0..=2u32 {
         let value = view.y_round / 2 * i;
         let y = r.bottom - r.height() * value as f32 / y_max;
@@ -1087,41 +1058,15 @@ fn speed_chart(
         }
         canvas.draw_line((r.left, y), (r.right, y), &grid);
         if i > 0 {
-            let label = mbps(value);
             let base = f64::from(y) - 6.0 * k;
-            fonts.draw(
-                canvas,
-                &label,
-                f64::from(r.left),
-                base,
-                W::SemiBold,
-                11.0 * k,
-                ui.fg(0.55),
-            );
+            axis_label.draw(canvas, &mbps(value), f64::from(r.left), base, axis_ink);
         }
     }
     let axis = f64::from(r.bottom) + 18.0 * k;
-    fonts.draw(
-        canvas,
-        "0 s",
-        f64::from(r.left),
-        axis,
-        W::SemiBold,
-        11.0 * k,
-        ui.fg(0.55),
-    );
+    axis_label.draw(canvas, "0 s", f64::from(r.left), axis, axis_ink);
     let end = format!("{:.0} s", view.x_max.round());
-    let end_w = f64::from(fonts.measure(&end, W::SemiBold, 11.0 * k));
-    let end_x = f64::from(r.right) - end_w;
-    fonts.draw(
-        canvas,
-        &end,
-        end_x,
-        axis,
-        W::SemiBold,
-        11.0 * k,
-        ui.fg(0.55),
-    );
+    let end_x = f64::from(r.right) - f64::from(axis_label.measure(&end));
+    axis_label.draw(canvas, &end, end_x, axis, axis_ink);
     if trace.is_empty() {
         if rec.is_none() {
             crate::theme::spinner(
@@ -1151,11 +1096,11 @@ fn speed_chart(
     area.line_to((last.x, r.bottom));
     area.line_to((pts[0].x, r.bottom));
     area.close();
-    let mut fade = fill(ui.fg(1.0));
+    let mut fade = crate::theme::shaded();
     fade.set_shader(gradient::shaders::linear_gradient(
         (Point::new(0.0, r.top), Point::new(0.0, r.bottom)),
         &gradient::Gradient::new(
-            gradient::Colors::new_evenly_spaced(&[ui.fg(0.30), ui.fg(0.0)], TileMode::Clamp, None),
+            gradient::Colors::new_evenly_spaced(&FILL.map(|a| ui.fg(a)), TileMode::Clamp, None),
             gradient::Interpolation::default(),
         ),
         None,
@@ -1163,28 +1108,28 @@ fn speed_chart(
     canvas.draw_path(&area.detach(), &fade);
     let mut line = PathBuilder::new();
     curve(&mut line);
-    let mut ink = crate::theme::stroke(ui.fg(0.95), 2.5 * kf);
+    let mut ink = crate::theme::stroke(ui.fg(LINE), LINE_W * kf);
     ink.set_stroke_cap(skia_safe::paint::Cap::Round);
     ink.set_stroke_join(skia_safe::paint::Join::Round);
     canvas.draw_path(&line.detach(), &ink);
     match rec {
         Some(rec) => {
             let y = r.bottom - r.height() * (rec as f32 / y_max).min(1.0);
-            let mut rule = crate::theme::stroke(crate::theme::ONLINE_GREEN, 1.5 * kf);
+            let mut rule = crate::theme::stroke(crate::theme::ONLINE_GREEN, RULE_W * kf);
             rule.set_path_effect(skia_safe::PathEffect::dash(&[6.0 * kf, 4.0 * kf], 0.0));
             canvas.draw_line((r.left, y), (r.right, y), &rule);
             let label = pf_l10n::client::speedtest_chart_recommended(mbps(rec));
-            let lw = f64::from(fonts.measure(&label, W::SemiBold, 12.0 * k));
+            let legend = fonts.at(Type::LEGEND, k);
+            let lw = f64::from(legend.measure(&label));
             let (x, base) = (f64::from(r.right) - lw, f64::from(y) - 6.0 * k);
-            let green = crate::theme::ONLINE_GREEN;
-            fonts.draw(canvas, &label, x, base, W::SemiBold, 12.0 * k, green);
+            legend.draw(canvas, &label, x, base, crate::theme::ONLINE_GREEN);
         }
         None => {
             // The newest sample breathes while more are coming.
             let pulse = (t * 1.4).fract() as f32;
-            let halo = ui.fg(0.5 * (1.0 - pulse));
+            let halo = ui.fg(HALO * (1.0 - pulse));
             canvas.draw_circle(last, (4.0 + 10.0 * pulse) * kf, &fill(halo));
-            canvas.draw_circle(last, 4.0 * kf, &fill(ui.fg(1.0)));
+            canvas.draw_circle(last, 4.0 * kf, &fill(ui.fg(HEAD)));
         }
     }
 }
