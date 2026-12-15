@@ -2891,5 +2891,15 @@ mod tests {
             let actions = self.actions(ctx.store, ctx.profiles, ctx.device);
             actions.get(self.list.cursor) == Some(&Action::Details)
         }
+
+        /// The title's details, as its menu's Title details row opens them.
+        pub(crate) fn title_details_for_test(
+            host: &HostRow,
+            game: &LibraryGame,
+            cover: Option<Image>,
+        ) -> CardMenu {
+            let menu = CardMenu::for_game(host, game, cover);
+            CardMenu::on(menu.subject, Mode::Details)
+        }
     }
 }

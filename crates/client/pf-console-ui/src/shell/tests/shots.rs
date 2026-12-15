@@ -831,6 +831,39 @@ fn dump_hide_for_me() {
     dump(&mut s, 90, "H6-hidden-none");
 }
 
+/// A title's details over Home: its cover, its facts and its rows, at `PF_DUMP_SIZE` (1280x800
+/// when unset) and `PF_DUMP_SCALE`. The title has no play stats, which read the wall clock.
+/// `PF_CONSOLE_DUMP=<dir> cargo test -p pf-console-ui --lib -- --ignored dump_title_details`.
+#[test]
+#[ignore]
+fn dump_title_details() {
+    use crate::screens::card_menu::CardMenu;
+    let d = Dump::from_env((1280, 800));
+    let fonts = crate::theme::build_fonts().unwrap();
+    let game = crate::library::LibraryGame {
+        id: "steam:1".into(),
+        title: "Hades II".into(),
+        store: "steam".into(),
+        platform: Some("PC".into()),
+        developer: Some("Supergiant Games".into()),
+        year: Some(2024),
+        genres: vec!["Roguelike".into(), "Action".into()],
+        ..Default::default()
+    };
+    let cover = skia_safe::Image::from_encoded(skia_safe::Data::new_copy(&poster_png(1)));
+    let details = CardMenu::title_details_for_test(&hosts()[0], &game, cover);
+    let stack = vec![Screen::Home(HomeScreen::new()), Screen::CardMenu(details)];
+    let (mut s, _console, _library) = shell(stack);
+    s.fake_clock = Some((0.0, 1.0 / 60.0));
+    let mut surface = d.surface();
+    for _ in 0..40 {
+        let pad = Some("Xbox Wireless Controller");
+        let pref = Some(GamepadPref::Xbox360);
+        s.render_in(surface.canvas(), &d.viewport(), &fonts, pad, pref, &[]);
+    }
+    d.save(&mut surface, "title-details");
+}
+
 /// A 2:3 poster, PNG-encoded, colour from `seed`. Real bytes: `LibraryScreen` feeds
 /// these to `Image::from_encoded`, and a decode miss looks like a tile with no cover.
 fn poster_png(seed: usize) -> Vec<u8> {
