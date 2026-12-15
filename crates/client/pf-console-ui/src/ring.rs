@@ -33,8 +33,8 @@ use std::time::{Duration, Instant};
 /// Design units at 100 %; `FrameCtx::scale` multiplies every metric.
 const RADIUS: f32 = pf_client_core::ring::RING_RADIUS;
 const SLOT_D: f32 = pf_client_core::ring::SLOT_DIAMETER;
-/// 13 pt text inside an 8 pt pill. The editor sizes its stage by this so the label is not clipped.
-pub(crate) const LABEL_H: f32 = 13.0 + 2.0 * 8.0;
+/// 14 pt text inside an 8 pt pill. The editor sizes its stage by this so the label is not clipped.
+pub(crate) const LABEL_H: f32 = 14.0 + 2.0 * 8.0;
 const CENTRE_D: f32 = pf_client_core::ring::CENTRE_DIAMETER;
 const IDLE_CLOSE: Duration = Duration::from_secs(8);
 const HINT_LIFE: Duration = Duration::from_secs(2);
@@ -1399,7 +1399,7 @@ impl Ring {
             None => None,
         });
         if let Some(hint) = &label {
-            let size = f64::from(13.0 * scale);
+            let size = f64::from(14.0 * scale);
             let tw = fonts.measure(hint, W::Medium, size);
             let (px, py) = (14.0 * scale, 8.0 * scale);
             let (w, h) = (tw + 2.0 * px, LABEL_H * scale);

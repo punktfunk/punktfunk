@@ -138,9 +138,9 @@ pub(super) fn draw_notice(
     (width, height): (u32, u32),
     scale: f32,
 ) {
-    let size = f64::from(15.0 * scale);
+    let size = f64::from(14.0 * scale);
     let line_h = (size * 1.3) as f32;
-    let (pad_x, pad_y) = (16.0 * scale, 9.0 * scale);
+    let (pad_x, pad_y) = (14.0 * scale, 8.0 * scale);
     let w = fonts.measure(text, W::Medium, size) + pad_x * 2.0;
     let h = line_h + pad_y * 2.0;
     let x = (width as f32 - w) / 2.0;
