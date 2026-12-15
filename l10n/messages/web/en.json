@@ -824,6 +824,8 @@
 	"login_submit": "Sign in",
 	"login_error": "Wrong password",
 	"login_throttled": "Too many sign-in attempts. Try again {when}.",
+	"login_not_configured": "This console has no password yet, so no one can sign in. Set one on the host, then try again.",
+	"login_failed": "Couldn't sign in. Try again in a moment.",
 	"login_signing_in": "Signing in…",
 	"action_logout": "Sign out",
 	"settings_logout_failed": "Couldn't sign you out. Try again.",

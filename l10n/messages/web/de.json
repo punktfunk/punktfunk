@@ -695,6 +695,8 @@
 	"login_submit": "Anmelden",
 	"login_error": "Falsches Passwort",
 	"login_throttled": "Zu viele Anmeldeversuche. Versuch es {when} erneut.",
+	"login_not_configured": "Diese Konsole hat noch kein Passwort, deshalb kann sich niemand anmelden. Leg auf dem Host eines fest und versuch es dann erneut.",
+	"login_failed": "Anmelden war nicht möglich. Versuch es gleich noch einmal.",
 	"login_signing_in": "Anmeldung läuft…",
 	"action_logout": "Abmelden",
 	"settings_logout_failed": "Die Abmeldung hat nicht geklappt. Versuch es noch einmal.",

@@ -738,6 +738,8 @@
 	"login_submit": "Iniciar sesión",
 	"login_error": "Contraseña incorrecta",
 	"login_throttled": "Demasiados intentos de inicio de sesión. Inténtalo de nuevo {when}.",
+	"login_not_configured": "Esta consola aún no tiene contraseña, así que nadie puede iniciar sesión. Configura una en el host y vuelve a intentarlo.",
+	"login_failed": "No se pudo iniciar sesión. Inténtalo de nuevo en un momento.",
 	"login_signing_in": "Iniciando sesión…",
 	"action_logout": "Cerrar sesión",
 	"settings_logout_failed": "No se pudo cerrar la sesión. Inténtalo de nuevo.",

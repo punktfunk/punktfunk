@@ -56,5 +56,5 @@ console. It then writes a new password for you to [read](#read-it).
 
 - **Too many sign-in attempts. Try again …**: after five wrong tries, a device has to wait, up to
   five minutes. Wait, or restart the console to clear it.
-- **Wrong password** for every password, and other console pages answer `auth not configured`: the
-  file has no password line. Add one as in [Reset it](#reset-it).
+- **This console has no password yet …**: the file has no password line. Add one as in
+  [Reset it](#reset-it).

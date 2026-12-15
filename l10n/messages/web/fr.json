@@ -732,6 +732,8 @@
 	"login_submit": "Se connecter",
 	"login_error": "Mot de passe incorrect",
 	"login_throttled": "Trop de tentatives de connexion. Réessayez {when}.",
+	"login_not_configured": "Cette console n’a pas encore de mot de passe, personne ne peut donc se connecter. Définissez-en un sur l’hôte, puis réessayez.",
+	"login_failed": "Impossible de se connecter. Réessayez dans un instant.",
 	"login_signing_in": "Connexion…",
 	"action_logout": "Se déconnecter",
 	"settings_logout_failed": "Impossible de vous déconnecter. Réessayez.",

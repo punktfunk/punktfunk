@@ -732,6 +732,8 @@
 	"login_submit": "Accedi",
 	"login_error": "Password errata",
 	"login_throttled": "Troppi tentativi di accesso. Riprova {when}.",
+	"login_not_configured": "Questa console non ha ancora una password, quindi nessuno può accedere. Impostane una sull’host, poi riprova.",
+	"login_failed": "Non è stato possibile accedere. Riprova tra poco.",
 	"login_signing_in": "Accesso in corso…",
 	"action_logout": "Esci",
 	"settings_logout_failed": "Impossibile uscire dall’account. Riprova.",

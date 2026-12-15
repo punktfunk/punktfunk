@@ -19,7 +19,7 @@ export const SectionLogin: FC<{ next?: string }> = ({ next }) => {
 					}),
 				});
 			} catch {
-				return { kind: "wrong" };
+				return { kind: "failed" };
 			}
 			// The throttle locks an IP for anything from a second to five minutes, and it answers
 			// BEFORE the password is read — so "wrong password" here would send someone off to
@@ -31,7 +31,10 @@ export const SectionLogin: FC<{ next?: string }> = ({ next }) => {
 					seconds: Number.isFinite(wait) && wait > 0 ? wait : 1,
 				};
 			}
-			if (!res.ok) return { kind: "wrong" };
+			if (res.status === 401) return { kind: "wrong" };
+			// `login.post.ts` answers 503 while no password is configured.
+			if (res.status === 503) return { kind: "unconfigured" };
+			if (!res.ok) return { kind: "failed" };
 			// Full reload to the target so SSR re-runs WITH the new session cookie. Resolve `next`
 			// against our own origin and accept it ONLY if it stays same-origin, rejecting absolute
 			// and protocol-relative targets. A naive `!startsWith("//")` check misses `/\evil.com`

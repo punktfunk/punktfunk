@@ -732,6 +732,8 @@
 	"login_submit": "Entrar",
 	"login_error": "Senha incorreta",
 	"login_throttled": "Muitas tentativas de login. Tente novamente {when}.",
+	"login_not_configured": "Este console ainda não tem senha, então ninguém consegue entrar. Defina uma no host e tente de novo.",
+	"login_failed": "Não foi possível entrar. Tente de novo daqui a pouco.",
 	"login_signing_in": "Entrando…",
 	"action_logout": "Sair",
 	"settings_logout_failed": "Não foi possível sair da conta. Tente novamente.",

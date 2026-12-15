@@ -8,11 +8,13 @@ import { Label } from "@/components/ui/label";
 import { useLocale } from "@/lib/i18n";
 import { m } from "@/paraglide/messages";
 
-/** Why the last attempt did not sign in. The throttle answers before the password is read, so
- * the two are different facts to the person typing, not two flavours of "no". */
+/** Why the last attempt did not sign in. Only `wrong` means the password was read and refused:
+ * the throttle answers before reading it, and a console with no password set refuses everyone. */
 export type LoginError =
 	| { kind: "wrong" }
-	| { kind: "throttled"; seconds: number };
+	| { kind: "throttled"; seconds: number }
+	| { kind: "unconfigured" }
+	| { kind: "failed" };
 
 export const LoginView: FC<{
 	action: (data: FormData) => void;
@@ -55,7 +57,11 @@ export const LoginView: FC<{
 									? m.login_throttled({
 											when: retryWhen(error.seconds, locale),
 										})
-									: m.login_error()}
+									: error.kind === "unconfigured"
+										? m.login_not_configured()
+										: error.kind === "failed"
+											? m.login_failed()
+											: m.login_error()}
 							</p>
 						)}
 						<Button type="submit" className="w-full" disabled={busy}>
