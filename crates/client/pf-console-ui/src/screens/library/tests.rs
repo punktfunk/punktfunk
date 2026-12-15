@@ -1717,12 +1717,14 @@ fn poster_png(seed: usize) -> Vec<u8> {
 
 /// Ignored eyeball dump of the Games tab, `PF_CONSOLE_DUMP=<dir> cargo test -p
 /// pf-console-ui --release --lib -- --ignored dump_library`: the rows, the pills, the
-/// shelf, the three list states, the Collections row, and a phone.
+/// shelf, the three list states, the Collections row, and a phone. All but the phone frames
+/// take `PF_DUMP_SIZE` (1280x800 when unset) and `PF_DUMP_SCALE`; the phone keeps its landscape
+/// geometry, its subject.
 #[test]
 #[ignore]
 fn dump_library() {
     use crate::shell::{ConsoleOptions, Shell};
-    let dir = std::env::var("PF_CONSOLE_DUMP").expect("set PF_CONSOLE_DUMP to an output dir");
+    let d = crate::dump::Dump::from_env((1280, 800));
     crate::screens::settings::tests::fake_home();
     let fonts = crate::theme::build_fonts().unwrap();
     let hosts = || {
@@ -1804,23 +1806,18 @@ fn dump_library() {
         s
     };
     let dump = |s: &mut Shell, frames: usize, name: &str| {
-        let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+        let mut surface = d.surface();
         for _ in 0..frames {
-            s.render(
+            s.render_in(
                 surface.canvas(),
-                1280,
-                800,
+                &d.viewport(),
                 &fonts,
                 Some("Xbox Wireless Controller"),
                 Some(punktfunk_core::config::GamepadPref::Xbox360),
                 &[],
             );
         }
-        let png = surface
-            .image_snapshot()
-            .encode(None, skia_safe::EncodedImageFormat::PNG, 100)
-            .unwrap();
-        std::fs::write(format!("{dir}/{name}.png"), png.as_bytes()).unwrap();
+        d.save(&mut surface, name);
     };
     let tab = |view: LibraryView, sort: &str, palette: &str, library: &LibraryShared| {
         let mut settings = pf_client_core::trust::Settings {
@@ -1921,10 +1918,10 @@ fn dump_library() {
     dump(&mut s, 60, "LA-collections-row");
 
     // A phone in landscape, as the shell's own phone dump sizes it.
-    let (w, h) = (2868_i32, 1320_i32);
+    let phone_size = crate::dump::Dump::fixed((2868, 1320));
     let viewport = crate::console::Viewport {
-        width: w as u32,
-        height: h as u32,
+        width: phone_size.w as u32,
+        height: phone_size.h as u32,
         insets: crate::console::Insets {
             left: 186.0,
             top: 0.0,
@@ -1936,15 +1933,11 @@ fn dump_library() {
     let mut s = games_tab(LibraryView::Grid, &full());
     s.device.platform = crate::platform::Platform::Apple;
     let phone = |s: &mut Shell, frames: usize, name: &str| {
-        let mut surface = skia_safe::surfaces::raster_n32_premul((w, h)).unwrap();
+        let mut surface = phone_size.surface();
         for _ in 0..frames {
             s.render_in(surface.canvas(), &viewport, &fonts, None, None, &[]);
         }
-        let png = surface
-            .image_snapshot()
-            .encode(None, skia_safe::EncodedImageFormat::PNG, 100)
-            .unwrap();
-        std::fs::write(format!("{dir}/{name}.png"), png.as_bytes()).unwrap();
+        phone_size.save(&mut surface, name);
     };
     phone(&mut s, 90, "LP1-phone-games");
     menu(&mut s, &[down(), down(), down(), down()]);

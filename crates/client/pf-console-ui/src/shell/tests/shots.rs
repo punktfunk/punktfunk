@@ -3,32 +3,25 @@ use crate::library::Section as LibrarySection;
 use crate::screens::library::Spot;
 use crate::screens::settings::rows::{RowId, Section};
 
-/// Ignored eyeball dump. `PF_CONSOLE_DUMP=<dir> cargo test -p pf-console-ui --release -- --ignored dump`.
-/// CPU raster: SkSL aurora, layers, and text run without a GPU.
+/// Ignored eyeball dump of every console screen, as `scripts/console-dump.sh` runs it.
+/// `PF_CONSOLE_DUMP=<dir>` is the output folder, `PF_DUMP_SIZE=<W>x<H>` the surface in pixels
+/// (1280x800 when unset) and `PF_DUMP_SCALE=<k>` the scale (the shell's rule on the height when
+/// unset). CPU raster: SkSL aurora, layers, and text run without a GPU.
 #[test]
 #[ignore]
 fn dump_console_screens() {
-    let dir = std::env::var("PF_CONSOLE_DUMP").expect("set PF_CONSOLE_DUMP to an output dir");
+    let d = Dump::from_env((1280, 800));
     let fonts = crate::theme::build_fonts().unwrap();
-    let (w, h) = (1280, 800);
     let pads: Vec<PadInfo> = Vec::new();
-    let save = |surface: &mut skia_safe::Surface, name: &str| {
-        let png = surface
-            .image_snapshot()
-            .encode(None, skia_safe::EncodedImageFormat::PNG, 100)
-            .unwrap();
-        std::fs::write(format!("{dir}/{name}.png"), png.as_bytes()).unwrap();
-    };
     let mut dump = |shell: &mut Shell, frames: usize, sleep_ms: u64, name: &str, pad: bool| {
         // Fixed step = sleep + ~4 ms raster, so two dumps compare independent of load.
         let step = sleep_ms as f64 / 1000.0 + 0.004;
         shell.fake_clock = Some((shell.fake_clock.map_or(0.0, |(t, _)| t), step));
-        let mut surface = skia_safe::surfaces::raster_n32_premul((w, h)).unwrap();
+        let mut surface = d.surface();
         for _ in 0..frames {
-            shell.render(
+            shell.render_in(
                 surface.canvas(),
-                w as u32,
-                h as u32,
+                &d.viewport(),
                 &fonts,
                 pad.then_some("Xbox Wireless Controller"),
                 pad.then_some(GamepadPref::Xbox360),
@@ -36,15 +29,19 @@ fn dump_console_screens() {
             );
             std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
         }
-        save(&mut surface, name);
+        d.save(&mut surface, name);
     };
-    // A short window, so the rows overflow into both bands.
+    // A window three fifths as high, so the rows overflow into both bands.
     let mut short = |shell: &mut Shell, name: &str| {
-        let mut surface = skia_safe::surfaces::raster_n32_premul((w, 480)).unwrap();
+        let viewport = crate::console::Viewport {
+            height: d.h as u32 * 3 / 5,
+            ..d.viewport()
+        };
+        let mut surface = skia_safe::surfaces::raster_n32_premul((d.w, d.h * 3 / 5)).unwrap();
         for _ in 0..60 {
-            shell.render(surface.canvas(), w as u32, 480, &fonts, None, None, &pads);
+            shell.render_in(surface.canvas(), &viewport, &fonts, None, None, &pads);
         }
-        save(&mut surface, name);
+        d.save(&mut surface, name);
     };
     dump_walk(&mut dump, &mut short);
 }
@@ -505,30 +502,33 @@ fn on_shelf(s: &mut Shell, ev: MenuEvent, target: &str, want: impl Fn(&Spot) -> 
     });
 }
 
-/// The profile picker and the saved pick's face on the host card.
+/// The profile picker and the saved pick's face on the host card, at `PF_DUMP_SIZE` (1280x800
+/// when unset) and `PF_DUMP_SCALE`. The small PIN frame keeps 800x600, where the console's scale
+/// bottoms out.
 /// `PF_CONSOLE_DUMP=<dir> cargo test -p pf-console-ui -- --ignored dump_profiles`.
 #[test]
 #[ignore]
 fn dump_profiles() {
-    let dir = std::env::var("PF_CONSOLE_DUMP").expect("set PF_CONSOLE_DUMP to an output dir");
+    let d = Dump::from_env((1280, 800));
     let fonts = crate::theme::build_fonts().unwrap();
     let library = LibraryShared::default();
-    let dump_at = |shell: &mut Shell, frames: usize, name: &str, (w, h): (i32, i32)| {
+    let dump_at = |shell: &mut Shell,
+                   frames: usize,
+                   name: &str,
+                   viewport: &crate::console::Viewport| {
         shell.fake_clock = Some((shell.fake_clock.map_or(0.0, |(t, _)| t), 0.012));
-        let mut surface = skia_safe::surfaces::raster_n32_premul((w, h)).unwrap();
+        let mut surface =
+            skia_safe::surfaces::raster_n32_premul((viewport.width as i32, viewport.height as i32))
+                .unwrap();
         for _ in 0..frames {
             let pad = Some("Xbox Wireless Controller");
             let pref = Some(GamepadPref::Xbox360);
-            shell.render(surface.canvas(), w as u32, h as u32, &fonts, pad, pref, &[]);
+            shell.render_in(surface.canvas(), viewport, &fonts, pad, pref, &[]);
         }
-        let png = surface
-            .image_snapshot()
-            .encode(None, skia_safe::EncodedImageFormat::PNG, 100)
-            .unwrap();
-        std::fs::write(format!("{dir}/{name}.png"), png.as_bytes()).unwrap();
+        d.save(&mut surface, name);
     };
     let dump =
-        |shell: &mut Shell, frames: usize, name: &str| dump_at(shell, frames, name, (1280, 800));
+        |shell: &mut Shell, frames: usize, name: &str| dump_at(shell, frames, name, &d.viewport());
     // Who plays: the saved pick's face on the card, then the picker its connect raises
     // because the box no longer lists it.
     {
@@ -665,12 +665,14 @@ fn dump_profiles() {
         s10.handle_menu(MenuEvent::Confirm);
         s10.text_input("24");
         dump(&mut s10, 40, "14-unlock-pin-keyboard");
-        dump_at(&mut s10, 40, "14b-unlock-pin-keyboard-small", (800, 600));
+        let small = crate::console::Viewport::plain(800, 600);
+        dump_at(&mut s10, 40, "14b-unlock-pin-keyboard-small", &small);
     }
 }
 
 /// Hide for me on a locked profile's device: the game menu with its entry, the shelf once the
-/// host took it, the hidden titles, one shown again, and the list empty.
+/// host took it, the hidden titles, one shown again, and the list empty, at `PF_DUMP_SIZE`
+/// (1280x800 when unset) and `PF_DUMP_SCALE`.
 /// `PF_CONSOLE_DUMP=<dir> cargo test -p pf-console-ui --lib -- --ignored dump_hide_for_me`.
 #[test]
 #[ignore]
@@ -679,22 +681,18 @@ fn dump_hide_for_me() {
     use crate::model::{HiddenAnswer, HideAnswer, ProfilesAnswer, RequestKey};
     use pf_client_core::hide::Outcome;
     use pf_client_core::profiles::{ListedProfile, ProfilePick};
-    let dir = std::env::var("PF_CONSOLE_DUMP").expect("set PF_CONSOLE_DUMP to an output dir");
+    let d = Dump::from_env((1280, 800));
     fake_home();
     let fonts = crate::theme::build_fonts().unwrap();
     let dump = |shell: &mut Shell, frames: usize, name: &str| {
         shell.fake_clock = Some((shell.fake_clock.map_or(0.0, |(t, _)| t), 1.0 / 60.0));
-        let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+        let mut surface = d.surface();
         for _ in 0..frames {
             let pad = Some("Xbox Wireless Controller");
             let pref = Some(GamepadPref::Xbox360);
-            shell.render(surface.canvas(), 1280, 800, &fonts, pad, pref, &[]);
+            shell.render_in(surface.canvas(), &d.viewport(), &fonts, pad, pref, &[]);
         }
-        let png = surface
-            .image_snapshot()
-            .encode(None, skia_safe::EncodedImageFormat::PNG, 100)
-            .unwrap();
-        std::fs::write(format!("{dir}/{name}.png"), png.as_bytes()).unwrap();
+        d.save(&mut surface, name);
     };
     let game = |i: usize, title: &str| LibraryGame {
         id: format!("steam:{i}"),

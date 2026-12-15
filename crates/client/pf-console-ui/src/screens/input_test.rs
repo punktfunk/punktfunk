@@ -577,12 +577,13 @@ mod tests {
     }
 
     /// `PF_CONSOLE_DUMP=dir cargo test -p pf-console-ui --lib dump_pad_test -- --ignored`
-    /// writes each pad mid-test for a look.
+    /// writes each pad mid-test for a look. The picture fills `PF_DUMP_SIZE`'s width (640 when
+    /// unset) and its own height follows; `PF_DUMP_SCALE` sets the stroke floor (1 when unset).
     #[test]
     #[ignore]
     fn dump_pad_test() {
         let ui = &crate::theme::Frame::default();
-        let dir = std::env::var("PF_CONSOLE_DUMP").expect("set PF_CONSOLE_DUMP");
+        let dump = crate::dump::Dump::from_env((640, 0));
         let fonts = crate::theme::build_fonts().unwrap();
         let s = state(
             &["A", "RB", "Up", "Start", "LS", "R4", "Touchpad"],
@@ -601,18 +602,15 @@ mod tests {
         for v in 1..=18 {
             let pref = GamepadPref::from_u8(v);
             let d = Drawing::new(art_for(Some(pref)));
-            let scale = 600.0 / f64::from(d.art.w);
+            let scale = f64::from(dump.w - 40) / f64::from(d.art.w);
             let h = (f64::from(d.art.h) * scale) as i32 + 40;
-            let mut surface = skia_safe::surfaces::raster_n32_premul((640, h)).unwrap();
+            let mut surface = skia_safe::surfaces::raster_n32_premul((dump.w, h)).unwrap();
             surface
                 .canvas()
                 .clear(skia_safe::Color::from_rgb(18, 20, 28));
-            draw_pad(surface.canvas(), ui, &fonts, &d, &s, 20.0, 20.0, scale, 1.0);
-            let png = surface
-                .image_snapshot()
-                .encode(None, skia_safe::EncodedImageFormat::PNG, 100)
-                .unwrap();
-            std::fs::write(format!("{dir}/pad-{}.png", pref.as_str()), png.as_bytes()).unwrap();
+            let k = dump.scale.unwrap_or(1.0);
+            draw_pad(surface.canvas(), ui, &fonts, &d, &s, 20.0, 20.0, scale, k);
+            dump.save(&mut surface, &format!("pad-{}", pref.as_str()));
         }
     }
 }

@@ -1,5 +1,6 @@
 use super::backdrop::{build_mesh_os, FIELD_STEP};
 use super::*;
+use crate::dump::Dump;
 use crate::screens::ScreenView;
 
 #[test]
@@ -2349,6 +2350,7 @@ fn progress_reports_trace_the_burst() {
     )));
     for kbps in [200_000, 600_000, 850_000] {
         console.advance_speed("aa11", SpeedPhase::Progress { kbps });
+        std::thread::sleep(std::time::Duration::from_millis(250));
     }
     s.sync();
     let sp = s.speed.clone().expect("measuring");
@@ -2760,17 +2762,17 @@ fn the_takeover_field_reaches_past_a_side_cutout() {
     );
 }
 
-/// Ignored phone dump at an iPhone Pro Max's landscape geometry, for the mockup check.
+/// Ignored phone dump at an iPhone Pro Max's landscape geometry, for the mockup check. That
+/// geometry is its subject: `PF_DUMP_SIZE` and `PF_DUMP_SCALE` do not apply.
 /// `PF_CONSOLE_DUMP=<dir> cargo test -p pf-console-ui --release -- --ignored phone`.
 #[test]
 #[ignore]
 fn dump_phone_home() {
-    let dir = std::env::var("PF_CONSOLE_DUMP").expect("set PF_CONSOLE_DUMP to an output dir");
+    let d = Dump::fixed((2868, 1320));
     let fonts = crate::theme::build_fonts().unwrap();
-    let (w, h) = (2868_i32, 1320_i32);
     let viewport = crate::console::Viewport {
-        width: w as u32,
-        height: h as u32,
+        width: d.w as u32,
+        height: d.h as u32,
         insets: crate::console::Insets {
             left: 186.0,
             top: 0.0,
@@ -2783,15 +2785,11 @@ fn dump_phone_home() {
     s.fake_clock = Some((0.0, 1.0 / 60.0));
     s.device.platform = crate::platform::Platform::Apple;
     let dump = |s: &mut Shell, frames: usize, name: &str| {
-        let mut surface = skia_safe::surfaces::raster_n32_premul((w, h)).unwrap();
+        let mut surface = d.surface();
         for _ in 0..frames {
             s.render_in(surface.canvas(), &viewport, &fonts, None, None, &[]);
         }
-        let png = surface
-            .image_snapshot()
-            .encode(None, skia_safe::EncodedImageFormat::PNG, 100)
-            .unwrap();
-        std::fs::write(format!("{dir}/{name}.png"), png.as_bytes()).unwrap();
+        d.save(&mut surface, name);
     };
     console.set_hosts(Vec::new());
     dump(&mut s, 60, "p0-no-hosts");
@@ -2907,21 +2905,16 @@ fn dump_phone_home() {
 }
 
 /// Every device mark at the chip's 15 dp and the card's 44 dp, at k = 1 and 2, then the
-/// Controllers tab with the chip naming each of three pads.
+/// Controllers tab with the chip naming each of three pads. The sheet of marks keeps its own
+/// size, its subject; the Controllers frames take `PF_DUMP_SIZE` (1920x1080 when unset) and
+/// `PF_DUMP_SCALE`.
 /// `PF_CONSOLE_DUMP=<dir> cargo test -p pf-console-ui -- --ignored dump_device_marks`.
 #[test]
 #[ignore]
 fn dump_device_marks() {
     use crate::theme::W;
-    let dir = std::env::var("PF_CONSOLE_DUMP").expect("set PF_CONSOLE_DUMP to an output dir");
+    let d = Dump::from_env((1920, 1080));
     let fonts = crate::theme::build_fonts().unwrap();
-    let save = |surface: &mut skia_safe::Surface, name: &str| {
-        let png = surface
-            .image_snapshot()
-            .encode(None, skia_safe::EncodedImageFormat::PNG, 100)
-            .unwrap();
-        std::fs::write(format!("{dir}/{name}.png"), png.as_bytes()).unwrap();
-    };
     let marks = crate::icons::DEVICE_MARKS;
     // (box dp, k, row height px)
     let rows = [
@@ -2949,7 +2942,7 @@ fn dump_device_marks() {
             top += row_h;
         }
     }
-    save(&mut sheet, "device-marks");
+    d.save(&mut sheet, "device-marks");
 
     let pad = |name: &str, id: &str, pref: GamepadPref| PadInfo {
         name: name.into(),
@@ -2980,49 +2973,36 @@ fn dump_device_marks() {
             crate::screens::players::PlayersScreen::new(),
         )]);
         s.fake_clock = Some((0.0, 1.0 / 60.0));
-        let mut surface = skia_safe::surfaces::raster_n32_premul((1920, 1080)).unwrap();
+        let mut surface = d.surface();
         for _ in 0..60 {
-            s.render(
+            s.render_in(
                 surface.canvas(),
-                1920,
-                1080,
+                &d.viewport(),
                 &fonts,
                 Some(&chip.name),
                 Some(chip.pref),
                 &pads,
             );
         }
-        save(&mut surface, &format!("players-chip-{i}"));
+        d.save(&mut surface, &format!("players-chip-{i}"));
     }
 }
 
-/// Ignored eyeball dump: the plate leaving the tab strip, one PNG a frame, on each tab.
+/// Ignored eyeball dump: the plate leaving the tab strip, one PNG a frame, on each tab, at
+/// `PF_DUMP_SIZE` (960x540 when unset) and `PF_DUMP_SCALE`.
 /// `PF_CONSOLE_DUMP=<dir> cargo test -p pf-console-ui --release -- --ignored dump_plate_flight`.
 #[test]
 #[ignore]
 fn dump_plate_flight() {
-    let dir = std::env::var("PF_CONSOLE_DUMP").expect("set PF_CONSOLE_DUMP to an output dir");
+    let d = Dump::from_env((960, 540));
     let fonts = crate::theme::build_fonts().unwrap();
-    let (w, h) = (960_i32, 540_i32);
     let pads: Vec<PadInfo> = Vec::new();
-    let mut surface = skia_safe::surfaces::raster_n32_premul((w, h)).unwrap();
+    let mut surface = d.surface();
     let mut run = |s: &mut Shell, frames: usize, name: Option<&str>| {
         for i in 0..frames {
-            s.render(
-                surface.canvas(),
-                w as u32,
-                h as u32,
-                &fonts,
-                None,
-                None,
-                &pads,
-            );
+            s.render_in(surface.canvas(), &d.viewport(), &fonts, None, None, &pads);
             if let Some(name) = name {
-                let png = surface
-                    .image_snapshot()
-                    .encode(None, skia_safe::EncodedImageFormat::PNG, 100)
-                    .unwrap();
-                std::fs::write(format!("{dir}/{name}-{i:02}.png"), png.as_bytes()).unwrap();
+                d.save(&mut surface, &format!("{name}-{i:02}"));
             }
         }
     };

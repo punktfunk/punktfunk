@@ -371,29 +371,26 @@ fn a_row_names_the_buttons_of_the_pad_in_hand() {
 }
 
 /// `PF_CONSOLE_DUMP=dir cargo test -p pf-console-ui --lib dump_shortcuts -- --ignored`
-/// writes the page and a row for a look.
+/// writes the page and a row for a look, at `PF_DUMP_SIZE` (1280x800 when unset) and
+/// `PF_DUMP_SCALE` (the shell's rule on the height when unset).
 #[test]
 #[ignore]
 fn dump_shortcuts() {
-    let dir = std::env::var("PF_CONSOLE_DUMP").expect("set PF_CONSOLE_DUMP");
+    let dump = crate::dump::Dump::from_env((1280, 800));
     let fonts = crate::theme::build_fonts().unwrap();
     let store = store();
     let device = desktop();
-    let rect = Rect::from_xywh(0.0, 0.0, 1280.0, 800.0);
+    let rect = Rect::from_xywh(0.0, 0.0, dump.w as f32, dump.h as f32);
     let shoot = |name: &str, view: &mut dyn ScreenView| {
-        let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+        let mut surface = dump.surface();
         for _ in 0..30 {
             let canvas = surface.canvas();
             canvas.clear(skia_safe::Color::from_rgb(18, 20, 28));
             with(&device, &store, |ctx| {
-                view.render(surface.canvas(), rect, 1.0, 1.0 / 30.0, &fonts, ctx)
+                view.render(surface.canvas(), rect, dump.k(), 1.0 / 30.0, &fonts, ctx)
             });
         }
-        let png = surface
-            .image_snapshot()
-            .encode(None, skia_safe::EncodedImageFormat::PNG, 100)
-            .unwrap();
-        std::fs::write(format!("{dir}/{name}.png"), png.as_bytes()).unwrap();
+        dump.save(&mut surface, name);
     };
     let mut page = with(&device, &store, |ctx| {
         ShortcutsScreen::new(ctx, Scope::Global)

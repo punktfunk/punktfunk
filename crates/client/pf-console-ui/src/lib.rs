@@ -40,6 +40,8 @@ pub mod bridge;
 pub(crate) use pf_client_core::collate;
 pub mod console;
 pub mod coverflow;
+#[cfg(test)]
+mod dump;
 pub mod el;
 pub mod glyphs;
 pub(crate) mod grid;
