@@ -61,6 +61,17 @@ impl PayloadSource for FakePayload {
     }
 }
 
+/// What a spawn makes of a non-zero exit or a missing binary.
+#[derive(Clone, Copy, PartialEq)]
+enum Exit {
+    Strict,
+    /// Both fine. The last stderr line still warns: the host prints a failed leg's `warning:`
+    /// there and exits 0.
+    Lenient,
+    /// Both fine and expected: the thing to remove was never there. Stderr is a detail line.
+    Cleanup,
+}
+
 pub struct WinExecutor<'a> {
     pub run: &'a dyn CommandRunner,
     pub net: &'a dyn NetProbe,
@@ -166,9 +177,8 @@ impl WinExecutor<'_> {
         }
     }
 
-    /// `lenient`: non-zero exit and a missing binary both succeed. Absence is the goal — a
-    /// tray already gone must not fail uninstall.
-    fn spawn(&self, argv: &[String], lenient: bool) -> Result<(), Failed> {
+    /// Echo, then run unless dry. `exit` decides what a non-zero exit or a missing binary means.
+    fn spawn(&self, argv: &[String], exit: Exit) -> Result<(), Failed> {
         let argv: Vec<String> = argv.iter().map(|a| self.sub(a)).collect();
         self.ui.plus(&join_argv(&argv));
         if self.dry {
@@ -176,11 +186,13 @@ impl WinExecutor<'_> {
         }
         let args: Vec<&str> = argv[1..].iter().map(String::as_str).collect();
         match self.run.probe(&argv[0], &args) {
-            Some(out) if out.ok() || lenient => {
-                // The host degrades a failed driver leg to a `warning:` on stderr and exits 0;
-                // the transcript is the only place that warning can reach the operator.
+            Some(out) if out.ok() || exit != Exit::Strict => {
                 if let Some(line) = out.stderr.lines().rev().find(|l| !l.trim().is_empty()) {
-                    self.ui.warn(line.trim());
+                    if exit == Exit::Cleanup {
+                        self.ui.detail(line.trim());
+                    } else {
+                        self.ui.warn(line.trim());
+                    }
                 }
                 Ok(())
             }
@@ -190,7 +202,7 @@ impl WinExecutor<'_> {
                 out.code,
                 out.stderr.lines().last().unwrap_or("(no error output)")
             ))),
-            None if lenient => {
+            None if exit != Exit::Strict => {
                 self.ui
                     .detail(&format!("{} — not there, nothing to do", argv[0]));
                 Ok(())
@@ -223,8 +235,9 @@ impl WinExecutor<'_> {
             return Ok(());
         }
         match action {
-            WinAction::Run(argv) => self.spawn(argv, false),
-            WinAction::RunLenient(argv) => self.spawn(argv, true),
+            WinAction::Run(argv) => self.spawn(argv, Exit::Strict),
+            WinAction::RunLenient(argv) => self.spawn(argv, Exit::Lenient),
+            WinAction::Cleanup(argv) => self.spawn(argv, Exit::Cleanup),
             // A dry run reports it like any other step; only a real one stops here.
             WinAction::Refuse(msg) => {
                 if self.dry {
@@ -258,9 +271,10 @@ impl WinExecutor<'_> {
                 version,
                 location,
             } => self.arp_register(key, display_name, version, location),
-            WinAction::ArpRemove { key } => {
-                self.spawn(&["reg", "delete", key, "/f"].map(str::to_string), true)
-            }
+            WinAction::ArpRemove { key } => self.spawn(
+                &["reg", "delete", key, "/f"].map(str::to_string),
+                Exit::Cleanup,
+            ),
             WinAction::Shortcut { link, target, args } => {
                 match sys::create_shortcut(&self.sub(link), &self.sub(target), args) {
                     Ok(()) => self.ui.ok(&format!("created {link}")),
@@ -393,7 +407,7 @@ impl WinExecutor<'_> {
         };
         self.spawn(
             &runner.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
-            true,
+            Exit::Lenient,
         )
     }
 
@@ -548,7 +562,7 @@ impl WinExecutor<'_> {
             argv.push(file.clone());
             pw_file = Some(file);
         }
-        let outcome = self.spawn(&argv, false);
+        let outcome = self.spawn(&argv, Exit::Strict);
         if let Some(file) = pw_file {
             let _ = std::fs::remove_file(file);
         }
@@ -581,7 +595,7 @@ impl WinExecutor<'_> {
         if start_now {
             self.spawn(
                 &["schtasks", "/Run", "/TN", "PunktfunkScripting"].map(str::to_string),
-                true,
+                Exit::Lenient,
             )?;
         }
         Ok(())
@@ -713,6 +727,7 @@ fn dry_line(action: &WinAction) -> Option<String> {
         ),
         WinAction::Run(_)
         | WinAction::RunLenient(_)
+        | WinAction::Cleanup(_)
         | WinAction::Refuse(_)
         | WinAction::Note(..)
         | WinAction::RestoreTasks { .. }
@@ -993,7 +1008,7 @@ mod tests {
                 r"<staging>\pfvdisplay",
             ]
             .map(str::to_string),
-            false,
+            Exit::Strict,
         )
         .unwrap();
         assert!(buf.borrow().contains(r"C:\stage\pfvdisplay"));
@@ -1036,20 +1051,22 @@ mod tests {
     }
 
     #[test]
-    fn a_lenient_run_tolerates_exit_codes_but_not_a_missing_binary() {
+    fn lenient_and_cleanup_runs_tolerate_a_failure_or_a_missing_binary() {
         let (ui, _buf) = Plain::capture();
         let run = FakeRunner::new().with_path("taskkill");
         let (net, payload) = (FakeNet::default(), FakePayload::default());
         let paths = BasePaths::rooted(Path::new("/box"));
         let exec = executor(&run, &net, &payload, &paths, &ui);
-        // Unscripted on-PATH probe exits 1: ok lenient, fatal otherwise.
+        // Unscripted on-PATH probe exits 1: ok lenient or cleanup, fatal otherwise.
         let argv = ["taskkill", "/F", "/IM", "x.exe"].map(str::to_string);
-        assert!(exec.spawn(&argv, true).is_ok());
-        assert!(exec.spawn(&argv, false).is_err());
-        // Missing binary: ok lenient (absence is the goal), fatal otherwise.
+        assert!(exec.spawn(&argv, Exit::Lenient).is_ok());
+        assert!(exec.spawn(&argv, Exit::Cleanup).is_ok());
+        assert!(exec.spawn(&argv, Exit::Strict).is_err());
+        // Missing binary: ok lenient or cleanup (absence is the goal), fatal otherwise.
         let missing = ["no-such-tool"].map(str::to_string);
-        assert!(exec.spawn(&missing, true).is_ok());
-        assert!(exec.spawn(&missing, false).is_err());
+        assert!(exec.spawn(&missing, Exit::Lenient).is_ok());
+        assert!(exec.spawn(&missing, Exit::Cleanup).is_ok());
+        assert!(exec.spawn(&missing, Exit::Strict).is_err());
     }
 
     #[test]

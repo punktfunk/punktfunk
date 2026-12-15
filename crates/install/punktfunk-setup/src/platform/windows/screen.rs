@@ -244,8 +244,8 @@ impl WinScreen {
         }
         let (port, old_port) = (crate::choices::DEFAULT_MGMT_PORT, super::MGMT_PORT);
         Some(match self.competitor() {
-            Some(who) => tools::wizard_coexist_note(who, port, old_port),
-            None => tools::wizard_coexist_note_unnamed(port, old_port),
+            Some(who) => tools::wizard_coexist_note(who, old_port, port),
+            None => tools::wizard_coexist_note_unnamed(old_port, port),
         })
     }
 
@@ -558,7 +558,7 @@ mod tests {
         };
         let s = screen_of(facts, Artifact::Host);
         let note = s.coexistence_note().unwrap();
-        assert!(note.contains("Sunshine was found"));
+        assert!(note.starts_with("Sunshine uses port 47990"));
         assert!(note.contains("port to 47991"));
         assert!(s
             .why(Field::Gamestream)
@@ -577,7 +577,7 @@ mod tests {
         };
         let s = screen_of(facts, Artifact::Host);
         let note = s.coexistence_note().unwrap();
-        assert!(note.starts_with("Another streaming host was found"));
+        assert!(note.starts_with("Another streaming host uses port 47990"));
         assert!(s
             .why(Field::Gamestream)
             .contains("while another streaming host is running"));

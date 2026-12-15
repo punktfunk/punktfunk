@@ -7,8 +7,8 @@
   Web console reachable from: This local network
 ==> Updating to the latest build: the host, web console and plugin runner are already installed (punktfunk-host 0.34.0, canary channel)
   + sudo pacman -Syu --noconfirm punktfunk-host punktfunk-web punktfunk-scripting
-==> Checking for Sunshine / Apollo / Vibeshine
-  ok No conflicting game-streaming host detected.
+==> Checking Punktfunk's ports
+  ok No other streaming host uses Punktfunk's ports.
 ==> Options (each one can be changed later)
   ok would set PUNKTFUNK_UI_BIND=0.0.0.0 in /box/config/punktfunk/host.env
   ok would set clipboard="files" in /box/config/punktfunk/host-settings.json
