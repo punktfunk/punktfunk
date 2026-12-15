@@ -132,11 +132,17 @@ fn lockup(t: f64, shades: brand::Shades) -> View {
 }
 
 pub(super) fn welcome_page(w: &Wizard, cx: &ViewContext<Wizard>) -> View {
-    let uninstall = || -> View {
-        Button::new()
+    // The uninstaller's only action is its primary one; beside Reconfigure it is secondary.
+    let uninstall = |primary: bool| -> View {
+        let button = Button::new()
             .content(tools::wizard_uninstall())
-            .on_click(cx.message(Msg::Uninstall))
-            .into()
+            .min_width(if primary { 124.0 } else { 92.0 })
+            .on_click(cx.message(Msg::Uninstall));
+        if primary {
+            button.style(ButtonStyle::Accent).into()
+        } else {
+            button.into()
+        }
     };
     // Manage mode (D9): an installed box re-titles Welcome. The uninstaller exe (D6) offers
     // the teardown only; the installer offers Reconfigure — the upgrade path — or Uninstall.
@@ -157,7 +163,7 @@ pub(super) fn welcome_page(w: &Wizard, cx: &ViewContext<Wizard>) -> View {
             } else {
                 tools::wizard_welcome_uninstall()
             },
-            vec![uninstall()],
+            vec![uninstall(true)],
         )
     } else if !fresh_install {
         (
@@ -167,7 +173,7 @@ pub(super) fn welcome_page(w: &Wizard, cx: &ViewContext<Wizard>) -> View {
                 tools::wizard_welcome_manage()
             },
             vec![
-                uninstall(),
+                uninstall(false),
                 Button::new()
                     .content(tools::wizard_reconfigure())
                     .style(ButtonStyle::Accent)
@@ -195,6 +201,7 @@ pub(super) fn welcome_page(w: &Wizard, cx: &ViewContext<Wizard>) -> View {
             note(w, subtitle)
                 .font_size(16.0)
                 .font_weight(FontWeight::SEMI_BOLD)
+                .text_alignment(TextAlignment::Center)
                 .horizontal_alignment(HorizontalAlignment::Center)
                 .into(),
         );
@@ -208,6 +215,7 @@ pub(super) fn welcome_page(w: &Wizard, cx: &ViewContext<Wizard>) -> View {
     children.push(
         note(w, sentence)
             .font_size(15.0)
+            .text_alignment(TextAlignment::Center)
             .horizontal_alignment(HorizontalAlignment::Center)
             .max_width(520.0)
             .into(),

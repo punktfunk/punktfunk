@@ -10,6 +10,7 @@ const GLYPH_VIEW: &str = "\u{E890}";
 const GLYPH_HIDE: &str = "\u{ED1A}";
 const GLYPH_COPY: &str = "\u{E8C8}";
 const GLYPH_ACCEPT: &str = "\u{E8FB}";
+const GLYPH_DONE: &str = "\u{EC61}";
 
 /// A square, icon-only button; `name` is what UI Automation (and the flow tests) call it.
 fn icon_button(cx: &ViewContext<Wizard>, glyph: &str, name: &str, msg: Msg) -> View {
@@ -59,17 +60,18 @@ fn next_step(w: &Wizard, title: &str, detail: &str, label: &str, uri: &str) -> B
 }
 
 pub(super) fn done_page(w: &Wizard, cx: &ViewContext<Wizard>) -> View {
-    let children = if w.uninstall {
+    let content: View = if w.uninstall {
         done_uninstalled(w)
     } else {
-        done_installed(w, cx)
+        ScrollView::new()
+            .content(
+                StackPanel::new()
+                    .spacing(12.0)
+                    .max_width(760.0)
+                    .children(done_installed(w, cx)),
+            )
+            .into()
     };
-    let content = ScrollView::new().content(
-        StackPanel::new()
-            .spacing(12.0)
-            .max_width(760.0)
-            .children(children),
-    );
     frame(
         w,
         WizStep::Done,
@@ -83,29 +85,42 @@ pub(super) fn done_page(w: &Wizard, cx: &ViewContext<Wizard>) -> View {
     )
 }
 
-fn done_uninstalled(w: &Wizard) -> Vec<View> {
+/// The teardown's outcome, centred: nothing follows an uninstall but Finish.
+fn done_uninstalled(w: &Wizard) -> View {
     use punktfunk_setup::platform::windows::plan::{CLIENT_DATA_DIRS, HOST_DATA_DIR};
     // The folder a reinstall reads: the host's, or the client's settings folder.
     let kept_in = match w.preset.artifact {
         Artifact::Host => HOST_DATA_DIR,
         Artifact::Client => CLIENT_DATA_DIRS[0],
     };
-    vec![
-        TextBlock::new()
-            .text(tools::wizard_done_removed())
-            .font_size(18.0)
-            .font_weight(FontWeight::SEMI_BOLD)
-            .into(),
-        note(
-            w,
-            if w.screen.choices.delete_data {
-                tools::wizard_done_deleted().to_string()
-            } else {
-                tools::wizard_done_kept(kept_in)
-            },
-        )
-        .into(),
-    ]
+    StackPanel::new()
+        .spacing(10.0)
+        .max_width(520.0)
+        .horizontal_alignment(HorizontalAlignment::Center)
+        .vertical_alignment(VerticalAlignment::Center)
+        .children((
+            FontIcon::new()
+                .glyph(GLYPH_DONE)
+                .font_size(48.0)
+                .foreground(ThemeBrush::Accent)
+                .margin(Thickness::new(0.0, 0.0, 0.0, 6.0)),
+            TextBlock::new()
+                .text(tools::wizard_done_removed())
+                .font_size(20.0)
+                .font_weight(FontWeight::SEMI_BOLD)
+                .text_alignment(TextAlignment::Center)
+                .text_wrapping(TextWrapping::Wrap),
+            note(
+                w,
+                if w.screen.choices.delete_data {
+                    tools::wizard_done_deleted().to_string()
+                } else {
+                    tools::wizard_done_kept(kept_in)
+                },
+            )
+            .text_alignment(TextAlignment::Center),
+        ))
+        .into()
 }
 
 /// The outcome, the password card on a fresh host, the next steps, and the D11/D12
