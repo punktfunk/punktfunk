@@ -1019,7 +1019,9 @@ fn next_on_dial(kind: GamepadType, own: &[GamepadType]) -> GamepadType {
 }
 
 /// A dial shortcut, typed on the host: every key down in order, then up in reverse, as the
-/// desktop client does. A name this build does not know fires nothing.
+/// desktop client does. The ups are tap releases ([`punktfunk_core::input::TAP_RELEASE`]), so the
+/// chord stays down long enough for a game to see it. A name this build does not know fires
+/// nothing.
 fn send_chord(client: &NativeClient, keys: &[String]) {
     use punktfunk_core::input::key_vk;
     let Some(vks) = keys.iter().map(|k| key_vk(k)).collect::<Option<Vec<u8>>>() else {
@@ -1030,7 +1032,7 @@ fn send_chord(client: &NativeClient, keys: &[String]) {
         let _ = client.send_input(&key_event(InputKind::KeyDown, vk));
     }
     for &vk in vks.iter().rev() {
-        let _ = client.send_input(&key_event(InputKind::KeyUp, vk));
+        let _ = client.send_input(&key_event(InputKind::KeyUp, vk).tap_release());
     }
     tracing::info!("dial: shortcut {} sent", keys.join("+"));
 }

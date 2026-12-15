@@ -592,6 +592,13 @@
 // capture time. Without it the client stamps the move as it is sent.
 #define PUNKTFUNK_MOUSE_MOVE_TIMED 1073741824
 
+// [`InputKind::KeyUp`] and [`InputKind::MouseButtonUp`] `flags` bit, embedder to client only:
+// the release of a press the embedder made up and queued just before it. The client strips
+// the bit and sends the release [`TAP_HOLD`] after it was queued, or ahead of the next press:
+// a key press or typed text takes every such key release first, a button press or a pointer
+// move every such button release. A release without the bit is never held back.
+#define PUNKTFUNK_TAP_RELEASE 1073741824
+
 // [`InputKind::GamepadArrival`] `flags` bit 8: this pad renders haptics
 // ([`PAD_AUDIO_KIND_HAPTICS`](crate::quic::PAD_AUDIO_KIND_HAPTICS)). Sent only toward
 // a [`HOST_CAP_PAD_AUDIO`](crate::quic::HOST_CAP_PAD_AUDIO) host — an older host

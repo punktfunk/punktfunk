@@ -25,7 +25,7 @@ use super::super::pad_touch::Contact;
 use super::*;
 use crate::input::gamepad::BTN_TOUCHPAD;
 use crate::input::scroll::ScrollOutput;
-use crate::input::{GamepadSnapshot, InputKind, PadMouseMode, MAX_PADS};
+use crate::input::{GamepadSnapshot, InputKind, PadMouseMode, MAX_PADS, TAP_HOLD, TAP_RELEASE};
 
 /// What the input task reads beside its queue.
 pub(super) struct MouseArgs {
@@ -211,6 +211,71 @@ impl EdgeRepeats {
     }
 }
 
+/// Releases the embedder marked [`TAP_RELEASE`], in queue order, each with when it is due:
+/// [`TAP_HOLD`] after it was queued.
+#[derive(Default)]
+struct TapReleases(std::collections::VecDeque<(InputEvent, tokio::time::Instant)>);
+
+impl TapReleases {
+    /// Hands `ev` to `send`; a marked release is parked instead, without the bit. Ahead of `ev`
+    /// go the parked releases it must not meet still held: every key's before a key press or
+    /// typed text, every button's before a button press or a pointer move, and its own key's
+    /// or button's before a release. A parked release only ever leaves sooner.
+    fn pass(
+        &mut self,
+        ev: InputEvent,
+        now: tokio::time::Instant,
+        mut send: impl FnMut(InputEvent),
+    ) {
+        let (up, every) = match ev.kind {
+            InputKind::KeyDown | InputKind::TextInput => (InputKind::KeyUp, true),
+            InputKind::MouseButtonDown | InputKind::MouseMove | InputKind::MouseMoveAbs => {
+                (InputKind::MouseButtonUp, true)
+            }
+            InputKind::KeyUp | InputKind::MouseButtonUp => (ev.kind, false),
+            _ => return send(ev),
+        };
+        self.0.retain(|&(owed, _)| {
+            let early = owed.kind == up && (every || owed.code == ev.code);
+            if early {
+                send(owed);
+            }
+            !early
+        });
+        // The bit is a mark on a key or a button only: a mouse move's same bit is its own.
+        let marked = ev.flags & TAP_RELEASE != 0
+            && !matches!(
+                ev.kind,
+                InputKind::MouseMove | InputKind::MouseMoveAbs | InputKind::TextInput
+            );
+        let ev = InputEvent {
+            flags: if marked {
+                ev.flags & !TAP_RELEASE
+            } else {
+                ev.flags
+            },
+            ..ev
+        };
+        if marked && ev.kind == up {
+            self.0.push_back((ev, now + TAP_HOLD));
+        } else {
+            send(ev);
+        }
+    }
+
+    fn next_due(&self) -> Option<tokio::time::Instant> {
+        self.0.front().map(|&(_, at)| at)
+    }
+
+    /// Hands each release due by `now` to `send`, in queue order.
+    fn send_due(&mut self, now: tokio::time::Instant, mut send: impl FnMut(InputEvent)) {
+        while let Some(&(ev, _)) = self.0.front().filter(|&&(_, at)| at <= now) {
+            self.0.pop_front();
+            send(ev);
+        }
+    }
+}
+
 /// One seq-stamped snapshot per pad flagged in `dirty`; clears the flags. Each send replaces
 /// the pad's owed copies ([`EdgeRepeats::sent`]).
 fn flush_dirty(
@@ -294,10 +359,18 @@ pub(super) async fn run(
     let mut repeats = EdgeRepeats::default();
     let repeat_at = tokio::time::sleep(Duration::ZERO);
     tokio::pin!(repeat_at);
+    // Owed releases die with the task: the host lifts what a session held when it ends.
+    let mut taps = TapReleases::default();
+    let tap_at = tokio::time::sleep(Duration::ZERO);
+    tokio::pin!(tap_at);
     loop {
         let repeat_due = repeats.next_due();
         if let Some(at) = repeat_due.filter(|&at| at != repeat_at.deadline()) {
             repeat_at.as_mut().reset(at);
+        }
+        let tap_due = taps.next_due();
+        if let Some(at) = tap_due.filter(|&at| at != tap_at.deadline()) {
+            tap_at.as_mut().reset(at);
         }
         tokio::select! {
             ev = input_rx.recv() => {
@@ -379,7 +452,9 @@ pub(super) async fn run(
                             continue;
                         }
                     }
-                    send_input(&conn, &mut scroll_out, &mouse_args, ev);
+                    taps.pass(ev, tokio::time::Instant::now(), |ev| {
+                        send_input(&conn, &mut scroll_out, &mouse_args, ev)
+                    });
                 }
                 flush_dirty(&conn, &mouse_args.client.access_grants, &mut pads, &mut seq, &mut dirty, &mut repeats);
                 if !mouse.moving() {
@@ -413,6 +488,11 @@ pub(super) async fn run(
             () = &mut repeat_at, if repeat_due.is_some() => {
                 let grants = &mouse_args.client.access_grants;
                 repeats.send_due(tokio::time::Instant::now(), |ev| send_granted(&conn, grants, ev));
+            }
+            () = &mut tap_at, if tap_due.is_some() => {
+                taps.send_due(tokio::time::Instant::now(), |ev| {
+                    send_input(&conn, &mut scroll_out, &mouse_args, ev)
+                });
             }
             _ = refresh.tick() => {
                 // Grants arrive without a wake-up; losing the pointer grant ends mouse mode here.
@@ -573,6 +653,126 @@ mod tests {
         let fallback = next_event(&host_conn, &[]).await;
         assert_eq!((fallback.kind, fallback.code), (InputKind::KeyDown, 0x42));
         task.abort();
+    }
+
+    /// The input task under paused time, its edges on the control lane: what to queue on, the
+    /// lane, and what must stay alive while it runs.
+    async fn paused_edges() -> (
+        tokio::sync::mpsc::UnboundedSender<InputEvent>,
+        tokio::sync::mpsc::Receiver<CtrlRequest>,
+        impl Sized,
+    ) {
+        let (server, client_end, client_conn, host_conn) = loopback().await;
+        tokio::time::pause();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (ctrl_tx, ctrl_rx) = tokio::sync::mpsc::channel(8);
+        let client = client(crate::quic::GRANT_ALL);
+        let args = MouseArgs {
+            edges: Some(ctrl_tx),
+            ..mouse_args(&client)
+        };
+        tokio::spawn(run(client_conn, rx, no_touch(), true, false, args));
+        (tx, ctrl_rx, (server, client_end, host_conn))
+    }
+
+    /// The next edge on the control lane, and how long after `from` it left.
+    async fn next_edge(
+        ctrl: &mut tokio::sync::mpsc::Receiver<CtrlRequest>,
+        from: tokio::time::Instant,
+    ) -> (InputEvent, Duration) {
+        match tokio::time::timeout(Duration::from_secs(2), ctrl.recv()).await {
+            Ok(Some(CtrlRequest::InputEdge(ev))) => (ev, from.elapsed()),
+            _ => panic!("an edge on the control lane"),
+        }
+    }
+
+    /// A made-up press leaves at once; its marked release follows after the hold, unmarked.
+    #[tokio::test]
+    async fn a_tap_release_leaves_after_the_hold_without_its_mark() {
+        let (tx, mut ctrl, _alive) = paused_edges().await;
+        let start = tokio::time::Instant::now();
+        tx.send(key_down(0x79)).unwrap();
+        tx.send(key_up(0x79).tap_release()).unwrap();
+        assert_eq!(
+            next_edge(&mut ctrl, start).await,
+            (key_down(0x79), Duration::ZERO)
+        );
+        let (up, at) = next_edge(&mut ctrl, start).await;
+        assert_eq!(up, key_up(0x79));
+        assert!(at >= TAP_HOLD, "released after {at:?}");
+    }
+
+    /// A release without the mark is real input: it leaves at once.
+    #[tokio::test]
+    async fn an_unmarked_release_leaves_at_once() {
+        let (tx, mut ctrl, _alive) = paused_edges().await;
+        let start = tokio::time::Instant::now();
+        tx.send(key_down(0x79)).unwrap();
+        tx.send(key_up(0x79)).unwrap();
+        for want in [key_down(0x79), key_up(0x79)] {
+            assert_eq!(next_edge(&mut ctrl, start).await, (want, Duration::ZERO));
+        }
+    }
+
+    /// Shift+Tab's releases leave in the order they were queued: Tab, then Shift.
+    #[tokio::test]
+    async fn a_chords_tap_releases_keep_their_order() {
+        let (tx, mut ctrl, _alive) = paused_edges().await;
+        let start = tokio::time::Instant::now();
+        for ev in [
+            key_down(0x10),
+            key_down(0x09),
+            key_up(0x09).tap_release(),
+            key_up(0x10).tap_release(),
+        ] {
+            tx.send(ev).unwrap();
+        }
+        for want in [key_down(0x10), key_down(0x09), key_up(0x09), key_up(0x10)] {
+            assert_eq!(next_edge(&mut ctrl, start).await.0, want);
+        }
+        assert!(start.elapsed() >= TAP_HOLD);
+    }
+
+    /// The same key pressed again inside the hold: its owed release leaves first, early.
+    #[tokio::test]
+    async fn a_press_inside_the_hold_follows_its_owed_release() {
+        let (tx, mut ctrl, _alive) = paused_edges().await;
+        let start = tokio::time::Instant::now();
+        tx.send(key_down(0x79)).unwrap();
+        tx.send(key_up(0x79).tap_release()).unwrap();
+        assert_eq!(next_edge(&mut ctrl, start).await.0, key_down(0x79));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        tx.send(key_down(0x79)).unwrap();
+        let (up, released) = next_edge(&mut ctrl, start).await;
+        let (down, pressed) = next_edge(&mut ctrl, start).await;
+        assert_eq!((up, down), (key_up(0x79), key_down(0x79)));
+        assert!(released < TAP_HOLD && released == pressed, "{released:?}");
+    }
+
+    /// A parked release leaves ahead of the next press of its kind: a pointer move takes the
+    /// button's, a key press every key's in queue order, and neither takes the other's.
+    #[test]
+    fn a_parked_release_leaves_ahead_of_the_next_press() {
+        let button_up = InputEvent {
+            kind: InputKind::MouseButtonUp,
+            ..key_down(1)
+        };
+        let moved = InputEvent {
+            kind: InputKind::MouseMoveAbs,
+            flags: crate::input::MOUSE_MOVE_TIMED,
+            ..key_down(0)
+        };
+        let mut taps = TapReleases::default();
+        let now = tokio::time::Instant::now();
+        let mut sent = Vec::new();
+        for ev in [key_up(0x09), key_up(0x10), button_up] {
+            taps.pass(ev.tap_release(), now, |ev| sent.push(ev));
+        }
+        taps.pass(moved, now, |ev| sent.push(ev));
+        assert_eq!(sent, [button_up, moved]);
+        taps.pass(key_down(0x41), now, |ev| sent.push(ev));
+        assert_eq!(sent[2..], [key_up(0x09), key_up(0x10), key_down(0x41)]);
+        assert_eq!(taps.next_due(), None);
     }
 
     fn text(c: char) -> InputEvent {

@@ -92,6 +92,10 @@ pub enum Act {
         gs: u32,
         down: bool,
     },
+    /// A tap's press and release of GameStream button `gs`. Nothing holds it afterwards.
+    Click {
+        gs: u32,
+    },
     /// `axis` 0 = vertical, 1 = horizontal; `delta` is Q24.8 DIP (256 per DIP),
     /// finger-up / finger-right positive.
     Scroll {
@@ -339,25 +343,9 @@ impl Gestures {
             acts.extend(self.roll_back_provisional()); // a tap's jitter leaves no scroll
             match self.max_fingers {
                 n if n >= 3 => acts.push(Act::CycleStats),
-                2 => {
-                    acts.push(Act::Button {
-                        gs: BTN_RIGHT,
-                        down: true,
-                    });
-                    acts.push(Act::Button {
-                        gs: BTN_RIGHT,
-                        down: false,
-                    });
-                }
+                2 => acts.push(Act::Click { gs: BTN_RIGHT }),
                 _ => {
-                    acts.push(Act::Button {
-                        gs: BTN_LEFT,
-                        down: true,
-                    });
-                    acts.push(Act::Button {
-                        gs: BTN_LEFT,
-                        down: false,
-                    });
+                    acts.push(Act::Click { gs: BTN_LEFT });
                     self.last_tap_up = t;
                     self.last_tap_pt = self.start;
                 }
@@ -733,7 +721,7 @@ impl FrameMode {
         match act {
             _ if !self.on => true,
             Act::MoveRel { .. } | Act::MoveAbs(_) | Act::Scroll { .. } => false,
-            Act::Button { .. } => !self.host_taps,
+            Act::Button { .. } | Act::Click { .. } => !self.host_taps,
             Act::CycleStats | Act::Dial { .. } | Act::DialCommit | Act::DialCancel => true,
         }
     }
@@ -880,19 +868,7 @@ mod tests {
         let mut g = Gestures::new(true);
         let mut acts = g.down(1, 50.0, 50.0, ABS, 0.0);
         acts.extend(g.up(1, 40.0));
-        assert_eq!(
-            acts,
-            vec![
-                Act::Button {
-                    gs: BTN_LEFT,
-                    down: true
-                },
-                Act::Button {
-                    gs: BTN_LEFT,
-                    down: false
-                },
-            ]
-        );
+        assert_eq!(acts, vec![Act::Click { gs: BTN_LEFT },]);
     }
 
     #[test]
@@ -902,17 +878,7 @@ mod tests {
         acts.extend(g.up(1, 40.0));
         assert_eq!(
             acts,
-            vec![
-                Act::MoveAbs(abs_at(640, 360)),
-                Act::Button {
-                    gs: BTN_LEFT,
-                    down: true
-                },
-                Act::Button {
-                    gs: BTN_LEFT,
-                    down: false
-                },
-            ]
+            vec![Act::MoveAbs(abs_at(640, 360)), Act::Click { gs: BTN_LEFT },]
         );
     }
 
@@ -923,19 +889,7 @@ mod tests {
         acts.extend(g.down(2, 80.0, 52.0, ABS, 5.0));
         acts.extend(g.up(1, 40.0));
         acts.extend(g.up(2, 42.0));
-        assert_eq!(
-            acts,
-            vec![
-                Act::Button {
-                    gs: BTN_RIGHT,
-                    down: true
-                },
-                Act::Button {
-                    gs: BTN_RIGHT,
-                    down: false
-                },
-            ]
-        );
+        assert_eq!(acts, vec![Act::Click { gs: BTN_RIGHT },]);
     }
 
     #[test]
@@ -1129,19 +1083,7 @@ mod tests {
         let mut g = Gestures::new(true);
         let _ = g.down(1, 50.0, 50.0, ABS, 0.0);
         let click = g.up(1, 10.0);
-        assert_eq!(
-            click,
-            vec![
-                Act::Button {
-                    gs: BTN_LEFT,
-                    down: true
-                },
-                Act::Button {
-                    gs: BTN_LEFT,
-                    down: false
-                },
-            ]
-        );
+        assert_eq!(click, vec![Act::Click { gs: BTN_LEFT },]);
         let down2 = g.down(2, 52.0, 51.0, ABS, 120.0);
         assert_eq!(
             down2,
@@ -1351,14 +1293,7 @@ mod tests {
                     delta: 0,
                     phase: TouchScrollPhase::Cancel,
                 },
-                Act::Button {
-                    gs: BTN_RIGHT,
-                    down: true
-                },
-                Act::Button {
-                    gs: BTN_RIGHT,
-                    down: false
-                },
+                Act::Click { gs: BTN_RIGHT },
             ]
         );
     }
@@ -1558,7 +1493,7 @@ mod tests {
     }
 
     fn is_button(a: &Act) -> bool {
-        matches!(a, Act::Button { .. })
+        matches!(a, Act::Button { .. } | Act::Click { .. })
     }
 
     #[test]
@@ -1605,7 +1540,8 @@ mod tests {
             .filter(|a| is_button(a) || *a == Act::CycleStats)
             .collect();
         // Tap, two-finger tap, long-press drag, tap then tap-drag: five presses.
-        assert_eq!(clicks.iter().filter(|a| is_button(a)).count(), 10);
+        let press = |a: &&Act| matches!(a, Act::Click { .. } | Act::Button { down: true, .. });
+        assert_eq!(clicks.iter().filter(press).count(), 5);
         assert_eq!(r.wire, clicks);
         assert!(r.frames.retracts_taps());
     }
@@ -1694,7 +1630,11 @@ mod tests {
         off.finger(FingerPhase::Cancel, 1, 100.0, 360.0, 30.0);
         off.finger(FingerPhase::Up, 1, 100.0, 360.0, 40.0);
         assert_eq!(off.wire, off.all);
-        assert_eq!(off.all.len(), 2, "the lift still clicks: {:?}", off.all);
+        assert_eq!(
+            off.all,
+            [Act::Click { gs: BTN_LEFT }],
+            "the lift still clicks"
+        );
     }
 
     #[test]
@@ -1801,19 +1741,7 @@ mod tests {
         r.set_frames(false, false);
         r.finger(Up, 1, 100.0, 196.0, 40.0);
         r.finger(Up, 2, 140.0, 196.0, 41.0);
-        assert_eq!(
-            r.wire,
-            vec![
-                Act::Button {
-                    gs: BTN_RIGHT,
-                    down: true
-                },
-                Act::Button {
-                    gs: BTN_RIGHT,
-                    down: false
-                },
-            ]
-        );
+        assert_eq!(r.wire, vec![Act::Click { gs: BTN_RIGHT },]);
     }
 
     #[test]
@@ -1834,18 +1762,6 @@ mod tests {
         // Reset must not leave a stuck drag: a later tap is an ordinary click.
         let mut acts = g.down(3, 400.0, 400.0, ABS, 500.0);
         acts.extend(g.up(3, 510.0));
-        assert_eq!(
-            acts,
-            vec![
-                Act::Button {
-                    gs: BTN_LEFT,
-                    down: true
-                },
-                Act::Button {
-                    gs: BTN_LEFT,
-                    down: false
-                },
-            ]
-        );
+        assert_eq!(acts, vec![Act::Click { gs: BTN_LEFT },]);
     }
 }
