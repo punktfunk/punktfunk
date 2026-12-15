@@ -178,8 +178,8 @@ pub(crate) enum ToastMark {
 impl ToastKind {
     pub(crate) fn look(self, ui: &crate::theme::Frame) -> (Color4f, ToastMark) {
         match self {
-            ToastKind::Info => (ui.fg(0.55), ToastMark::Dot),
-            ToastKind::Success => (ui.accent(1.0), ToastMark::Check),
+            ToastKind::Info => (ui.ink(crate::theme::Tone::THIRD), ToastMark::Dot),
+            ToastKind::Success => (ui.accent(crate::theme::ACCENT), ToastMark::Check),
             // Fixed RGB: the `emerald` accent is green, `copper` is orange — either
             // would paint a failure in the "this is fine" colour.
             ToastKind::Error => (crate::theme::FAILURE_RED, ToastMark::Bang),
