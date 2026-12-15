@@ -119,3 +119,26 @@ fills it again.
 **Wake watch**: the host's watch for local input on a desk whose monitors it put back to sleep
 after a stream. At the first key press or pointer move there, the host wakes them. Only a
 compositor that leaves a monitor dark after a client powered it off needs one.
+
+## Console UI
+
+The controller interface that the clients draw (`pf-console-ui`). Not the web console.
+
+**Design unit**: the length its screens are drawn in. A screen is laid out 800 high. **k** is how
+many pixels one design unit takes in this window.
+
+**Token**: a size, an ink strength, a corner, a gap or a time with a name, in `theme/tokens.rs`.
+
+**Rank**: how strongly a text is inked: full, text, second, third, and off for what can't be used.
+
+**Pill**: a capsule with a label and something before or after it. Buttons, filters, badges, the
+toast and the controller chip are pills.
+
+**Tag**: a player's number on a square in that player's colour.
+
+**Sheet**: a card that lies over a screen or over the stream, with its own hints.
+
+**Notice**: what a screen says where its content would be: loading, empty or failed, with the way
+on as a button.
+
+**Card state**: how a card stands: live, held for someone who is away, resting, or offered.
