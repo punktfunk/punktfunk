@@ -41,6 +41,9 @@ pub(crate) const LABEL_H: f32 = 14.0 * 1.3 + 2.0 * 8.0;
 const CENTRE_D: f32 = pf_client_core::ring::CENTRE_DIAMETER;
 const IDLE_CLOSE: Duration = Duration::from_secs(8);
 const HINT_LIFE: Duration = Duration::from_secs(2);
+/// Air between the ring, or its label, and the window's edge, design units. The editor's
+/// stage keeps as much round the ring.
+const RING_AIR: f32 = 16.0;
 /// The sheet's width, and the height it gives each row, design units.
 const SHEET_W: f64 = 520.0;
 const SHEET_ROW: f64 = 50.0;
@@ -1244,7 +1247,10 @@ impl Ring {
         let vis = shown.min(1.0);
         let radius = RADIUS * scale;
         let slot_d = SLOT_D * scale;
-        let margin = radius + slot_d / 2.0 + 16.0 * scale;
+        let air = RING_AIR * scale;
+        let margin = radius + slot_d / 2.0 + air;
+        // The label hangs under the bottom slot, so the foot keeps room for it too.
+        let below = radius + slot_d + LABEL_H * scale + air;
         let cx = self
             .centre
             .0
@@ -1252,7 +1258,7 @@ impl Ring {
         let cy = self
             .centre
             .1
-            .clamp(margin, (height as f32 - margin).max(margin));
+            .clamp(margin, (height as f32 - below).max(margin));
         let white = |a: f32| Color4f::new(1.0, 1.0, 1.0, a);
 
         // Scrim while open so nothing reaches the stream. Editor: none — its screen
@@ -2167,6 +2173,21 @@ mod tests {
         );
         e.menu(MenuEvent::Move(MenuDir::Left));
         assert_eq!(e.highlight, Some(1));
+    }
+
+    /// A ring opened at the window's foot rises until the label under it is in the window.
+    #[test]
+    fn the_label_stays_in_the_window_at_its_foot() {
+        let fonts = crate::theme::build_fonts().unwrap();
+        let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+        let mut r = Ring::new();
+        r.set_facts(&facts());
+        r.input(RingInput::Toggle { x: 640.0, y: 800.0 });
+        let ui = crate::theme::Frame::default();
+        r.render(surface.canvas(), &ui, 1280, 800, 1.0, &fonts, 1.0);
+        let cy = r.geom[6].center_y();
+        let label_foot = cy + RADIUS + SLOT_D + LABEL_H;
+        assert!(label_foot <= 800.0, "the label ends at {label_foot}");
     }
 
     /// The band the editor keeps for the label is the stream pill's height.
