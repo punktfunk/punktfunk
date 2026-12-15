@@ -14,7 +14,7 @@ use std::collections::HashMap;
 // Same width as home.rs's host tile; the height and corner are this tile's own.
 pub(crate) const TILE_W: f64 = 340.0;
 pub(crate) const TILE_H: f64 = 224.0;
-pub(crate) const TILE_CORNER: f64 = 26.0;
+pub(crate) const TILE_CORNER: f64 = 22.0;
 /// Deck depth. Three reads as a shelf; more and the back cards vanish at tile size.
 const FAN: usize = 3;
 

@@ -19,7 +19,7 @@ const GRID: &str = "palette-grid";
 const CARD_W: f64 = 236.0;
 const CARD_H: f64 = 150.0;
 const CARD_GAP: f64 = 22.0;
-const CARD_CORNER: f64 = 20.0;
+const CARD_CORNER: f64 = 22.0;
 
 fn card_id(i: usize) -> Id {
     Id::new("palette-card", i)
