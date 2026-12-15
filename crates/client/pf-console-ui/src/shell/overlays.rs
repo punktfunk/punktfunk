@@ -256,8 +256,13 @@ impl Shell {
             Connect::SeatWait(sw) => sw.appear = approach(sw.appear, 1.0, dt, fade::APPEAR),
             Connect::Launching(l) => {
                 l.appear = approach(l.appear, 1.0, dt, fade::APPEAR);
-                l.flight.step_spec(1.0, crate::anim::springs::LAUNCH, dt);
-                l.flight.settle(1.0, 0.001, 0.01);
+                // Reduce Motion drops the flight: the cover stands where it lands.
+                if self.ui.reduce_motion {
+                    l.flight = crate::anim::Spring::rest(1.0);
+                } else {
+                    l.flight.step_spec(1.0, crate::anim::springs::LAUNCH, dt);
+                    l.flight.settle(1.0, 0.001, 0.01);
+                }
                 // A title a link launched may sit rows out of the shelf's view.
                 if let Some(crate::screens::Screen::Library(lib)) = self.stack.last_mut() {
                     lib.keep_cover(&l.host.id);
@@ -536,7 +541,8 @@ impl Shell {
     /// The launch hold: the title's poster on the takeover field, or the face `game`'s tile
     /// wears without one, its name, store and what the host set for it beneath, and `hold`'s
     /// word beside a spinner for the wait and its key. `appear` fades the copy in; the field
-    /// starts at `ground`, so one a connect card left up never blinks.
+    /// starts at `ground`, so one a connect card left up never blinks. Under Reduce Motion the
+    /// cover stands where it settles and fades in with the copy.
     #[allow(clippy::too_many_arguments)]
     fn draw_launch_hold(
         &self,
@@ -614,9 +620,12 @@ impl Shell {
             PERSPECTIVE * k,
         );
         canvas.concat_44(&M44::row_major(&m));
+        // With no flight to watch, the cover fades in with the words instead.
+        let faded = ui.reduce_motion.then(|| ui.dim(l.appear as f32));
+        let cover = faded.as_ref().unwrap_or(ui);
         let card = Rect::from_wh(cw as f32, ch as f32);
         let corner = (14.0 * k) as f32;
-        let mut shadow = fill(ui.shade(0.6));
+        let mut shadow = fill(cover.shade(0.6));
         shadow.set_mask_filter(skia_safe::MaskFilter::blur(
             skia_safe::BlurStyle::Normal,
             (18.0 * k) as f32,
@@ -646,17 +655,17 @@ impl Shell {
                     Some((&src, skia_safe::canvas::SrcRectConstraint::Fast)),
                     card,
                     crate::theme::art_sampling(),
-                    &fill(ui.ink(Tone::FULL)),
+                    &fill(cover.ink(Tone::FULL)),
                 );
             }
             None => crate::widgets::cover::draw_poster_placeholder(
-                canvas, ui, fonts, game, card, k, 1.0,
+                canvas, cover, fonts, game, card, k, 1.0,
             ),
         }
         canvas.restore();
         canvas.draw_rrect(
             RRect::new_rect_xy(card, corner, corner),
-            &crate::theme::stroke(ui.fg(COVER_EDGE), k.max(1.0) as f32),
+            &crate::theme::stroke(cover.fg(COVER_EDGE), k.max(1.0) as f32),
         );
         canvas.restore();
 

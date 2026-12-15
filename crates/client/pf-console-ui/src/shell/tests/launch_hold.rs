@@ -863,3 +863,26 @@ fn the_shelf_rereads_the_running_set_after_a_stream() {
     assert_eq!(asks(&mut s, 129.5), 1);
     assert_eq!(asks(&mut s, 132.0), 0, "half a minute later it stops");
 }
+
+/// Under Reduce Motion the cover neither flies nor turns: it stands where it settles from the
+/// first frame and fades in with the hold.
+#[test]
+fn under_reduce_motion_the_cover_stands_and_fades_in() {
+    let (mut s, _library, _bus) = on_shelf();
+    s.settings.reduce_motion = true;
+    frame(&mut s);
+    s.start_connect(intent("steam:570"));
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+    let card = crate::shell::overlays::hold_cover_for_test(1280.0, 800.0, 1.0);
+    let mut face = |s: &mut Shell| {
+        s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
+        let px = surface.peek_pixels().unwrap();
+        px.get_color(((card.left + 24.0) as i32, (card.top + 24.0) as i32))
+    };
+    let hidden = face(&mut s);
+    let hold = s.connect.launching_mut().expect("a hold");
+    assert_eq!(hold.flight.pos, 1.0, "the cover stands where it settles");
+    hold.appear = 1.0;
+    assert_ne!(face(&mut s), hidden, "the cover fades in where it stands");
+}
