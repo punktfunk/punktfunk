@@ -10,7 +10,7 @@
 //! asks it to. The table test below pins every route.
 
 use crate::overlay_actions::SlotId;
-use crate::shortcuts::{self, Binding, Device, Engine, Event, Out, Phase, TAP_PRESS};
+use crate::shortcuts::{self, pad_events, Binding, Device, Engine, Event, Out, Phase};
 use punktfunk_core::client::Sc2Gate;
 use punktfunk_core::input::gamepad as wire;
 use std::time::{Duration, Instant};
@@ -154,18 +154,6 @@ impl MenuSettle {
         }
         adopting
     }
-}
-
-/// A synthetic tap's wire events as `(bit, down, after)`: each press [`TAP_PRESS`] after
-/// the one before, then every release together, last pressed first. Apart, because core
-/// folds per-transition sends into one state, and because a chord's first button has to be
-/// held before its second counts.
-pub(super) fn tap_events(presses: &[u32]) -> Vec<(u32, bool, Duration)> {
-    let downs = presses.iter().zip(0u32..);
-    let mut events: Vec<_> = downs.map(|(&b, i)| (b, true, TAP_PRESS * i)).collect();
-    let up = TAP_PRESS * presses.len() as u32;
-    events.extend(presses.iter().rev().map(|&b| (b, false, up)));
-    events
 }
 
 /// One transition on a forwarded pad, with SDL's button already a wire bit.
@@ -335,20 +323,7 @@ impl PadRoute {
             .map(|o| o.0)
             .max()
             .map_or(now, |t| t.max(now));
-        let events: Vec<_> = match phase {
-            Phase::Once | Phase::Tap => tap_events(presses),
-            Phase::Down => presses
-                .iter()
-                .zip(0u32..)
-                .map(|(&b, i)| (b, true, TAP_PRESS * i))
-                .collect(),
-            Phase::Up => presses
-                .iter()
-                .rev()
-                .map(|&b| (b, false, Duration::ZERO))
-                .collect(),
-        };
-        for (bit, down, after) in events {
+        for (bit, down, after) in pad_events(presses, phase) {
             self.held.retain(|&b| b != bit);
             if phase == Phase::Down {
                 self.held.push(bit);
@@ -422,7 +397,7 @@ pub(super) fn route(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shortcuts::{defaults, Client, Trigger, HOLD, KEY_TAP};
+    use crate::shortcuts::{defaults, Client, Trigger, HOLD, KEY_TAP, TAP_PRESS};
     use wire::{
         BTN_A as A, BTN_B as B, BTN_BACK as SELECT, BTN_GUIDE as GUIDE, BTN_LB as LB,
         BTN_LS_TOUCH as LS_TOUCH, BTN_MISC1 as QAM, BTN_RB as RB, BTN_RS_TOUCH as RS_TOUCH,

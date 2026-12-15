@@ -224,16 +224,11 @@ impl Shell {
             tracing::debug!(id, "shortcut names no key combination");
             return;
         };
-        let down = match phase {
-            Phase::Down => true,
-            Phase::Up => false,
-            Phase::Once | Phase::Tap => {
-                return self.run_ring_command(stream, RingCommand::Shortcut(keys), pad);
-            }
-        };
-        let vks: Vec<u8> = keys.iter().filter_map(|k| key_vk(k)).collect();
-        if let (true, Some(cap)) = (vks.len() == keys.len(), st.capture.as_mut()) {
-            cap.send_keys(&vks, down);
+        if matches!(phase, Phase::Once | Phase::Tap) {
+            return self.run_ring_command(stream, RingCommand::Shortcut(keys), pad);
+        }
+        if let Some(cap) = st.capture.as_mut() {
+            cap.send_keys(&keys, phase);
         }
     }
 

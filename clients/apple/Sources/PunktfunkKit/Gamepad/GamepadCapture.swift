@@ -422,7 +422,7 @@ public final class GamepadCapture {
         slot.synthetic = down ? slot.synthetic | bit : slot.synthetic & ~bit
     }
 
-    /// A synthetic tap's wire events (pf-client-core's `tap_events`): each press `tapPress`
+    /// A synthetic tap's wire events (pf-client-core's `pad_events`): each press `tapPress`
     /// after the one before, then every release together, last pressed first. Apart, because
     /// core folds per-transition sends into one state, and because a chord's first button has
     /// to be held before its second counts.

@@ -6,14 +6,14 @@
 use super::ds5::Ds5Feedback;
 use super::feedback::{hid_plan, is_dualsense, rumble_verdict, HidPlan, HidTarget, RumbleVerdict};
 use super::route::{
-    ring_on_select_a, route, tap_events, Action, Gates, MenuReads, MenuSettle, PadInput, PadRoute,
+    ring_on_select_a, route, Action, Gates, MenuReads, MenuSettle, PadInput, PadRoute,
 };
 use super::{is_steam_deck, set_valve_hidapi, Ctl, PadReading, PadsHook, ShortcutFired, PAD_TEST};
 use crate::menu_nav::{
     ring_sector, MenuEvent, MenuNav, MenuPulse, MenuSample, PadBattery, PadInfo,
 };
 use crate::settings::PAD_SPEAKER_VOLUME_DEFAULT;
-use crate::shortcuts::Binding;
+use crate::shortcuts::{pad_events, Binding, Phase};
 use crate::switch_rumble;
 use punktfunk_core::audio::pad_mix;
 use punktfunk_core::client::{ActuatorQuirks, NativeClient, RumbleCommand};
@@ -590,7 +590,7 @@ pub(super) struct Worker {
     /// Applied at open to the kind DECLARED to the host, never to [`Slot::pref`].
     kind_override: GamepadPref,
     /// Owed synthetic presses and releases `(pad, bit, down, due)`, in send order. A tap's
-    /// first press went out on receipt ([`tap_events`]).
+    /// first press went out on receipt ([`pad_events`]).
     synthetic: Vec<(u8, u32, bool, Instant)>,
     /// bit0 = haptics, bit1 = speaker. `0` until declared: tier-A detection then never runs.
     pad_audio_prefs: u8,
@@ -1500,7 +1500,7 @@ impl Worker {
             &[bit]
         };
         let now = Instant::now();
-        for (bit, down, after) in tap_events(presses) {
+        for (bit, down, after) in pad_events(presses, Phase::Tap) {
             if after.is_zero() {
                 send(&c, InputKind::GamepadButton, bit, down as i32, pad);
             } else {
@@ -2326,7 +2326,7 @@ mod slot_tests {
     fn a_quick_access_tap_holds_guide_before_it_presses_a() {
         use crate::shortcuts::TAP_PRESS;
         assert_eq!(
-            tap_events(wire::quick_access_presses(false)),
+            pad_events(wire::quick_access_presses(false), Phase::Tap),
             [
                 (wire::BTN_GUIDE, true, Duration::ZERO),
                 (wire::BTN_A, true, TAP_PRESS),
@@ -2335,7 +2335,7 @@ mod slot_tests {
             ]
         );
         assert_eq!(
-            tap_events(wire::quick_access_presses(true)),
+            pad_events(wire::quick_access_presses(true), Phase::Tap),
             [
                 (wire::BTN_MISC1, true, Duration::ZERO),
                 (wire::BTN_MISC1, false, TAP_PRESS),

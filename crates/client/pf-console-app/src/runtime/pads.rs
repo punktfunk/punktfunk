@@ -9,13 +9,13 @@
 use std::time::Instant;
 
 use pf_client_core::menu_nav::{MenuEvent, MenuNav, MenuSample};
-use pf_client_core::overlay_actions::{OverlayConfig, SlotId};
+use pf_client_core::overlay_actions::{OverlayConfig, Shortcut, SlotId};
 use pf_client_core::ring::RingCommand;
 use pf_client_core::shortcuts::{
-    Action, Binding, Device, Engine, Event, Out, Phase, Shortcuts, TAP_PRESS,
+    key_events, Action, Binding, Device, Engine, Event, Out, OwedEdges, Phase, Shortcuts,
 };
 use pf_console_ui::PadTestState;
-use punktfunk_core::input::{gamepad, key_vk, InputEvent, InputKind};
+use punktfunk_core::input::{gamepad, InputEvent, InputKind};
 
 use crate::core::dial::{PadDial, PadRoute};
 use crate::core::input::event;
@@ -68,9 +68,6 @@ pub enum Routed {
     Command(RingCommand),
 }
 
-/// Key combinations by id, their keys as VKs.
-type Keys = [(String, Vec<u8>)];
-
 struct Slot {
     last: PadSample,
     /// Chord buttons that stay off the pad until they lift: letting go of L3 first must not
@@ -80,22 +77,14 @@ struct Slot {
     engine: Engine,
 }
 
-/// One edge of a synthetic tap, due at `at`.
-#[derive(Clone, Copy, Debug)]
-struct TapEdge {
-    at: Instant,
-    pad: u8,
-    bit: u32,
-    down: bool,
-}
-
 /// Per-slot state across samples, the shortcuts every slot's engine runs, and the edges of the
 /// dial's button taps still to go out.
 pub struct PadRouter {
     slots: [Option<Slot>; SLOTS],
     bindings: Vec<Binding>,
-    keys: Vec<(String, Vec<u8>)>,
-    taps: Vec<TapEdge>,
+    /// The key combinations whose every key this build knows.
+    keys: Vec<Shortcut>,
+    taps: OwedEdges,
     /// The wire bits under the A, B, X and Y labels.
     face: [u32; 4],
 }
@@ -105,16 +94,14 @@ impl PadRouter {
     /// without it, and the key combinations `ring` names. The rest stay game input. `face` is
     /// the wire bits under the labels A, B, X and Y.
     pub fn new(shortcuts: &Shortcuts, ring: &OverlayConfig, face: [u32; 4]) -> Self {
-        let keys: Vec<(String, Vec<u8>)> = (ring.shortcuts.iter())
-            .filter_map(|s| {
-                let vks: Option<Vec<u8>> = s.keys.iter().map(|k| key_vk(k)).collect();
-                vks.filter(|v| !v.is_empty()).map(|v| (s.id.clone(), v))
-            })
+        let keys: Vec<Shortcut> = (ring.shortcuts.iter())
+            .filter(|s| !key_events(&s.keys, Phase::Tap).is_empty())
+            .cloned()
             .collect();
         let bindings = (shortcuts.bindings.iter())
             .filter(|b| match &b.action {
                 Action::Ring => true,
-                Action::Slot(SlotId::Shortcut(id)) => keys.iter().any(|(k, _)| k == id),
+                Action::Slot(SlotId::Shortcut(id)) => keys.iter().any(|s| s.id == *id),
                 Action::Slot(slot) => matches!(
                     slot,
                     SlotId::EndStream | SlotId::DisconnectLinger | SlotId::Stats | SlotId::PadMouse
@@ -127,7 +114,7 @@ impl PadRouter {
             slots: Default::default(),
             bindings,
             keys,
-            taps: Vec::new(),
+            taps: OwedEdges::default(),
             face,
         }
     }
@@ -135,9 +122,7 @@ impl PadRouter {
     /// The dial's Guide or Quick Access: a tap of `bit` on `pad`, else on the first pad the host
     /// has, as the desktop client taps it. Quick Access is `MISC1` where the host's pad has that
     /// button and Steam's Guide + A chord elsewhere; `quick_access` answers for the pad's kind.
-    /// Each press goes out [`TAP_PRESS`] after the one before and every release together, last
-    /// pressed first: the host folds edges sent at once into one state, so a press and its
-    /// release in one batch would never be seen. Nothing goes out with no pad plugged in.
+    /// Nothing goes out with no pad plugged in.
     pub fn tap(
         &mut self,
         bit: u32,
@@ -156,42 +141,8 @@ impl PadRouter {
         } else {
             &[bit]
         };
-        let edge = |bit, down, after| TapEdge {
-            at: now + after,
-            pad,
-            bit,
-            down,
-        };
-        let up = TAP_PRESS * presses.len() as u32;
-        (self.taps)
-            .extend((presses.iter().zip(0u32..)).map(|(&b, i)| edge(b, true, TAP_PRESS * i)));
-        (self.taps).extend(presses.iter().rev().map(|&b| edge(b, false, up)));
+        self.taps.push(pad, presses, Phase::Tap, now);
         Some(pad)
-    }
-
-    /// The tap edges due by `now`, in the order they were queued.
-    fn due_taps(&mut self, now: Instant, wire: &mut Vec<InputEvent>) {
-        self.taps.retain(|e| {
-            let due = e.at <= now;
-            if due {
-                wire.push(bit_event(e.bit, e.down, e.pad));
-            }
-            !due
-        });
-    }
-
-    /// The pads go away or change: a tap's presses not yet sent are dropped and its releases go
-    /// out now, so the host holds nothing a tap pressed.
-    fn flush_taps(&mut self, wire: &mut Vec<InputEvent>) {
-        let unsent: Vec<(u8, u32)> = (self.taps.iter())
-            .filter(|e| e.down)
-            .map(|e| (e.pad, e.bit))
-            .collect();
-        for e in self.taps.drain(..) {
-            if !e.down && !unsent.contains(&(e.pad, e.bit)) {
-                wire.push(bit_event(e.bit, false, e.pad));
-            }
-        }
     }
 
     /// Diffs one batch against the last. `dial_open` is whether the dial is up now; `kind` is
@@ -205,11 +156,12 @@ impl PadRouter {
         wire: &mut Vec<InputEvent>,
         routed: &mut Vec<Routed>,
     ) {
-        self.due_taps(now, wire);
+        wire.extend(self.taps.due(now));
         for (index, slot) in self.slots.iter_mut().enumerate() {
             let pad = index as u8;
             let Some(sample) = batch.iter().find(|s| usize::from(s.slot) == index) else {
                 if let Some(mut gone) = slot.take() {
+                    wire.extend(self.taps.flush(Some(pad)));
                     gone.let_go(pad, &self.keys, wire);
                     wire.push(remove_event(pad));
                 }
@@ -267,7 +219,7 @@ impl PadRouter {
     /// type, for this stream only. The slots stay, so a button held through it is not pressed
     /// again: the A that picked the type would pick the next one, a frame later, until let go.
     pub fn replug_all(&mut self, kind: GamepadType, wire: &mut Vec<InputEvent>) {
-        self.flush_taps(wire);
+        wire.extend(self.taps.flush(None));
         for (index, slot) in self.slots.iter_mut().enumerate() {
             if let Some(slot) = slot {
                 let pad = index as u8;
@@ -281,7 +233,7 @@ impl PadRouter {
     /// Lets go of everything the host holds and forgets the pads, so the next step re-declares
     /// them. For focus loss and every way out of a stream.
     pub fn release_all(&mut self, wire: &mut Vec<InputEvent>) {
-        self.flush_taps(wire);
+        wire.extend(self.taps.flush(None));
         for (index, slot) in self.slots.iter_mut().enumerate() {
             if let Some(mut gone) = slot.take() {
                 gone.let_go(index as u8, &self.keys, wire);
@@ -334,7 +286,7 @@ impl Slot {
         sample: &PadSample,
         now: Instant,
         dial_open: bool,
-        keys: &Keys,
+        keys: &[Shortcut],
         wire: &mut Vec<InputEvent>,
         routed: &mut Vec<Routed>,
     ) {
@@ -398,7 +350,7 @@ impl Slot {
         pad: u8,
         out: Vec<Out>,
         dial_open: bool,
-        keys: &Keys,
+        keys: &[Shortcut],
         wire: &mut Vec<InputEvent>,
         routed: &mut Vec<Routed>,
     ) {
@@ -422,43 +374,28 @@ impl Slot {
 
     /// The pad is gone or the stream lets go: a held key combination comes up, and the host
     /// lets go of every button and axis this slot holds there.
-    fn let_go(&mut self, pad: u8, keys: &Keys, wire: &mut Vec<InputEvent>) {
+    fn let_go(&mut self, pad: u8, keys: &[Shortcut], wire: &mut Vec<InputEvent>) {
         let out = self.engine.flush();
         self.apply(pad, out, false, keys, wire, &mut Vec::new());
         release_into(pad, self.dial.take_sent(), &self.last, wire);
     }
 }
 
-/// A fired shortcut on `pad`: the dial toggles, a key combination goes down or up on the host, a
-/// quick action goes to the main thread. A combination whose downs go out in the same call comes
-/// up as tap releases ([`InputEvent::tap_release`]); one held since an earlier call comes up plain.
+/// A fired shortcut on `pad`: the dial toggles, a key combination goes down or up on the host
+/// ([`key_events`]), a quick action goes to the main thread.
 fn fire(
     pad: u8,
     action: &Action,
     phase: Phase,
-    keys: &Keys,
+    keys: &[Shortcut],
     wire: &mut Vec<InputEvent>,
     routed: &mut Vec<Routed>,
 ) {
     match action {
         Action::Ring => routed.push(Routed::ToggleDial(pad)),
         Action::Slot(SlotId::Shortcut(id)) => {
-            let Some((_, vks)) = keys.iter().find(|(k, _)| k == id) else {
-                return;
-            };
-            if phase != Phase::Up {
-                wire.extend(vks.iter().map(|&vk| key_event(InputKind::KeyDown, vk)));
-            }
-            if phase != Phase::Down {
-                wire.extend(vks.iter().rev().map(|&vk| {
-                    let up = key_event(InputKind::KeyUp, vk);
-                    if phase == Phase::Up {
-                        up
-                    } else {
-                        up.tap_release()
-                    }
-                }));
-            }
+            let combination = keys.iter().find(|s| s.id == *id);
+            wire.extend(combination.map_or_else(Vec::new, |s| key_events(&s.keys, phase)));
         }
         Action::Slot(slot) => routed.extend(RingCommand::for_slot(slot).map(Routed::Command)),
         Action::Unknown(_) => {}
@@ -653,11 +590,6 @@ pub fn axis_event(axis: u32, value: i32, pad: u8) -> InputEvent {
     event(InputKind::GamepadAxis, axis, (value, 0), u32::from(pad))
 }
 
-/// A keyboard key by VK, down or up as `kind` says.
-pub fn key_event(kind: InputKind, vk: u8) -> InputEvent {
-    event(kind, u32::from(vk), (0, 0), 0)
-}
-
 /// Declares pad `pad`'s kind to the host. `None` for `Auto`: the host's own choice is what it means.
 pub fn arrival_event(kind: GamepadType, pad: u8) -> Option<InputEvent> {
     let pref = kind.to_core();
@@ -680,10 +612,17 @@ mod tests {
     use std::time::Duration;
 
     use pf_client_core::menu_nav::MenuDir;
-    use pf_client_core::overlay_actions::{RingPlatform, Shortcut};
+    use pf_client_core::overlay_actions::RingPlatform;
     use pf_client_core::shortcuts::{defaults, resolve, Client, Kind, Trigger, HOLD, TAP_PRESS};
+    use punktfunk_core::input::key_vk;
 
     use super::*;
+
+    /// One key's edge on the wire, by its name.
+    fn key(kind: InputKind, name: &str) -> InputEvent {
+        let vk = key_vk(name).expect("a known key");
+        event(kind, u32::from(vk), (0, 0), 0)
+    }
 
     /// A Switch's labels: its A sits east, the wire's `BTN_B`, and its X north.
     const NX_FACE: [u32; 4] = [
@@ -884,6 +823,21 @@ mod tests {
         step(&mut r, &[pad(gamepad::BTN_A)], t, false);
         let (wire, _) = step(&mut r, &[], t, false);
         assert_eq!(wire, [bit_event(gamepad::BTN_A, false, 0), remove_event(0)]);
+    }
+
+    /// An edge after the removal would plug the pad in again on the host.
+    #[test]
+    fn a_vanished_pad_takes_its_tap_along() {
+        let mut r = switch();
+        let t = Instant::now();
+        step(&mut r, &[pad(0)], t, false);
+        r.tap(gamepad::BTN_GUIDE, None, t, |_| false);
+        step(&mut r, &[pad(0)], t, false);
+        let (wire, _) = step(&mut r, &[], t, false);
+        let lift = bit_event(gamepad::BTN_GUIDE, false, 0);
+        assert_eq!(wire, [lift, remove_event(0)]);
+        let (wire, _) = step(&mut r, &[], t + TAP_PRESS, false);
+        assert!(wire.is_empty());
     }
 
     /// Minus + A on a Switch, the touchpad + cross on a `DualSense`: the host gets the first
@@ -1102,22 +1056,18 @@ mod tests {
         step(&mut r, &[pad(0)], t, false);
         let (wire, _) = step(&mut r, &[pad(MINUS)], t, false);
         assert!(wire.is_empty(), "held back while the hold is armed");
-        let [alt, tab] = ["alt", "tab"].map(|k| key_vk(k).expect("a known key"));
         let (wire, _) = step(&mut r, &[pad(MINUS)], t + HOLD, false);
         assert_eq!(
             wire,
             [
-                key_event(InputKind::KeyDown, alt),
-                key_event(InputKind::KeyDown, tab)
+                key(InputKind::KeyDown, "alt"),
+                key(InputKind::KeyDown, "tab")
             ]
         );
         let (wire, _) = step(&mut r, &[pad(0)], t + HOLD * 2, false);
         assert_eq!(
             wire,
-            [
-                key_event(InputKind::KeyUp, tab),
-                key_event(InputKind::KeyUp, alt)
-            ]
+            [key(InputKind::KeyUp, "tab"), key(InputKind::KeyUp, "alt")]
         );
     }
 
@@ -1134,7 +1084,6 @@ mod tests {
         );
         let t = Instant::now();
         step(&mut r, &[dualsense(TOUCHPAD)], t, false);
-        let key = |kind, name| key_event(kind, key_vk(name).unwrap());
         let (wire, _) = step(&mut r, &[dualsense(TOUCHPAD | gamepad::BTN_Y)], t, false);
         assert_eq!(
             wire,

@@ -6,6 +6,7 @@ use super::restart::{restart_for, Dial, Restart, RestartFacts};
 use super::*;
 use pf_client_core::connect::ConnectOutcome;
 use pf_client_core::session::launch_refusal;
+use pf_client_core::shortcuts::Phase;
 
 impl StreamState {
     /// `wake` pushes a [`FrameWake`] when a frame lands in the empty queue ([`FrameQueue`]),
@@ -1251,14 +1252,8 @@ impl Shell {
                 }
             }
             RingCommand::Shortcut(keys) => {
-                let vks: Vec<u8> = keys
-                    .iter()
-                    .filter_map(|k| pf_client_core::overlay_actions::key_vk(k))
-                    .collect();
-                if vks.len() == keys.len() {
-                    if let Some(cap) = &mut st.capture {
-                        cap.send_chord(&vks);
-                    }
+                if let Some(cap) = &mut st.capture {
+                    cap.send_keys(&keys, Phase::Tap);
                 }
             }
             RingCommand::ToggleCapture => self.toggle_capture(st),
