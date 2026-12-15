@@ -28,12 +28,6 @@ const FAILING: &[(&str, &str, usize, &str)] = &[
     ("Games, shelf", "710x800", 2, BAR),
     ("Games, grid", "780x1688 at k 2", 5, BAR),
     ("Games, shelf", "780x1688 at k 2", 5, BAR),
-    (
-        "Home",
-        "780x1688 at k 2",
-        1,
-        "the Details button under a host ends a pixel past the right edge",
-    ),
 ];
 
 const BAR: &str = "the bar's last pills sit past the right edge, and the bar does not scroll";

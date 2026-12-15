@@ -851,6 +851,8 @@ impl ScreenView for HomeScreen {
         let slack = 2.0 * pitch;
         let offset = (slack + s * pitch - bump) as f32;
         let strip = Id::new("hosts", 0);
+        // The verbs' follow glides; the row's offset then overrides whatever the tick moved.
+        self.tree.tick(dt as f32);
         self.tree.set_offset(strip, offset);
         let content_w = 2.0 * slack + 3.0 * w + len.saturating_sub(1) as f64 * pitch;
         let viewport = Rect::from_xywh(-w as f32, 0.0, 3.0 * w as f32, rect.height());
@@ -938,7 +940,8 @@ impl ScreenView for HomeScreen {
             (vx - f64::from(rect.left)) as f32 + air,
             vy - f64::from(rect.top),
         );
-        let under = El::scroll(Id::new("verbs", 0), Axis::Horizontal)
+        let verbs_row = Id::new("verbs", 0);
+        let under = El::scroll(verbs_row, Axis::Horizontal)
             .group(Group::Row)
             .gap((space::CONTROL_GAP * k) as f32)
             .style(|s| {
@@ -960,6 +963,16 @@ impl ScreenView for HomeScreen {
             None => (self.keys.get(self.cursor.max(0) as usize)).map(|k| Self::tile_id(k)),
         };
         self.tree.set_focus(focused);
+        // A focused verb brings the row along until it stands in the window; with focus off
+        // the verbs, the row goes back to its start.
+        match self.verb.filter(|_| !self.below) {
+            Some(i) => {
+                let snap = ui.reduce_motion;
+                self.tree
+                    .centre_sideways(&frame, verbs_row, verb_id(i), snap);
+            }
+            None => self.tree.follow(verbs_row, 0.0, ui.reduce_motion),
+        }
         // The plate is the focus mark: it lifts the card, so the card draws no halo.
         self.tree.paint_focus(canvas, ui, frame, k as f32, dt);
 
