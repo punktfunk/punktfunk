@@ -74,9 +74,8 @@ shell/overlays.rs fg 24
 shell/overlays.rs plain 1
 shell/overlays.rs text 20
 shell/render.rs fade 1
-shell/render.rs fg 5
-shell/render.rs plain 1
-shell/render.rs text 5
+shell/render.rs fg 4
+shell/render.rs text 2
 skia_overlay.rs color 3
 stream_chrome.rs color 8
 theme/frame.rs color 7

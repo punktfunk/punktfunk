@@ -2,12 +2,13 @@
 
 use crate::anim::approach;
 use crate::glyphs::{hint_bar, GlyphStyle};
+use crate::icons::Icon;
 use crate::library::LibraryShared;
 use crate::model::HostRow;
 use crate::screens::{Bg, Ctx, Screen};
-use crate::theme::{Fonts, Frame, PanelStroke, EDGE_INSET, W};
-use crate::widgets::{text_tab, tray, Toward};
-use pf_client_core::menu_nav::PadInfo;
+use crate::theme::{Fonts, Frame, EDGE_INSET, W};
+use crate::widgets::{text_tab, tray, Lead, Look, Mark, Pill, Size, Toward, Trail};
+use pf_client_core::menu_nav::{PadBattery, PadInfo};
 use pf_client_core::trust;
 use skia_safe::{Canvas, Picture, PictureRecorder, Rect};
 use std::time::Instant;
@@ -157,17 +158,15 @@ impl Shell {
             w as f32,
             (h - bottom * k) as f32,
         );
+        // The chip names the connected pad, so it draws that pad's family whatever drove last.
+        let mark =
+            crate::glyphs::device_icon(Some(pad_pref.unwrap_or_default()), self.device.platform);
+        let battery = self.pads.first().and_then(|p| p.battery);
+        let chip = (self.chip.as_deref()).map(|name| chip_pill(name, mark, battery));
         // Heading budget left of the controller chip. 12 dp is the gap between them;
         // the 0.35 w floor stops a long chip from squeezing the title to nothing.
         let title_max_w = {
-            let chip_w = self.chip.as_ref().map_or(0.0, |c| {
-                chip_width(
-                    fonts,
-                    c,
-                    self.pads.first().is_some_and(|p| p.battery.is_some()),
-                    k,
-                )
-            });
+            let chip_w = chip.map_or(0.0, |c| c.measure(fonts, k));
             (w - 2.0 * self.ui.edge(k) - chip_w - 12.0 * k).max(w * 0.35)
         };
         let games_ok = self.games_host().is_some();
@@ -293,54 +292,13 @@ impl Shell {
         }
         self.root_targets = env.root_targets;
 
-        if let Some(chip) = &self.chip {
-            let size = 12.0 * k;
-            let tw = f64::from(fonts.measure(chip, W::Medium, size));
-            let (bh, pad_x, gap) = (24.0 * k, 12.0 * k, 8.0 * k);
-            let mark_w = 15.0 * k;
-            let battery = self.pads.first().and_then(|p| p.battery);
-            let bw = chip_width(fonts, chip, battery.is_some(), k);
+        if let Some(chip) = chip {
+            let (bw, bh) = (chip.measure(fonts, k), chip.height(k));
             let bx = w - self.ui.edge(k) - bw;
             // Centred on the tabs' line.
             let top = (STRIP_TOP + STRIP_H / 2.0) * k - bh / 2.0;
             let rect = Rect::from_xywh(bx as f32, top as f32, bw as f32, bh as f32);
-            crate::theme::panel(
-                canvas,
-                &self.ui,
-                rect,
-                (bh / 2.0 / k) as f32,
-                None,
-                PanelStroke::Plain(0.12),
-                k as f32,
-            );
-            let cy = top + bh / 2.0;
-            // The chip names a pad, so it draws that pad's family whatever drove last.
-            let mark = crate::glyphs::device_icon(
-                Some(pad_pref.unwrap_or_default()),
-                self.device.platform,
-            );
-            let ink = self.ui.fg(0.7);
-            crate::glyphs::pad_mark(canvas, mark, bx + pad_x, cy, mark_w, k, ink);
-            fonts.draw(
-                canvas,
-                chip,
-                bx + pad_x + mark_w + gap,
-                cy + size * 0.36,
-                W::Medium,
-                size,
-                ink,
-            );
-            if let Some(b) = battery {
-                crate::glyphs::battery_pip(
-                    canvas,
-                    &self.ui,
-                    bx + pad_x + mark_w + gap + tw + gap,
-                    cy,
-                    22.0 * k,
-                    k,
-                    b,
-                );
-            }
+            chip.paint(canvas, &self.ui, fonts, rect, k);
         }
 
         #[cfg(test)]
@@ -353,14 +311,10 @@ impl Shell {
     }
 }
 
-/// Chip width in device px. Shared with the heading, which stops short of
-/// it — a second copy of this arithmetic puts the title under the chip the
-/// day a field is added. The pip takes room only when a charge exists.
-fn chip_width(fonts: &Fonts, chip: &str, has_battery: bool, k: f64) -> f64 {
-    let tw = f64::from(fonts.measure(chip, W::Medium, 12.0 * k));
-    let (pad_x, gap, mark_w) = (12.0 * k, 8.0 * k, 15.0 * k);
-    let pip_w = if has_battery { 22.0 * k + gap } else { 0.0 };
-    pad_x + mark_w + gap + tw + pip_w + pad_x
+/// The controller chip: the pad's mark, its name, and its charge where it reports one.
+fn chip_pill(name: &str, mark: Icon, battery: Option<PadBattery>) -> Pill<'_> {
+    let pill = Pill::new(Size::Chip, Look::Float, name).lead(Lead::Mark(Mark::Pad(mark)));
+    battery.map_or(pill, |b| pill.trail(Trail::Battery(b)))
 }
 
 /// What a layer asks the band above its content to show.
