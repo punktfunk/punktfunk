@@ -33,9 +33,6 @@ const ROOT_TAB: Type = Type {
 const TAB_PAD: f64 = 10.0;
 const TAB_GAP: f64 = 4.0;
 const TAB_CORNER: f64 = 10.0;
-/// The chip squeezed to the pad's mark and charge, design units: the air, the mark, the gap,
-/// the battery and the air the chip pill has. A pill with no label drops its trail.
-const SQUEEZED: [f64; 5] = [12.0, 15.0, 8.0, 22.0, 12.0];
 
 impl Shell {
     #[allow(clippy::too_many_arguments)]
@@ -179,13 +176,14 @@ impl Shell {
         let tabs_end = edge + tabs_run(fonts, k) + gap;
         let chip = (self.chip.as_deref()).map(|name| {
             let whole = chip_pill(name, mark, battery);
-            if tabs_end > w - edge - whole.measure(fonts, k) {
-                Chip::Squeezed(mark, battery)
+            let squeezed = tabs_end > w - edge - whole.measure(fonts, k);
+            if squeezed {
+                chip_pill("", mark, battery)
             } else {
-                Chip::Whole(whole)
+                whole
             }
         });
-        let chip_w = chip.as_ref().map(|c| c.width(fonts, k));
+        let chip_w = chip.map(|c| c.measure(fonts, k));
         let chip_left = chip_w.map(|cw| w - edge - cw);
         // Heading budget left of the controller chip; the 0.35 w floor stops a long chip
         // from squeezing the title to nothing.
@@ -336,38 +334,6 @@ impl Shell {
 fn chip_pill(name: &str, mark: Icon, battery: Option<PadBattery>) -> Pill<'_> {
     let pill = Pill::new(Size::Chip, Look::Float, name).lead(Lead::Mark(Mark::Pad(mark)));
     battery.map_or(pill, |b| pill.trail(Trail::Battery(b)))
-}
-
-/// The controller chip as drawn: whole, or squeezed to the pad's mark and charge where the
-/// root tabs need its room.
-enum Chip<'a> {
-    Whole(Pill<'a>),
-    Squeezed(Icon, Option<PadBattery>),
-}
-
-impl Chip<'_> {
-    /// The chip's width, px.
-    fn width(&self, fonts: &Fonts, k: f64) -> f64 {
-        match self {
-            Chip::Whole(pill) => pill.measure(fonts, k),
-            Chip::Squeezed(mark, None) => chip_pill("", *mark, None).measure(fonts, k),
-            Chip::Squeezed(_, Some(_)) => SQUEEZED.iter().sum::<f64>() * k,
-        }
-    }
-
-    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, r: Rect, k: f64) {
-        match *self {
-            Chip::Whole(ref pill) => pill.paint(canvas, ui, fonts, r, k),
-            Chip::Squeezed(mark, None) => chip_pill("", mark, None).paint(canvas, ui, fonts, r, k),
-            Chip::Squeezed(mark, Some(battery)) => {
-                chip_pill("", mark, None).capsule(canvas, ui, r, k);
-                let [air, side, gap, cell, _] = SQUEEZED.map(|n| n * k);
-                let (x, cy) = (f64::from(r.left) + air, f64::from(r.center_y()));
-                crate::glyphs::pad_mark(canvas, mark, x, cy, side, k, ui.ink(Tone::SECOND));
-                crate::glyphs::battery_pip(canvas, ui, x + side + gap, cy, cell, k, battery);
-            }
-        }
-    }
 }
 
 /// A root tab's width, px: its label and the air on each side.
