@@ -619,7 +619,7 @@ pub(crate) fn waking_page(
     )
 }
 
-/// The parked wake: the host didn't come online in budget. Try again is a fresh wake of the
+/// The parked wake: the host didn't come online in budget. Retry is a fresh wake of the
 /// connect the page holds; Cancel returns to the host list.
 pub(crate) fn wake_parked_page(
     pal: &Palette,

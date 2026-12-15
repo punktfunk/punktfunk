@@ -826,7 +826,7 @@ fn ok_on_a_sleeping_host_dials_with_auto_wake_off() {
     );
 }
 
-/// A on the wake card's Try Again acts on the card: the tab hidden under it does not dip.
+/// A on the wake card's Retry acts on the card: the tab hidden under it does not dip.
 #[test]
 fn a_on_a_takeover_leaves_the_screen_under_it_still() {
     let host = hosts().remove(0);

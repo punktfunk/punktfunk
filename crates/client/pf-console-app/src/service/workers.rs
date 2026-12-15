@@ -711,7 +711,7 @@ fn spawn_wake(
             }));
             if online || timed_out {
                 // Awake → the shell connects and cancels; timed out → the card waits for
-                // Try Again, which spawns a fresh one. Either way this thread is done.
+                // Retry, which spawns a fresh one. Either way this thread is done.
                 return;
             }
             std::thread::sleep(Duration::from_secs(1));

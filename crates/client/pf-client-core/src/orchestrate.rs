@@ -539,7 +539,7 @@ fn opens_where(req: ConnectRequest, here: impl FnOnce(u16, &str) -> bool) -> Ope
 pub enum Woken {
     /// The host is up: dial this target.
     At(HostTarget),
-    /// The budget ran out. The caller parks with Try again and Cancel.
+    /// The budget ran out. The caller parks with Retry and Cancel.
     TimedOut,
     /// `each` stopped the wait.
     Stopped,
