@@ -10,6 +10,7 @@ use crate::theme::{
     corner, panel, test_fonts, Fonts, Frame, Ink, PanelStroke, Tone, Type, ACCENT, ACCENT_FILL,
     ACCENT_WASH, FLOAT_RAISED, FLOAT_REST, ONLINE_GREEN, W,
 };
+use crate::widgets::{heading, notice, sheet};
 use skia_safe::{Canvas, Color4f, Rect};
 
 /// Draws one sheet at `k` and returns the right and bottom edge it reached, px.
@@ -21,6 +22,7 @@ const SHEETS: &[(&str, Sheet)] = &[
     ("corners", corners),
     ("outlines", outlines),
     ("pills", pills),
+    ("over", over),
 ];
 
 /// Air round a sheet, dp.
@@ -475,4 +477,117 @@ fn pills(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
     }
     y += PITCH;
     (right.max(x), y * k)
+}
+
+/// What lies over a screen and the cards under it: a sheet bare and with a title and hints, each
+/// scrimming only its own box; a notice whose line wraps over two buttons; the two headings and
+/// one with a lead; a card in each state.
+fn over(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
+    use crate::glyphs::{Hint, HintKey};
+    use crate::theme::{card, CardState};
+    const BOX: (f64, f64) = (560.0, 300.0);
+    const GAP: f64 = 24.0;
+    let hints = [
+        Hint::new(HintKey::Confirm, "Choose"),
+        Hint::new(HintKey::Back, "Cancel"),
+    ];
+    let sheets = [
+        (None, &hints[..0], "Mouse mode"),
+        (
+            Some("Press the buttons or keys now"),
+            &hints[..],
+            "Select + A",
+        ),
+    ];
+    for (i, (title, hints, row)) in sheets.into_iter().enumerate() {
+        let area = dp(i as f64 * (BOX.0 + GAP), 0.0, BOX.0, BOX.1, k);
+        let s = sheet::Sheet {
+            title,
+            hints,
+            width: 480.0,
+            height: 60.0,
+            look: sheet::Look::Modal,
+        };
+        c.save();
+        c.clip_rect(area, None, None);
+        sheet::draw(c, ui, fonts, area, &s, k, |ui, inner| {
+            let r = inner.with_inset(((4.0 * k) as f32, (5.0 * k) as f32));
+            panel(
+                c,
+                ui,
+                r,
+                corner::BLOCK as f32,
+                None,
+                PanelStroke::QUIET,
+                k as f32,
+            );
+            let cy = f64::from(r.center_y());
+            let x = f64::from(r.left) + 16.0 * k;
+            fonts
+                .at(Type::ROW, k)
+                .mid(c, row, x, cy, ui.ink(Tone::FULL));
+        });
+        c.restore();
+    }
+    let mut y = BOX.1 + GAP;
+    let n = notice::Notice {
+        lead: notice::Lead::None,
+        title: "Couldn't load the library",
+        line: "The host didn't answer. Check that it is awake, on this network, and that nothing \
+               between the two blocks the ports it listens on.",
+        buttons: &["Retry", "Cancel"],
+    };
+    let area = dp(0.0, y, BOX.0, 220.0, k);
+    panel(
+        c,
+        ui,
+        area,
+        corner::CARD as f32,
+        None,
+        PanelStroke::EdgeDashed,
+        k as f32,
+    );
+    notice::draw(c, ui, fonts, &n, notice::Stand::Region, area, k, 0.0);
+    let x = BOX.0 + GAP;
+    let face = |c: &Canvas, r: Rect| {
+        let fill = ui.accent(ACCENT);
+        let (cx, cy) = (r.center_x(), r.center_y());
+        c.draw_circle((cx, cy), r.width() / 2.0, &crate::theme::fill(fill));
+        let badge = fonts.at(Type::BADGE, k);
+        badge.mid_centered(c, "A", f64::from(cx), f64::from(cy), ui.on(fill));
+    };
+    let heads: [(heading::Kind, Option<heading::Lead>, &str); 3] = [
+        (heading::Kind::Band, None, "Recently played"),
+        (heading::Kind::Group, None, "Keyboard"),
+        (
+            heading::Kind::Band,
+            Some(&face),
+            "Plays as Anna on Battlestation",
+        ),
+    ];
+    for (i, (kind, lead, text)) in heads.into_iter().enumerate() {
+        let base = (y + 30.0 + i as f64 * 44.0) * k;
+        heading::draw(c, ui, fonts, kind, lead, text, x * k, base, k);
+    }
+    y += 220.0 + GAP;
+    let states = [
+        ("Live", CardState::Live),
+        ("Held", CardState::Held),
+        ("Resting", CardState::Resting),
+        ("Offered", CardState::Offered),
+    ];
+    const CARD: (f64, f64) = (200.0, 120.0);
+    for (i, (name, state)) in states.into_iter().enumerate() {
+        let r = dp(i as f64 * (CARD.0 + GAP), y, CARD.0, CARD.1, k);
+        let corner = corner::CARD as f32;
+        let ink = card(c, ui, r, corner, PanelStroke::Edge, state, k as f32);
+        let (x, foot) = (f64::from(r.left) + 20.0 * k, f64::from(r.bottom) - 20.0 * k);
+        fonts
+            .at(Type::TILE, k)
+            .draw(c, name, x, foot - 20.0 * k, ink.ink(Tone::FULL));
+        fonts
+            .at(Type::CAPTION, k)
+            .draw(c, "DualSense", x, foot, ink.ink(Tone::THIRD));
+    }
+    ((2.0 * BOX.0 + GAP) * k, (y + CARD.1) * k)
 }
