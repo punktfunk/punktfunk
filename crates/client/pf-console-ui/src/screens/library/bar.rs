@@ -5,11 +5,12 @@
 //! A line of focus targets in the screen's own tree, so the plate walks onto it from the
 //! line below: Left and Right move between pills and OK applies the focused one. Each
 //! group's accent capsule slides to the pill it applies. The settings are the state, so
-//! this row and Settings never disagree.
+//! this row and Settings never disagree. A window too narrow for the row scrolls it
+//! sideways, and the screen keeps the focused pill in view.
 
 use crate::anim::Spring;
 use crate::collate::SortKey;
-use crate::el::{El, Id};
+use crate::el::{Axis, El, Id};
 use crate::icons::{self, Icon};
 use crate::library::LibraryView;
 use crate::theme::{Fonts, Frame, Tone, ACCENT_FILL};
@@ -67,10 +68,17 @@ pub(crate) fn pill_id(i: usize) -> Id {
     Id::new("library-pill", i)
 }
 
-/// Pill rects and each group mark's left edge, bar-local px.
+/// The row's own sideways scroll.
+pub(crate) fn bar_id() -> Id {
+    Id::new("library-bar", 0)
+}
+
+/// Pill rects and each group mark's left edge, bar-local px, and whether the row fits its
+/// width.
 struct Layout {
     pills: Vec<Rect>,
     marks: Vec<(f64, Icon)>,
+    fits: bool,
 }
 
 fn layout(fonts: &Fonts, k: f64, width: f64, views: bool) -> Layout {
@@ -84,6 +92,7 @@ fn layout(fonts: &Fonts, k: f64, width: f64, views: bool) -> Layout {
     let mut out = Layout {
         pills: Vec::new(),
         marks: Vec::new(),
+        fits: true,
     };
     let lead = (MARK + MARK_GAP) * k;
     let mut place = |x0: f64, r: std::ops::Range<usize>, mark: Icon| {
@@ -102,12 +111,15 @@ fn layout(fonts: &Fonts, k: f64, width: f64, views: bool) -> Layout {
     let sorts = SortKey::ALL.len();
     let sort_w = lead + run(0..sorts);
     place(0.0, 0..sorts, Icon(pf_client_core::lucide::ARROW_UP_DOWN));
+    let mut fits = sort_w <= width;
     if views {
         let search = pills.len() - 1;
         let search_w = widths[search];
         let view_w = lead + run(sorts..search);
+        let room = width - search_w - GROUP_GAP * k - view_w;
+        fits = room >= sort_w + GROUP_GAP * k;
         // A narrow window crowds the groups rather than pushing SORT off the leading edge.
-        let x = (width - search_w - GROUP_GAP * k - view_w).max(sort_w + GROUP_GAP * k);
+        let x = room.max(sort_w + GROUP_GAP * k);
         place(x, sorts..search, Icon(pf_client_core::lucide::EYE));
         let x = (width - search_w).max(x + view_w + GROUP_GAP * k);
         out.pills.push(Rect::from_xywh(
@@ -117,6 +129,7 @@ fn layout(fonts: &Fonts, k: f64, width: f64, views: bool) -> Layout {
             (PILL_H * k) as f32,
         ));
     }
+    out.fits = fits;
     out
 }
 
@@ -164,7 +177,8 @@ impl Bar {
     }
 
     /// The row `width` px wide: group marks and capsules under the pills, each pill a focus
-    /// target. `seen` hears each pill's rect as it is painted.
+    /// target, in a sideways scroll when the pills run past `width`. `seen` hears each pill's
+    /// rect as it is painted.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn el<'a>(
         &'a self,
@@ -179,6 +193,15 @@ impl Bar {
     ) -> El<'a> {
         let l = layout(fonts, k, width, views);
         let h = (BAR_H * k) as f32;
+        // A row too wide scrolls, with room round it for the plate's outset: a scroll clips
+        // what it draws. A row that fits stands where it is.
+        let (air, span) = match l.fits {
+            true => (0.0, width as f32),
+            false => {
+                let span = l.pills.last().map_or(0.0, |r| r.right);
+                ((super::PLATE_AIR * k) as f32, span)
+            }
+        };
         let marks = l.marks;
         let pill_top = (BAR_H - PILL_H) / 2.0 * k;
         let under = El::paint(move |canvas, r| {
@@ -199,8 +222,10 @@ impl Bar {
                 chosen.capsule(canvas, ui, pill, k);
             }
         })
-        .place(Rect::from_xywh(0.0, 0.0, width as f32, h));
-        let mut row = El::column().size(width as f32, h).child(under);
+        .place(Rect::from_xywh(air, air, span, h));
+        let mut row = El::column()
+            .size(span + 2.0 * air, h + 2.0 * air)
+            .child(under);
         for (i, (choice, r)) in Choice::all(views).into_iter().zip(l.pills).enumerate() {
             let ink = match (applied.contains(&i), focus == Some(i)) {
                 (true, _) => ui.on_accent(),
@@ -215,10 +240,17 @@ impl Bar {
                 })
                 .id(pill_id(i))
                 .focusable((PILL_H * k / 2.0) as f32)
-                .place(r),
+                .place(r.with_offset((air, air))),
             );
         }
-        row
+        if l.fits {
+            return row;
+        }
+        let view = Rect::from_xywh(-air, -air, width as f32 + 2.0 * air, h + 2.0 * air);
+        let scroll = El::scroll(bar_id(), Axis::Horizontal)
+            .child(row)
+            .place(view);
+        El::column().size(width as f32, h).child(scroll)
     }
 }
 

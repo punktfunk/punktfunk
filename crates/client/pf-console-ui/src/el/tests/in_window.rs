@@ -23,14 +23,7 @@ use skia_safe::Rect;
 use std::sync::Arc;
 
 /// Screens and sizes where focus rests outside the window today: on how many places, and why.
-const FAILING: &[(&str, &str, usize, &str)] = &[
-    ("Games, grid", "710x800", 2, BAR),
-    ("Games, shelf", "710x800", 2, BAR),
-    ("Games, grid", "780x1688 at k 2", 5, BAR),
-    ("Games, shelf", "780x1688 at k 2", 5, BAR),
-];
-
-const BAR: &str = "the bar's last pills sit past the right edge, and the bar does not scroll";
+const FAILING: &[(&str, &str, usize, &str)] = &[];
 
 /// Layout at a fractional scale rounds an edge by up to half a pixel, so a plate flush with
 /// the window may rest that far outside it.

@@ -1246,9 +1246,10 @@ impl LibraryScreen {
         if let Some(lift) = state_lift(&tree, &frame, &lines, &g) {
             frame = tree.layout(build(lift), viewport);
         }
-        // The chips line and each band keep their focused item in view, centred; the
-        // screen's scroll keeps the line.
+        // The bar, the chips line and each band keep their focused item in view, centred;
+        // the screen's scroll keeps the line.
         let sideways = match this.zone {
+            Zone::Bar(i) => Some((bar::bar_id(), bar::pill_id(i))),
             Zone::Chip(i) => Some((games::chips_id(), games::chip_id(i))),
             Zone::Band { band, item } => {
                 Some((games::band_id(band), games::band_item_id(band, item)))
@@ -1822,8 +1823,8 @@ impl ScreenView for LibraryScreen {
         }
     }
 
-    /// A finger drag on the screen's scrolls: the chips line or a band sideways, else the
-    /// lines up and down; a lift flings them.
+    /// A finger drag on the screen's scrolls: the bar, the chips line or a band sideways, else
+    /// the lines up and down; a lift flings them.
     fn pan(&mut self, p: Pointer) -> bool {
         let mut bands: Vec<usize> = Vec::new();
         for (z, _) in &self.hits {
@@ -1834,8 +1835,11 @@ impl ScreenView for LibraryScreen {
             }
         }
         let tree = self.grid.get_mut();
-        if tree.drag(games::chips_id(), p) || bands.iter().any(|b| tree.drag(games::band_id(*b), p))
-        {
+        let rows = [bar::bar_id(), games::chips_id()];
+        let mut rows = rows
+            .into_iter()
+            .chain(bands.into_iter().map(games::band_id));
+        if rows.any(|row| tree.drag(row, p)) {
             return true;
         }
         let taken = tree.drag(Id::new(GRID, 0), p);
