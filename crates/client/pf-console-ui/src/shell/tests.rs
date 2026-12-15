@@ -2125,8 +2125,8 @@ fn a_shaded_paint_is_opaque_enough_to_draw() {
     );
 }
 
-/// Code lines in the crate's source, files named in `skip` aside, that carry one of
-/// `needles`. Comments are not code.
+/// Code lines in the crate's source, files whose path ends in an entry of `skip` aside, that
+/// carry one of `needles`. Comments are not code.
 fn source_offenders(needles: &[&str], skip: &[&str]) -> Vec<String> {
     let mut offenders = Vec::new();
     let mut stack = vec![std::path::PathBuf::from(concat!(
@@ -2143,10 +2143,7 @@ fn source_offenders(needles: &[&str], skip: &[&str]) -> Vec<String> {
             if path.extension().is_none_or(|e| e != "rs") {
                 continue;
             }
-            if path
-                .file_name()
-                .is_some_and(|f| skip.iter().any(|s| f == *s))
-            {
+            if skip.iter().any(|s| path.ends_with(s)) {
                 continue;
             }
             let text = std::fs::read_to_string(&path).expect("source is UTF-8");
@@ -2172,8 +2169,8 @@ fn source_offenders(needles: &[&str], skip: &[&str]) -> Vec<String> {
 fn paints_are_built_by_the_theme_constructors() {
     // Concat so the needles do not appear in this file — the scan reads its own source.
     let needles = [concat!("Paint", "::new("), concat!("Paint", "::default()")];
-    // theme.rs holds the sanctioned constructors; raw paints are allowed there only.
-    let offenders = source_offenders(&needles, &["theme.rs"]);
+    // theme/paint.rs holds the sanctioned constructors; raw paints are allowed there only.
+    let offenders = source_offenders(&needles, &["theme/paint.rs"]);
     assert!(
         offenders.is_empty(),
         "these build a Skia paint directly, which means anti-aliasing is OFF on whatever they \
@@ -2242,7 +2239,7 @@ fn no_text_is_letter_spaced() {
     );
 }
 
-/// `theme.rs` builds the one font collection, so every label is set in the same faces.
+/// `theme/text.rs` builds the one font collection, so every label is set in the same faces.
 #[test]
 fn fonts_are_built_by_the_theme() {
     let needles = [
@@ -2250,7 +2247,7 @@ fn fonts_are_built_by_the_theme() {
         concat!("Font", "Collection::"),
         concat!("Typeface", "FontProvider::"),
     ];
-    let offenders = source_offenders(&needles, &["theme.rs"]);
+    let offenders = source_offenders(&needles, &["theme/text.rs"]);
     assert!(
         offenders.is_empty(),
         "these build fonts of their own — take `theme::Fonts`:\n  {}",
