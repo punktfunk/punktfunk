@@ -1447,7 +1447,7 @@ impl Ring {
         };
         let area = Rect::from_wh(width as f32, height as f32);
         let list = &mut self.list;
-        let (card, _) = sheet::draw(canvas, ui, fonts, area, &s, k, |_, content| {
+        let (card, _) = sheet::draw(canvas, ui, fonts, area, &s, k, |ui, content| {
             list.render(canvas, ui, content, &specs, fonts, k, dt, true);
         });
         self.sheet_rect = card;
@@ -2269,6 +2269,48 @@ mod tests {
         }
         let row = r.list.row_rect(0).expect("the sheet drew its rows");
         (r, row)
+    }
+
+    /// The largest colour channel in `r` of an opaque N32 surface, 0-255.
+    fn brightest(surface: &mut skia_safe::Surface, r: skia_safe::IRect) -> u8 {
+        let (w, h) = (surface.width(), surface.height());
+        let info = skia_safe::ImageInfo::new_n32_premul((w, h), None);
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        assert!(surface.read_pixels(&info, &mut px, (w * 4) as usize, (0, 0)));
+        let r = skia_safe::IRect::intersect(&r, &skia_safe::IRect::from_wh(w, h)).unwrap();
+        let at = |x: i32, y: i32| ((y * w + x) * 4) as usize;
+        (r.top..r.bottom)
+            .flat_map(|y| (r.left..r.right).map(move |x| (x, y)))
+            .flat_map(|(x, y)| px[at(x, y)..at(x, y) + 3].to_vec())
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// On a pale palette the sheet's rows read light on its dark plate, as on a dark one.
+    #[test]
+    fn the_sheets_rows_read_light_on_a_pale_palette() {
+        let fonts = crate::theme::build_fonts().unwrap();
+        let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+        let paper = crate::palette::palette("paper");
+        let ui = crate::theme::Frame::new(crate::theme::Ink::of(paper), false, false, 0.0);
+        let mut r = Ring::new();
+        r.set_facts(&facts());
+        r.input(RingInput::Toggle { x: 640.0, y: 300.0 });
+        r.menu(MenuEvent::Confirm);
+        for _ in 0..120 {
+            surface.canvas().clear(Color4f::new(0.0, 0.0, 0.0, 1.0));
+            r.render(surface.canvas(), &ui, 1280, 800, 1.0, &fonts, 1.0 / 60.0);
+        }
+        // An unfocused row's label, Resolution: its half of the row.
+        let row = r.list.row_rect(2).expect("the sheet drew its rows");
+        let label = skia_safe::IRect::from_ltrb(
+            row.left as i32,
+            row.top as i32,
+            row.center_x() as i32,
+            row.bottom as i32,
+        );
+        let ink = brightest(&mut surface, label);
+        assert!(ink > 160, "the label's brightest channel is {ink}");
     }
 
     /// A finger swipe on the sheet steps its rows and fires none. The same contact

@@ -633,7 +633,7 @@ impl Overlay for SkiaOverlay {
         let ui = self.shell.as_ref().map_or(&fallback, |s| &s.ui);
         // Scrim under OSD/hint so those stay legible.
         if let Some(phase) = resize_phase {
-            draw_resize_scrim(canvas, ui, fonts, ctx.width, ctx.height, phase, scale);
+            draw_resize_scrim(canvas, fonts, ctx.width, ctx.height, phase, scale);
         }
         let hud = Hud {
             stats: ctx.stats,

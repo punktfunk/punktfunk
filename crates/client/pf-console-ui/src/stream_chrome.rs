@@ -249,10 +249,9 @@ pub(crate) fn draw_hint_pill(
 
 /// Mid-stream resize cover: full-screen scrim + spinner + "Resizing…". The overlay
 /// cannot sample the video to blur it, so a dark scrim covers the stretched
-/// in-between frame instead.
+/// in-between frame instead. Over the video its ink is white, whatever the console's palette.
 pub(crate) fn draw_resize_scrim(
     canvas: &Canvas,
-    ui: &Frame,
     fonts: &Fonts,
     width: u32,
     height: u32,
@@ -266,7 +265,7 @@ pub(crate) fn draw_resize_scrim(
     );
     let (cx, cy) = (f64::from(width) / 2.0, f64::from(height) / 2.0);
     let r = (f64::from(width.min(height)) * 0.045).clamp(16.0, 44.0);
-    spinner(canvas, ui, cx, cy - r, r, phase);
+    spinner(canvas, &Frame::default(), cx, cy - r, r, phase);
     let (_, metrics) = fonts.font(W::Medium, chrome_px(scale)).metrics();
     let label = pf_l10n::client::notice_resizing();
     let tw = chrome_w(fonts, label, scale);
@@ -471,6 +470,25 @@ mod tests {
         });
     }
 
+    /// The resize spinner reads light over the scrim: it takes no palette, a pale one
+    /// included.
+    #[test]
+    fn the_resize_spinner_reads_light() {
+        let fonts = test_fonts(&[]);
+        let (w, h) = (1280, 800);
+        let mut surface = skia_safe::surfaces::raster_n32_premul((w, h)).unwrap();
+        surface.canvas().clear(Color4f::new(0.0, 0.0, 0.0, 1.0));
+        draw_resize_scrim(surface.canvas(), &fonts, 1280, 800, 0.4, 1.0);
+        // The spinner's box: radius 36 at this size, centred one radius above the middle.
+        let info = ImageInfo::new_n32_premul((w, h), None);
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        assert!(surface.read_pixels(&info, &mut px, (w * 4) as usize, (0, 0)));
+        let row = |y: i32| &px[((y * w + 604) * 4) as usize..((y * w + 676) * 4) as usize];
+        let colour = |y| row(y).chunks_exact(4).flat_map(|p| p[..3].iter().copied());
+        let ink = (328..400).flat_map(colour).max().unwrap_or(0);
+        assert!(ink > 160, "the spinner's brightest channel is {ink}");
+    }
+
     /// A stand-in for the picture: pale on the left, dark on the right, so chrome reads over
     /// both.
     fn video(canvas: &Canvas, (w, h): (u32, u32)) {
@@ -538,12 +556,9 @@ mod tests {
             draw_hint_pill(surface.canvas(), &ui, &fonts, &leave, size, scale);
             d.save(&mut surface, name);
         }
-        for palette in ["violet", "paper"] {
-            let c = surface.canvas();
-            video(c, size);
-            draw_resize_scrim(c, &look(palette), &fonts, size.0, size.1, 0.4, scale);
-            d.save(&mut surface, &format!("stream-resize-{palette}"));
-        }
+        video(surface.canvas(), size);
+        draw_resize_scrim(surface.canvas(), &fonts, size.0, size.1, 0.4, scale);
+        d.save(&mut surface, "stream-resize");
 
         let facts = RingFacts {
             mode: (1920, 1080, 60),
