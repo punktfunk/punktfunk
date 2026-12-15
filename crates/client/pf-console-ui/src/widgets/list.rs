@@ -1568,7 +1568,7 @@ fn paint_leading(
             cy as f32,
             (20.0 * k) as f32,
             k as f32,
-            row_tone(row, ui.fg(0.85), ui.fg(0.55)),
+            row_tone(row, ui.fg(0.92), ui.fg(0.55)),
         );
         label_x += 32.0 * k;
     }
@@ -1625,7 +1625,7 @@ fn paint_buttons(
             let icon_tone = if lit {
                 ui.on_accent()
             } else {
-                row_tone(row, ui.fg(0.9), ui.fg(0.55))
+                row_tone(row, ui.fg(0.92), ui.fg(0.55))
             };
             crate::icons::draw_icon(
                 canvas,

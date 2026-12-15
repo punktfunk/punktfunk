@@ -50,7 +50,7 @@ pub(crate) fn button(canvas: &Canvas, ui: &Frame, fonts: &Fonts, label: &str, r:
         f64::from(r.center_x()) - tw / 2.0,
         f64::from(r.center_y()) + size * 0.36,
     );
-    fonts.draw(canvas, label, x, y, W::SemiBold, size, ui.fg(0.95));
+    fonts.draw(canvas, label, x, y, W::SemiBold, size, ui.fg(0.92));
 }
 
 /// A button's width for `label`, device px.

@@ -950,7 +950,7 @@ fn draw_ask(canvas: &Canvas, ui: &Frame, fonts: &Fonts, cx: f32, cy: f32, r: f64
     let size = r * 0.78;
     let tw = f64::from(fonts.measure("?", W::Bold, size));
     let (x, y) = (f64::from(cx) - tw / 2.0, f64::from(cy) + size * 0.36);
-    fonts.draw(canvas, "?", x, y, W::Bold, size, ui.fg(0.9));
+    fonts.draw(canvas, "?", x, y, W::Bold, size, ui.fg(0.92));
 }
 
 /// The Remember pill: its label, then a switch.
@@ -974,7 +974,7 @@ fn draw_remember(canvas: &Canvas, ui: &Frame, fonts: &Fonts, on: bool, r: Rect, 
         cy + size * 0.36,
         W::SemiBold,
         size,
-        ui.fg(0.95),
+        ui.fg(0.92),
     );
     let (tw, th) = (36.0 * k, 20.0 * k);
     let track = Rect::from_xywh(

@@ -937,7 +937,7 @@ fn draw_host_pill(
         cy + size * 0.36,
         W::SemiBold,
         size,
-        ui.fg(0.95),
+        ui.fg(0.92),
     );
     let chevron = Icon(pf_client_core::lucide::CHEVRON_DOWN);
     let cx = (f64::from(r.right) - (PILL_PAD + 7.0) * k) as f32;

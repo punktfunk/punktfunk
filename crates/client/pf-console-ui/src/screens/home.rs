@@ -1148,7 +1148,7 @@ fn draw_chip(
     // A malformed accent falls back to the card's ink.
     let tint = (p.accent.as_deref())
         .and_then(crate::theme::hex_rgb)
-        .unwrap_or_else(|| ui.fg(0.85));
+        .unwrap_or_else(|| ui.fg(0.92));
     let weight = if prominent { W::Bold } else { W::SemiBold };
     let size = CHIP_SIZE * k;
     let (pad, dot) = (7.0 * k, size * 0.55);
@@ -1311,7 +1311,7 @@ fn draw_action_tile(
     canvas.draw_rrect(rr, &fill(ui.fg(0.14)));
     canvas.draw_rrect(rr, &stroke(ui.fg(0.35), k.max(1.0) as f32));
     let (bcx, bcy) = (l + side / 2.0, cy);
-    let ink = ui.fg(0.9);
+    let ink = ui.fg(0.92);
     let mut p = stroke(ink, (3.0 * k) as f32);
     p.set_stroke_cap(skia_safe::PaintCap::Round);
     let r = 9.0 * k;

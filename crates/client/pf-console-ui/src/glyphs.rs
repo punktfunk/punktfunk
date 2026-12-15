@@ -312,7 +312,7 @@ pub fn hint_bar(
             cy + LABEL_SIZE * k * 0.36,
             W::SemiBold,
             LABEL_SIZE * k,
-            ui.fg(0.85),
+            ui.fg(0.92),
         );
         pen += lw + gap_hint;
     }
