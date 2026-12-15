@@ -262,9 +262,9 @@ mod tests {
             assert_eq!(codec_from_wire(codec_to_wire(c)), c);
         }
         assert_eq!(codec_from_wire(0), Codec::H265);
-        assert_eq!(Codec::H264.label(), "h264");
-        assert_eq!(Codec::H265.label(), "hevc");
-        assert_eq!(Codec::Av1.label(), "av1");
+        assert_eq!(Codec::H264.as_str(), "h264");
+        assert_eq!(Codec::H265.as_str(), "hevc");
+        assert_eq!(Codec::Av1.as_str(), "av1");
         assert_eq!(chroma_idc(ChromaFormat::Yuv420), 1);
         assert_eq!(chroma_idc(ChromaFormat::Yuv444), 3);
     }

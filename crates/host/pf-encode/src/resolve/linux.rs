@@ -317,7 +317,7 @@ fn open_nvenc(p: &OpenParams, knobs: &Knobs) -> Result<Box<dyn Encoder>> {
     #[cfg(feature = "nvenc")]
     {
         tracing::info!(
-            codec = p.codec.label(),
+            codec = p.codec.as_str(),
             cuda = p.cuda,
             "Linux direct-SDK NVENC"
         );
@@ -344,7 +344,7 @@ fn open_nvenc(p: &OpenParams, knobs: &Knobs) -> Result<Box<dyn Encoder>> {
         anyhow::bail!(
             "{} on NVIDIA needs the direct-SDK NVENC backend, which this build left out — \
              build with --features punktfunk-host/nvenc",
-            p.codec.label()
+            p.codec.as_str()
         )
     }
 }

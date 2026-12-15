@@ -138,8 +138,8 @@ impl ChromaFormat {
 }
 
 impl Codec {
-    /// Wire mapping (`quic::CODEC_*`) is `pf_encode::codec_from_wire` / `codec_to_wire`.
-    pub fn label(self) -> &'static str {
+    /// The name a codec goes by: the setting and CLI value, and what logs print.
+    pub fn as_str(self) -> &'static str {
         match self {
             Codec::H264 => "h264",
             Codec::H265 => "hevc",
@@ -665,12 +665,12 @@ mod tests {
         let raw = include_str!("../../../../clients/shared/render-scale-vectors.json");
         let file: serde_json::Value = serde_json::from_str(raw).expect("vector file parses");
         let all = [Codec::H264, Codec::H265, Codec::Av1, Codec::PyroWave];
-        let codec = |label: &str| all.into_iter().find(|c| c.label() == label);
+        let codec = |label: &str| all.into_iter().find(|c| c.as_str() == label);
         let rows = file["max_dimension"].as_array().expect("max_dimension");
         for c in all {
             let row = rows
                 .iter()
-                .find(|r| r["codec"] == c.label())
+                .find(|r| r["codec"] == c.as_str())
                 .unwrap_or_else(|| panic!("no max_dimension row for {c:?}"));
             assert_eq!(
                 u64::from(c.max_dimension()),

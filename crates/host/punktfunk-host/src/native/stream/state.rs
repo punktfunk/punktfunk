@@ -1286,7 +1286,7 @@ fn start_send(
     let stats = SendStats {
         rec: facts.stats.clone(),
         mode: shared.live_mode.clone(),
-        codec: codec.label(),
+        codec: codec.as_str(),
         client: client_label.to_owned(),
         plane: facts.conn.plane(),
         bitrate_kbps: shared.live_bitrate.clone(),
