@@ -804,7 +804,7 @@ impl Shell {
                     pf_l10n::client::lib_hold_leaving(),
                     W::Regular,
                     12.0 * k,
-                    ui.fg(0.4 * a),
+                    ui.fg(0.55 * a),
                     dx,
                     y + 54.0 * k,
                     dw,
@@ -1136,7 +1136,7 @@ fn speed_chart(
                 base,
                 W::SemiBold,
                 11.0 * k,
-                ui.fg(0.45),
+                ui.fg(0.55),
             );
         }
     }
@@ -1148,7 +1148,7 @@ fn speed_chart(
         axis,
         W::SemiBold,
         11.0 * k,
-        ui.fg(0.45),
+        ui.fg(0.55),
     );
     let end = format!("{:.0} s", view.x_max.round());
     let end_w = f64::from(fonts.measure(&end, W::SemiBold, 11.0 * k));
@@ -1160,7 +1160,7 @@ fn speed_chart(
         axis,
         W::SemiBold,
         11.0 * k,
-        ui.fg(0.45),
+        ui.fg(0.55),
     );
     if trace.is_empty() {
         if rec.is_none() {

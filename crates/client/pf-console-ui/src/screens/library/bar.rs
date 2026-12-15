@@ -184,7 +184,7 @@ impl Bar {
             for &(x, mark) in &marks {
                 let cx = r.left + (x + MARK / 2.0 * k) as f32;
                 let size = (MARK * k) as f32;
-                icons::draw_icon(canvas, mark, cx, cy, size, k as f32, ui.fg(0.5));
+                icons::draw_icon(canvas, mark, cx, cy, size, k as f32, ui.fg(0.55));
             }
             for [left, right] in self.caps.iter().flatten() {
                 let pill = Rect::from_xywh(

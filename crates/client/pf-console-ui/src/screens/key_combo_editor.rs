@@ -598,7 +598,7 @@ impl ScreenView for KeyComboEditorScreen {
             f64::from(top) + 46.0 * k,
             W::Regular,
             12.0 * k,
-            ui.fg(0.5),
+            ui.fg(0.55),
         );
 
         // Shrink the list by whichever tray is seated so the edited row stays in view.

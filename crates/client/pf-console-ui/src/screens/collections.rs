@@ -198,7 +198,7 @@ pub(crate) fn paint_tile(
         kind_y,
         W::SemiBold,
         11.0 * k,
-        ui.fg(0.45),
+        ui.fg(0.55),
         f64::from(rect.right) - pad - corner,
     );
 }

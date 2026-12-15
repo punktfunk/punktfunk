@@ -798,7 +798,7 @@ pub fn draw_chord(
                     cy + size * 0.36,
                     W::Regular,
                     size,
-                    ui.fg(0.5),
+                    ui.fg(0.55),
                 );
             }
         }

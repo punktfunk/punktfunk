@@ -1434,7 +1434,7 @@ pub(crate) fn draw_badge(
 }
 
 fn draw_lock(canvas: &Canvas, ui: &Frame, x: f64, y: f64, k: f64) {
-    let ink = ui.fg(0.5);
+    let ink = ui.fg(0.55);
     let body_w = 11.0 * k;
     let body_h = 8.0 * k;
     let body_top = y + 5.0 * k;

@@ -1225,7 +1225,7 @@ impl MenuList {
                 top - HEADER_RISE * k,
                 W::SemiBold,
                 12.0 * k,
-                ui.fg(0.45),
+                ui.fg(0.55),
             );
         }
         let cy = top + ROW_H * k / 2.0;
@@ -1277,7 +1277,7 @@ impl MenuList {
                 cy + 14.0 * k,
                 W::Regular,
                 12.0 * k,
-                ui.fg(0.5),
+                ui.fg(0.55),
                 row_w * 0.6,
             );
         }
@@ -1568,7 +1568,7 @@ fn paint_leading(
             cy as f32,
             (20.0 * k) as f32,
             k as f32,
-            row_tone(row, ui.fg(0.85), ui.fg(0.4)),
+            row_tone(row, ui.fg(0.85), ui.fg(0.55)),
         );
         label_x += 32.0 * k;
     }
@@ -1625,7 +1625,7 @@ fn paint_buttons(
             let icon_tone = if lit {
                 ui.on_accent()
             } else {
-                row_tone(row, ui.fg(0.9), ui.fg(0.45))
+                row_tone(row, ui.fg(0.9), ui.fg(0.55))
             };
             crate::icons::draw_icon(
                 canvas,

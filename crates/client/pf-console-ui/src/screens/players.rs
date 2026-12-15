@@ -417,7 +417,7 @@ fn card(
                 _ => "pointer",
             };
             let (title, line) = others_lines(others);
-            return plain(icon, &title, &line, ui.fg(0.5));
+            return plain(icon, &title, &line, ui.fg(0.55));
         }
         Target::Grants => {
             return plain(
@@ -432,7 +432,7 @@ fn card(
     let Target::Pad(i) = t else {
         // No pad: the key device that drives instead.
         let mark = device_icon(None, platform);
-        crate::glyphs::pad_mark(canvas, mark, l, mark_cy, MARK * k, k, ui.fg(0.5));
+        crate::glyphs::pad_mark(canvas, mark, l, mark_cy, MARK * k, k, ui.fg(0.55));
         fonts.draw_clipped(
             canvas,
             pf_l10n::console::console_pad_none_title(),
