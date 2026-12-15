@@ -896,7 +896,7 @@ impl ScreenView for HomeScreen {
                     k,
                     starred: matches!(slot, Slot::Host(h) if is_default(h, default)),
                 };
-                // The first card of each band carries its name above it.
+                // The first card of each band carries its name above it, fading in with it.
                 let caption = match (&slot, i.checked_sub(1).map(|j| slot_at(j, ctx.hosts))) {
                     (Slot::Host(h), prev) if captions => {
                         let here = group_of(h, grouping);
@@ -911,6 +911,7 @@ impl ScreenView for HomeScreen {
                 El::paint(move |canvas, _| {
                     if let Some(text) = &caption {
                         let (x, y) = (f64::from(tile.left), f64::from(tile.top) - 10.0 * k);
+                        let ui = &ui.dim(look.fade as f32);
                         heading::draw(canvas, ui, fonts, Kind::Group, None, text, x, y, k);
                     }
                     look.paint(canvas, ui, fonts, &slot)
@@ -2044,6 +2045,49 @@ mod tests {
         assert!(
             (air - GAMES_AIR as f32).abs() < 0.01,
             "{air} over the games"
+        );
+    }
+
+    /// A group's caption arrives with its card: on the entrance's first frame neither shows,
+    /// and once the card has landed the caption stands over it.
+    #[test]
+    fn a_group_caption_fades_in_with_its_card() {
+        let hosts = [host("desk", true, true, false)];
+        let (mut settings, ui) = grouped();
+        let library = crate::library::LibraryShared::default();
+        let mut ctx = Ctx {
+            hosts: &hosts,
+            ui,
+            ..Ctx::test(&mut settings, &library)
+        };
+        let fonts = crate::theme::build_fonts().unwrap();
+        let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+        let rect = Rect::from_xywh(0.0, 64.0, 1280.0, 650.0);
+        let mut s = HomeScreen::new();
+        // Lit pixels between the screen's top and the card's: the caption alone stands there.
+        let mut caption = |s: &mut HomeScreen, ctx: &mut Ctx| {
+            surface.canvas().clear(skia_safe::Color::BLACK);
+            s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, ctx);
+            let card = s.tree.rect(HomeScreen::tile_id("desk")).unwrap();
+            let px = surface.peek_pixels().unwrap();
+            let (top, bottom) = (rect.top as i32, card.top as i32 - 2);
+            (top..bottom)
+                .flat_map(|y| (0..1280).map(move |x| (x, y)))
+                .filter(|&p| px.get_color(p).r() > 40)
+                .count()
+        };
+        assert_eq!(
+            caption(&mut s, &mut ctx),
+            0,
+            "the caption came before its card"
+        );
+        for _ in 0..60 {
+            ctx.t += 1.0 / 60.0;
+            caption(&mut s, &mut ctx);
+        }
+        assert!(
+            caption(&mut s, &mut ctx) > 0,
+            "the caption stands over its card"
         );
     }
 
