@@ -77,10 +77,7 @@ const Harness = ({
 			displays={displays}
 			pinned={null}
 			pinSupported
-			effective={{
-				...displayEffective,
-				topology: dimMonitors ? "exclusive" : "extend",
-			}}
+			topology={dimMonitors ? "exclusive" : "extend"}
 			overlaid={[]}
 			onPick={() => {}}
 			onKeepLit={() => {}}

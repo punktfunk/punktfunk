@@ -282,11 +282,14 @@ export const SectionDisplays: FC = () => {
 											ghost={ghost}
 											overlaid={overlaid}
 											captureMonitor={pinned}
-											onMove={moveDisplay}
+											// A host that places outputs itself stores a layout and ignores it.
+											onMove={
+												acts("display", "layout") ? moveDisplay : undefined
+											}
 											busy={saveLayout.isPending}
 										/>
 									)}
-									{displays.length > 1 && (
+									{displays.length > 1 && acts("display", "layout") && (
 										<p className="text-xs text-muted-foreground">
 											{m.display_arrange_hint()}
 										</p>
@@ -302,7 +305,7 @@ export const SectionDisplays: FC = () => {
 							pinned={pinned}
 							pinSupported={acts("display", "capture_monitor")}
 							policy={policy}
-							effective={effective}
+							topology={concrete(effective?.topology)}
 							overlaid={overlaid}
 							busy={busy}
 							releasing={release.isPending}
