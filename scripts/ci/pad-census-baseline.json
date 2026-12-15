@@ -1,0 +1,17 @@
+{
+  "metric": "wildcard arms on GamepadPref in production code",
+  "files": {
+    "crates/client/pf-client-core/src/overlay_actions.rs": {
+      "wildcard_arms": 1,
+      "byte_matches": 0
+    },
+    "crates/client/pf-client-core/src/sc2_capture.rs": {
+      "wildcard_arms": 1,
+      "byte_matches": 0
+    },
+    "crates/host/punktfunk-host/src/native/gamepad.rs": {
+      "wildcard_arms": 2,
+      "byte_matches": 0
+    }
+  }
+}

@@ -10,11 +10,12 @@ Name every codec the arm stands for. A match on a codec and something else reads
 first, then the rest inside. To read a peer's byte, ask `Codec::from_bit` and match its answer.
 
 Usage: python3 -I scripts/ci/codec-census.py <tree> [--pad] [--tsv] [--tests]
-       python3 -I scripts/ci/codec-census.py <tree> --baseline <path> | --write-baseline <path>
-       python3 -I scripts/ci/codec-census.py --self-test
+       python3 -I scripts/ci/codec-census.py <tree> [--pad] --baseline <path> | --write-baseline <path>
+       python3 -I scripts/ci/codec-census.py --self-test [--pad]
 
 With no flag it prints the counts of every kind of match. With --pad it counts the pad kind
-(`GamepadPref` and the enums that share its variants) the same way.
+(`GamepadPref` and the enums that share its variants) the same way, and its ratchet holds only
+the wildcard arms on `GamepadPref`: the other pad enums and the device-type bytes are not gated.
 
 `--baseline` is the CI ratchet. Per file, the wildcard arms on a codec enum and the matches on a
 codec byte in production code must EQUAL the committed file. A rise fails; so does a baseline
@@ -56,8 +57,10 @@ if "--pad" in sys.argv:
                       r'switch2gamecube|8bitdo\w+|horipadsteam)"')
     # `K` and `P` are the local names files give `GamepadPref`.
     TAG_ENUMS = {"GamepadPref", "K", "P", "GamepadType", "PadKind", "UsbKind"}
-    WHAT = ("a pad kind enum", "a pad kind number", " --pad")
-    METRIC = "wildcard arms on a pad kind enum, and matches on a pad kind number, in production code"
+    WHAT = ("`GamepadPref`", "a pad kind number", " --pad")
+    METRIC = "wildcard arms on GamepadPref in production code"
+    GATED, GATE_BYTES = {"GamepadPref", "K", "P"}, False
+    HINT = "Name each pad kind the arm stands for."
 else:
     VARIANT = r"(?:H264|H265|Hevc|HEVC|Av1|AV1|PyroWave|Pyrowave)"
     CONST = re.compile(r"\b(?:PUNKTFUNK_)?CODEC_(?:H264|HEVC|AV1|PYROWAVE)\b")
@@ -66,6 +69,8 @@ else:
     TAG_ENUMS = {"Codec", "BitstreamCodec", "SwCodec", "ApiCodec", "CodecPref", "parity"}
     WHAT = ("a codec enum", "a codec byte", "")
     METRIC = "wildcard arms on a codec enum, and matches on a codec byte, in production code"
+    GATED, GATE_BYTES = TAG_ENUMS, True
+    HINT = "Name each codec the arm stands for, or read the byte through `Codec::from_bit` and match its answer."
 ENUM = re.compile(r"\b(\w+)::" + VARIANT + r"\b")
 SKIP_DIRS = {"target", "node_modules", ".build", ".git", ".claude", "vendor", "dist", "PunktfunkCore.xcframework"}
 TEST_PATH = re.compile(r"(^|/)(tests|benches|fuzz|examples|testing|testdata)(/|$)|(_tests?|^tests?|/tests?)\.rs$")
@@ -322,10 +327,9 @@ def baseline_files(matches):
     for rel, ln, test, named, _, left, _, _ in matches:
         if test:
             continue
-        k = kind(named)
-        if k == "tag enum" and left != "none":
+        if left != "none" and any(e in GATED for e in named):
             col = "wildcard_arms"
-        elif k == "wire constant":
+        elif GATE_BYTES and kind(named) == "wire constant":
             col = "byte_matches"
         else:
             continue
@@ -359,8 +363,7 @@ def check_baseline(today, sites, path):
         if t > b:
             at = ", ".join(f"{f}:{ln}" for ln in sites.get((f, col), []))
             what = f"a wildcard arm on {WHAT[0]}" if col == "wildcard_arms" else f"a match on {WHAT[1]}"
-            print(f"::error::{f} gained {what} ({b} -> {t}), at {at}. Name each codec the arm "
-                  "stands for, or read the byte through `Codec::from_bit` and match its answer.")
+            print(f"::error::{f} gained {what} ({b} -> {t}), at {at}. {HINT}")
         else:
             print(f"::error::baseline stale for {f} {col} ({b} -> {t}). Regenerate the baseline.")
     if any(t < b for _, _, t, b in rows):
@@ -462,8 +465,15 @@ mod tests {{ fn t(c: {e}) {{ match c {{ {e}::{one} => (), _ => () }} }} }}
     assert sorted((r[1], r[3]) for r in c) == [(6, "=="), (6, "matches!")], c
     # Only the leftover arm on an enum and the match on a byte are counted, and only in production.
     counts, sites = baseline_files(m)
-    assert counts == {"x.rs": {"wildcard_arms": 1, "byte_matches": 1}}, counts
-    assert sites == {("x.rs", "wildcard_arms"): [2], ("x.rs", "byte_matches"): [4]}, sites
+    if GATE_BYTES:
+        assert counts == {"x.rs": {"wildcard_arms": 1, "byte_matches": 1}}, counts
+        assert sites == {("x.rs", "wildcard_arms"): [2], ("x.rs", "byte_matches"): [4]}, sites
+    else:
+        assert counts == {"x.rs": {"wildcard_arms": 1, "byte_matches": 0}}, counts
+        assert sites == {("x.rs", "wildcard_arms"): [2]}, sites
+        # Another pad enum's leftover arm is counted by the census and not gated.
+        other = f"fn o(k: PadKind) -> u8 {{ match k {{ PadKind::{one} => 1, _ => 0 }} }}"
+        assert baseline_files(scan_source(other, "o.rs", False)[0]) == ({}, {})
     # Tests in a file under tests/ add nothing.
     assert baseline_files(scan_source(src, "crates/x/tests/y.rs", False)[0]) == ({}, {})
     # A tuple match on a codec is a wildcard arm when its codec position has `_`.

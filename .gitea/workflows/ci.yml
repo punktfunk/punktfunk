@@ -258,6 +258,13 @@ jobs:
           python3 scripts/ci/codec-census.py --self-test
           python3 scripts/ci/codec-census.py . --baseline scripts/ci/codec-census-baseline.json
 
+      # The same ratchet on `GamepadPref`: a wildcard arm gives the next pad kind its answer in
+      # silence. Each arm left has its reason. Pure text, no cargo.
+      - name: Pad census
+        run: |
+          python3 scripts/ci/codec-census.py --self-test --pad
+          python3 scripts/ci/codec-census.py . --pad --baseline scripts/ci/pad-census-baseline.json
+
       # A line outside a compositor's row that names a compositor counts per file and may only
       # fall. Ask a column of the row instead of comparing a variant. Pure text, no cargo.
       - name: Compositor census
