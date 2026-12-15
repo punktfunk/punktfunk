@@ -363,7 +363,7 @@
 	"wizard_password_title": "Dein Passwort für die Web-Konsole",
 	"wizard_password_copy": "Kopieren",
 	"wizard_password_copied": "Kopiert",
-	"wizard_password_stored": "Das Passwort ist in %ProgramData%\\\\punktfunk\\\\web-password gespeichert. Um es zu ändern, bearbeite diese Datei und führe dann `punktfunk-host service restart` in einer als Administrator geöffneten PowerShell aus.",
+	"wizard_password_stored": "Das Passwort ist in %ProgramData%\\\\punktfunk\\\\web-password gespeichert. Um es zu ändern, bearbeite diese Datei und führe dann „punktfunk-host service restart“ in einer als Administrator geöffneten PowerShell aus.",
 	"wizard_next_console": "Web-Konsole öffnen",
 	"wizard_next_console_body": "Gib Geräte frei, wähl aus, was gestreamt wird, und ändere Einstellungen. Der Host nutzt ein eigenes Zertifikat, also fahr trotz der Warnung des Browsers fort.",
 	"wizard_next_client": "Punktfunk-App installieren",

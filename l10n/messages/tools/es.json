@@ -333,7 +333,7 @@
 	"wizard_password_title": "Tu contraseña de la consola web",
 	"wizard_password_copy": "Copiar",
 	"wizard_password_copied": "Copiado",
-	"wizard_password_stored": "La contraseña se guarda en %ProgramData%\\\\punktfunk\\\\web-password. Para cambiarla, edita ese archivo y luego ejecuta `punktfunk-host service restart` en un PowerShell abierto como administrador.",
+	"wizard_password_stored": "La contraseña se guarda en %ProgramData%\\\\punktfunk\\\\web-password. Para cambiarla, edita ese archivo y luego ejecuta «punktfunk-host service restart» en un PowerShell abierto como administrador.",
 	"wizard_next_console": "Abre la consola web",
 	"wizard_next_console_body": "Aprueba dispositivos, elige qué transmitir y cambia los ajustes. El host usa su propio certificado, así que continúa pese al aviso del navegador.",
 	"wizard_next_client": "Instala la app de Punktfunk",

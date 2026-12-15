@@ -363,7 +363,7 @@
 	"wizard_password_title": "Your web console password",
 	"wizard_password_copy": "Copy",
 	"wizard_password_copied": "Copied",
-	"wizard_password_stored": "The password is saved in %ProgramData%\\\\punktfunk\\\\web-password. To change it, edit that file, then run `punktfunk-host service restart` in PowerShell opened as administrator.",
+	"wizard_password_stored": "The password is saved in %ProgramData%\\\\punktfunk\\\\web-password. To change it, edit that file, then run “punktfunk-host service restart” in PowerShell opened as administrator.",
 	"wizard_next_console": "Open the web console",
 	"wizard_next_console_body": "Approve devices, pick what to stream and change settings. The host uses its own certificate, so continue past the browser's warning.",
 	"wizard_next_client": "Install the Punktfunk app",

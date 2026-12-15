@@ -333,7 +333,7 @@
 	"wizard_password_title": "Votre mot de passe de console web",
 	"wizard_password_copy": "Copier",
 	"wizard_password_copied": "Copié",
-	"wizard_password_stored": "Le mot de passe est enregistré dans %ProgramData%\\\\punktfunk\\\\web-password. Pour le changer, modifiez ce fichier, puis exécutez `punktfunk-host service restart` dans un PowerShell ouvert en tant qu’administrateur.",
+	"wizard_password_stored": "Le mot de passe est enregistré dans %ProgramData%\\\\punktfunk\\\\web-password. Pour le changer, modifiez ce fichier, puis exécutez « punktfunk-host service restart » dans un PowerShell ouvert en tant qu’administrateur.",
 	"wizard_next_console": "Ouvrir la console web",
 	"wizard_next_console_body": "Approuvez des appareils, choisissez ce qui est diffusé et modifiez les paramètres. L’hôte utilise son propre certificat : continuez malgré l’avertissement du navigateur.",
 	"wizard_next_client": "Installer l’app Punktfunk",
