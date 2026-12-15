@@ -1787,8 +1787,8 @@ impl LibraryScreen {
                 fonts.centered(
                     canvas,
                     &title,
-                    W::Bold,
-                    22.0 * k,
+                    W::SemiBold,
+                    23.0 * k,
                     ui.fg(1.0),
                     cx,
                     top,
