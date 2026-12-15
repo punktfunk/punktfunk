@@ -108,6 +108,4 @@ widgets/pad.rs accent 10
 widgets/pad.rs color 1
 widgets/pad.rs text 2
 widgets/switch.rs color 2
-widgets/tabs.rs fg 1
-widgets/tabs.rs plain 1
-widgets/tabs.rs text 6
+widgets/tabs.rs text 3

@@ -1,8 +1,9 @@
-//! The section tab strip and the console's pill buttons.
+//! The section tab strip, the tab's label, and the console's button: a control pill.
 
+use super::{Look, Pill, Size};
 use crate::el::{El, Id, Tree};
 use crate::pointer::Pointer;
-use crate::theme::{Fonts, Frame, PanelStroke, W};
+use crate::theme::{Fonts, Frame, W};
 use skia_safe::{Canvas, Rect};
 
 /// Strip band height, including air under the pills before the first row.
@@ -27,35 +28,17 @@ const PILL_TEXT: f64 = 16.0;
 const PILL_PAD_X: f64 = 10.0;
 const PILL_GAP: f64 = 4.0;
 
-/// A button's label size, its side padding, and its height, design units.
-pub(crate) const BUTTON_TEXT: f64 = 15.0;
-pub(crate) const BUTTON_PAD: f64 = 18.0;
-pub(crate) const BUTTON_H: f64 = 38.0;
+/// A button's height, design units: a control pill's.
+pub(crate) const BUTTON_H: f64 = Size::Control.h();
 
-/// The console's button: a glass pill with its label. The plate behind it is focus.
+/// The console's button: a control pill in the flow with its label. The plate behind it is focus.
 pub(crate) fn button(canvas: &Canvas, ui: &Frame, fonts: &Fonts, label: &str, r: Rect, k: f64) {
-    let corner = (f64::from(r.height()) / 2.0 / k) as f32;
-    crate::theme::panel(
-        canvas,
-        ui,
-        r,
-        corner,
-        None,
-        PanelStroke::Plain(0.08),
-        k as f32,
-    );
-    let size = BUTTON_TEXT * k;
-    let tw = f64::from(fonts.measure(label, W::SemiBold, size));
-    let (x, y) = (
-        f64::from(r.center_x()) - tw / 2.0,
-        f64::from(r.center_y()) + size * 0.36,
-    );
-    fonts.draw(canvas, label, x, y, W::SemiBold, size, ui.fg(0.92));
+    Pill::new(Size::Control, Look::Quiet, label).paint(canvas, ui, fonts, r, k);
 }
 
 /// A button's width for `label`, device px.
 pub(crate) fn button_w(fonts: &Fonts, label: &str, k: f64) -> f64 {
-    f64::from(fonts.measure(label, W::SemiBold, BUTTON_TEXT * k)) + 2.0 * BUTTON_PAD * k
+    Pill::new(Size::Control, Look::Quiet, label).measure(fonts, k)
 }
 
 /// A tab's label, bold and centred in `r`. Every row of tabs in the console draws with it.
