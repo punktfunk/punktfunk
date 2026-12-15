@@ -23,7 +23,7 @@ chooses it for every client whose **Video codec** is on automatic and that can d
 ## Setting it up
 
 **Host:** Linux hosts (AMD, Intel and NVIDIA) and x64 Windows hosts support it with nothing to
-install. Windows on Arm hosts don't.
+install. Windows on Arm hosts and Mac hosts don't.
 
 **Client:** set **Video codec** to **PyroWave (wired LAN)**.
 
@@ -104,14 +104,14 @@ default, a link that can't carry the rate with room to spare starts the session 
 the link delivered, so 4K120 on Gigabit still streams at fewer bits per pixel.
 
 PyroWave then adapts like the other codecs: bits per pixel follow the link between 0.5 and
-**PyroWave quality**, dropping under loss and climbing back when the link recovers. Held at 0.5
-for three seconds, the [stats overlay](/docs/stats) says the network is weak and that HEVC would
-look better on this link.
+**PyroWave quality**, dropping under loss and climbing back when the link recovers. When a
+session stays at 0.5 for three seconds, the [stats overlay](/docs/stats) says the network is weak
+and that HEVC would look better on this link.
 
 With **Bitrate** on **Fixed** the session streams at **PyroWave quality** whatever the test finds.
 A link that can't carry it drops frames; lower the quality, or pick **Automatic**. A bitrate you
-set for another codec counts as **Fixed** here, so a player who kept one streams at full quality
-until **Bitrate** goes back to **Automatic**.
+set for another codec counts as **Fixed** here, so the session streams at full quality until you
+set **Bitrate** back to **Automatic**.
 
 To hold every session under a fixed rate, set **PyroWave bitrate cap** (under **Show advanced**,
 `PUNKTFUNK_PYROWAVE_MAX_MBPS`, 0 for no cap).

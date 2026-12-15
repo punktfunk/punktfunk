@@ -4,8 +4,8 @@ description: Install the Punktfunk host on Bazzite (or any Fedora Atomic spin) a
 ---
 
 Install the host on **Bazzite** or another Fedora Atomic spin. Bazzite already ships the GPU driver,
-gamescope and KDE Plasma, and one host streams both **Gaming Mode** and the **KDE desktop**,
-following the box when you switch.
+gamescope and KDE Plasma. One host streams both **Gaming Mode** and the **KDE desktop**, and
+follows the box when you switch between them.
 
 **One command instead?** The [guided installer](/docs/install#guided-install-preview) (preview)
 does steps 1 to 4, except the KDE desktop setup in step 3:
@@ -19,14 +19,14 @@ and it survives OS updates.
 
 <Install platform="bazzite" />
 
-This installs the host, the console, the tray, the plugin runner and the HDR `punktfunk-gamescope`
-build. `sudo punktfunk-sysext update` updates it and restarts the services, or use the
+This installs the host, the console, the status icon, the plugin runner and the HDR
+`punktfunk-gamescope` build. `sudo punktfunk-sysext update` updates it and restarts the services, or use the
 [console](/docs/updating); `sudo punktfunk-sysext status` shows the installed build.
 
 ## 2. Let it use your controllers
 
-Bazzite manages the `input` group through a recipe, so use it instead of `usermod`. Then **restart
-the computer**:
+Bazzite manages the `input` group with its own `ujust` command, so use that instead of `usermod`
+for it. Then **restart the computer**:
 
 ```sh
 ujust add-user-to-input-group add    # virtual gamepads
@@ -35,16 +35,17 @@ sudo usermod -aG punktfunk "$USER"   # virtual Steam Deck controller
 
 ## 3. Start it
 
-Enable the services and linger from a terminal in the desktop session. Without linger the host
-waits for a login that a headless box never gets:
+From a terminal in the desktop session, enable the services and turn on linger. Linger starts the
+host at boot, before anyone logs in:
 
 ```sh
 systemctl --user enable --now punktfunk-host punktfunk-web
 sudo loginctl enable-linger "$USER"
 ```
 
-To stream the **KDE desktop** (Gaming Mode needs neither step): log out and back into the Desktop
-session once, then seed the input grant so the host doesn't wait on a dialog nobody answers:
+To stream the **KDE desktop**, log out and back into the Desktop session once, then run this
+script. It allows the host's remote input ahead of time, so KDE doesn't wait on a permission dialog
+that nobody can answer. Gaming Mode needs neither step:
 
 ```sh
 bash /usr/share/punktfunk/bazzite/kde-desktop-setup.sh
@@ -52,8 +53,8 @@ bash /usr/share/punktfunk/bazzite/kde-desktop-setup.sh
 
 ## 4. Open the firewall
 
-Bazzite runs **firewalld**, and no client reaches the host until you open it. Open the host, and
-the console for other devices:
+Bazzite runs **firewalld**, and no client reaches the host until you open its ports. Open them for
+the host, and for the console if you want to reach it from other devices:
 
 ```sh
 sudo firewall-cmd --reload   # load the service definitions the image installed

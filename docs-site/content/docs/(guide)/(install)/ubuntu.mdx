@@ -25,7 +25,7 @@ does steps 2 to 4 and warns when step 1 is missing:
   If `nvidia-smi` can't reach the driver afterwards, Secure Boot is blocking it:
   [Troubleshooting](/docs/troubleshooting#nvidia-smi-says-it-cant-communicate-with-the-driver).
 - **AMD / Intel:** nothing to install. The host package pulls in the VAAPI drivers, and Mesa
-  carries Vulkan Video.
+  includes Vulkan Video.
 
 ## 2. Install the host
 
@@ -38,7 +38,7 @@ Add the repo and install the host, the console and the plugin runner:
 
 ## 3. Let it use your controllers
 
-Join the groups, then **restart the computer**:
+Add yourself to the `input` and `punktfunk` groups, then **restart the computer**:
 
 ```sh
 sudo usermod -aG input "$USER"       # virtual gamepads
@@ -53,8 +53,8 @@ From a terminal inside your desktop session:
 systemctl --user enable --now punktfunk-host punktfunk-web
 ```
 
-Ubuntu ships `ufw` turned off. If you turned it on, open the host, and the console for other
-devices:
+Ubuntu ships `ufw` turned off. If you turned it on, open the ports for the host, and for the
+console if you want to reach it from other devices:
 
 ```sh
 sudo ufw allow punktfunk-native && sudo ufw allow punktfunk-web

@@ -3,8 +3,8 @@ title: Fedora
 description: Install the Punktfunk host on Fedora 43, 44 or 45 from the RPM repo, in four steps.
 ---
 
-Install the host on **Fedora 43, 44 or 45**, Workstation or KDE. Bazzite and other Fedora Atomic spins
-have [their own page](/docs/bazzite).
+Install the host on **Fedora 43, 44 or 45**, Workstation or KDE. Bazzite and the other Fedora
+Atomic spins have [their own page](/docs/bazzite).
 
 **One command instead?** The [guided installer](/docs/install#guided-install-preview) (preview)
 does steps 2 to 4 and warns when step 1 is missing:
@@ -24,14 +24,14 @@ does steps 2 to 4 and warns when step 1 is missing:
 
   With Secure Boot on, the module won't load until you enrol its key:
   [Troubleshooting](/docs/troubleshooting#nvidia-smi-says-it-cant-communicate-with-the-driver).
-- **AMD / Intel:** nothing to install; Mesa carries Vulkan Video and VAAPI. For every codec, add RPM
+- **AMD / Intel:** nothing to install; Mesa includes Vulkan Video and VAAPI. To get every codec, add RPM
   Fusion's `mesa-va-drivers-freeworld` (AMD) or `intel-media-driver` (Intel).
 
 ## 2. Install the host
 
-Add the repo and install the host, the console and the plugin runner. On **Fedora 43**, change
-`fedora-44` to `bazzite` in `baseurl` first. On **Fedora 45**, change it to `fedora-45`.
-`rpm -E %fedora` prints your release:
+Add the repo and install the host, the console and the plugin runner. The lines below are for
+Fedora 44. On **Fedora 43**, change `fedora-44` in `baseurl` to `bazzite` first; on **Fedora 45**,
+change it to `fedora-45`. `rpm -E %fedora` prints your release:
 
 <Install platform="fedora" />
 
@@ -40,7 +40,7 @@ Add the repo and install the host, the console and the plugin runner. On **Fedor
 
 ## 3. Let it use your controllers
 
-Join the groups, then **restart the computer**:
+Add yourself to the `input` and `punktfunk` groups, then **restart the computer**:
 
 ```sh
 sudo usermod -aG input "$USER"       # virtual gamepads
@@ -55,8 +55,8 @@ From a terminal inside your desktop session:
 systemctl --user enable --now punktfunk-host punktfunk-web
 ```
 
-Fedora runs **firewalld**, and no client reaches the host until you open it. Open the host, and the
-console for other devices:
+Fedora runs **firewalld**, and no client reaches the host until you open its ports. Open them for
+the host, and for the console if you want to reach it from other devices:
 
 ```sh
 sudo firewall-cmd --reload   # load the service definitions the package installed

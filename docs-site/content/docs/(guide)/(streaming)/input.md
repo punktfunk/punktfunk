@@ -18,18 +18,18 @@ that give your input back, the controller chords and the quick-action dial are o
 | **Desktop (absolute)** | Moves freely in and out of the stream; its position is sent | Remote desktop work. Default on Android |
 
 In both modes the only cursor over the stream is the host's. With **Capture system shortcuts**
-on, Alt+Tab and the Windows/Super key go to the host while input is captured; on Linux and
-Windows that holds in Desktop mode too, until you click another local window.
+on, Alt+Tab and the Windows/Super key (⌘ shortcuts on a Mac) go to the host while input is
+captured. That holds in Desktop mode too, until you click another window on your own device.
 
-Switch live with **Ctrl+Alt+Shift+M** (**⌃⌥⇧M**). On Android, **Ctrl+Alt+Shift+Q** toggles
-capture instead. On an iPad, **Capture pointer for games** locks a mouse for mouse-look; it needs
-the stream fullscreen and in front.
+Switch modes during a stream with **Ctrl+Alt+Shift+M** (**⌃⌥⇧M** on a Mac). Android has no
+mode switch: **Ctrl+Alt+Shift+Q** captures or releases the mouse instead. On an iPad, **Capture
+pointer for games** locks a mouse for mouse-look; it needs the stream fullscreen and in front.
 
 - **gamescope hosts only take relative motion**, so Desktop mode stays captured there (see
   [gamescope](/docs/gamescope)).
 - **Hosts that send their cursor separately:** the Linux and Windows clients switch to relative
   motion while a host app grabs or hides the pointer, and back when it lets go. The mouse-mode
-  shortcut overrides this until the host app changes its mind.
+  shortcut overrides this until the host app next grabs or lets go of the pointer.
 
 ## Pointer speed
 
@@ -53,11 +53,12 @@ speed there; no client has a sensitivity setting.
   Hyprland accelerate it like any mouse: a fast stroke travels up to twice as far.
 - A Mac host started with `PUNKTFUNK_HID_INPUT=1` in its environment adds a virtual mouse and
   keyboard, which games that read input through Apple's GameController also see. The host's
-  signature needs the HID virtual device entitlement; without it, input works as before.
+  signature needs the HID virtual device entitlement. Without it, the host moves the pointer one
+  point a count, as in the table.
 - A game that reads the mouse directly gets the counts untouched on every host, so its own
   sensitivity applies, as it does to a mouse on the host.
-- The Linux, Windows, Mac, iPhone, iPad and Android clients send counts. A TV's or a console's
-  mouse moves the host pointer one pixel a count on Linux.
+- The Linux, Windows, Mac, iPhone, iPad and Android clients send counts. A mouse on a TV or game
+  console client moves a Linux host's pointer one pixel a count.
 - A browser sends your device's own pointer travel, with its speed and acceleration. **Raw mouse
   input** in the browser's settings sends the mouse's counts instead. A Linux host moves the
   pointer one pixel for each unit of either.
@@ -68,20 +69,21 @@ Too fast or too slow? See [Input & controllers](/docs/troubleshooting-input#the-
 ## Scrolling
 
 Wheels, touchpads, touchscreens and controllers all scroll the host, with no setting to tune.
-A flick's glide is the one your device produced, on every host. On GNOME, Sway and Hyprland a
-touchpad scrolls host apps by the pixel, like a local one. KDE, gamescope and Windows take only
-wheel steps from a remote device, so apps there move a touchpad scroll in lines or ticks. Fingers
-on [the host's touchpad](#the-hosts-touchpad) scroll by the host's own touchpad settings instead.
+A flick's glide is the one your device produced, on every host. On GNOME, Sway, Hyprland and a
+Mac host, a touchpad scrolls apps by the pixel, like a local one. KDE, gamescope and Windows take
+only wheel steps from a remote device, so apps there move a touchpad scroll in lines or ticks.
+Fingers on [the host's touchpad](#the-hosts-touchpad) scroll by the host's own touchpad settings
+instead.
 
 **Invert scroll direction** reverses every scroll you send, the controller mouse's included. To
-flip it for one stream, open the dial's centre sheet and choose **Input → Invert scroll
-direction**; your saved settings stay as they are.
+flip it for one stream, open the dial's centre sheet and choose **Invert scroll direction**; your
+saved settings stay as they are.
 
 ## The host's touchpad
 
-A Windows host, and a Linux desktop host, show these fingers to their OS as a touchpad of their
-own. gamescope and a headless Linux session read no input devices, so there your device moves
-the pointer itself:
+A Windows or Linux desktop host shows your fingers to its OS as a touchpad of its own. A Mac host,
+gamescope and a headless Linux session have no such touchpad, so there your device moves the
+pointer itself.
 
 | Your device | What reaches the host's touchpad |
 |---|---|
@@ -134,13 +136,13 @@ Touch passthrough depends on the host:
 | KDE Plasma, GNOME | Full multi-touch |
 | Windows 10 1809 and newer | Full multi-touch |
 | macOS | As Sidecar does it: a tap clicks, a pan scrolls with momentum, a long press right-clicks and drags, two fingers scroll or pinch and rotate |
-| Sway, Hyprland, niri, Umbriel and other wlroots compositors | Not supported: the client uses Trackpad and says so |
+| Sway and other wlroots compositors, Hyprland, niri, Umbriel | Not supported: the client uses Trackpad and says so |
 | gamescope | One finger, as an absolute pointer ([gamescope](/docs/gamescope)) |
 
 ## On-screen keyboard
 
-Your device's keyboard types on the host. On an Android phone or tablet, an iPhone or an iPad, a
-row of buttons sits above it. It starts with the keys the keyboard lacks: **Esc**, **Tab**,
+Your device's on-screen keyboard types on the host. On an Android phone or tablet, an iPhone or an
+iPad, a row of buttons sits above it. It starts with the keys the keyboard lacks: **Esc**, **Tab**,
 **Ctrl**, **Alt**, **Shift**, **Win**, the arrows, **Del**, **Home**, **End**, **PgUp**, **PgDn**
 and **F1** to **F12**. Swipe the row sideways to reach them all. Press and hold a key to repeat
 it, such as an arrow.
@@ -198,38 +200,44 @@ controller works like this:
 | Left stick click, right stick click | Shift (held), Space |
 | Guide | Super / Windows key |
 
-Select stays with the dial, so **Select + A** still opens it. The button is dimmed with no
-controller connected, or when the host only lets this device send controller input.
+Select stays with the dial, so **Select + A** still opens it. The **Controller mouse** button is
+dimmed with no controller connected, or when the host only lets this device send controller input.
 
 ## Virtual controller
 
 On Android, iPhone and iPad, the dial's **Virtual controller** button draws a controller over the
 stream. The host sees it as one more pad. Fingers on its controls drive the game; fingers
-elsewhere still drive the touch mode. Set **Touch mode** to **Off** to keep them from reaching
+elsewhere still drive the touch mode. Set **Touch input** to **Off** to keep them from reaching
 the host. Under **Quick actions** in settings, pick a **Layout**
 (**Full**, **Sticks and shoulders**, **D-pad and face buttons**), set **Opacity** and **Scale**,
 or use **Edit layout** to move, resize and hide controls, separately for wide and upright screens.
 
 ## Dual-screen handhelds
 
-On an Android handheld with a second screen of 7 inches or less, or a foldable half open, the
-stream takes one screen and a panel takes the other: statistics, the dial's actions, a keyboard
-that types on the host while the handheld's own buttons stay on the game, a trackpad and the
-virtual controller. **Screens**, on the dial or the panel, cycles three layouts: the panel below
-the picture, the picture below the panel, or **one picture across both screens** — its top half
-above, its bottom half below, the lower screen's touch landing on its half. That last one is how a
-DS or 3DS emulator's two screens land on two screens: set the emulator to a vertical layout with
-no gap, and the split lands on the hinge. A DS, 3DS or Wii U title launched from the library
-starts that way. The handheld remembers the layout per second screen, and an **Automatic**
-resolution follows it — the picture screen's mode, or two of them stacked when the picture spans
-both — at once where the host can change mode mid-stream, else from the next connect.
+On an Android handheld with a second screen of 7 inches or less, or a foldable held half open,
+the stream takes one screen and a panel takes the other. The panel holds the statistics, the
+dial's actions, a trackpad, the virtual controller, and a keyboard that types on the host while
+the handheld's own buttons stay on the game.
+
+**Screens**, on the dial or the panel, cycles three layouts: **Panel below**, **Picture below**
+and **Across both**. **Across both** spreads one picture over the two screens, its top half above
+and its bottom half below, and a touch on the lower screen lands on its half of the picture.
+
+**Across both** suits a DS or 3DS emulator: set the emulator to a vertical layout with no gap,
+and its two screens land on the handheld's two screens. A DS, 3DS or Wii U title launched from
+the library starts in this layout.
+
+The handheld remembers the layout for each second screen. A **Native display** resolution
+follows the layout: the mode of the screen that shows the picture, or two of them stacked when
+the picture spans both. The host switches mode during the stream where it can, otherwise at the
+next connect.
 
 ## Foldable iPhone
 
 Set a foldable iPhone down half open, like a laptop, and the stream splits at the hinge: the
 picture takes the upright half and the flat half becomes a trackpad, or the
 [virtual controller](#virtual-controller) while it is shown. Open the phone flat and the picture
-takes the whole screen again. Held half open like a book, nothing changes.
+takes the whole screen again. Held half open like a book, the stream doesn't change.
 
 A **Native display** resolution follows the picture: the cover screen's mode when the phone is
 shut, the inner screen's when it is open, and the upright half's while it is half open. A size
@@ -238,22 +246,23 @@ space the phone gives the app beside another one. The host changes mode mid-stre
 
 ## Pen and stylus
 
-A stylus sends position, pressure, tilt, barrel roll, hover, the eraser and two barrel buttons,
-so drawing apps on the host see a real pen.
+An Apple Pencil on an iPad and a stylus on Android reach the host as a pen, with pressure, tilt
+and hover, so drawing apps on the host see a real pen. The buttons, the eraser and barrel roll
+depend on the pen and the host:
 
-| Client | Pen input |
+| Client | What the pen sends |
 |---|---|
-| iPhone, iPad | Apple Pencil with hover. Squeeze and double-tap follow the Pencil settings on the iPad: the eraser choice switches to the eraser, and off sends nothing. Any other choice makes the squeeze barrel button 1 and the double-tap barrel button 2. Squeeze and barrel roll need iOS 17.5+ |
-| Android | Active stylus: pressure, tilt, hover, eraser, both buttons. No barrel roll |
-| [Moonlight](/docs/moonlight) | Clients that send pen events |
-| Linux, Windows, macOS, Apple TV | None |
+| iPad | Apple Pencil: pressure, tilt, hover. Double-tap and squeeze do what the iPad's Pencil settings pick: the eraser choice switches between pen and eraser, off sends nothing, and any other choice clicks barrel button 2 (double-tap) or barrel button 1 (squeeze). A squeeze that runs a shortcut stays with iPadOS. Squeeze and barrel roll need an Apple Pencil Pro and iPadOS 17.5 or newer |
+| Android | Active stylus: pressure, tilt, hover, the eraser and both barrel buttons. No barrel roll |
+| [Moonlight](/docs/moonlight) | Whatever pen events your Moonlight app sends |
+| Every other client | No pen input |
 
-| Host | Appears as |
+| Host | The pen appears as |
 |---|---|
-| Linux | A **Punktfunk Pen** tablet for the session, mapped by your compositor. Needs `/dev/uinput`, the `input` group step of your [install guide](/docs/install) |
-| Windows 10 1809 and newer | A system pen with pressure, tilt, rotation, barrel button and eraser. Barrel button 2 does nothing |
-| macOS | A tablet pen with pressure, tilt, rotation, both barrel buttons and eraser |
+| Linux | A **Punktfunk Pen** tablet for the session, mapped by your compositor, with pressure, tilt, barrel roll, hover, the eraser and both barrel buttons. Needs `/dev/uinput`, the `input` group step of your [install guide](/docs/install). Not in gamescope or a headless session |
+| Windows 10 1809 and newer | A system pen with pressure, tilt, rotation, hover, the eraser and one barrel button, so barrel button 2 does nothing |
+| macOS | A tablet pen with pressure, tilt, rotation, the eraser and both barrel buttons |
 
-Without host support, the stylus works as a finger, without pressure or tilt. To turn pen off
-for every client, switch off **Pen input** in the web console under **Host → Input**,
-or set `PUNKTFUNK_PEN=0` in [`host.env`](/docs/configuration). It applies from the next session.
+Where the host takes no pen, the stylus works as a finger, without pressure or tilt. To turn pen
+off for every client, switch off **Pen input** in the web console under **Host → Input**, or set
+`PUNKTFUNK_PEN=0` in [`host.env`](/docs/configuration). It applies from the next session.

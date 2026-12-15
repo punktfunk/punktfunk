@@ -10,9 +10,10 @@ processes do the work, and learn the rules a change must keep. What crosses the 
 
 ## A frame, host to glass
 
-Every session gets its own virtual display at the client's resolution and refresh rate. A frame
-never leaves the GPU on its way to the encoder, and never enters an async runtime on its way to
-the wire.
+By default every session gets its own virtual display at the client's resolution and refresh
+rate; the host can also [stream one of its real monitors](/docs/stream-a-monitor) instead. On the
+hardware path a frame stays on the GPU from capture to encoder, and it never enters an async
+runtime on its way to the wire.
 
 ```mermaid The host half: a virtual display to packets
 graph LR
@@ -26,16 +27,16 @@ graph LR
 
 | Stage | What happens | Crates |
 |---|---|---|
-| Virtual display | The client's hello names `WxH@Hz`. The host creates an output at that mode and removes it when the client leaves. | `pf-vdisplay` |
+| Virtual display | The client's hello names `WxH@Hz`. The host creates an output at that mode and removes it when the client leaves, unless the operator [keeps it](/docs/virtual-displays#keep-alive). | `pf-vdisplay` |
 | Capture | The frame arrives as a GPU buffer, not as pixels in memory. | `pf-capture`, `pf-zerocopy` |
 | Encode | One backend turns it into an access unit: one encoded frame. | `pf-encode`, `pf-encode-win`, `pf-encode-core` |
-| Send | The access unit is split into packets, given error correction, sealed and paced onto UDP. | `punktfunk-core` |
-| Receive | Packets are opened, reordered and repaired back into the access unit. | `punktfunk-core`, `pf-client-core` |
+| Send | The access unit is split into packets, given error correction, encrypted and paced onto UDP. | `punktfunk-core` |
+| Receive | Packets are decrypted, reordered and repaired back into the access unit. | `punktfunk-core`, `pf-client-core` |
 | Decode | A ladder tries the platform's hardware decoder first, then a CPU decoder. | `pf-client-video`, `pf-vkdecode`, `pf-vaapi`, `pf-v4l2dec`, `pf-dxvadec`, `pf-bitstream` |
 | Present | The picture is drawn at the display's own cadence, with the overlay on top. | `pf-presenter`, `pf-console-ui` |
 
-Audio rides the same session: desktop audio goes to the client as Opus, the client's microphone
-comes back.
+Audio rides the same session: desktop audio goes to the client as Opus, or as uncompressed PCM
+when the client asks for lossless audio, and the client's microphone comes back.
 
 ### The same pipeline on each host
 
@@ -43,8 +44,8 @@ comes back.
 |---|---|---|---|
 | Virtual display | The compositor's own: KWin, Mutter, Hyprland, niri, Umbriel, mango, wlroots, gamescope | The `pf-vdisplay` IddCx driver | `CGVirtualDisplay` where macOS has it, else a mirror of the main display |
 | Capture | dmabufs over `ext-image-copy-capture-v1`, else PipeWire | The driver pushes frames; Windows Graphics Capture for a mirrored or shared screen | ScreenCaptureKit |
-| Encode | NVENC, Vulkan Video, VAAPI, PyroWave, software openh264 | NVENC, AMF, QSV, Media Foundation, PyroWave, inside the driver's process | VideoToolbox |
-| Input | libei, KWin fake input, or the wlroots virtual pointer and keyboard; pads over uhid or USB/IP | A UMDF HID mouse and keyboard, `SendInput` for text; UMDF gamepads | CoreGraphics events; pads as `IOHIDUserDevice` |
+| Encode | NVENC, Vulkan Video, VAAPI, PyroWave, software openh264 | NVENC, AMF, QSV, Media Foundation, PyroWave, inside the driver's process (the capture worker's for a mirrored screen) | VideoToolbox |
+| Input | A uinput mouse, plus libei, KWin fake input, or the wlroots virtual pointer and keyboard; pads over uinput, uhid or USB/IP | A UMDF HID mouse and keyboard, `SendInput` for text; UMDF gamepads | CoreGraphics events; pads as `IOHIDUserDevice` |
 | Audio | A PipeWire sink the host owns | WASAPI loopback | A Core Audio process tap |
 
 Each compositor keeps its own backend behind the `VirtualDisplay` trait, and each encoder sits
@@ -59,8 +60,8 @@ driver older than `MIN_DRIVER_PROTOCOL_VERSION`, so the installer ships both tog
 | Client | Decode | Present |
 |---|---|---|
 | Linux, Windows | Vulkan Video, VAAPI, V4L2 or D3D11VA, then CPU openh264 or rav1d. PyroWave decodes in Vulkan compute. | An SDL3 window with a Vulkan swapchain, and a Skia overlay |
-| Apple | VideoToolbox | Metal |
-| Android | `AMediaCodec` | A `SurfaceView` |
+| Apple | VideoToolbox. PyroWave decodes in Metal compute. | Metal |
+| Android | `AMediaCodec`. PyroWave decodes in Vulkan compute. | A `SurfaceView` |
 
 The Linux and Windows apps are thin shells: each starts `punktfunk-session`, which owns the
 stream window. Apple and Android link `punktfunk-core` into their own apps.
@@ -69,7 +70,7 @@ stream window. Apple and Android link `punktfunk-core` into their own apps.
 
 ```mermaid An input event's way to the game
 graph LR
-  CAP[Capture<br/>client] --> SEND[Encode<br/>punktfunk-core] -->|QUIC| INJ[Inject<br/>pf-inject] --> APP[Game or desktop]
+  CAP[Capture<br/>client] --> SEND[Send<br/>punktfunk-core] -->|QUIC| INJ[Inject<br/>pf-inject] --> APP[Game or desktop]
 ```
 
 1. The client captures keyboard, mouse, touch, pen and gamepads.
@@ -104,7 +105,7 @@ graph LR
 | Process | Does |
 |---|---|
 | `punktfunk-host serve` | Every session, both protocols, the management API, the game library |
-| `punktfunk-encode-worker` | Linux: PyroWave and the NVIDIA frame convert, at raised GPU priority |
+| `punktfunk-encode-worker` | Linux: PyroWave encoding, and the GPU import and color conversion that NVENC needs, at raised GPU priority |
 | `punktfunk-capture-worker` | Windows: capture and encode of a mirrored or shared screen, as the signed-in user |
 | The UMDF drivers | Windows: the virtual display, which also encodes, plus gamepads, mouse and touchpad |
 | The web console (`web/`) | The admin UI, on Bun. Its server holds the admin token and proxies `/api/**`, so the token never reaches the browser |
@@ -119,36 +120,28 @@ Both run in one `punktfunk-host serve` process.
 | | `punktfunk/2` | GameStream |
 |---|---|---|
 | Clients | The native clients | Moonlight |
-| On | Always | `serve --gamestream`, trusted LAN only |
+| On | Always | `serve --gamestream` or the **GameStream** setting, trusted LAN only |
 | Control | QUIC: pairing, mode changes, clock sync, adaptive bitrate, clipboard | HTTPS pairing, RTSP, ENet |
 | Video | Raw UDP on the QUIC port, GF(2¹⁶) Leopard FEC, up to 65535 shards a block | UDP, GF(2⁸) Reed–Solomon FEC, at most 255 shards a block |
 | Discovery | mDNS `_punktfunk._udp` | mDNS `_nvstream._tcp` |
 | Code | `punktfunk-core`, `punktfunk-host/src/native*` | `punktfunk-host/src/gamestream` |
 
-`--webtransport` adds a third plane, which serves `punktfunk/2` to the browser client at `/pf2`.
-`--no-default-features --features pyrowave` builds a host without the GameStream code. Port
-numbers: [Ports](/docs/ports).
+`--webtransport`, or the **Browser streaming** setting, adds a third plane, which serves
+`punktfunk/2` to the browser client at `/pf2`. Building with
+`--no-default-features --features pyrowave` leaves the GameStream code out of the host. Port
+numbers are on [Ports](/docs/ports).
 
 ## Rules every change keeps
 
-- **One core, linked everywhere.** Protocol, FEC and crypto live once in `punktfunk-core`. Other
-  languages reach it through a versioned C ABI, `punktfunk-ffi`.
-- **No async on the hot path.** The per-frame pipeline runs on native threads. `tokio` and
-  `quinn` sit behind the `quic` feature and serve the control plane only.
-- **The virtual display runs at the client's mode.** The host scales the picture only when the
-  client names a smaller view than its mode. Any other scaling happens in the client's presenter.
-- **Host and client never depend on each other.** `crates/core` and `crates/codec` serve both
-  sides; `scripts/ci/check-crate-groups.py` fails CI on a `client` crate that pulls in a `host`
-  one, or the reverse.
-- **Each version moves alone.** The ALPN (`pkf2`) versions the wire, `ABI_VERSION` the C
-  surface, and `PROTOCOL_VERSION` in `pf-driver-proto` the Windows driver. Never ride one bump on
-  another.
-- **Resolve once.** A session decides its encoder backend once, at the handshake, and every
-  rebuild inside it reads that value. The capture and encode crates read each `PUNKTFUNK_*`
-  switch in one file, once per open.
-- **Model and shell.** A decision that has needed more than one fix becomes a pure model: an
-  enum state, a `step` from an observation to actions, and a table test whose rows name the
-  fixes they pin. The shell around it samples the OS and executes the actions.
+| Rule | What it means |
+|---|---|
+| One core, linked everywhere | Protocol, FEC and crypto live once, in `punktfunk-core`. Swift and C reach it through the versioned C ABI `punktfunk-ffi`; Kotlin through a JNI crate in `clients/android/native`. |
+| No async on the hot path | The per-frame pipeline runs on native threads. `tokio` and `quinn` sit behind the `quic` feature and serve the control plane only. |
+| The virtual display runs at the client's mode | The host scales the picture only when the client names a smaller view than its mode. Any other scaling happens in the client's presenter. |
+| Host and client never depend on each other | `crates/core` and `crates/codec` serve both sides. `scripts/ci/check-crate-groups.py` fails CI on a `client` crate that pulls in a `host` one, or the reverse. |
+| Each version moves alone | The ALPN (`pkf2`) versions the wire, `ABI_VERSION` the C surface, and `PROTOCOL_VERSION` in `pf-driver-proto` the Windows driver. Bump each one only when its own contract changes. |
+| Resolve once | A session picks its encoder backend once, at the handshake, and every rebuild inside the session reads that choice. The capture and encode crates read each `PUNKTFUNK_*` switch in one file, once per open. |
+| Model and shell | A decision that has needed more than one fix becomes a pure model: an enum state, a `step` from an observation to actions, and a table test whose rows name the fixes they pin. The shell around it samples the OS and carries out the actions. |
 
 The reasoning behind the last two, and behind the capture contract, is in
 [`docs/adr/`](https://git.unom.io/unom/punktfunk/src/branch/main/docs/adr).

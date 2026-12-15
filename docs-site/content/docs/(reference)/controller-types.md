@@ -44,10 +44,10 @@ listed, asks for Xbox 360.
 | Steam Controller, Steam Controller 2 | itself | itself with **Steam Controller 2 passthrough** on | itself |
 | The on-screen controller | — | Xbox 360 | Xbox 360, or DualSense with **Gyro from this device** on |
 
-**Controller type** itself offers Automatic, Xbox 360, Xbox One, DualSense, DualShock 4, Steam Deck
-and Steam Controller 2. Android's settings leave out Steam Controller 2; LG TVs, PS5 and Switch
-offer Automatic, Xbox One, DualSense and DualShock 4. The other types come from **Automatic**, or
-from **Controller** and **Default controller** in the web console.
+The **Controller type** setting offers Automatic, Xbox 360, Xbox One, DualSense, DualShock 4,
+Steam Deck and Steam Controller 2. Android leaves out Steam Controller 2; LG TVs, PS5 and Switch
+offer Automatic, Xbox One, DualSense and DualShock 4. The other types come only from
+**Automatic**, or from **Controller** and **Default controller** in the web console.
 
 ## Types by host
 
@@ -83,7 +83,8 @@ A host that can't build a type at all builds an Xbox 360 pad: see
 
 ## What reaches the game
 
-What the virtual controller passes on. Your own controller has to have it too.
+What each virtual controller passes on to the game. Your own controller needs the same feature
+for it to work.
 
 | Type | Motion | Touch | Rumble | Lights | Extra buttons |
 |---|---|---|---|---|---|

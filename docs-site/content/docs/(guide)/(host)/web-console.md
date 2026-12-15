@@ -14,8 +14,8 @@ settings, logs and plugins.
 Browse to **`https://<host-ip>:47992`** and accept the certificate warning once. The certificate
 is the host's own self-signed identity.
 
-The guided installer, the Windows installer and the SteamOS script start the console for you. A
-Linux host installed by hand needs it enabled as your desktop user:
+The guided installer, the Windows installer, the SteamOS script and the Mac's Punktfunk Host app
+start the console for you. On a Linux host you installed by hand, enable it as your desktop user:
 
 ```sh
 systemctl --user enable --now punktfunk-web
@@ -44,15 +44,15 @@ An empty plugin panel: see
 
 ## Login password
 
-The guided installer asks whether to generate a password or take yours, and the Windows wizard shows
-its password on the last page. A silent or winget install shows nothing. To read or reset it, see
-[Forgot your Password?](/docs/forgot-password).
+The guided installer asks whether to generate a password or use yours. The Windows wizard and the
+Mac's Punktfunk Host app show the password on their last setup page. A silent or winget install
+shows nothing. To read or reset it, see [Forgot your Password?](/docs/forgot-password).
 
 ## Arm pairing
 
 Open **Devices** → **Pair a device**, enter your console password and click **Show PIN**. Type the
 4-digit PIN on your [client](/docs/clients). A device that already tried to connect waits under
-**Waiting for approval**; **Approve** pairs it without a PIN. [Pairing & Trust](/docs/pairing)
+**Waiting for approval**, and **Approve** pairs it without a PIN. [Pairing & Trust](/docs/pairing)
 covers access levels and removing devices.
 
 ## The pages
@@ -66,12 +66,12 @@ address is its place in the sidebar:
 
 | Page | What you do there |
 |---|---|
-| **Home** | **This host needs attention**, when something does: health warnings, devices waiting for approval, an audio endpoint that isn't ready. **Now**: one row per session on every desktop, a seat that is starting, a game left running without a stream, and a game played on this PC's own screen ([Play on this device](/docs/play-on-this-device)); **End stream** ends a session; beside it, request a keyframe, mute it, or change its [access level](/docs/access-levels) or player number, and **Details** holds the stream's numbers. **Recent streams**: the last five. **Recent activity**: what the host did lately; **Show all** expands it. |
-| **Profiles** | Who plays on this host: one card per profile with where it plays and when it last did. Add a profile that shares your desktop or has a desktop of its own. Rename, change the picture, or remove one; removing asks for the console password. On Linux, **Controllers on this host** [gives a controller plugged into the PC to a profile](/docs/profiles#give-a-controller-plugged-into-the-pc-to-a-profile). |
+| **Home** | **This host needs attention**, when something does: health warnings, devices waiting for approval, an audio endpoint that isn't ready. **Now**: one row per session on every desktop, a seat that is starting, a game left running without a stream, and a game played on this PC's own screen ([Play on this device](/docs/play-on-this-device)). **End stream** ends a session; its **⋯** mutes it or changes its [access level](/docs/access-levels) or player number, and **Details** holds the stream's numbers. **Recent streams**: the last five. **Recent activity**: what the host did lately; **Show all** expands it. |
+| **Profiles** | Who plays on this host: one card per profile with where it plays and when it last did. Add a profile that shares your desktop or has a desktop of its own. Rename, change the picture, or remove one; removing asks for the console password. On Linux and Windows, **Controllers on this host** [gives a controller plugged into the PC to a profile](/docs/profiles#give-a-controller-plugged-into-the-pc-to-a-profile). |
 | **Devices** | One list: devices waiting for approval first, then every paired device with its access, display settings and whether it is streaming. **Pair a device** shows a PIN; with GameStream on, its second step takes a [Moonlight](/docs/moonlight) client's PIN. A row edits access or display settings, renames a Moonlight device, or unpairs. Approving shows the profile a device asks to play as. |
 | **Displays** | What happens to your monitors when a device connects: the map with a ghost of the next device's screen, **Screens** (every monitor and streamed screen, with **Release** on a kept one), the presets, and **Advanced**. With seats on, **Other desktops** lists each seat's desktop. See [Virtual displays](/docs/virtual-displays). |
 | **Library** | Turn game sources on or off, add or edit a custom title. See [Your game library](/docs/game-library). |
-| **Host** | One page. On top, the host's name, version and whether it is current, with **Check for update** and power in **⋯**; the address and deep link for a new device; and **Details** (identity, codecs, ports, compositors, audio wiring). Below, the settings, one group per tab, with search across every group and **Advanced** ([Configuration](/docs/configuration#settings-in-the-web-console)): GPU choice is a row of **Video**, what a game's exit and a session's end do are rows of **Session**, and **Seats** holds what every seat shares. [Updates](/docs/updating) and [host power](/docs/host-power) unfold when there is one to act on. A setting pinned in `host.env` shows as locked. |
+| **Host** | One page. On top, the host's name, version and whether it is current, with **Check for update** and [host power](/docs/host-power) in **⋯**; the address and deep link for a new device; and **Details** (identity, codecs, ports, compositors, audio wiring). Below, the settings, one group per tab, with search across every group and **Advanced** ([Configuration](/docs/configuration#settings-in-the-web-console)): GPU choice is a row of **Video**, what a game's exit and a session's end do are rows of **Session**, and **Seats** holds what every seat shares. [Updates](/docs/updating) unfold when there is one to act on. A setting pinned in `host.env` shows as locked. |
 | **Diagnostics** | Three tools for when something is off. **Troubleshooting**: health checks above the live log of the host, your plugins, each running seat and the logs clients sent; **Export all** saves one file for a [bug report](/docs/report-an-issue). **Performance**: record a capture and read per-stage latency, throughput and drops ([Recording a capture](/docs/stats#recording-a-capture-for-a-bug-report)). **Controllers**: the controllers the host holds for a live session, lit by what it receives. |
 | **Automation** | Run a command or call a webhook when the host does something, for every device or one device, game or profile. See [Events & hooks](/docs/automation). |
 | **Plugins** | **Browse**, **Installed** and **Sources**, plus the plugin runner switch. See [Plugins](/docs/plugins). |

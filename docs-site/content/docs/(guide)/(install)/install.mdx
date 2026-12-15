@@ -1,11 +1,11 @@
 ---
 title: Install the Host
-description: Pick the system you stream from. Each guide is one page with the install command, the groups to join, and how to start the host.
+description: Pick the system you stream from. Each guide installs the host and starts it in a few steps.
 ---
 
 import { Cards, Card } from 'fumadocs-ui/components/card'
 
-Install the host on the PC you stream *from*. Pick your system:
+Install the host on the computer you stream *from*. Pick your system:
 
 <Cards>
   <Card title="Ubuntu 26.04+" href="/docs/ubuntu" description="apt: add the repo, install host, console and plugin runner." />
@@ -26,8 +26,8 @@ Streaming *to* a device instead? That's a client: [Install a Client](/docs/insta
 ## Guided install (preview)
 
 On Linux, one command does what the pages above walk you through. It detects your distro, adds the
-repo, installs the host, joins the groups, opens the firewall if you run one, starts the host and
-the console, and tells you how to pair:
+repo, installs the host, adds you to the groups, opens the firewall if you run one, starts the host
+and the console, and tells you how to pair:
 
 <Installer />
 
@@ -41,14 +41,14 @@ press Enter to install, or edit a row. It then asks for a console password and w
 should listen. Without a terminal it takes the defaults.
 
 It covers Ubuntu, Debian, Fedora, openSUSE Tumbleweed, Arch and its derivatives, Bazzite / Fedora
-Atomic and SteamOS.
-On SteamOS it hands over to the on-device build. For NixOS, Windows and macOS it points you to
-their pages. It doesn't install GPU drivers: it warns when an NVIDIA GPU has no working driver. When
-Sunshine, Apollo or Vibeshine is running, it moves the management API off their port. Re-running
-it is safe.
+Atomic and SteamOS. On SteamOS it hands over to the on-device build. For NixOS, Windows and macOS it
+points you to their pages. It doesn't install GPU drivers, but it warns when an NVIDIA GPU has no
+working driver. When Sunshine, Apollo or Vibeshine is running or set to start on its own, it moves
+the management API off their port. You can safely run it again.
 
 Pass flags after `sh -s --` at the end of the one-liner, for example `… | sh -s -- --yes`.
-Each option also has an environment twin (`1` or `0` for on/off options). `--help` lists them all.
+Most options also have an environment variable (`1` or `0` for on/off options). `--help` lists
+them all.
 
 | Flag | Environment | What it does |
 |---|---|---|
@@ -58,10 +58,10 @@ Each option also has an environment twin (`1` or `0` for on/off options). `--hel
 | `--gamestream` / `--no-gamestream` | `PUNKTFUNK_INSTALL_GAMESTREAM` | [Moonlight](/docs/moonlight) compatibility (default off) |
 | `--clipboard` / `--no-clipboard` | `PUNKTFUNK_INSTALL_CLIPBOARD` | [Shared clipboard](/docs/clipboard) (default on) |
 | `--punktfunk-group` / `--no-punktfunk-group` | `PUNKTFUNK_INSTALL_PUNKTFUNK_GROUP` | Join the `punktfunk` group for the virtual Steam Deck controller (default on) |
-| `--linger` / `--no-linger` | `PUNKTFUNK_INSTALL_LINGER` | Start at boot with nobody logged in (default on for Bazzite, Nobara, Game Mode boxes and runs without a graphical session) |
+| `--linger` / `--no-linger` | `PUNKTFUNK_INSTALL_LINGER` | Start at boot with nobody logged in (default on for Bazzite, Nobara and SteamOS, and when you run it without a graphical session) |
 | `--console-cert` / `--no-console-cert` | `PUNKTFUNK_INSTALL_CONSOLE_CERT` | Trust the console's certificate in this box's browser (default on when a desktop is installed) |
 | `--web-bind lan\|localhost\|ADDR` | `PUNKTFUNK_INSTALL_WEB_BIND` | Where the console listens (default `lan`). Written to `host.env` as [`PUNKTFUNK_UI_BIND`](/docs/configuration) |
-| `--mgmt-port N` | `PUNKTFUNK_INSTALL_MGMT_PORT` | Where the management API moves when Sunshine or Apollo holds 47990 (default 47991) |
+| `--mgmt-port N` | `PUNKTFUNK_INSTALL_MGMT_PORT` | Where the management API moves when Sunshine, Apollo or Vibeshine holds 47990 (default 47991) |
 | `--omarchy-setup` / `--no-omarchy-setup` | `PUNKTFUNK_INSTALL_OMARCHY_SETUP` | Run `punktfunk-omarchy setup` on [Omarchy](/docs/omarchy) (default on). `--no-omarchy-setup` also turns off the three rows below |
 | `--omarchy-toasts`, `--omarchy-idle`, `--omarchy-theme` (and `--no-…`) | `PUNKTFUNK_INSTALL_OMARCHY_TOASTS`, `PUNKTFUNK_INSTALL_OMARCHY_IDLE`, `PUNKTFUNK_INSTALL_OMARCHY_THEME` | Omarchy pairing and stream toasts, keep the screen awake while streaming, console follows the Omarchy theme |
 | `--no-start` | | Install and configure, but don't start the services |
@@ -78,14 +78,15 @@ Each option also has an environment twin (`1` or `0` for on/off options). `--hel
 - **Sunshine, Apollo or Vibeshine installed?** They can run side by side with one port moved:
   [Switching from Sunshine](/docs/switching-from-sunshine). `punktfunk-host detect-conflicts`
   lists what it finds.
-- **Three packages.** `punktfunk-host` (`punktfunk` on Fedora and openSUSE) is the host, `punktfunk-web` the
-  browser console, `punktfunk-scripting` the plugin runner that fills your
-  [game library](/docs/game-library).
-- **Status icon.** The host starts its tray icon at your next log-in. Turn that off under
-  **Host** → **System** → **Tray autostart** in the console, or in your desktop's startup
-  settings. GNOME shows it only with the AppIndicator extension.
-- **Start at sign-in** in the icon's menu decides whether the host itself starts when you log in.
-  Turned off, it starts from **Start host** in that menu or **Punktfunk Host** in the app menu.
+- **Three packages on Linux.** `punktfunk-host` (`punktfunk` on Fedora and openSUSE) is the host,
+  `punktfunk-web` is the browser console, and `punktfunk-scripting` is the plugin runner that fills
+  your [game library](/docs/game-library).
+- **Status icon.** On Linux and Windows, the status icon starts each time you sign in. Turn that
+  off with **Host** → **System** → **Tray autostart** in the console. GNOME shows the icon only
+  with the AppIndicator extension.
+- **Start at sign-in** in the Linux icon's menu decides whether the host starts when you sign in.
+  When it's off, start the host with **Start host** in that menu or **Punktfunk Host** in the app
+  menu.
 - **Stable by default.** Every guide uses the stable channel. The latest `main` build is
   [canary](/docs/channels).
 - **Updating and removing:** [Updating the Host](/docs/updating), [Uninstall](/docs/uninstall).

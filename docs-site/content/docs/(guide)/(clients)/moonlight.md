@@ -20,11 +20,12 @@ turn on **GameStream**, then click **Restart Punktfunk**. Or:
 | `serve` by hand | `punktfunk-host serve --gamestream` |
 | `host.env` | `PUNKTFUNK_GAMESTREAM=1`, then restart the host |
 
-The installers set the console's setting, so you can turn it off there later. NixOS,
-`serve --gamestream` and the `host.env` line lock it.
+The installers turn on the console's setting, so you can turn it off there later. NixOS,
+`serve --gamestream` and the `host.env` line lock the setting: to turn GameStream off, remove the
+option, flag or line you set.
 
-GameStream pairs over plain HTTP, so use it on a network you trust. Video, audio and input are
-encrypted.
+GameStream pairs over plain HTTP, and an older Moonlight client falls back to a weaker encryption
+for input, so use it only on a network you trust ([Security](/docs/security#gamestream--moonlight-compatibility-is-the-weak-crypto-path)).
 
 ## 2. Add the host in Moonlight
 
@@ -75,4 +76,5 @@ An `apps.json` in the host's config directory replaces that list, **Desktop** in
 - **Bitrate:** the number covers video and error correction together. Start moderate and raise it.
 - The host adapts error correction and bitrate to the loss Moonlight reports. Nothing to set.
 - Moonlight's overlay and the Punktfunk [stats overlay](/docs/stats) measure different things.
-- The console's mute, access and player-slot controls work on Punktfunk-app sessions only.
+- A session's **Mute**, **Access level** and **Player** in the console work on Punktfunk-app
+  sessions only.

@@ -52,20 +52,19 @@ Each session gets its own display at the client's resolution and refresh rate �
    (SteamOS, Bazzite), or attaches to one already running. An attached session on a box with a
    screen connected keeps its own mode, so the client gets a mirror. See [gamescope](/docs/gamescope).
 4. Only while gamescope drives a real screen (Game Mode on a TV or handheld).
-5. Driven over the compositor's IPC (`swaymsg`, `scrollmsg`). scroll hasn't been run on real
-   hardware yet. See [Sway](/docs/sway).
-6. The host writes the portal's output-chooser config, so a box with nobody at it can answer
-   "which output?".
+5. Driven over the compositor's IPC (`swaymsg`, `scrollmsg`). See [Sway](/docs/sway).
+6. The portal asks which output to share. The host answers it by setting one key in your portal
+   config, after backing the file up, so a box with nobody at it can still stream.
 7. Needs [biri](/docs/niri#get-biri), a niri fork that adds virtual outputs. Stock niri can stream
    only a monitor you pin. Driven over niri's IPC.
-8. Run with every monitor switched off in niri; not yet on a box with none plugged in.
-9. Umbriel's own virtual outputs, driven over its IPC. Needs a GPU encoder: the host captures
-   Umbriel only directly. See [Umbriel](/docs/umbriel).
-10. Umbriel starts with no monitor plugged in, and virtual outputs should work there; not yet run
-    on a box.
-11. mango's own headless outputs, driven over its IPC. Needs a GPU encoder: the host captures
-    mango only directly. See [mango](/docs/mango).
-12. Not yet run on a box with no monitor plugged in.
+8. Tried with every monitor switched off in niri, but not on a box with no monitor plugged in.
+9. Umbriel's own virtual outputs, driven over its IPC. The host captures them directly, without
+   the portal, and that needs a GPU encoder. See [Umbriel](/docs/umbriel).
+10. Umbriel starts with no monitor plugged in, so virtual outputs should work there, but this
+    hasn't been tried on a box.
+11. mango's own headless outputs, driven over its IPC. The host captures them directly, without
+    the portal, and that needs a GPU encoder. See [mango](/docs/mango).
+12. Not tried on a box with no monitor plugged in.
 13. Cinnamon's compositor has no virtual-output API. A Mint or LMDE box can still stream games
    through a headless gamescope — see [Requirements](/docs/requirements#cinnamon-linux-mint-and-lmde).
 14. No host backend. River is detected and takes input, but has no video path.
@@ -133,7 +132,7 @@ Each session gets its own display at the client's resolution and refresh rate �
 - **KWin** — a normal Plasma session (DRM backend) creates virtual outputs at any version; KWin's
   headless virtual backend needs **6.5.6**. Refresh rates above 60 Hz on a virtual output need
   **6.6**.
-- **sway 1.8** — removes headless outputs again on teardown.
+- **sway 1.8** — older sway can't remove a headless output when the stream ends.
 - **Hyprland** — no version gate. With `ecosystem.enforce_permissions` on (0.49+, off by default),
   grant the host `screencopy` — see [Hyprland](/docs/hyprland).
 - **biri built 2026-09-04 or later** — stock niri has no virtual outputs, and older biri builds
@@ -170,8 +169,9 @@ Each session gets its own display at the client's resolution and refresh rate �
    Windows on ARM64 has only this backend.
 5. Windows has no software encoder: a box with no usable GPU encoder can't stream.
 6. HEVC and AV1 where the device opens that profile, 10-bit SDR included; anything else goes to
-   VAAPI. **Vulkan encoding** in
-   [Host](/docs/configuration#settings-in-the-web-console) turns this backend off.
+   VAAPI. On Intel, HEVC stays on VAAPI wherever VAAPI encodes it, so Vulkan Video carries AV1.
+   Turning off **Vulkan encoding** under **Host** → **Video**
+   ([Configuration](/docs/configuration#settings-in-the-web-console)) sends everything to VAAPI.
 7. [PyroWave](/docs/pyrowave) runs when the client picks it, or when a Linux host's **Encoder** is
    PyroWave and the client leaves its codec on automatic. Full chroma on any vendor; modes
    around 8K fall back to 4:2:0. 10-bit SDR on Linux, and on Windows 11 24H2 and later. Not in
@@ -179,17 +179,19 @@ Each session gets its own display at the client's resolution and refresh rate �
 8. Only with `PUNKTFUNK_ENCODER=software`; `auto` never picks it on Linux.
 9. HEVC, 8-bit only: an HDR session is 4:2:0.
 
-HEVC 4:4:4 means an NVIDIA host or a Mac host, or pick PyroWave. Asking for 4:4:4 is a client setting, off by
-default, on the Linux, Windows and Apple clients; Android has none, and GameStream sessions are
-4:2:0 except [PyroWave from a Moonlight fork](/docs/pyrowave#from-a-moonlight-client). See
+For 4:4:4, stream HEVC from an NVIDIA or Mac host, or pick PyroWave. Asking for 4:4:4 is a
+client setting, off by default, on the Linux, Windows and Apple clients; Android has none, and
+GameStream sessions are 4:2:0 except
+[PyroWave from a Moonlight fork](/docs/pyrowave#from-a-moonlight-client). See
 [Client settings](/docs/client-settings#video).
 
 ### How the host picks a backend
 
 - **Linux** — a GPU picked in the web console decides by vendor. NVIDIA needs the proprietary
   driver (`/dev/nvidiactl` or `/dev/nvidia0`); a nouveau card takes the AMD/Intel path. With no
-  pick, a CUDA capture or an NVIDIA device node means NVENC, and anything else takes Vulkan Video
-  for HEVC and AV1, with VAAPI as the fallback and for H.264. `auto` never picks software.
+  pick, a CUDA capture or an NVIDIA device node means NVENC. Anything else takes Vulkan Video for
+  HEVC and AV1 (AV1 only on Intel), with VAAPI for H.264 and as the fallback. `auto` never picks
+  software.
 - **Windows** — the selected GPU's vendor decides: NVIDIA → NVENC, AMD → AMF, Intel → QSV. An
   unrecognised GPU falls through to the first one in the box with a known vendor, then to Media
   Foundation; with neither, the session fails. An encoder pin that contradicts the selected GPU is
@@ -230,10 +232,10 @@ decoders, with openh264 and rav1d as the software floor on the desktop.
 | Linux desktop | Vulkan Video → VAAPI → V4L2 → software ¹ | H.264, HEVC, AV1 ² | ✅ ³ | ⚠️ ⁴ |
 | Windows desktop (x64, ARM64) | Vulkan Video / D3D11VA → software ¹ | H.264, HEVC, AV1 ² | ✅ ³ | ⚠️ ⁴ |
 | Steam Deck (Decky) | as Linux desktop ⁵ | H.264, HEVC, AV1 ² | ✅ | ⚠️ ⁴ |
-| macOS · iOS · tvOS | VideoToolbox; Metal for PyroWave ⁶ | H.264, HEVC, AV1 ⁶ | ⚠️ ⁷ | ⚠️ ⁸ |
+| macOS · iOS · tvOS · visionOS | VideoToolbox; Metal for PyroWave ⁶ | H.264, HEVC, AV1 ⁶ | ⚠️ ⁷ | ⚠️ ⁸ |
 | Android · Android TV | MediaCodec; Vulkan for PyroWave ⁹ | H.264, HEVC, AV1 ¹⁰ | ⚠️ ⁷ | ❌ |
 | Moonlight | your Moonlight app's | negotiated | ⚠️ ¹¹ | ⚠️ ¹³ |
-| LG webOS · browser | ❓ ¹² | ❓ | ❓ | ❓ |
+| LG webOS · Samsung TV · browser | ❓ ¹² | ❓ | ❓ | ❓ |
 
 1. Linux tries Vulkan Video first wherever it decodes the codec, then VAAPI (skipped on NVIDIA),
    then a V4L2 decoder node (the hardware path on [ARM devices](/docs/linux-arm), where the
@@ -254,16 +256,18 @@ decoders, with openh264 and rav1d as the software floor on the desktop.
    Windows asks for HDR only when the selected output is in HDR mode. The software decoder refuses
    10-bit. 10-bit SDR is a client setting the host must
    [allow](/docs/hdr#10-bit-sdr).
-4. Opt-in **Full chroma**, off by default. The client asks for 4:4:4 only when its GPU
-   hardware-decodes 4:4:4 HEVC, in practice NVIDIA; PyroWave needs no probe. There is no software
-   fallback. The Detailed [stats overlay](/docs/stats) shows `4:4:4→4:2:0` when the host declined.
+4. Opt-in **Full chroma (4:4:4)**, off by default. The client asks for 4:4:4 only when its GPU
+   decodes 4:4:4 HEVC through Vulkan Video, in practice NVIDIA; PyroWave needs no probe. There is
+   no software fallback. The Detailed [stats overlay](/docs/stats) shows `4:4:4→4:2:0` when the
+   host declined.
 5. The plugin launches the Linux client, so decoding is identical.
 6. AV1 only where VideoToolbox hardware-decodes it (M3-class Macs, A17 Pro-class iPhones).
    PyroWave decodes on Metal on A13-class chips and newer, when you pick it.
 7. Probed against the display: EDR headroom on Mac, iPhone and iPad, HDR eligibility on Apple TV,
-   HDR capabilities on Android. An SDR screen advertises no HDR.
+   HDR capabilities on Android. An SDR screen advertises no HDR. Apple Vision Pro always offers
+   HDR.
 8. Opt-in, and offered only where VideoToolbox hardware-decodes 4:4:4. HEVC 4:4:4 needs an NVIDIA
-   host.
+   or Mac host.
 9. A ranked list that prefers hardware, low-latency decoders and blocks known-bad ones; there is no
    software rung. PyroWave needs a 64-bit device with Vulkan 1.3, and you pick it.
 10. H.264 is always offered. HEVC and AV1 need a hardware decoder that takes the session's size
@@ -276,7 +280,7 @@ decoders, with openh264 and rav1d as the software floor on the desktop.
 ## Clients and features
 
 Linux, Windows, the Decky plugin and the `punktfunk` CLI stream through the same session binary.
-Apple is one app across macOS, iOS/iPadOS and tvOS. Android TV is the Android app.
+Apple is one app across macOS, iOS, iPadOS, tvOS and visionOS. Android TV is the Android app.
 
 ### Before you connect
 
@@ -327,18 +331,21 @@ Apple is one app across macOS, iOS/iPadOS and tvOS. Android TV is the Android ap
    recognise. Pick a DualSense-class **Controller type** for motion; Apple and Android say so on
    screen. See [Client settings](/docs/client-settings#input).
 3. The desktop clients send no pen input.
-4. Touchscreens only, and not yet tried on a Windows touchscreen.
+4. Touchscreens only.
 5. A gamescope host takes relative mouse input only, so the desktop mouse mode isn't available
    there. See [Mouse modes](/docs/input#mouse-modes).
-6. Apple Pencil with pressure, tilt, azimuth and hover, plus barrel roll from Pencil Pro on iOS
-   17.5+. Needs a host that injects pen — see [Pen and stylus](/docs/input#pen-and-stylus).
+6. iPad only: Apple Pencil with pressure, tilt, azimuth and hover, plus barrel roll from Pencil
+   Pro on iPadOS 17.5+. Double-tap and squeeze switch to the eraser when the iPad's Pencil
+   settings say so. Needs a host that injects pen — see
+   [Pen and stylus](/docs/input#pen-and-stylus).
 7. iPad captures the pointer only in a full-screen front window — not in Stage Manager, Slide Over
    or on iPhone. **Capture pointer for games** turns it off.
 8. The Siri Remote is a relative trackpad.
 9. Uses the controller's motor where the phone exposes it. A setting also plays player 1's rumble
    on the phone's own motor (the iPhone has the same with the Taptic Engine).
-10. Full motion and touchpad need the pad on USB (claimed by default); over Bluetooth, Android 12+
-    forwards the gyro only. Adaptive triggers are dropped — Android has no API for them.
+10. Full motion, the touchpad and adaptive triggers need a DualSense or DualShock 4 on USB, which
+    **DualSense over USB** claims by default. Over Bluetooth, Android 12 and newer forwards only the
+    gyro.
 11. Stylus with eraser, both barrel buttons and hover.
 12. Not on Android TV.
 13. The host's GameStream plane takes controller events, not the motion, touchpad or trigger
@@ -359,24 +366,27 @@ Keyboard chords are in [Shortcuts and quick actions](/docs/shortcuts).
 | iPhone · iPad | ⚠️ ⁶ | ⚠️ ⁷ | ✅ ³ | ✅ | ✅ ⁸ | ✅ |
 | Apple TV | ⚠️ ⁶ | ⚠️ ⁷ | ✅ ³ | ❌ ⁹ | ❌ ⁹ | ✅ |
 | Android · Android TV | ⚠️ ⁶ | ❌ | ✅ ³ | ✅ | ⚠️ ¹⁰ | ✅ |
-| Moonlight | ⚠️ ¹¹ | ❌ | ✅ ³ | ❌ | ❌ | ❓ ¹² |
+| Moonlight | ⚠️ ¹¹ | ⚠️ ¹³ | ✅ ³ | ❌ | ❌ | ❓ ¹² |
 
 1. On by default, where the presenter can show it; Windows also needs the output in HDR mode.
-2. Opt-in **Full chroma**, offered where the GPU hardware-decodes 4:4:4 HEVC, or on any GPU for
-   PyroWave. HEVC 4:4:4 needs an NVIDIA host and combines with HDR. The stats overlay shows
-   what you got.
+2. Opt-in **Full chroma (4:4:4)**, offered where the GPU hardware-decodes 4:4:4 HEVC, or on any
+   GPU for PyroWave. HEVC 4:4:4 needs an NVIDIA or Mac host. From NVIDIA it combines with HDR;
+   a Mac host sends an HDR session in 4:2:0. The stats overlay shows what you got.
 3. The host rounds the request to stereo, 5.1 or 7.1 and says so before the first frame.
 4. Text and PNG images; an incoming image over 4 MiB is skipped. To the host also HTML, RTF,
    JPEG and GIF.
 5. Text and PNG images; an incoming image over 4 MiB is skipped.
 6. Probed against your display — see note 7 under [Client decode](#client-decode).
-7. Opt-in and probed. HEVC 4:4:4 needs an NVIDIA host; PyroWave works on any.
+7. Opt-in and probed. HEVC 4:4:4 needs an NVIDIA or Mac host; PyroWave works from any host that
+   offers it.
 8. Text, RTF, HTML and images, fetched on paste in both directions. On iOS an unpasted host copy
    (up to 8 MiB) is pulled across when the session ends.
 9. tvOS gives apps no microphone and no pasteboard.
 10. Text only.
 11. Decided by the host.
 12. Moonlight has its own overlay; [stats](/docs/stats) covers Punktfunk's.
+13. PyroWave only, from a Moonlight fork that asks for it. See
+    [PyroWave](/docs/pyrowave#from-a-moonlight-client).
 
 No client offers file transfer through the clipboard yet. See [Shared clipboard](/docs/clipboard).
 
@@ -385,12 +395,15 @@ No client offers file transfer through the clipboard yet. See [Shared clipboard]
 Either side can be the reason one of these didn't happen:
 
 - **Shared clipboard** — off on the host until an operator turns it on, and a per-host switch on
-  the client. Only the Apple app greys **Share Clipboard** out when the host hasn't offered it.
-- **Pen input** — a Linux host offers it only with a usable `/dev/uinput`. Without it, clients turn
-  pen into touch.
-- **Committed text (IME)** — the Windows host, the wlroots backend (sway, scroll, Hyprland, niri,
-  Umbriel) and KDE Plasma 6.6+ type any text; Plasma 6.5 types what the host's layout has. GNOME, gamescope
-  and older KDE fall back to US key positions, so a symbol can come out as another one there.
+  the client ([Shared clipboard](/docs/clipboard)). Only the Apple app greys **Share Clipboard**
+  out when the host hasn't offered it.
+- **Pen input** — a Linux host offers it only with a usable `/dev/uinput`, and not in gamescope or a
+  headless session. Without it, clients turn pen into touch.
+- **Committed text (IME)** — Windows and Mac hosts, the wlroots backend (sway, scroll, Hyprland,
+  niri, Umbriel, mango) and gamescope, through its own input method, type any text. KDE Plasma
+  6.5 and newer types every character the host's layout has, and on Plasma 6.8 with an input
+  method running, the rest too. GNOME and older KDE fall back to US key positions, so a symbol can
+  come out as another one there.
 - **Client-drawn cursor** — needs the client in desktop mouse mode and a host that carries the
   cursor separately ([table](#input-cursor-and-hdr)). Then the host stops drawing the pointer into
   the video.
@@ -405,12 +418,12 @@ Either side can be the reason one of these didn't happen:
 | **Windows host** | An installer with its own display driver. Setup has a publicly trusted signature; the drivers carry Punktfunk's own, which setup trusts on install ([About the signatures](/docs/windows-host#about-the-signatures)). NVENC is well trodden; AMF and QSV see less field use. Runs in the signed-in console session, not session 0. |
 | **GameStream / Moonlight plane** | Works, and is off until you turn on **GameStream**. Pairs over plain HTTP — trusted LAN only ([Security](/docs/security#gamestream--moonlight-compatibility-is-the-weak-crypto-path)). Presets, links, clipboard and microphone aren't on it. |
 | **Linux and Windows desktop clients** | Packaged; one codebase with the Decky plugin and the CLI. Windows ships for x64 and ARM64. |
-| **Apple client** (macOS · iOS · iPadOS · tvOS) | On the App Store for iPhone, iPad and Apple TV; the Mac has a notarized DMG. Betas for all four on TestFlight. No microphone or clipboard on tvOS. |
-| **Android client** (phone · TV) | Google Play, with canary builds on its beta track, plus a sideloadable APK. |
+| **Apple client** (macOS · iOS · iPadOS · tvOS · visionOS) | On the App Store for iPhone, iPad, Apple TV and Apple Vision Pro; the Mac has a notarized DMG. Betas for every platform on TestFlight. No microphone or clipboard on tvOS. |
+| **Android client** (phone · TV) | Google Play, with canary builds on its beta track, the Amazon Appstore for Fire TV and Fire tablets, and a sideloadable APK. |
 | **Decky plugin** (Steam Deck) | Installed from a URL, not the Decky store; updates itself and the client it launches. It starts the Linux client rather than streaming itself. |
-| **Web console** | Manages the host: dashboard, sessions, pairing, library, displays, plugins, logs, stats, settings and updates. No speed test or bitrate setting — the client apps have those. |
+| **Web console** | Manages the host: devices and pairing, library, displays, profiles, automation, plugins, diagnostics, settings, updates and power. No speed test or bitrate setting — the client apps have those. |
 | **Plugins** | First-party launcher, ROM and USB plugins plus an SDK, installed from the console. See [Plugins](/docs/plugins). |
-| **`client-webos`** (LG TV) · browser client | Separate repositories; ask those projects. |
+| **`client-webos`** (LG TV) · Samsung TV · browser client | Separate repositories; ask those projects. |
 
 ## Mixing versions
 
@@ -421,7 +434,7 @@ know is not offered, and the session goes ahead without it — see
 | Contract | Current | Rule |
 |---|---|---|
 | Native protocol | **`punktfunk/2`** | Hosts and apps from 0.44 on mix in either order; from a 0.45 host, a PyroWave app older than 0.45 drops more frames under loss. An app from 0.44 on needs a 0.44 host or newer: an older one shows as offline, and connecting says "update both". |
-| C ABI version | **85** | Between an app and the core library it ships with. |
+| C ABI version | **91** | Between an app and the core library it ships with. |
 | Windows display-driver protocol | **11** | The host drives a driver from protocol 9 up; one below 11 runs whole hertz. The installer updates both. |
 | Windows virtual-gamepad channel | **3** | Host and pad driver must match; same installer. |
 
@@ -441,7 +454,7 @@ SteamOS.
 - **Touch input from a Windows client** — the same code as Linux, not run on a Windows touchscreen.
 - **Re-applying your resolution after an Omarchy theme switch** — unit-tested, not tried during a
   live stream. If a theme switch costs you your resolution, [report it](/docs/report-an-issue).
-- **`client-webos` and the browser client** — separate repositories.
+- **`client-webos`, the Samsung TV client and the browser client** — separate repositories.
 - **Moonlight's client-side features** — Wake-on-LAN, overlays and updates differ per Moonlight app.
 
 For what is planned rather than shipped, see the [Roadmap](/docs/roadmap).

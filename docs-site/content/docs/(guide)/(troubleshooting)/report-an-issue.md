@@ -11,8 +11,8 @@ report.
 
 ## 1. Reproduce it, and keep the app open
 
-The client keeps its log in memory and loses it when you quit. Send it from the same app run that saw
-the problem, and note roughly when it happened.
+The app keeps its log in memory and loses it when you quit. Send the log before you close the app
+that saw the problem, and note roughly when it happened.
 
 ## 2. Send the client's log to the host
 
@@ -20,14 +20,13 @@ No stream needs to be running.
 
 | Client | Where |
 | --- | --- |
-| Linux, Windows | The host card's menu → **Send logs to host** |
-| iPhone, iPad, Mac, Apple TV | Long-press (or right-click) the host card → **Host details…** → **Send logs to host** |
-| Android | The info button on the host card → **Send logs to host** |
-| Console home (Steam Deck Gaming Mode, TV, controller) | The host's options → **Send logs to host** |
+| Linux, Windows, Android, iPhone, iPad, Mac, Apple Vision Pro | The info button on the host card, or **Host details…** in the card's menu → **Send logs to host** |
+| Apple TV | Press and hold the host card → **Host details…** → **Send logs to host** |
+| Console home (Steam Deck Gaming Mode, TV, controller) | The host's options → **Host details…** → **Logs** → **Send logs to host** |
 
-The item shows only for a **paired** host that is **online** (Apple: paired is enough). It sends the
-newest 4096 lines at debug detail. If the upload fails, the host's management port (TCP 47990) is
-blocked — see [Ports](/docs/ports), or grab the log [by hand](#logs-without-the-console).
+It works only for a **paired** host that is **online**, and sends up to the newest 4096 lines at
+debug detail. If the upload fails, the host's management port (TCP 47990) is probably blocked: see
+[Ports](/docs/ports), or take the log [by hand](#logs-without-the-console).
 
 ## 3. Export everything from the web console
 
@@ -62,6 +61,7 @@ For stutter or lag, add a [performance recording](/docs/stats#recording-a-captur
 | --- | --- |
 | Linux host | `journalctl --user -u punktfunk-host` |
 | Windows host | `%ProgramData%\punktfunk\logs\` (`host.log`, `service.log`, `web.log`) from an **elevated** PowerShell |
+| Mac host | **Open Logs Folder** in the menu bar item (`~/.config/punktfunk/logs/`, `host.log`) |
 | Windows client | **Settings → About → Diagnostics → Open log folder** |
 | Mac, iPhone, iPad | Console.app on a Mac, subsystem `io.unom.punktfunk` |
 | Android | `adb logcat`, tag `punktfunk` |

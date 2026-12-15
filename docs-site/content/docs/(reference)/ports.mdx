@@ -10,15 +10,16 @@ Linux packages install firewalld services and ufw profiles but never enable them
 
 - **`punktfunk-native`** is all a default host needs: paired clients, discovery and the management
   API.
-- **`punktfunk-web`** only when you open the console from another device. Plugin interfaces use
-  its second port — see [Two ports, not one](/docs/web-console#two-ports-not-one).
-- **`punktfunk-gamestream`** only with [Moonlight](/docs/moonlight) compat on.
-- **Video needs no port of its own.** It rides the native QUIC port with control and audio.
-- **The browser client** (preview, off by default) uses the browser streaming port, in
-  `punktfunk-native` — see [Browser Client](/docs/browser-client).
-- **Seats** use UDP 9779–9782, and 9787–9790 from the fifth seat on, in `punktfunk-native` too: a
-  host that places a profile on a seat redirects the client to that seat's port. With browser
-  streaming on, a browser goes to the seat's own browser port, UDP 9783–9786 and 9791–9794.
+- **`punktfunk-web`** is needed only when you open the console from another device. Plugin
+  interfaces use its second port — see [Two ports, not one](/docs/web-console#two-ports-not-one).
+- **`punktfunk-gamestream`** is needed only with **GameStream** on, for [Moonlight](/docs/moonlight).
+- **Video needs no port of its own.** It shares the native QUIC port with control and audio.
+- **The browser client** (a preview, off by default) uses the browser streaming port, which
+  `punktfunk-native` also opens — see [Browser Client](/docs/browser-client).
+- **Seats** listen on UDP 9779–9782, and on 9787–9790 from the fifth seat on. `punktfunk-native`
+  opens these too. When the host puts a profile on its own seat, it sends the client on to that
+  seat's port. With **Browser streaming** on, a browser goes to the seat's own browser port
+  instead: UDP 9783–9786, then 9791–9794.
 - **After an update that adds ports to a profile**, refresh the rules:
   `sudo ufw app update punktfunk-native && sudo ufw reload`, or `sudo firewall-cmd --reload`.
 
@@ -30,7 +31,7 @@ Linux packages install firewalld services and ufw profiles but never enable them
 ```sh
 sudo firewall-cmd --reload     # load the definitions the package installed
 sudo firewall-cmd --permanent --add-service=punktfunk-native --add-service=punktfunk-web
-sudo firewall-cmd --permanent --add-service=punktfunk-gamestream   # only with Moonlight compat on
+sudo firewall-cmd --permanent --add-service=punktfunk-gamestream   # only with GameStream on
 sudo firewall-cmd --reload
 ```
 
@@ -40,7 +41,7 @@ sudo firewall-cmd --reload
 ```sh
 sudo ufw allow punktfunk-native
 sudo ufw allow punktfunk-web
-sudo ufw allow punktfunk-gamestream   # only with Moonlight compat on
+sudo ufw allow punktfunk-gamestream   # only with GameStream on
 ```
 
 </Tab>
@@ -52,49 +53,55 @@ sudo ufw allow punktfunk-gamestream   # only with Moonlight compat on
 | CachyOS | ufw, on |
 | Ubuntu | ufw, installed but off |
 | Arch, Debian | none |
-| NixOS | `openFirewall = true` in the module opens the ports |
+| NixOS | `services.punktfunk.host.openFirewall = true` opens the ports |
 | Windows | `service install` adds the rules |
+| macOS | off |
 
-On Windows each rule names the Punktfunk executable as well as the port. The rules cover
-Private and Domain networks; `service install --allow-public-network` adds Public — see
-[Host CLI](/docs/host-cli#service-windows). Another program that answered discovery through
-Punktfunk's discovery rule needs a rule of its own. The browser client's rule, **Punktfunk
-Browser** (the browser streaming port, and each seat's browser port), exists only while **Browser
-streaming** is on: the service adds or removes it each time it starts the host, so it follows the
-setting at **Restart Punktfunk**.
+On Windows each rule names the Punktfunk executable as well as the port, so another program that
+listens on one of these ports, such as another discovery (mDNS) service, needs a rule of its own.
+The rules cover Private and Domain networks; `service install --allow-public-network` adds Public
+— see [Host CLI](/docs/host-cli#service-windows). The **Punktfunk Browser** rule (the browser
+streaming port and each seat's browser port) and the **Punktfunk GameStream** rule exist only
+while **Browser streaming** or **GameStream** is on. The service adds or removes them each time it
+starts the host, so they follow the setting at **Restart Punktfunk**.
 
 ## Who can reach the console
 
-The web console and its plugin port answer this machine, private and link-local addresses, and a
-Tailscale or NetBird network. A peer from the internet is refused even with the
-port forwarded. `PUNKTFUNK_UI_BIND=127.0.0.1` in `host.env` keeps both to this machine; one address
-limits them to one interface.
+The web console and its plugin port answer only this machine, private and link-local addresses,
+and a Tailscale or NetBird network. A peer from the internet is refused even if you forward the
+port. `PUNKTFUNK_UI_BIND=127.0.0.1` in `host.env` keeps both to this machine; one address limits
+them to one interface.
 
-NetBird counts on its default interface, `wt0`. Any other VPN that hands out 100.64/10 addresses
-counts as the internet, here and for [pairing](/docs/pairing).
+A 100.64/10 address counts as a Tailscale or NetBird network only when it arrives over Tailscale's
+interface, NetBird's default interface `wt0`, or, on a Mac host, any `utun` interface. Any other
+VPN that hands out 100.64/10 addresses counts as the internet, here and for
+[pairing](/docs/pairing).
 
 ## IPv6
 
-A host listens on IPv4 only. Turn on **IPv6** under the console's advanced network settings
-(`PUNKTFUNK_IPV6=on`) to add an IPv6 listener on the native port, for a client on an IPv6-only
-network such as Yggdrasil. It takes effect at **Restart Punktfunk**. With seats, each seat's port
-follows the setting.
+By default a host listens on IPv4 only. Turn on **IPv6** (**Host** → **Network**, with **Show
+advanced** on; `PUNKTFUNK_IPV6=on`) to add an IPv6 listener on the native port, for a client on an
+IPv6-only network such as Yggdrasil. It takes effect at **Restart Punktfunk**. With seats, each
+seat's port follows the setting.
 
-Over IPv6 the host answers private, link-local and mesh addresses. A peer on a public address
-(`2000::/3`), or one that reached the host's own public address, gets no answer: without NAT, the
-router alone would decide whether the internet reaches the host. `PUNKTFUNK_IPV6_PUBLIC=1` in
+Over IPv6 the host answers private, link-local and mesh addresses. It ignores a peer on a public
+address (`2000::/3`), and a peer that reached the host's own public address: IPv6 has no NAT, so
+only your router would stand between the host and the internet. `PUNKTFUNK_IPV6_PUBLIC=1` in
 [`host.env`](/docs/configuration) answers those peers too. Set it only behind a firewall you
 control, as you would forward a port.
 
-Add an IPv6 host by address or name. Discovery announces its IPv4 address.
+Discovery announces only the IPv4 address, so add an IPv6 host by its address or name.
 
 ## Moving a port
 
 Set these in [`host.env`](/docs/configuration). Moving the management port is how you share a
-machine with Sunshine — see [Switching from Sunshine](/docs/switching-from-sunshine).
+machine with Sunshine — see [Switching from Sunshine](/docs/switching-from-sunshine). The Linux
+firewall profiles open the default ports, so open a moved port yourself. On Windows, the browser
+port's rule follows at the next **Restart Punktfunk**. For the management or native port, run
+`punktfunk-host service install` again from an elevated prompt, so its rules open the new port.
 
 | Port | Setting | Clients |
 |---|---|---|
-| Management API | `PUNKTFUNK_MGMT_BIND=IP:PORT` | Relearn it from discovery. The console, plugin runner and tray read it from `mgmt-endpoint`, which the host rewrites on every start. |
-| Native control | `PUNKTFUNK_NATIVE_PORT` | Relearn it over mDNS. A host added by address keeps the port it was added with. Video moves with it. |
-| Browser client | `PUNKTFUNK_WEBTRANSPORT_PORT` | Default 9778. |
+| Management API | `PUNKTFUNK_MGMT_BIND=IP:PORT` | Learn it again from discovery. The console, plugin runner and tray read it from the `mgmt-endpoint` file, which the host rewrites each time it starts. |
+| Native control | `PUNKTFUNK_NATIVE_PORT` | Learn it again from discovery. A host you added by address keeps the port you added it with. Video moves with it. |
+| Browser client | `PUNKTFUNK_WEBTRANSPORT_PORT` | Default 9778. Browsers learn it from the host. |

@@ -5,15 +5,15 @@ description: What every number in the stats overlay means, in the Standard and A
 
 Every client draws the same stats overlay from the same measurements, in one of two views:
 
-- **Standard**, the default, shows the figures Moonlight's overlay shows, each measured from and
-  to the same points as in Moonlight and Sunshine (averages over the last second), so you can hold
-  the two side by side. They are kept apart from Advanced's measurements, which stay complete.
+- **Standard**, the default, shows the figures Moonlight's overlay shows, each measured between
+  the same points as Moonlight and Sunshine measure them (averages over the last second), so you
+  can compare the two side by side.
 - **Advanced** shows how long a frame takes from capture on the host to your screen, as a median
   and a slow-frame figure, and every stage in between.
 
-Both are in the client's Settings under **General**
+Both settings are in the client's Settings under **General**
 ([client settings](/docs/client-settings#overlay)): **Statistics overlay** picks the level a stream
-starts at, **Advanced statistics** the view.
+starts at, and **Advanced statistics** picks the view.
 
 ## Detail levels
 
@@ -76,14 +76,14 @@ Two differences remain, and neither makes Punktfunk look better than it is:
 An older host doesn't report Sunshine's measurement. Against one, `host` runs on to the frame's
 last packet sent and includes repeated pictures.
 
-The Advanced headline has no Moonlight counterpart. To hold one against Moonlight, add up
+The Advanced headline has no Moonlight counterpart. To compare it with Moonlight, add up
 Moonlight's host processing latency, half its network latency, and its decoding time, frame queue
 delay and rendering time. It stays approximate: those are averages, the Advanced figures medians.
 
 ## In both views
 
-- **`player 2`** (or `players 2 · 4`) leads the overlay when the session holds a controller: the
-  player number a local co-op game reads. See
+- **`player 2`** (or `players 2 · 4`) leads the overlay: the player number a local co-op game
+  reads for your controllers. A session that holds only player 1 shows none. See
   [couch co-op over JOIN](/docs/access-levels#couch-co-op-over-join).
 - The first line names the codec, bit depth and decoder (in Advanced, at Detailed only), then
   `HDR`, or `HDR→SDR` when an HDR stream is tone-mapped for a screen that can't show it, and
@@ -93,7 +93,8 @@ delay and rendering time. It stays approximate: those are averages, the Advanced
   [stream settings](/docs/game-library#stream-settings-for-a-game) on the host apply.
 - **`host renders 3840×2160`** after the mode means the host draws at that size and scales it
   down to the picture you receive ([**Render scale**](/docs/client-settings#video)).
-- **`Screen HDMI-A-1`** names the host monitor the session mirrors.
+- **`Screen HDMI-A-1`** names the host monitor the session mirrors. **`Main screen`** or
+  **`Second screen`** names the role of a screen the session has to itself.
 - **`native-d3d11va-bind`** and **`native-d3d11va-copy`** name D3D11VA on a Windows client that
   draws through Direct3D 11: `bind` shows the decoder's own pictures, `copy` copies each one once
   first.
@@ -171,7 +172,7 @@ everything.
   `client queue` (Apple) report the display link and receive backlog; an LG TV shows its CPU and
   memory use.
 
-On Android, `⚠ panel 60 Hz, not 120` or `⚠ app capped 60 Hz by the system` appears at every level
+On Android, `⚠ panel 60 Hz, not 120` or `⚠ app capped at 60 Hz by the system` appears at every level
 when the screen runs below the stream. Check the phone's game frame-rate limit.
 
 ### Clocks, and the `(same-host clock)` tag
@@ -201,9 +202,9 @@ rate. A stage near the line is using most of its frame. The stages depend on how
 
 | Path | Stages |
 |---|---|
-| Linux native | Queue, Capture, Submit, Encode, Send |
-| Windows | Pool (in the display driver, from the frame's present until its encode starts), Encode, Hand-off (driver to host), Copy, Send. One **Driver** stage replaces the first three when the driver doesn't report them. |
-| GameStream (Moonlight clients) | Capture, Encode, Packetize, Send, Send spread; on Windows, the Windows stages plus Send spread |
+| Native, Linux or Mac host | Queue, Capture, Submit, Encode, Send |
+| Native, Windows host | Pool (in the display driver, from the frame's present until its encode starts), Encode, Hand-off (driver to host), Copy, Send. One **Driver** stage replaces the first three when the driver doesn't report them. |
+| GameStream (Moonlight clients) | Capture, Encode, Packetize, Send, Send spread; from a Windows host, the Windows stages plus Send spread |
 
 The other graphs show frame rate, bitrate against the encoder's target, drops, the round trip and,
 on a native stream, the cost of sealing each frame. The header names the encoder backend and GPU.

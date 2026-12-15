@@ -17,7 +17,9 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 | The desktop client | Linux, Windows | [Linux client](#linux-client), [Windows host and client](#windows-host-and-client) |
 | The host | Windows, macOS | [Windows host and client](#windows-host-and-client), [macOS host](#macos-host) |
 | The drivers | Windows | [Windows drivers](#windows-drivers) |
-| A phone, TV or Mac client | macOS, any | [Apple client](#apple-client), [Android client](#android-client) |
+| The Apple client | macOS | [Apple client](#apple-client) |
+| The Android client | Any | [Android client](#android-client) |
+| The Steam Deck plugin | Any | [Steam Deck plugin](#steam-deck-plugin) |
 | The console, the plugin runner, this site | Any | [Web console, runner and docs site](#web-console-runner-and-docs-site) |
 
 ## Workspace prerequisites
@@ -42,7 +44,7 @@ The package repos are the supported way to run a host ([Install the host](/docs/
 source build gets no packaged service and no updates.
 
 Build with the `nvenc` and `vulkan-encode` features, as the packages do. Without `nvenc` an NVIDIA
-box has no hardware encoder; without `vulkan-encode` AMD and Intel fall back to VAAPI, which needs a
+card has no hardware encoder; without `vulkan-encode` AMD and Intel fall back to VAAPI, which needs a
 keyframe to recover from every lost frame.
 
 ### Ubuntu / Debian
@@ -83,15 +85,15 @@ PF_SRCDIR="$(git rev-parse --show-toplevel)" makepkg -f --holdver   # builds the
 sudo pacman -U punktfunk-host-*.pkg.tar.zst
 ```
 
-NVENC and EGL come from `nvidia-utils`. On a builder without a GPU, link the CUDA stub first (the
-`PKGBUILD` header says how). Packager notes:
+On an NVIDIA computer, NVENC and EGL come from `nvidia-utils` at run time; the build needs no GPU.
+Packager notes:
 [packaging/arch](https://git.unom.io/unom/punktfunk/src/branch/main/packaging/arch/README.md). For
 a SteamOS host use the [on-device installer](/docs/steamos-host) instead; it builds against the
 running OS.
 
 ### Running what you built
 
-The box also needs what [Requirements](/docs/requirements) lists for your GPU. Run the host from
+The host also needs what [Requirements](/docs/requirements) lists for your GPU. Run the host from
 inside your desktop session; it detects the compositor:
 
 ```sh
@@ -113,6 +115,8 @@ systemctl --user daemon-reload && systemctl --user enable --now punktfunk-host
 [Running as a service](/docs/running-as-a-service) covers the rest.
 
 ## Linux client
+
+With the [workspace packages](#workspace-prerequisites) installed:
 
 ```sh
 cargo build --release -p punktfunk-client-linux -p punktfunk-client-session -p punktfunk-cli
@@ -155,13 +159,13 @@ $env:Version_Number = '10.0.26100.0'
 ```
 
 `drivers-cargo.ps1` runs cargo through a short drive letter, because the CMake builds inside
-overflow `MAX_PATH`. To install a build on a test box, run `deploy-dev.ps1 -Install` from an
+overflow `MAX_PATH`. To install a build on a test machine, run `deploy-dev.ps1 -Install` from an
 elevated shell after stopping the host (`punktfunk-host service stop`). Signing and the dev loop:
 [packaging/windows](https://git.unom.io/unom/punktfunk/src/branch/main/packaging/windows/README.md).
 
 ## macOS host
 
-On a Mac with Apple silicon and Xcode:
+On a Mac with Apple silicon, Xcode and CMake (`brew install cmake`):
 
 ```sh
 cargo build --release --locked -p punktfunk-host
@@ -183,7 +187,8 @@ bash scripts/build-xcframework.sh     # BUILD_IOS=1 / BUILD_TVOS=1 / BUILD_VISIO
 cd clients/apple && open Punktfunk.xcodeproj
 ```
 
-tvOS and visionOS slices build on a pinned nightly with `rust-src`; the script names it. More:
+iOS slices also need `rustup target add aarch64-apple-ios aarch64-apple-ios-sim`. tvOS and
+visionOS slices build on a pinned nightly with `rust-src`; the script names it. More:
 [clients/apple](https://git.unom.io/unom/punktfunk/src/branch/main/clients/apple/README.md).
 
 ## Android client

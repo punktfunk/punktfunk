@@ -18,6 +18,7 @@ feature, is in the [Support matrix](/docs/support-matrix).
 | [SteamOS](/docs/steamos-host) | SteamOS 3 |
 | [NixOS](/docs/nixos) | 24.11 or newer, `x86_64-linux` |
 | [Windows](/docs/windows-host) | Windows 11 22H2 (build 22621) or newer, x64. Windows 10 isn't supported |
+| [macOS](/docs/macos-host) | macOS 15 or newer, on a Mac with Apple silicon |
 
 On Linux the desktop sets the floor, not the package. **Ubuntu 24.04** installs `punktfunk-host`
 but can't stream: its KWin 5.27 and GNOME 46 are below the [desktop floors](#desktop), and there is
@@ -27,7 +28,7 @@ no gamescope for it. **Debian 12** is below the package's glibc (2.39).
 
 **Cinnamon can't stream its desktop.** Its compositor, Muffin, can't create a virtual display, and
 no setting changes that. A Cinnamon box can still stream games through a headless gamescope, or
-you log into a GNOME or Sway session instead.
+you can log into a GNOME or Sway session instead.
 
 | Edition | Base | Can it host? |
 |---|---|---|
@@ -37,9 +38,9 @@ you log into a GNOME or Sway session instead.
 
 ## Desktop
 
-The host needs a **Wayland** session: a desktop you log into, a
+On Linux, the host needs a **Wayland** session: a desktop you log into, a
 [headless session](/docs/running-as-a-service), or none at all with gamescope, which the host
-starts per client. On a box that boots to no session, set `PUNKTFUNK_COMPOSITOR=gamescope` in
+starts for each client. On a box that boots to no session, set `PUNKTFUNK_COMPOSITOR=gamescope` in
 `host.env`.
 
 | Desktop | Floor |
@@ -54,10 +55,12 @@ starts per client. On a box that boots to no session, set `PUNKTFUNK_COMPOSITOR=
 | [gamescope](/docs/gamescope) | 3.16.22; 3.16.23 for the Steam overlay; HDR needs `punktfunk-gamescope` |
 | Cinnamon | Can't host ([above](#cinnamon-linux-mint-and-lmde)) |
 
-On Hyprland with `ecosystem.enforce_permissions` turned on, grant the host screencopy and virtual
-input: a denial shows as black frames and dropped input, not as an error.
+On Hyprland with `ecosystem.enforce_permissions` turned on, the host needs a permission rule, or
+the stream shows black frames with no error: [Hyprland](/docs/hyprland#permission-system).
 
 ## GPU and driver
+
+On Linux:
 
 | GPU | Encoder | You need |
 |---|---|---|
@@ -66,11 +69,14 @@ input: a denial shows as black frames and dropped input, not as an error.
 | Intel | VAAPI (H.264, HEVC), Vulkan Video (AV1) | Current Mesa with its Vulkan driver, and Intel's VAAPI driver (`intel-media-driver`) |
 | None | Software H.264 | `PUNKTFUNK_ENCODER=software`, a fallback rather than a daily driver |
 
-Your distro's install page installs the right driver packages. Intel encodes on its video engine
+Your distro's install page names the driver packages to install. Intel encodes on its video engine
 only with the HuC firmware loaded; without it, encoding borrows the GPU your game renders on. Tiger
 Lake, Rocket Lake and older don't load it by default: add `i915.enable_guc=2` to the kernel command
 line, and `dmesg | grep -i huc` then reports it authenticated. GeForce cards cap how many NVENC
 sessions run at once, which matters only when many devices stream together.
+
+A Windows host needs a GPU with a hardware encoder: [Windows](/docs/windows-host#what-you-need). A
+Mac uses its built-in encoder: [macOS](/docs/macos-host#what-you-need).
 
 HDR on Linux needs gamescope with `punktfunk-gamescope`, Hyprland, or GNOME 50 mirroring a real HDR
 monitor: [HDR](/docs/hdr).

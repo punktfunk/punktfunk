@@ -33,14 +33,14 @@ regenerates the header from
 with cbindgen; the header is checked in, and CI fails when it is stale.
 
 Compile your code with `-DPUNKTFUNK_FEATURE_QUIC`. The whole client API (`punktfunk_connect*`,
-`punktfunk_connection_*`, `punktfunk_pair`, `punktfunk_probe`, `punktfunk_generate_identity`) sits
+`punktfunk_connection_*`, `punktfunk_pair*`, `punktfunk_probe`, `punktfunk_generate_identity*`) sits
 behind that define. Without it the header declares only the version check, logging,
 `punktfunk_wake_on_lan`, the decode helpers and the in-process loopback pair the tests use
 (`punktfunk_test_loopback_pair`).
 
 ```sh
 cc -std=c11 -DPUNKTFUNK_FEATURE_QUIC -I include -c myclient.c
-cc myclient.o -L target/release -lpunktfunk_ffi -o myclient          # dynamic
+cc myclient.o -L target/release -lpunktfunk_ffi -Wl,-rpath,"$PWD/target/release" -o myclient  # dynamic
 NATIVE=$(cargo rustc -p punktfunk-ffi --features quic --release --lib --crate-type staticlib \
   -- --print native-static-libs 2>&1 | sed -n 's/.*native-static-libs: //p' | tail -1)
 cc myclient.o target/release/libpunktfunk_ffi.a $NATIVE -o myclient     # static
@@ -68,14 +68,21 @@ graph LR
 
 2. **Logs (optional).** `punktfunk_set_log_callback(3, cb, user)` routes the core's log lines to
    your sink; `3` is info and up. The callback runs on core threads.
-3. **Identity, once per install.** `punktfunk_generate_identity` writes a certificate and key as
-   PEM (4096-byte buffers are enough). Store both securely and pass them to every pair and connect.
-   Hosts require pairing unless started with `--open`, so an anonymous connect gets refused.
-4. **Admission.** Either connect with the identity and let the operator click **Approve** in the
-   console (the connect waits up to `timeout_ms`, or for the verdict with `on_pending`; the host
-   holds the request for 3 minutes), or call `punktfunk_pair` with the PIN the host shows (`CRYPTO`
-   means a wrong PIN). See [Pairing](/docs/pairing). Store the host fingerprint you get back and
-   pass it as `pin_sha256` on every later connect.
+3. **Identity, once per install.** `punktfunk_generate_identity` writes the P-256 certificate and
+   key that the host knows this device by, as PEM (4096-byte buffers are enough).
+   `punktfunk_generate_identity_mldsa87` writes a second, ML-DSA-87 pair for post-quantum
+   authentication (16384-byte buffers). Store both pairs securely and pass them to every pair and
+   connect. Hosts require pairing unless started with `--open`, so an anonymous connect gets
+   refused.
+4. **Admission.** Pick one ([Pairing](/docs/pairing) has both from the user's side):
+   - Connect with the identity and let the operator click **Approve** in the console. The connect
+     waits up to `timeout_ms`, or, with `on_pending` set, until the host decides. The host holds
+     the request for 3 minutes.
+   - Call `punktfunk_pair_pq` with the PIN the host shows. `CRYPTO` means a wrong PIN.
+
+   Store the host fingerprint you get back and pass it as `pin_sha256` on every later connect.
+   Store the host's ML-DSA-87 pin as well, from `punktfunk_pair_pq` or
+   `punktfunk_connection_pq_pin`, and pass it as `pq_pin_sha256` and `pq_pin_confirmed`.
 5. **Connect** with [`punktfunk_connect_opts`](#connect), read the resolved session, and start one
    thread per plane you use. On NULL, `status_out` says why.
 6. **Tear down.** Stop your pull threads, call `punktfunk_connection_disconnect_quit` only when the
@@ -133,10 +140,10 @@ int main(int argc, char **argv) {
 }
 ```
 
-A real client reports a refused AU and a stopped decoder too, persists the identity and
-`host_fp`, and runs audio and feedback on their own threads. For a complete client over the same
-API, read
-[`crates/client/pf-client-core/src/session.rs`](https://git.unom.io/unom/punktfunk/src/branch/main/crates/client/pf-client-core/src/session.rs).
+A real client also reports a refused AU and a stopped decoder, stores the identity and `host_fp`,
+and runs audio and feedback on their own threads. The Apple client drives this same C ABI from
+Swift; for a complete example, read
+[`PunktfunkConnection.swift`](https://git.unom.io/unom/punktfunk/src/branch/main/clients/apple/Sources/PunktfunkKit/Connection/PunktfunkConnection.swift).
 `bash crates/client/punktfunk-ffi/tests/c/run.sh` proves the static library links from C on your machine.
 
 ## Rules for every call
@@ -144,12 +151,12 @@ API, read
 | Rule | Detail |
 |---|---|
 | Status | Fallible calls return `PunktfunkStatus`: `PUNKTFUNK_STATUS_OK` is 0, errors are negative. In pull loops, `NO_FRAME` means nothing arrived before the timeout and `CLOSED` means the session ended. A Rust panic never crosses the boundary; it returns `PANIC` (`-99`). |
-| Refusals | `-20` to `-39` (`PUNKTFUNK_STATUS_REJECTED_*`) is the host refusing you; show each as its own sentence. `REJECTED_PROFILE_LOCKED` (`-37`) asks for the profile's password: prompt, then connect again with `unlock`. |
+| Refusals | `-20` to `-39` (`PUNKTFUNK_STATUS_REJECTED_*`) is the host refusing you; show each as its own sentence. `punktfunk_connect_refusal`, read on the connecting thread right after the failed connect, gives the sentence the host sent, if any. `REJECTED_PROFILE_LOCKED` (`-37`) asks for the profile's password: prompt, then connect again with `unlock`. |
 | One thread per plane | Video, audio, rumble, HID output, HDR metadata, host timing, cursor, clipboard and pad audio are separate queues. Pull each from at most one thread; different planes may run concurrently. |
 | Borrowed buffers | `next_au`, `next_audio`, `next_audio_pcm`, `next_cursor_shape` and `next_clipboard` hand back pointers into core memory that stay valid until your next pull on the same plane. Decode or copy before you pull again. |
 | Senders and setters | `send_*`, `set_*` and `request_*` enqueue and return, from any thread. |
-| Blocking calls | `punktfunk_connect*`, `punktfunk_pair`, `punktfunk_probe` and `punktfunk_wake_on_lan` block on the network: keep them off your UI thread. |
-| Struct sizes | Structs that start with `struct_size` (`PunktfunkConnectOpts`, `PunktfunkRichInputEx`, `PunktfunkConfig`) are zero-initialised, then `struct_size = sizeof(T)`; the core rejects a size below its minimum. Structs without one (`PunktfunkHidOutput`, `PunktfunkAudioPcm`) rely on the version check to stop an older binary passing a slot that is too small. |
+| Blocking calls | `punktfunk_connect*`, `punktfunk_pair*`, `punktfunk_request_access*`, `punktfunk_probe`, `punktfunk_wake_on_lan`, `punktfunk_mgmt_request` and `punktfunk_connection_network_check` block on the network: keep them off your UI thread. |
+| Struct sizes | Structs that start with `struct_size`, such as `PunktfunkConnectOpts` and `PunktfunkRichInputEx`, are zero-initialised, then `struct_size = sizeof(T)`; the core rejects a size below its minimum. Structs without one (`PunktfunkHidOutput`, `PunktfunkAudioPcm`) rely on the version check to stop an older binary passing a slot that is too small. |
 
 The wire protocol is versioned apart from the ABI, by ALPN, and the core checks it against the
 host itself. ABI changes per release:
@@ -158,8 +165,8 @@ host itself. ABI changes per release:
 ## Connect
 
 Fill `PunktfunkConnectOpts`; zero means auto or unspecified for every field. Advertise only codecs
-and caps you can decode and present, because the host upgrades to 10-bit, HDR, 4:4:4 or AV1 when
-you set the bit. `video_codecs = 0` means HEVC only.
+and caps you can decode and present: once you set a bit, the host may pick 10-bit, HDR, 4:4:4 or
+AV1. `video_codecs = 0` means HEVC only.
 
 | Field | Meaning |
 | --- | --- |
@@ -173,17 +180,20 @@ you set the bit. `video_codecs = 0` means HEVC only.
 | `bitrate_kbps` | 0 = host default. |
 | `client_caps` | `PUNKTFUNK_CLIENT_CAP_CURSOR` only if you draw the cursor yourself. |
 | `video_fit` | `PUNKTFUNK_VIDEO_FIT_*`: how your view fills when the frame's shape differs. |
-| `preset_id`, `preset_name` | The settings preset this dial names; the host shows it and hands it to hooks. |
+| `preset_id`, `preset_name` | The settings preset the user picked. The host shows it and hands it to hooks; the stream doesn't change. |
 | `pin_sha256`, `client_cert_pem`, `client_key_pem`, `device_name` | Trust and identity ([Lifecycle](#lifecycle)). |
-| `launch_id` | `steam:<appid>` or `custom:<id>` to start a library title. |
+| `pq_cert_pem`, `pq_key_pem`, `pq_pin_sha256`, `pq_pin_confirmed` | The ML-DSA-87 identity and the host's ML-DSA-87 pin ([Lifecycle](#lifecycle)). |
+| `launch_id` | A library id, such as `steam:570`, to start that title. |
 | `profile_id` | The profile to play as; null lets the host choose. `punktfunk_connection_profile` reads which it resolved. |
 | `unlock` | A `PunktfunkProfileUnlock` for a profile on a person's own account: the password as typed, or a key proof signed over `punktfunk_profile_unlock_message`. It goes only to a pinned host: without `pin_sha256` the connect fails with `INVALID_ARG`. The core copies the secret; wipe yours after the call. |
 | `prompts_unlock` | 1 if you ask for the password and connect again after `REJECTED_PROFILE_LOCKED`. A non-null `unlock` implies it. |
 | `timeout_ms` | Bounds the whole connect, including a wait for approval unless `on_pending` is set. |
 | `on_pending`, `on_pending_ctx` | Called once, on the connecting thread, when the host's operator is deciding about this device: show "waiting for approval". The connect then waits for the host's verdict, not `timeout_ms`. |
 
-The positional `punktfunk_connect` to `punktfunk_connect_ex12` stay for existing callers and are
-frozen; new options land only in the struct.
+The header documents the other fields: more than one screen, a view smaller than the mode, a
+refresh rate that isn't whole hertz, and the physical size of the picture. The positional
+`punktfunk_connect` to `punktfunk_connect_ex12` stay for existing callers and are frozen; new
+options land only in the struct.
 
 After connect, build your decoder and presenter from what the host chose, never from your request:
 `punktfunk_connection_codec`, `_color_info` (CICP; transfer 16 or 18 is HDR), `_chroma_format`,
@@ -225,7 +235,7 @@ accepts, the next AU is an IDR: rebuild the decoder from it.
 
 ## Audio
 
-Use one of the two per connection. `punktfunk_connection_next_audio_pcm` decodes in the core to
+Pick one of the two per connection. `punktfunk_connection_next_audio_pcm` decodes in the core to
 interleaved f32 (`FL FR FC LFE RL RR SL SR`); open your device at `_audio_sample_rate`.
 `punktfunk_connection_next_audio` hands you raw packets, for a client with a multistream Opus decoder.
 
@@ -242,8 +252,8 @@ Fill a `PunktfunkInputEvent` and call `punktfunk_connection_send_input`. Fields 
 
 Check `punktfunk_connection_host_caps` before the capability-gated paths: `send_pen` needs
 `PUNKTFUNK_HOST_CAP_PEN`, `TEXT_INPUT` events need `PUNKTFUNK_HOST_CAP_TEXT_INPUT`, and
-`GAMEPAD_STATE` snapshots need `PUNKTFUNK_HOST_CAP_GAMEPAD_STATE`. Other uplinks: `send_mic` (Opus
-you encode), `send_rich_input2` (touchpads, motion), `send_hid_report` (raw reports for a
+`GAMEPAD_STATE` snapshots need `PUNKTFUNK_HOST_CAP_GAMEPAD_STATE`. Other uplinks: `send_mic`
+(48 kHz Opus you encode), `send_rich_input2` (touchpads, motion), `send_hid_report` (raw reports for a
 `PUNKTFUNK_GAMEPAD_STEAMCONTROLLER2` pad).
 
 ## Feedback planes

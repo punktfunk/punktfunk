@@ -13,9 +13,9 @@ watching something together. To give each device a screen of its own, keep **Def
 1. In the [web console](/docs/web-console), open **Displays** and click **Play together** under
    **When a device connects**. It applies from the next connection.
 2. Let each friend in once. Their device's first connect waits in **Devices** under **Waiting for
-   approval**. Click **Approve** and choose **Approve as guest**: Controller only, for 4 hours
-   ([Pairing](/docs/pairing#choosing-access-when-you-admit-a-device)). To give more or less, see
-   [Access levels](/docs/access-levels).
+   approval**. Click **Approve**, enter your console password, and click **Approve as guest**:
+   controller only, for 4 hours ([Pairing](/docs/pairing#choosing-access-when-you-admit-a-device)).
+   To give more or less, see [Access levels](/docs/access-levels).
 3. Connect your own device first, then your friends connect theirs.
 
 A friend outside your home network needs a way in first, and a PIN instead of **Approve**: see

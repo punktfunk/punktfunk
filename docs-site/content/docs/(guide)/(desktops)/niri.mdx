@@ -17,13 +17,12 @@ Stream a niri session. Stock niri can't create a virtual output, so the host nee
 - Library launches open on the streamed output's own workspace. The host can move a game's window
   there and make it full-screen: see
   [Automation](/docs/automation#a-launch-on-its-own-workspace).
-- A device's **Scale its screen at** applies to its output.
+- A device's **Scale its screen at** setting applies to its output.
 
 ## Get biri [#get-biri]
 
-niri's own docs apply to biri, and biri's extra features are off until you configure them.
-
-biri ships no release binaries:
+niri's own docs apply to biri, and biri's extra features stay off until you configure them. biri
+ships no release binaries:
 
 | System | How to get it |
 |---|---|
@@ -37,8 +36,8 @@ biri ships no release binaries:
 so pacman offers to replace whichever you have. Take `biri-altinstall-git` to keep stock niri installed.
 </Callout>
 
-Use a biri built on **2026-09-04 or later**: older builds crash niri when an `off` virtual output
-is removed.
+Use a biri built on **2026-09-04 or later**: older builds crash niri when a virtual output that
+is switched off is removed.
 
 Log out and back in so niri restarts as biri, then restart the host:
 
@@ -50,7 +49,8 @@ On the next connect the log says `niri: virtual outputs available`.
 
 ## host.env
 
-Nothing is required: the host finds niri on every connect, so you don't export `NIRI_SOCKET`.
+Nothing is required: the host finds niri on every connect, so you don't need to export
+`NIRI_SOCKET`.
 
 Leave `PUNKTFUNK_COMPOSITOR` unset: a pin turns off detection and session following. It accepts
 `niri` (alias `biri`) if you need it. Every other option is in
@@ -72,31 +72,31 @@ host with niri, see
 
 ## Headless session
 
-There is no packaged headless niri session. Log in on the box, or autologin through your display
-manager, and enable lingering so the host starts at boot:
+There is no packaged headless niri session. Log in on the box, or let your display manager log
+you in automatically, and enable lingering so the host starts at boot:
 `sudo loginctl enable-linger "$USER"`.
 
 ## Known limits
 
-- Only biri can host. On stock niri the host can stream a monitor you pin, never a virtual screen:
-  see [below](#stock-niri).
+- Only biri gives each device a screen of its own. On stock niri the host can only stream a
+  monitor you pick: see [below](#stock-niri).
 - SDR only. HDR on Linux needs [gamescope](/docs/gamescope#hdr-on-gamescope) or
   [Hyprland](/docs/hyprland) — see [HDR](/docs/hdr#other-linux-desktops).
 - Under **Turn off** in [Your monitors while streaming](/docs/virtual-displays#topology), a host
-  that dies mid-stream leaves your monitors dark until the next host start lights them.
+  that crashes mid-stream leaves your monitors dark until the host starts again.
 
 ## Troubleshooting
 
 ### this niri has no virtual outputs [#stock-niri]
 
-The host logs `this niri has no virtual outputs — install biri, the niri fork that adds them`.
-Your niri is stock. The client is told the host can't create a display, and the web console's
-**Troubleshooting** page shows a failed **Virtual displays on niri** check.
+The host logs `this niri has no virtual outputs — install biri, the niri fork that adds them`:
+this niri is stock niri, not biri. The client says the host can't create a display, and the web
+console's **Troubleshooting** page shows a failed **Virtual displays on niri** check.
 [Get biri](#get-biri) and restart the host.
 
-To stream meanwhile, click **Stream this monitor** on a monitor's row in **Screens**, or set
-`PUNKTFUNK_CAPTURE_MONITOR` to its connector. That works on stock niri:
-[Stream a real monitor instead](/docs/stream-a-monitor).
+To stream in the meantime, open **Displays** and click **Stream this monitor** on a monitor's row
+under **Screens**, or set `PUNKTFUNK_CAPTURE_MONITOR` to its connector. That works on stock niri:
+see [Stream a real monitor instead](/docs/stream-a-monitor).
 
 ### "find the niri IPC socket (no NIRI_SOCKET, no niri.*.sock)"
 
@@ -107,18 +107,19 @@ session, as above, and leave the pin unset.
 ### "can't create a virtual output here"
 
 The log adds niri's reason, such as `not supported on the Winit backend`. This niri runs as a
-window inside another compositor, and a nested niri can't host virtual outputs. Run niri on a TTY.
+window inside another desktop, and a nested niri can't create virtual outputs. Run niri from a
+TTY or your display manager.
 
 ### "no X display for the launch"
 
-niri runs X11 apps, Steam and Lutris among them, through `xwayland-satellite`, and turns its X11
-support off when that isn't installed. Install `xwayland-satellite`, log out and back in, and
-launch again.
+niri runs X11 apps, Steam and Lutris among them, through `xwayland-satellite`, and has no X11
+support when it isn't installed. Install `xwayland-satellite`, log out and back in, and launch
+again.
 
 ### "no direct capture on this compositor — using the ScreenCast portal"
 
-The stream carries on through niri's built-in screencast; the log's `reason` says why direct
-capture was skipped. A software encoder always takes the screencast. If the `reason` says the
-capture protocol is missing, update biri: direct capture needs `ext-image-copy-capture`.
+The stream carries on through niri's built-in screencast, and the log's `reason` says why the
+host didn't capture directly. A software encoder always uses the screencast. If the `reason` says
+the capture protocol is missing, update biri: direct capture needs `ext-image-copy-capture`.
 
 More fixes in [Troubleshooting](/docs/troubleshooting).

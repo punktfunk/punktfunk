@@ -27,13 +27,13 @@ A source marked **Stopped** has a plugin that isn't running: see
 
 ## Hide games
 
-- **A whole source:** click its button in **Game sources**. Its titles leave every client, Moonlight
-  and launching; nothing is deleted. Click again to bring them back.
+- **A whole source:** click its button in **Game sources**. Its titles disappear from every client
+  and Moonlight and can't be launched; nothing is deleted. Click again to bring them back.
 - **One title:** **Hide from your devices** on its poster. The console keeps it, marked **Hidden**,
   so you can **Show on your devices again**.
-- **Games added to Steam:** the library hides the Steam entry of every game the Decky plugin adds
-  from **Games in Steam** ([Steam Deck](/docs/steam-deck#games-in-steam)), so each game shows once,
-  under its own source.
+- **Games added to Steam:** when the Decky plugin adds a game to Steam
+  ([Games in Steam](/docs/steam-deck#games-in-steam)), the library hides that Steam entry, so each
+  game shows once, under its own source.
 - **For good:** uninstall the source's plugin.
 
 ## A game's page
@@ -47,13 +47,13 @@ names the source that keeps its details: change it in the launcher and the plugi
 For anything no plugin knows, such as an emulator, a DRM-free build or a tool:
 
 1. On **Library**, click **Add custom game**.
-2. On **Information**, enter a **Title**.
+2. On **Information**, enter a **Name**.
 3. Optionally, on **Launch**, enter a **Launch command**: what the host runs for this title. Without
    one, the entry is a poster with nothing to launch.
 4. Click **Add**. The page stays open on the new entry.
 
 Saving a command, or an entry with prep commands, asks for your **Console password**. To change
-the entry later, open its page and **Save**; **Delete** is there too. Everything but the title is
+the entry later, open its page and **Save**; **Delete** is there too. Everything but the name is
 optional:
 
 | Tab | Field | What it does |
@@ -66,8 +66,8 @@ optional:
 | **Launch** | **Who hears this game** | On a [shared display](/docs/virtual-displays): **Everyone**, **Only the device that owns the display**, **Only devices that joined the display** or **Only the device that launched the game**. |
 
 Hand-added entries live in `library.json` in the host config directory (`~/.config/punktfunk/`
-on Linux, `%ProgramData%\punktfunk\` on Windows), readable by the host user only. Steps that run
-before a title and undo after it go in that file: see
+on Linux and macOS, `%ProgramData%\punktfunk\` on Windows), readable by the host user only.
+Steps that run before a title and undo after it go in that file: see
 [Per-app prep/undo](/docs/automation#per-app-prepundo).
 
 ### Cover art
@@ -86,10 +86,12 @@ art; a source below fills what they lack.
 
 ### Filling missing art and details
 
-Install an Art & Metadata source to give every game covers and details, whatever listed it:
+Install an Art & Metadata source to give every game covers and details, whichever source listed
+it:
 **SteamGridDB** (covers, heroes, logos; needs a free API key), **Libretro** (box art and details
-for ROMs) and **IGDB** (descriptions, credits, genres and covers; needs a free Twitch app). They
-appear under **Library** → **Sources** → **Art & Metadata**.
+for ROMs), **IGDB** (descriptions, credits, genres and covers; needs a free Twitch app) and
+**GameDB** (covers and details, no key). They appear under **Library** → **Sources** → **Art &
+Metadata**. Which hosts each runs on is in [Plugins](/docs/plugins).
 
 - A source fills only what a game is missing. The first source in the list wins; reorder with the
   arrows.
@@ -115,11 +117,10 @@ game runs on the host, the tile reads **Resume** and the game's name.
 
 | From | How |
 |---|---|
-| Linux | The **Library** tab, or a host card's menu → **Browse library** |
-| Windows | A host card's menu → **Browse library** |
+| Linux, Windows | **Library** in the window, or a host card's menu → **Browse library** |
 | Mac | **Library** in the window's sidebar |
 | iPhone, iPad, Apple TV, Android (touch) | The **Library** tab |
-| Controller home (TV, Steam Deck, a client with a controller) | **Y** on a saved host, or the host's options → **Library** |
+| Controller home (TV, Steam Deck, a client with a controller) | The **Games** tab, or the host's options (**Y**) → **Browse games** |
 | Steam Deck | **Open Punktfunk** in the Decky panel, then the controller home. See [Steam Deck](/docs/steam-deck). |
 | Moonlight | Turn on GameStream ([Moonlight](/docs/moonlight)). Titles appear in Moonlight's app list beside **Desktop**; titles with no launch command are left out. |
 | A link | `punktfunk://connect/couch-pc?launch=steam:570`. See [Presets and links](/docs/presets-and-links). |
@@ -154,8 +155,8 @@ every game that uses it.
 
 - **Make one** with **New shared override…**, or in **Shared overrides** on the **Library** page.
 - **Several games:** **Select games** on **Library**, tick them, then **Use shared override…**.
-- **A whole source:** its **Settings** in **Game sources** has the same group, **Stream, for every
-  Lutris title**. A game's own setting wins over it, **Device decides** included; **Use** →
+- **A whole source:** its **Settings** in **Game sources** has the same group, **Stream settings
+  for every Lutris game**. A game's own setting wins over it, **Device decides** included; **Use** →
   **Same as Lutris** follows the source again.
 - **Delete one** in **Shared overrides**. Its games go back to their source's settings, or to
   **Device decides**.
@@ -174,8 +175,8 @@ neither does a game played on the PC that runs the host, which has no stream.
 Each app says what the host set: see [Presets and links](/docs/presets-and-links#using-a-preset).
 An app that doesn't read them (an older version, or one that hasn't loaded the library yet) still
 gets the controller and any lower resolution, refresh rate or HDR **Off**; the host never raises
-what a device asked for. The host keeps them in `library-overrides.json` beside `library.json`;
-seats use the box's, set on your own **Library** page.
+what a device asked for. The host keeps them in `library-overrides.json` beside `library.json`.
+Seats use the box's overrides, which you set on your own **Library** page.
 
 ## Ending a game
 
@@ -189,7 +190,7 @@ there with [Play on this device](/docs/play-on-this-device).
 | While streaming | **End game** on the [quick-action dial](/docs/shortcuts#the-quick-action-dial)'s sheet. The stream ends with it. |
 | A library | Hold or right-click the running title → **End game** |
 | Controller home | The title's options → **End game** |
-| Steam Deck | **End game** under **Host menus** in the Decky panel |
+| Steam Deck | **End game** under **Streaming** in the Decky panel, for a stream started from a game's page |
 | Command line | `punktfunk end-game couch-pc --game steam:570` |
 
 The host asks the game to quit like its window's close button and forces it after 10 seconds.
@@ -200,15 +201,15 @@ running after their stream ended as **Nobody streaming**, with **End now**.
 
 Each launch from Punktfunk records the time and adds one to the title's launch count. Play time
 grows while the host sees the game running with a session attached, or at the desk with
-[Play on this device](/docs/play-on-this-device). A launcher tile, or a custom entry with no
-**Process** hint, gets no play time.
+[Play on this device](/docs/play-on-this-device). A launcher tile gets no play time, and neither
+does a custom entry with no executable path, install folder or process name.
 
 A Punktfunk session also credits its profile: the title's numbers count every launch, and each
 profile keeps its own beside them. A game at the desk credits the owner profile. A Moonlight
 session counts toward the title only.
 
-The Apple, Linux and Windows apps and the controller home sort by **Recent** and **Most played**.
-The Apple and Linux apps and the controller home keep a **Recently played** row.
+The Apple, Android, Linux and Windows apps and the controller home sort by **Recent** and **Most
+played**, and keep a **Recently played** row.
 
 The numbers live in `library-stats.json` in the host config directory. Delete a title's line to
 reset it.
