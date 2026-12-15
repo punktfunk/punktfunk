@@ -243,7 +243,7 @@ so drawing apps on the host see a real pen.
 
 | Client | Pen input |
 |---|---|
-| iPhone, iPad | Apple Pencil with hover. Double-tap is barrel button 2; squeeze is barrel button 1 and barrel roll works on iOS 17.5+ |
+| iPhone, iPad | Apple Pencil with hover. Squeeze and double-tap follow the Pencil settings on the iPad: the eraser choice switches to the eraser, and off sends nothing. Any other choice makes the squeeze barrel button 1 and the double-tap barrel button 2. Squeeze and barrel roll need iOS 17.5+ |
 | Android | Active stylus: pressure, tilt, hover, eraser, both buttons. No barrel roll |
 | [Moonlight](/docs/moonlight) | Clients that send pen events |
 | Linux, Windows, macOS, Apple TV | None |
@@ -251,7 +251,7 @@ so drawing apps on the host see a real pen.
 | Host | Appears as |
 |---|---|
 | Linux | A **Punktfunk Pen** tablet for the session, mapped by your compositor. Needs `/dev/uinput`, the `input` group step of your [install guide](/docs/install) |
-| Windows 10 1809 and newer | A system pen with pressure, tilt, rotation, barrel button and eraser |
+| Windows 10 1809 and newer | A system pen with pressure, tilt, rotation, barrel button and eraser. Barrel button 2 does nothing |
 | macOS | A tablet pen with pressure, tilt, rotation, both barrel buttons and eraser |
 
 Without host support, the stylus works as a finger, without pressure or tilt. To turn pen off

@@ -121,6 +121,17 @@ final class PencilStateTests: XCTestCase {
         XCTAssertFalse(pen.squeezeHeld)
     }
 
+    /// The eraser switch is the wire tool until it flips back or the session stops.
+    func testEraserIsTheToolUntilReset() {
+        let pen = UInt8(PUNKTFUNK_PEN_TOOL_PEN)
+        var state = PencilState()
+        XCTAssertEqual(state.tool, pen)
+        state.eraser.toggle()
+        XCTAssertEqual(state.tool, UInt8(PUNKTFUNK_PEN_TOOL_ERASER))
+        state.reset()
+        XCTAssertEqual(state.tool, pen)
+    }
+
     /// A Pencil without barrel roll reports 0, so roll stays unknown until a reading leaves 0,
     /// then stays known until reset.
     func testRollIsUnknownUntilItLeavesZero() {
