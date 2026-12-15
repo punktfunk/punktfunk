@@ -15,11 +15,15 @@ use super::text::W;
 use skia_safe::Color4f;
 
 #[cfg(doc)]
-use super::{frame::Frame, text::Fonts};
+use super::{
+    frame::Frame,
+    text::{Fonts, Styled},
+};
 
 /// A text style: a size in design units and a weight. The weight says what kind of text it is:
 /// Regular a sentence, Medium a value the device reports, SemiBold a control or a label, Bold a
-/// name or a title. A size only one primitive uses is a `Type` constant in that primitive.
+/// name or a title. Text is drawn at one through [`Fonts::at`]. A size only one primitive uses
+/// is a `Type` constant in that primitive.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Type {
     pub size: f64,
@@ -64,7 +68,7 @@ impl Type {
 }
 
 /// Half Geist's cap height, em: a baseline this far below a line's centre centres capitals on
-/// it. [`Fonts::mid`] applies it.
+/// it. [`Styled::mid`] applies it.
 pub const HALF_CAP: f64 = 0.36;
 
 /// A rank of text ink: the share of the foreground's opacity text of that rank keeps

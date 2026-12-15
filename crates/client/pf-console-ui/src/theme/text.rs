@@ -1,8 +1,10 @@
 //! The text engine: [`Fonts`], which holds embedded Geist, the faces that draw what Geist
-//! lacks and a paragraph cache, and [`W`], the four weights. Holds no colour of its own and
-//! no screen's layout; callers pass both.
+//! lacks and a paragraph cache; [`W`], the four weights; and [`Styled`], the fonts at one text
+//! style and scale, which is what a screen draws with. Holds no colour of its own and no
+//! screen's layout; callers pass both.
 
 use super::paint::fill;
+use super::tokens::{Type, HALF_CAP};
 use anyhow::{anyhow, Result};
 use skia_safe::textlayout::{
     FontCollection, Paragraph, ParagraphBuilder, ParagraphStyle, TextAlign, TextStyle,
@@ -406,6 +408,15 @@ impl Fonts {
         self.put(canvas, text, x, baseline, w, size, color, None)
     }
 
+    /// These fonts at `style`, scaled by `k`: what a screen draws its text with.
+    pub fn at(&self, style: Type, k: f64) -> Styled<'_> {
+        Styled {
+            fonts: self,
+            weight: style.weight,
+            size: style.size * k,
+        }
+    }
+
     /// [`draw`](Self::draw) for a run its caller gave `boxed` width. Each face's run sits on
     /// the one baseline, after the runs before it. The text probe checks the run against
     /// `boxed`, else the canvas clip.
@@ -662,6 +673,91 @@ impl Fonts {
     }
 }
 
+/// [`Fonts`] at one style and scale, from [`Fonts::at`]. Each call is the [`Fonts`] call of the
+/// same name at this weight and size, so a site that moves onto it draws the same pixels.
+#[derive(Clone, Copy)]
+pub struct Styled<'f> {
+    fonts: &'f Fonts,
+    weight: W,
+    /// Device px.
+    size: f64,
+}
+
+impl Styled<'_> {
+    /// The size, device px.
+    pub fn size(&self) -> f64 {
+        self.size
+    }
+
+    pub fn measure(&self, text: &str) -> f32 {
+        self.fonts.measure(text, self.weight, self.size)
+    }
+
+    pub fn draw(&self, canvas: &Canvas, text: &str, x: f64, baseline: f64, color: Color4f) {
+        self.fonts
+            .draw(canvas, text, x, baseline, self.weight, self.size, color);
+    }
+
+    pub fn draw_clipped(
+        &self,
+        canvas: &Canvas,
+        text: &str,
+        x: f64,
+        baseline: f64,
+        color: Color4f,
+        max_w: f64,
+    ) {
+        self.fonts.draw_clipped(
+            canvas,
+            text,
+            x,
+            baseline,
+            self.weight,
+            self.size,
+            color,
+            max_w,
+        );
+    }
+
+    /// One line from `x`, its capitals centred on the line `cy`.
+    pub fn mid(&self, canvas: &Canvas, text: &str, x: f64, cy: f64, color: Color4f) {
+        self.draw(canvas, text, x, cy + self.size * HALF_CAP, color);
+    }
+
+    /// [`mid`](Self::mid), centred on `cx` as well.
+    pub fn mid_centered(&self, canvas: &Canvas, text: &str, cx: f64, cy: f64, color: Color4f) {
+        let tw = f64::from(self.measure(text));
+        let baseline = cy + self.size * HALF_CAP;
+        self.draw(canvas, text, cx - tw / 2.0, baseline, color);
+    }
+
+    pub fn centered(
+        &self,
+        canvas: &Canvas,
+        text: &str,
+        color: Color4f,
+        cx: f64,
+        y: f64,
+        max_w: f64,
+    ) {
+        self.fonts
+            .centered(canvas, text, self.weight, self.size, color, cx, y, max_w);
+    }
+
+    pub fn leading(
+        &self,
+        canvas: &Canvas,
+        text: &str,
+        color: Color4f,
+        x: f64,
+        y: f64,
+        max_w: f64,
+    ) -> f64 {
+        self.fonts
+            .leading(canvas, text, self.weight, self.size, color, x, y, max_w)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -678,6 +774,16 @@ mod tests {
             fonts.measure("Punktfunk", W::Bold, 16.0)
                 > fonts.measure("Punktfunk", W::Regular, 16.0)
         );
+    }
+
+    /// A style scales its size by `k` once and measures at its own weight.
+    #[test]
+    fn a_style_is_its_weight_at_its_size() {
+        let fonts = test_fonts(&[]);
+        let tile = fonts.at(Type::TILE, 1.5);
+        let size = 17.0 * 1.5;
+        assert_eq!(tile.size(), size);
+        assert_eq!(tile.measure("Ready"), fonts.measure("Ready", W::Bold, size));
     }
 
     /// Latin and Cyrillic stay one Geist `draw_str`, at the width Geist alone gives.
