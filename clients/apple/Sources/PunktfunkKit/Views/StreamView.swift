@@ -238,6 +238,8 @@ public final class StreamLayerView: NSView {
     /// The ring released a captured mouse (see the `.punktfunkRingOpen` observer) and owes it back
     /// when the ring closes. False whenever capture was already released before it opened.
     private var ringHeldCapture = false
+    /// The quick-action ring is up, however it opened. A return never grabs the pointer under it.
+    private var ringOpen = false
 
     /// Desktop (absolute) mouse model — remote-desktop-sweep M1: when true the pointer is
     /// never disassociated (it enters and leaves the stream freely) and the mouse monitor
@@ -341,7 +343,7 @@ public final class StreamLayerView: NSView {
             self?.releaseCaptureForFocusLoss()
         })
         // A Space switch can leave the app active and the window key. Leaving the window's
-        // Space while captured owes the capture, and arriving back on it is a return.
+        // Space releases capture like focus loss does, and arriving back on it is a return.
         spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -349,8 +351,8 @@ public final class StreamLayerView: NSView {
             self.logReturn("space changed")
             if window.isOnActiveSpace {
                 self.resumeCaptureOnReturn()
-            } else if self.captured {
-                self.captureOwedOnReturn = true
+            } else {
+                self.releaseCaptureForFocusLoss()
             }
         }
         // The Stream menu's Release Mouse posts this, and so does the session once the grants
@@ -400,8 +402,11 @@ public final class StreamLayerView: NSView {
         appObservers.append(NotificationCenter.default.addObserver(
             forName: .punktfunkRingOpen, object: nil, queue: .main
         ) { [weak self] note in
-            guard let self, self.window?.isKeyWindow == true else { return }
-            if (note.object as? NSNumber)?.boolValue == true {
+            guard let self else { return }
+            let open = (note.object as? NSNumber)?.boolValue == true
+            self.ringOpen = open
+            guard self.window?.isKeyWindow == true else { return }
+            if open {
                 guard self.captured else { return }
                 self.ringHeldCapture = true
                 self.releaseCapture()
@@ -525,10 +530,10 @@ public final class StreamLayerView: NSView {
             window.performDrag(with: event)
             return
         }
-        // A click decides capture itself, with its press kept from the host.
-        dropReturnCapture()
         if captureEnabled, !captured {
             engageCapture(fromClick: true)
+            // A grab refused mid-activation leaves the owed capture to the return poll.
+            if captured { dropReturnCapture() }
             return
         }
         super.mouseDown(with: event)
@@ -674,14 +679,22 @@ public final class StreamLayerView: NSView {
     /// What a fullscreen window back in front does about the capture it is owed.
     enum ReturnCaptureStep: Equatable { case engage, wait, drop }
 
-    /// `drop` leaves capture to the user: a windowed stream, a click on its way to
-    /// `mouseDown`, or the dial holding the pointer free. `wait` covers a window not yet in
-    /// front and a modifier still down, whose release would reach the host without its press.
+    /// `drop` leaves capture to the user: a windowed stream, or the dial holding the pointer
+    /// free. `wait` covers a window not yet in front, and a modifier or mouse button still down,
+    /// whose release would reach the host without its press. A click into the video captures
+    /// through `mouseDown`; the poll takes over only if that grab was refused.
     nonisolated static func returnCaptureStep(
         fullscreen: Bool, buttonDown: Bool, dialOpen: Bool, inFront: Bool, modifierDown: Bool
     ) -> ReturnCaptureStep {
-        if !fullscreen || buttonDown || dialOpen { return .drop }
-        return inFront && !modifierDown ? .engage : .wait
+        if !fullscreen || dialOpen { return .drop }
+        return inFront && !modifierDown && !buttonDown ? .engage : .wait
+    }
+
+    /// Native fullscreen, or the client's panel fullscreen on a notched Mac: a window that can't
+    /// move and covers its screen's whole frame. A titled window is kept below the housing.
+    private static func isFullscreen(_ window: NSWindow) -> Bool {
+        window.styleMask.contains(.fullScreen)
+            || (!window.isMovable && window.frame == window.screen?.frame)
     }
 
     /// Only a capture that focus loss took is owed back. One the user released stays released.
@@ -730,9 +743,9 @@ public final class StreamLayerView: NSView {
         }
         let modifiers: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
         let step = Self.returnCaptureStep(
-            fullscreen: window.styleMask.contains(.fullScreen),
+            fullscreen: Self.isFullscreen(window),
             buttonDown: NSEvent.pressedMouseButtons != 0,
-            dialOpen: ringHeldCapture,
+            dialOpen: ringOpen,
             inFront: NSApp.isActive && window.isKeyWindow && window.isOnActiveSpace
                 && captureEnabled,
             modifierDown: !NSEvent.modifierFlags.isDisjoint(with: modifiers))

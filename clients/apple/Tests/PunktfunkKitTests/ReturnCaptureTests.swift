@@ -23,10 +23,10 @@ final class ReturnCaptureTests: XCTestCase {
         XCTAssertEqual(step(fullscreen: false), .drop)
     }
 
-    /// The click that brought the window back goes to `mouseDown`, which keeps it from the host.
-    func testAReturnByClickIsLeftToTheClick() {
-        XCTAssertEqual(step(buttonDown: true), .drop)
-        XCTAssertEqual(step(buttonDown: true, inFront: false, modifierDown: true), .drop)
+    /// A click captures through `mouseDown`; a click in another app must not cancel the return.
+    func testAHeldButtonWaitsForItsRelease() {
+        XCTAssertEqual(step(buttonDown: true), .wait)
+        XCTAssertEqual(step(buttonDown: true, inFront: false, modifierDown: true), .wait)
     }
 
     func testTheOpenDialKeepsThePointerFree() {
