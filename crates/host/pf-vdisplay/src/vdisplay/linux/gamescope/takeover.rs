@@ -1301,8 +1301,9 @@ fn parse_listed_units(stdout: &str) -> Vec<(String, String)> {
 /// Behind a DM the unit is idled inside its login ([`idle_unit`]): ending that login sends the
 /// DM to its default session. Without one, [`kill_unit`]. A user manager that twice does not list
 /// its units is `Err`, and so is an idle drop-in that cannot be installed (caller degrades to
-/// attach) — never mask-only; a mask while the DM is up is the relogin storm.
-pub(super) fn stop_autologin_sessions() -> Result<()> {
+/// attach) — never mask-only; a mask while the DM is up is the relogin storm. `report` hears
+/// "closing Steam" only when a live unit is about to go.
+pub(super) fn stop_autologin_sessions(report: Option<&crate::StartReport>) -> Result<()> {
     // Asked twice: the user manager is busiest right after a relogin.
     let listed = listed_autologin_units()
         .or_else(listed_autologin_units)
@@ -1329,6 +1330,9 @@ pub(super) fn stop_autologin_sessions() -> Result<()> {
         install_idle_dropin().context("idling the box's autologin game session for the stream")?;
         // Arming the idle drop-in arms the honor gate; an unbaselined sentinel would read as a switch.
         record_session_select_baseline();
+    }
+    if !live.is_empty() {
+        super::say(report, punktfunk_core::quic::StartStage::ClosingSteam);
     }
     takeover().owe_units(live.clone());
     let logins_before = max_logind_session_id();
@@ -2158,7 +2162,7 @@ mod tests {
                 height: 1080,
                 refresh_hz: 60,
                 hdr: false,
-                launched: Instant::now(),
+                steam: None,
             }),
             ..Takeover::EMPTY
         };
@@ -2993,7 +2997,7 @@ mod tests {
                     height: 800,
                     refresh_hz: 90,
                     hdr: false,
-                    launched: Instant::now(),
+                    steam: None,
                 });
             }
             let shown = managed_output(7, mode);
@@ -3168,7 +3172,7 @@ mod tests {
                 height: 720,
                 refresh_hz: 60,
                 hdr: false,
-                launched: Instant::now(),
+                steam: None,
             });
             t.autologin_masked = true;
         }

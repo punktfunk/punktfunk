@@ -233,6 +233,10 @@ impl VirtualOutput {
     }
 }
 
+/// Where a display says what it waits on before its first picture
+/// ([`VirtualDisplay::set_start_report`]). Called from any thread, latest first.
+pub type StartReport = std::sync::Arc<dyn Fn(punktfunk_core::quic::StartStatus) + Send + Sync>;
+
 /// One session's display request: the screen it wants and every per-session
 /// [`VirtualDisplay`] setter, in one value. No `Default`, so an open site that forgets a field
 /// does not compile. [`Self::apply`] hands the setters to a backend before its `create`.
@@ -272,6 +276,9 @@ pub struct SessionParams {
     pub route: Option<crate::GamescopeRoute>,
     /// [`VirtualDisplay::set_session_isolation`].
     pub isolation: Option<SessionIsolation>,
+    /// [`VirtualDisplay::set_start_report`]. A rebuild keeps the session's; the client shows a
+    /// report only before its first picture.
+    pub start_report: Option<StartReport>,
 }
 
 impl SessionParams {
@@ -300,6 +307,7 @@ impl SessionParams {
         vd.set_launch_command(self.launch.clone());
         vd.set_gamescope_route(self.route.clone());
         vd.set_session_isolation(self.isolation.clone());
+        vd.set_start_report(self.start_report.clone());
     }
 
     /// The glass the client shows this session's picture on.
@@ -386,6 +394,9 @@ pub trait VirtualDisplay: Send {
     /// [`SessionIsolation`] for an independent gamescope spawn (`design/gamescope-multiuser.md`).
     /// Instance-local. Default no-op; only gamescope bare-spawn isolates.
     fn set_session_isolation(&mut self, _iso: Option<SessionIsolation>) {}
+    /// Where `create` and what it starts report what the session waits on before its first
+    /// picture. Only a managed gamescope session reports. Default: ignored.
+    fn set_start_report(&mut self, _report: Option<StartReport>) {}
     /// Isolation identity baked into the next `create`. Registry reuse key: a kept spawn's env
     /// (relay, audio) is process-baked, so it may only return to the same identity. `None` matches
     /// only other `None`.
@@ -562,8 +573,9 @@ pub trait VirtualDisplay: Send {
         false
     }
     /// How much longer this display may show nothing because the app that paints it is still
-    /// starting: a managed gamescope session's Steam. A first-frame wait shorter than this
-    /// fails on a display that is fine. Default `None`.
+    /// starting: a managed gamescope session's Steam, through an update too. A first-frame wait
+    /// shorter than this fails on a display that is fine, and a failed try costs no attempt
+    /// while this is `Some`. Default `None`.
     fn first_frame_wait(&self) -> Option<std::time::Duration> {
         None
     }
@@ -653,6 +665,7 @@ mod tests {
             launch: None,
             route: None,
             isolation: None,
+            start_report: None,
         }
     }
 

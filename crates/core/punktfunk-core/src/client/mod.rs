@@ -1897,6 +1897,16 @@ impl NativeClient {
             .clone()
     }
 
+    /// What the host last said it waits on before this session's first picture. `None` before
+    /// it says, and on a host too old to. Show it only until that picture arrives.
+    pub fn start_status(&self) -> Option<crate::quic::StartStatus> {
+        *self
+            .shared
+            .start_status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
     /// `(pad, low, high)`; TTL of a v2 envelope is dropped. Use
     /// [`NativeClient::next_rumble_ttl`] to honor it. `(0, 0)` = stop.
     pub fn next_rumble(&self, timeout: Duration) -> Result<(u16, u16, u16)> {

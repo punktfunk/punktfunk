@@ -976,11 +976,26 @@ fn display_request(
         isolation: ctx.isolation.clone(),
         #[cfg(not(target_os = "linux"))]
         isolation: None,
+        start_report: Some(start_report(&ctx.common.ends.start_tx)),
     };
     (
         (cursor_fwd, gamescope_composite, metadata_composite),
         params,
     )
+}
+
+/// The display's report of what it waits on before the first picture, sent on to the client.
+/// A repeat of the last report is not sent.
+fn start_report(
+    tx: &tokio::sync::mpsc::UnboundedSender<punktfunk_core::quic::StartStatus>,
+) -> crate::vdisplay::StartReport {
+    let (tx, said) = (tx.clone(), std::sync::Mutex::new(None));
+    std::sync::Arc::new(move |status| {
+        let mut said = said.lock().unwrap_or_else(|e| e.into_inner());
+        if said.replace(status) != Some(status) {
+            let _ = tx.send(status);
+        }
+    })
 }
 
 /// Whether AUs go out streamed, then sliced: the client accepts streamed AUs and the session's
@@ -1874,6 +1889,7 @@ mod tests {
                 reconfig_result_tx: unbounded_channel().0,
                 retarget_tx: unbounded_channel().0,
                 gap_tx: unbounded_channel().0,
+                start_tx: unbounded_channel().0,
                 cursor_shape_tx: tokio::sync::watch::channel(None).0,
                 screens_rx: channel().1,
                 screen_tell_tx: unbounded_channel().0,

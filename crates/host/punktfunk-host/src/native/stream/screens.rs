@@ -1055,6 +1055,7 @@ mod tests {
                 launch: Some("steam:570".into()),
                 route: None,
                 isolation: None,
+                start_report: None,
             },
             plan: crate::session_plan::SessionPlan {
                 capture: crate::session_plan::CaptureBackend::Portal,

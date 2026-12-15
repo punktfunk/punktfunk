@@ -55,6 +55,7 @@ impl ControlTask {
             audio_mute,
             pad_slots,
             launch_outcome,
+            start_status,
             anchor,
             ..
         } = &*shared;
@@ -402,6 +403,13 @@ impl ControlTask {
                             "host reported this session's launch"
                         );
                         *launch_outcome.lock().unwrap_or_else(|e| e.into_inner()) = Some(o);
+                    } else if let Ok(s) = decode::<crate::quic::StartStatus>(ty, &body) {
+                        tracing::info!(
+                            stage = s.stage.as_str(),
+                            percent = s.percent,
+                            "host reported what it waits on before the first picture"
+                        );
+                        *start_status.lock().unwrap_or_else(|e| e.into_inner()) = Some(s);
                     } else if let Ok(shape) = decode::<crate::quic::CursorShape>(ty, &body) {
                         // Pointer bitmap changed. Overflow evicts the oldest: the state
                         // names this one, and the host sends it only once.

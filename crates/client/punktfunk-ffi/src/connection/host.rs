@@ -305,6 +305,51 @@ pub unsafe extern "C" fn punktfunk_connection_launch_notice(
     })
 }
 
+/// [`punktfunk_connection_start_status`]: no stage named; the client keeps its own waiting line.
+#[cfg(feature = "quic")]
+pub const PUNKTFUNK_START_STARTING: u8 = 0;
+/// [`punktfunk_connection_start_status`]: the host closes the Steam on its own screen.
+#[cfg(feature = "quic")]
+pub const PUNKTFUNK_START_CLOSING_STEAM: u8 = 1;
+/// [`punktfunk_connection_start_status`]: Steam is starting.
+#[cfg(feature = "quic")]
+pub const PUNKTFUNK_START_STEAM: u8 = 2;
+/// [`punktfunk_connection_start_status`]: Steam downloads an update.
+#[cfg(feature = "quic")]
+pub const PUNKTFUNK_START_UPDATING_STEAM: u8 = 3;
+/// [`punktfunk_connection_start_status`]: Steam installs the update it downloaded.
+#[cfg(feature = "quic")]
+pub const PUNKTFUNK_START_INSTALLING_STEAM_UPDATE: u8 = 4;
+/// [`punktfunk_connection_start_status`]'s percent when the host cannot tell.
+#[cfg(feature = "quic")]
+pub const PUNKTFUNK_START_PERCENT_UNKNOWN: u8 = 255;
+
+/// What the host last said it waits on before the first picture: a `PUNKTFUNK_START_*` stage
+/// into `stage`, and how far it has come, 0–100 or [`PUNKTFUNK_START_PERCENT_UNKNOWN`], into
+/// `percent`. `PUNKTFUNK_START_STARTING` until the host says, and from a host too old to. Poll it
+/// until the first frame; show nothing after.
+///
+/// # Safety
+/// `c` is a valid connection handle; `stage` and `percent` are each null or writable for one
+/// byte.
+#[cfg(feature = "quic")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_connection_start_status(
+    c: *const PunktfunkConnection,
+    stage: *mut u8,
+    percent: *mut u8,
+) -> PunktfunkStatus {
+    with_conn!(c => {
+        let s = c.inner.start_status().unwrap_or_default();
+        // SAFETY: this function's contract makes each pointer null or writable for one byte.
+        unsafe {
+            put(stage, s.stage as u8);
+            put(percent, s.percent.unwrap_or(PUNKTFUNK_START_PERCENT_UNKNOWN));
+        }
+        PunktfunkStatus::Ok
+    })
+}
+
 /// [`punktfunk_connection_launch_notice`] by message: the host message the sentence is the
 /// English of, then the sentence, then each placeholder as `name<TAB>value`, one per line,
 /// NUL-terminated, into the caller's buffer; empty when the launch needs no words. The id is
@@ -419,7 +464,30 @@ pub unsafe extern "C" fn punktfunk_connection_end_reject(
 #[cfg(all(test, feature = "quic"))]
 mod tests {
     use super::{launch_message_lines, refusal_lines};
-    use punktfunk_core::quic::{LaunchOutcome, LaunchOutcomeKind, Refused};
+    use punktfunk_core::quic::{LaunchOutcome, LaunchOutcomeKind, Refused, StartStage};
+
+    /// Each `PUNKTFUNK_START_*` stage is the wire byte of the stage it names.
+    #[test]
+    fn start_stage_constants_are_the_wire_bytes() {
+        for (constant, stage) in [
+            (super::PUNKTFUNK_START_STARTING, StartStage::Starting),
+            (
+                super::PUNKTFUNK_START_CLOSING_STEAM,
+                StartStage::ClosingSteam,
+            ),
+            (super::PUNKTFUNK_START_STEAM, StartStage::StartingSteam),
+            (
+                super::PUNKTFUNK_START_UPDATING_STEAM,
+                StartStage::UpdatingSteam,
+            ),
+            (
+                super::PUNKTFUNK_START_INSTALLING_STEAM_UPDATE,
+                StartStage::InstallingSteamUpdate,
+            ),
+        ] {
+            assert_eq!(StartStage::from_u8(constant), stage, "{stage:?}");
+        }
+    }
 
     /// A refusal reads as a launch verdict does; one the host said nothing with is empty.
     #[test]

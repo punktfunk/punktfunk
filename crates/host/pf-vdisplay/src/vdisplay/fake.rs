@@ -759,6 +759,7 @@ mod tests {
             launch: Some("steam".into()),
             route: Some(crate::GamescopeRoute::Spawn),
             isolation: Some(iso.clone()),
+            start_report: None,
         };
         let fake = FakeDisplay::new("kwin");
         params.apply(&mut *fake.boxed());

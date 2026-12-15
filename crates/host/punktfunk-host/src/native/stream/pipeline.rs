@@ -175,6 +175,7 @@ pub(in crate::native) fn prepare_display(
         launch: None,
         route: None,
         isolation: None,
+        start_report: None,
     };
     params.apply(&mut *vd);
     let mode = terms.intent.mode();
@@ -265,7 +266,9 @@ const FIRST_ATTEMPT_FRAME_BUDGET: std::time::Duration = std::time::Duration::fro
 /// build replaces (create-before-drop): without it the registry counts the old lease as a live
 /// sibling and the new display extends the group instead of heading it. `attempts` are the
 /// attempt numbers to run: attempt 1 takes [`FIRST_ATTEMPT_FRAME_BUDGET`], every other the
-/// capturer's default, and a later attempt checks `stop` before it starts.
+/// capturer's default. A try that fails while the display's app is still starting
+/// ([`first_frame_wait`](crate::vdisplay::VirtualDisplay::first_frame_wait)) costs no attempt.
+/// Every try after the first checks `stop` before it starts.
 pub(super) fn build_pipeline_with_retry(
     vd: &mut Box<dyn crate::vdisplay::VirtualDisplay>,
     req: &BuildRequest,
@@ -295,27 +298,30 @@ pub(super) fn build_pipeline_with_retry(
         None
     };
     let mut backoff = std::time::Duration::from_millis(500);
-    let last = *attempts.end();
-    for attempt in attempts {
-        if attempt > 1 && stop.load(Ordering::SeqCst) {
+    let (first, last) = (*attempts.start(), *attempts.end());
+    let mut attempt = first;
+    for tries in 1u32.. {
+        if (attempt > 1 || tries > 1) && stop.load(Ordering::SeqCst) {
             anyhow::bail!(
                 "session ended (client disconnected) during pipeline build — aborting retries \
-                 after {} attempt(s)",
-                attempt - 1
+                 after {} tries",
+                first + tries - 2
             );
         }
         let first_frame_budget = (attempt == 1).then_some(FIRST_ATTEMPT_FRAME_BUDGET);
         match build_pipeline(vd, req, quit, supersedes, first_frame_budget, trace) {
             Ok(pipe) => {
-                if attempt > 1 {
-                    tracing::info!(attempt, "pipeline up after retry");
+                if tries > 1 {
+                    tracing::info!(attempt, tries, "pipeline up after retry");
                 }
                 return Ok(pipe);
             }
             Err(e) => {
                 let chain = format!("{e:#}");
                 let permanent = is_permanent_build_error(&chain) && !cycled_driver_for(&e);
-                if permanent || attempt == last {
+                // A display whose app still starts is blank for that reason, not for a fault.
+                let starting = !permanent && vd.first_frame_wait().is_some();
+                if permanent || (attempt == last && !starting) {
                     let why = if permanent {
                         "permanent"
                     } else {
@@ -325,13 +331,22 @@ pub(super) fn build_pipeline_with_retry(
                         format!("pipeline build failed ({why}) after {attempt} attempt(s)")
                     });
                 }
-                tracing::warn!(
-                    attempt,
-                    max = last,
-                    backoff_ms = backoff.as_millis() as u64,
-                    error = %chain,
-                    "pipeline build failed — retrying"
-                );
+                if starting {
+                    tracing::info!(
+                        attempt,
+                        tries,
+                        "no picture yet while the display's app starts — waiting again"
+                    );
+                } else {
+                    tracing::warn!(
+                        attempt,
+                        max = last,
+                        backoff_ms = backoff.as_millis() as u64,
+                        error = %chain,
+                        "pipeline build failed — retrying"
+                    );
+                    attempt += 1;
+                }
                 std::thread::sleep(backoff);
                 backoff = (backoff * 2).min(std::time::Duration::from_secs(2));
             }
