@@ -712,7 +712,7 @@ impl ScreenView for SettingsScreen {
         self.detail = focused.map_or(Cow::Borrowed(""), |id| detail(id, ctx));
         self.mark = focused.map(row_icon);
         let span = explainer_span(ui, rect, k);
-        self.detail_h = self.foot().detail_band(canvas, ui, fonts, span, k) / k;
+        self.detail_h = self.foot().detail_band(ui, fonts, span, k) / k;
         let list_rect = self.list_rect(rect, k);
         let mut rows: Vec<RowSpec> = ids.iter().map(|id| self.spec(*id, &ids, ctx)).collect();
         // Field-open: the row being typed shows the digits so far and the caret.

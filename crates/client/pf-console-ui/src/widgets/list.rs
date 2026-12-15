@@ -373,14 +373,7 @@ impl Foot<'_> {
 
     /// The band [`paint`](Self::paint) takes for the detail across `left..right`, px: one
     /// line's band, and a line more for each line the detail wraps onto.
-    pub fn detail_band(
-        &self,
-        canvas: &Canvas,
-        ui: &Frame,
-        fonts: &Fonts,
-        (left, right): (f64, f64),
-        k: f64,
-    ) -> f64 {
+    pub fn detail_band(&self, ui: &Frame, fonts: &Fonts, (left, right): (f64, f64), k: f64) -> f64 {
         let band = FOOT_DETAIL_H * k;
         let Some(detail) = self.detail.filter(|d| !d.is_empty()) else {
             return band;
@@ -388,10 +381,8 @@ impl Foot<'_> {
         let (words, ink) = (fonts.at(Type::CAPTION, k), ui.ink(Tone::THIRD));
         let w = right - left - self.mark_lead(k);
         let first = detail.chars().next().map_or(0, char::len_utf8);
-        // The kit measures a paragraph only as it draws one: here off the canvas.
-        let off = -10_000.0;
-        let all = words.leading(canvas, detail, ink, off, off, w);
-        let line = words.leading(canvas, &detail[..first], ink, off, off, w);
+        let all = words.leading_height(detail, ink, w);
+        let line = words.leading_height(&detail[..first], ink, w);
         band + (all - line).max(0.0)
     }
 

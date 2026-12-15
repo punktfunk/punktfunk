@@ -756,6 +756,14 @@ impl Styled<'_> {
         self.fonts
             .leading(canvas, text, self.weight, self.size, color, x, y, max_w)
     }
+
+    /// The height [`leading`](Self::leading) draws at `max_w` in `color`, without drawing it.
+    /// Same cache entry, so measuring before drawing shapes once.
+    pub fn leading_height(&self, text: &str, color: Color4f, max_w: f64) -> f64 {
+        let (w, size, at) = (self.weight, self.size, Point::new(0.0, 0.0));
+        self.fonts
+            .draw_paragraph(None, text, Para::Leading, w, size, color, max_w, at)
+    }
 }
 
 #[cfg(test)]
