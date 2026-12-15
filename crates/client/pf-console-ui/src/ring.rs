@@ -15,7 +15,7 @@ use crate::input::Key;
 use crate::model::ConsoleCmd;
 use crate::pointer::{Pointer, PointerKind};
 use crate::theme::{fill, glow_ring, rim_light, ring_scrim, soft_shadow, stroke, Fonts, W};
-use crate::widgets::{ListMsg, MenuList, RowSpec};
+use crate::widgets::{ListMsg, Look, MenuList, Pill, RowSpec, Size};
 use pf_client_core::host_actions::ActionInfo;
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use pf_client_core::overlay_actions::{
@@ -34,8 +34,9 @@ use std::time::{Duration, Instant};
 /// Design units at 100 %; `FrameCtx::scale` multiplies every metric.
 const RADIUS: f32 = pf_client_core::ring::RING_RADIUS;
 const SLOT_D: f32 = pf_client_core::ring::SLOT_DIAMETER;
-/// 14 pt text inside an 8 pt pill. The editor sizes its stage by this so the label is not clipped.
-pub(crate) const LABEL_H: f32 = 14.0 + 2.0 * 8.0;
+/// The label's height: the stream's pill, a line of 14 at 1.3 em in 8 of air. The editor sizes
+/// its stage by this so the label is not clipped.
+pub(crate) const LABEL_H: f32 = 14.0 * 1.3 + 2.0 * 8.0;
 const CENTRE_D: f32 = pf_client_core::ring::CENTRE_DIAMETER;
 const IDLE_CLOSE: Duration = Duration::from_secs(8);
 const HINT_LIFE: Duration = Duration::from_secs(2);
@@ -1400,28 +1401,13 @@ impl Ring {
             None => None,
         });
         if let Some(hint) = &label {
-            let size = f64::from(14.0 * scale);
-            let tw = fonts.measure(hint, W::Medium, size);
-            let (px, py) = (14.0 * scale, 8.0 * scale);
-            let (w, h) = (tw + 2.0 * px, LABEL_H * scale);
+            let k = f64::from(scale);
+            let pill = Pill::new(Size::Chip, Look::Video, hint);
+            let w = pill.measure(fonts, k) as f32;
             // Fade with the ring; 8 px rise as `vis` goes to 1.
-            let (x, y) = (
-                cx - w / 2.0,
-                cy + radius + slot_d + (1.0 - vis) * 8.0 * scale,
-            );
-            canvas.draw_rrect(
-                RRect::new_rect_xy(Rect::from_xywh(x, y, w, h), h / 2.0, h / 2.0),
-                &fill(Color4f::new(0.0, 0.0, 0.0, 0.62 * vis)),
-            );
-            fonts.draw(
-                canvas,
-                hint,
-                f64::from(x + px),
-                f64::from(y + py + size as f32 * 0.8),
-                W::Medium,
-                size,
-                white(0.92 * vis),
-            );
+            let y = cy + radius + slot_d + (1.0 - vis) * 8.0 * scale;
+            let r = Rect::from_xywh(cx - w / 2.0, y, w, LABEL_H * scale);
+            pill.paint(canvas, &ui.dim(vis), fonts, r, k);
         }
         if self.sheet {
             self.render_sheet(canvas, ui, width, height, scale, fonts, dt);
@@ -2193,6 +2179,13 @@ mod tests {
         );
         e.menu(MenuEvent::Move(MenuDir::Left));
         assert_eq!(e.highlight, Some(1));
+    }
+
+    /// The band the editor keeps for the label is the stream pill's height.
+    #[test]
+    fn the_label_band_is_the_pills_height() {
+        let pill = Pill::new(Size::Chip, Look::Video, "");
+        assert!((f64::from(LABEL_H) - pill.height(1.0)).abs() < 1e-5);
     }
 
     #[test]
