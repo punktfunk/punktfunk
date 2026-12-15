@@ -28,10 +28,9 @@ use crate::library::{store_label, LibraryGame, LibraryPhase, LibraryShared, Libr
 use crate::model::{ConsoleCmd, HostRow};
 use crate::pointer::{Pointer, PointerKind};
 use crate::screens::{ConnectIntent, Ctx, Outbox, ScreenView};
-use crate::theme::{art_sampling, stroke, CardState, Fonts, Frame, Tone, Type, W};
+use crate::theme::{art_sampling, stroke, CardState, Fonts, Frame, Tone, Type};
 use crate::widgets::cover::{crop, draw_poster_placeholder};
-use crate::widgets::heading;
-use crate::widgets::{button, button_w, BUTTON_H};
+use crate::widgets::{heading, notice};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use skia_safe::{Canvas, Image, RRect, Rect, M44};
 use std::cell::RefCell;
@@ -1195,8 +1194,9 @@ impl LibraryScreen {
                 els
             }
         };
+        let state = |lift| this.state_el(ui, fonts, g, lift, k, t, hits);
         // Each line's first node carries its id: the reveal reads the lines off the layout.
-        let build = || {
+        let build = |lift: f64| {
             let mut root = El::scroll(grid, Axis::Vertical).style(|s| {
                 s.align_items = taffy::AlignItems::START;
                 s.padding.left = taffy::LengthPercentage::length((ui.edge(k) + air) as f32);
@@ -1230,17 +1230,21 @@ impl LibraryScreen {
                             .id(id),
                     ),
                     Line::Grid => root.children(field(id)),
-                    Line::State => root.child(this.state_el(ui, fonts, g, k, t, hits).id(id)),
+                    Line::State => root.child(state(lift).id(id)),
                 };
             }
             let foot = El::column().size(avail as f32, pad as f32);
             root.child(foot.id(line_id(lines.len())))
         };
         let mut tree = this.grid.borrow_mut();
-        let mut frame = tree.layout(build(), viewport);
+        let mut frame = tree.layout(build(g.state_h), viewport);
         // A landing moved the scroll this frame: lay out again for the rows now in view.
         if this.follow_reveal(&mut tree, &frame, &lines, &g, aim, land) {
-            frame = tree.layout(build(), viewport);
+            frame = tree.layout(build(g.state_h), viewport);
+        }
+        // A state block the band covers in part stands its notice in what shows of it.
+        if let Some(lift) = state_lift(&tree, &frame, &lines, &g) {
+            frame = tree.layout(build(lift), viewport);
         }
         // The chips line and each band keep their focused item in view, centred; the
         // screen's scroll keeps the line.
@@ -1715,23 +1719,20 @@ impl LibraryScreen {
         canvas.restore();
     }
 
-    /// What a list that is not ready says, and the button it offers, centred in a block
-    /// as wide as the field and as tall as its state block. A block that runs under the
-    /// title band centres the copy in what shows above the band and the clip's foot, so a
-    /// phone's first screenful still says it. A pushed or failed shelf with nothing else to
-    /// stand on focuses the button.
+    /// What a list that is not ready says, and the button it offers: a notice in a block as
+    /// wide as the field and as tall as its state block, centred in the block's top `lift` px.
+    /// A pushed or failed shelf with nothing else to stand on focuses the button.
+    #[allow(clippy::too_many_arguments)]
     fn state_el<'a>(
         &'a self,
         ui: &'a Frame,
         fonts: &'a Fonts,
         g: FieldGeom,
+        lift: f64,
         k: f64,
         t: f64,
         hits: &'a RefCell<Vec<(Zone, Rect)>>,
     ) -> El<'a> {
-        let (width, h) = (g.avail, g.state_h);
-        // How far the band's top stands above the clip's foot.
-        let under = g.view_h - g.usable;
         let (title, body): (String, String) = match &self.phase {
             LibraryPhase::Error { title, body, .. } => (title.clone(), body.clone()),
             LibraryPhase::Empty => match &self.hidden {
@@ -1756,67 +1757,21 @@ impl LibraryScreen {
             .then(|| self.state_action())
             .flatten()
             .map(StateAction::label);
-        let button_h = BUTTON_H * k;
-        let content = 30.0 * k
-            + 44.0 * k
-            + if action.is_some() {
-                18.0 * k + button_h
-            } else {
-                0.0
-            };
-        let y0 = ((h - content) / 2.0).max(0.0);
-        let copy = El::paint(move |canvas, r| {
-            let cx = f64::from(r.center_x());
-            // Only ever up from `y0`: the button keeps its laid-out place under the copy.
-            let shown = (f64::from(g.clip_foot - r.top) - under).min(h);
-            let top = f64::from(r.top) + ((shown - content) / 2.0).clamp(0.0, y0);
-            let max_w = (600.0 * k).min(width * 0.85);
-            if loading {
-                crate::theme::spinner(canvas, ui, cx, top + 14.0 * k, 16.0 * k, t);
-            } else {
-                fonts.centered(
-                    canvas,
-                    &title,
-                    W::SemiBold,
-                    23.0 * k,
-                    ui.fg(1.0),
-                    cx,
-                    top,
-                    max_w,
-                );
-            }
-            fonts.centered(
-                canvas,
-                &body,
-                W::Regular,
-                14.0 * k,
-                ui.fg(0.7),
-                cx,
-                top + 36.0 * k,
-                max_w,
-            );
-        })
-        .place(Rect::from_xywh(0.0, 0.0, width as f32, h as f32));
-        let mut el = El::column().size(width as f32, h as f32).child(copy);
-        if let Some(label) = action {
-            let bw = button_w(fonts, label, k);
-            let r = Rect::from_xywh(
-                ((width - bw) / 2.0) as f32,
-                (y0 + content - button_h) as f32,
-                bw as f32,
-                button_h as f32,
-            );
-            el = el.child(
-                El::paint(move |canvas, r| {
-                    hits.borrow_mut().push((Zone::State, r));
-                    button(canvas, ui, fonts, label, r, k);
-                })
-                .id(games::state_id())
-                .focusable((button_h / 2.0) as f32)
-                .place(r),
-            );
-        }
-        el
+        let n = notice::Notice {
+            lead: match loading {
+                true => notice::Lead::Spinner,
+                false => notice::Lead::None,
+            },
+            title: &title,
+            line: &body,
+            buttons: action.as_slice(),
+        };
+        let seen = move |_, r| hits.borrow_mut().push((Zone::State, r));
+        let shown = (g.avail, lift.clamp(0.0, g.state_h));
+        let ids = [games::state_id()];
+        El::column()
+            .size(g.avail as f32, g.state_h as f32)
+            .child(notice::el(ui, fonts, &n, shown, k, t, &ids, seen))
     }
 }
 
@@ -2067,6 +2022,20 @@ struct FieldGeom {
     state_h: f64,
     /// The air a reveal keeps round the focused item.
     breath: f64,
+}
+
+/// What shows of the state's block above the title band and the clip's foot, px, when that is
+/// less than the block: a phone's first screenful still says the state.
+fn state_lift(
+    tree: &Tree,
+    frame: &crate::el::Frame<'_>,
+    lines: &[Line],
+    g: &FieldGeom,
+) -> Option<f64> {
+    let i = lines.iter().position(|l| *l == Line::State)?;
+    let top = frame.rect(line_id(i))?.top - tree.offset(Id::new(GRID, 0));
+    let shown = f64::from(g.clip_foot - top) - (g.view_h - g.usable);
+    (shown < g.state_h).then_some(shown)
 }
 
 /// Where a scroll standing at `stood` goes to show an item at `top`, `h` tall, with `breath`

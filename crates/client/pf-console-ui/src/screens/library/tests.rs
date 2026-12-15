@@ -554,6 +554,60 @@ fn a_failed_list_offers_retry_and_a_way_up() {
     assert!(!fx.cmds.is_empty());
 }
 
+/// A failed list's line that wraps pushes Retry down: between the line's last row and the
+/// button stands the same air for a line of two rows as for one, at 1280 and at 710 dp.
+#[test]
+fn a_wrapped_state_line_keeps_its_air_over_the_button() {
+    let fonts = crate::theme::build_fonts().unwrap();
+    let short = "The host didn't answer.";
+    let long = "The host didn't answer. Check that it is awake, on this network, and that \
+                nothing between the two blocks the ports it listens on.";
+    // The line's height and the air under it to the button, px.
+    let laid = |body: &str, width: i32| -> (f32, f32) {
+        crate::screens::settings::tests::fake_home();
+        let library = LibraryShared::default();
+        let error = LibraryPhase::Error {
+            title: "Couldn't load the library".into(),
+            body: body.into(),
+            can_retry: true,
+        };
+        library.set_phase(&library.req(), error);
+        let mut settings = pf_client_core::trust::Settings::default();
+        let mut s = LibraryScreen::new(&host());
+        let mut surface = skia_safe::surfaces::raster_n32_premul((width, 800)).unwrap();
+        let rect = Rect::from_xywh(0.0, 0.0, width as f32, 800.0);
+        let mut frame = |s: &mut LibraryScreen| {
+            let ctx = &mut Ctx::test(&mut settings, &library);
+            s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, ctx);
+        };
+        for _ in 0..60 {
+            frame(&mut s);
+        }
+        crate::textprobe::begin();
+        frame(&mut s);
+        let runs = crate::textprobe::end();
+        let line = runs
+            .iter()
+            .find(|r| r.text == body)
+            .expect("the line is drawn");
+        let button = s.grid.borrow().rect(games::state_id()).expect("Retry");
+        (line.y1 - line.y0, button.top - line.y1)
+    };
+    for width in [1280, 710] {
+        let (one, air) = laid(short, width);
+        let (two, wrapped_air) = laid(long, width);
+        assert!(
+            two > 1.5 * one,
+            "the long line wraps at {width}: {one} {two}"
+        );
+        assert!(
+            (wrapped_air - air).abs() <= 1.0,
+            "at {width} px the button keeps {air} px under a line of one row, {wrapped_air} \
+             under two"
+        );
+    }
+}
+
 /// While the list loads the tab's Desktops row holds focus, and Up still leaves.
 #[test]
 fn a_loading_list_keeps_focus_on_the_desktops_row() {
