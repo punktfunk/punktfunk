@@ -3,12 +3,17 @@
 use crate::anim::{approach, springs};
 use crate::coverflow::{card_matrix, PERSPECTIVE};
 use crate::glyphs::{hint_bar, Hint, HintKey};
-use crate::theme::{fill, Fonts, Frame, PanelStroke, W};
+use crate::theme::{fade, fill, Fonts, Frame, W};
+use crate::widgets::{Lead, Look, Mark, Pill, Size};
 use skia_safe::{gradient, Canvas, Color4f, Image, PathBuilder, Point, RRect, Rect, TileMode, M44};
 
 use super::{Connect, Launching, Shell, Takeover, ToastMark, BOTTOM_BAND};
 use crate::model::{SpeedPhase, SpeedStatus};
 use pf_client_core::menu_nav::MenuEvent;
+
+/// A toast's height, dp, and how long it stays up, seconds.
+const TOAST_H: f64 = 34.0;
+const TOAST_LIFE: f64 = 4.0;
 
 /// Kind mark in a 13 dp box.
 fn draw_toast_mark(canvas: &Canvas, mark: ToastMark, cx: f64, cy: f64, k: f64, ink: Color4f) {
@@ -305,7 +310,11 @@ impl Shell {
         }
 
         let ui = &self.ui;
-        if self.toast.as_ref().is_some_and(|toast| t - toast.at > 4.0) {
+        if self
+            .toast
+            .as_ref()
+            .is_some_and(|toast| t - toast.at > TOAST_LIFE)
+        {
             self.toast = None;
         }
         if let Some(toast) = &mut self.toast {
@@ -316,23 +325,20 @@ impl Shell {
                 toast.seat.step_spec(1.0, springs::MODAL, dt);
                 toast.seat.settle(1.0, 0.001, 0.01);
             }
-            // Seat springs the slide. Fade stays linear: dismissal is a 4 s deadline, not a gesture.
+            // Seat springs the slide. Fade stays linear: dismissal is a deadline, not a gesture.
             let slide = toast.seat.pos.clamp(0.0, 1.0);
-            let fade = if age > 3.4 {
-                (1.0 - (age - 3.4) / 0.6).max(0.0)
+            let tail = TOAST_LIFE - fade::NOTICE_TAIL;
+            let fading = if age > tail {
+                (1.0 - (age - tail) / fade::NOTICE_TAIL).max(0.0)
             } else {
                 1.0
             };
-            let alpha = (slide * fade) as f32;
+            let alpha = (slide * fading) as f32;
             let (tint, mark) = toast.kind.look(ui);
-            let size = 13.0 * k;
-            let tw = f64::from(fonts.measure(&toast.text, W::Medium, size));
-            let (pad_x, bh) = (16.0 * k, 34.0 * k);
-            // Kind mark, then text. Pad is 13 dp (shy of `pad_x`) because the 13 dp mark
-            // never fills its box; equal pad leaves the pill left-heavy.
-            let (mark_pad, mark_w, gap) = (13.0 * k, 13.0 * k, 9.0 * k);
-            let lead = mark_pad + mark_w + gap;
-            let bw = lead + tw + pad_x;
+            let paint = |c: &Canvas, cx: f64, cy: f64| draw_toast_mark(c, mark, cx, cy, k, tint);
+            let pill = Pill::new(Size::Own(TOAST_H), Look::Raised, &toast.text)
+                .lead(Lead::Mark(Mark::Paint(&paint)));
+            let (bw, bh) = (pill.measure(fonts, k), pill.height(k));
             let bx = (w - bw) / 2.0;
             let by = h - BOTTOM_BAND * k - foot - bh - 8.0 * k + (1.0 - slide) * 12.0 * k;
             let rect = Rect::from_xywh(bx as f32, by as f32, bw as f32, bh as f32);
@@ -340,30 +346,7 @@ impl Shell {
             // offscreen every frame. 12 k outset is stroke slack (no blur to reach further).
             let bounds = rect.with_outset((12.0 * k as f32, 12.0 * k as f32));
             crate::theme::save_layer_alpha(canvas, Some(bounds), alpha);
-            canvas.draw_rrect(
-                skia_safe::RRect::new_rect_xy(rect, (bh / 2.0) as f32, (bh / 2.0) as f32),
-                &fill(ui.shade(0.6)),
-            );
-            crate::theme::panel(
-                canvas,
-                ui,
-                rect,
-                (bh / 2.0 / k) as f32,
-                None,
-                PanelStroke::Plain(0.12),
-                k as f32,
-            );
-            let cy = by + bh / 2.0;
-            draw_toast_mark(canvas, mark, bx + mark_pad + mark_w / 2.0, cy, k, tint);
-            fonts.draw(
-                canvas,
-                &toast.text,
-                bx + lead,
-                cy + size * 0.36,
-                W::Medium,
-                size,
-                ui.fg(0.92),
-            );
+            pill.paint(canvas, ui, fonts, rect, k);
             canvas.restore();
         }
     }

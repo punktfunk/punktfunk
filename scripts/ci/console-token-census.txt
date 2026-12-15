@@ -70,9 +70,8 @@ shell.rs color 1
 shell.rs fg 1
 shell/backdrop.rs color 2
 shell/overlays.rs fade 8
-shell/overlays.rs fg 24
-shell/overlays.rs plain 1
-shell/overlays.rs text 20
+shell/overlays.rs fg 23
+shell/overlays.rs text 18
 shell/render.rs fade 1
 shell/render.rs fg 4
 shell/render.rs text 2
