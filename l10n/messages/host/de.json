@@ -724,7 +724,7 @@
 	"seatcheck_render_node_ok": "Ein Render-Knoten der Grafikkarte ist vorhanden",
 	"seatcheck_reservation_off": "Seats sind aus. Schalte sie unter Profile → Seats ein.",
 	"seatcheck_reservation_on": "Seats sind an.",
-	"seatcheck_restart": "Der Remotedesktop-Sitzungshost ist installiert. Starte den Host neu und drücke dann noch einmal auf „Remotedesktop einrichten“, um abzuschließen.",
+	"seatcheck_restart": "Der Remotedesktop-Sitzungshost ist installiert. Starte den PC neu und drücke dann noch einmal auf „Remotedesktop einrichten“, um abzuschließen.",
 	"seatcheck_seat_audio": "Der Streaming-Audiotreiber von Steam ist auf diesem Host nicht installiert, deshalb streamen Seats ohne Ton. Installiere Steam und starte die Seats dann neu.",
 	"seatcheck_seat_display_driver_missing": "Der Seat-Anzeigetreiber ist nicht installiert. Seats installieren ihn beim nächsten Start neu. Bleibt diese Meldung, schalte Seats unter Profile → Seats aus und wieder ein.",
 	"seatcheck_seat_display_driver_ok": "Der Seat-Anzeigetreiber ist installiert.",

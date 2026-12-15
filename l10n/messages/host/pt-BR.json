@@ -667,7 +667,7 @@
 	"seatcheck_render_node_ok": "Há um nó de renderização da placa de vídeo",
 	"seatcheck_reservation_off": "Os postos estão desativados. Ative-os em Perfis → Postos.",
 	"seatcheck_reservation_on": "Os postos estão ativados.",
-	"seatcheck_restart": "O Host da Sessão da Área de Trabalho Remota está instalado. Reinicie o host e pressione “Configurar Área de Trabalho Remota” novamente para concluir.",
+	"seatcheck_restart": "O Host da Sessão da Área de Trabalho Remota está instalado. Reinicie o PC e pressione “Configurar Área de Trabalho Remota” novamente para concluir.",
 	"seatcheck_seat_audio": "O driver de áudio de streaming do Steam não está instalado neste host, então os postos transmitem sem som. Instale o Steam e reinicie os postos.",
 	"seatcheck_seat_display_driver_missing": "O driver de tela dos postos não está instalado. Os postos o reinstalam na próxima vez que iniciarem. Se esta mensagem continuar aparecendo, desative e ative os postos em Perfis → Postos.",
 	"seatcheck_seat_display_driver_ok": "O driver de tela do posto está instalado.",

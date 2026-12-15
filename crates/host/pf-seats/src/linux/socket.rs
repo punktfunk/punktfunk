@@ -1,5 +1,5 @@
 //! The supervisor's Unix socket. It is open to root, to the `punktfunk` user, and to the box
-//! owner for box-wide Flatpaks.
+//! owner for box-wide Flatpaks and emulators.
 //!
 //! Each connection carries one request, framed as on the Windows pipe ([`crate::ipc::answer`]).
 //!

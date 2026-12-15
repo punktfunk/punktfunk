@@ -109,9 +109,9 @@ pub(super) fn mint_token() -> String {
     hex::encode(bytes)
 }
 
-/// The seat contract the host reads (`multi-seat-contract.md`) for a row of `kind`, one
-/// `KEY="value"` per line, then the management token the box's client presents. Only the door
-/// advertises, so no seat does.
+/// The environment a seat host starts with (multi-seat contract, `supervisor.md`) for a row of
+/// `kind`, one `KEY="value"` per line, then the management token the box's client presents.
+/// Only the door advertises, so no seat does.
 ///
 /// The owner's row keeps the owner's own config directory, library, host name and GameStream
 /// setting: it is the owner's host, behind the door. `PUNKTFUNK_SEAT_OWNER` tells the runner and
