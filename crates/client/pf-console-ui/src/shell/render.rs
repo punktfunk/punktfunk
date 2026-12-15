@@ -667,7 +667,7 @@ impl LayerEnv<'_> {
             let w = f64::from(self.fonts.measure(tab.name(), W::Bold, size)) + 2.0 * pad;
             let r = Rect::from_xywh(x as f32, top as f32, w as f32, h as f32);
             let ink = match (tab != Tab::Games || self.games_ok, tab == self.tab) {
-                (false, _) => self.ui.fg(0.28),
+                (false, _) => self.ui.fg(0.3),
                 (true, true) => self.ui.fg(1.0),
                 (true, false) => self.ui.fg(0.7),
             };

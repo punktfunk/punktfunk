@@ -1383,7 +1383,7 @@ impl MenuList {
         let vcolor = if row.danger {
             crate::theme::ERROR
         } else if (row.value_dim && preedit.is_empty()) || !row.enabled {
-            ui.fg(0.35)
+            ui.fg(0.3)
         } else if f > 0.5 {
             ui.fg(1.0)
         } else {
