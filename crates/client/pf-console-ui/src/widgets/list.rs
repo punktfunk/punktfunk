@@ -337,7 +337,7 @@ impl Foot<'_> {
                 x,
                 base,
                 W::Regular,
-                11.0 * k,
+                12.0 * k,
                 ui.fg(0.55),
                 max_w / 3.0,
             );
@@ -1276,7 +1276,7 @@ impl MenuList {
                 label_x,
                 cy + 14.0 * k,
                 W::Regular,
-                11.5 * k,
+                12.0 * k,
                 ui.fg(0.5),
                 row_w * 0.6,
             );

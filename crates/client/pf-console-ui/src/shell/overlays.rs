@@ -803,7 +803,7 @@ impl Shell {
                     canvas,
                     pf_l10n::client::lib_hold_leaving(),
                     W::Regular,
-                    11.5 * k,
+                    12.0 * k,
                     ui.fg(0.4 * a),
                     dx,
                     y + 54.0 * k,

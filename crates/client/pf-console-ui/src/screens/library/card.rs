@@ -19,7 +19,7 @@ const TEXT_GAP: f64 = 8.0;
 const TITLE: f64 = 13.0;
 const TITLE_LINE: f64 = 16.5;
 const LINE_GAP: f64 = 2.0;
-const META: f64 = 11.5;
+const META: f64 = 12.0;
 const META_LINE: f64 = 15.0;
 /// The two baselines under the poster, design units from its foot.
 const TITLE_BASE: f64 = TEXT_GAP + TITLE_LINE * 0.78;
