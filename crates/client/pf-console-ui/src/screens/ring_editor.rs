@@ -14,6 +14,7 @@ use crate::pointer::{Pointer, PointerKind};
 use crate::ring::{EditEvent, Ring, LABEL_H};
 use crate::screens::{Ctx, Outbox, Screen, ScreenView};
 use crate::theme::{fill, focus_halo, stroke, Fonts, Frame};
+use crate::widgets::sheet::{self, Look, Sheet};
 use crate::widgets::{ListMsg, MenuList, RowSpec, ROW_MAX_W};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use pf_client_core::overlay_actions::{
@@ -21,7 +22,7 @@ use pf_client_core::overlay_actions::{
 };
 use pf_client_core::ring::{RingFacts, RING_RADIUS, SLOT_DIAMETER};
 use pf_l10n::client as c;
-use skia_safe::{Canvas, Color4f, RRect, Rect};
+use skia_safe::{Canvas, RRect, Rect};
 
 /// Stage and caption in design units. Height is the in-stream ring (top slot, bottom
 /// slot, label band) plus `STAGE_PAD` above and below so nothing is clipped.
@@ -45,6 +46,11 @@ pub(crate) fn ring_platform(platform: crate::platform::Platform) -> RingPlatform
 pub(crate) fn ring_config(blob: &str, platform: crate::platform::Platform) -> OverlayConfig {
     OverlayConfig::parse(blob, ring_platform(platform))
 }
+
+/// The picker's card width, and the height its list takes, dp: a row each and the list's air.
+const PICKER_W: f64 = 520.0;
+const PICKER_ROW: f64 = 50.0;
+const PICKER_AIR: f64 = 36.0;
 
 /// The action catalogue as a modal list over the screen: a ring slot's pick, and a
 /// shortcut's action ([`super::shortcuts`]).
@@ -141,7 +147,7 @@ impl Picker {
         ]
     }
 
-    /// The card centred in `rect`, over a scrim of the whole canvas.
+    /// The list on a sheet centred in `rect`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn render(
         &mut self,
@@ -152,38 +158,18 @@ impl Picker {
         k: f64,
         dt: f64,
     ) {
-        let kf = k as f32;
-        // Scrim the full canvas, not `rect`: the content rect is not the screen, and
-        // the canvas is translated (insets, transitions). 2000 px overshoots any
-        // heading or inset; the hint bar draws after this and stays legible.
-        canvas.draw_rect(
-            rect.with_outset((2000.0 * kf, 2000.0 * kf)),
-            &fill(Color4f::new(0.0, 0.0, 0.0, 0.45)),
-        );
-        let w = (520.0 * kf).min(rect.width() * 0.92);
-        let h = ((self.rows.len() as f32 * 50.0 + 60.0) * kf).min(rect.height() * 0.9);
-        let card = Rect::from_xywh(rect.center_x() - w / 2.0, rect.center_y() - h / 2.0, w, h);
-        crate::theme::panel(
-            canvas,
-            ui,
-            card,
-            22.0,
-            Some(crate::theme::SHEET_FILL),
-            crate::theme::PanelStroke::Edge,
-            kf,
-        );
-        let inner = Rect::from_ltrb(
-            card.left + 8.0 * kf,
-            card.top + 12.0 * kf,
-            card.right - 8.0 * kf,
-            card.bottom - 12.0 * kf,
-        );
         let specs: Vec<RowSpec> = self.rows.iter().map(|(_, r)| r.clone()).collect();
-        canvas.save();
-        canvas.clip_rect(inner, None, None);
-        self.list
-            .render(canvas, ui, inner, &specs, fonts, k, dt, true);
-        canvas.restore();
+        let s = Sheet {
+            title: None,
+            hints: &[],
+            width: PICKER_W,
+            height: self.rows.len() as f64 * PICKER_ROW + PICKER_AIR,
+            look: Look::Modal,
+        };
+        let list = &mut self.list;
+        let (card, _) = sheet::draw(canvas, ui, fonts, rect, &s, k, |_, inner| {
+            list.render(canvas, ui, inner, &specs, fonts, k, dt, true);
+        });
         self.rect = card;
     }
 }
