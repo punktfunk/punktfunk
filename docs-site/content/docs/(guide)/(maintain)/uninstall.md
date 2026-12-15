@@ -97,14 +97,11 @@ Stop the services (step 1) before you remove the image, because the binaries lea
 
 ```sh
 sudo punktfunk-sysext remove
-sudo rm -f /etc/modules-load.d/punktfunk.conf /etc/udev/rules.d/60-punktfunk.rules
 ```
 
-`remove` deletes the image, `/etc/punktfunk-sysext.conf` and the gamescope session drop-in
-unless you edited it. It leaves the two files above. On a Bazzite with Steam's session manager,
-the install may also have added an SELinux module: `sudo semodule -r punktfunk-ds-inhibit`. The
-plugin runner's SELinux module goes the same way: `sudo semodule -r punktfunk-pasta-nnp`. Then do
-steps 3 and 4.
+`remove` deletes the image, `/etc/punktfunk-sysext.conf` and the SELinux modules the install may
+have added. It also deletes the gamescope session drop-in, `/etc/modules-load.d/punktfunk.conf`
+and `/etc/udev/rules.d/60-punktfunk.rules`, unless you edited them. Then do steps 3 and 4.
 
 ### SteamOS / Steam Deck host (on-device build)
 

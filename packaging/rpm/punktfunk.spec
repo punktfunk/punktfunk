@@ -857,6 +857,12 @@ fi
 # check: the steps every format shares (packaging/linux/post-install.sh).
 %{_libexecdir}/punktfunk/post-install
 
+%postun
+# An erase ($1 is 0), not an upgrade, takes the steamos-manager SELinux module post-install loaded.
+if [ "$1" -eq 0 ] && command -v semodule >/dev/null 2>&1; then
+    semodule -r punktfunk-ds-inhibit >/dev/null 2>&1 || :
+fi
+
 # Any punktfunk server package update restarts the running services, once per transaction.
 %transfiletriggerin -- %{_bindir}/punktfunk-host %{_libexecdir}/punktfunk/punktfunk-seats %{_datadir}/punktfunk-web %{_datadir}/punktfunk-scripting %{_libexecdir}/punktfunk-bun
 %{_libexecdir}/punktfunk/restart-user-units
