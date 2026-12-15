@@ -266,13 +266,13 @@ pub fn contract_settings(
 }
 
 /// Lifetime axes this build acts on, for the console to grey out the rest.
-/// Both directions need a launch path and process visibility; macOS has neither.
+/// Each needs a launch path and process visibility; every desktop host has both.
 pub fn enforced() -> Vec<String> {
     // A contract seat has nothing to set: the box hands it the one choice it makes.
     if pf_paths::seat::role().follows_contract() {
         return Vec::new();
     }
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     {
         vec![
             "session_on_game_exit".to_string(),
@@ -281,7 +281,7 @@ pub fn enforced() -> Vec<String> {
             "disconnect_grace_seconds".to_string(),
         ]
     }
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
     {
         Vec::new()
     }

@@ -21276,7 +21276,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Axes this build enforces. Empty with no launch path (macOS) so the console\ndoes not offer a no-op switch."
+            "description": "Axes this build enforces. Empty where the host has no launch path, so the console\ndoes not offer a no-op switch."
           },
           "settings": {
             "$ref": "#/components/schemas/SessionSettings"
