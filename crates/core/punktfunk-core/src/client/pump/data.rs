@@ -35,7 +35,7 @@ pub(super) struct DataPump {
     /// The embedder's Automatic bitrate bounds ([`crate::client::ConnectParams::abr_max_mbps`]).
     pub(super) abr_max_mbps: Option<u32>,
     pub(super) abr_probe_kbps: Option<u32>,
-    pub(super) negotiated_codec: u8,
+    pub(super) negotiated_codec: crate::quic::Codec,
     /// Negotiated bit depth and chroma. Mode switches do not change them;
     /// carried so the stream-shape cap can be recomputed for a new geometry.
     pub(super) bit_depth: u8,
@@ -194,7 +194,7 @@ impl DataPump {
         // (`FrameChannel::set_all_intra`) instead of strict FIFO.
         self.shared
             .frames
-            .set_all_intra(self.negotiated_codec == crate::quic::CODEC_PYROWAVE);
+            .set_all_intra(self.negotiated_codec == crate::quic::Codec::PyroWave);
         let mut lp = PumpLoop {
             feed: self.feed(Instant::now()),
             jump: JumpToLive::new(),
@@ -237,7 +237,7 @@ impl DataPump {
             self.release_held(now);
             match self.shared.frames.overdue_hold(now) {
                 Some(frame)
-                    if self.negotiated_codec == crate::quic::CODEC_PYROWAVE
+                    if self.negotiated_codec == crate::quic::Codec::PyroWave
                         && self.session.release_partial(frame, false) =>
                 {
                     tracing::debug!(
@@ -377,7 +377,7 @@ impl DataPump {
                 "decoder attached after the stream started — asking for a keyframe"
             );
             lp.unconsumed_aus = 0;
-            lp.awaiting_idr = self.negotiated_codec != crate::quic::CODEC_PYROWAVE;
+            lp.awaiting_idr = self.negotiated_codec != crate::quic::Codec::PyroWave;
             self.shared.ask_starved_keyframe();
         }
         if lp.awaiting_idr {
@@ -584,7 +584,7 @@ mod tests {
     fn test_pump(
         session: Session,
         shared: Arc<ClientShared>,
-        codec: u8,
+        codec: crate::quic::Codec,
     ) -> (
         DataPump,
         tokio::sync::mpsc::Receiver<CtrlRequest>,
@@ -644,7 +644,7 @@ mod tests {
     /// it, and all go in order once the config is in. Past the bound they go in the last format.
     #[test]
     fn a_frame_waits_for_its_epochs_config_then_goes_in_order() {
-        use crate::quic::{Codec, VideoFormat, CODEC_HEVC};
+        use crate::quic::{Codec, VideoFormat};
         let (_host_tp, session) = idle_client_session(0);
         let shared = Arc::new(ClientShared::new(crate::config::Mode::default()));
         {
@@ -658,7 +658,7 @@ mod tests {
                 },
             );
         }
-        let (mut pump, _ctrl, _fb) = test_pump(session, shared.clone(), CODEC_HEVC);
+        let (mut pump, _ctrl, _fb) = test_pump(session, shared.clone(), Codec::H265);
         pump.hand_on(frame_of(0, 1));
         pump.hand_on(frame_of(1, 2));
         pump.hand_on(frame_of(1, 3));
@@ -691,7 +691,7 @@ mod tests {
     fn an_armed_timer_keeps_the_short_wait() {
         let (_host_tp, session) = idle_client_session(0);
         let shared = Arc::new(ClientShared::new(crate::config::Mode::default()));
-        let (mut pump, _ctrl, _fb) = test_pump(session, shared.clone(), crate::quic::CODEC_HEVC);
+        let (mut pump, _ctrl, _fb) = test_pump(session, shared.clone(), crate::quic::Codec::H265);
         let driver = pump.feed(Instant::now()).driver;
         let now = Instant::now();
         let armed = |pump: &DataPump| pump.timer_armed(false, &driver);
@@ -735,7 +735,7 @@ mod tests {
     fn a_timer_armed_on_another_thread_wakes_the_pump() {
         let (_host_tp, session) = idle_client_session(0);
         let shared = Arc::new(ClientShared::new(crate::config::Mode::default()));
-        let (pump, _ctrl, _fb) = test_pump(session, shared.clone(), crate::quic::CODEC_HEVC);
+        let (pump, _ctrl, _fb) = test_pump(session, shared.clone(), crate::quic::Codec::H265);
         let driver = pump.feed(Instant::now()).driver;
         let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counted = wakes.clone();
@@ -761,7 +761,7 @@ mod tests {
         let (_host_tp, session) = idle_client_session(0);
         let shared = Arc::new(ClientShared::new(crate::config::Mode::default()));
         shared.anchor.lock().unwrap().on = true;
-        let (mut pump, _ctrl, _fb) = test_pump(session, shared.clone(), crate::quic::CODEC_HEVC);
+        let (mut pump, _ctrl, _fb) = test_pump(session, shared.clone(), crate::quic::Codec::H265);
         pump.hand_on(frame_of(5, 1));
         assert_eq!(shared.frames.depth(), 1);
         assert!(pump.held.is_empty());
@@ -795,9 +795,9 @@ mod tests {
         };
         let anchor = crate::packet::USER_FLAG_RECOVERY_ANCHOR;
         for (codec, flags, expect) in [
-            (crate::quic::CODEC_HEVC, 0, Some((1, 1))),
-            (crate::quic::CODEC_PYROWAVE, 0, None),
-            (crate::quic::CODEC_HEVC, anchor, None),
+            (crate::quic::Codec::H265, 0, Some((1, 1))),
+            (crate::quic::Codec::PyroWave, 0, None),
+            (crate::quic::Codec::H265, anchor, None),
         ] {
             let origin = crate::quic::wall_clock_ns();
             let (host_tp, session) = idle_client_session(origin);
@@ -828,7 +828,7 @@ mod tests {
             assert_eq!(
                 first_rfi(&fb_rx, Duration::from_millis(500)),
                 expect,
-                "codec {codec}"
+                "codec {codec:?}"
             );
 
             shared.shutdown.store(true, Ordering::SeqCst);
@@ -851,7 +851,7 @@ mod tests {
         let origin = crate::quic::wall_clock_ns();
         let (host_tp, session) = idle_client_session(origin);
         let shared = Arc::new(ClientShared::new(mode));
-        let (pump, _ctrl_rx, _fb_rx) = test_pump(session, shared.clone(), crate::quic::CODEC_HEVC);
+        let (pump, _ctrl_rx, _fb_rx) = test_pump(session, shared.clone(), crate::quic::Codec::H265);
         let pump_thread = std::thread::spawn(move || pump.run());
         let (spare, _) = crate::transport::loopback_pair(0, 0);
         let mut host = Session::new(
@@ -921,7 +921,7 @@ mod tests {
         let _ = shared.frames.pop(Duration::ZERO); // a decoder is attached
         shared.rtt_us.store(40_000, Ordering::Relaxed);
         let (mut pump, _ctrl_rx, _fb_rx) =
-            test_pump(session, shared.clone(), crate::quic::CODEC_PYROWAVE);
+            test_pump(session, shared.clone(), crate::quic::Codec::PyroWave);
         pump.nack = true;
         let pump_thread = std::thread::spawn(move || pump.run());
 
@@ -971,7 +971,7 @@ mod tests {
     /// nothing.
     #[test]
     fn short_frames_ask_for_their_shards_and_complete_in_order() {
-        use crate::quic::{CODEC_HEVC, CODEC_PYROWAVE};
+        use crate::quic::Codec;
         use crate::transport::Transport;
         let mode = crate::config::Mode {
             width: 1920,
@@ -980,9 +980,9 @@ mod tests {
             refresh_mhz: 0,
         };
         for (codec, lost, expect_rfi) in [
-            (CODEC_HEVC, 16usize, false),
-            (CODEC_HEVC, 17, true),
-            (CODEC_PYROWAVE, 16, false),
+            (Codec::H265, 16usize, false),
+            (Codec::H265, 17, true),
+            (Codec::PyroWave, 16, false),
         ] {
             let origin = crate::quic::wall_clock_ns();
             let (host_tp, session) = idle_client_session(origin);
@@ -1046,8 +1046,8 @@ mod tests {
                 );
             } else {
                 let all = (0..100).collect::<Vec<u32>>();
-                assert_eq!(got, all, "codec {codec}: every frame, in order");
-                assert_eq!((nacks > 0, rfis), (true, 0), "codec {codec}");
+                assert_eq!(got, all, "codec {codec:?}: every frame, in order");
+                assert_eq!((nacks > 0, rfis), (true, 0), "codec {codec:?}");
                 assert_eq!(shared.frames_dropped.load(Ordering::Relaxed), 0);
             }
         }
@@ -1070,7 +1070,7 @@ mod tests {
         let _ = shared.frames.pop(Duration::ZERO); // a decoder is attached
         shared.rtt_us.store(10_000, Ordering::Relaxed);
         let (mut pump, _ctrl_rx, fb_rx) =
-            test_pump(session, shared.clone(), crate::quic::CODEC_HEVC);
+            test_pump(session, shared.clone(), crate::quic::Codec::H265);
         pump.nack = true;
         let pump_thread = std::thread::spawn(move || pump.run());
         let (spare, _) = crate::transport::loopback_pair(0, 0);
@@ -1142,7 +1142,7 @@ mod tests {
                 let _ = tx.send(fb.window);
             }
         }));
-        let (pump, _ctrl_rx, _) = test_pump(session, shared.clone(), crate::quic::CODEC_HEVC);
+        let (pump, _ctrl_rx, _) = test_pump(session, shared.clone(), crate::quic::Codec::H265);
         let pump_thread = std::thread::spawn(move || pump.run());
         let (mut seen, mut index) = (Vec::new(), 0u32);
         let deadline = Instant::now() + Duration::from_secs(4);
@@ -1178,7 +1178,7 @@ mod tests {
         let demux = Arc::new(crate::transport::shared::SharedStats::default());
         demux.media_dropped.store(40, Ordering::Relaxed);
         *shared.demux.lock().unwrap() = Some(demux);
-        let (pump, _ctrl_rx, fb_rx) = test_pump(session, shared.clone(), crate::quic::CODEC_HEVC);
+        let (pump, _ctrl_rx, fb_rx) = test_pump(session, shared.clone(), crate::quic::Codec::H265);
         let pump_thread = std::thread::spawn(move || pump.run());
         let deadline = Instant::now() + Duration::from_secs(2);
         let report = loop {
@@ -1227,7 +1227,7 @@ mod tests {
         let pump_shared = Arc::new(ClientShared::new(mode));
         let (_host_tp, session) = idle_client_session(crate::quic::wall_clock_ns());
         let (pump, _pump_ctrl_rx, fb_rx) =
-            test_pump(session, pump_shared.clone(), crate::quic::CODEC_HEVC);
+            test_pump(session, pump_shared.clone(), crate::quic::Codec::H265);
 
         // Hold the sender so the task does not exit on a closed channel.
         let (_task_ctrl_tx, task_ctrl_rx) = tokio::sync::mpsc::channel::<CtrlRequest>(8);

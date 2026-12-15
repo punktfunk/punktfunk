@@ -19,7 +19,7 @@ impl DataPump {
         if tails.is_empty() || !self.shared.frames.consumer_seen() {
             return;
         }
-        let all_intra = self.negotiated_codec == crate::quic::CODEC_PYROWAVE;
+        let all_intra = self.negotiated_codec == crate::quic::Codec::PyroWave;
         let now = Instant::now();
         for idx in tails {
             if !self.session.frame_in_flight(idx) {
@@ -83,7 +83,7 @@ impl DataPump {
             .flags_in_flight(idx)
             .is_some_and(|f| f & answers != 0);
         if !answer
-            && self.negotiated_codec != crate::quic::CODEC_PYROWAVE
+            && self.negotiated_codec != crate::quic::Codec::PyroWave
             && self.shared.feedback.lock().unwrap().recovery_unanswered()
         {
             return false;

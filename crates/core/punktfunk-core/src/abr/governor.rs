@@ -350,7 +350,7 @@ mod tests {
                 ceiling_cap_kbps: None,
                 stream_cap_kbps: 200_000,
                 refresh_hz: 60,
-                codec: crate::quic::CODEC_HEVC,
+                codec: crate::quic::Codec::H265,
                 bit_depth: 8,
                 chroma_format: crate::quic::CHROMA_IDC_420,
                 audio_reserved_kbps: 256,

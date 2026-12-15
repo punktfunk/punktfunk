@@ -1011,7 +1011,7 @@ pub(crate) fn wall_ceiling_kbps(delivered_kbps: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::quic::{CHROMA_IDC_420, CODEC_H264, CODEC_HEVC};
+    use crate::quic::{Codec, CHROMA_IDC_420};
 
     fn report(delivered_bytes: u64, window_ms: u32) -> ProbeReport {
         ProbeReport {
@@ -1193,7 +1193,8 @@ mod tests {
     /// the stream can use and latches no wall.
     #[test]
     fn the_ramp_stops_at_what_the_stream_can_use() {
-        let cap = super::super::stream_ceiling_kbps(3840, 2160, 120, CODEC_HEVC, 8, CHROMA_IDC_420);
+        let cap =
+            super::super::stream_ceiling_kbps(3840, 2160, 120, Codec::H265, 8, CHROMA_IDC_420);
         let mut rig = Rig::new(cap, None);
         let end = rig.run(10_000_000, u32::MAX);
         let Ramped::NoWall { proven_kbps } = end else {
@@ -1214,7 +1215,7 @@ mod tests {
     /// the ramp climbs to the link's wall, not to the ~79 Mbps 720p60 uses.
     #[test]
     fn a_probe_only_ramp_climbs_to_the_link() {
-        let cap = super::super::stream_ceiling_kbps(1280, 720, 60, CODEC_H264, 8, CHROMA_IDC_420);
+        let cap = super::super::stream_ceiling_kbps(1280, 720, 60, Codec::H264, 8, CHROMA_IDC_420);
         let mut rig = Rig::new(cap, None);
         rig.p = CapacityProbe::new(true, true, None, cap, true, rig.now);
         let end = rig.run(2_500_000, u32::MAX);
@@ -1246,7 +1247,8 @@ mod tests {
     /// against a 4K165 stream cap of ~1 Gbps.
     #[test]
     fn the_env_target_caps_the_ramp() {
-        let cap = super::super::stream_ceiling_kbps(3840, 2160, 165, CODEC_HEVC, 8, CHROMA_IDC_420);
+        let cap =
+            super::super::stream_ceiling_kbps(3840, 2160, 165, Codec::H265, 8, CHROMA_IDC_420);
         let mut rig = Rig::new(cap, Some(320_000));
         rig.run(10_000_000, u32::MAX);
         assert_eq!(*rig.asked.last().expect("steps"), 320_000);
@@ -1812,10 +1814,10 @@ mod tests {
     #[test]
     fn the_probe_target_proves_the_stream_cap_without_overshooting_it() {
         for (w, h, hz, codec, depth) in [
-            (1280, 720, 60, CODEC_HEVC, 8),
-            (1920, 1080, 60, CODEC_H264, 8),
-            (2560, 1440, 120, CODEC_HEVC, 8),
-            (3840, 2160, 120, CODEC_HEVC, 10),
+            (1280, 720, 60, Codec::H265, 8),
+            (1920, 1080, 60, Codec::H264, 8),
+            (2560, 1440, 120, Codec::H265, 8),
+            (3840, 2160, 120, Codec::H265, 10),
         ] {
             let cap = super::super::stream_ceiling_kbps(w, h, hz, codec, depth, CHROMA_IDC_420);
             let target = probe_target_kbps(cap);
@@ -1858,7 +1860,7 @@ mod tests {
         assert_eq!(wall_ceiling_kbps(1_000_000), 700_000);
 
         let cap_1080p60 =
-            super::super::stream_ceiling_kbps(1920, 1080, 60, CODEC_HEVC, 8, CHROMA_IDC_420);
+            super::super::stream_ceiling_kbps(1920, 1080, 60, Codec::H265, 8, CHROMA_IDC_420);
         // A fat link: the mode's own want binds, at ~0.15 bpp.
         assert_eq!(ramp_start_kbps(400_000, cap_1080p60), cap_1080p60 / 5);
         assert!((18_000..20_000).contains(&ramp_start_kbps(400_000, cap_1080p60)));

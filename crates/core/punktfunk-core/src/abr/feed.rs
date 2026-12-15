@@ -32,7 +32,7 @@ pub struct Facts {
     pub max_mbps: Option<u32>,
     /// The capacity probe's target, kbit/s. `None` or zero reads `PUNKTFUNK_ABR_PROBE_KBPS`.
     pub probe_kbps: Option<u32>,
-    pub codec: u8,
+    pub codec: crate::quic::Codec,
     pub bit_depth: u8,
     pub chroma_format: u8,
     /// Negotiated refresh, not a pending request.
@@ -109,7 +109,7 @@ impl Feed {
     /// stored; an H.26x rate's dead frames may also bring `L` down to it.
     pub fn new(facts: Facts, host: HostLink, client: LinkFacts, now: Instant) -> Self {
         let automatic = facts.bitrate_kbps == 0;
-        let pyrowave = facts.codec == crate::quic::CODEC_PYROWAVE;
+        let pyrowave = facts.codec == crate::quic::Codec::PyroWave;
         let explicit = (!automatic)
             .then_some(facts.resolved_bitrate_kbps)
             .filter(|&kbps| kbps > 0);
@@ -237,7 +237,7 @@ fn given_or_env(given: Option<u32>, key: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::quic::{CODEC_HEVC, CODEC_PYROWAVE};
+    use crate::quic::Codec;
 
     /// Dead frames speak for the link only on an explicit H.26x rate: Automatic has its
     /// controller and a PyroWave pin its ramp.
@@ -265,9 +265,9 @@ mod tests {
                 .driver
                 .fixed_kbps
         };
-        assert_eq!(watched(80_000, CODEC_HEVC), Some(80_000));
-        assert_eq!(watched(0, CODEC_HEVC), None);
-        assert_eq!(watched(80_000, CODEC_PYROWAVE), None);
+        assert_eq!(watched(80_000, Codec::H265), Some(80_000));
+        assert_eq!(watched(0, Codec::H265), None);
+        assert_eq!(watched(80_000, Codec::PyroWave), None);
     }
 
     /// A bound the embedder gives wins over the environment; none, or zero, reads the
@@ -290,7 +290,7 @@ mod tests {
                 resolved_bitrate_kbps: 1_200_000,
                 max_mbps: None,
                 probe_kbps: None,
-                codec: CODEC_PYROWAVE,
+                codec: Codec::PyroWave,
                 bit_depth: 8,
                 chroma_format: crate::quic::CHROMA_IDC_420,
                 refresh_hz: 60,

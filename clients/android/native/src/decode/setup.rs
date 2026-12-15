@@ -11,10 +11,6 @@ use punktfunk_core::config::Mode;
 use std::ffi::c_void;
 use std::time::Duration;
 
-/// The codec the host resolved, as every overlay names it: empty for an id this build does not
-/// know, which the stream notification leaves out.
-pub(crate) use punktfunk_core::hud::codec_label;
-
 /// Create the decoder: prefer the specific codec Kotlin ranked from `MediaCodecList`
 /// (`from_codec_name`), falling back to the platform's default decoder for the MIME
 /// (`from_decoder_type`) if that name can't be created (codec busy / renamed across an OS update).

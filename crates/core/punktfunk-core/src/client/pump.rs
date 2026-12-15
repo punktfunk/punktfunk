@@ -135,12 +135,12 @@ pub(super) async fn run_pump(mut args: WorkerArgs) {
         clip_cmd_rx,
         ready_tx,
     } = args;
-    let negotiated_codec = welcome.codec.bit();
+    let negotiated_codec = welcome.codec;
     let bitrate_kbps = crate::quic::session_bitrate_kbps(
         params.bitrate_kbps,
         params.preferred_codec,
         params.video_codecs,
-        negotiated_codec,
+        negotiated_codec.bit(),
     );
     let clock_rtt_ns = negotiated.clock_rtt_ns;
     let resolved_bitrate_kbps = welcome.bitrate_kbps;

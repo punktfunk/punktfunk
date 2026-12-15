@@ -1503,7 +1503,7 @@ impl NativeClient {
         (s.width, s.height, s.refresh_hz) = (m.width, m.height, m.refresh_hz);
         s.refresh_mhz = m.refresh_mhz;
         let f = self.video_format();
-        s.codec = crate::hud::codec_label(f.codec.bit()).into();
+        s.codec = f.codec.label().into();
         s.bit_depth = f.bit_depth;
         if f.color.is_hdr() {
             s.hdr = crate::hud::Hdr::Hdr;

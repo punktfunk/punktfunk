@@ -461,7 +461,7 @@ fn codec_pref_label(preferred: CodecPreference) -> &'static str {
 }
 
 /// The line under a negotiation whose preference lost, naming the side that lacks the codec.
-/// `preferred` and `picked` are [`punktfunk_core::hud::codec_label`]s.
+/// `preferred` and `picked` are the labels [`crate::encode::Codec::label`] gives.
 fn codec_miss_note(miss: punktfunk_core::quic::CodecMiss, preferred: &str, picked: &str) -> String {
     use punktfunk_core::quic::CodecMiss;
     match miss {
@@ -672,7 +672,7 @@ pub(super) async fn negotiate(
     let encoder = crate::encode::resolve();
     // Pairing ran before this future: a client here is paired, or the host is `--open`.
     let codec = pick_codec(&hello, &encoder)?;
-    settle_bitrate(&mut hello, codec.bit());
+    settle_bitrate(&mut hello, codec);
     cap_mode(&n, &mut hello, codec);
     // The client's own intent, at the mode it gets before a join hands it the owner's.
     let asked = Intent::at_hello(hello.mode, n.first.view, &Tenure::of(None, false), codec);
@@ -1279,18 +1279,18 @@ fn pick_codec(hello: &Hello, encoder: &crate::encode::Resolved) -> Result<crate:
 /// The Hello's rate once the codec is known. The client reads the Welcome's codec through the
 /// same rule, so both ends agree whether the session is Automatic, and every later read of
 /// `hello.bitrate_kbps` sees the result.
-fn settle_bitrate(hello: &mut Hello, codec_bit: u8) {
+fn settle_bitrate(hello: &mut Hello, codec: crate::encode::Codec) {
     let asked_kbps = hello.bitrate_kbps;
     hello.bitrate_kbps = punktfunk_core::quic::session_bitrate_kbps(
         asked_kbps,
         hello.preferred_codec,
         hello.video_codecs,
-        codec_bit,
+        codec.bit(),
     );
     if hello.bitrate_kbps != asked_kbps {
         tracing::info!(
             asked_kbps,
-            codec = punktfunk_core::hud::codec_label(codec_bit),
+            codec = codec.label(),
             "stored rate was for PyroWave — this session runs Automatic"
         );
     }
@@ -2339,9 +2339,9 @@ pub(crate) mod tests {
             ..hello_at(mode(1920, 1080, 60))
         };
         let mut on_pyrowave = hello.clone();
-        settle_bitrate(&mut on_pyrowave, CODEC_PYROWAVE);
+        settle_bitrate(&mut on_pyrowave, crate::encode::Codec::PyroWave);
         assert_eq!(on_pyrowave.bitrate_kbps, 80_000, "Fixed stays Fixed");
-        settle_bitrate(&mut hello, CODEC_HEVC);
+        settle_bitrate(&mut hello, crate::encode::Codec::H265);
         assert_eq!(hello.bitrate_kbps, 0);
         let picture = Intent::of(hello.mode, None).picture();
         assert_eq!(

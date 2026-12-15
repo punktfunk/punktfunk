@@ -222,8 +222,9 @@ pub(crate) fn open_driver_encoder(
         crate::encode::Codec::PyroWave => bitrate_bps,
         codec => {
             let (w, h) = framing.out;
-            let (wire, chroma) = (codec.bit(), crate::encode::chroma_idc(plan.chroma));
-            let kbps = punktfunk_core::abr::stream_ceiling_kbps(w, h, fps, wire, bit_depth, chroma);
+            let chroma = crate::encode::chroma_idc(plan.chroma);
+            let kbps =
+                punktfunk_core::abr::stream_ceiling_kbps(w, h, fps, codec, bit_depth, chroma);
             u64::from(kbps) * 1000
         }
     };

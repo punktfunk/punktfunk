@@ -1606,7 +1606,7 @@ pub(crate) mod tests {
                     ceiling_cap_kbps: None,
                     stream_cap_kbps: 200_000,
                     refresh_hz: 60,
-                    codec: punktfunk_core::quic::CODEC_HEVC,
+                    codec: punktfunk_core::quic::Codec::H265,
                     bit_depth: 8,
                     chroma_format: punktfunk_core::quic::CHROMA_IDC_420,
                     audio_reserved_kbps: 256,

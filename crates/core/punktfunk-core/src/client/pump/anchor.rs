@@ -112,7 +112,7 @@ pub(crate) fn mark(shared: &super::super::ClientShared, f: &mut crate::session::
         f.new_format = Some(format);
         tracing::info!(
             epoch = f.epoch,
-            codec = crate::hud::codec_label(format.codec.bit()),
+            codec = format.codec.label(),
             bit_depth = format.bit_depth,
             transfer = format.color.transfer,
             chroma = format.chroma_format,

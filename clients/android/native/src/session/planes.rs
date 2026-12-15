@@ -311,9 +311,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeVideoCodecL
         } else {
             SESSIONS.get(handle)
         };
-        env.new_string(session.map_or("", |h| {
-            crate::decode::codec_label(h.client.video_format().codec.bit())
-        }))
+        env.new_string(session.map_or("", |h| h.client.video_format().codec.label()))
     })
     .resolve::<LogErrorAndDefault>()
 }

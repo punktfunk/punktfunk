@@ -26,7 +26,6 @@ mod vsync;
 
 pub(crate) use crate::codec_format::codec_mime;
 use async_loop::run_async;
-pub(crate) use setup::codec_label;
 // Shared with the PyroWave lane (`crate::pyro`).
 pub(crate) use async_loop::start_hint;
 // The PyroWave lane's `ASurfaceControl` present.
