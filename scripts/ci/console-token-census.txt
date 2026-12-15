@@ -14,12 +14,8 @@ glyphs.rs fg 22
 glyphs.rs text 2
 ring.rs color 6
 ring.rs fade 3
-screens/key_combo_editor.rs accent 3
-screens/key_combo_editor.rs color 1
-screens/key_combo_editor.rs fade 1
-screens/key_combo_editor.rs fg 3
-screens/key_combo_editor.rs plain 1
-screens/key_combo_editor.rs text 5
+screens/key_combo_editor.rs fg 1
+screens/key_combo_editor.rs text 2
 screens/ring_editor.rs fg 1
 screens/shortcuts.rs color 1
 screens/shortcuts.rs fg 1
@@ -43,9 +39,6 @@ widgets/cover.rs accent 3
 widgets/cover.rs color 3
 widgets/cover.rs fg 5
 widgets/cover.rs text 8
-widgets/keyboard.rs fg 1
-widgets/keyboard.rs plain 1
-widgets/keyboard.rs text 6
 widgets/list.rs accent 6
 widgets/list.rs color 2
 widgets/list.rs fade 2

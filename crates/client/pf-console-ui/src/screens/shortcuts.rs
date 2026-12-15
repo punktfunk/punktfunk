@@ -12,7 +12,6 @@
 //! ([`super::players::can_test`]); elsewhere a grid of buttons stands in. The console's key
 //! events carry no letters or modifiers, so a key is always chosen on the key grid.
 
-use super::key_combo_editor::{KeyTray, TrayMsg};
 use super::preset::Scope;
 use super::ring_editor::{ring_config, ring_platform};
 use crate::glyphs::{self, GlyphStyle, Hint, HintKey};
@@ -22,7 +21,7 @@ use crate::pointer::Pointer;
 use crate::screens::{Ctx, Outbox, Screen, ScreenView};
 use crate::theme::{fill, Fonts, W};
 use crate::widgets::picker::{Picked, Picker};
-use crate::widgets::{blurb, ListMsg, MenuList, RowSpec};
+use crate::widgets::{blurb, KeyTray, ListMsg, MenuList, RowSpec, TrayMsg};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 use pf_client_core::overlay_actions::{
     catalogue, key_legend, CatalogueEntry, CatalogueGroup, GroupId, OverlayConfig, SlotId,
