@@ -901,7 +901,7 @@ fn draw_caption(canvas: &Canvas, ui: &Frame, fonts: &Fonts, p: &ListedProfile, c
         let tw = f64::from(fonts.measure(&note, W::Regular, size)).min(w);
         let x = f64::from(cell.center_x()) - tw / 2.0;
         let base = f64::from(cell.top) + 42.0 * k;
-        fonts.draw_clipped(canvas, &note, x, base, W::Regular, size, ui.fg(0.6), w);
+        fonts.draw_clipped(canvas, &note, x, base, W::Regular, size, ui.fg(0.7), w);
     }
 }
 

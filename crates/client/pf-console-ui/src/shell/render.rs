@@ -669,7 +669,7 @@ impl LayerEnv<'_> {
             let ink = match (tab != Tab::Games || self.games_ok, tab == self.tab) {
                 (false, _) => self.ui.fg(0.28),
                 (true, true) => self.ui.fg(1.0),
-                (true, false) => self.ui.fg(0.6),
+                (true, false) => self.ui.fg(0.7),
             };
             let fonts = self.fonts;
             row = row.child(

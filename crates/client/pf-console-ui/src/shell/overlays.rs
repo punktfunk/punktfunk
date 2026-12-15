@@ -469,7 +469,7 @@ impl Shell {
             title,
             W::SemiBold,
             15.0 * k,
-            ui.fg(0.62),
+            ui.fg(0.7),
             cx,
             top,
             cw,

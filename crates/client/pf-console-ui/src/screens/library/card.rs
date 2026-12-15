@@ -281,7 +281,7 @@ pub(super) fn desk_tile(canvas: &Canvas, ui: &Frame, fonts: &Fonts, h: &HostRow,
     let w = f64::from(r.width()) - 2.0 * pad;
     let status_base = f64::from(r.bottom) - pad - 2.0 * k;
     let (line, ink) = if h.running.is_empty() {
-        (pf_l10n::client::lib_desktop().to_string(), ui.fg(0.62))
+        (pf_l10n::client::lib_desktop().to_string(), ui.fg(0.7))
     } else {
         (pf_l10n::client::lib_resume_title(&h.running), ui.live())
     };
@@ -316,7 +316,7 @@ pub(super) fn heading(
         baseline,
         W::SemiBold,
         14.0 * k,
-        ui.fg(0.62),
+        ui.fg(0.7),
     );
 }
 

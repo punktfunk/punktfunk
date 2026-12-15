@@ -212,7 +212,7 @@ impl Bar {
             let ink = match (applied.contains(&i), focus == Some(i)) {
                 (true, _) => ui.on_accent(),
                 (false, true) => ui.fg(1.0),
-                (false, false) => ui.fg(0.62),
+                (false, false) => ui.fg(0.7),
             };
             let label = pill.label();
             row = row.child(

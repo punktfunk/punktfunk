@@ -1800,7 +1800,7 @@ impl LibraryScreen {
                 &body,
                 W::Regular,
                 14.0 * k,
-                ui.fg(0.6),
+                ui.fg(0.7),
                 cx,
                 top + 36.0 * k,
                 max_w,

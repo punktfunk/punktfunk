@@ -164,7 +164,7 @@ impl ScreenView for InputTestScreen {
             y,
             W::Regular,
             size,
-            ui.fg(0.6),
+            ui.fg(0.7),
         );
     }
 

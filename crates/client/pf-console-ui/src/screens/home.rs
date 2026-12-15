@@ -980,7 +980,7 @@ impl ScreenView for HomeScreen {
                     games_top + 30.0 * k,
                     W::Medium,
                     15.0 * k,
-                    ui.fg(0.62),
+                    ui.fg(0.7),
                     w - 2.0 * margin,
                 );
             }
@@ -1075,7 +1075,7 @@ fn draw_host_tile(
     let tx = l + side + 16.0 * k;
     let w = f64::from(rect.right) - PAD * k - tx;
     let ink = match tile {
-        Tile::Asleep => ui.fg(0.6),
+        Tile::Asleep => ui.fg(0.7),
         Tile::Lit | Tile::Outline => ui.fg(1.0),
     };
     let (size, base) = (NAME_SIZE * k, cy + NAME_BASE * k);
@@ -1359,7 +1359,7 @@ fn draw_action_tile(
     let (name, line) = (cy + NAME_BASE * k, cy + LINE_BASE * k);
     let ink = ui.fg(1.0);
     fonts.draw_clipped(canvas, title, tx, name, W::Bold, NAME_SIZE * k, ink, max_w);
-    let ink = ui.fg(0.6);
+    let ink = ui.fg(0.7);
     fonts.draw_clipped(
         canvas,
         sub,
@@ -1393,7 +1393,7 @@ pub(crate) fn draw_badge(
     let rr = RRect::new_rect_xy(badge, corner, corner);
     let (face, ink) = match tile {
         Tile::Lit => (ui.accent(1.0), ui.on_accent()),
-        Tile::Asleep => (ui.fg(0.14), ui.fg(0.6)),
+        Tile::Asleep => (ui.fg(0.14), ui.fg(0.7)),
         Tile::Outline => (ui.accent(0.14), ui.accent(1.0)),
     };
     canvas.draw_rrect(rr, &fill(face));

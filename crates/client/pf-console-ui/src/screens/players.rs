@@ -440,7 +440,7 @@ fn card(
             base - 22.0 * k,
             W::Bold,
             21.0 * k,
-            ui.fg(0.8),
+            ui.fg(0.7),
             max_w,
         );
         fonts.draw_clipped(
