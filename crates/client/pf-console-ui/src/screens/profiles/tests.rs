@@ -327,3 +327,53 @@ fn the_book_learns_and_keeps_what_it_knew() {
     assert!(!book.choice(&host(None)));
     assert!(book.choice(&host(Some(pick("kid", "Kid", true)))));
 }
+
+/// Ignored eyeball dump of this area's screens with nothing to list or nothing yet: Who plays
+/// loading, failed and with no profiles, a default preset with no presets, a pin with no saved
+/// host, the input test before a press and the licences before the host's arrive. Each stands
+/// over Home at `PF_DUMP_SIZE` (1280x800 when unset) and `PF_DUMP_SCALE`.
+/// `PF_CONSOLE_DUMP=<dir> cargo test -p pf-console-ui --lib -- --ignored dump_people_states`.
+#[test]
+#[ignore]
+fn dump_people_states() {
+    use crate::model::{ConsoleBus, ConsoleShared};
+    use crate::screens::bind_preset::BindPresetScreen;
+    use crate::screens::pin_hosts::PinHostsScreen;
+    use crate::shell::{ConsoleOptions, Shell};
+    let d = crate::dump::Dump::from_env((1280, 800));
+    let fonts = crate::theme::build_fonts().unwrap();
+    crate::screens::settings::tests::fake_home();
+    let shoot = |hosts: Vec<HostRow>, top: Screen, name: &str| {
+        let console = ConsoleShared::default();
+        console.set_hosts(hosts);
+        let mut opts = ConsoleOptions::desktop("deck".into(), false);
+        let store = crate::store::SnapshotStore::new(Settings::default(), Vec::new());
+        opts.store = Some(std::sync::Arc::new(store));
+        let library = crate::library::LibraryShared::default();
+        let stack = vec![Screen::Home(crate::screens::home::HomeScreen::new()), top];
+        let mut s = Shell::new(console, library, ConsoleBus::default(), opts, stack).unwrap();
+        s.fake_clock = Some((0.0, 1.0 / 60.0));
+        let mut surface = d.surface();
+        for _ in 0..40 {
+            s.render_in(surface.canvas(), &d.viewport(), &fonts, None, None, &[]);
+        }
+        d.save(&mut surface, name);
+    };
+    let desk = || vec![host(None)];
+    let who = || ProfilesScreen::switch(&host(None), &NO_PROFILES).unwrap();
+    shoot(desk(), Screen::Profiles(who()), "12e-profiles-loading");
+    let mut failed = who();
+    failed.set_answer(ProfilesAnswer::Failed("the host isn't answering".into()));
+    shoot(desk(), Screen::Profiles(failed), "12f-profiles-failed");
+    let mut none = who();
+    none.set_answer(ProfilesAnswer::NoProfiles);
+    shoot(desk(), Screen::Profiles(none), "12g-profiles-none");
+    let bind = BindPresetScreen::new("aa".into(), "Desk".into(), Vec::new());
+    shoot(desk(), Screen::BindPreset(bind), "15-bind-preset-empty");
+    let pin = PinHostsScreen::new("p1".into(), "Work".into());
+    shoot(Vec::new(), Screen::PinHosts(pin), "16-pin-hosts-empty");
+    let test = crate::screens::input_test::InputTestScreen::new();
+    shoot(desk(), Screen::InputTest(test), "17-input-test");
+    let licenses = crate::screens::licenses::LicensesScreen::new(&mut Outbox::default());
+    shoot(desk(), Screen::Licenses(licenses), "18-licenses");
+}
