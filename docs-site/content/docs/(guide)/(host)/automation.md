@@ -237,7 +237,7 @@ Set it per entry in `library.json`, beside `prep`. The keys act once, on the gam
 | `fullscreen` | `false` | Makes it full-screen. Most games set their own mode. |
 | `move_to_stream_output` | `true` | Moves it to the streamed screen if it opened on one of your monitors. |
 
-A compositor that refuses a step logs one line; the game still opens.
+A compositor that refuses a step logs one line; the game still opens. Windows applies `focus` only.
 
 ## Scripts and plugins
 

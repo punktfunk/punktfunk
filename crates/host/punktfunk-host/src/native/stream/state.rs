@@ -1656,8 +1656,8 @@ pub(super) fn announce_gap_since(
 
 /// Where a lease looks for the game's window, as the compositor's row says: its own window
 /// list, staged on the streamed `head` when there is one; the focused-app atom for a Steam
-/// title (gamescope); or the Windows desktop. `None` when the atom has no Steam title to name.
-/// The stream and the desk launch both ask here.
+/// title (gamescope); or the Windows desktop, raising the window when `on_window` asks. `None`
+/// when the atom has no Steam title to name. The stream and the Linux desk launch ask here.
 pub(crate) fn window_source(
     #[cfg(target_os = "linux")] compositor: crate::vdisplay::Compositor,
     #[cfg(target_os = "linux")] head: Option<crate::session_status::StreamedHead>,
@@ -1682,8 +1682,10 @@ pub(crate) fn window_source(
     }
     #[cfg(windows)]
     {
-        let _ = (steam_appid, on_window);
-        Some(crate::gamelease::WindowSource::Desktop)
+        let _ = steam_appid;
+        Some(crate::gamelease::WindowSource::Desktop {
+            raise: on_window.wants_focus(),
+        })
     }
     #[cfg(not(any(target_os = "linux", windows)))]
     {

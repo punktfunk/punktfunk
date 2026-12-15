@@ -212,7 +212,10 @@ impl OnWindow {
     }
 
     /// Raise the game's first window. Default on.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code, reason = "Linux places it"))]
+    #[cfg_attr(
+        not(any(target_os = "linux", windows)),
+        allow(dead_code, reason = "Linux and Windows raise it")
+    )]
     pub fn wants_focus(&self) -> bool {
         self.focus.unwrap_or(true)
     }

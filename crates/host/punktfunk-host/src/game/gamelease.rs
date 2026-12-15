@@ -398,9 +398,9 @@ pub enum WindowSource {
     /// This seat's gamescope presenting Steam `appid`, per its focused-app control atom.
     #[cfg(target_os = "linux")]
     Gamescope { seat: Option<String>, appid: u32 },
-    /// The interactive desktop's top-level windows.
+    /// The interactive desktop's top-level windows. `raise` puts the first one in front.
     #[cfg(windows)]
-    Desktop,
+    Desktop { raise: bool },
 }
 
 /// Process-start-timeline seconds for adopt-against ([`crate::procscan::launch_stamp`]).
@@ -705,9 +705,17 @@ impl WindowWatch {
                     .then(|| (shared.game.title.clone(), format!("steam_app_{appid}")))
             }
             #[cfg(windows)]
-            WindowSource::Desktop => {
+            WindowSource::Desktop { raise } => {
                 let pids = crate::procscan::with_descendants(&roots);
-                crate::game_term::visible_window(&pids).map(|title| (title, String::new()))
+                crate::game_term::visible_window(&pids).map(|(hwnd, title)| {
+                    if *raise && !crate::game_term::raise(hwnd) {
+                        tracing::warn!(
+                            window = %title,
+                            "game window not raised — it stays behind the window in front"
+                        );
+                    }
+                    (title, String::new())
+                })
             }
         };
         let Some((title, class)) = found else {
