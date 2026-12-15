@@ -14,9 +14,11 @@ use crate::glyphs::keycap_text;
 use crate::input::Key;
 use crate::model::ConsoleCmd;
 use crate::pointer::{Pointer, PointerKind};
-use crate::theme::{fade, fill, glow_ring, rim_light, ring_scrim, soft_shadow, stroke, Fonts, W};
+use crate::theme::{
+    fade, fill, glow_ring, rim_light, ring_scrim, soft_shadow, space, stroke, Fonts, W,
+};
 use crate::widgets::sheet::{self, Sheet};
-use crate::widgets::{ListMsg, Look, MenuList, Pill, RowSpec, Size};
+use crate::widgets::{ListMsg, Look, MenuList, Pill, RowSpec, Size, ROW_H};
 use pf_client_core::host_actions::ActionInfo;
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use pf_client_core::overlay_actions::{
@@ -44,9 +46,8 @@ const HINT_LIFE: Duration = Duration::from_secs(2);
 /// Air between the ring, or its label, and the window's edge, design units. The editor's
 /// stage keeps as much round the ring.
 const RING_AIR: f32 = 16.0;
-/// The sheet's width, and the height it gives each row, design units.
+/// The sheet's width, design units.
 const SHEET_W: f64 = 520.0;
-const SHEET_ROW: f64 = 50.0;
 /// Slot k lags the previous one by this fraction of the twist so the ring unwinds visibly.
 const SLOT_LAG: f32 = 0.06;
 const RES_PRESETS: [(&str, u32, u32); 3] = [
@@ -1446,7 +1447,7 @@ impl Ring {
             title: None,
             hints: &[],
             width: SHEET_W,
-            height: rows.len() as f64 * SHEET_ROW,
+            height: list_height(rows.len()),
             look: sheet::Look::Video {
                 rise: self.sheet_rise as f32,
             },
@@ -1458,6 +1459,12 @@ impl Ring {
         });
         self.sheet_rect = card;
     }
+}
+
+/// The height of `n` menu rows, the gaps between them included, design units.
+fn list_height(n: usize) -> f64 {
+    let n = n as f64;
+    n * ROW_H + (n - 1.0).max(0.0) * space::ROW_GAP
 }
 
 /// Shared slot icon (`overlay_actions::slot_icon` via [`crate::icons`]) so GTK/Windows
@@ -2173,6 +2180,38 @@ mod tests {
         );
         e.menu(MenuEvent::Move(MenuDir::Left));
         assert_eq!(e.highlight, Some(1));
+    }
+
+    /// On a tall window at 100 % the sheet holds every row: its list does not scroll.
+    #[test]
+    fn a_sheet_with_room_holds_every_row() {
+        let fonts = crate::theme::build_fonts().unwrap();
+        let (w, h) = (1280, 2400);
+        let mut surface = skia_safe::surfaces::raster_n32_premul((w, h)).unwrap();
+        let mut r = Ring::new();
+        r.set_facts(&facts());
+        r.input(RingInput::Toggle { x: 640.0, y: 600.0 });
+        r.menu(MenuEvent::Confirm);
+        let ui = crate::theme::Frame::default();
+        for _ in 0..120 {
+            r.render(
+                surface.canvas(),
+                &ui,
+                w as u32,
+                h as u32,
+                1.0,
+                &fonts,
+                1.0 / 60.0,
+            );
+        }
+        let last = r.sheet_rows().len() - 1;
+        let row = r.list.row_rect(last).expect("the sheet laid out its rows");
+        let foot = r.sheet_rect.bottom - 12.0;
+        assert!(
+            row.bottom <= foot + 0.5,
+            "row {last} ends at {} past {foot}",
+            row.bottom
+        );
     }
 
     /// A ring opened at the window's foot rises until the label under it is in the window.
