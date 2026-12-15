@@ -285,7 +285,7 @@ pub(super) fn desk_tile(canvas: &Canvas, ui: &Frame, fonts: &Fonts, h: &HostRow,
     } else {
         (pf_l10n::client::lib_resume_title(&h.running), ui.live())
     };
-    fonts.draw_clipped(canvas, &line, l, status_base, W::Medium, 13.5 * k, ink, w);
+    fonts.draw_clipped(canvas, &line, l, status_base, W::Medium, 13.0 * k, ink, w);
     let name_base = status_base - 21.0 * k;
     fonts.draw_clipped(
         canvas,
