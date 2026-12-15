@@ -6,7 +6,7 @@
 //!   [`with_button`].
 //! - `defaults.rs`: each [`Client`]'s rows when the blob is empty ([`resolve`]).
 //! - `engine.rs`: the pure state machine that holds back, forwards and fires ([`Engine`]).
-//! - `press.rs`: the wire events of a fired key-like shortcut ([`key_events`], [`pad_events`]).
+//! - `press.rs`: the wire events of a fired key-like shortcut ([`key_events`], [`OwedEdges`]).
 //! - `rows.rs`: what the Shortcuts screen and the in-stream hints draw ([`Shortcuts::rows`]).
 //!
 //! Swift and Kotlin twins replay `clients/shared/shortcut-vectors.json`, as `tests.rs`
@@ -26,7 +26,7 @@ pub use model::{
     button_bit, button_name, with_button, Action, ActionKind, Binding, Conflict, Device, Shortcuts,
     Trigger, BUTTONS, MODIFIERS,
 };
-pub use press::{key_events, pad_events};
+pub use press::{key_events, pad_events, OwedEdges};
 pub use rows::{groups, Gesture, Group, Item, Kind, Press};
 
 /// A client family with its own bindings.

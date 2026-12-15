@@ -897,7 +897,7 @@ class GamepadRouter(
 
         /**
          * A synthetic tap's wire events as (bit, down, after ms) — pf-client-core's
-         * `tap_events`: each press [Shortcuts.TAP_PRESS_MS] after the one before, then every
+         * `pad_events`: each press [Shortcuts.TAP_PRESS_MS] after the one before, then every
          * release together, last pressed first. Apart, because core folds per-transition sends
          * into one state, and because a chord's first button has to be held before its second
          * counts. A [android.os.Handler] runs equal delays in the order they were posted.
