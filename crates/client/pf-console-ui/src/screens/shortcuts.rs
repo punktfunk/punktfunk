@@ -1063,8 +1063,11 @@ impl ScreenView for ShortcutRowScreen {
             Some(q) => blurb(canvas, ui, fonts, &q, rect, k).top,
             None => rect.top,
         };
-        let seat_keys = self.keys.seat(self.tray == Some(Tray::Keys), dt);
-        let seat_buttons = self.buttons.seat(self.tray == Some(Tray::Buttons), dt);
+        let reduce = ui.reduce_motion;
+        let seat_keys = self.keys.seat(self.tray == Some(Tray::Keys), reduce, dt);
+        let seat_buttons = self
+            .buttons
+            .seat(self.tray == Some(Tray::Buttons), reduce, dt);
         let tray_h = (self.keys.height() + 12.0) * k * seat_keys
             + (self.buttons.height() + 12.0) * k * seat_buttons;
         // The fields change with the trigger and with the replace question: each is its id.
