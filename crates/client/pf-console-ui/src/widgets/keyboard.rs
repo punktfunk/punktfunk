@@ -15,8 +15,6 @@ use skia_safe::{Canvas, Color4f, Paint, PathBuilder, RRect, Rect};
 const KEY_H: f64 = 42.0;
 const KEY_GAP: f64 = 7.0;
 const TRAY_PAD: f64 = 14.0;
-/// The tray's corner, dp: a dp under what its keys nest to at its padding, as it is drawn.
-const TRAY_CORNER: f32 = 22.0;
 /// The tray's width before the screen narrows it, dp, and its least air from each side.
 const TRAY_W: f64 = 560.0;
 const PAD_W: f64 = 344.0;
@@ -559,10 +557,10 @@ fn draw_key(
     }
 }
 
-/// A tray's plate at `rect`, px: the keyboard's and the key tray's.
+/// A tray's plate at `rect`, px, with a card's corner: the keyboard's and the key tray's.
 fn plate(canvas: &Canvas, ui: &Frame, rect: Rect, k: f64) {
     let (fill, edge) = (Some(TRAY_FILL), PanelStroke::FLOAT);
-    crate::theme::panel(canvas, ui, rect, TRAY_CORNER, fill, edge, k as f32);
+    crate::theme::panel(canvas, ui, rect, corner::CARD as f32, fill, edge, k as f32);
 }
 
 /// A key's face in `r` with its `corner`, px: the keyboard's and the key tray's.
