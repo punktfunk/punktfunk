@@ -15,11 +15,12 @@ use crate::glyphs::{Hint, HintKey};
 use crate::model::{ConsoleCmd, HostRow, ProfilesAnswer};
 use crate::pointer::{Pointer, PointerKind};
 use crate::screens::{ConnectIntent, Ctx, Outbox, ProfileAsk, Screen, ScreenView, Seated};
-use crate::theme::{fill, Fonts, Frame, PanelStroke, W};
+use crate::theme::{fill, Fonts, Frame, Tone, Type, ACCENT, W};
 use crate::widgets::avatar::{draw_ask, draw_face, picture_known};
+use crate::widgets::{Look, Pill, Size, Trail};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use pf_client_core::profiles::{ListedProfile, ProfilePick, UnlockNeed};
-use skia_safe::{Canvas, Color4f, RRect, Rect};
+use skia_safe::{Canvas, RRect, Rect};
 use std::collections::{BTreeMap, BTreeSet};
 
 const GRID: &str = "profile-grid";
@@ -29,9 +30,19 @@ const CELL_W: f64 = 196.0;
 const CELL_GAP: f64 = 24.0;
 /// The hosts line: a tab's height and label, and the air under it.
 const HOST_H: f64 = 38.0;
-const HOST_TEXT: f64 = 16.0;
+const HOST_TEXT: Type = Type {
+    size: 16.0,
+    weight: W::Bold,
+};
 const HOST_PAD: f64 = 10.0;
 const HOST_AIR: f64 = 20.0;
+/// The line over the circles: a sentence, a size over [`Type::BODY`].
+const LINE: Type = Type {
+    size: 15.0,
+    weight: W::Regular,
+};
+/// The ring round the current pick: the foreground at this strength.
+const CHOSEN_RING: f32 = 0.9;
 /// The Remember switch's pill.
 const REMEMBER_H: f64 = 44.0;
 fn card_id(i: usize) -> Id {
@@ -521,10 +532,10 @@ impl ProfilesScreen {
         width: f64,
         k: f64,
     ) -> El<'a> {
-        let size = HOST_TEXT * k;
+        let (text, size) = (fonts.at(HOST_TEXT, k), HOST_TEXT.size * k);
         let gap = 10.0 * k;
         let widths: Vec<f64> = (hosts.iter())
-            .map(|h| f64::from(fonts.measure(&h.name, W::Bold, size)) + 2.0 * HOST_PAD * k)
+            .map(|h| f64::from(text.measure(&h.name)) + 2.0 * HOST_PAD * k)
             .collect();
         let run = widths.iter().sum::<f64>() + gap * widths.len().saturating_sub(1) as f64;
         let margin = ui.edge(k);
@@ -534,7 +545,7 @@ impl ProfilesScreen {
         let mut row = El::column();
         for (i, (&host, w)) in hosts.iter().zip(widths).enumerate() {
             let shown = host.key == self.ask.key;
-            let ink = ui.fg(if shown { 1.0 } else { 0.7 });
+            let ink = ui.ink(if shown { Tone::FULL } else { Tone::SECOND });
             let name = host.name.as_str();
             row = row.child(
                 El::paint(move |canvas, r| {
@@ -694,20 +705,11 @@ impl ScreenView for ProfilesScreen {
         }
         // The line sits centred over the circles it speaks for.
         if let Some(line) = self.line() {
-            let (size, max_w) = (15.0 * k, width - 2.0 * ui.edge(k));
-            let tw = f64::from(fonts.measure(&line, W::Regular, size)).min(max_w);
+            let (text, max_w) = (fonts.at(LINE, k), width - 2.0 * ui.edge(k));
+            let tw = f64::from(text.measure(&line)).min(max_w);
             let x = f64::from(rect.center_x()) - tw / 2.0;
             let baseline = f64::from(rect.top) + top + 20.0 * k;
-            fonts.draw_clipped(
-                canvas,
-                &line,
-                x,
-                baseline,
-                W::Regular,
-                size,
-                ui.fg(0.7),
-                max_w,
-            );
+            text.draw_clipped(canvas, &line, x, baseline, ui.ink(Tone::SECOND), max_w);
             top += 32.0 * k;
         }
         if self.waiting() {
@@ -766,7 +768,8 @@ impl ScreenView for ProfilesScreen {
                                     }
                                     if chosen {
                                         let ring = (3.0 * k) as f32;
-                                        let mut paint = crate::theme::stroke(ui.fg(0.9), ring);
+                                        let ink = ui.fg(CHOSEN_RING);
+                                        let mut paint = crate::theme::stroke(ink, ring);
                                         paint.set_anti_alias(true);
                                         canvas.draw_circle((cx, cy), r as f32 + ring * 2.0, &paint);
                                     }
@@ -813,9 +816,8 @@ impl ScreenView for ProfilesScreen {
             );
         }
         if switch {
-            let on = self.remember;
-            let label = pf_l10n::client::profile_remember_device();
-            let w = f64::from(fonts.measure(label, W::SemiBold, 15.0 * k)) + 92.0 * k;
+            let pill = remember_pill(self.remember);
+            let w = pill.measure(fonts, k);
             let r = Rect::from_xywh(
                 ((width - w) / 2.0) as f32,
                 (top + used + 8.0 * k) as f32,
@@ -823,7 +825,7 @@ impl ScreenView for ProfilesScreen {
                 (REMEMBER_H * k) as f32,
             );
             root = root.child(
-                El::paint(move |canvas, r| draw_remember(canvas, ui, fonts, on, r, k))
+                El::paint(move |canvas, r| pill.paint(canvas, ui, fonts, r, k))
                     .id(remember_id())
                     .focusable((REMEMBER_H * k / 2.0) as f32)
                     .place(r),
@@ -864,23 +866,21 @@ impl ScreenView for ProfilesScreen {
 fn draw_caption(canvas: &Canvas, ui: &Frame, fonts: &Fonts, p: &ListedProfile, cell: Rect, k: f64) {
     draw_label(canvas, ui, fonts, &p.display_name, cell, k);
     if let Some(note) = p.note() {
-        let w = f64::from(cell.width());
-        let size = 14.0 * k;
-        let tw = f64::from(fonts.measure(&note, W::Regular, size)).min(w);
+        let (w, body) = (f64::from(cell.width()), fonts.at(Type::BODY, k));
+        let tw = f64::from(body.measure(&note)).min(w);
         let x = f64::from(cell.center_x()) - tw / 2.0;
         let base = f64::from(cell.top) + 42.0 * k;
-        fonts.draw_clipped(canvas, &note, x, base, W::Regular, size, ui.fg(0.7), w);
+        body.draw_clipped(canvas, &note, x, base, ui.ink(Tone::SECOND), w);
     }
 }
 
 /// A circle's name, bold and centred at the top of `cell`.
 fn draw_label(canvas: &Canvas, ui: &Frame, fonts: &Fonts, text: &str, cell: Rect, k: f64) {
-    let w = f64::from(cell.width());
-    let size = 17.0 * k;
-    let tw = f64::from(fonts.measure(text, W::Bold, size)).min(w);
+    let (w, tile) = (f64::from(cell.width()), fonts.at(Type::TILE, k));
+    let tw = f64::from(tile.measure(text)).min(w);
     let x = f64::from(cell.center_x()) - tw / 2.0;
     let base = f64::from(cell.top) + 20.0 * k;
-    fonts.draw_clipped(canvas, text, x, base, W::Bold, size, ui.fg(1.0), w);
+    tile.draw_clipped(canvas, text, x, base, ui.ink(Tone::FULL), w);
 }
 
 /// The badge of a locked profile: a padlock on an accent disc at the lower right of the circle
@@ -888,7 +888,7 @@ fn draw_label(canvas: &Canvas, ui: &Frame, fonts: &Fonts, text: &str, cell: Rect
 fn draw_lock(canvas: &Canvas, ui: &Frame, cx: f32, cy: f32, r: f32) {
     let rb = r * 0.27;
     let (bx, by) = (cx + r * 0.68, cy + r * 0.68);
-    let mut disc = fill(ui.accent(1.0));
+    let mut disc = fill(ui.accent(ACCENT));
     disc.set_anti_alias(true);
     canvas.draw_circle((bx, by), rb, &disc);
     let ink = ui.on_accent();
@@ -912,46 +912,11 @@ fn draw_lock(canvas: &Canvas, ui: &Frame, cx: f32, cy: f32, r: f32) {
     canvas.draw_path(&shackle.detach(), &line);
 }
 
-/// The Remember pill: its label, then a switch.
-fn draw_remember(canvas: &Canvas, ui: &Frame, fonts: &Fonts, on: bool, r: Rect, k: f64) {
-    let corner = (f64::from(r.height()) / 2.0 / k) as f32;
-    crate::theme::panel(
-        canvas,
-        ui,
-        r,
-        corner,
-        None,
-        PanelStroke::Plain(0.08),
-        k as f32,
-    );
-    let size = 15.0 * k;
-    let (x, cy) = (f64::from(r.left) + 20.0 * k, f64::from(r.center_y()));
-    fonts.draw(
-        canvas,
-        pf_l10n::client::profile_remember_device(),
-        x,
-        cy + size * 0.36,
-        W::SemiBold,
-        size,
-        ui.fg(0.92),
-    );
-    let (tw, th) = (36.0 * k, 20.0 * k);
-    let track = Rect::from_xywh(
-        (f64::from(r.right) - 18.0 * k - tw) as f32,
-        (cy - th / 2.0) as f32,
-        tw as f32,
-        th as f32,
-    );
-    let ink = if on { ui.accent(1.0) } else { ui.fg(0.25) };
-    let half = (th / 2.0) as f32;
-    canvas.draw_rrect(RRect::new_rect_xy(track, half, half), &fill(ink));
-    let kx = f64::from(track.left) + th / 2.0 + if on { tw - th } else { 0.0 };
-    let knob = Color4f::new(1.0, 1.0, 1.0, 1.0);
-    canvas.draw_circle(
-        (kx as f32, cy as f32),
-        (th / 2.0 - 3.0 * k) as f32,
-        &fill(knob),
-    );
+/// The Remember pill: its label, then its switch.
+fn remember_pill(on: bool) -> Pill<'static> {
+    let label = pf_l10n::client::profile_remember_device();
+    let knob = f64::from(u8::from(on));
+    Pill::new(Size::Own(REMEMBER_H), Look::Quiet, label).trail(Trail::Switch(knob))
 }
 
 #[cfg(test)]
