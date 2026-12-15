@@ -11,6 +11,7 @@ pub(crate) mod cover;
 mod flick;
 mod keyboard;
 mod list;
+pub mod notice;
 pub(crate) mod pad;
 mod pill;
 pub mod sheet;
