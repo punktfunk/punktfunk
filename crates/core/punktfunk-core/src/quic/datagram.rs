@@ -509,13 +509,13 @@ impl RichInput {
 /// Encode and decode both clamp here.
 pub const TRIGGER_EFFECT_MAX: usize = 11;
 
-const HIDOUT_LED: u8 = 0x01;
-const HIDOUT_PLAYER_LEDS: u8 = 0x02;
-const HIDOUT_TRIGGER: u8 = 0x03;
-const HIDOUT_TRACKPAD_HAPTIC: u8 = 0x04;
-const HIDOUT_HID_RAW: u8 = 0x05;
-const HIDOUT_AUDIO_CTL: u8 = 0x06;
-const HIDOUT_MIC_LED: u8 = 0x07;
+pub(super) const HIDOUT_LED: u8 = 0x01;
+pub(super) const HIDOUT_PLAYER_LEDS: u8 = 0x02;
+pub(super) const HIDOUT_TRIGGER: u8 = 0x03;
+pub(super) const HIDOUT_TRACKPAD_HAPTIC: u8 = 0x04;
+pub(super) const HIDOUT_HID_RAW: u8 = 0x05;
+pub(super) const HIDOUT_AUDIO_CTL: u8 = 0x06;
+pub(super) const HIDOUT_MIC_LED: u8 = 0x07;
 
 /// [`HidOutput::HidRaw`] `kind`: interrupt-OUT / GATT write (`write` / `SDL_hid_write`).
 pub const HID_RAW_OUTPUT: u8 = 0;

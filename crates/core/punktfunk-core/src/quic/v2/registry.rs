@@ -348,6 +348,8 @@ pub const FEATURE_TOUCHPAD_TAPS: u32 = 46;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input::InputKind;
+    use crate::quic::StartStage;
 
     const STREAMS: &[(&str, u64)] = &[
         ("STREAM_CONTROL", STREAM_CONTROL),
@@ -486,6 +488,113 @@ mod tests {
         ("STOP_UNKNOWN_STREAM", STOP_UNKNOWN_STREAM),
     ];
 
+    // Sub-kinds: a byte inside a payload that says what the rest of it is.
+
+    const RICH_KINDS: &[(&str, u8)] = {
+        use crate::quic::datagram::*;
+        &[
+            ("RICH_TOUCHPAD", RICH_TOUCHPAD),
+            ("RICH_MOTION", RICH_MOTION),
+            ("RICH_TOUCHPAD_EX", RICH_TOUCHPAD_EX),
+            ("RICH_HID_REPORT", RICH_HID_REPORT),
+            ("RICH_PEN", RICH_PEN),
+            ("RICH_TOUCHPAD_FRAME", RICH_TOUCHPAD_FRAME),
+        ]
+    };
+
+    const HIDOUT_KINDS: &[(&str, u8)] = {
+        use crate::quic::datagram::*;
+        &[
+            ("HIDOUT_LED", HIDOUT_LED),
+            ("HIDOUT_PLAYER_LEDS", HIDOUT_PLAYER_LEDS),
+            ("HIDOUT_TRIGGER", HIDOUT_TRIGGER),
+            ("HIDOUT_TRACKPAD_HAPTIC", HIDOUT_TRACKPAD_HAPTIC),
+            ("HIDOUT_HID_RAW", HIDOUT_HID_RAW),
+            ("HIDOUT_AUDIO_CTL", HIDOUT_AUDIO_CTL),
+            ("HIDOUT_MIC_LED", HIDOUT_MIC_LED),
+        ]
+    };
+
+    const HID_RAW_KINDS: &[(&str, u8)] = &[
+        ("HID_RAW_OUTPUT", crate::quic::HID_RAW_OUTPUT),
+        ("HID_RAW_FEATURE", crate::quic::HID_RAW_FEATURE),
+    ];
+
+    const PAD_AUDIO_KINDS: &[(&str, u8)] = &[
+        (
+            "PAD_AUDIO_KIND_HAPTICS",
+            crate::quic::PAD_AUDIO_KIND_HAPTICS,
+        ),
+        (
+            "PAD_AUDIO_KIND_SPEAKER",
+            crate::quic::PAD_AUDIO_KIND_SPEAKER,
+        ),
+    ];
+
+    /// `InputEvent::kind`, the byte after `INPUT_MAGIC`.
+    const INPUT_KINDS: &[(&str, InputKind)] = {
+        use InputKind::*;
+        &[
+            ("KeyDown", KeyDown),
+            ("KeyUp", KeyUp),
+            ("MouseMove", MouseMove),
+            ("MouseMoveAbs", MouseMoveAbs),
+            ("MouseButtonDown", MouseButtonDown),
+            ("MouseButtonUp", MouseButtonUp),
+            ("MouseScroll", MouseScroll),
+            ("GamepadButton", GamepadButton),
+            ("GamepadAxis", GamepadAxis),
+            ("TouchDown", TouchDown),
+            ("TouchMove", TouchMove),
+            ("TouchUp", TouchUp),
+            ("GamepadState", GamepadState),
+            ("GamepadRemove", GamepadRemove),
+            ("GamepadArrival", GamepadArrival),
+            ("TextInput", TextInput),
+            ("Scroll", Scroll),
+        ]
+    };
+
+    /// `StartStatus::stage`, inside `MSG_START_STATUS`.
+    const START_STAGES: &[(&str, StartStage)] = {
+        use StartStage::*;
+        &[
+            ("Starting", Starting),
+            ("ClosingSteam", ClosingSteam),
+            ("StartingSteam", StartingSteam),
+            ("UpdatingSteam", UpdatingSteam),
+            ("InstallingSteamUpdate", InstallingSteamUpdate),
+        ]
+    };
+
+    // Flags: each one bit of its word.
+
+    const CURSOR_FLAGS: &[(&str, u32)] = &[
+        ("CURSOR_VISIBLE", crate::quic::CURSOR_VISIBLE as u32),
+        (
+            "CURSOR_RELATIVE_HINT",
+            crate::quic::CURSOR_RELATIVE_HINT as u32,
+        ),
+    ];
+
+    /// The media header's `flags`, and the one bit core adds to a frame it hands out.
+    const MEDIA_FLAGS: &[(&str, u32)] = {
+        use crate::packet::*;
+        &[
+            ("FLAG_PIC", FLAG_PIC as u32),
+            ("FLAG_SOF", FLAG_SOF as u32),
+            ("FLAG_PROBE", FLAG_PROBE as u32),
+            ("USER_FLAG_RECOVERY_POINT", USER_FLAG_RECOVERY_POINT),
+            ("USER_FLAG_RECOVERY_ANCHOR", USER_FLAG_RECOVERY_ANCHOR),
+            ("USER_FLAG_CHUNK_ALIGNED", USER_FLAG_CHUNK_ALIGNED),
+            ("USER_FLAG_SLICE_STREAM", USER_FLAG_SLICE_STREAM),
+            ("USER_FLAG_REPEAT", USER_FLAG_REPEAT),
+            ("USER_FLAG_RECOVERY_CLOSE", USER_FLAG_RECOVERY_CLOSE),
+            ("V2_LAST_BLOCK", V2_LAST_BLOCK as u32),
+            ("FRAME_NEW_FORMAT", FRAME_NEW_FORMAT),
+        ]
+    };
+
     fn assert_unique<T: PartialEq + std::fmt::Debug + Copy>(
         what: &str,
         xs: impl Iterator<Item = (&'static str, T)>,
@@ -506,6 +615,23 @@ mod tests {
         assert_unique("payload tag", TAGS.iter().map(|&(n, t, _, _)| (n, t)));
         assert_unique("close code", CODES.iter().copied());
         assert_unique("feature bit", FEATURES.iter().copied());
+        assert_unique("rich-input kind", RICH_KINDS.iter().copied());
+        assert_unique("HID-output kind", HIDOUT_KINDS.iter().copied());
+        assert_unique("HID raw kind", HID_RAW_KINDS.iter().copied());
+        assert_unique("pad-audio kind", PAD_AUDIO_KINDS.iter().copied());
+        assert_unique(
+            "input event kind",
+            INPUT_KINDS.iter().map(|&(n, k)| (n, k as u8)),
+        );
+        assert_unique(
+            "start stage",
+            START_STAGES.iter().map(|&(n, s)| (n, s as u8)),
+        );
+        assert_unique("cursor flag", CURSOR_FLAGS.iter().copied());
+        assert_unique("media flag", MEDIA_FLAGS.iter().copied());
+        for &(name, bit) in CURSOR_FLAGS.iter().chain(MEDIA_FLAGS) {
+            assert!(bit.is_power_of_two(), "{name} is not one bit");
+        }
         // A bit of its own never lands inside one of the four capability bytes.
         assert!(FEATURES
             .iter()
@@ -513,13 +639,38 @@ mod tests {
             .all(|&(_, bit)| (32..128).contains(&bit)));
     }
 
+    /// `from_u8` is a second list of each enum's bytes: every byte it takes is a tabled kind,
+    /// read back as itself.
+    #[test]
+    fn every_kind_reads_back_from_its_byte() {
+        for &(name, k) in INPUT_KINDS {
+            assert_eq!(InputKind::from_u8(k as u8), Some(k), "{name}");
+        }
+        let read = (0..=u8::MAX).filter_map(InputKind::from_u8).count();
+        assert_eq!(read, INPUT_KINDS.len(), "input event kinds");
+        for &(name, s) in START_STAGES {
+            assert_eq!(StartStage::from_u8(s as u8), s, "{name}");
+        }
+        for b in 0..=u8::MAX {
+            let s = StartStage::from_u8(b);
+            assert!(START_STAGES.iter().any(|&(_, t)| t == s), "{s:?}");
+        }
+    }
+
+    /// The name a line declares as a `const`, `pub(super) const` or `pub const` at the top of
+    /// its file.
+    fn const_name(line: &str) -> Option<&str> {
+        ["pub const ", "pub(super) const ", "const "]
+            .iter()
+            .find_map(|p| line.strip_prefix(p))?
+            .split(':')
+            .next()
+    }
+
     #[test]
     fn every_number_is_tabled() {
         for line in include_str!("registry.rs").lines() {
-            let Some(name) = line
-                .strip_prefix("pub const ")
-                .and_then(|r| r.split(':').next())
-            else {
+            let Some(name) = const_name(line) else {
                 continue;
             };
             let tabled = if name.starts_with("MSG_") {
@@ -536,6 +687,35 @@ mod tests {
                 true
             };
             assert!(tabled, "{name} is missing from its registry table");
+        }
+        let tag_files = [
+            include_str!("../datagram.rs"),
+            include_str!("../../input.rs"),
+        ];
+        for line in tag_files.iter().flat_map(|f| f.lines()) {
+            let Some(name) = const_name(line).filter(|n| n.ends_with("_MAGIC")) else {
+                continue;
+            };
+            assert!(
+                TAGS.iter().any(|&(n, ..)| n == name),
+                "{name} is missing from TAGS"
+            );
+        }
+        let sub_kinds: [(&str, &[(&str, u8)]); 4] = [
+            ("RICH_", RICH_KINDS),
+            ("HIDOUT_", HIDOUT_KINDS),
+            ("HID_RAW_", HID_RAW_KINDS),
+            ("PAD_AUDIO_KIND_", PAD_AUDIO_KINDS),
+        ];
+        for line in include_str!("../datagram.rs").lines() {
+            let Some(name) = const_name(line).filter(|n| !n.ends_with("_MAGIC")) else {
+                continue;
+            };
+            let Some(&(_, table)) = sub_kinds.iter().find(|(p, _)| name.starts_with(p)) else {
+                continue;
+            };
+            let tabled = table.iter().any(|&(n, _)| n == name);
+            assert!(tabled, "{name} is missing from its sub-kind table");
         }
     }
 
