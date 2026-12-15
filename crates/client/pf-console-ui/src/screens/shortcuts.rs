@@ -20,7 +20,7 @@ use crate::model::PadTestState;
 use crate::platform::Platform;
 use crate::pointer::Pointer;
 use crate::screens::{Ctx, Outbox, Screen, ScreenView};
-use crate::theme::{fill, stroke, Fonts, W};
+use crate::theme::{fill, Fonts, W};
 use crate::widgets::{blurb, ListMsg, MenuList, RowSpec};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 use pf_client_core::overlay_actions::{
@@ -32,7 +32,7 @@ use pf_client_core::shortcuts::{
 };
 use pf_client_core::trust::Settings;
 use pf_l10n::{client as c, common, console as con};
-use skia_safe::{Canvas, Color4f, RRect, Rect};
+use skia_safe::{Canvas, Color4f, Rect};
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 
@@ -877,9 +877,15 @@ impl ShortcutRowScreen {
         let w = (560.0 * kf).min(rect.width() * 0.92);
         let h = 170.0 * kf;
         let card = Rect::from_xywh(rect.center_x() - w / 2.0, rect.center_y() - h / 2.0, w, h);
-        let rr = RRect::new_rect_xy(card, 16.0 * kf, 16.0 * kf);
-        canvas.draw_rrect(rr, &fill(crate::theme::SHEET_FILL));
-        canvas.draw_rrect(rr, &stroke(ui.fg(0.18), kf));
+        crate::theme::panel(
+            canvas,
+            ui,
+            card,
+            22.0,
+            Some(crate::theme::SHEET_FILL),
+            crate::theme::PanelStroke::Edge,
+            kf,
+        );
         let prompt = c::shortcuts_record_prompt();
         let size = 21.0 * k;
         let pw = f64::from(fonts.measure(prompt, W::Bold, size));

@@ -163,13 +163,14 @@ impl Picker {
         let w = (520.0 * kf).min(rect.width() * 0.92);
         let h = ((self.rows.len() as f32 * 50.0 + 60.0) * kf).min(rect.height() * 0.9);
         let card = Rect::from_xywh(rect.center_x() - w / 2.0, rect.center_y() - h / 2.0, w, h);
-        canvas.draw_rrect(
-            RRect::new_rect_xy(card, 16.0 * kf, 16.0 * kf),
-            &fill(crate::theme::SHEET_FILL),
-        );
-        canvas.draw_rrect(
-            RRect::new_rect_xy(card, 16.0 * kf, 16.0 * kf),
-            &stroke(ui.fg(0.18), kf),
+        crate::theme::panel(
+            canvas,
+            ui,
+            card,
+            22.0,
+            Some(crate::theme::SHEET_FILL),
+            crate::theme::PanelStroke::Edge,
+            kf,
         );
         let inner = Rect::from_ltrb(
             card.left + 8.0 * kf,

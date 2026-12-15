@@ -1450,7 +1450,7 @@ impl Ring {
         // 28 px rise into seat; rows fan in on the list's own entrance.
         let y = height as f32 - h - 16.0 * scale + (1.0 - rise) * 28.0 * scale;
         let rect = Rect::from_xywh(x, y, w, h);
-        let corner = 16.0 * scale;
+        let corner = 22.0 * scale;
         canvas.draw_rrect(
             RRect::new_rect_xy(rect.with_offset((0.0, 4.0 * scale)), corner, corner),
             &soft_shadow(0.4 * rise, 12.0 * scale),
@@ -1459,9 +1459,10 @@ impl Ring {
             RRect::new_rect_xy(rect, corner, corner),
             &fill(Color4f::new(0.0, 0.0, 0.0, 0.78 * rise)),
         );
+        // The card edge, drawn white: the sheet sits over video, not the theme's field.
         canvas.draw_rrect(
             RRect::new_rect_xy(rect, corner, corner),
-            &stroke(Color4f::new(1.0, 1.0, 1.0, 0.18 * rise), scale),
+            &stroke(Color4f::new(1.0, 1.0, 1.0, 0.22 * rise), scale.max(1.0)),
         );
         let inner = Rect::from_ltrb(
             rect.left + 8.0 * scale,
