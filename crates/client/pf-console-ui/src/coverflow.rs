@@ -5,9 +5,9 @@
 pub const POSTER_W: f64 = 240.0;
 pub const POSTER_H: f64 = 360.0;
 pub const SHELF_COVER_MIN: f64 = 140.0;
-/// Air between two covers on the shelf, and a cover's corner, design units.
+/// Air between two covers on the shelf, and a cover's corner there, design units.
 pub const SHELF_SPACING: f64 = 34.0;
-pub const SHELF_CORNER: f64 = 16.0;
+pub const SHELF_CORNER: f64 = crate::theme::corner::COVER_LARGE;
 /// One step off focus a cover keeps `1 − RECEDE_SCALE` of its size and `1 − RECEDE_FADE`
 /// of its opacity, turned [`ROTATE_DEG`].
 pub const RECEDE_SCALE: f64 = 0.24;
