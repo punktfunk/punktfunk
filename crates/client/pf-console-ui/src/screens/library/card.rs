@@ -253,7 +253,7 @@ pub(super) fn desk_tile(canvas: &Canvas, ui: &Frame, fonts: &Fonts, h: &HostRow,
         r,
         14.0,
         None,
-        PanelStroke::Plain(0.10),
+        PanelStroke::Plain(0.08),
         k as f32,
     );
     let pad = 16.0 * k;
