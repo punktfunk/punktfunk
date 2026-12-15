@@ -83,10 +83,13 @@ shell/render.rs plain 1
 shell/render.rs text 1
 skia_overlay.rs color 3
 stream_chrome.rs color 8
-theme.rs accent 1
-theme.rs color 23
-theme.rs fg 2
-theme.rs plain 1
+theme/frame.rs color 8
+theme/ink.rs color 5
+theme/paint.rs color 7
+theme/surface.rs accent 1
+theme/surface.rs color 3
+theme/surface.rs fg 2
+theme/surface.rs plain 1
 widgets/keyboard.rs fg 1
 widgets/keyboard.rs plain 1
 widgets/list.rs accent 9
