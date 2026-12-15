@@ -908,7 +908,7 @@ fn draw_caption(canvas: &Canvas, ui: &Frame, fonts: &Fonts, p: &ListedProfile, c
 /// A circle's name, bold and centred at the top of `cell`.
 fn draw_label(canvas: &Canvas, ui: &Frame, fonts: &Fonts, text: &str, cell: Rect, k: f64) {
     let w = f64::from(cell.width());
-    let size = 19.0 * k;
+    let size = 17.0 * k;
     let tw = f64::from(fonts.measure(text, W::Bold, size)).min(w);
     let x = f64::from(cell.center_x()) - tw / 2.0;
     let base = f64::from(cell.top) + 20.0 * k;
