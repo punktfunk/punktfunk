@@ -253,3 +253,211 @@ impl Csc {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Constants, Csc};
+    use crate::slice_model::uv_scale;
+    use anyhow::{Context as _, Result};
+    use pf_client_core::video::{csc_rows, ColorDesc, SlotFormat};
+    use punktfunk_core::video_fit::Placement;
+    use windows::core::Interface;
+    use windows::Win32::d3d11::{
+        D3D11CreateDevice, ID3D11Device5, ID3D11DeviceContext4, ID3D11Texture2D,
+        D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_READ,
+        D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_SUBRESOURCE_DATA,
+        D3D11_TEXTURE2D_DESC, D3D11_USAGE, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING,
+    };
+    use windows::Win32::d3dcommon::{
+        D3D_DRIVER_TYPE_WARP, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
+    };
+    use windows::Win32::dxgi::{
+        IDXGIAdapter, DXGI_FORMAT, DXGI_FORMAT_NV12, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC,
+    };
+
+    const WIDTH: u32 = 64;
+    /// The coded surface: 24 picture rows and 8 under the crop, as 1080 in 1088.
+    const CODED: u32 = 32;
+    const SHOWN: u32 = 24;
+
+    /// A picture under a crop draws what the same picture in a slice of its own size draws,
+    /// at its size and scaled up, on WARP: no tap reaches the rows under the crop, and the
+    /// crop takes no row of the picture. Those rows hold zeros, as AMD's encoder writes them.
+    /// `Csc::new` compiles every entry point first, which nothing else does before run time.
+    #[test]
+    fn a_cropped_slice_draws_as_one_its_own_size() {
+        let (device, context) = warp().expect("a WARP device");
+        let csc = Csc::new(&device).expect("the CSC shaders compile");
+        for out in [SHOWN, SHOWN * 3 / 2, SHOWN * 3] {
+            let own = draw(&device, &context, &csc, SHOWN, out).expect("drew");
+            let cropped = draw(&device, &context, &csc, CODED, out).expect("drew");
+            let worst = (own.iter().zip(&cropped))
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap_or(0);
+            assert!(worst <= 1, "{out} rows: {worst} codes apart");
+        }
+    }
+
+    fn warp() -> Result<(ID3D11Device5, ID3D11DeviceContext4)> {
+        let (mut device, mut context) = (None, None);
+        // SAFETY: the out-params are local `Option`s the callee only writes, checked below.
+        unsafe {
+            D3D11CreateDevice(
+                None::<&IDXGIAdapter>,
+                D3D_DRIVER_TYPE_WARP,
+                std::ptr::null_mut(),
+                0,
+                Some(&[D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0]),
+                D3D11_SDK_VERSION as u32,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )
+        }
+        .ok()
+        .context("D3D11CreateDevice")?;
+        let device: ID3D11Device5 = device.context("no device")?.cast()?;
+        let context: ID3D11DeviceContext4 = context.context("no context")?.cast()?;
+        Ok((device, context))
+    }
+
+    fn texture(
+        device: &ID3D11Device5,
+        size: (u32, u32),
+        format: DXGI_FORMAT,
+        (usage, bind, cpu): (D3D11_USAGE, u32, u32),
+        bytes: Option<&[u8]>,
+    ) -> Result<ID3D11Texture2D> {
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: size.0,
+            Height: size.1,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: format,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: usage,
+            BindFlags: bind,
+            CPUAccessFlags: cpu,
+            MiscFlags: 0,
+        };
+        let data = bytes.map(|b| D3D11_SUBRESOURCE_DATA {
+            pSysMem: b.as_ptr().cast(),
+            SysMemPitch: size.0,
+            SysMemSlicePitch: 0,
+        });
+        let mut texture = None;
+        // SAFETY: `desc` and `data` are locals; `data` points into `bytes`, an NV12 picture of
+        // `size`, which outlives the call; the out-param is a local `Option`.
+        unsafe {
+            device.CreateTexture2D(
+                &desc,
+                data.as_ref().map(std::ptr::from_ref),
+                Some(&mut texture),
+            )
+        }
+        .ok()
+        .context("CreateTexture2D")?;
+        texture.context("no texture")
+    }
+
+    /// Luma ramps and chroma that steps every row and flips every three texels, `SHOWN` rows of
+    /// it at the top of a `rows`-tall NV12 picture whose other rows hold zeros.
+    fn nv12(rows: u32) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for y in 0..rows {
+            let shown = y < SHOWN;
+            bytes.extend((0..WIDTH).map(|x| {
+                if shown {
+                    16 + (x * 7 + y * 13) % 220
+                } else {
+                    0
+                }
+            }));
+        }
+        for y in 0..rows / 2 {
+            for x in 0..WIDTH / 2 {
+                let cbcr = [if x % 6 < 3 { 64 } else { 192 }, 128 + (y * 16) % 64];
+                bytes.extend(if y < SHOWN / 2 { cbcr } else { [0, 0] });
+            }
+        }
+        bytes.into_iter().map(|c| c as u8).collect()
+    }
+
+    /// The `SHOWN` rows of a `rows`-tall NV12 slice through `draw_nv12`, `out` rows tall, as
+    /// RGBA bytes.
+    fn draw(
+        device: &ID3D11Device5,
+        context: &ID3D11DeviceContext4,
+        csc: &Csc,
+        rows: u32,
+        out: u32,
+    ) -> Result<Vec<u8>> {
+        let bind = D3D11_BIND_SHADER_RESOURCE as u32;
+        let picture = nv12(rows);
+        let usage = (D3D11_USAGE_DEFAULT, bind, 0);
+        let slice = texture(
+            device,
+            (WIDTH, rows),
+            DXGI_FORMAT_NV12,
+            usage,
+            Some(&picture),
+        )?;
+        let planes = crate::d3d::frames::slice_views(device, &slice, 0, SlotFormat::Nv12)?;
+        let size = (WIDTH, out);
+        let rgba = DXGI_FORMAT_R8G8B8A8_UNORM;
+        let usage = (D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET as u32, 0);
+        let target = texture(device, size, rgba, usage, None)?;
+        let read = (D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ as u32);
+        let staging = texture(device, size, rgba, read, None)?;
+        let mut view = None;
+        // SAFETY: a COM call on the live device over the live target; a local out-param.
+        unsafe { device.CreateRenderTargetView(&target, None, Some(&mut view)) }
+            .ok()
+            .context("CreateRenderTargetView")?;
+        let color = ColorDesc {
+            primaries: 1,
+            transfer: 1,
+            matrix: 1,
+            full_range: false,
+        };
+        let scale = uv_scale((WIDTH, SHOWN), (WIDTH, rows));
+        let constants = Constants::new(csc_rows(color, 8, false), None, scale);
+        let place = Placement {
+            dst_x: 0,
+            dst_y: 0,
+            dst_w: WIDTH,
+            dst_h: out,
+            src_x: 0.0,
+            src_y: 0.0,
+            src_w: f64::from(WIDTH),
+            src_h: f64::from(SHOWN),
+            scale_x: 1.0,
+            scale_y: f64::from(out) / f64::from(SHOWN),
+        };
+        // SAFETY: COM calls on the live immediate context over this call's live objects.
+        unsafe { context.OMSetRenderTargets(Some(&[view]), None) };
+        csc.draw_nv12(context, &planes, (WIDTH, SHOWN), &place, &constants);
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        // SAFETY: COM calls on the live context; `Map` fills the local and the mapping stays
+        // valid until `Unmap`, after the rows are copied out.
+        unsafe {
+            context.OMSetRenderTargets(None, None);
+            context.CopyResource(&staging, &target);
+            context
+                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                .ok()
+                .context("Map")?;
+            let pitch = mapped.RowPitch as usize;
+            let base = mapped.pData.cast::<u8>();
+            let row =
+                |y: usize| std::slice::from_raw_parts(base.add(y * pitch), WIDTH as usize * 4);
+            let bytes = (0..out as usize).flat_map(row).copied().collect();
+            context.Unmap(&staging, 0);
+            Ok(bytes)
+        }
+    }
+}

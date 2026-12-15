@@ -127,7 +127,8 @@ float4 ps_planar(VsOut i) : SV_Target {
 }
 
 // Two planes of a pool slice (NV12 or P010): luma, then interleaved CbCr. `params.zw` crops
-// uv to the display rect of the coded slice; chroma siting as `ps_planar`.
+// uv to the display rect of the coded slice, and each plane's uv stops at its last visible
+// texel centre: AMD fills the padding rows with zeros, a green line. Siting as `ps_planar`.
 float4 ps_nv12(VsOut i) : SV_Target {
     float2 uv = i.uv * params.zw;
     uint yw, yh, cw, ch, n;
@@ -137,6 +138,10 @@ float4 ps_nv12(VsOut i) : SV_Target {
     if (cw < yw) {
         cuv.x += 0.25 / float(cw);
     }
+    float2 ysize = float2(yw, yh);
+    float2 csize = float2(cw, ch);
+    uv = min(uv, (ysize * params.zw - 0.5) / ysize);
+    cuv = min(cuv, (csize * params.zw - 0.5) / csize);
     float y = u_slice_y.Sample(u_linear, float3(uv, 0.0));
     float2 cbcr = u_slice_cbcr.Sample(u_linear, float3(cuv, 0.0));
     return finish(apply_rows(float3(y, cbcr)));

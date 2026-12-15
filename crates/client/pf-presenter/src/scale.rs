@@ -155,9 +155,10 @@ impl ScalePass {
         )?;
         let frag = pf_client_core::video_csc_spv::SCALE_FRAG;
         let layout = self.pass.pipeline_layout;
-        self.mid_pipeline = build_fullscreen_pipeline(device, self.mid_pass, layout, frag, false)?;
+        self.mid_pipeline =
+            build_fullscreen_pipeline(device, self.mid_pass, layout, frag, false, None)?;
         self.pass.pipeline =
-            build_fullscreen_pipeline(device, self.pass.render_pass, layout, frag, false)?;
+            build_fullscreen_pipeline(device, self.pass.render_pass, layout, frag, false, None)?;
         Ok(())
     }
 
