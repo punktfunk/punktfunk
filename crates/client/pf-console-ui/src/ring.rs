@@ -14,7 +14,7 @@ use crate::glyphs::keycap_text;
 use crate::input::Key;
 use crate::model::ConsoleCmd;
 use crate::pointer::{Pointer, PointerKind};
-use crate::theme::{fill, glow_ring, rim_light, ring_scrim, soft_shadow, stroke, Fonts, W};
+use crate::theme::{fade, fill, glow_ring, rim_light, ring_scrim, soft_shadow, stroke, Fonts, W};
 use crate::widgets::sheet::{self, Sheet};
 use crate::widgets::{ListMsg, Look, MenuList, Pill, RowSpec, Size};
 use pf_client_core::host_actions::ActionInfo;
@@ -1194,7 +1194,7 @@ impl Ring {
         let reduce = ui.reduce_motion;
         self.reduced = reduce;
         if self.closing {
-            self.shown = approach(f64::from(self.shown), 0.0, dt, 0.06) as f32;
+            self.shown = approach(f64::from(self.shown), 0.0, dt, fade::STATE) as f32;
             self.spring = Spring::rest(f64::from(self.shown));
             if self.shown < 0.02 {
                 self.shown = 0.0;
@@ -1221,7 +1221,7 @@ impl Ring {
             self.hot[k] = if reduce {
                 target
             } else {
-                approach(f64::from(self.hot[k]), f64::from(target), dt, 0.06) as f32
+                approach(f64::from(self.hot[k]), f64::from(target), dt, fade::STATE) as f32
             };
             if (self.hot[k] - target).abs() < 0.001 {
                 self.hot[k] = target;
@@ -1232,7 +1232,7 @@ impl Ring {
         } else if reduce {
             1.0
         } else {
-            let r = approach(self.sheet_rise, 1.0, dt, 0.08);
+            let r = approach(self.sheet_rise, 1.0, dt, fade::APPEAR);
             if r > 0.995 {
                 1.0
             } else {

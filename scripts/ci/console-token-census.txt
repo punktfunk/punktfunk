@@ -12,11 +12,10 @@ glyphs.rs accent 1
 glyphs.rs color 7
 glyphs.rs fg 22
 glyphs.rs text 2
-ring.rs color 6
-ring.rs fade 3
+ring.rs color 3
 shell.rs color 1
-skia_overlay.rs color 3
-stream_chrome.rs color 8
+skia_overlay.rs color 1
+stream_chrome.rs color 6
 theme/frame.rs color 7
 theme/ink.rs color 5
 theme/paint.rs color 7
