@@ -43,7 +43,7 @@ restart to hand the setting back to the console. **Restart Punktfunk** applies t
 | Moonlight adaptive bitrate | `PUNKTFUNK_GAMESTREAM_ADAPT` | `on` · `off` | `on` | after a restart |
 | ChaCha20 cipher | `PUNKTFUNK_CHACHA20` | `on` · `off` | `on` | next session |
 | Browser origins | `PUNKTFUNK_WEBTRANSPORT_ORIGINS` | comma list | — | after a restart |
-| Encoder | `PUNKTFUNK_ENCODER` | `auto` · `nvenc` · `vaapi` · `vulkan` · `pyrowave` · `software` | `auto` | next session |
+| Encoder (Linux, Windows) | `PUNKTFUNK_ENCODER` | `auto` · `nvenc` · `vaapi` · `vulkan` · `pyrowave` · `software` | `auto` | next session |
 | 10-bit and HDR | `PUNKTFUNK_10BIT` | `on` · `off` | `on` | next session |
 | Allow 10-bit SDR | `PUNKTFUNK_10BIT_SDR_WIDEN` | `on` · `off` | `off` | next session |
 | Full color 4:4:4 | `PUNKTFUNK_444` | `on` · `off` | `on` | next session |
@@ -84,11 +84,11 @@ restart to hand the setting back to the console. **Restart Punktfunk** applies t
 | Disconnect timeout | `PUNKTFUNK_IDLE_TIMEOUT_MS` | 1000–120000 ms | `8000` | after a restart |
 | Seat limit (Linux, Windows) | `PUNKTFUNK_SEAT_LIMIT` | 1–8 seats | `6` | after a restart |
 | Seats kept warm (Linux, Windows) | `PUNKTFUNK_STEAM_PREWARM` | 0–8 seats | `1` | after a restart |
-| Stop idle seats (Linux, Windows) | `PUNKTFUNK_SEAT_IDLE_STOP_MIN` | 0–1440 min | `240` | after a restart |
-| Seat game exit (Linux, Windows) | `PUNKTFUNK_SEAT_END_ON_GAME_EXIT` | `on` · `off` | `on` | next session |
-| Seat mode cap (Linux, Windows) | `PUNKTFUNK_SEAT_MAX_MODE` | text, up to 24 characters | — | next session |
-| Seats update games (Linux) | `PUNKTFUNK_SEAT_LIBRARY_WRITABLE` | `on` · `off` | `on` | next session |
-| Players keep controllers (Windows) | `PUNKTFUNK_SEAT_BACKGROUND_INPUT` | `on` · `off` | `on` | at once |
+| Stop an idle seat after (Linux, Windows) | `PUNKTFUNK_SEAT_IDLE_STOP_MIN` | 0–1440 min | `240` | after a restart |
+| End a seat's stream when its game exits (Linux, Windows) | `PUNKTFUNK_SEAT_END_ON_GAME_EXIT` | `on` · `off` | `on` | next session |
+| Highest mode per seat (Linux, Windows) | `PUNKTFUNK_SEAT_MAX_MODE` | text, up to 24 characters | — | next session |
+| Seats update your games (Linux) | `PUNKTFUNK_SEAT_LIBRARY_WRITABLE` | `on` · `off` | `on` | next session |
+| Players keep their controllers (Windows) | `PUNKTFUNK_SEAT_BACKGROUND_INPUT` | `on` · `off` | `on` | at once |
 | Check for updates | `PUNKTFUNK_UPDATE_CHECK` | `on` · `off` | `on` | at once |
 | Console updates | `PUNKTFUNK_UPDATE_APPLY` | `on` · `off` | `on` | at once |
 | Tray autostart (Linux, Windows) | `PUNKTFUNK_TRAY_AUTOSTART` | `on` · `off` | `on` | at once |

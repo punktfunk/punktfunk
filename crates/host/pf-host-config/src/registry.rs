@@ -129,7 +129,8 @@ pub struct Setting {
     pub apply: Apply,
     /// `std::env::consts::OS` values this row applies on; empty = every host.
     pub os: &'static [&'static str],
-    /// English label, ≤ 3 words. The console localises by `id` and falls back to this.
+    /// English label: the console's own, `setting_<id>` in the web messages, where it has one.
+    /// The console localises by `id` and falls back to this.
     pub title: &'static str,
     /// docs-site page slug under `/docs/`.
     pub docs: &'static str,
@@ -319,6 +320,7 @@ pub const WINDOWS_GAMEPADS: &[&str] = &[
     "dualsenseedge",
     "dualshock4",
     "steamdeck",
+    "steamcontroller",
     "steamcontroller2",
     "switchpro",
     "joyconpair",
@@ -486,7 +488,7 @@ pub static SETTINGS: &[Setting] = &[
     row("chacha20", "PUNKTFUNK_CHACHA20", Kind::Bool, D::Bool(true), Streaming, NextSession, "ChaCha20 cipher", "configuration").advanced(),
     row("webtransport_origins", "PUNKTFUNK_WEBTRANSPORT_ORIGINS", Kind::List, D::List(&[]), Streaming, Restart, "Browser origins", "clients").advanced(),
     // --- Video
-    row("encoder", "PUNKTFUNK_ENCODER", Kind::Enum(ENCODERS), D::Str("auto"), Video, NextSession, "Encoder", "configuration").spellings(ENCODER_SPELLINGS),
+    row("encoder", "PUNKTFUNK_ENCODER", Kind::Enum(ENCODERS), D::Str("auto"), Video, NextSession, "Encoder", "configuration").spellings(ENCODER_SPELLINGS).only(LINUX_WINDOWS),
     row("ten_bit", "PUNKTFUNK_10BIT", Kind::Bool, D::Bool(true), Video, NextSession, "10-bit and HDR", "hdr"),
     row("sdr10_widen", "PUNKTFUNK_10BIT_SDR_WIDEN", Kind::Bool, D::Bool(false), Video, NextSession, "Allow 10-bit SDR", "hdr").advanced(),
     row("chroma_444", "PUNKTFUNK_444", Kind::Bool, D::Bool(true), Video, NextSession, "Full color 4:4:4", "configuration"),
@@ -573,18 +575,18 @@ pub static SETTINGS: &[Setting] = &[
     row("seat_limit", "PUNKTFUNK_SEAT_LIMIT", Kind::Int { min: 1, max: SEAT_SLOTS.len() as i64, unit: "seats" }, D::Int(DEFAULT_SEAT_LIMIT as i64), Seats, Restart, "Seat limit", "profiles").only(LINUX_WINDOWS),
     row("steam_prewarm", "PUNKTFUNK_STEAM_PREWARM", Kind::Int { min: 0, max: 8, unit: "seats" }, D::Int(1), Seats, Restart, "Seats kept warm", "profiles").only(LINUX_WINDOWS),
     // 0 never stops one. The box's seat upkeep reads it once, at start.
-    row("seat_idle_stop", "PUNKTFUNK_SEAT_IDLE_STOP_MIN", Kind::Int { min: 0, max: 1_440, unit: "min" }, D::Int(240), Seats, Restart, "Stop idle seats", "profiles").only(LINUX_WINDOWS),
-    row("seat_end_on_game_exit", "PUNKTFUNK_SEAT_END_ON_GAME_EXIT", Kind::Bool, D::Bool(true), Seats, NextSession, "Seat game exit", "profiles").only(LINUX_WINDOWS),
+    row("seat_idle_stop", "PUNKTFUNK_SEAT_IDLE_STOP_MIN", Kind::Int { min: 0, max: 1_440, unit: "min" }, D::Int(240), Seats, Restart, "Stop an idle seat after", "profiles").only(LINUX_WINDOWS),
+    row("seat_end_on_game_exit", "PUNKTFUNK_SEAT_END_ON_GAME_EXIT", Kind::Bool, D::Bool(true), Seats, NextSession, "End a seat's stream when its game exits", "profiles").only(LINUX_WINDOWS),
     // `WIDTHxHEIGHT@HZ`; empty is no cap. A device's own cap outranks it.
-    row("seat_max_mode", "PUNKTFUNK_SEAT_MAX_MODE", Kind::Text { max_len: 24 }, D::Str(""), Seats, NextSession, "Seat mode cap", "profiles").only(LINUX_WINDOWS),
+    row("seat_max_mode", "PUNKTFUNK_SEAT_MAX_MODE", Kind::Text { max_len: 24 }, D::Str(""), Seats, NextSession, "Highest mode per seat", "profiles").only(LINUX_WINDOWS),
     // Off mounts the owner's Steam libraries read-only in a seat: it plays what is installed and
     // can't update or install there. The supervisor reads it at each seat start.
-    row("seat_library_writable", "PUNKTFUNK_SEAT_LIBRARY_WRITABLE", Kind::Bool, D::Bool(true), Seats, NextSession, "Seats update games", "profiles").only(LINUX),
+    row("seat_library_writable", "PUNKTFUNK_SEAT_LIBRARY_WRITABLE", Kind::Bool, D::Bool(true), Seats, NextSession, "Seats update your games", "profiles").only(LINUX),
     // GameInput has one focus for the whole PC: a window appearing in any session takes the pad
     // from a GameInput game in every other. Each app a seat or, while seats exist, the desk
     // starts gets the background-input quirk, so a desk game and a seat game each keep theirs.
     // The quirk is per exe name, for the whole PC. Off = the GameInput default fight.
-    row("seat_background_input", "PUNKTFUNK_SEAT_BACKGROUND_INPUT", Kind::Bool, D::Bool(true), Seats, Now, "Players keep controllers", "windows-seats").only(WINDOWS),
+    row("seat_background_input", "PUNKTFUNK_SEAT_BACKGROUND_INPUT", Kind::Bool, D::Bool(true), Seats, Now, "Players keep their controllers", "windows-seats").only(WINDOWS),
     // --- System
     row("update_check", "PUNKTFUNK_UPDATE_CHECK", Kind::Bool, D::Bool(true), System, Now, "Check for updates", "updating"),
     row("update_apply", "PUNKTFUNK_UPDATE_APPLY", Kind::Bool, D::Bool(true), System, Now, "Console updates", "updating").advanced(),
@@ -611,7 +613,6 @@ mod tests {
                 assert!(name.starts_with("PUNKTFUNK_"), "{name}");
                 assert!(envs.insert(name), "env name {name} is used twice");
             }
-            assert!(s.title.split_whitespace().count() <= 3, "{} title", s.id);
             // The default must satisfy the row's own validation, or a reset stores junk.
             let d = s.default.to_value();
             assert_eq!(s.validate(&d).as_ref(), Ok(&d), "{} default", s.id);
@@ -678,6 +679,22 @@ mod tests {
 
     /// `configuration.md` carries the table this registry renders. `UPDATE_SETTINGS_DOCS=1`
     /// rewrites it in place. Not on Windows: the encoder and gamepad options differ there.
+    /// The settings table and the console name a row the same way.
+    #[test]
+    fn titles_are_the_console_labels() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../l10n/messages/web/en.json"
+        );
+        let text = std::fs::read_to_string(path).expect("read the web messages");
+        let labels: serde_json::Value = serde_json::from_str(&text).expect("parse them");
+        for s in SETTINGS {
+            if let Some(label) = labels[format!("setting_{}", s.id)].as_str() {
+                assert_eq!(s.title, label, "{}", s.id);
+            }
+        }
+    }
+
     #[cfg(not(target_os = "windows"))]
     #[test]
     fn docs_table_is_current() {
