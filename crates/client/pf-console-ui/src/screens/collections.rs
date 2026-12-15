@@ -173,7 +173,7 @@ pub(crate) fn paint_tile(
         l,
         sub_base - 22.0 * k,
         W::Bold,
-        23.0 * k,
+        21.0 * k,
         ui.fg(1.0),
         max_w,
     );
@@ -366,8 +366,8 @@ mod tests {
                 f64::from(deck.bottom) <= t + FAN_H * k + slack,
                 "k={k}: {deck:?}"
             );
-            // Bold 23 sits on `sub_base - 22`; a full em above the baseline bounds the title's ink.
-            let title_top = f64::from(rect.bottom) - pad - 22.0 * k - 23.0 * k;
+            // Bold 21 sits on `sub_base - 22`; a full em above the baseline bounds the title's ink.
+            let title_top = f64::from(rect.bottom) - pad - 22.0 * k - 21.0 * k;
             assert!(
                 f64::from(deck.bottom) < title_top,
                 "the deck reaches the title at k={k}: {} vs {title_top}",
