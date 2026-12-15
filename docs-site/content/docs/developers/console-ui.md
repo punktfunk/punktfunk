@@ -114,8 +114,8 @@ are `FULL`, `TEXT`, `SECOND` and `THIRD`, and `OFF` for what can't be used.
 - **Width.** Half a screen is 710 units wide and a phone is 390. A row that can run out of room
   scrolls sideways and keeps its focused item in view.
 - **Touch.** A focusable piece answers on at least 44 units, whatever size it is drawn at.
-- **Corners.** A corner inside another is the outer corner less the space between them. Use
-  `corner::nest`.
+- **Corners.** A corner inside another is the outer corner less the space between them.
+  `corner::nest(inner, pad)` gives the outer one.
 - **Background.** People pick the background, so it may be dark, vivid or pale. Take every ink from
   `ui` and it follows. Over video the picture is the background: use the `Video` look, which is
   always light on dark.
