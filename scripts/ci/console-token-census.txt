@@ -27,7 +27,6 @@ screens/ring_editor.rs fg 1
 screens/shortcuts.rs color 1
 screens/shortcuts.rs fg 1
 screens/shortcuts.rs text 2
-screens/unlock.rs text 1
 shell.rs color 1
 shell/backdrop.rs color 2
 skia_overlay.rs color 3
