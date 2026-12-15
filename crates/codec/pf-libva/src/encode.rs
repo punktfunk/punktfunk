@@ -550,7 +550,7 @@ impl Encoder {
     fn colour(&self) -> [u8; 3] {
         match self.codec {
             Codec::Hevc(h) => h.colour,
-            _ => pf_vaapi::hevc::COLOUR_BT709,
+            Codec::H264 => pf_vaapi::hevc::COLOUR_BT709,
         }
     }
 

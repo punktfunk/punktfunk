@@ -198,7 +198,7 @@ fn codec_slot(codec: Codec) -> Option<usize> {
     match codec {
         Codec::H265 => Some(0),
         Codec::Av1 => Some(1),
-        _ => None,
+        Codec::H264 | Codec::PyroWave => None,
     }
 }
 
@@ -262,7 +262,7 @@ impl Resolved {
                     })
                 })
             }
-            _ => false,
+            Codec::H264 | Codec::H265 | Codec::Av1 => false,
         }
     }
 

@@ -98,7 +98,7 @@ pub(crate) fn ten_bit(r: &Resolved, codec: Codec) -> Option<bool> {
     Some(match codec {
         Codec::H265 => t.h265,
         Codec::Av1 => t.av1,
-        _ => false,
+        Codec::H264 | Codec::PyroWave => false,
     })
 }
 
@@ -391,7 +391,7 @@ impl Resolved {
                     && self.inputs.vulkan_row
                     && self.vulkan_encode_available(codec)
             }
-            _ => false,
+            Codec::PyroWave => false,
         }
     }
 
@@ -806,7 +806,7 @@ fn cursor_blend_capable_for(
 fn amd_intel_vulkan_depth(codec: Codec, ten_bit: bool, _hdr: bool) -> Option<bool> {
     match codec {
         Codec::H265 | Codec::Av1 => Some(ten_bit),
-        _ => None,
+        Codec::H264 | Codec::PyroWave => None,
     }
 }
 

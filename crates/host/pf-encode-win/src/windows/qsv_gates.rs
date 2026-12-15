@@ -336,7 +336,7 @@ fn sps(
             };
             (s.profile, chroma, depth, colour)
         }),
-        _ => None,
+        Codec::PyroWave => None,
     }
 }
 
@@ -467,7 +467,7 @@ fn survey_one(
     let ext = match codec {
         Codec::H264 => "h264",
         Codec::H265 => "h265",
-        _ => "obu",
+        Codec::Av1 | Codec::PyroWave => "obu",
     };
     let bytes: Vec<u8> = aus.iter().flat_map(|a| a.data.iter().copied()).collect();
     std::fs::write(dir.join(format!("{tag}.{ext}")), &bytes).expect("write stream");

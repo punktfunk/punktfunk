@@ -7,7 +7,7 @@ use crate::Codec;
 fn is_parameter_set(codec: Codec, nal: u8) -> bool {
     match codec {
         Codec::H264 => matches!(nal, 7 | 8),
-        _ => matches!(nal, 32..=34),
+        Codec::H265 | Codec::Av1 | Codec::PyroWave => matches!(nal, 32..=34),
     }
 }
 
@@ -32,7 +32,7 @@ pub fn parameter_set_prefix(codec: Codec, au: &[u8]) -> Option<&[u8]> {
         };
         let nal = match codec {
             Codec::H264 => au[header] & 0x1f,
-            _ => (au[header] >> 1) & 0x3f,
+            Codec::H265 | Codec::Av1 | Codec::PyroWave => (au[header] >> 1) & 0x3f,
         };
         match (is_parameter_set(codec, nal), run) {
             (true, None) => run = Some(code_start),

@@ -108,7 +108,7 @@ fn write_views(stem: &str, codec: crate::Codec, aus: &[crate::EncodedFrame], los
     let ext = match codec {
         crate::Codec::H264 => "h264",
         crate::Codec::Av1 => "obu",
-        _ => "h265",
+        crate::Codec::H265 | crate::Codec::PyroWave => "h265",
     };
     let full: Vec<&[u8]> = aus.iter().map(|a| a.data.as_slice()).collect();
     let view: Vec<&[u8]> = aus
