@@ -28,7 +28,7 @@ const GRID: &str = "profile-grid";
 /// A circle's diameter and a cell's width, design units.
 const FACE: f64 = 132.0;
 const CELL_W: f64 = 196.0;
-const CELL_GAP: f64 = 28.0;
+const CELL_GAP: f64 = 24.0;
 /// The hosts line: a tab's height and label, and the air under it.
 const HOST_H: f64 = 38.0;
 const HOST_TEXT: f64 = 16.0;

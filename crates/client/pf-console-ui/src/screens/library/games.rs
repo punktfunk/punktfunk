@@ -31,7 +31,7 @@ use std::cell::RefCell;
 
 // Design units. A band is its heading, its row, then air.
 const HEADING_H: f64 = 30.0;
-const BAND_AIR: f64 = 22.0;
+const BAND_AIR: f64 = 24.0;
 const CHIP_H: f64 = 38.0;
 /// The host pill and Customize; the hidden titles' chip follows them where it shows.
 const CHIPS: usize = 2;

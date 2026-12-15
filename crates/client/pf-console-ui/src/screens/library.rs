@@ -64,7 +64,7 @@ fn rows_id(row: usize) -> Id {
     Id::new("library-rows", row)
 }
 /// Air between grid rows: a card's text and the plate's outset.
-const ROW_GAP: f64 = 22.0;
+const ROW_GAP: f64 = 24.0;
 /// A heading over the grid: its line and the air to row 0.
 const GRID_HEADING: f64 = 34.0;
 /// Row 0's air under the Hosts row with no heading over it: the plate's outset and a breath.
