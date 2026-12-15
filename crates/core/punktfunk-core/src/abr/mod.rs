@@ -1197,13 +1197,13 @@ mod tests {
     /// no PyroWave is a Fixed HEVC rate and asks for nothing.
     #[test]
     fn a_pyrowave_player_who_lands_on_hevc_runs_the_controller() {
-        use crate::quic::{session_bitrate_kbps, CODEC_HEVC, CODEC_PYROWAVE};
+        use crate::quic::{session_bitrate_kbps, CodecPreference, CODEC_HEVC, CODEC_PYROWAVE};
         let asks = |preferred: u8, stored: u32| {
             let base = Instant::now();
             let facts = feed::Facts {
                 bitrate_kbps: session_bitrate_kbps(
                     stored,
-                    preferred,
+                    CodecPreference::from_byte(preferred),
                     CODEC_HEVC | CODEC_PYROWAVE,
                     CODEC_HEVC,
                 ),

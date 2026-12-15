@@ -468,7 +468,7 @@ async fn knock_once(
             video_caps: 0,
             audio_channels: 2,
             video_codecs: 0,
-            preferred_codec: 0,
+            preferred_codec: crate::quic::CodecPreference::None,
             display_hdr: None,
             client_caps: 0,
             max_shard_payload: crate::config::max_shard_payload() as u16,

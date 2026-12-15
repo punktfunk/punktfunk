@@ -160,7 +160,7 @@ impl V2Message for ClientHello {
             .bytes(9, &features)
             .u8(10, h.audio_channels)
             .u8(11, h.video_codecs)
-            .u8(12, h.preferred_codec)
+            .u8(12, h.preferred_codec.bits())
             .when(h.display_hdr.is_some(), |f| {
                 let mut b = Vec::with_capacity(super::super::HDR_META_BODY_LEN);
                 write_hdr_meta_body(&h.display_hdr.unwrap_or_default(), &mut b);
@@ -244,7 +244,7 @@ impl V2Message for ClientHello {
             video_caps: 0,
             audio_channels: 2,
             video_codecs: 0,
-            preferred_codec: 0,
+            preferred_codec: CodecPreference::None,
             display_hdr: None,
             client_caps: 0,
             max_shard_payload: 0,
@@ -288,7 +288,7 @@ impl V2Message for ClientHello {
                 }
                 10 => h.audio_channels = u8_of(v)?,
                 11 => h.video_codecs = u8_of(v)?,
-                12 => h.preferred_codec = u8_of(v)?,
+                12 => h.preferred_codec = CodecPreference::from_byte(u8_of(v)?),
                 13 => {
                     h.display_hdr =
                         (v.len() == super::super::HDR_META_BODY_LEN).then(|| read_hdr_meta_body(v))
@@ -877,7 +877,7 @@ mod tests {
                 video_caps: b.2,
                 audio_channels: b.3,
                 video_codecs: b.4,
-                preferred_codec: b.5,
+                preferred_codec: CodecPreference::from_byte(b.5),
                 display_hdr: c.0.map(|p| HdrMeta {
                     display_primaries: [[p[0], p[1]], [p[2], p[3]], [p[0], p[3]]],
                     white_point: [p[1], p[2]],
@@ -1475,7 +1475,7 @@ mod tests {
                 video_caps: VIDEO_CAP_CHACHA20,
                 audio_channels: 2,
                 video_codecs: CODEC_HEVC,
-                preferred_codec: 0,
+                preferred_codec: CodecPreference::None,
                 display_hdr: None,
                 client_caps: 0x40,
                 max_shard_payload: 1408,

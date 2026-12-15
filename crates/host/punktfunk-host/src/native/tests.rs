@@ -1992,7 +1992,7 @@ fn plain_hello(
         video_caps: 0,
         audio_channels: 2,
         video_codecs: 0,
-        preferred_codec: 0,
+        preferred_codec: punktfunk_core::quic::CodecPreference::None,
         display_hdr: None,
         client_caps: 0,
         max_shard_payload: 0,

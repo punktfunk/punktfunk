@@ -156,8 +156,8 @@ struct Negotiated {
     video_caps: u8,
     /// `quic::CODEC_*` bitfield: every codec this client can present.
     video_codecs: u8,
-    /// A single `quic::CODEC_*` bit, or 0 for auto.
-    preferred_codec: u8,
+    /// The player's codec, or none for auto.
+    preferred_codec: quic::CodecPreference,
     /// Slices per picture to ask for; `0` asks for none.
     slices: u8,
     /// The capture mode to ask for: the player's, at a rate the chosen decoder keeps up with.
@@ -234,7 +234,7 @@ impl Negotiated {
                 | if hdr { quic::VIDEO_CAP_HDR } else { 0 },
             // Folded from the one codec list so the host's ladder never picks an undecodable lane.
             video_codecs: codecs.iter().fold(0, |set, &pref| set | codec_bit(pref)),
-            preferred_codec: codec_bit(codec_pref),
+            preferred_codec: quic::CodecPreference::from_byte(codec_bit(codec_pref)),
             slices,
             mode: decodable_mode(params.mode, decoders.max_pixel_rate(codec_bit(codec_pref))),
         }
@@ -323,7 +323,7 @@ fn log_handshake(client: &NativeClient, negotiated: &Negotiated) {
          decode_latency={} caps=0x{:02x} fp={fp_hex}",
         client.codec,
         negotiated.video_codecs,
-        negotiated.preferred_codec,
+        negotiated.preferred_codec.bits(),
         client.resolved_compositor,
         client.audio_channels,
         client.audio_layout,

@@ -211,20 +211,57 @@ const _: () = {
     }
 };
 
+/// The codec a client asks for in [`Hello::preferred_codec`]: a wish the host may not share.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CodecPreference {
+    /// Byte `0`: the host chooses.
+    #[default]
+    None,
+    /// One row's bit.
+    Known(Codec),
+    /// Any other byte, a two-bit one included. Kept as sent, so the host can log it and name
+    /// the side that lacks it.
+    Unknown(u8),
+}
+
+impl CodecPreference {
+    /// The preference a wire byte states.
+    pub const fn from_byte(byte: u8) -> CodecPreference {
+        match (byte, Codec::from_bit(byte)) {
+            (0, _) => CodecPreference::None,
+            (_, Some(codec)) => CodecPreference::Known(codec),
+            (_, None) => CodecPreference::Unknown(byte),
+        }
+    }
+
+    /// The byte as read: `0` for none, a codec's bit, or an unknown byte unchanged.
+    pub const fn bits(self) -> u8 {
+        match self {
+            CodecPreference::None => 0,
+            CodecPreference::Known(codec) => codec.bit(),
+            CodecPreference::Unknown(byte) => byte,
+        }
+    }
+}
+
 /// Pick the one codec the host will emit: client's [`Hello::video_codecs`] (`0` = older
-/// client, HEVC-only) intersected with `host_capable`. `preferred` (`0` = none) wins when
-/// it is in the shared set; else HEVC > AV1 > H.264. [`CODEC_PYROWAVE`] is not on that
+/// client, HEVC-only) intersected with `host_capable`. `preferred` wins when it is in the
+/// shared set; else HEVC > AV1 > H.264. [`CODEC_PYROWAVE`] is not on that
 /// ladder — only the preferred path can return it. `None` when nothing the ladder may pick
 /// is shared; the caller refuses the session rather than emit an undecodable stream.
-pub fn resolve_codec(client_codecs: u8, host_capable: u8, preferred: u8) -> Option<Codec> {
+pub fn resolve_codec(
+    client_codecs: u8,
+    host_capable: u8,
+    preferred: CodecPreference,
+) -> Option<Codec> {
     let shared = advertised(client_codecs) & host_capable;
     if shared == 0 {
         return None;
     }
-    // `preferred` is a single-bit field by contract but a raw wire byte. Keep the lowest set
-    // bit of the intersection, so a multi-bit value cannot pick a codec outside the shared set.
-    // A bit no codec has is no preference.
-    let want = shared & preferred;
+    // A preference's byte may hold several bits. Keep the lowest set bit of the intersection,
+    // so a multi-bit value cannot pick a codec outside the shared set. A bit no codec has is
+    // no preference.
+    let want = shared & preferred.bits();
     if let Some(codec) = Codec::from_bit(want & want.wrapping_neg()) {
         return Some(codec);
     }
@@ -262,9 +299,10 @@ pub enum CodecMiss {
 pub fn codec_preference_miss(
     client_codecs: u8,
     host_capable: u8,
-    preferred: u8,
+    preferred: CodecPreference,
 ) -> Option<CodecMiss> {
     let client = advertised(client_codecs);
+    let preferred = preferred.bits();
     if preferred == 0 || client & host_capable & preferred != 0 {
         return None;
     }
@@ -284,11 +322,12 @@ pub fn codec_preference_miss(
 /// so neither reads a Fixed the other does not.
 pub fn session_bitrate_kbps(
     asked_kbps: u32,
-    preferred: u8,
+    preferred: CodecPreference,
     client_codecs: u8,
     negotiated: u8,
 ) -> u32 {
-    let offered = preferred == CODEC_PYROWAVE && client_codecs & CODEC_PYROWAVE != 0;
+    let offered =
+        preferred == CodecPreference::Known(Codec::PyroWave) && client_codecs & CODEC_PYROWAVE != 0;
     if offered && negotiated != CODEC_PYROWAVE {
         0
     } else {
@@ -631,19 +670,40 @@ mod tests {
         assert_eq!(CLIENT_CAP_KEEP_HOST_AUDIO.count_ones(), 1);
     }
 
+    /// A preference writes back the byte it was read from: none, a codec, or the byte as sent.
+    #[test]
+    fn a_codec_preference_keeps_its_byte() {
+        for byte in 0..=u8::MAX {
+            assert_eq!(CodecPreference::from_byte(byte).bits(), byte, "{byte:#04x}");
+        }
+        assert_eq!(CodecPreference::from_byte(0), CodecPreference::None);
+        for codec in Codec::ALL {
+            let read = CodecPreference::from_byte(codec.bit());
+            assert_eq!(read, CodecPreference::Known(*codec));
+        }
+        for byte in [CODEC_H264 | CODEC_AV1, 0x10, 0xFF] {
+            let read = CodecPreference::from_byte(byte);
+            assert_eq!(read, CodecPreference::Unknown(byte), "{byte:#04x}");
+        }
+    }
+
     #[test]
     fn resolve_codec_canonicalizes_a_multi_bit_preference() {
         // A peer may stuff its capability mask into `preferred`. The result must still be
         // one bit of the shared set; echoing the mask folds to HEVC and can pick a codec
         // the client cannot decode.
         assert_eq!(
-            resolve_codec(CODEC_H264, CODEC_H264 | CODEC_AV1, CODEC_H264 | CODEC_AV1),
+            resolve_codec(
+                CODEC_H264,
+                CODEC_H264 | CODEC_AV1,
+                CodecPreference::from_byte(CODEC_H264 | CODEC_AV1)
+            ),
             Some(Codec::H264)
         );
         let got = resolve_codec(
             CODEC_H264 | CODEC_HEVC | CODEC_AV1,
             CODEC_H264 | CODEC_HEVC | CODEC_AV1,
-            CODEC_AV1 | CODEC_HEVC,
+            CodecPreference::from_byte(CODEC_AV1 | CODEC_HEVC),
         )
         .unwrap()
         .bit();
@@ -657,7 +717,12 @@ mod tests {
     fn a_pyrowave_offer_that_lands_elsewhere_is_automatic() {
         let both = CODEC_HEVC | CODEC_PYROWAVE;
         let rate = |asked, preferred, codecs, negotiated| {
-            session_bitrate_kbps(asked, preferred, codecs, negotiated)
+            session_bitrate_kbps(
+                asked,
+                CodecPreference::from_byte(preferred),
+                codecs,
+                negotiated,
+            )
         };
         for landed in [CODEC_H264, CODEC_HEVC, CODEC_AV1] {
             assert_eq!(rate(20_000, CODEC_PYROWAVE, both, landed), 0);

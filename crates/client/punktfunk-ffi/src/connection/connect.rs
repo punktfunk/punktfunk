@@ -1526,7 +1526,7 @@ unsafe fn connect_params(
         audio_bits: o.audio_bits,
         video_fit: punktfunk_core::video_fit::VideoFit::from_wire(o.video_fit),
         video_codecs: o.video_codecs,
-        preferred_codec: o.preferred_codec,
+        preferred_codec: punktfunk_core::quic::CodecPreference::from_byte(o.preferred_codec),
         // CLIENT_CAP_CURSOR: host stops compositing; only if the embedder draws the cursor.
         client_caps: o.client_caps,
         launch,

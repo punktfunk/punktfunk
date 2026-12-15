@@ -217,8 +217,8 @@ impl ProbeSpacing {
     }
 }
 
-/// Named fields, not a 30-argument spawn: `client_codecs`, `preferred_codec` and
-/// `host_codecs` are all bare `u8`, so a positional swap would compile and fail at runtime.
+/// Named fields, not a 30-argument spawn: `client_codecs` and `host_codecs` are both bare
+/// `u8`, so a positional swap would compile and fail at runtime.
 pub(super) struct Task {
     pub(super) ctrl_send: super::link::CtlSend,
     pub(super) ctrl_recv: super::link::CtlReader,
@@ -243,7 +243,7 @@ pub(super) struct Task {
     /// The client's decodable codecs, its preference and what this source encodes: what a
     /// codec ask picks among.
     pub(super) client_codecs: u8,
-    pub(super) preferred_codec: u8,
+    pub(super) preferred_codec: punktfunk_core::quic::CodecPreference,
     pub(super) host_codecs: u8,
     /// The client rebuilds its decoder on a format epoch, and this session owns its capture.
     pub(super) format_change_ok: bool,
@@ -351,7 +351,7 @@ fn next_codec(
     current: crate::encode::Codec,
     left: u8,
     host: u8,
-    preferred: u8,
+    preferred: punktfunk_core::quic::CodecPreference,
 ) -> Option<crate::encode::Codec> {
     if current == crate::encode::Codec::PyroWave {
         return None;
@@ -1532,38 +1532,40 @@ pub(crate) mod tests {
     #[test]
     fn a_codec_ask_moves_to_the_preferred_codec_left() {
         use crate::encode::Codec;
+        use punktfunk_core::quic::CodecPreference::{self, Known};
         use punktfunk_core::quic::{CODEC_AV1, CODEC_H264, CODEC_HEVC, CODEC_PYROWAVE};
         let all = CODEC_H264 | CODEC_HEVC | CODEC_AV1 | CODEC_PYROWAVE;
         let left = CODEC_H264 | CODEC_HEVC | CODEC_PYROWAVE;
+        let none = CodecPreference::None;
         assert_eq!(
-            next_codec(Codec::Av1, left, all, CODEC_HEVC),
+            next_codec(Codec::Av1, left, all, Known(Codec::H265)),
             Some(Codec::H265)
         );
         assert_eq!(
-            next_codec(Codec::Av1, left, all, CODEC_PYROWAVE),
+            next_codec(Codec::Av1, left, all, Known(Codec::PyroWave)),
             Some(Codec::H265),
             "a PyroWave preference is skipped"
         );
         assert_eq!(
-            next_codec(Codec::H265, CODEC_H264, all, 0),
+            next_codec(Codec::H265, CODEC_H264, all, none),
             Some(Codec::H264)
         );
         assert_eq!(
-            next_codec(Codec::H264, CODEC_H264, all, 0),
+            next_codec(Codec::H264, CODEC_H264, all, none),
             None,
             "nothing new left"
         );
         assert_eq!(
-            next_codec(Codec::H264, 0, all, 0),
+            next_codec(Codec::H264, 0, all, none),
             None,
             "nothing left at all"
         );
         assert_eq!(
-            next_codec(Codec::H265, CODEC_AV1, CODEC_H264, 0),
+            next_codec(Codec::H265, CODEC_AV1, CODEC_H264, none),
             None,
             "host can't"
         );
-        assert_eq!(next_codec(Codec::PyroWave, CODEC_H264, all, 0), None);
+        assert_eq!(next_codec(Codec::PyroWave, CODEC_H264, all, none), None);
     }
 
     const ON: ClipControl = ClipControl {

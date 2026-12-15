@@ -50,9 +50,9 @@ pub struct SessionParams {
     /// `String` so an unknown settings-file value resolves to Opus rather than refusing
     /// a connect. `PUNKTFUNK_AUDIO_HIRES` overrides it (`requested_audio_format`).
     pub audio_format: String,
-    /// Soft `quic::CODEC_*` bit (`0` = auto). The host honors it when it can; the
-    /// resolved codec drives the decoder.
-    pub preferred_codec: u8,
+    /// Soft codec wish, none for auto. The host honors it when it can; the resolved codec
+    /// drives the decoder.
+    pub preferred_codec: punktfunk_core::quic::CodecPreference,
     /// `quic::CODEC_*` bits to drop from advertised decode caps. `0` ordinarily; a
     /// [`SessionEvent::CodecFallback`] retry sets it. Codec is fixed at Welcome, so a
     /// fresh Hello is the only lever.
@@ -613,7 +613,7 @@ fn parse_audio_format(raw: &str) -> AudioRequest {
 }
 
 struct ConnectPlan {
-    preferred: u8,
+    preferred: punktfunk_core::quic::CodecPreference,
     pad_speaker_on: bool,
     pad_audio_on: bool,
     advertised_codecs: u8,
@@ -629,7 +629,8 @@ fn connect_plan(params: &SessionParams) -> ConnectPlan {
     #[cfg(all(any(target_os = "linux", windows), feature = "pyrowave"))]
     if crate::env_on("PUNKTFUNK_PREFER_PYROWAVE") == Some(true) {
         if params.vulkan.as_ref().is_some_and(|v| v.pyrowave_decode) {
-            preferred = punktfunk_core::quic::CODEC_PYROWAVE;
+            preferred =
+                punktfunk_core::quic::CodecPreference::Known(punktfunk_core::quic::Codec::PyroWave);
         } else {
             tracing::warn!(
                 "PUNKTFUNK_PREFER_PYROWAVE=1 but the presenter device failed the pyrowave probe — keeping the normal codec preference"
@@ -651,7 +652,8 @@ fn connect_plan(params: &SessionParams) -> ConnectPlan {
     ) & !params.exclude_codecs;
     // Gated on the codec actually being advertised, so a failed probe or a retry that
     // dropped it falls back to the HEVC-gated caps.
-    let pyrowave = preferred == punktfunk_core::quic::CODEC_PYROWAVE
+    let pyrowave = preferred
+        == punktfunk_core::quic::CodecPreference::Known(punktfunk_core::quic::Codec::PyroWave)
         && advertised_codecs & punktfunk_core::quic::CODEC_PYROWAVE != 0;
     // PyroWave decodes 4:4:4 on any GPU, so it asks on the switch alone. The host pins
     // its rate from the chroma it grants.

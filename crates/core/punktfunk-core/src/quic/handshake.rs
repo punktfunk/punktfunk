@@ -37,9 +37,9 @@ pub struct Hello {
     /// in [`Welcome::codec`]. A GPU-less host needs [`CODEC_H264`]. Omitted → `0`, which
     /// [`resolve_codec`] treats as HEVC-only.
     pub video_codecs: u8,
-    /// Soft hint: one codec bit, or `0` = host precedence. Honored only if shared; else
-    /// [`resolve_codec`] falls back. Omitted by older clients → `0`.
-    pub preferred_codec: u8,
+    /// Soft hint: one codec, or none for host precedence. Honored only if shared; else
+    /// [`resolve_codec`] falls back. Omitted by older clients → [`CodecPreference::None`].
+    pub preferred_codec: CodecPreference,
     /// Client-panel ST.2086 volume ([`HdrMeta`]) when [`VIDEO_CAP_HDR`] is set. Copied into
     /// the virtual-display EDID so the host tone-maps to this panel, and echoed as `0xCE`.
     /// Omitted / no HDR display → `None`.
@@ -348,57 +348,84 @@ mod tests {
 
     #[test]
     fn codec_negotiation() {
+        let pref = CodecPreference::from_byte;
         // Precedence HEVC > AV1 > H.264; preference 0.
         assert_eq!(
-            resolve_codec(CODEC_H264 | CODEC_HEVC, CODEC_HEVC | CODEC_AV1, 0),
+            resolve_codec(CODEC_H264 | CODEC_HEVC, CODEC_HEVC | CODEC_AV1, pref(0)),
             Some(Codec::H265)
         );
         assert_eq!(
-            resolve_codec(CODEC_H264 | CODEC_AV1, CODEC_AV1 | CODEC_H264, 0),
+            resolve_codec(CODEC_H264 | CODEC_AV1, CODEC_AV1 | CODEC_H264, pref(0)),
             Some(Codec::Av1)
         );
-        assert_eq!(resolve_codec(CODEC_H264, CODEC_H264, 0), Some(Codec::H264));
+        assert_eq!(
+            resolve_codec(CODEC_H264, CODEC_H264, pref(0)),
+            Some(Codec::H264)
+        );
         // Software host (H.264 only) + HEVC-only client share nothing → refuse.
-        assert_eq!(resolve_codec(CODEC_HEVC, CODEC_H264, 0), None);
+        assert_eq!(resolve_codec(CODEC_HEVC, CODEC_H264, pref(0)), None);
         // A client that names no codec is HEVC-only.
         assert_eq!(
-            resolve_codec(0, CODEC_HEVC | CODEC_H264, 0),
+            resolve_codec(0, CODEC_HEVC | CODEC_H264, pref(0)),
             Some(Codec::H265)
         );
-        assert_eq!(resolve_codec(0, CODEC_H264, 0), None);
+        assert_eq!(resolve_codec(0, CODEC_H264, pref(0)), None);
         // Soft preference overrides precedence when the host can emit it.
         assert_eq!(
-            resolve_codec(CODEC_H264 | CODEC_HEVC, CODEC_H264 | CODEC_HEVC, CODEC_H264),
+            resolve_codec(
+                CODEC_H264 | CODEC_HEVC,
+                CODEC_H264 | CODEC_HEVC,
+                pref(CODEC_H264)
+            ),
             Some(Codec::H264)
         );
         assert_eq!(
-            resolve_codec(CODEC_HEVC | CODEC_AV1, CODEC_HEVC | CODEC_AV1, CODEC_AV1),
+            resolve_codec(
+                CODEC_HEVC | CODEC_AV1,
+                CODEC_HEVC | CODEC_AV1,
+                pref(CODEC_AV1)
+            ),
             Some(Codec::Av1)
         );
         // Preferred codec not in the shared set → precedence.
         assert_eq!(
-            resolve_codec(CODEC_HEVC | CODEC_H264, CODEC_HEVC | CODEC_H264, CODEC_AV1),
+            resolve_codec(
+                CODEC_HEVC | CODEC_H264,
+                CODEC_HEVC | CODEC_H264,
+                pref(CODEC_AV1)
+            ),
             Some(Codec::H265)
         );
-        assert_eq!(resolve_codec(CODEC_HEVC, CODEC_H264, CODEC_HEVC), None);
-        // PyroWave is opt-in only: mutual support never auto-selects it.
         assert_eq!(
-            resolve_codec(CODEC_HEVC | CODEC_PYROWAVE, CODEC_HEVC | CODEC_PYROWAVE, 0),
-            Some(Codec::H265)
+            resolve_codec(CODEC_HEVC, CODEC_H264, pref(CODEC_HEVC)),
+            None
         );
-        // Only shared codec, still refused — an all-intra 200 Mbps stream must not be a fallback.
-        assert_eq!(resolve_codec(CODEC_PYROWAVE, CODEC_PYROWAVE, 0), None);
+        // PyroWave is opt-in only: mutual support never auto-selects it.
         assert_eq!(
             resolve_codec(
                 CODEC_HEVC | CODEC_PYROWAVE,
                 CODEC_HEVC | CODEC_PYROWAVE,
-                CODEC_PYROWAVE
+                pref(0)
+            ),
+            Some(Codec::H265)
+        );
+        // Only shared codec, still refused — an all-intra 200 Mbps stream must not be a fallback.
+        assert_eq!(resolve_codec(CODEC_PYROWAVE, CODEC_PYROWAVE, pref(0)), None);
+        assert_eq!(
+            resolve_codec(
+                CODEC_HEVC | CODEC_PYROWAVE,
+                CODEC_HEVC | CODEC_PYROWAVE,
+                pref(CODEC_PYROWAVE)
             ),
             Some(Codec::PyroWave)
         );
         // Preference against a host without the backend falls back to the ladder.
         assert_eq!(
-            resolve_codec(CODEC_HEVC | CODEC_PYROWAVE, CODEC_HEVC, CODEC_PYROWAVE),
+            resolve_codec(
+                CODEC_HEVC | CODEC_PYROWAVE,
+                CODEC_HEVC,
+                pref(CODEC_PYROWAVE)
+            ),
             Some(Codec::H265)
         );
     }

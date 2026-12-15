@@ -870,10 +870,10 @@ impl Settings {
         }
     }
 
-    /// The `codec` setting as a `quic::CODEC_*` preference bit (`0` = auto).
+    /// The `codec` setting as the client's codec wish; none is auto.
     #[cfg(not(target_family = "wasm"))]
-    pub fn preferred_codec(&self) -> u8 {
-        match self.codec.as_str() {
+    pub fn preferred_codec(&self) -> punktfunk_core::quic::CodecPreference {
+        punktfunk_core::quic::CodecPreference::from_byte(match self.codec.as_str() {
             "h264" | "avc" => punktfunk_core::quic::CODEC_H264,
             "hevc" | "h265" => punktfunk_core::quic::CODEC_HEVC,
             "av1" => punktfunk_core::quic::CODEC_AV1,
@@ -881,7 +881,7 @@ impl Settings {
             // Harmless if the bit is not advertised — the ladder falls back to HEVC.
             "pyrowave" => punktfunk_core::quic::CODEC_PYROWAVE,
             _ => 0,
-        }
+        })
     }
 }
 
@@ -1302,10 +1302,14 @@ mod tests {
         assert_eq!(s.audio_channels, 6);
         assert!(s.mic_enabled);
         assert_eq!(s.decoder, "hardware");
-        assert_eq!(s.preferred_codec(), punktfunk_core::quic::CODEC_AV1);
+        use punktfunk_core::quic::{Codec, CodecPreference};
+        assert_eq!(s.preferred_codec(), CodecPreference::Known(Codec::Av1));
         let mut pw = s.clone();
         pw.codec = "pyrowave".into();
-        assert_eq!(pw.preferred_codec(), punktfunk_core::quic::CODEC_PYROWAVE);
+        assert_eq!(
+            pw.preferred_codec(),
+            CodecPreference::Known(Codec::PyroWave)
+        );
         assert_eq!(s.adapter, "NVIDIA GeForce RTX 4080");
         assert!(s.hdr_enabled);
         assert!(!s.show_stats);

@@ -9,6 +9,7 @@ use crate::video::{
     native_codec, VulkanDecodeDevice, VIDEO_CODEC_OP_DECODE_AV1, VIDEO_CODEC_OP_DECODE_H265,
 };
 use crate::video_ladder::Os;
+use punktfunk_core::quic::{Codec, CodecPreference};
 
 /// May `auto` enter the VAAPI rung with this presenter? The selected device
 /// must import dma-bufs and must not be NVIDIA. The `native-vaapi` pin bypasses
@@ -444,7 +445,7 @@ pub fn multi_slice_decodable(vendor_id: Option<u32>) -> bool {
 pub fn ten_bit_decodable(
     vk: Option<&VulkanDecodeDevice>,
     decoder_pref: &str,
-    preferred_codec: u8,
+    preferred_codec: CodecPreference,
 ) -> bool {
     ten_bit_decodable_with(vk, decoder_pref, preferred_codec, v4l2_summary(vk))
 }
@@ -453,7 +454,7 @@ pub fn ten_bit_decodable(
 pub(crate) fn ten_bit_decodable_with(
     vk: Option<&VulkanDecodeDevice>,
     decoder_pref: &str,
-    preferred_codec: u8,
+    preferred_codec: CodecPreference,
     v4l2: V4l2Summary,
 ) -> bool {
     // No device facts: keep the promise and let the rungs decide.
@@ -465,7 +466,7 @@ pub(crate) fn ten_bit_decodable_with(
     #[cfg(not(target_os = "linux"))]
     let platform = v.d3d11_import || v.d3d11_present;
     let hardware = v.video_decode || platform || v4l2.ten_bit != 0;
-    let pyrowave = v.pyrowave_decode && preferred_codec == punktfunk_core::quic::CODEC_PYROWAVE;
+    let pyrowave = v.pyrowave_decode && preferred_codec == CodecPreference::Known(Codec::PyroWave);
     pyrowave || (hardware && !decode_pinned_to_software(decoder_pref))
 }
 
@@ -890,7 +891,7 @@ pub(crate) mod tests {
         assert!(ten_bit_decodable_with(
             Some(&v),
             "auto",
-            CODEC_HEVC,
+            CodecPreference::Known(Codec::H265),
             V4l2Summary::default()
         ));
         v.d3d11_present = false;
@@ -1061,15 +1062,25 @@ pub(crate) mod tests {
         }
         let none = V4l2Summary::default();
         let vulkan = decode_device(0x10DE, "NVIDIA GeForce RTX 3070 Ti");
-        assert!(ten_bit_decodable_with(Some(&vulkan), "auto", 0, none));
+        assert!(ten_bit_decodable_with(
+            Some(&vulkan),
+            "auto",
+            CodecPreference::None,
+            none
+        ));
         assert!(
-            !ten_bit_decodable_with(Some(&vulkan), "software", 0, none),
+            !ten_bit_decodable_with(Some(&vulkan), "software", CodecPreference::None, none),
             "a software pin makes the hardware unreachable"
         );
 
         let mut soc = decode_device(0x5143, "Turnip Adreno (TM) 750");
         soc.video_decode = false;
-        assert!(!ten_bit_decodable_with(Some(&soc), "auto", 0, none));
+        assert!(!ten_bit_decodable_with(
+            Some(&soc),
+            "auto",
+            CodecPreference::None,
+            none
+        ));
         let eight_bit_only = V4l2Summary {
             codecs: CODEC_H264 | CODEC_HEVC,
             ten_bit: 0,
@@ -1077,14 +1088,19 @@ pub(crate) mod tests {
         assert!(!ten_bit_decodable_with(
             Some(&soc),
             "auto",
-            0,
+            CodecPreference::None,
             eight_bit_only
         ));
         let p010 = V4l2Summary {
             codecs: CODEC_H264 | CODEC_HEVC,
             ten_bit: CODEC_HEVC,
         };
-        assert!(ten_bit_decodable_with(Some(&soc), "auto", 0, p010));
+        assert!(ten_bit_decodable_with(
+            Some(&soc),
+            "auto",
+            CodecPreference::None,
+            p010
+        ));
 
         // PyroWave carries its own depth, but only a player who picked it gets a
         // PyroWave stream. On auto the host builds HEVC Main10 for an 8-bit V4L2 node.
@@ -1092,17 +1108,22 @@ pub(crate) mod tests {
         assert!(!ten_bit_decodable_with(
             Some(&soc),
             "auto",
-            0,
+            CodecPreference::None,
             eight_bit_only
         ));
         assert!(ten_bit_decodable_with(
             Some(&soc),
             "software",
-            CODEC_PYROWAVE,
+            CodecPreference::Known(Codec::PyroWave),
             none
         ));
         // No device facts: the promise stays, as before.
-        assert!(ten_bit_decodable_with(None, "auto", 0, none));
+        assert!(ten_bit_decodable_with(
+            None,
+            "auto",
+            CodecPreference::None,
+            none
+        ));
     }
 
     /// A pin with stray whitespace is still a pin. `"native-vulkan "` matched

@@ -630,8 +630,9 @@ pub struct ConnectParams {
     pub audio_bitstreams: u8,
     /// Decode bitfield (H264 / HEVC / AV1 / PyroWave); `0` = HEVC only.
     pub video_codecs: u8,
-    /// One codec bit to prefer; `0` = host's choice. The host answers in [`NativeClient::codec`].
-    pub preferred_codec: u8,
+    /// The codec to prefer; [`CodecPreference::None`](crate::quic::CodecPreference::None) is
+    /// the host's choice. The host answers in [`NativeClient::codec`].
+    pub preferred_codec: crate::quic::CodecPreference,
     /// Panel volume for the virtual display's EDID; `None` = unknown/SDR.
     pub display_hdr: Option<HdrMeta>,
     /// Set [`crate::quic::CLIENT_CAP_CURSOR`] only when this embedder draws the pointer: the
@@ -760,7 +761,7 @@ impl ConnectParams {
             video_fit: crate::video_fit::VideoFit::Fit,
             audio_bitstreams: 0,
             video_codecs: 0,
-            preferred_codec: 0,
+            preferred_codec: crate::quic::CodecPreference::None,
             display_hdr: None,
             client_caps: 0,
             frame_parts: false,
