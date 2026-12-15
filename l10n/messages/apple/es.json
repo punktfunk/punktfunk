@@ -243,7 +243,7 @@
 	"apple_intent_open_library_desc": "Abre la biblioteca de juegos de un host en Punktfunk, sin iniciar una transmisión.",
 	"apple_intent_wake_title": "Activar host",
 	"apple_intent_wake_desc": "Activa un host en suspensión.",
-	"apple_intent_error_no_wake": "Ese host aún no tiene guardada una dirección MAC. Conéctate a él una vez o añádela en «Conexión», en su tarjeta de host.",
+	"apple_intent_error_no_wake": "Ese host aún no tiene guardada una dirección MAC. Conéctate a él una vez o añádela en «Conexión», en los detalles del host.",
 	"apple_entity_host": "Host",
 	"apple_entity_preset": "Preajuste de configuración",
 	"apple_shortcut_connect_phrase": "Conecta con {host} en {application_name}",
