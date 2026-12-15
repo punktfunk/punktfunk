@@ -12,14 +12,12 @@
 //   1 — PQ → SDR tonemap (an HDR stream on a desktop without an HDR10 surface):
 //       `pq_to_sdr` in tonemap.glsl.
 // params.y = tonemap source peak in 203-nit units (~= peak_nits / 203).
-// params.zw = the crop→surface UV scale (frame size / decode-pool size). A Vulkan-Video
-//       pool image is the CODED surface, taller than the picture whenever the height is
-//       not a multiple of the driver's alignment (1080 → 1088); sampling the full 0..1
-//       would drag those padding rows into view — and since encoders fill them by
-//       replicating the last picture line, that reads as the bottom row smeared over the
-//       final few rows. 1.0/1.0 for every path whose image is already crop-sized (dmabuf
-//       imports the planes at the crop over the real stride; D3D11VA clamps in its
-//       VideoProcessor blit).
+// params.zw = the crop→surface UV scale (picture size / surface size). A Vulkan Video pool
+//       image or an imported dmabuf is the coded surface or larger: an encoder codes whole
+//       blocks (1080 → 1088), and a pool may align further. Encoders fill the rows under the
+//       crop as they like; AMD's AMF writes zeros, a green bottom row if a tap reaches them.
+//       Each plane's UV stops at its last visible texel centre, which samples exactly what a
+//       picture-sized image under CLAMP_TO_EDGE would. 1.0/1.0 for a picture-sized image.
 //
 // Regenerate: shaders/build.sh (committed .spv, no build-time toolchain).
 #version 450
@@ -56,6 +54,10 @@ void main() {
     if (cw < textureSize(u_y, 0).x) {
         cuv.x += 0.25 / float(cw);
     }
+    vec2 ysize = vec2(textureSize(u_y, 0));
+    vec2 csize = vec2(textureSize(u_c, 0));
+    uv = min(uv, (ysize * pc.params.zw - 0.5) / ysize);
+    cuv = min(cuv, (csize * pc.params.zw - 0.5) / csize);
     vec3 yuv = vec3(texture(u_y, uv).r, texture(u_c, cuv).rg);
     vec3 rgb = vec3(
         dot(pc.r0.xyz, yuv) + pc.r0.w,

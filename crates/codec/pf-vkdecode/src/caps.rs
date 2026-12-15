@@ -94,6 +94,27 @@ pub fn ycbcr_conversion_info(
     )
 }
 
+/// How far in from the picture's right and bottom edge, in luma texels, the last chroma sample
+/// of `conversion` sits: 0.5 on an axis with full-size chroma, 1.0 for midpoint siting, 1.5
+/// for cosited. A read of the picture's chroma stops there, so its linear taps never reach
+/// the coded rows under a crop. Only NV12 and P010 halve chroma among [`OUTPUT_FORMATS`].
+pub fn chroma_inset(conversion: &vk::SamplerYcbcrConversionCreateInfo<'_>) -> [f32; 2] {
+    let halved = [NV12, P010].contains(&conversion.format);
+    let inset = |offset: vk::ChromaLocation| {
+        if !halved {
+            0.5
+        } else if offset == vk::ChromaLocation::COSITED_EVEN {
+            1.5
+        } else {
+            1.0
+        }
+    };
+    [
+        inset(conversion.x_chroma_offset),
+        inset(conversion.y_chroma_offset),
+    ]
+}
+
 /// [`ycbcr_conversion_info`] over what this device says about `format`.
 ///
 /// # Safety
@@ -1368,6 +1389,29 @@ mod tests {
         assert_eq!(midpoint.chroma_filter, vk::Filter::NEAREST);
 
         assert!(ycbcr_conversion_info(NV12, vk::FormatFeatureFlags::SAMPLED_IMAGE).is_none());
+    }
+
+    /// The last chroma sample sits where its siting puts it: 1.5 luma texels in when cosited,
+    /// 1.0 when midway, 0.5 with full-size chroma. A fifth output format fails here until
+    /// someone says which axes halve its chroma.
+    #[test]
+    fn the_last_chroma_sample_sits_by_its_siting() {
+        let both = vk::FormatFeatureFlags::COSITED_CHROMA_SAMPLES
+            | vk::FormatFeatureFlags::MIDPOINT_CHROMA_SAMPLES;
+        for format in OUTPUT_FORMATS {
+            let want = if format == NV12 || format == P010 {
+                [1.5, 1.0]
+            } else if format == YUV444_8 || format == YUV444_10 {
+                [0.5, 0.5]
+            } else {
+                panic!("{format:?}: which axes halve its chroma?")
+            };
+            let info = ycbcr_conversion_info(format, both).unwrap();
+            assert_eq!(chroma_inset(&info), want, "{format:?}");
+        }
+        let cosited = vk::FormatFeatureFlags::COSITED_CHROMA_SAMPLES;
+        let info = ycbcr_conversion_info(NV12, cosited).unwrap();
+        assert_eq!(chroma_inset(&info), [1.5, 1.5]);
     }
 
     #[test]

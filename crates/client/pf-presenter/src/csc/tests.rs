@@ -6,7 +6,7 @@ use crate::vk::gpu::{allocate, RenderImage};
 use anyhow::{Context as _, Result};
 use ash::vk;
 use pf_client_core::video::ColorDesc;
-use pf_vkdecode::caps::device_ycbcr_conversion;
+use pf_vkdecode::caps::{device_ycbcr_conversion, ycbcr_conversion_info};
 use pf_vkdecode::{plane_formats, NV12, P010};
 
 const SIZE: (u32, u32) = (64, 32);
@@ -16,6 +16,21 @@ const ROUNDING: i32 = 1;
 /// A half-luma-pixel chroma shift moves the pattern's hard Cb edges by far more than rounding,
 /// and by far less than a swapped channel would.
 const SHIFTED: std::ops::Range<i32> = 40..300;
+
+/// A picture `shown` rows tall at the top of a surface `rows` tall, drawn `out` rows tall.
+#[derive(Clone, Copy, Debug)]
+struct Shape {
+    rows: u32,
+    shown: u32,
+    out: u32,
+}
+
+/// The whole surface at its own size.
+const WHOLE: Shape = Shape {
+    rows: SIZE.1,
+    shown: SIZE.1,
+    out: SIZE.1,
+};
 
 /// BT.709 limited: what an SDR stream signals.
 const COLOR: ColorDesc = ColorDesc {
@@ -34,8 +49,10 @@ fn the_conversion_pipe_draws_what_the_plane_pipe_draws() {
         // SAFETY: `pdev` is `instance`'s.
         let info = unsafe { device_ycbcr_conversion(&gpu.instance, gpu.pdev, format) };
         let info = info.expect("a conversion for the picture format");
-        let planes = gpu.through_planes(format).expect("plane pipe drew");
-        let converted = gpu.through_conversion(format, &info).expect("pipe drew");
+        let planes = gpu.through_planes(format, WHOLE).expect("plane pipe drew");
+        let converted = gpu
+            .through_conversion(format, &info, WHOLE)
+            .expect("pipe drew");
         let worst = worst_channel(&planes, &converted);
         let (x, y) = (info.x_chroma_offset, info.y_chroma_offset);
         eprintln!(
@@ -56,9 +73,58 @@ fn the_conversion_pipe_draws_what_the_plane_pipe_draws() {
 
         // The check sees siting: the plane shader's chroma is left-cosited, this one is not.
         let centred = info.x_chroma_offset(vk::ChromaLocation::MIDPOINT);
-        let shifted = gpu.through_conversion(format, &centred).expect("pipe drew");
+        let shifted = gpu
+            .through_conversion(format, &centred, WHOLE)
+            .expect("pipe drew");
         let worst = worst_channel(&planes, &shifted);
         assert!(SHIFTED.contains(&worst), "{format:?}: {worst} codes apart");
+    }
+}
+
+/// A picture under a crop draws what the same picture in a surface of its own size draws,
+/// at its size and scaled up: no tap reaches the rows under the crop, and the crop takes no
+/// row of the picture. Those rows hold zeros, as AMD's encoder writes them: a green bottom
+/// row if a tap reaches them. 24 of 32 rows keeps both draws' texel coordinates bit-equal.
+#[test]
+#[ignore = "needs a Vulkan device"]
+fn a_cropped_picture_draws_as_one_its_own_size() {
+    let gpu = Gpu::new().expect("a Vulkan device");
+    let shown = 24;
+    for format in [NV12, P010] {
+        for out in [shown, shown * 3 / 2, shown * 3] {
+            let own = Shape {
+                rows: shown,
+                shown,
+                out,
+            };
+            let cropped = Shape {
+                rows: SIZE.1,
+                ..own
+            };
+            let a = gpu.through_planes(format, own).expect("plane pipe drew");
+            let b = gpu
+                .through_planes(format, cropped)
+                .expect("plane pipe drew");
+            let worst = worst_channel(&a, &b);
+            assert!(
+                worst <= ROUNDING,
+                "{format:?} planes, {out} rows: {worst} codes apart"
+            );
+            for info in gpu.sitings(format) {
+                let a = gpu
+                    .through_conversion(format, &info, own)
+                    .expect("pipe drew");
+                let b = gpu
+                    .through_conversion(format, &info, cropped)
+                    .expect("pipe drew");
+                let worst = worst_channel(&a, &b);
+                let (x, y) = (info.x_chroma_offset, info.y_chroma_offset);
+                assert!(
+                    worst <= ROUNDING,
+                    "{format:?} x {x:?} y {y:?}, {out} rows: {worst}"
+                );
+            }
+        }
     }
 }
 
@@ -73,19 +139,26 @@ fn worst_channel(a: &[u32], b: &[u32]) -> i32 {
         .unwrap_or(0)
 }
 
-/// Luma ramps, and Cb that flips every three chroma texels so a siting error shows. Codes are
-/// 8-bit, widened and MSB-packed for P010.
-fn picture_bytes(format: vk::Format) -> (Vec<u8>, u64) {
-    let (w, h) = SIZE;
+/// Luma ramps, and Cb that flips every three chroma texels so a siting error shows. The rows
+/// under the picture hold code 0. Codes are 8-bit, widened and MSB-packed for P010.
+fn picture_bytes(format: vk::Format, shape: Shape) -> (Vec<u8>, u64) {
+    let (w, h) = (SIZE.0, shape.rows);
     let mut codes = Vec::new();
     for y in 0..h {
-        codes.extend((0..w).map(|x| 16 + (x * 7 + y * 13) % 220));
+        let shown = y < shape.shown;
+        codes.extend((0..w).map(|x| {
+            if shown {
+                16 + (x * 7 + y * 13) % 220
+            } else {
+                0
+            }
+        }));
     }
     let luma = codes.len() as u64;
     for y in 0..h / 2 {
         for x in 0..w / 2 {
-            codes.push(if x % 6 < 3 { 64 } else { 192 });
-            codes.push(128 + (y * 16) % 64);
+            let cbcr = [if x % 6 < 3 { 64 } else { 192 }, 128 + (y * 16) % 64];
+            codes.extend(if y < shape.shown / 2 { cbcr } else { [0, 0] });
         }
     }
     if format == P010 {
@@ -210,13 +283,16 @@ impl Gpu {
         }
     }
 
-    /// The test picture in SHADER_READ_ONLY_OPTIMAL. `flags` is what the route creates it with.
+    /// The test picture in SHADER_READ_ONLY_OPTIMAL, `shape.rows` tall. `flags` is what the
+    /// route creates it with.
     fn picture(
         &self,
         format: vk::Format,
         flags: vk::ImageCreateFlags,
+        shape: Shape,
     ) -> Result<(vk::Image, vk::DeviceMemory)> {
-        let (bytes, luma) = picture_bytes(format);
+        let (bytes, luma) = picture_bytes(format, shape);
+        let size = (SIZE.0, shape.rows);
         let (staging, staged) =
             self.buffer(bytes.len() as u64, vk::BufferUsageFlags::TRANSFER_SRC)?;
         // SAFETY: test harness: fresh handles, freed here or by the caller; the mapping is
@@ -237,8 +313,8 @@ impl Gpu {
                     .image_type(vk::ImageType::TYPE_2D)
                     .format(format)
                     .extent(vk::Extent3D {
-                        width: SIZE.0,
-                        height: SIZE.1,
+                        width: size.0,
+                        height: size.1,
                         depth: 1,
                     })
                     .mip_levels(1)
@@ -300,11 +376,11 @@ impl Gpu {
                     image,
                     vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                     &[
-                        plane(vk::ImageAspectFlags::PLANE_0, 0, SIZE),
+                        plane(vk::ImageAspectFlags::PLANE_0, 0, size),
                         plane(
                             vk::ImageAspectFlags::PLANE_1,
                             luma,
-                            (SIZE.0 / 2, SIZE.1 / 2),
+                            (size.0 / 2, size.1 / 2),
                         ),
                     ],
                 );
@@ -348,14 +424,22 @@ impl Gpu {
         Ok(unsafe { self.device.create_image_view(&info, None) }?)
     }
 
-    /// Run `pass` over the bound picture, as `record_csc` does, and read the target back.
-    fn draw(&self, pass: &CscPass, format: vk::Format, msb_packed: bool) -> Result<Vec<u32>> {
+    /// Run `pass` over the bound picture, cropped to `shape.shown` rows as `record_csc` crops a
+    /// taller pool image, into a target `shape.out` rows tall, and read the target back.
+    fn draw(
+        &self,
+        pass: &CscPass,
+        format: vk::Format,
+        msb_packed: bool,
+        shape: Shape,
+    ) -> Result<Vec<u32>> {
+        let out = (SIZE.0, shape.out);
         let info = vk::ImageCreateInfo::default()
             .image_type(vk::ImageType::TYPE_2D)
             .format(TARGET)
             .extent(vk::Extent3D {
-                width: SIZE.0,
-                height: SIZE.1,
+                width: out.0,
+                height: out.1,
                 depth: 1,
             })
             .mip_levels(1)
@@ -365,18 +449,18 @@ impl Gpu {
             .usage(vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC);
         let target =
             RenderImage::build(&self.device, &self.mem_props, &info, pass.pass.render_pass)?;
-        let bytes = u64::from(SIZE.0 * SIZE.1 * 4);
+        let bytes = u64::from(out.0 * out.1 * 4);
         let (readback, read_memory) = self.buffer(bytes, vk::BufferUsageFlags::TRANSFER_DST)?;
         let extent = vk::Extent2D {
-            width: SIZE.0,
-            height: SIZE.1,
+            width: out.0,
+            height: out.1,
         };
         let area = vk::Rect2D::default().extent(extent);
         let depth = if format == P010 { 10 } else { 8 };
         let mut pc = [0f32; 16];
         pc[..12].copy_from_slice(csc_rows(COLOR, depth, msb_packed).as_flattened());
         pc[14] = 1.0;
-        pc[15] = 1.0;
+        pc[15] = shape.shown as f32 / shape.rows as f32;
         let words = pc.map(f32::to_ne_bytes);
         self.submit(|cmd| {
             // SAFETY: test harness: `cmd` is recording, every handle lives past the wait.
@@ -400,8 +484,8 @@ impl Gpu {
                     &[vk::Viewport {
                         x: 0.0,
                         y: 0.0,
-                        width: SIZE.0 as f32,
-                        height: SIZE.1 as f32,
+                        width: out.0 as f32,
+                        height: out.1 as f32,
                         min_depth: 0.0,
                         max_depth: 1.0,
                     }],
@@ -436,8 +520,8 @@ impl Gpu {
                                 .layer_count(1),
                         )
                         .image_extent(vk::Extent3D {
-                            width: SIZE.0,
-                            height: SIZE.1,
+                            width: out.0,
+                            height: out.1,
                             depth: 1,
                         })],
                 );
@@ -450,7 +534,7 @@ impl Gpu {
                 .device
                 .map_memory(read_memory, 0, bytes, vk::MemoryMapFlags::empty())?;
             let pixels =
-                std::slice::from_raw_parts(map.cast::<u32>(), (SIZE.0 * SIZE.1) as usize).to_vec();
+                std::slice::from_raw_parts(map.cast::<u32>(), (out.0 * out.1) as usize).to_vec();
             self.device.unmap_memory(read_memory);
             self.device.destroy_buffer(readback, None);
             self.device.free_memory(read_memory, None);
@@ -460,16 +544,46 @@ impl Gpu {
         Ok(pixels)
     }
 
+    /// The conversion for `format` at every chroma siting this device offers, on each axis.
+    fn sitings(&self, format: vk::Format) -> Vec<vk::SamplerYcbcrConversionCreateInfo<'static>> {
+        // SAFETY: `pdev` is `instance`'s.
+        let props =
+            unsafe { (self.instance).get_physical_device_format_properties(self.pdev, format) };
+        let features = props.optimal_tiling_features;
+        let info = ycbcr_conversion_info(format, features).expect("a conversion");
+        let offered: Vec<_> = [
+            (
+                vk::FormatFeatureFlags::COSITED_CHROMA_SAMPLES,
+                vk::ChromaLocation::COSITED_EVEN,
+            ),
+            (
+                vk::FormatFeatureFlags::MIDPOINT_CHROMA_SAMPLES,
+                vk::ChromaLocation::MIDPOINT,
+            ),
+        ]
+        .into_iter()
+        .filter(|(bit, _)| features.contains(*bit))
+        .map(|(_, at)| at)
+        .collect();
+        let pairs = offered
+            .iter()
+            .flat_map(|x| offered.iter().map(move |y| (*x, *y)));
+        pairs
+            .map(|(x, y)| info.x_chroma_offset(x).y_chroma_offset(y))
+            .collect()
+    }
+
     /// The presenter's plane route: a MUTABLE_FORMAT picture and two plane views.
-    fn through_planes(&self, format: vk::Format) -> Result<Vec<u32>> {
-        let (image, memory) = self.picture(format, vk::ImageCreateFlags::MUTABLE_FORMAT)?;
+    fn through_planes(&self, format: vk::Format, shape: Shape) -> Result<Vec<u32>> {
+        let flags = vk::ImageCreateFlags::MUTABLE_FORMAT;
+        let (image, memory) = self.picture(format, flags, shape)?;
         let formats = plane_formats(format).context("plane formats")?;
         let none = vk::SamplerYcbcrConversion::null();
         let luma = self.view(image, formats[0], vk::ImageAspectFlags::PLANE_0, none)?;
         let chroma = self.view(image, formats[1], vk::ImageAspectFlags::PLANE_1, none)?;
         let mut pass = CscPass::new(&self.device, TARGET)?;
         pass.bind_planes(&self.device, luma, chroma);
-        let pixels = self.draw(&pass, format, format == P010);
+        let pixels = self.draw(&pass, format, format == P010, shape);
         pass.destroy(&self.device);
         // SAFETY: test harness: `draw` waited its submit, so nothing uses these.
         unsafe {
@@ -487,15 +601,16 @@ impl Gpu {
         &self,
         format: vk::Format,
         info: &vk::SamplerYcbcrConversionCreateInfo<'_>,
+        shape: Shape,
     ) -> Result<Vec<u32>> {
-        let (image, memory) = self.picture(format, vk::ImageCreateFlags::empty())?;
+        let (image, memory) = self.picture(format, vk::ImageCreateFlags::empty(), shape)?;
         // SAFETY: test harness; destroyed below, after the view made from it.
         let conversion = unsafe { self.device.create_sampler_ycbcr_conversion(info, None) }?;
         let view = self.view(image, format, vk::ImageAspectFlags::COLOR, conversion)?;
         let descriptors = ycbcr_descriptors(&self.instance, self.pdev, format)?;
         let mut pass = CscPass::new_ycbcr(&self.device, TARGET, info, descriptors)?;
         pass.bind_ycbcr(&self.device, view);
-        let pixels = self.draw(&pass, format, false);
+        let pixels = self.draw(&pass, format, false, shape);
         pass.destroy(&self.device);
         // SAFETY: test harness: `draw` waited its submit, so nothing uses these.
         unsafe {

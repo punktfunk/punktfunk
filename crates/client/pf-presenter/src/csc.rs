@@ -215,12 +215,26 @@ impl CscPass {
             )
         }?[0];
 
+        // A conversion's chroma stops at its last visible sample (`ycbcr_csc.frag`).
+        let inset = ycbcr.map(|(info, _)| pf_vkdecode::caps::chroma_inset(info));
+        let data = inset.map(|i| i.map(f32::to_ne_bytes));
+        let entries = [0, 1].map(|id| vk::SpecializationMapEntry {
+            constant_id: id,
+            offset: id * 4,
+            size: 4,
+        });
+        let spec = (data.as_ref()).map(|d| {
+            vk::SpecializationInfo::default()
+                .map_entries(&entries)
+                .data(d.as_flattened())
+        });
         self.pass.pipeline = build_fullscreen_pipeline(
             device,
             self.pass.render_pass,
             self.pass.pipeline_layout,
             frag_spv,
             false, // opaque: CSC output is the video
+            spec.as_ref(),
         )?;
 
         Ok(())
@@ -337,9 +351,11 @@ impl DirectPass {
         let built = (|| {
             pass.keep = color_pass(device, format, vk::AttachmentLoadOp::DONT_CARE, from, out)?;
             let frag = pf_client_core::video_csc_spv::NV12_CSC_FRAG;
-            pass.nv12 = build_fullscreen_pipeline(device, pass.keep, nv12_layout, frag, false)?;
+            pass.nv12 =
+                build_fullscreen_pipeline(device, pass.keep, nv12_layout, frag, false, None)?;
             let frag = pf_client_core::video_csc_spv::PLANAR_CSC_FRAG;
-            pass.planar = build_fullscreen_pipeline(device, pass.keep, planar_layout, frag, false)?;
+            pass.planar =
+                build_fullscreen_pipeline(device, pass.keep, planar_layout, frag, false, None)?;
             Ok::<(), anyhow::Error>(())
         })();
         match built {
@@ -447,13 +463,15 @@ pub(crate) fn color_pass(
 
 /// Bufferless fullscreen triangle (`fullscreen.vert` + `frag_spv`), dynamic
 /// viewport/scissor. `blend` is premultiplied-alpha over the destination
-/// (overlay); `false` is opaque write (CSC).
+/// (overlay); `false` is opaque write (CSC). `spec` sets the fragment shader's
+/// specialization constants.
 pub(crate) fn build_fullscreen_pipeline(
     device: &ash::Device,
     render_pass: vk::RenderPass,
     layout: vk::PipelineLayout,
     frag_spv: &[u8],
     blend: bool,
+    spec: Option<&vk::SpecializationInfo<'_>>,
 ) -> Result<vk::Pipeline> {
     // The blobs are `include_bytes!` in pf-client-core, whose alignment is unspecified;
     // read_spv copies into an aligned Vec<u32>.
@@ -479,15 +497,19 @@ pub(crate) fn build_fullscreen_pipeline(
     };
 
     let entry = c"main";
+    let frag_stage = vk::PipelineShaderStageCreateInfo::default()
+        .stage(vk::ShaderStageFlags::FRAGMENT)
+        .module(frag_mod)
+        .name(entry);
     let stages = [
         vk::PipelineShaderStageCreateInfo::default()
             .stage(vk::ShaderStageFlags::VERTEX)
             .module(vert_mod)
             .name(entry),
-        vk::PipelineShaderStageCreateInfo::default()
-            .stage(vk::ShaderStageFlags::FRAGMENT)
-            .module(frag_mod)
-            .name(entry),
+        match spec {
+            Some(spec) => frag_stage.specialization_info(spec),
+            None => frag_stage,
+        },
     ];
     let vertex_input = vk::PipelineVertexInputStateCreateInfo::default(); // bufferless
     let assembly = vk::PipelineInputAssemblyStateCreateInfo::default()

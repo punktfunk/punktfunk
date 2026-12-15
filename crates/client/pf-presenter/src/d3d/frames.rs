@@ -179,7 +179,7 @@ impl Drop for HeldSlice {
 
 /// One-slice array views of a two-plane texture's planes, in the formats D3D11 maps to
 /// each plane: R8 and R8G8 for NV12, R16 and R16G16 for P010.
-fn slice_views(
+pub(super) fn slice_views(
     device: &ID3D11Device5,
     texture: &ID3D11Texture2D,
     slice: u32,

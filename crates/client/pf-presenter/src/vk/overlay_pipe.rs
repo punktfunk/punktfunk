@@ -92,6 +92,7 @@ impl OverlayPipe {
                 pf_client_core::video_csc_spv::OVERLAY_FRAG
             },
             true, // both overlay shaders write premultiplied alpha
+            None,
         )?;
         Ok(())
     }
