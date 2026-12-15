@@ -39,7 +39,7 @@ const HIDDEN_CHIP: usize = CHIPS;
 /// The host pill's label, its face's radius and its side padding.
 const PILL_TEXT: f64 = 15.0;
 const PILL_FACE: f64 = 11.0;
-const PILL_PAD: f64 = 14.0;
+const PILL_PAD: f64 = 18.0;
 const TOP_AIR: f64 = 4.0;
 
 /// Where the D-pad is. The field keeps its own cursor under [`Zone::Grid`].
