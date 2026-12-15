@@ -271,6 +271,17 @@ impl Console {
         self.shell.holds_stream()
     }
 
+    /// What the host waits on before the stream's first picture: the line on the connect card
+    /// and on a launch hold, until [`Self::first_picture`].
+    pub fn start_status(&mut self, status: punktfunk_core::quic::StartStatus) {
+        self.shell.start_status(status);
+    }
+
+    /// The stream presented its first picture: the start line goes.
+    pub fn first_picture(&mut self) {
+        self.shell.first_picture();
+    }
+
     /// A title this device's own host started is up and the console has let go: a host draws
     /// no frame, closes its pads and lets the screen saver run until this turns false.
     pub fn playing_here(&self) -> bool {

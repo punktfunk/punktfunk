@@ -3078,6 +3078,47 @@ public final class PunktfunkConnection: @unchecked Sendable {
         }
     }
 
+    /// What the host waits on before the stream's first picture.
+    public enum StartStage: Equatable, Sendable {
+        case closingSteam
+        case startingSteam
+        /// Steam downloads an update; `percent` is 0–100, nil when the host cannot tell.
+        case updatingSteam(percent: UInt8?)
+        case installingSteamUpdate
+
+        /// The waiting screen's line, as every client words it (`start_line` in pf-client-core).
+        public var line: String {
+            switch self {
+            case .closingSteam: String(localized: L10n.dialStartClosingSteam)
+            case .startingSteam: String(localized: L10n.dialStartSteam)
+            case .updatingSteam(let percent?):
+                L10n.dialStartSteamUpdatingPercent(percent: String(percent))
+            case .updatingSteam(nil): String(localized: L10n.dialStartSteamUpdating)
+            case .installingSteamUpdate: String(localized: L10n.dialStartSteamInstalling)
+            }
+        }
+    }
+
+    /// The stage the host last named before the first picture. `nil` until it names one, and
+    /// from a host too old to. Poll it until the first frame; show nothing after.
+    public var startStage: StartStage? {
+        return withLiveHandle(or: nil) { h in
+            var stage: UInt8 = 0
+            var percent: UInt8 = 0
+            guard punktfunk_connection_start_status(h, &stage, &percent) == statusOK
+            else { return nil }
+            switch Int32(stage) {
+            case PUNKTFUNK_START_CLOSING_STEAM: return .closingSteam
+            case PUNKTFUNK_START_STEAM: return .startingSteam
+            case PUNKTFUNK_START_UPDATING_STEAM:
+                let known = Int32(percent) != PUNKTFUNK_START_PERCENT_UNKNOWN
+                return .updatingSteam(percent: known ? percent : nil)
+            case PUNKTFUNK_START_INSTALLING_STEAM_UPDATE: return .installingSteamUpdate
+            default: return nil
+            }
+        }
+    }
+
     deinit { close() }
 
     /// Run `body` on the live handle, or return `fallback` once close is pending. The only read

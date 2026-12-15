@@ -198,6 +198,14 @@ pub trait Overlay {
     /// Browse-mode session lifecycle. OSD/HUD ignore this.
     fn session_phase(&mut self, _phase: SessionPhase) {}
 
+    /// What the host waits on before the stream's first picture, latest first. Browse mode
+    /// shows it on the connect card.
+    fn start_status(&mut self, _status: punktfunk_core::quic::StartStatus) {}
+
+    /// The stream presented its first picture. Browse mode drops its connect card here, not
+    /// at [`SessionPhase::Streaming`], which comes when the host answers.
+    fn first_picture(&mut self) {}
+
     /// A text field is being edited. The run loop starts and stops SDL text
     /// input (IME / `Event::TextInput`) from this.
     fn text_input_active(&self) -> bool {

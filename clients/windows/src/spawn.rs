@@ -17,6 +17,8 @@ use std::process::Command;
 pub(crate) enum SpawnEvent {
     /// The host is asking its operator about this device; the child keeps waiting.
     AwaitingApproval,
+    /// What the host waits on before the first picture.
+    Start(punktfunk_core::quic::StartStatus),
     /// The child presented its first frame (its window is up and streaming).
     Ready,
     /// One stats window for the session status page.
@@ -98,6 +100,7 @@ fn spawn(
     orchestrate::spawn_child_with_unlock(cmd, spec_path, Some(slot), tee, unlock, move |ev| {
         match ev {
             SessionEvent::AwaitingApproval => on_event(SpawnEvent::AwaitingApproval),
+            SessionEvent::Start(status) => on_event(SpawnEvent::Start(status)),
             SessionEvent::Ready => on_event(SpawnEvent::Ready),
             SessionEvent::Stats(s) => on_event(SpawnEvent::Stats(s)),
             SessionEvent::Error(e) => error = Some(e),

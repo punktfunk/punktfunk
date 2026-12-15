@@ -50,6 +50,7 @@ impl StreamState {
             canceled: false,
             redial: Redial::default(),
             ready_announced: false,
+            start_said: None,
             mode_line: String::new(),
             fp_hex: String::new(),
             native_mode: (0, 0, 0),
@@ -970,6 +971,11 @@ impl Shell {
                             tracing::info!("connect canceled from the console");
                             st.canceled = true;
                             st.handle.stop.store(true, Ordering::SeqCst);
+                        } else if st.connector.is_some() && !st.ready_announced {
+                            // The host answered, but its card was still up: the stream ends.
+                            tracing::info!("connect canceled from the console before a picture");
+                            st.request_quit();
+                            self.capture_off();
                         }
                     }
                 }
@@ -1053,10 +1059,31 @@ impl Shell {
             st.resize_overlay.refusals(c.mode_refusals());
         }
         st.resize_overlay.tick(Instant::now());
+        self.start_tick(st);
         // Touch long-press: a still finger raises no SDL event, so the gesture engine
         // needs the clock — SDL ticks, the millisecond base the finger timestamps use.
         if let Some(cap) = st.capture.as_mut() {
             cap.tick(sdl3::timer::ticks() as f64);
+        }
+    }
+
+    /// Pass on what the host waits on before the first picture: to the shell on stdout and to
+    /// the overlay's connect card. Each change once.
+    fn start_tick(&mut self, st: &mut StreamState) {
+        if st.ready_announced {
+            return;
+        }
+        let Some(status) = st.connector.as_ref().and_then(|c| c.start_status()) else {
+            return;
+        };
+        if st.start_said.replace(status) == Some(status) {
+            return;
+        }
+        if self.opts.json_status {
+            emit(SessionLine::Start(status));
+        }
+        if let Some(o) = self.overlay.as_mut() {
+            o.start_status(status);
         }
     }
 

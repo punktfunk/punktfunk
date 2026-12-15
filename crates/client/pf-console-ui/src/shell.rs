@@ -334,6 +334,11 @@ pub(crate) struct Shell {
     /// The `host_sort` / `host_grouping` values `hosts` was last arranged by.
     hosts_order: (Option<serde_json::Value>, Option<serde_json::Value>),
     pub(crate) in_stream: bool,
+    /// The embedder reports each stream's first picture ([`Self::first_picture`]), so the
+    /// connect card stays up until it. Otherwise the card goes when the host answers.
+    pub(crate) pictures: bool,
+    /// What the host waits on before the first picture, as the connect card says it.
+    pub(super) start: Option<String>,
     /// Where the connect is, from the press to the stream. Input waits while it raises a
     /// takeover.
     connect: Connect,
@@ -458,6 +463,8 @@ impl Shell {
             hosts_order: (None, None),
             pad_testing: false,
             in_stream: false,
+            pictures: false,
+            start: None,
             connect: Connect::Idle,
             retry: false,
             prompts_unlock: opts.prompts_unlock,
@@ -542,8 +549,9 @@ impl Shell {
         self.touch = touch;
     }
 
-    /// A session's phase. A stream plays from its first frame until its end, which nudges the
-    /// binary. `Connecting` needs nothing: the shell showed the takeover when it raised Launch.
+    /// A session's phase. `Streaming` is the host's answer; the stream then plays until its
+    /// end, which nudges the binary. `Connecting` needs nothing: the shell showed the takeover
+    /// when it raised Launch.
     pub(crate) fn session_phase(&mut self, phase: pf_client_core::console::SessionPhase) {
         use pf_client_core::console::SessionPhase;
         match phase {
@@ -553,6 +561,7 @@ impl Shell {
             SessionPhase::Ended(_) => {
                 self.console.set_streaming(false);
                 self.bus.nudge();
+                self.start = None;
             }
             SessionPhase::Connecting
             | SessionPhase::AwaitingApproval
@@ -640,10 +649,16 @@ impl Shell {
         (ctx, self.stack.last_mut().expect("non-empty stack"))
     }
 
-    /// The console is covering a live stream — a launch hold — and wants the
-    /// pad as menu events, masked off the wire. A hold on this device covers none.
+    /// The console is covering a live stream — a launch hold, or the connect card before the
+    /// first picture — and wants the pad as menu events, masked off the wire. A hold on this
+    /// device covers none.
     pub(crate) fn holds_stream(&self) -> bool {
-        self.connect.launching().is_some_and(|l| !l.local)
+        self.connect.launching().is_some_and(|l| !l.local) || self.card_over_stream()
+    }
+
+    /// What the host waits on before the first picture: the connect card's line until then.
+    pub(crate) fn start_status(&mut self, status: punktfunk_core::quic::StartStatus) {
+        self.start = pf_client_core::connect::start_line(status);
     }
 
     /// A title plays on this device and the console has let go: no frame, no pad.

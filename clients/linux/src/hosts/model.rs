@@ -220,6 +220,7 @@ pub fn discovered_cards(
         .map(|e| CardModel {
             status: match (sessions.get(&e.key), e.online) {
                 (Some(Phase::Connecting), _) => Status::Connecting,
+                (Some(Phase::Starting(s)), _) => Status::Starting(*s),
                 (_, true) => Status::Online,
                 (_, false) => Status::Offline,
             },

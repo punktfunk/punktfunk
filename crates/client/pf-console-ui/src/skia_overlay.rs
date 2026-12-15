@@ -188,7 +188,8 @@ impl SkiaOverlay {
         let handles = ConsoleHandles::new();
         let console = Console::new(opts, entry, &handles)?;
         let mut o = SkiaOverlay::new();
-        let (shell, fonts) = console.into_parts();
+        let (mut shell, fonts) = console.into_parts();
+        shell.pictures = true;
         o.shell = Some(shell);
         o.fonts = Some(fonts);
         Ok((o, handles))
@@ -470,6 +471,18 @@ impl Overlay for SkiaOverlay {
         }
         if let Some(shell) = &mut self.shell {
             shell.session_phase(phase);
+        }
+    }
+
+    fn start_status(&mut self, status: punktfunk_core::quic::StartStatus) {
+        if let Some(shell) = &mut self.shell {
+            shell.start_status(status);
+        }
+    }
+
+    fn first_picture(&mut self) {
+        if let Some(shell) = &mut self.shell {
+            shell.first_picture();
         }
     }
 

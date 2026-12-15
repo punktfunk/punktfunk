@@ -24,7 +24,7 @@ pub fn build(
 ) -> gtk::FlowBoxChild {
     let paired = matches!(m.kind, CardKind::Saved { paired: true, .. });
     let state = match m.kind {
-        CardKind::Discovered(found) if m.status != Status::Connecting => found.tile,
+        CardKind::Discovered(found) if !m.status.connecting() => found.tile,
         _ => m.status.tile(paired),
     };
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
@@ -67,7 +67,7 @@ pub fn build(
     child.set_child(Some(&row));
     let said = format!("{}, {}", m.name, line_text(m));
     child.update_property(&[gtk::accessible::Property::Label(&said)]);
-    if m.status == Status::Connecting {
+    if m.status.connecting() {
         child.set_sensitive(false);
     }
     {
@@ -106,7 +106,7 @@ fn saved_ref(m: &CardModel) -> Option<HostRef> {
 /// which machine this is better than its initials, or the initials where there is no mark; a
 /// spinner while connecting; and on its corner the profile this device plays as.
 fn tile(m: &CardModel, state: Tile, identity: &(String, String)) -> gtk::Widget {
-    let mark: gtk::Widget = if m.status == Status::Connecting {
+    let mark: gtk::Widget = if m.status.connecting() {
         let spinner = adw::Spinner::new();
         spinner.set_size_request(24, 24);
         spinner.upcast()
@@ -192,7 +192,7 @@ fn name_line(m: &CardModel, state: Tile) -> gtk::Box {
 fn line_text(m: &CardModel) -> String {
     let words = match &m.kind {
         CardKind::Saved { .. } => m.status.sentence(),
-        CardKind::Discovered(_) if m.status == Status::Connecting => m.status.sentence(),
+        CardKind::Discovered(_) if m.status.connecting() => m.status.sentence(),
         CardKind::Discovered(found) if found.pairs => format!(
             "{} \u{b7} {}",
             client::hostcard_status_pairing_required(),
@@ -211,9 +211,7 @@ fn line_text(m: &CardModel) -> String {
 /// game up reads in colour: the tile says whether the host answers.
 fn status_line(m: &CardModel) -> gtk::Box {
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    if matches!(m.kind, CardKind::Discovered(Found { pairs: true, .. }))
-        && m.status != Status::Connecting
-    {
+    if matches!(m.kind, CardKind::Discovered(Found { pairs: true, .. })) && !m.status.connecting() {
         let lock = crate::widgets::lucide::icon("lock", 12);
         lock.add_css_class("dim-label");
         line.append(&lock);

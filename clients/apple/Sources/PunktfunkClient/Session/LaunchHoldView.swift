@@ -26,6 +26,8 @@ struct LaunchHoldView: View {
     var connecting = false
     /// The game is up and the host is waiting for its window.
     var windowWait = false
+    /// What the host waits on before the stream's first picture, as the status line says it.
+    var start: String?
     /// The title's files, while the host fetches them before it opens the stream.
     var download: HostDownload?
     /// The shelf tile's rect in global coordinates, when there is a tile to fly out of.
@@ -41,7 +43,7 @@ struct LaunchHoldView: View {
 
     init(
         entry: GameEntry, host: StoredHost?, connecting: Bool = false, windowWait: Bool = false,
-        download: HostDownload? = nil,
+        start: String? = nil, download: HostDownload? = nil,
         sourceRect: CGRect? = nil, artOverride: (any LibraryArtSource)? = nil,
         onShow: @escaping () -> Void
     ) {
@@ -49,6 +51,7 @@ struct LaunchHoldView: View {
         self.host = host
         self.connecting = connecting
         self.windowWait = windowWait
+        self.start = start
         self.download = download
         self.sourceRect = sourceRect
         self.artOverride = artOverride
@@ -243,6 +246,13 @@ struct LaunchHoldView: View {
             .joined(separator: " \u{b7} ")
     }
 
+    /// Beside the spinner: the dial, then what the host waits on, then the game.
+    private var statusLine: Text {
+        if connecting { return Text(L10n.libHoldConnecting) }
+        if let start { return Text(start) }
+        return Text(windowWait ? L10n.libHoldWaitingWindow : L10n.libHoldStarting)
+    }
+
     private var details: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(entry.title)
@@ -304,10 +314,7 @@ struct LaunchHoldView: View {
             } else {
                 HStack(spacing: 9) {
                     ProgressView().controlSize(.small).tint(.white)
-                    Text(
-                        connecting
-                            ? L10n.libHoldConnecting
-                            : windowWait ? L10n.libHoldWaitingWindow : L10n.libHoldStarting)
+                    statusLine
                         .font(.geist(13, .regular, relativeTo: .footnote))
                         .foregroundStyle(.white.opacity(0.5))
                 }

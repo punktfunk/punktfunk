@@ -95,7 +95,11 @@ impl Shell {
                         Some(host) => pf_l10n::client::dial_connecting_to(host),
                         None => pf_l10n::client::dial_connecting().into(),
                     };
-                    (title, pf_l10n::client::dial_connecting_detail().into())
+                    let detail = self.start.clone();
+                    (
+                        title,
+                        detail.unwrap_or_else(|| pf_l10n::client::dial_connecting_detail().into()),
+                    )
                 };
                 Some(Card {
                     appear: c.appear,
@@ -125,7 +129,7 @@ impl Shell {
                 chart: false,
                 tap: None,
             }),
-            Connect::Launching(l) => Some(hold_card(l)),
+            Connect::Launching(l) => Some(hold_card(l, self.start.as_deref())),
             _ => None,
         };
         Some((owner, own.or_else(|| self.raised_card())?))
@@ -827,7 +831,7 @@ impl Shell {
 /// The launch hold's card: the word beside its spinner, and its one key. Before the dial
 /// lands B cancels it, as it does on the connect card, even once the launch failed; after,
 /// the only thing left to ask for is the picture. On this device B only leaves.
-fn hold_card(l: &Launching) -> Card {
+fn hold_card(l: &Launching, start: Option<&str>) -> Card {
     let key = if l.local {
         match l.failed {
             Some(_) => Hint::new(HintKey::Back, pf_l10n::common::common_close()),
@@ -843,6 +847,8 @@ fn hold_card(l: &Launching) -> Card {
     };
     let word = if l.window_wait {
         pf_l10n::client::lib_hold_waiting_window()
+    } else if let Some(start) = start {
+        start
     } else if l.connected || l.local {
         pf_l10n::client::lib_hold_starting()
     } else {

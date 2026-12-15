@@ -1855,6 +1855,11 @@ from the config directory for a true factory reset."
                 SessionEvent::AwaitingApproval => {
                     eprintln!("waiting for the host's operator to approve this device")
                 }
+                SessionEvent::Start(status) => {
+                    if let Some(line) = pf_client_core::connect::start_line(status) {
+                        eprintln!("{line}");
+                    }
+                }
                 SessionEvent::Ready => {
                     eprintln!("streaming");
                     // The pin we connected WITH, not one re-derived from the store: the record

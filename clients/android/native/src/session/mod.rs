@@ -17,6 +17,7 @@ mod launch;
 mod planes;
 mod probe;
 mod slot;
+mod start;
 
 use punktfunk_core::client::NativeClient;
 use punktfunk_core::fp::{hex, parse_hex32};

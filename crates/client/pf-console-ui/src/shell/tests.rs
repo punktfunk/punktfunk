@@ -470,6 +470,44 @@ fn connect_flow_raises_launch_and_cancel() {
     assert!(s.connect.card().is_none());
 }
 
+/// An embedder that reports pictures keeps the connect card from the host's answer to the
+/// first picture, with what the host waits on as its line. Another drops it at the answer.
+#[test]
+fn the_connect_card_waits_for_the_first_picture_with_the_start_line() {
+    use pf_client_core::console::SessionPhase;
+    use punktfunk_core::quic::{StartStage, StartStatus};
+    let body = |s: &Shell| s.card().map(|(_, c)| c.body);
+    let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+    s.pictures = true;
+    s.sync();
+    s.handle_menu(MenuEvent::Confirm);
+    assert!(matches!(
+        s.take_action(),
+        Some(OverlayAction::Launch { .. })
+    ));
+    s.session_phase(SessionPhase::Streaming);
+    assert!(s.connect.card().is_some() && !s.in_stream);
+    assert!(s.holds_stream(), "the card takes the pad off the stream");
+    s.start_status(StartStatus {
+        stage: StartStage::UpdatingSteam,
+        percent: Some(40),
+    });
+    assert_eq!(
+        body(&s),
+        Some(pf_l10n::client::dial_start_steam_updating_percent(40))
+    );
+    s.first_picture();
+    assert!(s.connect.card().is_none() && s.in_stream);
+    assert!(!s.holds_stream());
+
+    let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+    s.sync();
+    s.handle_menu(MenuEvent::Confirm);
+    s.take_action();
+    s.session_phase(SessionPhase::Streaming);
+    assert!(s.connect.card().is_none() && s.in_stream);
+}
+
 fn finish_motion(s: &mut Shell) {
     // Seat the spring and run the real settle. Skipping it drops the bookkeeping
     // that pops a reversed push off the stack.
