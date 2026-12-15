@@ -70,7 +70,7 @@ impl Dump {
     /// reads the height (`Shell::render_in`).
     pub(crate) fn k(&self) -> f64 {
         self.scale
-            .unwrap_or_else(|| (f64::from(self.h) / 800.0).clamp(0.75, 3.0))
+            .unwrap_or_else(|| crate::theme::scale_for(f64::from(self.h)))
     }
 
     pub(crate) fn surface(&self) -> Surface {
