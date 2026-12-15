@@ -214,6 +214,8 @@ const CARET_EDGE: f32 = 0.7;
 const CARET_WASH: f32 = 0.30;
 /// A disabled action row's label: a shade over the off rank, with no value to carry the row.
 const ACTION_OFF: f32 = 0.35;
+/// How far a press past either end of a slider's track still grabs it, dp.
+const TRACK_REACH: f64 = 8.0;
 /// A slider's track, and its fill while the row is disabled.
 const TRACK: f32 = 0.18;
 const TRACK_OFF: f32 = 0.35;
@@ -701,6 +703,8 @@ pub struct MenuList {
     buttons_geom: Vec<Vec<Rect>>,
     /// Last-drawn slider tracks by row; empty for rows without one.
     tracks_geom: Vec<Rect>,
+    /// The scale the geometry was recorded at.
+    geom_k: f64,
     /// True once nothing is still moving. `false` until the first render so a
     /// fresh list always asks for a frame.
     settled: bool,
@@ -742,6 +746,7 @@ impl MenuList {
             geom: Vec::new(),
             buttons_geom: Vec::new(),
             tracks_geom: Vec::new(),
+            geom_k: 1.0,
             settled: false,
             bleed: false,
             lift: None,
@@ -823,8 +828,8 @@ impl MenuList {
         Some(((x as f32 - track.left) / track.width().max(1.0)).clamp(0.0, 1.0))
     }
 
-    /// Whether the pointer is on row `i`'s slider track, widened to the row's height so a
-    /// 6 dp line is not the target.
+    /// Whether the pointer is on row `i`'s slider track, widened to the row's height and
+    /// [`TRACK_REACH`] past each end so a 6 dp line is not the target.
     pub fn on_track(&self, i: usize, p: Pointer) -> bool {
         let Some(track) = self.tracks_geom.get(i).copied().filter(|r| !r.is_empty()) else {
             return false;
@@ -832,10 +837,11 @@ impl MenuList {
         let Some(row) = self.geom.get(i) else {
             return false;
         };
+        let reach = (TRACK_REACH * self.geom_k) as f32;
         p.hits(Rect::from_ltrb(
-            track.left - 8.0,
+            track.left - reach,
             row.top,
-            track.right + 8.0,
+            track.right + reach,
             row.bottom,
         ))
     }
@@ -1178,6 +1184,7 @@ impl MenuList {
     /// viewport shows, with its trailing buttons and slider track. A row scrolled out of view
     /// has none.
     fn record_geometry(&mut self, rows: &[RowSpec], k: f64, dot_gutter: f64) {
+        self.geom_k = k;
         let tree = self.tree.get_mut();
         let cells: Vec<Option<(Rect, Rect)>> = (0..rows.len())
             .map(|i| Some((tree.rect(row_id(i))?, tree.visible(row_id(i))?)))
@@ -2244,6 +2251,38 @@ mod tests {
             .unwrap();
         assert!((f - 0.25).abs() < 0.02, "{f}");
         assert_eq!(list.track_frac(0, -10.0), Some(0.0));
+    }
+
+    /// The track's grab zone reaches 8 dp past each end, at any scale.
+    #[test]
+    fn a_slider_grab_zone_scales_with_the_screen() {
+        let ui = &crate::theme::Frame::default();
+        let fonts = crate::theme::build_fonts().unwrap();
+        let mut surface = skia_safe::surfaces::raster_n32_premul((1800, 600)).unwrap();
+        let rect = Rect::from_xywh(0.0, 0.0, 1800.0, 600.0);
+        let rows = vec![RowSpec::slider("Bitrate", "40 Mb/s", 0.5)];
+        let mut list = MenuList::new();
+        for _ in 0..30 {
+            list.render(
+                surface.canvas(),
+                ui,
+                rect,
+                &rows,
+                &fonts,
+                2.0,
+                1.0 / 60.0,
+                true,
+            );
+        }
+        let track = list.tracks_geom[0];
+        let at = |x: f32| Pointer {
+            x: f64::from(x),
+            y: f64::from(track.center_y()),
+            kind: PointerKind::Press,
+        };
+        assert!(list.on_track(0, at(track.left - 12.0)), "within 8 dp at 2x");
+        assert!(list.on_track(0, at(track.right + 12.0)));
+        assert!(!list.on_track(0, at(track.left - 20.0)));
     }
 
     /// The pointer shells' controls: a switch's knob crosses its track when the row flips
