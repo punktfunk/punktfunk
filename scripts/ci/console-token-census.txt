@@ -16,8 +16,6 @@ ring.rs color 6
 ring.rs fade 3
 screens/bind_preset.rs fg 1
 screens/bind_preset.rs text 1
-screens/card_menu.rs fg 3
-screens/card_menu.rs text 2
 screens/input_test.rs fg 1
 screens/input_test.rs text 2
 screens/key_combo_editor.rs accent 3

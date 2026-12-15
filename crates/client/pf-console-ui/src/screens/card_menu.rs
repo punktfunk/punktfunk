@@ -16,7 +16,7 @@ use crate::pointer::Pointer;
 use crate::screens::profiles::ProfileBook;
 use crate::screens::{Ctx, Device, Outbox, Screen, ScreenView};
 use crate::store::{PresetEntry, SettingsStore};
-use crate::theme::{Fonts, Frame, W};
+use crate::theme::{corner, Fonts, Frame, Tone, Type};
 use crate::widgets::cover::{crop, draw_poster_placeholder};
 use crate::widgets::{blurb, ListMsg, MenuList, RowSpec, TabStrip, TAB_STRIP_H};
 use pf_client_core::console::OverlayAction;
@@ -1263,8 +1263,8 @@ impl ScreenView for CardMenu {
     }
 }
 
-/// A poster's card: the cover at the left, cropped to 2:3 as the shelf crops it, the facts
-/// beside it. Returns where its verbs go.
+/// A poster's card: the cover at the left, cropped to 2:3 as the shelf crops it and drawn at
+/// the frame's opacity, the facts beside it. Returns where its verbs go.
 fn title_card(
     canvas: &Canvas,
     ui: &Frame,
@@ -1283,7 +1283,8 @@ fn title_card(
         cw as f32,
         ch as f32,
     );
-    let rr = skia_safe::RRect::new_rect_xy(art, (14.0 * k) as f32, (14.0 * k) as f32);
+    let round = (corner::BLOCK * k) as f32;
+    let rr = skia_safe::RRect::new_rect_xy(art, round, round);
     canvas.save();
     canvas.clip_rrect(rr, None, true);
     match cover {
@@ -1294,7 +1295,7 @@ fn title_card(
                 Some((&src, skia_safe::canvas::SrcRectConstraint::Fast)),
                 art,
                 crate::theme::art_sampling(),
-                &crate::theme::fill(ui.fg(1.0)),
+                &crate::theme::fill(ui.ink(Tone::FULL)),
             );
         }
         None => draw_poster_placeholder(canvas, ui, fonts, Some(game), art, k, 1.0),
@@ -1303,7 +1304,8 @@ fn title_card(
     let x = f64::from(art.right) + 28.0 * k;
     let w = f64::from(rect.right) - x - pad;
     let mut y = f64::from(art.top) + 26.0 * k;
-    fonts.draw_clipped(canvas, &game.title, x, y, W::Bold, 25.0 * k, ui.fg(1.0), w);
+    let title = fonts.at(Type::SECTION, k);
+    title.draw_clipped(canvas, &game.title, x, y, ui.ink(Tone::FULL), w);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64);
@@ -1322,9 +1324,10 @@ fn title_card(
             .as_ref()
             .and_then(|s| crate::library::stats_line(s, now)),
     ];
+    let fact = fonts.at(Type::BODY, k);
     for line in facts.into_iter().flatten().filter(|l| !l.is_empty()) {
         y += 24.0 * k;
-        fonts.draw_clipped(canvas, &line, x, y, W::Regular, 14.0 * k, ui.fg(0.7), w);
+        fact.draw_clipped(canvas, &line, x, y, ui.ink(Tone::SECOND), w);
     }
     Rect::from_ltrb(
         (x - 24.0 * k) as f32,
