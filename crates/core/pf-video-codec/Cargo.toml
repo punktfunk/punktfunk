@@ -1,0 +1,13 @@
+# The video codec a session speaks: its wire bit, its name, its label and its size limit, in one
+# row each. No dependency, so the client, the host and the Windows driver's encoder all build on it.
+[package]
+name = "pf-video-codec"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT OR Apache-2.0"
+description = "punktfunk video codec type: wire bit, name, label and size limit per codec."
+publish = false
+
+[lints]
+workspace = true

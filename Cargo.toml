@@ -7,6 +7,7 @@ members = [
     "crates/core/pf-dmabuf",
     "crates/core/pf-update-check",
     "crates/core/pf-fluent",
+    "crates/core/pf-video-codec",
     "crates/codec/pf-bitstream",
     "crates/codec/pf-bitstream/vendor/cros-codecs",
     "crates/codec/pf-vkdecode",
