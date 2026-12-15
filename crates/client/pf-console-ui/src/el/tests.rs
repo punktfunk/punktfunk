@@ -3,6 +3,8 @@ use crate::pointer::{Pointer, PointerKind};
 use crate::theme::Frame as Ui;
 use std::cell::RefCell;
 
+mod in_window;
+
 fn canvas() -> skia_safe::Surface {
     skia_safe::surfaces::raster_n32_premul((1280, 800)).expect("raster surface")
 }
