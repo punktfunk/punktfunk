@@ -471,8 +471,7 @@ impl CardMenu {
         if host.paired {
             a.push(Action::Unpair);
         }
-        // Upload authenticates with the streaming cert and needs a live host.
-        if host.paired && host.online {
+        if pf_client_core::logring::can_send(host.paired, host.online) {
             a.push(Action::SendLogs);
         }
         a.push(Action::Forget);

@@ -87,6 +87,13 @@ pub fn render(header: &str) -> String {
 /// POST the ring to the paired host; returns the stored bundle id. Same lanes,
 /// client auth and pin as the library fetch ([`crate::library::HostApi`]). Errors reuse
 /// that classification (`NotPaired`, `PinMismatch`) so existing shell strings apply.
+/// Whether a client offers Send logs for a host: the upload authenticates with the paired
+/// identity, to a host that answers. A client shows the action greyed or not at all otherwise;
+/// the Swift and Kotlin clients keep the same rule in their own words.
+pub fn can_send(paired: bool, online: bool) -> bool {
+    paired && online
+}
+
 #[cfg(fetch)]
 pub fn send_to_host(
     addr: &str,

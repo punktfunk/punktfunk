@@ -30,7 +30,9 @@ public struct HostOffers: OptionSet, Sendable {
         let paired = host.pinnedSHA256 != nil
         var offers: HostOffers = []
         if paired { offers.insert(.browse) }
-        if paired && !isDemo { offers.formUnion([.speedTest, .sendLogs]) }
+        if paired && !isDemo { offers.insert(.speedTest) }
+        // As `logring::can_send`: the upload authenticates with the pin, to a host that answers.
+        if paired && online && !isDemo { offers.insert(.sendLogs) }
         guard !pinned else { return offers }
         offers.formUnion([.details, .power])
         if !online && canWake { offers.insert(.wake) }

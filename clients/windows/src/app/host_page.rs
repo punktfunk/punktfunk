@@ -375,7 +375,6 @@ fn host_page(page: &HostPage, props: &HostPageProps, msgs: Callback<PageMsg>) ->
     body.extend(connection_group(page, props, k, &target, &msgs));
     body.extend(pairing_group(svc, k, &settings, &target, &msgs));
     body.extend(power_group(svc, k, &target, online, &msgs));
-    // The upload authenticates with the paired identity, to a host that answers.
     let logs = action_row(
         pal,
         client::hostcard_send_logs(),
@@ -384,7 +383,7 @@ fn host_page(page: &HostPage, props: &HostPageProps, msgs: Callback<PageMsg>) ->
             false => desktop::desktop_hostcard_offline_hint(),
         }),
         "send",
-        (k.paired && online, false),
+        (pf_client_core::logring::can_send(k.paired, online), false),
         {
             let (svc, target) = (svc.clone(), target.clone());
             move || send_logs(&svc, &target)
