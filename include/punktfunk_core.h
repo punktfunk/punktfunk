@@ -525,7 +525,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 90
+#define PUNKTFUNK_ABI_VERSION 91
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -621,6 +621,13 @@
 // With [`MOUSE_MOVE_COUNTS`], embedder to client only: the low 16 bits already hold the
 // capture time. Without it the client stamps the move as it is sent.
 #define PUNKTFUNK_MOUSE_MOVE_TIMED 1073741824
+
+// [`InputKind::KeyUp`] and [`InputKind::MouseButtonUp`] `flags` bit, embedder to client only:
+// the release of a press the embedder made up and queued just before it. The client strips
+// the bit and sends the release [`TAP_HOLD`] after it was queued, or ahead of the next press:
+// a key press or typed text takes every such key release first, a button press or a pointer
+// move every such button release. A release without the bit is never held back.
+#define PUNKTFUNK_TAP_RELEASE 1073741824
 
 // [`InputKind::GamepadArrival`] `flags` bit 8: this pad renders haptics
 // ([`PAD_AUDIO_KIND_HAPTICS`](crate::quic::PAD_AUDIO_KIND_HAPTICS)). Sent only toward

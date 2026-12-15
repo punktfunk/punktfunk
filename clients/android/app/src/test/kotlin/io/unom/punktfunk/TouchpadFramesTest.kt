@@ -33,6 +33,7 @@ class TouchpadFramesTest {
         override fun pointerMove(dx: Int, dy: Int) { log += "move $dx $dy" }
         override fun pointerAbs(x: Int, y: Int, w: Int, h: Int) { log += "abs $x $y" }
         override fun button(button: Int, down: Boolean) { log += "btn $button ${if (down) "down" else "up"}" }
+        override fun click(button: Int) { log += "btn $button click" }
         override fun scroll(axis: Int, delta: Int, source: Int, phase: Int) { log += "scroll $axis $delta" }
         override fun touch(id: Int, kind: Int, x: Int, y: Int, w: Int, h: Int) { log += "touch $id $kind" }
     }
@@ -123,10 +124,10 @@ class TouchpadFramesTest {
         val pad = Pad(hostTaps = false)
         compose(pad)
         touch { down(center); advanceEventTime(50); up() }
-        assertEquals(listOf("btn 1 down", "btn 1 up"), wire.log)
+        assertEquals(listOf("btn 1 click"), wire.log)
         wire.log.clear()
         touch { advanceEventTime(400); down(0, center); down(1, center + Offset(80f, 0f)); advanceEventTime(50); up(0); up(1) }
-        assertEquals(listOf("btn 3 down", "btn 3 up"), wire.log)
+        assertEquals(listOf("btn 3 click"), wire.log)
         assertTrue(2 in pad.counts())
     }
 
@@ -197,7 +198,8 @@ class TouchpadFramesTest {
             sink.touch(0, 0, 1, 1, 10, 10)
             sink.button(1, true)
             sink.button(1, false)
-            val want = if (hostTaps) emptyList() else listOf("btn 1 down", "btn 1 up")
+            sink.click(3)
+            val want = if (hostTaps) emptyList() else listOf("btn 1 down", "btn 1 up", "btn 3 click")
             assertEquals("hostTaps $hostTaps", want, out.log)
         }
     }
@@ -213,7 +215,17 @@ class TouchpadFramesTest {
         sink.button(1, false)
         sink.button(3, true)
         sink.button(3, false)
-        assertEquals(listOf("move 3 4", "scroll 0 256", "btn 3 down", "btn 3 up"), out.log)
+        sink.click(3)
+        assertEquals(listOf("move 3 4", "scroll 0 256", "btn 3 down", "btn 3 up", "btn 3 click"), out.log)
+    }
+
+    @Test
+    fun aClickLeavesNoHeldEntryForAStrayRelease() {
+        val out = Wire()
+        val sink = FrameModeSink(out, hostTaps = false)
+        sink.click(1)
+        sink.button(1, false)
+        assertEquals(listOf("btn 1 click"), out.log)
     }
 
     @Test
@@ -228,7 +240,7 @@ class TouchpadFramesTest {
         wire.log.clear()
         touch { advanceEventTime(400); down(center); advanceEventTime(50); up() }
         assertEquals("the refused decision is not tried again", 3, pad.calls)
-        assertEquals(listOf("btn 1 down", "btn 1 up"), wire.log)
+        assertEquals(listOf("btn 1 click"), wire.log)
 
         val next = Pad(hostTaps = true)
         current = next

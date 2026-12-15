@@ -12,7 +12,7 @@ use jni::sys::{jboolean, jint, jlong};
 use jni::EnvUnowned;
 use punktfunk_core::client::SurfaceTouch;
 use punktfunk_core::input::scroll::ScrollEvent;
-use punktfunk_core::input::{InputEvent, InputKind};
+use punktfunk_core::input::{InputEvent, InputKind, TAP_RELEASE};
 use punktfunk_core::quic::{
     PenSample, PenTool, RichInput, HID_REPORT_MAX, HOST_CAP2_TOUCH, HOST_CAP_PEN,
     HOST_CAP_TEXT_INPUT, PEN_ANGLE_UNKNOWN, PEN_BATCH_MAX, PEN_DISTANCE_UNKNOWN, PEN_TILT_UNKNOWN,
@@ -118,6 +118,28 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeSendPointer
             InputKind::MouseButtonUp
         };
         send_event(handle, kind, button as u32, 0, 0, 0);
+    })
+}
+
+/// `NativeBridge.nativeSendPointerClick(handle, button)` — a click the client makes up: the press,
+/// then a release that core holds back for `TAP_HOLD`. `button` is as for `nativeSendPointerButton`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeSendPointerClick(
+    _env: EnvUnowned,
+    _this: JObject,
+    handle: jlong,
+    button: jint,
+) {
+    jni_guard((), || {
+        send_event(handle, InputKind::MouseButtonDown, button as u32, 0, 0, 0);
+        send_event(
+            handle,
+            InputKind::MouseButtonUp,
+            button as u32,
+            0,
+            0,
+            TAP_RELEASE,
+        );
     })
 }
 
@@ -232,9 +254,9 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeSendTouch(
     })
 }
 
-/// `NativeBridge.nativeSendKey(handle, vk, down, mods)` — one key transition. `vk`: Windows
-/// Virtual-Key code (0 = unmapped → dropped). `down`: 1=press, 0=release. `mods`: VK modifier
-/// bitmask (Kotlin passes 0: the host folds modifiers from the L/R modifier key events itself).
+/// `NativeBridge.nativeSendKey(handle, vk, down, flags)` — one key transition. `vk`: Windows
+/// Virtual-Key code (0 = unmapped → dropped). `down`: 1=press, 0=release. `flags`: the event's
+/// flags, `0` or `TAP_RELEASE` on the release of a press the client made up.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeSendKey(
     _env: EnvUnowned,
@@ -242,7 +264,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeSendKey(
     handle: jlong,
     vk: jint,
     down: jboolean,
-    mods: jint,
+    flags: jint,
 ) {
     jni_guard((), || {
         if vk == 0 {
@@ -253,7 +275,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeSendKey(
         } else {
             InputKind::KeyUp
         };
-        send_event(handle, kind, vk as u32, 0, 0, mods as u32);
+        send_event(handle, kind, vk as u32, 0, 0, flags as u32);
     })
 }
 

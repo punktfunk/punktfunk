@@ -2,6 +2,7 @@
 // keyboard row button sends on a tap and a long press, and what the latch does with typed text.
 // A new rule belongs in that file.
 
+import PunktfunkCore
 import XCTest
 @testable import PunktfunkKit
 @testable import PunktfunkShared
@@ -20,7 +21,7 @@ final class KeyRowTests: XCTestCase {
 
     private func word(_ out: KeyRowOut) -> String {
         switch out {
-        case .key(let vk, let down): return (down ? "+" : "-") + hex(vk)
+        case .key(let vk, let down, _): return (down ? "+" : "-") + hex(vk)
         case .text(let text): return "text:\(text)"
         case .fire(let action, let phase): return "fire:\(phase):\(action.id)"
         }
@@ -46,6 +47,31 @@ final class KeyRowTests: XCTestCase {
             }
             XCTAssertEqual(out.map(word), c["out"] as? [String], name)
         }
+    }
+
+    /// The vectors name a tap release as a plain up; this pins which ups the row marks.
+    func testOnlyAPressMadeUpAtOnceReleasesAsATap() throws {
+        var row = KeyRowEngine()
+        _ = row.tap(.key("ctrl"))
+        XCTAssertEqual(row.tap(.key("tab")), [
+            .key(0x09, down: true), .key(0x09, down: false, tap: true), .key(0x11, down: false, tap: true),
+        ])
+        _ = row.tap(.key("ctrl"))
+        let chord = try XCTUnwrap(RowSlot.parse("shortcut:s1"))
+        XCTAssertEqual(row.tap(chord), [.fire(.slot(.shortcut("s1")), .tap), .key(0x11, down: false, tap: true)])
+        _ = row.tap(.key("ctrl"))
+        _ = row.hold(.key("tab"))
+        XCTAssertEqual(row.lift(.key("tab")), [.key(0x09, down: false), .key(0x11, down: false)])
+        XCTAssertEqual(row.tap(.key("alt")), [.key(0x12, down: true)])
+        XCTAssertEqual(row.tap(.key("alt")), [.key(0x12, down: false)])
+    }
+
+    func testOnlyAnUpCarriesTheTapReleaseBit() {
+        let bit = UInt32(PUNKTFUNK_TAP_RELEASE)
+        XCTAssertEqual(PunktfunkInputEvent.key(0x41, down: false, tapRelease: true).flags, bit)
+        XCTAssertEqual(PunktfunkInputEvent.mouseButton(1, down: false, tapRelease: true).flags, bit)
+        XCTAssertEqual(PunktfunkInputEvent.key(0x41, down: true, tapRelease: true).flags, 0)
+        XCTAssertEqual(PunktfunkInputEvent.mouseButton(1, down: false).flags, 0)
     }
 
     func testATypedCharacterFindsItsKeyInTheUsOrder() throws {

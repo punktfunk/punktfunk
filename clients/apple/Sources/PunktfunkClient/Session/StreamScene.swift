@@ -414,7 +414,7 @@ extension SessionModel {
                 let vks = keys.compactMap(keyVk)
                 guard vks.count == keys.count, !vks.isEmpty else { return }
                 for vk in vks { conn.send(.key(vk, down: true)) }
-                for vk in vks.reversed() { conn.send(.key(vk, down: false)) }
+                for vk in vks.reversed() { conn.send(.key(vk, down: false, tapRelease: true)) }
             },
             padAvailable: { self.virtualPadAvailable },
             padShown: { self.virtualPadShown },

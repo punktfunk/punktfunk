@@ -65,7 +65,7 @@ internal class StreamPeripherals(
     var onShortcut: ((Shortcuts.Action, Shortcuts.Phase) -> Unit)? = null
 
     /** The key row's modifiers ([KeyRow]), which the system keyboard's keys go under too. */
-    val keyLatch = KeyLatch { vk, down -> NativeBridge.nativeSendKey(handle, vk, down, 0) }
+    val keyLatch = KeyLatch { vk, down, flags -> NativeBridge.nativeSendKey(handle, vk, down, flags) }
 
     fun start() {
         activity?.streamHandle = handle // route hardware keys to this session

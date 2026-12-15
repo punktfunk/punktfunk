@@ -168,6 +168,9 @@ struct Args {
     /// arrives, asking for a keyframe while held, as the shipped TV client does. Without it
     /// the rig resumes as soon as frame indexes line up, which no decoder can do.
     decoder_hold: bool,
+    /// `--tap-test` — with `--trajectory`: from 2 s in, five F10 taps 800 ms apart, each
+    /// followed 400 ms later by Shift+Tab, every release a tap release.
+    tap_test: bool,
     /// `--clock-resync` — after the connect-time skew handshake, immediately run a SECOND
     /// handshake on the same control stream and assert both estimates are sane and consistent:
     /// the headless validator for the host answering `ClockProbe` at any time (what the native
@@ -470,6 +473,7 @@ fn parse_argv(argv: Vec<String>) -> Args {
         as_profile: get("--as").map(str::to_string),
         redirected: false,
         decoder_hold: argv.iter().any(|a| a == "--decoder-hold"),
+        tap_test: argv.iter().any(|a| a == "--tap-test"),
         clock_resync: argv.iter().any(|a| a == "--clock-resync"),
         cursor_capture: argv.iter().any(|a| a == "--cursor-capture"),
         cursor_nochannel: argv.iter().any(|a| a == "--cursor-nochannel"),
@@ -560,6 +564,7 @@ fn run(args: Args) -> Result<()> {
             args.link,
             &args.profile,
             args.decoder_hold,
+            args.tap_test,
             args.bitrate_kbps,
             args.preferred_codec,
         );

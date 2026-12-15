@@ -354,12 +354,10 @@ internal suspend fun PointerInputScope.streamTouchInput(
                 when {
                     g.maxFingers >= 3 -> onCycleStats() // in-stream HUD verbosity cycle
                     g.maxFingers == 2 -> { // two-finger tap → right click
-                        wire.button(3, true)
-                        wire.button(3, false)
+                        wire.click(3)
                     }
                     else -> { // tap → left click (at the cursor's current spot), arm tap-drag
-                        wire.button(1, true)
-                        wire.button(1, false)
+                        wire.click(1)
                         lastTapUp = upTime
                         lastTapX = down.position.x
                         lastTapY = down.position.y

@@ -492,7 +492,7 @@ internal fun CompanionScene(
         cfg = io.unom.punktfunk.OverlayConfig.platformDefault(),
         actions = io.unom.punktfunk.fakeRingActions(),
         haptics = remember { io.unom.punktfunk.ConsoleHaptics(null) },
-        keys = { _, _ -> },
+        keys = { _, _, _ -> },
         trackpad = {},
         pad = {},
     )

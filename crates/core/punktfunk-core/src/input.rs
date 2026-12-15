@@ -129,6 +129,17 @@ pub const MOUSE_MOVE_COUNTS: u32 = 0x8000_0000;
 /// capture time. Without it the client stamps the move as it is sent.
 pub const MOUSE_MOVE_TIMED: u32 = 0x4000_0000;
 
+/// [`InputKind::KeyUp`] and [`InputKind::MouseButtonUp`] `flags` bit, embedder to client only:
+/// the release of a press the embedder made up and queued just before it. The client strips
+/// the bit and sends the release [`TAP_HOLD`] after it was queued, or ahead of the next press:
+/// a key press or typed text takes every such key release first, a button press or a pointer
+/// move every such button release. A release without the bit is never held back.
+pub const TAP_RELEASE: u32 = 0x4000_0000;
+
+/// How long a press ended by a [`TAP_RELEASE`] stays down: three frames at 60 Hz, so a game
+/// that reads key state once per frame sees it.
+pub const TAP_HOLD: std::time::Duration = std::time::Duration::from_millis(50);
+
 /// `flags` of a [`InputKind::MouseMove`] that carries a mouse's own counts, captured at
 /// `time_us` on any monotonic clock the embedder keeps to.
 pub fn mouse_counts_flags(time_us: u64) -> u32 {
@@ -657,6 +668,15 @@ impl InputEvent {
             } else {
                 mouse_counts_flags(now_us) & !MOUSE_MOVE_TIMED
             };
+        }
+        self
+    }
+
+    /// This release marked [`TAP_RELEASE`]. Any event but a key or mouse-button release is
+    /// unchanged.
+    pub fn tap_release(mut self) -> InputEvent {
+        if matches!(self.kind, InputKind::KeyUp | InputKind::MouseButtonUp) {
+            self.flags |= TAP_RELEASE;
         }
         self
     }

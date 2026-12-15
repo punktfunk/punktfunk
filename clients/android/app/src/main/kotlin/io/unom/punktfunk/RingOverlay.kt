@@ -1200,15 +1200,15 @@ internal fun RingSheet(state: RingState, rows: List<SheetRowSpec>, haptics: Cons
     }
 }
 
-/** The chord as key events: modifiers down in order, the key, modifiers up in reverse. */
+/** The chord as key events: modifiers down in order, the key, modifiers up in reverse as tap releases. */
 fun sendChord(handle: Long, keys: List<String>) {
     sendKeys(handle, keys, down = true)
-    sendKeys(handle, keys, down = false)
+    sendKeys(handle, keys, down = false, flags = NativeBridge.TAP_RELEASE)
 }
 
-/** A chord's keys down in order, or up in reverse: a held shortcut's two halves. */
-fun sendKeys(handle: Long, keys: List<String>, down: Boolean) {
+/** A chord's keys down in order, or up in reverse: a held shortcut's two halves. [flags] ride each event. */
+fun sendKeys(handle: Long, keys: List<String>, down: Boolean, flags: Int = 0) {
     val vks = keys.mapNotNull { keyVk(it) }
     if (vks.size != keys.size || vks.isEmpty()) return
-    (if (down) vks else vks.asReversed()).forEach { NativeBridge.nativeSendKey(handle, it, down, 0) }
+    (if (down) vks else vks.asReversed()).forEach { NativeBridge.nativeSendKey(handle, it, down, flags) }
 }

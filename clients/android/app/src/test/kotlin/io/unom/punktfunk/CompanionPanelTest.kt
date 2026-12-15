@@ -86,7 +86,7 @@ class CompanionPanelTest {
                 statsView = statsView, onStatsView = onStatsView,
                 tier = StatsVerbosity.NORMAL, onTier = {},
                 cfg = OverlayConfig.platformDefault(), actions = fakeRingActions(fired),
-                haptics = ConsoleHaptics(null), keys = { vk, down -> keys += vk to down },
+                haptics = ConsoleHaptics(null), keys = { vk, down, _ -> keys += vk to down },
                 trackpad = {}, pad = {},
             )
         }

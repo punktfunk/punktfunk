@@ -430,7 +430,8 @@ impl Slot {
 }
 
 /// A fired shortcut on `pad`: the dial toggles, a key combination goes down or up on the host, a
-/// quick action goes to the main thread.
+/// quick action goes to the main thread. A combination whose downs go out in the same call comes
+/// up as tap releases ([`InputEvent::tap_release`]); one held since an earlier call comes up plain.
 fn fire(
     pad: u8,
     action: &Action,
@@ -449,7 +450,14 @@ fn fire(
                 wire.extend(vks.iter().map(|&vk| key_event(InputKind::KeyDown, vk)));
             }
             if phase != Phase::Down {
-                wire.extend(vks.iter().rev().map(|&vk| key_event(InputKind::KeyUp, vk)));
+                wire.extend(vks.iter().rev().map(|&vk| {
+                    let up = key_event(InputKind::KeyUp, vk);
+                    if phase == Phase::Up {
+                        up
+                    } else {
+                        up.tap_release()
+                    }
+                }));
             }
         }
         Action::Slot(slot) => routed.extend(RingCommand::for_slot(slot).map(Routed::Command)),
@@ -1134,8 +1142,8 @@ mod tests {
                 bit_event(TOUCHPAD, false, 0),
                 key(InputKind::KeyDown, "alt"),
                 key(InputKind::KeyDown, "tab"),
-                key(InputKind::KeyUp, "tab"),
-                key(InputKind::KeyUp, "alt"),
+                key(InputKind::KeyUp, "tab").tap_release(),
+                key(InputKind::KeyUp, "alt").tap_release(),
             ]
         );
         let (wire, routed) = step(&mut r, &[dualsense(TOUCHPAD | gamepad::BTN_X)], t, false);

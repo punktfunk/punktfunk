@@ -135,7 +135,7 @@ class RemotePointer(
                             // The down was held back to disambiguate the long-press, so the
                             // normal path never saw it — synthesize the Enter here instead.
                             NativeBridge.nativeSendKey(handle, 0x0D, true, 0)
-                            NativeBridge.nativeSendKey(handle, 0x0D, false, 0)
+                            NativeBridge.nativeSendKey(handle, 0x0D, false, NativeBridge.TAP_RELEASE)
                         }
                     }
                 }
@@ -203,7 +203,6 @@ class RemotePointer(
     }
 
     private fun click(button: Int) {
-        NativeBridge.nativeSendPointerButton(handle, button, true)
-        NativeBridge.nativeSendPointerButton(handle, button, false)
+        NativeBridge.nativeSendPointerClick(handle, button)
     }
 }

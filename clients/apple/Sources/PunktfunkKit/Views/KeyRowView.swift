@@ -61,8 +61,8 @@ final class KeyRowView: UIInputView, UIInputViewAudioFeedback {
 
     var client: KeyRowClient? { didSet { refresh() } }
     /// Send one key down or up, or committed text, to the host. The stream view's trust gate
-    /// applies.
-    var sendKey: ((UInt32, Bool) -> Void)?
+    /// applies. The third argument marks an up as a tap release.
+    var sendKey: ((UInt32, Bool, Bool) -> Void)?
     var sendText: ((String) -> Void)?
     /// The player asked for the keyboard to go.
     var hide: (() -> Void)?
@@ -306,7 +306,7 @@ final class KeyRowView: UIInputView, UIInputViewAudioFeedback {
     private func run(_ out: [KeyRowOut]) {
         for step in out {
             switch step {
-            case .key(let vk, let down): sendKey?(vk, down)
+            case .key(let vk, let down, let tap): sendKey?(vk, down, tap)
             case .text(let text): sendText?(text)
             case .fire(.slot(.keyboard), _): hide?()
             case .fire(let action, let phase): client?.fire(action, phase)

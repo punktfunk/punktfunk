@@ -145,6 +145,8 @@ proptest = "1"
 # `hud`'s own tests read the overlay's words without the `l10n` feature.
 pf-l10n = { path = "../../../l10n", features = ["client"] }
 serde_json = "1"
+# Paused time: the input task's tests step its timers without waiting on the clock.
+tokio = { version = "1", features = ["test-util"] }
 # Tier-1 microbenchmarks (benches/pipeline.rs). default-features off → no plotters/HTML (headless
 # CI just needs the measurement + target/criterion/**/estimates.json for the regression compare).
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
