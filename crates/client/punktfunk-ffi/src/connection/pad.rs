@@ -321,14 +321,20 @@ pub unsafe extern "C" fn punktfunk_connection_next_hidout(
 mod tests {
     use punktfunk_core::input::PadMouseMode;
 
+    /// Each C mode is the byte core reads as the mode it names. The match has no wildcard, so
+    /// a mode without a C name stops the build.
     #[test]
     fn pad_mouse_constants_are_the_core_modes() {
-        for (c, mode) in [
-            (super::PUNKTFUNK_PAD_MOUSE_OFF, PadMouseMode::Off),
-            (super::PUNKTFUNK_PAD_MOUSE_TOUCHPAD, PadMouseMode::Touchpad),
-            (super::PUNKTFUNK_PAD_MOUSE_FULL, PadMouseMode::Full),
-        ] {
-            assert_eq!(PadMouseMode::from_u8(c), Some(mode));
+        for byte in 0..=u8::MAX {
+            let Some(mode) = PadMouseMode::from_u8(byte) else {
+                continue;
+            };
+            let constant = match mode {
+                PadMouseMode::Off => super::PUNKTFUNK_PAD_MOUSE_OFF,
+                PadMouseMode::Touchpad => super::PUNKTFUNK_PAD_MOUSE_TOUCHPAD,
+                PadMouseMode::Full => super::PUNKTFUNK_PAD_MOUSE_FULL,
+            };
+            assert_eq!(constant, byte, "{mode:?}");
         }
     }
 }

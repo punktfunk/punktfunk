@@ -744,6 +744,62 @@ mod kind_constants {
             assert_eq!(rich.encode()[1], constant, "{rich:?}");
         }
     }
+
+    /// Each C tool is the wire byte of the tool it names; the unknown tool has none. The match
+    /// has no wildcard, so a tool without a C name stops the build.
+    #[test]
+    fn pen_tool_constants_are_the_wire_bytes() {
+        use punktfunk_core::quic::PenTool;
+        for tool in [PenTool::Pen, PenTool::Eraser, PenTool::Unknown] {
+            let constant = match tool {
+                PenTool::Pen => Some(PUNKTFUNK_PEN_TOOL_PEN),
+                PenTool::Eraser => Some(PUNKTFUNK_PEN_TOOL_ERASER),
+                PenTool::Unknown => None,
+            };
+            if let Some(constant) = constant {
+                assert_eq!(constant, tool as u8, "{tool:?}");
+            }
+        }
+    }
+
+    /// The unlock and enrol numbers a C embedder writes are the ones core sends.
+    #[test]
+    fn unlock_constants_are_cores() {
+        use punktfunk_core::quic::v2::msg as m;
+        assert_eq!(PUNKTFUNK_UNLOCK_PASSWORD, m::UNLOCK_PASSWORD);
+        assert_eq!(PUNKTFUNK_UNLOCK_KEY_PROOF, m::UNLOCK_KEY_PROOF);
+        assert_eq!(PUNKTFUNK_ENROLL_NONE, m::ENROLL_NONE);
+        assert_eq!(PUNKTFUNK_ENROLL_P256, m::ENROLL_P256);
+        assert_eq!(PUNKTFUNK_ENROLL_RSA2048, m::ENROLL_RSA2048);
+        assert_eq!(PUNKTFUNK_UNLOCK_MESSAGE_LEN, m::UNLOCK_SIGNED_LEN);
+    }
+
+    /// A contact's C state bits are the wire's: each reaches the frame core encodes unchanged.
+    #[cfg(feature = "quic")]
+    #[test]
+    fn touchpad_state_bits_are_the_wires() {
+        use punktfunk_core::quic::TouchpadFrame;
+        let both = PUNKTFUNK_TOUCHPAD_TIP | PUNKTFUNK_TOUCHPAD_CONFIDENT;
+        for state in [PUNKTFUNK_TOUCHPAD_TIP, PUNKTFUNK_TOUCHPAD_CONFIDENT, both] {
+            let contact = PunktfunkTouchpadContact {
+                id: 0,
+                state,
+                x: 0,
+                y: 0,
+            };
+            let frame = PunktfunkTouchpadFrame {
+                width_dmm: 0,
+                height_dmm: 0,
+                button: 0,
+                count: 1,
+                contacts: [contact; 5],
+            };
+            let (n, contacts) = frame.to_contacts().expect("known state bits");
+            let core = TouchpadFrame::new(0, false, 0, 0, &contacts[..n]).expect("one contact");
+            // The header is 12 bytes; the contact's state follows its id.
+            assert_eq!(core.encode()[13], state);
+        }
+    }
 }
 
 #[cfg(all(test, feature = "quic"))]
