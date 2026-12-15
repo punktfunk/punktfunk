@@ -279,18 +279,6 @@ jobs:
       - name: Build packages (makepkg)
         run: |
           git config --global --add safe.directory "$PWD"
-          # libcuda link stub — same trick as packaging/rpm/build-rpm.sh: the zerocopy FFI
-          # links -lcuda but the builder has no GPU; synthesize every cu* symbol the source
-          # references so a newly-added call can't silently break the link.
-          CU_SYMS="$(grep -rhoE '\bcu[A-Z][A-Za-z0-9_]*' crates/host/punktfunk-host/src/ | sort -u || true)"
-          if [ -n "$CU_SYMS" ] && [ ! -e /usr/lib/libcuda.so ]; then
-            STUB_C="$(mktemp --suffix=.c)"
-            for s in $CU_SYMS; do printf 'int %s(void){return 0;}\n' "$s" >> "$STUB_C"; done
-            gcc -shared -fPIC -Wl,-soname,libcuda.so.1 -o /usr/lib/libcuda.so.1 "$STUB_C"
-            ln -sf libcuda.so.1 /usr/lib/libcuda.so
-            rm -f "$STUB_C"; ldconfig
-            echo "== libcuda stub: $(printf '%s\n' "$CU_SYMS" | wc -l) symbols =="
-          fi
           # makepkg refuses to run as root; deps are already installed above (-d skips the
           # dependency check that can't see the script-installed bun anyway).
           useradd -m builder

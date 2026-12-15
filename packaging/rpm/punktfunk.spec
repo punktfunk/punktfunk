@@ -39,10 +39,9 @@ Source0:        %{name}-%{version}.tar.gz
 # accepts both arches and `--without host` (below) selects the client-only build.
 ExclusiveArch:  x86_64 aarch64
 
-# The zerocopy FFI links the NVIDIA driver's libcuda.so.1; rpm's auto-dep generator would turn
-# that into a hard Requires on libcuda.so.1 (and we never want to pin the driver — NVENC/EGL come
-# from whatever NVIDIA stack the host runs, expressed below as the weak xorg-x11-drv-nvidia-cuda
-# Recommends). Drop it from the auto-Requires, mirroring the Debian package's NVIDIA filter.
+# No binary links libcuda.so.1: it is dlopen'd. A link would make rpm's auto-dep generator pin the
+# driver, and NVENC/EGL come from whatever NVIDIA stack the host runs (the weak
+# xorg-x11-drv-nvidia-cuda Recommends below). Kept out, like the Debian package's NVIDIA filter.
 %global __requires_exclude ^libcuda\\.so.*$
 
 # Management web console subpackage (punktfunk-web). OFF by default: building the Nitro SSR bundle
@@ -109,11 +108,6 @@ BuildRequires:  pkgconfig(sdl3)
 # it with the rest of the client's FFmpeg. Nothing has replaced that need: pf-vkdecode/pf-presenter
 # reach Vulkan through ash (loader dlopen'd, no headers), and pyrowave-sys builds against its own
 # vendored copy (crates/codec/pyrowave-sys/build.rs).
-# The HOST links the NVIDIA CUDA driver lib (-lcuda) via FFI, so libcuda.so must be present
-# at LINK time. A normal NVIDIA host (or Bazzite -nvidia) has it; a headless COPR/koji builder
-# without a GPU does NOT — point %build at the CUDA toolkit stub (…/stubs/libcuda.so) there,
-# e.g. `ln -s $(rpm -ql cuda-cudart-devel | grep stubs/libcuda.so | head -1) /usr/lib64/`.
-# (Proper fix tracked separately: make the cuda/gbm/GL FFI dlopen-based like khronos-egl.)
 
 # --- Runtime -----------------------------------------------------------------
 Requires:       pipewire

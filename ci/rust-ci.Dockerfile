@@ -4,10 +4,8 @@
 #
 #   docker build -f ci/rust-ci.Dockerfile -t punktfunk-rust-ci ci
 #
-# The workspace links real system libs at build time:
-# PipeWire, Opus, GL/EGL/GBM — and libcuda, which has no real driver here; the
-# zerocopy path only needs the symbols at link time, so a driver userspace package plus a
-# libcuda.so -> libcuda.so.1 symlink stands in for it (CI never executes the CUDA path).
+# The workspace links real system libs at build time: PipeWire, Opus, GL/EGL/GBM. libcuda is
+# loaded at run time (dlopen), so the image carries no NVIDIA package.
 FROM ubuntu:26.04
 
 # Distro packages come through ci-core's LAN mirror, at build time and in every job.
@@ -38,15 +36,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # ci.yml's web/docs jobs use the oven/bun image instead. The pin lives in ci/bun.env.
 COPY bun.env install-bun.sh /tmp/
 RUN sh /tmp/install-bun.sh && rm /tmp/bun.env /tmp/install-bun.sh
-
-# libcuda link stub: the NVIDIA userspace library (no kernel module needed) provides
-# every cuXxx symbol. On 26.04 the package already ships the libcuda.so dev symlink;
-# -sf keeps this idempotent if a future package drops it again.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends libnvidia-compute-580-server \
-    && rm -rf /var/lib/apt/lists/* \
-    && ln -sf libcuda.so.1 /usr/lib/x86_64-linux-gnu/libcuda.so \
-    && test -e /usr/lib/x86_64-linux-gnu/libcuda.so.1
 
 # Toolchain shared across CI users (jobs may run as different uids).
 ENV RUSTUP_HOME=/usr/local/rustup \

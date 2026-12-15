@@ -47,24 +47,6 @@ RUN dnf -y install \
 COPY bun.env install-bun.sh /tmp/
 RUN sh /tmp/install-bun.sh && rm /tmp/bun.env /tmp/install-bun.sh
 
-# libcuda link stub — the zerocopy path links a fixed set of cuXxx driver symbols, but CI has
-# no GPU and never RUNS CUDA. Rather than drag in the NVIDIA userspace stack, synthesize a stub
-# libcuda.so.1 that just defines those symbols (the SAME approach the Ubuntu image takes with the
-# real driver lib, minus the driver). On Bazzite the real driver provides libcuda.so.1 at runtime.
-# The symbol list is `nm -D --undefined-only` of the built host binary; a new cu* call would fail
-# the link with a clear "undefined reference", flagging this list to update.
-RUN set -eux; : > /tmp/cuda_stub.c; \
-    for s in cuCtxCreate_v2 cuCtxSetCurrent cuCtxSynchronize cuDestroyExternalMemory \
-             cuDeviceGet cuExternalMemoryGetMappedBuffer cuGraphicsGLRegisterImage \
-             cuGraphicsMapResources cuGraphicsSubResourceGetMappedArray cuGraphicsUnmapResources \
-             cuGraphicsUnregisterResource cuImportExternalMemory cuInit cuMemAllocPitch_v2 \
-             cuMemcpy2D_v2 cuMemFree_v2; do \
-      echo "int $s(void){return 0;}" >> /tmp/cuda_stub.c; \
-    done; \
-    gcc -shared -fPIC -Wl,-soname,libcuda.so.1 -o /usr/lib64/libcuda.so.1 /tmp/cuda_stub.c; \
-    ln -sf libcuda.so.1 /usr/lib64/libcuda.so; \
-    rm -f /tmp/cuda_stub.c; ldconfig; test -e /usr/lib64/libcuda.so
-
 # Rustup (not Fedora's packaged rust) so rust-toolchain.toml's pinned channel resolves, matching
 # the Ubuntu builder. Shared location so jobs running as any uid can use it.
 ENV RUSTUP_HOME=/usr/local/rustup \

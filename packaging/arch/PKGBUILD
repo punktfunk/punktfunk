@@ -87,9 +87,6 @@ build() {
   # The build's version (build.rs). A canary adds its commit, as deb and rpm do, so the update
   # check tells this build from a newer one with the same run-number order.
   export PUNKTFUNK_BUILD_VERSION="${pkgver}-${pkgrel}${PF_COMMIT:+.g${PF_COMMIT}}"
-  # The host's zero-copy FFI link-needs libcuda at build time; nvidia-utils provides it on an
-  # NVIDIA builder. On a GPU-less builder symlink the CUDA stub into the link path first (same
-  # caveat the RPM documents): ln -s "$(find / -name libcuda.so -path '*stubs*'|head -1)" /usr/lib/
   # punktfunk-client-session is the Vulkan/Skia streamer the shell (punktfunk-client) execs for
   # a connect — both binaries must ship or streaming from the desktop client breaks.
   # `--features punktfunk-host/nvenc` compiles in the direct-SDK NVENC path (real RFI + recovery
