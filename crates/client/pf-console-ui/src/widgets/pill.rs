@@ -289,17 +289,20 @@ impl<'a> Pill<'a> {
     }
 
     /// The pill's width, px: its lead, label and trail with their air. A pill with no label
-    /// is round.
+    /// is its lead and its trail with one gap between them, and round with no trail.
     pub fn measure(&self, fonts: &Fonts, k: f64) -> f64 {
-        let m = self.metrics();
-        if self.label.is_empty() {
+        let (m, bare) = (self.metrics(), self.label.is_empty());
+        let trail = self.trail_box(&m);
+        if bare && trail.is_none() {
             return m.h * k;
         }
         let text = f64::from(fonts.at(m.text, k).measure(self.label));
         let lead = self
             .lead_box(&m)
             .map_or(self.label_air(&m), |(air, side, gap)| air + side + gap);
-        let trail = (self.trail_box(&m)).map_or(m.air, |(gap, side, air)| gap + side + air);
+        let trail = trail.map_or(m.air, |(gap, side, air)| {
+            side + air + if bare { 0.0 } else { gap }
+        });
         text + (lead + trail) * k
     }
 
@@ -340,8 +343,9 @@ impl<'a> Pill<'a> {
         let m = self.metrics();
         let ink = self.ink.unwrap_or_else(|| self.look_ink(ui));
         let cy = f64::from(r.center_y());
-        if self.label.is_empty() {
-            if let Some((_, side, _)) = self.lead_box(&m) {
+        let (lead, trail) = (self.lead_box(&m), self.trail_box(&m));
+        if self.label.is_empty() && trail.is_none() {
+            if let Some((_, side, _)) = lead {
                 let at = f64::from(r.center_x()) - side * k / 2.0;
                 self.paint_lead(canvas, ui, fonts, (at, cy), side * k, k, ink);
             }
@@ -349,7 +353,6 @@ impl<'a> Pill<'a> {
         }
         let text = fonts.at(m.text, k);
         let tw = f64::from(text.measure(self.label));
-        let (lead, trail) = (self.lead_box(&m), self.trail_box(&m));
         let (left, right) = (f64::from(r.left), f64::from(r.right));
         if lead.is_none() && trail.is_none() && tw <= right - left - 2.0 * m.air * k + 0.5 {
             let cx = f64::from(r.center_x());
@@ -372,6 +375,9 @@ impl<'a> Pill<'a> {
             }
             None => right - m.air * k,
         };
+        if self.label.is_empty() {
+            return;
+        }
         let room = end - x;
         if tw <= room + 0.5 {
             text.mid(canvas, self.label, x, cy, ink);
@@ -597,6 +603,14 @@ mod tests {
         let search = Pill::new(Size::Filter, Look::Quiet, "")
             .lead(Lead::Icon(Icon(pf_client_core::lucide::SEARCH)));
         assert_eq!(search.measure(&fonts, 1.5), search.height(1.5));
+        let chip = Pill::new(Size::Chip, Look::Float, "")
+            .lead(Lead::Mark(Mark::Pad(icons::PAD_DUALSENSE)))
+            .trail(Trail::Battery(PadBattery {
+                percent: 60,
+                charging: false,
+            }));
+        let parts = 2.0 * (12.0 + 15.0 + 8.0 + BATTERY + 12.0);
+        assert!((chip.measure(&fonts, 2.0) - parts).abs() < 1e-9);
     }
 
     /// A pill that holds a tag is a rounded rectangle whose corner follows the tag's.
