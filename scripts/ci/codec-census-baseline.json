@@ -1,0 +1,9 @@
+{
+  "metric": "wildcard arms on a codec enum, and matches on a codec byte, in production code",
+  "files": {
+    "crates/host/pf-encode/src/enc/macos/videotoolbox.rs": {
+      "wildcard_arms": 4,
+      "byte_matches": 0
+    }
+  }
+}
