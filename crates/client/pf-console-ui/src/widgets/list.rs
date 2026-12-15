@@ -4,12 +4,13 @@
 //! Pixel contracts live in the tests below: a stepped value stays in its field,
 //! and a slip on one row does not blank the rest of the column.
 
+use super::heading::Kind;
 use crate::anim::{approach, entrances, springs, Entrance, EntranceAt, Spring};
 use crate::anim::{BUMP_C, BUMP_K, BUMP_V};
 use crate::el::{Axis, El, Id, Tree};
 use crate::pointer::{Pointer, PointerKind};
 use crate::theme::{corner, fade, fill, space, stroke, Fonts, Frame, PanelStroke, Styled};
-use crate::theme::{Tone, Type, ACCENT, HALF_CAP, W};
+use crate::theme::{Tone, Type, ACCENT, HALF_CAP};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use skia_safe::{Canvas, Color4f, PathBuilder, RRect, Rect};
 use std::cell::{Cell, RefCell};
@@ -1209,15 +1210,8 @@ impl MenuList {
         let top =
             f64::from(cell.top) + self.bump.pos * k * whip + (1.0 - ent.travel) * ROW_RISE * k;
         if let Some(header) = row.header {
-            fonts.draw(
-                canvas,
-                header,
-                x0 + 16.0 * k,
-                top - HEADER_RISE * k,
-                W::SemiBold,
-                12.0 * k,
-                ui.fg(0.55),
-            );
+            let (x, base) = (x0 + 16.0 * k, top - HEADER_RISE * k);
+            super::heading::draw(canvas, ui, fonts, Kind::Group, None, header, x, base, k);
         }
         let cy = top + ROW_H * k / 2.0;
         canvas.save();
