@@ -686,6 +686,41 @@ mod tests {
         }
     }
 
+    /// The cross-language contract; the Swift and Android clients replay the same file.
+    #[test]
+    fn codec_vectors() {
+        let raw = include_str!("../../../../../clients/shared/codec-vectors.json");
+        let file: serde_json::Value = serde_json::from_str(raw).expect("vector file parses");
+        let rows = file["codecs"].as_array().expect("codecs");
+        let constants = [CODEC_H264, CODEC_HEVC, CODEC_AV1, CODEC_PYROWAVE];
+        assert_eq!(rows.len(), Codec::ALL.len());
+        assert_eq!(rows.len(), constants.len());
+        for ((row, codec), constant) in rows.iter().zip(Codec::ALL).zip(constants) {
+            let bit = row["bit"].as_u64().unwrap() as u8;
+            assert_eq!((codec.bit(), constant), (bit, bit), "{row}");
+            assert_eq!(Codec::from_bit(bit), Some(*codec), "{row}");
+            assert_eq!(codec.as_str(), row["name"].as_str().unwrap(), "{row}");
+            assert_eq!(codec.label(), row["label"].as_str().unwrap(), "{row}");
+            let side = u64::from(codec.max_dimension());
+            assert_eq!(side, row["max_dimension"].as_u64().unwrap(), "{row}");
+            assert_eq!(Codec::from_name(codec.as_str()), Some(*codec), "{row}");
+            for alias in row["aliases"].as_array().unwrap() {
+                let alias = alias.as_str().unwrap();
+                assert_eq!(Codec::from_name(alias), Some(*codec), "{alias}");
+            }
+        }
+        // A byte no row has is no codec, and a peer that sends one is read as HEVC.
+        for byte in 0..=u8::MAX {
+            if !rows
+                .iter()
+                .any(|row| row["bit"].as_u64() == Some(u64::from(byte)))
+            {
+                assert_eq!(Codec::from_bit(byte), None, "{byte:#04x}");
+                assert_eq!(Codec::from_peer_bit(byte), Codec::H265, "{byte:#04x}");
+            }
+        }
+    }
+
     #[test]
     fn resolve_codec_canonicalizes_a_multi_bit_preference() {
         // A peer may stuff its capability mask into `preferred`. The result must still be

@@ -1,0 +1,9 @@
+{
+  "$comment": "Video codecs, pinned by punktfunk-core quic::caps::tests::codec_vectors, the Swift CodecVectorTests and the Android CodecVectorTest. bit is the wire byte, Codec::bit and PUNKTFUNK_CODEC_*; name is Codec::as_str and the clients' codec setting; aliases are the other names Codec::from_name takes (exact spelling); label is Codec::label, what the HUD and a picker show; max_dimension is Codec::max_dimension, the largest picture side the host encodes. A byte no row has reads as HEVC. Hand-written: a new codec adds a row here.",
+  "codecs": [
+    {"bit": 1, "name": "h264", "aliases": ["avc"], "label": "H.264", "max_dimension": 4096},
+    {"bit": 2, "name": "hevc", "aliases": ["h265"], "label": "HEVC", "max_dimension": 8192},
+    {"bit": 4, "name": "av1", "aliases": [], "label": "AV1", "max_dimension": 8192},
+    {"bit": 8, "name": "pyrowave", "aliases": [], "label": "PyroWave", "max_dimension": 8192}
+  ]
+}
