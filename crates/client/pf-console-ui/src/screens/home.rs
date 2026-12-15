@@ -809,13 +809,17 @@ impl ScreenView for HomeScreen {
             self.verb = None;
         }
 
-        // With focus in the games, the row and its verbs slide up out of their way.
+        // With focus in the games, the row, its captions and its verbs slide up out of their
+        // way. The games stand under all three.
+        let grouping = grouping(ctx.settings);
+        let captions = grouping != "none";
+        let row_air = (ROW_AIR + if captions { GROUP_AIR } else { 0.0 }) * k;
         let verbs_h = if verbs.is_empty() {
             0.0
         } else {
             (VERB_AIR + Size::Control.h()) * k
         };
-        let block = ROW_AIR * k + tile_h + verbs_h;
+        let block = row_air + tile_h + verbs_h;
         let page_to = if self.below { block } else { 0.0 };
         if ui.reduce_motion {
             self.page = Spring::rest(page_to);
@@ -832,9 +836,7 @@ impl ScreenView for HomeScreen {
         };
         let fade = (1.0 - self.page.pos / block.max(1.0)).clamp(0.0, 1.0) as f32;
         let leaving = ui.dim(fade);
-        let grouping = grouping(ctx.settings);
-        let captions = grouping != "none";
-        let row_y = top + (ROW_AIR + if captions { GROUP_AIR } else { 0.0 }) * k;
+        let row_y = top + row_air;
 
         // The focused card rests on the margin until the row's end reaches the screen's.
         let span = (len as f64 - 1.0) * pitch + tile_w;
@@ -2001,6 +2003,47 @@ mod tests {
         assert!(
             landed,
             "the plate lands and its sweep ends within two seconds"
+        );
+    }
+
+    /// Settings that group the hosts by status, and a ui whose focus plate does not draw.
+    fn grouped() -> (pf_client_core::trust::Settings, &'static Frame) {
+        let mut settings = ctx_settings();
+        settings
+            .extra
+            .insert(HOST_GROUPING_KEY.into(), "status".into());
+        let ui: &'static Frame = Box::leak(Box::default());
+        ui.el.set_dormant(true);
+        (settings, ui)
+    }
+
+    /// With the hosts grouped, the caption's room over the row moves the games down too: they
+    /// keep their air under the verbs.
+    #[test]
+    fn grouped_hosts_keep_the_air_over_the_games() {
+        let desk = host("desk", true, true, false);
+        let hosts = [desk.clone()];
+        let (mut settings, ui) = grouped();
+        let library = crate::library::LibraryShared::default();
+        let mut ctx = Ctx {
+            hosts: &hosts,
+            ui,
+            ..Ctx::test(&mut settings, &library)
+        };
+        let fonts = crate::theme::build_fonts().unwrap();
+        let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+        let rect = Rect::from_xywh(0.0, 64.0, 1280.0, 650.0);
+        let mut s = HomeScreen::new();
+        s.set_shelf(LibraryScreen::embedded(&desk));
+        for _ in 0..3 {
+            ctx.t += 1.0 / 60.0;
+            s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, &mut ctx);
+        }
+        let verb = s.tree.rect(verb_id(0)).expect("the first verb");
+        let air = s.shelf_rect.top - verb.bottom;
+        assert!(
+            (air - GAMES_AIR as f32).abs() < 0.01,
+            "{air} over the games"
         );
     }
 
