@@ -105,16 +105,17 @@ impl Frame {
         alpha * self.ink.shadow
     }
 
-    /// Black or white on the accent, by luminance not `light`: an accent is picked
-    /// against the glass, not the field.
+    /// Black or white, whichever reads on `under`: black over a Rec. 709 luminance of 0.55,
+    /// judged on the colour alone, as an accent is picked against the glass and not the field.
+    pub fn on(&self, under: Color4f) -> Color4f {
+        let luma = 0.2126 * under.r + 0.7152 * under.g + 0.0722 * under.b;
+        let v = if luma > 0.55 { 0.0 } else { 1.0 };
+        Color4f::new(v, v, v, 1.0)
+    }
+
+    /// [`Frame::on`] the accent.
     pub fn on_accent(&self) -> Color4f {
-        let a = self.ink.accent;
-        let luma = 0.2126 * a.r + 0.7152 * a.g + 0.0722 * a.b;
-        if luma > 0.55 {
-            Color4f::new(0.0, 0.0, 0.0, 1.0)
-        } else {
-            Color4f::new(1.0, 1.0, 1.0, 1.0)
-        }
+        self.on(self.ink.accent)
     }
 
     /// Green text for what is live (online, playing) on glass: pastel under white ink, deep
