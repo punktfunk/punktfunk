@@ -123,10 +123,14 @@ pub(super) fn targets(ctx: &Ctx, others: &[OtherDevice]) -> Vec<Target> {
     all
 }
 
-/// The element id of a target: pads by key, so focus follows a pad through a reorder.
+/// The element id of a target. A pad's is its key and how many pads before it share that key:
+/// focus follows a pad through a reorder, and two pads of one model stay two cards.
 fn target_id(t: Target, pads: &[PadInfo]) -> Id {
     match t {
-        Target::Pad(i) => Id::new(&pads[i].key, 0),
+        Target::Pad(i) => {
+            let key = &pads[i].key;
+            Id::new(key, pads[..i].iter().filter(|p| &p.key == key).count())
+        }
         Target::NoPads => Id::new("no-pads", 0),
         Target::Others => Id::new("other-devices", 0),
         Target::Grants => Id::new("grants", 0),
@@ -642,6 +646,53 @@ mod tests {
     fn opens(fx: &Outbox, menu: bool) -> bool {
         matches!(fx.nav, Some(crate::screens::Nav::Push(ref b))
             if matches!(**b, Screen::PadMenu(_)) == menu)
+    }
+
+    /// Two pads of one model share a key, and each is a card of its own: Right reaches the
+    /// second, and OK opens the second's menu where the first has none.
+    #[test]
+    fn two_pads_of_one_key_are_two_cards() {
+        let speaker = PadInfo {
+            audio: true,
+            ..pad("DualSense", false)
+        };
+        let pads = [pad("DualSense", false), speaker];
+        assert_eq!(pads[0].key, pads[1].key);
+        let ids = [Target::Pad(0), Target::Pad(1)].map(|t| target_id(t, &pads));
+        assert_ne!(ids[0], ids[1], "two ids");
+        let mut settings = Settings {
+            pad_speaker: "pad".into(),
+            ..Settings::default()
+        };
+        let library = crate::library::LibraryShared::default();
+        let device = crate::screens::Device {
+            platform: Platform::Web,
+            ..crate::screens::Device::test()
+        };
+        let mut ctx = Ctx {
+            pads: &pads,
+            device: &device,
+            ..Ctx::test(&mut settings, &library)
+        };
+        let fonts = crate::theme::build_fonts().unwrap();
+        let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+        let rect = Rect::from_xywh(0.0, 64.0, 1280.0, 650.0);
+        let mut s = PlayersScreen::new();
+        s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, &mut ctx);
+        let mut fx = Outbox::default();
+        let first = s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
+        assert!(
+            matches!(first, Some(MenuPulse::Boundary)),
+            "the first has no menu here"
+        );
+        s.menu(MenuEvent::Move(MenuDir::Right), &mut ctx, &mut fx);
+        assert!(
+            matches!(s.focused(&ctx), Target::Pad(1)),
+            "Right reaches the second"
+        );
+        let mut fx = Outbox::default();
+        s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
+        assert!(opens(&fx, true), "its speaker's menu");
     }
 
     /// OK, or a hold, on a pad the host can test or pulse opens its menu; Right reaches the
