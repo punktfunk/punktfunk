@@ -365,7 +365,8 @@ impl Targets {
 
     /// The row a connect with `preset` gets, checked and greyed, when the preset decides here:
     /// the host offers roles, leaves the pick to this device, and has the role the preset
-    /// names or that monitor free now. Otherwise the wish counts as not made.
+    /// names or that monitor free now. Otherwise the wish counts as not made. A main screen
+    /// where the host offers none is a second screen, as the host streams it.
     fn preset_row(&self, preset: BoundPreset) -> Option<ScreenRow> {
         let role = self.role.as_ref().filter(|_| self.note().is_none())?;
         let row = match ScreenWish::parse(preset.host_screen)? {
@@ -374,6 +375,9 @@ impl Targets {
                 ScreenRow::target(t, &t.target())
             }
             ScreenWish::Only => ScreenRow::role(Role::Only, true),
+            ScreenWish::Main if !role.offered.contains(&Role::Main) => {
+                ScreenRow::role(Role::Second, true)
+            }
             ScreenWish::Main => ScreenRow::role(Role::Main, true),
             ScreenWish::Second => ScreenRow::role(Role::Second, true),
         };

@@ -371,14 +371,16 @@ public struct BoundPreset: Hashable, Sendable {
 extension DisplayTargets {
     /// The row a connect with `preset` gets, checked and greyed, when the preset decides here:
     /// the host offers roles, leaves the pick to this device, and has the role the preset names
-    /// or that monitor free now. Otherwise the wish counts as not made.
+    /// or that monitor free now. Otherwise the wish counts as not made. A main screen where the
+    /// host offers none is a second screen, as the host streams it.
     private func presetRow(_ preset: BoundPreset) -> ScreenRow? {
         guard let role, note == nil, let wish = ScreenWish(preset.hostScreen) else { return nil }
         var row: ScreenRow
         switch wish {
         case .role(let wished):
-            guard role.offered.contains(wished) else { return nil }
-            row = ScreenRow(role: wished, checked: true)
+            let got: ScreenRole = wished == .main && !role.offered.contains(.main) ? .second : wished
+            guard role.offered.contains(got) else { return nil }
+            row = ScreenRow(role: got, checked: true)
         case .monitor(let connector):
             guard let t = targets.first(where: { $0.id == connector && $0.id != ScreenTarget.ownID })
             else { return nil }

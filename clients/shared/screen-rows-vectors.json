@@ -179,16 +179,14 @@
       "card": {"key": "screen_role_second"}
     },
     {
-      "name": "the preset's main screen where the host offers none: the card's own rows",
+      "name": "the preset's main screen where the host offers none: the second screen, as the host streams it",
       "targets": {"may_choose": true, "host_default": "own", "yours": null, "targets": [{"id": "own", "label": "Own screen"}, {"id": "HDMI-A-1", "label": "LG TV", "connector": "HDMI-A-1", "mode": "3840x2160@60", "primary": true, "enabled": true, "in_use_by": null}], "role": {"yours": null, "host_default": "only", "offered": ["only", "second"]}},
       "preset": {"name": "Couch", "host_screen": "main"},
       "rows": [
-        {"kind": "role", "id": "only", "label": {"key": "screen_role_only"}, "hint": {"key": "screen_role_only_hint"}, "detail": "", "header": null, "checked": true, "pickable": true, "reason": null, "put": null},
-        {"kind": "role", "id": "second", "label": {"key": "screen_role_second"}, "hint": {"key": "screen_role_second_hint"}, "detail": "", "header": null, "checked": false, "pickable": true, "reason": null, "put": {"screen": "own", "topology": "extend"}},
-        {"kind": "monitor", "id": "HDMI-A-1", "label": "LG TV", "hint": null, "detail": "HDMI-A-1 · 3840x2160@60", "header": {"key": "screen_show_monitor"}, "checked": false, "pickable": true, "reason": null, "put": {"screen": {"monitor": "HDMI-A-1"}}}
+        {"kind": "role", "id": "second", "label": {"key": "screen_role_second"}, "hint": {"key": "screen_role_second_hint"}, "detail": "", "header": null, "checked": true, "pickable": false, "reason": null, "put": null}
       ],
-      "note": null,
-      "card": null
+      "note": {"key": "screen_preset_decides", "args": {"preset": "Couch"}},
+      "card": {"key": "screen_role_second"}
     },
     {
       "name": "the host decides: its note outranks the preset",

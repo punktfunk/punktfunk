@@ -246,12 +246,15 @@ object DisplayTargets {
         /**
          * The row a connect with [preset] gets, checked and greyed, when the preset decides here:
          * the host offers roles, leaves the pick to this device, and has the preset's role or that
-         * monitor free now. Null otherwise, and the wish counts as not made.
+         * monitor free now. Null otherwise, and the wish counts as not made. A main screen where
+         * the host offers none is a second screen, as the host streams it.
          */
         fun presetRow(preset: StreamPreset?, res: Resources): ScreenRow? {
             val info = role?.takeIf { note(res) == null } ?: return null
             val w = wish(preset?.overrides?.hostScreen) ?: return null
-            val row = when (val r = Role.of(w)) {
+            val asked = Role.of(w)
+            val got = if (asked == Role.MAIN && Role.MAIN !in info.offered) Role.SECOND else asked
+            val row = when (val r = got) {
                 null -> targets.firstOrNull { it.id != OWN && it.id == w.removePrefix(MONITOR) }
                     ?.let { it.row(it.target(), res) }?.takeIf { it.pickable }
                 else -> roleRow(r, checked = true, res).takeIf { r in info.offered }
