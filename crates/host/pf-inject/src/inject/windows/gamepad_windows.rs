@@ -5,7 +5,8 @@
 //! DATA section over the sealed channel ([`PadChannel`] — handle duplicated into WUDFHost,
 //! bootstrapped via `Global\pfxusb-boot-<index>`; `design/gamepad-channel-sealing.md`).
 //! GameStream/Moonlight already speak XInput (low-16 buttons, sticks −32768..32767 +Y up,
-//! triggers 0..255), so the copy is ~1:1.
+//! triggers 0..255), so the copy is ~1:1. Each pad also gets the HID view a real 360 pad has
+//! (`HID\VID_045E&PID_028E&IG_00`): SDL and Steam rescan XInput only when a HID device arrives.
 //!
 //! Rumble is the reverse path: `XInputSetState` → driver `SET_STATE` into the section →
 //! [`GamepadManager::pump_rumble`] onto the 0xCA plane, matching Linux `EV_FF`. Slots, unplug
@@ -16,6 +17,7 @@ use super::gamepad_raii::{
     SwDeviceProfile,
 };
 use super::xbox_proto::XboxState;
+use super::xbox_windows::{XboxWinPad, XBOX360_VIEW};
 use crate::uhid_manager::{PadFeedback, PadProto, UhidManager};
 use anyhow::Result;
 use punktfunk_core::input::GamepadFrame;
@@ -55,14 +57,17 @@ fn xusb_hwid() -> &'static str {
     }
 }
 
-/// One virtual Xbox 360 pad: `pf_xusb_<index>` plus the sealed `XusbShm` channel. `pub`
-/// because it is `PadProto::Pad`.
+/// One virtual Xbox 360 pad: `pf_xusb_<index>` plus the sealed `XusbShm` channel, and its HID
+/// view as a real pad has. `pub` because it is `PadProto::Pad`.
 pub struct XusbWinPad {
     _sw: SwDevice,
     channel: PadChannel,
     attach: DriverAttach,
     packet: u32,
     last_rumble_seq: u32,
+    /// The pad's HID view ([`super::xbox_windows::XBOX360_VIEW`]), fed the same state. `None`
+    /// when it failed to start; XInput still reads the pad then.
+    hid_view: Option<XboxWinPad>,
 }
 
 impl XusbWinPad {
@@ -96,6 +101,12 @@ impl XusbWinPad {
         // delivery to `service`.
         channel.deliver_eager(Duration::from_millis(1500));
         verify_fence(instance_id.as_deref(), FenceAt::Parent)?;
+        // After the XUSB devnode: the view's arrival is what makes SDL rescan XInput.
+        let hid_view = XboxWinPad::open(index, &XBOX360_VIEW)
+            .inspect_err(|e| {
+                tracing::warn!(index, error = %format!("{e:#}"), "Xbox 360 HID view did not start")
+            })
+            .ok();
         Ok(XusbWinPad {
             _sw: sw,
             channel,
@@ -108,6 +119,7 @@ impl XusbWinPad {
             ),
             packet: 0,
             last_rumble_seq: 0,
+            hid_view,
         })
     }
 
@@ -126,10 +138,17 @@ impl XusbWinPad {
         // torn body on ARM64 (x86-TSO: plain stores).
         fence(Ordering::Release);
         shm.store_u32(OFF_PACKET, self.packet, Ordering::Release);
+        if let Some(view) = &mut self.hid_view {
+            view.write_state(st);
+        }
     }
 
-    /// New rumble `(large, small)` if `rumble_seq` moved. Also pumps handle delivery and attach.
+    /// New rumble `(large, small)` if `rumble_seq` moved. Also pumps handle delivery and attach,
+    /// and drains the HID view, whose rumble XInput's own path already carries.
     fn service(&mut self) -> Option<(u8, u8)> {
+        if let Some(view) = &mut self.hid_view {
+            view.service();
+        }
         self.channel.pump();
         let shm = self.channel.data();
         self.attach

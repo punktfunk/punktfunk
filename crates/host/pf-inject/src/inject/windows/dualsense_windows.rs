@@ -432,6 +432,10 @@ mod tests {
                 super::super::xbox_windows::XBOX_UNFILTERED_HWID,
                 pf_driver_proto::gamepad::DEVTYPE_XBOX,
             ),
+            (
+                super::super::xbox_windows::XBOX360_VIEW.hwid,
+                pf_driver_proto::gamepad::DEVTYPE_XBOX360,
+            ),
         ]
         .into_iter()
         // Xbox identities share a report descriptor, so a hwid→devtype slip is the wrong PID, not

@@ -40,6 +40,11 @@ pub(super) struct WinXboxIdentity {
     /// Synthesized onto the devnode so hidclass derives `HID\VID_045E&PID_xxxx`
     /// — the id SDL/RawInput/WGI and Microsoft's Xbox INFs key off.
     pub usb_vid_pid: &'static str,
+    /// The `SWD\<enumerator>` namespace, which hidclass names the HID child after.
+    pub enumerator: &'static str,
+    /// `hwid`'s model line attaches the `xinputhid` filter, so a box without that service
+    /// takes the unfiltered line instead ([`inf_hwid`]).
+    pub xinputhid_line: bool,
     pub description: &'static str,
 }
 
@@ -54,6 +59,8 @@ impl WinXboxIdentity {
             instance_prefix: "pf_xbox",
             hwid: "pf_xboxwireless",
             usb_vid_pid: "VID_045E&PID_0B13",
+            enumerator: "VID_045E&PID_0B13",
+            xinputhid_line: true,
             description: "Punktfunk Virtual Xbox Wireless Controller",
         }
     }
@@ -67,6 +74,8 @@ impl WinXboxIdentity {
             instance_prefix: "pf_xbox_ones",
             hwid: "pf_xboxones",
             usb_vid_pid: "VID_045E&PID_02FD",
+            enumerator: "VID_045E&PID_02FD",
+            xinputhid_line: true,
             description: "Punktfunk Virtual Xbox One S Controller",
         }
     }
@@ -81,6 +90,8 @@ impl WinXboxIdentity {
             instance_prefix: "pf_xbox_elite",
             hwid: "pf_xboxelite",
             usb_vid_pid: "VID_045E&PID_0B22",
+            enumerator: "VID_045E&PID_0B22",
+            xinputhid_line: true,
             description: "Punktfunk Virtual Xbox Elite Wireless Controller Series 2",
         }
     }
@@ -96,6 +107,20 @@ pub(super) static XBOX_IDENTITIES: [WinXboxIdentity; 3] = [
     WinXboxIdentity::one_s(),
     WinXboxIdentity::elite(),
 ];
+
+/// The HID view of a wired Xbox 360 pad, `045E:028E`, which [`super::gamepad`] pairs with each
+/// XUSB pad as `xusb22` pairs a real one. SDL and Steam rescan XInput only when a HID device
+/// arrives, and its `IG_00` path tells them to leave the view to XInput. Not in
+/// [`XBOX_IDENTITIES`]: its model line is the plain `pfGamepad` one.
+pub(super) static XBOX360_VIEW: WinXboxIdentity = WinXboxIdentity {
+    devtype: pf_driver_proto::gamepad::DEVTYPE_XBOX360,
+    instance_prefix: "pf_x360hid",
+    hwid: "pf_xbox360",
+    usb_vid_pid: "VID_045E&PID_028E",
+    enumerator: "VID_045E&PID_028E&IG_00",
+    xinputhid_line: false,
+    description: "Punktfunk Virtual Xbox 360 Controller (HID)",
+};
 
 /// The `pfGamepad` (unfiltered) Xbox model line in `pf_gamepad.inx`. Not in
 /// [`XBOX_IDENTITIES`]: the INF tests require every id in that table to sit on
@@ -134,11 +159,14 @@ pub fn xinputhid_registered() -> bool {
     ok
 }
 
-/// The hardware id to enumerate `id` under: its own when `xinputhid` can promote
-/// the pad, else the unfiltered line. Without the service the promotion the
-/// filter exists for is impossible anyway, and asking for it costs the whole
+/// The hardware id to enumerate `id` under: its own when its line needs no `xinputhid` or
+/// that service can promote the pad, else the unfiltered line. Without the service the
+/// promotion the filter exists for is impossible anyway, and asking for it costs the whole
 /// device — `CM_PROB_REGISTRY`, no driver, no pad.
 fn inf_hwid(id: &WinXboxIdentity) -> &'static str {
+    if !id.xinputhid_line {
+        return id.hwid;
+    }
     static PROMOTABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     if *PROMOTABLE.get_or_init(|| {
         let present = xinputhid_registered();
@@ -167,8 +195,8 @@ pub struct XboxWinPad {
 }
 
 impl XboxWinPad {
-    /// Spawn the Bluetooth Xbox identity's devnode.
-    fn open(index: u8, id: &WinXboxIdentity) -> Result<XboxWinPad> {
+    /// Spawn the identity's devnode: a Bluetooth Xbox pad, or [`XBOX360_VIEW`].
+    pub(super) fn open(index: u8, id: &WinXboxIdentity) -> Result<XboxWinPad> {
         let shm = ShmPad::open(
             index,
             id.devtype,
@@ -186,9 +214,9 @@ impl XboxWinPad {
                 usb_mi: None,
                 bluetooth: false,
                 description: id.description,
-                // The HID child becomes `HID\VID_045E&PID_…&IG_00`: Steam merges a pad's views by
-                // the VID/PID in its path, and under `punktfunk` it would list one Xbox pad twice.
-                enumerator: id.usb_vid_pid,
+                // The HID child becomes `HID\VID_045E&PID_…`: Steam merges a pad's views by the
+                // VID/PID in its path, and under `punktfunk` it would list one Xbox pad twice.
+                enumerator: id.enumerator,
                 property: None,
             },
         )?;
@@ -200,12 +228,12 @@ impl XboxWinPad {
     }
 
     /// Publish the identity's slice of `st`.
-    fn write_state(&mut self, st: &XboxState) {
+    pub(super) fn write_state(&mut self, st: &XboxState) {
         let r = serialize_xbox_state(st);
         self.shm.publish(&r[..self.report_len]);
     }
 
-    fn service(&mut self) -> (Option<(u16, u16, u16, u16)>, bool) {
+    pub(super) fn service(&mut self) -> (Option<(u16, u16, u16, u16)>, bool) {
         let mut rumble = None;
         let mut first_seen = Vec::new();
         let seen = &mut self.seen_enable;

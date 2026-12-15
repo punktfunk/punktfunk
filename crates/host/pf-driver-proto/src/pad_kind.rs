@@ -13,7 +13,8 @@ use crate::gamepad::{
     DEVTYPE_8BITDO_PRO2, DEVTYPE_8BITDO_PRO3, DEVTYPE_8BITDO_ULTIMATE2, DEVTYPE_DUALSENSE,
     DEVTYPE_DUALSENSE_EDGE, DEVTYPE_DUALSHOCK4, DEVTYPE_HORIPAD_STEAM, DEVTYPE_JOYCON_LEFT,
     DEVTYPE_JOYCON_RIGHT, DEVTYPE_STEAMCONTROLLER, DEVTYPE_STEAMDECK, DEVTYPE_SWITCH_PRO,
-    DEVTYPE_TRITON, DEVTYPE_XBOX, DEVTYPE_XBOX_ELITE, DEVTYPE_XBOX_ONE_S, REPORT_PERIOD_US,
+    DEVTYPE_TRITON, DEVTYPE_XBOX, DEVTYPE_XBOX360, DEVTYPE_XBOX_ELITE, DEVTYPE_XBOX_ONE_S,
+    REPORT_PERIOD_US,
 };
 use crate::{deck, dualsense, dualshock4, eightbitdo, hori, switch, triton, xbox};
 
@@ -104,7 +105,7 @@ const NINTENDO: &str = "Nintendo Co., Ltd.";
 const XBOX_VERSION: u16 = 0x0407;
 
 /// Every pad kind, one row per `DEVTYPE_*`.
-pub static PAD_KINDS: [PadKind; 16] = [
+pub static PAD_KINDS: [PadKind; 17] = [
     PadKind {
         devtype: DEVTYPE_DUALSENSE,
         family: Family::DualSense,
@@ -215,6 +216,23 @@ pub static PAD_KINDS: [PadKind; 16] = [
         neutral: xbox::NEUTRAL_REPORT,
         manufacturer: MICROSOFT,
         product: "Xbox Elite Wireless Controller Series 2",
+        period_us: REPORT_PERIOD_US,
+        clock: Clock::None,
+    },
+    PadKind {
+        devtype: DEVTYPE_XBOX360,
+        family: Family::Xbox,
+        vid: 0x045E,
+        pid: 0x028E,
+        // A wired 360 pad's `bcdDevice`.
+        version: 0x0114,
+        bcd_hid: 0x0100,
+        rdesc: &xbox::NO_SHARE_RDESC,
+        input_id: 0x01,
+        input_len: xbox::NO_SHARE_INPUT_LEN,
+        neutral: xbox::NEUTRAL_REPORT,
+        manufacturer: MICROSOFT,
+        product: "Controller (XBOX 360 For Windows)",
         period_us: REPORT_PERIOD_US,
         clock: Clock::None,
     },
@@ -628,7 +646,7 @@ mod tests {
     /// The driver revision the table was last pinned at, and the table's hash then. A table
     /// change is a driver change the host must be able to see: bump `GAMEPAD_DRIVER_REV`, then
     /// pin the new pair here.
-    const PINNED: (u32, u64) = (6, 0x782a_9d97_2df1_04a2);
+    const PINNED: (u32, u64) = (7, 0xc2aa_7c75_66a0_5613);
 
     #[test]
     fn a_table_change_bumps_the_driver_revision() {
