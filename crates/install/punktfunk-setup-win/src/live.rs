@@ -39,6 +39,10 @@ pub struct DemoSeams {
 impl DemoSeams {
     pub fn new(preset: &WinPreset, latency_ms: u64) -> DemoSeams {
         let tmp = stage_demo_tree();
+        // A real profile always has these folders; the shortcut steps write into them.
+        for dir in ["startmenu", "desktop", "commonstartmenu"] {
+            let _ = std::fs::create_dir_all(format!("{tmp}\\{dir}"));
+        }
         DemoSeams {
             run: WinDemoRunner::new(latency_ms, None),
             net: FakeNet {
