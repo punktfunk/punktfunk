@@ -9,7 +9,7 @@
 //! The plate is dark on every ground, so the sheet's ink is light on every ground: on a pale
 //! one its edge, title, hints and content paint with the dark look's ink.
 
-use crate::glyphs::{hint_bar, Hint, HintKey};
+use crate::glyphs::{hint_bar, hint_bar_size, Hint, HintKey};
 use crate::theme::{
     corner, fill, panel, soft_shadow, stroke, Fonts, Frame, PanelStroke, Tone, Type, SHEET_FILL,
 };
@@ -102,16 +102,7 @@ pub fn draw(
     let light = ink(ui);
     let ui = light.as_ref().unwrap_or(ui);
     let kf = k as f32;
-    // The hint row's size, from a bar drawn off the canvas.
-    let (hints_w, hints_h) = match s.hints.is_empty() {
-        true => (0.0, 0.0),
-        false => {
-            hint_bar(
-                canvas, ui, fonts, s.hints, ui.glyphs, -10_000.0, -10_000.0, k,
-            )
-            .size
-        }
-    };
+    let (hints_w, hints_h) = hint_bar_size(fonts, s.hints, ui.glyphs, k);
     let title = if s.title.is_some() { TITLE_BAND } else { 0.0 };
     let air = if hints_h > 0.0 { HINT_AIR * k } else { 0.0 };
     let w = (s.width as f32 * kf).min(area.width() * WIDTH_SHARE);

@@ -2,7 +2,7 @@
 
 use crate::anim::{approach, springs};
 use crate::coverflow::{card_matrix, PERSPECTIVE};
-use crate::glyphs::{hint_bar, Hint, HintKey};
+use crate::glyphs::{hint_bar, hint_bar_size, Hint, HintKey};
 use crate::theme::{fade, fill, Fonts, Frame, W};
 use crate::widgets::{Lead, Look, Mark, Pill, Size};
 use skia_safe::{gradient, Canvas, Color4f, Image, PathBuilder, Point, RRect, Rect, TileMode, M44};
@@ -550,23 +550,15 @@ impl Shell {
         if hints.is_empty() {
             return Vec::new();
         }
-        let probe = hint_bar(
-            canvas,
-            &self.ui,
-            fonts,
-            hints,
-            self.glyphs,
-            -10_000.0,
-            -10_000.0,
-            k,
-        );
+        let (bar_w, _) = hint_bar_size(fonts, hints, self.glyphs, k);
+        let x = w / 2.0 - bar_w / 2.0;
         let rects = hint_bar(
             canvas,
             &self.ui,
             fonts,
             hints,
             self.glyphs,
-            w / 2.0 - probe.size.0 / 2.0,
+            x,
             h - 34.0 * k,
             k,
         )

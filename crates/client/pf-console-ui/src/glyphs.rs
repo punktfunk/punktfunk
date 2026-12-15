@@ -220,6 +220,9 @@ const BADGE_D: f64 = 22.0; // dp
 /// The legend pill's inner pad, dp: a bar placed this far left of a column starts its
 /// first glyph on it.
 pub const HINT_PAD: f64 = 13.0;
+/// Between one hint and the next, and between a hint's glyph and its label, dp.
+const HINT_GAP: f64 = 18.0;
+const GLYPH_GAP: f64 = 7.0;
 
 pub struct HintBar {
     pub size: (f64, f64),
@@ -227,7 +230,27 @@ pub struct HintBar {
     pub rects: Vec<(HintKey, Rect)>,
 }
 
-/// Anchored at its bottom-left.
+/// The width and height [`hint_bar`] takes for `hints` in `style`, px, without drawing it.
+/// A hint the style has no glyph for takes no room; with none left the bar is empty.
+pub fn hint_bar_size(fonts: &Fonts, hints: &[Hint], style: GlyphStyle, k: f64) -> (f64, f64) {
+    let (mut shown, mut content_w) = (0, 0.0);
+    for h in hints {
+        if let Some(gw) = glyph_width(fonts, h.key, style, k) {
+            let lw = fonts.measure(&h.label, W::SemiBold, LABEL_SIZE * k);
+            content_w += gw + GLYPH_GAP * k + f64::from(lw);
+            shown += 1;
+        }
+    }
+    if shown == 0 {
+        return (0.0, 0.0);
+    }
+    content_w += HINT_GAP * k * (shown - 1) as f64;
+    let pad = HINT_PAD * k;
+    (content_w + 2.0 * pad, BADGE_D * k + 2.0 * pad)
+}
+
+/// Draws the bar with its bottom-left at `(x, bottom)`, px, and returns its size and each
+/// hint's box.
 #[allow(clippy::too_many_arguments)]
 pub fn hint_bar(
     canvas: &Canvas,
@@ -239,39 +262,14 @@ pub fn hint_bar(
     bottom: f64,
     k: f64,
 ) -> HintBar {
-    if hints.is_empty() {
+    let (w, h) = hint_bar_size(fonts, hints, style, k);
+    if w == 0.0 {
         return HintBar {
             size: (0.0, 0.0),
             rects: Vec::new(),
         };
     }
-    let pad = HINT_PAD * k;
-    let gap_hint = 18.0 * k;
-    let gap_glyph = 7.0 * k;
-    // Drop unresolvable hints before layout so they take no width or hit box.
-    let shown: Vec<&Hint> = hints
-        .iter()
-        .filter(|h| resolved(h.key, style).is_some())
-        .collect();
-    if shown.is_empty() {
-        return HintBar {
-            size: (0.0, 0.0),
-            rects: Vec::new(),
-        };
-    }
-    let widths: Vec<(f64, f64)> = shown
-        .iter()
-        .map(|h| {
-            (
-                glyph_width(fonts, h.key, style, k).expect("filtered to resolvable"),
-                fonts.measure(&h.label, W::SemiBold, LABEL_SIZE * k) as f64,
-            )
-        })
-        .collect();
-    let content_w: f64 = widths.iter().map(|(g, l)| g + gap_glyph + l).sum::<f64>()
-        + gap_hint * (shown.len() - 1) as f64;
-    let h = BADGE_D * k + 2.0 * pad;
-    let w = content_w + 2.0 * pad;
+    let (pad, gap_hint, gap_glyph) = (HINT_PAD * k, HINT_GAP * k, GLYPH_GAP * k);
     let rect = Rect::from_xywh((x) as f32, (bottom - h) as f32, w as f32, h as f32);
     // Scrim then shared glass. The pill sits on the aurora at full contrast; glass
     // alone does not separate it. Same construction as the toast.
@@ -292,8 +290,12 @@ pub fn hint_bar(
 
     let cy = bottom - h / 2.0;
     let mut pen = x + pad;
-    let mut rects = Vec::with_capacity(shown.len());
-    for (hint, (gw, lw)) in shown.iter().zip(&widths) {
+    let mut rects = Vec::with_capacity(hints.len());
+    for hint in hints {
+        let Some(gw) = glyph_width(fonts, hint.key, style, k) else {
+            continue;
+        };
+        let lw = f64::from(fonts.measure(&hint.label, W::SemiBold, LABEL_SIZE * k));
         // Half the gap to the neighbour so the hit box is generous without overlapping.
         rects.push((
             hint.key,
