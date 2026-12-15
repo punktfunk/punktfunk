@@ -1,8 +1,6 @@
 //! Every screen built as an element tree keeps its focused element in the window. A pad walks
 //! focus over each one at four of the sizes the console is judged at, and once a move has
 //! settled, the focus plate, which rests on the focused element, lies inside the window.
-//! [`FAILING`] counts the places that rest outside today. A count that changes either way
-//! fails the check, so the list only shrinks.
 
 use crate::console::Viewport;
 use crate::library::{LibraryGame, LibraryShared};
@@ -21,9 +19,6 @@ use pf_client_core::trust::Settings;
 use punktfunk_core::config::GamepadPref;
 use skia_safe::Rect;
 use std::sync::Arc;
-
-/// Screens and sizes where focus rests outside the window today: on how many places, and why.
-const FAILING: &[(&str, &str, usize, &str)] = &[];
 
 /// Layout at a fractional scale rounds an edge by up to half a pixel, so a plate flush with
 /// the window may rest that far outside it.
@@ -160,7 +155,7 @@ fn controllers_keeps_focus_in_the_window() {
     );
 }
 
-/// Walks `name` at every size and compares where focus rests outside with [`FAILING`].
+/// Walks `name` at every size and lists each place where focus rests outside the window.
 fn check(name: &str, walk: fn(&mut Walk), setup: impl Fn() -> Setup) {
     let fonts = crate::theme::build_fonts().unwrap();
     crate::textprobe::set_bare(true);
@@ -174,14 +169,8 @@ fn check(name: &str, walk: fn(&mut Walk), setup: impl Fn() -> Setup) {
             size.0,
             w.seen
         );
-        let listed = FAILING.iter().find(|f| f.0 == name && f.1 == size.0);
-        let listed = listed.map_or(0, |f| f.2);
-        if w.out.len() != listed {
-            let (n, out) = (w.out.len(), w.out.join("\n  "));
-            let size = size.0;
-            wrong.push(format!(
-                "{name} at {size}: {n} outside, {listed} listed\n  {out}"
-            ));
+        if !w.out.is_empty() {
+            wrong.push(format!("{name} at {}:\n  {}", size.0, w.out.join("\n  ")));
         }
     }
     crate::textprobe::set_bare(false);
