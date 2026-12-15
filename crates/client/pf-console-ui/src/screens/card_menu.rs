@@ -1079,11 +1079,14 @@ impl CardMenu {
         }
     }
 
-    /// Row `a` as drawn. The address sits on the row that edits it; the pick on the row that
-    /// changes it. A Screen row shows a monitor's mode as its value and why it is greyed, else
-    /// the role's hint, under it.
+    /// Row `a` as drawn. A destructive row stands in the error tone. The address sits on the
+    /// row that edits it; the pick on the row that changes it. A Screen row shows a monitor's
+    /// mode as its value and why it is greyed, else the role's hint, under it.
     fn row(&self, a: Action, ctx: &Ctx) -> RowSpec {
-        let row = RowSpec::action(self.label(a, ctx), self.enabled(a)).with_icon(self.icon(a));
+        let row = RowSpec {
+            danger: a.facts().destructive,
+            ..RowSpec::action(self.label(a, ctx), self.enabled(a)).with_icon(self.icon(a))
+        };
         match (a, &self.subject) {
             (Action::Edit, Subject::Host(h)) => RowSpec {
                 value: Some(format!("{}:{}", h.addr, h.port)),
@@ -1568,6 +1571,30 @@ mod tests {
             (0, 0),
             "the cover's outer thirds reached the card"
         );
+    }
+
+    /// A row that loses what the player cannot get back stands in the error tone: Forget,
+    /// Unpair, End game and Remove files, by their action. Every other row keeps its ink.
+    #[test]
+    fn a_destructive_row_takes_the_error_tone() {
+        use Action::*;
+        let host_menu = details(&host());
+        let game_menu = CardMenu::for_game(&host(), &game(), None);
+        with_ctx(|ctx| {
+            let danger = |s: &CardMenu, a: Action| s.row(a, ctx).danger;
+            for a in [Forget, Unpair] {
+                assert!(danger(&host_menu, a), "{a:?}");
+            }
+            for a in [EndGame, Files(InstallAction::Remove)] {
+                assert!(danger(&game_menu, a), "{a:?}");
+            }
+            for a in [Pair, Details, SendLogs, Wake] {
+                assert!(!danger(&host_menu, a), "{a:?}");
+            }
+            for a in [Play, Favorite, Files(InstallAction::Install)] {
+                assert!(!danger(&game_menu, a), "{a:?}");
+            }
+        });
     }
 
     /// This device's own host offers no stream verb: no Connect with, presets, screen, speed
