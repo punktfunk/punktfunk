@@ -730,6 +730,32 @@ mod tests {
         assert_eq!(t.menu(MenuEvent::Back).0, TrayMsg::Close);
     }
 
+    /// `PF_CONSOLE_DUMP=dir cargo test -p pf-console-ui --lib dump_key_combo -- --ignored`
+    /// writes the editor with its key tray up, at `PF_DUMP_SIZE` (1280x800 when unset) and
+    /// `PF_DUMP_SCALE` (the shell's rule on the height when unset).
+    #[test]
+    #[ignore]
+    fn dump_key_combo() {
+        use crate::library::LibraryShared;
+        let dump = crate::dump::Dump::from_env((1280, 800));
+        let fonts = crate::theme::build_fonts().unwrap();
+        let mut settings = pf_client_core::trust::Settings::default();
+        let library = LibraryShared::default();
+        let mut ctx = Ctx::test(&mut settings, &library);
+        let mut editor = KeyComboEditorScreen::new(&ctx, None, Scope::Global);
+        editor.draft.chord.mods[0] = true;
+        editor.draft.chord.key = Some("escape".into());
+        editor.open_keys();
+        let rect = Rect::from_xywh(0.0, 0.0, dump.w as f32, dump.h as f32);
+        let mut surface = dump.surface();
+        for _ in 0..30 {
+            let canvas = surface.canvas();
+            canvas.clear(skia_safe::Color::from_rgb(18, 20, 28));
+            editor.render(canvas, rect, dump.k(), 1.0 / 30.0, &fonts, &mut ctx);
+        }
+        dump.save(&mut surface, "key-combo-keys");
+    }
+
     #[test]
     fn the_grid_cursor_keeps_its_column_across_staggered_rows() {
         let row: Vec<Rect> = (0..5)

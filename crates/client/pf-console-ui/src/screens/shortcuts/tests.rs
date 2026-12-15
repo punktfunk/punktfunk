@@ -400,7 +400,38 @@ fn dump_shortcuts() {
         ShortcutRowScreen::edit(ctx, Scope::Global, Client::Desktop, 1)
     });
     shoot("shortcut-row", &mut row);
+    row.open_tray(Tray::Buttons);
+    shoot("shortcut-buttons", &mut row);
+    row.tray = None;
     row.start_recording();
     row.recorder.as_mut().unwrap().chord = bits(&["select", "a"]);
     shoot("shortcut-record", &mut row);
+    // The recorder over Paper: a sheet's text on its dark plate.
+    let paper = crate::palette::palette("paper");
+    let ui = crate::theme::Frame::new(crate::theme::Ink::of(paper), false, false, 0.0);
+    let (r, g, b) = paper.ground;
+    let (mut settings, library) = (store.load(), LibraryShared::default());
+    let mut ctx = Ctx {
+        store: &store,
+        device: &device,
+        ui: &ui,
+        ..Ctx::test(&mut settings, &library)
+    };
+    let mut surface = dump.surface();
+    for _ in 0..30 {
+        let canvas = surface.canvas();
+        canvas.clear(skia_safe::Color4f::new(r as f32, g as f32, b as f32, 1.0));
+        row.render(canvas, rect, dump.k(), 1.0 / 30.0, &fonts, &mut ctx);
+    }
+    dump.save(&mut surface, "shortcut-record-paper");
+    let mut keys = with(&device, &store, |ctx| {
+        ShortcutRowScreen::add(ctx, Scope::Global, Client::Desktop, Device::Keyboard)
+    });
+    keys.picker = None;
+    keys.draft.trigger = Trigger::Key {
+        modifiers: vec!["ctrl".into()],
+        key: "k".into(),
+    };
+    keys.open_tray(Tray::Keys);
+    shoot("shortcut-keys", &mut keys);
 }
