@@ -10,7 +10,7 @@ use crate::glyphs::{Hint, HintKey};
 use crate::model::{ConsoleCmd, HostRow, PairPhase, RequestKey};
 use crate::pointer::Pointer;
 use crate::screens::{Admits, Ctx, Outbox, ScreenView, TextEntry};
-use crate::theme::{Fonts, ERROR, W};
+use crate::theme::{Fonts, Tone, Type, ERROR};
 use crate::widgets::{blurb, permits, Charset, Entry, ListMsg, MenuList, RowSpec};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 use skia_safe::{Canvas, Rect};
@@ -387,37 +387,28 @@ impl ScreenView for PairScreen {
         );
 
         let status_y = f64::from(rect.bottom) - tray_h - status_h + 6.0 * k;
+        let caption = fonts.at(Type::CAPTION, k);
         if self.busy {
             let waiting = match self.requesting {
                 true => pf_l10n::console::console_pair_status_requesting(),
                 false => pf_l10n::console::console_pair_status_pairing(),
             };
             // Spinner, gap and label centred as one line.
-            let (r, gap, size) = (7.0 * k, 10.0 * k, 13.0 * k);
-            let label_w = f64::from(fonts.measure(waiting, W::Regular, size));
+            let (r, gap) = (7.0 * k, 10.0 * k);
+            let label_w = f64::from(caption.measure(waiting));
             let left = cx - (2.0 * r + gap + label_w) / 2.0;
             crate::theme::spinner(canvas, ui, left + r, status_y + 8.0 * k, r, ctx.t);
-            fonts.centered(
+            caption.centered(
                 canvas,
                 waiting,
-                W::Regular,
-                size,
-                ui.fg(0.55),
+                ui.ink(Tone::THIRD),
                 left + 2.0 * r + gap + label_w / 2.0,
                 status_y,
                 f64::from(rect.width()) * 0.6,
             );
         } else if let Some(err) = &self.error {
-            fonts.centered(
-                canvas,
-                err,
-                W::Regular,
-                13.0 * k,
-                ERROR,
-                cx,
-                status_y,
-                f64::from(rect.width()) * 0.8,
-            );
+            let max_w = f64::from(rect.width()) * 0.8;
+            caption.centered(canvas, err, ERROR, cx, status_y, max_w);
         }
 
         self.keyboard.render(canvas, ui, fonts, rect, k);

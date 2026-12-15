@@ -23,8 +23,6 @@ screens/key_combo_editor.rs fg 3
 screens/key_combo_editor.rs plain 1
 screens/key_combo_editor.rs text 5
 screens/licenses.rs text 4
-screens/pair.rs fg 1
-screens/pair.rs text 3
 screens/ring_editor.rs fg 1
 screens/shortcuts.rs color 1
 screens/shortcuts.rs fg 1
