@@ -171,9 +171,10 @@ pub unsafe extern "C" fn punktfunk_connect_ex3(
     unsafe { connect_ex_impl(&o, observed_sha256_out, std::ptr::null_mut()) }
 }
 
-/// [`punktfunk_connect_ex3`] plus a library title. `launch_id` is a store-qualified
-/// id (`steam:<appid>` / `custom:<id>`); the host resolves it against its own
-/// library. `NULL` / empty / unknown ⇒ default session, no game.
+/// [`punktfunk_connect_ex3`] plus a library title. `launch_id` is any id from the host's
+/// library, such as `steam:<appid>`; the host resolves it against its own library. `NULL` /
+/// empty ⇒ default session, no game. An id the host can't start gives the default session and
+/// a refused launch outcome.
 ///
 /// # Safety
 /// Same as [`punktfunk_connect`]; non-NULL `launch_id` is a NUL-terminated C string.
