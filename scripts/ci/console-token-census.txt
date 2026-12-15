@@ -10,8 +10,7 @@ el/focus.rs color 1
 el/focus.rs fg 2
 glyphs.rs accent 1
 glyphs.rs color 7
-glyphs.rs fg 23
-glyphs.rs plain 1
+glyphs.rs fg 22
 glyphs.rs text 2
 ring.rs color 6
 ring.rs fade 3

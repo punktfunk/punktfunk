@@ -12,7 +12,8 @@
 
 use crate::icons::{self, Icon};
 use crate::platform::Platform;
-use crate::theme::{fill, stroke, Fonts, Frame, GLYPH_STROKE, HAIRLINE, W};
+use crate::theme::{fill, stroke, Fonts, Frame, Tone, Type, FLOAT_REST, GLYPH_STROKE, HAIRLINE, W};
+use crate::widgets::{Look, Pill, Size};
 use pf_client_core::ring::SLOT_DIAMETER as SLOT_D;
 use pf_client_core::shortcuts::Press;
 use punktfunk_core::config::GamepadPref;
@@ -215,7 +216,6 @@ impl Hint {
     }
 }
 
-const LABEL_SIZE: f64 = 14.0;
 const BADGE_D: f64 = 22.0; // dp
 /// The legend pill's inner pad, dp: a bar placed this far left of a column starts its
 /// first glyph on it.
@@ -233,11 +233,11 @@ pub struct HintBar {
 /// The width and height [`hint_bar`] takes for `hints` in `style`, px, without drawing it.
 /// A hint the style has no glyph for takes no room; with none left the bar is empty.
 pub fn hint_bar_size(fonts: &Fonts, hints: &[Hint], style: GlyphStyle, k: f64) -> (f64, f64) {
+    let label = fonts.at(Type::STRONG, k);
     let (mut shown, mut content_w) = (0, 0.0);
     for h in hints {
         if let Some(gw) = glyph_width(fonts, h.key, style, k) {
-            let lw = fonts.measure(&h.label, W::SemiBold, LABEL_SIZE * k);
-            content_w += gw + GLYPH_GAP * k + f64::from(lw);
+            content_w += gw + GLYPH_GAP * k + f64::from(label.measure(&h.label));
             shown += 1;
         }
     }
@@ -250,7 +250,7 @@ pub fn hint_bar_size(fonts: &Fonts, hints: &[Hint], style: GlyphStyle, k: f64) -
 }
 
 /// Draws the bar with its bottom-left at `(x, bottom)`, px, and returns its size and each
-/// hint's box.
+/// hint's box. Its body is a pill on the resting wash.
 #[allow(clippy::too_many_arguments)]
 pub fn hint_bar(
     canvas: &Canvas,
@@ -271,23 +271,12 @@ pub fn hint_bar(
     }
     let (pad, gap_hint, gap_glyph) = (HINT_PAD * k, HINT_GAP * k, GLYPH_GAP * k);
     let rect = Rect::from_xywh((x) as f32, (bottom - h) as f32, w as f32, h as f32);
-    // Scrim then shared glass. The pill sits on the aurora at full contrast; glass
-    // alone does not separate it. Same construction as the toast.
-    let corner = (h / 2.0 / k) as f32;
-    canvas.draw_rrect(
-        RRect::new_rect_xy(rect, (h / 2.0) as f32, (h / 2.0) as f32),
-        &fill(ui.shade(0.30)),
-    );
-    crate::theme::panel(
-        canvas,
-        ui,
-        rect,
-        corner,
-        None,
-        crate::theme::PanelStroke::Plain(0.12),
-        k as f32,
-    );
+    // The wash separates the bar from the aurora under it; the outline alone does not.
+    let size = Size::Own(BADGE_D + 2.0 * HINT_PAD);
+    let body = Pill::new(size, Look::Fill(ui.shade(FLOAT_REST)), "");
+    body.capsule(canvas, ui, rect, k);
 
+    let label = fonts.at(Type::STRONG, k);
     let cy = bottom - h / 2.0;
     let mut pen = x + pad;
     let mut rects = Vec::with_capacity(hints.len());
@@ -295,7 +284,7 @@ pub fn hint_bar(
         let Some(gw) = glyph_width(fonts, hint.key, style, k) else {
             continue;
         };
-        let lw = f64::from(fonts.measure(&hint.label, W::SemiBold, LABEL_SIZE * k));
+        let lw = f64::from(label.measure(&hint.label));
         // Half the gap to the neighbour so the hit box is generous without overlapping.
         rects.push((
             hint.key,
@@ -308,16 +297,7 @@ pub fn hint_bar(
         ));
         draw_glyph(canvas, ui, fonts, hint.key, style, pen, cy, k);
         pen += gw + gap_glyph;
-        // +0.36 em ≈ half Geist cap-height (0.72 em), centering on the badge.
-        fonts.draw(
-            canvas,
-            &hint.label,
-            pen,
-            cy + LABEL_SIZE * k * 0.36,
-            W::SemiBold,
-            LABEL_SIZE * k,
-            ui.fg(0.92),
-        );
+        label.mid(canvas, &hint.label, pen, cy, ui.ink(Tone::TEXT));
         pen += lw + gap_hint;
     }
     HintBar {
