@@ -185,4 +185,59 @@ mod tests {
         assert_eq!((seq, index, count, ac3), (3, 1, 2, b"ac3".as_slice()));
         assert!(pts.abs_diff(c.to_wire(now)) < 1_000_000);
     }
+
+    /// Which tags carry a host stamp, at which byte, on which clock. Every other tag, and every
+    /// byte around the stamp, leaves as it came.
+    #[test]
+    fn only_stamped_tags_are_retimed() {
+        use crate::quic::{
+            AUDIO_BITSTREAM_MAGIC, AUDIO_MAGIC, AUDIO_PCM_MAGIC, AUDIO_PCM_PARTS_MAGIC,
+            AUDIO_RED_MAGIC, HOST_TIMING_MAGIC, PAD_AUDIO_MAGIC,
+        };
+        // (tag, byte the stamp starts at, on the video clock)
+        let stamped = [
+            (AUDIO_MAGIC, 5, false),
+            (AUDIO_RED_MAGIC, 5, false),
+            (AUDIO_PCM_MAGIC, 5, false),
+            (AUDIO_BITSTREAM_MAGIC, 5, false),
+            (AUDIO_PCM_PARTS_MAGIC, 5, false),
+            (PAD_AUDIO_MAGIC, 7, false),
+            (HOST_TIMING_MAGIC, 1, true),
+        ];
+        // Started 10 s ago, so a stamp 300 ms old keeps its age on the wire.
+        let c = SessionClock {
+            start: Instant::now() - std::time::Duration::from_secs(10),
+            ..SessionClock::new()
+        };
+        let now = wall_clock_ns();
+        let stamp = now - 300_000_000;
+        let frame = c.video_to_wire(now);
+        for tag in 0..=u8::MAX {
+            let row = stamped.iter().find(|r| r.0 == tag);
+            let mut d = [0xA5u8; 24];
+            d[0] = tag;
+            if let Some(&(_, at, _)) = row {
+                d[at..at + 8].copy_from_slice(&stamp.to_le_bytes());
+            }
+            let sent = d;
+            c.retime_datagram(&mut d);
+            let Some(&(_, at, video)) = row else {
+                assert_eq!(d, sent, "{tag:#04x} carries no stamp");
+                continue;
+            };
+            assert_eq!(d[..at], sent[..at], "{tag:#04x}");
+            assert_eq!(d[at + 8..], sent[at + 8..], "{tag:#04x}");
+            let wire = u64::from_le_bytes(d[at..at + 8].try_into().unwrap());
+            if video {
+                // A stamp older than the last frame leaves level with that frame.
+                assert_eq!(wire, frame, "{tag:#04x} names a video frame");
+            } else {
+                let age = frame.saturating_sub(wire);
+                assert!(
+                    (150_000_000..450_000_000).contains(&age),
+                    "{tag:#04x}: {age}"
+                );
+            }
+        }
+    }
 }
