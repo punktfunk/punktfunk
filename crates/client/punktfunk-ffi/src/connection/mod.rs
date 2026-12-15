@@ -705,32 +705,9 @@ const _: () = {
     assert!(PUNKTFUNK_SC2_GATE_CHORDS == punktfunk_core::client::SC2_GATE_CHORDS);
 };
 
-// ABI gamepad constants must match the wire enum.
+// The extended button bits mirror the wire `input::gamepad` constants.
 const _: () = {
-    use punktfunk_core::config::GamepadPref;
     use punktfunk_core::input::gamepad as g;
-    assert!(PUNKTFUNK_GAMEPAD_AUTO == GamepadPref::Auto.to_u8() as u32);
-    assert!(PUNKTFUNK_GAMEPAD_XBOX360 == GamepadPref::Xbox360.to_u8() as u32);
-    assert!(PUNKTFUNK_GAMEPAD_DUALSENSE == GamepadPref::DualSense.to_u8() as u32);
-    assert!(PUNKTFUNK_GAMEPAD_XBOXONE == GamepadPref::XboxOne.to_u8() as u32);
-    assert!(PUNKTFUNK_GAMEPAD_DUALSHOCK4 == GamepadPref::DualShock4.to_u8() as u32);
-    assert!(PUNKTFUNK_GAMEPAD_STEAMCONTROLLER == GamepadPref::SteamController.to_u8() as u32);
-    assert!(PUNKTFUNK_GAMEPAD_STEAMDECK == GamepadPref::SteamDeck.to_u8() as u32);
-    assert!(PUNKTFUNK_GAMEPAD_DUALSENSEEDGE == GamepadPref::DualSenseEdge.to_u8() as u32);
-    assert!(PUNKTFUNK_GAMEPAD_SWITCHPRO == GamepadPref::SwitchPro.to_u8() as u32);
-    assert!(PUNKTFUNK_GAMEPAD_STEAMCONTROLLER2 == GamepadPref::SteamController2.to_u8() as u32);
-    assert!(
-        PUNKTFUNK_GAMEPAD_STEAMCONTROLLER2_PUCK == GamepadPref::SteamController2Puck.to_u8() as u32
-    );
-    assert!(PUNKTFUNK_GAMEPAD_XBOXELITE == GamepadPref::XboxElite.to_u8() as u32);
-    assert!(PUNKTFUNK_GAMEPAD_8BITDO_ULTIMATE2 == GamepadPref::EightBitDoUltimate2.to_u8() as u32);
-    assert!(PUNKTFUNK_GAMEPAD_8BITDO_PRO2 == GamepadPref::EightBitDoPro2.to_u8() as u32);
-    assert!(PUNKTFUNK_GAMEPAD_8BITDO_PRO3 == GamepadPref::EightBitDoPro3.to_u8() as u32);
-    assert!(PUNKTFUNK_GAMEPAD_HORIPAD_STEAM == GamepadPref::HoripadSteam.to_u8() as u32);
-    assert!(PUNKTFUNK_GAMEPAD_JOYCON_PAIR == GamepadPref::JoyConPair.to_u8() as u32);
-    assert!(PUNKTFUNK_GAMEPAD_SWITCH2_PRO == GamepadPref::Switch2Pro.to_u8() as u32);
-    assert!(PUNKTFUNK_GAMEPAD_SWITCH2_GAMECUBE == GamepadPref::Switch2GameCube.to_u8() as u32);
-    // Extended button bits mirror the wire `input::gamepad` constants.
     assert!(PUNKTFUNK_GAMEPAD_BTN_PADDLE1 == g::BTN_PADDLE1);
     assert!(PUNKTFUNK_GAMEPAD_BTN_PADDLE2 == g::BTN_PADDLE2);
     assert!(PUNKTFUNK_GAMEPAD_BTN_PADDLE3 == g::BTN_PADDLE3);
@@ -772,6 +749,42 @@ mod compositor_constants {
                 CompositorPref::Mango => PUNKTFUNK_COMPOSITOR_MANGO,
             };
             assert_eq!(constant, u32::from(pref.to_u8()), "{pref:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod gamepad_constants {
+    use super::*;
+    use punktfunk_core::config::GamepadPref;
+
+    /// Each `PUNKTFUNK_GAMEPAD_*` kind constant is its row's wire byte. The `match` has no
+    /// wildcard, so a kind without a constant stops the build.
+    #[test]
+    fn ffi_constants_cover_every_pad_kind() {
+        for &kind in GamepadPref::ALL {
+            let constant = match kind {
+                GamepadPref::Auto => PUNKTFUNK_GAMEPAD_AUTO,
+                GamepadPref::Xbox360 => PUNKTFUNK_GAMEPAD_XBOX360,
+                GamepadPref::DualSense => PUNKTFUNK_GAMEPAD_DUALSENSE,
+                GamepadPref::XboxOne => PUNKTFUNK_GAMEPAD_XBOXONE,
+                GamepadPref::DualShock4 => PUNKTFUNK_GAMEPAD_DUALSHOCK4,
+                GamepadPref::SteamController => PUNKTFUNK_GAMEPAD_STEAMCONTROLLER,
+                GamepadPref::SteamDeck => PUNKTFUNK_GAMEPAD_STEAMDECK,
+                GamepadPref::DualSenseEdge => PUNKTFUNK_GAMEPAD_DUALSENSEEDGE,
+                GamepadPref::SwitchPro => PUNKTFUNK_GAMEPAD_SWITCHPRO,
+                GamepadPref::SteamController2 => PUNKTFUNK_GAMEPAD_STEAMCONTROLLER2,
+                GamepadPref::SteamController2Puck => PUNKTFUNK_GAMEPAD_STEAMCONTROLLER2_PUCK,
+                GamepadPref::XboxElite => PUNKTFUNK_GAMEPAD_XBOXELITE,
+                GamepadPref::EightBitDoUltimate2 => PUNKTFUNK_GAMEPAD_8BITDO_ULTIMATE2,
+                GamepadPref::EightBitDoPro2 => PUNKTFUNK_GAMEPAD_8BITDO_PRO2,
+                GamepadPref::EightBitDoPro3 => PUNKTFUNK_GAMEPAD_8BITDO_PRO3,
+                GamepadPref::HoripadSteam => PUNKTFUNK_GAMEPAD_HORIPAD_STEAM,
+                GamepadPref::JoyConPair => PUNKTFUNK_GAMEPAD_JOYCON_PAIR,
+                GamepadPref::Switch2Pro => PUNKTFUNK_GAMEPAD_SWITCH2_PRO,
+                GamepadPref::Switch2GameCube => PUNKTFUNK_GAMEPAD_SWITCH2_GAMECUBE,
+            };
+            assert_eq!(constant, u32::from(kind.to_u8()), "{kind:?}");
         }
     }
 }
