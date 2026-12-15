@@ -9,6 +9,7 @@
 pub(crate) mod avatar;
 pub(crate) mod cover;
 mod flick;
+pub mod heading;
 mod keyboard;
 mod list;
 pub mod notice;
