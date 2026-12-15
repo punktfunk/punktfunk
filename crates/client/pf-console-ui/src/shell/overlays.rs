@@ -627,8 +627,8 @@ impl Shell {
 
         let a = l.appear as f32;
         let rows: Vec<(&String, f64, f32)> = [
-            (&l.facts, 15.0, 0.62),
-            (&l.host_line, 14.0, 0.62),
+            (&l.facts, 15.0, 0.7),
+            (&l.host_line, 14.0, 0.7),
             (&l.developer, 14.0, 0.45),
             (&l.genres, 14.0, 0.45),
         ]

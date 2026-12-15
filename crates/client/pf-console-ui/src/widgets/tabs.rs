@@ -159,7 +159,7 @@ impl TabStrip {
             let hit = rect.height().max((pill_h + 4.0 * k) as f32);
             self.pills
                 .push(Rect::from_xywh(x as f32, rect.top, widths[i] as f32, hit));
-            let ink = ui.fg(if i == sel { 1.0 } else { 0.6 });
+            let ink = ui.fg(if i == sel { 1.0 } else { 0.7 });
             let r = Rect::from_xywh(
                 x as f32 - rect.left,
                 top as f32 - rect.top,

@@ -1387,7 +1387,7 @@ impl MenuList {
         } else if f > 0.5 {
             ui.fg(1.0)
         } else {
-            ui.fg(0.6 + 0.4 * f as f32)
+            ui.fg(0.7 + 0.3 * f as f32)
         };
         let chevron_w = if row.adjustable { 18.0 * k } else { 0.0 };
         let caret_w = if row.caret { 8.0 * k } else { 0.0 };

@@ -566,7 +566,7 @@ impl ProfilesScreen {
         let mut row = El::column();
         for (i, (&host, w)) in hosts.iter().zip(widths).enumerate() {
             let shown = host.key == self.ask.key;
-            let ink = ui.fg(if shown { 1.0 } else { 0.6 });
+            let ink = ui.fg(if shown { 1.0 } else { 0.7 });
             let name = host.name.as_str();
             row = row.child(
                 El::paint(move |canvas, r| {
