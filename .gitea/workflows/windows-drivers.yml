@@ -30,13 +30,14 @@ on:
       - 'crates/host/pf-encode-core/**'
       - 'crates/host/pf-encode-session/**'
       - 'crates/host/pf-encode-win/**'
-      # …and the crates those backends compile against: pf-frame owns the frame vocabulary
-      # their signatures take, pf-zerocopy and pf-dmabuf sit under it, and the two -sys crates are the
-      # QSV and PyroWave features. Unlisted, a change to any of them runs no driver build;
-      # scripts/ci/check-workflow-paths.py fails CI on that gap.
+      # …and the crates those backends compile against: pf-frame and pf-video-codec own the frame
+      # and codec types their signatures take, pf-zerocopy and pf-dmabuf sit under pf-frame, and
+      # the two -sys crates are the QSV and PyroWave features. Unlisted, a change to any of them
+      # runs no driver build; scripts/ci/check-workflow-paths.py fails CI on that gap.
       - 'crates/codec/libvpl-sys/**'
       - 'crates/codec/pyrowave-sys/**'
       - 'crates/core/pf-dmabuf/**'
+      - 'crates/core/pf-video-codec/**'
       - 'crates/host/pf-frame/**'
       - 'crates/host/pf-zerocopy/**'
       - 'packaging/windows/drivers/**'
@@ -52,13 +53,14 @@ on:
       - 'crates/host/pf-encode-core/**'
       - 'crates/host/pf-encode-session/**'
       - 'crates/host/pf-encode-win/**'
-      # …and the crates those backends compile against: pf-frame owns the frame vocabulary
-      # their signatures take, pf-zerocopy and pf-dmabuf sit under it, and the two -sys crates are the
-      # QSV and PyroWave features. Unlisted, a change to any of them runs no driver build;
-      # scripts/ci/check-workflow-paths.py fails CI on that gap.
+      # …and the crates those backends compile against: pf-frame and pf-video-codec own the frame
+      # and codec types their signatures take, pf-zerocopy and pf-dmabuf sit under pf-frame, and
+      # the two -sys crates are the QSV and PyroWave features. Unlisted, a change to any of them
+      # runs no driver build; scripts/ci/check-workflow-paths.py fails CI on that gap.
       - 'crates/codec/libvpl-sys/**'
       - 'crates/codec/pyrowave-sys/**'
       - 'crates/core/pf-dmabuf/**'
+      - 'crates/core/pf-video-codec/**'
       - 'crates/host/pf-frame/**'
       - 'crates/host/pf-zerocopy/**'
       - 'packaging/windows/drivers/**'

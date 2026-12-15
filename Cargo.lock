@@ -3921,6 +3921,7 @@ dependencies = [
  "nvidia-video-codec-sdk",
  "pf-driver-proto",
  "pf-frame",
+ "pf-video-codec",
  "pyrowave-sys",
  "serde_json",
  "tracing",

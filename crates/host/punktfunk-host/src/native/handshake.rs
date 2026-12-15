@@ -1873,7 +1873,8 @@ impl FormatFacts {
         let source_hdr = stream_hdr(lit_hdr, self.content_hdr, shared);
         let depth_reachable = source_hdr || sdr10_chain_ok;
         // Probe may open a tiny encoder: short-circuited behind the cheap gates.
-        let ten_bit_asked = host_wants_10bit && client_supports_10bit && codec.supports_10bit();
+        let ten_bit_asked =
+            host_wants_10bit && client_supports_10bit && crate::encode::supports_10bit(codec);
         let (gpu_can_10bit, display_hdr) =
             ten_bit_gates(ten_bit_asked, depth_reachable, lit_hdr, || {
                 encoder.can_encode_10bit(codec)

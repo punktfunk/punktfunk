@@ -179,7 +179,7 @@ pub fn run(opts: Options) -> Result<()> {
     if hdr && matches!(opts.source, Source::Synthetic | Source::SyntheticNv12) {
         anyhow::bail!("--hdr needs a real source: --source portal or --source virtual");
     }
-    if hdr && !opts.codec.supports_10bit() {
+    if hdr && !encode::supports_10bit(opts.codec) {
         anyhow::bail!("--hdr needs a 10-bit codec (h265, av1 or pyrowave)");
     }
     if hdr && !resolved.can_encode_10bit(opts.codec) {

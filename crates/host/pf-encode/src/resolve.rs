@@ -271,7 +271,7 @@ impl Resolved {
     /// (label HDR / stream SDR). A verdict whose probe could not ask is `false` for this call,
     /// and asked again once [`RETRY_AFTER`] has passed.
     pub fn can_encode_10bit(&self, codec: Codec) -> bool {
-        if !codec.supports_10bit()
+        if !supports_10bit(codec)
             || !cfg!(any(
                 target_os = "linux",
                 target_os = "windows",

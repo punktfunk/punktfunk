@@ -832,7 +832,7 @@ pub fn probe_can_encode_444(codec: Codec, adapter_luid: Option<LUID>) -> bool {
 /// pf-encode's `Resolved::can_encode_10bit` and read before Welcome so negotiated depth matches
 /// NVENC.
 pub fn probe_can_encode_10bit(codec: Codec, adapter_luid: Option<LUID>) -> bool {
-    if !codec.supports_10bit() {
+    if !super::supports_10bit(codec) {
         return false;
     }
     probe_encode_cap(
