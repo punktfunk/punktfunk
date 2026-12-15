@@ -3,7 +3,7 @@
 use super::{Look, Pill, Size};
 use crate::el::{El, Id, Tree};
 use crate::pointer::Pointer;
-use crate::theme::{Fonts, Frame, W};
+use crate::theme::{Fonts, Frame, Type, W};
 use skia_safe::{Canvas, Rect};
 
 /// Strip band height, including air under the pills before the first row.
@@ -24,7 +24,11 @@ pub struct TabStrip {
     pills: Vec<Rect>,
 }
 
-const PILL_TEXT: f64 = 16.0;
+/// A section tab's label.
+const TAB: Type = Type {
+    size: 16.0,
+    weight: W::Bold,
+};
 const PILL_PAD_X: f64 = 10.0;
 const PILL_GAP: f64 = 4.0;
 
@@ -41,7 +45,8 @@ pub(crate) fn button_w(fonts: &Fonts, label: &str, k: f64) -> f64 {
     Pill::new(Size::Control, Look::Quiet, label).measure(fonts, k)
 }
 
-/// A tab's label, bold and centred in `r`. Every row of tabs in the console draws with it.
+/// A tab's label, Bold at `size` px, centred in `r`. Every row of tabs in the console draws
+/// with it.
 pub(crate) fn text_tab(
     canvas: &Canvas,
     fonts: &Fonts,
@@ -50,19 +55,18 @@ pub(crate) fn text_tab(
     size: f64,
     ink: skia_safe::Color4f,
 ) {
-    let tw = f64::from(fonts.measure(label, W::Bold, size));
-    let x = f64::from(r.center_x()) - tw / 2.0;
-    let y = f64::from(r.center_y()) + size * 0.36;
-    fonts.draw(canvas, label, x, y, W::Bold, size, ink);
+    let (cx, cy) = (f64::from(r.center_x()), f64::from(r.center_y()));
+    let bold = Type { size, ..TAB };
+    fonts.at(bold, 1.0).mid_centered(canvas, label, cx, cy, ink);
 }
 
 /// Each pill's width and the run's total, device px. Shared with [`TabStrip::width`], so a
 /// caller that trailing-aligns the run measures the edge `render` draws.
 fn pill_widths(labels: &[&str], fonts: &Fonts, k: f64) -> (Vec<f64>, f64) {
-    let size = PILL_TEXT * k;
+    let tab = fonts.at(TAB, k);
     let widths: Vec<f64> = labels
         .iter()
-        .map(|l| f64::from(fonts.measure(l, W::Bold, size)) + 2.0 * PILL_PAD_X * k)
+        .map(|l| f64::from(tab.measure(l)) + 2.0 * PILL_PAD_X * k)
         .collect();
     let total = widths.iter().sum::<f64>() + PILL_GAP * k * (labels.len().saturating_sub(1)) as f64;
     (widths, total)
@@ -126,7 +130,7 @@ impl TabStrip {
         if labels.is_empty() {
             return;
         }
-        let (pill_h, size, pad) = (TAB_PILL_H * k, PILL_TEXT * k, PILL_PAD_X * k);
+        let (pill_h, size, pad) = (TAB_PILL_H * k, TAB.size * k, PILL_PAD_X * k);
         let (widths, total) = pill_widths(labels, fonts, k);
         // Text on the heading's column: a centred strip under a left-aligned title reads as
         // two pieces of chrome. Clamp, not a branch: full inset, then centred, then
