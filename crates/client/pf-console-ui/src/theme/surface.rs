@@ -12,7 +12,7 @@ pub enum PanelStroke {
     Plain(f32),
     /// Hairline at 0.22: the edge every card shares.
     Edge,
-    /// [`Edge`] dashed `[6, 5]` design units.
+    /// [`Self::Edge`] dashed `[6, 5]` design units.
     EdgeDashed,
     /// Accent hairline (the field being edited).
     Brand(f32),

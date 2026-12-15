@@ -110,7 +110,7 @@ pub const FLOAT_RAISED: f32 = 0.60;
 
 /// Corners, design units. A capsule is `h / 2` and is its own shape: a capsule inside a
 /// rectangle follows no rule. A rounded rectangle inside a rounded rectangle takes
-/// [`nest`], and its inset is equal on every side.
+/// [`corner::nest`], and its inset is equal on every side.
 pub mod corner {
     /// A key.
     pub const KEY: f64 = 9.0;
