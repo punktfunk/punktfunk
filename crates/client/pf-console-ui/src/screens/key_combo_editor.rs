@@ -589,7 +589,7 @@ impl ScreenView for KeyComboEditorScreen {
             f64::from(top) + 26.0 * k,
             W::SemiBold,
             18.0 * k,
-            ui.fg(if chip.is_empty() { 0.45 } else { 0.95 }),
+            ui.fg(if chip.is_empty() { 0.55 } else { 0.92 }),
         );
         fonts.draw(
             canvas,

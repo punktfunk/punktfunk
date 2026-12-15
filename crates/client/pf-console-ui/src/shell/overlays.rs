@@ -629,8 +629,8 @@ impl Shell {
         let rows: Vec<(&String, f64, f32)> = [
             (&l.facts, 15.0, 0.7),
             (&l.host_line, 14.0, 0.7),
-            (&l.developer, 14.0, 0.45),
-            (&l.genres, 14.0, 0.45),
+            (&l.developer, 14.0, 0.55),
+            (&l.genres, 14.0, 0.55),
         ]
         .into_iter()
         .filter(|(text, _, _)| !text.is_empty())
@@ -751,7 +751,7 @@ impl Shell {
                     why,
                     W::Regular,
                     13.0 * k,
-                    ui.fg(0.85 * a),
+                    ui.fg(0.92 * a),
                     dx,
                     y + 26.0 * k,
                     dw,
@@ -817,7 +817,7 @@ impl Shell {
                     &hold.body,
                     W::Regular,
                     13.0 * k,
-                    ui.fg(0.5 * a),
+                    ui.fg(0.55 * a),
                     dx + 24.0 * k,
                     y + 22.0 * k,
                     dw,

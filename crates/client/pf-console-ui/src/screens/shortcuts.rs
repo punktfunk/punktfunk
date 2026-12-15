@@ -898,7 +898,7 @@ impl ShortcutRowScreen {
             top + 50.0 * k,
             W::Bold,
             size,
-            ui.fg(0.95),
+            ui.fg(1.0),
             f64::from(w) - 32.0 * k,
         );
         let chord = self.recorder.as_ref().map(|r| r.chord.clone());
