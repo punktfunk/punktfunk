@@ -14,8 +14,6 @@ glyphs.rs fg 22
 glyphs.rs text 2
 ring.rs color 6
 ring.rs fade 3
-screens/key_combo_editor.rs fg 1
-screens/key_combo_editor.rs text 2
 screens/ring_editor.rs fg 1
 screens/shortcuts.rs color 1
 screens/shortcuts.rs fg 1

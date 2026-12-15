@@ -13,7 +13,7 @@
 use crate::glyphs::{draw_keycap_disc, Hint, HintKey};
 use crate::pointer::Pointer;
 use crate::screens::{Admits, Ctx, Outbox, ScreenView, TextEntry};
-use crate::theme::{Fonts, W};
+use crate::theme::{Fonts, Tone, Type, W};
 use crate::widgets::ROW_MAX_W;
 use crate::widgets::{permits, Charset, Entry, KeyTray, ListMsg, MenuList, RowSpec, TrayMsg};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
@@ -26,6 +26,13 @@ use skia_safe::{Canvas, Rect};
 
 use super::preset::Scope;
 use super::ring_editor::ring_config;
+
+/// The chord beside the preview's keycap: larger than a row's label, as the disc is larger
+/// than a key.
+const CHORD: Type = Type {
+    size: 18.0,
+    weight: W::SemiBold,
+};
 
 const ROW_NAME: usize = 0;
 const ROW_KEY: usize = 1;
@@ -358,28 +365,17 @@ impl ScreenView for KeyComboEditorScreen {
         let left = (f64::from(rect.center_x()) - row_w / 2.0) as f32;
         draw_keycap_disc(canvas, fonts, left + r, top + r, r, kf, &chip);
         let legend_x = f64::from(left + 2.0 * r + 18.0 * kf);
-        fonts.draw(
-            canvas,
-            if chip.is_empty() {
-                c::ring_shortcut_no_key()
-            } else {
-                chip.as_str()
-            },
-            legend_x,
-            f64::from(top) + 26.0 * k,
-            W::SemiBold,
-            18.0 * k,
-            ui.fg(if chip.is_empty() { 0.55 } else { 0.92 }),
-        );
-        fonts.draw(
-            canvas,
-            c::ring_shortcut_preview(),
-            legend_x,
-            f64::from(top) + 46.0 * k,
-            W::Regular,
-            12.0 * k,
-            ui.fg(0.55),
-        );
+        let (chord, tone) = match chip.is_empty() {
+            true => (c::ring_shortcut_no_key(), Tone::THIRD),
+            false => (chip.as_str(), Tone::TEXT),
+        };
+        let base = f64::from(top) + 26.0 * k;
+        fonts
+            .at(CHORD, k)
+            .draw(canvas, chord, legend_x, base, ui.ink(tone));
+        let (note, base) = (c::ring_shortcut_preview(), f64::from(top) + 46.0 * k);
+        let fine = fonts.at(Type::FINE, k);
+        fine.draw(canvas, note, legend_x, base, ui.ink(Tone::THIRD));
 
         // Shrink the list by whichever tray is seated so the edited row stays in view.
         self.keyboard.seat(self.editing_name, ctx.device, dt);
