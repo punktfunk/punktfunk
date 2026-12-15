@@ -839,7 +839,7 @@ impl StreamState {
                 Flow::Continue => continue,
                 Flow::Break => break,
             }
-            self.adapt_to_cadence();
+            self.adapt_to_cadence(t_cap);
             if let Flow::Break = self.sleep_to_next(t_cap, repeat)? {
                 break;
             }

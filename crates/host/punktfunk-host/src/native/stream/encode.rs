@@ -13,7 +13,8 @@ const ESCALATE_BEHIND_SCORE: u32 = 20;
 const BEHIND_SCORE_CAP: u32 = 60;
 const CADENCE_WARMUP_FRAMES: u64 = 60;
 const DEGRADE_BEHIND_SCORE: u32 = 10;
-// ~5 s clean at 120 fps earns one wind-back. Backoff 1 → 5 → 25 min; never a permanent latch.
+// ~5 s clean at 120 fps earns one wind-back, a minute after the escalation at the earliest.
+// Backoff 1 → 5 → 25 min; never a permanent latch.
 const DEESCALATE_CLEAN_FRAMES: u32 = 600;
 pub(super) const DEESCALATE_BACKOFF_START: std::time::Duration = std::time::Duration::from_secs(60);
 const DEESCALATE_BACKOFF_MAX: std::time::Duration = std::time::Duration::from_secs(25 * 60);
@@ -125,15 +126,22 @@ fn cadence_budget(
 }
 
 /// Encode pressure from the host's submit+poll chain, not the consumed-frame clock: a chain at
-/// the bottleneck still reads ≥80% of a budget it stretched. Pipelined retrieve takes the wait off
-/// the loop but blocks submit on the input copy, so its chain reads high while cadence holds;
+/// the bottleneck still reads ≥80% of a budget it stretched. A tick that ends inside the frame
+/// interval is ready for the next frame however much of the budget the chain took, so only a
+/// tick that `overran` the interval is pressure. Pipelined retrieve takes the wait off the
+/// loop but blocks submit on the input copy, so its chain reads high while cadence holds;
 /// there only a chain that fills the budget is pressure, or the escalation could never unwind.
-fn encode_chain_pressure(budget: std::time::Duration, chain_ns: u64, pipelined: bool) -> bool {
+fn encode_chain_pressure(
+    budget: std::time::Duration,
+    chain_ns: u64,
+    pipelined: bool,
+    overran: bool,
+) -> bool {
     let chain = u128::from(chain_ns);
     if pipelined {
         chain >= budget.as_nanos()
     } else {
-        chain.saturating_mul(5) >= budget.as_nanos().saturating_mul(4)
+        overran && chain.saturating_mul(5) >= budget.as_nanos().saturating_mul(4)
     }
 }
 
@@ -786,10 +794,11 @@ impl StreamState {
 
     /// Pipelined-retrieve escalation on a sustained behind-cadence score, wound back after a
     /// clean run with a growing backoff; pipelined retrieve is judged on a full-budget chain
-    /// (see [`encode_chain_pressure`]). Also publishes the cadence verdict the ABR climb gate
+    /// (see [`encode_chain_pressure`]). `t_cap` is this tick's grab: a tick still inside the
+    /// frame interval is not behind. Also publishes the cadence verdict the ABR climb gate
     /// reads, and logs its flips ([`Self::log_cadence_flip`]). With `PUNKTFUNK_IDD_ADAPTIVE`
     /// off it does none of this.
-    pub(super) fn adapt_to_cadence(&mut self) {
+    pub(super) fn adapt_to_cadence(&mut self, t_cap: std::time::Instant) {
         let p = &mut self.pipelining;
         if !p.adaptive {
             return;
@@ -801,11 +810,15 @@ impl StreamState {
         self.diag
             .chain
             .push((self.encode_chain_ns / 1_000).min(u64::from(u32::MAX)) as u32);
-        let budget = cadence_budget(self.live.geometry.interval(), self.src_period_ns);
-        let schedule_behind =
-            std::time::Instant::now() >= self.next + (budget - self.live.geometry.interval());
-        let encode_pressure =
-            encode_chain_pressure(budget, self.encode_chain_ns, p.pipelined_active);
+        let interval = self.live.geometry.interval();
+        let budget = cadence_budget(interval, self.src_period_ns);
+        let schedule_behind = std::time::Instant::now() >= self.next + (budget - interval);
+        let encode_pressure = encode_chain_pressure(
+            budget,
+            self.encode_chain_ns,
+            p.pipelined_active,
+            t_cap.elapsed() >= interval,
+        );
         let behind = schedule_behind || encode_pressure;
         p.behind_score = if behind {
             (p.behind_score + 1).min(BEHIND_SCORE_CAP)
@@ -841,6 +854,11 @@ impl StreamState {
         } else if p.behind_score >= ESCALATE_BEHIND_SCORE && !p.pipeline_asked {
             p.pipeline_asked = true;
             p.pipelined_active = self.live.enc.set_pipelined(true);
+            // Pipelined, a clean run does not show that sync retrieve would hold, and the
+            // wind-back that finds out costs an IDR.
+            p.deescalate_not_before = p
+                .deescalate_not_before
+                .max(Some(std::time::Instant::now() + DEESCALATE_BACKOFF_START));
             if p.pipelined_active {
                 tracing::info!(
                     "encoder pipelined retrieve escalated — encode can't hold cadence; \
@@ -1120,6 +1138,55 @@ mod tests {
         );
     }
 
+    /// A chain at 90% of the budget escalates only from ticks that overran the interval. The
+    /// escalation then outlasts the clean run that would earn a later wind-back.
+    #[test]
+    fn an_escalation_needs_an_overrun_tick_then_holds() {
+        let mut f = super::super::swap::tests::fake();
+        f.st.live.enc = Box::new(Pipelines);
+        let p = &mut f.st.pipelining;
+        (p.pipeline_asked, p.pipelined_active, p.deescalating) = (false, false, false);
+        let interval = f.st.live.geometry.interval();
+        // 700 ticks whose chain took 90% of the budget: past the warmup, the escalation score
+        // and the clean run a wind-back needs.
+        let ticks = |st: &mut super::StreamState, late: bool| {
+            for _ in 0..700 {
+                let now = std::time::Instant::now();
+                st.next = now + interval;
+                st.encode_chain_ns = interval.mul_f32(0.9).as_nanos() as u64;
+                st.adapt_to_cadence(if late { now - interval } else { now });
+            }
+        };
+        ticks(&mut f.st, false);
+        assert!(
+            !f.st.pipelining.pipeline_asked,
+            "a tick inside the interval escalated"
+        );
+        ticks(&mut f.st, true);
+        assert!(
+            f.st.pipelining.pipelined_active,
+            "wound back inside the hold"
+        );
+    }
+
+    /// Pipelines when asked.
+    struct Pipelines;
+
+    impl crate::encode::Encoder for Pipelines {
+        fn submit(&mut self, _frame: &crate::capture::CapturedFrame) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn poll(&mut self) -> anyhow::Result<Option<crate::encode::EncodedFrame>> {
+            Ok(None)
+        }
+        fn flush(&mut self) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn set_pipelined(&mut self, on: bool) -> bool {
+            on
+        }
+    }
+
     /// A keyframe the encoder made unasked starts the keyframe cooldown.
     #[test]
     fn an_unasked_keyframe_starts_the_cooldown() {
@@ -1301,31 +1368,34 @@ mod tests {
         assert!(!encode_behind_cadence(true, 0, DEGRADE));
     }
 
-    /// 80% of budget spent in the submit+poll chain is pressure — boundary inclusive —
-    /// and a chain that stretched the budget to itself cannot hide behind it.
+    /// In a tick that overran the interval, 80% of budget spent in the submit+poll chain is
+    /// pressure — boundary inclusive — and a chain that stretched the budget to itself cannot
+    /// hide behind it. A tick inside the interval is no pressure at any share of the budget.
     #[test]
     fn encode_chain_pressure_fires_at_eighty_percent_of_budget() {
         let ms = std::time::Duration::from_millis;
-        assert!(!encode_chain_pressure(ms(10), 3_000_000, false));
-        assert!(encode_chain_pressure(ms(10), 8_000_000, false));
-        assert!(encode_chain_pressure(ms(10), 13_000_000, false));
+        assert!(!encode_chain_pressure(ms(10), 3_000_000, false, true));
+        assert!(encode_chain_pressure(ms(10), 8_000_000, false, true));
+        assert!(encode_chain_pressure(ms(10), 13_000_000, false, true));
         assert!(!encode_chain_pressure(
             ms(16) + std::time::Duration::from_micros(667),
             13_000_000,
-            false
+            false,
+            true
         ));
-        assert!(encode_chain_pressure(ms(13), 13_000_000, false));
+        assert!(encode_chain_pressure(ms(13), 13_000_000, false, true));
+        assert!(!encode_chain_pressure(ms(10), 9_900_000, false, false));
     }
 
     /// Pipelined, a blocking 7 ms copy at 120 Hz holds cadence; only a full budget is behind.
     #[test]
     fn a_pipelined_chain_is_pressure_only_at_the_full_budget() {
         let budget = std::time::Duration::from_micros(8333);
-        assert!(encode_chain_pressure(budget, 7_000_000, false));
-        assert!(!encode_chain_pressure(budget, 7_000_000, true));
-        assert!(!encode_chain_pressure(budget, 8_332_000, true));
-        assert!(encode_chain_pressure(budget, 8_333_000, true));
-        assert!(encode_chain_pressure(budget, 12_000_000, true));
+        assert!(encode_chain_pressure(budget, 7_000_000, false, true));
+        assert!(!encode_chain_pressure(budget, 7_000_000, true, true));
+        assert!(!encode_chain_pressure(budget, 8_332_000, true, true));
+        assert!(encode_chain_pressure(budget, 8_333_000, true, false));
+        assert!(encode_chain_pressure(budget, 12_000_000, true, true));
     }
 
     #[test]
