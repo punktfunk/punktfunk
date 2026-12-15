@@ -308,7 +308,7 @@ impl Resolved {
     }
 
     /// Encoder half of the 4:4:4 capture gate: ingest RGB and CSC to 4:4:4.
-    /// Only Windows NVENC. Linux 4:4:4 is capture-side (portal RGB → `yuv444p`).
+    /// Windows NVENC and macOS VideoToolbox. Linux 4:4:4 is capture-side (portal RGB → `yuv444p`).
     pub fn ingests_rgb_444(&self) -> bool {
         imp::ingests_rgb_444(self)
     }
