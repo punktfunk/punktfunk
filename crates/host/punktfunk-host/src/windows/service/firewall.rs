@@ -199,7 +199,8 @@ fn plane_rules(
     }
     if gamestream {
         rules.push((FW_GAMESTREAM_RULE, "TCP", "47984,47989,48010".into()));
-        rules.push((FW_GAMESTREAM_RULE, "UDP", "47998-48010".into()));
+        // Video, control, audio: `gamestream::{VIDEO,CONTROL,AUDIO}_PORT`.
+        rules.push((FW_GAMESTREAM_RULE, "UDP", "47998-48000".into()));
     }
     rules
 }
