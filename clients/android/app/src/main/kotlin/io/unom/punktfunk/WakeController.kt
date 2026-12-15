@@ -41,7 +41,7 @@ class WakeController(private val scope: CoroutineScope, private val services: Ho
 
     private var loop: Job? = null
 
-    /** Captured so "Try Again" replays the exact same wait. */
+    /** Captured so Retry replays the exact same wait. */
     private var replay: (() -> Unit)? = null
 
     /**
@@ -74,7 +74,7 @@ class WakeController(private val scope: CoroutineScope, private val services: Ho
         waking = null
     }
 
-    /** Restart the wait after a timeout (A / Try Again). */
+    /** Restart the wait after a timeout (A / Retry). */
     fun retry() {
         replay?.invoke()
     }

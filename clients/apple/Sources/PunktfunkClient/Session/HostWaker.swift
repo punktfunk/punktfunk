@@ -36,7 +36,7 @@ final class HostWaker: ObservableObject {
     private let resendEverySeconds = 6
 
     private var loop: Task<Void, Never>?
-    /// Captured so "Try Again" replays the exact same wait.
+    /// Captured so Retry replays the exact same wait.
     private var replay: (() -> Void)?
 
     /// Wake `host` and wait for `isOnline()` to go true, then run `onOnline`. `macs`/`lastIP` target
@@ -68,7 +68,7 @@ final class HostWaker: ObservableObject {
         waking = nil
     }
 
-    /// Restart the wait after a timeout (A / Try Again).
+    /// Restart the wait after a timeout (A / Retry).
     func retry() { replay?() }
 
     private func run(
@@ -91,7 +91,7 @@ final class HostWaker: ObservableObject {
                     guard let self, !Task.isCancelled else { return }
                     self.waking = nil
                     self.loop = nil
-                    // The wait is over, so "Try Again" has nothing to replay: leaving it armed
+                    // The wait is over, so Retry has nothing to replay: leaving it armed
                     // lets a stray retry wake a host the user has already moved on from.
                     self.replay = nil
                     onOnline()
