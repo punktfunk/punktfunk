@@ -1234,9 +1234,10 @@ impl WirePads {
     }
 }
 
-/// A `GamepadArrival`: `code` is the [`GamepadPref`], the low byte of `flags` the pad and
-/// bits 8/9 its audio-render caps (always [`decode_gamepad_arrival`], never the whole
-/// word). Starts or stops the pad's 0xD1 streamer when pad audio was negotiated.
+/// A `GamepadArrival`: `code` is the [`GamepadPref`] (`Auto` when it does not fit a byte), the
+/// low byte of `flags` the pad and bits 8/9 its audio-render caps (always
+/// [`decode_gamepad_arrival`], never the whole word). Starts or stops the pad's 0xD1 streamer
+/// when pad audio was negotiated.
 ///
 /// [`decode_gamepad_arrival`]: punktfunk_core::input::decode_gamepad_arrival
 fn declare_pad(
@@ -1248,7 +1249,9 @@ fn declare_pad(
 ) {
     let (pad, audio_caps) = punktfunk_core::input::decode_gamepad_arrival(ev.flags);
     let idx = pad as usize;
-    let kind = GamepadPref::from_u8(ev.code as u8);
+    let kind = u8::try_from(ev.code)
+        .map(GamepadPref::from_u8)
+        .unwrap_or_default();
     if audio_caps != 0 {
         tracing::debug!(
             pad = idx,
@@ -2474,6 +2477,42 @@ mod tests {
         assert_eq!(pads.take_slot_change(0), None, "the same slots, again");
         pads.slots.release(0);
         assert_eq!(pads.take_slot_change(0), Some(0), "the pad left");
+    }
+
+    /// An arrival's kind is a `u32` on the wire. A value past a byte names no kind, so the pad is
+    /// declared automatic, never the kind its low byte happens to be.
+    #[tokio::test]
+    async fn an_out_of_range_arrival_kind_declares_automatic() {
+        use punktfunk_core::quic::endpoint;
+        let server = endpoint::server("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = server.local_addr().unwrap();
+        let client = endpoint::client_insecure().unwrap();
+        let (host_conn, _client_conn) = tokio::join!(
+            async { server.accept().await.expect("incoming").await.unwrap() },
+            async { client.connect(addr, "punktfunk").unwrap().await.unwrap() },
+        );
+        let link = super::super::link::SessionLink::QuicV2(
+            host_conn.clone(),
+            Arc::new(super::super::link::V2Link::new(
+                host_conn,
+                Arc::new(std::net::UdpSocket::bind("127.0.0.1:0").unwrap()),
+            )),
+        );
+        let mut pads = Pads::new(GamepadPref::Xbox360, PadIdentity::anonymous(), false);
+        let mut streams = PadAudioSlots::new();
+        let arrival = |code| InputEvent {
+            kind: InputKind::GamepadArrival,
+            _pad: [0; 3],
+            code,
+            x: 0,
+            y: 0,
+            flags: 0,
+        };
+        // 0x102's low byte is DualSense's.
+        declare_pad(&mut pads, &mut streams, &link, &arrival(0x102), false);
+        assert_eq!(pads.declared[0], Some(GamepadPref::Auto));
+        declare_pad(&mut pads, &mut streams, &link, &arrival(2), false);
+        assert_eq!(pads.declared[0], Some(GamepadPref::DualSense));
     }
 
     /// A pad-audio streamer starts at the arrival and captures the endpoint / card / sink
