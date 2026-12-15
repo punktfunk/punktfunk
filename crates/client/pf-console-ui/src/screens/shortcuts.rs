@@ -881,8 +881,8 @@ impl ShortcutRowScreen {
         canvas.draw_rrect(rr, &fill(crate::theme::SHEET_FILL));
         canvas.draw_rrect(rr, &stroke(ui.fg(0.18), kf));
         let prompt = c::shortcuts_record_prompt();
-        let size = 18.0 * k;
-        let pw = f64::from(fonts.measure(prompt, W::SemiBold, size));
+        let size = 21.0 * k;
+        let pw = f64::from(fonts.measure(prompt, W::Bold, size));
         let cx = f64::from(card.center_x());
         let top = f64::from(card.top);
         fonts.draw_clipped(
@@ -890,7 +890,7 @@ impl ShortcutRowScreen {
             prompt,
             (cx - pw / 2.0).max(f64::from(card.left) + 16.0 * k),
             top + 50.0 * k,
-            W::SemiBold,
+            W::Bold,
             size,
             ui.fg(0.95),
             f64::from(w) - 32.0 * k,
