@@ -785,7 +785,7 @@ fn stream(
                 let Some(fonts) = &fonts else { return };
                 hud.draw(canvas, fonts, scale);
                 if let Some((text, _)) = &notice {
-                    hud::draw_notice(canvas, fonts, text, (width, height), scale);
+                    hud::draw_notice(canvas, &ui, fonts, text, (width, height), scale);
                 }
                 ring.render(canvas, &ui, width, height, scale, fonts, dt);
                 dial.seat = dial.keyboard.seat(dial.typing, ui.reduce_motion, dt);
