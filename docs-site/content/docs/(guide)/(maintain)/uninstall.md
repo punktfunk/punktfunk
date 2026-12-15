@@ -108,7 +108,7 @@ steps 3 and 4.
 
 ### SteamOS / Steam Deck host (on-device build)
 
-The on-device build has no uninstall script; remove it by hand with
+`sh install.sh --uninstall` removes the on-device build too: see
 [Uninstalling a SteamOS Host](/docs/uninstall-steamos).
 
 ### NixOS

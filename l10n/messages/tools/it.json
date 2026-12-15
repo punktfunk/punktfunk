@@ -42,7 +42,6 @@
 	"setup_headless_gamescope": "Su questo sistema non è installato nessun desktop, quindi l’host avvia una propria sessione gamescope per ogni streaming",
 	"setup_firewall_none": "Nessun firewall attivo trovato, quindi non c’è niente da aprire. Porte da aprire se ne aggiungi uno: {url}",
 	"setup_start_no_console": "La console web non è installata, quindi sulla porta 47992 non risponde nulla. Come installarla: {url}",
-	"setup_steamos_no_uninstall": "Per la build sul dispositivo non esiste uno script di disinstallazione. Rimuovi a mano il container di build, i file nella tua cartella home e le ottimizzazioni di sistema: {url}",
 	"setup_steamos_build_slow": "L’host viene compilato su questo dispositivo. La build chiede la tua password sudo, poi impiega circa 20 minuti la prima volta e circa un minuto le volte successive. Non mostra nulla finché non ha finito.",
 	"setup_step_failed": "Questo passaggio non è riuscito. Risolvi il problema ed esegui di nuovo l’installer (si può ripetere senza rischi), oppure installa a mano: {url}",
 	"setup_step_last_lines": "Ultime righe del passaggio:",
