@@ -7,7 +7,9 @@ Usage:  python3 scripts/console-token-census.py <repo-root> [--check | --update]
 Counts, per directory of crates/client/pf-console-ui/src (screens, shell, widgets, el; every
 other file and directory is `root`), these literals in production code:
 
-  text    a bare number as the size of a text call: `W::Bold, 15.0 * k`
+  text    in screens, shell, widgets and el: a text call that takes a weight and a size,
+          `W::Bold, TITLE * k`, where a style would do: `fonts.at(Type::TITLE, k)`.
+          Elsewhere, a bare number as the size of a text call: `W::Bold, 15.0 * k`
   fg      an ink strength typed at the call: `ui.fg(0.62)`
   accent  an accent strength typed at the call: `ui.accent(0.14)`
   plain   `PanelStroke::Plain(`
@@ -149,13 +151,15 @@ def call_args(src, start):
     return []
 
 
-def literals(src):
-    """[(kind, line)] for every literal in the production text of one Rust file."""
+def literals(src, styled):
+    """[(kind, line)] for every literal in the production text of one Rust file. `styled` is a
+    file whose text calls take a style: any weight and size there counts."""
     src = drop_top_consts(drop_test_items(strip_literals(src)))
     found = []
     line = lambda pos: src.count("\n", 0, pos) + 1
     for m in WEIGHT.finditer(src):
-        if SIZE.fullmatch((call_args(src, m.end()) or [""])[0]):
+        size = (call_args(src, m.end()) or [""])[0]
+        if (styled and size) or SIZE.fullmatch(size):
             found.append(("text", line(m.start())))
     for m in INK.finditer(src):
         found.append((m.group(1), line(m.start())))
@@ -198,7 +202,7 @@ def census(repo):
     """{(path, kind): count}, zero counts left out."""
     counts = {}
     for rel, text in sources(repo).items():
-        for kind, _ in literals(text):
+        for kind, _ in literals(text, directory(rel) != "root"):
             counts[(rel, kind)] = counts.get((rel, kind), 0) + 1
     return counts
 
