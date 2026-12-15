@@ -6,7 +6,7 @@ use crate::icons::Icon;
 use crate::library::LibraryShared;
 use crate::model::HostRow;
 use crate::screens::{Bg, Ctx, Screen};
-use crate::theme::{Fonts, Frame, EDGE_INSET, W};
+use crate::theme::{fade, scale_for, Fonts, Frame, Tone, Type, EDGE_INSET, W};
 use crate::widgets::{text_tab, tray, Lead, Look, Mark, Pill, Size, Toward, Trail};
 use pf_client_core::menu_nav::{PadBattery, PadInfo};
 use pf_client_core::trust;
@@ -23,6 +23,16 @@ use crate::glyphs::{Hint, HintKey, HINT_PAD};
 /// The tab strip's top and height, design units.
 const STRIP_TOP: f64 = 32.0;
 const STRIP_H: f64 = 36.0;
+/// A root tab's label: larger than a section tab's, as a place is to a part of one.
+const ROOT_TAB: Type = Type {
+    size: 20.0,
+    weight: W::Bold,
+};
+/// A root tab's air on each side of its label, the gap to the next tab, and the corner of the
+/// plate behind it, design units: a section tab's.
+const TAB_PAD: f64 = 10.0;
+const TAB_GAP: f64 = 4.0;
+const TAB_CORNER: f64 = 10.0;
 
 impl Shell {
     #[allow(clippy::too_many_arguments)]
@@ -109,9 +119,7 @@ impl Shell {
         let ins = viewport.insets;
         // Scale from FULL height even under insets: a landscape cutout is a side
         // inset and must not shrink type.
-        let k = viewport
-            .scale
-            .unwrap_or_else(|| (full_h / 800.0).clamp(0.75, 3.0));
+        let k = viewport.scale.unwrap_or_else(|| scale_for(full_h));
         // Layout origin is the safe-area top-left. Pointers enter the same space
         // via `last_insets` in `Shell::pointer`.
         let (w, h) = (
@@ -133,7 +141,7 @@ impl Shell {
             Bg::Aurora => 0.0,
             Bg::Form => 1.0,
         };
-        self.backdrop.bg_mix = approach(self.backdrop.bg_mix, bg_target, dt, 0.12);
+        self.backdrop.bg_mix = approach(self.backdrop.bg_mix, bg_target, dt, fade::FIELD);
         if (self.backdrop.bg_mix - bg_target).abs() < 0.005 {
             self.backdrop.bg_mix = bg_target;
         }
@@ -582,17 +590,11 @@ impl LayerEnv<'_> {
             if open_at(canvas, c.alpha) {
                 let k = self.k;
                 let (x, top) = (self.ui.edge(k), 18.0 * k);
-                let size = 30.0 * k;
-                self.fonts.heading(
-                    canvas,
-                    title,
-                    W::Bold,
-                    size,
-                    self.ui.fg(1.0),
-                    x,
-                    top,
-                    self.title_max_w,
-                );
+                let (weight, size) = (Type::TITLE.weight, Type::TITLE.size * k);
+                let ink = self.ui.ink(Tone::FULL);
+                let max_w = self.title_max_w;
+                self.fonts
+                    .heading(canvas, title, weight, size, ink, x, top, max_w);
                 canvas.restore();
             }
         }
@@ -613,23 +615,25 @@ impl LayerEnv<'_> {
     /// sits behind the current tab while the strip has focus.
     fn draw_strip(&mut self, canvas: &Canvas) {
         let k = self.k;
-        let (size, pad, gap) = (20.0 * k, 10.0 * k, 4.0 * k);
+        let label = self.fonts.at(ROOT_TAB, k);
+        let (pad, gap) = (TAB_PAD * k, TAB_GAP * k);
         let (h, top) = (STRIP_H * k, STRIP_TOP * k);
         let mut x = self.ui.edge(k) - pad;
         let mut row = El::column();
         for tab in TABS {
-            let w = f64::from(self.fonts.measure(tab.name(), W::Bold, size)) + 2.0 * pad;
+            let w = f64::from(label.measure(tab.name())) + 2.0 * pad;
             let r = Rect::from_xywh(x as f32, top as f32, w as f32, h as f32);
-            let ink = match (tab != Tab::Games || self.games_ok, tab == self.tab) {
-                (false, _) => self.ui.fg(0.3),
-                (true, true) => self.ui.fg(1.0),
-                (true, false) => self.ui.fg(0.7),
+            let tone = match (tab != Tab::Games || self.games_ok, tab == self.tab) {
+                (false, _) => Tone::OFF,
+                (true, true) => Tone::FULL,
+                (true, false) => Tone::SECOND,
             };
+            let (ink, size) = (self.ui.ink(tone), label.size());
             let fonts = self.fonts;
             row = row.child(
                 El::paint(move |canvas, r| text_tab(canvas, fonts, tab.name(), r, size, ink))
                     .id(pill_id(tab))
-                    .focusable((10.0 * k) as f32)
+                    .focusable((TAB_CORNER * k) as f32)
                     .place(r),
             );
             x += w + gap;
