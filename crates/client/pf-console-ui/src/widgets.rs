@@ -5,6 +5,7 @@
 //! what an activation means; every frame it hands the widget a fresh `RowSpec`
 //! slice.
 
+pub(crate) mod avatar;
 mod flick;
 mod keyboard;
 mod list;

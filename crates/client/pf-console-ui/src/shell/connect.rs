@@ -1050,9 +1050,9 @@ impl Shell {
             return;
         }
         for (url, bytes) in self.console.take_avatars() {
-            crate::screens::profiles::offer_picture(url, bytes);
+            crate::widgets::avatar::offer_picture(url, bytes);
         }
-        crate::screens::profiles::adopt_pictures();
+        crate::widgets::avatar::adopt_pictures();
         for h in self.hosts.iter().filter(|h| h.paired) {
             for url in self.profiles.pictures_to_ask(h) {
                 self.bus.send(ConsoleCmd::FetchAvatar {

@@ -23,6 +23,7 @@ use crate::screens::card_menu::CardMenu;
 use crate::screens::profiles::{paired_hosts, ProfileBook, ProfilesScreen};
 use crate::screens::{ConnectIntent, Ctx, Outbox, Screen, ScreenView};
 use crate::theme::{Fonts, Frame, PanelStroke, W};
+use crate::widgets::avatar::draw_pick;
 use crate::widgets::{blurb, button, button_w, ListMsg, MenuList, RowSpec};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use pf_client_core::profiles::ProfilePick;
@@ -926,7 +927,7 @@ fn draw_host_pill(
     if let Some(pick) = face {
         let rad = PILL_FACE * k;
         let cx = (x + rad) as f32;
-        super::super::profiles::draw_pick(canvas, ui, fonts, pick.as_ref(), cx, cy as f32, rad);
+        draw_pick(canvas, ui, fonts, pick.as_ref(), cx, cy as f32, rad);
         x += (2.0 * PILL_FACE + 8.0) * k;
     }
     let size = PILL_TEXT * k;

@@ -14,15 +14,13 @@ use crate::el::{Axis, El, Id, Tree};
 use crate::glyphs::{Hint, HintKey};
 use crate::model::{ConsoleCmd, HostRow, ProfilesAnswer};
 use crate::pointer::{Pointer, PointerKind};
-use crate::screens::library::art::ArtDecoder;
 use crate::screens::{ConnectIntent, Ctx, Outbox, ProfileAsk, Screen, ScreenView, Seated};
 use crate::theme::{fill, Fonts, Frame, PanelStroke, W};
+use crate::widgets::avatar::{draw_ask, draw_face, picture_known};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
-use pf_client_core::profiles::{initials, ListedProfile, ProfilePick, UnlockNeed};
-use skia_safe::{Canvas, Color4f, Image, Matrix, RRect, Rect, TileMode};
-use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
+use pf_client_core::profiles::{ListedProfile, ProfilePick, UnlockNeed};
+use skia_safe::{Canvas, Color4f, RRect, Rect};
+use std::collections::{BTreeMap, BTreeSet};
 
 const GRID: &str = "profile-grid";
 /// A circle's diameter and a cell's width, design units.
@@ -84,36 +82,6 @@ pub(crate) static NO_PROFILES: ProfileBook = ProfileBook {
     pictures: BTreeSet::new(),
     silent: false,
 };
-
-/// Decoded at this scale whatever the window: up to 600 across (`ART_CACHE_W` × this), wider
-/// than a face on a 4K screen.
-const PICTURE_K: f64 = 2.0;
-
-thread_local! {
-    /// Pictures on the drawing thread, by URL. Every screen that draws a face reads this one.
-    static PICTURES: RefCell<Pictures> = RefCell::new(Pictures::default());
-}
-
-#[derive(Default)]
-struct Pictures {
-    /// `None`: the bytes wouldn't decode, so the initials stay and nothing asks again.
-    decoded: HashMap<String, Option<Image>>,
-    decoder: ArtDecoder,
-}
-
-/// Decode a picture that arrived, off the thread that draws.
-pub(crate) fn offer_picture(url: String, bytes: Arc<[u8]>) {
-    PICTURES.with_borrow_mut(|p| p.decoder.want(url, bytes, PICTURE_K));
-}
-
-/// Pictures the decoder has finished since the last frame.
-pub(crate) fn adopt_pictures() {
-    PICTURES.with_borrow_mut(|p| p.decoded.extend(p.decoder.finished()));
-}
-
-fn picture_known(url: &str) -> bool {
-    PICTURES.with_borrow(|p| p.decoded.contains_key(url))
-}
 
 impl ProfileBook {
     pub(crate) fn new(asks: bool) -> ProfileBook {
@@ -944,15 +912,6 @@ fn draw_lock(canvas: &Canvas, ui: &Frame, cx: f32, cy: f32, r: f32) {
     canvas.draw_path(&shackle.detach(), &line);
 }
 
-/// Ask every time's circle: a question mark on the field.
-fn draw_ask(canvas: &Canvas, ui: &Frame, fonts: &Fonts, cx: f32, cy: f32, r: f64) {
-    canvas.draw_circle((cx, cy), r as f32, &fill(ui.fg(0.1)));
-    let size = r * 0.78;
-    let tw = f64::from(fonts.measure("?", W::Bold, size));
-    let (x, y) = (f64::from(cx) - tw / 2.0, f64::from(cy) + size * 0.36);
-    fonts.draw(canvas, "?", x, y, W::Bold, size, ui.fg(0.92));
-}
-
 /// The Remember pill: its label, then a switch.
 fn draw_remember(canvas: &Canvas, ui: &Frame, fonts: &Fonts, on: bool, r: Rect, k: f64) {
     let corner = (f64::from(r.height()) / 2.0 / k) as f32;
@@ -993,98 +952,6 @@ fn draw_remember(canvas: &Canvas, ui: &Frame, fonts: &Fonts, on: bool, r: Rect, 
         (th / 2.0 - 3.0 * k) as f32,
         &fill(knob),
     );
-}
-
-/// The picture at `url` filling a circle, cropped about its centre. `false` while there is none.
-fn draw_picture(canvas: &Canvas, url: &str, cx: f32, cy: f32, r: f32) -> bool {
-    PICTURES.with_borrow(|p| {
-        let Some(Some(img)) = p.decoded.get(url) else {
-            return false;
-        };
-        let (iw, ih) = (img.width() as f32, img.height() as f32);
-        let scale = 2.0 * r / iw.min(ih);
-        let mut local = Matrix::scale((scale, scale));
-        local.post_translate((cx - iw * scale / 2.0, cy - ih * scale / 2.0));
-        let tile = (TileMode::Clamp, TileMode::Clamp);
-        let Some(shader) = img.to_shader(tile, crate::theme::art_sampling(), Some(&local)) else {
-            return false;
-        };
-        let mut paint = crate::theme::shaded();
-        paint.set_anti_alias(true);
-        paint.set_shader(shader);
-        canvas.draw_circle((cx, cy), r, &paint);
-        true
-    })
-}
-
-/// A profile's face in a circle of radius `r` at `cx, cy`: its picture, else its initials on
-/// its accent.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn draw_face(
-    canvas: &Canvas,
-    ui: &Frame,
-    fonts: &Fonts,
-    name: &str,
-    accent: Option<&str>,
-    picture: Option<&str>,
-    cx: f32,
-    cy: f32,
-    r: f64,
-) {
-    if picture.is_some_and(|url| draw_picture(canvas, url, cx, cy, r as f32)) {
-        return;
-    }
-    let bg = (accent.and_then(crate::theme::hex_rgb)).unwrap_or_else(|| ui.accent(1.0));
-    canvas.draw_circle((cx, cy), r as f32, &fill(bg));
-    let luma = crate::theme::luma((f64::from(bg.r), f64::from(bg.g), f64::from(bg.b)));
-    let ink = if luma > 0.6 {
-        Color4f::new(0.06, 0.06, 0.09, 1.0)
-    } else {
-        Color4f::new(1.0, 1.0, 1.0, 1.0)
-    };
-    let letters = initials(name);
-    let letters = if letters.is_empty() {
-        "?".into()
-    } else {
-        letters
-    };
-    let size = r * 0.78;
-    let tw = f64::from(fonts.measure(&letters, W::Bold, size));
-    fonts.draw(
-        canvas,
-        &letters,
-        f64::from(cx) - tw / 2.0,
-        f64::from(cy) + size * 0.36,
-        W::Bold,
-        size,
-        ink,
-    );
-}
-
-/// A remembered pick, small: its face on the palette's accent; `None` is Ask every time.
-pub(crate) fn draw_pick(
-    canvas: &Canvas,
-    ui: &Frame,
-    fonts: &Fonts,
-    pick: Option<&ProfilePick>,
-    cx: f32,
-    cy: f32,
-    r: f64,
-) {
-    match pick {
-        Some(p) => draw_face(
-            canvas,
-            ui,
-            fonts,
-            &p.display_name,
-            None,
-            p.avatar.as_deref(),
-            cx,
-            cy,
-            r,
-        ),
-        None => draw_ask(canvas, ui, fonts, cx, cy, r),
-    }
 }
 
 #[cfg(test)]

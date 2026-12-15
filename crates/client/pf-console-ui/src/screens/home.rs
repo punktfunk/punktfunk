@@ -27,6 +27,7 @@ use crate::screens::library::LibraryScreen;
 use crate::screens::profiles::ProfilesScreen;
 use crate::screens::{ConnectIntent, Ctx, Outbox, Screen, ScreenView};
 use crate::theme::{fill, stroke, Fonts, Frame, PanelStroke, W};
+use crate::widgets::avatar::{draw_badge, draw_pick, BADGE, BADGE_CORNER};
 use crate::widgets::{button, button_w, BUTTON_H};
 use pf_client_core::host_status::{Status, Tile};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
@@ -35,9 +36,6 @@ use skia_safe::{Canvas, Color4f, PathBuilder, RRect, Rect};
 const TILE_W: f64 = 340.0;
 const TILE_H: f64 = 92.0;
 const TILE_GAP: f64 = 24.0;
-/// The square badge at a card's start, and its corners.
-const BADGE: f64 = 52.0;
-const BADGE_CORNER: f64 = 14.0;
 /// A card's inset round its badge, the same on the badge's three free sides.
 const PAD: f64 = (TILE_H - BADGE) / 2.0;
 /// The card's corners: the badge's plus the padding between them, so the curves run parallel.
@@ -1070,7 +1068,7 @@ fn draw_host_tile(
         let (r, at) = (side * 0.19, side * 0.13);
         let (fx, fy) = ((l + side - at) as f32, (top + at) as f32);
         canvas.draw_circle((fx, fy), (r + 2.0 * k) as f32, &fill(ui.on_accent()));
-        super::profiles::draw_pick(canvas, ui, fonts, Some(pick), fx, fy, r);
+        draw_pick(canvas, ui, fonts, Some(pick), fx, fy, r);
     }
     let tx = l + side + 16.0 * k;
     let w = f64::from(rect.right) - PAD * k - tx;
@@ -1369,67 +1367,6 @@ fn draw_action_tile(
         LINE_SIZE * k,
         ink,
         max_w,
-    );
-}
-
-/// The host's badge with its OS mark, else its initial, in `tile`'s state: lit is the accent
-/// with the mark in on-accent ink, asleep a grey face with the mark in quieter ink, outline
-/// an accent line round an accent wash. Decorative: the name beside it states the host.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn draw_badge(
-    canvas: &Canvas,
-    ui: &Frame,
-    fonts: &Fonts,
-    name: &str,
-    os: &str,
-    tile: Tile,
-    x: f64,
-    y: f64,
-    k: f64,
-) {
-    let side = BADGE * k;
-    let badge = Rect::from_xywh(x as f32, y as f32, side as f32, side as f32);
-    let corner = (BADGE_CORNER * k) as f32;
-    let rr = RRect::new_rect_xy(badge, corner, corner);
-    let (face, ink) = match tile {
-        Tile::Lit => (ui.accent(1.0), ui.on_accent()),
-        Tile::Asleep => (ui.fg(0.14), ui.fg(0.7)),
-        Tile::Outline => (ui.accent(0.14), ui.accent(1.0)),
-    };
-    canvas.draw_rrect(rr, &fill(face));
-    if tile == Tile::Outline {
-        canvas.draw_rrect(rr, &stroke(ui.accent(0.45), k.max(1.0) as f32));
-    }
-    // ~54% of the badge so the mark sits on it, not cropped to it. `os_mark`
-    // letterboxes a non-square master.
-    let mark = 28.0 * k;
-    let (cx, cy) = (x + side / 2.0, y + side / 2.0);
-    let inner = Rect::from_xywh(
-        (cx - mark / 2.0) as f32,
-        (cy - mark / 2.0) as f32,
-        mark as f32,
-        mark as f32,
-    );
-    if let Some(path) = crate::os_marks::os_mark(os, inner) {
-        canvas.draw_path(&path, &fill(ink));
-        return;
-    }
-    let letter: String = name
-        .trim()
-        .chars()
-        .next()
-        .map(|c| c.to_uppercase().collect())
-        .unwrap_or_else(|| "•".to_string());
-    let size = 25.0 * k;
-    let tw = fonts.measure(&letter, W::Bold, size) as f64;
-    fonts.draw(
-        canvas,
-        &letter,
-        cx - tw / 2.0,
-        cy + size * 0.36,
-        W::Bold,
-        size,
-        ink,
     );
 }
 
