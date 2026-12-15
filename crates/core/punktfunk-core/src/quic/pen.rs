@@ -13,6 +13,7 @@ use super::datagram::{RICH_INPUT_MAGIC, RICH_PEN};
 
 /// Implied by [`PEN_TOUCHING`]; [`PenTracker`] ORs it so a client that only sets TOUCHING still looks in-range.
 pub const PEN_IN_RANGE: u8 = 0x01;
+/// [`PenSample::state`] bit: the tip is in contact.
 pub const PEN_TOUCHING: u8 = 0x02;
 /// Primary barrel, or the client's squeeze mapping.
 pub const PEN_BARREL1: u8 = 0x04;
@@ -24,8 +25,11 @@ pub const PEN_PREDICTED: u8 = 0x80;
 
 const PEN_BUTTONS_MASK: u8 = PEN_BARREL1 | PEN_BARREL2;
 
+/// [`PenSample::tilt_deg`] sentinel: no tilt reading.
 pub const PEN_TILT_UNKNOWN: u8 = 0xFF;
+/// [`PenSample::azimuth_deg`] / `roll_deg` sentinel: no reading.
 pub const PEN_ANGLE_UNKNOWN: u16 = 0xFFFF;
+/// [`PenSample::distance`] sentinel: no hover-distance reading.
 pub const PEN_DISTANCE_UNKNOWN: u16 = 0xFFFF;
 
 /// Coalesced capture at video-frame cadence: 240 Hz ÷ 30 fps = 8. More samples split across batches.

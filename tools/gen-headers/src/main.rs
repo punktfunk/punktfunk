@@ -69,14 +69,73 @@ mod tests {
         hash
     }
 
-    /// The C header and `ABI_VERSION` move together. The header is generated as `main` does, so
-    /// this fails before the stale-header gate does.
-    #[test]
-    fn abi_header_hash() {
+    /// The C header as `main` writes it, so a test on it fails before the stale-header gate does.
+    fn core_header() -> String {
         let bindings = cbindgen::generate(root().join(HEADERS[0].0)).expect("generate the header");
         let mut header = Vec::new();
         bindings.write(&mut header);
-        let got = code_hash(&String::from_utf8(header).expect("header is utf-8"));
+        String::from_utf8(header).expect("header is utf-8")
+    }
+
+    /// The header's `#define`s without the `PUNKTFUNK_` prefix. A name leaves this list when it
+    /// gains the prefix; no name joins it.
+    const UNPREFIXED: [&str; 21] = [
+        "ARRIVAL_FLAG_PAD_AUDIO_HAPTICS",
+        "ARRIVAL_FLAG_PAD_AUDIO_SPEAKER",
+        "ClockResync_ROUNDS",
+        "ColorInfo_CP_BT2020",
+        "ColorInfo_CP_BT709",
+        "ColorInfo_MC_BT2020_NCL",
+        "ColorInfo_MC_BT709",
+        "ColorInfo_TRC_BT709",
+        "ColorInfo_TRC_HLG",
+        "ColorInfo_TRC_PQ",
+        "LAUNCH_ID_MAX",
+        "LAUNCH_PARAMS_MAX",
+        "MOTION_ACCEL_LSB_PER_G",
+        "MOTION_GYRO_LSB_PER_DEG_S",
+        "MOTION_NEUTRAL_ACCEL",
+        "PRECISE_PX_PER_DETENT",
+        "PRESET_ID_MAX",
+        "PRESET_NAME_MAX",
+        "REFUSED_PARAMS_MAX",
+        "ResyncGuard_MAX_REJECTED_STREAK",
+        "SCROLL_FLAG_PRECISE",
+    ];
+
+    /// A C embedder's namespace gets no new bare name: every `#define` carries the prefix, but
+    /// for [`UNPREFIXED`], and that list holds only names still bare.
+    #[test]
+    fn every_define_carries_the_prefix() {
+        let header = core_header();
+        let bare: Vec<&str> = header
+            .lines()
+            .filter_map(|l| {
+                l.trim_start()
+                    .strip_prefix("#define ")?
+                    .split_whitespace()
+                    .next()
+            })
+            .filter(|name| !name.starts_with("PUNKTFUNK_"))
+            .collect();
+        for name in &bare {
+            assert!(
+                UNPREFIXED.contains(name),
+                "{name} has no PUNKTFUNK_ prefix: give it a rename row in cbindgen.toml"
+            );
+        }
+        for name in UNPREFIXED {
+            assert!(
+                bare.contains(&name),
+                "{name} is no longer bare: drop it from UNPREFIXED"
+            );
+        }
+    }
+
+    /// The C header and `ABI_VERSION` move together.
+    #[test]
+    fn abi_header_hash() {
+        let got = code_hash(&core_header());
         assert_eq!(
             got,
             punktfunk_core::ABI_HEADER_HASH,

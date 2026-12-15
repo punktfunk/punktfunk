@@ -970,9 +970,12 @@ pub fn decode_cursor_state_datagram(b: &[u8]) -> Option<CursorState> {
 /// A lost frame is a concealed gap, never state.
 pub const PAD_AUDIO_MAGIC: u8 = 0xD1;
 
-/// DualSense voice-coil actuators. 5 ms Opus, same cadence as [`AUDIO_MAGIC`]: haptics are felt latency.
+/// A pad-audio `kind` (in C, of `punktfunk_connection_next_pad_audio`): the BACK channel pair,
+/// the DualSense voice-coil actuators. 5 ms Opus, same cadence as [`AUDIO_MAGIC`]: haptics are
+/// felt latency.
 pub const PAD_AUDIO_KIND_HAPTICS: u8 = 0;
-/// Controller speaker. 10 ms Opus — speaker content can buffer for coding efficiency.
+/// A pad-audio `kind`: the FRONT channel pair, the controller's speaker. 10 ms Opus — speaker
+/// content can buffer for coding efficiency.
 pub const PAD_AUDIO_KIND_SPEAKER: u8 = 1;
 
 const PAD_AUDIO_HEADER_LEN: usize = 1 + 1 + 1 + 4 + 8;
