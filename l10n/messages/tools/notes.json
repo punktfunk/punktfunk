@@ -195,7 +195,6 @@
 	"setup_win_kept_on_purpose": "Last note of a Windows uninstall. The path is shown as is; VB-CABLE is a product's name.",
 	"setup_win_phase_stop_apps": "Phase heading of a Windows client install.",
 	"setup_win_phase_shortcuts": "Phase heading: the client's Start menu and desktop shortcuts.",
-	"setup_win_phase_uninstall_client": "Phase heading of a Windows client uninstall. {url}: the uninstall docs page.",
 	"setup_win_network_now_private": "Result line after setup set the network to Private on the person's answer. {network}: its name.",
 	"setup_win_network_change_failed": "Warning. {network}: the network's name. 'Windows Settings' is the system app.",
 	"setup_win_payload_deferred": "Warning after the file copy. {dir}: the install folder; {count}: how many files were in use; {names}: their file names.",

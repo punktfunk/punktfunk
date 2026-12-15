@@ -12,8 +12,8 @@
   !! The host is built on this device. The build asks for your sudo password, then takes about 20 minutes the first time and about a minute on later runs. It prints nothing until it's done.
   + bash ~/punktfunk/scripts/steamdeck/install.sh --web-bind=0.0.0.0
   ok would set clipboard="files" in /box/config/punktfunk/host-settings.json
-==> Checking for Sunshine / Apollo / Vibeshine
-  ok No conflicting game-streaming host detected.
+==> Checking Punktfunk's ports
+  ok No other streaming host uses Punktfunk's ports.
 ==> Options (each one can be changed later)
   ok would set PUNKTFUNK_UI_BIND=0.0.0.0 in /box/config/punktfunk/host.env
   ok would set clipboard="files" in /box/config/punktfunk/host-settings.json

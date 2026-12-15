@@ -1,12 +1,14 @@
 ==> Detected Windows (build 26200), x64 — client installer
   ok existing install: 0.35.0 at C:\Users\me\AppData\Local\Programs\Punktfunk
-==> Uninstalling the Punktfunk app (https://docs.punktfunk.unom.io/docs/uninstall)
+==> Stopping running Punktfunk apps
   + taskkill /F /IM punktfunk-client.exe
   + taskkill /F /IM punktfunk-session.exe
   + taskkill /F /IM punktfunk-console.exe
   + taskkill /F /IM punktfunk.exe
+==> Unregistering Punktfunk from Windows
   + reg delete HKCU\Software\Classes\punktfunk /f
   ok would delete <start menu>\Punktfunk.lnk, <start menu>\Punktfunk Console.lnk, <desktop>\Punktfunk.lnk
   ok would remove C:\Users\me\AppData\Local\Programs\Punktfunk from the user PATH (entry-by-entry, never a substring delete)
   ok would remove the Add/Remove Programs entry (HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{52464E61-68A1-4621-B6B3-5B8BBB823D1A}_is1)
+==> Deleting the files
   ok would remove C:\Users\me\AppData\Local\Programs\Punktfunk

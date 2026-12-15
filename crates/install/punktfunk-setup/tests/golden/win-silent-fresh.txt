@@ -8,33 +8,33 @@
   Start the service: yes
   Tray autostart: yes
   Web console reachable from: This local network
-==> Files → C:\Program Files\punktfunk
+==> Copying the files to C:\Program Files\punktfunk
   ok would unpack the payload into C:\Program Files\punktfunk
 ==> Registering the uninstaller
   ok would register 'Punktfunk Host' in Add/Remove Programs (HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{7C9E6A52-1F4B-4E8D-A3C7-2B5D8F1E0A93}_is1)
-==> Registry
+==> Registering Punktfunk with Windows
   + "C:\Program Files\punktfunk\punktfunk-host.exe" settings set tray_autostart true
   + reg delete HKLM\SOFTWARE\Classes\AppUserModelId\unom.punktfunk.tray /f
   + reg add HKLM\SOFTWARE\Classes\AppUserModelId\io.unom.punktfunk.tray /v DisplayName /t REG_SZ /d Punktfunk /f
   + reg add HKLM\SOFTWARE\Classes\AppUserModelId\io.unom.punktfunk.tray /v IconUri /t REG_SZ /d "C:\Program Files\punktfunk\punktfunk.ico" /f
   + reg add HKLM\SOFTWARE\Khronos\Vulkan\ImplicitLayers /v "C:\Program Files\punktfunk\vklayer\pf_vkhdr_layer.json" /t REG_DWORD /d 0 /f
   ok would add C:\Program Files\punktfunk to the machine PATH
-==> Checking for Sunshine / Apollo / Vibeshine
-  ok No conflicting game-streaming host detected.
-==> Drivers (a failure here doesn't stop setup)
+==> Checking Punktfunk's ports
+  ok No other streaming host uses Punktfunk's ports.
+==> Installing the drivers
   + "C:\Program Files\punktfunk\punktfunk-host.exe" driver install --dir <staging>\pfvdisplay
   + "C:\Program Files\punktfunk\punktfunk-host.exe" driver install --gamepad --dir <staging>\gamepad
-==> Plugin runner
+==> Setting up the plugin runner
   + schtasks /Create /TN PunktfunkScripting /XML <generated> /F
   + schtasks /Run /TN PunktfunkScripting
-==> Service
+==> Setting up the host service
   + "C:\Program Files\punktfunk\punktfunk-host.exe" service install --gamestream=off --allow-public-network=off --web-bind=0.0.0.0
   + "C:\Program Files\punktfunk\punktfunk-host.exe" service start
-==> Web console
+==> Setting up the web console
   + "C:\Program Files\punktfunk\punktfunk-host.exe" web setup --app-dir "C:\Program Files\punktfunk" --password-file "<temp>\webpw.txt"
-==> Shortcut
+==> Adding the Start menu shortcut
   ok would create <common start menu>\Punktfunk Host.lnk → C:\Program Files\punktfunk\punktfunk-tray.exe --start-host
-==> Tray
+==> Starting the tray icon
   ok would start the tray (C:\Program Files\punktfunk\punktfunk-tray.exe) — skipped in silent installs
 ==> Checking the virtual display driver
   + "C:\Program Files\punktfunk\punktfunk-host.exe" driver check

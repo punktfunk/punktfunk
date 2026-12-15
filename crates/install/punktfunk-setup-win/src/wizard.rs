@@ -5,7 +5,7 @@
 //! One component, [`Wizard`]. Every edit, navigation and worker report is a [`Msg`] that
 //! `update` applies; the pages are plain functions of `&Wizard` returning a `View`. The install
 //! executor runs on a worker thread whose `Reporter` posts each `say`/`plus`/`ok`/`warn` back
-//! as a log line: the TUI's dim-command-echo transparency contract, phase checklist included.
+//! as a log line, and the install page files each line under its plan phase.
 //!
 //! The stepper draws `run_steps()`, this run's real path, never a ghost Network dot. Each
 //! navigation slides the page in from its direction; animations off ⇒ a cut. An installed box
@@ -139,6 +139,8 @@ pub enum Msg {
     Network(Option<usize>),
     Log(LogLine),
     Installed(bool),
+    /// The install page's Show details: every line under each phase, commands included.
+    Details(bool),
     Tick(Anim),
     Scheme(ColorScheme),
     /// Windows changed its accent or contrast.
@@ -163,6 +165,9 @@ pub struct Wizard {
     /// Done's password card: masked until Show, and whether Copy has fired.
     reveal_done: bool,
     copied: bool,
+    /// This run's plan phase titles, set when the install starts.
+    phases: Vec<String>,
+    details: bool,
     log: Vec<LogLine>,
     palette: Palette,
     /// Keeps [`Msg::Colors`] arriving while the window lives.
@@ -246,6 +251,8 @@ impl Component for Wizard {
             reveal: false,
             reveal_done: false,
             copied: false,
+            phases: Vec::new(),
+            details: false,
             log: Vec::new(),
             palette: Palette::system(),
             _colors: {
@@ -328,6 +335,7 @@ impl Component for Wizard {
                     self.install = InstallPhase::Failed;
                 }
             }
+            Msg::Details(on) => self.details = on,
             Msg::Tick(anim) => match anim {
                 Anim::Slide => self.slide.tick(Msg::Tick(anim), cx),
                 Anim::Bar => self.bar.tick(Msg::Tick(anim), cx),
@@ -467,17 +475,9 @@ impl Wizard {
     }
 
     /// The bar's target: one phase heading per plan phase reaches the log, so the target is
-    /// the phase count over the plan's.
+    /// the headings seen over the plan's phase count.
     fn retarget_bar(&mut self, cx: &ComponentContext<Self>) {
-        let total = plan::build(
-            &self.screen.facts,
-            &self.screen.effective_choices(),
-            self.preset.artifact,
-            self.uninstall,
-        )
-        .phases
-        .len()
-        .max(1);
+        let total = self.phases.len().max(1);
         let seen = self
             .log
             .iter()
@@ -499,16 +499,22 @@ impl Wizard {
         }
     }
 
+    /// Build the plan here, so the page lists its phases before the first one reports, and run
+    /// it on a worker thread.
     fn start_install(&mut self, cx: &ComponentContext<Self>) {
         self.install = InstallPhase::Running;
         let preset = self.preset.clone();
-        let screen = self.screen.clone();
-        let uninstall = self.uninstall;
+        let choices = self.screen.effective_choices();
+        let built = plan::build(
+            &self.screen.facts,
+            &choices,
+            preset.artifact,
+            self.uninstall,
+        );
+        self.phases = built.phases.iter().map(|p| p.title.clone()).collect();
         let seams = self.seams.clone();
         let out = cx.completion();
         std::thread::spawn(move || {
-            let choices = screen.effective_choices();
-            let built = plan::build(&screen.facts, &choices, preset.artifact, uninstall);
             let ui = ChannelReporter { out: out.clone() };
             let live = match &seams {
                 Seams::Demo { latency_ms } => LiveSeams::Demo(DemoSeams::new(&preset, *latency_ms)),

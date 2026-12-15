@@ -8,8 +8,8 @@
 ==> Installing: host web-console plugin-runner (stable channel)
   + curl -fsSLO https://git.unom.io/unom/punktfunk/raw/branch/main/packaging/bazzite/punktfunk-sysext.sh
   + sudo bash punktfunk-sysext.sh install
-==> Checking for Sunshine / Apollo / Vibeshine
-  ok No conflicting game-streaming host detected.
+==> Checking Punktfunk's ports
+  ok No other streaming host uses Punktfunk's ports.
 ==> Options (each one can be changed later)
   ok would set PUNKTFUNK_UI_BIND=0.0.0.0 in /box/config/punktfunk/host.env
   ok would set clipboard="files" in /box/config/punktfunk/host-settings.json

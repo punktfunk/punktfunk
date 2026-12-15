@@ -79,8 +79,11 @@ pub enum Artifact {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WinAction {
     Run(Vec<String>),
-    /// Same spawn; a non-zero exit is fine. Absence (no process, no task, no key) is the goal.
+    /// Same spawn; a non-zero exit is fine, and a warning on stderr reaches the log.
     RunLenient(Vec<String>),
+    /// Removes what may not be there (a process, a task, a key, a rule). Any exit is fine, and
+    /// what the command prints stays a detail line.
+    Cleanup(Vec<String>),
     /// Stop the run before it touches the box. A dry run renders it and carries on.
     Refuse(String),
     Note(Level, String),
@@ -183,7 +186,9 @@ impl WinPlan {
     pub fn commands(&self) -> Vec<String> {
         self.steps()
             .filter_map(|s| match s {
-                WinAction::Run(argv) | WinAction::RunLenient(argv) => Some(join_argv(argv)),
+                WinAction::Run(argv) | WinAction::RunLenient(argv) | WinAction::Cleanup(argv) => {
+                    Some(join_argv(argv))
+                }
                 _ => None,
             })
             .collect()
@@ -221,6 +226,10 @@ fn run(argv: &[&str]) -> WinAction {
 
 fn run_lenient(argv: &[&str]) -> WinAction {
     WinAction::RunLenient(argv.iter().map(|s| (*s).to_string()).collect())
+}
+
+fn cleanup(argv: &[&str]) -> WinAction {
+    WinAction::Cleanup(argv.iter().map(|s| (*s).to_string()).collect())
 }
 
 fn note(level: Level, text: impl Into<String>) -> WinAction {
@@ -467,7 +476,7 @@ fn registry_steps(facts: &WinFacts, choices: &WinChoices, app: &str) -> Vec<WinA
     ])];
     // Toast AUMID; must stay in lockstep with `punktfunk-tray/src/win.rs`.
     let aumid = r"HKLM\SOFTWARE\Classes\AppUserModelId\io.unom.punktfunk.tray";
-    steps.push(run_lenient(&["reg", "delete", LEGACY_TRAY_AUMID, "/f"]));
+    steps.push(cleanup(&["reg", "delete", LEGACY_TRAY_AUMID, "/f"]));
     steps.push(run(&[
         "reg",
         "add",
@@ -508,14 +517,7 @@ fn registry_steps(facts: &WinFacts, choices: &WinChoices, app: &str) -> Vec<WinA
             "/f",
         ]));
     } else if facts.vulkan_layer_registered {
-        steps.push(run_lenient(&[
-            "reg",
-            "delete",
-            layers,
-            "/v",
-            &layer_json,
-            "/f",
-        ]));
+        steps.push(cleanup(&["reg", "delete", layers, "/v", &layer_json, "/f"]));
     }
     steps.push(WinAction::PathAdd {
         machine: true,
@@ -565,8 +567,9 @@ fn coexist_steps(facts: &WinFacts, choices: &WinChoices) -> Vec<WinAction> {
         }
         return vec![note(Level::Ok, t::setup_conflict_none())];
     }
+    // The service name minus its `Service` suffix, as the wizard's Configure page names it.
     let active = match facts.competing_hosts.first() {
-        Some(who) => t::setup_conflict_active_named(who),
+        Some(who) => t::setup_conflict_active_named(who.strip_suffix("Service").unwrap_or(who)),
         None => t::setup_conflict_active().to_string(),
     };
     vec![
@@ -584,7 +587,7 @@ fn coexist_steps(facts: &WinFacts, choices: &WinChoices) -> Vec<WinAction> {
     ]
 }
 
-/// Each position in this order is load-bearing.
+/// Each position in this order is load-bearing; the phases only name stretches of it.
 fn host_uninstall(facts: &WinFacts, choices: &WinChoices) -> WinPlan {
     let app = facts
         .installed
@@ -594,33 +597,23 @@ fn host_uninstall(facts: &WinFacts, choices: &WinChoices) -> WinPlan {
         .trim_end_matches('\\')
         .to_string();
     let host_exe = format!("{app}\\punktfunk-host.exe");
-    let app_files = WinAction::RemoveFiles { dir: app.clone() };
-    // The accounts seats were made on go while the host exe is there to name them. The data
-    // goes last: by then nothing of the host runs to hold a file in it.
-    let tail = if choices.delete_data {
-        vec![
-            run_lenient(&[&host_exe, "seats", "delete-accounts"]),
-            app_files,
-            WinAction::RemoveFiles {
-                dir: HOST_DATA_DIR.into(),
-            },
-            note(Level::Ok, t::setup_win_kept_after_data()),
-        ]
-    } else {
-        vec![app_files, note(Level::Ok, t::setup_win_kept_on_purpose())]
-    };
     let mut plan = WinPlan::default();
     plan.push(
-        t::setup_phase_uninstall(format!("{DOCS}/uninstall")),
+        t::setup_win_phase_stop_host(),
         vec![
             // Service first: the host supervises the tray and would respawn it. Lenient: a
             // service already gone (or a deleted {app}) must not stop the sweep below.
             run_lenient(&[&host_exe, "service", "uninstall"]),
             run_lenient(&[&format!("{app}\\punktfunk-tray.exe"), "--quit"]),
-            run_lenient(&["taskkill", "/F", "/IM", "punktfunk-tray.exe"]),
+            cleanup(&["taskkill", "/F", "/IM", "punktfunk-tray.exe"]),
             // Seats off before the drivers go: Remote Desktop's listener and firewall scope come
             // back as they were, and a reinstall shows seats off rather than on without a driver.
             run_lenient(&[&host_exe, "seats", "off"]),
+        ],
+    );
+    plan.push(
+        t::setup_win_phase_remove_drivers(),
+        vec![
             // All three legs even if this install never laid them down — an earlier
             // upgrade may have. `driver uninstall` also purges the trusted certs.
             run_lenient(&[&host_exe, "driver", "uninstall"]),
@@ -628,13 +621,13 @@ fn host_uninstall(facts: &WinFacts, choices: &WinChoices) -> WinPlan {
             run_lenient(&[&host_exe, "driver", "uninstall", "--audio"]),
             // The seat listener and its enumerator (pf-seats `seat_listener.rs`). A copy audio
             // services still hold goes at the next restart.
-            run_lenient(&[
+            cleanup(&[
                 "reg",
                 "delete",
                 r"HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\punktfunk-tcp",
                 "/f",
             ]),
-            run_lenient(&[
+            cleanup(&[
                 "netsh",
                 "advfirewall",
                 "firewall",
@@ -642,7 +635,7 @@ fn host_uninstall(facts: &WinFacts, choices: &WinChoices) -> WinPlan {
                 "rule",
                 "name=punktfunk seat listener (TCP)",
             ]),
-            run_lenient(&[
+            cleanup(&[
                 "netsh",
                 "advfirewall",
                 "firewall",
@@ -656,14 +649,19 @@ fn host_uninstall(facts: &WinFacts, choices: &WinChoices) -> WinPlan {
             WinAction::RemoveFiles {
                 dir: r"%SystemRoot%\SysWOW64\punktfunk".into(),
             },
-            run_lenient(&["schtasks", "/End", "/TN", "PunktfunkWeb"]),
-            run_lenient(&["schtasks", "/Delete", "/TN", "PunktfunkWeb", "/F"]),
-            run_lenient(&["schtasks", "/End", "/TN", "PunktfunkScripting"]),
-            run_lenient(&["schtasks", "/Delete", "/TN", "PunktfunkScripting", "/F"]),
+        ],
+    );
+    plan.push(
+        t::setup_win_phase_remove_web(),
+        vec![
+            cleanup(&["schtasks", "/End", "/TN", "PunktfunkWeb"]),
+            cleanup(&["schtasks", "/Delete", "/TN", "PunktfunkWeb", "/F"]),
+            cleanup(&["schtasks", "/End", "/TN", "PunktfunkScripting"]),
+            cleanup(&["schtasks", "/Delete", "/TN", "PunktfunkScripting", "/F"]),
             WinAction::KillPortListeners {
                 ports: vec![47992, 3000],
             },
-            run_lenient(&[
+            cleanup(&[
                 "netsh",
                 "advfirewall",
                 "firewall",
@@ -671,7 +669,7 @@ fn host_uninstall(facts: &WinFacts, choices: &WinChoices) -> WinPlan {
                 "rule",
                 "name=Punktfunk web console (TCP 47992)",
             ]),
-            run_lenient(&[
+            cleanup(&[
                 "netsh",
                 "advfirewall",
                 "firewall",
@@ -679,6 +677,11 @@ fn host_uninstall(facts: &WinFacts, choices: &WinChoices) -> WinPlan {
                 "rule",
                 "name=Punktfunk plugin UIs (TCP 47993)",
             ]),
+        ],
+    );
+    plan.push(
+        t::setup_win_phase_unregister(),
+        vec![
             WinAction::PathRemove {
                 machine: true,
                 dir: app.clone(),
@@ -686,9 +689,9 @@ fn host_uninstall(facts: &WinFacts, choices: &WinChoices) -> WinPlan {
             WinAction::ArpRemove {
                 key: super::HOST_ARP_KEY.into(),
             },
-            // The tray autostart, its toast AUMID, the HDR layer's registration. Lenient —
-            // a Custom install may never have laid one down.
-            run_lenient(&[
+            // The tray autostart, its toast AUMID, the HDR layer's registration: a Custom
+            // install may never have laid one down.
+            cleanup(&[
                 "reg",
                 "delete",
                 r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Run",
@@ -696,14 +699,14 @@ fn host_uninstall(facts: &WinFacts, choices: &WinChoices) -> WinPlan {
                 "PunktfunkTray",
                 "/f",
             ]),
-            run_lenient(&[
+            cleanup(&[
                 "reg",
                 "delete",
                 r"HKLM\SOFTWARE\Classes\AppUserModelId\io.unom.punktfunk.tray",
                 "/f",
             ]),
-            run_lenient(&["reg", "delete", LEGACY_TRAY_AUMID, "/f"]),
-            run_lenient(&[
+            cleanup(&["reg", "delete", LEGACY_TRAY_AUMID, "/f"]),
+            cleanup(&[
                 "reg",
                 "delete",
                 r"HKLM\SOFTWARE\Khronos\Vulkan\ImplicitLayers",
@@ -714,11 +717,29 @@ fn host_uninstall(facts: &WinFacts, choices: &WinChoices) -> WinPlan {
             WinAction::DeleteFiles {
                 paths: vec![HOST_LINK.into()],
             },
-        ]
-        .into_iter()
-        .chain(tail)
-        .collect(),
+        ],
     );
+    let app_files = WinAction::RemoveFiles { dir: app.clone() };
+    // The accounts seats were made on go while the host exe is there to name them. The data
+    // goes last: by then nothing of the host runs to hold a file in it.
+    if choices.delete_data {
+        plan.push(
+            t::setup_win_phase_delete_files_data(),
+            vec![
+                run_lenient(&[&host_exe, "seats", "delete-accounts"]),
+                app_files,
+                WinAction::RemoveFiles {
+                    dir: HOST_DATA_DIR.into(),
+                },
+                note(Level::Ok, t::setup_win_kept_after_data()),
+            ],
+        );
+    } else {
+        plan.push(
+            t::setup_win_phase_delete_files(),
+            vec![app_files, note(Level::Ok, t::setup_win_kept_on_purpose())],
+        );
+    }
     plan
 }
 
@@ -731,7 +752,7 @@ fn client_install(facts: &WinFacts, choices: &WinChoices) -> WinPlan {
         t::setup_win_phase_stop_apps(),
         CLIENT_EXES
             .iter()
-            .map(|exe| run_lenient(&["taskkill", "/F", "/IM", exe]))
+            .map(|exe| cleanup(&["taskkill", "/F", "/IM", exe]))
             .collect(),
     );
     plan.push(
@@ -824,7 +845,7 @@ fn client_install(facts: &WinFacts, choices: &WinChoices) -> WinPlan {
     plan.push(t::setup_win_phase_shortcuts(), shortcuts);
 
     plan.push(
-        "Windows App Runtime",
+        t::setup_win_phase_app_runtime(),
         vec![WinAction::EnsureAppRuntime {
             arch: facts.arch.clone(),
         }],
@@ -843,34 +864,45 @@ fn client_install(facts: &WinFacts, choices: &WinChoices) -> WinPlan {
 
 fn client_uninstall(choices: &WinChoices) -> WinPlan {
     let app = app_dir(choices, Artifact::Client);
+    let mut plan = WinPlan::default();
+    plan.push(
+        t::setup_win_phase_stop_apps(),
+        CLIENT_EXES
+            .iter()
+            .map(|exe| cleanup(&["taskkill", "/F", "/IM", exe]))
+            .collect(),
+    );
+    plan.push(
+        t::setup_win_phase_unregister(),
+        vec![
+            cleanup(&["reg", "delete", r"HKCU\Software\Classes\punktfunk", "/f"]),
+            // The engine lays the links down itself, so it owes the sweep: a link left
+            // behind points at a deleted exe.
+            WinAction::DeleteFiles {
+                paths: CLIENT_LINKS.iter().map(|l| (*l).to_string()).collect(),
+            },
+            WinAction::PathRemove {
+                machine: false,
+                dir: app.clone(),
+            },
+            WinAction::ArpRemove {
+                key: CLIENT_ARP_KEY.into(),
+            },
+        ],
+    );
     let data = CLIENT_DATA_DIRS
         .iter()
         .filter(|_| choices.delete_data)
         .map(|dir| WinAction::RemoveFiles {
             dir: (*dir).to_string(),
         });
-    let mut plan = WinPlan::default();
     plan.push(
-        t::setup_win_phase_uninstall_client(format!("{DOCS}/uninstall")),
-        CLIENT_EXES
-            .iter()
-            .map(|exe| run_lenient(&["taskkill", "/F", "/IM", exe]))
-            .chain([
-                run_lenient(&["reg", "delete", r"HKCU\Software\Classes\punktfunk", "/f"]),
-                // The engine lays the links down itself, so it owes the sweep: a link left
-                // behind points at a deleted exe.
-                WinAction::DeleteFiles {
-                    paths: CLIENT_LINKS.iter().map(|l| (*l).to_string()).collect(),
-                },
-                WinAction::PathRemove {
-                    machine: false,
-                    dir: app.clone(),
-                },
-                WinAction::ArpRemove {
-                    key: CLIENT_ARP_KEY.into(),
-                },
-                WinAction::RemoveFiles { dir: app },
-            ])
+        if choices.delete_data {
+            t::setup_win_phase_delete_files_data()
+        } else {
+            t::setup_win_phase_delete_files()
+        },
+        std::iter::once(WinAction::RemoveFiles { dir: app })
             .chain(data)
             .collect(),
     );

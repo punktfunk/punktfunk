@@ -20,7 +20,6 @@ crates/install/punktfunk-setup/src/platform/windows/exec.rs	{scope} PATH updated
 crates/install/punktfunk-setup/src/platform/windows/exec.rs	{} — not there, nothing to do
 crates/install/punktfunk-setup/src/platform/windows/plan.rs	Punktfunk Host
 crates/install/punktfunk-setup/src/platform/windows/plan.rs	URL:Punktfunk stream link
-crates/install/punktfunk-setup/src/platform/windows/plan.rs	Windows App Runtime
 crates/install/punktfunk-setup/src/platform/windows/report.rs	Choices (nothing below has run yet)
 crates/install/punktfunk-setup/src/platform/windows/report.rs	Desktop shortcut: {}
 crates/install/punktfunk-setup/src/platform/windows/report.rs	Detected Windows (build {}), {} — {what} installer

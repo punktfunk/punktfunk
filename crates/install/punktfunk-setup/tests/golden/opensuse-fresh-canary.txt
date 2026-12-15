@@ -20,8 +20,8 @@ gpgkey=https://git.unom.io/api/packages/unom/rpm/repository.key
 REPO
   + sudo zypper --non-interactive --gpg-auto-import-keys refresh punktfunk
   + sudo zypper --non-interactive install punktfunk punktfunk-web punktfunk-scripting
-==> Checking for Sunshine / Apollo / Vibeshine
-  ok No conflicting game-streaming host detected.
+==> Checking Punktfunk's ports
+  ok No other streaming host uses Punktfunk's ports.
 ==> Options (each one can be changed later)
   ok would set PUNKTFUNK_UI_BIND=0.0.0.0 in /box/config/punktfunk/host.env
   ok would set clipboard="files" in /box/config/punktfunk/host-settings.json
