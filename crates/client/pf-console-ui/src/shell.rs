@@ -195,9 +195,13 @@ struct Toast {
     seat: Spring,
 }
 
-/// Seconds between `/status` reads while a shelf tile shows a live download. Often enough
-/// that the percentage moves, rare enough that a long download is not a stream of requests.
-const DOWNLOADS_POLL: f64 = 2.0;
+/// Seconds between `/status` reads while the shelf polls. Often enough that a download's
+/// percentage moves, rare enough that a long download is not a stream of requests.
+const STATUS_POLL: f64 = 2.0;
+
+/// Seconds after a stream ends that the shelf keeps reading `/status`. The host may still
+/// be closing the game when the stream ends, and its first answer still lists it.
+const AFTER_STREAM: f64 = 30.0;
 
 /// Host-supplied construction options.
 pub struct ConsoleOptions {
@@ -319,8 +323,10 @@ pub(crate) struct Shell {
     motion: Motion,
     console: ConsoleShared,
     library: LibraryShared,
-    /// When [`Shell::tick_downloads`] last asked the host.
-    downloads_polled: f64,
+    /// When [`Shell::tick_status`] last asked the host.
+    status_polled: f64,
+    /// Until when [`Shell::tick_status`] polls after a stream ended.
+    status_until: f64,
     bus: ConsoleBus,
     actions: VecDeque<OverlayAction>,
     settings: trust::Settings,
@@ -452,7 +458,8 @@ impl Shell {
             motion: Motion::None,
             console,
             library,
-            downloads_polled: f64::NEG_INFINITY,
+            status_polled: f64::NEG_INFINITY,
+            status_until: f64::NEG_INFINITY,
             bus,
             actions: VecDeque::new(),
             settings,
@@ -730,25 +737,27 @@ impl Shell {
         self.games_follow_pick();
         self.hold_once_listed();
         self.tick_launch();
-        self.tick_downloads();
+        self.tick_status();
         self.settle_focus();
     }
 
-    /// While the shelf on top shows a live download and no launch hold or watch polls already,
-    /// re-read `/status` every [`DOWNLOADS_POLL`] so its tile's percentage moves.
-    fn tick_downloads(&mut self) {
+    /// While the shelf on top shows a live download, or for [`AFTER_STREAM`] once a stream
+    /// ended, and no launch hold or watch polls already, re-read `/status` every
+    /// [`STATUS_POLL`]. A download's percentage moves, and a game the host has closed since
+    /// loses its Running badge.
+    fn tick_status(&mut self) {
         let t = self.t();
         let polls = matches!(self.connect, Connect::Launching(_) | Connect::Watching(_));
-        if polls || t - self.downloads_polled < DOWNLOADS_POLL {
+        if polls || t - self.status_polled < STATUS_POLL {
             return;
         }
-        if !self.library.any_live_download() {
+        if t >= self.status_until && !self.library.any_live_download() {
             return;
         }
         let Some(lib) = self.stack.last().and_then(Screen::shelf) else {
             return;
         };
-        self.downloads_polled = t;
+        self.status_polled = t;
         self.bus.send(ConsoleCmd::RefreshRunning {
             addr: lib.host_addr().to_string(),
             mgmt: lib.host_mgmt_port(),

@@ -820,19 +820,14 @@ impl Shell {
         }
     }
 
+    /// The stream ended without a failure. The shelf re-reads the running set now and for
+    /// [`super::AFTER_STREAM`] after, because the host may still be closing the title they
+    /// quit. The catalog is left alone: a re-fetch would swap the shelf for a spinner.
     fn session_over(&mut self, reason: Option<&str>) {
         self.connect.end_dial();
         self.in_stream = false;
-        // Stack survives a stream, so nothing else refreshes the running set:
-        // without this the Resume badge still names the title they just quit.
-        // Catalog is left alone — a re-fetch would swap the shelf for a spinner.
-        if let Some(lib) = self.stack.last().and_then(Screen::shelf) {
-            self.bus.send(ConsoleCmd::RefreshRunning {
-                addr: lib.host_addr().to_string(),
-                mgmt: lib.host_mgmt_port(),
-                fp_hex: lib.host_fp_hex().to_string(),
-            });
-        }
+        self.status_polled = f64::NEG_INFINITY;
+        self.status_until = self.t() + super::AFTER_STREAM;
         if let Some(reason) = reason {
             self.show_toast(pf_l10n::client::ended_with_reason(reason));
         }
