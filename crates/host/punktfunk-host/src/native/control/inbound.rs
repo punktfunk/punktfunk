@@ -536,4 +536,30 @@ pub(crate) mod tests {
         };
         assert!(refused(true, false, &odd), "a mode that cannot land");
     }
+
+    /// The host reads a frame type exactly when the frame table's reader column names the host.
+    /// The sources are every host file that reads a frame, and the core files that read one for it.
+    #[test]
+    fn the_host_reads_what_the_frame_table_says() {
+        use punktfunk_core::quic::v2::registry::{frames_read_in, Reader, FRAMES};
+        let sources = [
+            include_str!("inbound.rs"),
+            include_str!("../../native.rs"),
+            include_str!("../handshake.rs"),
+            include_str!("../pairing.rs"),
+            include_str!("../../webtransport/session.rs"),
+            include_str!("../../../../pf-clipboard/src/host/session.rs"),
+            include_str!("../../../../../core/punktfunk-core/src/quic/v2/io.rs"),
+            include_str!("../../../../../core/punktfunk-core/src/quic/clipstream.rs"),
+        ];
+        let read: Vec<u64> = sources.iter().flat_map(|s| frames_read_in(s)).collect();
+        for &(name, ty, _, reader) in FRAMES {
+            let host = matches!(reader, Reader::Host | Reader::Both);
+            assert_eq!(
+                read.contains(&ty),
+                host,
+                "{name}: the table says {reader:?}"
+            );
+        }
+    }
 }
