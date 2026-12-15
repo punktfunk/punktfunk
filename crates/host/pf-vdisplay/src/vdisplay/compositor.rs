@@ -10,7 +10,8 @@ use punktfunk_core::CompositorPref;
 pub enum Compositor {
     /// KWin / Plasma 6 — `zkde_screencast` virtual output.
     Kwin,
-    /// wlroots proper (Sway / scroll / River) — headless `swaymsg create_output`.
+    /// Sway and scroll — headless `swaymsg create_output`. River is detected here too, for
+    /// input only: it has no sway IPC.
     Wlroots,
     /// Mutter / GNOME — headless backend + Mutter DBus `RecordVirtual`.
     Mutter,
@@ -380,7 +381,7 @@ impl Compositor {
                 pref: CompositorPref::Wlroots,
                 id: "wlroots",
                 display_name: "wlroots",
-                label: "wlroots (Sway / River)",
+                label: "wlroots (Sway)",
                 os: Os::Linux,
                 session: Session::Desktop(ActiveKind::DesktopWlroots),
                 // scroll is a sway fork: sway IPC over `scrollmsg` and a `scroll-ipc.*` socket.
@@ -1262,8 +1263,8 @@ mod tests {
                 has_primary: false,
                 places_launch_workspace: true,
                 applies_device_scale: false,
-                // accident: River is named, and the backend speaks only sway's IPC
-                label: "wlroots (Sway / River)",
+                // wanted: River is detected and takes input, but this backend speaks only sway IPC
+                label: "wlroots (Sway)",
                 id: "wlroots",
                 position: Some(3),
                 input_backend: "wlr",

@@ -606,8 +606,13 @@ fn real_main() -> Result<()> {
         #[cfg(target_os = "linux")]
         Some("hdr-probe") => devtest::hdr_probe(),
         // Exit 0 iff a virtual output can be created now — bringup scripts poll this instead of `sleep`.
+        // Windows detects no compositor: its one backend is the virtual-display driver.
         Some("probe-compositor") => {
-            let compositor = vdisplay::detect()?;
+            let compositor = if cfg!(target_os = "windows") {
+                vdisplay::Compositor::Windows
+            } else {
+                vdisplay::detect()?
+            };
             vdisplay::probe(compositor).with_context(|| format!("{compositor:?} not ready"))?;
             println!("{compositor:?} ready");
             Ok(())
