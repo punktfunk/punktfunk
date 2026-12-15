@@ -91,20 +91,23 @@ struct Drawn {
     notice: Option<String>,
     /// The speakers' mute badge: the sentence, or empty while none shows.
     audio_mute: String,
+    /// The exit hint's words, which change when a pad comes or goes.
+    banner: Option<String>,
 }
 
 impl Drawn {
-    /// The slot already shows `key` with `ctx`'s texts.
-    fn shows(&self, key: DrawnKey, ctx: &FrameCtx) -> bool {
+    /// The slot already shows `key` with `ctx`'s texts and the exit hint's `banner`.
+    fn shows(&self, key: DrawnKey, ctx: &FrameCtx, banner: Option<&str>) -> bool {
         self.key == key
             && self.stats.as_deref() == ctx.stats
             && self.hint.as_deref() == ctx.hint
             && self.access.as_deref() == ctx.access
             && self.notice.as_deref() == ctx.notice
             && self.audio_mute == ctx.audio_mute.unwrap_or_default()
+            && self.banner.as_deref() == banner
     }
 
-    fn of(key: DrawnKey, ctx: &FrameCtx) -> Drawn {
+    fn of(key: DrawnKey, ctx: &FrameCtx, banner: Option<&str>) -> Drawn {
         Drawn {
             key,
             stats: ctx.stats.map(<[HudLine]>::to_vec),
@@ -112,6 +115,7 @@ impl Drawn {
             access: ctx.access.map(str::to_owned),
             notice: ctx.notice.map(str::to_owned),
             audio_mute: ctx.audio_mute.unwrap_or_default().to_owned(),
+            banner: banner.map(str::to_owned),
         }
     }
 }
@@ -612,7 +616,7 @@ impl Overlay for SkiaOverlay {
             resize_step,
             ring: ring_key,
         };
-        if self.drawn.shows(key, ctx) {
+        if self.drawn.shows(key, ctx, self.banner_text.as_deref()) {
             return Ok(self.slots[self.current].as_ref().map(Slot::frame));
         }
 
@@ -683,7 +687,7 @@ impl Overlay for SkiaOverlay {
         }
 
         self.current = next;
-        self.drawn = Drawn::of(key, ctx);
+        self.drawn = Drawn::of(key, ctx, self.banner_text.as_deref());
         Ok(Some(
             self.slots[next].as_ref().expect("just rendered").frame(),
         ))
@@ -870,4 +874,42 @@ pub(crate) fn exit_hint(
     pad.then(|| leave_line(shortcuts, Device::Pad))
         .flatten()
         .or_else(|| leave_line(shortcuts, Device::Keyboard))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The exit hint's words are part of what the slot shows: a pad plugged in while the hint
+    /// is up swaps them, though nothing else moved.
+    #[test]
+    fn new_exit_hint_words_redraw_the_slot() {
+        let shortcuts = pf_client_core::shortcuts::Shortcuts::default();
+        let ctx = FrameCtx {
+            width: 1280,
+            height: 800,
+            ten_bit: false,
+            scale: 1.0,
+            stats: None,
+            stats_corner: HudCorner::TopLeft,
+            stats_scale: 1.0,
+            exit_hint: true,
+            hint: None,
+            access: None,
+            notice: None,
+            mic_notice: None,
+            audio_mute: None,
+            resizing: false,
+            pad: None,
+            pad_pref: None,
+            pads: &[],
+            ring: None,
+            shortcuts: &shortcuts,
+            native: Default::default(),
+        };
+        let key = DrawnKey::default();
+        let drawn = Drawn::of(key, &ctx, Some("keyboard words"));
+        assert!(drawn.shows(key, &ctx, Some("keyboard words")));
+        assert!(!drawn.shows(key, &ctx, Some("pad words")));
+    }
 }
