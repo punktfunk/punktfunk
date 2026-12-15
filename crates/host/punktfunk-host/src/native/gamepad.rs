@@ -263,10 +263,7 @@ fn warn_if_ds_inhibit_storm(_chosen: GamepadPref) {}
 /// Steam Controllers or Pucks side by side, so a host's own pad never folds a streamed one.
 #[cfg(target_os = "linux")]
 fn steam_backend_product(pref: GamepadPref) -> Option<u16> {
-    match pref {
-        GamepadPref::SteamDeck => Some(0x1205),
-        _ => None,
-    }
+    (pref == GamepadPref::SteamDeck).then_some(0x1205)
 }
 
 /// True if a physical Valve device with this exact product id is already attached.

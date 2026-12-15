@@ -1151,7 +1151,19 @@ fn pad_ref(kind: GamepadPref, _slot: u8) -> hermir::PadRef {
         K::EightBitDoPro2 if cfg!(windows) => g::DEVTYPE_8BITDO_PRO2,
         K::EightBitDoPro3 if cfg!(windows) => g::DEVTYPE_8BITDO_PRO3,
         K::HoripadSteam if cfg!(windows) => g::DEVTYPE_HORIPAD_STEAM,
-        _ => g::DEVTYPE_XBOX,
+        K::Auto
+        | K::Xbox360
+        | K::JoyConPair
+        | K::Switch2Pro
+        | K::Switch2GameCube
+        | K::SteamDeck
+        | K::SteamController
+        | K::SteamController2
+        | K::SteamController2Puck
+        | K::EightBitDoUltimate2
+        | K::EightBitDoPro2
+        | K::EightBitDoPro3
+        | K::HoripadSteam => g::DEVTYPE_XBOX,
     };
     let row = pf_driver_proto::pad_kind::served_kind(devtype);
     let bus = USB;
@@ -1264,7 +1276,9 @@ fn pad_ref(kind: GamepadPref, slot: u8) -> hermir::PadRef {
             let name = "Wireless HORIPAD For Steam".into();
             (name, USB, 0x0f0d, 0x01ab, 0x0100, None)
         }
-        _ => return hermir::PadRef::xbox360(u32::from(slot)),
+        K::Auto | K::Xbox360 | K::JoyConPair | K::Switch2Pro | K::Switch2GameCube => {
+            return hermir::PadRef::xbox360(u32::from(slot))
+        }
     };
     let evdev = matches!(kind, K::XboxOne | K::XboxElite);
     let hid = hid.or_else(|| (!evdev).then(|| uhid(&name)).flatten());
@@ -1292,7 +1306,21 @@ fn sdl_pad_name(kind: GamepadPref, hid_name: &str) -> String {
         GamepadPref::SteamController
         | GamepadPref::SteamController2
         | GamepadPref::SteamController2Puck => "Steam Controller".into(),
-        _ => hid_name.into(),
+        GamepadPref::Auto
+        | GamepadPref::Xbox360
+        | GamepadPref::DualSense
+        | GamepadPref::XboxOne
+        | GamepadPref::DualShock4
+        | GamepadPref::DualSenseEdge
+        | GamepadPref::SwitchPro
+        | GamepadPref::XboxElite
+        | GamepadPref::EightBitDoUltimate2
+        | GamepadPref::EightBitDoPro2
+        | GamepadPref::EightBitDoPro3
+        | GamepadPref::HoripadSteam
+        | GamepadPref::JoyConPair
+        | GamepadPref::Switch2Pro
+        | GamepadPref::Switch2GameCube => hid_name.into(),
     }
 }
 
