@@ -4,8 +4,8 @@
 //! `clients/shared/deeplink-vectors.json`.
 //!
 //! ```text
-//! punktfunk://connect/<host-ref>[?fp=<64-hex>][&host=<addr[:port]>][&launch=<id>]
-//!                               [&preset=<ref>][&as=<profile>][&name=<label>]
+//! punktfunk://connect/<host-ref>[?fp=<64-hex>][&pq=<64-hex>][&host=<addr[:port]>]
+//!                               [&launch=<id>][&preset=<ref>][&as=<profile>][&name=<label>]
 //! ```
 //!
 //! A URL may only do what a click on an existing card could do, minus trust
