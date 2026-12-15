@@ -592,8 +592,8 @@ impl Tree {
     /// Take `scroll` to `target` on the focus spring — the move a focus change asks for;
     /// call it every frame. A finger, a fling or a bounce holds it off, and a scroll a
     /// finger parked waits for a target other than the one it left. `snap` lands at once:
-    /// a caller under reduced motion passes it. Clamped to the content on the next
-    /// [`Self::layout`].
+    /// a caller under reduced motion passes it. Clamped to the content of the last
+    /// [`Self::layout`], once there is one.
     pub fn follow(&mut self, scroll: Id, target: f32, snap: bool) {
         let s = self.scrolls.entry(scroll).or_default();
         if s.parked && s.asked == Some(target) {
@@ -605,7 +605,13 @@ impl Tree {
             return;
         }
         if snap || s.offset == target {
-            s.offset = target;
+            // Past the end, the next tick would take it for a stretch and bounce it back.
+            let laid_out = s.view > 0.0;
+            s.offset = if laid_out {
+                target.clamp(0.0, s.max)
+            } else {
+                target
+            };
             s.goal = None;
         } else {
             s.goal = Some((target, s.goal.map_or(0.0, |(_, v)| v)));

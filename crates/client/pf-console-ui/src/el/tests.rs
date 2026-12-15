@@ -523,6 +523,22 @@ fn a_follow_glides_to_its_target_and_lands() {
     assert_eq!(tree.offset(list), 1690.0);
 }
 
+/// A caller under Reduce Motion snaps every frame, and its own sum for the end may lie past
+/// the laid-out one: the scroll rests at the end and does not bounce.
+#[test]
+fn a_snap_past_the_end_rests_at_the_end() {
+    let list = Id::new("list", 0);
+    let mut tree = Tree::new();
+    frame_of(&mut tree, list);
+    for _ in 0..5 {
+        tree.follow(list, 1698.0, true);
+        tree.tick(1.0 / 60.0);
+        frame_of(&mut tree, list);
+        assert_eq!(tree.offset(list), 1690.0);
+        assert!(!tree.moving(list));
+    }
+}
+
 /// A finger leaves the scroll where it let go; the follow resumes once focus asks for
 /// somewhere new.
 #[test]
