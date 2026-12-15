@@ -350,7 +350,7 @@ impl Shell {
                 rect,
                 (bh / 2.0 / k) as f32,
                 None,
-                PanelStroke::Plain(0.14),
+                PanelStroke::Plain(0.12),
                 k as f32,
             );
             let cy = by + bh / 2.0;

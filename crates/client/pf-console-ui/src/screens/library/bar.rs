@@ -201,7 +201,7 @@ impl Bar {
                     pill,
                     corner,
                     tint,
-                    PanelStroke::Plain(0.14),
+                    PanelStroke::Plain(0.12),
                     k as f32,
                 );
             }
