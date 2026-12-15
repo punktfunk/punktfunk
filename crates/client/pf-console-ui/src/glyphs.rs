@@ -1,4 +1,5 @@
-//! Face-button glyphs, device marks, and the bottom-leading hint-bar pill.
+//! Face-button glyphs, device marks, the bottom-leading hint-bar pill and the key text on a
+//! shortcut's disc.
 //!
 //! Style is the last driver (`glyph_style` in `shell/render.rs`): PlayStation shapes, Nintendo
 //! engravings, ABXY letters, desktop keycaps, or Android TV-remote marks. A
@@ -12,6 +13,7 @@
 use crate::icons::{self, Icon};
 use crate::platform::Platform;
 use crate::theme::{fill, stroke, Fonts, Frame, GLYPH_STROKE, HAIRLINE, W};
+use pf_client_core::ring::SLOT_DIAMETER as SLOT_D;
 use pf_client_core::shortcuts::Press;
 use punktfunk_core::config::GamepadPref;
 use skia_safe::{Canvas, Color4f, PathBuilder, Point, RRect, Rect};
@@ -804,6 +806,93 @@ pub fn draw_chord(
         }
         pen += w;
     }
+}
+
+/// Chord on a disc: modifiers small on top, key large under them. `size` is the
+/// disc's base text size.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn keycap_text(
+    canvas: &Canvas,
+    fonts: &Fonts,
+    x: f32,
+    y: f32,
+    r: f32,
+    size: f64,
+    chip: &str,
+    color: Color4f,
+) {
+    let Some((mods, key)) = chip.rsplit_once('+') else {
+        let tw = fonts.measure(chip, W::SemiBold, size * 1.25);
+        fonts.draw(
+            canvas,
+            chip,
+            f64::from(x - tw / 2.0),
+            f64::from(y + size as f32 * 0.45),
+            W::SemiBold,
+            size * 1.25,
+            color,
+        );
+        return;
+    };
+    let mods = mods.replace('+', " ");
+    let small = size * 0.62;
+    let big = size * 1.25;
+    let mw = fonts.measure(&mods, W::Medium, small);
+    fonts.draw(
+        canvas,
+        &mods,
+        f64::from(x - mw / 2.0),
+        f64::from(y - r * 0.22),
+        W::Medium,
+        small,
+        color,
+    );
+    let kw = fonts.measure(key, W::SemiBold, big);
+    fonts.draw(
+        canvas,
+        key,
+        f64::from(x - kw / 2.0),
+        f64::from(y + r * 0.42),
+        W::SemiBold,
+        big,
+        color,
+    );
+}
+
+/// Editor preview of a shortcut disc. Empty `chip` draws an empty disc.
+pub(crate) fn draw_keycap_disc(
+    canvas: &Canvas,
+    fonts: &Fonts,
+    x: f32,
+    y: f32,
+    r: f32,
+    scale: f32,
+    chip: &str,
+) {
+    canvas.draw_circle(
+        Point::new(x, y),
+        r,
+        &fill(Color4f::new(0.0, 0.0, 0.0, 0.55)),
+    );
+    canvas.draw_circle(
+        Point::new(x, y),
+        r,
+        &stroke(Color4f::new(1.0, 1.0, 1.0, 0.18), scale),
+    );
+    if chip.is_empty() {
+        return;
+    }
+    let size = f64::from(12.0 * scale * (r / (SLOT_D * scale / 2.0)).clamp(0.6, 1.6));
+    keycap_text(
+        canvas,
+        fonts,
+        x,
+        y,
+        r,
+        size,
+        chip,
+        Color4f::new(1.0, 1.0, 1.0, 0.95),
+    );
 }
 
 #[cfg(test)]

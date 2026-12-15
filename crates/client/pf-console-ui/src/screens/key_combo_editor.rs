@@ -11,9 +11,8 @@
 //! Pad form: design/touch-client-overlay.md.
 
 use crate::anim::{approach, Spring, TRAY_C, TRAY_K};
-use crate::glyphs::{Hint, HintKey};
+use crate::glyphs::{draw_keycap_disc, Hint, HintKey};
 use crate::pointer::Pointer;
-use crate::ring::draw_keycap_disc;
 use crate::screens::{Admits, Ctx, Outbox, ScreenView, TextEntry};
 use crate::theme::{fill, stroke, Fonts, Frame, PanelStroke, W};
 use crate::widgets::{permits, Charset, Entry, ListMsg, MenuList, RowSpec, ROW_MAX_W};
