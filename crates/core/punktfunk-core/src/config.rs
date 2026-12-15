@@ -317,6 +317,14 @@ macro_rules! pad_kinds {
                     $(Self::$variant => $brand,)*
                 }
             }
+
+            /// The names besides its own that [`GamepadPref::from_name`] takes for this kind.
+            #[cfg(test)]
+            fn aliases(self) -> &'static [&'static str] {
+                match self {
+                    $(Self::$variant => &[$($alias),*],)*
+                }
+            }
         }
     };
 }
@@ -1209,19 +1217,30 @@ mod tests {
         assert_eq!(GamepadPref::from_u8(200), GamepadPref::Auto);
     }
 
-    /// The cross-language contract; the Swift `GamepadType` replays the same file.
+    /// The cross-language contract: each row of the file holds every column of its kind's row,
+    /// in the order of [`GamepadPref::ALL`]. Swift and Kotlin replay the same file.
     #[test]
     fn gamepad_kind_vectors() {
         let raw = include_str!("../../../../clients/shared/gamepad-kind-vectors.json");
         let file: serde_json::Value = serde_json::from_str(raw).expect("vector file parses");
         let kinds = file["kinds"].as_array().expect("kinds");
+        assert_eq!(kinds.len(), GamepadPref::ALL.len(), "one row per kind");
         for (i, row) in kinds.iter().enumerate() {
             let value = row["value"].as_u64().unwrap();
             assert_eq!(value, i as u64, "rows run 0, 1, 2… with no gap");
             let p = GamepadPref::from_u8(value as u8);
+            assert_eq!(p, GamepadPref::ALL[i], "{row}");
             assert_eq!(u64::from(p.to_u8()), value, "{row}");
             assert_eq!(p.as_str(), row["name"].as_str().unwrap(), "{row}");
             assert_eq!(GamepadPref::from_name(p.as_str()), Some(p), "{row}");
+            assert_eq!(p.brand(), row["brand"].as_str().unwrap(), "{row}");
+            let aliases: Vec<_> = row["aliases"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| a.as_str().unwrap())
+                .collect();
+            assert_eq!(aliases, p.aliases(), "{row}");
             assert_eq!(
                 p.has_motion(),
                 row["has_motion"].as_bool().unwrap(),

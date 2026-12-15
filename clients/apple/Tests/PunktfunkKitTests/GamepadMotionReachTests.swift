@@ -1,5 +1,5 @@
 // Replays `clients/shared/gamepad-kind-vectors.json` against the Swift `GamepadType`: wire value,
-// names, motion plane, Quick Access button and the per-pad answers. Core's `config::tests::gamepad_kind_vectors`
+// names, brand, motion plane, Quick Access button and the per-pad answers. Core's `config::tests::gamepad_kind_vectors`
 // reads the same file, so a kind core adds and Swift lacks fails here.
 
 import Foundation
@@ -64,6 +64,10 @@ final class GamepadMotionReachTests: XCTestCase {
             let pad = try XCTUnwrap(Pad(rawValue: value), "kind \(value) has no Swift case")
             let name = try XCTUnwrap(row["name"] as? String)
             XCTAssertEqual(pad.canonicalName, name)
+            // Automatic and the Joy-Con pair are worded by messages, every other kind by its brand.
+            if pad != .auto && pad != .joyConPair {
+                XCTAssertEqual(pad.padName, row["brand"] as? String, name)
+            }
             XCTAssertEqual(pad.hasMotion, row["has_motion"] as? Bool, name)
             XCTAssertEqual(pad.hasQuickAccess, row["quick_access"] as? Bool, name)
             for alias in [name] + (row["aliases"] as? [String] ?? []) {
