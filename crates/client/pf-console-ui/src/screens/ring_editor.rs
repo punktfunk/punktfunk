@@ -13,7 +13,7 @@ use crate::glyphs::{Hint, HintKey};
 use crate::pointer::{Pointer, PointerKind};
 use crate::ring::{EditEvent, Ring, LABEL_H};
 use crate::screens::{Ctx, Outbox, Screen, ScreenView};
-use crate::theme::{fill, focus_halo, stroke, Fonts};
+use crate::theme::{corner, fill, focus_halo, stroke, Fonts};
 use crate::widgets::picker::{Picked, Picker};
 use crate::widgets::{ListMsg, MenuList, RowSpec, ROW_MAX_W};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
@@ -29,7 +29,8 @@ const RING_ABOVE: f64 = (RING_RADIUS + SLOT_DIAMETER / 2.0) as f64;
 const RING_BELOW: f64 = (RING_RADIUS + SLOT_DIAMETER + LABEL_H) as f64;
 const STAGE_H: f64 = STAGE_PAD + RING_ABOVE + RING_BELOW + STAGE_PAD;
 const CAPTION_H: f64 = 34.0;
-const CORNER: f64 = 22.0;
+/// The stage's outline: lighter than a card's edge, as the ring on it is the picture.
+const STAGE_EDGE: f32 = 0.14;
 /// Shortcut-row floor: below this the stage scales down rather than shrinking the list.
 const LIST_MIN: f64 = 140.0;
 /// Horizontal fit: in-stream ring width plus 24 px of pad.
@@ -446,12 +447,13 @@ impl ScreenView for RingEditorScreen {
             (STAGE_H * k) as f32 * fit,
         );
         self.stage = stage;
-        let rr = RRect::new_rect_xy(stage, CORNER as f32 * kf, CORNER as f32 * kf);
+        let r = corner::CARD as f32;
+        let rr = RRect::new_rect_xy(stage, r * kf, r * kf);
         canvas.draw_rrect(rr, &fill(ui.card_face(0.20)));
-        canvas.draw_rrect(rr, &stroke(ui.fg(0.14), kf));
+        canvas.draw_rrect(rr, &stroke(ui.fg(STAGE_EDGE), kf));
         if self.focus == Focus::Ring && self.picker.is_none() {
             // Corner in design units: `focus_halo` scales it. A pre-scaled corner double-scales.
-            focus_halo(canvas, ui, stage, CORNER as f32, kf, 1.0);
+            focus_halo(canvas, ui, stage, r, kf, 1.0);
         }
 
         self.ring.recentre(
