@@ -146,6 +146,11 @@ workspace. See `docs/agents/domain.md`.
 - `cargo test -p pf-console-ui` runs the console's tests on macOS; CPU raster, no GPU.
 - `PF_CONSOLE_DUMP=<dir> cargo test -p pf-console-ui --lib -- --ignored dump` writes every
   screen as a PNG.
+- `sh scripts/console-dump.sh <dir> [size]` writes every screen at the five sizes the console is
+  judged at, one folder each. `sh scripts/console-dump-diff.sh <a> <b> [allow-file]` compares two
+  such dumps frame by frame and exits 0 only when every frame is equal or listed.
+- `python3 scripts/console-token-census.py . --check` fails when a directory types more text
+  sizes, ink strengths, outlines, fade times or colours than `scripts/ci/console-token-census.txt`.
 
 ## Vulkan verification
 
