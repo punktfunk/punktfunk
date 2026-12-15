@@ -539,6 +539,7 @@ pub(super) mod tests {
                     launch: None,
                     route: None,
                     isolation: None,
+                    start_report: None,
                 },
                 #[cfg(target_os = "linux")]
                 parked_display: None,

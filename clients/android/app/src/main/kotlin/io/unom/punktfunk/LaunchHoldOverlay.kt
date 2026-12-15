@@ -135,10 +135,18 @@ object TileFrames {
  * host's `/status` once a second (the Resume badge's lane) and session [handle]'s launch verdict,
  * and calls [onShow] once the title is up; a tap does the same. When the launch did not produce a
  * game it says so, in the host's words when it sent some, and offers the three moves
- * ([launchGaveUp]), rather than sliding away and leaving the player on a desktop.
+ * ([launchGaveUp]), rather than sliding away and leaving the player on a desktop. Until the first
+ * picture, [startLine] ([rememberStartLine]) replaces the wait's line, except while the hold waits
+ * on the game's window.
  */
 @Composable
-fun LaunchHoldOverlay(hold: LaunchHold, handle: Long, onRetry: () -> Unit, onShow: () -> Unit) {
+fun LaunchHoldOverlay(
+    hold: LaunchHold,
+    handle: Long,
+    startLine: Say?,
+    onRetry: () -> Unit,
+    onShow: () -> Unit,
+) {
     val context = LocalContext.current
     val density = LocalDensity.current
     var loader by remember(hold) { mutableStateOf<ImageLoader?>(null) }
@@ -405,7 +413,11 @@ fun LaunchHoldOverlay(hold: LaunchHold, handle: Long, onRetry: () -> Unit, onSho
                         strokeWidth = 2.dp,
                     )
                     Text(
-                        stringResource(if (windowWait) R.string.lib_hold_waiting_window else R.string.lib_hold_connecting),
+                        when {
+                            windowWait -> stringResource(R.string.lib_hold_waiting_window)
+                            startLine != null -> startLine.asString()
+                            else -> stringResource(R.string.lib_hold_connecting)
+                        },
                         color = Color.White.copy(alpha = 0.5f),
                         fontSize = 13.sp,
                         modifier = Modifier.padding(start = 9.dp),

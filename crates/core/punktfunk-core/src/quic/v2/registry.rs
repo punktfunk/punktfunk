@@ -102,6 +102,8 @@ pub const MSG_SHARD_PAYLOAD_ACK: u64 = 0x39;
 pub const MSG_CLOCK_PROBE: u64 = 0x3A;
 /// `host → client`: the answer to a clock round (`ClockEcho`).
 pub const MSG_CLOCK_ECHO: u64 = 0x3B;
+/// `host → client`: what the host waits on before the first picture (`StartStatus`).
+pub const MSG_START_STATUS: u64 = 0x3C;
 
 /// `client → host`, control stream: turn the shared clipboard on or off.
 pub const MSG_CLIP_CONTROL: u64 = 0x40;
@@ -163,6 +165,7 @@ pub const FRAMES: &[(&str, u64, usize)] = &[
     ("MSG_SHARD_PAYLOAD_ACK", MSG_SHARD_PAYLOAD_ACK, 256),
     ("MSG_CLOCK_PROBE", MSG_CLOCK_PROBE, 256),
     ("MSG_CLOCK_ECHO", MSG_CLOCK_ECHO, 256),
+    ("MSG_START_STATUS", MSG_START_STATUS, 256),
     ("MSG_CLIP_CONTROL", MSG_CLIP_CONTROL, 256),
     ("MSG_CLIP_STATE", MSG_CLIP_STATE, 256),
     ("MSG_CLIP_OFFER", MSG_CLIP_OFFER, 8 * 1024),

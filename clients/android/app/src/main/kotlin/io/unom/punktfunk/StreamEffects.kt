@@ -24,9 +24,11 @@ import io.unom.punktfunk.kit.GamepadRouter
 import io.unom.punktfunk.kit.HostText
 import io.unom.punktfunk.kit.NativeBridge
 import io.unom.punktfunk.kit.R
+import io.unom.punktfunk.kit.Say
 import io.unom.punktfunk.kit.SessionAccess
 import io.unom.punktfunk.kit.SessionEndClass
 import io.unom.punktfunk.kit.VideoDecoders
+import io.unom.punktfunk.kit.startLine
 import io.unom.punktfunk.kit.library.LibraryClient
 import io.unom.punktfunk.kit.library.RunningGame
 import io.unom.punktfunk.kit.security.IdentityLoad
@@ -86,6 +88,24 @@ internal fun rememberDecodedSize(handle: Long): State<IntArray?> {
         }
     }
     return size
+}
+
+/**
+ * What the host waits on before the first picture ([startLine]), polled until the decoder has a
+ * picture, then null for good. Null too while the host names no stage.
+ */
+@Composable
+internal fun rememberStartLine(handle: Long): State<Say?> {
+    val line = remember(handle) { mutableStateOf<Say?>(null) }
+    LaunchedEffect(handle) {
+        while (NativeBridge.nativeVideoDecodedSize(handle) == null) {
+            line.value = startLine(NativeBridge.nativeStartStatus(handle))
+            // 100 ms ≈ 6 frames at 60 Hz: the longest the line stays over the first picture.
+            delay(100)
+        }
+        line.value = null
+    }
+    return line
 }
 
 /**

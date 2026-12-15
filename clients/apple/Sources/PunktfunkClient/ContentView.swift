@@ -344,7 +344,7 @@ struct ContentView: View {
                 LaunchHoldView(
                     entry: hold.entry, host: model.activeHost,
                     connecting: model.connection == nil, windowWait: model.launchWindowWait,
-                    download: model.launchDownload,
+                    start: model.startStage?.line, download: model.launchDownload,
                     sourceRect: hold.sourceRect,
                     onShow: { model.revealStream() })
                     .overFlatPicture()
@@ -1113,6 +1113,15 @@ struct ContentView: View {
                     }
                 }
                 .animation(.easeInOut(duration: 0.22), value: model.resizing)
+                // Before the first picture: what the host waits on, over the black stream.
+                .overlay {
+                    if pendingFingerprint == nil, !model.resizing, let stage = model.startStage {
+                        ResizeIndicatorView(active: true, caption: Text(stage.line))
+                            .overFlatPicture()
+                            .transition(.opacity)
+                    }
+                }
+                .animation(.easeInOut(duration: 0.22), value: model.startStage)
             // Its own animation scope: the blur above must not animate.
             Group {
                 if let fp = pendingFingerprint {

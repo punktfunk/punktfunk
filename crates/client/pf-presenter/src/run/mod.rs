@@ -400,7 +400,11 @@ struct StreamState {
     /// The redial budget this stream carries: new for a plain dial, handed on from the stream
     /// it redials. A loss, or a failed redial, asks it for the next wait.
     redial: Redial,
+    /// The first picture is presented: told to the shell, and to the overlay.
     ready_announced: bool,
+    /// The host's last [`StartStatus`](punktfunk_core::quic::StartStatus) passed on, until the
+    /// first picture.
+    start_said: Option<punktfunk_core::quic::StartStatus>,
     mode_line: String,
     /// The stats line's preset field ([`SessionParams::hud_preset`]); `None` shows nothing.
     preset: Option<String>,

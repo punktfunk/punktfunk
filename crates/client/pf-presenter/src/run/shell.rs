@@ -457,7 +457,11 @@ impl Shell {
         let browse_idle = self.browse && stream.as_ref().is_none_or(|s| s.connector.is_none());
         let still_picture = stream.as_ref().is_some_and(|s| s.last_video.is_some())
             && self.overlay_damage.take_due(Instant::now());
-        let browse_changed = browse_idle && self.overlay_damage.take_dirty();
+        // Connected with no picture yet: the console's connect card is all there is to show.
+        let card_alone = self.browse
+            && stream.as_ref().is_some_and(|s| s.last_video.is_none())
+            && self.overlay.as_ref().is_some_and(|o| o.console_visible());
+        let browse_changed = (browse_idle || card_alone) && self.overlay_damage.take_dirty();
         if !presented_video && (resize_scrim || browse_changed || still_picture) {
             // The UI owns the screen: hand the swapchain back to SDR. A finished PQ stream
             // leaves HDR10 live, and UI presents carry no frame. Not applied to

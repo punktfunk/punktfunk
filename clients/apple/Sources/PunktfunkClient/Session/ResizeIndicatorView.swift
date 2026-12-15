@@ -12,16 +12,19 @@
 import PunktfunkKit
 import SwiftUI
 
+/// The spinner card. Before the first picture it carries the host's start line instead
+/// (`SessionModel.startStage`).
 struct ResizeIndicatorView: View {
     /// Mirrors `SessionModel.resizing`; the fade in/out is driven off this.
     let active: Bool
+    var caption = Text(L10n.noticeResizing)
 
     var body: some View {
         ZStack {
             if active {
                 VStack(spacing: 12) {
                     ProgressView().controlSize(.large).tint(.white)
-                    Text(L10n.noticeResizing)
+                    caption
                         .font(.geist(15, .medium, relativeTo: .callout))
                         .foregroundStyle(.white.opacity(0.85))
                 }

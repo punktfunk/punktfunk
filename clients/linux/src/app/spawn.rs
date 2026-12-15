@@ -1,8 +1,9 @@
 //! The shell↔session handoff: every stream runs in the spawned `punktfunk-session`
 //! Vulkan binary. This module is the TRANSLATION: a connect's [`DialSpec`] becomes a
 //! `ConnectPlan`, and the session's typed lifecycle events become the [`AppMsg`]s the relm4
-//! app consumes — spinner until `{"ready":true}`, banner from the `{"error"|"ended": …}`
-//! line, exit code 3 + `trust_rejected` routed to the re-pair PIN ceremony.
+//! app consumes — spinner until `{"ready":true}`, with the host's `{"start":…}` stage under
+//! it, banner from the `{"error"|"ended": …}` line, exit code 3 + `trust_rejected` routed to
+//! the re-pair PIN ceremony.
 //!
 //! Spawning, the argv, the stdout contract and the child handle live in
 //! `pf_client_core::orchestrate` (design/client-architecture-split.md §3) — the WinUI shell
@@ -47,6 +48,9 @@ pub fn spawn_session(
                 SessionEvent::AwaitingApproval => {
                     let _ = sender.send(AppMsg::AwaitingApproval(key.clone()));
                 }
+                SessionEvent::Start(status) => {
+                    let _ = sender.send(AppMsg::SessionStarting(key.clone(), status));
+                }
                 SessionEvent::Ready => {
                     let _ = sender.send(AppMsg::SessionReady(key.clone()));
                 }
@@ -89,6 +93,7 @@ pub fn spawn_console(
         // draws its own wait), and `spawn_child` saves the window size.
         SessionEvent::Ready
         | SessionEvent::AwaitingApproval
+        | SessionEvent::Start(_)
         | SessionEvent::Window { .. }
         | SessionEvent::Stats(_) => {}
     };

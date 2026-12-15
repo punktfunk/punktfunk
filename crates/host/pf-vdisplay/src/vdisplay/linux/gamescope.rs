@@ -14,6 +14,7 @@ use super::{DisplayOwnership, Mode, VirtualDisplay, VirtualOutput};
 use crate::gamescope_launch as launch;
 use crate::topology_journal::TakeoverStep;
 use anyhow::{anyhow, bail, ensure, Context, Result};
+use punktfunk_core::quic::StartStage;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -35,6 +36,8 @@ mod spawn;
 mod splash;
 #[path = "gamescope/steam_launch.rs"]
 mod steam_launch;
+#[path = "gamescope/steam_start.rs"]
+mod steam_start;
 #[path = "gamescope/takeover.rs"]
 mod takeover;
 #[path = "gamescope/wsi.rs"]
@@ -93,6 +96,8 @@ pub struct GamescopeDisplay {
     join_live: bool,
     /// Seat key of the last bare spawn (`gamescope-N`), which names it for a joiner.
     join_name: Option<String>,
+    /// [`VirtualDisplay::set_start_report`]; a managed launch reports through it.
+    start_report: Option<crate::StartReport>,
 }
 
 /// Mode + HDR the managed session was launched at. HDR is in the reuse key: gamescope cannot
@@ -102,6 +107,9 @@ struct SessionState {
     height: u32,
     refresh_hz: u32,
     hdr: bool,
+    /// How this launch's Steam starts. Its wait runs out by itself once Steam is up. `None`
+    /// for a session the host did not launch.
+    steam: Option<std::sync::Arc<steam_start::SteamStart>>,
 }
 
 impl SessionState {
@@ -191,6 +199,10 @@ impl VirtualDisplay for GamescopeDisplay {
         self.route = route;
     }
 
+    fn set_start_report(&mut self, report: Option<crate::StartReport>) {
+        self.start_report = report;
+    }
+
     fn set_session_isolation(&mut self, iso: Option<crate::SessionIsolation>) {
         self.isolation = iso;
     }
@@ -224,6 +236,15 @@ impl VirtualDisplay for GamescopeDisplay {
 
     fn nested_launch_started(&self) -> bool {
         self.spawned_nested_launch
+    }
+
+    fn first_frame_wait(&self) -> Option<Duration> {
+        // A bare spawn paints its splash at once; only a managed session waits on Steam.
+        if !matches!(self.route, Some(crate::GamescopeRoute::Managed { .. })) {
+            return None;
+        }
+        let steam = takeover().managed.as_ref()?.steam.clone()?;
+        steam.first_frame_wait()
     }
 
     fn sole_instance(&self) -> bool {
@@ -300,7 +321,8 @@ impl VirtualDisplay for GamescopeDisplay {
                          and relaunching it would end the owner's stream"
                     );
                 }
-                let out = create_managed_session(&client, mode, self.hdr, mm)?;
+                let report = self.start_report.as_ref();
+                let out = create_managed_session(&client, mode, self.hdr, mm, report)?;
                 // A joiner looks at a session sized for its owner's screen.
                 if !self.join_live {
                     takeover().owner = self.client_fp;
@@ -349,14 +371,14 @@ impl GamescopeDisplay {
         let mut freed_desktop_steam = false;
         if steam {
             // No attach degrade here: a box without takeover privilege fails with the actionable error.
-            stop_autologin_sessions()
+            stop_autologin_sessions(None)
                 .context("dedicated Steam launch needs the box's gaming session freed")?;
             // Desktop Steam holds the instance too; autologin stop cannot see it.
             freed_desktop_steam = free_desktop_steam()?;
         } else if free_box_session_for_exclusive(steam, exclusive) {
             // Best-effort: on Game Mode the autologin session is DRM master, so Exclusive needs it
             // gone. A refusal costs the dark screen, not the game.
-            if let Err(why) = stop_autologin_sessions() {
+            if let Err(why) = stop_autologin_sessions(None) {
                 tracing::warn!(
                     %why,
                     "exclusive topology: could not free the box's gaming session, so its own \
@@ -502,6 +524,16 @@ fn attach_output(node_id: u32, mode: Mode, own: bool) -> VirtualOutput {
     }
 }
 
+/// Report `stage`, which has no percent, through `report`.
+fn say(report: Option<&crate::StartReport>, stage: StartStage) {
+    if let Some(report) = report {
+        report(punktfunk_core::quic::StartStatus {
+            stage,
+            percent: None,
+        });
+    }
+}
+
 /// Host-managed session at the client's mode, state in [`Takeover::managed`]. Reuse if mode and
 /// node are live; otherwise relaunch — a managed session is never resized in place. A launch
 /// is told `mm`, the client's screen size; another size alone never relaunches.
@@ -510,12 +542,13 @@ fn create_managed_session(
     mode: Mode,
     hdr: bool,
     mm: Option<(u16, u16)>,
+    report: Option<&crate::StartReport>,
 ) -> Result<VirtualOutput> {
     // Not a bare clear: cancel also waits out a restore that already popped (`keep_alive=off` is
     // 0 s debounce).
     cancel_pending_restore();
     if steamos_session_present() {
-        return create_managed_session_steamos(mode, hdr, mm);
+        return create_managed_session_steamos(mode, hdr, mm, report);
     }
     // Gated on the idled takeover, not an adopted DM stop: live takeovers leave the DM up, and the
     // idle drop-in is what armed this. Skip and capture loss relaunches game mode over the booting
@@ -563,7 +596,7 @@ fn create_managed_session(
     }
     // Autologin holds Steam and renders the TV's native mode. No privilege to stop the DM →
     // degrade to attach rather than destabilize the seat.
-    if let Err(e) = stop_autologin_sessions() {
+    if let Err(e) = stop_autologin_sessions(report) {
         tracing::warn!(
             error = %format!("{e:#}"),
             "gamescope: managed takeover unavailable — degrading to ATTACH (mirroring the box's \
@@ -606,6 +639,10 @@ fn create_managed_session(
         takeover().managed = None;
     }
     takeover().owe_once(TakeoverStep::StopSession);
+    if session_unit_running() {
+        say(report, StartStage::ClosingSteam);
+    }
+    let steam = steam_start::SteamStart::watch(report.cloned());
     // Holding nothing: `launch_session` stops the old unit first, so discovery sees one node.
     let node_id = match launch_session(client, SESSION_UNIT, mode, hdr, mm) {
         Ok(id) => id,
@@ -621,11 +658,13 @@ fn create_managed_session(
     // Only a write from inside this session should read as a switch, not the one that led here.
     record_session_select_baseline();
     point_injector_at_eis(Scope::Unit(SESSION_UNIT));
+    steam.launched();
     takeover().managed = Some(SessionState {
         width: mode.width,
         height: mode.height,
         refresh_hz: mode.refresh_hz,
         hdr,
+        steam: Some(steam),
     });
     tracing::info!(
         node_id,
@@ -736,6 +775,7 @@ fn create_managed_session_steamos(
     mode: Mode,
     hdr: bool,
     mm: Option<(u16, u16)>,
+    report: Option<&crate::StartReport>,
 ) -> Result<VirtualOutput> {
     // One launch at a time, through the restart and the node wait: a second connect that
     // restarted the target meanwhile would kill this session and hand its own node to this wait.
@@ -778,13 +818,17 @@ fn create_managed_session_steamos(
     // pin a shutdown hand-back past its grace.
     let launch_gen = t.generation;
     drop(t);
+    say(report, StartStage::ClosingSteam);
+    let steam = steam_start::SteamStart::watch(report.cloned());
     let node_id = relaunch_steamos_target(hdr, launch_gen)?;
     point_injector_at_eis(Scope::Unit(STEAMOS_SESSION_UNIT));
+    steam.launched();
     takeover().managed = Some(SessionState {
         width: mode.width,
         height: mode.height,
         refresh_hz: mode.refresh_hz,
         hdr,
+        steam: Some(steam),
     });
     tracing::info!(
         node_id,

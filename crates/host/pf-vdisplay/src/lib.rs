@@ -46,8 +46,8 @@ pub(crate) mod backend;
 #[cfg(target_os = "linux")]
 pub use backend::{DeferredCast, SessionCast, SessionCastParts};
 pub use backend::{
-    DisplayOwnership, IdleWatch, Placing, SessionIsolation, SessionParams, VirtualDisplay,
-    VirtualOutput,
+    DisplayOwnership, IdleWatch, Placing, SessionIsolation, SessionParams, StartReport,
+    VirtualDisplay, VirtualOutput,
 };
 /// A screen the registry asks a backend for: its mode, its glass, whose it is.
 #[path = "vdisplay/screen.rs"]
