@@ -2593,3 +2593,49 @@ fn a_presets_hdr_yes_leaves_the_device_off() {
 }
 
 mod platforms;
+
+/// A hint that wraps takes the band it needs: the rows end above it, and its last line ends
+/// above the screen's foot.
+#[test]
+fn a_wrapped_hint_grows_its_band() {
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut settings = Settings {
+        show_advanced: true,
+        ..Settings::default()
+    };
+    let library = crate::library::LibraryShared::default();
+    let mut ctx = Ctx::test(&mut settings, &library);
+    let mut s = SettingsScreen::with_presets(Vec::new());
+    s.tab = tab_of(RowId::AdvancedStats);
+    let ids = s.row_ids(&ctx);
+    s.list.jump_to(
+        ids.iter()
+            .position(|id| *id == RowId::AdvancedStats)
+            .unwrap(),
+    );
+    // A phone's screen under the shell's bands.
+    let (k, rect) = (1.0, Rect::from_ltrb(0.0, 88.0, 390.0, 758.0));
+    let mut surface = skia_safe::surfaces::raster_n32_premul((390, 844)).unwrap();
+    s.render(surface.canvas(), rect, k, 1.0 / 60.0, &fonts, &mut ctx);
+    let ui = ctx.ui;
+    let col = column(ui, rect, k);
+    let mark = crate::icons::by_name(row_icon(RowId::AdvancedStats)).map_or(0.0, |_| 22.0);
+    let w = f64::from(col.width()) - 16.0 - mark;
+    let text = detail(RowId::AdvancedStats, &ctx);
+    let h = fonts.at(crate::theme::Type::CAPTION, k).leading(
+        surface.canvas(),
+        &text,
+        ui.fg(1.0),
+        0.0,
+        0.0,
+        w,
+    );
+    assert!(h > 40.0, "the hint wraps onto three lines or more: {h}");
+    let band_top = f64::from(s.list_rect(rect, k).bottom) + s.lead(k);
+    let last_line = band_top + 6.0 * k + h; // the detail stands 6 dp into its band
+    assert!(
+        last_line <= f64::from(rect.bottom),
+        "{last_line} runs past {}",
+        rect.bottom
+    );
+}

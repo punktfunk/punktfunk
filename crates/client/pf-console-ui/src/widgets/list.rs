@@ -283,6 +283,8 @@ pub const FOOT_DETAIL_H: f64 = 34.0;
 pub const FOOT_LEAD: f64 = 30.0;
 /// The detail line's top, in from its band's.
 const FOOT_DETAIL_TOP: f64 = 6.0;
+/// The detail's words start this far in when a mark leads them.
+const FOOT_MARK_LEAD: f64 = 22.0;
 
 impl Foot<'_> {
     /// Over `band`, the tray already under it; the detail runs from `left` to `right`.
@@ -354,7 +356,7 @@ impl Foot<'_> {
         if let Some(detail) = self.detail.filter(|d| !d.is_empty()) {
             let top = f64::from(band.top) + FOOT_DETAIL_TOP * k;
             let mark = self.mark.and_then(crate::icons::by_name);
-            let lead = if mark.is_some() { 22.0 * k } else { 0.0 };
+            let lead = self.mark_lead(k);
             let ink = third;
             let (x, w) = (left + lead, right - left - lead);
             fonts
@@ -364,6 +366,38 @@ impl Foot<'_> {
                 let (cx, cy) = ((left + 7.0 * k) as f32, (top + 8.0 * k) as f32);
                 crate::icons::draw_icon(canvas, mark, cx, cy, (14.0 * k) as f32, k as f32, ink);
             }
+        }
+    }
+
+    /// The band [`paint`](Self::paint) takes for the detail across `left..right`, px: one
+    /// line's band, and a line more for each line the detail wraps onto.
+    pub fn detail_band(
+        &self,
+        canvas: &Canvas,
+        ui: &Frame,
+        fonts: &Fonts,
+        (left, right): (f64, f64),
+        k: f64,
+    ) -> f64 {
+        let band = FOOT_DETAIL_H * k;
+        let Some(detail) = self.detail.filter(|d| !d.is_empty()) else {
+            return band;
+        };
+        let (words, ink) = (fonts.at(Type::CAPTION, k), ui.ink(Tone::THIRD));
+        let w = right - left - self.mark_lead(k);
+        let first = detail.chars().next().map_or(0, char::len_utf8);
+        // The kit measures a paragraph only as it draws one: here off the canvas.
+        let off = -10_000.0;
+        let all = words.leading(canvas, detail, ink, off, off, w);
+        let line = words.leading(canvas, &detail[..first], ink, off, off, w);
+        band + (all - line).max(0.0)
+    }
+
+    /// Where the detail's words start after its mark, px.
+    fn mark_lead(&self, k: f64) -> f64 {
+        match self.mark.and_then(crate::icons::by_name) {
+            Some(_) => FOOT_MARK_LEAD * k,
+            None => 0.0,
         }
     }
 }

@@ -19,17 +19,16 @@ use crate::screens::{Admits, Ctx, Outbox, Screen, ScreenView, TextEntry};
 use crate::store::PresetEntry;
 use crate::theme::Fonts;
 use crate::widgets::{
-    column, permits, Charset, Entry, ListMsg, MenuList, RowSpec, TabStrip, TAB_STRIP_H,
+    column, permits, Charset, Entry, Foot, ListMsg, MenuList, RowSpec, TabStrip, FOOT_DETAIL_H,
+    TAB_STRIP_H,
 };
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use pf_l10n::{client, common, console};
 use skia_safe::{Canvas, Rect};
+use std::borrow::Cow;
 
 pub(crate) mod rows;
 use rows::*;
-
-/// The explainer band under the rows, design units.
-const DETAIL_H: f64 = crate::widgets::FOOT_DETAIL_H;
 
 /// What the open typed field sets. A or Y opens it on Bitrate; A on Custom size or Y on
 /// Resolution, for a width and then a height; Y on Render scale, for a percent.
@@ -108,6 +107,11 @@ pub(crate) struct SettingsScreen {
     typing: Option<(Typing, String)>,
     /// The typed field's keyboard.
     keyboard: TextEntry,
+    /// The focused row's explainer and its mark, as this frame's render found them.
+    detail: Cow<'static, str>,
+    mark: Option<&'static str>,
+    /// The explainer's band, design units: a line's, and a line more for each it wraps onto.
+    detail_h: f64,
 }
 
 impl SettingsScreen {
@@ -126,6 +130,9 @@ impl SettingsScreen {
             strip_focus: false,
             typing: None,
             keyboard: TextEntry::default(),
+            detail: Cow::Borrowed(""),
+            mark: None,
+            detail_h: FOOT_DETAIL_H,
         }
     }
 
@@ -259,7 +266,7 @@ impl SettingsScreen {
     /// trays run in this far so the rows bleed under both on one ramp. The keyboard
     /// lifts the bottom reach away, or the tray would slab the keys.
     pub(crate) fn pinned(&self, k: f64) -> (f32, f32) {
-        let bottom = DETAIL_H * k * (1.0 - self.keyboard.seated().min(1.0)) + self.lead(k);
+        let bottom = self.detail_h * k * (1.0 - self.keyboard.seated().min(1.0)) + self.lead(k);
         ((TAB_STRIP_H * k) as f32, bottom as f32)
     }
 
@@ -280,7 +287,7 @@ impl SettingsScreen {
             rect.left,
             rect.top + (TAB_STRIP_H * k) as f32,
             rect.right,
-            rect.bottom - (DETAIL_H * k + self.keyboard.reserve(k) + self.lead(k)) as f32,
+            rect.bottom - (self.detail_h * k + self.keyboard.reserve(k) + self.lead(k)) as f32,
         )
     }
 
@@ -455,8 +462,6 @@ impl SettingsScreen {
     ) {
         let ui = ctx.ui;
         let list_rect = self.list_rect(rect, k);
-        let col = column(ui, list_rect, k);
-        let inner = f64::from(col.left) + 16.0 * k;
         let labels: Vec<&str> = TABS.iter().map(|(section, _)| section.name()).collect();
         self.strip.render(
             canvas,
@@ -469,29 +474,31 @@ impl SettingsScreen {
             k,
             dt,
         );
-        let ids = self.row_ids(ctx);
-        let focused = ids.get(self.list.cursor).copied();
-        let detail = focused.map(|id| detail(id, ctx));
         // The explainer under the list, led by the row's mark; above the keyboard when up.
-        crate::widgets::Foot {
-            detail: Some(detail.as_deref().unwrap_or("")),
-            mark: focused.map(row_icon),
+        let band = Rect::from_ltrb(
+            rect.left,
+            list_rect.bottom + self.lead(k) as f32,
+            rect.right,
+            rect.bottom,
+        );
+        let span = explainer_span(ui, rect, k);
+        self.foot().paint(canvas, ui, fonts, band, span, k);
+    }
+
+    /// The focused row's explainer, as [`Self::render`] found it.
+    fn foot(&self) -> Foot<'_> {
+        Foot {
+            detail: Some(&self.detail),
+            mark: self.mark,
             ..Default::default()
         }
-        .paint(
-            canvas,
-            ui,
-            fonts,
-            Rect::from_ltrb(
-                rect.left,
-                list_rect.bottom + self.lead(k) as f32,
-                rect.right,
-                rect.bottom,
-            ),
-            (inner, f64::from(col.right)),
-            k,
-        );
     }
+}
+
+/// The explainer's run under the rows, px: the rows' inner column.
+fn explainer_span(ui: &crate::theme::Frame, rect: Rect, k: f64) -> (f64, f64) {
+    let col = column(ui, rect, k);
+    (f64::from(col.left) + 16.0 * k, f64::from(col.right))
 }
 
 impl ScreenView for SettingsScreen {
@@ -698,9 +705,15 @@ impl ScreenView for SettingsScreen {
         let ui = ctx.ui;
         self.keyboard.seat(self.typing.is_some(), ctx.device, dt);
         self.sync_presets(ctx);
-        let list_rect = self.list_rect(rect, k);
         let ids = self.row_ids(ctx);
         self.clamp_cursor(ids.len());
+        // The explainer's band grows with its lines, and the rows end above it.
+        let focused = ids.get(self.list.cursor).copied();
+        self.detail = focused.map_or(Cow::Borrowed(""), |id| detail(id, ctx));
+        self.mark = focused.map(row_icon);
+        let span = explainer_span(ui, rect, k);
+        self.detail_h = self.foot().detail_band(canvas, ui, fonts, span, k) / k;
+        let list_rect = self.list_rect(rect, k);
         let mut rows: Vec<RowSpec> = ids.iter().map(|id| self.spec(*id, &ids, ctx)).collect();
         // Field-open: the row being typed shows the digits so far and the caret.
         if let Some((typing, text)) = self.typing.as_ref() {
