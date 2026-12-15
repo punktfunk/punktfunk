@@ -766,8 +766,9 @@ fn run(n: u64, target: LaunchTarget, owner: LaunchOwner, at: At, cancel: &Atomic
         }),
         crate::library::OnWindow::default(),
     );
+    // A desk launch was clicked on this PC, which already puts it in front.
     #[cfg(windows)]
-    let window = Some(crate::gamelease::WindowSource::Desktop);
+    let window = Some(crate::gamelease::WindowSource::Desktop { raise: false });
     #[cfg(not(any(windows, target_os = "linux")))]
     let window = None;
     let (tx, said) = tokio::sync::mpsc::unbounded_channel();

@@ -1,5 +1,6 @@
 //! Win32 half of [`crate::gamelease`]: the termination ladder (`WM_CLOSE`, then `TerminateProcess`),
-//! and whether the game's window is on the input desktop yet ([`visible_window`]).
+//! whether the game's window is on the input desktop yet ([`visible_window`]), and raising it
+//! ([`raise`]).
 //!
 //! Kept out of `procscan` (read-only) and `gamelease` (platform-neutral).
 //!
@@ -24,14 +25,16 @@ use windows::Win32::System::StationsAndDesktops::{
     DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, HDESK,
 };
 use windows::Win32::System::Threading::{
-    GetCurrentThreadId, OpenProcess, TerminateProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_TERMINATE,
+    AttachThreadInput, GetCurrentThreadId, OpenProcess, TerminateProcess,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
 };
 use windows::Win32::System::Variant::VT_LPWSTR;
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetWindow, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
-    IsWindowVisible, PostMessageW, GW_OWNER, WM_CLOSE,
+    BringWindowToTop, EnumWindows, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowRect,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, PeekMessageW,
+    PostMessageW, SetForegroundWindow, ShowWindow, GW_OWNER, MSG, PM_NOREMOVE, SW_RESTORE,
+    WM_CLOSE,
 };
 
 /// Non-zero so a reader can tell a kill from a clean quit.
@@ -141,7 +144,7 @@ struct FindCtx {
     pids: Vec<u32>,
     /// AppUserModelIDs of the packaged processes among `pids`.
     apps: Vec<String>,
-    title: Option<String>,
+    found: Option<(HWND, String)>,
 }
 
 /// `System.AppUserModel.ID`: the app a frame window hosts.
@@ -150,8 +153,8 @@ const PKEY_APP_USER_MODEL_ID: PROPERTYKEY = PROPERTYKEY {
     pid: 5,
 };
 
-/// Title of a visible, unowned, non-empty top-level window of one of `pids` on the input desktop —
-/// the one the player sees. `None` when there is none yet, or that desktop cannot be read.
+/// Handle and title of a visible, unowned, non-empty top-level window of one of `pids` on the input
+/// desktop — the one the player sees. `None` when there is none yet, or that desktop cannot be read.
 ///
 /// A packaged (UWP) app's own window never enumerates here. What the player sees is an
 /// `ApplicationFrameWindow` owned by `ApplicationFrameHost`, which counts when it hosts the app's
@@ -159,7 +162,7 @@ const PKEY_APP_USER_MODEL_ID: PROPERTYKEY = PROPERTYKEY {
 ///
 /// Enumerates the desktop by handle instead of binding this thread to it: the lease watcher asks
 /// every second, and a desktop a thread is bound to cannot be closed.
-pub fn visible_window(pids: &[u32]) -> Option<String> {
+pub fn visible_window(pids: &[u32]) -> Option<(HWND, String)> {
     if pids.is_empty() {
         return None;
     }
@@ -174,7 +177,7 @@ pub fn visible_window(pids: &[u32]) -> Option<String> {
                 .iter()
                 .filter_map(|&pid| app_user_model_id(pid))
                 .collect(),
-            title: None,
+            found: None,
         };
         // A frame's property store is COM. A repeat init succeeds too (S_FALSE).
         let com = !ctx.apps.is_empty() && CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
@@ -187,7 +190,43 @@ pub fn visible_window(pids: &[u32]) -> Option<String> {
             CoUninitialize();
         }
         let _ = CloseDesktop(desk);
-        ctx.title
+        ctx.found
+    }
+}
+
+/// Put `hwnd` in front with the keyboard, as the entry's `on_window.focus` asks. `false` when
+/// Windows refused.
+///
+/// Windows gives the foreground only to a thread that shares the input of the window in front
+/// now, so this thread joins that input for the one call. A game started through a launcher that
+/// is not in front (Playnite, then Steam) otherwise opens behind it.
+pub fn raise(hwnd: HWND) -> bool {
+    let Some(_desktop) = InputDesktop::attach() else {
+        return false;
+    };
+    // SAFETY: FFI on window handles, which fail harmlessly once the window is gone. `msg` is a live
+    // local. The join is undone before return, and only on the threads it joined.
+    unsafe {
+        // `AttachThreadInput` needs a message queue on both threads; peeking creates this one's.
+        let mut msg = MSG::default();
+        let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        let front = GetForegroundWindow();
+        if front == hwnd {
+            return true;
+        }
+        let ours = GetCurrentThreadId();
+        let theirs = GetWindowThreadProcessId(front, None);
+        let joined =
+            theirs != 0 && theirs != ours && AttachThreadInput(ours, theirs, true).as_bool();
+        let raised = SetForegroundWindow(hwnd).as_bool();
+        let _ = BringWindowToTop(hwnd);
+        if joined {
+            let _ = AttachThreadInput(ours, theirs, false);
+        }
+        raised
     }
 }
 
@@ -214,7 +253,7 @@ unsafe extern "system" fn enum_find(hwnd: HWND, lparam: LPARAM) -> windows::core
         }
         let mut buf = [0u16; 256];
         let len = GetWindowTextW(hwnd, &mut buf).max(0) as usize;
-        ctx.title = Some(String::from_utf16_lossy(&buf[..len]));
+        ctx.found = Some((hwnd, String::from_utf16_lossy(&buf[..len])));
     }
     false.into()
 }
