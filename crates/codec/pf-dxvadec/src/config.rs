@@ -5,6 +5,8 @@
 //! `video_d3d11_native.rs` enumerates and creates; this module chooses, against
 //! values the driver already returned. Same split as `pf-vkdecode`'s `caps`.
 
+use pf_bitstream::BitstreamCodec;
+
 /// GUID `ID3D11VideoDevice::GetVideoDecoderProfile` returns and
 /// `D3D11_VIDEO_DECODER_DESC::Guid` takes.
 ///
@@ -61,13 +63,6 @@ pub const AV1_VLD_PROFILE0_10BIT: DxvaProfile = DxvaProfile {
     dxgi_format: DXGI_FORMAT_P010,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Codec {
-    H264,
-    H265,
-    Av1,
-}
-
 /// `None` when the shape is outside this backend. Refused before a decoder
 /// exists so the ladder can fall through without burning the opening IDR.
 ///
@@ -75,17 +70,29 @@ pub enum Codec {
 /// `VideoProcessorBlt` hand-off has no measured 4:4:4 input. H.264 High10 has
 /// no mainstream GUID. HEVC and AV1 stop at 10-bit. AV1 `mono_chrome` arrives
 /// as `chroma_format_idc` 0 and is refused with every other non-4:2:0 shape.
-pub fn profile_for(codec: Codec, chroma_format_idc: u8, bit_depth: u8) -> Option<DxvaProfile> {
+pub fn profile_for(
+    codec: BitstreamCodec,
+    chroma_format_idc: u8,
+    bit_depth: u8,
+) -> Option<DxvaProfile> {
     if chroma_format_idc != 1 {
         return None;
     }
-    match (codec, bit_depth) {
-        (Codec::H264, 8) => Some(H264_VLD_NOFGT),
-        (Codec::H265, 8) => Some(HEVC_VLD_MAIN),
-        (Codec::H265, 10) => Some(HEVC_VLD_MAIN10),
-        (Codec::Av1, 8) => Some(AV1_VLD_PROFILE0),
-        (Codec::Av1, 10) => Some(AV1_VLD_PROFILE0_10BIT),
-        _ => None,
+    match codec {
+        BitstreamCodec::H264 => match bit_depth {
+            8 => Some(H264_VLD_NOFGT),
+            _ => None,
+        },
+        BitstreamCodec::H265 => match bit_depth {
+            8 => Some(HEVC_VLD_MAIN),
+            10 => Some(HEVC_VLD_MAIN10),
+            _ => None,
+        },
+        BitstreamCodec::Av1 => match bit_depth {
+            8 => Some(AV1_VLD_PROFILE0),
+            10 => Some(AV1_VLD_PROFILE0_10BIT),
+            _ => None,
+        },
     }
 }
 
@@ -101,10 +108,10 @@ pub fn profile_for(codec: Codec, chroma_format_idc: u8, bit_depth: u8) -> Option
 /// refused and the decoder ladder walks on. libavcodec implements both: its
 /// `dxva_get_decoder_configuration` scores `ConfigBitstreamRaw == 1` for every
 /// codec and accepts `2` only for H.264.
-pub const fn short_slice_config(codec: Codec) -> u32 {
+pub const fn short_slice_config(codec: BitstreamCodec) -> u32 {
     match codec {
-        Codec::H264 => 2,
-        Codec::H265 | Codec::Av1 => 1,
+        BitstreamCodec::H264 => 2,
+        BitstreamCodec::H265 | BitstreamCodec::Av1 => 1,
     }
 }
 
@@ -126,7 +133,7 @@ pub struct ConfigFacts {
 /// `D3D11_VIDEO_DECODER_CONFIG` through: synthesizing from these three fields
 /// drops the other `Config*` members. `None` is a refusal, not a fallback —
 /// short-format slices against a long-format config decode to garbage.
-pub fn pick_config(codec: Codec, configs: &[ConfigFacts]) -> Option<usize> {
+pub fn pick_config(codec: BitstreamCodec, configs: &[ConfigFacts]) -> Option<usize> {
     let want = short_slice_config(codec);
     let mut best: Option<(usize, u8)> = None;
     for (index, cfg) in configs.iter().enumerate() {
@@ -148,14 +155,14 @@ pub fn pick_config(codec: Codec, configs: &[ConfigFacts]) -> Option<usize> {
 ///
 /// AV1 is 128 from the same function (`codec_id == HEVC || codec_id == AV1`),
 /// not by analogy with superblock size.
-pub const fn surface_alignment(codec: Codec) -> u32 {
+pub const fn surface_alignment(codec: BitstreamCodec) -> u32 {
     match codec {
-        Codec::H264 => 16,
-        Codec::H265 | Codec::Av1 => 128,
+        BitstreamCodec::H264 => 16,
+        BitstreamCodec::H265 | BitstreamCodec::Av1 => 128,
     }
 }
 
-pub const fn align_surface(value: u32, codec: Codec) -> u32 {
+pub const fn align_surface(value: u32, codec: BitstreamCodec) -> u32 {
     let align = surface_alignment(codec);
     value.div_ceil(align) * align
 }
@@ -188,19 +195,31 @@ mod tests {
 
     #[test]
     fn the_profile_table_covers_exactly_the_shapes_this_backend_decodes() {
-        assert_eq!(profile_for(Codec::H264, 1, 8), Some(H264_VLD_NOFGT));
-        assert_eq!(profile_for(Codec::H265, 1, 8), Some(HEVC_VLD_MAIN));
-        assert_eq!(profile_for(Codec::H265, 1, 10), Some(HEVC_VLD_MAIN10));
         assert_eq!(
-            profile_for(Codec::H265, 1, 10).map(|p| p.dxgi_format),
+            profile_for(BitstreamCodec::H264, 1, 8),
+            Some(H264_VLD_NOFGT)
+        );
+        assert_eq!(profile_for(BitstreamCodec::H265, 1, 8), Some(HEVC_VLD_MAIN));
+        assert_eq!(
+            profile_for(BitstreamCodec::H265, 1, 10),
+            Some(HEVC_VLD_MAIN10)
+        );
+        assert_eq!(
+            profile_for(BitstreamCodec::H265, 1, 10).map(|p| p.dxgi_format),
             Some(DXGI_FORMAT_P010)
         );
         assert_eq!(
-            profile_for(Codec::H265, 1, 8).map(|p| p.dxgi_format),
+            profile_for(BitstreamCodec::H265, 1, 8).map(|p| p.dxgi_format),
             Some(DXGI_FORMAT_NV12)
         );
-        assert_eq!(profile_for(Codec::Av1, 1, 8), Some(AV1_VLD_PROFILE0));
-        assert_eq!(profile_for(Codec::Av1, 1, 10), Some(AV1_VLD_PROFILE0_10BIT));
+        assert_eq!(
+            profile_for(BitstreamCodec::Av1, 1, 8),
+            Some(AV1_VLD_PROFILE0)
+        );
+        assert_eq!(
+            profile_for(BitstreamCodec::Av1, 1, 10),
+            Some(AV1_VLD_PROFILE0_10BIT)
+        );
         assert_eq!(AV1_VLD_PROFILE0.guid, AV1_VLD_PROFILE0_10BIT.guid);
         assert_eq!(AV1_VLD_PROFILE0.dxgi_format, DXGI_FORMAT_NV12);
         assert_eq!(AV1_VLD_PROFILE0_10BIT.dxgi_format, DXGI_FORMAT_P010);
@@ -213,23 +232,23 @@ mod tests {
 
     #[test]
     fn shapes_outside_the_envelope_are_refused_rather_than_approximated() {
-        assert_eq!(profile_for(Codec::H264, 3, 8), None);
-        assert_eq!(profile_for(Codec::H265, 3, 10), None);
-        assert_eq!(profile_for(Codec::H265, 2, 8), None);
-        assert_eq!(profile_for(Codec::H264, 1, 10), None);
-        assert_eq!(profile_for(Codec::H265, 1, 12), None);
+        assert_eq!(profile_for(BitstreamCodec::H264, 3, 8), None);
+        assert_eq!(profile_for(BitstreamCodec::H265, 3, 10), None);
+        assert_eq!(profile_for(BitstreamCodec::H265, 2, 8), None);
+        assert_eq!(profile_for(BitstreamCodec::H264, 1, 10), None);
+        assert_eq!(profile_for(BitstreamCodec::H265, 1, 12), None);
         // AV1 `mono_chrome` arrives as `chroma_format_idc` 0, not 4:2:0.
-        assert_eq!(profile_for(Codec::Av1, 3, 8), None);
-        assert_eq!(profile_for(Codec::Av1, 3, 10), None);
-        assert_eq!(profile_for(Codec::Av1, 1, 12), None);
-        assert_eq!(profile_for(Codec::Av1, 0, 8), None);
+        assert_eq!(profile_for(BitstreamCodec::Av1, 3, 8), None);
+        assert_eq!(profile_for(BitstreamCodec::Av1, 3, 10), None);
+        assert_eq!(profile_for(BitstreamCodec::Av1, 1, 12), None);
+        assert_eq!(profile_for(BitstreamCodec::Av1, 0, 8), None);
     }
 
     #[test]
     fn short_slice_control_is_2_for_h264_and_1_for_hevc_and_av1() {
-        assert_eq!(short_slice_config(Codec::H264), 2);
-        assert_eq!(short_slice_config(Codec::H265), 1);
-        assert_eq!(short_slice_config(Codec::Av1), 1);
+        assert_eq!(short_slice_config(BitstreamCodec::H264), 2);
+        assert_eq!(short_slice_config(BitstreamCodec::H265), 1);
+        assert_eq!(short_slice_config(BitstreamCodec::Av1), 1);
     }
 
     #[test]
@@ -251,10 +270,10 @@ mod tests {
                 min_render_target_buffers: 0,
             },
         ];
-        assert_eq!(pick_config(Codec::H264, &configs), Some(2));
+        assert_eq!(pick_config(BitstreamCodec::H264, &configs), Some(2));
         // HEVC/AV1: `1` is short, so index 0 wins. H.264 treated that row as long.
-        assert_eq!(pick_config(Codec::H265, &configs), Some(0));
-        assert_eq!(pick_config(Codec::Av1, &configs), Some(0));
+        assert_eq!(pick_config(BitstreamCodec::H265, &configs), Some(0));
+        assert_eq!(pick_config(BitstreamCodec::Av1, &configs), Some(0));
     }
 
     #[test]
@@ -264,8 +283,8 @@ mod tests {
             no_encryption: true,
             min_render_target_buffers: 0,
         }];
-        assert_eq!(pick_config(Codec::H264, &long_only), None);
-        assert_eq!(pick_config(Codec::H264, &[]), None);
+        assert_eq!(pick_config(BitstreamCodec::H264, &long_only), None);
+        assert_eq!(pick_config(BitstreamCodec::H264, &[]), None);
     }
 
     #[test]
@@ -282,22 +301,22 @@ mod tests {
                 min_render_target_buffers: 0,
             },
         ];
-        assert_eq!(pick_config(Codec::H264, &configs), Some(0));
+        assert_eq!(pick_config(BitstreamCodec::H264, &configs), Some(0));
     }
 
     #[test]
     fn surfaces_are_macroblock_aligned_for_h264_and_128_aligned_for_hevc() {
-        assert_eq!(align_surface(1920, Codec::H264), 1920);
-        assert_eq!(align_surface(1080, Codec::H264), 1088);
-        assert_eq!(align_surface(1920, Codec::H265), 1920);
-        assert_eq!(align_surface(1080, Codec::H265), 1152);
-        assert_eq!(align_surface(3840, Codec::H265), 3840);
-        assert_eq!(align_surface(2400, Codec::H265), 2432);
-        assert_eq!(align_surface(2432, Codec::H265), 2432);
-        assert_eq!(align_surface(320, Codec::Av1), 384);
-        assert_eq!(align_surface(240, Codec::Av1), 256);
-        assert_eq!(align_surface(1920, Codec::Av1), 1920);
-        assert_eq!(align_surface(1080, Codec::Av1), 1152);
+        assert_eq!(align_surface(1920, BitstreamCodec::H264), 1920);
+        assert_eq!(align_surface(1080, BitstreamCodec::H264), 1088);
+        assert_eq!(align_surface(1920, BitstreamCodec::H265), 1920);
+        assert_eq!(align_surface(1080, BitstreamCodec::H265), 1152);
+        assert_eq!(align_surface(3840, BitstreamCodec::H265), 3840);
+        assert_eq!(align_surface(2400, BitstreamCodec::H265), 2432);
+        assert_eq!(align_surface(2432, BitstreamCodec::H265), 2432);
+        assert_eq!(align_surface(320, BitstreamCodec::Av1), 384);
+        assert_eq!(align_surface(240, BitstreamCodec::Av1), 256);
+        assert_eq!(align_surface(1920, BitstreamCodec::Av1), 1920);
+        assert_eq!(align_surface(1080, BitstreamCodec::Av1), 1152);
     }
 
     #[test]

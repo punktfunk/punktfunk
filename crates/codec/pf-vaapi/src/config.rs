@@ -6,6 +6,8 @@
 //! Constants are libva 2.23.0 enumerators, each declared once here at one integer
 //! type; [`crate::enc_h265`] and [`crate::vpp`] re-export the ones they share.
 
+use pf_bitstream::BitstreamCodec;
+
 /// `VAEntrypointVLD`. Full bitstream decode; the only entry point this rung uses.
 pub const VA_ENTRYPOINT_VLD: i32 = 1;
 
@@ -31,14 +33,6 @@ pub const VA_CONFIG_ATTRIB_RT_FORMAT: u32 = 0;
 pub const VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2: u32 = 0x4000_0000;
 /// Yields [`crate::drm::VaDrmPrime3SurfaceDescriptor`] on dmabuf import (libva 2.21+).
 pub const VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_3: u32 = 0x0800_0000;
-
-/// Mirrors `pf-dxvadec::Codec` locally; this crate must not depend on the Windows one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Codec {
-    H264,
-    H265,
-    Av1,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VaProfile {
@@ -76,35 +70,44 @@ impl std::error::Error for ConfigError {}
 /// or the surface pool is wrong. Profile 1/2 and monochrome (`chroma_format_idc` 0)
 /// are refused: this rung decodes 8/10-bit 4:2:0 AV1 only.
 pub fn profile_for(
-    codec: Codec,
+    codec: BitstreamCodec,
     chroma_format_idc: u8,
     depth: u8,
 ) -> Result<VaProfile, ConfigError> {
-    match (codec, chroma_format_idc, depth) {
-        (Codec::H264, 1, 8) => Ok(VaProfile {
-            value: VA_PROFILE_H264_HIGH,
-            name: "H.264 High",
-        }),
-        (Codec::Av1, 1, 8) => Ok(VaProfile {
-            value: VA_PROFILE_AV1_PROFILE0,
-            name: "AV1 Profile 0",
-        }),
-        (Codec::Av1, 1, 10) => Ok(VaProfile {
-            value: VA_PROFILE_AV1_PROFILE0,
-            name: "AV1 Profile 0 (10-bit)",
-        }),
-        (Codec::H265, 1, 8) => Ok(VaProfile {
-            value: VA_PROFILE_HEVC_MAIN,
-            name: "HEVC Main",
-        }),
-        (Codec::H265, 1, 10) => Ok(VaProfile {
-            value: VA_PROFILE_HEVC_MAIN10,
-            name: "HEVC Main 10",
-        }),
-        _ => Err(ConfigError::UnsupportedShape {
-            chroma_format_idc,
-            depth,
-        }),
+    let refused = Err(ConfigError::UnsupportedShape {
+        chroma_format_idc,
+        depth,
+    });
+    match codec {
+        BitstreamCodec::H264 => match (chroma_format_idc, depth) {
+            (1, 8) => Ok(VaProfile {
+                value: VA_PROFILE_H264_HIGH,
+                name: "H.264 High",
+            }),
+            _ => refused,
+        },
+        BitstreamCodec::Av1 => match (chroma_format_idc, depth) {
+            (1, 8) => Ok(VaProfile {
+                value: VA_PROFILE_AV1_PROFILE0,
+                name: "AV1 Profile 0",
+            }),
+            (1, 10) => Ok(VaProfile {
+                value: VA_PROFILE_AV1_PROFILE0,
+                name: "AV1 Profile 0 (10-bit)",
+            }),
+            _ => refused,
+        },
+        BitstreamCodec::H265 => match (chroma_format_idc, depth) {
+            (1, 8) => Ok(VaProfile {
+                value: VA_PROFILE_HEVC_MAIN,
+                name: "HEVC Main",
+            }),
+            (1, 10) => Ok(VaProfile {
+                value: VA_PROFILE_HEVC_MAIN10,
+                name: "HEVC Main 10",
+            }),
+            _ => refused,
+        },
     }
 }
 
@@ -141,18 +144,18 @@ mod tests {
 
     #[test]
     fn h264_8bit_420_is_high() {
-        let p = profile_for(Codec::H264, 1, 8).expect("the envelope's only H.264 shape");
+        let p = profile_for(BitstreamCodec::H264, 1, 8).expect("the envelope's only H.264 shape");
         assert_eq!(p.value, VA_PROFILE_H264_HIGH);
     }
 
     #[test]
     fn hevc_picks_main_or_main10_by_depth() {
         assert_eq!(
-            profile_for(Codec::H265, 1, 8).unwrap().value,
+            profile_for(BitstreamCodec::H265, 1, 8).unwrap().value,
             VA_PROFILE_HEVC_MAIN
         );
         assert_eq!(
-            profile_for(Codec::H265, 1, 10).unwrap().value,
+            profile_for(BitstreamCodec::H265, 1, 10).unwrap().value,
             VA_PROFILE_HEVC_MAIN10
         );
     }
@@ -161,16 +164,16 @@ mod tests {
     #[test]
     fn av1_profile0_covers_both_depths_and_the_format_is_what_differs() {
         assert_eq!(
-            profile_for(Codec::Av1, 1, 8).unwrap().value,
+            profile_for(BitstreamCodec::Av1, 1, 8).unwrap().value,
             VA_PROFILE_AV1_PROFILE0
         );
         assert_eq!(
-            profile_for(Codec::Av1, 1, 10).unwrap().value,
+            profile_for(BitstreamCodec::Av1, 1, 10).unwrap().value,
             VA_PROFILE_AV1_PROFILE0
         );
         assert_ne!(
-            profile_for(Codec::Av1, 1, 8).unwrap().name,
-            profile_for(Codec::Av1, 1, 10).unwrap().name,
+            profile_for(BitstreamCodec::Av1, 1, 8).unwrap().name,
+            profile_for(BitstreamCodec::Av1, 1, 10).unwrap().name,
             "the log must still say which depth the session was built for"
         );
         assert_eq!(rt_format(1, 8).unwrap(), VA_RT_FORMAT_YUV420);
@@ -180,16 +183,16 @@ mod tests {
     #[test]
     fn shapes_outside_the_envelope_are_refused_not_guessed() {
         // High10 is in the header; mapping it or 4:4:4 to 8-bit High decodes garbage.
-        assert!(profile_for(Codec::H264, 1, 10).is_err());
-        assert!(profile_for(Codec::H264, 3, 8).is_err());
-        assert!(profile_for(Codec::H265, 3, 10).is_err());
+        assert!(profile_for(BitstreamCodec::H264, 1, 10).is_err());
+        assert!(profile_for(BitstreamCodec::H264, 3, 8).is_err());
+        assert!(profile_for(BitstreamCodec::H265, 3, 10).is_err());
         assert!(rt_format(1, 12).is_err());
         // This rung is 8/10-bit 4:2:0 AV1 only. chroma_format_idc 0 is monochrome, not 4:2:0.
-        assert!(profile_for(Codec::Av1, 3, 8).is_err());
-        assert!(profile_for(Codec::Av1, 3, 10).is_err());
-        assert!(profile_for(Codec::Av1, 1, 12).is_err());
-        assert!(profile_for(Codec::Av1, 0, 8).is_err());
-        assert!(profile_for(Codec::Av1, 2, 8).is_err());
+        assert!(profile_for(BitstreamCodec::Av1, 3, 8).is_err());
+        assert!(profile_for(BitstreamCodec::Av1, 3, 10).is_err());
+        assert!(profile_for(BitstreamCodec::Av1, 1, 12).is_err());
+        assert!(profile_for(BitstreamCodec::Av1, 0, 8).is_err());
+        assert!(profile_for(BitstreamCodec::Av1, 2, 8).is_err());
     }
 
     /// Pool from the codec constant; ledger is nine slots, as [`crate::pic_av1::plan_to_va_av1`].

@@ -19,7 +19,8 @@
 //! skipped H.265 RASL pictures are `Ok(None)`; refusals stay demotion-eligible errors.
 
 use anyhow::{anyhow, bail, Context as _, Result};
-use pf_dxvadec::{Codec, DxvaProfile, SurfaceLedger, Surfaces};
+use pf_bitstream::BitstreamCodec;
+use pf_dxvadec::{DxvaProfile, SurfaceLedger, Surfaces};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use windows::core::{Interface, GUID};
@@ -108,7 +109,7 @@ struct Submission {
     /// Dropping it decodes into a surface the picture also predicts from.
     /// Empty on H.265: `H265Planner` snapshots `dpb_refs` after `decode_rps`.
     release_after_decode: Vec<u64>,
-    codec: Codec,
+    codec: BitstreamCodec,
     facts: PictureFacts,
     /// Integrity warning: a substitute reference. Never submitted — see [`NativeD3d11Decoder::decode`].
     concealed: bool,
@@ -228,7 +229,7 @@ pub struct NativeD3d11Decoder {
     out: Output,
     /// Chosen once by codec. Session, pool and submission stay codec-agnostic.
     planner: AnyPlanner,
-    codec: Codec,
+    codec: BitstreamCodec,
     /// `StatusReportFeedbackNumber`, monotonic from 1. 0 is an unwritten buffer; never a tag.
     status_id: u32,
     health: DecodeHealth,
@@ -257,7 +258,7 @@ impl NativeD3d11Decoder {
     /// size from the in-band SPS. The negotiated format only proves the adapter can host
     /// a profile; the session's profile comes from `StreamShape`.
     pub fn new(
-        codec: Codec,
+        codec: BitstreamCodec,
         stream: StreamFormat,
         device: Option<ID3D11Device>,
         luid: Option<[u8; 8]>,
@@ -281,9 +282,9 @@ impl NativeD3d11Decoder {
             .context("context lacks ID3D11VideoContext (created without VIDEO_SUPPORT)")?;
         profile_supported(&video_device, profile)?;
         let planner = match codec {
-            Codec::H264 => AnyPlanner::H264(Box::new(pf_dxvadec::H264Planner::new())),
-            Codec::H265 => AnyPlanner::H265(Box::new(pf_dxvadec::H265Planner::new())),
-            Codec::Av1 => AnyPlanner::Av1(Box::new(pf_dxvadec::Av1Planner::new())),
+            BitstreamCodec::H264 => AnyPlanner::H264(Box::new(pf_dxvadec::H264Planner::new())),
+            BitstreamCodec::H265 => AnyPlanner::H265(Box::new(pf_dxvadec::H265Planner::new())),
+            BitstreamCodec::Av1 => AnyPlanner::Av1(Box::new(pf_dxvadec::Av1Planner::new())),
         };
         tracing::info!(
             ?codec,
@@ -616,7 +617,7 @@ impl NativeD3d11Decoder {
             target,
             setup_id: dxva.setup_id,
             release_after_decode: dxva.release_after_decode,
-            codec: Codec::Av1,
+            codec: BitstreamCodec::Av1,
             facts: PictureFacts {
                 colour: ColorDesc::from(&plan.picture.colour),
                 keyframe: plan.picture.is_key,
@@ -718,7 +719,7 @@ impl NativeD3d11Decoder {
                     target,
                     setup_id: dxva.setup_id,
                     release_after_decode: dxva.release_after_decode,
-                    codec: Codec::H264,
+                    codec: BitstreamCodec::H264,
                     facts: PictureFacts {
                         colour: ColorDesc::from(&plan.picture.colour),
                         keyframe: plan.picture.is_idr,
@@ -796,7 +797,7 @@ impl NativeD3d11Decoder {
                     // an RPS-dropped picture is never in `RefPicList`. The other two
                     // snapshot before marking and need the deferral.
                     release_after_decode: Vec::new(),
-                    codec: Codec::H265,
+                    codec: BitstreamCodec::H265,
                     facts: PictureFacts {
                         colour: ColorDesc::from(&plan.picture.colour),
                         // IDR only, as on every rung: a CRA's leading pictures may not decode.
@@ -1044,13 +1045,13 @@ impl NativeD3d11Decoder {
             &session.decoder,
             D3D11_VIDEO_DECODER_BUFFER_SLICE_CONTROL,
             |dst| match sub.codec {
-                Codec::H264 => {
+                BitstreamCodec::H264 => {
                     let records = pf_dxvadec::slice_control(&packed.records);
                     let bytes = pf_dxvadec::slice_bytes(&records);
                     copy_into(dst, bytes)?;
                     Ok(bytes.len())
                 }
-                Codec::H265 => {
+                BitstreamCodec::H265 => {
                     let records = pf_dxvadec::slice_control_h265(&packed.records);
                     let bytes = pf_dxvadec::slice_bytes(&records);
                     copy_into(dst, bytes)?;
@@ -1058,7 +1059,7 @@ impl NativeD3d11Decoder {
                 }
                 // `fill_and_submit` dispatched AV1 to the other arm. A fourth codec
                 // must fail to compile here rather than pack tiles as H.264 slices.
-                Codec::Av1 => bail!("AV1 does not submit slice-control records"),
+                BitstreamCodec::Av1 => bail!("AV1 does not submit slice-control records"),
             },
         )?;
         descs.push(buffer_desc(
@@ -1136,7 +1137,7 @@ fn ensure_session<'a>(
     device: &ID3D11Device,
     video_device: &ID3D11VideoDevice,
     sampled: Option<&ID3D11Device5>,
-    codec: Codec,
+    codec: BitstreamCodec,
     shape: StreamShape,
 ) -> Result<&'a mut Session> {
     // Log the old profile: an in-band 8-bit → 10-bit flip is a rebuild that also
@@ -1160,7 +1161,7 @@ impl Session {
         device: &ID3D11Device,
         video_device: &ID3D11VideoDevice,
         sampled: Option<&ID3D11Device5>,
-        codec: Codec,
+        codec: BitstreamCodec,
         shape: StreamShape,
     ) -> Result<Session> {
         // One `DXGI_FORMAT` is one sample width for both planes. Mixed luma/chroma
@@ -2022,7 +2023,7 @@ mod parity {
 
     /// Decode `f` through a real `NativeD3d11Decoder` and compare the planner's display
     /// order against libavcodec's goldens.
-    fn parity_run(codec: Codec, stream: StreamFormat, f: &Fixture) {
+    fn parity_run(codec: BitstreamCodec, stream: StreamFormat, f: &Fixture) {
         let (aus, order, goldens, label) = (f.split(), f.order(), f.goldens(), f.label);
 
         let luid = pinned_adapter();
@@ -2090,7 +2091,7 @@ mod parity {
 
         let luid = pinned_adapter();
         let mut decoder = NativeD3d11Decoder::new(
-            Codec::Av1,
+            BitstreamCodec::Av1,
             StreamFormat::SDR_420_8,
             None,
             luid,
@@ -2247,7 +2248,7 @@ mod parity {
 
         let luid = pinned_adapter();
         let mut decoder = NativeD3d11Decoder::new(
-            Codec::Av1,
+            BitstreamCodec::Av1,
             StreamFormat::SDR_420_8,
             None,
             luid,
@@ -2330,7 +2331,7 @@ mod parity {
     #[test]
     #[ignore = "needs a Windows D3D11 video device (see module docs)"]
     fn h264_every_frame_hashes_bit_identical_to_libavcodec() {
-        parity_run(Codec::H264, StreamFormat::SDR_420_8, &parity::H264);
+        parity_run(BitstreamCodec::H264, StreamFormat::SDR_420_8, &parity::H264);
     }
 
     /// Host low-delay H.264. The vendored vector cannot reach CurrPic/RefFrameList
@@ -2338,13 +2339,17 @@ mod parity {
     #[test]
     #[ignore = "needs a Windows D3D11 video device (see module docs)"]
     fn low_delay_host_h264_every_frame_hashes_bit_identical_to_libavcodec() {
-        parity_run(Codec::H264, StreamFormat::SDR_420_8, &parity::H264_LOWDELAY);
+        parity_run(
+            BitstreamCodec::H264,
+            StreamFormat::SDR_420_8,
+            &parity::H264_LOWDELAY,
+        );
     }
 
     #[test]
     #[ignore = "needs a Windows D3D11 video device (see module docs)"]
     fn h265_every_frame_hashes_bit_identical_to_libavcodec() {
-        parity_run(Codec::H265, StreamFormat::SDR_420_8, &parity::H265);
+        parity_run(BitstreamCodec::H265, StreamFormat::SDR_420_8, &parity::H265);
     }
 
     /// Host low-delay HEVC. The vendored vector reorders, so it never puts an RPS
@@ -2353,7 +2358,11 @@ mod parity {
     #[test]
     #[ignore = "needs a Windows D3D11 video device (see module docs)"]
     fn low_delay_host_h265_every_frame_hashes_bit_identical_to_libavcodec() {
-        parity_run(Codec::H265, StreamFormat::SDR_420_8, &parity::H265_LOWDELAY);
+        parity_run(
+            BitstreamCodec::H265,
+            StreamFormat::SDR_420_8,
+            &parity::H265_LOWDELAY,
+        );
     }
 
     /// Ten-bit path. D3D11VA has no per-picture status, so a Main10 stream decoding
@@ -2366,6 +2375,6 @@ mod parity {
             chroma_format_idc: 1,
             bit_depth: 10,
         };
-        parity_run(Codec::H265, ten_bit, &parity::MAIN10);
+        parity_run(BitstreamCodec::H265, ten_bit, &parity::MAIN10);
     }
 }

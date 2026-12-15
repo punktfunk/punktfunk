@@ -87,7 +87,6 @@ pub use drm::VA_FOURCC_P010;
 pub use config::profile_for;
 pub use config::rt_format;
 pub use config::surface_count;
-pub use config::Codec;
 pub use config::ConfigError;
 pub use config::VaProfile;
 pub use config::AV1_MAX_DPB_FRAMES;

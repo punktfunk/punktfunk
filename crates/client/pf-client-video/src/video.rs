@@ -48,7 +48,8 @@ use crate::video_vaapi_native::NativeVaapiDecoder;
 /// the `desktop` half of this crate; re-exported so every desktop call site keeps naming
 /// them here.
 pub use crate::video_vk::{QueueLock, QueueLockGuard, VulkanDecodeDevice};
-use crate::video_vk_native::{NativeCodec, NativeVulkanDecoder};
+use crate::video_vk_native::NativeVulkanDecoder;
+use pf_bitstream::BitstreamCodec;
 /// Lives in punktfunk-core, where every settings screen reads it; re-exported so
 /// desktop callers keep `video::migrate_decoder_pref`.
 pub use punktfunk_core::decoder_pref::migrate_decoder_pref;
@@ -614,43 +615,34 @@ pub(crate) const VIDEO_CODEC_OP_DECODE_H265: u32 = 0x0000_0002;
 /// reads and the caps bit [`native_codec`] demands for an AV1 session.
 pub(crate) const VIDEO_CODEC_OP_DECODE_AV1: u32 = 0x0000_0004;
 
+/// The codec `pf-bitstream` parses for `codec`, or `None` if no hardware decoder takes it.
+///
+/// Only the Vulkan rung needs a caps bit with it ([`native_codec`]). DXVA and VAAPI advertise a
+/// profile, which [`crate::video_d3d11_native::NativeD3d11Decoder::new`] and
+/// [`crate::video_vaapi_native::NativeVaapiDecoder::new`] check.
+pub(crate) fn bitstream_codec(codec: Codec) -> Option<BitstreamCodec> {
+    match codec {
+        Codec::H264 => Some(BitstreamCodec::H264),
+        Codec::H265 => Some(BitstreamCodec::H265),
+        Codec::Av1 => Some(BitstreamCodec::Av1),
+        Codec::PyroWave => None,
+    }
+}
+
 /// Native decoder for a codec plus the `VkVideoCodecOperationFlagBitsKHR`
 /// the decode family must advertise, or `None` if pf-vkdecode cannot decode it.
 ///
 /// Returned together: splitting them admits HEVC on an H.264-only family
 /// (`vkCreateVideoSessionKHR` for an unsupported op is UB, not an error).
 /// Presence here is "pf-vkdecode has a decoder", not auto admission ([`native_vulkan_usable`]).
-pub(crate) fn native_codec(codec: Codec) -> Option<(NativeCodec, u32)> {
-    match codec {
-        Codec::H264 => Some((NativeCodec::H264, VIDEO_CODEC_OP_DECODE_H264)),
-        Codec::H265 => Some((NativeCodec::H265, VIDEO_CODEC_OP_DECODE_H265)),
-        Codec::Av1 => Some((NativeCodec::Av1, VIDEO_CODEC_OP_DECODE_AV1)),
-        Codec::PyroWave => None,
-    }
-}
-
-/// Native DXVA decoder for a codec, or `None`. No caps bit: DXVA
-/// advertises a profile GUID, which [`crate::video_d3d11_native::NativeD3d11Decoder::new`] checks.
-#[cfg(windows)]
-fn native_d3d11_codec(codec: Codec) -> Option<pf_dxvadec::Codec> {
-    match codec {
-        Codec::H264 => Some(pf_dxvadec::Codec::H264),
-        Codec::H265 => Some(pf_dxvadec::Codec::H265),
-        Codec::Av1 => Some(pf_dxvadec::Codec::Av1),
-        Codec::PyroWave => None,
-    }
-}
-
-/// Native VAAPI decoder for a codec, or `None`. No caps bit: VAAPI
-/// advertises a profile/entrypoint pair, which [`crate::video_vaapi_native::NativeVaapiDecoder::new`] queries.
-#[cfg(target_os = "linux")]
-fn native_vaapi_codec(codec: Codec) -> Option<pf_vaapi::Codec> {
-    match codec {
-        Codec::H264 => Some(pf_vaapi::Codec::H264),
-        Codec::H265 => Some(pf_vaapi::Codec::H265),
-        Codec::Av1 => Some(pf_vaapi::Codec::Av1),
-        Codec::PyroWave => None,
-    }
+pub(crate) fn native_codec(codec: Codec) -> Option<(BitstreamCodec, u32)> {
+    let parsed = bitstream_codec(codec)?;
+    let op = match parsed {
+        BitstreamCodec::H264 => VIDEO_CODEC_OP_DECODE_H264,
+        BitstreamCodec::H265 => VIDEO_CODEC_OP_DECODE_H265,
+        BitstreamCodec::Av1 => VIDEO_CODEC_OP_DECODE_AV1,
+    };
+    Some((parsed, op))
 }
 
 /// The ladder's first rung that opens for `codec` and `stream` under `choice`, else the CPU
@@ -724,7 +716,7 @@ fn build_rung(
             let v = vk.filter(|v| v.d3d11_import || v.d3d11_present).context(
                 "the presenter neither imports D3D11 textures nor presents through D3D11",
             )?;
-            let dxva = native_d3d11_codec(codec).context("no DXVA decoder for this codec")?;
+            let dxva = bitstream_codec(codec).context("no DXVA decoder for this codec")?;
             let d = crate::video_d3d11_native::NativeD3d11Decoder::new(
                 dxva,
                 stream,
@@ -737,7 +729,7 @@ fn build_rung(
         }
         #[cfg(target_os = "linux")]
         NativeRung::Vaapi => {
-            let vaapi = native_vaapi_codec(codec).context("no VAAPI decoder for this codec")?;
+            let vaapi = bitstream_codec(codec).context("no VAAPI decoder for this codec")?;
             let vendor = vk.map(|v| v.vendor_id);
             Box::new(NativeVaapiDecoder::new_for_presenter(
                 vaapi, stream, vendor,

@@ -26,6 +26,7 @@ use ash::vk;
 use pf_bitstream::testing::parity;
 use pf_bitstream::testing::parity::Fixture;
 use pf_bitstream::testing::parity::Layout;
+use pf_bitstream::BitstreamCodec;
 use pf_vkdecode::DecodeStatus;
 use pf_vkdecode::DecodedVkFrame;
 use pf_vkdecode::DeviceHandles;
@@ -556,13 +557,13 @@ fn fixture_parity_run(f: &Fixture) {
 /// three-byte and four-byte legs share it: prefix width carries no information.
 fn codec_parity_run(f: &Fixture, aus: &[&[u8]], label: &str) {
     match f.codec {
-        parity::Codec::H264 => parity_run(f, aus, label, common::H264, |handles| {
+        BitstreamCodec::H264 => parity_run(f, aus, label, common::H264, |handles| {
             // SAFETY: `parity_run` brought `handles` up with the H.264 decode extensions
             // and timeline/sync2, and drops the decoder before it destroys them.
             unsafe { VkH264Decoder::new(handles, Box::new(NoopQueueLock)) }
                 .expect("wrap the device")
         }),
-        parity::Codec::H265 => parity_run(f, aus, label, common::H265, |handles| {
+        BitstreamCodec::H265 => parity_run(f, aus, label, common::H265, |handles| {
             // SAFETY: `parity_run` brought `handles` up with the H.265 decode extensions
             // and timeline/sync2, and drops the decoder before it destroys them.
             let decoder = unsafe { VkH265Decoder::new(handles, Box::new(NoopQueueLock)) }
@@ -573,7 +574,7 @@ fn codec_parity_run(f: &Fixture, aus: &[&[u8]], label: &str) {
                 .unwrap_or_else(|e| panic!("{label}: the box must host this H.265 shape — {e:?}"));
             decoder
         }),
-        parity::Codec::Av1 => parity_run(f, aus, label, common::AV1, |handles| {
+        BitstreamCodec::Av1 => parity_run(f, aus, label, common::AV1, |handles| {
             // SAFETY: `parity_run` brought `handles` up with the AV1 decode extensions
             // and timeline/sync2, and drops the decoder before it destroys them.
             let decoder = unsafe { VkAv1Decoder::new(handles, Box::new(NoopQueueLock)) }

@@ -580,7 +580,7 @@ fn hevc_hardware_decodable(vk: Option<&VulkanDecodeDevice>) -> bool {
 pub(crate) mod tests {
     use super::*;
     use crate::video::{migrate_decoder_pref, QueueLock, VIDEO_CODEC_OP_DECODE_H264};
-    use crate::video_vk_native::NativeCodec;
+    use pf_bitstream::BitstreamCodec;
     use punktfunk_core::quic::{CODEC_AV1, CODEC_H264, CODEC_HEVC, CODEC_PYROWAVE};
 
     /// Only an HDR session on the Vulkan rung with a driver below the floor warns.
@@ -1263,16 +1263,16 @@ pub(crate) mod tests {
         // Construction sites `expect()` this map: a codec admitted with no decoder would panic.
         assert_eq!(
             native_codec(Codec::H264).map(|(c, _)| c),
-            Some(NativeCodec::H264)
+            Some(BitstreamCodec::H264)
         );
         assert_eq!(
             native_codec(Codec::H265).map(|(c, _)| c),
-            Some(NativeCodec::H265)
+            Some(BitstreamCodec::H265)
         );
         // AV1 has a decoder here. Whether `auto` may pick it is the gate, not this map.
         assert_eq!(
             native_codec(Codec::Av1),
-            Some((NativeCodec::Av1, VIDEO_CODEC_OP_DECODE_AV1))
+            Some((BitstreamCodec::Av1, VIDEO_CODEC_OP_DECODE_AV1))
         );
         assert!(native_codec(Codec::PyroWave).is_none());
     }
