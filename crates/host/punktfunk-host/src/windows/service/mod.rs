@@ -85,10 +85,14 @@ pub fn main(args: &[String]) -> Result<()> {
                 "punktfunk-host service — Windows service control\n\n\
                  USAGE:\n\
                  \x20   punktfunk-host service install [--gamestream=on|off] [--web-bind=ADDR]\n\
+                 \x20                                  [--mgmt-bind=IP:PORT] [--allow-public-network[=on|off]]\n\
                  \x20                                      register the auto-start service + firewall rules\n\
                  \x20                                      (--gamestream sets the console's GameStream setting;\n\
                  \x20                                       --web-bind sets PUNKTFUNK_UI_BIND, the console's\n\
-                 \x20                                       address: 127.0.0.1, 0.0.0.0, or one of yours)\n\
+                 \x20                                       address: 127.0.0.1, 0.0.0.0, or one of yours;\n\
+                 \x20                                       --mgmt-bind sets PUNKTFUNK_MGMT_BIND, the management\n\
+                 \x20                                       API's address; --allow-public-network also opens\n\
+                 \x20                                       the firewall rules on Public networks)\n\
                  \x20   punktfunk-host service uninstall   stop + remove the service + firewall rules\n\
                  \x20   punktfunk-host service start       start the service now\n\
                  \x20   punktfunk-host service stop        stop the service\n\
