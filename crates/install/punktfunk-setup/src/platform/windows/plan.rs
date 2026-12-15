@@ -567,8 +567,9 @@ fn coexist_steps(facts: &WinFacts, choices: &WinChoices) -> Vec<WinAction> {
         }
         return vec![note(Level::Ok, t::setup_conflict_none())];
     }
+    // The service name minus its `Service` suffix, as the wizard's Configure page names it.
     let active = match facts.competing_hosts.first() {
-        Some(who) => t::setup_conflict_active_named(who),
+        Some(who) => t::setup_conflict_active_named(who.strip_suffix("Service").unwrap_or(who)),
         None => t::setup_conflict_active().to_string(),
     };
     vec![
