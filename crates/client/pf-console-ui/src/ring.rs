@@ -15,6 +15,7 @@ use crate::input::Key;
 use crate::model::ConsoleCmd;
 use crate::pointer::{Pointer, PointerKind};
 use crate::theme::{fill, glow_ring, rim_light, ring_scrim, soft_shadow, stroke, Fonts, W};
+use crate::widgets::sheet::{self, Sheet};
 use crate::widgets::{ListMsg, Look, MenuList, Pill, RowSpec, Size};
 use pf_client_core::host_actions::ActionInfo;
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
@@ -26,7 +27,7 @@ use pf_l10n::client as c;
 use pf_l10n::console as con;
 use punktfunk_core::config::GamepadPref;
 use punktfunk_core::input::PadMouseMode;
-use skia_safe::{Canvas, Color4f, Point, RRect, Rect};
+use skia_safe::{Canvas, Color4f, Point, Rect};
 use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
@@ -40,6 +41,9 @@ pub(crate) const LABEL_H: f32 = 14.0 * 1.3 + 2.0 * 8.0;
 const CENTRE_D: f32 = pf_client_core::ring::CENTRE_DIAMETER;
 const IDLE_CLOSE: Duration = Duration::from_secs(8);
 const HINT_LIFE: Duration = Duration::from_secs(2);
+/// The sheet's width, and the height it gives each row, design units.
+const SHEET_W: f64 = 520.0;
+const SHEET_ROW: f64 = 50.0;
 /// Slot k lags the previous one by this fraction of the twist so the ring unwinds visibly.
 const SLOT_LAG: f32 = 0.06;
 const RES_PRESETS: [(&str, u32, u32); 3] = [
@@ -1416,6 +1420,8 @@ impl Ring {
         }
     }
 
+    /// The sheet over the video at the window's foot, rising into place as it opens; its rows
+    /// fan in on the list's own entrance.
     #[allow(clippy::too_many_arguments)]
     fn render_sheet(
         &mut self,
@@ -1430,39 +1436,21 @@ impl Ring {
         let rows = self.sheet_rows();
         let specs: Vec<RowSpec> = rows.iter().map(|r| self.sheet_row_spec(r)).collect();
         let k = f64::from(scale);
-        let w = (520.0 * scale).min(width as f32 * 0.92);
-        let h = ((rows.len() as f32 * 50.0 + 24.0) * scale).min(height as f32 * 0.6);
-        let rise = self.sheet_rise as f32;
-        let x = (width as f32 - w) / 2.0;
-        // 28 px rise into seat; rows fan in on the list's own entrance.
-        let y = height as f32 - h - 16.0 * scale + (1.0 - rise) * 28.0 * scale;
-        let rect = Rect::from_xywh(x, y, w, h);
-        let corner = 22.0 * scale;
-        canvas.draw_rrect(
-            RRect::new_rect_xy(rect.with_offset((0.0, 4.0 * scale)), corner, corner),
-            &soft_shadow(0.4 * rise, 12.0 * scale),
-        );
-        canvas.draw_rrect(
-            RRect::new_rect_xy(rect, corner, corner),
-            &fill(Color4f::new(0.0, 0.0, 0.0, 0.78 * rise)),
-        );
-        // The card edge, drawn white: the sheet sits over video, not the theme's field.
-        canvas.draw_rrect(
-            RRect::new_rect_xy(rect, corner, corner),
-            &stroke(Color4f::new(1.0, 1.0, 1.0, 0.22 * rise), scale.max(1.0)),
-        );
-        let inner = Rect::from_ltrb(
-            rect.left + 8.0 * scale,
-            rect.top + 12.0 * scale,
-            rect.right - 8.0 * scale,
-            rect.bottom - 12.0 * scale,
-        );
-        canvas.save();
-        canvas.clip_rect(inner, None, None);
-        self.list
-            .render(canvas, ui, inner, &specs, fonts, k, dt, true);
-        canvas.restore();
-        self.sheet_rect = rect;
+        let s = Sheet {
+            title: None,
+            hints: &[],
+            width: SHEET_W,
+            height: rows.len() as f64 * SHEET_ROW,
+            look: sheet::Look::Video {
+                rise: self.sheet_rise as f32,
+            },
+        };
+        let area = Rect::from_wh(width as f32, height as f32);
+        let list = &mut self.list;
+        let (card, _) = sheet::draw(canvas, ui, fonts, area, &s, k, |_, content| {
+            list.render(canvas, ui, content, &specs, fonts, k, dt, true);
+        });
+        self.sheet_rect = card;
     }
 }
 
