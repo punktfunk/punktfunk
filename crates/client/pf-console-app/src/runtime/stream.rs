@@ -634,7 +634,7 @@ fn stream(
     // Core samples for the whole session: the log takes a window every ten seconds.
     connected.set_hud_enabled(true);
     let decoder = app.media.video.lane_name(client.codec.bit());
-    let mut scale = overlay_scale(height);
+    let mut scale = theme::scale_for(f64::from(height)) as f32;
     let period = Duration::from_nanos(app.display.refresh().period_ns());
     app.display.set_stream(true, Fit::Contain);
 
@@ -660,7 +660,7 @@ fn stream(
         if app.display.size() != fitted {
             fitted = app.display.size();
             (width, height) = app.display.ui_size();
-            scale = overlay_scale(height);
+            scale = theme::scale_for(f64::from(height)) as f32;
             let _ = input.to.send(ToInput::Output(fitted));
             follow_output(app, connected, settings, target);
         }
@@ -849,11 +849,6 @@ fn launch_line(
     *told = now;
     told.as_ref()
         .and_then(pf_client_core::host_text::launch_notice)
-}
-
-/// The overlay's size for a UI canvas `height` pixels tall.
-fn overlay_scale(height: u32) -> f32 {
-    (height as f32 / 800.0).clamp(0.75, 3.0)
 }
 
 /// Docked or undocked: a session on "Native" asks the host for the display's new mode, with the
