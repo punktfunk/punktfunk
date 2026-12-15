@@ -1,11 +1,11 @@
 use super::*;
-use crate::coverflow::POSTER_W;
-use crate::screens::Screen;
-use crate::theme::fill;
-use art::{
+use crate::art::{
     art_cache_size, art_to_evict, decode_poster, decode_poster_off_thread, ART_CACHE_H,
     ART_CACHE_W, DECODE_QUEUE,
 };
+use crate::coverflow::POSTER_W;
+use crate::screens::Screen;
+use crate::theme::fill;
 use skia_safe::{Color4f, Point};
 
 #[test]
@@ -1722,7 +1722,7 @@ fn the_shelf_badges_a_title_that_is_not_installed() {
 /// scroll's covers wait behind a bounded queue and not behind every cover it passed.
 #[test]
 fn the_decoder_queue_is_bounded() {
-    let mut decoder = art::ArtDecoder::default();
+    let mut decoder = crate::art::ArtDecoder::default();
     let bytes: std::sync::Arc<[u8]> = poster_png(0).into();
     assert_eq!(decoder.room(), DECODE_QUEUE);
     for i in 0..DECODE_QUEUE {

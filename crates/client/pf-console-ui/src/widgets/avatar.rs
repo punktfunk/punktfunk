@@ -4,7 +4,7 @@
 //! A profile's picture arrives as bytes and is decoded off the drawing thread, then kept by
 //! URL. Until it is there, or when it will not decode, the face is the profile's initials.
 
-use crate::screens::library::art::ArtDecoder;
+use crate::art::ArtDecoder;
 use crate::theme::{fill, stroke, Fonts, Frame, W};
 use pf_client_core::host_status::Tile;
 use pf_client_core::profiles::{initials, ProfilePick};

@@ -37,11 +37,10 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-pub(crate) mod art;
 pub(crate) mod bar;
 pub(crate) mod card;
 mod games;
-use art::{ArtBudget, Covers};
+use crate::art::{ArtBudget, Covers};
 pub(crate) use games::CustomizeScreen;
 use games::{Band, Line, Zone};
 
@@ -160,7 +159,7 @@ pub(crate) struct LibraryScreen {
     /// A collection's or a search's shelf: the pills and the field, no rows.
     drilled: bool,
     /// The Collections row's tiles, collated with the view.
-    collections: Vec<super::collections::Collection>,
+    collections: Vec<crate::collections::Collection>,
     // Integer cursor is the authority; the eased position chases it.
     cursor: i32,
     /// Last drawn card rects (axis-aligned; tilt is inside finger slop). Empty if culled.
@@ -513,7 +512,7 @@ impl LibraryScreen {
         // Only an unfiltered shelf has the row, so `sorted` holds every title.
         let row = self.sectioned() && self.shows(crate::library::Section::Collections);
         self.collections = match row {
-            true => super::collections::collections(&self.games, &sorted),
+            true => crate::collections::collections(&self.games, &sorted),
             false => Vec::new(),
         };
     }

@@ -2,8 +2,8 @@
 //! has no poster, and a collection's tile, a deck of covers fanned over its name.
 
 use crate::collate::GroupKey;
+use crate::collections::Collection;
 use crate::library::{initials, store_label, LibraryGame};
-use crate::screens::collections::Collection;
 use crate::theme::{art_sampling, corner, fill, stroke, Fonts, Frame, PanelStroke, W};
 use skia_safe::{Canvas, Color4f, Image, Matrix, Point, RRect, Rect, TileMode};
 use std::collections::HashMap;

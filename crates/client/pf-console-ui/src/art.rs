@@ -13,14 +13,14 @@ use std::sync::Arc;
 /// At [`ART_CACHE_W`] each raster with its mips is ~0.7 MB of RAM, and its texture as much
 /// again; ~1.3 MB each at a 1080p TV's k = 1.35.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct ArtBudget {
-    pub(super) held: usize,
-    pub(super) ahead: usize,
+pub(crate) struct ArtBudget {
+    pub(crate) held: usize,
+    pub(crate) ahead: usize,
 }
 
 impl ArtBudget {
     /// At 8 columns, about 20 grid rows held and 6 decoded ahead.
-    pub(super) const DESKTOP: Self = Self {
+    pub(crate) const DESKTOP: Self = Self {
         held: 160,
         ahead: 48,
     };
@@ -30,7 +30,7 @@ impl ArtBudget {
         ahead: 24,
     };
 
-    pub(super) fn of(device: &crate::screens::Device) -> Self {
+    pub(crate) fn of(device: &crate::screens::Device) -> Self {
         if device.tv {
             Self::TV
         } else {
@@ -39,12 +39,12 @@ impl ArtBudget {
     }
 }
 /// Twice the grid cell: mip levels both arrangements sample. Smaller magnifies the shelf.
-pub(super) const ART_CACHE_W: f64 = GRID_W * 2.0;
-pub(super) const ART_CACHE_H: f64 = GRID_H * 2.0;
+pub(crate) const ART_CACHE_W: f64 = GRID_W * 2.0;
+pub(crate) const ART_CACHE_H: f64 = GRID_H * 2.0;
 /// Fit `src` into [`ART_CACHE_W`]×[`ART_CACHE_H`] at `k`. Source aspect; never enlarge.
 ///
 /// A 460×215 header squeezed to 2:3 stretches what the draw already centre-crops.
-pub(super) fn art_cache_size(src: (i32, i32), k: f64) -> (i32, i32) {
+pub(crate) fn art_cache_size(src: (i32, i32), k: f64) -> (i32, i32) {
     let (iw, ih) = (f64::from(src.0), f64::from(src.1));
     if iw <= 0.0 || ih <= 0.0 {
         return src;
@@ -87,7 +87,7 @@ struct SharedArt {
 }
 
 /// The cover another screen already holds for `id` on the host `fp`, at scale `k`.
-pub(super) fn shared_cover(fp: &str, id: &str, k: f64) -> Option<Image> {
+pub(crate) fn shared_cover(fp: &str, id: &str, k: f64) -> Option<Image> {
     SHARED_ART.with(|a| {
         let a = a.borrow();
         (a.k == k)
@@ -97,7 +97,7 @@ pub(super) fn shared_cover(fp: &str, id: &str, k: f64) -> Option<Image> {
 }
 
 /// Offer a cover to every screen, keeping at most `held`. A new scale starts the cache over.
-pub(super) fn share_cover(fp: &str, id: &str, k: f64, img: &Image, held: usize) {
+pub(crate) fn share_cover(fp: &str, id: &str, k: f64, img: &Image, held: usize) {
     SHARED_ART.with(|a| {
         let mut a = a.borrow_mut();
         if a.k != k {
@@ -125,7 +125,7 @@ type ArtDone = (String, Option<crate::library::DecodedPoster>);
 /// Covers one decoder holds at once. It decodes in arrival order and cannot drop a job, so a
 /// longer queue strands covers a scroll has left, and the ones now on screen wait behind them.
 /// Twice the covers a frame asks for, so a decoder that keeps up never reaches it.
-pub(super) const DECODE_QUEUE: usize = 16;
+pub(crate) const DECODE_QUEUE: usize = 16;
 
 /// A screen's covers decoded off the thread that draws: one worker, started on first use and
 /// stopped with the screen. A TV can spend ~90 ms on one cover, a dropped frame each on the
@@ -173,12 +173,12 @@ impl ArtDecoder {
         }
     }
 
-    pub(super) fn pending(&self, id: &str) -> bool {
+    pub(crate) fn pending(&self, id: &str) -> bool {
         self.pending.contains(id)
     }
 
     /// How many more covers [`DECODE_QUEUE`] takes now.
-    pub(super) fn room(&self) -> usize {
+    pub(crate) fn room(&self) -> usize {
         DECODE_QUEUE.saturating_sub(self.pending.len())
     }
 
@@ -203,7 +203,7 @@ impl ArtDecoder {
 ///
 /// `Image::from_encoded` defers decode until use; a GPU purge then re-decodes JPEG on
 /// the render thread.
-pub(super) fn decode_poster(bytes: &[u8], k: f64) -> Option<Image> {
+pub(crate) fn decode_poster(bytes: &[u8], k: f64) -> Option<Image> {
     let started = std::time::Instant::now();
     let data = Data::new_copy(bytes);
     // Decoding at the size we keep, rather than in full and then resampling, is most of the
@@ -264,20 +264,20 @@ const ADOPT_PER_FRAME: usize = 4;
 /// One screen's covers: the images it draws, what its decoder is working on, and when it
 /// last drew each title, so eviction drops the cover longest off screen. The screen hands
 /// in its titles and their display order; the bytes stay in [`LibraryShared`].
-pub(super) struct Covers {
+pub(crate) struct Covers {
     /// Decoded rasters at draw size, mips baked ([`decode_poster`]). Not deferred encoded.
-    pub(super) art: HashMap<String, Image>,
+    pub(crate) art: HashMap<String, Image>,
     /// Posters Skia could not decode; asked once, not every frame.
     art_failed: HashSet<String>,
     /// Covers this screen has only the bytes of, decoding off the render thread.
-    pub(super) decoder: ArtDecoder,
+    pub(crate) decoder: ArtDecoder,
     /// Covers decoded and waiting to join `art`, [`ADOPT_PER_FRAME`] at a time.
     arriving: VecDeque<(String, Image)>,
     /// Decode scale: the screen's `draw` sets it from `k` each frame. A cover keeps the scale
     /// it was decoded at.
-    pub(super) art_k: f64,
+    pub(crate) art_k: f64,
     /// This device's, from the last render.
-    pub(super) art_budget: ArtBudget,
+    pub(crate) art_budget: ArtBudget,
     /// Last-draw frame per id: eviction drops the longest unseen first, and a cover never
     /// drawn (stamp 0) before any other.
     art_seen: HashMap<String, u64>,
@@ -285,11 +285,11 @@ pub(super) struct Covers {
     /// `frame % 3`, so [`Self::art_wanted`] reads the titles on screen without a lookup per
     /// title. Holds only stamps from `stamps_from` on: a list in a new order restarts it.
     stamps: [(u64, Vec<usize>); 3],
-    pub(super) stamps_from: u64,
+    pub(crate) stamps_from: u64,
     /// Each title's first place in the view; `u32::MAX` for a title the view leaves out.
     view_at: Vec<u32>,
     /// The screen's frame count, the clock the stamps read.
-    pub(super) frame: u64,
+    pub(crate) frame: u64,
 }
 
 impl Default for Covers {
@@ -313,14 +313,14 @@ impl Default for Covers {
 
 impl Covers {
     /// A list from another host: drop every cover, its stamp and its failed decode.
-    pub(super) fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         self.art.clear();
         self.art_seen.clear();
         self.art_failed.clear();
     }
 
     /// The view was cut again: `view` is its order over `titles` titles.
-    pub(super) fn place(&mut self, view: &[usize], titles: usize) {
+    pub(crate) fn place(&mut self, view: &[usize], titles: usize) {
         self.view_at.clear();
         self.view_at.resize(titles, u32::MAX);
         for (at, &g) in view.iter().enumerate().rev() {
@@ -330,7 +330,7 @@ impl Covers {
 
     /// Take what the host or the decoder finished, and hand the decoder what `games`, in the
     /// order `view`, still lack on the host `fp`.
-    pub(super) fn sync(
+    pub(crate) fn sync(
         &mut self,
         shared: &LibraryShared,
         fp: &str,
@@ -388,13 +388,13 @@ impl Covers {
 
     /// A decoded poster, for the launch hold drawn over this screen. The focused tile
     /// keeps drawing underneath, so its poster is never the one evicted.
-    pub(super) fn poster(&self, id: &str) -> Option<&Image> {
+    pub(crate) fn poster(&self, id: &str) -> Option<&Image> {
         self.art.get(id)
     }
 
     /// The launch hold draws `id`'s cover, one of `games`: decoded and kept like a tile in
     /// view, wherever its tile sits.
-    pub(super) fn keep_cover(&mut self, id: &str, games: &[LibraryGame]) {
+    pub(crate) fn keep_cover(&mut self, id: &str, games: &[LibraryGame]) {
         match self.art_seen.get_mut(id) {
             Some(frame) => *frame = self.frame,
             None => drop(self.art_seen.insert(id.to_string(), self.frame)),
@@ -405,7 +405,7 @@ impl Covers {
     }
 
     /// Titles `seen`, indices into `games`, were drawn this frame: their covers stay warm.
-    pub(super) fn saw(&mut self, games: &[LibraryGame], seen: Vec<usize>) {
+    pub(crate) fn saw(&mut self, games: &[LibraryGame], seen: Vec<usize>) {
         for g in seen {
             let id = &games[g].id;
             match self.art_seen.get_mut(id) {
@@ -426,7 +426,7 @@ impl Covers {
     }
 
     /// The titles changed order: the stamps name other titles now.
-    pub(super) fn restamp(&mut self) {
+    pub(crate) fn restamp(&mut self) {
         self.stamps = Default::default();
         self.stamps_from = self.frame.wrapping_add(1);
     }
@@ -436,7 +436,7 @@ impl Covers {
     /// decodes ahead. A window of places, well under [`ArtBudget::held`]: counting only the
     /// covers still missing walks the whole library as they land, and eviction then chases
     /// the decoder.
-    pub(super) fn art_wanted(&self, games: &[LibraryGame], view: &[usize]) -> Vec<String> {
+    pub(crate) fn art_wanted(&self, games: &[LibraryGame], view: &[usize]) -> Vec<String> {
         let recent = self.frame.saturating_sub(2);
         let seen = |id: &String| self.art_seen.get(id).is_some_and(|&f| f >= recent);
         let lacking = |id: &String| {
@@ -480,7 +480,7 @@ impl Covers {
     }
 
     /// After draw: coldest = longest off screen, not longest since decode.
-    pub(super) fn evict_art(&mut self) {
+    pub(crate) fn evict_art(&mut self) {
         if self.art.len() <= self.art_budget.held {
             return;
         }
@@ -493,7 +493,7 @@ impl Covers {
 }
 
 /// Coldest stamps first, past `held`. Split out so the policy tests without Skia.
-pub(super) fn art_to_evict(
+pub(crate) fn art_to_evict(
     live: &[String],
     seen: &HashMap<String, u64>,
     held: usize,

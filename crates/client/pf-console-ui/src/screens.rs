@@ -7,7 +7,6 @@
 pub(crate) mod add_host;
 pub(crate) mod bind_preset;
 pub(crate) mod card_menu;
-pub(crate) mod collections;
 pub(crate) mod grants;
 pub(crate) mod home;
 pub(crate) mod input_test;
