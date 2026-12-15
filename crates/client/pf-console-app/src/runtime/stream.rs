@@ -788,7 +788,7 @@ fn stream(
                     hud::draw_notice(canvas, fonts, text, (width, height), scale);
                 }
                 ring.render(canvas, &ui, width, height, scale, fonts, dt);
-                dial.seat = dial.keyboard.seat(dial.typing, dt);
+                dial.seat = dial.keyboard.seat(dial.typing, ui.reduce_motion, dt);
                 if dial.seat > 0.0 {
                     let (w, bottom) = (f64::from(width), f64::from(height));
                     dial.keyboard.render(

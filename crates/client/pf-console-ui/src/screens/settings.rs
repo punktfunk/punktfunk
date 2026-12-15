@@ -703,7 +703,7 @@ impl ScreenView for SettingsScreen {
         ctx: &mut Ctx,
     ) {
         let ui = ctx.ui;
-        self.keyboard.seat(self.typing.is_some(), ctx.device, dt);
+        self.keyboard.seat(self.typing.is_some(), ctx, dt);
         self.sync_presets(ctx);
         let ids = self.row_ids(ctx);
         self.clamp_cursor(ids.len());

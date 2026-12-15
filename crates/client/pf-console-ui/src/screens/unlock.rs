@@ -289,7 +289,7 @@ impl ScreenView for UnlockScreen {
             false => pf_l10n::client::unlock_intro(&self.host),
         };
         let below = blurb(canvas, ui, fonts, &intro, rect, k);
-        self.keyboard.seat(self.editing, ctx.device, dt);
+        self.keyboard.seat(self.editing, ctx, dt);
         let tray_h = self.keyboard.reserve(k);
         // The error band; 34 matches the pair screen's.
         let status_h = 34.0 * k;

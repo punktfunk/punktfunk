@@ -379,7 +379,7 @@ impl ScreenView for KeyComboEditorScreen {
 
         // Shrink the list by whichever tray is seated so the edited row stays in view, down to
         // two rows: on a short screen the tray covers the rest.
-        self.keyboard.seat(self.editing_name, ctx.device, dt);
+        self.keyboard.seat(self.editing_name, ctx, dt);
         let seat_keys = self.keys.seat(self.picking_key, ui.reduce_motion, dt);
         let tray_h = self.keyboard.reserve(k) + (self.keys.height() + 12.0) * k * seat_keys;
         let list_top = top + 2.0 * r + 22.0 * kf;

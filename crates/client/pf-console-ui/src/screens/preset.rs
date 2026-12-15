@@ -539,7 +539,7 @@ impl ScreenView for PresetName {
         let ui = ctx.ui;
         let text = (self.error.as_deref()).unwrap_or(console::console_preset_name_hint());
         let below = blurb(canvas, ui, fonts, text, rect, k);
-        self.keyboard.seat(self.editing, ctx.device, dt);
+        self.keyboard.seat(self.editing, ctx, dt);
         let tray_h = self.keyboard.reserve(k);
         let list_rect = Rect::from_ltrb(
             rect.left,

@@ -339,8 +339,9 @@ impl TextEntry {
     }
 
     /// Steps the tray toward up while a field is `open`, down otherwise. Once a frame.
-    pub(crate) fn seat(&mut self, open: bool, device: &Device, dt: f64) {
-        self.seat = self.keyboard.seat(open && !self.system(device), dt);
+    pub(crate) fn seat(&mut self, open: bool, ctx: &Ctx, dt: f64) {
+        let shown = open && !self.system(ctx.device);
+        self.seat = self.keyboard.seat(shown, ctx.ui.reduce_motion, dt);
     }
 
     /// How far the tray is up, as [`Self::seat`] last left it.

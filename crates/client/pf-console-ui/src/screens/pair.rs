@@ -363,7 +363,7 @@ impl ScreenView for PairScreen {
         };
         let below = blurb(canvas, ui, fonts, intro, rect, k);
 
-        self.keyboard.seat(self.editing.is_some(), ctx.device, dt);
+        self.keyboard.seat(self.editing.is_some(), ctx, dt);
         let tray_h = self.keyboard.reserve(k);
         // Status band (spinner / error); 34 matches the settings detail band.
         let status_h = 34.0 * k;

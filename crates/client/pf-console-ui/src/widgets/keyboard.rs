@@ -199,8 +199,6 @@ pub struct Keyboard {
     /// Asked to show, and the frame's `dt`, both from [`Self::seat`].
     shown: bool,
     dt: f64,
-    /// Reduce Motion, as the last drawn frame had it: the tray stands where it is going.
-    reduce: bool,
     /// The keys as focus targets. Boxed: a keyboard sits inside screens that are variants
     /// of one enum.
     tree: Box<Tree>,
@@ -226,7 +224,6 @@ impl Keyboard {
             tray: Spring::rest(0.0),
             shown: false,
             dt: 0.0,
-            reduce: false,
             tree: Box::new(Tree::new()),
             tray_rect: Rect::new_empty(),
             keys: Vec::new(),
@@ -349,12 +346,11 @@ impl Keyboard {
         }
     }
 
-    /// Step the tray toward shown/hidden: [`rise`], under the Reduce Motion the last frame
-    /// was drawn with.
-    pub fn seat(&mut self, shown: bool, dt: f64) -> f64 {
+    /// Steps the tray toward shown or hidden: [`rise`].
+    pub fn seat(&mut self, shown: bool, reduce: bool, dt: f64) -> f64 {
         self.shown = shown;
         self.dt = dt;
-        rise(&mut self.tray, shown, self.reduce, dt)
+        rise(&mut self.tray, shown, reduce, dt)
     }
 
     /// A pad or remote event for the open field over `text`. Typing lands through `admits`.
@@ -446,18 +442,8 @@ impl Keyboard {
         seat: f64,
         k: f64,
     ) {
-        // Under Reduce Motion the tray is drawn where it is going, the first frame included.
-        self.reduce = ui.reduce_motion;
-        let seat = match self.reduce {
-            true => rise(&mut self.tray, self.shown, true, 0.0),
-            false => seat,
-        };
         let rows = key_rows(self.layer);
         self.keys.clear();
-        if seat == 0.0 {
-            self.tray_rect = Rect::new_empty();
-            return;
-        }
         let tray_w = (self.tray_width() * k).min(w - 2.0 * TRAY_SIDE * k);
         let tray_h = self.tray_height() * k;
         let x0 = (w - tray_w) / 2.0;
@@ -1015,7 +1001,7 @@ mod tests {
         let fonts = crate::theme::build_fonts().unwrap();
         let mut frames = |k: &mut Keyboard, shown: bool| {
             for _ in 0..90 {
-                let seat = k.seat(shown, 1.0 / 60.0);
+                let seat = k.seat(shown, false, 1.0 / 60.0);
                 k.render(surface.canvas(), ui, &fonts, 800.0, 600.0, seat, 1.0);
             }
         };
@@ -1042,15 +1028,11 @@ mod tests {
         let mut k = kb();
         let mut surface = skia_safe::surfaces::raster_n32_premul((800, 600)).unwrap();
         let fonts = crate::theme::build_fonts().unwrap();
-        let seat = k.seat(true, 1.0 / 60.0);
+        let seat = k.seat(true, true, 1.0 / 60.0);
         k.render(surface.canvas(), ui, &fonts, 800.0, 600.0, seat, 1.0);
         assert_eq!(k.tray_rect.bottom, 600.0, "seated on its first frame");
-        assert_eq!(k.seat(true, 1.0 / 60.0), 1.0);
-        assert_eq!(
-            k.seat(false, 1.0 / 60.0),
-            0.0,
-            "gone on the frame it closes"
-        );
+        let gone = k.seat(false, true, 1.0 / 60.0);
+        assert_eq!(gone, 0.0, "gone on the frame it closes");
 
         let mut t = KeyTray::keys();
         assert_eq!(t.seat(true, true, 1.0 / 60.0), 1.0);
