@@ -373,6 +373,9 @@ impl Foot<'_> {
 const HEADER_H: f64 = 44.0;
 const HEADER_RISE: f64 = 18.0;
 pub const ROW_MAX_W: f64 = 620.0;
+/// The least height a list keeps when a tray takes the screen's foot, dp: two rows and the
+/// gap between them.
+pub const LIST_FLOOR: f64 = 2.0 * ROW_H + space::ROW_GAP;
 /// Air between a form's blurb and its first row: the plate's outset and then some.
 const BLURB_GAP: f64 = 20.0;
 

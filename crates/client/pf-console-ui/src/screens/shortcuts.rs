@@ -22,7 +22,7 @@ use crate::screens::{Ctx, Outbox, Screen, ScreenView};
 use crate::theme::Fonts;
 use crate::widgets::picker::{Picked, Picker};
 use crate::widgets::sheet::{self, Look, Sheet};
-use crate::widgets::{blurb, KeyTray, ListMsg, MenuList, RowSpec, TrayMsg};
+use crate::widgets::{blurb, KeyTray, ListMsg, MenuList, RowSpec, TrayMsg, LIST_FLOOR};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 use pf_client_core::overlay_actions::{
     catalogue, key_legend, CatalogueEntry, CatalogueGroup, GroupId, OverlayConfig, SlotId,
@@ -1079,7 +1079,9 @@ impl ScreenView for ShortcutRowScreen {
             })
             .collect();
         self.list.cursor = self.list.cursor.min(rows.len().saturating_sub(1));
-        let list_rect = Rect::from_ltrb(rect.left, top, rect.right, rect.bottom - tray_h as f32);
+        // The trays take the foot down to two rows of the list; on a short screen they cover it.
+        let bottom = (rect.bottom - tray_h as f32).max(top + (LIST_FLOOR * k) as f32);
+        let list_rect = Rect::from_ltrb(rect.left, top, rect.right, bottom);
         let active = self.picker.is_none() && self.tray.is_none() && self.recorder.is_none();
         self.list
             .render(canvas, ui, list_rect, &rows, fonts, k, dt, active);

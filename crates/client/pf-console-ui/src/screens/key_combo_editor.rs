@@ -14,8 +14,8 @@ use crate::glyphs::{draw_keycap_disc, Hint, HintKey};
 use crate::pointer::Pointer;
 use crate::screens::{Admits, Ctx, Outbox, ScreenView, TextEntry};
 use crate::theme::{Fonts, Tone, Type, W};
-use crate::widgets::ROW_MAX_W;
 use crate::widgets::{permits, Charset, Entry, KeyTray, ListMsg, MenuList, RowSpec, TrayMsg};
+use crate::widgets::{LIST_FLOOR, ROW_MAX_W};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 use pf_client_core::overlay_actions::{
     chord_chip, key_legend, OverlayConfig, Shortcut, ShortcutDraft, CHORD_MODIFIERS,
@@ -377,16 +377,15 @@ impl ScreenView for KeyComboEditorScreen {
         let fine = fonts.at(Type::FINE, k);
         fine.draw(canvas, note, legend_x, base, ui.ink(Tone::THIRD));
 
-        // Shrink the list by whichever tray is seated so the edited row stays in view.
+        // Shrink the list by whichever tray is seated so the edited row stays in view, down to
+        // two rows: on a short screen the tray covers the rest.
         self.keyboard.seat(self.editing_name, ctx.device, dt);
         let seat_keys = self.keys.seat(self.picking_key, ui.reduce_motion, dt);
         let tray_h = self.keyboard.reserve(k) + (self.keys.height() + 12.0) * k * seat_keys;
-        let list_rect = Rect::from_ltrb(
-            rect.left,
-            top + 2.0 * r + 22.0 * kf,
-            rect.right,
-            rect.bottom - tray_h as f32,
-        );
+        let list_top = top + 2.0 * r + 22.0 * kf;
+        let floor = list_top + (LIST_FLOOR * k) as f32;
+        let bottom = (rect.bottom - tray_h as f32).max(floor);
+        let list_rect = Rect::from_ltrb(rect.left, list_top, rect.right, bottom);
         let rows = rows(&self.draft, self.editing_name, self.picking_key);
         self.list.lift = self.keyboard.lift(rect, k);
         self.list.render(
@@ -486,6 +485,31 @@ mod tests {
         assert!(r[ROW_SAVE].enabled);
         assert_eq!(r[ROW_REMOVE].label, "Remove key combination");
         assert_eq!(row_count(&d), ROW_REMOVE + 1);
+    }
+
+    /// On a short screen the key tray leaves the list two rows; the list never turns over.
+    #[test]
+    fn the_list_keeps_two_rows_over_the_key_tray() {
+        use crate::library::LibraryShared;
+        let fonts = crate::theme::build_fonts().unwrap();
+        let mut settings = pf_client_core::trust::Settings::default();
+        let library = LibraryShared::default();
+        let mut ctx = Ctx::test(&mut settings, &library);
+        let mut editor = KeyComboEditorScreen::new(&ctx, None, Scope::Global);
+        editor.open_keys();
+        // A quarter's screen under the shell's bands: 960 x 540 at 0.9.
+        let (k, rect) = (0.9, Rect::from_ltrb(0.0, 79.2, 960.0, 462.6));
+        let mut surface = skia_safe::surfaces::raster_n32_premul((960, 540)).unwrap();
+        for _ in 0..60 {
+            editor.render(surface.canvas(), rect, k, 1.0 / 60.0, &fonts, &mut ctx);
+        }
+        // The list starts under the preview, 122 dp down the screen.
+        let (top, two) = (79.2 + 122.0 * 0.9, (2.0 * 50.0 + 10.0) * 0.9);
+        let key = editor.list.row_rect(ROW_KEY).unwrap();
+        assert!(
+            key.top >= top - 0.5 && key.bottom <= top + two + 0.5,
+            "{key:?}"
+        );
     }
 
     /// `PF_CONSOLE_DUMP=dir cargo test -p pf-console-ui --lib dump_key_combo -- --ignored`
