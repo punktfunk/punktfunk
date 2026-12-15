@@ -8,7 +8,8 @@ import PunktfunkShared
 
 /// One thing the row sends, in order.
 enum KeyRowOut: Equatable {
-    case key(UInt32, down: Bool)
+    /// `tap`: this up ends a press the row made up and sent just before it.
+    case key(UInt32, down: Bool, tap: Bool = false)
     case text(String)
     /// A quick action for the session's shortcut path, by the phases a held shortcut uses.
     case fire(Shortcuts.Action, Shortcuts.Phase)
@@ -31,13 +32,14 @@ struct KeyRowEngine {
 
     /// A modifier latches, or lets go on its second tap. Any other key goes down and up, and a
     /// key combination fires as a tap: both are the next key, so the latched modifiers lift
-    /// after them. Every other action fires and leaves the latch alone.
+    /// after them. A key's up is a tap release, and so are the modifier lifts behind it: they
+    /// must not overtake it. Every other action fires and leaves the latch alone.
     mutating func tap(_ button: RowSlot) -> [KeyRowOut] {
         switch button {
         case .key(let name):
             guard let vk = keyVk(name) else { return [] }
             guard Self.modifiers.contains(vk) else {
-                return [.key(vk, down: true), .key(vk, down: false)] + release()
+                return [.key(vk, down: true), .key(vk, down: false, tap: true)] + release(tap: true)
             }
             if let at = latched.firstIndex(of: vk) {
                 latched.remove(at: at)
@@ -48,7 +50,7 @@ struct KeyRowEngine {
         case .action(let slot):
             let action = Shortcuts.Action.slot(slot)
             let fire = KeyRowOut.fire(action, action.kind == .keyLike ? .tap : .once)
-            return [fire] + (Self.isCombination(slot) ? release() : [])
+            return [fire] + (Self.isCombination(slot) ? release(tap: true) : [])
         }
     }
 
@@ -93,10 +95,11 @@ struct KeyRowEngine {
         return release() + [.text(text)]
     }
 
-    /// Every latched modifier comes up: the next key lifted.
-    mutating func release() -> [KeyRowOut] {
+    /// Every latched modifier comes up: the next key lifted. `tap`: that key went down and up
+    /// at once, so these ups are tap releases and leave after its up.
+    mutating func release(tap: Bool = false) -> [KeyRowOut] {
         defer { latched = [] }
-        return latched.map { .key($0, down: false) }
+        return latched.map { .key($0, down: false, tap: tap) }
     }
 
     /// The row is going, with the keyboard or the stream: every held button lifts, then every

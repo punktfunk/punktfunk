@@ -35,14 +35,22 @@ public extension PunktfunkInputEvent {
             flags: ((surfaceWidth & 0xFFFF) << 16) | (surfaceHeight & 0xFFFF), screen: screen)
     }
     /// GameStream button ids: 1=left 2=middle 3=right 4=X1 5=X2 (host maps to evdev BTN_*).
-    static func mouseButton(_ button: UInt32, down: Bool) -> PunktfunkInputEvent {
+    /// `tapRelease` marks an up as the end of a press the client made up just before it.
+    static func mouseButton(_ button: UInt32, down: Bool, tapRelease: Bool = false) -> PunktfunkInputEvent {
         make(
             (down ? PUNKTFUNK_INPUT_KIND_MOUSE_BUTTON_DOWN : PUNKTFUNK_INPUT_KIND_MOUSE_BUTTON_UP).rawValue,
-            code: button, x: 0, y: 0)
+            code: button, x: 0, y: 0, flags: tapReleaseFlag(down: down, tapRelease))
     }
     /// `vk` is a Windows virtual-key code (the host's vk_to_evdev table consumes these).
-    static func key(_ vk: UInt32, down: Bool) -> PunktfunkInputEvent {
-        make((down ? PUNKTFUNK_INPUT_KIND_KEY_DOWN : PUNKTFUNK_INPUT_KIND_KEY_UP).rawValue, code: vk, x: 0, y: 0)
+    /// `tapRelease` marks an up as the end of a press the client made up just before it.
+    static func key(_ vk: UInt32, down: Bool, tapRelease: Bool = false) -> PunktfunkInputEvent {
+        make(
+            (down ? PUNKTFUNK_INPUT_KIND_KEY_DOWN : PUNKTFUNK_INPUT_KIND_KEY_UP).rawValue,
+            code: vk, x: 0, y: 0, flags: tapReleaseFlag(down: down, tapRelease))
+    }
+    /// The core holds a tap release back so the host sees the press; a down never carries it.
+    private static func tapReleaseFlag(down: Bool, _ tapRelease: Bool) -> UInt32 {
+        tapRelease && !down ? UInt32(PUNKTFUNK_TAP_RELEASE) : 0
     }
     /// One Unicode scalar of committed text. Only toward a host with `HOST_CAP_TEXT_INPUT`.
     static func text(_ scalar: Unicode.Scalar) -> PunktfunkInputEvent {

@@ -349,10 +349,10 @@ final class TouchMouse {
                 Self.cycleStats() // in-stream stats-tier cycle, same as Android
             case 2: // two-finger tap → right click
                 send?(.mouseButton(Button.right, down: true))
-                send?(.mouseButton(Button.right, down: false))
+                send?(.mouseButton(Button.right, down: false, tapRelease: true))
             default: // tap → left click (at the cursor's current spot), arm tap-drag
                 send?(.mouseButton(Button.left, down: true))
-                send?(.mouseButton(Button.left, down: false))
+                send?(.mouseButton(Button.left, down: false, tapRelease: true))
                 lastTapUp = upTime
                 lastTapPoint = startPoint
             }

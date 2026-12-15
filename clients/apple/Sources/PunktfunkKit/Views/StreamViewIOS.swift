@@ -1800,7 +1800,9 @@ final class StreamLayerUIView: UIView {
         guard visible, !buttons.isEmpty else { return }
         let row = KeyRowView(buttons: buttons)
         row.client = keyRowClient
-        row.sendKey = { [weak self] vk, down in self?.onTouchEvent?(.key(vk, down: down)) }
+        row.sendKey = { [weak self] vk, down, tap in
+            self?.onTouchEvent?(.key(vk, down: down, tapRelease: tap))
+        }
         row.sendText = { [weak self] text in
             text.unicodeScalars.forEach { self?.onTouchEvent?(.text($0)) }
         }
@@ -2401,7 +2403,7 @@ extension StreamLayerUIView {
             }
             if phase == .ended, pinch.isTap(at: point) {
                 onTouchEvent?(.mouseButton(1, down: true))
-                onTouchEvent?(.mouseButton(1, down: false))
+                onTouchEvent?(.mouseButton(1, down: false, tapRelease: true))
             }
         case .off:
             break
