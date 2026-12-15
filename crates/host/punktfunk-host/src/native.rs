@@ -2037,7 +2037,7 @@ fn spawn_control(
             stream: 0,
             epoch: 0,
             mode: welcome.mode,
-            codec: welcome.codec,
+            codec: welcome.codec.bit(),
             bit_depth: welcome.bit_depth,
             color: [
                 welcome.color.primaries,

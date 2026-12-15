@@ -408,7 +408,7 @@ impl VideoFormat {
     /// The format the session opened with.
     pub fn of_welcome(w: &super::Welcome) -> VideoFormat {
         VideoFormat {
-            codec: w.codec,
+            codec: w.codec.bit(),
             bit_depth: w.bit_depth,
             color: w.color,
             chroma_format: w.chroma_format,
@@ -563,7 +563,7 @@ mod tests {
             color: ColorInfo::SDR_BT709,
             chroma_format: CHROMA_IDC_420,
             audio_channels: 2,
-            codec: CODEC_HEVC,
+            codec: Codec::H265,
             host_caps: HOST_CAP_GAMEPAD_STATE | HOST_CAP_CLIPBOARD,
             mgmt_port: 0,
             grants: GRANT_ALL,

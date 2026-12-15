@@ -135,7 +135,7 @@ pub(super) async fn run_pump(mut args: WorkerArgs) {
         clip_cmd_rx,
         ready_tx,
     } = args;
-    let negotiated_codec = welcome.codec;
+    let negotiated_codec = welcome.codec.bit();
     let bitrate_kbps = crate::quic::session_bitrate_kbps(
         params.bitrate_kbps,
         params.preferred_codec,
@@ -186,7 +186,7 @@ pub(super) async fn run_pump(mut args: WorkerArgs) {
         ..welcome.mode
     };
     shared.anchor.lock().unwrap().priced = priced;
-    let pyrowave = welcome.codec == crate::quic::CODEC_PYROWAVE;
+    let pyrowave = welcome.codec == crate::quic::Codec::PyroWave;
     let stream_cap_kbps = if pyrowave {
         resolved_bitrate_kbps
     } else {
@@ -194,7 +194,7 @@ pub(super) async fn run_pump(mut args: WorkerArgs) {
             priced.width,
             priced.height,
             priced.refresh_hz,
-            welcome.codec,
+            negotiated_codec,
             welcome.bit_depth,
             welcome.chroma_format,
         )

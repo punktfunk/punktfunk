@@ -939,11 +939,12 @@ pub fn stream_ceiling_kbps(
     if pixel_rate == 0 {
         return u32::MAX;
     }
-    // Milli-bits per pixel so the arithmetic stays integer. H.264 is the
-    // least efficient of the three and is allowed correspondingly more.
-    let milli_bpp: u64 = match codec {
-        crate::quic::CODEC_H264 => 1_000,
-        _ => 750,
+    // Milli-bits per pixel so the arithmetic stays integer. H.264 is the least efficient
+    // codec and is allowed more; a byte no codec has gets the others' bound.
+    use crate::quic::Codec;
+    let milli_bpp: u64 = match Codec::from_bit(codec) {
+        Some(Codec::H264) => 1_000,
+        Some(Codec::H265 | Codec::Av1 | Codec::PyroWave) | None => 750,
     };
     // 10-bit is 25 % more sample depth. 4:4:4 carries twice the samples of
     // 4:2:0; the bound allows it half again.

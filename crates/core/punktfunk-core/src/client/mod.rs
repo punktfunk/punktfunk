@@ -903,7 +903,7 @@ impl NativeClient {
             .recovery
             .lock()
             .unwrap()
-            .set_all_intra(welcome.codec == crate::quic::CODEC_PYROWAVE);
+            .set_all_intra(welcome.codec == crate::quic::Codec::PyroWave);
         let hud = Arc::new(crate::hud::Stats::new(shared.clock_offset.clone()));
         Ok(NativeClient {
             shared,
@@ -942,7 +942,7 @@ impl NativeClient {
                 bitrate_kbps,
                 preferred_codec,
                 offered_codecs,
-                welcome.codec,
+                welcome.codec.bit(),
             ) == 0
                 && welcome.bitrate_kbps > 0,
             asked_444,
@@ -963,7 +963,7 @@ impl NativeClient {
             audio_bits: welcome.audio_bits,
             audio_frame_us: welcome.audio_frame_us,
             audio_layout: welcome.audio_layout,
-            codec: welcome.codec,
+            codec: welcome.codec.bit(),
         })
     }
 

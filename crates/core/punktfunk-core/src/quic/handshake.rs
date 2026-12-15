@@ -269,8 +269,8 @@ pub struct Welcome {
     /// [`crate::audio::layout_for`], never from the Hello request. Omit → `2`.
     pub audio_channels: u8,
     /// Codec the host will emit ([`resolve_codec`]). Build the decoder from this.
-    /// Omit → [`CODEC_HEVC`].
-    pub codec: u8,
+    /// Omit, or a byte no codec has → [`Codec::H265`] ([`Codec::from_peer_bit`]).
+    pub codec: Codec,
     /// Host input bits ([`HOST_CAP_GAMEPAD_STATE`]): snapshots vs legacy per-transition
     /// events. Omit → `0`.
     pub host_caps: u8,

@@ -452,12 +452,10 @@ fn touchpad_offer(
 /// [`Hello::preferred_codec`] for the negotiation line. `none` is auto; a byte this build
 /// does not know is `unknown` rather than blank.
 fn codec_pref_label(preferred: u8) -> &'static str {
+    use punktfunk_core::quic::Codec;
     match preferred {
         0 => "none",
-        p => match punktfunk_core::hud::codec_label(p) {
-            "" => "unknown",
-            label => label,
-        },
+        p => Codec::from_bit(p).map_or("unknown", Codec::label),
     }
 }
 
@@ -1087,7 +1085,7 @@ fn welcome(n: &Negotiation<'_>, t: &SessionTerms) -> Welcome {
         chroma_format: crate::encode::chroma_idc(t.verdict.chroma),
         audio_channels: t.audio_channels,
         // Negotiated codec; the client must not assume HEVC.
-        codec: t.codec.bit(),
+        codec: t.codec,
         host_caps: welcome_host_caps(n, t),
         // `0` keeps the client's saved port: the standalone binary has no management API, and a
         // seat's answers on loopback only, so the box's stays the one its library comes from.

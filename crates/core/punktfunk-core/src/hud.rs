@@ -703,13 +703,7 @@ fn screen_field(s: &StatsSnapshot) -> Option<String> {
 /// The codec as every overlay and client names it. Empty for a wire id this build does not
 /// know: a caller leaves it out rather than guess.
 pub fn codec_label(codec: u8) -> &'static str {
-    match codec {
-        crate::quic::CODEC_H264 => "H.264",
-        crate::quic::CODEC_HEVC => "HEVC",
-        crate::quic::CODEC_AV1 => "AV1",
-        crate::quic::CODEC_PYROWAVE => "PyroWave",
-        _ => "",
-    }
+    crate::quic::Codec::from_bit(codec).map_or("", crate::quic::Codec::label)
 }
 
 /// Samples beyond this are stale stamps, not latency.

@@ -569,7 +569,7 @@ async fn dial(
             tracing::warn!(
                 mode = ?w.mode,
                 picture = ?server.picture,
-                codec = w.codec,
+                codec = w.codec.bit(),
                 offered = p.video_codecs,
                 "host answer outside this client's offer"
             );
@@ -658,13 +658,13 @@ async fn dial(
         let mut session = Session::new(cfg, media_v2, Box::new(media))?;
         // PyroWave: aged-out lossy frames as blocks-with-holes. All-intra renders
         // localized blur, better than a freeze.
-        if welcome.codec == crate::quic::CODEC_PYROWAVE {
+        if welcome.codec == crate::quic::Codec::PyroWave {
             session.set_deliver_partial_frames(true);
         }
         // Embedder opt-in: AU prefixes as `Frame::part` while the tail is still on
         // the wire. Never on PyroWave — newest-wins per queue entry shreds a mid-AU
         // (`FrameChannel::pop`). Unrelated to `VIDEO_CAP_STREAMED_AU` (whole Frame).
-        if p.frame_parts && welcome.codec != crate::quic::CODEC_PYROWAVE {
+        if p.frame_parts && welcome.codec != crate::quic::Codec::PyroWave {
             session.set_deliver_frame_parts(true);
         }
         let screens = server.features.has(registry::FEATURE_SCREENS);

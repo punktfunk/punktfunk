@@ -491,12 +491,13 @@ fn parse_argv(argv: Vec<String>) -> Args {
 
 /// Human name for the negotiated `Welcome::codec` (also the natural `--out` file extension). The
 /// bitstream is dumped verbatim, so an H.264 software-host session should be saved as `.h264`.
-fn codec_ext(codec: u8) -> &'static str {
+fn codec_ext(codec: punktfunk_core::quic::Codec) -> &'static str {
+    use punktfunk_core::quic::Codec;
     match codec {
-        punktfunk_core::quic::CODEC_H264 => "h264",
-        punktfunk_core::quic::CODEC_AV1 => "av1",
-        punktfunk_core::quic::CODEC_PYROWAVE => "pyrowave",
-        _ => "h265",
+        Codec::H264 => "h264",
+        Codec::H265 => "h265",
+        Codec::Av1 => "av1",
+        Codec::PyroWave => "pyrowave",
     }
 }
 
