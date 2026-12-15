@@ -65,7 +65,7 @@ private fun PreviewPanel(page: CompanionPage, onPage: (CompanionPage) -> Unit = 
             cfg = OverlayConfig.platformDefault(),
             actions = previewActions,
             haptics = ConsoleHaptics(null),
-            keys = { _, _ -> },
+            keys = { _, _, _ -> },
             trackpad = {},
             pad = {},
         )

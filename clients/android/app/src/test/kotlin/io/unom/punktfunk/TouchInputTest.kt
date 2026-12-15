@@ -40,6 +40,7 @@ class TouchInputTest {
         override fun pointerMove(dx: Int, dy: Int) { log += "move $dx $dy" }
         override fun pointerAbs(x: Int, y: Int, w: Int, h: Int) { log += "abs $x $y" }
         override fun button(button: Int, down: Boolean) { log += "btn $button ${if (down) "down" else "up"}" }
+        override fun click(button: Int) { log += "btn $button click" }
         override fun scroll(axis: Int, delta: Int, source: Int, phase: Int) {
             log += "scroll $axis $delta s$source p$phase"
         }
@@ -77,7 +78,7 @@ class TouchInputTest {
         compose()
         compose.onNodeWithTag("surface").performTouchInput { down(center); advanceEventTime(50); up() }
         settle()
-        assertEquals(listOf("btn 1 down", "btn 1 up"), sink.log)
+        assertEquals(listOf("btn 1 click"), sink.log)
     }
 
     @Test
@@ -86,7 +87,7 @@ class TouchInputTest {
         compose.onNodeWithTag("surface").performTouchInput { down(center); advanceEventTime(50); up() }
         settle()
         assertTrue(sink.log.first().startsWith("abs "))
-        assertEquals(listOf("btn 1 down", "btn 1 up"), sink.buttons())
+        assertEquals(listOf("btn 1 click"), sink.buttons())
     }
 
     @Test
@@ -96,7 +97,7 @@ class TouchInputTest {
             down(0, center); down(1, center + Offset(80f, 0f)); advanceEventTime(50); up(0); up(1)
         }
         settle()
-        assertEquals(listOf("btn 3 down", "btn 3 up"), sink.log)
+        assertEquals(listOf("btn 3 click"), sink.log)
     }
 
     @Test
@@ -169,7 +170,7 @@ class TouchInputTest {
         assertEquals(
             listOf(
                 "scroll 0 426 s4 p1", "scroll 0 -426 s4 p2", "scroll 0 0 s4 p4",
-                "btn 3 down", "btn 3 up",
+                "btn 3 click",
             ),
             sink.log,
         )
@@ -199,7 +200,7 @@ class TouchInputTest {
         }
         settle()
         // The tap's click, then the drag's hold released exactly once on the lift.
-        assertEquals(listOf("btn 1 down", "btn 1 up", "btn 1 down", "btn 1 up"), sink.buttons())
+        assertEquals(listOf("btn 1 click", "btn 1 down", "btn 1 up"), sink.buttons())
         assertTrue(sink.moves().isNotEmpty())
     }
 

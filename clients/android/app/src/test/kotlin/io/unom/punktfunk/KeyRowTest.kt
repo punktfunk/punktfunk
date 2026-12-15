@@ -1,5 +1,6 @@
 package io.unom.punktfunk
 
+import io.unom.punktfunk.kit.NativeBridge
 import java.io.File
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -29,7 +30,7 @@ class KeyRowTest {
             val case = cases.getJSONObject(i)
             val name = case.getString("name")
             val out = mutableListOf<String>()
-            val latch = KeyLatch { vk, down -> out += (if (down) "+" else "-") + hex(vk) }
+            val latch = KeyLatch { vk, down, _ -> out += (if (down) "+" else "-") + hex(vk) }
             val buttons = HashMap<String, RowButton>()
             fun button(id: String) = buttons.getOrPut(id) {
                 RowButton(latch, requireNotNull(RowSlot.parse(id)) { "$name: $id" }) { action, phase ->
@@ -51,6 +52,29 @@ class KeyRowTest {
             val want = case.getJSONArray("out")
             assertEquals(name, (0 until want.length()).map(want::getString), out)
         }
+    }
+
+    @Test
+    fun aTappedKeyAndTheModifiersItEndsAreTapReleases() {
+        val out = mutableListOf<String>()
+        val latch = KeyLatch { vk, down, flags -> out += (if (down) "+" else if (flags == NativeBridge.TAP_RELEASE) "~" else "-") + hex(vk) }
+        fun button(id: String) = RowButton(latch, requireNotNull(RowSlot.parse(id))) { _, _ -> }
+        button("key:ctrl").tap()
+        button("key:tab").tap()
+        assertEquals(listOf("+11", "+09", "~09", "~11"), out)
+        assertTrue(latch.latched.isEmpty())
+
+        out.clear()
+        button("key:shift").tap()
+        button("shortcut:s1").tap()
+        assertEquals("a fired combination's modifier lift", listOf("+10", "~10"), out)
+
+        out.clear()
+        button("key:ctrl").tap()
+        val held = button("key:left")
+        held.longPress()
+        held.end()
+        assertEquals("a long press and its modifiers stay plain", listOf("+11", "+25", "-25", "-11"), out)
     }
 
     @Test

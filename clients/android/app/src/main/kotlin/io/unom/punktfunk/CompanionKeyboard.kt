@@ -30,6 +30,7 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import io.unom.punktfunk.kit.NativeBridge
 import io.unom.punktfunk.kit.R
 import io.unom.punktfunk.kit.Shortcuts
 import io.unom.punktfunk.kit.SlotId
@@ -44,9 +45,9 @@ import io.unom.punktfunk.kit.keyVk
  * keyboard. The stream's key row ([KeyRow]) shares the latch and the cap.
  */
 
-/** One edge on the wire; down and up apart, so a held key repeats on the host. */
+/** One edge on the wire; down and up apart, so a held key repeats on the host. [flags] ride the event. */
 internal fun interface KeySink {
-    fun key(vk: Int, down: Boolean)
+    fun key(vk: Int, down: Boolean, flags: Int)
 }
 
 /** One key: its legend, the virtual key it sends, whether it latches, and its share of the row. */
@@ -127,6 +128,7 @@ internal fun typedVk(c: Char): Int? = when {
  * Latched modifiers over [sink]. A modifier goes down at its press and up on a second press,
  * after the next other key lifts, or at [release]. Whoever owns a latch releases it when its keys
  * leave, so the host never keeps one. [latched] is Compose state, which lights a held cap.
+ * With `tap` set, [lift] and [release] end a press the client made up, so their releases are tap releases.
  */
 internal class KeyLatch(private val sink: KeySink) {
     var latched by mutableStateOf(emptySet<Int>())
@@ -134,26 +136,29 @@ internal class KeyLatch(private val sink: KeySink) {
 
     fun press(key: Key) {
         when {
-            !key.modifier -> sink.key(key.vk, true)
+            !key.modifier -> send(key.vk, true)
             key.vk in latched -> {
-                sink.key(key.vk, false)
+                send(key.vk, false)
                 latched = latched - key.vk
             }
             else -> {
-                sink.key(key.vk, true)
+                send(key.vk, true)
                 latched = latched + key.vk
             }
         }
     }
 
-    fun lift(key: Key) {
+    private fun send(vk: Int, down: Boolean, tap: Boolean = false) =
+        sink.key(vk, down, if (tap) NativeBridge.TAP_RELEASE else 0)
+
+    fun lift(key: Key, tap: Boolean = false) {
         if (key.modifier) return
-        sink.key(key.vk, false)
-        release()
+        send(key.vk, false, tap)
+        release(tap)
     }
 
-    fun release() {
-        latched.forEach { sink.key(it, false) }
+    fun release(tap: Boolean = false) {
+        latched.forEach { send(it, false, tap) }
         latched = emptySet()
     }
 
@@ -164,8 +169,8 @@ internal class KeyLatch(private val sink: KeySink) {
     fun type(text: String, asText: (String) -> Unit) {
         val vk = text.singleOrNull()?.let(::typedVk)
         if (vk != null) {
-            sink.key(vk, true)
-            sink.key(vk, false)
+            send(vk, true)
+            send(vk, false)
         }
         release()
         if (vk == null) asText(text)
@@ -195,10 +200,10 @@ internal class RowButton(
     fun tap() {
         key?.let {
             latch.press(it)
-            latch.lift(it)
+            latch.lift(it, tap = true)
         }
         action?.let { fire(it, if (keyLike) Shortcuts.Phase.TAP else Shortcuts.Phase.ONCE) }
-        if (combination) latch.release()
+        if (combination) latch.release(tap = true)
     }
 
     fun longPress() {
@@ -229,7 +234,7 @@ internal class RowButton(
 @Composable
 internal fun CompanionKeyboard(sink: KeySink, haptics: ConsoleHaptics, modifier: Modifier = Modifier) {
     val out by rememberUpdatedState(sink)
-    val latch = remember { KeyLatch { vk, down -> out.key(vk, down) } }
+    val latch = remember { KeyLatch { vk, down, flags -> out.key(vk, down, flags) } }
     var symbols by remember { mutableStateOf(false) }
     val layerName = stringResource(if (symbols) R.string.android_key_letters_a11y else R.string.android_key_symbols_a11y)
     DisposableEffect(latch) { onDispose { latch.release() } }

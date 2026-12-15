@@ -643,7 +643,7 @@ fun StreamScreen(
             cfg = overlayCfg,
             actions = ringActions,
             haptics = haptics,
-            keys = KeySink { vk, down -> NativeBridge.nativeSendKey(handle, vk, down, 0) },
+            keys = KeySink { vk, down, flags -> NativeBridge.nativeSendKey(handle, vk, down, flags) },
             trackpad = {
                 streamTouchInput(
                     NativeTouchSink(handle, peripherals::handBack), null, ::videoFrame, trackpad = true,
