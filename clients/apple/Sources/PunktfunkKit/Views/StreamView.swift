@@ -238,6 +238,8 @@ public final class StreamLayerView: NSView {
     /// The ring released a captured mouse (see the `.punktfunkRingOpen` observer) and owes it back
     /// when the ring closes. False whenever capture was already released before it opened.
     private var ringHeldCapture = false
+    /// The quick-action ring is up, however it opened. A return never grabs the pointer under it.
+    private var ringOpen = false
 
     /// Desktop (absolute) mouse model — remote-desktop-sweep M1: when true the pointer is
     /// never disassociated (it enters and leaves the stream freely) and the mouse monitor
@@ -293,6 +295,12 @@ public final class StreamLayerView: NSView {
     /// as the view is in a window with real bounds, then dropped, so it can never fire
     /// surprisingly later (e.g. on a resize).
     private var pendingAutoCapture = false
+    /// The window lost focus or its Space while captured, and takes capture back when it is in
+    /// front again. A manual release, a click into the video and a windowed return clear it.
+    private var captureOwedOnReturn = false
+    private var returnCaptureWork: DispatchWorkItem?
+    private var returnCaptureDeadline: TimeInterval = 0
+    private var spaceObserver: NSObjectProtocol?
 
     /// Reports engage/release on the main thread.
     public var onCaptureChange: ((Bool) -> Void)?
@@ -325,14 +333,28 @@ public final class StreamLayerView: NSView {
         displayLayer.videoGravity = .resizeAspect
         layer = displayLayer // layer-hosting: assign before wantsLayer
         wantsLayer = true
-        // Focus loss releases capture. Becoming active does NOT re-engage: the click
-        // that activates the window may be on the title bar (a drag) or a resize edge —
-        // the user clicks into the video (or hits ⌘⎋) when they want capture back.
+        // Focus loss releases capture. A fullscreen window takes it back on return
+        // (`resumeCaptureOnReturn`). A windowed one waits for a click into the video or ⌘⎋:
+        // the click that activates it may be a title-bar drag or a resize.
         appObservers.append(NotificationCenter.default.addObserver(
             forName: NSApplication.didResignActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            self?.releaseCapture()
+            self?.logReturn("app resigned active")
+            self?.releaseCaptureForFocusLoss()
         })
+        // A Space switch can leave the app active and the window key. Leaving the window's
+        // Space releases capture like focus loss does, and arriving back on it is a return.
+        spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            guard let self, let window = self.window else { return }
+            self.logReturn("space changed")
+            if window.isOnActiveSpace {
+                self.resumeCaptureOnReturn()
+            } else {
+                self.releaseCaptureForFocusLoss()
+            }
+        }
         // The Stream menu's Release Mouse posts this, and so does the session once the grants
         // lose both pointer and keyboard (`AccessWarning.releasesCapture`). Only the key
         // window's stream may act, the same ownership rule as the ⌘⎋ toggle.
@@ -340,6 +362,7 @@ public final class StreamLayerView: NSView {
             forName: .punktfunkReleaseCapture, object: nil, queue: .main
         ) { [weak self] _ in
             guard let self, self.window?.isKeyWindow == true else { return }
+            self.dropReturnCapture()
             self.releaseCapture()
         })
         // The quick actions only this view runs, from the dial or a shortcut, for its session.
@@ -349,6 +372,7 @@ public final class StreamLayerView: NSView {
             guard let self, let conn = self.connection, note.object as AnyObject === conn else { return }
             switch note.userInfo?["slot"] as? String {
             case SlotId.releaseInput.id:
+                self.dropReturnCapture()
                 // With the ring up, input is already released: it stays so when the ring closes.
                 if self.ringHeldCapture {
                     self.ringHeldCapture = false
@@ -378,8 +402,11 @@ public final class StreamLayerView: NSView {
         appObservers.append(NotificationCenter.default.addObserver(
             forName: .punktfunkRingOpen, object: nil, queue: .main
         ) { [weak self] note in
-            guard let self, self.window?.isKeyWindow == true else { return }
-            if (note.object as? NSNumber)?.boolValue == true {
+            guard let self else { return }
+            let open = (note.object as? NSNumber)?.boolValue == true
+            self.ringOpen = open
+            guard self.window?.isKeyWindow == true else { return }
+            if open {
                 guard self.captured else { return }
                 self.ringHeldCapture = true
                 self.releaseCapture()
@@ -401,6 +428,7 @@ public final class StreamLayerView: NSView {
         windowObservers.removeAll()
         screenValuesStale = true
         guard let window else {
+            dropReturnCapture()
             releaseCapture()
             return
         }
@@ -412,19 +440,19 @@ public final class StreamLayerView: NSView {
             windowObservers.append(NotificationCenter.default.addObserver(
                 forName: name, object: window, queue: .main
             ) { [weak self] _ in
-                self?.releaseCapture()
+                self?.releaseCaptureForFocusLoss()
             })
         }
         // Becoming key RETRIES a still-pending session-start auto-capture — the case where a
         // session began (reconnect) while this window wasn't key yet, so engageCapture(fromClick:
-        // false) was refused by its key-window guard and, with no retry, capture stayed off and
-        // input dead. This is a no-op once capture engaged (pendingAutoCapture is cleared) and
-        // after a manual ⌘⎋/focus-loss release (the flag is already false), so it does NOT
-        // resurrect the deliberately-rejected "auto-grab on every activation" behavior.
+        // false) was refused by its key-window guard. It is a no-op once capture engaged.
+        // A fullscreen window that lost focus also takes capture back here.
         windowObservers.append(NotificationCenter.default.addObserver(
             forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main
         ) { [weak self] _ in
+            self?.logReturn("window became key")
             self?.attemptPendingCapture()
+            self?.resumeCaptureOnReturn()
         })
         // A move between screens can change the link's refresh range: re-layout re-applies the
         // stream-rate hint to the display link, and a Native session takes the new screen's mode.
@@ -463,6 +491,8 @@ public final class StreamLayerView: NSView {
             forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
             self?.pushWindowVisible(appActive: true)
+            self?.logReturn("app became active")
+            self?.resumeCaptureOnReturn()
         })
         pushWindowVisible()
         attemptPendingCapture()
@@ -502,6 +532,8 @@ public final class StreamLayerView: NSView {
         }
         if captureEnabled, !captured {
             engageCapture(fromClick: true)
+            // A grab refused mid-activation leaves the owed capture to the return poll.
+            if captured { dropReturnCapture() }
             return
         }
         super.mouseDown(with: event)
@@ -581,10 +613,9 @@ public final class StreamLayerView: NSView {
     // captured, mapped or not, so none beeps. InputCapture's monitor takes ⌘⎋ and ⌘ chords
     // first (`forwardsCommandChord`); modifiers arrive through flagsChanged.
     public override var acceptsFirstResponder: Bool { true }
-    // A click after the app was inactive (Cmd-Tab away and back) must reach mouseDown so the
-    // user can re-capture — the deliberate design is that becoming active does NOT auto-grab;
-    // you click into the video. Default NSViews aren't key-view candidates, which can drop
-    // that first click; opting in keeps the view a valid click/responder target.
+    // A click after the app was inactive (⌘Tab away and back) must reach mouseDown: a windowed
+    // stream captures again only by that click. Default NSViews aren't key-view candidates,
+    // which can drop that first click.
     public override var canBecomeKeyView: Bool { true }
     public override func keyDown(with event: NSEvent) {
         if captured {
@@ -640,9 +671,97 @@ public final class StreamLayerView: NSView {
         // Clear the one-shot only once it ACTUALLY engaged. If the engage was refused — the
         // app/window isn't key yet (common right after a reconnect), or the cursor grab raced
         // app activation — leave it armed so didBecomeKey (or the next layout pass) retries.
-        // This stays scoped to session start: a later manual release (⌘⎋, focus loss) doesn't
-        // re-arm it, so it never resurrects auto-grab-on-activation.
+        // This stays scoped to session start: a later release (⌘⎋, focus loss) doesn't re-arm
+        // it. A fullscreen return takes capture back through `resumeCaptureOnReturn`.
         if captured { pendingAutoCapture = false }
+    }
+
+    /// What a fullscreen window back in front does about the capture it is owed.
+    enum ReturnCaptureStep: Equatable { case engage, wait, drop }
+
+    /// `drop` leaves capture to the user: a windowed stream, or the dial holding the pointer
+    /// free. `wait` covers a window not yet in front, and a modifier or mouse button still down,
+    /// whose release would reach the host without its press. A click into the video captures
+    /// through `mouseDown`; the poll takes over only if that grab was refused.
+    nonisolated static func returnCaptureStep(
+        fullscreen: Bool, buttonDown: Bool, dialOpen: Bool, inFront: Bool, modifierDown: Bool
+    ) -> ReturnCaptureStep {
+        if !fullscreen || dialOpen { return .drop }
+        return inFront && !modifierDown && !buttonDown ? .engage : .wait
+    }
+
+    /// Native fullscreen, or the client's panel fullscreen on a notched Mac: a window that can't
+    /// move and covers its screen's whole frame. A titled window is kept below the housing.
+    private static func isFullscreen(_ window: NSWindow) -> Bool {
+        window.styleMask.contains(.fullScreen)
+            || (!window.isMovable && window.frame == window.screen?.frame)
+    }
+
+    /// Only a capture that focus loss took is owed back. One the user released stays released.
+    private func releaseCaptureForFocusLoss() {
+        if captured { captureOwedOnReturn = true }
+        releaseCapture()
+    }
+
+    private func dropReturnCapture() {
+        captureOwedOnReturn = false
+        returnCaptureWork?.cancel()
+        returnCaptureWork = nil
+    }
+
+    /// PUNKTFUNK_INPUT_DEBUG=1: which notification reports a return, and the state it found.
+    private func logReturn(_ what: String) {
+        guard streamInputDebug else { return }
+        let state = "active=\(NSApp.isActive) key=\(window?.isKeyWindow == true)"
+            + " onSpace=\(window?.isOnActiveSpace == true) owed=\(captureOwedOnReturn)"
+            + " captured=\(captured)"
+        streamInputLog.debug("return: \(what, privacy: .public) \(state, privacy: .public)")
+    }
+
+    /// The window is back in front (key, active, or on its Space again): take the owed
+    /// capture. Polls for 5 s, because the notifications arrive while the Space still slides,
+    /// when the cursor grab is refused, and while the switch's own ⌘ or ⌃ is still down.
+    /// 150 ms first, so a click that brought the window back reaches `mouseDown` before this.
+    private func resumeCaptureOnReturn() {
+        guard captureOwedOnReturn, !captured else { return }
+        returnCaptureDeadline = ProcessInfo.processInfo.systemUptime + 5
+        guard returnCaptureWork == nil else { return }
+        scheduleReturnCapture(after: 0.15)
+    }
+
+    private func scheduleReturnCapture(after delay: TimeInterval) {
+        let work = DispatchWorkItem { [weak self] in self?.stepReturnCapture() }
+        returnCaptureWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func stepReturnCapture() {
+        returnCaptureWork = nil
+        guard captureOwedOnReturn, !captured, let window, connection != nil else {
+            if captured { captureOwedOnReturn = false }
+            return
+        }
+        let modifiers: NSEvent.ModifierFlags = [.command, .control, .option, .shift]
+        let step = Self.returnCaptureStep(
+            fullscreen: Self.isFullscreen(window),
+            buttonDown: NSEvent.pressedMouseButtons != 0,
+            dialOpen: ringOpen,
+            inFront: NSApp.isActive && window.isKeyWindow && window.isOnActiveSpace
+                && captureEnabled,
+            modifierDown: !NSEvent.modifierFlags.isDisjoint(with: modifiers))
+        if step == .drop {
+            logReturn("capture left to the user")
+            dropReturnCapture()
+            return
+        }
+        if step == .engage { engageCapture(fromClick: false) }
+        if captured {
+            logReturn("capture taken back")
+            captureOwedOnReturn = false
+        } else if ProcessInfo.processInfo.systemUptime < returnCaptureDeadline {
+            scheduleReturnCapture(after: 0.05)
+        }
+        // Past the deadline the capture stays owed: the next return starts a new poll.
     }
 
     private func engageCapture(fromClick: Bool) {
@@ -1170,6 +1289,7 @@ public final class StreamLayerView: NSView {
             // The ⌘⎋ monitor is app-wide — only the key window's stream owns the toggle
             // (two stream windows would otherwise flip each other's capture).
             guard let self, self.window?.isKeyWindow == true else { return }
+            self.dropReturnCapture()
             if self.captured {
                 self.releaseCapture()
             } else {
@@ -1407,6 +1527,7 @@ public final class StreamLayerView: NSView {
     /// Stop pumping (≤ one poll timeout). Does not close the connection — that stays with
     /// whoever owns it (PunktfunkConnection.close() is safe alongside a draining pump).
     public func stop() {
+        dropReturnCapture()
         releaseCapture()
         removeMouseMonitor() // belt-and-suspenders: releaseCapture no-ops if not captured
         inputCapture?.stop()
@@ -1433,6 +1554,10 @@ public final class StreamLayerView: NSView {
         removeMouseMonitor()
         appObservers.forEach(NotificationCenter.default.removeObserver(_:))
         windowObservers.forEach(NotificationCenter.default.removeObserver(_:))
+        if let spaceObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(spaceObserver)
+        }
+        returnCaptureWork?.cancel()
         screenWindows?.stop()
         presenter.stop() // invalidate the display link + stop the pipeline if stop() was missed
     }

@@ -26,9 +26,9 @@ A stream opens with a one-line hint naming the way to leave, for a few seconds. 
 advanced setting, turns it off.
 
 Press the release shortcut again, or click the stream, to capture again. Switching to another app
-releases input and takes it back when you return. Keys and buttons you were holding are let go on
-the host, so nothing sticks. On Linux and Windows, controllers stop reaching the host too until
-you capture again.
+releases input and takes it back when you return. A windowed stream on a Mac waits for a click
+instead. Keys and buttons you were holding are let go on the host, so nothing sticks. On Linux and
+Windows, controllers stop reaching the host too until you capture again.
 
 ### Keyboard shortcuts
 
