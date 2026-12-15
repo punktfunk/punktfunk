@@ -1134,7 +1134,7 @@ fn speed_chart(
                 &label,
                 f64::from(r.left),
                 base,
-                W::Medium,
+                W::SemiBold,
                 11.0 * k,
                 ui.fg(0.45),
             );
@@ -1146,14 +1146,22 @@ fn speed_chart(
         "0 s",
         f64::from(r.left),
         axis,
-        W::Medium,
+        W::SemiBold,
         11.0 * k,
         ui.fg(0.45),
     );
     let end = format!("{:.0} s", view.x_max.round());
-    let end_w = f64::from(fonts.measure(&end, W::Medium, 11.0 * k));
+    let end_w = f64::from(fonts.measure(&end, W::SemiBold, 11.0 * k));
     let end_x = f64::from(r.right) - end_w;
-    fonts.draw(canvas, &end, end_x, axis, W::Medium, 11.0 * k, ui.fg(0.45));
+    fonts.draw(
+        canvas,
+        &end,
+        end_x,
+        axis,
+        W::SemiBold,
+        11.0 * k,
+        ui.fg(0.45),
+    );
     if trace.is_empty() {
         if rec.is_none() {
             crate::theme::spinner(
