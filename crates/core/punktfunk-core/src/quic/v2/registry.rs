@@ -1,11 +1,11 @@
 //! Every number on the `punktfunk/2` wire, in one file.
 //!
 //! Frame types, stream types, datagram kinds, feature bits and stream stop codes are allocated
-//! here, each with a doc line; a message's field tags live in the module named after it, and a
-//! close code beside its user ([`crate::reject`] for refusals) with a row in `tests::CODES`. Two
-//! branches that take the same number then conflict in this file instead of on the wire. A
-//! number is never reused for a second meaning: a peer that skips an unknown one cannot tell two
-//! apart.
+//! here, each with a doc line. A datagram's payload tag lives beside its codec with a row in
+//! [`TAGS`], a message's field tags in the module named after it, and a close code beside its
+//! user ([`crate::reject`] for refusals) with a row in `tests::CODES`. Two branches that take
+//! the same number then conflict in this file instead of on the wire. A number is never reused
+//! for a second meaning: a peer that skips an unknown one cannot tell two apart.
 //!
 //! `tests::every_number_is_tabled` fails until a new constant is in its table, and
 //! `tests::numbers_are_unique` until it differs from its neighbours.
@@ -224,6 +224,53 @@ pub const DGRAM_CURSOR_STATE: u64 = 0x07;
 pub const DGRAM_HOST_TIMING: u64 = 0x08;
 /// Host → client HDR mastering metadata.
 pub const DGRAM_HDR_META: u64 = 0x09;
+
+/// The clock a datagram's host stamp is mapped onto as it leaves ([`super::clock::SessionClock`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StampClock {
+    /// A host instant, which keeps its age on the wire.
+    Audio,
+    /// A video frame's pts: every packet of the frame carries the same value.
+    Video,
+}
+
+/// The byte a payload's 8-byte host stamp starts at, and the clock it is mapped onto.
+pub type Stamp = (usize, StampClock);
+
+/// Every payload tag of an audio, input-state or host-event datagram: its name, its first byte,
+/// the kind that carries it, and its host stamp (`None`: none). A payload whose tag is not its
+/// kind's is dropped.
+#[rustfmt::skip]
+pub const TAGS: &[(&str, u8, u64, Option<Stamp>)] = {
+    use crate::quic::*;
+    use StampClock::{Audio, Video};
+    &[
+        ("INPUT_MAGIC", crate::input::INPUT_MAGIC, DGRAM_INPUT_STATE, None),
+        ("AUDIO_MAGIC", AUDIO_MAGIC, DGRAM_AUDIO, Some((5, Audio))),
+        ("RUMBLE_MAGIC", RUMBLE_MAGIC, DGRAM_RUMBLE, None),
+        ("MIC_MAGIC", MIC_MAGIC, DGRAM_AUDIO, None),
+        ("RICH_INPUT_MAGIC", RICH_INPUT_MAGIC, DGRAM_INPUT_STATE, None),
+        ("HIDOUT_MAGIC", HIDOUT_MAGIC, DGRAM_HID_OUTPUT, None),
+        ("HDR_META_MAGIC", HDR_META_MAGIC, DGRAM_HDR_META, None),
+        ("HOST_TIMING_MAGIC", HOST_TIMING_MAGIC, DGRAM_HOST_TIMING, Some((1, Video))),
+        ("CURSOR_STATE_MAGIC", CURSOR_STATE_MAGIC, DGRAM_CURSOR_STATE, None),
+        ("PAD_AUDIO_MAGIC", PAD_AUDIO_MAGIC, DGRAM_AUDIO, Some((7, Audio))),
+        ("AUDIO_RED_MAGIC", AUDIO_RED_MAGIC, DGRAM_AUDIO, Some((5, Audio))),
+        ("AUDIO_PCM_MAGIC", AUDIO_PCM_MAGIC, DGRAM_AUDIO, Some((5, Audio))),
+        ("AUDIO_BITSTREAM_MAGIC", AUDIO_BITSTREAM_MAGIC, DGRAM_AUDIO, Some((5, Audio))),
+        ("AUDIO_PCM_PARTS_MAGIC", AUDIO_PCM_PARTS_MAGIC, DGRAM_AUDIO, Some((5, Audio))),
+    ]
+};
+
+/// The kind that carries payload tag `tag`; `None` for a tag no kind carries.
+pub fn tag_kind(tag: u8) -> Option<u64> {
+    TAGS.iter().find(|r| r.1 == tag).map(|r| r.2)
+}
+
+/// The host stamp payload tag `tag` carries; `None` when it carries none.
+pub fn tag_stamp(tag: u8) -> Option<Stamp> {
+    TAGS.iter().find(|r| r.1 == tag).and_then(|r| r.3)
+}
 
 /// Stream stop code for a stream type this build does not know.
 pub const STOP_UNKNOWN_STREAM: u32 = 0x71;
@@ -456,6 +503,7 @@ mod tests {
         assert_unique("frame type", FRAMES.iter().map(|&(n, t, _)| (n, t)));
         assert_unique("stream type", STREAMS.iter().copied());
         assert_unique("datagram kind", DGRAMS.iter().copied());
+        assert_unique("payload tag", TAGS.iter().map(|&(n, t, _, _)| (n, t)));
         assert_unique("close code", CODES.iter().copied());
         assert_unique("feature bit", FEATURES.iter().copied());
         // A bit of its own never lands inside one of the four capability bytes.

@@ -1287,26 +1287,10 @@ mod tests {
         }
     }
 
+    /// Each audio decoder refuses a neighbour's tag. The registry's `numbers_are_unique` holds
+    /// every tag unique.
     #[test]
-    fn datagram_tags_are_disjoint() {
-        let tags = [
-            AUDIO_RED_MAGIC,
-            AUDIO_MAGIC,
-            RUMBLE_MAGIC,
-            MIC_MAGIC,
-            RICH_INPUT_MAGIC,
-            HIDOUT_MAGIC,
-            HDR_META_MAGIC,
-            HOST_TIMING_MAGIC,
-            CURSOR_STATE_MAGIC,
-            PAD_AUDIO_MAGIC,
-            AUDIO_PCM_MAGIC,
-            AUDIO_BITSTREAM_MAGIC,
-            crate::input::INPUT_MAGIC,
-        ];
-        for (i, tag) in tags.iter().enumerate() {
-            assert!(!tags[i + 1..].contains(tag), "{tag:#04x} is taken twice");
-        }
+    fn audio_decoders_refuse_each_others_tags() {
         let red = encode_audio_red_datagram(1, 2, &[9u8; 40], &[8u8; 40]);
         assert!(
             decode_audio_datagram(&red).is_none(),

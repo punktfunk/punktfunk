@@ -6,10 +6,8 @@
 //! wire. On the wire a stamp is `origin + elapsed` at whole microseconds, so a client reads it as
 //! Unix-scaled time, and the media header's `pts_us` is `elapsed` itself.
 
-use crate::quic::{
-    wall_clock_ns, AUDIO_BITSTREAM_MAGIC, AUDIO_MAGIC, AUDIO_PCM_MAGIC, AUDIO_PCM_PARTS_MAGIC,
-    AUDIO_RED_MAGIC, HOST_TIMING_MAGIC, PAD_AUDIO_MAGIC,
-};
+use super::registry::{tag_stamp, StampClock};
+use crate::quic::wall_clock_ns;
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::Instant;
@@ -82,29 +80,20 @@ impl SessionClock {
         wire
     }
 
-    /// Rewrites the host stamp in an outgoing `punktfunk/1`-encoded datagram to wire form:
-    /// desktop and pad audio, and `HostTiming`, which names its frame by the video pts.
+    /// Rewrites the host stamp in an outgoing `punktfunk/1`-encoded datagram to wire form, at the
+    /// byte and on the clock its tag's row in [`TAGS`](super::registry::TAGS) names. A tag with
+    /// no stamp leaves as it came.
     pub fn retime_datagram(&self, d: &mut [u8]) {
-        let (at, video) = match d.first() {
-            Some(
-                &(AUDIO_MAGIC
-                | AUDIO_RED_MAGIC
-                | AUDIO_PCM_MAGIC
-                | AUDIO_BITSTREAM_MAGIC
-                | AUDIO_PCM_PARTS_MAGIC),
-            ) => (5, false),
-            Some(&PAD_AUDIO_MAGIC) => (7, false),
-            Some(&HOST_TIMING_MAGIC) => (1, true),
-            _ => return,
+        let Some((at, clock)) = d.first().and_then(|&tag| tag_stamp(tag)) else {
+            return;
         };
         let Some(field) = d.get_mut(at..at + 8) else {
             return;
         };
         let host_ns = u64::from_le_bytes(field.try_into().expect("8 bytes"));
-        let wire = if video {
-            self.video_to_wire(host_ns)
-        } else {
-            self.to_wire(host_ns)
+        let wire = match clock {
+            StampClock::Audio => self.to_wire(host_ns),
+            StampClock::Video => self.video_to_wire(host_ns),
         };
         field.copy_from_slice(&wire.to_le_bytes());
     }
