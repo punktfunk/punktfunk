@@ -561,6 +561,12 @@ pub trait VirtualDisplay: Send {
     fn nested_launch_started(&self) -> bool {
         false
     }
+    /// How much longer this display may show nothing because the app that paints it is still
+    /// starting: a managed gamescope session's Steam. A first-frame wait shorter than this
+    /// fails on a display that is fine. Default `None`.
+    fn first_frame_wait(&self) -> Option<std::time::Duration> {
+        None
+    }
     /// At most one live display of this backend may share an isolation identity. Registry retires
     /// an incompatible kept one rather than letting a second exist. Gamescope spawn: `true` — a
     /// second compositor loses the `gamescope-N` lock, and Steam's single instance then hands the

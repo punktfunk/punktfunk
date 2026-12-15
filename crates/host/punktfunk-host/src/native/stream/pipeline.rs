@@ -254,7 +254,9 @@ pub(in crate::native) fn spawn_display_prep(
         .ok()
 }
 
-/// A first attempt's first-frame budget; later attempts wait the capturer's own default.
+/// A first attempt's first-frame budget, or the display's own
+/// [`first_frame_wait`](crate::vdisplay::VirtualDisplay::first_frame_wait) when longer. Later
+/// attempts wait the capturer's own default.
 const FIRST_ATTEMPT_FRAME_BUDGET: std::time::Duration = std::time::Duration::from_millis(2500);
 
 /// Retry transient first-frame races. Permanent errors short-circuit, except a driver with no
@@ -709,6 +711,8 @@ fn producer_of(kind: pf_vdisplay::DisplayKind) -> pf_capture::Producer {
 }
 
 /// Capture + encoder on an acquired output. Consumes `vout`: the capturer owns its keepalive.
+/// `first_frame_budget` is a provisional wait, at least the display's own `first_frame_wait`;
+/// `None` waits the capturer's default.
 fn attach_pipeline(
     vd: &mut Box<dyn crate::vdisplay::VirtualDisplay>,
     vout: crate::vdisplay::VirtualOutput,
@@ -758,8 +762,6 @@ fn attach_pipeline(
     }
     #[cfg(target_os = "linux")]
     let producer = producer_of(vd.kind());
-    #[cfg(not(target_os = "linux"))]
-    let _ = vd;
     let mut capturer = crate::capture::capture_virtual_output(
         vout,
         crate::capture::VirtualCaptureRequest {
@@ -784,10 +786,13 @@ fn attach_pipeline(
     if let Some(feed) = capturer.feed() {
         feed.set_active(true);
     }
-    let first = capturer.next_frame(first_frame_budget.map_or(
-        pf_capture::FirstFrame::Default,
-        pf_capture::FirstFrame::Provisional,
-    ));
+    // A display still starting its app gets the rest of that start, still provisional.
+    let first = capturer.next_frame(match first_frame_budget {
+        Some(b) => {
+            pf_capture::FirstFrame::Provisional(vd.first_frame_wait().map_or(b, |w| w.max(b)))
+        }
+        None => pf_capture::FirstFrame::Default,
+    });
     let frame = match first.context("first frame") {
         Ok(f) => f,
         Err(e) => {

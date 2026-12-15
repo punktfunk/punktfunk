@@ -102,7 +102,13 @@ struct SessionState {
     height: u32,
     refresh_hz: u32,
     hdr: bool,
+    /// When the session's node came up. Steam is still starting then and paints nothing yet.
+    launched: Instant,
 }
+
+/// Node up to Steam's first paint in a managed session: twice the slowest start seen (7.6 s).
+/// A Steam client update takes longer.
+const STEAM_START: Duration = Duration::from_secs(15);
 
 impl SessionState {
     fn matches(&self, mode: Mode, hdr: bool) -> bool {
@@ -224,6 +230,15 @@ impl VirtualDisplay for GamescopeDisplay {
 
     fn nested_launch_started(&self) -> bool {
         self.spawned_nested_launch
+    }
+
+    fn first_frame_wait(&self) -> Option<Duration> {
+        // A bare spawn paints its splash at once; only a managed session waits on Steam.
+        if !matches!(self.route, Some(crate::GamescopeRoute::Managed { .. })) {
+            return None;
+        }
+        let launched = takeover().managed.as_ref()?.launched;
+        STEAM_START.checked_sub(launched.elapsed())
     }
 
     fn sole_instance(&self) -> bool {
@@ -626,6 +641,7 @@ fn create_managed_session(
         height: mode.height,
         refresh_hz: mode.refresh_hz,
         hdr,
+        launched: Instant::now(),
     });
     tracing::info!(
         node_id,
@@ -785,6 +801,7 @@ fn create_managed_session_steamos(
         height: mode.height,
         refresh_hz: mode.refresh_hz,
         hdr,
+        launched: Instant::now(),
     });
     tracing::info!(
         node_id,

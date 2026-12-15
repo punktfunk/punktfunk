@@ -2158,6 +2158,7 @@ mod tests {
                 height: 1080,
                 refresh_hz: 60,
                 hdr: false,
+                launched: Instant::now(),
             }),
             ..Takeover::EMPTY
         };
@@ -2992,6 +2993,7 @@ mod tests {
                     height: 800,
                     refresh_hz: 90,
                     hdr: false,
+                    launched: Instant::now(),
                 });
             }
             let shown = managed_output(7, mode);
@@ -3166,6 +3168,7 @@ mod tests {
                 height: 720,
                 refresh_hz: 60,
                 hdr: false,
+                launched: Instant::now(),
             });
             t.autologin_masked = true;
         }
