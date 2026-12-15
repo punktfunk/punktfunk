@@ -312,6 +312,44 @@ fn a_circle_scrolled_out_of_view_takes_no_pointer() {
     assert_eq!(s.focus, last);
 }
 
+/// Remember's switch glides as a row's does: part way after a frame, on once it lands, and
+/// on at once under Reduce Motion.
+#[test]
+fn the_remember_switch_glides_unless_motion_is_reduced() {
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = skia_safe::surfaces::raster_n32_premul((900, 700)).unwrap();
+    let rect = Rect::from_xywh(0.0, 0.0, 900.0, 700.0);
+    for reduce in [false, true] {
+        let h = host(None);
+        let intent = ConnectIntent::to_host(&h, None);
+        let ask = intent.ask.clone().unwrap();
+        let mut s = ProfilesScreen::before(intent, ask, listed(), None, None);
+        s.focus = Focus::Remember;
+        press(&mut s, MenuEvent::Confirm, &[]);
+        let ui = Frame {
+            reduce_motion: reduce,
+            ..Frame::default()
+        };
+        let mut settings = Settings::default();
+        let library = crate::library::LibraryShared::default();
+        let mut ctx = Ctx {
+            ui: &ui,
+            ..Ctx::test(&mut settings, &library)
+        };
+        let mut frame = |s: &mut ProfilesScreen| {
+            s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, &mut ctx);
+            s.knob
+        };
+        let first = frame(&mut s);
+        match reduce {
+            true => assert_eq!(first, 1.0, "no glide under Reduce Motion"),
+            false => assert!(first > 0.0 && first < 1.0, "part way: {first}"),
+        }
+        let last = (0..60).fold(first, |_, _| frame(&mut s));
+        assert_eq!(last, 1.0, "lands on");
+    }
+}
+
 /// The book learns lists and drops an ask once answered; a failure keeps the last list.
 #[test]
 fn the_book_learns_and_keeps_what_it_knew() {

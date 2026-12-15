@@ -10,12 +10,13 @@
 //!
 //! Back changes nothing. The focus plate is the shell's.
 
+use crate::anim::approach;
 use crate::el::{Axis, El, Id, Tree};
 use crate::glyphs::{Hint, HintKey};
 use crate::model::{ConsoleCmd, HostRow, ProfilesAnswer};
 use crate::pointer::{Pointer, PointerKind};
 use crate::screens::{ConnectIntent, Ctx, Outbox, ProfileAsk, Screen, ScreenView, Seated};
-use crate::theme::{fill, Fonts, Frame, Tone, Type, ACCENT, W};
+use crate::theme::{fade, fill, Fonts, Frame, Tone, Type, ACCENT, W};
 use crate::widgets::avatar::{draw_ask, draw_face, picture_known};
 use crate::widgets::{Look, Pill, Size, Trail};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
@@ -217,6 +218,8 @@ pub(crate) struct ProfilesScreen {
     lead: Option<String>,
     /// Connect only: save the pick on this device.
     remember: bool,
+    /// Remember's knob, 0 off to 1 on, gliding toward `remember`.
+    knob: f64,
     focus: Focus,
     /// Boxed: the screen is a variant of one enum.
     tree: Box<Tree>,
@@ -281,6 +284,7 @@ impl ProfilesScreen {
             then: None,
             lead,
             remember: false,
+            knob: 0.0,
             focus: Focus::Face(0),
             tree: Box::default(),
             targets: Vec::new(),
@@ -697,6 +701,7 @@ impl ScreenView for ProfilesScreen {
         };
         let mut tree = std::mem::take(&mut self.tree);
         tree.tick(dt as f32);
+        self.knob = glide(self.knob, self.remember, dt, ui.reduce_motion);
         let mut root = El::column();
         let mut top = 0.0;
         if !hosts.is_empty() {
@@ -816,7 +821,7 @@ impl ScreenView for ProfilesScreen {
             );
         }
         if switch {
-            let pill = remember_pill(self.remember);
+            let pill = remember_pill(self.knob);
             let w = pill.measure(fonts, k);
             let r = Rect::from_xywh(
                 ((width - w) / 2.0) as f32,
@@ -912,11 +917,26 @@ fn draw_lock(canvas: &Canvas, ui: &Frame, cx: f32, cy: f32, r: f32) {
     canvas.draw_path(&shackle.detach(), &line);
 }
 
-/// The Remember pill: its label, then its switch.
-fn remember_pill(on: bool) -> Pill<'static> {
+/// The Remember pill: its label, then its switch with the knob at `knob`.
+fn remember_pill(knob: f64) -> Pill<'static> {
     let label = pf_l10n::client::profile_remember_device();
-    let knob = f64::from(u8::from(on));
     Pill::new(Size::Own(REMEMBER_H), Look::Quiet, label).trail(Trail::Switch(knob))
+}
+
+/// One frame of a switch's knob toward `on`, as a row's switch glides: it lands once within
+/// 0.005 of it, and jumps under Reduce Motion.
+fn glide(knob: f64, on: bool, dt: f64, reduce: bool) -> f64 {
+    let target = f64::from(u8::from(on));
+    let knob = if reduce {
+        target
+    } else {
+        approach(knob, target, dt, fade::STATE)
+    };
+    if (knob - target).abs() < 0.005 {
+        target
+    } else {
+        knob
+    }
 }
 
 #[cfg(test)]
