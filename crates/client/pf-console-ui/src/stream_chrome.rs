@@ -1,8 +1,9 @@
-//! The stream's HUD over the video: the stats panel, the corner pills and the bottom pill.
-//! Each draw returns the pixels it can touch, so the presenter blends only those
-//! (`OverlayFrame::rects`). Platform-free so the Mac tests prove that reach on a raster.
+//! The stream's chrome over the video: the stats panel, the corner pills, the bottom pill and the
+//! resize notice. Each HUD draw returns the pixels it can touch, so the presenter blends only
+//! those (`OverlayFrame::rects`); the resize notice covers the window. Platform-free so the Mac
+//! tests prove that reach on a raster and dump each piece.
 
-use crate::theme::{fill, Fonts, W};
+use crate::theme::{fill, spinner, Fonts, Frame, W};
 use punktfunk_core::hud::{HudCorner, HudLine, Role};
 use skia_safe::{Canvas, Color4f, IRect, Point, RRect, Rect, RoundOut};
 
@@ -96,12 +97,12 @@ fn reach(r: Rect) -> IRect {
 
 /// Chrome text size at `scale`, px. Chrome draws in Medium; a line is laid out on Geist's
 /// metrics, and a fallback run sits on Geist's baseline.
-pub(crate) fn chrome_px(scale: f32) -> f64 {
+fn chrome_px(scale: f32) -> f64 {
     f64::from(base::FONT_PX * scale)
 }
 
 /// [`Fonts::measure`] for chrome text at `scale`.
-pub(crate) fn chrome_w(fonts: &Fonts, text: &str, scale: f32) -> f32 {
+fn chrome_w(fonts: &Fonts, text: &str, scale: f32) -> f32 {
     fonts.measure(text, W::Medium, chrome_px(scale))
 }
 
@@ -274,6 +275,40 @@ pub(crate) fn draw_hint_pill(
         Color4f::new(1.0, 1.0, 1.0, 0.92 * alpha),
     );
     reach(pill)
+}
+
+/// Mid-stream resize cover: full-screen scrim + spinner + "Resizing…". The overlay
+/// cannot sample the video to blur it, so a dark scrim covers the stretched
+/// in-between frame instead.
+pub(crate) fn draw_resize_scrim(
+    canvas: &Canvas,
+    ui: &Frame,
+    fonts: &Fonts,
+    width: u32,
+    height: u32,
+    phase: f64,
+    scale: f32,
+) {
+    let (wf, hf) = (width as f32, height as f32);
+    canvas.draw_rect(
+        Rect::from_wh(wf, hf),
+        &fill(Color4f::new(0.0, 0.0, 0.0, 0.55)),
+    );
+    let (cx, cy) = (f64::from(width) / 2.0, f64::from(height) / 2.0);
+    let r = (f64::from(width.min(height)) * 0.045).clamp(16.0, 44.0);
+    spinner(canvas, ui, cx, cy - r, r, phase);
+    let (_, metrics) = fonts.font(W::Medium, chrome_px(scale)).metrics();
+    let label = pf_l10n::client::notice_resizing();
+    let tw = chrome_w(fonts, label, scale);
+    fonts.draw(
+        canvas,
+        label,
+        f64::from((wf - tw) / 2.0),
+        cy + r * 0.9 - f64::from(metrics.ascent),
+        W::Medium,
+        chrome_px(scale),
+        Color4f::new(1.0, 1.0, 1.0, 0.9),
+    );
 }
 
 #[cfg(test)]
@@ -457,5 +492,44 @@ mod tests {
                 }
             }
         });
+    }
+
+    /// A stand-in for the picture: pale on the left, dark on the right, so chrome reads over
+    /// both.
+    fn video(canvas: &Canvas, (w, h): (u32, u32)) {
+        let half = w as f32 / 2.0;
+        let pale = Color4f::new(0.78, 0.8, 0.82, 1.0);
+        let dark = Color4f::new(0.16, 0.18, 0.22, 1.0);
+        canvas.draw_rect(Rect::from_xywh(0.0, 0.0, half, h as f32), &fill(pale));
+        canvas.draw_rect(Rect::from_xywh(half, 0.0, half, h as f32), &fill(dark));
+    }
+
+    /// The console's frame in a palette: the chrome over the stream draws in the look the
+    /// console last drew.
+    fn look(id: &str) -> Frame {
+        Frame::new(
+            crate::theme::Ink::of(crate::palette::palette(id)),
+            false,
+            false,
+            0.0,
+        )
+    }
+
+    /// What the stream draws over the picture, one frame each, at the dump's size and scale.
+    /// `PF_CONSOLE_DUMP=<dir> cargo test -p pf-console-ui --lib -- --ignored dump_stream`.
+    #[test]
+    #[ignore]
+    fn dump_stream() {
+        let d = crate::dump::Dump::from_env((1280, 800));
+        let fonts = test_fonts(&[]);
+        let size = (d.w as u32, d.h as u32);
+        let scale = d.k() as f32;
+        let mut surface = d.surface();
+        for palette in ["violet", "paper"] {
+            let c = surface.canvas();
+            video(c, size);
+            draw_resize_scrim(c, &look(palette), &fonts, size.0, size.1, 0.4, scale);
+            d.save(&mut surface, &format!("stream-resize-{palette}"));
+        }
     }
 }

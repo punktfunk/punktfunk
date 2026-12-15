@@ -8,8 +8,8 @@
 
 use crate::console::{Console, ConsoleEntry, ConsoleHandles, FrameCost};
 use crate::shell::{ConsoleOptions, Shell};
-use crate::stream_chrome::{chrome_px, chrome_w, draw_hint_pill, draw_hud, Hud};
-use crate::theme::{fill, Fonts, W};
+use crate::stream_chrome::{draw_hint_pill, draw_hud, draw_resize_scrim, Hud};
+use crate::theme::Fonts;
 use anyhow::{anyhow, Context as _, Result};
 use ash::vk as avk;
 use ash::vk::Handle as _;
@@ -21,7 +21,7 @@ use pf_presenter::overlay::{
 };
 use skia_safe::gpu::vk as skvk;
 use skia_safe::gpu::{self, DirectContext, SurfaceOrigin};
-use skia_safe::{Canvas, Color4f, Rect, Surface};
+use skia_safe::{Color4f, Surface};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -870,38 +870,4 @@ pub(crate) fn exit_hint(
     pad.then(|| leave_line(shortcuts, Device::Pad))
         .flatten()
         .or_else(|| leave_line(shortcuts, Device::Keyboard))
-}
-
-/// Mid-stream resize cover: full-screen scrim + spinner + "Resizing…". The overlay
-/// cannot sample the video to blur it, so a dark scrim covers the stretched
-/// in-between frame instead.
-fn draw_resize_scrim(
-    canvas: &Canvas,
-    ui: &crate::theme::Frame,
-    fonts: &Fonts,
-    width: u32,
-    height: u32,
-    phase: f64,
-    scale: f32,
-) {
-    let (wf, hf) = (width as f32, height as f32);
-    canvas.draw_rect(
-        Rect::from_wh(wf, hf),
-        &fill(Color4f::new(0.0, 0.0, 0.0, 0.55)),
-    );
-    let (cx, cy) = (f64::from(width) / 2.0, f64::from(height) / 2.0);
-    let r = (f64::from(width.min(height)) * 0.045).clamp(16.0, 44.0);
-    crate::theme::spinner(canvas, ui, cx, cy - r, r, phase);
-    let (_, metrics) = fonts.font(W::Medium, chrome_px(scale)).metrics();
-    let label = pf_l10n::client::notice_resizing();
-    let tw = chrome_w(fonts, label, scale);
-    fonts.draw(
-        canvas,
-        label,
-        f64::from((wf - tw) / 2.0),
-        cy + r * 0.9 - f64::from(metrics.ascent),
-        W::Medium,
-        chrome_px(scale),
-        Color4f::new(1.0, 1.0, 1.0, 0.9),
-    );
 }
