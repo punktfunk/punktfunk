@@ -1,11 +1,12 @@
 //! Every number on the `punktfunk/2` wire, in one file.
 //!
-//! Frame types, stream types, datagram kinds, feature bits and stream stop codes are allocated
-//! here, each with a doc line. A datagram's payload tag lives beside its codec with a row in
-//! [`TAGS`], a message's field tags in the module named after it, and a close code beside its
-//! user ([`crate::reject`] for refusals) with a row in `tests::CODES`. Two branches that take
-//! the same number then conflict in this file instead of on the wire. A number is never reused
-//! for a second meaning: a peer that skips an unknown one cannot tell two apart.
+//! Frame types, stream types, datagram kinds, feature bits, stream stop codes and the management
+//! close code are allocated here, each with a doc line. A datagram's payload tag lives beside
+//! its codec with a row in [`TAGS`], a message's field tags in the module named after it, and a
+//! close code beside its user ([`crate::reject`] for refusals) with a row in `tests::codes`. Two
+//! branches that take the same number then conflict in this file instead of on the wire. A
+//! number is never reused for a second meaning: a peer that skips an unknown one cannot tell two
+//! apart.
 //!
 //! `tests::every_number_is_tabled` fails until a new constant is in its table, and
 //! `tests::numbers_are_unique` until it differs from its neighbours.
@@ -275,6 +276,10 @@ pub fn tag_stamp(tag: u8) -> Option<Stamp> {
 /// Stream stop code for a stream type this build does not know.
 pub const STOP_UNKNOWN_STREAM: u32 = 0x71;
 
+/// Close code for a management connection refused before its first stream: the management API
+/// is not up yet, or the address or device already holds every tunnel it may.
+pub const MANAGEMENT_REFUSED_CLOSE_CODE: u32 = 0x4d;
+
 // Feature bits 0–31 are the four `punktfunk/1` capability bytes in place, so core maps between
 // the wires exactly: `video_caps` 0–7, `client_caps` 8–15, `host_caps` 16–23, `host_caps2`
 // 24–31. A feature new to this wire takes the next free bit from 32 and a constant here.
@@ -395,98 +400,35 @@ mod tests {
         ("FEATURE_TOUCHPAD_TAPS", FEATURE_TOUCHPAD_TAPS),
     ];
 
-    /// Every close and stop code either wire uses: v1's live on, and v2 adds its own.
-    const CODES: &[(&str, u32)] = &[
-        (
-            "REJECT_BUSY_CLOSE_CODE",
-            crate::reject::REJECT_BUSY_CLOSE_CODE,
-        ),
-        ("QUIT_CLOSE_CODE", crate::quic::QUIT_CLOSE_CODE),
-        ("APP_EXITED_CLOSE_CODE", crate::quic::APP_EXITED_CLOSE_CODE),
-        (
-            "PATH_SHRANK_CLOSE_CODE",
-            crate::quic::PATH_SHRANK_CLOSE_CODE,
-        ),
-        (
-            "PAIR_NOT_ARMED_CLOSE_CODE",
-            crate::reject::PAIR_NOT_ARMED_CLOSE_CODE,
-        ),
-        (
-            "PAIR_BOUND_OTHER_CLOSE_CODE",
-            crate::reject::PAIR_BOUND_OTHER_CLOSE_CODE,
-        ),
-        (
-            "PAIR_RATE_LIMITED_CLOSE_CODE",
-            crate::reject::PAIR_RATE_LIMITED_CLOSE_CODE,
-        ),
-        (
-            "PAIR_NO_IDENTITY_CLOSE_CODE",
-            crate::reject::PAIR_NO_IDENTITY_CLOSE_CODE,
-        ),
-        (
-            "PAIR_DENIED_CLOSE_CODE",
-            crate::reject::PAIR_DENIED_CLOSE_CODE,
-        ),
-        (
-            "PAIR_APPROVAL_TIMEOUT_CLOSE_CODE",
-            crate::reject::PAIR_APPROVAL_TIMEOUT_CLOSE_CODE,
-        ),
-        (
-            "PAIR_SUPERSEDED_CLOSE_CODE",
-            crate::reject::PAIR_SUPERSEDED_CLOSE_CODE,
-        ),
-        (
-            "WIRE_VERSION_CLOSE_CODE",
-            crate::reject::WIRE_VERSION_CLOSE_CODE,
-        ),
-        (
-            "SETUP_FAILED_CLOSE_CODE",
-            crate::reject::SETUP_FAILED_CLOSE_CODE,
-        ),
-        (
-            "ACCESS_EXPIRED_CLOSE_CODE",
-            crate::reject::ACCESS_EXPIRED_CLOSE_CODE,
-        ),
-        (
-            "LAUNCH_NOT_PERMITTED_CLOSE_CODE",
-            crate::reject::LAUNCH_NOT_PERMITTED_CLOSE_CODE,
-        ),
-        (
-            "HOST_POWER_CLOSE_CODE",
-            crate::reject::HOST_POWER_CLOSE_CODE,
-        ),
-        (
-            "PROFILE_UNKNOWN_CLOSE_CODE",
-            crate::reject::PROFILE_UNKNOWN_CLOSE_CODE,
-        ),
-        ("NO_SEAT_CLOSE_CODE", crate::reject::NO_SEAT_CLOSE_CODE),
-        (
-            "SEAT_OCCUPIED_CLOSE_CODE",
-            crate::reject::SEAT_OCCUPIED_CLOSE_CODE,
-        ),
-        (
-            "SEAT_UNAVAILABLE_CLOSE_CODE",
-            crate::reject::SEAT_UNAVAILABLE_CLOSE_CODE,
-        ),
-        (
-            "ACCESS_GRANTED_CLOSE_CODE",
-            crate::reject::ACCESS_GRANTED_CLOSE_CODE,
-        ),
-        (
-            "PROFILE_LOCKED_CLOSE_CODE",
-            crate::reject::PROFILE_LOCKED_CLOSE_CODE,
-        ),
-        (
-            "PAIR_AGAIN_CLOSE_CODE",
-            crate::reject::PAIR_AGAIN_CLOSE_CODE,
-        ),
-        (
-            "HOST_NEEDS_UPDATE_CLOSE_CODE",
-            crate::reject::HOST_NEEDS_UPDATE_CLOSE_CODE,
-        ),
-        ("CLIP_CANCELLED_CODE", 0x70),
-        ("STOP_UNKNOWN_STREAM", STOP_UNKNOWN_STREAM),
-    ];
+    /// Every close and stop code either wire uses: each refusal by its token, then the codes
+    /// that are not a refusal. The clipboard's code exists only with the transport feature.
+    fn codes() -> Vec<(&'static str, u32)> {
+        use crate::quic::{
+            RejectReason, ACCESS_GRANTED_CLOSE_CODE, APP_EXITED_CLOSE_CODE, PATH_SHRANK_CLOSE_CODE,
+            QUIT_CLOSE_CODE,
+        };
+        let reasons = RejectReason::ALL
+            .iter()
+            .map(|r| (r.as_str(), r.close_code()));
+        reasons
+            .chain([
+                ("ACCESS_GRANTED_CLOSE_CODE", ACCESS_GRANTED_CLOSE_CODE),
+                ("QUIT_CLOSE_CODE", QUIT_CLOSE_CODE),
+                ("APP_EXITED_CLOSE_CODE", APP_EXITED_CLOSE_CODE),
+                ("PATH_SHRANK_CLOSE_CODE", PATH_SHRANK_CLOSE_CODE),
+                #[cfg(feature = "quic")]
+                (
+                    "CLIP_CANCELLED_CODE",
+                    crate::quic::clipstream::CLIP_CANCELLED_CODE,
+                ),
+                ("STOP_UNKNOWN_STREAM", STOP_UNKNOWN_STREAM),
+                (
+                    "MANAGEMENT_REFUSED_CLOSE_CODE",
+                    MANAGEMENT_REFUSED_CLOSE_CODE,
+                ),
+            ])
+            .collect()
+    }
 
     // Sub-kinds: a byte inside a payload that says what the rest of it is.
 
@@ -613,7 +555,7 @@ mod tests {
         assert_unique("stream type", STREAMS.iter().copied());
         assert_unique("datagram kind", DGRAMS.iter().copied());
         assert_unique("payload tag", TAGS.iter().map(|&(n, t, _, _)| (n, t)));
-        assert_unique("close code", CODES.iter().copied());
+        assert_unique("close code", codes().into_iter());
         assert_unique("feature bit", FEATURES.iter().copied());
         assert_unique("rich-input kind", RICH_KINDS.iter().copied());
         assert_unique("HID-output kind", HIDOUT_KINDS.iter().copied());
@@ -669,6 +611,7 @@ mod tests {
 
     #[test]
     fn every_number_is_tabled() {
+        let codes = codes();
         for line in include_str!("registry.rs").lines() {
             let Some(name) = const_name(line) else {
                 continue;
@@ -679,8 +622,8 @@ mod tests {
                 STREAMS.iter().any(|(n, _)| *n == name)
             } else if name.starts_with("DGRAM_") {
                 DGRAMS.iter().any(|(n, _)| *n == name)
-            } else if name.starts_with("STOP_") {
-                CODES.iter().any(|(n, _)| *n == name)
+            } else if name.starts_with("STOP_") || name.ends_with("_CLOSE_CODE") {
+                codes.iter().any(|(n, _)| *n == name)
             } else if name.starts_with("FEATURE_") {
                 FEATURES.iter().any(|(n, _)| *n == name)
             } else {
