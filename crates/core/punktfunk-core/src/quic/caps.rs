@@ -174,6 +174,8 @@ pub const HOST_CAP2_DELIVERY: u8 = 0x20;
 /// before it. Motion, scroll and pads stay datagrams. Without the bit every event is a datagram.
 pub const HOST_CAP2_INPUT_EDGES: u8 = 0x40;
 
+pub use pf_video_codec::Codec;
+
 /// [`Hello::video_codecs`]: H.264 / AVC. The software encode path emits H.264, so a client
 /// that wants to stream from a GPU-less host must advertise this.
 pub const CODEC_H264: u8 = 0x01;
@@ -189,32 +191,52 @@ pub const CODEC_AV1: u8 = 0x04;
 /// field, so a bitstream-changing vendor bump bumps the punktfunk protocol instead.
 pub const CODEC_PYROWAVE: u8 = 0x08;
 
+/// The `CODEC_*` constant of `codec`. The match has no wildcard arm, so a new [`Codec`] does not
+/// build until it has its constant here, where the C header reads it.
+const fn codec_constant(codec: Codec) -> u8 {
+    match codec {
+        Codec::H264 => CODEC_H264,
+        Codec::H265 => CODEC_HEVC,
+        Codec::Av1 => CODEC_AV1,
+        Codec::PyroWave => CODEC_PYROWAVE,
+    }
+}
+
+// Every codec's bit is its `CODEC_*` constant.
+const _: () = {
+    let mut i = 0;
+    while i < Codec::ALL.len() {
+        assert!(codec_constant(Codec::ALL[i]) == Codec::ALL[i].bit());
+        i += 1;
+    }
+};
+
 /// Pick the one codec the host will emit: client's [`Hello::video_codecs`] (`0` = older
 /// client, HEVC-only) intersected with `host_capable`. `preferred` (`0` = none) wins when
 /// it is in the shared set; else HEVC > AV1 > H.264. [`CODEC_PYROWAVE`] is not on that
 /// ladder — only the preferred path can return it. `None` when nothing the ladder may pick
 /// is shared; the caller refuses the session rather than emit an undecodable stream.
-pub fn resolve_codec(client_codecs: u8, host_capable: u8, preferred: u8) -> Option<u8> {
+pub fn resolve_codec(client_codecs: u8, host_capable: u8, preferred: u8) -> Option<Codec> {
     let shared = advertised(client_codecs) & host_capable;
     if shared == 0 {
         return None;
     }
-    // `preferred` is a single-bit field by contract but a raw wire byte. Keep the lowest
-    // set bit of the intersection so a multi-bit value cannot escape as a codec id
-    // (`pf_encode::codec_from_wire` would fold unknowns to HEVC, which may not be shared).
-    if preferred != 0 && shared & preferred != 0 {
-        let want = shared & preferred;
-        return Some(want & want.wrapping_neg());
+    // `preferred` is a single-bit field by contract but a raw wire byte. Keep the lowest set
+    // bit of the intersection, so a multi-bit value cannot pick a codec outside the shared set.
+    // A bit no codec has is no preference.
+    let want = shared & preferred;
+    if let Some(codec) = Codec::from_bit(want & want.wrapping_neg()) {
+        return Some(codec);
     }
-    [CODEC_HEVC, CODEC_AV1, CODEC_H264]
+    [Codec::H265, Codec::Av1, Codec::H264]
         .into_iter()
-        .find(|&c| shared & c != 0)
+        .find(|c| shared & c.bit() != 0)
 }
 
 /// What the client can decode. `0` is a missing codec byte: every pre-negotiation build
-/// decoded HEVC. Spelled once so the host's pick, [`codec_preference_miss`] and the client's
-/// check of the host's answer can't disagree.
-pub(crate) fn advertised(client_codecs: u8) -> u8 {
+/// decoded HEVC. Spelled once so the host's pick, its mid-session codec switch,
+/// [`codec_preference_miss`] and the client's check of the host's answer can't disagree.
+pub fn advertised(client_codecs: u8) -> u8 {
     if client_codecs == 0 {
         CODEC_HEVC
     } else {
@@ -616,14 +638,15 @@ mod tests {
         // the client cannot decode.
         assert_eq!(
             resolve_codec(CODEC_H264, CODEC_H264 | CODEC_AV1, CODEC_H264 | CODEC_AV1),
-            Some(CODEC_H264)
+            Some(Codec::H264)
         );
         let got = resolve_codec(
             CODEC_H264 | CODEC_HEVC | CODEC_AV1,
             CODEC_H264 | CODEC_HEVC | CODEC_AV1,
             CODEC_AV1 | CODEC_HEVC,
         )
-        .unwrap();
+        .unwrap()
+        .bit();
         assert_eq!(got.count_ones(), 1);
         assert_ne!(got & (CODEC_AV1 | CODEC_HEVC), 0);
     }

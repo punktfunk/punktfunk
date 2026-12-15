@@ -585,7 +585,6 @@ pub(super) struct Negotiation<'a> {
 pub(in crate::native) struct SessionTerms {
     /// The client's Hello at the mode it gets: capped, then admitted.
     pub(in crate::native) hello: Hello,
-    codec_bit: u8,
     pub(in crate::native) codec: crate::encode::Codec,
     /// How this session holds its display.
     pub(in crate::native) tenure: Tenure,
@@ -673,8 +672,8 @@ pub(super) async fn negotiate(
     // The encoder this handshake advertises and the session keeps; `resolved` is the profile.
     let encoder = crate::encode::resolve();
     // Pairing ran before this future: a client here is paired, or the host is `--open`.
-    let (codec_bit, codec) = pick_codec(&hello, &encoder)?;
-    settle_bitrate(&mut hello, codec_bit);
+    let codec = pick_codec(&hello, &encoder)?;
+    settle_bitrate(&mut hello, codec.bit());
     cap_mode(&n, &mut hello, codec);
     // The client's own intent, at the mode it gets before a join hands it the owner's.
     let asked = Intent::at_hello(hello.mode, n.first.view, &Tenure::of(None, false), codec);
@@ -796,7 +795,6 @@ pub(super) async fn negotiate(
     let (display_mm, monitor_mm) = (n.first.display_mm, n.first.monitor_mm);
     let mut terms = SessionTerms {
         hello,
-        codec_bit,
         codec,
         tenure,
         joined,
@@ -1089,7 +1087,7 @@ fn welcome(n: &Negotiation<'_>, t: &SessionTerms) -> Welcome {
         chroma_format: crate::encode::chroma_idc(t.verdict.chroma),
         audio_channels: t.audio_channels,
         // Negotiated codec; the client must not assume HEVC.
-        codec: t.codec_bit,
+        codec: t.codec.bit(),
         host_caps: welcome_host_caps(n, t),
         // `0` keeps the client's saved port: the standalone binary has no management API, and a
         // seat's answers on loopback only, so the box's stays the one its library comes from.
@@ -1240,19 +1238,16 @@ async fn wait_released_within(
     }
 }
 
-/// `encoder`'s codecs ∩ client advertised, honoring preference: the wire bit and the codec.
-/// A client with no preference takes the Encoder row's pinned codec. A software host is
-/// H.264-only — refuse rather than send a stream an HEVC-only client cannot decode.
-fn pick_codec(
-    hello: &Hello,
-    encoder: &crate::encode::Resolved,
-) -> Result<(u8, crate::encode::Codec)> {
+/// `encoder`'s codecs ∩ client advertised, honoring preference. A client with no preference
+/// takes the Encoder row's pinned codec. A software host is H.264-only — refuse rather than
+/// send a stream an HEVC-only client cannot decode.
+fn pick_codec(hello: &Hello, encoder: &crate::encode::Resolved) -> Result<crate::encode::Codec> {
     let host_codecs = encoder.wire_caps();
     let preferred_bit = match hello.preferred_codec {
         0 => encoder.pinned_codec(),
         p => p,
     };
-    let codec_bit =
+    let codec =
             punktfunk_core::quic::resolve_codec(hello.video_codecs, host_codecs, preferred_bit)
                 .ok_or_else(|| {
                 anyhow!(
@@ -1262,7 +1257,6 @@ fn pick_codec(
                     host_codecs
                 )
             })?;
-    let codec = crate::encode::codec_from_wire(codec_bit);
     // `preferred=` is the answer to "why not AV1?": the pick alone never says whether the
     // client asked for something else, and this is the line an operator greps.
     let preferred = codec_pref_label(hello.preferred_codec);
@@ -1278,12 +1272,9 @@ fn pick_codec(
         host_codecs,
         hello.preferred_codec,
     ) {
-        tracing::info!(
-            "{}",
-            codec_miss_note(miss, preferred, punktfunk_core::hud::codec_label(codec_bit))
-        );
+        tracing::info!("{}", codec_miss_note(miss, preferred, codec.label()));
     }
-    Ok((codec_bit, codec))
+    Ok(codec)
 }
 
 /// The Hello's rate once the codec is known. The client reads the Welcome's codec through the
@@ -2415,7 +2406,6 @@ pub(crate) mod tests {
         SessionTerms {
             intent: Intent::of(hello.mode, None),
             hello,
-            codec_bit: punktfunk_core::quic::CODEC_HEVC,
             codec: crate::encode::Codec::H265,
             tenure: Tenure::of(None, false),
             joined: None,

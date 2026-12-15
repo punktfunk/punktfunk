@@ -259,7 +259,8 @@ async fn serve(
     };
     let mut session_id = [0u8; 16];
     rand::rng().fill_bytes(&mut session_id);
-    let Some(codec) = quic::resolve_codec(hello.video_codecs, codecs, hello.preferred_codec) else {
+    let codec = quic::resolve_codec(hello.video_codecs, codecs, hello.preferred_codec);
+    let Some(codec) = codec.map(quic::Codec::bit) else {
         conn.close(0u32.into(), b"no shared codec");
         return Err(PunktfunkError::Unsupported("no codec the demo can encode"));
     };

@@ -361,8 +361,7 @@ fn next_codec(
     if left == 0 {
         return None;
     }
-    let bit = punktfunk_core::quic::resolve_codec(left, host, preferred)?;
-    Some(crate::encode::codec_from_wire(bit)).filter(|to| *to != current)
+    punktfunk_core::quic::resolve_codec(left, host, preferred).filter(|to| *to != current)
 }
 
 /// Backstop against Reconfigure spam. Data-plane drain-to-newest already coalesces a resize
@@ -978,7 +977,7 @@ impl ControlTask {
         let d = delivered.ok_or(Ended)?;
         (self.held, self.asked_at) = held_after(self.held, self.asked_at, &d);
         self.told_epoch = d.epoch;
-        self.task.codec = crate::encode::codec_from_wire(d.format.codec);
+        self.task.codec = crate::encode::Codec::from_peer_bit(d.format.codec);
         if self.pyrowave_pin.automatic {
             (self.pyrowave_pin.floor, self.pyrowave_pin.kbps) =
                 self.task.pyrowave_bounds(&d.picture);

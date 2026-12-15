@@ -4646,6 +4646,7 @@ dependencies = [
  "libc",
  "opus",
  "pf-l10n",
+ "pf-video-codec",
  "proptest",
  "quinn",
  "quinn-udp",

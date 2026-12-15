@@ -6,8 +6,8 @@
 //! does not own the frame: keep the GPU payload alive until the matching AU
 //! returns from [`poll`](Encoder::poll). Loss recovery routes through
 //! [`EncoderCaps`] (RFI, intra-refresh, cursor blend), not no-op defaults.
-//! Backend selection, capability probes, and the wire codec bits live in
-//! `pf-encode`, which re-exports this module.
+//! Backend selection and capability probes live in `pf-encode`, which re-exports
+//! this module. [`Codec`] and its wire bit are `pf-video-codec`'s.
 //!
 //! Pin split-mode values with `nvenc_split_constants_match_the_sdk`.
 //! Dimension and VBV contracts are in the tests below.

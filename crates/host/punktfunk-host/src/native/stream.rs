@@ -91,7 +91,7 @@ pub(super) fn synthetic_stream(
             intent = asked.unwrap_or(intent);
             let mode = intent.mode();
             if let Some(codec) = asked_codec {
-                format.codec = crate::encode::codec_to_wire(codec);
+                format.codec = codec.bit();
             }
             let whole = punktfunk_core::video_fit::Reframe::full((mode.width, mode.height));
             let built = super::geometry::Geometry::built(intent, (mode.refresh_hz, mode.millihz()))
