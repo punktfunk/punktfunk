@@ -6,7 +6,7 @@ use crate::icons::Icon;
 use crate::library::LibraryShared;
 use crate::model::HostRow;
 use crate::screens::{Bg, Ctx, Screen};
-use crate::theme::{fade, scale_for, Fonts, Frame, Tone, Type, EDGE_INSET, W};
+use crate::theme::{fade, scale_for, space, Fonts, Frame, Styled, Tone, Type, EDGE_INSET, W};
 use crate::widgets::{text_tab, tray, Lead, Look, Mark, Pill, Size, Toward, Trail};
 use pf_client_core::menu_nav::{PadBattery, PadInfo};
 use pf_client_core::trust;
@@ -17,7 +17,7 @@ use super::{
     Motion, NavKind, Shell, Tab, BOTTOM_BAND, NAV_ENTER_SCALE, NAV_EXIT_SCALE, NAV_REVEAL_ALPHA,
     NAV_SLIDE_DP, TABS, TAB_SLIDE, TOP_BAND,
 };
-use crate::el::{El, Id, Tree};
+use crate::el::{Axis, El, Id, Tree};
 use crate::glyphs::{Hint, HintKey, HINT_PAD};
 
 /// The tab strip's top and height, design units.
@@ -33,6 +33,9 @@ const ROOT_TAB: Type = Type {
 const TAB_PAD: f64 = 10.0;
 const TAB_GAP: f64 = 4.0;
 const TAB_CORNER: f64 = 10.0;
+/// The chip squeezed to the pad's mark and charge, design units: the air, the mark, the gap,
+/// the battery and the air the chip pill has. A pill with no label drops its trail.
+const SQUEEZED: [f64; 5] = [12.0, 15.0, 8.0, 22.0, 12.0];
 
 impl Shell {
     #[allow(clippy::too_many_arguments)]
@@ -170,13 +173,23 @@ impl Shell {
         let mark =
             crate::glyphs::device_icon(Some(pad_pref.unwrap_or_default()), self.device.platform);
         let battery = self.pads.first().and_then(|p| p.battery);
-        let chip = (self.chip.as_deref()).map(|name| chip_pill(name, mark, battery));
-        // Heading budget left of the controller chip. 12 dp is the gap between them;
-        // the 0.35 w floor stops a long chip from squeezing the title to nothing.
-        let title_max_w = {
-            let chip_w = chip.map_or(0.0, |c| c.measure(fonts, k));
-            (w - 2.0 * self.ui.edge(k) - chip_w - 12.0 * k).max(w * 0.35)
-        };
+        // Where the tabs end unscrolled, with their air and the gap after them: a chip
+        // reaching past it gives way to its mark.
+        let (edge, gap) = (self.ui.edge(k), space::CONTROL_GAP * k);
+        let tabs_end = edge + tabs_run(fonts, k) + gap;
+        let chip = (self.chip.as_deref()).map(|name| {
+            let whole = chip_pill(name, mark, battery);
+            if tabs_end > w - edge - whole.measure(fonts, k) {
+                Chip::Squeezed(mark, battery)
+            } else {
+                Chip::Whole(whole)
+            }
+        });
+        let chip_w = chip.as_ref().map(|c| c.width(fonts, k));
+        let chip_left = chip_w.map(|cw| w - edge - cw);
+        // Heading budget left of the controller chip; the 0.35 w floor stops a long chip
+        // from squeezing the title to nothing.
+        let title_max_w = (w - 2.0 * edge - chip_w.unwrap_or(0.0) - gap).max(w * 0.35);
         let games_ok = self.games_host().is_some();
         let (tab, strip_focus) = (self.tab, self.strip_focus);
         // A takeover owns B/A while up: the screen's legend would name buttons it ignores.
@@ -192,6 +205,7 @@ impl Shell {
             content,
             k,
             title_max_w,
+            chip_left,
             dt,
             fonts,
             hosts: &self.hosts,
@@ -300,9 +314,8 @@ impl Shell {
         }
         self.root_targets = env.root_targets;
 
-        if let Some(chip) = chip {
-            let (bw, bh) = (chip.measure(fonts, k), chip.height(k));
-            let bx = w - self.ui.edge(k) - bw;
+        if let (Some(chip), Some(bw), Some(bx)) = (chip, chip_w, chip_left) {
+            let bh = Size::Chip.h() * k;
             // Centred on the tabs' line.
             let top = (STRIP_TOP + STRIP_H / 2.0) * k - bh / 2.0;
             let rect = Rect::from_xywh(bx as f32, top as f32, bw as f32, bh as f32);
@@ -323,6 +336,58 @@ impl Shell {
 fn chip_pill(name: &str, mark: Icon, battery: Option<PadBattery>) -> Pill<'_> {
     let pill = Pill::new(Size::Chip, Look::Float, name).lead(Lead::Mark(Mark::Pad(mark)));
     battery.map_or(pill, |b| pill.trail(Trail::Battery(b)))
+}
+
+/// The controller chip as drawn: whole, or squeezed to the pad's mark and charge where the
+/// root tabs need its room.
+enum Chip<'a> {
+    Whole(Pill<'a>),
+    Squeezed(Icon, Option<PadBattery>),
+}
+
+impl Chip<'_> {
+    /// The chip's width, px.
+    fn width(&self, fonts: &Fonts, k: f64) -> f64 {
+        match self {
+            Chip::Whole(pill) => pill.measure(fonts, k),
+            Chip::Squeezed(mark, None) => chip_pill("", *mark, None).measure(fonts, k),
+            Chip::Squeezed(_, Some(_)) => SQUEEZED.iter().sum::<f64>() * k,
+        }
+    }
+
+    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, r: Rect, k: f64) {
+        match *self {
+            Chip::Whole(ref pill) => pill.paint(canvas, ui, fonts, r, k),
+            Chip::Squeezed(mark, None) => chip_pill("", mark, None).paint(canvas, ui, fonts, r, k),
+            Chip::Squeezed(mark, Some(battery)) => {
+                chip_pill("", mark, None).capsule(canvas, ui, r, k);
+                let [air, side, gap, cell, _] = SQUEEZED.map(|n| n * k);
+                let (x, cy) = (f64::from(r.left) + air, f64::from(r.center_y()));
+                crate::glyphs::pad_mark(canvas, mark, x, cy, side, k, ui.ink(Tone::SECOND));
+                crate::glyphs::battery_pip(canvas, ui, x + side + gap, cy, cell, k, battery);
+            }
+        }
+    }
+}
+
+/// A root tab's width, px: its label and the air on each side.
+fn tab_width(label: Styled, tab: Tab, k: f64) -> f64 {
+    f64::from(label.measure(tab.name())) + 2.0 * TAB_PAD * k
+}
+
+/// The root tabs from the first one's left edge to the last one's right, px.
+fn tabs_run(fonts: &Fonts, k: f64) -> f64 {
+    let label = fonts.at(ROOT_TAB, k);
+    let gaps = TAB_GAP * k * (TABS.len() - 1) as f64;
+    TABS.iter()
+        .map(|&tab| tab_width(label, tab, k))
+        .sum::<f64>()
+        + gaps
+}
+
+/// The root tabs' sideways scroll.
+fn tabs_id() -> Id {
+    Id::new("root-tabs", 0)
 }
 
 /// What a layer asks the band above its content to show.
@@ -411,6 +476,8 @@ struct LayerEnv<'a> {
     content: Rect,
     k: f64,
     title_max_w: f64,
+    /// The controller chip's left edge, px, when it shows: the tabs scroll short of it.
+    chip_left: Option<f64>,
     dt: f64,
     fonts: &'a Fonts,
     hosts: &'a [HostRow],
@@ -612,35 +679,45 @@ impl LayerEnv<'_> {
     }
 
     /// The text tabs where a root's title would be, text on the title's margin. The plate
-    /// sits behind the current tab while the strip has focus.
+    /// sits behind the current tab while the strip has focus. Tabs wider than their room
+    /// scroll sideways, short of the chip, to keep the current tab in view.
     fn draw_strip(&mut self, canvas: &Canvas) {
         let k = self.k;
         let label = self.fonts.at(ROOT_TAB, k);
-        let (pad, gap) = (TAB_PAD * k, TAB_GAP * k);
         let (h, top) = (STRIP_H * k, STRIP_TOP * k);
-        let mut x = self.ui.edge(k) - pad;
-        let mut row = El::column();
-        for tab in TABS {
-            let w = f64::from(label.measure(tab.name())) + 2.0 * pad;
-            let r = Rect::from_xywh(x as f32, top as f32, w as f32, h as f32);
+        let lead = self.ui.edge(k) - TAB_PAD * k;
+        // The scroll stops short of the chip. The air after the last tab keeps the plate's
+        // outset inside it, and with no chip mirrors the air before the first.
+        let (right, tail) = match self.chip_left {
+            Some(x) => (x - space::CONTROL_GAP * k, TAB_PAD * k),
+            None => (self.w, lead),
+        };
+        // The scroll reaches into a side cutout, as the field does, so the plate's shadow
+        // is not cut at the safe edge.
+        let cutout = self.ui.side_inset;
+        let air = |n: f64| taffy::LengthPercentage::length(n as f32);
+        let padding = |s: &mut taffy::Style| {
+            let left = air(cutout + lead);
+            (s.padding.left, s.padding.top, s.padding.right) = (left, air(top), air(tail));
+        };
+        let strip = El::scroll(tabs_id(), Axis::Horizontal).style(padding);
+        let strip = strip.gap((TAB_GAP * k) as f32).children(TABS.map(|tab| {
             let tone = match (tab != Tab::Games || self.games_ok, tab == self.tab) {
                 (false, _) => Tone::OFF,
                 (true, true) => Tone::FULL,
                 (true, false) => Tone::SECOND,
             };
-            let (ink, size) = (self.ui.ink(tone), label.size());
-            let fonts = self.fonts;
-            row = row.child(
-                El::paint(move |canvas, r| text_tab(canvas, fonts, tab.name(), r, size, ink))
-                    .id(pill_id(tab))
-                    .focusable((TAB_CORNER * k) as f32)
-                    .place(r),
-            );
-            x += w + gap;
-        }
-        let frame = self
-            .strip
-            .layout(row, Rect::from_xywh(0.0, 0.0, self.w as f32, self.h as f32));
+            let (ink, size, fonts) = (self.ui.ink(tone), label.size(), self.fonts);
+            El::paint(move |canvas, r| text_tab(canvas, fonts, tab.name(), r, size, ink))
+                .id(pill_id(tab))
+                .focusable((TAB_CORNER * k) as f32)
+                .size(tab_width(label, tab, k) as f32, h as f32)
+        }));
+        let view = Rect::from_ltrb(-cutout as f32, 0.0, right as f32, self.h as f32);
+        let frame = self.strip.layout(strip, view);
+        let snap = self.ui.reduce_motion;
+        (self.strip).centre_sideways(&frame, tabs_id(), pill_id(self.tab), snap);
+        self.strip.tick(self.dt as f32);
         // Unfocused, the strip's plate fades like any tree's, so focus arriving here glides
         // in from the content rather than showing on the pill at once.
         self.strip

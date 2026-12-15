@@ -34,12 +34,6 @@ const FAILING: &[(&str, &str, usize, &str)] = &[
         1,
         "the Details button under a host ends a pixel past the right edge",
     ),
-    (
-        "Tab strip",
-        "780x1688 at k 2",
-        1,
-        "the tabs are wider than the window, and the strip does not scroll",
-    ),
 ];
 
 const BAR: &str = "the bar's last pills sit past the right edge, and the bar does not scroll";

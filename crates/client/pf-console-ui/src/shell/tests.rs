@@ -3091,6 +3091,41 @@ fn an_explainer_reaches_the_shells_tray_in() {
     assert_eq!(pin.pinned(1.0, &ctx), (0.0, 0.0));
 }
 
+/// On a phone the root tabs need the controller chip's room: the chip gives way to the pad's
+/// mark, and no tab's label reaches under it.
+#[test]
+fn the_controller_chip_gives_way_to_the_tabs() {
+    let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+    s.fake_clock = Some((100.0, 0.5));
+    let fonts = crate::theme::build_fonts().unwrap();
+    let viewport = crate::console::Viewport {
+        scale: Some(2.0),
+        ..crate::console::Viewport::plain(780, 1688)
+    };
+    let mut surface = skia_safe::surfaces::raster_n32_premul((780, 1688)).unwrap();
+    let pad = Some("Xbox Wireless Controller");
+    s.render_in(surface.canvas(), &viewport, &fonts, pad, None, &[]);
+    crate::textprobe::begin();
+    s.render_in(surface.canvas(), &viewport, &fonts, pad, None, &[]);
+    let runs = crate::textprobe::end();
+    assert!(
+        runs.iter().all(|r| r.text != "Xbox Wireless Controller"),
+        "the chip still names the pad: {runs:?}"
+    );
+    let chip_h = crate::widgets::Size::Chip.h() * 2.0;
+    let chip_left = (780.0 - s.ui.edge(2.0) - chip_h) as f32;
+    for tab in super::TABS {
+        let Some(r) = runs.iter().find(|r| r.text == tab.name()) else {
+            continue;
+        };
+        let shown = r.clip.map_or(r.x1, |(_, right)| r.x1.min(right));
+        assert!(
+            shown <= chip_left,
+            "{r:?} runs under the chip at {chip_left}"
+        );
+    }
+}
+
 /// A toast too long for a narrow window wraps inside the screen's margin, onto two lines at
 /// most, and the second ends in an ellipsis.
 #[test]
