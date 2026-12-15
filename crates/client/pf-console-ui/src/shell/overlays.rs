@@ -16,6 +16,19 @@ use pf_client_core::menu_nav::MenuEvent;
 const TOAST_H: f64 = 34.0;
 const TOAST_LIFE: f64 = 4.0;
 
+/// Where a toast's first line ends, a byte index into `text`: after the last word that fits in
+/// `room`, px, or inside a first word too wide to fit alone. `measure` is the text's width, px.
+fn toast_break(text: &str, room: f64, measure: impl Fn(&str) -> f64) -> usize {
+    let spaces = (text.char_indices()).filter(|&(i, c)| i > 0 && c.is_whitespace());
+    let fits = |&i: &usize| measure(&text[..i]) <= room;
+    if let Some(at) = spaces.map(|(i, _)| i).take_while(fits).last() {
+        return at;
+    }
+    let ends = text.char_indices().map(|(i, c)| i + c.len_utf8());
+    let first = text.chars().next().map_or(0, char::len_utf8);
+    ends.take_while(fits).last().unwrap_or(first)
+}
+
 /// Kind mark in a 13 dp box.
 fn draw_toast_mark(canvas: &Canvas, mark: ToastMark, cx: f64, cy: f64, k: f64, ink: Color4f) {
     let mut p = fill(ink);
@@ -235,7 +248,7 @@ impl Shell {
     }
 
     /// `foot`: how far the bottom tray reaches into the content (a screen's pinned band), px.
-    /// A toast sits above it.
+    /// A toast sits above it, inside the window's margins, on two lines at most.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::shell) fn draw_overlays(
         &mut self,
@@ -344,7 +357,23 @@ impl Shell {
             let paint = |c: &Canvas, cx: f64, cy: f64| draw_toast_mark(c, mark, cx, cy, k, tint);
             let pill = Pill::new(Size::Own(TOAST_H), Look::Raised, &toast.text)
                 .lead(Lead::Mark(Mark::Paint(&paint)));
-            let (bw, bh) = (pill.measure(fonts, k), pill.height(k));
+            // Wider than the window's margins allow, the words wrap onto a second line.
+            let (most, full) = (w - 2.0 * ui.edge(k), pill.measure(fonts, k));
+            let text = fonts.at(Type::NOTE, k);
+            let words = |s: &str| f64::from(text.measure(s));
+            let chrome = full - words(&toast.text);
+            let lines = (full > most).then(|| {
+                let at = toast_break(&toast.text, most - chrome, words);
+                (&toast.text[..at], toast.text[at..].trim_start())
+            });
+            let pitch = f64::from(fonts.font(Type::NOTE.weight, text.size()).metrics().0);
+            let (bw, bh) = match lines {
+                None => (full, pill.height(k)),
+                Some((one, two)) => {
+                    let widest = words(one).max(words(two));
+                    ((chrome + widest).min(most), pill.height(k) + pitch)
+                }
+            };
             let bx = (w - bw) / 2.0;
             let by = h - BOTTOM_BAND * k - foot - bh - 8.0 * k + (1.0 - slide) * 12.0 * k;
             let rect = Rect::from_xywh(bx as f32, by as f32, bw as f32, bh as f32);
@@ -352,7 +381,23 @@ impl Shell {
             // offscreen every frame. 12 k outset is stroke slack (no blur to reach further).
             let bounds = rect.with_outset((12.0 * k as f32, 12.0 * k as f32));
             crate::theme::save_layer_alpha(canvas, Some(bounds), alpha);
-            pill.paint(canvas, ui, fonts, rect, k);
+            match lines {
+                None => pill.paint(canvas, ui, fonts, rect, k),
+                Some((one, two)) => {
+                    pill.capsule(canvas, ui, rect, k);
+                    let row = |dy: f64| {
+                        let top = by + bh / 2.0 + dy - TOAST_H * k / 2.0;
+                        Rect::from_xywh(bx as f32, top as f32, bw as f32, (TOAST_H * k) as f32)
+                    };
+                    let first = Pill { label: one, ..pill };
+                    first.content(canvas, ui, fonts, row(-pitch / 2.0), k);
+                    // A lead that paints nothing starts the second line under the first.
+                    let none = |_: &Canvas, _: f64, _: f64| {};
+                    let second = Pill::new(Size::Own(TOAST_H), Look::Raised, two)
+                        .lead(Lead::Mark(Mark::Paint(&none)));
+                    second.content(canvas, ui, fonts, row(pitch / 2.0), k);
+                }
+            }
             canvas.restore();
         }
     }

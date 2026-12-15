@@ -3091,6 +3091,50 @@ fn an_explainer_reaches_the_shells_tray_in() {
     assert_eq!(pin.pinned(1.0, &ctx), (0.0, 0.0));
 }
 
+/// A toast too long for a narrow window wraps inside the screen's margin, onto two lines at
+/// most, and the second ends in an ellipsis.
+#[test]
+fn a_long_toast_wraps_inside_the_margin() {
+    let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+    s.fake_clock = Some((100.0, 0.4));
+    let text = "Dota 2 is hidden for Kid, and for every other profile on this console, until \
+                someone with the parent profile shows it on the shelf again";
+    s.show_toast(text.into());
+    let fonts = crate::theme::build_fonts().unwrap();
+    let viewport = crate::console::Viewport {
+        width: 390,
+        height: 844,
+        insets: crate::console::Insets::default(),
+        scale: Some(1.0),
+    };
+    let mut surface = skia_safe::surfaces::raster_n32_premul((390, 844)).unwrap();
+    for _ in 0..3 {
+        s.render_in(surface.canvas(), &viewport, &fonts, None, None, &[]);
+    }
+    crate::textprobe::begin();
+    s.render_in(surface.canvas(), &viewport, &fonts, None, None, &[]);
+    let runs = crate::textprobe::end();
+    let lines: Vec<_> = (runs.iter())
+        .filter(|r| r.text.len() > 8 && text.contains(r.text.trim_end_matches('\u{2026}')))
+        .collect();
+    assert!(
+        !lines.is_empty() && lines.len() <= 2,
+        "one or two lines: {lines:?}"
+    );
+    let edge = s.ui.edge(1.0) as f32;
+    for line in &lines {
+        assert!(
+            line.x0 >= edge && line.x1 <= 390.0 - edge,
+            "{line:?} crosses the margin at {edge}"
+        );
+    }
+    let last = lines.iter().max_by(|a, b| a.y0.total_cmp(&b.y0)).unwrap();
+    assert!(
+        last.text.ends_with('\u{2026}'),
+        "{last:?} ends without an ellipsis"
+    );
+}
+
 /// A toast over the Games tab sits above the focused title's band, never on its lines.
 #[test]
 fn a_toast_clears_the_focused_titles_band() {
