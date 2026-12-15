@@ -1,6 +1,6 @@
 //! Immediate-mode focus widgets: the settings menu list, the section tab strip,
-//! the controller keyboard, and the scroll of a read-only page. And the switch, which a row
-//! and a pill both draw.
+//! the controller keyboard, and the scroll of a read-only page. And the primitives every
+//! screen draws: the pill and the tag, the switch.
 //!
 //! The widget owns cursor, springs, and scroll. The screen owns row content and
 //! what an activation means; every frame it hands the widget a fresh `RowSpec`
@@ -12,11 +12,13 @@ mod flick;
 mod keyboard;
 mod list;
 pub(crate) mod pad;
+mod pill;
 mod switch;
 mod tabs;
 
 pub use flick::*;
 pub use keyboard::*;
 pub use list::*;
+pub use pill::*;
 pub use switch::*;
 pub use tabs::*;
