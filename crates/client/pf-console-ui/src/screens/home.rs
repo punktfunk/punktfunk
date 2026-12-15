@@ -32,7 +32,7 @@ use crate::theme::{
 };
 use crate::widgets::avatar::{draw_badge, draw_pick, BADGE, BADGE_CORNER};
 use crate::widgets::heading::{self, Kind};
-use crate::widgets::{button, button_w, BUTTON_H};
+use crate::widgets::{Look, Pill, Size};
 use pf_client_core::host_status::{Status, Tile};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use skia_safe::{Canvas, Color4f, PathBuilder, RRect, Rect};
@@ -76,9 +76,8 @@ const STAR: f64 = 16.0;
 const FOCUS_LIFT: f64 = 0.04;
 /// Air above the row: the plate's outset and a breath.
 const ROW_AIR: f64 = 16.0;
-/// The air above the verbs, and the gap between two.
+/// The air above the verbs.
 const VERB_AIR: f64 = 16.0;
-const VERB_GAP: f64 = 12.0;
 /// Air between the verbs and the games: a section break, wider than the air in the row.
 const GAMES_AIR: f64 = space::CARD_GAP;
 
@@ -814,7 +813,7 @@ impl ScreenView for HomeScreen {
         let verbs_h = if verbs.is_empty() {
             0.0
         } else {
-            (VERB_AIR + BUTTON_H) * k
+            (VERB_AIR + Size::Control.h()) * k
         };
         let block = ROW_AIR * k + tile_h + verbs_h;
         let page_to = if self.below { block } else { 0.0 };
@@ -826,6 +825,13 @@ impl ScreenView for HomeScreen {
             self.page.settle(page_to, 0.25, 4.0);
         }
         let top = f64::from(rect.top) - self.page.pos;
+        // The verbs' words, and their ink, which fades as they slide up.
+        let labels: Vec<String> = match &slot {
+            Slot::Host(h) => verbs.iter().map(|v| v.label(h)).collect(),
+            _ => Vec::new(),
+        };
+        let fade = (1.0 - self.page.pos / block.max(1.0)).clamp(0.0, 1.0) as f32;
+        let leaving = ui.dim(fade);
         let grouping = grouping(ctx.settings);
         let captions = grouping != "none";
         let row_y = top + (ROW_AIR + if captions { GROUP_AIR } else { 0.0 }) * k;
@@ -915,51 +921,34 @@ impl ScreenView for HomeScreen {
             );
         }
 
-        // The verbs sit under the focused card and follow it along the row. A scroll with
-        // no travel clips them at the band as they slide up.
-        let fade = (1.0 - self.page.pos / block.max(1.0)).clamp(0.0, 1.0) as f32;
-        let mut vx = x_of(f64::from(self.cursor));
-        let vy = row_y + tile_h + VERB_AIR * k;
+        // The verbs sit under the focused card and follow it along the row: a row of pills
+        // in a sideways scroll, which clips them at the band as they slide up.
+        let (vx, vy) = (x_of(f64::from(self.cursor)), row_y + tile_h + VERB_AIR * k);
         // The clip reaches left past the margin for the plate's outset.
         let air = (32.0 * k) as f32;
-        let mut under = El::scroll(Id::new("verbs", 0), Axis::Vertical)
+        let corner = (Size::Control.h() * k / 2.0) as f32;
+        let pills = labels.iter().enumerate().map(|(i, label)| {
+            let pill = Pill::new(Size::Control, Look::Quiet, label);
+            pill.el(&leaving, fonts, k).id(verb_id(i)).focusable(corner)
+        });
+        let (pad_left, pad_top) = (
+            (vx - f64::from(rect.left)) as f32 + air,
+            vy - f64::from(rect.top),
+        );
+        let under = El::scroll(Id::new("verbs", 0), Axis::Horizontal)
             .group(Group::Row)
+            .gap((space::CONTROL_GAP * k) as f32)
+            .style(|s| {
+                s.padding.left = taffy::LengthPercentage::length(pad_left);
+                s.padding.top = taffy::LengthPercentage::length(pad_top as f32);
+            })
+            .children(pills)
             .place(Rect::from_xywh(
                 -air,
                 0.0,
                 rect.width() + air,
                 rect.height(),
             ));
-        let labels: Vec<String> = match &slot {
-            Slot::Host(h) => verbs.iter().map(|v| v.label(h)).collect(),
-            _ => Vec::new(),
-        };
-        for (i, label) in labels.into_iter().enumerate() {
-            let bw = button_w(fonts, &label, k);
-            let r = Rect::from_xywh(
-                (vx - f64::from(rect.left)) as f32 + air,
-                (vy - f64::from(rect.top)) as f32,
-                bw as f32,
-                (BUTTON_H * k) as f32,
-            );
-            under = under.child(
-                El::paint(move |canvas, r| {
-                    // A layer only mid-scroll: each is a framebuffer round trip on a tiled GPU.
-                    let layered = fade < 0.999;
-                    if layered {
-                        crate::theme::save_layer_alpha(canvas, r.with_outset((8.0, 8.0)), fade);
-                    }
-                    button(canvas, ui, fonts, &label, r, k);
-                    if layered {
-                        canvas.restore();
-                    }
-                })
-                .id(verb_id(i))
-                .focusable((BUTTON_H * k / 2.0) as f32)
-                .place(r),
-            );
-            vx += bw + VERB_GAP * k;
-        }
         let root = El::column().child(row.place(viewport)).child(under);
         let frame = self.tree.layout(root, rect);
         let focused = match self.verb {
