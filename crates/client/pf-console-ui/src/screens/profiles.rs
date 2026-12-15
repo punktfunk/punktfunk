@@ -18,6 +18,7 @@ use crate::pointer::{Pointer, PointerKind};
 use crate::screens::{ConnectIntent, Ctx, Outbox, ProfileAsk, Screen, ScreenView, Seated};
 use crate::theme::{fade, fill, Fonts, Frame, Tone, Type, ACCENT, W};
 use crate::widgets::avatar::{draw_ask, draw_face, picture_known};
+use crate::widgets::notice::{self, Lead, Notice};
 use crate::widgets::{Look, Pill, Size, Trail};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use pf_client_core::profiles::{ListedProfile, ProfilePick, UnlockNeed};
@@ -60,6 +61,10 @@ fn hosts_id() -> Id {
 
 fn remember_id() -> Id {
     Id::new("profile-remember", 0)
+}
+
+fn retry_id() -> Id {
+    Id::new("profile-retry", 0)
 }
 
 /// The hosts a Games tab can show: each paired, saved host's own card.
@@ -201,6 +206,8 @@ enum Focus {
     /// Circle `i`; the one past the last profile is Ask every time.
     Face(usize),
     Remember,
+    /// A failed answer's Retry.
+    Retry,
 }
 
 pub(crate) struct ProfilesScreen {
@@ -326,11 +333,17 @@ impl ProfilesScreen {
         matches!(self.state, State::Waiting)
     }
 
+    /// The host answered. A failure offers Retry and takes the focus the circles would have.
     pub(crate) fn set_answer(&mut self, answer: ProfilesAnswer) {
         match answer {
             ProfilesAnswer::Listed(l) => self.set_listed(l),
             ProfilesAnswer::NoProfiles => self.state = State::NoProfiles,
-            ProfilesAnswer::Failed(why) => self.state = State::Failed(why),
+            ProfilesAnswer::Failed(why) => {
+                self.state = State::Failed(why);
+                if let Focus::Face(_) = self.focus {
+                    self.focus = Focus::Retry;
+                }
+            }
         }
     }
 
@@ -423,6 +436,13 @@ impl ProfilesScreen {
                 fx.pop();
                 return Some(MenuPulse::Confirm);
             }
+            Focus::Retry => {
+                let h = ctx.hosts.iter().find(|h| h.host_key() == self.ask.key)?;
+                fx.cmds.push(Self::fetch(h));
+                self.state = State::Waiting;
+                self.focus = Focus::Face(0);
+                return Some(MenuPulse::Confirm);
+            }
             Focus::Face(i) => i,
         };
         let key = self.ask.key.clone();
@@ -509,6 +529,7 @@ impl ProfilesScreen {
             Focus::Host(i) => host_id(i),
             Focus::Face(i) => card_id(i),
             Focus::Remember => remember_id(),
+            Focus::Retry => retry_id(),
         }
     }
 
@@ -645,6 +666,7 @@ impl ScreenView for ProfilesScreen {
                 false => pf_l10n::console::console_profile_remember_off_a11y().into(),
             }),
             Focus::Host(i) => paired_hosts(ctx.hosts).nth(i).map(|h| h.name.clone()),
+            Focus::Retry => Some(pf_l10n::common::common_retry().into()),
             Focus::Face(i) => match self.faces().get(i) {
                 Some(p) => {
                     let name = match p.unlock {
@@ -670,6 +692,7 @@ impl ScreenView for ProfilesScreen {
         let ok = match self.focus {
             Focus::Remember => Some(pf_l10n::common::common_change()),
             Focus::Host(_) => Some(pf_l10n::common::common_open()),
+            Focus::Retry => Some(pf_l10n::common::common_retry()),
             Focus::Face(_) if self.then.is_some() && !self.faces().is_empty() => {
                 Some(pf_l10n::common::common_play())
             }
@@ -708,8 +731,9 @@ impl ScreenView for ProfilesScreen {
             root = root.child(self.hosts_el(ui, &hosts, fonts, width, k));
             top += (HOST_H + HOST_AIR) * k;
         }
-        // The line sits centred over the circles it speaks for.
-        if let Some(line) = self.line() {
+        let failed = matches!(self.state, State::Failed(_));
+        // The line sits centred over the circles it speaks for; a failure's is a notice.
+        if let Some(line) = self.line().filter(|_| !failed) {
             let (text, max_w) = (fonts.at(LINE, k), width - 2.0 * ui.edge(k));
             let tw = f64::from(text.measure(&line)).min(max_w);
             let x = f64::from(rect.center_x()) - tw / 2.0;
@@ -720,6 +744,20 @@ impl ScreenView for ProfilesScreen {
         if self.waiting() {
             let cy = f64::from(rect.top) + top + 60.0 * k;
             crate::theme::spinner(canvas, ui, f64::from(rect.center_x()), cy, 14.0 * k, ctx.t);
+        }
+        if let Some(line) = self.line().filter(|_| failed) {
+            let n = Notice {
+                lead: Lead::None,
+                title: "",
+                line: &line,
+                buttons: &[pf_l10n::common::common_retry()],
+            };
+            let room = (width, (f64::from(rect.height()) - top).max(0.0));
+            let below = El::column().style(move |s| {
+                s.padding.top = taffy::LengthPercentage::length(top as f32);
+            });
+            let el = notice::el(ui, fonts, &n, room, k, ctx.t, &[retry_id()], |_, _| {});
+            root = root.child(below.child(el));
         }
         let switch = self.mode == Mode::Connect && !self.faces().is_empty();
         let foot = if switch { (REMEMBER_H + 24.0) * k } else { 0.0 };
@@ -862,6 +900,7 @@ impl ScreenView for ProfilesScreen {
             .map(Focus::Host)
             .chain((0..cells).map(Focus::Face))
             .chain(switch.then_some(Focus::Remember))
+            .chain(failed.then_some(Focus::Retry))
             .collect();
         self.tree = tree;
     }

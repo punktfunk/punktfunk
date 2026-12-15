@@ -183,13 +183,33 @@ fn notes_and_empty_states_read_as_one_line() {
     assert_eq!(s.line().as_deref(), Some("Everyone on Desk plays as Ben."));
     s.set_answer(ProfilesAnswer::NoProfiles);
     assert_eq!(s.line().as_deref(), Some(pf_l10n::client::profile_none()));
+    let fx = press(&mut s, MenuEvent::Confirm, &[]);
+    assert!(fx.cmds.is_empty(), "nothing to pick");
     s.set_answer(ProfilesAnswer::Failed("the host refused it (500)".into()));
     assert_eq!(
         s.line().as_deref(),
         Some("Couldn't load the profiles \u{2014} the host refused it (500)")
     );
-    let fx = press(&mut s, MenuEvent::Confirm, &[]);
-    assert!(fx.cmds.is_empty(), "nothing to pick");
+}
+
+/// A host that did not answer offers Retry, and OK on it asks the host again and waits.
+#[test]
+fn a_failed_answer_offers_retry() {
+    let h = host(None);
+    let hosts = [h.clone()];
+    let mut s = ProfilesScreen::switch(&h, &NO_PROFILES).unwrap();
+    s.set_answer(ProfilesAnswer::Failed("the host isn't answering".into()));
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = skia_safe::surfaces::raster_n32_premul((900, 700)).unwrap();
+    let rect = Rect::from_xywh(0.0, 0.0, 900.0, 700.0);
+    with_ctx(&hosts, &NO_PROFILES, |ctx| {
+        s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, ctx);
+        let ok = s.hints(ctx).into_iter().find(|h| h.key == HintKey::Confirm);
+        assert_eq!(ok.map(|h| h.label).as_deref(), Some("Retry"));
+    });
+    let fx = press(&mut s, MenuEvent::Confirm, &hosts);
+    assert_eq!(fx.cmds, vec![ProfilesScreen::fetch(&h)]);
+    assert!(s.waiting());
 }
 
 #[test]
