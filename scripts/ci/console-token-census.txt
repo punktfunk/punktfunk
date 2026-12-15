@@ -27,8 +27,6 @@ screens/key_combo_editor.rs text 5
 screens/licenses.rs text 4
 screens/pair.rs fg 1
 screens/pair.rs text 3
-screens/palette.rs color 5
-screens/palette.rs text 1
 screens/pin_hosts.rs fg 1
 screens/pin_hosts.rs text 1
 screens/ring_editor.rs fg 1
