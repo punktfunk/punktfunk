@@ -397,6 +397,51 @@ pad_kinds! {
         "GameCube (Switch 2)", false, false;
 }
 
+/// Pads whose own kind a platform's pad type cannot name, by USB vendor and product id. SDL 3.4
+/// has one STEAM type for every Valve and HORI Steam pad and none for 8BitDo, the Edge reads as
+/// a PS5 and the Elite as an Xbox One.
+const PAD_USB_IDS: &[(u16, u16, GamepadPref)] = {
+    use GamepadPref::*;
+    &[
+        (0x28DE, 0x1205, SteamDeck),
+        // The 2015 controller: cable, dongle, and Bluetooth under either firmware's id.
+        (0x28DE, 0x1102, SteamController),
+        (0x28DE, 0x1142, SteamController),
+        (0x28DE, 0x1105, SteamController),
+        (0x28DE, 0x1106, SteamController),
+        // The 2026 controller wired and on BLE, then its two Puck dongles.
+        (0x28DE, 0x1302, SteamController2),
+        (0x28DE, 0x1303, SteamController2),
+        (0x28DE, 0x1304, SteamController2Puck),
+        (0x28DE, 0x1305, SteamController2Puck),
+        (0x054C, 0x0DF2, DualSenseEdge),
+        // Elite Series 1, Series 2 USB, Bluetooth and BLE.
+        (0x045E, 0x02E3, XboxElite),
+        (0x045E, 0x0B00, XboxElite),
+        (0x045E, 0x0B05, XboxElite),
+        (0x045E, 0x0B22, XboxElite),
+        // 8BitDo in its own HID mode; X-input mode is `310B` and stays Xbox 360.
+        (0x2DC8, 0x6012, EightBitDoUltimate2),
+        (0x2DC8, 0x6003, EightBitDoPro2),
+        (0x2DC8, 0x6006, EightBitDoPro2),
+        (0x2DC8, 0x6009, EightBitDoPro3),
+        (0x0F0D, 0x01AB, HoripadSteam),
+        (0x0F0D, 0x0196, HoripadSteam),
+        (0x057E, 0x2069, Switch2Pro),
+        (0x057E, 0x2073, Switch2GameCube),
+    ]
+};
+
+/// The kind of a pad its platform's own type cannot name, by its USB vendor and product id.
+/// `None`: the platform's type decides. `clients/shared/pad-usb-id-vectors.json` pins the
+/// answer for every id a platform's table names.
+pub fn pad_kind_for_usb_id(vid: u16, pid: u16) -> Option<GamepadPref> {
+    PAD_USB_IDS
+        .iter()
+        .find(|&&(v, p, _)| (v, p) == (vid, pid))
+        .map(|&(_, _, kind)| kind)
+}
+
 /// Whether motion for one pad can reach the game.
 ///
 /// `declared` is the pad's [`InputKind::GamepadArrival`](crate::input::InputKind::GamepadArrival),
@@ -1215,6 +1260,34 @@ mod tests {
         assert_eq!(GamepadPref::from_name("nope"), None);
         // Unknown wire byte degrades to Auto.
         assert_eq!(GamepadPref::from_u8(200), GamepadPref::Auto);
+    }
+
+    /// The shared vector's `rust` column is the id table's answer for every id any platform
+    /// names, and every id in the table has its one row.
+    #[test]
+    fn pad_usb_id_vectors() {
+        let raw = include_str!("../../../../clients/shared/pad-usb-id-vectors.json");
+        let file: serde_json::Value = serde_json::from_str(raw).expect("vector file parses");
+        let rows = file["ids"].as_array().expect("ids");
+        let id = |row: &serde_json::Value| {
+            let hex = |key: &str| u16::from_str_radix(row[key].as_str().unwrap(), 16).unwrap();
+            (hex("vid"), hex("pid"))
+        };
+        for row in rows {
+            let (vid, pid) = id(row);
+            let kind = pad_kind_for_usb_id(vid, pid);
+            assert_eq!(kind.map(GamepadPref::as_str), row["rust"].as_str(), "{row}");
+        }
+        for (i, &(vid, pid, _)) in PAD_USB_IDS.iter().enumerate() {
+            let twice = PAD_USB_IDS[i + 1..]
+                .iter()
+                .any(|r| (r.0, r.1) == (vid, pid));
+            assert!(!twice, "{vid:04X}:{pid:04X} is in the table twice");
+            let rows_of = rows.iter().filter(|&r| id(r) == (vid, pid)).count();
+            assert_eq!(rows_of, 1, "{vid:04X}:{pid:04X} has one row");
+        }
+        // An id the table lacks is its platform's to decide: 8BitDo's X-input mode.
+        assert_eq!(pad_kind_for_usb_id(0x2DC8, 0x310B), None);
     }
 
     /// The cross-language contract: each row of the file holds every column of its kind's row,

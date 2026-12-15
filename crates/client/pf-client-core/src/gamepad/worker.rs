@@ -118,28 +118,6 @@ fn pref_for_type(t: sdl3::gamepad::GamepadType) -> GamepadPref {
     }
 }
 
-/// Pads whose own identity SDL's type cannot name: SDL 3.4 has one STEAM type for every Valve
-/// and HORI Steam pad and none for 8BitDo, the Edge reads as a PS5 and the Elite as an Xbox
-/// One. The host then builds that identity, so the extras land natively.
-fn pref_for_ids(vid: u16, pid: u16) -> Option<GamepadPref> {
-    match (vid, pid) {
-        (0x28DE, 0x1205) => Some(GamepadPref::SteamDeck),
-        // The 2015 controller: cable, dongle, and Bluetooth under either firmware's id.
-        (0x28DE, 0x1102 | 0x1142 | 0x1105 | 0x1106) => Some(GamepadPref::SteamController),
-        (0x054C, 0x0DF2) => Some(GamepadPref::DualSenseEdge),
-        // Elite Series 1, Series 2 USB, Bluetooth and BLE.
-        (0x045E, 0x02E3 | 0x0B00 | 0x0B05 | 0x0B22) => Some(GamepadPref::XboxElite),
-        // 8BitDo in its own HID mode; X-input mode is `310B` and stays Xbox 360.
-        (0x2DC8, 0x6012) => Some(GamepadPref::EightBitDoUltimate2),
-        (0x2DC8, 0x6003 | 0x6006) => Some(GamepadPref::EightBitDoPro2),
-        (0x2DC8, 0x6009) => Some(GamepadPref::EightBitDoPro3),
-        (0x0F0D, 0x01AB | 0x0196) => Some(GamepadPref::HoripadSteam),
-        (0x057E, 0x2069) => Some(GamepadPref::Switch2Pro),
-        (0x057E, 0x2073) => Some(GamepadPref::Switch2GameCube),
-        _ => crate::sc2_capture::pref_for(vid, pid),
-    }
-}
-
 /// Kind declared in [`InputKind::GamepadArrival`]: an explicit setting emulates that
 /// pad on every slot; `Auto` keeps per-pad detection. Applied per pad, not only in
 /// Hello — the host builds each virtual device from arrival. Local feedback still
@@ -656,7 +634,8 @@ impl Worker {
             self.subsystem.vendor_for_id(jid).unwrap_or(0),
             self.subsystem.product_for_id(jid).unwrap_or(0),
         );
-        if let Some(own) = pref_for_ids(vid, pid) {
+        // A pad SDL's type cannot name declares its own kind, so the host builds that identity.
+        if let Some(own) = punktfunk_core::config::pad_kind_for_usb_id(vid, pid) {
             pref = own;
         }
         let name = self
@@ -2141,47 +2120,6 @@ fn the_first_switch_report_waits_only_for_sdl() {
         now,
         "a stop long out"
     );
-}
-
-#[cfg(test)]
-mod pref_for_ids_tests {
-    use super::*;
-
-    #[test]
-    fn named_pads_declare_their_own_kind() {
-        use GamepadPref as P;
-        assert_eq!(pref_for_ids(0x28DE, 0x1205), Some(P::SteamDeck));
-        for classic in [0x1102, 0x1142, 0x1105, 0x1106] {
-            assert_eq!(pref_for_ids(0x28DE, classic), Some(P::SteamController));
-        }
-        assert_eq!(pref_for_ids(0x28DE, 0x1302), Some(P::SteamController2));
-        assert_eq!(pref_for_ids(0x054C, 0x0DF2), Some(P::DualSenseEdge));
-        for elite in [0x02E3, 0x0B00, 0x0B05, 0x0B22] {
-            assert_eq!(pref_for_ids(0x045E, elite), Some(P::XboxElite));
-        }
-        assert_eq!(pref_for_ids(0x2DC8, 0x6012), Some(P::EightBitDoUltimate2));
-        assert_eq!(pref_for_ids(0x2DC8, 0x6006), Some(P::EightBitDoPro2));
-        assert_eq!(pref_for_ids(0x2DC8, 0x6009), Some(P::EightBitDoPro3));
-        assert_eq!(pref_for_ids(0x0F0D, 0x0196), Some(P::HoripadSteam));
-        assert_eq!(pref_for_ids(0x057E, 0x2069), Some(P::Switch2Pro));
-        assert_eq!(pref_for_ids(0x057E, 0x2073), Some(P::Switch2GameCube));
-        // A plain Series pad keeps SDL's type.
-        assert_eq!(pref_for_ids(0x045E, 0x0B12), None);
-        // X-input mode is an Xbox 360 pad.
-        assert_eq!(pref_for_ids(0x2DC8, 0x310B), None);
-    }
-
-    /// The shared vector's `rust` column is this table's answer for every id any platform names.
-    #[test]
-    fn pad_usb_id_vectors() {
-        let raw = include_str!("../../../../../clients/shared/pad-usb-id-vectors.json");
-        let file: serde_json::Value = serde_json::from_str(raw).expect("vector file parses");
-        for row in file["ids"].as_array().expect("ids") {
-            let id = |key: &str| u16::from_str_radix(row[key].as_str().unwrap(), 16).unwrap();
-            let kind = pref_for_ids(id("vid"), id("pid"));
-            assert_eq!(kind.map(GamepadPref::as_str), row["rust"].as_str(), "{row}");
-        }
-    }
 }
 
 #[cfg(test)]
