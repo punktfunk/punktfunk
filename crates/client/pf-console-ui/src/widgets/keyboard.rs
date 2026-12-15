@@ -37,11 +37,6 @@ const NAME_GAP: f64 = 6.0;
 const NAME_UNIT: f64 = 34.0;
 const NAME_AIR: f64 = 16.0;
 const NAMES_W: f64 = 640.0;
-/// A key's name.
-const KEY_NAME: Type = Type {
-    size: 13.0,
-    weight: W::Medium,
-};
 /// A chosen key's face and edge, and how far a press lightens the focused face toward white.
 const CHOSEN: f32 = 0.35;
 const CHOSEN_EDGE: f32 = 0.9;
@@ -801,7 +796,7 @@ impl KeyTray {
         let rect = Rect::from_xywh(x0 as f32, y0 as f32, tray_w as f32, tray_h as f32);
         plate(canvas, ui, rect, k);
         let (gap, key_h, unit) = (NAME_GAP * k, NAME_KEY_H * k, NAME_UNIT * k);
-        let name = fonts.at(KEY_NAME, k);
+        let name = fonts.at(Type::NOTE, k);
         let width = |l: &str| (f64::from(name.measure(l)) + NAME_AIR * k).max(unit);
         let run = |row: &[(&str, String)]| {
             row.iter().map(|(_, l)| width(l)).sum::<f64>() + gap * (row.len() as f64 - 1.0)
@@ -809,7 +804,7 @@ impl KeyTray {
         // A row wider than the tray narrows the whole tray: keys, gaps and names alike.
         let widest = self.grid.iter().map(|row| run(row)).fold(0.0, f64::max);
         let fit = ((tray_w - 2.0 * TRAY_PAD * k) / widest).min(1.0);
-        let drawn = fonts.at(KEY_NAME, k * fit);
+        let drawn = fonts.at(Type::NOTE, k * fit);
         for (r, row) in self.grid.iter().enumerate() {
             let widths: Vec<f64> = row.iter().map(|(_, l)| width(l) * fit).collect();
             let total: f64 = widths.iter().sum::<f64>() + gap * fit * (row.len() as f64 - 1.0);
