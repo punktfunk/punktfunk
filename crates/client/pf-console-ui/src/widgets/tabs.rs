@@ -3,7 +3,7 @@
 use super::{Look, Pill, Size};
 use crate::el::{El, Id, Tree};
 use crate::pointer::Pointer;
-use crate::theme::{Fonts, Frame, Type, W};
+use crate::theme::{Fonts, Frame, Tone, Type, W};
 use skia_safe::{Canvas, Rect};
 
 /// Strip band height, including air under the pills before the first row.
@@ -31,6 +31,8 @@ const TAB: Type = Type {
 };
 const PILL_PAD_X: f64 = 10.0;
 const PILL_GAP: f64 = 4.0;
+/// The focus plate's corner behind a tab, dp.
+const PILL_CORNER: f64 = 10.0;
 
 /// A button's height, design units: a control pill's.
 pub(crate) const BUTTON_H: f64 = Size::Control.h();
@@ -146,7 +148,7 @@ impl TabStrip {
             let hit = rect.height().max((pill_h + 4.0 * k) as f32);
             self.pills
                 .push(Rect::from_xywh(x as f32, rect.top, widths[i] as f32, hit));
-            let ink = ui.fg(if i == sel { 1.0 } else { 0.7 });
+            let ink = ui.ink(if i == sel { Tone::FULL } else { Tone::SECOND });
             let r = Rect::from_xywh(
                 x as f32 - rect.left,
                 top as f32 - rect.top,
@@ -156,7 +158,7 @@ impl TabStrip {
             row = row.child(
                 El::paint(move |canvas, r| text_tab(canvas, fonts, label, r, size, ink))
                     .id(tab_id(i))
-                    .focusable((10.0 * k) as f32)
+                    .focusable((PILL_CORNER * k) as f32)
                     .place(r),
             );
             x += widths[i] + PILL_GAP * k;
