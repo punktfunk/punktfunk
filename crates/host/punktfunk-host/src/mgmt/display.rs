@@ -3,7 +3,7 @@
 //!
 //! A PUT stores the next-session policy; a running session keeps the display it opened on.
 //! `keep_alive: forever` pins until `POST /display/release`. A host with no mirror backend
-//! (neither Linux nor Windows) drops a monitor `screen` on write.
+//! (neither Linux, Windows nor macOS) drops a monitor `screen` on write.
 //!
 //! See `design/display-management.md` and `design/per-monitor-portal-capture.md`.
 

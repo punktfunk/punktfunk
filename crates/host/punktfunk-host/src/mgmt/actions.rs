@@ -361,8 +361,8 @@ fn log_denial_once(fp: &str, action: &str, device: &str, grant: &str) {
         (status = ACCEPTED, description = "Accepted — sessions are being ended and the action follows in about a second; for `host.update`, the update has started"),
         (status = FORBIDDEN, description = "This caller's access does not include this action (no Host power grant; for `host.update`, no Manage host grant; for `display.next`, no live session of its own or no Choose-its-screen grant)", body = ApiError),
         (status = NOT_FOUND, description = "Unknown action id", body = ApiError),
-        (status = CONFLICT, description = "Refused: an action is already in flight, another device's session is live or a seat host doesn't answer (cert lane), the platform said no (a foreign sleep inhibitor, a second local user, a single monitor, …), or `host.update` has nothing to install or no one-click update on this install", body = ApiError),
-        (status = NOT_IMPLEMENTED, description = "This host platform has no executor for it (macOS host)", body = ApiError),
+        (status = CONFLICT, description = "Refused: an action is already in flight, another device's session is live or a seat host doesn't answer (cert lane), the platform said no (a foreign sleep inhibitor, a second local user, a single monitor, a Mac host asked to restart or shut down, …), or `host.update` has nothing to install or no one-click update on this install", body = ApiError),
+        (status = NOT_IMPLEMENTED, description = "This host platform has no power executor: neither Linux, Windows nor macOS", body = ApiError),
         (status = INTERNAL_SERVER_ERROR, description = "`display.next` could not store the new monitor", body = ApiError),
         (status = UNAUTHORIZED, description = "Missing or invalid credentials", body = ApiError),
     )
