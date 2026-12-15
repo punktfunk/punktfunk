@@ -579,6 +579,10 @@ impl Encoder for EncoderProxy {
         false
     }
 
+    fn hold_to_one(&mut self, _on: bool) {
+        // The driver's encode thread retrieves: the host holds no queue to bound.
+    }
+
     fn set_au_wake(&mut self, _wake: Option<Arc<dyn Fn() + Send + Sync>>) {
         // `ready_aus` waits on the section's own event.
     }
