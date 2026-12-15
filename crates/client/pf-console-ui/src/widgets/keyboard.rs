@@ -802,12 +802,17 @@ impl KeyTray {
         plate(canvas, ui, rect, k);
         let (gap, key_h, unit) = (NAME_GAP * k, NAME_KEY_H * k, NAME_UNIT * k);
         let name = fonts.at(KEY_NAME, k);
+        let width = |l: &str| (f64::from(name.measure(l)) + NAME_AIR * k).max(unit);
+        let run = |row: &[(&str, String)]| {
+            row.iter().map(|(_, l)| width(l)).sum::<f64>() + gap * (row.len() as f64 - 1.0)
+        };
+        // A row wider than the tray narrows the whole tray: keys, gaps and names alike.
+        let widest = self.grid.iter().map(|row| run(row)).fold(0.0, f64::max);
+        let fit = ((tray_w - 2.0 * TRAY_PAD * k) / widest).min(1.0);
+        let drawn = fonts.at(KEY_NAME, k * fit);
         for (r, row) in self.grid.iter().enumerate() {
-            let widths: Vec<f64> = row
-                .iter()
-                .map(|(_, l)| (f64::from(name.measure(l)) + NAME_AIR * k).max(unit))
-                .collect();
-            let total: f64 = widths.iter().sum::<f64>() + gap * (row.len() as f64 - 1.0);
+            let widths: Vec<f64> = row.iter().map(|(_, l)| width(l) * fit).collect();
+            let total: f64 = widths.iter().sum::<f64>() + gap * fit * (row.len() as f64 - 1.0);
             let y = y0 + TRAY_PAD * k + r as f64 * (key_h + gap);
             let mut x = x0 + (tray_w - total) / 2.0;
             for (c, ((key, legend), kw)) in row.iter().zip(&widths).enumerate() {
@@ -842,9 +847,9 @@ impl KeyTray {
                 } else {
                     ui.ink(Tone::FULL)
                 };
-                let tw = f64::from(name.measure(legend));
-                name.mid(canvas, legend, x + (kw - tw) / 2.0, y + key_h / 2.0, ink);
-                x += kw + gap;
+                let tw = f64::from(drawn.measure(legend));
+                drawn.mid(canvas, legend, x + (kw - tw) / 2.0, y + key_h / 2.0, ink);
+                x += kw + gap * fit;
             }
         }
     }
@@ -1057,6 +1062,23 @@ mod tests {
         let mut t = KeyTray::keys();
         assert_eq!(t.seat(true, true, 1.0 / 60.0), 1.0);
         assert_eq!(t.seat(false, true, 1.0 / 60.0), 0.0);
+    }
+
+    /// On a narrow screen the tray of named keys narrows its keys until every row fits.
+    #[test]
+    fn the_key_tray_fits_a_narrow_screen() {
+        let ui = &crate::theme::Frame::default();
+        let fonts = crate::theme::build_fonts().unwrap();
+        let mut surface = skia_safe::surfaces::raster_n32_premul((780, 1688)).unwrap();
+        let mut t = KeyTray::keys();
+        t.render(surface.canvas(), ui, &fonts, 780.0, 1688.0, 1.0, 2.0, &[]);
+        let plate = (32.0 + 2.0 * TRAY_PAD) as f32;
+        for key in t.keys.iter().flatten() {
+            assert!(
+                key.left >= plate - 0.5 && key.right <= 780.0 - plate + 0.5,
+                "{key:?}"
+            );
+        }
     }
 
     /// The key that types `ch`: its layer, row and column, and whether Shift goes first.
