@@ -64,6 +64,10 @@ pub const DEVTYPE_JOYCON_RIGHT: u8 = 14;
 /// contract on its own descriptor ([`crate::deck::SC_RDESC`]). A captured pad's identity rides
 /// the devnode as the Triton's does ([`crate::triton::IDENTITY_PROPKEY_FMTID`]).
 pub const DEVTYPE_STEAMCONTROLLER: u8 = 15;
+/// The HID view of a wired Xbox 360 pad (`VID_045E&PID_028E&IG_00`), on the One S descriptor.
+/// On a box without `xinputhid` the host pairs it with each `pf-xusb` pad, as `xusb22` pairs a
+/// real one: SDL and Steam rescan XInput when it arrives and leave the `IG_` view to XInput.
+pub const DEVTYPE_XBOX360: u8 = 16;
 
 /// Written into the section's `driver_proto` on attach. The section starts zeroed, so `0`
 /// means no driver has attached. Bump on a gamepad-layout change.
@@ -79,8 +83,9 @@ pub const GAMEPAD_PROTO_VERSION: u32 = 3;
 /// the host depends on; a [`crate::pad_kind::PAD_KINDS`] change fails a test until it moves.
 /// `1`: devnode-index serials, Deck packet numbers, refused unknown ids.
 /// `2`: Share on the Series Xbox pad. `3`: the Switch Pro identity. `4`: the 8BitDo and
-/// HORIPAD identities. `5`: the Joy-Con halves. `6`: the 2015 Steam Controller.
-pub const GAMEPAD_DRIVER_REV: u32 = 6;
+/// HORIPAD identities. `5`: the Joy-Con halves. `6`: the 2015 Steam Controller. `7`: the
+/// Xbox 360 HID view.
+pub const GAMEPAD_DRIVER_REV: u32 = 7;
 
 // Channel proof: who to hand the DATA section to. Do not take the duplication target from
 // the mailbox's `driver_pid` — LocalService can spawn a world-executable WUDFHost and publish
@@ -684,6 +689,7 @@ pub fn pad_serial(device_type: u8, index: u8) -> String {
         DEVTYPE_XBOX => xbox(0x10),
         DEVTYPE_XBOX_ONE_S => xbox(0x30),
         DEVTYPE_XBOX_ELITE => xbox(0x50),
+        DEVTYPE_XBOX360 => xbox(0x70),
         DEVTYPE_TRITON => {
             let mut s = [0u8; 13];
             crate::triton::serial(index, &mut s);
@@ -713,7 +719,7 @@ pub fn pad_serial(device_type: u8, index: u8) -> String {
 /// each names. A token that prefixes another comes after it (`pf_dualsense` after
 /// `pf_dualsenseedge`), so the first match is the right one. Windows Server has no
 /// `xinputhid`, so every Xbox kind binds `pf_xbox_nofilter`; the section fixes the PID.
-pub const HWID_DEVTYPES: [(&str, u8); 17] = [
+pub const HWID_DEVTYPES: [(&str, u8); 18] = [
     ("pf_steamcontroller", DEVTYPE_STEAMCONTROLLER),
     ("pf_switchpro", DEVTYPE_SWITCH_PRO),
     ("pf_joycon_left", DEVTYPE_JOYCON_LEFT),
@@ -723,6 +729,7 @@ pub const HWID_DEVTYPES: [(&str, u8); 17] = [
     ("pf_8bitdo_pro3", DEVTYPE_8BITDO_PRO3),
     ("pf_horipad_steam", DEVTYPE_HORIPAD_STEAM),
     ("pf_xbox_nofilter", DEVTYPE_XBOX),
+    ("pf_xbox360", DEVTYPE_XBOX360),
     ("pf_xboxwireless", DEVTYPE_XBOX),
     ("pf_xboxones", DEVTYPE_XBOX_ONE_S),
     ("pf_xboxelite", DEVTYPE_XBOX_ELITE),
@@ -921,7 +928,7 @@ mod tests {
         );
         assert_eq!(devtype_from_hwids("usb\\vid_054c&pid_0ce6"), None);
         assert_eq!(devtype_from_hwids(""), None, "a failed property query");
-        assert_eq!(identity_vid_pid(DEVTYPE_STEAMCONTROLLER + 1), None);
+        assert_eq!(identity_vid_pid(DEVTYPE_XBOX360 + 1), None);
         assert_eq!(
             identity_vid_pid(DEVTYPE_DUALSENSE_EDGE),
             Some((0x054C, 0x0DF2))

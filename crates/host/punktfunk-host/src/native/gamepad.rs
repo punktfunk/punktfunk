@@ -396,9 +396,9 @@ fn degrade_missing_driver_identity(chosen: GamepadPref) -> GamepadPref {
 /// ([`crate::inject::gamepad`]). Windows only; decided once per process by [`xbox_backend_hid`]
 /// from the process's [`HostKnobs::xbox_backend`], and logged.
 ///
-/// XUSB registers only `GUID_DEVINTERFACE_XUSB` — no HID collection — so Steam, DirectInput,
-/// `joy.cpl`, and WGI/GameInput never see it. HID plus inbox `xinputhid` is a superset, but
-/// without that filter (Windows Server) XInput cannot see the HID pad at all.
+/// An XUSB pad is shaped as a wired 360 pad: XInput reads it, and its `IG_00` HID view is what
+/// makes SDL and Steam notice it arrive. HID plus inbox `xinputhid` is a superset, but without
+/// that filter (Windows Server) XInput cannot see the HID pad at all.
 ///
 /// The two backends are mutually exclusive per pad: both would be two controllers for one pair
 /// of hands. Read by both input planes (`Pads::handle` and `gamestream::control::SessionPads`).

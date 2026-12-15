@@ -79,6 +79,9 @@ pf_gamepad.dll=1
 ; the `device_type` byte and the synthesized VID/PID, not from the hardware id, so one id covers all
 ; three models.
 %DeviceDescXboxNoFilter%=pfGamepad, root\pf_xbox_nofilter, pf_xbox_nofilter
+; The HID view of a wired Xbox 360 pad, which the host pairs with a `pf-xusb` pad where
+; `xinputhid` is missing. Its `IG_00` path marks it as an XInput device to SDL and Steam.
+%DeviceDescXbox360%=pfGamepad, pf_xbox360
 
 [pfGamepad.NT]
 CopyFiles=UMDriverCopy
@@ -220,3 +223,4 @@ DeviceDescXbox     ="Punktfunk Virtual Xbox Wireless Controller"
 DeviceDescXboxOneS ="Punktfunk Virtual Xbox One S Controller"
 DeviceDescXboxElite="Punktfunk Virtual Xbox Elite Wireless Controller Series 2"
 DeviceDescXboxNoFilter="Punktfunk Virtual Xbox Controller"
+DeviceDescXbox360="Punktfunk Virtual Xbox 360 Controller (HID)"
