@@ -422,3 +422,34 @@ impl ControlTask {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::quic::v2::registry::{frames_read_in, Reader, FRAMES, MSG_AUTH_CHALLENGE};
+
+    /// This client reads a frame type exactly when the frame table's reader column names the
+    /// client. The sources are every file of it that reads a frame; only a browser reads the auth
+    /// challenge.
+    #[test]
+    fn the_client_reads_what_the_frame_table_says() {
+        let sources = [
+            include_str!("control_task.rs"),
+            include_str!("handshake.rs"),
+            include_str!("../pairing.rs"),
+            include_str!("../worker.rs"),
+            include_str!("../../clipboard.rs"),
+            include_str!("../../quic/clock.rs"),
+            include_str!("../../quic/clipstream.rs"),
+        ];
+        let read: Vec<u64> = sources.iter().flat_map(|s| frames_read_in(s)).collect();
+        for &(name, ty, _, reader) in FRAMES {
+            let client =
+                matches!(reader, Reader::Client | Reader::Both) && ty != MSG_AUTH_CHALLENGE;
+            assert_eq!(
+                read.contains(&ty),
+                client,
+                "{name}: the table says {reader:?}"
+            );
+        }
+    }
+}
