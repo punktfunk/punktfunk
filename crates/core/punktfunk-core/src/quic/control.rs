@@ -492,6 +492,58 @@ pub struct PadSlots {
     pub slots: u16,
 }
 
+/// What the host waits on before a session's first picture.
+///
+/// Wire values are append-only: an unknown byte reads as [`Self::Starting`], which names
+/// nothing, so an older client keeps its own waiting line.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StartStage {
+    /// Still starting, with nothing more to say.
+    #[default]
+    Starting = 0,
+    /// The host closes the Steam on its own screen to start this session's.
+    ClosingSteam = 1,
+    /// Steam is starting.
+    StartingSteam = 2,
+    /// Steam downloads an update before it starts.
+    UpdatingSteam = 3,
+    /// Steam unpacks and installs the update it downloaded.
+    InstallingSteamUpdate = 4,
+}
+
+impl StartStage {
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::ClosingSteam,
+            2 => Self::StartingSteam,
+            3 => Self::UpdatingSteam,
+            4 => Self::InstallingSteamUpdate,
+            _ => Self::Starting,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Starting => "starting",
+            Self::ClosingSteam => "closing-steam",
+            Self::StartingSteam => "starting-steam",
+            Self::UpdatingSteam => "updating-steam",
+            Self::InstallingSteamUpdate => "installing-steam-update",
+        }
+    }
+}
+
+/// `host → client` ([`MSG_START_STATUS`]): what the host waits on before the first picture.
+/// Latest-wins, best-effort. A client shows it until that picture; an older client shows
+/// nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StartStatus {
+    pub stage: StartStage,
+    /// How far the stage has come, 0–100. `None` when the host cannot tell.
+    pub percent: Option<u8>,
+}
+
 /// `client → host` ([`MSG_PAD_IDENTITY`](super::v2::registry::MSG_PAD_IDENTITY)): who a captured
 /// Steam Controller 2 is — its USB serial and its replies to Steam's feature queries — so the
 /// host's virtual pad answers as the physical one. Sent before the pad's arrival.

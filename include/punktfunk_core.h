@@ -437,6 +437,36 @@
 // [`punktfunk_connection_screen_role_reason`]: the host's desktop has no monitors.
 #define PUNKTFUNK_SCREEN_ROLE_REASON_NO_MONITORS 4
 
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// [`punktfunk_connection_start_status`]: no stage named; the client keeps its own waiting line.
+#define PUNKTFUNK_START_STARTING 0
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// [`punktfunk_connection_start_status`]: the host closes the Steam on its own screen.
+#define PUNKTFUNK_START_CLOSING_STEAM 1
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// [`punktfunk_connection_start_status`]: Steam is starting.
+#define PUNKTFUNK_START_STEAM 2
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// [`punktfunk_connection_start_status`]: Steam downloads an update.
+#define PUNKTFUNK_START_UPDATING_STEAM 3
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// [`punktfunk_connection_start_status`]: Steam installs the update it downloaded.
+#define PUNKTFUNK_START_INSTALLING_STEAM_UPDATE 4
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// [`punktfunk_connection_start_status`]'s percent when the host cannot tell.
+#define PUNKTFUNK_START_PERCENT_UNKNOWN 255
+#endif
+
 // [`PunktfunkClipEvent::kind`]: host announced clipboard content
 // (`transfer_id` = offer `seq`; `data`/`len` = `\n`-separated `"<mime>\t<size_hint>"`).
 // Fetch lazily on local paste via [`punktfunk_connection_clipboard_fetch`].
@@ -495,7 +525,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 90
+#define PUNKTFUNK_ABI_VERSION 91
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -4244,6 +4274,20 @@ PunktfunkStatus punktfunk_connection_screen_role_reason(const PunktfunkConnectio
 PunktfunkStatus punktfunk_connection_launch_notice(const PunktfunkConnection *c,
                                                    char *out,
                                                    uintptr_t cap);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// What the host last said it waits on before the first picture: a `PUNKTFUNK_START_*` stage
+// into `stage`, and how far it has come, 0–100 or [`PUNKTFUNK_START_PERCENT_UNKNOWN`], into
+// `percent`. `PUNKTFUNK_START_STARTING` until the host says, and from a host too old to. Poll it
+// until the first frame; show nothing after.
+//
+// # Safety
+// `c` is a valid connection handle; `stage` and `percent` are each null or writable for one
+// byte.
+PunktfunkStatus punktfunk_connection_start_status(const PunktfunkConnection *c,
+                                                  uint8_t *stage,
+                                                  uint8_t *percent);
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)

@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -42,6 +43,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -66,6 +68,9 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
@@ -202,6 +207,7 @@ fun StreamScreen(
     // pen lanes and the mouse all map through this one placement (kit `VideoFit`).
     val videoFit = remember(handle) { VideoFit.fromName(initialSettings.videoFit) }
     val decodedSize by rememberDecodedSize(handle)
+    val startLine by rememberStartLine(handle)
     fun videoFrame() = decodedSize?.let { VideoFrame(videoFit, it[0], it[1]) }
         ?: VideoFrame(videoFit, requestedMode.getOrElse(0) { 0 }, requestedMode.getOrElse(1) { 0 })
     val haptics = rememberConsoleHaptics()
@@ -762,6 +768,7 @@ fun StreamScreen(
             ) {
                 surface(frame().at(size))
                 if (chrome) {
+                    startLine?.let { OsdScaled { StartWait(it.asString(), Modifier.align(Alignment.Center)) } }
                     // Live stats HUD (FPS / throughput / capture→client latency), drawn over the video
                     // but BEFORE the transparent gesture layer below, so it shows through and never
                     // eats touches. A companion panel carries it instead.
@@ -999,6 +1006,7 @@ fun StreamScreen(
                 LaunchHoldOverlay(
                     it,
                     handle,
+                    startLine,
                     // Retry is the shelf the launch came off: ending as `GAME_EXITED` puts a library
                     // launch back on it, one press from the same tile.
                     onRetry = { endAway(true, SessionEndClass.GAME_EXITED) },
@@ -1119,6 +1127,23 @@ private fun MicChordHint(text: String, modifier: Modifier = Modifier) {
         color = Color.White,
         fontSize = 15.sp,
     )
+}
+
+/**
+ * The black screen before the first picture, while the host names what it waits on: a spinner
+ * and that line, as the launch hold draws its wait. TalkBack reads each new line once.
+ */
+@Composable
+private fun StartWait(text: String, modifier: Modifier = Modifier) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        CircularProgressIndicator(Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+        Text(
+            text,
+            modifier = Modifier.padding(start = 9.dp).semantics { liveRegion = LiveRegionMode.Polite },
+            color = Color.White,
+            fontSize = 15.sp,
+        )
+    }
 }
 
 /**

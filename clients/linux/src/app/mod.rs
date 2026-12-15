@@ -160,6 +160,8 @@ pub enum AppMsg {
     },
     /// The card's child presented its first frame.
     SessionReady(CardKey),
+    /// What the host waits on before the session's first picture: the card's line.
+    SessionStarting(CardKey, punktfunk_core::quic::StartStatus),
     /// The card's child exited (the session is over, or the connect failed).
     SessionExited {
         key: CardKey,
@@ -580,6 +582,9 @@ impl SimpleComponent for AppModel {
                 dial,
             } => self.start_session(key, fp_hex, tofu, dial, &sender),
             AppMsg::SessionReady(key) => self.session_ready(key),
+            AppMsg::SessionStarting(key, status) => self
+                .hosts
+                .emit(HostsMsg::SetSession(key, Some(Phase::Starting(status)))),
             AppMsg::SessionExited {
                 key,
                 code,

@@ -101,9 +101,14 @@ impl Shell {
         }
         self.overlay_damage.video_presented(Instant::now());
         st.win.push(&self.presenter);
-        if self.opts.json_status && !st.ready_announced {
+        if !st.ready_announced {
             st.ready_announced = true;
-            emit(SessionLine::Ready);
+            if self.opts.json_status {
+                emit(SessionLine::Ready);
+            }
+            if let Some(o) = self.overlay.as_mut() {
+                o.first_picture();
+            }
         }
         if self.presenter.present_timing_active() {
             // Hand the frame's stamps to the present-wait waiter — e2e/display

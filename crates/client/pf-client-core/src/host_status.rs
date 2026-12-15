@@ -9,6 +9,8 @@ use pf_l10n::client;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     Connecting,
+    /// Connected, and the host still starts what it streams: this stage.
+    Starting(punktfunk_core::quic::StartStatus),
     Streaming,
 }
 
@@ -17,6 +19,8 @@ pub enum Phase {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Status {
     Connecting,
+    /// Connecting, and the host says what it waits on ([`crate::connect::start_line`]).
+    Starting(punktfunk_core::quic::StartStatus),
     /// This device streams from it.
     Streaming,
     Playing(String),
@@ -78,6 +82,7 @@ impl Status {
     ) -> Status {
         match phase {
             Some(Phase::Connecting) => Status::Connecting,
+            Some(Phase::Starting(s)) => Status::Starting(s),
             Some(Phase::Streaming) => Status::Streaming,
             None => {
                 let wakes = auto_wake && !host.mac.is_empty();
@@ -117,6 +122,8 @@ impl Status {
     pub fn sentence(&self) -> String {
         match self {
             Status::Connecting => client::hostcard_status_connecting().into(),
+            Status::Starting(s) => crate::connect::start_line(*s)
+                .unwrap_or_else(|| client::hostcard_status_connecting().into()),
             Status::Streaming => client::hostcard_status_streaming().into(),
             Status::Playing(title) => client::hostcard_status_playing(title),
             Status::Online => client::hostcard_status_online().into(),
@@ -135,6 +142,11 @@ impl Status {
             _ if paired => Tile::Lit,
             _ => Tile::Outline,
         }
+    }
+
+    /// This device is connecting to the host: the card waits, with a spinner.
+    pub fn connecting(&self) -> bool {
+        matches!(self, Status::Connecting | Status::Starting(_))
     }
 
     /// The host answers: what the Online group and a wake's gate ask.

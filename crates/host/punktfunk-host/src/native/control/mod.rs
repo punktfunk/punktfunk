@@ -409,6 +409,8 @@ struct Closed {
     access: bool,
     /// The clipboard coordinator is gone.
     clip_offer: bool,
+    /// The stream and the display's Steam watch hold the senders; the watch may outlive the stream.
+    start: bool,
 }
 
 /// One session's control task: the [`Task`] it was handed and what the `select!` keeps
@@ -505,6 +507,7 @@ pub(super) async fn run(task: Task) {
             outcome = c.task.launch_outcome_rx.recv(), if !c.closed.launch_outcome => {
                 c.on_launch_outcome(outcome).await
             }
+            start = c.task.ends.start_rx.recv(), if !c.closed.start => c.on_start_status(start).await,
             state = c.task.audio_rx.recv(), if !c.closed.audio => c.on_audio_state(state).await,
             cfg = c.task.audio_config_rx.recv(), if !c.closed.audio_config => {
                 c.on_audio_config(cfg).await
@@ -843,6 +846,20 @@ impl ControlTask {
             "told the client how its launch turned out"
         );
         self.send(&outcome).await
+    }
+
+    /// What the display waits on before the first picture, for the client's waiting screen.
+    async fn on_start_status(&mut self, status: Option<punktfunk_core::quic::StartStatus>) -> Step {
+        let Some(status) = status else {
+            self.closed.start = true;
+            return Ok(());
+        };
+        tracing::info!(
+            stage = status.stage.as_str(),
+            percent = status.percent,
+            "told the client what the display waits on"
+        );
+        self.send(&status).await
     }
 
     /// The operator's mute, so the client can name the silence rather than conceal a gap.

@@ -462,12 +462,32 @@ impl Shell {
         }
     }
 
+    /// The connect card is up over a stream the host answered, before its first picture.
+    pub(super) fn card_over_stream(&self) -> bool {
+        self.connect.card().is_some() && self.dialed.as_ref().is_some_and(|d| d.streamed)
+    }
+
+    /// The stream's first picture is up: the connect card goes. A launch hold stays over the
+    /// stream until its game is up.
+    pub(crate) fn first_picture(&mut self) {
+        self.start = None;
+        if self.pictures && self.connect.card().is_some() {
+            self.connect.drop_card();
+            self.in_stream = true;
+        }
+    }
+
+    /// The host answered. The connect card goes, or with [`Shell::pictures`] stays until the
+    /// first picture; a launch hold stays over the stream until its game is up.
     pub(crate) fn session_streaming(&mut self) {
-        self.connect.drop_card();
         if let Some(d) = &mut self.dialed {
             d.attempt.on_ready();
             d.streamed = true;
         }
+        if self.pictures && self.connect.card().is_some() {
+            return;
+        }
+        self.connect.drop_card();
         let t = self.t();
         let reads = self.library.status_gen();
         let Some(l) = self.connect.launching_mut() else {

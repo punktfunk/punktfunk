@@ -161,6 +161,13 @@ object NativeBridge {
     external fun nativeLaunchRefusal(handle: Long): String
 
     /**
+     * What the host waits on before the first picture: the stage in bits 0–7 ([StartStage]), the
+     * percent in bits 8–15, 255 when the host cannot tell. `0` until the host says, and from a
+     * host too old to. Poll it until the first frame. Cheap; safe on the UI thread.
+     */
+    external fun nativeStartStatus(handle: Long): Int
+
+    /**
      * Run the SPAKE2 PIN ceremony, presenting [certPem]/[keyPem] and offering the ML-DSA-87
      * identity [pqCertPem]/[pqKeyPem] when both are set. Returns the host's verified fingerprint
      * (64-hex) to persist + pin, then, when the host answered the offer, ` 1 ` (pending) or ` 2 `

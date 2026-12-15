@@ -83,6 +83,7 @@ struct SessionUI {
     var launchHold: LaunchHoldTarget?
     var launchWindowWait = false
     var launchDownload: HostDownload?
+    var startStage: PunktfunkConnection.StartStage?
     var streamedGame: RunningGame?
     var hudLines: [PunktfunkConnection.HudLine] = []
     var notices = SessionNotices()
@@ -152,6 +153,9 @@ final class SessionModel: ObservableObject {
     private(set) var launchWindowWait: Bool { get { ui.launchWindowWait } set { ui.launchWindowWait = newValue } }
     /// The launched title's files, while the host fetches them before it opens the stream.
     private(set) var launchDownload: HostDownload? { get { ui.launchDownload } set { ui.launchDownload = newValue } }
+    /// What the host waits on before the first picture, polled each second until a frame
+    /// decodes; nil after that, and while the host names nothing.
+    private(set) var startStage: PunktfunkConnection.StartStage? { get { ui.startStage } set { ui.startStage = newValue } }
     private var launchWatch: Task<Void, Never>?
     /// Counts launches, so each hold is a view of its own — see `LaunchHoldTarget.seq`.
     private var launchSeq = 0
@@ -1121,12 +1125,13 @@ final class SessionModel: ObservableObject {
     }
 
     /// Resize overlay END (main actor — hopped from the decode pump's `onDecodedSize`): a new-mode
-    /// IDR decoded at `(width, height)`. Notes the picture's size for the stats line, and clears
-    /// the overlay only when that matches the mode or view we're steering to (a same-size
-    /// loss-recovery IDR, or the initial connect IDR, is a no-op).
+    /// IDR decoded at `(width, height)`. Notes the picture's size for the stats line, drops the
+    /// start line, and clears the resize overlay only when that size matches the mode or view
+    /// we're steering to (a same-size loss-recovery IDR, or the initial connect IDR, is a no-op).
     func resizeDecoded(width: Int, height: Int) {
         let size = (width: UInt32(max(width, 0)), height: UInt32(max(height, 0)))
         picture = size
+        if startStage != nil { startStage = nil }
         let text = "\(size.width)×\(size.height)"
         if text != pictureText { pictureText = text } // an unchanged size must not re-render
         resizeIndicator.decoded(width: size.width, height: size.height)
@@ -1379,6 +1384,10 @@ final class SessionModel: ObservableObject {
                 // readout also walks the countdown and picks up mid-session grant edits.
                 self.updateAccessState()
                 guard let conn = self.connection else { return }
+                if self.picture == nil {
+                    let stage = conn.startStage
+                    if stage != self.startStage { self.startStage = stage }
+                }
                 self.holdScreen(conn)
                 if let notice = conn.launchNotice, notice != self.notices.launchShown {
                     self.showLaunchNotice(notice)

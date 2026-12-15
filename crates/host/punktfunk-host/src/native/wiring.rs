@@ -195,6 +195,8 @@ pub(crate) struct ControlEnds {
     /// The client's `Screens`, to the stream thread.
     pub(crate) screens_tx: std::sync::mpsc::Sender<Vec<punktfunk_core::quic::v2::msg::Screen>>,
     pub(crate) screen_tell_rx: tokio::sync::mpsc::UnboundedReceiver<ScreenTell>,
+    /// [`StreamEnds::start_tx`] → `StartStatus`.
+    pub(crate) start_rx: tokio::sync::mpsc::UnboundedReceiver<punktfunk_core::quic::StartStatus>,
 }
 
 /// The stream thread's halves.
@@ -226,6 +228,9 @@ pub(crate) struct StreamEnds {
         tokio::sync::watch::Sender<Option<punktfunk_core::quic::CursorShape>>,
     pub(crate) screens_rx: std::sync::mpsc::Receiver<Vec<punktfunk_core::quic::v2::msg::Screen>>,
     pub(crate) screen_tell_tx: tokio::sync::mpsc::UnboundedSender<ScreenTell>,
+    /// What the display waits on before the first picture. The display's Steam watch holds a
+    /// clone and may outlive the stream.
+    pub(crate) start_tx: tokio::sync::mpsc::UnboundedSender<punktfunk_core::quic::StartStatus>,
 }
 
 /// The wire-MTU watcher's halves of shard renegotiation ([`wire_mtu::ShardReneg`]). A session
@@ -271,6 +276,7 @@ impl SessionWiring {
         let (apply_tx, shard_rx) = std::sync::mpsc::channel();
         let (screens_tx, screens_rx) = std::sync::mpsc::channel();
         let (screen_tell_tx, screen_tell_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (start_tx, start_rx) = tokio::sync::mpsc::unbounded_channel();
         let fec_target = Arc::new(AtomicU8::new(welcome.fec.fec_percent));
         let fec_requested = match source {
             Punktfunk1Source::SyntheticAbr(_) => fec_target.clone(),
@@ -295,6 +301,7 @@ impl SessionWiring {
                 cursor_shape_rx,
                 screens_tx,
                 screen_tell_rx,
+                start_rx,
             },
             stream: StreamEnds {
                 reconfig,
@@ -313,6 +320,7 @@ impl SessionWiring {
                 cursor_shape_tx,
                 screens_rx,
                 screen_tell_tx,
+                start_tx,
             },
             shard: ShardEnds {
                 change_tx,

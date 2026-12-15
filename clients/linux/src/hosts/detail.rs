@@ -484,10 +484,8 @@ impl DetailPage {
                 common::common_connect()
             });
         // One session per host: the window's banner or the card's menu ends it.
-        self.connect.set_sensitive(!matches!(
-            live.status,
-            Status::Connecting | Status::Streaming
-        ));
+        self.connect
+            .set_sensitive(!live.status.connecting() && live.status != Status::Streaming);
         self.library.set_visible(k.paired);
         let streams = !live.local;
         for row in [

@@ -652,6 +652,21 @@ pub enum WakeOutcome {
     TimedOut,
 }
 
+/// The waiting screen's line for what the host waits on before the first picture. `None` for a
+/// stage with no words of its own: the screen keeps its line.
+pub fn start_line(status: punktfunk_core::quic::StartStatus) -> Option<String> {
+    use pf_l10n::client as m;
+    use punktfunk_core::quic::StartStage;
+    Some(match (status.stage, status.percent) {
+        (StartStage::Starting, _) => return None,
+        (StartStage::ClosingSteam, _) => m::dial_start_closing_steam().into(),
+        (StartStage::StartingSteam, _) => m::dial_start_steam().into(),
+        (StartStage::UpdatingSteam, Some(percent)) => m::dial_start_steam_updating_percent(percent),
+        (StartStage::UpdatingSteam, None) => m::dial_start_steam_updating().into(),
+        (StartStage::InstallingSteamUpdate, _) => m::dial_start_steam_installing().into(),
+    })
+}
+
 /// The parked headline on [`WakeOutcome::TimedOut`]: `Desk didn't wake`, above
 /// `dial_wake_parked_hint` and Try Again / Cancel. The console's wake card (`pf-console-ui`)
 /// reads the same two messages itself.

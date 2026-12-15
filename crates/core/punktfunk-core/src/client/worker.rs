@@ -133,6 +133,8 @@ pub(crate) struct ClientShared {
     pub(crate) pad_slots: AtomicU16,
     /// Latest launch verdict the host sent ([`crate::quic::LaunchOutcome`]).
     pub(crate) launch_outcome: Mutex<Option<crate::quic::LaunchOutcome>>,
+    /// What the host last said it waits on before the first picture ([`crate::quic::StartStatus`]).
+    pub(crate) start_status: Mutex<Option<crate::quic::StartStatus>>,
     /// Live grants: the Welcome seed, then every `AccessUpdate` (latest wins).
     pub(crate) access_grants: AtomicU32,
     /// Client-wall unix seconds; `0` = permanent. Re-anchored by every `AccessUpdate`.
@@ -207,6 +209,7 @@ impl ClientShared {
             audio_mute: AtomicU8::new(0),
             pad_slots: AtomicU16::new(0),
             launch_outcome: Mutex::default(),
+            start_status: Mutex::default(),
             access_grants: AtomicU32::new(crate::quic::GRANT_ALL),
             access_deadline_unix: AtomicU64::new(0),
             end_reject_code: AtomicU32::new(0),
