@@ -111,6 +111,9 @@ impl Encoder for TrackedEncoder {
     fn set_pipelined(&mut self, on: bool) -> bool {
         self.inner.set_pipelined(on)
     }
+    fn hold_to_one(&mut self, on: bool) {
+        self.inner.hold_to_one(on)
+    }
     fn set_au_wake(&mut self, wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>) {
         self.inner.set_au_wake(wake)
     }

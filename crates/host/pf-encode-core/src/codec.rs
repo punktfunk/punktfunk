@@ -276,6 +276,12 @@ pub trait Encoder: Send {
     fn set_pipelined(&mut self, _on: bool) -> bool {
         false
     }
+    /// Hold a pipelined retrieve to one frame in flight (`on`), as sync retrieve does, or let it
+    /// queue again. It changes no session. The default leaves pipelined retrieve instead, for a
+    /// backend whose switch is a flag.
+    fn hold_to_one(&mut self, on: bool) {
+        self.set_pipelined(!on);
+    }
     /// The loop's wake for a pipelined access unit: the backend calls it, from any thread,
     /// once [`poll`](Self::poll) would return that AU, so the loop collects it between ticks.
     /// Kept across rebuilds; `None` clears it. Default: ignored, the AU waits for the next tick.

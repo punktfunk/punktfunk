@@ -663,6 +663,8 @@ pub struct NvencCudaEncoder {
     direct: Option<Direct>,
     /// Encodes queued on any session. `pending` holds the latest `pending().len()` of them.
     encoded: u64,
+    /// A pipelined `poll` waits every in-flight encode out ([`Encoder::hold_to_one`]).
+    held_to_one: bool,
     /// The last fused convert's worker round trip, for the sampled submit split.
     rpc_us: u64,
 }
@@ -744,6 +746,7 @@ impl NvencCudaEncoder {
             dead: false,
             direct: None,
             encoded: 0,
+            held_to_one: false,
             rpc_us: 0,
         })
     }
@@ -2005,10 +2008,17 @@ impl Encoder for NvencCudaEncoder {
         // SAFETY: encode thread, between submits; the model rebuilds only a drained session.
         unsafe { self.act(asked) };
         if on {
+            self.held_to_one = false;
             pin != Pin::Vetoed
         } else {
             self.lane.retrieve == Retrieve::Pipelined || self.s.retrieving()
         }
+    }
+
+    /// `poll` waits the in-flight encodes out. `PUNKTFUNK_NVENC_ASYNC=1` refuses it, as it does
+    /// the wind-back.
+    fn hold_to_one(&mut self, on: bool) {
+        self.held_to_one = on && !async_retrieve_requested();
     }
 
     /// Every retrieve thread, this session's and a rebuild's, rings it after each AU.
@@ -2087,6 +2097,9 @@ impl Encoder for NvencCudaEncoder {
     }
 
     fn poll(&mut self) -> Result<Option<EncodedFrame>> {
+        if self.held_to_one {
+            self.s.wait_below(1)?;
+        }
         self.s.poll()
     }
 
