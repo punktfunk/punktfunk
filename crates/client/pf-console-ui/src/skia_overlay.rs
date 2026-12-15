@@ -645,12 +645,12 @@ impl Overlay for SkiaOverlay {
             // Access toast outranks the capture hint for its few seconds.
             pill: ctx.notice.or(ctx.hint),
         };
-        let hud_rects = draw_hud(canvas, fonts, &hud, (ctx.width, ctx.height), scale);
+        let hud_rects = draw_hud(canvas, ui, fonts, &hud, (ctx.width, ctx.height), scale);
         // The exit hint, fading out, where no other pill stands.
         let banner = hud.pill.is_none() && banner_step > 0;
         if let Some(text) = self.banner_text.as_ref().filter(|_| banner) {
-            let alpha = banner_alpha as f32;
-            draw_hint_pill(canvas, fonts, text, ctx.width, ctx.height, alpha, scale);
+            let faded = ui.dim(banner_alpha as f32);
+            draw_hint_pill(canvas, &faded, fonts, text, (ctx.width, ctx.height), scale);
         }
 
         // Ring on top.
