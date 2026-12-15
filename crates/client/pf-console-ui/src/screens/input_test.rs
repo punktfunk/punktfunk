@@ -11,7 +11,7 @@ use crate::glyphs::{button_name, GlyphStyle, Hint, HintKey};
 use crate::model::PadTestState;
 use crate::pointer::Pointer;
 use crate::screens::{Ctx, Outbox, ScreenView};
-use crate::theme::{Fonts, W};
+use crate::theme::{Fonts, Tone, Type, W};
 use crate::widgets::blurb;
 use crate::widgets::pad::{art_for, draw_pad, engraved, Drawing};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
@@ -21,6 +21,11 @@ use skia_safe::{Canvas, Rect};
 pub(crate) const HOLD_TO_LEAVE: f64 = 1.0;
 /// An axis has to move this far to count as the last input.
 const AXIS_NOTICE: f32 = 0.25;
+/// The line that names the last input: a sentence, a size over [`Type::BODY`].
+const LAST: Type = Type {
+    size: 15.0,
+    weight: W::Regular,
+};
 
 /// What moved last: a button, or an axis and where it went.
 #[derive(Clone, PartialEq, Debug)]
@@ -149,19 +154,11 @@ impl ScreenView for InputTestScreen {
             }
             None => c::console_pad_test_prompt().into(),
         };
-        let size = 15.0 * k;
-        let tw = f64::from(fonts.measure(&last, W::Regular, size));
+        let text = fonts.at(LAST, k);
+        let tw = f64::from(text.measure(&last));
         let y = top + h + gap + line * 0.5;
         let cx = f64::from(rect.center_x());
-        fonts.draw(
-            canvas,
-            &last,
-            cx - tw / 2.0,
-            y,
-            W::Regular,
-            size,
-            ui.fg(0.7),
-        );
+        text.draw(canvas, &last, cx - tw / 2.0, y, ui.ink(Tone::SECOND));
     }
 
     fn title(&self) -> String {
