@@ -31,9 +31,6 @@ screens/palette.rs color 5
 screens/palette.rs text 1
 screens/pin_hosts.rs fg 1
 screens/pin_hosts.rs text 1
-screens/players.rs accent 1
-screens/players.rs fg 8
-screens/players.rs text 6
 screens/profiles.rs accent 2
 screens/profiles.rs color 1
 screens/profiles.rs fg 6
