@@ -612,6 +612,14 @@ impl Tree {
         }
     }
 
+    /// [`Self::follow`] on a sideways `row`: take it to centre `item` in its viewport, as far
+    /// as its ends allow, by `frame`'s layout. Nothing when `frame` lacks either.
+    pub fn centre_sideways(&mut self, frame: &Frame<'_>, row: Id, item: Id, snap: bool) {
+        if let (Some(r), Some((view, max))) = (frame.rect(item), frame.scroll(row)) {
+            self.follow(row, (r.center_x() - view.center_x()).clamp(0.0, max), snap);
+        }
+    }
+
     /// A follow is still gliding: keep drawing frames.
     pub fn following(&self, scroll: Id) -> bool {
         self.scrolls.get(&scroll).is_some_and(|s| s.goal.is_some())

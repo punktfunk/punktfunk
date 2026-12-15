@@ -1252,10 +1252,7 @@ impl LibraryScreen {
             _ => None,
         };
         if let Some((line, item)) = sideways {
-            if let (Some(r), Some((view, max))) = (frame.rect(item), frame.scroll(line)) {
-                let want = (r.center_x() - view.center_x()).clamp(0.0, max);
-                tree.follow(line, want, land);
-            }
+            tree.centre_sideways(&frame, line, item, land);
         }
         let field = match geo {
             Some(_) => shelf_cover(this.cursor.max(0) as usize),
