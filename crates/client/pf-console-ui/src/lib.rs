@@ -43,6 +43,8 @@ pub mod coverflow;
 #[cfg(test)]
 mod dump;
 pub mod el;
+#[cfg(test)]
+mod gallery;
 pub mod glyphs;
 pub(crate) mod grid;
 pub mod icons;
