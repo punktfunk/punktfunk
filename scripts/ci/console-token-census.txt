@@ -36,12 +36,8 @@ widgets/cover.rs accent 3
 widgets/cover.rs color 3
 widgets/cover.rs fg 5
 widgets/cover.rs text 8
-widgets/list.rs accent 6
-widgets/list.rs color 2
-widgets/list.rs fade 2
-widgets/list.rs fg 20
-widgets/list.rs plain 1
-widgets/list.rs text 16
+widgets/list.rs fg 1
+widgets/list.rs text 1
 widgets/pad.rs accent 10
 widgets/pad.rs color 1
 widgets/pad.rs text 2
