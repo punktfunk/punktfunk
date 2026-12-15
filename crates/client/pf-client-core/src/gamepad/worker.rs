@@ -2170,6 +2170,18 @@ mod pref_for_ids_tests {
         // X-input mode is an Xbox 360 pad.
         assert_eq!(pref_for_ids(0x2DC8, 0x310B), None);
     }
+
+    /// The shared vector's `rust` column is this table's answer for every id any platform names.
+    #[test]
+    fn pad_usb_id_vectors() {
+        let raw = include_str!("../../../../../clients/shared/pad-usb-id-vectors.json");
+        let file: serde_json::Value = serde_json::from_str(raw).expect("vector file parses");
+        for row in file["ids"].as_array().expect("ids") {
+            let id = |key: &str| u16::from_str_radix(row[key].as_str().unwrap(), 16).unwrap();
+            let kind = pref_for_ids(id("vid"), id("pid"));
+            assert_eq!(kind.map(GamepadPref::as_str), row["rust"].as_str(), "{row}");
+        }
+    }
 }
 
 #[cfg(test)]
