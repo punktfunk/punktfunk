@@ -72,7 +72,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeStartVideo(
             );
             let opts = crate::decode::DecodeOptions {
                 decoder_name: decoder,
-                decoder_mime: crate::decode::codec_mime(client.video_format().codec.bit()),
+                decoder_mime: crate::decode::codec_mime(client.video_format().codec),
                 ll_feature,
                 pixel_rate: u64::try_from(decoder_pixel_rate).unwrap_or(0),
                 low_latency_mode,
@@ -285,9 +285,7 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativeVideoMime<'
         let Some(h) = SESSIONS.get(handle) else {
             return env.new_string("");
         };
-        env.new_string(crate::decode::codec_mime(
-            h.client.video_format().codec.bit(),
-        ))
+        env.new_string(crate::decode::codec_mime(h.client.video_format().codec))
     })
     .resolve::<LogErrorAndDefault>()
 }

@@ -161,7 +161,7 @@ fn half_rate_tv() -> bool {
 
 /// Whether this box decodes `codec` with no low-latency key ([`crate::codec_format::keyless`]).
 /// A profile named in [`LOW_LATENCY_KEY_PROP`] puts the keys back.
-pub(super) fn keyless_box(codec: u8) -> bool {
+pub(super) fn keyless_box(codec: punktfunk_core::quic::Codec) -> bool {
     let prop = |name| sysprop(name).unwrap_or_default();
     sysprop(LOW_LATENCY_KEY_PROP).is_none()
         && crate::codec_format::keyless(

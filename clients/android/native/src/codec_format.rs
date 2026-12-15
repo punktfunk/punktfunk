@@ -3,17 +3,17 @@
 //! the HUD. Plain values in and out; `MediaFormat` and `MediaCodec` are read and written in
 //! `decode/`.
 
+use punktfunk_core::quic::Codec;
 use std::collections::VecDeque;
 
-/// The MediaCodec MIME for the codec the host resolved (`Welcome.codec`). Shared by the decode
-/// thread and `nativeVideoMime` (which tells Kotlin what to rank decoders for). AV1 uses the
-/// AOSP `video/av01` type; anything not H.264/AV1 is treated as HEVC (every pre-negotiation host
-/// emitted HEVC).
-pub(crate) fn codec_mime(codec: u8) -> &'static str {
+/// The MediaCodec MIME for the codec the host resolved. Shared by the decode thread and
+/// `nativeVideoMime` (which tells Kotlin what to rank decoders for). AV1 uses the AOSP
+/// `video/av01` type. PyroWave never reaches MediaCodec and gets HEVC's.
+pub(crate) fn codec_mime(codec: Codec) -> &'static str {
     match codec {
-        punktfunk_core::quic::CODEC_H264 => "video/avc",
-        punktfunk_core::quic::CODEC_AV1 => "video/av01",
-        _ => "video/hevc",
+        Codec::H264 => "video/avc",
+        Codec::Av1 => "video/av01",
+        Codec::H265 | Codec::PyroWave => "video/hevc",
     }
 }
 
@@ -174,7 +174,7 @@ const KEYLESS_HEVC_BOXES: &[(&str, &[&str])] = &[("Xiaomi", &["twilight", "MiTV-
 
 /// Whether this box decodes `codec` with no low-latency key at all ([`KEYLESS_HEVC_BOXES`]).
 /// Its other codecs keep their keys.
-pub(crate) fn keyless(codec: u8, maker: &str, device: &str, model: &str) -> bool {
+pub(crate) fn keyless(codec: Codec, maker: &str, device: &str, model: &str) -> bool {
     codec_mime(codec) == "video/hevc"
         && KEYLESS_HEVC_BOXES.iter().any(|(m, names)| {
             maker.eq_ignore_ascii_case(m) && names.iter().any(|&n| n == device || n == model)
@@ -233,28 +233,27 @@ fn is_amlogic(codec_name: &str) -> bool {
 
 /// Whether the fed stream is recoded with a 16-bit POC: HEVC on an Amlogic decoder, whose
 /// long-term references fail behind a POC lsb wrap. `forced` is the debug override.
-pub(crate) fn widens_poc(codec: u8, codec_name: &str, forced: Option<bool>) -> bool {
-    codec == punktfunk_core::quic::CODEC_HEVC && forced.unwrap_or(is_amlogic(codec_name))
+pub(crate) fn widens_poc(codec: Codec, codec_name: &str, forced: Option<bool>) -> bool {
+    codec == Codec::H265 && forced.unwrap_or(is_amlogic(codec_name))
 }
 
 /// Whether a picture in several slices stays off the decoder: HEVC on an Amlogic one, which
 /// takes the whole device down decoding it. The host sends such a client one slice a picture,
 /// but an intra-refresh wave from NVENC has two or three, and so has a keyframe forced
 /// during one. No wave heals this decoder.
-pub(crate) fn one_slice_only(codec: u8, codec_name: &str) -> bool {
-    codec == punktfunk_core::quic::CODEC_HEVC && is_amlogic(codec_name)
+pub(crate) fn one_slice_only(codec: Codec, codec_name: &str) -> bool {
+    codec == Codec::H265 && is_amlogic(codec_name)
 }
 
 /// Whether each fed AU goes through the concealer first. HEVC on a Realtek decoder, which keeps
 /// showing garbage past the host's anchor after a picture naming a lost reference. AV1 on a
 /// `strict` decoder (Google's Tensor, Realtek), which refuses a stale wave start: the concealer
 /// makes an error-resilient one conformant, so the wave heals it. `forced` is the debug override.
-pub(crate) fn conceals(codec: u8, codec_name: &str, strict: bool, forced: Option<bool>) -> bool {
-    use punktfunk_core::quic::{CODEC_AV1, CODEC_HEVC};
+pub(crate) fn conceals(codec: Codec, codec_name: &str, strict: bool, forced: Option<bool>) -> bool {
     let pick = match codec {
-        CODEC_HEVC => is_realtek(codec_name),
-        CODEC_AV1 => strict,
-        _ => return false,
+        Codec::H265 => is_realtek(codec_name),
+        Codec::Av1 => strict,
+        Codec::H264 | Codec::PyroWave => return false,
     };
     forced.unwrap_or(pick)
 }
@@ -375,18 +374,25 @@ mod tests {
 
     #[test]
     fn only_hevc_on_a_listed_box_goes_keyless() {
-        use punktfunk_core::quic::{CODEC_AV1, CODEC_H264, CODEC_HEVC};
+        use punktfunk_core::quic::Codec;
         // (name, codec, maker, device, model, keyless)
         let rows = [
-            ("by device", CODEC_HEVC, "Xiaomi", "twilight", "", true),
-            ("by model", CODEC_HEVC, "Xiaomi", "", "MiTV-AFMU0", true),
-            ("maker case", CODEC_HEVC, "XIAOMI", "twilight", "", true),
-            ("H.264", CODEC_H264, "Xiaomi", "twilight", "", false),
-            ("AV1", CODEC_AV1, "Xiaomi", "twilight", "", false),
-            ("another Xiaomi", CODEC_HEVC, "Xiaomi", "jaws", "", false),
-            ("another maker", CODEC_HEVC, "Google", "twilight", "", false),
-            ("a Chromecast", CODEC_HEVC, "Google", "sabrina", "", false),
-            ("no identity", CODEC_HEVC, "", "", "", false),
+            ("by device", Codec::H265, "Xiaomi", "twilight", "", true),
+            ("by model", Codec::H265, "Xiaomi", "", "MiTV-AFMU0", true),
+            ("maker case", Codec::H265, "XIAOMI", "twilight", "", true),
+            ("H.264", Codec::H264, "Xiaomi", "twilight", "", false),
+            ("AV1", Codec::Av1, "Xiaomi", "twilight", "", false),
+            ("another Xiaomi", Codec::H265, "Xiaomi", "jaws", "", false),
+            (
+                "another maker",
+                Codec::H265,
+                "Google",
+                "twilight",
+                "",
+                false,
+            ),
+            ("a Chromecast", Codec::H265, "Google", "sabrina", "", false),
+            ("no identity", Codec::H265, "", "", "", false),
         ];
         for (name, codec, maker, device, model, want) in rows {
             assert_eq!(super::keyless(codec, maker, device, model), want, "{name}");
@@ -395,36 +401,36 @@ mod tests {
 
     #[test]
     fn only_amlogic_hevc_takes_the_wide_poc() {
-        use punktfunk_core::quic::{CODEC_AV1, CODEC_HEVC};
+        use punktfunk_core::quic::Codec;
         assert!(super::widens_poc(
-            CODEC_HEVC,
+            Codec::H265,
             "c2.amlogic.hevc.decoder",
             None
         ));
         assert!(super::widens_poc(
-            CODEC_HEVC,
+            Codec::H265,
             "OMX.amlogic.hevc.decoder.awesome2",
             None
         ));
-        assert!(!super::widens_poc(CODEC_HEVC, "c2.qti.hevc.decoder", None));
+        assert!(!super::widens_poc(Codec::H265, "c2.qti.hevc.decoder", None));
         assert!(!super::widens_poc(
-            CODEC_AV1,
+            Codec::Av1,
             "c2.amlogic.av1.decoder",
             None
         ));
         // The override moves the decoder pick, never the codec.
         assert!(super::widens_poc(
-            CODEC_HEVC,
+            Codec::H265,
             "c2.qti.hevc.decoder",
             Some(true)
         ));
         assert!(!super::widens_poc(
-            CODEC_HEVC,
+            Codec::H265,
             "c2.amlogic.hevc.decoder",
             Some(false)
         ));
         assert!(!super::widens_poc(
-            CODEC_AV1,
+            Codec::Av1,
             "c2.amlogic.av1.decoder",
             Some(true)
         ));
@@ -432,14 +438,14 @@ mod tests {
 
     #[test]
     fn only_amlogic_hevc_is_kept_to_one_slice() {
-        use punktfunk_core::quic::{CODEC_AV1, CODEC_H264, CODEC_HEVC};
+        use punktfunk_core::quic::Codec;
         for (codec, name, want) in [
-            (CODEC_HEVC, "c2.amlogic.hevc.decoder", true),
-            (CODEC_HEVC, "OMX.amlogic.hevc.decoder.awesome2", true),
-            (CODEC_HEVC, "c2.qti.hevc.decoder", false),
-            (CODEC_HEVC, "c2.mtk.hevc.decoder", false),
-            (CODEC_H264, "c2.amlogic.avc.decoder", false),
-            (CODEC_AV1, "c2.amlogic.av1.decoder", false),
+            (Codec::H265, "c2.amlogic.hevc.decoder", true),
+            (Codec::H265, "OMX.amlogic.hevc.decoder.awesome2", true),
+            (Codec::H265, "c2.qti.hevc.decoder", false),
+            (Codec::H265, "c2.mtk.hevc.decoder", false),
+            (Codec::H264, "c2.amlogic.avc.decoder", false),
+            (Codec::Av1, "c2.amlogic.av1.decoder", false),
         ] {
             assert_eq!(super::one_slice_only(codec, name), want, "{name}");
         }
@@ -447,52 +453,52 @@ mod tests {
 
     #[test]
     fn realtek_hevc_and_strict_av1_are_concealed() {
-        use punktfunk_core::quic::{CODEC_AV1, CODEC_H264, CODEC_HEVC};
+        use punktfunk_core::quic::Codec;
         assert!(super::conceals(
-            CODEC_HEVC,
+            Codec::H265,
             "OMX.realtek.video.dec.hevc",
             false,
             None
         ));
         assert!(!super::conceals(
-            CODEC_HEVC,
+            Codec::H265,
             "c2.qti.hevc.decoder",
             false,
             None
         ));
         assert!(super::conceals(
-            CODEC_AV1,
+            Codec::Av1,
             "c2.google.av1.decoder",
             true,
             None
         ));
         assert!(!super::conceals(
-            CODEC_AV1,
+            Codec::Av1,
             "c2.qti.av1.decoder",
             false,
             None
         ));
         assert!(!super::conceals(
-            CODEC_H264,
+            Codec::H264,
             "OMX.realtek.video.dec.avc",
             true,
             None
         ));
         // The override moves the decoder pick, never the codec.
         assert!(super::conceals(
-            CODEC_AV1,
+            Codec::Av1,
             "c2.qti.av1.decoder",
             false,
             Some(true)
         ));
         assert!(!super::conceals(
-            CODEC_H264,
+            Codec::H264,
             "c2.qti.avc.decoder",
             false,
             Some(true)
         ));
         assert!(!super::conceals(
-            CODEC_HEVC,
+            Codec::H265,
             "OMX.realtek.video.dec.hevc",
             false,
             Some(false)
@@ -744,20 +750,18 @@ mod tests {
     }
 
     #[test]
-    fn the_mime_follows_the_codec_and_anything_else_is_hevc() {
-        use punktfunk_core::quic::{CODEC_AV1, CODEC_H264, CODEC_HEVC, CODEC_PYROWAVE};
-        // (name, wire codec, mime)
+    fn the_mime_follows_the_codec_and_pyrowave_is_hevc() {
+        use punktfunk_core::quic::Codec;
+        // (name, codec, mime)
         let rows = [
-            ("H.264", CODEC_H264, "video/avc"),
-            ("HEVC", CODEC_HEVC, "video/hevc"),
-            ("AV1", CODEC_AV1, "video/av01"),
+            ("H.264", Codec::H264, "video/avc"),
+            ("HEVC", Codec::H265, "video/hevc"),
+            ("AV1", Codec::Av1, "video/av01"),
             (
                 "PyroWave never asks MediaCodec",
-                CODEC_PYROWAVE,
+                Codec::PyroWave,
                 "video/hevc",
             ),
-            ("no codec is HEVC", 0, "video/hevc"),
-            ("an unknown id is HEVC", 0xFF, "video/hevc"),
         ];
         for (name, codec, want) in rows {
             assert_eq!(codec_mime(codec), want, "{name}");

@@ -201,7 +201,7 @@ fn load_memory() -> Memory {
 /// Key the rung memory on the stream's codec and its ladder: the floor its first decoder starts
 /// on.
 fn begin_memory(memory: &mut Memory, client: &NativeClient, opts: &DecodeOptions) -> RungFloor {
-    let mime = codec_mime(client.video_format().codec.bit());
+    let mime = codec_mime(client.video_format().codec);
     let key = Key {
         fingerprint: sysprop(c"ro.build.fingerprint")
             .or_else(|| sysprop(c"ro.build.version.incremental"))
@@ -287,7 +287,7 @@ pub(super) fn run_async(
             RunEnd::Reformat(frame) => {
                 log::info!(
                     "decode: the host changed the stream format — rebuilding the decoder for {}",
-                    codec_mime(client.video_format().codec.bit())
+                    codec_mime(client.video_format().codec)
                 );
                 // Another codec's failures say nothing about this one's rungs.
                 (barren, floor) = (0, begin_memory(&mut memory, &client, &opts));
@@ -300,12 +300,12 @@ pub(super) fn run_async(
             } => {
                 match after_failure(&mut barren, &mut floor, rendered, clean, lower) {
                     Retry::GiveUp => {
-                        let from = codec_mime(client.video_format().codec.bit());
+                        let from = codec_mime(client.video_format().codec);
                         if let Some(frame) = other_codec(&client, &shutdown) {
                             log::warn!(
                                 "decode: {barren} {from} decoders in a row showed no steady \
                                  picture — the host moved to {}",
-                                codec_mime(client.video_format().codec.bit())
+                                codec_mime(client.video_format().codec)
                             );
                             (barren, floor) = (0, begin_memory(&mut memory, &client, &opts));
                             carry = Some(frame);
@@ -467,25 +467,25 @@ fn run_codec(
     // A session's first decoder needs no ask: the stream opens on an IDR.
     let await_keyframe = rebuilt || opts.restart;
     let class = admission(
-        client.video_format().codec.bit(),
+        client.video_format().codec,
         &ctx.codec.name().unwrap_or_default(),
     );
     let mut state = State::new(sink, Intake::new(class, await_keyframe));
     state.widen = poc_widener(
-        client.video_format().codec.bit(),
+        client.video_format().codec,
         &ctx.codec.name().unwrap_or_default(),
     );
     state.conceal = concealer(
-        client.video_format().codec.bit(),
+        client.video_format().codec,
         &ctx.codec.name().unwrap_or_default(),
         class == Some(DecoderClass::Strict),
     );
     state.trial = hold_trial(
-        client.video_format().codec.bit(),
+        client.video_format().codec,
         &ctx.codec.name().unwrap_or_default(),
     );
     state.one_slice = crate::codec_format::one_slice_only(
-        client.video_format().codec.bit(),
+        client.video_format().codec,
         &ctx.codec.name().unwrap_or_default(),
     );
     // Said for each decoder: the host may move the session to a codec whose decoder heals.
@@ -791,7 +791,7 @@ fn ladder_for(client: &NativeClient, opts: &DecodeOptions) -> (Vec<Rung>, bool, 
     let format = client.video_format();
     let dataspace = layer_dataspace(&format.color, crate::sys::sdk_int());
     let selected = asc_backend_selected(opts.chromeos);
-    let keys = (!keyless_box(format.codec.bit())).then_some(opts.low_latency_mode);
+    let keys = (!keyless_box(format.codec)).then_some(opts.low_latency_mode);
     let rungs = bring_up_rungs(selected && dataspace.is_some(), keys);
     (rungs, selected, dataspace)
 }
@@ -834,7 +834,7 @@ fn bring_up(
     floor: usize,
 ) -> Option<Started> {
     let mode = client.mode();
-    let mime = codec_mime(client.video_format().codec.bit());
+    let mime = codec_mime(client.video_format().codec);
     // Fetched ONCE, ahead of the ladder, so a retry rung never pays the wait again.
     let hdr_static = hdr_static(client);
     let priority = sink::priority(opts);
@@ -1204,8 +1204,8 @@ impl DecodeTally {
 /// `c2.google.av1.decoder` (every Tensor) and Realtek's, lenient on the rest. Realtek's hangs on
 /// the first wave frame after a loss. `debug.punktfunk.au_admission` = `strict` / `lenient` /
 /// `off` overrides the pick.
-fn admission(codec: u8, decoder: &str) -> Option<DecoderClass> {
-    if codec != punktfunk_core::quic::CODEC_AV1 {
+fn admission(codec: punktfunk_core::quic::Codec, decoder: &str) -> Option<DecoderClass> {
+    if codec != punktfunk_core::quic::Codec::Av1 {
         return None;
     }
     let class = match sysprop(c"debug.punktfunk.au_admission").as_deref() {
@@ -1232,7 +1232,7 @@ static TAILS_BLOCKED: AtomicU8 = AtomicU8::new(0);
 /// reads the delimiter on any decoder. Unset, a Realtek decoder gets the delimiter on H.264 and
 /// HEVC, read once against none: it returns each picture when the next AU is fed. The
 /// `pf.decode` line's `held` counts the outputs that waited either way.
-fn hold_trial(codec: u8, decoder: &str) -> Trial {
+fn hold_trial(codec: punktfunk_core::quic::Codec, decoder: &str) -> Trial {
     let prop = sysprop(c"debug.punktfunk.au_tail");
     if let Some(tail) = prop.as_deref().and_then(Tail::named) {
         log::info!("decode: each AU is fed with tail {}", tail.label());
@@ -1249,7 +1249,7 @@ fn hold_trial(codec: u8, decoder: &str) -> Trial {
 /// The POC widener for this session: HEVC on an Amlogic decoder, which loses a long-term
 /// reference behind a POC lsb wrap and then shows nothing until the next IDR.
 /// `debug.punktfunk.poc_widen` = `on` / `off` overrides the pick.
-fn poc_widener(codec: u8, decoder: &str) -> Option<PocWidener> {
+fn poc_widener(codec: punktfunk_core::quic::Codec, decoder: &str) -> Option<PocWidener> {
     let forced = match sysprop(c"debug.punktfunk.poc_widen").as_deref() {
         Some("on") => Some(true),
         Some("off") => Some(false),
@@ -1286,7 +1286,7 @@ impl Concealer {
 
 /// The concealer for this session ([`crate::codec_format::conceals`]); `strict` is the AV1
 /// receiver rule's class. `debug.punktfunk.conceal` = `on` / `off` overrides the pick.
-fn concealer(codec: u8, decoder: &str, strict: bool) -> Option<Concealer> {
+fn concealer(codec: punktfunk_core::quic::Codec, decoder: &str, strict: bool) -> Option<Concealer> {
     let forced = match sysprop(c"debug.punktfunk.conceal").as_deref() {
         Some("on") => Some(true),
         Some("off") => Some(false),
@@ -1296,7 +1296,7 @@ fn concealer(codec: u8, decoder: &str, strict: bool) -> Option<Concealer> {
         return None;
     }
     log::info!("decode: lost references concealed in the bitstream for {decoder}");
-    Some(if codec == punktfunk_core::quic::CODEC_AV1 {
+    Some(if codec == punktfunk_core::quic::Codec::Av1 {
         Concealer::Av1(Box::default())
     } else {
         Concealer::H265(Box::new(H265Concealer::new()))
@@ -1648,10 +1648,7 @@ impl State {
             }
             // The tail follows a whole AU only, where the buffer has room for it.
             if frame.part.is_none() {
-                let tail = self
-                    .trial
-                    .tail()
-                    .bytes(ctx.client.video_format().codec.bit());
+                let tail = self.trial.tail().bytes(ctx.client.video_format().codec);
                 if let Some(room) = dst.get_mut(n..n + tail.len()) {
                     for (d, &b) in room.iter_mut().zip(tail) {
                         d.write(b);

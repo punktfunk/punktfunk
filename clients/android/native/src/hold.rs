@@ -2,7 +2,7 @@
 //! wait: the bytes ([`Tail`]) and the reading that keeps or drops it ([`Trial`]). No codec:
 //! `decode/async_loop.rs` feeds the tail and reports each output.
 
-use punktfunk_core::quic::{CODEC_H264, CODEC_HEVC};
+use punktfunk_core::quic::Codec;
 
 /// What follows each whole AU in the codec's input buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,14 +45,15 @@ impl Tail {
         }
     }
 
-    /// One NAL behind a four-byte start code. Empty for no tail, and for AV1.
-    pub(crate) fn bytes(self, codec: u8) -> &'static [u8] {
+    /// One NAL behind a four-byte start code. Empty for no tail, and for AV1 and PyroWave.
+    pub(crate) fn bytes(self, codec: Codec) -> &'static [u8] {
         match (codec, self) {
-            (CODEC_HEVC, Tail::Fill) => &[0, 0, 0, 1, 0x4C, 0x01, 0xFF, 0x80],
-            (CODEC_HEVC, Tail::Aud) => &[0, 0, 0, 1, 0x46, 0x01, 0x50],
-            (CODEC_H264, Tail::Fill) => &[0, 0, 0, 1, 0x0C, 0xFF, 0x80],
-            (CODEC_H264, Tail::Aud) => &[0, 0, 0, 1, 0x09, 0xF0],
-            _ => &[],
+            (Codec::H265, Tail::Fill) => &[0, 0, 0, 1, 0x4C, 0x01, 0xFF, 0x80],
+            (Codec::H265, Tail::Aud) => &[0, 0, 0, 1, 0x46, 0x01, 0x50],
+            (Codec::H264, Tail::Fill) => &[0, 0, 0, 1, 0x0C, 0xFF, 0x80],
+            (Codec::H264, Tail::Aud) => &[0, 0, 0, 1, 0x09, 0xF0],
+            (Codec::H264 | Codec::H265, Tail::None)
+            | (Codec::Av1 | Codec::PyroWave, Tail::None | Tail::Fill | Tail::Aud) => &[],
         }
     }
 }
@@ -171,7 +172,6 @@ impl Trial {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use punktfunk_core::quic::CODEC_AV1;
 
     const GAP: u64 = 16_667;
 
@@ -180,19 +180,19 @@ mod tests {
     #[test]
     fn a_tail_is_one_filler_or_delimiter_nal() {
         let hevc = |tail: Tail| {
-            let t = tail.bytes(CODEC_HEVC);
+            let t = tail.bytes(Codec::H265);
             assert_eq!((&t[..4], t[5] & 7), (&[0, 0, 0, 1][..], 1), "{tail:?}");
             (t[4] >> 1) & 0x3F
         };
         assert_eq!((hevc(Tail::Fill), hevc(Tail::Aud)), (38, 35));
         let h264 = |tail: Tail| {
-            let t = tail.bytes(CODEC_H264);
+            let t = tail.bytes(Codec::H264);
             assert_eq!(&t[..4], &[0, 0, 0, 1], "{tail:?}");
             t[4] & 0x1F
         };
         assert_eq!((h264(Tail::Fill), h264(Tail::Aud)), (12, 9));
-        assert!(Tail::None.bytes(CODEC_HEVC).is_empty());
-        assert!(Tail::Aud.bytes(CODEC_AV1).is_empty());
+        assert!(Tail::None.bytes(Codec::H265).is_empty());
+        assert!(Tail::Aud.bytes(Codec::Av1).is_empty());
         for tail in [Tail::None, Tail::Fill, Tail::Aud] {
             let name = if tail == Tail::None {
                 "off"
