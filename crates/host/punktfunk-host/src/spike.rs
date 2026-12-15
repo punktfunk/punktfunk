@@ -111,14 +111,11 @@ pub fn parse_spike(args: &[String]) -> Result<Options> {
                     .map_err(|_| anyhow::anyhow!("bad --seconds"))?
             }
             "--codec" => {
-                codec = match next()?.as_str() {
-                    "h264" => Codec::H264,
-                    "h265" | "hevc" => Codec::H265,
-                    "av1" => Codec::Av1,
-                    // Needs `pyrowave` and `PUNKTFUNK_ENCODER=pyrowave` (raw-dmabuf passthrough).
-                    "pyrowave" => Codec::PyroWave,
-                    other => bail!("unknown --codec '{other}' (h264|h265|av1|pyrowave)"),
-                }
+                // `pyrowave` needs the `pyrowave` feature and `PUNKTFUNK_ENCODER=pyrowave`
+                // (raw-dmabuf passthrough).
+                let name = next()?;
+                codec = Codec::from_name(&name)
+                    .ok_or_else(|| anyhow!("unknown --codec '{name}' (h264|h265|av1|pyrowave)"))?;
             }
             "--hdr" => hdr = true,
             "--bitrate" => {

@@ -18,15 +18,14 @@ pub const MAX_SCALE: f64 = 4.0;
 /// Picker stops; `1.0` is Native. Shared so every client's list matches.
 pub const PRESETS: [f64; 9] = [0.5, 0.67, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
 
-/// Per-axis encoder ceiling for a client `codec` string. H.264 is 4096;
-/// everything else (including `"auto"`, which negotiates HEVC/AV1) is 8192 —
-/// same walls as `pf-encode-core`'s `Codec::max_dimension`.
+/// Per-axis encoder ceiling for a client `codec` string: the
+/// [`Codec::max_dimension`](crate::quic::Codec::max_dimension) of the codec whose name it is.
+/// Another name for a codec, and any other string (`"auto"` included), is 8192.
 pub fn max_dimension(codec: &str) -> u32 {
-    if codec == "h264" {
-        4096
-    } else {
-        8192
-    }
+    crate::quic::Codec::ALL
+        .iter()
+        .find(|c| c.as_str() == codec)
+        .map_or(8192, |c| c.max_dimension())
 }
 
 /// NaN or `<= 0` becomes `1.0` (Native); otherwise clamp to

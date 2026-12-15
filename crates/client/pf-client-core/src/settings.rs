@@ -870,18 +870,12 @@ impl Settings {
         }
     }
 
-    /// The `codec` setting as the client's codec wish; none is auto.
+    /// The `codec` setting as the client's codec wish: the codec its name or another name
+    /// spells, none (auto) for any other text.
     #[cfg(not(target_family = "wasm"))]
     pub fn preferred_codec(&self) -> punktfunk_core::quic::CodecPreference {
-        punktfunk_core::quic::CodecPreference::from_byte(match self.codec.as_str() {
-            "h264" | "avc" => punktfunk_core::quic::CODEC_H264,
-            "hevc" | "h265" => punktfunk_core::quic::CODEC_HEVC,
-            "av1" => punktfunk_core::quic::CODEC_AV1,
-            // Wired-LAN wavelet: preference-only (`resolve_codec` never auto-picks it).
-            // Harmless if the bit is not advertised — the ladder falls back to HEVC.
-            "pyrowave" => punktfunk_core::quic::CODEC_PYROWAVE,
-            _ => 0,
-        })
+        use punktfunk_core::quic::{Codec, CodecPreference};
+        Codec::from_name(&self.codec).map_or(CodecPreference::None, CodecPreference::Known)
     }
 }
 

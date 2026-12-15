@@ -433,13 +433,10 @@ fn parse_argv(argv: Vec<String>) -> Args {
             }
         },
         audio_out: get("--audio-out").map(String::from),
-        preferred_codec: CodecPreference::from_byte(match get("--codec").unwrap_or("auto") {
-            "h264" | "avc" => punktfunk_core::quic::CODEC_H264,
-            "hevc" | "h265" => punktfunk_core::quic::CODEC_HEVC,
-            "av1" => punktfunk_core::quic::CODEC_AV1,
-            "pyrowave" => punktfunk_core::quic::CODEC_PYROWAVE,
-            _ => 0, // auto — no preference
-        }),
+        // Any text that names no codec, `auto` included, is no preference.
+        preferred_codec: get("--codec")
+            .and_then(Codec::from_name)
+            .map_or(CodecPreference::None, CodecPreference::Known),
         launch: get("--launch").map(str::to_string),
         preset: get("--preset").and_then(|s| {
             let (id, name) = s.split_once(':').unwrap_or((s, ""));
