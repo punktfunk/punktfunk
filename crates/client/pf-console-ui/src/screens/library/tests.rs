@@ -325,6 +325,30 @@ fn pulling_the_games_past_their_top_brings_the_hosts_row_back() {
     assert!(home.shelf().is_some(), "back onto the games from the row");
 }
 
+/// A pointer reaches a sort pill short of its edge: the pill is 32 dp high and answers on 44,
+/// so a hover 4 dp above it focuses it.
+#[test]
+fn a_hover_just_above_a_pill_focuses_it() {
+    let (mut s, library) = live_shelf();
+    let mut settings = pf_client_core::trust::Settings {
+        library_view: LibraryView::Grid.id().to_string(),
+        ..Default::default()
+    };
+    grid_frames(&mut s, &library, &mut settings, 60, "pill-reach");
+    let pill = (s.hits.iter())
+        .find(|(z, _)| *z == Zone::Bar(1))
+        .expect("the pill is drawn")
+        .1;
+    let hover = Pointer {
+        x: f64::from(pill.center_x()),
+        y: f64::from(pill.top) - 4.0,
+        kind: PointerKind::Move,
+    };
+    let mut fx = Outbox::default();
+    s.pointer(hover, &mut Ctx::test(&mut settings, &library), &mut fx);
+    assert_eq!(s.zone, Zone::Bar(1));
+}
+
 /// On a plain grid, Up from row 0 reaches the pills; anywhere else it is a row move.
 #[test]
 fn up_reaches_the_pills_from_the_grids_top_row_only() {

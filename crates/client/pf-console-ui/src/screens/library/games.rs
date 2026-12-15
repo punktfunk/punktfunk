@@ -608,11 +608,16 @@ impl LibraryScreen {
         (!r.is_empty()).then(|| r.center_x())
     }
 
-    /// A pointer over a pill, a chip, a band item or the state's button: hover focuses it,
-    /// a press on the focused one is OK. A pill or a button acts on the first press. `None`
-    /// when it is over none of them.
+    /// A pointer the tree's hit test puts on a pill, a chip, a band item or the state's button:
+    /// hover focuses it, a press on the focused one is OK. A pill or a button acts on the first
+    /// press. `None` when it is on none of them, the field's cells included.
     pub(super) fn zone_pointer(&mut self, p: Pointer, press: bool) -> Option<bool> {
-        let z = self.hits.iter().rev().find(|(_, r)| p.hits(*r))?.0;
+        let id = self.grid.borrow().hit(p.x as f32, p.y as f32)?;
+        let z = self
+            .hits
+            .iter()
+            .map(|h| h.0)
+            .find(|z| *z != Zone::Grid && zone_id(*z, id) == id)?;
         let direct = press && matches!(z, Zone::Bar(_) | Zone::State);
         if z == self.zone || direct {
             self.zone = z;
