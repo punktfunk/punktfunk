@@ -31,16 +31,22 @@
 #![cfg_attr(target_os = "android", allow(clippy::missing_const_for_thread_local))]
 
 pub(crate) mod anim;
+pub(crate) mod art;
 pub mod art_stats;
 mod blur;
 pub mod brand;
 pub mod bridge;
+pub(crate) mod collections;
 // The sort/group policy lives in pf-client-core so the GTK and WinUI dialogs share it rather
 // than growing a second order. Aliased here because every screen names `crate::collate`.
 pub(crate) use pf_client_core::collate;
 pub mod console;
 pub mod coverflow;
+#[cfg(test)]
+mod dump;
 pub mod el;
+#[cfg(test)]
+mod gallery;
 pub mod glyphs;
 pub(crate) mod grid;
 pub mod icons;

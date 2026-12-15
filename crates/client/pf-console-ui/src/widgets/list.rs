@@ -4,13 +4,15 @@
 //! Pixel contracts live in the tests below: a stepped value stays in its field,
 //! and a slip on one row does not blank the rest of the column.
 
+use super::heading::Kind;
 use crate::anim::{approach, entrances, springs, Entrance, EntranceAt, Spring};
 use crate::anim::{BUMP_C, BUMP_K, BUMP_V};
 use crate::el::{Axis, El, Id, Tree};
 use crate::pointer::{Pointer, PointerKind};
-use crate::theme::{fill, stroke, Fonts, Frame, PanelStroke, W};
+use crate::theme::{corner, fade, fill, space, stroke, Fonts, Frame, PanelStroke, Styled};
+use crate::theme::{Tone, Type, ACCENT, HALF_CAP};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
-use skia_safe::{Canvas, PathBuilder, RRect, Rect};
+use skia_safe::{Canvas, Color4f, PathBuilder, RRect, Rect};
 use std::cell::{Cell, RefCell};
 
 /// What a consumed menu event means for the owning screen.
@@ -207,8 +209,21 @@ pub const ROW_H: f64 = 50.0;
 const TRAY_SIGMA: f64 = 14.0;
 /// How far a tray notionally runs past the glass, design units: Glur's 80 pt bleed.
 const TRAY_OVERHANG: f64 = 80.0;
-/// Clears the plate's 7 dp outset with air to spare.
-const ROW_GAP: f64 = 10.0;
+/// The field being typed into: its edge in the accent, and the accent's wash over its plate.
+const CARET_EDGE: f32 = 0.7;
+const CARET_WASH: f32 = 0.30;
+/// A disabled action row's label: a shade over the off rank, with no value to carry the row.
+const ACTION_OFF: f32 = 0.35;
+/// How far a press past either end of a slider's track still grabs it, dp.
+const TRACK_REACH: f64 = 8.0;
+/// A slider's track, and its fill while the row is disabled.
+const TRACK: f32 = 0.18;
+const TRACK_OFF: f32 = 0.35;
+/// A trailing button's face at rest, and what the row's focus adds to it.
+const BUTTON_FACE: f32 = 0.04;
+const BUTTON_LIFT: f32 = 0.06;
+/// The chevrons' strength on a focused row.
+const CHEVRON: f32 = 0.6;
 
 /// The screen edge a [`tray`] leans on.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -270,6 +285,8 @@ pub const FOOT_DETAIL_H: f64 = 34.0;
 pub const FOOT_LEAD: f64 = 30.0;
 /// The detail line's top, in from its band's.
 const FOOT_DETAIL_TOP: f64 = 6.0;
+/// The detail's words start this far in when a mark leads them.
+const FOOT_MARK_LEAD: f64 = 22.0;
 
 impl Foot<'_> {
     /// Over `band`, the tray already under it; the detail runs from `left` to `right`.
@@ -282,7 +299,6 @@ impl Foot<'_> {
         (left, right): (f64, f64),
         k: f64,
     ) {
-        use crate::theme::W;
         if self.deep {
             let clip = canvas.local_clip_bounds().unwrap_or(band);
             let back = Rect::from_ltrb(
@@ -313,67 +329,68 @@ impl Foot<'_> {
         }
         let cx = f64::from(band.center_x());
         let max_w = f64::from(band.width()) - 2.0 * ui.edge(k);
+        let third = ui.ink(Tone::THIRD);
         if let Some(title) = self.title {
-            let (w, size) = (W::Bold, 25.0 * k);
-            let tw = f64::from(fonts.measure(title, w, size)).min(max_w);
+            let words = fonts.at(Type::SECTION, k);
+            let tw = f64::from(words.measure(title)).min(max_w);
             let base = f64::from(band.top) + 32.0 * k;
-            fonts.draw_clipped(
+            words.draw_clipped(
                 canvas,
                 title,
                 cx - tw / 2.0,
                 base,
-                w,
-                size,
-                ui.fg(1.0),
+                ui.ink(Tone::FULL),
                 max_w,
             );
         }
         let base = f64::from(band.top) + 53.0 * k;
         if let Some(note) = self.note {
             let x = f64::from(band.left) + ui.edge(k);
-            fonts.draw_clipped(
-                canvas,
-                note,
-                x,
-                base,
-                W::Regular,
-                11.0 * k,
-                ui.fg(0.55),
-                max_w / 3.0,
-            );
+            fonts
+                .at(Type::FINE, k)
+                .draw_clipped(canvas, note, x, base, third, max_w / 3.0);
         }
         if let Some(sub) = self.subtitle {
-            let size = 11.0 * k;
-            let tw = f64::from(fonts.measure(sub, W::SemiBold, size));
-            fonts.draw(
-                canvas,
-                sub,
-                cx - tw / 2.0,
-                base,
-                W::SemiBold,
-                size,
-                ui.fg(0.55),
-            );
+            let words = fonts.at(Type::BADGE, k);
+            let tw = f64::from(words.measure(sub));
+            words.draw(canvas, sub, cx - tw / 2.0, base, third);
         }
         if let Some(detail) = self.detail.filter(|d| !d.is_empty()) {
             let top = f64::from(band.top) + FOOT_DETAIL_TOP * k;
             let mark = self.mark.and_then(crate::icons::by_name);
-            let lead = if mark.is_some() { 22.0 * k } else { 0.0 };
-            let ink = ui.fg(0.55);
-            fonts.leading(
-                canvas,
-                detail,
-                W::Regular,
-                13.0 * k,
-                ink,
-                left + lead,
-                top,
-                right - left - lead,
-            );
+            let lead = self.mark_lead(k);
+            let ink = third;
+            let (x, w) = (left + lead, right - left - lead);
+            fonts
+                .at(Type::CAPTION, k)
+                .leading(canvas, detail, ink, x, top, w);
             if let Some(mark) = mark {
                 let (cx, cy) = ((left + 7.0 * k) as f32, (top + 8.0 * k) as f32);
                 crate::icons::draw_icon(canvas, mark, cx, cy, (14.0 * k) as f32, k as f32, ink);
             }
+        }
+    }
+
+    /// The band [`paint`](Self::paint) takes for the detail across `left..right`, px: one
+    /// line's band, and a line more for each line the detail wraps onto.
+    pub fn detail_band(&self, ui: &Frame, fonts: &Fonts, (left, right): (f64, f64), k: f64) -> f64 {
+        let band = FOOT_DETAIL_H * k;
+        let Some(detail) = self.detail.filter(|d| !d.is_empty()) else {
+            return band;
+        };
+        let (words, ink) = (fonts.at(Type::CAPTION, k), ui.ink(Tone::THIRD));
+        let w = right - left - self.mark_lead(k);
+        let first = detail.chars().next().map_or(0, char::len_utf8);
+        let all = words.leading_height(detail, ink, w);
+        let line = words.leading_height(&detail[..first], ink, w);
+        band + (all - line).max(0.0)
+    }
+
+    /// Where the detail's words start after its mark, px.
+    fn mark_lead(&self, k: f64) -> f64 {
+        match self.mark.and_then(crate::icons::by_name) {
+            Some(_) => FOOT_MARK_LEAD * k,
+            None => 0.0,
         }
     }
 }
@@ -383,6 +400,9 @@ impl Foot<'_> {
 const HEADER_H: f64 = 44.0;
 const HEADER_RISE: f64 = 18.0;
 pub const ROW_MAX_W: f64 = 620.0;
+/// The least height a list keeps when a tray takes the screen's foot, dp: two rows and the
+/// gap between them.
+pub const LIST_FLOOR: f64 = 2.0 * ROW_H + space::ROW_GAP;
 /// Air between a form's blurb and its first row: the plate's outset and then some.
 const BLURB_GAP: f64 = 20.0;
 
@@ -402,7 +422,9 @@ pub fn blurb(canvas: &Canvas, ui: &Frame, fonts: &Fonts, text: &str, rect: Rect,
         f64::from(rect.top) + 2.0 * k,
         f64::from(col.width()),
     );
-    let h = fonts.leading(canvas, text, W::Regular, 13.0 * k, ui.fg(0.55), x, y, w);
+    let h = fonts
+        .at(Type::CAPTION, k)
+        .leading(canvas, text, ui.ink(Tone::THIRD), x, y, w);
     let top = y + h + BLURB_GAP * k;
     Rect::from_ltrb(
         rect.left,
@@ -537,9 +559,9 @@ fn soft_edges(
     strength: (f32, f32),
     k: f64,
 ) {
-    use skia_safe::{gradient, BlendMode, Color4f, Point, TileMode};
+    use skia_safe::{colors::BLACK, gradient, BlendMode, Point, TileMode};
     let (top, bottom) = strength;
-    let alpha = |a: f32| Color4f::new(0.0, 0.0, 0.0, a);
+    let alpha = |a: f32| Color4f { a, ..BLACK };
     let edge = (depth / rect.height().max(1.0)).min(0.5);
     let colors = [
         alpha(1.0 - top),
@@ -672,6 +694,8 @@ pub struct MenuList {
     buttons_geom: Vec<Vec<Rect>>,
     /// Last-drawn slider tracks by row; empty for rows without one.
     tracks_geom: Vec<Rect>,
+    /// The scale the geometry was recorded at.
+    geom_k: f64,
     /// True once nothing is still moving. `false` until the first render so a
     /// fresh list always asks for a frame.
     settled: bool,
@@ -713,6 +737,7 @@ impl MenuList {
             geom: Vec::new(),
             buttons_geom: Vec::new(),
             tracks_geom: Vec::new(),
+            geom_k: 1.0,
             settled: false,
             bleed: false,
             lift: None,
@@ -794,8 +819,8 @@ impl MenuList {
         Some(((x as f32 - track.left) / track.width().max(1.0)).clamp(0.0, 1.0))
     }
 
-    /// Whether the pointer is on row `i`'s slider track, widened to the row's height so a
-    /// 6 dp line is not the target.
+    /// Whether the pointer is on row `i`'s slider track, widened to the row's height and
+    /// [`TRACK_REACH`] past each end so a 6 dp line is not the target.
     pub fn on_track(&self, i: usize, p: Pointer) -> bool {
         let Some(track) = self.tracks_geom.get(i).copied().filter(|r| !r.is_empty()) else {
             return false;
@@ -803,10 +828,11 @@ impl MenuList {
         let Some(row) = self.geom.get(i) else {
             return false;
         };
+        let reach = (TRACK_REACH * self.geom_k) as f32;
         p.hits(Rect::from_ltrb(
-            track.left - 8.0,
+            track.left - reach,
             row.top,
-            track.right + 8.0,
+            track.right + reach,
             row.bottom,
         ))
     }
@@ -944,7 +970,7 @@ impl MenuList {
                 st.knob = if reduce {
                     target
                 } else {
-                    approach(st.knob, target, dt, 0.05)
+                    approach(st.knob, target, dt, fade::STATE)
                 };
                 if (st.knob - target).abs() < 0.005 {
                     st.knob = target;
@@ -956,7 +982,7 @@ impl MenuList {
             st.focus = if self.snap {
                 target
             } else {
-                approach(st.focus, target, dt, 0.06)
+                approach(st.focus, target, dt, fade::STATE)
             };
             // `approach` never arrives; land once the delta is imperceptible so we can settle.
             if (st.focus - target).abs() < 0.002 {
@@ -1057,7 +1083,7 @@ impl MenuList {
         dt: f64,
         active: bool,
     ) -> bool {
-        // Rows are cells in a scroll column, `ROW_GAP` apart, a header band above a
+        // Rows are cells in a scroll column, `space::ROW_GAP` apart, a header band above a
         // sectioned row. Each cell's painter draws one row.
         let list = Id::new(LIST, 0);
         let col = column(ui, rect, k);
@@ -1090,7 +1116,7 @@ impl MenuList {
         let (pad_top, pad_bottom) = (rect.top - view.top, view.bottom - rect.bottom);
         let this = &*self;
         let root = El::scroll(list, Axis::Vertical)
-            .gap((ROW_GAP * k) as f32)
+            .gap((space::ROW_GAP * k) as f32)
             .style(|s| {
                 s.align_items = taffy::AlignItems::START;
                 s.padding.left = taffy::LengthPercentage::length(air + col.left - rect.left);
@@ -1104,7 +1130,7 @@ impl MenuList {
                     }
                 })
                 .id(row_id(i))
-                .focusable((14.0 * k) as f32)
+                .focusable((corner::BLOCK * k) as f32)
                 .size(row_w as f32, (ROW_H * k) as f32);
                 match row.header {
                     Some(_) => cell.style(|s| {
@@ -1149,6 +1175,7 @@ impl MenuList {
     /// viewport shows, with its trailing buttons and slider track. A row scrolled out of view
     /// has none.
     fn record_geometry(&mut self, rows: &[RowSpec], k: f64, dot_gutter: f64) {
+        self.geom_k = k;
         let tree = self.tree.get_mut();
         let cells: Vec<Option<(Rect, Rect)>> = (0..rows.len())
             .map(|i| Some((tree.rect(row_id(i))?, tree.visible(row_id(i))?)))
@@ -1218,15 +1245,8 @@ impl MenuList {
         let top =
             f64::from(cell.top) + self.bump.pos * k * whip + (1.0 - ent.travel) * ROW_RISE * k;
         if let Some(header) = row.header {
-            fonts.draw(
-                canvas,
-                header,
-                x0 + 16.0 * k,
-                top - HEADER_RISE * k,
-                W::SemiBold,
-                12.0 * k,
-                ui.fg(0.45),
-            );
+            let (x, base) = (x0 + 16.0 * k, top - HEADER_RISE * k);
+            super::heading::draw(canvas, ui, fonts, Kind::Group, None, header, x, base, k);
         }
         let cy = top + ROW_H * k / 2.0;
         canvas.save();
@@ -1240,16 +1260,18 @@ impl MenuList {
         let r = Rect::from_xywh(x0 as f32, top as f32, row_w as f32, (ROW_H * k) as f32);
         // The field being typed into keeps its accent; focus is the plate behind the row.
         let (stroke, tint) = if row.caret {
-            (PanelStroke::Brand(0.7), Some(ui.accent(0.30)))
+            (PanelStroke::Brand(CARET_EDGE), Some(ui.accent(CARET_WASH)))
         } else {
-            (PanelStroke::Plain(0.08), None)
+            (PanelStroke::QUIET, None)
         };
-        crate::theme::panel(canvas, ui, r, 14.0, tint, stroke, k as f32);
+        let plate = corner::BLOCK as f32;
+        crate::theme::panel(canvas, ui, r, plate, tint, stroke, k as f32);
 
         // A note under the label lifts the label; the two share the row's height. The value
         // stays on the row's centre line with the switch and the chevrons: lifted with the
         // label it would sit above them.
-        let centred = cy + 16.0 * k * 0.36;
+        let label = fonts.at(Type::ROW, k);
+        let centred = cy + label.size() * HALF_CAP;
         let baseline = if row.note.is_some() {
             cy - 2.0 * k
         } else {
@@ -1265,32 +1287,21 @@ impl MenuList {
             canvas.draw_circle(
                 ((x0 + row_w - 12.0 * k) as f32, cy as f32),
                 (4.0 * k) as f32,
-                &fill(ui.accent(1.0)),
+                &fill(ui.accent(ACCENT)),
             );
         }
         let row_w = row_w - dot_gutter;
         if let Some(note) = &row.note {
-            fonts.draw_clipped(
-                canvas,
-                note,
-                label_x,
-                cy + 14.0 * k,
-                W::Regular,
-                11.5 * k,
-                ui.fg(0.5),
-                row_w * 0.6,
-            );
+            let (ink, base) = (ui.ink(Tone::THIRD), cy + 14.0 * k);
+            let fine = fonts.at(Type::FINE, k);
+            fine.draw_clipped(canvas, note, label_x, base, ink, row_w * 0.6);
         }
-        let off = if row.value.is_none() { 0.35 } else { 0.55 };
-        fonts.draw(
-            canvas,
-            &row.label,
-            label_x,
-            baseline,
-            W::SemiBold,
-            16.0 * k,
-            row_tone(row, ui.fg(1.0), ui.fg(off)),
-        );
+        let off = match row.value {
+            None => ui.fg(ACTION_OFF),
+            Some(_) => ui.ink(Tone::THIRD),
+        };
+        let ink = row_tone(row, ui.ink(Tone::FULL), off);
+        label.draw(canvas, &row.label, label_x, baseline, ink);
         let fr = RowFrame {
             r,
             x0,
@@ -1313,8 +1324,7 @@ impl MenuList {
         canvas.restore();
     }
 
-    /// The switch: a 36×20 track at the value field's right end, the knob eased across
-    /// it, accent when on.
+    /// The switch at the value field's right end, its knob where the row's glide has it.
     fn paint_switch(&self, canvas: &Canvas, ui: &Frame, i: usize, row: &RowSpec, fr: &RowFrame) {
         let RowFrame {
             x0,
@@ -1324,30 +1334,8 @@ impl MenuList {
             ..
         } = *fr;
         let knob = self.state.get(i).map_or(0.0, |(_, st)| st.knob);
-        let (tw, th) = (36.0 * k, 20.0 * k);
-        let track = Rect::from_xywh(
-            (x0 + row_w - 16.0 * k - tw) as f32,
-            (cy - th / 2.0) as f32,
-            tw as f32,
-            th as f32,
-        );
-        let on_alpha = if row.enabled { 1.0 } else { 0.35 };
-        let track_color = skia_safe::Color4f::new(
-            ui.accent(1.0).r * knob as f32 + ui.fg(0.25).r * (1.0 - knob as f32),
-            ui.accent(1.0).g * knob as f32 + ui.fg(0.25).g * (1.0 - knob as f32),
-            ui.accent(1.0).b * knob as f32 + ui.fg(0.25).b * (1.0 - knob as f32),
-            (0.25 + 0.75 * knob as f32) * on_alpha,
-        );
-        canvas.draw_rrect(
-            RRect::new_rect_xy(track, th as f32 / 2.0, th as f32 / 2.0),
-            &fill(track_color),
-        );
-        let kx = track.left as f64 + th / 2.0 + knob * (tw - th);
-        canvas.draw_circle(
-            (kx as f32, cy as f32),
-            (th / 2.0 - 3.0 * k) as f32,
-            &fill(skia_safe::Color4f::new(1.0, 1.0, 1.0, on_alpha)),
-        );
+        let right = x0 + row_w - 16.0 * k;
+        super::switch(canvas, ui, (right, cy), knob, row.enabled, k);
     }
 
     /// The value field: slider track, the right-aligned readout with its slip crossfade,
@@ -1383,11 +1371,15 @@ impl MenuList {
         let vcolor = if row.danger {
             crate::theme::ERROR
         } else if (row.value_dim && preedit.is_empty()) || !row.enabled {
-            ui.fg(0.35)
+            ui.ink(Tone::OFF)
         } else if f > 0.5 {
-            ui.fg(1.0)
+            ui.ink(Tone::FULL)
         } else {
-            ui.fg(0.6 + 0.4 * f as f32)
+            let (rest, full) = (ui.ink(Tone::SECOND), ui.ink(Tone::FULL));
+            Color4f {
+                a: rest.a + (full.a - rest.a) * f as f32,
+                ..full
+            }
         };
         let chevron_w = if row.adjustable { 18.0 * k } else { 0.0 };
         let caret_w = if row.caret { 8.0 * k } else { 0.0 };
@@ -1402,16 +1394,16 @@ impl MenuList {
             let track = track_rect(r, row, k, dot_gutter);
             canvas.draw_rrect(
                 RRect::new_rect_xy(track, th as f32 / 2.0, th as f32 / 2.0),
-                &fill(ui.fg(0.18)),
+                &fill(ui.fg(TRACK)),
             );
             let filled =
                 Rect::from_xywh(track.left, track.top, track.width() * frac, track.height());
             canvas.draw_rrect(
                 RRect::new_rect_xy(filled, th as f32 / 2.0, th as f32 / 2.0),
                 &fill(if row.enabled {
-                    ui.accent(1.0)
+                    ui.accent(ACCENT)
                 } else {
-                    ui.fg(0.35)
+                    ui.fg(TRACK_OFF)
                 }),
             );
         }
@@ -1426,7 +1418,8 @@ impl MenuList {
             - caret_w
             - track_w
             - if track_w > 0.0 { 12.0 * k } else { 0.0 };
-        let place = |s: &str| val_right - f64::from(fonts.measure(s, W::Medium, 15.0 * k));
+        let words = fonts.at(Type::VALUE, k);
+        let place = |s: &str| val_right - f64::from(words.measure(s));
         // Gate on index AND id: an index is not identity across a rebuild.
         let slipping = self
             .slip_prev
@@ -1441,10 +1434,10 @@ impl MenuList {
         // ungated fade blanks every value. Signed, not `.abs()`, so
         // overshoot through zero does not fade the ghost back in.
         let gone = slipping.map_or(0.0, |p| (self.slip.pos / p.arm).clamp(0.0, 1.0) as f32);
-        let alpha = |c: skia_safe::Color4f, a: f32| skia_safe::Color4f::new(c.r, c.g, c.b, c.a * a);
+        let alpha = |c: Color4f, a: f32| Color4f { a: c.a * a, ..c };
         // Truncate the head before placing: right-align the drawn string.
         // Measuring the untruncated one floats long values short of the edge.
-        let shown = truncate_head(fonts, value, W::Medium, 15.0 * k, vmax);
+        let shown = truncate_head(&words, value, vmax);
         // Clip the field only while slipping: the list clip is the full
         // window, and a settled value already fits.
         if slipping.is_some() {
@@ -1456,33 +1449,17 @@ impl MenuList {
             );
         }
         if let Some(p) = slipping {
-            let prev_text = truncate_head(fonts, &p.text, W::Medium, 15.0 * k, vmax);
-            fonts.draw(
-                canvas,
-                &prev_text,
-                place(&prev_text) + dx + p.offset * k,
-                centred,
-                W::Medium,
-                15.0 * k,
-                alpha(vcolor, gone),
-            );
+            let prev_text = truncate_head(&words, &p.text, vmax);
+            let x = place(&prev_text) + dx + p.offset * k;
+            words.draw(canvas, &prev_text, x, centred, alpha(vcolor, gone));
         }
-        fonts.draw(
-            canvas,
-            &shown,
-            place(&shown) + dx,
-            centred,
-            W::Medium,
-            15.0 * k,
-            alpha(vcolor, 1.0 - gone),
-        );
+        let x = place(&shown) + dx;
+        words.draw(canvas, &shown, x, centred, alpha(vcolor, 1.0 - gone));
         if slipping.is_some() {
             canvas.restore(); // value-field clip
         }
         if !preedit.is_empty() {
-            let w = fonts
-                .measure(preedit, W::Medium, 15.0 * k)
-                .min(fonts.measure(&shown, W::Medium, 15.0 * k));
+            let w = words.measure(preedit).min(words.measure(&shown));
             let line = Rect::from_xywh(
                 (val_right + dx) as f32 - w,
                 (centred + 3.0 * k) as f32,
@@ -1501,7 +1478,7 @@ impl MenuList {
                     (2.0 * k) as f32,
                     (18.0 * k) as f32,
                 ),
-                &fill(ui.accent(1.0)),
+                &fill(ui.accent(ACCENT)),
             );
             let to_device = canvas.local_to_device_as_3x3();
             let (field, _) = to_device.map_rect(r);
@@ -1509,7 +1486,7 @@ impl MenuList {
             ui.caret.set(Some((field, caret_x - field.left)));
         }
         if row.adjustable && f > 0.01 {
-            let alpha = 0.6 * f as f32;
+            let alpha = CHEVRON * f as f32;
             // After, outside the field clip: a moving value passes under the chevrons.
             chevron(
                 canvas,
@@ -1541,7 +1518,7 @@ struct RowFrame {
 }
 
 /// A row's tone: the error tone on a danger row, `on` while enabled, `off` otherwise.
-fn row_tone(row: &RowSpec, on: skia_safe::Color4f, off: skia_safe::Color4f) -> skia_safe::Color4f {
+fn row_tone(row: &RowSpec, on: Color4f, off: Color4f) -> Color4f {
     if row.danger {
         crate::theme::ERROR
     } else if row.enabled {
@@ -1568,16 +1545,16 @@ fn paint_leading(
             cy as f32,
             (20.0 * k) as f32,
             k as f32,
-            row_tone(row, ui.fg(0.85), ui.fg(0.4)),
+            row_tone(row, ui.ink(Tone::TEXT), ui.ink(Tone::THIRD)),
         );
         label_x += 32.0 * k;
     }
     if row.handle {
         if let Some(grip) = crate::icons::by_name("grip-vertical") {
             let grip_tone = if row.held {
-                ui.accent(1.0)
+                ui.accent(ACCENT)
             } else {
-                row_tone(row, ui.fg(0.7), ui.fg(0.3))
+                row_tone(row, ui.ink(Tone::SECOND), ui.ink(Tone::OFF))
             };
             crate::icons::draw_icon(
                 canvas,
@@ -1612,20 +1589,20 @@ fn paint_buttons(
             canvas.draw_circle(
                 (cx as f32, cy as f32),
                 (d / 2.0) as f32,
-                &fill(ui.accent(1.0)),
+                &fill(ui.accent(ACCENT)),
             );
         } else {
             canvas.draw_circle(
                 (cx as f32, cy as f32),
                 (d / 2.0) as f32,
-                &fill(ui.fg(0.04 + 0.06 * f as f32)),
+                &fill(ui.fg(BUTTON_FACE + BUTTON_LIFT * f as f32)),
             );
         }
         if let Some(icon) = crate::icons::by_name(name) {
             let icon_tone = if lit {
                 ui.on_accent()
             } else {
-                row_tone(row, ui.fg(0.9), ui.fg(0.45))
+                row_tone(row, ui.ink(Tone::TEXT), ui.ink(Tone::THIRD))
             };
             crate::icons::draw_icon(
                 canvas,
@@ -1641,15 +1618,16 @@ fn paint_buttons(
     buttons_w
 }
 
-fn truncate_head(fonts: &Fonts, text: &str, w: W, size: f64, max_w: f64) -> String {
-    if f64::from(fonts.measure(text, w, size)) <= max_w {
+/// `text` in `words`, its head cut to an ellipsis until it fits `max_w`.
+fn truncate_head(words: &Styled, text: &str, max_w: f64) -> String {
+    if f64::from(words.measure(text)) <= max_w {
         return text.to_string();
     }
     let mut s: Vec<char> = text.chars().collect();
     while s.len() > 1 {
         s.remove(0);
         let candidate: String = std::iter::once('…').chain(s.iter().copied()).collect();
-        if f64::from(fonts.measure(&candidate, w, size)) <= max_w {
+        if f64::from(words.measure(&candidate)) <= max_w {
             return candidate;
         }
     }
@@ -1903,7 +1881,7 @@ mod tests {
         list.jump_to(10);
         list.follow.set(false);
         // Row 3 straddles the viewport's top edge; rows 0 to 2 lie wholly above it.
-        let pitch = ROW_H + ROW_GAP;
+        let pitch = ROW_H + space::ROW_GAP;
         let offset = 3.0 * pitch + PLATE_AIR + ROW_H / 2.0;
         for _ in 0..3 {
             list.tree
@@ -2266,6 +2244,38 @@ mod tests {
         assert_eq!(list.track_frac(0, -10.0), Some(0.0));
     }
 
+    /// The track's grab zone reaches 8 dp past each end, at any scale.
+    #[test]
+    fn a_slider_grab_zone_scales_with_the_screen() {
+        let ui = &crate::theme::Frame::default();
+        let fonts = crate::theme::build_fonts().unwrap();
+        let mut surface = skia_safe::surfaces::raster_n32_premul((1800, 600)).unwrap();
+        let rect = Rect::from_xywh(0.0, 0.0, 1800.0, 600.0);
+        let rows = vec![RowSpec::slider("Bitrate", "40 Mb/s", 0.5)];
+        let mut list = MenuList::new();
+        for _ in 0..30 {
+            list.render(
+                surface.canvas(),
+                ui,
+                rect,
+                &rows,
+                &fonts,
+                2.0,
+                1.0 / 60.0,
+                true,
+            );
+        }
+        let track = list.tracks_geom[0];
+        let at = |x: f32| Pointer {
+            x: f64::from(x),
+            y: f64::from(track.center_y()),
+            kind: PointerKind::Press,
+        };
+        assert!(list.on_track(0, at(track.left - 12.0)), "within 8 dp at 2x");
+        assert!(list.on_track(0, at(track.right + 12.0)));
+        assert!(!list.on_track(0, at(track.left - 20.0)));
+    }
+
     /// The pointer shells' controls: a switch's knob crosses its track when the row flips
     /// and lands accent-lit; a slider's fill follows its fraction; an icon and a note draw
     /// beside the label without leaving the row.
@@ -2507,7 +2517,7 @@ mod tests {
     #[test]
     fn head_truncation_keeps_the_tail() {
         let fonts = crate::theme::build_fonts().unwrap();
-        let t = truncate_head(&fonts, "verylonghostname.local", W::Medium, 15.0, 60.0);
+        let t = truncate_head(&fonts.at(Type::VALUE, 1.0), "verylonghostname.local", 60.0);
         assert!(t.starts_with('…'));
         assert!(t.ends_with("local"));
     }

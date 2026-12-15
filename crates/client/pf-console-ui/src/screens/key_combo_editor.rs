@@ -10,23 +10,29 @@
 //!
 //! Pad form: design/touch-client-overlay.md.
 
-use crate::anim::{approach, Spring, TRAY_C, TRAY_K};
-use crate::glyphs::{Hint, HintKey};
+use crate::glyphs::{draw_keycap_disc, Hint, HintKey};
 use crate::pointer::Pointer;
-use crate::ring::draw_keycap_disc;
 use crate::screens::{Admits, Ctx, Outbox, ScreenView, TextEntry};
-use crate::theme::{fill, stroke, Fonts, Frame, PanelStroke, W};
-use crate::widgets::{permits, Charset, Entry, ListMsg, MenuList, RowSpec, ROW_MAX_W};
-use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
+use crate::theme::{Fonts, Tone, Type, W};
+use crate::widgets::{permits, Charset, Entry, KeyTray, ListMsg, MenuList, RowSpec, TrayMsg};
+use crate::widgets::{LIST_FLOOR, ROW_MAX_W};
+use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 use pf_client_core::overlay_actions::{
-    chord_chip, key_legend, OverlayConfig, Shortcut, ShortcutDraft, CHORD_MODIFIERS, KEY_GRID,
+    chord_chip, key_legend, OverlayConfig, Shortcut, ShortcutDraft, CHORD_MODIFIERS,
 };
 use pf_l10n::client as c;
 use pf_l10n::console as con;
-use skia_safe::{Canvas, Color4f, RRect, Rect};
+use skia_safe::{Canvas, Rect};
 
 use super::preset::Scope;
 use super::ring_editor::ring_config;
+
+/// The chord beside the preview's keycap: larger than a row's label, as the disc is larger
+/// than a key.
+const CHORD: Type = Type {
+    size: 18.0,
+    weight: W::SemiBold,
+};
 
 const ROW_NAME: usize = 0;
 const ROW_KEY: usize = 1;
@@ -92,225 +98,6 @@ fn apply_draft(cfg: &mut OverlayConfig, d: &ShortcutDraft) {
 
 fn remove_shortcut(cfg: &mut OverlayConfig, id: &str) {
     cfg.remove_shortcut(id);
-}
-
-/// Nearest key centre to `x` — Up/Down keep a keyboard column on staggered rows.
-fn nearest_col(row: &[Rect], x: f32) -> usize {
-    row.iter()
-        .enumerate()
-        .min_by(|(_, a), (_, b)| {
-            (a.center_x() - x)
-                .abs()
-                .total_cmp(&(b.center_x() - x).abs())
-        })
-        .map_or(0, |(i, _)| i)
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum TrayMsg {
-    None,
-    Pick(&'static str),
-    Close,
-}
-
-/// A tray of keys rising from the bottom: the keyboard's, or a pad's buttons
-/// ([`super::shortcuts`]). Each key is a stored name and the legend it shows.
-pub(super) struct KeyTray {
-    grid: Vec<Vec<(&'static str, String)>>,
-    row: usize,
-    col: usize,
-    /// 0 hidden → 1 seated; shares the keyboard tray's spring.
-    tray: Spring,
-    flash: f64,
-    /// Last drawn key rects — hit-testing and the column walk follow the sliding tray.
-    keys: Vec<Vec<Rect>>,
-}
-
-impl KeyTray {
-    const KEY_H: f64 = 38.0;
-    const GAP: f64 = 6.0;
-    const PAD: f64 = 14.0;
-    /// Letter-key width in design units; word keys grow to the legend.
-    const UNIT: f64 = 34.0;
-
-    pub(super) fn new(grid: &[&[&'static str]], legend: impl Fn(&str) -> String) -> KeyTray {
-        let grid: Vec<Vec<_>> = (grid.iter())
-            .map(|row| row.iter().map(|n| (*n, legend(n))).collect())
-            .collect();
-        KeyTray {
-            keys: grid
-                .iter()
-                .map(|r| vec![Rect::new_empty(); r.len()])
-                .collect(),
-            grid,
-            row: 0,
-            col: 0,
-            tray: Spring::rest(0.0),
-            flash: 0.0,
-        }
-    }
-
-    /// The keys of `KEY_GRID`: a keyboard's, modifiers apart.
-    pub(super) fn keys() -> KeyTray {
-        KeyTray::new(&KEY_GRID, key_legend)
-    }
-
-    /// Focus `key` if it is on the grid; otherwise the first key.
-    pub(super) fn seat_on(&mut self, key: Option<&str>) {
-        let at = key.and_then(|name| {
-            (self.grid.iter().enumerate())
-                .find_map(|(r, row)| row.iter().position(|(k, _)| *k == name).map(|c| (r, c)))
-        });
-        (self.row, self.col) = at.unwrap_or((0, 0));
-    }
-
-    /// Design units, the padding included.
-    pub(super) fn height(&self) -> f64 {
-        let rows = self.grid.len() as f64;
-        rows * Self::KEY_H + (rows - 1.0) * Self::GAP + 2.0 * Self::PAD
-    }
-
-    /// Step the tray spring. Returns 0 while hidden so the caller can skip drawing.
-    pub(super) fn seat(&mut self, shown: bool, dt: f64) -> f64 {
-        let target = if shown { 1.0 } else { 0.0 };
-        self.tray.step(target, TRAY_K, TRAY_C, dt);
-        self.tray.settle(target, 0.001, 0.01);
-        self.flash = approach(self.flash, 0.0, dt, 0.10);
-        self.tray.pos.clamp(0.0, 1.2)
-    }
-
-    pub(super) fn covers(&self, p: Pointer) -> bool {
-        self.keys.iter().flatten().any(|r| p.hits(*r))
-    }
-
-    /// A press on a key picks it. Misses are swallowed — the tray is modal.
-    pub(super) fn pointer(&mut self, p: Pointer) -> (TrayMsg, Option<MenuPulse>) {
-        if !p.press() {
-            return (TrayMsg::None, None);
-        }
-        let hit = self
-            .keys
-            .iter()
-            .enumerate()
-            .find_map(|(r, row)| p.pick(row).map(|c| (r, c)));
-        let Some((r, c)) = hit else {
-            return (TrayMsg::None, None);
-        };
-        (self.row, self.col) = (r, c);
-        self.flash = 1.0;
-        (TrayMsg::Pick(self.grid[r][c].0), Some(MenuPulse::Confirm))
-    }
-
-    pub(super) fn menu(&mut self, ev: MenuEvent) -> (TrayMsg, Option<MenuPulse>) {
-        match ev {
-            MenuEvent::Move(dir) => {
-                let (r, c) = (self.row, self.col);
-                let x = self.keys[r][c].center_x();
-                let next = match dir {
-                    MenuDir::Left if c > 0 => (r, c - 1),
-                    MenuDir::Right if c + 1 < self.grid[r].len() => (r, c + 1),
-                    MenuDir::Up if r > 0 => (r - 1, nearest_col(&self.keys[r - 1], x)),
-                    MenuDir::Down if r + 1 < self.grid.len() => {
-                        (r + 1, nearest_col(&self.keys[r + 1], x))
-                    }
-                    _ => return (TrayMsg::None, Some(MenuPulse::Boundary)),
-                };
-                (self.row, self.col) = next;
-                (TrayMsg::None, Some(MenuPulse::Move))
-            }
-            MenuEvent::Confirm => {
-                self.flash = 1.0;
-                (
-                    TrayMsg::Pick(self.grid[self.row][self.col].0),
-                    Some(MenuPulse::Confirm),
-                )
-            }
-            MenuEvent::Back | MenuEvent::Secondary => (TrayMsg::Close, Some(MenuPulse::Confirm)),
-            _ => (TrayMsg::None, None),
-        }
-    }
-
-    /// `chosen` keys are lit.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn render(
-        &mut self,
-        canvas: &Canvas,
-        ui: &Frame,
-        fonts: &Fonts,
-        w: f64,
-        bottom: f64,
-        seat: f64,
-        k: f64,
-        chosen: &[&str],
-    ) {
-        let kf = k as f32;
-        let tray_w = (640.0 * k).min(w - 32.0 * k);
-        let tray_h = self.height() * k;
-        let x0 = (w - tray_w) / 2.0;
-        let y0 = bottom - tray_h * seat;
-        let rect = Rect::from_xywh(x0 as f32, y0 as f32, tray_w as f32, tray_h as f32);
-        crate::theme::panel(
-            canvas,
-            ui,
-            rect,
-            22.0,
-            Some(crate::theme::TRAY_FILL),
-            PanelStroke::Plain(0.12),
-            kf,
-        );
-        let (gap, key_h, unit) = (Self::GAP * k, Self::KEY_H * k, Self::UNIT * k);
-        let size = 13.0 * k;
-        for (r, row) in self.grid.iter().enumerate() {
-            let widths: Vec<f64> = row
-                .iter()
-                .map(|(_, l)| (f64::from(fonts.measure(l, W::Medium, size)) + 16.0 * k).max(unit))
-                .collect();
-            let total: f64 = widths.iter().sum::<f64>() + gap * (row.len() as f64 - 1.0);
-            let y = y0 + Self::PAD * k + r as f64 * (key_h + gap);
-            let mut x = x0 + (tray_w - total) / 2.0;
-            for (c, ((name, legend), kw)) in row.iter().zip(&widths).enumerate() {
-                let kr = Rect::from_xywh(x as f32, y as f32, *kw as f32, key_h as f32);
-                self.keys[r][c] = kr;
-                let focused = r == self.row && c == self.col;
-                let is_chosen = chosen.contains(name);
-                let face = if focused {
-                    let mut b = ui.accent(1.0);
-                    if self.flash > 0.02 {
-                        let f = self.flash as f32;
-                        b = Color4f::new(
-                            b.r + (1.0 - b.r) * 0.5 * f,
-                            b.g + (1.0 - b.g) * 0.5 * f,
-                            b.b,
-                            1.0,
-                        );
-                    }
-                    b
-                } else if is_chosen {
-                    ui.accent(0.35)
-                } else {
-                    ui.fg(0.08)
-                };
-                let rr = RRect::new_rect_xy(kr, 9.0 * kf, 9.0 * kf);
-                canvas.draw_rrect(rr, &fill(face));
-                if is_chosen && !focused {
-                    canvas.draw_rrect(rr, &stroke(ui.accent(0.9), kf));
-                }
-                // Accent fill: legend ink is `on_accent`, not field `fg`.
-                let ink = if focused { ui.on_accent() } else { ui.fg(1.0) };
-                let tw = f64::from(fonts.measure(legend, W::Medium, size));
-                fonts.draw(
-                    canvas,
-                    legend,
-                    x + (kw - tw) / 2.0,
-                    y + key_h / 2.0 + size * 0.36,
-                    W::Medium,
-                    size,
-                    ink,
-                );
-                x += kw + gap;
-            }
-        }
-    }
 }
 
 pub(crate) struct KeyComboEditorScreen {
@@ -578,39 +365,27 @@ impl ScreenView for KeyComboEditorScreen {
         let left = (f64::from(rect.center_x()) - row_w / 2.0) as f32;
         draw_keycap_disc(canvas, fonts, left + r, top + r, r, kf, &chip);
         let legend_x = f64::from(left + 2.0 * r + 18.0 * kf);
-        fonts.draw(
-            canvas,
-            if chip.is_empty() {
-                c::ring_shortcut_no_key()
-            } else {
-                chip.as_str()
-            },
-            legend_x,
-            f64::from(top) + 26.0 * k,
-            W::SemiBold,
-            18.0 * k,
-            ui.fg(if chip.is_empty() { 0.45 } else { 0.95 }),
-        );
-        fonts.draw(
-            canvas,
-            c::ring_shortcut_preview(),
-            legend_x,
-            f64::from(top) + 46.0 * k,
-            W::Regular,
-            12.0 * k,
-            ui.fg(0.5),
-        );
+        let (chord, tone) = match chip.is_empty() {
+            true => (c::ring_shortcut_no_key(), Tone::THIRD),
+            false => (chip.as_str(), Tone::TEXT),
+        };
+        let base = f64::from(top) + 26.0 * k;
+        fonts
+            .at(CHORD, k)
+            .draw(canvas, chord, legend_x, base, ui.ink(tone));
+        let (note, base) = (c::ring_shortcut_preview(), f64::from(top) + 46.0 * k);
+        let fine = fonts.at(Type::FINE, k);
+        fine.draw(canvas, note, legend_x, base, ui.ink(Tone::THIRD));
 
-        // Shrink the list by whichever tray is seated so the edited row stays in view.
-        self.keyboard.seat(self.editing_name, ctx.device, dt);
-        let seat_keys = self.keys.seat(self.picking_key, dt);
+        // Shrink the list by whichever tray is seated so the edited row stays in view, down to
+        // two rows: on a short screen the tray covers the rest.
+        self.keyboard.seat(self.editing_name, ctx, dt);
+        let seat_keys = self.keys.seat(self.picking_key, ui.reduce_motion, dt);
         let tray_h = self.keyboard.reserve(k) + (self.keys.height() + 12.0) * k * seat_keys;
-        let list_rect = Rect::from_ltrb(
-            rect.left,
-            top + 2.0 * r + 22.0 * kf,
-            rect.right,
-            rect.bottom - tray_h as f32,
-        );
+        let list_top = top + 2.0 * r + 22.0 * kf;
+        let floor = list_top + (LIST_FLOOR * k) as f32;
+        let bottom = (rect.bottom - tray_h as f32).max(floor);
+        let list_rect = Rect::from_ltrb(rect.left, list_top, rect.right, bottom);
         let rows = rows(&self.draft, self.editing_name, self.picking_key);
         self.list.lift = self.keyboard.lift(rect, k);
         self.list.render(
@@ -712,33 +487,54 @@ mod tests {
         assert_eq!(row_count(&d), ROW_REMOVE + 1);
     }
 
+    /// On a short screen the key tray leaves the list two rows; the list never turns over.
     #[test]
-    fn the_key_tray_walks_like_a_keyboard() {
-        let mut t = KeyTray::keys();
-        t.seat_on(Some("a"));
-        assert_eq!((t.row, t.col), (3, 1));
-        assert_eq!(t.menu(MenuEvent::Move(MenuDir::Right)).0, TrayMsg::None);
-        assert_eq!(t.menu(MenuEvent::Confirm).0, TrayMsg::Pick("s"));
-        // Undrawn rects are empty, so Up lands on column 0.
-        assert_eq!(t.menu(MenuEvent::Move(MenuDir::Up)).0, TrayMsg::None);
-        assert_eq!((t.row, t.col), (2, 0));
-        t.seat_on(Some("not a key"));
-        assert_eq!((t.row, t.col), (0, 0), "unknown: Esc");
-        assert!(matches!(
-            t.menu(MenuEvent::Move(MenuDir::Left)),
-            (TrayMsg::None, Some(MenuPulse::Boundary))
-        ));
-        assert_eq!(t.menu(MenuEvent::Back).0, TrayMsg::Close);
+    fn the_list_keeps_two_rows_over_the_key_tray() {
+        use crate::library::LibraryShared;
+        let fonts = crate::theme::build_fonts().unwrap();
+        let mut settings = pf_client_core::trust::Settings::default();
+        let library = LibraryShared::default();
+        let mut ctx = Ctx::test(&mut settings, &library);
+        let mut editor = KeyComboEditorScreen::new(&ctx, None, Scope::Global);
+        editor.open_keys();
+        // A quarter's screen under the shell's bands: 960 x 540 at 0.9.
+        let (k, rect) = (0.9, Rect::from_ltrb(0.0, 79.2, 960.0, 462.6));
+        let mut surface = skia_safe::surfaces::raster_n32_premul((960, 540)).unwrap();
+        for _ in 0..60 {
+            editor.render(surface.canvas(), rect, k, 1.0 / 60.0, &fonts, &mut ctx);
+        }
+        // The list starts under the preview, 122 dp down the screen.
+        let (top, two) = (79.2 + 122.0 * 0.9, (2.0 * 50.0 + 10.0) * 0.9);
+        let key = editor.list.row_rect(ROW_KEY).unwrap();
+        assert!(
+            key.top >= top - 0.5 && key.bottom <= top + two + 0.5,
+            "{key:?}"
+        );
     }
 
+    /// `PF_CONSOLE_DUMP=dir cargo test -p pf-console-ui --lib dump_key_combo -- --ignored`
+    /// writes the editor with its key tray up, at `PF_DUMP_SIZE` (1280x800 when unset) and
+    /// `PF_DUMP_SCALE` (the shell's rule on the height when unset).
     #[test]
-    fn the_grid_cursor_keeps_its_column_across_staggered_rows() {
-        let row: Vec<Rect> = (0..5)
-            .map(|i| Rect::from_xywh(i as f32 * 40.0 + 20.0, 0.0, 34.0, 30.0))
-            .collect();
-        assert_eq!(nearest_col(&row, 0.0), 0);
-        assert_eq!(nearest_col(&row, 118.0), 2);
-        assert_eq!(nearest_col(&row, 999.0), 4);
-        assert_eq!(nearest_col(&[], 10.0), 0);
+    #[ignore]
+    fn dump_key_combo() {
+        use crate::library::LibraryShared;
+        let dump = crate::dump::Dump::from_env((1280, 800));
+        let fonts = crate::theme::build_fonts().unwrap();
+        let mut settings = pf_client_core::trust::Settings::default();
+        let library = LibraryShared::default();
+        let mut ctx = Ctx::test(&mut settings, &library);
+        let mut editor = KeyComboEditorScreen::new(&ctx, None, Scope::Global);
+        editor.draft.chord.mods[0] = true;
+        editor.draft.chord.key = Some("escape".into());
+        editor.open_keys();
+        let rect = Rect::from_xywh(0.0, 0.0, dump.w as f32, dump.h as f32);
+        let mut surface = dump.surface();
+        for _ in 0..30 {
+            let canvas = surface.canvas();
+            canvas.clear(skia_safe::Color::from_rgb(18, 20, 28));
+            editor.render(canvas, rect, dump.k(), 1.0 / 30.0, &fonts, &mut ctx);
+        }
+        dump.save(&mut surface, "key-combo-keys");
     }
 }

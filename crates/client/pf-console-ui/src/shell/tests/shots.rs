@@ -3,32 +3,25 @@ use crate::library::Section as LibrarySection;
 use crate::screens::library::Spot;
 use crate::screens::settings::rows::{RowId, Section};
 
-/// Ignored eyeball dump. `PF_CONSOLE_DUMP=<dir> cargo test -p pf-console-ui --release -- --ignored dump`.
-/// CPU raster: SkSL aurora, layers, and text run without a GPU.
+/// Ignored eyeball dump of every console screen, as `scripts/console-dump.sh` runs it.
+/// `PF_CONSOLE_DUMP=<dir>` is the output folder, `PF_DUMP_SIZE=<W>x<H>` the surface in pixels
+/// (1280x800 when unset) and `PF_DUMP_SCALE=<k>` the scale (the shell's rule on the height when
+/// unset). CPU raster: SkSL aurora, layers, and text run without a GPU.
 #[test]
 #[ignore]
 fn dump_console_screens() {
-    let dir = std::env::var("PF_CONSOLE_DUMP").expect("set PF_CONSOLE_DUMP to an output dir");
+    let d = Dump::from_env((1280, 800));
     let fonts = crate::theme::build_fonts().unwrap();
-    let (w, h) = (1280, 800);
     let pads: Vec<PadInfo> = Vec::new();
-    let save = |surface: &mut skia_safe::Surface, name: &str| {
-        let png = surface
-            .image_snapshot()
-            .encode(None, skia_safe::EncodedImageFormat::PNG, 100)
-            .unwrap();
-        std::fs::write(format!("{dir}/{name}.png"), png.as_bytes()).unwrap();
-    };
     let mut dump = |shell: &mut Shell, frames: usize, sleep_ms: u64, name: &str, pad: bool| {
         // Fixed step = sleep + ~4 ms raster, so two dumps compare independent of load.
         let step = sleep_ms as f64 / 1000.0 + 0.004;
         shell.fake_clock = Some((shell.fake_clock.map_or(0.0, |(t, _)| t), step));
-        let mut surface = skia_safe::surfaces::raster_n32_premul((w, h)).unwrap();
+        let mut surface = d.surface();
         for _ in 0..frames {
-            shell.render(
+            shell.render_in(
                 surface.canvas(),
-                w as u32,
-                h as u32,
+                &d.viewport(),
                 &fonts,
                 pad.then_some("Xbox Wireless Controller"),
                 pad.then_some(GamepadPref::Xbox360),
@@ -36,15 +29,19 @@ fn dump_console_screens() {
             );
             std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
         }
-        save(&mut surface, name);
+        d.save(&mut surface, name);
     };
-    // A short window, so the rows overflow into both bands.
+    // A window three fifths as high, so the rows overflow into both bands.
     let mut short = |shell: &mut Shell, name: &str| {
-        let mut surface = skia_safe::surfaces::raster_n32_premul((w, 480)).unwrap();
+        let viewport = crate::console::Viewport {
+            height: d.h as u32 * 3 / 5,
+            ..d.viewport()
+        };
+        let mut surface = skia_safe::surfaces::raster_n32_premul((d.w, d.h * 3 / 5)).unwrap();
         for _ in 0..60 {
-            shell.render(surface.canvas(), w as u32, 480, &fonts, None, None, &pads);
+            shell.render_in(surface.canvas(), &viewport, &fonts, None, None, &pads);
         }
-        save(&mut surface, name);
+        d.save(&mut surface, name);
     };
     dump_walk(&mut dump, &mut short);
 }
@@ -117,13 +114,11 @@ fn dump_walk(
     // Confirm on Background: the cards. A pick recolours the field behind them.
     s.handle_menu(MenuEvent::Confirm);
     dump(&mut s, 40, 8, "03d-background", true);
-    let right = MenuEvent::Move(MenuDir::Right);
-    focus_palette(&mut s, right, "the Void card", |p| p.id == "void");
+    focus_palette(&mut s, MenuDir::Right, "the Void card", |p| p.id == "void");
     s.handle_menu(MenuEvent::Confirm);
     dump(&mut s, 40, 8, "03e-background-pick", true);
     // Down onto a pale card: ink and scrims flip live.
-    let down = MenuEvent::Move(MenuDir::Down);
-    focus_palette(&mut s, down, "a pale card", |p| p.light);
+    focus_palette(&mut s, MenuDir::Down, "a pale card", |p| p.light);
     s.handle_menu(MenuEvent::Confirm);
     dump(&mut s, 40, 8, "03f-background-pale", true);
     s.handle_menu(MenuEvent::Back);
@@ -484,17 +479,42 @@ fn focus_row(s: &mut Shell, section: Section, id: RowId) {
     });
 }
 
-/// Presses `ev` on the background cards until the focused one is what `want` accepts.
+/// Focuses the first background card `want` accepts, at any column count. It presses `along`
+/// until the card is focused or the focus stops, steps one card across, and goes back the way
+/// it came.
 fn focus_palette(
     s: &mut Shell,
-    ev: MenuEvent,
+    along: MenuDir,
     target: &str,
     want: impl Fn(&crate::palette::Palette) -> bool,
 ) {
-    press_until(s, ev, target, |s| match s.stack.last() {
-        Some(Screen::Palette(p)) => want(p.focused_for_test()),
-        _ => false,
-    });
+    let focused = |s: &Shell| match s.stack.last() {
+        Some(Screen::Palette(p)) => p.focused_for_test(),
+        _ => panic!("the background cards are not on top"),
+    };
+    let press = |s: &mut Shell, dir: MenuDir| {
+        let before = focused(s).id;
+        s.handle_menu(MenuEvent::Move(dir));
+        focused(s).id != before
+    };
+    let (across, mut dir) = match along {
+        MenuDir::Left | MenuDir::Right => (MenuDir::Down, along),
+        _ => (MenuDir::Right, along),
+    };
+    for _ in 0..crate::palette::PALETTES.len() {
+        while !want(focused(s)) && press(s, dir) {}
+        if want(focused(s)) {
+            return;
+        }
+        assert!(press(s, across), "{target} is on no background card");
+        dir = match dir {
+            MenuDir::Left => MenuDir::Right,
+            MenuDir::Right => MenuDir::Left,
+            MenuDir::Up => MenuDir::Down,
+            MenuDir::Down => MenuDir::Up,
+        };
+    }
+    assert!(want(focused(s)), "{target} is on no background card");
 }
 
 /// Presses `ev` until the shelf on top stands on what `want` accepts.
@@ -505,30 +525,33 @@ fn on_shelf(s: &mut Shell, ev: MenuEvent, target: &str, want: impl Fn(&Spot) -> 
     });
 }
 
-/// The profile picker and the saved pick's face on the host card.
+/// The profile picker and the saved pick's face on the host card, at `PF_DUMP_SIZE` (1280x800
+/// when unset) and `PF_DUMP_SCALE`. The small PIN frame keeps 800x600, where the console's scale
+/// bottoms out.
 /// `PF_CONSOLE_DUMP=<dir> cargo test -p pf-console-ui -- --ignored dump_profiles`.
 #[test]
 #[ignore]
 fn dump_profiles() {
-    let dir = std::env::var("PF_CONSOLE_DUMP").expect("set PF_CONSOLE_DUMP to an output dir");
+    let d = Dump::from_env((1280, 800));
     let fonts = crate::theme::build_fonts().unwrap();
     let library = LibraryShared::default();
-    let dump_at = |shell: &mut Shell, frames: usize, name: &str, (w, h): (i32, i32)| {
+    let dump_at = |shell: &mut Shell,
+                   frames: usize,
+                   name: &str,
+                   viewport: &crate::console::Viewport| {
         shell.fake_clock = Some((shell.fake_clock.map_or(0.0, |(t, _)| t), 0.012));
-        let mut surface = skia_safe::surfaces::raster_n32_premul((w, h)).unwrap();
+        let mut surface =
+            skia_safe::surfaces::raster_n32_premul((viewport.width as i32, viewport.height as i32))
+                .unwrap();
         for _ in 0..frames {
             let pad = Some("Xbox Wireless Controller");
             let pref = Some(GamepadPref::Xbox360);
-            shell.render(surface.canvas(), w as u32, h as u32, &fonts, pad, pref, &[]);
+            shell.render_in(surface.canvas(), viewport, &fonts, pad, pref, &[]);
         }
-        let png = surface
-            .image_snapshot()
-            .encode(None, skia_safe::EncodedImageFormat::PNG, 100)
-            .unwrap();
-        std::fs::write(format!("{dir}/{name}.png"), png.as_bytes()).unwrap();
+        d.save(&mut surface, name);
     };
     let dump =
-        |shell: &mut Shell, frames: usize, name: &str| dump_at(shell, frames, name, (1280, 800));
+        |shell: &mut Shell, frames: usize, name: &str| dump_at(shell, frames, name, &d.viewport());
     // Who plays: the saved pick's face on the card, then the picker its connect raises
     // because the box no longer lists it.
     {
@@ -665,12 +688,14 @@ fn dump_profiles() {
         s10.handle_menu(MenuEvent::Confirm);
         s10.text_input("24");
         dump(&mut s10, 40, "14-unlock-pin-keyboard");
-        dump_at(&mut s10, 40, "14b-unlock-pin-keyboard-small", (800, 600));
+        let small = crate::console::Viewport::plain(800, 600);
+        dump_at(&mut s10, 40, "14b-unlock-pin-keyboard-small", &small);
     }
 }
 
 /// Hide for me on a locked profile's device: the game menu with its entry, the shelf once the
-/// host took it, the hidden titles, one shown again, and the list empty.
+/// host took it, the hidden titles, one shown again, and the list empty, at `PF_DUMP_SIZE`
+/// (1280x800 when unset) and `PF_DUMP_SCALE`.
 /// `PF_CONSOLE_DUMP=<dir> cargo test -p pf-console-ui --lib -- --ignored dump_hide_for_me`.
 #[test]
 #[ignore]
@@ -679,22 +704,18 @@ fn dump_hide_for_me() {
     use crate::model::{HiddenAnswer, HideAnswer, ProfilesAnswer, RequestKey};
     use pf_client_core::hide::Outcome;
     use pf_client_core::profiles::{ListedProfile, ProfilePick};
-    let dir = std::env::var("PF_CONSOLE_DUMP").expect("set PF_CONSOLE_DUMP to an output dir");
+    let d = Dump::from_env((1280, 800));
     fake_home();
     let fonts = crate::theme::build_fonts().unwrap();
     let dump = |shell: &mut Shell, frames: usize, name: &str| {
         shell.fake_clock = Some((shell.fake_clock.map_or(0.0, |(t, _)| t), 1.0 / 60.0));
-        let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+        let mut surface = d.surface();
         for _ in 0..frames {
             let pad = Some("Xbox Wireless Controller");
             let pref = Some(GamepadPref::Xbox360);
-            shell.render(surface.canvas(), 1280, 800, &fonts, pad, pref, &[]);
+            shell.render_in(surface.canvas(), &d.viewport(), &fonts, pad, pref, &[]);
         }
-        let png = surface
-            .image_snapshot()
-            .encode(None, skia_safe::EncodedImageFormat::PNG, 100)
-            .unwrap();
-        std::fs::write(format!("{dir}/{name}.png"), png.as_bytes()).unwrap();
+        d.save(&mut surface, name);
     };
     let game = |i: usize, title: &str| LibraryGame {
         id: format!("steam:{i}"),
@@ -808,6 +829,39 @@ fn dump_hide_for_me() {
     press(&mut s, &[MenuEvent::Confirm]);
     console.set_hidden_list("aa11", "kid", HiddenAnswer::Listed(Vec::new()));
     dump(&mut s, 90, "H6-hidden-none");
+}
+
+/// A title's details over Home: its cover, its facts and its rows, at `PF_DUMP_SIZE` (1280x800
+/// when unset) and `PF_DUMP_SCALE`. The title has no play stats, which read the wall clock.
+/// `PF_CONSOLE_DUMP=<dir> cargo test -p pf-console-ui --lib -- --ignored dump_title_details`.
+#[test]
+#[ignore]
+fn dump_title_details() {
+    use crate::screens::card_menu::CardMenu;
+    let d = Dump::from_env((1280, 800));
+    let fonts = crate::theme::build_fonts().unwrap();
+    let game = crate::library::LibraryGame {
+        id: "steam:1".into(),
+        title: "Hades II".into(),
+        store: "steam".into(),
+        platform: Some("PC".into()),
+        developer: Some("Supergiant Games".into()),
+        year: Some(2024),
+        genres: vec!["Roguelike".into(), "Action".into()],
+        ..Default::default()
+    };
+    let cover = skia_safe::Image::from_encoded(skia_safe::Data::new_copy(&poster_png(1)));
+    let details = CardMenu::title_details_for_test(&hosts()[0], &game, cover);
+    let stack = vec![Screen::Home(HomeScreen::new()), Screen::CardMenu(details)];
+    let (mut s, _console, _library) = shell(stack);
+    s.fake_clock = Some((0.0, 1.0 / 60.0));
+    let mut surface = d.surface();
+    for _ in 0..40 {
+        let pad = Some("Xbox Wireless Controller");
+        let pref = Some(GamepadPref::Xbox360);
+        s.render_in(surface.canvas(), &d.viewport(), &fonts, pad, pref, &[]);
+    }
+    d.save(&mut surface, "title-details");
 }
 
 /// A 2:3 poster, PNG-encoded, colour from `seed`. Real bytes: `LibraryScreen` feeds

@@ -318,7 +318,7 @@ mod tests {
     fn spring_settles() {
         let mut s = Spring::rest(0.0);
         for _ in 0..240 {
-            s.step(1.0, 200.0, 24.0, 1.0 / 60.0);
+            s.step(1.0, SPRING_K, SPRING_C, 1.0 / 60.0);
             s.settle(1.0, 0.001, 0.01);
         }
         assert_eq!((s.pos, s.vel), (1.0, 0.0));

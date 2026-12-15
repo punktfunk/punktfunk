@@ -9,10 +9,14 @@ use crate::glyphs::{Hint, HintKey};
 use crate::model::ConsoleCmd;
 use crate::pointer::Pointer;
 use crate::screens::{Ctx, Outbox, ScreenView};
-use crate::theme::{Fonts, W};
+use crate::theme::{Fonts, Tone, Type};
 use crate::widgets::{ListMsg, MenuList, RowSpec, FOOT_DETAIL_H};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 use skia_safe::{Canvas, Rect};
+
+/// The widest the line in place of an empty list runs, as a share of the screen's width. The
+/// notice's share, 0.66, sets the line a fraction of a pixel aside and wraps it elsewhere.
+const EMPTY_SHARE: f64 = 0.7;
 
 pub(crate) struct PinHostsScreen {
     preset_id: String,
@@ -127,16 +131,11 @@ impl ScreenView for PinHostsScreen {
         let indices = host_indices(ctx);
         let cx = f64::from(rect.left) + f64::from(rect.width()) / 2.0;
         if indices.is_empty() {
-            fonts.centered(
-                canvas,
-                pf_l10n::console::console_preset_pin_empty(),
-                W::Regular,
-                14.0 * k,
-                ui.fg(0.55),
-                cx,
-                f64::from(rect.top) + f64::from(rect.height()) / 2.0,
-                f64::from(rect.width()) * 0.7,
-            );
+            let line = pf_l10n::console::console_preset_pin_empty();
+            let y = f64::from(rect.top) + f64::from(rect.height()) / 2.0;
+            let max_w = f64::from(rect.width()) * EMPTY_SHARE;
+            let body = fonts.at(Type::BODY, k);
+            body.centered(canvas, line, ui.ink(Tone::THIRD), cx, y, max_w);
             return;
         }
         let list_rect = Rect::from_ltrb(

@@ -1,22 +1,19 @@
-//! The Games tab's Collections row: one tile per platform or store group.
-//!
-//! [`crate::collate`] groups the shelf's list. OK on a tile pushes a `LibraryScreen` with
-//! the group as its filter rather than a filtered copy, so the art pump, fetch, and shared
-//! model never learn a collection exists. A tile is as wide as the home's host tile.
+//! A cover, and what stands in for one: a poster cropped to its cell, the face of a title that
+//! has no poster, and a collection's tile, a deck of covers fanned over its name.
 
-use crate::collate::{regroup, GroupBy, GroupKey};
-use crate::library::{initials, LibraryGame};
-use crate::screens::library::card::crop;
-use crate::theme::{art_sampling, fill, stroke, Fonts, Frame, PanelStroke, W};
+use crate::collate::GroupKey;
+use crate::collections::Collection;
+use crate::library::{initials, store_label, LibraryGame};
+use crate::theme::{art_sampling, corner, fill, stroke, Fonts, Frame, PanelStroke, W};
 use skia_safe::{Canvas, Color4f, Image, Matrix, Point, RRect, Rect, TileMode};
 use std::collections::HashMap;
 
 // Same width as home.rs's host tile; the height and corner are this tile's own.
 pub(crate) const TILE_W: f64 = 340.0;
 pub(crate) const TILE_H: f64 = 224.0;
-pub(crate) const TILE_CORNER: f64 = 26.0;
+pub(crate) const TILE_CORNER: f64 = 22.0;
 /// Deck depth. Three reads as a shelf; more and the back cards vanish at tile size.
-const FAN: usize = 3;
+pub(crate) const FAN: usize = 3;
 
 // Reserved even with no covers, so the caption corner and the title rail stay clear.
 const FAN_W: f64 = 120.0;
@@ -24,7 +21,6 @@ const FAN_H: f64 = 130.0;
 // Front cover; the rest are this rect, smaller. 2:3, matching the shelf posters it opens.
 const COVER_H: f64 = 118.0;
 const COVER_W: f64 = COVER_H * 2.0 / 3.0;
-const COVER_CORNER: f64 = 11.0;
 // Back cards: smaller, higher, further right, and turned. One cue alone is a smaller cover.
 const FAN_SCALE_STEP: f64 = 0.07;
 const FAN_DX: f64 = 18.0;
@@ -36,34 +32,17 @@ const PLATE_DX: f64 = 1.5;
 const PLATE_DY: f64 = 2.0;
 const PLATE_ALPHA: f32 = 0.38;
 
-/// One tile: the filter its drill-in applies and the titles its deck fans.
-pub(crate) struct Collection {
-    pub key: GroupKey,
-    pub label: String,
-    pub count: usize,
-    /// Indices into the shelf's games, front card first.
-    pub fan: Vec<usize>,
-}
-
-/// The row's tiles, each group in the order of `sorted`, the whole shelf as sorted
-/// ([`regroup`]); none with fewer than two, as [`crate::collate::worth_browsing`] says.
-/// Launchers keep their own row.
-pub(crate) fn collections(games: &[LibraryGame], sorted: &[usize]) -> Vec<Collection> {
-    let groups: Vec<_> = (regroup(games, sorted, GroupBy::Platform).into_iter())
-        .filter(|g| g.key != GroupKey::Launchers)
-        .collect();
-    if groups.len() < 2 {
-        return Vec::new();
+/// The centred part of `img` with `cell`'s aspect.
+pub(crate) fn crop(img: &Image, cell: Rect) -> Rect {
+    let (iw, ih) = (img.width() as f32, img.height() as f32);
+    let aspect = cell.width() / cell.height();
+    if iw / ih > aspect {
+        let sw = ih * aspect;
+        Rect::from_xywh((iw - sw) / 2.0, 0.0, sw, ih)
+    } else {
+        let sh = iw / aspect;
+        Rect::from_xywh(0.0, (ih - sh) / 2.0, iw, sh)
     }
-    groups
-        .into_iter()
-        .map(|g| Collection {
-            count: g.games.len(),
-            fan: g.games.iter().copied().take(FAN).collect(),
-            key: g.key,
-            label: g.label,
-        })
-        .collect()
 }
 
 /// Collection `c` in `rect`, its deck drawn from the posters `art` holds for `games`.
@@ -103,8 +82,8 @@ pub(crate) fn paint_tile(
     );
     let rr = RRect::new_rect_xy(
         front,
-        (COVER_CORNER * fk) as f32,
-        (COVER_CORNER * fk) as f32,
+        (corner::COVER * fk) as f32,
+        (corner::COVER * fk) as f32,
     );
     // Compact: a hole in the middle of the deck reads as a draw fault.
     let have: Vec<&Image> = (c.fan.iter())
@@ -173,7 +152,7 @@ pub(crate) fn paint_tile(
         l,
         sub_base - 22.0 * k,
         W::Bold,
-        23.0 * k,
+        21.0 * k,
         ui.fg(1.0),
         max_w,
     );
@@ -198,7 +177,7 @@ pub(crate) fn paint_tile(
         kind_y,
         W::SemiBold,
         11.0 * k,
-        ui.fg(0.45),
+        ui.fg(0.55),
         f64::from(rect.right) - pad - corner,
     );
 }
@@ -284,43 +263,103 @@ fn draw_monogram(
     );
 }
 
+/// Accent mixed into an opaque face ([`crate::theme::card_face`]). Launcher is louder.
+const FACE_TINT: f32 = 0.20;
+const LAUNCHER_FACE_TINT: f32 = 0.38;
+
+/// Own function so the contrast test asserts this colour, not a re-derived one.
+pub(super) fn placeholder_face(ui: &Frame, launcher: bool) -> Color4f {
+    ui.card_face(if launcher {
+        LAUNCHER_FACE_TINT
+    } else {
+        FACE_TINT
+    })
+}
+
+/// Coverless cell. Brand mark, else UI mark, else a monogram (launcher: its name). `None`: stale index.
+/// `alpha` fades each piece on its own, so an entrance needs no layer per card: on a tiled GPU
+/// each layer stores and reloads the whole framebuffer.
+pub(crate) fn draw_poster_placeholder(
+    canvas: &Canvas,
+    ui: &Frame,
+    fonts: &Fonts,
+    game: Option<&LibraryGame>,
+    rect: Rect,
+    k: f64,
+    alpha: f32,
+) {
+    let ink = |a: f32| {
+        let c = ui.fg(a);
+        Color4f::new(c.r, c.g, c.b, c.a * alpha)
+    };
+    // Side cards overlap; glass shows the neighbour. `card_face` tints without alpha.
+    let launcher = matches!(game, Some(g) if g.launcher);
+    let face = placeholder_face(ui, launcher);
+    canvas.draw_rect(
+        rect,
+        &fill(Color4f::new(face.r, face.g, face.b, face.a * alpha)),
+    );
+    let Some(game) = game else { return };
+    // ~44 % so the mark reads as a glyph, not a cropped cover; `launcher_mark` letterboxes.
+    let mark = (!game.icon.is_empty())
+        .then(|| {
+            let side = rect.width().min(rect.height()) * 0.44;
+            crate::launcher_icons::launcher_mark(
+                &game.icon,
+                Rect::from_xywh(
+                    rect.left + (rect.width() - side) / 2.0,
+                    rect.top + (rect.height() - side) / 2.0,
+                    side,
+                    side,
+                ),
+            )
+        })
+        .flatten();
+    if let Some(path) = mark {
+        canvas.draw_path(&path, &fill(ink(0.85)));
+        return;
+    }
+    // Not a brand: the desktop tile names a Lucide mark. Stroked, not filled — Lucide's paths
+    // are outlines, so filling one gives a blob.
+    if let Some(icon) = crate::icons::by_name(&game.icon) {
+        let side = rect.width().min(rect.height()) * 0.34;
+        crate::icons::draw_icon(
+            canvas,
+            icon,
+            rect.center_x(),
+            rect.center_y(),
+            side,
+            k as f32,
+            ink(0.85),
+        );
+        return;
+    }
+    // Size off the card, not `k`: grid cells are two-thirds the shelf.
+    let (glyph, size) = if game.launcher {
+        (
+            store_label(&game.store).to_string(),
+            f64::from(rect.height()) * 0.067,
+        )
+    } else {
+        (initials(&game.title), f64::from(rect.height()) * 0.115)
+    };
+    let px = size.max(9.0 * k);
+    let tw = fonts.measure(&glyph, W::Bold, px);
+    fonts.draw(
+        canvas,
+        &glyph,
+        f64::from(rect.left + (rect.width() - tw) / 2.0),
+        f64::from(rect.center_y()) + size * 0.36,
+        W::Bold,
+        px,
+        ink(0.85),
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::collate::{filtered, SortKey};
     use crate::theme::{contrast, over};
-
-    fn game(id: &str, launcher: bool, platform: Option<&str>) -> LibraryGame {
-        LibraryGame {
-            id: id.into(),
-            title: id.into(),
-            store: "steam".into(),
-            launcher,
-            platform: platform.map(str::to_string),
-            ..Default::default()
-        }
-    }
-
-    /// Launchers have their own row, and a single group is the whole library again.
-    #[test]
-    fn the_row_leaves_launchers_out_and_needs_two_groups() {
-        let one = [
-            game("l", true, None),
-            game("a", false, None),
-            game("b", false, None),
-        ];
-        let sorted = |games: &[LibraryGame]| filtered(games, SortKey::HostOrder, None);
-        assert!(
-            collections(&one, &sorted(&one)).is_empty(),
-            "a launcher and one store made a row"
-        );
-        let mut two = one.to_vec();
-        two.push(game("p", false, Some("PS2")));
-        let row = collections(&two, &sorted(&two));
-        let labels: Vec<&str> = row.iter().map(|c| c.label.as_str()).collect();
-        assert_eq!(labels, ["PS2", "Steam"]);
-        assert_eq!(row[1].fan, [1, 2], "the deck fans the group's own titles");
-    }
 
     /// Tile at `k`, as the Collections row lays it out.
     fn tile(k: f64) -> Rect {
@@ -366,8 +405,8 @@ mod tests {
                 f64::from(deck.bottom) <= t + FAN_H * k + slack,
                 "k={k}: {deck:?}"
             );
-            // Bold 23 sits on `sub_base - 22`; a full em above the baseline bounds the title's ink.
-            let title_top = f64::from(rect.bottom) - pad - 22.0 * k - 23.0 * k;
+            // Bold 21 sits on `sub_base - 22`; a full em above the baseline bounds the title's ink.
+            let title_top = f64::from(rect.bottom) - pad - 22.0 * k - 21.0 * k;
             assert!(
                 f64::from(deck.bottom) < title_top,
                 "the deck reaches the title at k={k}: {} vs {title_top}",
@@ -432,6 +471,20 @@ mod tests {
             let glyph = over(ui.fg(0.85), face);
             let c = contrast(glyph, face);
             assert!(c > 3.0, "the monogram is unreadable on {}: {c:.2}:1", p.id);
+        }
+    }
+
+    /// Coverless monogram vs face must contrast on every palette. Side cards overlap: alpha leaks.
+    #[test]
+    fn a_coverless_card_reads_on_every_palette() {
+        for p in &crate::palette::PALETTES {
+            let ui = &crate::theme::Frame::new(crate::theme::Ink::of(p), false, false, 0.0);
+            for launcher in [false, true] {
+                let face = placeholder_face(ui, launcher);
+                assert_eq!(face.a, 1.0, "{} face is translucent", p.id);
+                let c = contrast(over(ui.fg(0.85), face), face);
+                assert!(c > 3.0, "the monogram is unreadable on {}: {c:.2}:1", p.id);
+            }
         }
     }
 }

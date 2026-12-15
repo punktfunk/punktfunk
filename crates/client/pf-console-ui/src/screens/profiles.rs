@@ -10,30 +10,41 @@
 //!
 //! Back changes nothing. The focus plate is the shell's.
 
+use crate::anim::approach;
 use crate::el::{Axis, El, Id, Tree};
 use crate::glyphs::{Hint, HintKey};
 use crate::model::{ConsoleCmd, HostRow, ProfilesAnswer};
 use crate::pointer::{Pointer, PointerKind};
-use crate::screens::library::art::ArtDecoder;
 use crate::screens::{ConnectIntent, Ctx, Outbox, ProfileAsk, Screen, ScreenView, Seated};
-use crate::theme::{fill, Fonts, Frame, PanelStroke, W};
+use crate::theme::{fade, fill, Fonts, Frame, Tone, Type, ACCENT, W};
+use crate::widgets::avatar::{draw_ask, draw_face, picture_known};
+use crate::widgets::notice::{self, Lead, Notice};
+use crate::widgets::{Look, Pill, Size, Trail};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
-use pf_client_core::profiles::{initials, ListedProfile, ProfilePick, UnlockNeed};
-use skia_safe::{Canvas, Color4f, Image, Matrix, RRect, Rect, TileMode};
-use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
+use pf_client_core::profiles::{ListedProfile, ProfilePick, UnlockNeed};
+use skia_safe::{Canvas, RRect, Rect};
+use std::collections::{BTreeMap, BTreeSet};
 
 const GRID: &str = "profile-grid";
 /// A circle's diameter and a cell's width, design units.
 const FACE: f64 = 132.0;
 const CELL_W: f64 = 196.0;
-const CELL_GAP: f64 = 28.0;
+const CELL_GAP: f64 = 24.0;
 /// The hosts line: a tab's height and label, and the air under it.
 const HOST_H: f64 = 38.0;
-const HOST_TEXT: f64 = 16.0;
+const HOST_TEXT: Type = Type {
+    size: 16.0,
+    weight: W::Bold,
+};
 const HOST_PAD: f64 = 10.0;
 const HOST_AIR: f64 = 20.0;
+/// The line over the circles: a sentence, a size over [`Type::BODY`].
+const LINE: Type = Type {
+    size: 15.0,
+    weight: W::Regular,
+};
+/// The ring round the current pick: the foreground at this strength.
+const CHOSEN_RING: f32 = 0.9;
 /// The Remember switch's pill.
 const REMEMBER_H: f64 = 44.0;
 fn card_id(i: usize) -> Id {
@@ -50,6 +61,10 @@ fn hosts_id() -> Id {
 
 fn remember_id() -> Id {
     Id::new("profile-remember", 0)
+}
+
+fn retry_id() -> Id {
+    Id::new("profile-retry", 0)
 }
 
 /// The hosts a Games tab can show: each paired, saved host's own card.
@@ -84,36 +99,6 @@ pub(crate) static NO_PROFILES: ProfileBook = ProfileBook {
     pictures: BTreeSet::new(),
     silent: false,
 };
-
-/// Decoded at this scale whatever the window: up to 600 across (`ART_CACHE_W` × this), wider
-/// than a face on a 4K screen.
-const PICTURE_K: f64 = 2.0;
-
-thread_local! {
-    /// Pictures on the drawing thread, by URL. Every screen that draws a face reads this one.
-    static PICTURES: RefCell<Pictures> = RefCell::new(Pictures::default());
-}
-
-#[derive(Default)]
-struct Pictures {
-    /// `None`: the bytes wouldn't decode, so the initials stay and nothing asks again.
-    decoded: HashMap<String, Option<Image>>,
-    decoder: ArtDecoder,
-}
-
-/// Decode a picture that arrived, off the thread that draws.
-pub(crate) fn offer_picture(url: String, bytes: Arc<[u8]>) {
-    PICTURES.with_borrow_mut(|p| p.decoder.want(url, bytes, PICTURE_K));
-}
-
-/// Pictures the decoder has finished since the last frame.
-pub(crate) fn adopt_pictures() {
-    PICTURES.with_borrow_mut(|p| p.decoded.extend(p.decoder.finished()));
-}
-
-fn picture_known(url: &str) -> bool {
-    PICTURES.with_borrow(|p| p.decoded.contains_key(url))
-}
 
 impl ProfileBook {
     pub(crate) fn new(asks: bool) -> ProfileBook {
@@ -221,6 +206,8 @@ enum Focus {
     /// Circle `i`; the one past the last profile is Ask every time.
     Face(usize),
     Remember,
+    /// A failed answer's Retry.
+    Retry,
 }
 
 pub(crate) struct ProfilesScreen {
@@ -238,6 +225,8 @@ pub(crate) struct ProfilesScreen {
     lead: Option<String>,
     /// Connect only: save the pick on this device.
     remember: bool,
+    /// Remember's knob, 0 off to 1 on, gliding toward `remember`.
+    knob: f64,
     focus: Focus,
     /// Boxed: the screen is a variant of one enum.
     tree: Box<Tree>,
@@ -302,6 +291,7 @@ impl ProfilesScreen {
             then: None,
             lead,
             remember: false,
+            knob: 0.0,
             focus: Focus::Face(0),
             tree: Box::default(),
             targets: Vec::new(),
@@ -343,11 +333,17 @@ impl ProfilesScreen {
         matches!(self.state, State::Waiting)
     }
 
+    /// The host answered. A failure offers Retry and takes the focus the circles would have.
     pub(crate) fn set_answer(&mut self, answer: ProfilesAnswer) {
         match answer {
             ProfilesAnswer::Listed(l) => self.set_listed(l),
             ProfilesAnswer::NoProfiles => self.state = State::NoProfiles,
-            ProfilesAnswer::Failed(why) => self.state = State::Failed(why),
+            ProfilesAnswer::Failed(why) => {
+                self.state = State::Failed(why);
+                if let Focus::Face(_) = self.focus {
+                    self.focus = Focus::Retry;
+                }
+            }
         }
     }
 
@@ -440,6 +436,13 @@ impl ProfilesScreen {
                 fx.pop();
                 return Some(MenuPulse::Confirm);
             }
+            Focus::Retry => {
+                let h = ctx.hosts.iter().find(|h| h.host_key() == self.ask.key)?;
+                fx.cmds.push(Self::fetch(h));
+                self.state = State::Waiting;
+                self.focus = Focus::Face(0);
+                return Some(MenuPulse::Confirm);
+            }
             Focus::Face(i) => i,
         };
         let key = self.ask.key.clone();
@@ -526,6 +529,7 @@ impl ProfilesScreen {
             Focus::Host(i) => host_id(i),
             Focus::Face(i) => card_id(i),
             Focus::Remember => remember_id(),
+            Focus::Retry => retry_id(),
         }
     }
 
@@ -553,10 +557,10 @@ impl ProfilesScreen {
         width: f64,
         k: f64,
     ) -> El<'a> {
-        let size = HOST_TEXT * k;
+        let (text, size) = (fonts.at(HOST_TEXT, k), HOST_TEXT.size * k);
         let gap = 10.0 * k;
         let widths: Vec<f64> = (hosts.iter())
-            .map(|h| f64::from(fonts.measure(&h.name, W::Bold, size)) + 2.0 * HOST_PAD * k)
+            .map(|h| f64::from(text.measure(&h.name)) + 2.0 * HOST_PAD * k)
             .collect();
         let run = widths.iter().sum::<f64>() + gap * widths.len().saturating_sub(1) as f64;
         let margin = ui.edge(k);
@@ -566,7 +570,7 @@ impl ProfilesScreen {
         let mut row = El::column();
         for (i, (&host, w)) in hosts.iter().zip(widths).enumerate() {
             let shown = host.key == self.ask.key;
-            let ink = ui.fg(if shown { 1.0 } else { 0.6 });
+            let ink = ui.ink(if shown { Tone::FULL } else { Tone::SECOND });
             let name = host.name.as_str();
             row = row.child(
                 El::paint(move |canvas, r| {
@@ -662,6 +666,7 @@ impl ScreenView for ProfilesScreen {
                 false => pf_l10n::console::console_profile_remember_off_a11y().into(),
             }),
             Focus::Host(i) => paired_hosts(ctx.hosts).nth(i).map(|h| h.name.clone()),
+            Focus::Retry => Some(pf_l10n::common::common_retry().into()),
             Focus::Face(i) => match self.faces().get(i) {
                 Some(p) => {
                     let name = match p.unlock {
@@ -687,6 +692,7 @@ impl ScreenView for ProfilesScreen {
         let ok = match self.focus {
             Focus::Remember => Some(pf_l10n::common::common_change()),
             Focus::Host(_) => Some(pf_l10n::common::common_open()),
+            Focus::Retry => Some(pf_l10n::common::common_retry()),
             Focus::Face(_) if self.then.is_some() && !self.faces().is_empty() => {
                 Some(pf_l10n::common::common_play())
             }
@@ -718,33 +724,40 @@ impl ScreenView for ProfilesScreen {
         };
         let mut tree = std::mem::take(&mut self.tree);
         tree.tick(dt as f32);
+        self.knob = glide(self.knob, self.remember, dt, ui.reduce_motion);
         let mut root = El::column();
         let mut top = 0.0;
         if !hosts.is_empty() {
             root = root.child(self.hosts_el(ui, &hosts, fonts, width, k));
             top += (HOST_H + HOST_AIR) * k;
         }
-        // The line sits centred over the circles it speaks for.
-        if let Some(line) = self.line() {
-            let (size, max_w) = (15.0 * k, width - 2.0 * ui.edge(k));
-            let tw = f64::from(fonts.measure(&line, W::Regular, size)).min(max_w);
+        let failed = matches!(self.state, State::Failed(_));
+        // The line sits centred over the circles it speaks for; a failure's is a notice.
+        if let Some(line) = self.line().filter(|_| !failed) {
+            let (text, max_w) = (fonts.at(LINE, k), width - 2.0 * ui.edge(k));
+            let tw = f64::from(text.measure(&line)).min(max_w);
             let x = f64::from(rect.center_x()) - tw / 2.0;
             let baseline = f64::from(rect.top) + top + 20.0 * k;
-            fonts.draw_clipped(
-                canvas,
-                &line,
-                x,
-                baseline,
-                W::Regular,
-                size,
-                ui.fg(0.7),
-                max_w,
-            );
+            text.draw_clipped(canvas, &line, x, baseline, ui.ink(Tone::SECOND), max_w);
             top += 32.0 * k;
         }
         if self.waiting() {
             let cy = f64::from(rect.top) + top + 60.0 * k;
             crate::theme::spinner(canvas, ui, f64::from(rect.center_x()), cy, 14.0 * k, ctx.t);
+        }
+        if let Some(line) = self.line().filter(|_| failed) {
+            let n = Notice {
+                lead: Lead::None,
+                title: "",
+                line: &line,
+                buttons: &[pf_l10n::common::common_retry()],
+            };
+            let room = (width, (f64::from(rect.height()) - top).max(0.0));
+            let below = El::column().style(move |s| {
+                s.padding.top = taffy::LengthPercentage::length(top as f32);
+            });
+            let el = notice::el(ui, fonts, &n, room, k, ctx.t, &[retry_id()], |_, _| {});
+            root = root.child(below.child(el));
         }
         let switch = self.mode == Mode::Connect && !self.faces().is_empty();
         let foot = if switch { (REMEMBER_H + 24.0) * k } else { 0.0 };
@@ -798,7 +811,8 @@ impl ScreenView for ProfilesScreen {
                                     }
                                     if chosen {
                                         let ring = (3.0 * k) as f32;
-                                        let mut paint = crate::theme::stroke(ui.fg(0.9), ring);
+                                        let ink = ui.fg(CHOSEN_RING);
+                                        let mut paint = crate::theme::stroke(ink, ring);
                                         paint.set_anti_alias(true);
                                         canvas.draw_circle((cx, cy), r as f32 + ring * 2.0, &paint);
                                     }
@@ -845,9 +859,8 @@ impl ScreenView for ProfilesScreen {
             );
         }
         if switch {
-            let on = self.remember;
-            let label = pf_l10n::client::profile_remember_device();
-            let w = f64::from(fonts.measure(label, W::SemiBold, 15.0 * k)) + 92.0 * k;
+            let pill = remember_pill(self.knob);
+            let w = pill.measure(fonts, k);
             let r = Rect::from_xywh(
                 ((width - w) / 2.0) as f32,
                 (top + used + 8.0 * k) as f32,
@@ -855,7 +868,7 @@ impl ScreenView for ProfilesScreen {
                 (REMEMBER_H * k) as f32,
             );
             root = root.child(
-                El::paint(move |canvas, r| draw_remember(canvas, ui, fonts, on, r, k))
+                El::paint(move |canvas, r| pill.paint(canvas, ui, fonts, r, k))
                     .id(remember_id())
                     .focusable((REMEMBER_H * k / 2.0) as f32)
                     .place(r),
@@ -887,6 +900,7 @@ impl ScreenView for ProfilesScreen {
             .map(Focus::Host)
             .chain((0..cells).map(Focus::Face))
             .chain(switch.then_some(Focus::Remember))
+            .chain(failed.then_some(Focus::Retry))
             .collect();
         self.tree = tree;
     }
@@ -896,23 +910,21 @@ impl ScreenView for ProfilesScreen {
 fn draw_caption(canvas: &Canvas, ui: &Frame, fonts: &Fonts, p: &ListedProfile, cell: Rect, k: f64) {
     draw_label(canvas, ui, fonts, &p.display_name, cell, k);
     if let Some(note) = p.note() {
-        let w = f64::from(cell.width());
-        let size = 14.0 * k;
-        let tw = f64::from(fonts.measure(&note, W::Regular, size)).min(w);
+        let (w, body) = (f64::from(cell.width()), fonts.at(Type::BODY, k));
+        let tw = f64::from(body.measure(&note)).min(w);
         let x = f64::from(cell.center_x()) - tw / 2.0;
         let base = f64::from(cell.top) + 42.0 * k;
-        fonts.draw_clipped(canvas, &note, x, base, W::Regular, size, ui.fg(0.6), w);
+        body.draw_clipped(canvas, &note, x, base, ui.ink(Tone::SECOND), w);
     }
 }
 
 /// A circle's name, bold and centred at the top of `cell`.
 fn draw_label(canvas: &Canvas, ui: &Frame, fonts: &Fonts, text: &str, cell: Rect, k: f64) {
-    let w = f64::from(cell.width());
-    let size = 19.0 * k;
-    let tw = f64::from(fonts.measure(text, W::Bold, size)).min(w);
+    let (w, tile) = (f64::from(cell.width()), fonts.at(Type::TILE, k));
+    let tw = f64::from(tile.measure(text)).min(w);
     let x = f64::from(cell.center_x()) - tw / 2.0;
     let base = f64::from(cell.top) + 20.0 * k;
-    fonts.draw_clipped(canvas, text, x, base, W::Bold, size, ui.fg(1.0), w);
+    tile.draw_clipped(canvas, text, x, base, ui.ink(Tone::FULL), w);
 }
 
 /// The badge of a locked profile: a padlock on an accent disc at the lower right of the circle
@@ -920,7 +932,7 @@ fn draw_label(canvas: &Canvas, ui: &Frame, fonts: &Fonts, text: &str, cell: Rect
 fn draw_lock(canvas: &Canvas, ui: &Frame, cx: f32, cy: f32, r: f32) {
     let rb = r * 0.27;
     let (bx, by) = (cx + r * 0.68, cy + r * 0.68);
-    let mut disc = fill(ui.accent(1.0));
+    let mut disc = fill(ui.accent(ACCENT));
     disc.set_anti_alias(true);
     canvas.draw_circle((bx, by), rb, &disc);
     let ink = ui.on_accent();
@@ -944,146 +956,25 @@ fn draw_lock(canvas: &Canvas, ui: &Frame, cx: f32, cy: f32, r: f32) {
     canvas.draw_path(&shackle.detach(), &line);
 }
 
-/// Ask every time's circle: a question mark on the field.
-fn draw_ask(canvas: &Canvas, ui: &Frame, fonts: &Fonts, cx: f32, cy: f32, r: f64) {
-    canvas.draw_circle((cx, cy), r as f32, &fill(ui.fg(0.1)));
-    let size = r * 0.78;
-    let tw = f64::from(fonts.measure("?", W::Bold, size));
-    let (x, y) = (f64::from(cx) - tw / 2.0, f64::from(cy) + size * 0.36);
-    fonts.draw(canvas, "?", x, y, W::Bold, size, ui.fg(0.9));
+/// The Remember pill: its label, then its switch with the knob at `knob`.
+fn remember_pill(knob: f64) -> Pill<'static> {
+    let label = pf_l10n::client::profile_remember_device();
+    Pill::new(Size::Own(REMEMBER_H), Look::Quiet, label).trail(Trail::Switch(knob))
 }
 
-/// The Remember pill: its label, then a switch.
-fn draw_remember(canvas: &Canvas, ui: &Frame, fonts: &Fonts, on: bool, r: Rect, k: f64) {
-    let corner = (f64::from(r.height()) / 2.0 / k) as f32;
-    crate::theme::panel(
-        canvas,
-        ui,
-        r,
-        corner,
-        None,
-        PanelStroke::Plain(0.08),
-        k as f32,
-    );
-    let size = 15.0 * k;
-    let (x, cy) = (f64::from(r.left) + 20.0 * k, f64::from(r.center_y()));
-    fonts.draw(
-        canvas,
-        pf_l10n::client::profile_remember_device(),
-        x,
-        cy + size * 0.36,
-        W::SemiBold,
-        size,
-        ui.fg(0.95),
-    );
-    let (tw, th) = (36.0 * k, 20.0 * k);
-    let track = Rect::from_xywh(
-        (f64::from(r.right) - 18.0 * k - tw) as f32,
-        (cy - th / 2.0) as f32,
-        tw as f32,
-        th as f32,
-    );
-    let ink = if on { ui.accent(1.0) } else { ui.fg(0.25) };
-    let half = (th / 2.0) as f32;
-    canvas.draw_rrect(RRect::new_rect_xy(track, half, half), &fill(ink));
-    let kx = f64::from(track.left) + th / 2.0 + if on { tw - th } else { 0.0 };
-    let knob = Color4f::new(1.0, 1.0, 1.0, 1.0);
-    canvas.draw_circle(
-        (kx as f32, cy as f32),
-        (th / 2.0 - 3.0 * k) as f32,
-        &fill(knob),
-    );
-}
-
-/// The picture at `url` filling a circle, cropped about its centre. `false` while there is none.
-fn draw_picture(canvas: &Canvas, url: &str, cx: f32, cy: f32, r: f32) -> bool {
-    PICTURES.with_borrow(|p| {
-        let Some(Some(img)) = p.decoded.get(url) else {
-            return false;
-        };
-        let (iw, ih) = (img.width() as f32, img.height() as f32);
-        let scale = 2.0 * r / iw.min(ih);
-        let mut local = Matrix::scale((scale, scale));
-        local.post_translate((cx - iw * scale / 2.0, cy - ih * scale / 2.0));
-        let tile = (TileMode::Clamp, TileMode::Clamp);
-        let Some(shader) = img.to_shader(tile, crate::theme::art_sampling(), Some(&local)) else {
-            return false;
-        };
-        let mut paint = crate::theme::shaded();
-        paint.set_anti_alias(true);
-        paint.set_shader(shader);
-        canvas.draw_circle((cx, cy), r, &paint);
-        true
-    })
-}
-
-/// A profile's face in a circle of radius `r` at `cx, cy`: its picture, else its initials on
-/// its accent.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn draw_face(
-    canvas: &Canvas,
-    ui: &Frame,
-    fonts: &Fonts,
-    name: &str,
-    accent: Option<&str>,
-    picture: Option<&str>,
-    cx: f32,
-    cy: f32,
-    r: f64,
-) {
-    if picture.is_some_and(|url| draw_picture(canvas, url, cx, cy, r as f32)) {
-        return;
-    }
-    let bg = (accent.and_then(crate::theme::hex_rgb)).unwrap_or_else(|| ui.accent(1.0));
-    canvas.draw_circle((cx, cy), r as f32, &fill(bg));
-    let luma = crate::theme::luma((f64::from(bg.r), f64::from(bg.g), f64::from(bg.b)));
-    let ink = if luma > 0.6 {
-        Color4f::new(0.06, 0.06, 0.09, 1.0)
+/// One frame of a switch's knob toward `on`, as a row's switch glides: it lands once within
+/// 0.005 of it, and jumps under Reduce Motion.
+fn glide(knob: f64, on: bool, dt: f64, reduce: bool) -> f64 {
+    let target = f64::from(u8::from(on));
+    let knob = if reduce {
+        target
     } else {
-        Color4f::new(1.0, 1.0, 1.0, 1.0)
+        approach(knob, target, dt, fade::STATE)
     };
-    let letters = initials(name);
-    let letters = if letters.is_empty() {
-        "?".into()
+    if (knob - target).abs() < 0.005 {
+        target
     } else {
-        letters
-    };
-    let size = r * 0.78;
-    let tw = f64::from(fonts.measure(&letters, W::Bold, size));
-    fonts.draw(
-        canvas,
-        &letters,
-        f64::from(cx) - tw / 2.0,
-        f64::from(cy) + size * 0.36,
-        W::Bold,
-        size,
-        ink,
-    );
-}
-
-/// A remembered pick, small: its face on the palette's accent; `None` is Ask every time.
-pub(crate) fn draw_pick(
-    canvas: &Canvas,
-    ui: &Frame,
-    fonts: &Fonts,
-    pick: Option<&ProfilePick>,
-    cx: f32,
-    cy: f32,
-    r: f64,
-) {
-    match pick {
-        Some(p) => draw_face(
-            canvas,
-            ui,
-            fonts,
-            &p.display_name,
-            None,
-            p.avatar.as_deref(),
-            cx,
-            cy,
-            r,
-        ),
-        None => draw_ask(canvas, ui, fonts, cx, cy, r),
+        knob
     }
 }
 

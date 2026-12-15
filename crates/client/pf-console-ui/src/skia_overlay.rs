@@ -8,8 +8,8 @@
 
 use crate::console::{Console, ConsoleEntry, ConsoleHandles, FrameCost};
 use crate::shell::{ConsoleOptions, Shell};
-use crate::stream_chrome::{chrome_px, chrome_w, draw_hint_pill, draw_hud, Hud};
-use crate::theme::{fill, Fonts, W};
+use crate::stream_chrome::{draw_hint_pill, draw_hud, draw_resize_scrim, Hud};
+use crate::theme::Fonts;
 use anyhow::{anyhow, Context as _, Result};
 use ash::vk as avk;
 use ash::vk::Handle as _;
@@ -21,7 +21,7 @@ use pf_presenter::overlay::{
 };
 use skia_safe::gpu::vk as skvk;
 use skia_safe::gpu::{self, DirectContext, SurfaceOrigin};
-use skia_safe::{Canvas, Color4f, Rect, Surface};
+use skia_safe::{Color4f, Surface};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -91,20 +91,23 @@ struct Drawn {
     notice: Option<String>,
     /// The speakers' mute badge: the sentence, or empty while none shows.
     audio_mute: String,
+    /// The exit hint's words, which change when a pad comes or goes.
+    banner: Option<String>,
 }
 
 impl Drawn {
-    /// The slot already shows `key` with `ctx`'s texts.
-    fn shows(&self, key: DrawnKey, ctx: &FrameCtx) -> bool {
+    /// The slot already shows `key` with `ctx`'s texts and the exit hint's `banner`.
+    fn shows(&self, key: DrawnKey, ctx: &FrameCtx, banner: Option<&str>) -> bool {
         self.key == key
             && self.stats.as_deref() == ctx.stats
             && self.hint.as_deref() == ctx.hint
             && self.access.as_deref() == ctx.access
             && self.notice.as_deref() == ctx.notice
             && self.audio_mute == ctx.audio_mute.unwrap_or_default()
+            && self.banner.as_deref() == banner
     }
 
-    fn of(key: DrawnKey, ctx: &FrameCtx) -> Drawn {
+    fn of(key: DrawnKey, ctx: &FrameCtx, banner: Option<&str>) -> Drawn {
         Drawn {
             key,
             stats: ctx.stats.map(<[HudLine]>::to_vec),
@@ -112,6 +115,7 @@ impl Drawn {
             access: ctx.access.map(str::to_owned),
             notice: ctx.notice.map(str::to_owned),
             audio_mute: ctx.audio_mute.unwrap_or_default().to_owned(),
+            banner: banner.map(str::to_owned),
         }
     }
 }
@@ -612,7 +616,7 @@ impl Overlay for SkiaOverlay {
             resize_step,
             ring: ring_key,
         };
-        if self.drawn.shows(key, ctx) {
+        if self.drawn.shows(key, ctx, self.banner_text.as_deref()) {
             return Ok(self.slots[self.current].as_ref().map(Slot::frame));
         }
 
@@ -633,7 +637,7 @@ impl Overlay for SkiaOverlay {
         let ui = self.shell.as_ref().map_or(&fallback, |s| &s.ui);
         // Scrim under OSD/hint so those stay legible.
         if let Some(phase) = resize_phase {
-            draw_resize_scrim(canvas, ui, fonts, ctx.width, ctx.height, phase, scale);
+            draw_resize_scrim(canvas, fonts, ctx.width, ctx.height, phase, scale);
         }
         let hud = Hud {
             stats: ctx.stats,
@@ -645,12 +649,12 @@ impl Overlay for SkiaOverlay {
             // Access toast outranks the capture hint for its few seconds.
             pill: ctx.notice.or(ctx.hint),
         };
-        let hud_rects = draw_hud(canvas, fonts, &hud, (ctx.width, ctx.height), scale);
+        let hud_rects = draw_hud(canvas, ui, fonts, &hud, (ctx.width, ctx.height), scale);
         // The exit hint, fading out, where no other pill stands.
         let banner = hud.pill.is_none() && banner_step > 0;
         if let Some(text) = self.banner_text.as_ref().filter(|_| banner) {
-            let alpha = banner_alpha as f32;
-            draw_hint_pill(canvas, fonts, text, ctx.width, ctx.height, alpha, scale);
+            let faded = ui.dim(banner_alpha as f32);
+            draw_hint_pill(canvas, &faded, fonts, text, (ctx.width, ctx.height), scale);
         }
 
         // Ring on top.
@@ -683,7 +687,7 @@ impl Overlay for SkiaOverlay {
         }
 
         self.current = next;
-        self.drawn = Drawn::of(key, ctx);
+        self.drawn = Drawn::of(key, ctx, self.banner_text.as_deref());
         Ok(Some(
             self.slots[next].as_ref().expect("just rendered").frame(),
         ))
@@ -872,36 +876,40 @@ pub(crate) fn exit_hint(
         .or_else(|| leave_line(shortcuts, Device::Keyboard))
 }
 
-/// Mid-stream resize cover: full-screen scrim + spinner + "Resizing…". The overlay
-/// cannot sample the video to blur it, so a dark scrim covers the stretched
-/// in-between frame instead.
-fn draw_resize_scrim(
-    canvas: &Canvas,
-    ui: &crate::theme::Frame,
-    fonts: &Fonts,
-    width: u32,
-    height: u32,
-    phase: f64,
-    scale: f32,
-) {
-    let (wf, hf) = (width as f32, height as f32);
-    canvas.draw_rect(
-        Rect::from_wh(wf, hf),
-        &fill(Color4f::new(0.0, 0.0, 0.0, 0.55)),
-    );
-    let (cx, cy) = (f64::from(width) / 2.0, f64::from(height) / 2.0);
-    let r = (f64::from(width.min(height)) * 0.045).clamp(16.0, 44.0);
-    crate::theme::spinner(canvas, ui, cx, cy - r, r, phase);
-    let (_, metrics) = fonts.font(W::Medium, chrome_px(scale)).metrics();
-    let label = pf_l10n::client::notice_resizing();
-    let tw = chrome_w(fonts, label, scale);
-    fonts.draw(
-        canvas,
-        label,
-        f64::from((wf - tw) / 2.0),
-        cy + r * 0.9 - f64::from(metrics.ascent),
-        W::Medium,
-        chrome_px(scale),
-        Color4f::new(1.0, 1.0, 1.0, 0.9),
-    );
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The exit hint's words are part of what the slot shows: a pad plugged in while the hint
+    /// is up swaps them, though nothing else moved.
+    #[test]
+    fn new_exit_hint_words_redraw_the_slot() {
+        let shortcuts = pf_client_core::shortcuts::Shortcuts::default();
+        let ctx = FrameCtx {
+            width: 1280,
+            height: 800,
+            ten_bit: false,
+            scale: 1.0,
+            stats: None,
+            stats_corner: HudCorner::TopLeft,
+            stats_scale: 1.0,
+            exit_hint: true,
+            hint: None,
+            access: None,
+            notice: None,
+            mic_notice: None,
+            audio_mute: None,
+            resizing: false,
+            pad: None,
+            pad_pref: None,
+            pads: &[],
+            ring: None,
+            shortcuts: &shortcuts,
+            native: Default::default(),
+        };
+        let key = DrawnKey::default();
+        let drawn = Drawn::of(key, &ctx, Some("keyboard words"));
+        assert!(drawn.shows(key, &ctx, Some("keyboard words")));
+        assert!(!drawn.shows(key, &ctx, Some("pad words")));
+    }
 }

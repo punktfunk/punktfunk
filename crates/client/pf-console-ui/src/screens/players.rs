@@ -13,22 +13,20 @@
 //! pulse (`can_rumble`).
 //! Seat order joins when `seats.rs` lands (`console-ui-redesign.md` §2).
 
-use super::input_test::{art_for, draw_pad, Drawing};
 use crate::el::{Axis, El, Group, Id, Tree};
 use crate::glyphs::{button_name, device_icon, GlyphStyle, Hint, HintKey};
 use crate::model::{OtherDevice, PadTestState};
 use crate::platform::Platform;
 use crate::pointer::{Pointer, PointerKind};
 use crate::screens::{Ctx, Outbox, Screen, ScreenView};
-use crate::theme::{Fonts, Frame, PanelStroke, W};
+use crate::theme::{corner, space, CardState, Fonts, Frame, PanelStroke, Tone, Type, ACCENT};
+use crate::widgets::pad::{art_for, draw_pad, Drawing};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse, PadInfo};
 use skia_safe::{Canvas, Rect};
 
-/// Card size and gap, design units.
+/// Card size, design units.
 const CARD_W: f64 = 300.0;
 const CARD_H: f64 = 300.0;
-const CARD_GAP: f64 = 24.0;
-const CARD_CORNER: f64 = 22.0;
 /// Key-device silhouette box, dp, on the no-pads card.
 const MARK: f64 = 44.0;
 /// The pad drawing's widest, dp; the room above the card's text clamps it by height.
@@ -125,10 +123,14 @@ pub(super) fn targets(ctx: &Ctx, others: &[OtherDevice]) -> Vec<Target> {
     all
 }
 
-/// The element id of a target: pads by key, so focus follows a pad through a reorder.
+/// The element id of a target. A pad's is its key and how many pads before it share that key:
+/// focus follows a pad through a reorder, and two pads of one model stay two cards.
 fn target_id(t: Target, pads: &[PadInfo]) -> Id {
     match t {
-        Target::Pad(i) => Id::new(&pads[i].key, 0),
+        Target::Pad(i) => {
+            let key = &pads[i].key;
+            Id::new(key, pads[..i].iter().filter(|p| &p.key == key).count())
+        }
         Target::NoPads => Id::new("no-pads", 0),
         Target::Others => Id::new("other-devices", 0),
         Target::Grants => Id::new("grants", 0),
@@ -258,7 +260,7 @@ impl ScreenView for PlayersScreen {
             }
         }
         let drawings = &self.drawings;
-        let (cw, ch, gap) = (CARD_W * k, CARD_H * k, CARD_GAP * k);
+        let (cw, ch, gap) = (CARD_W * k, CARD_H * k, space::CARD_GAP * k);
         let cards = &all;
         let row_w = cards.len() as f64 * (cw + gap) - gap;
         let w = f64::from(rect.width());
@@ -300,7 +302,7 @@ impl ScreenView for PlayersScreen {
                     card(canvas, ui, fonts, t, pads, others, drawings, platform, r, k)
                 })
                 .id(target_id(t, pads))
-                .focusable((CARD_CORNER * k) as f32)
+                .focusable((corner::CARD * k) as f32)
                 .place(r)
             }))
             .place(Rect::from_xywh(
@@ -350,8 +352,8 @@ fn activate(t: Target, ctx: &Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
     }
 }
 
-/// A pad card: the pad drawn at rest, its name, what it streams as, and battery. The other
-/// cards are an icon, a title and a line.
+/// A card on the row, live: a pad drawn at rest with its name, what it streams as and its
+/// battery, or for any other card an icon, a title and a line.
 #[allow(clippy::too_many_arguments)]
 fn card(
     canvas: &Canvas,
@@ -365,48 +367,24 @@ fn card(
     r: Rect,
     k: f64,
 ) {
-    crate::theme::panel(
-        canvas,
-        ui,
-        r,
-        CARD_CORNER as f32,
-        None,
-        PanelStroke::Edge,
-        k as f32,
-    );
-    let pad = 20.0 * k;
+    let (radius, live) = (corner::CARD as f32, CardState::Live);
+    let ui = &crate::theme::card(canvas, ui, r, radius, PanelStroke::Edge, live, k as f32);
+    let pad = space::CARD_INSET * k;
     let (l, t0) = (f64::from(r.left) + pad, f64::from(r.top) + pad);
     let max_w = f64::from(r.width()) - 2.0 * pad;
     let base = f64::from(r.bottom) - pad;
+    let title_y = base - 22.0 * k;
     let mark_cy = t0 + 16.0 * k;
+    let (name, line) = (fonts.at(Type::NAME, k), fonts.at(Type::CAPTION, k));
     // An icon, a title and a line: a card that is not a pad.
-    let plain = |icon: &str, title: &str, line: &str, ink| {
+    let plain = |icon: &str, title: &str, said: &str, ink| {
         if let Some(icon) = crate::icons::by_name(icon) {
             let box_px = (MARK * 0.62 * k) as f32;
             let x = (l + f64::from(box_px) / 2.0) as f32;
             crate::icons::draw_icon(canvas, icon, x, mark_cy as f32, box_px, k as f32, ink);
         }
-        let size = 21.0 * k;
-        fonts.draw_clipped(
-            canvas,
-            title,
-            l,
-            base - 22.0 * k,
-            W::Bold,
-            size,
-            ui.fg(1.0),
-            max_w,
-        );
-        fonts.draw_clipped(
-            canvas,
-            line,
-            l,
-            base,
-            W::Regular,
-            13.0 * k,
-            ui.fg(0.55),
-            max_w,
-        );
+        name.draw_clipped(canvas, title, l, title_y, ui.ink(Tone::FULL), max_w);
+        line.draw_clipped(canvas, said, l, base, ui.ink(Tone::THIRD), max_w);
     };
     match t {
         Target::Others => {
@@ -416,15 +394,15 @@ fn card(
                 Some("keyboard") => "keyboard",
                 _ => "pointer",
             };
-            let (title, line) = others_lines(others);
-            return plain(icon, &title, &line, ui.fg(0.5));
+            let (title, said) = others_lines(others);
+            return plain(icon, &title, &said, ui.ink(Tone::THIRD));
         }
         Target::Grants => {
             return plain(
                 "circle-help",
                 pf_l10n::console::console_pad_grants_card_title(),
                 pf_l10n::console::console_pad_grants_card_line(),
-                ui.accent(1.0),
+                ui.accent(ACCENT),
             );
         }
         _ => {}
@@ -432,27 +410,11 @@ fn card(
     let Target::Pad(i) = t else {
         // No pad: the key device that drives instead.
         let mark = device_icon(None, platform);
-        crate::glyphs::pad_mark(canvas, mark, l, mark_cy, MARK * k, k, ui.fg(0.5));
-        fonts.draw_clipped(
-            canvas,
-            pf_l10n::console::console_pad_none_title(),
-            l,
-            base - 22.0 * k,
-            W::Bold,
-            21.0 * k,
-            ui.fg(0.8),
-            max_w,
-        );
-        fonts.draw_clipped(
-            canvas,
-            pf_l10n::console::console_pad_none_line(),
-            l,
-            base,
-            W::Regular,
-            13.0 * k,
-            ui.fg(0.55),
-            max_w,
-        );
+        crate::glyphs::pad_mark(canvas, mark, l, mark_cy, MARK * k, k, ui.ink(Tone::THIRD));
+        let title = pf_l10n::console::console_pad_none_title();
+        name.draw_clipped(canvas, title, l, title_y, ui.ink(Tone::SECOND), max_w);
+        let said = pf_l10n::console::console_pad_none_line();
+        line.draw_clipped(canvas, said, l, base, ui.ink(Tone::THIRD), max_w);
         return;
     };
     let p = &pads[i];
@@ -491,26 +453,9 @@ fn card(
         false => pf_l10n::console::console_pad_not_forwarded().to_string(),
         true => pf_l10n::console::console_pad_streams_as(streams_as(p)),
     };
-    fonts.draw_clipped(
-        canvas,
-        &p.name,
-        l,
-        base - 22.0 * k,
-        W::Bold,
-        17.0 * k,
-        ui.fg(1.0),
-        max_w,
-    );
-    fonts.draw_clipped(
-        canvas,
-        &status,
-        l,
-        base,
-        W::Regular,
-        13.0 * k,
-        ui.fg(0.7),
-        max_w,
-    );
+    let tile = fonts.at(Type::TILE, k);
+    tile.draw_clipped(canvas, &p.name, l, title_y, ui.ink(Tone::FULL), max_w);
+    line.draw_clipped(canvas, &status, l, base, ui.ink(Tone::SECOND), max_w);
 }
 
 /// A device's kind as a word, where the host could tell.
@@ -701,6 +646,53 @@ mod tests {
     fn opens(fx: &Outbox, menu: bool) -> bool {
         matches!(fx.nav, Some(crate::screens::Nav::Push(ref b))
             if matches!(**b, Screen::PadMenu(_)) == menu)
+    }
+
+    /// Two pads of one model share a key, and each is a card of its own: Right reaches the
+    /// second, and OK opens the second's menu where the first has none.
+    #[test]
+    fn two_pads_of_one_key_are_two_cards() {
+        let speaker = PadInfo {
+            audio: true,
+            ..pad("DualSense", false)
+        };
+        let pads = [pad("DualSense", false), speaker];
+        assert_eq!(pads[0].key, pads[1].key);
+        let ids = [Target::Pad(0), Target::Pad(1)].map(|t| target_id(t, &pads));
+        assert_ne!(ids[0], ids[1], "two ids");
+        let mut settings = Settings {
+            pad_speaker: "pad".into(),
+            ..Settings::default()
+        };
+        let library = crate::library::LibraryShared::default();
+        let device = crate::screens::Device {
+            platform: Platform::Web,
+            ..crate::screens::Device::test()
+        };
+        let mut ctx = Ctx {
+            pads: &pads,
+            device: &device,
+            ..Ctx::test(&mut settings, &library)
+        };
+        let fonts = crate::theme::build_fonts().unwrap();
+        let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+        let rect = Rect::from_xywh(0.0, 64.0, 1280.0, 650.0);
+        let mut s = PlayersScreen::new();
+        s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, &mut ctx);
+        let mut fx = Outbox::default();
+        let first = s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
+        assert!(
+            matches!(first, Some(MenuPulse::Boundary)),
+            "the first has no menu here"
+        );
+        s.menu(MenuEvent::Move(MenuDir::Right), &mut ctx, &mut fx);
+        assert!(
+            matches!(s.focused(&ctx), Target::Pad(1)),
+            "Right reaches the second"
+        );
+        let mut fx = Outbox::default();
+        s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
+        assert!(opens(&fx, true), "its speaker's menu");
     }
 
     /// OK, or a hold, on a pad the host can test or pulse opens its menu; Right reaches the

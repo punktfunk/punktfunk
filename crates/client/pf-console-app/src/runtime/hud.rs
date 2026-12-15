@@ -4,7 +4,8 @@
 
 use std::time::{Duration, Instant};
 
-use pf_console_ui::theme::{Fonts, W};
+use pf_console_ui::theme::{Fonts, Frame, W};
+use pf_console_ui::widgets::{Look, Pill, Size};
 use punktfunk_core::hud::{self, HudLine, Role, StatsVerbosity};
 use skia_safe::{Canvas, Color4f, Paint, RRect, Rect};
 
@@ -130,37 +131,24 @@ impl StatsOverlay {
 /// How long a notice stays up: the desktop client's notice time.
 pub(super) const NOTICE_FOR: Duration = Duration::from_secs(6);
 
-/// One line on a pill, bottom centre of a `width` × `height` canvas, over the picture.
+/// Air between the notice and the canvas's foot, design units.
+const NOTICE_FOOT: f32 = 48.0;
+
+/// One line on the stream's pill, bottom centre of a `width` × `height` canvas, over the picture.
 pub(super) fn draw_notice(
     canvas: &Canvas,
+    ui: &Frame,
     fonts: &Fonts,
     text: &str,
     (width, height): (u32, u32),
     scale: f32,
 ) {
-    let size = f64::from(15.0 * scale);
-    let line_h = (size * 1.3) as f32;
-    let (pad_x, pad_y) = (16.0 * scale, 9.0 * scale);
-    let w = fonts.measure(text, W::Medium, size) + pad_x * 2.0;
-    let h = line_h + pad_y * 2.0;
+    let k = f64::from(scale);
+    let pill = Pill::new(Size::Chip, Look::Video, text);
+    let (w, h) = (pill.measure(fonts, k) as f32, pill.height(k) as f32);
     let x = (width as f32 - w) / 2.0;
-    let y = height as f32 - h - 48.0 * scale;
-    let mut paint = Paint::new(Color4f::new(0.0, 0.0, 0.0, 0.62), None);
-    paint.set_anti_alias(true);
-    canvas.draw_rrect(
-        RRect::new_rect_xy(Rect::from_xywh(x, y, w, h), h / 2.0, h / 2.0),
-        &paint,
-    );
-    let baseline = f64::from(y + pad_y + line_h * 0.8);
-    fonts.draw(
-        canvas,
-        text,
-        f64::from(x + pad_x),
-        baseline,
-        W::Medium,
-        size,
-        colour(Role::Primary),
-    );
+    let y = height as f32 - h - NOTICE_FOOT * scale;
+    pill.paint(canvas, ui, fonts, Rect::from_xywh(x, y, w, h), k);
 }
 
 fn plate(canvas: &Canvas, rect: Rect, scale: f32) {

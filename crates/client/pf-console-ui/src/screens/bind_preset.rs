@@ -10,7 +10,7 @@ use crate::model::ConsoleCmd;
 use crate::pointer::Pointer;
 use crate::screens::{Ctx, Outbox, ScreenView};
 use crate::store::PresetEntry;
-use crate::theme::{Fonts, W};
+use crate::theme::Fonts;
 use crate::widgets::{ListMsg, MenuList, RowSpec, FOOT_DETAIL_H};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 use skia_safe::{Canvas, Rect};
@@ -145,9 +145,6 @@ impl ScreenView for BindPresetScreen {
 
     fn hints(&self, _ctx: &Ctx) -> Vec<Hint> {
         let done = Hint::new(HintKey::Back, pf_l10n::common::common_done());
-        if self.presets.is_empty() {
-            return vec![done];
-        }
         let verb = if self.game.is_some() {
             pf_l10n::console::console_hint_use_for_title()
         } else {
@@ -166,20 +163,6 @@ impl ScreenView for BindPresetScreen {
         ctx: &mut Ctx,
     ) {
         let ui = ctx.ui;
-        let cx = f64::from(rect.left) + f64::from(rect.width()) / 2.0;
-        if self.presets.is_empty() {
-            fonts.centered(
-                canvas,
-                pf_l10n::console::console_preset_bind_empty(),
-                W::Regular,
-                14.0 * k,
-                ui.fg(0.55),
-                cx,
-                f64::from(rect.top) + f64::from(rect.height()) / 2.0,
-                f64::from(rect.width()) * 0.7,
-            );
-            return;
-        }
         let list_rect = Rect::from_ltrb(
             rect.left,
             rect.top,
@@ -228,15 +211,15 @@ impl ScreenView for BindPresetScreen {
             .render(canvas, ui, list_rect, &rows, fonts, k, dt, true);
     }
 
-    /// The explainer under the list, once there is a list.
+    /// The explainer under the list; with no presets, where to make one.
     fn foot(&self, _ctx: &Ctx) -> Option<std::borrow::Cow<'static, str>> {
-        if self.presets.is_empty() {
-            None
+        Some(if self.presets.is_empty() {
+            pf_l10n::console::console_preset_bind_empty().into()
         } else if self.game.is_some() {
-            Some(pf_l10n::console::console_preset_bind_game_hint().into())
+            pf_l10n::console::console_preset_bind_game_hint().into()
         } else {
-            Some(pf_l10n::client::preset_bind_host_hint().into())
-        }
+            pf_l10n::client::preset_bind_host_hint().into()
+        })
     }
 
     fn list(&self) -> Option<&MenuList> {
@@ -340,6 +323,40 @@ mod tests {
         let pulse = s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
         assert!(fx.cmds.is_empty());
         assert!(matches!(pulse, Some(MenuPulse::Boundary)));
+    }
+
+    /// With no presets the list still shows its one row, so what OK does is on screen: a host
+    /// bound to a preset that is gone shows no default there, and OK clears the binding.
+    #[test]
+    fn no_presets_still_shows_the_row_ok_acts_on() {
+        let mut settings = Settings::default();
+        let library = crate::library::LibraryShared::default();
+        let hosts = [host(Some("gone"))];
+        let mut ctx = Ctx {
+            hosts: &hosts,
+            ..Ctx::test(&mut settings, &library)
+        };
+        let mut s = BindPresetScreen::new("aa".into(), "Desk".into(), Vec::new());
+        let fonts = crate::theme::build_fonts().unwrap();
+        let mut surface = skia_safe::surfaces::raster_n32_premul((800, 600)).unwrap();
+        let rect = Rect::from_xywh(0.0, 0.0, 800.0, 600.0);
+        s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, &mut ctx);
+        assert!(s.list.row_rect(0).is_some(), "the row is drawn");
+        let verbs = s.hints(&ctx);
+        assert!(
+            verbs.iter().any(|h| h.key == HintKey::Confirm),
+            "a verb for OK"
+        );
+        let mut fx = Outbox::default();
+        s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
+        assert_eq!(
+            fx.cmds,
+            vec![ConsoleCmd::BindPreset {
+                key: "aa".into(),
+                game: None,
+                preset_id: None,
+            }]
+        );
     }
 
     /// Raised on a title: the command names the game, the checkmark comes from

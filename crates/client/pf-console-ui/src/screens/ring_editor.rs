@@ -13,15 +13,14 @@ use crate::glyphs::{Hint, HintKey};
 use crate::pointer::{Pointer, PointerKind};
 use crate::ring::{EditEvent, Ring, LABEL_H};
 use crate::screens::{Ctx, Outbox, Screen, ScreenView};
-use crate::theme::{fill, focus_halo, stroke, Fonts, Frame};
+use crate::theme::{corner, fill, focus_halo, stroke, Fonts};
+use crate::widgets::picker::{Picked, Picker};
 use crate::widgets::{ListMsg, MenuList, RowSpec, ROW_MAX_W};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
-use pf_client_core::overlay_actions::{
-    catalogue, chord_chip, CatalogueEntry, CatalogueGroup, OverlayConfig, RingPlatform, SlotId,
-};
+use pf_client_core::overlay_actions::{catalogue, chord_chip, OverlayConfig, RingPlatform, SlotId};
 use pf_client_core::ring::{RingFacts, RING_RADIUS, SLOT_DIAMETER};
 use pf_l10n::client as c;
-use skia_safe::{Canvas, Color4f, RRect, Rect};
+use skia_safe::{Canvas, RRect, Rect};
 
 /// Stage and caption in design units. Height is the in-stream ring (top slot, bottom
 /// slot, label band) plus `STAGE_PAD` above and below so nothing is clipped.
@@ -30,7 +29,8 @@ const RING_ABOVE: f64 = (RING_RADIUS + SLOT_DIAMETER / 2.0) as f64;
 const RING_BELOW: f64 = (RING_RADIUS + SLOT_DIAMETER + LABEL_H) as f64;
 const STAGE_H: f64 = STAGE_PAD + RING_ABOVE + RING_BELOW + STAGE_PAD;
 const CAPTION_H: f64 = 34.0;
-const CORNER: f64 = 22.0;
+/// The stage's outline: lighter than a card's edge, as the ring on it is the picture.
+const STAGE_EDGE: f32 = 0.14;
 /// Shortcut-row floor: below this the stage scales down rather than shrinking the list.
 const LIST_MIN: f64 = 140.0;
 /// Horizontal fit: in-stream ring width plus 24 px of pad.
@@ -44,147 +44,6 @@ pub(crate) fn ring_platform(platform: crate::platform::Platform) -> RingPlatform
 /// The ring a settings blob describes on `platform`; an empty blob is that platform's default.
 pub(crate) fn ring_config(blob: &str, platform: crate::platform::Platform) -> OverlayConfig {
     OverlayConfig::parse(blob, ring_platform(platform))
-}
-
-/// The action catalogue as a modal list over the screen: a ring slot's pick, and a
-/// shortcut's action ([`super::shortcuts`]).
-pub(crate) struct Picker {
-    list: MenuList,
-    rows: Vec<(String, RowSpec)>,
-    rect: Rect,
-}
-
-/// What a picker event came to.
-pub(crate) enum Picked {
-    Stay(Option<MenuPulse>),
-    Chose(String),
-    Closed,
-}
-
-impl Picker {
-    /// `groups` as rows, `current`'s marked and under the cursor.
-    pub(crate) fn new(groups: Vec<CatalogueGroup>, current: &str) -> Picker {
-        let mut rows: Vec<(String, RowSpec)> = Vec::new();
-        let mut cursor = 0;
-        for group in groups {
-            for (i, entry) in group.entries.into_iter().enumerate() {
-                let CatalogueEntry { id, label, note } = entry;
-                let is_current = id == current;
-                let now = pf_l10n::console::console_ring_picker_current();
-                let value = match (is_current, note.is_empty()) {
-                    (true, true) => now.to_string(),
-                    // Two messages side by side; the dot is a list separator.
-                    (true, false) => format!("{now} · {note}"),
-                    (false, _) => note,
-                };
-                let mut r = RowSpec::field(label, value, "");
-                r.adjustable = false;
-                if i == 0 {
-                    r.header = Some(group.title);
-                }
-                if is_current {
-                    cursor = rows.len();
-                }
-                rows.push((id, r));
-            }
-        }
-        let mut list = MenuList::new();
-        list.jump_to(cursor);
-        Picker {
-            list,
-            rows,
-            rect: Rect::new_empty(),
-        }
-    }
-
-    pub(crate) fn list(&self) -> &MenuList {
-        &self.list
-    }
-
-    fn chosen(&self) -> Picked {
-        match self.rows.get(self.list.cursor) {
-            Some((id, _)) => Picked::Chose(id.clone()),
-            None => Picked::Closed,
-        }
-    }
-
-    pub(crate) fn menu(&mut self, ev: MenuEvent) -> Picked {
-        if ev == MenuEvent::Back {
-            return Picked::Closed;
-        }
-        let (msg, pulse) = self.list.menu(ev, self.rows.len());
-        match msg {
-            ListMsg::Activate => self.chosen(),
-            ListMsg::Adjust(_) => Picked::Stay(Some(MenuPulse::Boundary)),
-            ListMsg::None => Picked::Stay(pulse),
-        }
-    }
-
-    /// Modal: every pointer event is the picker's. A press outside the card closes it.
-    pub(crate) fn pointer(&mut self, p: Pointer) -> Picked {
-        if p.hits(self.rect) || matches!(p.kind, PointerKind::Scroll { .. }) {
-            let (msg, _) = self.list.pointer(p, self.rows.len());
-            if msg == ListMsg::Activate {
-                return self.chosen();
-            }
-        } else if p.press() {
-            return Picked::Closed;
-        }
-        Picked::Stay(None)
-    }
-
-    pub(crate) fn hints() -> Vec<Hint> {
-        use pf_l10n::common as m;
-        vec![
-            Hint::new(HintKey::Confirm, m::common_choose()),
-            Hint::new(HintKey::Back, m::common_cancel()),
-        ]
-    }
-
-    /// The card centred in `rect`, over a scrim of the whole canvas.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn render(
-        &mut self,
-        canvas: &Canvas,
-        ui: &Frame,
-        rect: Rect,
-        fonts: &Fonts,
-        k: f64,
-        dt: f64,
-    ) {
-        let kf = k as f32;
-        // Scrim the full canvas, not `rect`: the content rect is not the screen, and
-        // the canvas is translated (insets, transitions). 2000 px overshoots any
-        // heading or inset; the hint bar draws after this and stays legible.
-        canvas.draw_rect(
-            rect.with_outset((2000.0 * kf, 2000.0 * kf)),
-            &fill(Color4f::new(0.0, 0.0, 0.0, 0.45)),
-        );
-        let w = (520.0 * kf).min(rect.width() * 0.92);
-        let h = ((self.rows.len() as f32 * 50.0 + 60.0) * kf).min(rect.height() * 0.9);
-        let card = Rect::from_xywh(rect.center_x() - w / 2.0, rect.center_y() - h / 2.0, w, h);
-        canvas.draw_rrect(
-            RRect::new_rect_xy(card, 16.0 * kf, 16.0 * kf),
-            &fill(crate::theme::SHEET_FILL),
-        );
-        canvas.draw_rrect(
-            RRect::new_rect_xy(card, 16.0 * kf, 16.0 * kf),
-            &stroke(ui.fg(0.18), kf),
-        );
-        let inner = Rect::from_ltrb(
-            card.left + 8.0 * kf,
-            card.top + 12.0 * kf,
-            card.right - 8.0 * kf,
-            card.bottom - 12.0 * kf,
-        );
-        let specs: Vec<RowSpec> = self.rows.iter().map(|(_, r)| r.clone()).collect();
-        canvas.save();
-        canvas.clip_rect(inner, None, None);
-        self.list
-            .render(canvas, ui, inner, &specs, fonts, k, dt, true);
-        canvas.restore();
-        self.rect = card;
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -588,12 +447,13 @@ impl ScreenView for RingEditorScreen {
             (STAGE_H * k) as f32 * fit,
         );
         self.stage = stage;
-        let rr = RRect::new_rect_xy(stage, CORNER as f32 * kf, CORNER as f32 * kf);
+        let r = corner::CARD as f32;
+        let rr = RRect::new_rect_xy(stage, r * kf, r * kf);
         canvas.draw_rrect(rr, &fill(ui.card_face(0.20)));
-        canvas.draw_rrect(rr, &stroke(ui.fg(0.14), kf));
+        canvas.draw_rrect(rr, &stroke(ui.fg(STAGE_EDGE), kf));
         if self.focus == Focus::Ring && self.picker.is_none() {
             // Corner in design units: `focus_halo` scales it. A pre-scaled corner double-scales.
-            focus_halo(canvas, ui, stage, CORNER as f32, kf, 1.0);
+            focus_halo(canvas, ui, stage, r, kf, 1.0);
         }
 
         self.ring.recentre(
@@ -675,11 +535,11 @@ mod tests {
         };
         s.open_picker(0);
         let (_, p) = s.picker.as_ref().expect("the picker");
-        let (id, row) = &p.rows[p.list.cursor];
+        let (id, row) = &p.rows()[p.list().cursor];
         assert_eq!(id, "stats");
         assert_eq!(row.value.as_deref(), Some("Current"));
-        assert_eq!(p.rows.last().map(|(id, _)| id.as_str()), Some(""));
-        assert_eq!(p.rows[0].1.header, Some("Stream"));
+        assert_eq!(p.rows().last().map(|(id, _)| id.as_str()), Some(""));
+        assert_eq!(p.rows()[0].1.header, Some("Stream"));
         let mut cfg = s.cfg.clone();
         cfg.ring[0] = None;
         assert_eq!(cfg.ring[0], None, "the empty entry's id is the empty slot");

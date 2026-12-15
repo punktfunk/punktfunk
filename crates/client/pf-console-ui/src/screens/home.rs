@@ -26,32 +26,49 @@ use crate::screens::card_menu::{Action, CardMenu};
 use crate::screens::library::LibraryScreen;
 use crate::screens::profiles::ProfilesScreen;
 use crate::screens::{ConnectIntent, Ctx, Outbox, Screen, ScreenView};
-use crate::theme::{fill, stroke, Fonts, Frame, PanelStroke, W};
-use crate::widgets::{button, button_w, BUTTON_H};
+use crate::theme::{
+    card, corner, fill, space, stroke, CardState, Fonts, Frame, PanelStroke, Tone, Type, ACCENT,
+    HALF_CAP, W,
+};
+use crate::widgets::avatar::{draw_badge, draw_pick, BADGE, BADGE_CORNER};
+use crate::widgets::heading::{self, Kind};
+use crate::widgets::{Look, Pill, Size};
 use pf_client_core::host_status::{Status, Tile};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use skia_safe::{Canvas, Color4f, PathBuilder, RRect, Rect};
 
 const TILE_W: f64 = 340.0;
-const TILE_H: f64 = 92.0;
-const TILE_GAP: f64 = 24.0;
-/// The square badge at a card's start, and its corners.
-const BADGE: f64 = 52.0;
-const BADGE_CORNER: f64 = 14.0;
 /// A card's inset round its badge, the same on the badge's three free sides.
-const PAD: f64 = (TILE_H - BADGE) / 2.0;
-/// The card's corners: the badge's plus the padding between them, so the curves run parallel.
-const TILE_CORNER: f64 = BADGE_CORNER + PAD;
-/// The name and the line under it: sizes, and baselines from the card's centre. Both stand
-/// inside the badge's height, so a taller text block never pushes the badge off its inset.
-const NAME_SIZE: f64 = 21.0;
-const LINE_SIZE: f64 = 14.0;
+const PAD: f64 = space::CARD_INSET;
+/// A card is its badge and the inset above and below it.
+const TILE_H: f64 = BADGE + 2.0 * PAD;
+/// The card's corners: the badge's nested at the inset, so the curves run parallel.
+const TILE_CORNER: f64 = corner::nest(corner::BLOCK, PAD);
+/// The name and the line under it, baselines from the card's centre. Both stand inside the
+/// badge's height, so a taller text block never pushes the badge off its inset.
+const NAME: Type = Type::NAME;
+const LINE: Type = Type::STRONG;
 const NAME_BASE: f64 = -3.0;
 const LINE_BASE: f64 = 20.0;
-/// The preset chip at the end of a card's line: text size, height, and the room the
-/// sentence before it always keeps.
-const CHIP_SIZE: f64 = 12.0;
+/// The preset chip at the end of a card's line: its name, Bold on a pinned card, and its
+/// height. A badge pill is 19 high with 11 SemiBold; the chip keeps its own numbers.
+const CHIP_TEXT: Type = Type {
+    size: 12.0,
+    weight: W::SemiBold,
+};
+const CHIP_PINNED: Type = Type {
+    weight: W::Bold,
+    ..CHIP_TEXT
+};
 const CHIP_H: f64 = 20.0;
+/// The chip's air, its dot as a share of its text, and the gap after the dot.
+const CHIP_AIR: f64 = 7.0;
+const CHIP_DOT: f64 = 0.55;
+const CHIP_DOT_GAP: f64 = 5.0;
+/// How much of the preset's colour washes under the chip, on a pinned card and on a binding.
+const CHIP_WASH_PINNED: f32 = 0.24;
+const CHIP_WASH: f32 = 0.12;
+/// The room the sentence before the chip always keeps.
 const SENTENCE_MIN: f64 = 48.0;
 /// The default host's star after its name.
 const STAR: f64 = 16.0;
@@ -59,15 +76,16 @@ const STAR: f64 = 16.0;
 const FOCUS_LIFT: f64 = 0.04;
 /// Air above the row: the plate's outset and a breath.
 const ROW_AIR: f64 = 16.0;
-/// The air above the verbs, and the gap between two.
+/// The air above the verbs.
 const VERB_AIR: f64 = 16.0;
-const VERB_GAP: f64 = 12.0;
 /// Air between the verbs and the games: a section break, wider than the air in the row.
-const GAMES_AIR: f64 = 24.0;
+const GAMES_AIR: f64 = space::CARD_GAP;
 
 /// Air over the row for a group's caption, when the hosts are grouped.
 const GROUP_AIR: f64 = 24.0;
-const GROUP_CAPTION: f64 = 12.0;
+/// A trailing action's badge: the strength of its face and of its outline.
+const ACTION_FACE: f32 = 0.14;
+const ACTION_EDGE: f32 = 0.35;
 
 // The device's host order, shared with the desktop shell through one settings file.
 pub(crate) use pf_client_core::host_order::arrange;
@@ -783,7 +801,7 @@ impl ScreenView for HomeScreen {
         let margin = ui.edge(k);
         let tile_w = (TILE_W * k).min((w - 2.0 * margin) * 0.8);
         let tile_h = TILE_H * k;
-        let pitch = tile_w + TILE_GAP * k;
+        let pitch = tile_w + space::CARD_GAP * k;
         let len = Self::len(ctx.hosts);
         let slot = self.slot(ctx.hosts);
         let verbs = verbs(&slot, ctx);
@@ -791,13 +809,17 @@ impl ScreenView for HomeScreen {
             self.verb = None;
         }
 
-        // With focus in the games, the row and its verbs slide up out of their way.
+        // With focus in the games, the row, its captions and its verbs slide up out of their
+        // way. The games stand under all three.
+        let grouping = grouping(ctx.settings);
+        let captions = grouping != "none";
+        let row_air = (ROW_AIR + if captions { GROUP_AIR } else { 0.0 }) * k;
         let verbs_h = if verbs.is_empty() {
             0.0
         } else {
-            (VERB_AIR + BUTTON_H) * k
+            (VERB_AIR + Size::Control.h()) * k
         };
-        let block = ROW_AIR * k + tile_h + verbs_h;
+        let block = row_air + tile_h + verbs_h;
         let page_to = if self.below { block } else { 0.0 };
         if ui.reduce_motion {
             self.page = Spring::rest(page_to);
@@ -807,9 +829,14 @@ impl ScreenView for HomeScreen {
             self.page.settle(page_to, 0.25, 4.0);
         }
         let top = f64::from(rect.top) - self.page.pos;
-        let grouping = grouping(ctx.settings);
-        let captions = grouping != "none";
-        let row_y = top + (ROW_AIR + if captions { GROUP_AIR } else { 0.0 }) * k;
+        // The verbs' words, and their ink, which fades as they slide up.
+        let labels: Vec<String> = match &slot {
+            Slot::Host(h) => verbs.iter().map(|v| v.label(h)).collect(),
+            _ => Vec::new(),
+        };
+        let fade = (1.0 - self.page.pos / block.max(1.0)).clamp(0.0, 1.0) as f32;
+        let leaving = ui.dim(fade);
+        let row_y = top + row_air;
 
         // The focused card rests on the margin until the row's end reaches the screen's.
         let span = (len as f64 - 1.0) * pitch + tile_w;
@@ -824,6 +851,8 @@ impl ScreenView for HomeScreen {
         let slack = 2.0 * pitch;
         let offset = (slack + s * pitch - bump) as f32;
         let strip = Id::new("hosts", 0);
+        // The verbs' follow glides; the row's offset then overrides whatever the tick moved.
+        self.tree.tick(dt as f32);
         self.tree.set_offset(strip, offset);
         let content_w = 2.0 * slack + 3.0 * w + len.saturating_sub(1) as f64 * pitch;
         let viewport = Rect::from_xywh(-w as f32, 0.0, 3.0 * w as f32, rect.height());
@@ -869,7 +898,7 @@ impl ScreenView for HomeScreen {
                     k,
                     starred: matches!(slot, Slot::Host(h) if is_default(h, default)),
                 };
-                // The first card of each band carries its name above it.
+                // The first card of each band carries its name above it, fading in with it.
                 let caption = match (&slot, i.checked_sub(1).map(|j| slot_at(j, ctx.hosts))) {
                     (Slot::Host(h), prev) if captions => {
                         let here = group_of(h, grouping);
@@ -884,8 +913,8 @@ impl ScreenView for HomeScreen {
                 El::paint(move |canvas, _| {
                     if let Some(text) = &caption {
                         let (x, y) = (f64::from(tile.left), f64::from(tile.top) - 10.0 * k);
-                        let size = GROUP_CAPTION * k;
-                        fonts.draw(canvas, text, x, y, W::SemiBold, size, ui.fg(0.55));
+                        let ui = &ui.dim(look.fade as f32);
+                        heading::draw(canvas, ui, fonts, Kind::Group, None, text, x, y, k);
                     }
                     look.paint(canvas, ui, fonts, &slot)
                 })
@@ -897,51 +926,35 @@ impl ScreenView for HomeScreen {
             );
         }
 
-        // The verbs sit under the focused card and follow it along the row. A scroll with
-        // no travel clips them at the band as they slide up.
-        let fade = (1.0 - self.page.pos / block.max(1.0)).clamp(0.0, 1.0) as f32;
-        let mut vx = x_of(f64::from(self.cursor));
-        let vy = row_y + tile_h + VERB_AIR * k;
+        // The verbs sit under the focused card and follow it along the row: a row of pills
+        // in a sideways scroll, which clips them at the band as they slide up.
+        let (vx, vy) = (x_of(f64::from(self.cursor)), row_y + tile_h + VERB_AIR * k);
         // The clip reaches left past the margin for the plate's outset.
         let air = (32.0 * k) as f32;
-        let mut under = El::scroll(Id::new("verbs", 0), Axis::Vertical)
+        let corner = (Size::Control.h() * k / 2.0) as f32;
+        let pills = labels.iter().enumerate().map(|(i, label)| {
+            let pill = Pill::new(Size::Control, Look::Quiet, label);
+            pill.el(&leaving, fonts, k).id(verb_id(i)).focusable(corner)
+        });
+        let (pad_left, pad_top) = (
+            (vx - f64::from(rect.left)) as f32 + air,
+            vy - f64::from(rect.top),
+        );
+        let verbs_row = Id::new("verbs", 0);
+        let under = El::scroll(verbs_row, Axis::Horizontal)
             .group(Group::Row)
+            .gap((space::CONTROL_GAP * k) as f32)
+            .style(|s| {
+                s.padding.left = taffy::LengthPercentage::length(pad_left);
+                s.padding.top = taffy::LengthPercentage::length(pad_top as f32);
+            })
+            .children(pills)
             .place(Rect::from_xywh(
                 -air,
                 0.0,
                 rect.width() + air,
                 rect.height(),
             ));
-        let labels: Vec<String> = match &slot {
-            Slot::Host(h) => verbs.iter().map(|v| v.label(h)).collect(),
-            _ => Vec::new(),
-        };
-        for (i, label) in labels.into_iter().enumerate() {
-            let bw = button_w(fonts, &label, k);
-            let r = Rect::from_xywh(
-                (vx - f64::from(rect.left)) as f32 + air,
-                (vy - f64::from(rect.top)) as f32,
-                bw as f32,
-                (BUTTON_H * k) as f32,
-            );
-            under = under.child(
-                El::paint(move |canvas, r| {
-                    // A layer only mid-scroll: each is a framebuffer round trip on a tiled GPU.
-                    let layered = fade < 0.999;
-                    if layered {
-                        crate::theme::save_layer_alpha(canvas, r.with_outset((8.0, 8.0)), fade);
-                    }
-                    button(canvas, ui, fonts, &label, r, k);
-                    if layered {
-                        canvas.restore();
-                    }
-                })
-                .id(verb_id(i))
-                .focusable((BUTTON_H * k / 2.0) as f32)
-                .place(r),
-            );
-            vx += bw + VERB_GAP * k;
-        }
         let root = El::column().child(row.place(viewport)).child(under);
         let frame = self.tree.layout(root, rect);
         let focused = match self.verb {
@@ -950,6 +963,16 @@ impl ScreenView for HomeScreen {
             None => (self.keys.get(self.cursor.max(0) as usize)).map(|k| Self::tile_id(k)),
         };
         self.tree.set_focus(focused);
+        // A focused verb brings the row along until it stands in the window; with focus off
+        // the verbs, the row goes back to its start.
+        match self.verb.filter(|_| !self.below) {
+            Some(i) => {
+                let snap = ui.reduce_motion;
+                self.tree
+                    .centre_sideways(&frame, verbs_row, verb_id(i), snap);
+            }
+            None => self.tree.follow(verbs_row, 0.0, ui.reduce_motion),
+        }
         // The plate is the focus mark: it lifts the card, so the card draws no halo.
         self.tree.paint_focus(canvas, ui, frame, k as f32, dt);
 
@@ -972,15 +995,14 @@ impl ScreenView for HomeScreen {
             } else {
                 no_games(&slot)
             };
+            // The line stands on the margin at the games' top, not centred as a notice.
             if let Some(line) = line {
-                fonts.draw_clipped(
+                fonts.at(Type::VALUE, k).draw_clipped(
                     canvas,
                     &line,
                     f64::from(rect.left) + margin,
                     games_top + 30.0 * k,
-                    W::Medium,
-                    15.0 * k,
-                    ui.fg(0.62),
+                    ui.ink(Tone::SECOND),
                     w - 2.0 * margin,
                 );
             }
@@ -1039,7 +1061,8 @@ impl TileLook {
 
 /// A card: the badge in its state ([`Status::tile`]) with the remembered profile's face on
 /// its corner, then the name, the default host's star after it, over one line
-/// ([`draw_line`]). A host that doesn't answer steps back: its name takes the quieter ink.
+/// ([`draw_line`]). A found host's card is offered. A host that doesn't answer steps back:
+/// its name takes the second rank, and the card keeps the rest of its ink.
 #[allow(clippy::too_many_arguments)]
 fn draw_host_tile(
     canvas: &Canvas,
@@ -1050,12 +1073,12 @@ fn draw_host_tile(
     rect: Rect,
     k: f64,
 ) {
-    let stroke = if h.saved {
-        PanelStroke::Plain(0.08)
-    } else {
-        PanelStroke::EdgeDashed
+    let state = match h.saved {
+        true => CardState::Live,
+        false => CardState::Offered,
     };
-    crate::theme::panel(canvas, ui, rect, TILE_CORNER as f32, None, stroke, k as f32);
+    let edge = PanelStroke::QUIET;
+    let ui = &card(canvas, ui, rect, TILE_CORNER as f32, edge, state, k as f32);
     let status = host_status(h);
     let tile = tile_of(h, &status);
     let cy = f64::from(rect.center_y());
@@ -1070,23 +1093,24 @@ fn draw_host_tile(
         let (r, at) = (side * 0.19, side * 0.13);
         let (fx, fy) = ((l + side - at) as f32, (top + at) as f32);
         canvas.draw_circle((fx, fy), (r + 2.0 * k) as f32, &fill(ui.on_accent()));
-        super::profiles::draw_pick(canvas, ui, fonts, Some(pick), fx, fy, r);
+        draw_pick(canvas, ui, fonts, Some(pick), fx, fy, r);
     }
     let tx = l + side + 16.0 * k;
     let w = f64::from(rect.right) - PAD * k - tx;
     let ink = match tile {
-        Tile::Asleep => ui.fg(0.6),
-        Tile::Lit | Tile::Outline => ui.fg(1.0),
+        Tile::Asleep => ui.ink(Tone::SECOND),
+        Tile::Lit | Tile::Outline => ui.ink(Tone::FULL),
     };
-    let (size, base) = (NAME_SIZE * k, cy + NAME_BASE * k);
+    let (name, base) = (fonts.at(NAME, k), cy + NAME_BASE * k);
     let star = if starred { (STAR + 6.0) * k } else { 0.0 };
-    fonts.draw_clipped(canvas, &h.name, tx, base, W::Bold, size, ink, w - star);
+    name.draw_clipped(canvas, &h.name, tx, base, ink, w - star);
     if starred {
-        let end = f64::from(fonts.measure(&h.name, W::Bold, size)).min(w - star);
+        let end = f64::from(name.measure(&h.name)).min(w - star);
         let sx = tx + end + star - STAR * k / 2.0;
         let mark = crate::icons::Icon(pf_client_core::lucide::STAR);
-        let (sx, sy, box_px) = (sx as f32, (base - size * 0.36) as f32, (STAR * k) as f32);
-        crate::icons::draw_icon(canvas, mark, sx, sy, box_px, k as f32, ui.accent(1.0));
+        let sy = base - name.size() * HALF_CAP;
+        let (sx, sy, box_px) = (sx as f32, sy as f32, (STAR * k) as f32);
+        crate::icons::draw_icon(canvas, mark, sx, sy, box_px, k as f32, ui.accent(ACCENT));
     }
     draw_line(canvas, ui, fonts, h, &status, tx, cy + LINE_BASE * k, w, k);
 }
@@ -1115,19 +1139,10 @@ fn draw_line(
         let most = end - from - SENTENCE_MIN * k;
         end -= draw_chip(canvas, ui, fonts, p, prominent, (end, base), most, k) + 8.0 * k;
     }
-    let (line, ink) = status(ui, h, s);
-    if end - from >= LINE_SIZE * k {
-        let size = LINE_SIZE * k;
-        fonts.draw_clipped(
-            canvas,
-            &line,
-            from,
-            base,
-            W::SemiBold,
-            size,
-            ink,
-            end - from,
-        );
+    let (words, ink) = status(ui, h, s);
+    let line = fonts.at(LINE, k);
+    if end - from >= line.size() {
+        line.draw_clipped(canvas, &words, from, base, ink, end - from);
     }
 }
 
@@ -1148,16 +1163,18 @@ fn draw_chip(
     // A malformed accent falls back to the card's ink.
     let tint = (p.accent.as_deref())
         .and_then(crate::theme::hex_rgb)
-        .unwrap_or_else(|| ui.fg(0.85));
-    let weight = if prominent { W::Bold } else { W::SemiBold };
-    let size = CHIP_SIZE * k;
-    let (pad, dot) = (7.0 * k, size * 0.55);
-    let lead = pad + dot + 5.0 * k;
-    let tw = f64::from(fonts.measure(&p.name, weight, size)).min(most - lead - pad);
+        .unwrap_or_else(|| ui.ink(Tone::TEXT));
+    let (text, wash) = match prominent {
+        true => (fonts.at(CHIP_PINNED, k), CHIP_WASH_PINNED),
+        false => (fonts.at(CHIP_TEXT, k), CHIP_WASH),
+    };
+    let (pad, dot) = (CHIP_AIR * k, text.size() * CHIP_DOT);
+    let lead = pad + dot + CHIP_DOT_GAP * k;
+    let tw = f64::from(text.measure(&p.name)).min(most - lead - pad);
     let cw = lead + tw.max(0.0) + pad;
-    let (h, cy, left) = (CHIP_H * k, base - LINE_SIZE * k * 0.36, right - cw);
+    let (h, cy, left) = (CHIP_H * k, base - LINE.size * k * HALF_CAP, right - cw);
     let r = Rect::from_xywh(left as f32, (cy - h / 2.0) as f32, cw as f32, h as f32);
-    let wash = Color4f::new(tint.r, tint.g, tint.b, if prominent { 0.24 } else { 0.12 });
+    let wash = Color4f { a: wash, ..tint };
     canvas.draw_rrect(
         RRect::new_rect_xy(r, r.height() / 2.0, r.height() / 2.0),
         &fill(wash),
@@ -1165,8 +1182,8 @@ fn draw_chip(
     let at = ((left + pad + dot / 2.0) as f32, cy as f32);
     canvas.draw_circle(at, (dot / 2.0) as f32, &fill(tint));
     if tw > 0.0 {
-        let tb = cy + size * 0.36;
-        fonts.draw_clipped(canvas, &p.name, left + lead, tb, weight, size, tint, tw);
+        let tb = cy + text.size() * HALF_CAP;
+        text.draw_clipped(canvas, &p.name, left + lead, tb, tint, tw);
     }
     cw
 }
@@ -1234,7 +1251,7 @@ fn no_games(slot: &Slot<'_>) -> Option<String> {
 /// nothing. A found card's: its address, after "Pairing required" while OK pairs first.
 /// Green is for a game up and nothing else.
 fn status(ui: &Frame, h: &HostRow, s: &Status) -> (String, Color4f) {
-    let quiet = ui.fg(0.7);
+    let quiet = ui.ink(Tone::SECOND);
     if !h.saved {
         let line = match h.paired {
             true => format!("{}:{}", h.addr, h.port),
@@ -1282,7 +1299,7 @@ fn action_text(kind: ActionTile) -> (&'static str, &'static str) {
     }
 }
 
-/// A trailing action in a host card's shape: a dashed card, a quiet badge with its mark,
+/// A trailing action in a host card's shape: an offered card, a quiet badge with its mark,
 /// and its title over the line that says what it does.
 fn draw_action_tile(
     canvas: &Canvas,
@@ -1292,13 +1309,14 @@ fn draw_action_tile(
     k: f64,
     kind: ActionTile,
 ) {
-    crate::theme::panel(
+    let (edge, offered) = (PanelStroke::QUIET, CardState::Offered);
+    let ui = &card(
         canvas,
         ui,
         rect,
         TILE_CORNER as f32,
-        None,
-        PanelStroke::EdgeDashed,
+        edge,
+        offered,
         k as f32,
     );
     let pad = PAD * k;
@@ -1308,10 +1326,10 @@ fn draw_action_tile(
     let badge = Rect::from_xywh(l as f32, (cy - side / 2.0) as f32, side as f32, side as f32);
     let corner = (BADGE_CORNER * k) as f32;
     let rr = RRect::new_rect_xy(badge, corner, corner);
-    canvas.draw_rrect(rr, &fill(ui.fg(0.14)));
-    canvas.draw_rrect(rr, &stroke(ui.fg(0.35), k.max(1.0) as f32));
+    canvas.draw_rrect(rr, &fill(ui.fg(ACTION_FACE)));
+    canvas.draw_rrect(rr, &stroke(ui.fg(ACTION_EDGE), k.max(1.0) as f32));
     let (bcx, bcy) = (l + side / 2.0, cy);
-    let ink = ui.fg(0.9);
+    let ink = ui.ink(Tone::TEXT);
     let mut p = stroke(ink, (3.0 * k) as f32);
     p.set_stroke_cap(skia_safe::PaintCap::Round);
     let r = 9.0 * k;
@@ -1357,84 +1375,19 @@ fn draw_action_tile(
     let tx = l + side + 16.0 * k;
     let max_w = f64::from(rect.right) - pad - tx;
     let (name, line) = (cy + NAME_BASE * k, cy + LINE_BASE * k);
-    let ink = ui.fg(1.0);
-    fonts.draw_clipped(canvas, title, tx, name, W::Bold, NAME_SIZE * k, ink, max_w);
-    let ink = ui.fg(0.6);
-    fonts.draw_clipped(
-        canvas,
-        sub,
-        tx,
-        line,
-        W::SemiBold,
-        LINE_SIZE * k,
-        ink,
-        max_w,
-    );
+    let ink = ui.ink(Tone::FULL);
+    fonts
+        .at(NAME, k)
+        .draw_clipped(canvas, title, tx, name, ink, max_w);
+    let ink = ui.ink(Tone::SECOND);
+    fonts
+        .at(LINE, k)
+        .draw_clipped(canvas, sub, tx, line, ink, max_w);
 }
 
-/// The host's badge with its OS mark, else its initial, in `tile`'s state: lit is the accent
-/// with the mark in on-accent ink, asleep a grey face with the mark in quieter ink, outline
-/// an accent line round an accent wash. Decorative: the name beside it states the host.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn draw_badge(
-    canvas: &Canvas,
-    ui: &Frame,
-    fonts: &Fonts,
-    name: &str,
-    os: &str,
-    tile: Tile,
-    x: f64,
-    y: f64,
-    k: f64,
-) {
-    let side = BADGE * k;
-    let badge = Rect::from_xywh(x as f32, y as f32, side as f32, side as f32);
-    let corner = (BADGE_CORNER * k) as f32;
-    let rr = RRect::new_rect_xy(badge, corner, corner);
-    let (face, ink) = match tile {
-        Tile::Lit => (ui.accent(1.0), ui.on_accent()),
-        Tile::Asleep => (ui.fg(0.14), ui.fg(0.6)),
-        Tile::Outline => (ui.accent(0.14), ui.accent(1.0)),
-    };
-    canvas.draw_rrect(rr, &fill(face));
-    if tile == Tile::Outline {
-        canvas.draw_rrect(rr, &stroke(ui.accent(0.45), k.max(1.0) as f32));
-    }
-    // ~54% of the badge so the mark sits on it, not cropped to it. `os_mark`
-    // letterboxes a non-square master.
-    let mark = 28.0 * k;
-    let (cx, cy) = (x + side / 2.0, y + side / 2.0);
-    let inner = Rect::from_xywh(
-        (cx - mark / 2.0) as f32,
-        (cy - mark / 2.0) as f32,
-        mark as f32,
-        mark as f32,
-    );
-    if let Some(path) = crate::os_marks::os_mark(os, inner) {
-        canvas.draw_path(&path, &fill(ink));
-        return;
-    }
-    let letter: String = name
-        .trim()
-        .chars()
-        .next()
-        .map(|c| c.to_uppercase().collect())
-        .unwrap_or_else(|| "•".to_string());
-    let size = 25.0 * k;
-    let tw = fonts.measure(&letter, W::Bold, size) as f64;
-    fonts.draw(
-        canvas,
-        &letter,
-        cx - tw / 2.0,
-        cy + size * 0.36,
-        W::Bold,
-        size,
-        ink,
-    );
-}
-
+/// A lock at the third rank, its top-left at `x, y`.
 fn draw_lock(canvas: &Canvas, ui: &Frame, x: f64, y: f64, k: f64) {
-    let ink = ui.fg(0.5);
+    let ink = ui.ink(Tone::THIRD);
     let body_w = 11.0 * k;
     let body_h = 8.0 * k;
     let body_top = y + 5.0 * k;
@@ -1630,16 +1583,21 @@ mod tests {
     #[test]
     fn a_card_keeps_its_text_inside_the_badge() {
         assert_eq!(2.0 * PAD + BADGE, TILE_H);
-        assert_eq!(TILE_CORNER, BADGE_CORNER + PAD);
+        assert_eq!(
+            TILE_CORNER,
+            BADGE_CORNER + PAD,
+            "the badge's corner is the block's"
+        );
+        assert_eq!(TILE_CORNER, 34.0);
         let fonts = crate::theme::build_fonts().unwrap();
-        let span = |w: W, size: f64, base: f64| {
-            let (_, m) = fonts.font(w, size).metrics();
+        let span = |t: Type, base: f64| {
+            let (_, m) = fonts.font(t.weight, t.size).metrics();
             (base + f64::from(m.ascent), base + f64::from(m.descent))
         };
         let half = BADGE / 2.0;
-        let name = span(W::Bold, NAME_SIZE, NAME_BASE);
-        let words = span(W::SemiBold, LINE_SIZE, LINE_BASE);
-        let chip_mid = LINE_BASE - LINE_SIZE * 0.36;
+        let name = span(NAME, NAME_BASE);
+        let words = span(LINE, LINE_BASE);
+        let chip_mid = LINE_BASE - LINE.size * HALF_CAP;
         let chip = (chip_mid - CHIP_H / 2.0, chip_mid + CHIP_H / 2.0);
         assert!(name.0 >= -half, "the name stands in the badge: {name:?}");
         assert!(
@@ -2059,6 +2017,90 @@ mod tests {
         assert!(
             landed,
             "the plate lands and its sweep ends within two seconds"
+        );
+    }
+
+    /// Settings that group the hosts by status, and a ui whose focus plate does not draw.
+    fn grouped() -> (pf_client_core::trust::Settings, &'static Frame) {
+        let mut settings = ctx_settings();
+        settings
+            .extra
+            .insert(HOST_GROUPING_KEY.into(), "status".into());
+        let ui: &'static Frame = Box::leak(Box::default());
+        ui.el.set_dormant(true);
+        (settings, ui)
+    }
+
+    /// With the hosts grouped, the caption's room over the row moves the games down too: they
+    /// keep their air under the verbs.
+    #[test]
+    fn grouped_hosts_keep_the_air_over_the_games() {
+        let desk = host("desk", true, true, false);
+        let hosts = [desk.clone()];
+        let (mut settings, ui) = grouped();
+        let library = crate::library::LibraryShared::default();
+        let mut ctx = Ctx {
+            hosts: &hosts,
+            ui,
+            ..Ctx::test(&mut settings, &library)
+        };
+        let fonts = crate::theme::build_fonts().unwrap();
+        let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+        let rect = Rect::from_xywh(0.0, 64.0, 1280.0, 650.0);
+        let mut s = HomeScreen::new();
+        s.set_shelf(LibraryScreen::embedded(&desk));
+        for _ in 0..3 {
+            ctx.t += 1.0 / 60.0;
+            s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, &mut ctx);
+        }
+        let verb = s.tree.rect(verb_id(0)).expect("the first verb");
+        let air = s.shelf_rect.top - verb.bottom;
+        assert!(
+            (air - GAMES_AIR as f32).abs() < 0.01,
+            "{air} over the games"
+        );
+    }
+
+    /// A group's caption arrives with its card: on the entrance's first frame neither shows,
+    /// and once the card has landed the caption stands over it.
+    #[test]
+    fn a_group_caption_fades_in_with_its_card() {
+        let hosts = [host("desk", true, true, false)];
+        let (mut settings, ui) = grouped();
+        let library = crate::library::LibraryShared::default();
+        let mut ctx = Ctx {
+            hosts: &hosts,
+            ui,
+            ..Ctx::test(&mut settings, &library)
+        };
+        let fonts = crate::theme::build_fonts().unwrap();
+        let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+        let rect = Rect::from_xywh(0.0, 64.0, 1280.0, 650.0);
+        let mut s = HomeScreen::new();
+        // Lit pixels between the screen's top and the card's: the caption alone stands there.
+        let mut caption = |s: &mut HomeScreen, ctx: &mut Ctx| {
+            surface.canvas().clear(skia_safe::Color::BLACK);
+            s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, ctx);
+            let card = s.tree.rect(HomeScreen::tile_id("desk")).unwrap();
+            let px = surface.peek_pixels().unwrap();
+            let (top, bottom) = (rect.top as i32, card.top as i32 - 2);
+            (top..bottom)
+                .flat_map(|y| (0..1280).map(move |x| (x, y)))
+                .filter(|&p| px.get_color(p).r() > 40)
+                .count()
+        };
+        assert_eq!(
+            caption(&mut s, &mut ctx),
+            0,
+            "the caption came before its card"
+        );
+        for _ in 0..60 {
+            ctx.t += 1.0 / 60.0;
+            caption(&mut s, &mut ctx);
+        }
+        assert!(
+            caption(&mut s, &mut ctx) > 0,
+            "the caption stands over its card"
         );
     }
 

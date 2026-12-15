@@ -10,11 +10,15 @@
 //! host actions via [`Ring::take_cmds`].
 
 use crate::anim::{approach, springs, Spring};
+use crate::glyphs::keycap_text;
 use crate::input::Key;
 use crate::model::ConsoleCmd;
 use crate::pointer::{Pointer, PointerKind};
-use crate::theme::{fill, glow_ring, rim_light, ring_scrim, soft_shadow, stroke, Fonts, W};
-use crate::widgets::{ListMsg, MenuList, RowSpec};
+use crate::theme::{
+    fade, fill, glow_ring, rim_light, ring_scrim, soft_shadow, space, stroke, Fonts, W,
+};
+use crate::widgets::sheet::{self, Sheet};
+use crate::widgets::{ListMsg, Look, MenuList, Pill, RowSpec, Size, ROW_H};
 use pf_client_core::host_actions::ActionInfo;
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use pf_client_core::overlay_actions::{
@@ -25,7 +29,7 @@ use pf_l10n::client as c;
 use pf_l10n::console as con;
 use punktfunk_core::config::GamepadPref;
 use punktfunk_core::input::PadMouseMode;
-use skia_safe::{Canvas, Color4f, Point, RRect, Rect};
+use skia_safe::{Canvas, Color4f, Point, Rect};
 use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
@@ -33,11 +37,17 @@ use std::time::{Duration, Instant};
 /// Design units at 100 %; `FrameCtx::scale` multiplies every metric.
 const RADIUS: f32 = pf_client_core::ring::RING_RADIUS;
 const SLOT_D: f32 = pf_client_core::ring::SLOT_DIAMETER;
-/// 13 pt text inside an 8 pt pill. The editor sizes its stage by this so the label is not clipped.
-pub(crate) const LABEL_H: f32 = 13.0 + 2.0 * 8.0;
+/// The label's height: the stream's pill, a line of 14 at 1.3 em in 8 of air. The editor sizes
+/// its stage by this so the label is not clipped.
+pub(crate) const LABEL_H: f32 = 14.0 * 1.3 + 2.0 * 8.0;
 const CENTRE_D: f32 = pf_client_core::ring::CENTRE_DIAMETER;
 const IDLE_CLOSE: Duration = Duration::from_secs(8);
 const HINT_LIFE: Duration = Duration::from_secs(2);
+/// Air between the ring, or its label, and the window's edge, design units. The editor's
+/// stage keeps as much round the ring.
+const RING_AIR: f32 = 16.0;
+/// The sheet's width, design units.
+const SHEET_W: f64 = 520.0;
 /// Slot k lags the previous one by this fraction of the twist so the ring unwinds visibly.
 const SLOT_LAG: f32 = 0.06;
 const RES_PRESETS: [(&str, u32, u32); 3] = [
@@ -1188,7 +1198,7 @@ impl Ring {
         let reduce = ui.reduce_motion;
         self.reduced = reduce;
         if self.closing {
-            self.shown = approach(f64::from(self.shown), 0.0, dt, 0.045) as f32;
+            self.shown = approach(f64::from(self.shown), 0.0, dt, fade::STATE) as f32;
             self.spring = Spring::rest(f64::from(self.shown));
             if self.shown < 0.02 {
                 self.shown = 0.0;
@@ -1215,7 +1225,7 @@ impl Ring {
             self.hot[k] = if reduce {
                 target
             } else {
-                approach(f64::from(self.hot[k]), f64::from(target), dt, 0.07) as f32
+                approach(f64::from(self.hot[k]), f64::from(target), dt, fade::STATE) as f32
             };
             if (self.hot[k] - target).abs() < 0.001 {
                 self.hot[k] = target;
@@ -1226,7 +1236,7 @@ impl Ring {
         } else if reduce {
             1.0
         } else {
-            let r = approach(self.sheet_rise, 1.0, dt, 0.09);
+            let r = approach(self.sheet_rise, 1.0, dt, fade::APPEAR);
             if r > 0.995 {
                 1.0
             } else {
@@ -1238,7 +1248,10 @@ impl Ring {
         let vis = shown.min(1.0);
         let radius = RADIUS * scale;
         let slot_d = SLOT_D * scale;
-        let margin = radius + slot_d / 2.0 + 16.0 * scale;
+        let air = RING_AIR * scale;
+        let margin = radius + slot_d / 2.0 + air;
+        // The label hangs under the bottom slot, so the foot keeps room for it too.
+        let below = radius + slot_d + LABEL_H * scale + air;
         let cx = self
             .centre
             .0
@@ -1246,7 +1259,7 @@ impl Ring {
         let cy = self
             .centre
             .1
-            .clamp(margin, (height as f32 - margin).max(margin));
+            .clamp(margin, (height as f32 - below).max(margin));
         let white = |a: f32| Color4f::new(1.0, 1.0, 1.0, a);
 
         // Scrim while open so nothing reaches the stream. Editor: none — its screen
@@ -1399,28 +1412,13 @@ impl Ring {
             None => None,
         });
         if let Some(hint) = &label {
-            let size = f64::from(13.0 * scale);
-            let tw = fonts.measure(hint, W::Medium, size);
-            let (px, py) = (14.0 * scale, 8.0 * scale);
-            let (w, h) = (tw + 2.0 * px, LABEL_H * scale);
+            let k = f64::from(scale);
+            let pill = Pill::new(Size::Chip, Look::Video, hint);
+            let w = pill.measure(fonts, k) as f32;
             // Fade with the ring; 8 px rise as `vis` goes to 1.
-            let (x, y) = (
-                cx - w / 2.0,
-                cy + radius + slot_d + (1.0 - vis) * 8.0 * scale,
-            );
-            canvas.draw_rrect(
-                RRect::new_rect_xy(Rect::from_xywh(x, y, w, h), h / 2.0, h / 2.0),
-                &fill(Color4f::new(0.0, 0.0, 0.0, 0.62 * vis)),
-            );
-            fonts.draw(
-                canvas,
-                hint,
-                f64::from(x + px),
-                f64::from(y + py + size as f32 * 0.8),
-                W::Medium,
-                size,
-                white(0.92 * vis),
-            );
+            let y = cy + radius + slot_d + (1.0 - vis) * 8.0 * scale;
+            let r = Rect::from_xywh(cx - w / 2.0, y, w, LABEL_H * scale);
+            pill.paint(canvas, &ui.dim(vis), fonts, r, k);
         }
         if self.sheet {
             self.render_sheet(canvas, ui, width, height, scale, fonts, dt);
@@ -1429,6 +1427,8 @@ impl Ring {
         }
     }
 
+    /// The sheet over the video at the window's foot, rising into place as it opens; its rows
+    /// fan in on the list's own entrance.
     #[allow(clippy::too_many_arguments)]
     fn render_sheet(
         &mut self,
@@ -1443,39 +1443,28 @@ impl Ring {
         let rows = self.sheet_rows();
         let specs: Vec<RowSpec> = rows.iter().map(|r| self.sheet_row_spec(r)).collect();
         let k = f64::from(scale);
-        let w = (520.0 * scale).min(width as f32 * 0.92);
-        let h = ((rows.len() as f32 * 50.0 + 24.0) * scale).min(height as f32 * 0.6);
-        let rise = self.sheet_rise as f32;
-        let x = (width as f32 - w) / 2.0;
-        // 28 px rise into seat; rows fan in on the list's own entrance.
-        let y = height as f32 - h - 16.0 * scale + (1.0 - rise) * 28.0 * scale;
-        let rect = Rect::from_xywh(x, y, w, h);
-        let corner = 16.0 * scale;
-        canvas.draw_rrect(
-            RRect::new_rect_xy(rect.with_offset((0.0, 4.0 * scale)), corner, corner),
-            &soft_shadow(0.4 * rise, 12.0 * scale),
-        );
-        canvas.draw_rrect(
-            RRect::new_rect_xy(rect, corner, corner),
-            &fill(Color4f::new(0.0, 0.0, 0.0, 0.78 * rise)),
-        );
-        canvas.draw_rrect(
-            RRect::new_rect_xy(rect, corner, corner),
-            &stroke(Color4f::new(1.0, 1.0, 1.0, 0.18 * rise), scale),
-        );
-        let inner = Rect::from_ltrb(
-            rect.left + 8.0 * scale,
-            rect.top + 12.0 * scale,
-            rect.right - 8.0 * scale,
-            rect.bottom - 12.0 * scale,
-        );
-        canvas.save();
-        canvas.clip_rect(inner, None, None);
-        self.list
-            .render(canvas, ui, inner, &specs, fonts, k, dt, true);
-        canvas.restore();
-        self.sheet_rect = rect;
+        let s = Sheet {
+            title: None,
+            hints: &[],
+            width: SHEET_W,
+            height: list_height(rows.len()),
+            look: sheet::Look::Video {
+                rise: self.sheet_rise as f32,
+            },
+        };
+        let area = Rect::from_wh(width as f32, height as f32);
+        let list = &mut self.list;
+        let (card, _) = sheet::draw(canvas, ui, fonts, area, &s, k, |ui, content| {
+            list.render(canvas, ui, content, &specs, fonts, k, dt, true);
+        });
+        self.sheet_rect = card;
     }
+}
+
+/// The height of `n` menu rows, the gaps between them included, design units.
+fn list_height(n: usize) -> f64 {
+    let n = n as f64;
+    n * ROW_H + (n - 1.0).max(0.0) * space::ROW_GAP
 }
 
 /// Shared slot icon (`overlay_actions::slot_icon` via [`crate::icons`]) so GTK/Windows
@@ -1576,93 +1565,6 @@ fn draw_disc(
         W::SemiBold,
         size,
         color,
-    );
-}
-
-/// Chord on a disc: modifiers small on top, key large under them. `size` is the
-/// disc's base text size.
-#[allow(clippy::too_many_arguments)]
-fn keycap_text(
-    canvas: &Canvas,
-    fonts: &Fonts,
-    x: f32,
-    y: f32,
-    r: f32,
-    size: f64,
-    chip: &str,
-    color: Color4f,
-) {
-    let Some((mods, key)) = chip.rsplit_once('+') else {
-        let tw = fonts.measure(chip, W::SemiBold, size * 1.25);
-        fonts.draw(
-            canvas,
-            chip,
-            f64::from(x - tw / 2.0),
-            f64::from(y + size as f32 * 0.45),
-            W::SemiBold,
-            size * 1.25,
-            color,
-        );
-        return;
-    };
-    let mods = mods.replace('+', " ");
-    let small = size * 0.62;
-    let big = size * 1.25;
-    let mw = fonts.measure(&mods, W::Medium, small);
-    fonts.draw(
-        canvas,
-        &mods,
-        f64::from(x - mw / 2.0),
-        f64::from(y - r * 0.22),
-        W::Medium,
-        small,
-        color,
-    );
-    let kw = fonts.measure(key, W::SemiBold, big);
-    fonts.draw(
-        canvas,
-        key,
-        f64::from(x - kw / 2.0),
-        f64::from(y + r * 0.42),
-        W::SemiBold,
-        big,
-        color,
-    );
-}
-
-/// Editor preview of a shortcut disc. Empty `chip` draws an empty disc.
-pub(crate) fn draw_keycap_disc(
-    canvas: &Canvas,
-    fonts: &Fonts,
-    x: f32,
-    y: f32,
-    r: f32,
-    scale: f32,
-    chip: &str,
-) {
-    canvas.draw_circle(
-        Point::new(x, y),
-        r,
-        &fill(Color4f::new(0.0, 0.0, 0.0, 0.55)),
-    );
-    canvas.draw_circle(
-        Point::new(x, y),
-        r,
-        &stroke(Color4f::new(1.0, 1.0, 1.0, 0.18), scale),
-    );
-    if chip.is_empty() {
-        return;
-    }
-    let size = f64::from(12.0 * scale * (r / (SLOT_D * scale / 2.0)).clamp(0.6, 1.6));
-    keycap_text(
-        canvas,
-        fonts,
-        x,
-        y,
-        r,
-        size,
-        chip,
-        Color4f::new(1.0, 1.0, 1.0, 0.95),
     );
 }
 
@@ -2280,6 +2182,60 @@ mod tests {
         assert_eq!(e.highlight, Some(1));
     }
 
+    /// On a tall window at 100 % the sheet holds every row: its list does not scroll.
+    #[test]
+    fn a_sheet_with_room_holds_every_row() {
+        let fonts = crate::theme::build_fonts().unwrap();
+        let (w, h) = (1280, 2400);
+        let mut surface = skia_safe::surfaces::raster_n32_premul((w, h)).unwrap();
+        let mut r = Ring::new();
+        r.set_facts(&facts());
+        r.input(RingInput::Toggle { x: 640.0, y: 600.0 });
+        r.menu(MenuEvent::Confirm);
+        let ui = crate::theme::Frame::default();
+        for _ in 0..120 {
+            r.render(
+                surface.canvas(),
+                &ui,
+                w as u32,
+                h as u32,
+                1.0,
+                &fonts,
+                1.0 / 60.0,
+            );
+        }
+        let last = r.sheet_rows().len() - 1;
+        let row = r.list.row_rect(last).expect("the sheet laid out its rows");
+        let foot = r.sheet_rect.bottom - 12.0;
+        assert!(
+            row.bottom <= foot + 0.5,
+            "row {last} ends at {} past {foot}",
+            row.bottom
+        );
+    }
+
+    /// A ring opened at the window's foot rises until the label under it is in the window.
+    #[test]
+    fn the_label_stays_in_the_window_at_its_foot() {
+        let fonts = crate::theme::build_fonts().unwrap();
+        let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+        let mut r = Ring::new();
+        r.set_facts(&facts());
+        r.input(RingInput::Toggle { x: 640.0, y: 800.0 });
+        let ui = crate::theme::Frame::default();
+        r.render(surface.canvas(), &ui, 1280, 800, 1.0, &fonts, 1.0);
+        let cy = r.geom[6].center_y();
+        let label_foot = cy + RADIUS + SLOT_D + LABEL_H;
+        assert!(label_foot <= 800.0, "the label ends at {label_foot}");
+    }
+
+    /// The band the editor keeps for the label is the stream pill's height.
+    #[test]
+    fn the_label_band_is_the_pills_height() {
+        let pill = Pill::new(Size::Chip, Look::Video, "");
+        assert!((f64::from(LABEL_H) - pill.height(1.0)).abs() < 1e-5);
+    }
+
     #[test]
     fn every_built_in_slot_has_an_icon() {
         for id in [
@@ -2373,6 +2329,48 @@ mod tests {
         }
         let row = r.list.row_rect(0).expect("the sheet drew its rows");
         (r, row)
+    }
+
+    /// The largest colour channel in `r` of an opaque N32 surface, 0-255.
+    fn brightest(surface: &mut skia_safe::Surface, r: skia_safe::IRect) -> u8 {
+        let (w, h) = (surface.width(), surface.height());
+        let info = skia_safe::ImageInfo::new_n32_premul((w, h), None);
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        assert!(surface.read_pixels(&info, &mut px, (w * 4) as usize, (0, 0)));
+        let r = skia_safe::IRect::intersect(&r, &skia_safe::IRect::from_wh(w, h)).unwrap();
+        let at = |x: i32, y: i32| ((y * w + x) * 4) as usize;
+        (r.top..r.bottom)
+            .flat_map(|y| (r.left..r.right).map(move |x| (x, y)))
+            .flat_map(|(x, y)| px[at(x, y)..at(x, y) + 3].to_vec())
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// On a pale palette the sheet's rows read light on its dark plate, as on a dark one.
+    #[test]
+    fn the_sheets_rows_read_light_on_a_pale_palette() {
+        let fonts = crate::theme::build_fonts().unwrap();
+        let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+        let paper = crate::palette::palette("paper");
+        let ui = crate::theme::Frame::new(crate::theme::Ink::of(paper), false, false, 0.0);
+        let mut r = Ring::new();
+        r.set_facts(&facts());
+        r.input(RingInput::Toggle { x: 640.0, y: 300.0 });
+        r.menu(MenuEvent::Confirm);
+        for _ in 0..120 {
+            surface.canvas().clear(Color4f::new(0.0, 0.0, 0.0, 1.0));
+            r.render(surface.canvas(), &ui, 1280, 800, 1.0, &fonts, 1.0 / 60.0);
+        }
+        // An unfocused row's label, Resolution: its half of the row.
+        let row = r.list.row_rect(2).expect("the sheet drew its rows");
+        let label = skia_safe::IRect::from_ltrb(
+            row.left as i32,
+            row.top as i32,
+            row.center_x() as i32,
+            row.bottom as i32,
+        );
+        let ink = brightest(&mut surface, label);
+        assert!(ink > 160, "the label's brightest channel is {ink}");
     }
 
     /// A finger swipe on the sheet steps its rows and fires none. The same contact

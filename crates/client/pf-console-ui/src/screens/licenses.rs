@@ -10,7 +10,7 @@ use crate::glyphs::{Hint, HintKey};
 use crate::model::{ConsoleCmd, LicenseSection};
 use crate::pointer::Pointer;
 use crate::screens::{Ctx, Outbox, ScreenView};
-use crate::theme::{Fonts, W};
+use crate::theme::{Fonts, Type, W};
 use crate::widgets::{bleed_view, soft_scroll, Flick};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 use skia_safe::{Canvas, Rect};
@@ -28,19 +28,29 @@ enum Style {
     Text,
 }
 
+/// The reader's title and a licence's heading: sizes of this screen's own.
+const TITLE: Type = Type {
+    size: 26.0,
+    weight: W::Bold,
+};
+const HEADING: Type = Type {
+    size: 18.0,
+    weight: W::SemiBold,
+};
+
 impl Style {
-    /// Size, weight and alpha, in design units.
-    fn look(self) -> (f64, W, f32) {
+    /// The style and the foreground's strength.
+    fn look(self) -> (Type, f32) {
         match self {
-            Style::Title => (26.0, W::Bold, 1.0),
-            Style::Heading => (18.0, W::SemiBold, 0.95),
-            Style::Body => (14.0, W::Regular, 0.8),
-            Style::Text => (12.0, W::Regular, 0.62),
+            Style::Title => (TITLE, 1.0),
+            Style::Heading => (HEADING, 0.95),
+            Style::Body => (Type::BODY, 0.8),
+            Style::Text => (Type::FINE, 0.62),
         }
     }
 
     fn line_height(self, k: f64) -> f64 {
-        self.look().0 * 1.45 * k
+        self.look().0.size * 1.45 * k
     }
 }
 
@@ -141,8 +151,8 @@ impl LicensesScreen {
         self.tops.clear();
         let mut y = 0.0;
         for line in source {
-            let (size, w, _) = line.style.look();
-            for text in wrap(&line.text, width, |s| fonts.measure(s, w, size * k)) {
+            let text_at = fonts.at(line.style.look().0, k);
+            for text in wrap(&line.text, width, |s| text_at.measure(s)) {
                 self.tops.push(y);
                 y += line.style.line_height(k);
                 self.lines.push(Line {
@@ -228,18 +238,11 @@ impl ScreenView for LicensesScreen {
                 if y > f64::from(view.bottom) {
                     break;
                 }
-                let (size, w, alpha) = line.style.look();
+                let (style, alpha) = line.style.look();
                 let lh = line.style.line_height(k);
                 let baseline = y + lh * 0.72;
-                fonts.draw(
-                    canvas,
-                    &line.text,
-                    left,
-                    baseline,
-                    w,
-                    size * k,
-                    ui.fg(alpha),
-                );
+                let text = fonts.at(style, k);
+                text.draw(canvas, &line.text, left, baseline, ui.fg(alpha));
             }
         };
         if crate::blur::active() {

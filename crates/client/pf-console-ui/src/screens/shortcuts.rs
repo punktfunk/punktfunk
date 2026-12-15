@@ -12,16 +12,17 @@
 //! ([`super::players::can_test`]); elsewhere a grid of buttons stands in. The console's key
 //! events carry no letters or modifiers, so a key is always chosen on the key grid.
 
-use super::key_combo_editor::{KeyTray, TrayMsg};
 use super::preset::Scope;
-use super::ring_editor::{ring_config, ring_platform, Picked, Picker};
+use super::ring_editor::{ring_config, ring_platform};
 use crate::glyphs::{self, GlyphStyle, Hint, HintKey};
 use crate::model::PadTestState;
 use crate::platform::Platform;
 use crate::pointer::Pointer;
 use crate::screens::{Ctx, Outbox, Screen, ScreenView};
-use crate::theme::{fill, stroke, Fonts, W};
-use crate::widgets::{blurb, ListMsg, MenuList, RowSpec};
+use crate::theme::Fonts;
+use crate::widgets::picker::{Picked, Picker};
+use crate::widgets::sheet::{self, Look, Sheet};
+use crate::widgets::{blurb, KeyTray, ListMsg, MenuList, RowSpec, TrayMsg, LIST_FLOOR};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 use pf_client_core::overlay_actions::{
     catalogue, key_legend, CatalogueEntry, CatalogueGroup, GroupId, OverlayConfig, SlotId,
@@ -32,7 +33,7 @@ use pf_client_core::shortcuts::{
 };
 use pf_client_core::trust::Settings;
 use pf_l10n::{client as c, common, console as con};
-use skia_safe::{Canvas, Color4f, RRect, Rect};
+use skia_safe::{Canvas, Rect};
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 
@@ -322,6 +323,11 @@ impl ScreenView for ShortcutsScreen {
 }
 
 // --- one shortcut ----------------------------------------------------------------------------
+
+/// The recorder's sheet, dp: its width, its content's height, and the chord's baseline in it.
+const RECORDER_W: f64 = 560.0;
+const RECORDER_H: f64 = 96.0;
+const CHORD_DROP: f64 = 48.0;
 
 /// Every pad button by its stored name, laid out by where it sits on a pad.
 const PAD_GRID: [&[&str]; 5] = [
@@ -866,61 +872,35 @@ impl ShortcutRowScreen {
             .collect()
     }
 
-    /// The prompt and the chord so far, on a card over a scrim.
+    /// The prompt and the chord so far, on a sheet.
     fn draw_recorder(&self, canvas: &Canvas, rect: Rect, k: f64, fonts: &Fonts, ctx: &Ctx) {
-        let ui = ctx.ui;
-        let kf = k as f32;
-        canvas.draw_rect(
-            rect.with_outset((2000.0 * kf, 2000.0 * kf)),
-            &fill(Color4f::new(0.0, 0.0, 0.0, 0.45)),
-        );
-        let w = (560.0 * kf).min(rect.width() * 0.92);
-        let h = 170.0 * kf;
-        let card = Rect::from_xywh(rect.center_x() - w / 2.0, rect.center_y() - h / 2.0, w, h);
-        let rr = RRect::new_rect_xy(card, 16.0 * kf, 16.0 * kf);
-        canvas.draw_rrect(rr, &fill(crate::theme::SHEET_FILL));
-        canvas.draw_rrect(rr, &stroke(ui.fg(0.18), kf));
-        let prompt = c::shortcuts_record_prompt();
-        let size = 18.0 * k;
-        let pw = f64::from(fonts.measure(prompt, W::SemiBold, size));
-        let cx = f64::from(card.center_x());
-        let top = f64::from(card.top);
-        fonts.draw_clipped(
-            canvas,
-            prompt,
-            (cx - pw / 2.0).max(f64::from(card.left) + 16.0 * k),
-            top + 50.0 * k,
-            W::SemiBold,
-            size,
-            ui.fg(0.95),
-            f64::from(w) - 32.0 * k,
-        );
+        let s = Sheet {
+            title: Some(c::shortcuts_record_prompt()),
+            hints: &[],
+            width: RECORDER_W,
+            height: RECORDER_H,
+            look: Look::Modal,
+        };
         let chord = self.recorder.as_ref().map(|r| r.chord.clone());
-        let Some(buttons) = chord.filter(|b| !b.is_empty()) else {
-            return;
-        };
-        let text = Trigger::Pad {
-            buttons,
-            hold: false,
-        }
-        .chord(self.names);
-        let press = Press::Keys(keep(&text));
-        // Nintendo letters are already the pad's own: the glyph style must not swap them again.
-        let style = match pad_style(ctx) {
-            GlyphStyle::Nintendo => GlyphStyle::Letters,
-            style => style,
-        };
-        let cw = glyphs::chord_width(fonts, press, style, k);
-        glyphs::draw_chord(
-            canvas,
-            ui,
-            fonts,
-            press,
-            style,
-            cx - cw / 2.0,
-            top + 110.0 * k,
-            k,
-        );
+        sheet::draw(canvas, ctx.ui, fonts, rect, &s, k, |ui, inner| {
+            let Some(buttons) = chord.filter(|b| !b.is_empty()) else {
+                return;
+            };
+            let text = Trigger::Pad {
+                buttons,
+                hold: false,
+            }
+            .chord(self.names);
+            let press = Press::Keys(keep(&text));
+            // Nintendo letters are already the pad's own: the glyph style must not swap them again.
+            let style = match pad_style(ctx) {
+                GlyphStyle::Nintendo => GlyphStyle::Letters,
+                style => style,
+            };
+            let cw = glyphs::chord_width(fonts, press, style, k);
+            let (x, top) = (f64::from(inner.center_x()) - cw / 2.0, f64::from(inner.top));
+            glyphs::draw_chord(canvas, ui, fonts, press, style, x, top + CHORD_DROP * k, k);
+        });
     }
 }
 
@@ -972,10 +952,8 @@ impl ScreenView for ShortcutRowScreen {
     }
 
     fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
+        // The recorder is modal and closes on Back alone: a press is not a way out of it.
         if self.recorder.is_some() {
-            if p.press() {
-                self.recorder = None;
-            }
             return true;
         }
         if let Some(pk) = self.picker.as_mut() {
@@ -1085,8 +1063,11 @@ impl ScreenView for ShortcutRowScreen {
             Some(q) => blurb(canvas, ui, fonts, &q, rect, k).top,
             None => rect.top,
         };
-        let seat_keys = self.keys.seat(self.tray == Some(Tray::Keys), dt);
-        let seat_buttons = self.buttons.seat(self.tray == Some(Tray::Buttons), dt);
+        let reduce = ui.reduce_motion;
+        let seat_keys = self.keys.seat(self.tray == Some(Tray::Keys), reduce, dt);
+        let seat_buttons = self
+            .buttons
+            .seat(self.tray == Some(Tray::Buttons), reduce, dt);
         let tray_h = (self.keys.height() + 12.0) * k * seat_keys
             + (self.buttons.height() + 12.0) * k * seat_buttons;
         // The fields change with the trigger and with the replace question: each is its id.
@@ -1098,7 +1079,9 @@ impl ScreenView for ShortcutRowScreen {
             })
             .collect();
         self.list.cursor = self.list.cursor.min(rows.len().saturating_sub(1));
-        let list_rect = Rect::from_ltrb(rect.left, top, rect.right, rect.bottom - tray_h as f32);
+        // The trays take the foot down to two rows of the list; on a short screen they cover it.
+        let bottom = (rect.bottom - tray_h as f32).max(top + (LIST_FLOOR * k) as f32);
+        let list_rect = Rect::from_ltrb(rect.left, top, rect.right, bottom);
         let active = self.picker.is_none() && self.tray.is_none() && self.recorder.is_none();
         self.list
             .render(canvas, ui, list_rect, &rows, fonts, k, dt, active);

@@ -28,19 +28,19 @@ use crate::library::{store_label, LibraryGame, LibraryPhase, LibraryShared, Libr
 use crate::model::{ConsoleCmd, HostRow};
 use crate::pointer::{Pointer, PointerKind};
 use crate::screens::{ConnectIntent, Ctx, Outbox, ScreenView};
-use crate::theme::{art_sampling, fill, stroke, Fonts, Frame, W};
-use crate::widgets::{button, button_w, BUTTON_H};
+use crate::theme::{art_sampling, stroke, CardState, Fonts, Frame, Tone, Type};
+use crate::widgets::cover::{crop, draw_poster_placeholder};
+use crate::widgets::{heading, notice};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use skia_safe::{Canvas, Image, RRect, Rect, M44};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-pub(crate) mod art;
 pub(crate) mod bar;
 pub(crate) mod card;
 mod games;
-use art::{draw_poster_placeholder, ArtBudget, Covers};
+use crate::art::{ArtBudget, Covers};
 pub(crate) use games::CustomizeScreen;
 use games::{Band, Line, Zone};
 
@@ -64,7 +64,7 @@ fn rows_id(row: usize) -> Id {
     Id::new("library-rows", row)
 }
 /// Air between grid rows: a card's text and the plate's outset.
-const ROW_GAP: f64 = 22.0;
+const ROW_GAP: f64 = 24.0;
 /// A heading over the grid: its line and the air to row 0.
 const GRID_HEADING: f64 = 34.0;
 /// Row 0's air under the Hosts row with no heading over it: the plate's outset and a breath.
@@ -89,12 +89,12 @@ fn draw_loading(canvas: &Canvas, ui: &Frame, rect: Rect, k: f64, fonts: &Fonts, 
     let cx = f64::from(rect.left) + w / 2.0;
     let cy = f64::from(rect.top) + f64::from(rect.height()) / 2.0;
     // Same arc as `shell::overlays::draw_takeover`. A frozen arc under reduced motion reads hung.
-    fonts.centered(
+    let line = fonts.at(Type::BODY, k);
+    let loading = pf_l10n::client::lib_loading();
+    line.centered(
         canvas,
-        pf_l10n::client::lib_loading(),
-        W::Regular,
-        14.0 * k,
-        ui.fg(0.55),
+        loading,
+        ui.ink(Tone::THIRD),
         cx,
         cy + 26.0 * k,
         w * 0.8,
@@ -159,7 +159,7 @@ pub(crate) struct LibraryScreen {
     /// A collection's or a search's shelf: the pills and the field, no rows.
     drilled: bool,
     /// The Collections row's tiles, collated with the view.
-    collections: Vec<super::collections::Collection>,
+    collections: Vec<crate::collections::Collection>,
     // Integer cursor is the authority; the eased position chases it.
     cursor: i32,
     /// Last drawn card rects (axis-aligned; tilt is inside finger slop). Empty if culled.
@@ -224,9 +224,8 @@ struct Hidden {
     asked: Vec<String>,
 }
 
-/// A hidden card's ink, and the focused one's: there to bring back, not to play.
-const HIDDEN_ALPHA: f32 = 0.45;
-const HIDDEN_FOCUS_ALPHA: f32 = 0.8;
+/// A shelf cover's hairline, a share of the foreground.
+const COVER_EDGE: f32 = 0.12;
 
 /// What the D-pad stands on, as a test in another module names it.
 #[cfg(test)]
@@ -513,7 +512,7 @@ impl LibraryScreen {
         // Only an unfiltered shelf has the row, so `sorted` holds every title.
         let row = self.sectioned() && self.shows(crate::library::Section::Collections);
         self.collections = match row {
-            true => super::collections::collections(&self.games, &sorted),
+            true => crate::collections::collections(&self.games, &sorted),
             false => Vec::new(),
         };
     }
@@ -982,12 +981,11 @@ impl LibraryScreen {
         self.covers.evict_art();
     }
 
-    /// A card's ink: whole, or dimmed on a hidden shelf, the focused one less.
+    /// A card's ink: whole, or resting on a hidden shelf, there to bring back and not to play.
     fn dim(&self, focused: bool) -> f32 {
-        match (self.hidden.is_some(), focused) {
-            (false, _) => 1.0,
-            (true, false) => HIDDEN_ALPHA,
-            (true, true) => HIDDEN_FOCUS_ALPHA,
+        match self.hidden.is_some() {
+            false => CardState::Live.share(focused),
+            true => CardState::Resting.share(focused),
         }
     }
 
@@ -1111,7 +1109,7 @@ impl LibraryScreen {
                     f64::from(band.left) + bump_x,
                     f64::from(band.top) + down + bump_y,
                 );
-                card::heading(canvas, ui, fonts, label, x, y, k);
+                heading::draw(canvas, ui, fonts, heading::Kind::Band, None, label, x, y, k);
             })
         };
         let cell = move |i: usize, row: usize, col: usize| {
@@ -1144,7 +1142,7 @@ impl LibraryScreen {
                 canvas.restore();
             })
             .id(grid_cell(i))
-            .focusable((card::COVER_CORNER * k) as f32)
+            .focusable((crate::theme::corner::COVER * k) as f32)
             .size(cw as f32, card_h as f32)
         };
         // Rows `from..to` of the grid, built only while in view.
@@ -1195,8 +1193,9 @@ impl LibraryScreen {
                 els
             }
         };
+        let state = |lift| this.state_el(ui, fonts, g, lift, k, t, hits);
         // Each line's first node carries its id: the reveal reads the lines off the layout.
-        let build = || {
+        let build = |lift: f64| {
             let mut root = El::scroll(grid, Axis::Vertical).style(|s| {
                 s.align_items = taffy::AlignItems::START;
                 s.padding.left = taffy::LengthPercentage::length((ui.edge(k) + air) as f32);
@@ -1230,21 +1229,26 @@ impl LibraryScreen {
                             .id(id),
                     ),
                     Line::Grid => root.children(field(id)),
-                    Line::State => root.child(this.state_el(ui, fonts, g, k, t, hits).id(id)),
+                    Line::State => root.child(state(lift).id(id)),
                 };
             }
             let foot = El::column().size(avail as f32, pad as f32);
             root.child(foot.id(line_id(lines.len())))
         };
         let mut tree = this.grid.borrow_mut();
-        let mut frame = tree.layout(build(), viewport);
+        let mut frame = tree.layout(build(g.state_h), viewport);
         // A landing moved the scroll this frame: lay out again for the rows now in view.
         if this.follow_reveal(&mut tree, &frame, &lines, &g, aim, land) {
-            frame = tree.layout(build(), viewport);
+            frame = tree.layout(build(g.state_h), viewport);
         }
-        // The chips line and each band keep their focused item in view, centred; the
-        // screen's scroll keeps the line.
+        // A state block the band covers in part stands its notice in what shows of it.
+        if let Some(lift) = state_lift(&tree, &frame, &lines, &g) {
+            frame = tree.layout(build(lift), viewport);
+        }
+        // The bar, the chips line and each band keep their focused item in view, centred;
+        // the screen's scroll keeps the line.
         let sideways = match this.zone {
+            Zone::Bar(i) => Some((bar::bar_id(), bar::pill_id(i))),
             Zone::Chip(i) => Some((games::chips_id(), games::chip_id(i))),
             Zone::Band { band, item } => {
                 Some((games::band_id(band), games::band_item_id(band, item)))
@@ -1252,10 +1256,7 @@ impl LibraryScreen {
             _ => None,
         };
         if let Some((line, item)) = sideways {
-            if let (Some(r), Some((view, max))) = (frame.rect(item), frame.scroll(line)) {
-                let want = (r.center_x() - view.center_x()).clamp(0.0, max);
-                tree.follow(line, want, land);
-            }
+            tree.centre_sideways(&frame, line, item, land);
         }
         let field = match geo {
             Some(_) => shelf_cover(this.cursor.max(0) as usize),
@@ -1602,7 +1603,7 @@ impl LibraryScreen {
         let lead = self.lead_count();
         // A coverflow is one line: the heading names the group the cursor is in. On the
         // tab it sits on the margin like every row's; on its own it is centred.
-        let heading = match (g.head > 0.0, focus >= lead || lead == self.len()) {
+        let title = match (g.head > 0.0, focus >= lead || lead == self.len()) {
             (false, _) => None,
             (true, true) => Some(pf_l10n::client::lib_section_games()),
             (true, false) if lead == 1 => Some(pf_l10n::client::lib_heading_host()),
@@ -1610,21 +1611,14 @@ impl LibraryScreen {
         };
         let centred = !self.sectioned();
         let strip = El::paint(move |canvas, r| {
-            if let Some(label) = heading {
-                let tw = f64::from(fonts.measure(label, W::SemiBold, 14.0 * k));
+            if let Some(label) = title {
+                let tw = f64::from(fonts.at(Type::STRONG, k).measure(label));
                 let x = match centred {
                     true => f64::from(r.center_x()) - tw / 2.0,
                     false => f64::from(r.left),
                 };
-                card::heading(
-                    canvas,
-                    ui,
-                    fonts,
-                    label,
-                    x,
-                    f64::from(r.top) + g.head * 0.7,
-                    k,
-                );
+                let y = f64::from(r.top) + g.head * 0.7;
+                heading::draw(canvas, ui, fonts, heading::Kind::Band, None, label, x, y, k);
             }
             for c in cards.iter().filter(|c| c.i != focus) {
                 self.paint_shelf_cover(canvas, ui, fonts, c, (r.left, r.top), k);
@@ -1698,8 +1692,8 @@ impl LibraryScreen {
         let alpha = if layered { 1.0 } else { c.fade as f32 };
         match art {
             Some(img) => {
-                let src = card::crop(img, crect);
-                let mut p = fill(ui.fg(1.0));
+                let src = crop(img, crect);
+                let mut p = crate::theme::shaded();
                 p.set_alpha_f(alpha);
                 p.set_color_filter(recede);
                 canvas.draw_image_rect_with_sampling_options(
@@ -1713,11 +1707,11 @@ impl LibraryScreen {
             None => draw_poster_placeholder(canvas, ui, fonts, Some(game), crect, k, 1.0),
         }
         // The grid card's badges, at the cover's alpha, so a neighbour's badge fades with it.
-        card::paint_badges(canvas, fonts, game, crect, k, alpha);
+        card::paint_badges(canvas, ui, fonts, game, crect, k, alpha);
         let hair = (k as f32).max(1.0);
         canvas.draw_rrect(
             rr.with_inset((hair / 2.0, hair / 2.0)),
-            &stroke(ui.fg(0.12 * alpha), hair),
+            &stroke(ui.fg(COVER_EDGE * alpha), hair),
         );
         if layered {
             canvas.restore();
@@ -1725,23 +1719,20 @@ impl LibraryScreen {
         canvas.restore();
     }
 
-    /// What a list that is not ready says, and the button it offers, centred in a block
-    /// as wide as the field and as tall as its state block. A block that runs under the
-    /// title band centres the copy in what shows above the band and the clip's foot, so a
-    /// phone's first screenful still says it. A pushed or failed shelf with nothing else to
-    /// stand on focuses the button.
+    /// What a list that is not ready says, and the button it offers: a notice in a block as
+    /// wide as the field and as tall as its state block, centred in the block's top `lift` px.
+    /// A pushed or failed shelf with nothing else to stand on focuses the button.
+    #[allow(clippy::too_many_arguments)]
     fn state_el<'a>(
         &'a self,
         ui: &'a Frame,
         fonts: &'a Fonts,
         g: FieldGeom,
+        lift: f64,
         k: f64,
         t: f64,
         hits: &'a RefCell<Vec<(Zone, Rect)>>,
     ) -> El<'a> {
-        let (width, h) = (g.avail, g.state_h);
-        // How far the band's top stands above the clip's foot.
-        let under = g.view_h - g.usable;
         let (title, body): (String, String) = match &self.phase {
             LibraryPhase::Error { title, body, .. } => (title.clone(), body.clone()),
             LibraryPhase::Empty => match &self.hidden {
@@ -1766,67 +1757,21 @@ impl LibraryScreen {
             .then(|| self.state_action())
             .flatten()
             .map(StateAction::label);
-        let button_h = BUTTON_H * k;
-        let content = 30.0 * k
-            + 44.0 * k
-            + if action.is_some() {
-                18.0 * k + button_h
-            } else {
-                0.0
-            };
-        let y0 = ((h - content) / 2.0).max(0.0);
-        let copy = El::paint(move |canvas, r| {
-            let cx = f64::from(r.center_x());
-            // Only ever up from `y0`: the button keeps its laid-out place under the copy.
-            let shown = (f64::from(g.clip_foot - r.top) - under).min(h);
-            let top = f64::from(r.top) + ((shown - content) / 2.0).clamp(0.0, y0);
-            let max_w = (600.0 * k).min(width * 0.85);
-            if loading {
-                crate::theme::spinner(canvas, ui, cx, top + 14.0 * k, 16.0 * k, t);
-            } else {
-                fonts.centered(
-                    canvas,
-                    &title,
-                    W::Bold,
-                    22.0 * k,
-                    ui.fg(1.0),
-                    cx,
-                    top,
-                    max_w,
-                );
-            }
-            fonts.centered(
-                canvas,
-                &body,
-                W::Regular,
-                14.0 * k,
-                ui.fg(0.6),
-                cx,
-                top + 36.0 * k,
-                max_w,
-            );
-        })
-        .place(Rect::from_xywh(0.0, 0.0, width as f32, h as f32));
-        let mut el = El::column().size(width as f32, h as f32).child(copy);
-        if let Some(label) = action {
-            let bw = button_w(fonts, label, k);
-            let r = Rect::from_xywh(
-                ((width - bw) / 2.0) as f32,
-                (y0 + content - button_h) as f32,
-                bw as f32,
-                button_h as f32,
-            );
-            el = el.child(
-                El::paint(move |canvas, r| {
-                    hits.borrow_mut().push((Zone::State, r));
-                    button(canvas, ui, fonts, label, r, k);
-                })
-                .id(games::state_id())
-                .focusable((button_h / 2.0) as f32)
-                .place(r),
-            );
-        }
-        el
+        let n = notice::Notice {
+            lead: match loading {
+                true => notice::Lead::Spinner,
+                false => notice::Lead::None,
+            },
+            title: &title,
+            line: &body,
+            buttons: action.as_slice(),
+        };
+        let seen = move |_, r| hits.borrow_mut().push((Zone::State, r));
+        let shown = (g.avail, lift.clamp(0.0, g.state_h));
+        let ids = [games::state_id()];
+        El::column()
+            .size(g.avail as f32, g.state_h as f32)
+            .child(notice::el(ui, fonts, &n, shown, k, t, &ids, seen))
     }
 }
 
@@ -1877,8 +1822,8 @@ impl ScreenView for LibraryScreen {
         }
     }
 
-    /// A finger drag on the screen's scrolls: the chips line or a band sideways, else the
-    /// lines up and down; a lift flings them.
+    /// A finger drag on the screen's scrolls: the bar, the chips line or a band sideways, else
+    /// the lines up and down; a lift flings them.
     fn pan(&mut self, p: Pointer) -> bool {
         let mut bands: Vec<usize> = Vec::new();
         for (z, _) in &self.hits {
@@ -1889,8 +1834,11 @@ impl ScreenView for LibraryScreen {
             }
         }
         let tree = self.grid.get_mut();
-        if tree.drag(games::chips_id(), p) || bands.iter().any(|b| tree.drag(games::band_id(*b), p))
-        {
+        let rows = [bar::bar_id(), games::chips_id()];
+        let mut rows = rows
+            .into_iter()
+            .chain(bands.into_iter().map(games::band_id));
+        if rows.any(|row| tree.drag(row, p)) {
             return true;
         }
         let taken = tree.drag(Id::new(GRID, 0), p);
@@ -1960,11 +1908,13 @@ impl ScreenView for LibraryScreen {
     fn announcement(&self, ctx: &Ctx) -> Option<String> {
         match self.zone {
             Zone::Bar(i) if !self.embedded => {
-                let pill = bar::Pill::all(true)[i];
+                let pill = bar::Choice::all(true)[i];
                 let group = match pill {
-                    bar::Pill::Sort(_) => pf_l10n::client::lib_sort(),
-                    bar::Pill::View(_) => pf_l10n::client::lib_view(),
-                    bar::Pill::Search => return Some(pf_l10n::client::lib_search_titles().into()),
+                    bar::Choice::Sort(_) => pf_l10n::client::lib_sort(),
+                    bar::Choice::View(_) => pf_l10n::client::lib_view(),
+                    bar::Choice::Search => {
+                        return Some(pf_l10n::client::lib_search_titles().into())
+                    }
                 };
                 let mut said = format!("{group} {}", pill.label());
                 if self.applied().contains(&i) {
@@ -2075,6 +2025,20 @@ struct FieldGeom {
     state_h: f64,
     /// The air a reveal keeps round the focused item.
     breath: f64,
+}
+
+/// What shows of the state's block above the title band and the clip's foot, px, when that is
+/// less than the block: a phone's first screenful still says the state.
+fn state_lift(
+    tree: &Tree,
+    frame: &crate::el::Frame<'_>,
+    lines: &[Line],
+    g: &FieldGeom,
+) -> Option<f64> {
+    let i = lines.iter().position(|l| *l == Line::State)?;
+    let top = frame.rect(line_id(i))?.top - tree.offset(Id::new(GRID, 0));
+    let shown = f64::from(g.clip_foot - top) - (g.view_h - g.usable);
+    (shown < g.state_h).then_some(shown)
 }
 
 /// Where a scroll standing at `stood` goes to show an item at `top`, `h` tall, with `breath`

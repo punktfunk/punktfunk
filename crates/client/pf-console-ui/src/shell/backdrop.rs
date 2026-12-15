@@ -4,7 +4,7 @@
 use crate::palette::{field_camera, field_motion, field_sksl, palette, VIOLET_FIELD};
 use anyhow::{anyhow, Result};
 use pf_client_core::trust;
-use skia_safe::{Canvas, Color4f, Data, Paint, Rect, RuntimeEffect, Surface};
+use skia_safe::{Canvas, Data, Paint, Rect, RuntimeEffect, Surface};
 use std::cell::RefCell;
 
 /// Long edge of the backdrop's offscreen, px. The field is a pure function of `xy/u_res`
@@ -197,7 +197,7 @@ impl Backdrop {
                         canvas.draw_rect(Rect::from_wh(w as f32, h as f32), &paint);
                     }
                     None => {
-                        canvas.clear(Color4f::new(0.0, 0.0, 0.0, 1.0));
+                        canvas.clear(skia_safe::colors::BLACK);
                     }
                 }
                 return;
@@ -219,7 +219,7 @@ impl Backdrop {
             // Stale with nothing cached means the shader rejected — the direct path's
             // own answer.
             None => {
-                canvas.clear(Color4f::new(0.0, 0.0, 0.0, 1.0));
+                canvas.clear(skia_safe::colors::BLACK);
             }
         }
     }

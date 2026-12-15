@@ -12,7 +12,7 @@
 use crate::glyphs::{Hint, HintKey};
 use crate::pointer::Pointer;
 use crate::screens::{Admits, ConnectIntent, Ctx, EditField, Outbox, ScreenView, TextEntry};
-use crate::theme::{Fonts, ERROR, W};
+use crate::theme::{Fonts, Type, ERROR};
 use crate::widgets::{blurb, Entry, ListMsg, MenuList, RowSpec};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 use pf_client_core::unlock;
@@ -289,7 +289,7 @@ impl ScreenView for UnlockScreen {
             false => pf_l10n::client::unlock_intro(&self.host),
         };
         let below = blurb(canvas, ui, fonts, &intro, rect, k);
-        self.keyboard.seat(self.editing, ctx.device, dt);
+        self.keyboard.seat(self.editing, ctx, dt);
         let tray_h = self.keyboard.reserve(k);
         // The error band; 34 matches the pair screen's.
         let status_h = 34.0 * k;
@@ -307,7 +307,8 @@ impl ScreenView for UnlockScreen {
             let cx = f64::from(rect.left) + f64::from(rect.width()) / 2.0;
             let y = f64::from(rect.bottom) - tray_h - status_h + 6.0 * k;
             let max_w = f64::from(rect.width()) * 0.8;
-            fonts.centered(canvas, err, W::Regular, 13.0 * k, ERROR, cx, y, max_w);
+            let caption = fonts.at(Type::CAPTION, k);
+            caption.centered(canvas, err, ERROR, cx, y, max_w);
         }
         self.keyboard.render(canvas, ui, fonts, rect, k);
     }

@@ -11,15 +11,20 @@ use crate::icons::{by_name, draw_icon};
 use crate::palette::{Palette, PALETTES, VIOLET_FIELD};
 use crate::pointer::{Pointer, PointerKind};
 use crate::screens::{Ctx, Outbox, ScreenView};
-use crate::theme::{fill, stroke, Fonts, W};
+use crate::theme::{corner, fill, space, stroke, Fonts, Type};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use skia_safe::{Canvas, ClipOp, Color4f, Point, RRect, Rect, TileMode};
 
 const GRID: &str = "palette-grid";
 const CARD_W: f64 = 236.0;
 const CARD_H: f64 = 150.0;
-const CARD_GAP: f64 = 22.0;
-const CARD_CORNER: f64 = 20.0;
+/// A card's name and edge on a pale palette's field, and on a dark one: the card's own ink,
+/// not the shell's.
+const INK_ON_PALE: Color4f = Color4f::new(0.08, 0.07, 0.12, 1.0);
+const INK_ON_DARK: Color4f = Color4f::new(1.0, 1.0, 1.0, 1.0);
+/// The check on a chosen card's accent: dark over this luma, else white.
+const CHECK_LUMA: f64 = 0.6;
+const CHECK_DARK: Color4f = Color4f::new(0.05, 0.05, 0.08, 1.0);
 
 fn card_id(i: usize) -> Id {
     Id::new("palette-card", i)
@@ -166,7 +171,7 @@ impl ScreenView for PaletteScreen {
         let ui = ctx.ui;
         let grid = Id::new(GRID, 0);
         let avail = f64::from(rect.width()) - 2.0 * ui.edge(k);
-        let gap = CARD_GAP * k;
+        let gap = space::CARD_GAP * k;
         // At least two across, shrinking the card on a phone rather than stacking one column.
         let cols = (((avail + gap) / (CARD_W * k + gap)).floor() as usize).max(2);
         let cw = ((avail - gap * (cols - 1) as f64) / cols as f64).min(CARD_W * k);
@@ -202,7 +207,7 @@ impl ScreenView for PaletteScreen {
                         draw_card(canvas, fonts, p, cell, p.id == current, k);
                     })
                     .id(card_id(i))
-                    .focusable((CARD_CORNER * k * cw / (CARD_W * k)) as f32)
+                    .focusable((corner::CARD * k * cw / (CARD_W * k)) as f32)
                     .size(cw as f32, ch as f32)
                 }))
         });
@@ -242,9 +247,15 @@ impl ScreenView for PaletteScreen {
 
 /// One card: the palette's field in miniature, its name in its own ink, a check when chosen.
 fn draw_card(canvas: &Canvas, fonts: &Fonts, p: &Palette, rect: Rect, chosen: bool, k: f64) {
-    let corner = (CARD_CORNER * k * f64::from(rect.width()) / (CARD_W * k)) as f32;
-    let rr = RRect::new_rect_xy(rect, corner, corner);
-    let rgb = |(r, g, b): (f64, f64, f64), a: f32| Color4f::new(r as f32, g as f32, b as f32, a);
+    let radius = (corner::CARD * k * f64::from(rect.width()) / (CARD_W * k)) as f32;
+    let rr = RRect::new_rect_xy(rect, radius, radius);
+    // A palette's colour as Skia's; it types no colour of its own.
+    let rgb = |(r, g, b): (f64, f64, f64), a: f32| Color4f {
+        r: r as f32,
+        g: g as f32,
+        b: b as f32,
+        a,
+    };
     canvas.save();
     canvas.clip_rrect(rr, ClipOp::Intersect, true);
     // The field's stops, evenly spaced along the card's diagonal: what the shader blends,
@@ -270,24 +281,18 @@ fn draw_card(canvas: &Canvas, fonts: &Fonts, p: &Palette, rect: Rect, chosen: bo
     canvas.draw_rect(rect, &paint);
     canvas.restore();
     // Ink is the card's, not the shell's: a pale card under a dark shell still reads.
-    let ink = if p.light {
-        Color4f::new(0.08, 0.07, 0.12, 1.0)
-    } else {
-        Color4f::new(1.0, 1.0, 1.0, 1.0)
-    };
+    let ink = if p.light { INK_ON_PALE } else { INK_ON_DARK };
     let hair = (k.max(1.0)) as f32;
     canvas.draw_rrect(
         rr.with_inset((hair / 2.0, hair / 2.0)),
         &stroke(Color4f { a: 0.22, ..ink }, hair),
     );
     let pad = 16.0 * k;
-    fonts.draw_clipped(
+    fonts.at(Type::TILE, k).draw_clipped(
         canvas,
         (p.name)(),
         f64::from(rect.left) + pad,
         f64::from(rect.bottom) - pad,
-        W::Bold,
-        17.0 * k,
         ink,
         f64::from(rect.width()) - 2.0 * pad,
     );
@@ -295,10 +300,10 @@ fn draw_card(canvas: &Canvas, fonts: &Fonts, p: &Palette, rect: Rect, chosen: bo
         let r = (13.0 * k) as f32;
         let (cx, cy) = (rect.right - pad as f32 - r, rect.top + pad as f32 + r);
         canvas.draw_circle((cx, cy), r, &fill(rgb(p.accent, 1.0)));
-        let on_accent = if crate::theme::luma(p.accent) > 0.6 {
-            Color4f::new(0.05, 0.05, 0.08, 1.0)
+        let on_accent = if crate::theme::luma(p.accent) > CHECK_LUMA {
+            CHECK_DARK
         } else {
-            Color4f::new(1.0, 1.0, 1.0, 1.0)
+            INK_ON_DARK
         };
         if let Some(icon) = by_name("check") {
             draw_icon(canvas, icon, cx, cy, r * 1.3, k as f32, on_accent);

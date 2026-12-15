@@ -77,7 +77,7 @@ Two traps:
 | Scroll, on the wire | `cargo test -p punktfunk-core --features quic scroll` |
 | Scroll, host mapping (any OS) | `cargo test -p pf-inject --lib scroll` |
 | Touch and scroll in the presenter (macOS too) | `cargo test -p pf-presenter --no-default-features` |
-| The console UI (macOS too, CPU raster) | `cargo test -p pf-console-ui` |
+| The console UI (macOS too, CPU raster) | `cargo test -p pf-console-ui`; how to compare its screens is on [Build a screen](/docs/developers/console-ui#check-your-change) |
 | Messages in `l10n/` | `cargo run -p pf-l10n --locked -- check` |
 | A Linux GPU encoder | `cargo test -p pf-encode -p pf-encode-core --locked --features nvenc,vulkan-encode,pyrowave` |
 | Vulkan code, on a box with a device and the validation layer | `sh scripts/vk-validation-tests.sh` |

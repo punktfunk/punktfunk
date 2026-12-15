@@ -1,4 +1,5 @@
-//! Face-button glyphs, device marks, and the bottom-leading hint-bar pill.
+//! Face-button glyphs, device marks, the bottom-leading hint-bar pill and the key text on a
+//! shortcut's disc.
 //!
 //! Style is the last driver (`glyph_style` in `shell/render.rs`): PlayStation shapes, Nintendo
 //! engravings, ABXY letters, desktop keycaps, or Android TV-remote marks. A
@@ -11,7 +12,9 @@
 
 use crate::icons::{self, Icon};
 use crate::platform::Platform;
-use crate::theme::{fill, stroke, Fonts, Frame, GLYPH_STROKE, HAIRLINE, W};
+use crate::theme::{fill, stroke, Fonts, Frame, Tone, Type, FLOAT_REST, GLYPH_STROKE, HAIRLINE, W};
+use crate::widgets::{Look, Pill, Size};
+use pf_client_core::ring::SLOT_DIAMETER as SLOT_D;
 use pf_client_core::shortcuts::Press;
 use punktfunk_core::config::GamepadPref;
 use skia_safe::{Canvas, Color4f, PathBuilder, Point, RRect, Rect};
@@ -213,11 +216,13 @@ impl Hint {
     }
 }
 
-const LABEL_SIZE: f64 = 14.0;
 const BADGE_D: f64 = 22.0; // dp
 /// The legend pill's inner pad, dp: a bar placed this far left of a column starts its
 /// first glyph on it.
 pub const HINT_PAD: f64 = 13.0;
+/// Between one hint and the next, and between a hint's glyph and its label, dp.
+const HINT_GAP: f64 = 18.0;
+const GLYPH_GAP: f64 = 7.0;
 
 pub struct HintBar {
     pub size: (f64, f64),
@@ -225,7 +230,27 @@ pub struct HintBar {
     pub rects: Vec<(HintKey, Rect)>,
 }
 
-/// Anchored at its bottom-left.
+/// The width and height [`hint_bar`] takes for `hints` in `style`, px, without drawing it.
+/// A hint the style has no glyph for takes no room; with none left the bar is empty.
+pub fn hint_bar_size(fonts: &Fonts, hints: &[Hint], style: GlyphStyle, k: f64) -> (f64, f64) {
+    let label = fonts.at(Type::STRONG, k);
+    let (mut shown, mut content_w) = (0, 0.0);
+    for h in hints {
+        if let Some(gw) = glyph_width(fonts, h.key, style, k) {
+            content_w += gw + GLYPH_GAP * k + f64::from(label.measure(&h.label));
+            shown += 1;
+        }
+    }
+    if shown == 0 {
+        return (0.0, 0.0);
+    }
+    content_w += HINT_GAP * k * (shown - 1) as f64;
+    let pad = HINT_PAD * k;
+    (content_w + 2.0 * pad, BADGE_D * k + 2.0 * pad)
+}
+
+/// Draws the bar with its bottom-left at `(x, bottom)`, px, and returns its size and each
+/// hint's box. Its body is a pill on the resting wash.
 #[allow(clippy::too_many_arguments)]
 pub fn hint_bar(
     canvas: &Canvas,
@@ -237,61 +262,29 @@ pub fn hint_bar(
     bottom: f64,
     k: f64,
 ) -> HintBar {
-    if hints.is_empty() {
+    let (w, h) = hint_bar_size(fonts, hints, style, k);
+    if w == 0.0 {
         return HintBar {
             size: (0.0, 0.0),
             rects: Vec::new(),
         };
     }
-    let pad = HINT_PAD * k;
-    let gap_hint = 18.0 * k;
-    let gap_glyph = 7.0 * k;
-    // Drop unresolvable hints before layout so they take no width or hit box.
-    let shown: Vec<&Hint> = hints
-        .iter()
-        .filter(|h| resolved(h.key, style).is_some())
-        .collect();
-    if shown.is_empty() {
-        return HintBar {
-            size: (0.0, 0.0),
-            rects: Vec::new(),
-        };
-    }
-    let widths: Vec<(f64, f64)> = shown
-        .iter()
-        .map(|h| {
-            (
-                glyph_width(fonts, h.key, style, k).expect("filtered to resolvable"),
-                fonts.measure(&h.label, W::SemiBold, LABEL_SIZE * k) as f64,
-            )
-        })
-        .collect();
-    let content_w: f64 = widths.iter().map(|(g, l)| g + gap_glyph + l).sum::<f64>()
-        + gap_hint * (shown.len() - 1) as f64;
-    let h = BADGE_D * k + 2.0 * pad;
-    let w = content_w + 2.0 * pad;
+    let (pad, gap_hint, gap_glyph) = (HINT_PAD * k, HINT_GAP * k, GLYPH_GAP * k);
     let rect = Rect::from_xywh((x) as f32, (bottom - h) as f32, w as f32, h as f32);
-    // Scrim then shared glass. The pill sits on the aurora at full contrast; glass
-    // alone does not separate it. Same construction as the toast.
-    let corner = (h / 2.0 / k) as f32;
-    canvas.draw_rrect(
-        RRect::new_rect_xy(rect, (h / 2.0) as f32, (h / 2.0) as f32),
-        &fill(ui.shade(0.30)),
-    );
-    crate::theme::panel(
-        canvas,
-        ui,
-        rect,
-        corner,
-        None,
-        crate::theme::PanelStroke::Plain(0.12),
-        k as f32,
-    );
+    // The wash separates the bar from the aurora under it; the outline alone does not.
+    let size = Size::Own(BADGE_D + 2.0 * HINT_PAD);
+    let body = Pill::new(size, Look::Fill(ui.shade(FLOAT_REST)), "");
+    body.capsule(canvas, ui, rect, k);
 
+    let label = fonts.at(Type::STRONG, k);
     let cy = bottom - h / 2.0;
     let mut pen = x + pad;
-    let mut rects = Vec::with_capacity(shown.len());
-    for (hint, (gw, lw)) in shown.iter().zip(&widths) {
+    let mut rects = Vec::with_capacity(hints.len());
+    for hint in hints {
+        let Some(gw) = glyph_width(fonts, hint.key, style, k) else {
+            continue;
+        };
+        let lw = f64::from(label.measure(&hint.label));
         // Half the gap to the neighbour so the hit box is generous without overlapping.
         rects.push((
             hint.key,
@@ -304,16 +297,7 @@ pub fn hint_bar(
         ));
         draw_glyph(canvas, ui, fonts, hint.key, style, pen, cy, k);
         pen += gw + gap_glyph;
-        // +0.36 em ≈ half Geist cap-height (0.72 em), centering on the badge.
-        fonts.draw(
-            canvas,
-            &hint.label,
-            pen,
-            cy + LABEL_SIZE * k * 0.36,
-            W::SemiBold,
-            LABEL_SIZE * k,
-            ui.fg(0.85),
-        );
+        label.mid(canvas, &hint.label, pen, cy, ui.ink(Tone::TEXT));
         pen += lw + gap_hint;
     }
     HintBar {
@@ -798,12 +782,99 @@ pub fn draw_chord(
                     cy + size * 0.36,
                     W::Regular,
                     size,
-                    ui.fg(0.5),
+                    ui.fg(0.55),
                 );
             }
         }
         pen += w;
     }
+}
+
+/// Chord on a disc: modifiers small on top, key large under them. `size` is the
+/// disc's base text size.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn keycap_text(
+    canvas: &Canvas,
+    fonts: &Fonts,
+    x: f32,
+    y: f32,
+    r: f32,
+    size: f64,
+    chip: &str,
+    color: Color4f,
+) {
+    let Some((mods, key)) = chip.rsplit_once('+') else {
+        let tw = fonts.measure(chip, W::SemiBold, size * 1.25);
+        fonts.draw(
+            canvas,
+            chip,
+            f64::from(x - tw / 2.0),
+            f64::from(y + size as f32 * 0.45),
+            W::SemiBold,
+            size * 1.25,
+            color,
+        );
+        return;
+    };
+    let mods = mods.replace('+', " ");
+    let small = size * 0.62;
+    let big = size * 1.25;
+    let mw = fonts.measure(&mods, W::Medium, small);
+    fonts.draw(
+        canvas,
+        &mods,
+        f64::from(x - mw / 2.0),
+        f64::from(y - r * 0.22),
+        W::Medium,
+        small,
+        color,
+    );
+    let kw = fonts.measure(key, W::SemiBold, big);
+    fonts.draw(
+        canvas,
+        key,
+        f64::from(x - kw / 2.0),
+        f64::from(y + r * 0.42),
+        W::SemiBold,
+        big,
+        color,
+    );
+}
+
+/// Editor preview of a shortcut disc. Empty `chip` draws an empty disc.
+pub(crate) fn draw_keycap_disc(
+    canvas: &Canvas,
+    fonts: &Fonts,
+    x: f32,
+    y: f32,
+    r: f32,
+    scale: f32,
+    chip: &str,
+) {
+    canvas.draw_circle(
+        Point::new(x, y),
+        r,
+        &fill(Color4f::new(0.0, 0.0, 0.0, 0.55)),
+    );
+    canvas.draw_circle(
+        Point::new(x, y),
+        r,
+        &stroke(Color4f::new(1.0, 1.0, 1.0, 0.18), scale),
+    );
+    if chip.is_empty() {
+        return;
+    }
+    let size = f64::from(12.0 * scale * (r / (SLOT_D * scale / 2.0)).clamp(0.6, 1.6));
+    keycap_text(
+        canvas,
+        fonts,
+        x,
+        y,
+        r,
+        size,
+        chip,
+        Color4f::new(1.0, 1.0, 1.0, 0.95),
+    );
 }
 
 #[cfg(test)]
@@ -925,7 +996,7 @@ mod tests {
         );
         let mut differ = Vec::new();
         for pref in families {
-            let art = crate::screens::input_test::art_for(Some(pref));
+            let art = crate::widgets::pad::art_for(Some(pref));
             let style = GlyphStyle::from_pref(Some(pref));
             for (key, wire) in [(HintKey::Confirm, "A"), (HintKey::Back, "B")] {
                 let drawn = art.parts.iter().find_map(|part| match part {

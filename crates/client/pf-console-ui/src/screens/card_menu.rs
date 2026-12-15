@@ -16,7 +16,8 @@ use crate::pointer::Pointer;
 use crate::screens::profiles::ProfileBook;
 use crate::screens::{Ctx, Device, Outbox, Screen, ScreenView};
 use crate::store::{PresetEntry, SettingsStore};
-use crate::theme::{Fonts, Frame, W};
+use crate::theme::{corner, Fonts, Frame, Tone, Type, HALF_CAP};
+use crate::widgets::cover::{crop, draw_poster_placeholder};
 use crate::widgets::{blurb, ListMsg, MenuList, RowSpec, TabStrip, TAB_STRIP_H};
 use pf_client_core::console::OverlayAction;
 use pf_client_core::display_targets::{RowKind, ScreenRow};
@@ -24,6 +25,11 @@ use pf_client_core::library::InstallAction;
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use pf_client_core::start;
 use skia_safe::{Canvas, Image, Rect};
+
+/// Under this width, in dp, the title card stands its facts under the cover, not beside it.
+const TITLE_STACKS_BELOW: f64 = 600.0;
+/// The share of the card's height a stacked cover takes: the rest holds the facts and verbs.
+const STACKED_COVER: f64 = 0.4;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Action {
@@ -1078,11 +1084,14 @@ impl CardMenu {
         }
     }
 
-    /// Row `a` as drawn. The address sits on the row that edits it; the pick on the row that
-    /// changes it. A Screen row shows a monitor's mode as its value and why it is greyed, else
-    /// the role's hint, under it.
+    /// Row `a` as drawn. A destructive row stands in the error tone. The address sits on the
+    /// row that edits it; the pick on the row that changes it. A Screen row shows a monitor's
+    /// mode as its value and why it is greyed, else the role's hint, under it.
     fn row(&self, a: Action, ctx: &Ctx) -> RowSpec {
-        let row = RowSpec::action(self.label(a, ctx), self.enabled(a)).with_icon(self.icon(a));
+        let row = RowSpec {
+            danger: a.facts().destructive,
+            ..RowSpec::action(self.label(a, ctx), self.enabled(a)).with_icon(self.icon(a))
+        };
         match (a, &self.subject) {
             (Action::Edit, Subject::Host(h)) => RowSpec {
                 value: Some(format!("{}:{}", h.addr, h.port)),
@@ -1262,8 +1271,9 @@ impl ScreenView for CardMenu {
     }
 }
 
-/// A poster's card: the cover at the left, cropped to 2:3 as the shelf crops it, the facts
-/// beside it. Returns where its verbs go.
+/// A poster's card: the cover at the left, cropped to 2:3 as the shelf crops it and drawn at
+/// the frame's opacity, the facts beside it. Under [`TITLE_STACKS_BELOW`] the cover shrinks
+/// to [`STACKED_COVER`] of the height and the facts stand under it. Returns where its verbs go.
 fn title_card(
     canvas: &Canvas,
     ui: &Frame,
@@ -1274,7 +1284,9 @@ fn title_card(
     k: f64,
 ) -> Rect {
     let pad = ui.edge(k);
-    let ch = (f64::from(rect.height()) - 24.0 * k).min(420.0 * k);
+    let stacked = f64::from(rect.width()) < TITLE_STACKS_BELOW * k;
+    let room = f64::from(rect.height()) - 24.0 * k;
+    let ch = (room * if stacked { STACKED_COVER } else { 1.0 }).min(420.0 * k);
     let cw = ch * 2.0 / 3.0;
     let art = Rect::from_xywh(
         (f64::from(rect.left) + pad) as f32,
@@ -1282,29 +1294,38 @@ fn title_card(
         cw as f32,
         ch as f32,
     );
-    let rr = skia_safe::RRect::new_rect_xy(art, (14.0 * k) as f32, (14.0 * k) as f32);
+    let round = (corner::BLOCK * k) as f32;
+    let rr = skia_safe::RRect::new_rect_xy(art, round, round);
     canvas.save();
     canvas.clip_rrect(rr, None, true);
     match cover {
         Some(img) => {
-            let src = super::library::card::crop(img, art);
+            let src = crop(img, art);
             canvas.draw_image_rect_with_sampling_options(
                 img,
                 Some((&src, skia_safe::canvas::SrcRectConstraint::Fast)),
                 art,
                 crate::theme::art_sampling(),
-                &crate::theme::fill(ui.fg(1.0)),
+                &crate::theme::fill(ui.ink(Tone::FULL)),
             );
         }
-        None => {
-            super::library::art::draw_poster_placeholder(canvas, ui, fonts, Some(game), art, k, 1.0)
-        }
+        None => draw_poster_placeholder(canvas, ui, fonts, Some(game), art, k, 1.0),
     }
     canvas.restore();
-    let x = f64::from(art.right) + 28.0 * k;
+    let title = fonts.at(Type::SECTION, k);
+    // Under the cover the title's cap stands 24 below it.
+    let (x, mut y) = match stacked {
+        true => (
+            f64::from(art.left),
+            f64::from(art.bottom) + 24.0 * k + 2.0 * HALF_CAP * title.size(),
+        ),
+        false => (
+            f64::from(art.right) + 28.0 * k,
+            f64::from(art.top) + 26.0 * k,
+        ),
+    };
     let w = f64::from(rect.right) - x - pad;
-    let mut y = f64::from(art.top) + 26.0 * k;
-    fonts.draw_clipped(canvas, &game.title, x, y, W::Bold, 26.0 * k, ui.fg(1.0), w);
+    title.draw_clipped(canvas, &game.title, x, y, ui.ink(Tone::FULL), w);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64);
@@ -1323,16 +1344,18 @@ fn title_card(
             .as_ref()
             .and_then(|s| crate::library::stats_line(s, now)),
     ];
+    let fact = fonts.at(Type::BODY, k);
     for line in facts.into_iter().flatten().filter(|l| !l.is_empty()) {
         y += 24.0 * k;
-        fonts.draw_clipped(canvas, &line, x, y, W::Regular, 15.0 * k, ui.fg(0.7), w);
+        fact.draw_clipped(canvas, &line, x, y, ui.ink(Tone::SECOND), w);
     }
-    Rect::from_ltrb(
-        (x - 24.0 * k) as f32,
-        (y + 24.0 * k) as f32,
-        rect.right,
-        rect.bottom,
-    )
+    // Stacked, the verbs take the screen's width, as every menu's do.
+    let left = if stacked {
+        f64::from(rect.left)
+    } else {
+        x - 24.0 * k
+    };
+    Rect::from_ltrb(left as f32, (y + 24.0 * k) as f32, rect.right, rect.bottom)
 }
 
 /// Save the found host `host` in the store, and say so.
@@ -1518,6 +1541,31 @@ mod tests {
         }
     }
 
+    /// Under 600 dp of width the title card stacks its facts under the cover, and its verbs
+    /// take the screen's width as every menu's do. Wider, both stand beside the cover.
+    #[test]
+    fn a_narrow_title_card_stacks_its_facts_under_the_cover() {
+        let ui = crate::theme::Frame::default();
+        let fonts = crate::theme::build_fonts().unwrap();
+        let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 1500)).unwrap();
+        let canvas = surface.canvas();
+        let card = |w: f32, h: f32, k: f64| {
+            title_card(canvas, &ui, &fonts, &game(), None, Rect::from_wh(w, h), k)
+        };
+        assert_eq!(
+            card(780.0, 1500.0, 2.0).left,
+            0.0,
+            "the verbs beside a phone's cover"
+        );
+        let cover_right = ui.edge(1.0) + 420.0 * 2.0 / 3.0;
+        let desk = card(1280.0, 800.0, 1.0);
+        assert_eq!(
+            f64::from(desk.left),
+            cover_right + 4.0,
+            "the verbs left the cover's side"
+        );
+    }
+
     /// A cover that is not 2:3 fills the title card's poster as every other cover does,
     /// cropped about its centre: a wide cover's outer thirds stay off the card.
     #[test]
@@ -1566,6 +1614,30 @@ mod tests {
             (0, 0),
             "the cover's outer thirds reached the card"
         );
+    }
+
+    /// A row that loses what the player cannot get back stands in the error tone: Forget,
+    /// Unpair, End game and Remove files, by their action. Every other row keeps its ink.
+    #[test]
+    fn a_destructive_row_takes_the_error_tone() {
+        use Action::*;
+        let host_menu = details(&host());
+        let game_menu = CardMenu::for_game(&host(), &game(), None);
+        with_ctx(|ctx| {
+            let danger = |s: &CardMenu, a: Action| s.row(a, ctx).danger;
+            for a in [Forget, Unpair] {
+                assert!(danger(&host_menu, a), "{a:?}");
+            }
+            for a in [EndGame, Files(InstallAction::Remove)] {
+                assert!(danger(&game_menu, a), "{a:?}");
+            }
+            for a in [Pair, Details, SendLogs, Wake] {
+                assert!(!danger(&host_menu, a), "{a:?}");
+            }
+            for a in [Play, Favorite, Files(InstallAction::Install)] {
+                assert!(!danger(&game_menu, a), "{a:?}");
+            }
+        });
     }
 
     /// This device's own host offers no stream verb: no Connect with, presets, screen, speed
@@ -2891,6 +2963,16 @@ mod tests {
         pub(crate) fn on_details_for_test(&self, ctx: &Ctx) -> bool {
             let actions = self.actions(ctx.store, ctx.profiles, ctx.device);
             actions.get(self.list.cursor) == Some(&Action::Details)
+        }
+
+        /// The title's details, as its menu's Title details row opens them.
+        pub(crate) fn title_details_for_test(
+            host: &HostRow,
+            game: &LibraryGame,
+            cover: Option<Image>,
+        ) -> CardMenu {
+            let menu = CardMenu::for_game(host, game, cover);
+            CardMenu::on(menu.subject, Mode::Details)
         }
     }
 }

@@ -18,6 +18,8 @@ const FLING_STOP: f32 = 20.0;
 const RUBBER: f32 = 0.5;
 /// ...halving again once the stretch reaches this fraction of the viewport.
 const RUBBER_SPAN: f32 = 0.25;
+/// A focus target answers a pointer on at least this many dp on each axis, a finger's width.
+const HIT_MIN: f32 = 44.0;
 
 /// What outlives a frame: scroll state, focus and the rects last painted, keyed by [`Id`].
 pub struct Tree {
@@ -37,6 +39,8 @@ pub struct Tree {
     plate: Plate,
     /// The scroll whose `PanStart` was taken: its steps and lift go there alone.
     dragging: Option<Id>,
+    /// Pixels per dp at the last [`Tree::paint_focus`]: what [`Tree::hit`] measures in.
+    k: f32,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -71,8 +75,10 @@ impl Scroll {
 struct Placed {
     id: Id,
     rect: Rect,
-    /// `rect` inside every scroll viewport around it: what a pointer can reach.
+    /// `rect` inside every scroll viewport around it: what shows.
     visible: Rect,
+    /// Every scroll viewport around the node, intersected; `None` outside any scroll.
+    clip: Option<Rect>,
     /// Set on a scroll viewport.
     axis: Option<Axis>,
     /// Plate corner, px; set on a focus target.
@@ -178,6 +184,7 @@ impl Tree {
             memory: HashMap::new(),
             plate: Plate::default(),
             dragging: None,
+            k: 1.0,
         }
     }
 
@@ -215,15 +222,16 @@ impl Tree {
 
     /// [`Self::paint`], with the focus plate advanced `dt` seconds toward this frame's
     /// rect of the focused node and drawn behind its whole focus group; with no focused
-    /// node it glides on and fades. `k` scales the plate's outset; the reduced interface
-    /// (`ui.reduced_ui`) drops its blurred shadow.
+    /// node it glides on and fades. `k`, pixels per dp, scales the plate's outset and the
+    /// targets' hit area ([`Self::hit`]); the reduced interface (`ui.reduced_ui`) drops the
+    /// plate's blurred shadow.
     pub fn paint_focus(&mut self, canvas: &Canvas, ui: &Ui, frame: Frame<'_>, k: f32, dt: f64) {
         self.paint_inner(canvas, ui, frame, Some((k, dt, ui.reduced_ui)));
     }
 
     /// A focus the caller did not hold and this frame lacks reseats on the target nearest
     /// where it stood. Every paint reports its targets to the running census
-    /// ([`super::Ledger::census`]).
+    /// ([`super::Ledger::census`]); a paint with a plate keeps its `k` for [`Self::hit`].
     fn paint_inner(
         &mut self,
         canvas: &Canvas,
@@ -231,6 +239,9 @@ impl Tree {
         frame: Frame<'_>,
         plate: Option<(f32, f64, bool)>,
     ) {
+        if let Some((k, ..)) = plate {
+            self.k = k;
+        }
         let last = self.focus.and_then(|f| self.rect(f));
         let anchor = last.or_else(|| self.plate.rect().map(|p| p.0));
         self.placed.clear();
@@ -319,6 +330,7 @@ impl Tree {
                     id,
                     rect,
                     visible,
+                    clip: c,
                     axis: n.axis,
                     focus: n.focus,
                     group: n.group,
@@ -479,15 +491,61 @@ impl Tree {
 
     /// The topmost node painted last frame under `(x, y)`. Half-open, like `Pointer::hits`.
     /// A scroll's viewport is a clip, not a surface: it answers only where no other node
-    /// does, so a sibling scroll laid over a row cannot hide the row's cards.
+    /// does, so a sibling scroll laid over a row cannot hide the row's cards. A point no
+    /// focus target covers goes to the topmost target whose [`Self::reach`] holds it.
     pub fn hit(&self, x: f32, y: f32) -> Option<Id> {
-        let mut under = self.placed.iter().rev().filter(|p| {
-            let v = p.visible;
-            x >= v.left && x < v.right && y >= v.top && y < v.bottom
-        });
-        let top = under.next()?;
-        let node = std::iter::once(top).chain(under).find(|p| p.axis.is_none());
-        Some(node.unwrap_or(top).id)
+        let on = |r: Rect| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+        let under = || self.placed.iter().rev().filter(move |p| on(p.visible));
+        let node = under()
+            .find(|p| p.axis.is_none())
+            .or_else(|| under().next());
+        if under().any(|p| p.focus.is_some()) {
+            return node.map(|p| p.id);
+        }
+        let mut targets = self.placed.iter().rev().filter(|p| p.focus.is_some());
+        targets.find(|t| on(self.reach(t))).or(node).map(|p| p.id)
+    }
+
+    /// Where target `t` answers a pointer: its rect grown to [`HIT_MIN`] dp on each axis,
+    /// cut halfway across the gap to each other shown target, along the axis they are
+    /// further apart on, and kept inside the scroll viewports around `t`. Two targets that
+    /// do not overlap never reach one point. Empty when none of `t` shows.
+    fn reach(&self, t: &Placed) -> Rect {
+        let (r, v) = (t.rect, t.visible);
+        if v.is_empty() {
+            return v;
+        }
+        let min = HIT_MIN * self.k;
+        let grow = |len: f32| ((min - len) / 2.0).max(0.0);
+        let mut a = r.with_outset((grow(r.width()), grow(r.height())));
+        let others = self.placed.iter().filter(|n| n.focus.is_some());
+        for w in others.filter(|n| !std::ptr::eq(*n, t)).map(|n| n.visible) {
+            if w.is_empty() {
+                continue;
+            }
+            // Positive where the two stand apart on that axis, negative where they overlap.
+            let gx = (w.left - v.right).max(v.left - w.right);
+            let gy = (w.top - v.bottom).max(v.top - w.bottom);
+            if gx >= 0.0 && gx >= gy {
+                if w.left >= v.right {
+                    a.right = a.right.min((v.right + w.left) / 2.0);
+                } else {
+                    a.left = a.left.max((w.right + v.left) / 2.0);
+                }
+            } else if gy >= 0.0 {
+                if w.top >= v.bottom {
+                    a.bottom = a.bottom.min((v.bottom + w.top) / 2.0);
+                } else {
+                    a.top = a.top.max((w.bottom + v.top) / 2.0);
+                }
+            }
+        }
+        if let Some(c) = t.clip {
+            if !a.intersect(c) {
+                return Rect::new_empty();
+            }
+        }
+        a
     }
 
     /// Where `id` was painted last frame, scroll offsets applied.
@@ -495,8 +553,8 @@ impl Tree {
         self.placed.iter().find(|p| p.id == id).map(|p| p.rect)
     }
 
-    /// What [`Self::hit`] can reach of `id`: its rect last frame inside every scroll viewport
-    /// around it. `None` where none of it shows.
+    /// Where `id` shows: its rect last frame inside every scroll viewport around it. `None`
+    /// where none of it shows.
     pub fn visible(&self, id: Id) -> Option<Rect> {
         let p = self.placed.iter().find(|p| p.id == id)?;
         (!p.visible.is_empty()).then_some(p.visible)
@@ -534,8 +592,8 @@ impl Tree {
     /// Take `scroll` to `target` on the focus spring — the move a focus change asks for;
     /// call it every frame. A finger, a fling or a bounce holds it off, and a scroll a
     /// finger parked waits for a target other than the one it left. `snap` lands at once:
-    /// a caller under reduced motion passes it. Clamped to the content on the next
-    /// [`Self::layout`].
+    /// a caller under reduced motion passes it. Clamped to the content of the last
+    /// [`Self::layout`], once there is one.
     pub fn follow(&mut self, scroll: Id, target: f32, snap: bool) {
         let s = self.scrolls.entry(scroll).or_default();
         if s.parked && s.asked == Some(target) {
@@ -547,10 +605,24 @@ impl Tree {
             return;
         }
         if snap || s.offset == target {
-            s.offset = target;
+            // Past the end, the next tick would take it for a stretch and bounce it back.
+            let laid_out = s.view > 0.0;
+            s.offset = if laid_out {
+                target.clamp(0.0, s.max)
+            } else {
+                target
+            };
             s.goal = None;
         } else {
             s.goal = Some((target, s.goal.map_or(0.0, |(_, v)| v)));
+        }
+    }
+
+    /// [`Self::follow`] on a sideways `row`: take it to centre `item` in its viewport, as far
+    /// as its ends allow, by `frame`'s layout. Nothing when `frame` lacks either.
+    pub fn centre_sideways(&mut self, frame: &Frame<'_>, row: Id, item: Id, snap: bool) {
+        if let (Some(r), Some((view, max))) = (frame.rect(item), frame.scroll(row)) {
+            self.follow(row, (r.center_x() - view.center_x()).clamp(0.0, max), snap);
         }
     }
 
