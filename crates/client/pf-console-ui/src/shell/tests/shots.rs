@@ -114,13 +114,11 @@ fn dump_walk(
     // Confirm on Background: the cards. A pick recolours the field behind them.
     s.handle_menu(MenuEvent::Confirm);
     dump(&mut s, 40, 8, "03d-background", true);
-    let right = MenuEvent::Move(MenuDir::Right);
-    focus_palette(&mut s, right, "the Void card", |p| p.id == "void");
+    focus_palette(&mut s, MenuDir::Right, "the Void card", |p| p.id == "void");
     s.handle_menu(MenuEvent::Confirm);
     dump(&mut s, 40, 8, "03e-background-pick", true);
     // Down onto a pale card: ink and scrims flip live.
-    let down = MenuEvent::Move(MenuDir::Down);
-    focus_palette(&mut s, down, "a pale card", |p| p.light);
+    focus_palette(&mut s, MenuDir::Down, "a pale card", |p| p.light);
     s.handle_menu(MenuEvent::Confirm);
     dump(&mut s, 40, 8, "03f-background-pale", true);
     s.handle_menu(MenuEvent::Back);
@@ -481,17 +479,42 @@ fn focus_row(s: &mut Shell, section: Section, id: RowId) {
     });
 }
 
-/// Presses `ev` on the background cards until the focused one is what `want` accepts.
+/// Focuses the first background card `want` accepts, at any column count. It presses `along`
+/// until the card is focused or the focus stops, steps one card across, and goes back the way
+/// it came.
 fn focus_palette(
     s: &mut Shell,
-    ev: MenuEvent,
+    along: MenuDir,
     target: &str,
     want: impl Fn(&crate::palette::Palette) -> bool,
 ) {
-    press_until(s, ev, target, |s| match s.stack.last() {
-        Some(Screen::Palette(p)) => want(p.focused_for_test()),
-        _ => false,
-    });
+    let focused = |s: &Shell| match s.stack.last() {
+        Some(Screen::Palette(p)) => p.focused_for_test(),
+        _ => panic!("the background cards are not on top"),
+    };
+    let press = |s: &mut Shell, dir: MenuDir| {
+        let before = focused(s).id;
+        s.handle_menu(MenuEvent::Move(dir));
+        focused(s).id != before
+    };
+    let (across, mut dir) = match along {
+        MenuDir::Left | MenuDir::Right => (MenuDir::Down, along),
+        _ => (MenuDir::Right, along),
+    };
+    for _ in 0..crate::palette::PALETTES.len() {
+        while !want(focused(s)) && press(s, dir) {}
+        if want(focused(s)) {
+            return;
+        }
+        assert!(press(s, across), "{target} is on no background card");
+        dir = match dir {
+            MenuDir::Left => MenuDir::Right,
+            MenuDir::Right => MenuDir::Left,
+            MenuDir::Up => MenuDir::Down,
+            MenuDir::Down => MenuDir::Up,
+        };
+    }
+    assert!(want(focused(s)), "{target} is on no background card");
 }
 
 /// Presses `ev` until the shelf on top stands on what `want` accepts.
