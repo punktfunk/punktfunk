@@ -107,9 +107,11 @@ const DOT: f64 = 0.55;
 const CHEVRON: f64 = 14.0;
 /// The battery's width, design units: its cell and nub.
 const BATTERY: f64 = 22.0;
-/// A switch keeps this much air on its side and before it, design units.
+/// A switch keeps this much air on its side and before it, and its label this much on the
+/// other side, design units. The label's 20 is not a control's 18: no rule sets it.
 const SWITCH_AIR: f64 = 18.0;
 const SWITCH_GAP: f64 = 18.0;
+const SWITCH_LABEL_AIR: f64 = 20.0;
 /// A face fills its box: the pill's height less this much air above and below, design units.
 const FACE_INSET: f64 = 8.0;
 
@@ -296,7 +298,7 @@ impl<'a> Pill<'a> {
         let text = f64::from(fonts.at(m.text, k).measure(self.label));
         let lead = self
             .lead_box(&m)
-            .map_or(m.air, |(air, side, gap)| air + side + gap);
+            .map_or(self.label_air(&m), |(air, side, gap)| air + side + gap);
         let trail = (self.trail_box(&m)).map_or(m.air, |(gap, side, air)| gap + side + air);
         text + (lead + trail) * k
     }
@@ -360,7 +362,7 @@ impl<'a> Pill<'a> {
                 self.paint_lead(canvas, ui, fonts, (at, cy), side * k, k, ink);
                 at + (side + gap) * k
             }
-            None => left + m.air * k,
+            None => left + self.label_air(&m) * k,
         };
         let end = match trail {
             Some((gap, side, air)) => {
@@ -407,6 +409,14 @@ impl<'a> Pill<'a> {
 
     fn tagged(&self) -> bool {
         matches!(self.lead, Lead::Tag(_)) || matches!(self.trail, Trail::Tags([_, ..]))
+    }
+
+    /// The air before a label that nothing leads, design units.
+    fn label_air(&self, m: &Metrics) -> f64 {
+        match self.trail {
+            Trail::Switch(_) => SWITCH_LABEL_AIR,
+            _ => m.air,
+        }
     }
 
     /// The lead's air on its side, its box and the gap before the label, design units.

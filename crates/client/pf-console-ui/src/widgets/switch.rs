@@ -16,6 +16,7 @@ const OFF_SHARE: f32 = 0.35;
 
 /// A switch whose track ends at `right` and is centred on `cy`, px. `glide` is the knob's place,
 /// 0 off to 1 on; the track's colour and strength follow it from the foreground to the accent.
+/// It keeps full strength in a dimmed frame: only `enabled` lowers it.
 pub fn switch(
     canvas: &Canvas,
     ui: &Frame,
@@ -31,7 +32,7 @@ pub fn switch(
         tw as f32,
         th as f32,
     );
-    let share = (if enabled { 1.0 } else { OFF_SHARE }) * ui.opacity;
+    let share = if enabled { 1.0 } else { OFF_SHARE };
     let (on, off, g) = (ui.accent(ACCENT), ui.fg(TRACK_OFF), glide as f32);
     let mix = |a: f32, b: f32| a * g + b * (1.0 - g);
     let track_ink = Color4f::new(
