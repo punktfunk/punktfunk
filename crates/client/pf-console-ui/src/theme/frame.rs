@@ -7,11 +7,11 @@ use super::tokens::{Tone, EDGE_AIR, EDGE_INSET};
 use skia_safe::{Color4f, Rect};
 use std::cell::Cell;
 
-/// What one frame draws with: the palette's ink, whether motion and the interface are reduced,
-/// the safe area's left inset, the legend, the element layer's focus ledger, and the text an
-/// input method is composing. The shell builds one a frame with [`Frame::next`] and hands it
-/// down in [`crate::screens::Ctx`]; whatever draws takes it as `ui`. A host drawing the kit on
-/// its own makes one with [`Frame::new`].
+/// What one frame draws with: the palette's ink and the opacity its colours keep, whether
+/// motion and the interface are reduced, the safe area's left inset, the legend, the element
+/// layer's focus ledger, and the text an input method is composing. The shell builds one a
+/// frame with [`Frame::next`] and hands it down in [`crate::screens::Ctx`]; whatever draws
+/// takes it as `ui`. A host drawing the kit on its own makes one with [`Frame::new`].
 pub struct Frame {
     pub ink: Ink,
     /// The legend of the device in hand: what the hint bar draws and what a sentence calls a
@@ -25,6 +25,10 @@ pub struct Frame {
     pub reduced_ui: bool,
     /// The safe area's left inset, px ([`Frame::edge`]).
     pub side_inset: f64,
+    /// The share of its own opacity each colour this frame gives keeps: 1, or less in a frame
+    /// from [`Frame::dim`]. A colour from elsewhere on that card, a poster or a badge's fixed
+    /// green, takes it too.
+    pub(crate) opacity: f32,
     /// The shell is painting a screen into a transition layer. A copy of the surface cannot
     /// see that layer, so a band drawn inside it would blur the field behind.
     pub(crate) in_layer: Cell<bool>,
@@ -52,6 +56,7 @@ impl Frame {
             reduce_motion,
             reduced_ui,
             side_inset,
+            opacity: 1.0,
             in_layer: Cell::new(false),
             el: crate::el::Ledger::default(),
             preedit: String::new(),
@@ -71,7 +76,7 @@ impl Frame {
     /// strength with its surface.
     pub fn fg(&self, alpha: f32) -> Color4f {
         let c = self.ink.fg;
-        Color4f::new(c.r, c.g, c.b, alpha)
+        Color4f::new(c.r, c.g, c.b, alpha * self.opacity)
     }
 
     /// Text ink at `tone`'s rank.
@@ -79,16 +84,17 @@ impl Frame {
         self.fg(tone.0)
     }
 
+    /// The accent at `alpha`: [`ACCENT`](super::ACCENT) and its strengths name it.
     pub fn accent(&self, alpha: f32) -> Color4f {
         let c = self.ink.accent;
-        Color4f::new(c.r, c.g, c.b, alpha)
+        Color4f::new(c.r, c.g, c.b, alpha * self.opacity)
     }
 
     /// Text wash. `alpha` is dark-field strength; multiplied by [`Ink::scrim`].a so a
     /// pale field does not bleach.
     pub fn shade(&self, alpha: f32) -> Color4f {
         let s = self.ink.scrim;
-        Color4f::new(s.r, s.g, s.b, alpha * s.a)
+        Color4f::new(s.r, s.g, s.b, alpha * s.a * self.opacity)
     }
 
     /// Opaque coverless-card face, `tint` of the way along the ink's face ramp. Coverflow
@@ -97,12 +103,12 @@ impl Frame {
     pub fn card_face(&self, tint: f32) -> Color4f {
         let [a, b] = self.ink.face;
         let mix = |x: f32, y: f32| x + (y - x) * tint;
-        Color4f::new(mix(a.r, b.r), mix(a.g, b.g), mix(a.b, b.b), 1.0)
+        Color4f::new(mix(a.r, b.r), mix(a.g, b.g), mix(a.b, b.b), self.opacity)
     }
 
     /// A drop shadow's alpha: `alpha` is dark-field strength, softened on brighter fields.
     pub fn shadow(&self, alpha: f32) -> f32 {
-        alpha * self.ink.shadow
+        alpha * self.ink.shadow * self.opacity
     }
 
     /// Black or white, whichever reads on `under`: black over a Rec. 709 luminance of 0.55,
@@ -110,7 +116,7 @@ impl Frame {
     pub fn on(&self, under: Color4f) -> Color4f {
         let luma = 0.2126 * under.r + 0.7152 * under.g + 0.0722 * under.b;
         let v = if luma > 0.55 { 0.0 } else { 1.0 };
-        Color4f::new(v, v, v, 1.0)
+        Color4f::new(v, v, v, self.opacity)
     }
 
     /// [`Frame::on`] the accent.
@@ -122,9 +128,26 @@ impl Frame {
     /// under dark ink.
     pub fn live(&self) -> Color4f {
         if self.ink.scrim.r > 0.5 {
-            Color4f::new(0.06, 0.50, 0.18, 1.0)
+            Color4f::new(0.06, 0.50, 0.18, self.opacity)
         } else {
-            Color4f::new(0.64, 0.95, 0.60, 1.0)
+            Color4f::new(0.64, 0.95, 0.60, self.opacity)
+        }
+    }
+
+    /// This frame for a card at rest or held: each colour it gives keeps `by` of its opacity.
+    /// A state is the ink dimmed, never a layer. It starts the element layer's ledger empty:
+    /// paint with it, and place focus with `self`.
+    pub fn dim(&self, by: f32) -> Frame {
+        Frame {
+            glyphs: self.glyphs,
+            opacity: self.opacity * by,
+            in_layer: Cell::new(self.in_layer.get()),
+            ..Frame::new(
+                self.ink,
+                self.reduce_motion,
+                self.reduced_ui,
+                self.side_inset,
+            )
         }
     }
 
@@ -133,5 +156,26 @@ impl Frame {
     /// [`EDGE_AIR`] past the safe area.
     pub fn edge(&self, k: f64) -> f64 {
         (EDGE_INSET * k - self.side_inset).max(EDGE_AIR * k)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A dimmed frame's colours keep the share asked for, a dim of a dim compounds, and the
+    /// frame it came from keeps its own.
+    #[test]
+    fn a_dimmed_frame_inks_at_its_share() {
+        let ui = Frame::default();
+        let half = ui.dim(0.5);
+        assert_eq!(half.ink(Tone::SECOND).a, 0.7 * 0.5);
+        assert_eq!(half.dim(0.5).fg(1.0).a, 0.25);
+        let white = Color4f::new(1.0, 1.0, 1.0, 1.0);
+        let on = half.on(white);
+        assert_eq!((on.r, on.a), (0.0, 0.5), "black on white, dimmed");
+        assert_eq!(ui.ink(Tone::SECOND).a, 0.7);
+        let navy = Color4f::new(0.1, 0.1, 0.4, 1.0);
+        assert_eq!(ui.on(navy).r, 1.0, "white on navy");
     }
 }
