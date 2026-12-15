@@ -855,14 +855,9 @@ fn run_hook_process(
                 if Instant::now() >= deadline {
                     tracing::warn!(cmd = %label, timeout_s = timeout.as_secs(),
                         "hook command timed out — killing its process group");
-                    #[cfg(target_os = "linux")]
-                    {
-                        // SAFETY: kill(2) with a negative pid signals the process group we
-                        // created via process_group(0); no memory is touched.
-                        unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
-                    }
-                    #[cfg(not(target_os = "linux"))]
-                    let _ = child.kill();
+                    // SAFETY: kill(2) with a negative pid signals the process group we
+                    // created via process_group(0); no memory is touched.
+                    unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
                     let _ = child.wait(); // reap — never leave a zombie
                     return false;
                 }
@@ -1625,6 +1620,21 @@ mod tests {
             started.elapsed() < Duration::from_secs(5),
             "timeout must kill the hook, not wait it out"
         );
+
+        // ... and every process the shell started, not only the shell.
+        let pid_file = dir.path().join("pid");
+        let cmd = format!("sleep 30 & echo $! > {}; wait", pid_file.display());
+        run_hook_process(&cmd, &json, &env, Duration::from_secs(1), false);
+        let pid = std::fs::read_to_string(&pid_file).unwrap();
+        let pid = rustix::process::Pid::from_raw(pid.trim().parse().unwrap()).unwrap();
+        let gone = (0..50).any(|_| {
+            let alive = rustix::process::test_kill_process(pid).is_ok();
+            if alive {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            !alive
+        });
+        assert!(gone, "the shell's child outlived the timeout");
     }
 
     /// A step that exits at once returns with its exit: forty of them finish well inside the
