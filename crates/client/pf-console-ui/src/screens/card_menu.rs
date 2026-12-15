@@ -1304,7 +1304,7 @@ fn title_card(
     let x = f64::from(art.right) + 28.0 * k;
     let w = f64::from(rect.right) - x - pad;
     let mut y = f64::from(art.top) + 26.0 * k;
-    fonts.draw_clipped(canvas, &game.title, x, y, W::Bold, 26.0 * k, ui.fg(1.0), w);
+    fonts.draw_clipped(canvas, &game.title, x, y, W::Bold, 25.0 * k, ui.fg(1.0), w);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64);
@@ -1325,7 +1325,7 @@ fn title_card(
     ];
     for line in facts.into_iter().flatten().filter(|l| !l.is_empty()) {
         y += 24.0 * k;
-        fonts.draw_clipped(canvas, &line, x, y, W::Regular, 15.0 * k, ui.fg(0.7), w);
+        fonts.draw_clipped(canvas, &line, x, y, W::Regular, 14.0 * k, ui.fg(0.7), w);
     }
     Rect::from_ltrb(
         (x - 24.0 * k) as f32,
