@@ -169,6 +169,28 @@ fn a_recorded_button_saves_as_a_hold() {
     assert_eq!(saved(&store).bindings[1].trigger, pad(&["y"], true));
 }
 
+/// A press on the screen while recording leaves the recorder open; Back closes it.
+#[test]
+fn the_recorder_closes_on_back_only() {
+    let (store, device) = (store(), desktop());
+    let mut row = with(&device, &store, |ctx| {
+        ShortcutRowScreen::edit(ctx, Scope::Global, Client::Desktop, 1)
+    });
+    row.start_recording();
+    let mut fx = Outbox::default();
+    let p = Pointer {
+        x: 640.0,
+        y: 400.0,
+        kind: crate::pointer::PointerKind::Press,
+    };
+    assert!(with(&device, &store, |ctx| row.pointer(p, ctx, &mut fx)));
+    assert!(row.recording(), "a press is not Back");
+    with(&device, &store, |ctx| {
+        row.menu(MenuEvent::Back, ctx, &mut fx)
+    });
+    assert!(!row.recording());
+}
+
 /// A trigger another row already has asks first; Replace drops that row.
 #[test]
 fn replace_drops_the_old_row() {

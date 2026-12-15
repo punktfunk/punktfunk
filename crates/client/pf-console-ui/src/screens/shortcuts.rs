@@ -952,10 +952,8 @@ impl ScreenView for ShortcutRowScreen {
     }
 
     fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
+        // The recorder is modal and closes on Back alone: a press is not a way out of it.
         if self.recorder.is_some() {
-            if p.press() {
-                self.recorder = None;
-            }
             return true;
         }
         if let Some(pk) = self.picker.as_mut() {
