@@ -644,7 +644,7 @@ mod tests {
     /// it, and all go in order once the config is in. Past the bound they go in the last format.
     #[test]
     fn a_frame_waits_for_its_epochs_config_then_goes_in_order() {
-        use crate::quic::{VideoFormat, CODEC_H264, CODEC_HEVC};
+        use crate::quic::{Codec, VideoFormat, CODEC_HEVC};
         let (_host_tp, session) = idle_client_session(0);
         let shared = Arc::new(ClientShared::new(crate::config::Mode::default()));
         {
@@ -653,7 +653,7 @@ mod tests {
             a.book(
                 0,
                 VideoFormat {
-                    codec: CODEC_HEVC,
+                    codec: Codec::H265,
                     ..VideoFormat::default()
                 },
             );
@@ -666,7 +666,7 @@ mod tests {
 
         let cfg = crate::quic::v2::msg::StreamConfig {
             epoch: 1,
-            codec: CODEC_H264,
+            codec: Codec::H264,
             ..Default::default()
         };
         shared.anchor.lock().unwrap().config(cfg);
@@ -678,7 +678,11 @@ mod tests {
         pump.release_held(Instant::now() + HOLD_FOR);
         assert_eq!(shared.frames.depth(), 4, "the bound lets it go");
         let assumed = shared.anchor.lock().unwrap().format(2).map(|f| f.codec);
-        assert_eq!(assumed, Some(CODEC_H264), "in the newest configured format");
+        assert_eq!(
+            assumed,
+            Some(Codec::H264),
+            "in the newest configured format"
+        );
     }
 
     /// An idle pump takes the long wait; each timer it serves keeps the 1 ms one. Not built

@@ -101,6 +101,13 @@ impl Codec {
     }
 }
 
+/// HEVC: what [`Codec::from_peer_bit`] reads from a peer that names no codec.
+impl Default for Codec {
+    fn default() -> Codec {
+        Codec::H265
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::Codec;

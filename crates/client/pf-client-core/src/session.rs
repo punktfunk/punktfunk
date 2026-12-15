@@ -825,8 +825,8 @@ fn open_decoder(
 ) -> anyhow::Result<Decoder> {
     let format = connector.video_format();
     tracing::info!(
-        codec = crate::video::wire_codec_name(format.codec),
-        welcome_codec = format.codec,
+        codec = crate::video::wire_codec_name(format.codec.bit()),
+        welcome_codec = format.codec.bit(),
         "negotiated video codec"
     );
     open_decoder_for(&format, connector.mode(), decoder, vulkan, connector)
@@ -851,7 +851,7 @@ fn open_decoder_for(
     // picks PyroWave (this client's `preferred_codec`, or the host's Encoder pin when that
     // is 0), so a failure here is a failed opt-in.
     #[cfg(all(any(target_os = "linux", windows), feature = "pyrowave"))]
-    let built = if format.codec == punktfunk_core::quic::CODEC_PYROWAVE {
+    let built = if format.codec == punktfunk_core::quic::Codec::PyroWave {
         // Wavelet bitstream has no VUI: the format's colour signalling is the stream's
         // colour contract, and the resolved chroma sizes the plane ring.
         let color = crate::video::ColorDesc {
@@ -875,10 +875,10 @@ fn open_decoder_for(
             )),
         }
     } else {
-        Decoder::new(format.codec, decoder, vulkan, stream_format)
+        Decoder::new(format.codec.bit(), decoder, vulkan, stream_format)
     };
     #[cfg(not(all(any(target_os = "linux", windows), feature = "pyrowave")))]
-    let built = Decoder::new(format.codec, decoder, vulkan, stream_format);
+    let built = Decoder::new(format.codec.bit(), decoder, vulkan, stream_format);
     built
 }
 
@@ -1179,10 +1179,11 @@ fn screen_pump(
             .new_format
             .filter(|f| decoder.is_none() || current != Some(*f));
         if let Some(format) = changed {
-            let kept = format.codec != punktfunk_core::quic::CODEC_PYROWAVE
-                && decoder
-                    .as_mut()
-                    .is_some_and(|d| d.reformat(format.codec, stream_format_of(&format)).is_ok());
+            let kept = format.codec != punktfunk_core::quic::Codec::PyroWave
+                && decoder.as_mut().is_some_and(|d| {
+                    d.reformat(format.codec.bit(), stream_format_of(&format))
+                        .is_ok()
+                });
             if !kept {
                 let mode = connector
                     .screen_layout()
@@ -1287,7 +1288,7 @@ fn pump(
         Err(e) => {
             // No rung for this codec at all (no hardware HEVC, or pinned software on
             // an HEVC session). Same answer as the mid-stream case in `Pump::on_frame`.
-            let last = decode_end(&e, connector.codec, advertised_codecs);
+            let last = decode_end(&e, connector.codec.bit(), advertised_codecs);
             drop(connector);
             end_session(&stop, &mic, None, &ev_tx, last);
             return;
@@ -1333,7 +1334,7 @@ fn pump(
         in_flight: None,
         // This is what the host sent. `PUNKTFUNK_AU_FAULT` injects one level down, so
         // a faulted run's fixture is the clean bitstream and will not replay the damage.
-        au_dump: crate::au_dump::AuDump::from_env(connector.codec),
+        au_dump: crate::au_dump::AuDump::from_env(connector.codec.bit()),
         notices: WindowNotices {
             start_unsaid: start_line(
                 connector.screen() == Some(&punktfunk_core::quic::v2::hello::ScreenEcho::Shared),
@@ -1356,7 +1357,7 @@ fn pump(
         access,
         planes,
         decoder,
-        av1: av1_intake(connector.video_format().codec),
+        av1: av1_intake(connector.video_format().codec.bit()),
         #[cfg(target_os = "linux")]
         fd_wake: None,
         lent_au_memory: None,
@@ -1577,10 +1578,10 @@ impl Pump {
     fn on_frame(&mut self, frame: Frame) -> Pass {
         if let Some(format) = frame.new_format {
             self.codec_ask = None;
-            self.av1 = av1_intake(format.codec);
+            self.av1 = av1_intake(format.codec.bit());
             // The ladder has no PyroWave rung, and a PyroWave decoder keeps the colour it
             // opened with: an HDR switch opens a new one.
-            let moved = if format.codec == punktfunk_core::quic::CODEC_PYROWAVE {
+            let moved = if format.codec == punktfunk_core::quic::Codec::PyroWave {
                 let (mode, vulkan) = (self.connector.mode(), self.params.vulkan.as_ref());
                 open_decoder_for(&format, mode, &self.params.decoder, vulkan, &self.connector).map(
                     |mut decoder| {
@@ -1591,10 +1592,10 @@ impl Pump {
                 )
             } else {
                 self.decoder
-                    .reformat(format.codec, stream_format_of(&format))
+                    .reformat(format.codec.bit(), stream_format_of(&format))
             };
             if let Err(e) = moved {
-                return self.fall_back(decode_end(&e, format.codec, self.advertised_codecs));
+                return self.fall_back(decode_end(&e, format.codec.bit(), self.advertised_codecs));
             }
         } else if self.codec_ask.is_some() {
             // The decoder ran out for this codec; its frames wait out the host's answer.
@@ -1652,7 +1653,7 @@ impl Pump {
             Err(e) => {
                 // Last rung gone for this codec. Feeding more AUs would freeze the
                 // screen forever. End; the terminal event carries the retry.
-                let codec = self.connector.video_format().codec;
+                let codec = self.connector.video_format().codec.bit();
                 if let Some(ev) = exhausted(&e, codec, self.advertised_codecs) {
                     return self.fall_back(ev);
                 }
@@ -1732,7 +1733,7 @@ impl Pump {
             if let Err(e) = self.decoder.demote_for_presenter() {
                 // Nothing below for this codec (HEVC, PyroWave): another codec, as the
                 // decode arm asks, or the next Hello asks for this one again.
-                let codec = self.connector.video_format().codec;
+                let codec = self.connector.video_format().codec.bit();
                 return self.fall_back(decode_end(&e, codec, self.advertised_codecs));
             }
         }

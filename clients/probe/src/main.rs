@@ -1206,7 +1206,7 @@ async fn control_plane(
 /// One line per `StreamConfig`: the stream, its epoch, the mode it delivers and the picture it
 /// encodes when that is not the mode's size.
 fn log_config(cfg: &punktfunk_core::quic::v2::msg::StreamConfig) {
-    tracing::info!(stream = cfg.stream, epoch = cfg.epoch, mode = ?cfg.mode, picture = ?cfg.picture, codec = cfg.codec, "stream config");
+    tracing::info!(stream = cfg.stream, epoch = cfg.epoch, mode = ?cfg.mode, picture = ?cfg.picture, codec = cfg.codec.bit(), "stream config");
 }
 
 /// Log what the host says unasked: each screen layout and each stream's config.

@@ -291,8 +291,8 @@ pub fn run(
     .map_err(|e| anyhow::anyhow!("connect to the host: {e:?}"))?;
     tracing::info!(
         start_kbps = client.current_bitrate_kbps(),
-        pinned = rate_pinned(bitrate_kbps, client.codec),
-        codec = client.codec,
+        pinned = rate_pinned(bitrate_kbps, client.codec.bit()),
+        codec = client.codec.bit(),
         mode = ?client.mode(),
         "trajectory session open"
     );

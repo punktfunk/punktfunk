@@ -228,7 +228,7 @@ pub fn run(
     stats: Arc<crate::stats::VideoStats>,
     opts: DecodeOptions,
 ) {
-    if client.codec == punktfunk_core::quic::CODEC_PYROWAVE {
+    if client.codec == punktfunk_core::quic::Codec::PyroWave {
         crate::pyro::run(client.clone(), window, shutdown.clone(), stats, opts);
     } else {
         run_async(client.clone(), window, shutdown.clone(), stats, opts);

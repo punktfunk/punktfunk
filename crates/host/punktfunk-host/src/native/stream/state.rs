@@ -368,7 +368,7 @@ pub(in crate::native) fn video_format(
     chroma: crate::encode::ChromaFormat,
 ) -> punktfunk_core::quic::VideoFormat {
     punktfunk_core::quic::VideoFormat {
-        codec: codec.bit(),
+        codec,
         bit_depth,
         color,
         chroma_format: crate::encode::chroma_idc(chroma),

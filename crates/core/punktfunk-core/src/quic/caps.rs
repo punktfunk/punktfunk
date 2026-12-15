@@ -434,8 +434,7 @@ impl Default for ColorInfo {
 /// and only toward a client in [`FEATURE_FORMAT_EPOCH`](super::v2::registry::FEATURE_FORMAT_EPOCH).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct VideoFormat {
-    /// One `CODEC_*` bit.
-    pub codec: u8,
+    pub codec: Codec,
     /// `8`, or `10` for Main10 and 10-bit AV1.
     pub bit_depth: u8,
     pub color: ColorInfo,
@@ -447,7 +446,7 @@ impl VideoFormat {
     /// The format the session opened with.
     pub fn of_welcome(w: &super::Welcome) -> VideoFormat {
         VideoFormat {
-            codec: w.codec.bit(),
+            codec: w.codec,
             bit_depth: w.bit_depth,
             color: w.color,
             chroma_format: w.chroma_format,

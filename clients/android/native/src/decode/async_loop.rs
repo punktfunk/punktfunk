@@ -201,7 +201,7 @@ fn load_memory() -> Memory {
 /// Key the rung memory on the stream's codec and its ladder: the floor its first decoder starts
 /// on.
 fn begin_memory(memory: &mut Memory, client: &NativeClient, opts: &DecodeOptions) -> RungFloor {
-    let mime = codec_mime(client.video_format().codec);
+    let mime = codec_mime(client.video_format().codec.bit());
     let key = Key {
         fingerprint: sysprop(c"ro.build.fingerprint")
             .or_else(|| sysprop(c"ro.build.version.incremental"))
@@ -287,7 +287,7 @@ pub(super) fn run_async(
             RunEnd::Reformat(frame) => {
                 log::info!(
                     "decode: the host changed the stream format — rebuilding the decoder for {}",
-                    codec_mime(client.video_format().codec)
+                    codec_mime(client.video_format().codec.bit())
                 );
                 // Another codec's failures say nothing about this one's rungs.
                 (barren, floor) = (0, begin_memory(&mut memory, &client, &opts));
@@ -300,12 +300,12 @@ pub(super) fn run_async(
             } => {
                 match after_failure(&mut barren, &mut floor, rendered, clean, lower) {
                     Retry::GiveUp => {
-                        let from = codec_mime(client.video_format().codec);
+                        let from = codec_mime(client.video_format().codec.bit());
                         if let Some(frame) = other_codec(&client, &shutdown) {
                             log::warn!(
                                 "decode: {barren} {from} decoders in a row showed no steady \
                                  picture — the host moved to {}",
-                                codec_mime(client.video_format().codec)
+                                codec_mime(client.video_format().codec.bit())
                             );
                             (barren, floor) = (0, begin_memory(&mut memory, &client, &opts));
                             carry = Some(frame);
@@ -467,25 +467,25 @@ fn run_codec(
     // A session's first decoder needs no ask: the stream opens on an IDR.
     let await_keyframe = rebuilt || opts.restart;
     let class = admission(
-        client.video_format().codec,
+        client.video_format().codec.bit(),
         &ctx.codec.name().unwrap_or_default(),
     );
     let mut state = State::new(sink, Intake::new(class, await_keyframe));
     state.widen = poc_widener(
-        client.video_format().codec,
+        client.video_format().codec.bit(),
         &ctx.codec.name().unwrap_or_default(),
     );
     state.conceal = concealer(
-        client.video_format().codec,
+        client.video_format().codec.bit(),
         &ctx.codec.name().unwrap_or_default(),
         class == Some(DecoderClass::Strict),
     );
     state.trial = hold_trial(
-        client.video_format().codec,
+        client.video_format().codec.bit(),
         &ctx.codec.name().unwrap_or_default(),
     );
     state.one_slice = crate::codec_format::one_slice_only(
-        client.video_format().codec,
+        client.video_format().codec.bit(),
         &ctx.codec.name().unwrap_or_default(),
     );
     // Said for each decoder: the host may move the session to a codec whose decoder heals.
@@ -619,7 +619,7 @@ const CODEC_ASK_WAIT: Duration = Duration::from_secs(3);
 /// `None` without format epochs, on a refusal, past [`CODEC_ASK_WAIT`], or once stopped.
 fn other_codec(client: &NativeClient, shutdown: &AtomicBool) -> Option<Box<Frame>> {
     client
-        .request_codec_change(client.video_format().codec)
+        .request_codec_change(client.video_format().codec.bit())
         .ok()?;
     let deadline = Instant::now() + CODEC_ASK_WAIT;
     while Instant::now() < deadline
@@ -791,7 +791,7 @@ fn ladder_for(client: &NativeClient, opts: &DecodeOptions) -> (Vec<Rung>, bool, 
     let format = client.video_format();
     let dataspace = layer_dataspace(&format.color, crate::sys::sdk_int());
     let selected = asc_backend_selected(opts.chromeos);
-    let keys = (!keyless_box(format.codec)).then_some(opts.low_latency_mode);
+    let keys = (!keyless_box(format.codec.bit())).then_some(opts.low_latency_mode);
     let rungs = bring_up_rungs(selected && dataspace.is_some(), keys);
     (rungs, selected, dataspace)
 }
@@ -834,7 +834,7 @@ fn bring_up(
     floor: usize,
 ) -> Option<Started> {
     let mode = client.mode();
-    let mime = codec_mime(client.video_format().codec);
+    let mime = codec_mime(client.video_format().codec.bit());
     // Fetched ONCE, ahead of the ladder, so a retry rung never pays the wait again.
     let hdr_static = hdr_static(client);
     let priority = sink::priority(opts);
@@ -1648,7 +1648,10 @@ impl State {
             }
             // The tail follows a whole AU only, where the buffer has room for it.
             if frame.part.is_none() {
-                let tail = self.trial.tail().bytes(ctx.client.video_format().codec);
+                let tail = self
+                    .trial
+                    .tail()
+                    .bytes(ctx.client.video_format().codec.bit());
                 if let Some(room) = dst.get_mut(n..n + tail.len()) {
                     for (d, &b) in room.iter_mut().zip(tail) {
                         d.write(b);
@@ -1712,7 +1715,7 @@ impl State {
         // A keyframe needs no reference. Anything else fed after a loss may name the lost AU.
         if piece.keyframe {
             self.loss_open = false;
-            let av1 = ctx.client.video_format().codec == punktfunk_core::quic::CODEC_AV1;
+            let av1 = ctx.client.video_format().codec == punktfunk_core::quic::Codec::Av1;
             self.av1_render = render_after(self.av1_render, av1, || {
                 pf_bitstream::av1::render_size(&frame.data)
             });

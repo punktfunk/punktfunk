@@ -321,7 +321,7 @@ pub unsafe extern "C" fn punktfunk_connection_codec(
     c: *mut PunktfunkConnection,
     out: *mut u8,
 ) -> PunktfunkStatus {
-    conn_out!(c, out => c.inner.video_format().codec)
+    conn_out!(c, out => c.inner.video_format().codec.bit())
 }
 
 /// Negotiated wire shard payload (Welcome, bytes). Parse-window size of a

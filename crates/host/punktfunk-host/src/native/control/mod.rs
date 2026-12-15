@@ -977,7 +977,7 @@ impl ControlTask {
         let d = delivered.ok_or(Ended)?;
         (self.held, self.asked_at) = held_after(self.held, self.asked_at, &d);
         self.told_epoch = d.epoch;
-        self.task.codec = crate::encode::Codec::from_peer_bit(d.format.codec);
+        self.task.codec = d.format.codec;
         if self.pyrowave_pin.automatic {
             (self.pyrowave_pin.floor, self.pyrowave_pin.kbps) =
                 self.task.pyrowave_bounds(&d.picture);
@@ -1503,7 +1503,7 @@ pub(crate) mod tests {
     #[test]
     fn a_new_format_is_a_config() {
         use super::super::wiring::Delivered;
-        use punktfunk_core::quic::{VideoFormat, CODEC_H264, CODEC_HEVC};
+        use punktfunk_core::quic::{Codec, VideoFormat};
         let d = |codec| Delivered {
             intent: asked(Default::default(), None),
             delivered: Default::default(),
@@ -1517,14 +1517,14 @@ pub(crate) mod tests {
         };
         let mut held = Some(v2msg::StreamConfig {
             epoch: 3,
-            codec: CODEC_HEVC,
+            codec: Codec::H265,
             ..Default::default()
         });
-        let Some(Tell::Config(cfg)) = tell(&mut held, &d(CODEC_H264)) else {
+        let Some(Tell::Config(cfg)) = tell(&mut held, &d(Codec::H264)) else {
             panic!("a new format is configured")
         };
-        assert_eq!(cfg.codec, CODEC_H264);
-        assert_eq!(tell(&mut held, &d(CODEC_H264)), None, "already held");
+        assert_eq!(cfg.codec, Codec::H264);
+        assert_eq!(tell(&mut held, &d(Codec::H264)), None, "already held");
     }
 
     /// A codec ask takes the client's preference among what it has left, never PyroWave, and

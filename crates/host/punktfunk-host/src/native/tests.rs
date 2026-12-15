@@ -968,7 +968,7 @@ fn a_codec_ask_moves_the_stream_to_another_codec_on_a_new_epoch() {
     });
     let first = client.video_format().codec;
     client
-        .request_codec_change(first)
+        .request_codec_change(first.bit())
         .expect("format epochs are in force");
     let moved = (0..240)
         .find_map(|_| {
@@ -981,9 +981,9 @@ fn a_codec_ask_moves_the_stream_to_another_codec_on_a_new_epoch() {
     assert_ne!(moved.codec, first);
     assert_eq!(client.video_format(), moved);
 
-    client.request_codec_change(moved.codec).unwrap();
+    client.request_codec_change(moved.codec.bit()).unwrap();
     assert!(
-        wait_for(|| client.codec_refused() == moved.codec),
+        wait_for(|| client.codec_refused() == moved.codec.bit()),
         "no codec is left to move to"
     );
     assert_eq!(client.video_format(), moved);

@@ -321,7 +321,7 @@ fn log_handshake(client: &NativeClient, negotiated: &Negotiated) {
         "connected: codec={} (offered=0x{:02x} preferred=0x{:02x}) \
          compositor={:?} audio_ch={} audio_layout={} color={:?} wire_budget_kbps={} \
          decode_latency={} caps=0x{:02x} fp={fp_hex}",
-        client.codec,
+        client.codec.bit(),
         negotiated.video_codecs,
         negotiated.preferred_codec.bits(),
         client.resolved_compositor,

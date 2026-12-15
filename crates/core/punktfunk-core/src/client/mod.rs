@@ -376,7 +376,7 @@ pub struct NativeClient {
     pub audio_layout: u8,
     /// Host-resolved video codec at connect. Build the decoder from THIS; do not assume HEVC.
     /// Under [`ConnectParams::rebuilds_decoder`] it can move: [`video_format`](Self::video_format).
-    pub codec: u8,
+    pub codec: crate::quic::Codec,
 }
 
 impl NativeClient {
@@ -964,7 +964,7 @@ impl NativeClient {
             audio_bits: welcome.audio_bits,
             audio_frame_us: welcome.audio_frame_us,
             audio_layout: welcome.audio_layout,
-            codec: welcome.codec.bit(),
+            codec: welcome.codec,
         })
     }
 
@@ -1503,7 +1503,7 @@ impl NativeClient {
         (s.width, s.height, s.refresh_hz) = (m.width, m.height, m.refresh_hz);
         s.refresh_mhz = m.refresh_mhz;
         let f = self.video_format();
-        s.codec = crate::hud::codec_label(f.codec).into();
+        s.codec = crate::hud::codec_label(f.codec.bit()).into();
         s.bit_depth = f.bit_depth;
         if f.color.is_hdr() {
             s.hdr = crate::hud::Hdr::Hdr;
