@@ -13,7 +13,6 @@
 //! pulse (`can_rumble`).
 //! Seat order joins when `seats.rs` lands (`console-ui-redesign.md` §2).
 
-use super::input_test::{art_for, draw_pad, Drawing};
 use crate::el::{Axis, El, Group, Id, Tree};
 use crate::glyphs::{button_name, device_icon, GlyphStyle, Hint, HintKey};
 use crate::model::{OtherDevice, PadTestState};
@@ -21,6 +20,7 @@ use crate::platform::Platform;
 use crate::pointer::{Pointer, PointerKind};
 use crate::screens::{Ctx, Outbox, Screen, ScreenView};
 use crate::theme::{Fonts, Frame, PanelStroke, W};
+use crate::widgets::pad::{art_for, draw_pad, Drawing};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse, PadInfo};
 use skia_safe::{Canvas, Rect};
 

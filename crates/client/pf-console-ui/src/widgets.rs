@@ -10,6 +10,7 @@ pub(crate) mod cover;
 mod flick;
 mod keyboard;
 mod list;
+pub(crate) mod pad;
 mod tabs;
 
 pub use flick::*;

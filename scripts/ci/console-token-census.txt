@@ -24,10 +24,8 @@ screens/home.rs color 1
 screens/home.rs fg 12
 screens/home.rs plain 1
 screens/home.rs text 7
-screens/input_test.rs accent 10
-screens/input_test.rs color 1
 screens/input_test.rs fg 1
-screens/input_test.rs text 4
+screens/input_test.rs text 2
 screens/key_combo_editor.rs accent 3
 screens/key_combo_editor.rs color 1
 screens/key_combo_editor.rs fade 1
@@ -106,6 +104,9 @@ widgets/list.rs fade 2
 widgets/list.rs fg 23
 widgets/list.rs plain 1
 widgets/list.rs text 16
+widgets/pad.rs accent 10
+widgets/pad.rs color 1
+widgets/pad.rs text 2
 widgets/tabs.rs fg 1
 widgets/tabs.rs plain 1
 widgets/tabs.rs text 6

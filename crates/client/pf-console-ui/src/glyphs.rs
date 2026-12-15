@@ -1014,7 +1014,7 @@ mod tests {
         );
         let mut differ = Vec::new();
         for pref in families {
-            let art = crate::screens::input_test::art_for(Some(pref));
+            let art = crate::widgets::pad::art_for(Some(pref));
             let style = GlyphStyle::from_pref(Some(pref));
             for (key, wire) in [(HintKey::Confirm, "A"), (HintKey::Back, "B")] {
                 let drawn = art.parts.iter().find_map(|part| match part {
