@@ -1313,8 +1313,7 @@ impl MenuList {
         canvas.restore();
     }
 
-    /// The switch: a 36×20 track at the value field's right end, the knob eased across
-    /// it, accent when on.
+    /// The switch at the value field's right end, its knob where the row's glide has it.
     fn paint_switch(&self, canvas: &Canvas, ui: &Frame, i: usize, row: &RowSpec, fr: &RowFrame) {
         let RowFrame {
             x0,
@@ -1324,30 +1323,8 @@ impl MenuList {
             ..
         } = *fr;
         let knob = self.state.get(i).map_or(0.0, |(_, st)| st.knob);
-        let (tw, th) = (36.0 * k, 20.0 * k);
-        let track = Rect::from_xywh(
-            (x0 + row_w - 16.0 * k - tw) as f32,
-            (cy - th / 2.0) as f32,
-            tw as f32,
-            th as f32,
-        );
-        let on_alpha = if row.enabled { 1.0 } else { 0.35 };
-        let track_color = skia_safe::Color4f::new(
-            ui.accent(1.0).r * knob as f32 + ui.fg(0.25).r * (1.0 - knob as f32),
-            ui.accent(1.0).g * knob as f32 + ui.fg(0.25).g * (1.0 - knob as f32),
-            ui.accent(1.0).b * knob as f32 + ui.fg(0.25).b * (1.0 - knob as f32),
-            (0.25 + 0.75 * knob as f32) * on_alpha,
-        );
-        canvas.draw_rrect(
-            RRect::new_rect_xy(track, th as f32 / 2.0, th as f32 / 2.0),
-            &fill(track_color),
-        );
-        let kx = track.left as f64 + th / 2.0 + knob * (tw - th);
-        canvas.draw_circle(
-            (kx as f32, cy as f32),
-            (th / 2.0 - 3.0 * k) as f32,
-            &fill(skia_safe::Color4f::new(1.0, 1.0, 1.0, on_alpha)),
-        );
+        let right = x0 + row_w - 16.0 * k;
+        super::switch(canvas, ui, (right, cy), knob, row.enabled, k);
     }
 
     /// The value field: slider track, the right-aligned readout with its slip crossfade,
