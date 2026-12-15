@@ -2350,7 +2350,6 @@ fn progress_reports_trace_the_burst() {
     )));
     for kbps in [200_000, 600_000, 850_000] {
         console.advance_speed("aa11", SpeedPhase::Progress { kbps });
-        std::thread::sleep(std::time::Duration::from_millis(250));
     }
     s.sync();
     let sp = s.speed.clone().expect("measuring");
@@ -2866,8 +2865,15 @@ fn dump_phone_home() {
     s.sync();
     for kbps in [120_000, 410_000, 690_000, 810_000, 780_000, 860_000] {
         console.advance_speed("aa11", SpeedPhase::Progress { kbps });
-        std::thread::sleep(std::time::Duration::from_millis(250));
     }
+    // The chart reads each sample's second and the burst's start off the wall clock, so two
+    // dumps would not agree. The samples sit 0.25 s apart and the burst began a minute ago.
+    let mut burst = console.speed().expect("the speed test is open");
+    for (i, sample) in burst.trace.iter_mut().enumerate() {
+        sample.0 = i as f32 * 0.25;
+    }
+    burst.trace_start = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(60));
+    console.set_speed(Some(burst));
     dump(&mut s, 30, "pe-speed-measuring");
     console.advance_speed(
         "aa11",
