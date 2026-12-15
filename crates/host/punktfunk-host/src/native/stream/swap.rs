@@ -235,9 +235,13 @@ impl StreamState {
 
     /// A fresh encoder retrieves synchronously, and gets the feed's AU wake. The session's
     /// pipelined escalation carries onto it, or the flags claim a mode the encoder is not in
-    /// and escalation never fires again.
+    /// and escalation never fires again. What the old encoder's queue delivered does not
+    /// carry: the new one may run another mode.
     fn carry_pipelining(&mut self) {
         self.hand_au_wake();
+        let p = &mut self.pipelining;
+        (p.run, p.queued_fps, p.verdict_fps, p.no_gain) = (None, None, None, None);
+        p.held_to_one = false;
         if self.pipelining.deescalating {
             // The wind-back the old encoder owed: the new one is already there.
             self.pipelining.deescalating = false;
@@ -568,6 +572,12 @@ pub(super) mod tests {
                 ahead_run: 0,
                 deescalate_not_before: None,
                 deescalate_backoff: Duration::from_secs(60),
+                queued: false,
+                run: None,
+                held_to_one: false,
+                queued_fps: None,
+                verdict_fps: None,
+                no_gain: None,
             },
             fec: FecState {
                 requested: Arc::new(AtomicU8::new(20)),

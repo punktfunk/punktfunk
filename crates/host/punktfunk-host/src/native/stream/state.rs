@@ -109,7 +109,8 @@ impl AuClock {
 }
 
 /// The escalation `adapt_to_cadence` makes when encode cannot hold cadence: the encoder's
-/// pipelined retrieve, wound back after a clean run.
+/// pipelined retrieve, wound back after a clean run. Where its queue delivers no more frames,
+/// it is held to one frame in flight until then.
 pub(super) struct Pipelining {
     /// `PUNKTFUNK_IDD_ADAPTIVE`: off, `adapt_to_cadence` does nothing.
     pub(super) adaptive: bool,
@@ -121,6 +122,32 @@ pub(super) struct Pipelining {
     pub(super) ahead_run: u32,
     pub(super) deescalate_not_before: Option<std::time::Instant>,
     pub(super) deescalate_backoff: std::time::Duration,
+    /// This tick's submit found two or more frames still in flight: the encoder is behind
+    /// the loop, and each frame waits for the ones before it.
+    pub(super) queued: bool,
+    /// The current run. While the retrieve queues, a run is every submit `queued`. Otherwise
+    /// it is the behind score above zero.
+    pub(super) run: Option<Run>,
+    /// The escalated encoder is held to one frame in flight (`Encoder::hold_to_one`).
+    pub(super) held_to_one: bool,
+    /// The fastest second of the queue before it was held to one frame, and when that was.
+    /// One frame in flight is judged against it.
+    pub(super) queued_fps: Option<(f64, std::time::Instant)>,
+    /// Frames per second of the form of retrieve the last verdict chose, queue or one frame.
+    /// The verdict holds while the rate stays near it.
+    pub(super) verdict_fps: Option<f64>,
+    /// The last queue bought no frames: the backoff step without another escalation, and when
+    /// encode was last behind since.
+    pub(super) no_gain: Option<(std::time::Duration, std::time::Instant)>,
+}
+
+/// A run of ticks in one state, with its fastest whole second. A hiccup slows a second, and
+/// no second outruns what the encoder sustains, so one slow second does not read as the rate.
+pub(super) struct Run {
+    pub(super) began: std::time::Instant,
+    /// The start of the second in progress, and the frames sent by then.
+    pub(super) mark: (std::time::Instant, u64),
+    pub(super) best_fps: f64,
 }
 
 impl Pipelining {
@@ -136,6 +163,12 @@ impl Pipelining {
             ahead_run: 0,
             deescalate_not_before: None,
             deescalate_backoff: super::encode::DEESCALATE_BACKOFF_START,
+            queued: false,
+            run: None,
+            held_to_one: false,
+            queued_fps: None,
+            verdict_fps: None,
+            no_gain: None,
         }
     }
 }
