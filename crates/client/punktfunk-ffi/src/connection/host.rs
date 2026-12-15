@@ -466,26 +466,20 @@ mod tests {
     use super::{launch_message_lines, refusal_lines};
     use punktfunk_core::quic::{LaunchOutcome, LaunchOutcomeKind, Refused, StartStage};
 
-    /// Each `PUNKTFUNK_START_*` stage is the wire byte of the stage it names.
+    /// Each `PUNKTFUNK_START_*` stage is the wire byte of the stage it names. The `match` has no
+    /// wildcard, so a stage without a constant stops the build.
     #[test]
     fn start_stage_constants_are_the_wire_bytes() {
-        for (constant, stage) in [
-            (super::PUNKTFUNK_START_STARTING, StartStage::Starting),
-            (
-                super::PUNKTFUNK_START_CLOSING_STEAM,
-                StartStage::ClosingSteam,
-            ),
-            (super::PUNKTFUNK_START_STEAM, StartStage::StartingSteam),
-            (
-                super::PUNKTFUNK_START_UPDATING_STEAM,
-                StartStage::UpdatingSteam,
-            ),
-            (
-                super::PUNKTFUNK_START_INSTALLING_STEAM_UPDATE,
-                StartStage::InstallingSteamUpdate,
-            ),
-        ] {
-            assert_eq!(StartStage::from_u8(constant), stage, "{stage:?}");
+        for byte in 0..=u8::MAX {
+            let stage = StartStage::from_u8(byte);
+            let constant = match stage {
+                StartStage::Starting => super::PUNKTFUNK_START_STARTING,
+                StartStage::ClosingSteam => super::PUNKTFUNK_START_CLOSING_STEAM,
+                StartStage::StartingSteam => super::PUNKTFUNK_START_STEAM,
+                StartStage::UpdatingSteam => super::PUNKTFUNK_START_UPDATING_STEAM,
+                StartStage::InstallingSteamUpdate => super::PUNKTFUNK_START_INSTALLING_STEAM_UPDATE,
+            };
+            assert_eq!(constant, stage as u8, "{stage:?}");
         }
     }
 

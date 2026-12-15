@@ -789,6 +789,74 @@ mod gamepad_constants {
     }
 }
 
+#[cfg(test)]
+mod kind_constants {
+    use super::*;
+    use punktfunk_core::quic::{RichInput, HID_REPORT_MAX};
+
+    /// The FFI numbers the HID-output kinds itself, and `from_hid` ties each variant to its
+    /// constant with no wildcard. What is left is that no two kinds share a number.
+    #[test]
+    fn hidout_constants_are_distinct() {
+        let kinds = [
+            PUNKTFUNK_HIDOUT_LED,
+            PUNKTFUNK_HIDOUT_PLAYER_LEDS,
+            PUNKTFUNK_HIDOUT_TRIGGER,
+            PUNKTFUNK_HIDOUT_TRACKPAD_HAPTIC,
+            PUNKTFUNK_HIDOUT_AUDIO_CTL,
+            PUNKTFUNK_HIDOUT_HID_RAW,
+            PUNKTFUNK_HIDOUT_MIC_LED,
+        ];
+        for (i, kind) in kinds.iter().enumerate() {
+            assert!(!kinds[i + 1..].contains(kind), "{kind} is taken twice");
+        }
+    }
+
+    /// Each `PUNKTFUNK_RICH_*` kind is the wire byte of the `RichInput` variant it names. The
+    /// `match` has no wildcard, so a variant without a constant stops the build.
+    #[test]
+    fn rich_constants_cover_every_rich_input() {
+        let every = [
+            RichInput::Touchpad {
+                pad: 0,
+                finger: 0,
+                active: false,
+                x: 0,
+                y: 0,
+            },
+            RichInput::Motion {
+                pad: 0,
+                gyro: [0; 3],
+                accel: [0; 3],
+            },
+            RichInput::TouchpadEx {
+                pad: 0,
+                surface: 0,
+                finger: 0,
+                touch: false,
+                click: false,
+                x: 0,
+                y: 0,
+                pressure: 0,
+            },
+            RichInput::HidReport {
+                pad: 0,
+                len: 0,
+                data: [0; HID_REPORT_MAX],
+            },
+        ];
+        for rich in every {
+            let constant = match rich {
+                RichInput::Touchpad { .. } => PUNKTFUNK_RICH_TOUCHPAD,
+                RichInput::Motion { .. } => PUNKTFUNK_RICH_MOTION,
+                RichInput::TouchpadEx { .. } => PUNKTFUNK_RICH_TOUCHPAD_EX,
+                RichInput::HidReport { .. } => PUNKTFUNK_RICH_HID_REPORT,
+            };
+            assert_eq!(rich.encode()[1], constant, "{rich:?}");
+        }
+    }
+}
+
 #[cfg(all(test, feature = "quic"))]
 mod tests {
     use super::*;
