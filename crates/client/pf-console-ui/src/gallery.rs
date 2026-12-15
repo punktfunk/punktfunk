@@ -20,6 +20,7 @@ const SHEETS: &[(&str, Sheet)] = &[
     ("ink", tones),
     ("corners", corners),
     ("outlines", outlines),
+    ("pills", pills),
 ];
 
 /// Air round a sheet, dp.
@@ -249,4 +250,229 @@ fn outlines(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
         y += PITCH;
     }
     (WIDTH * k, (y - PITCH + H) * k)
+}
+
+/// The pill family, a row each: its sizes, its looks, its leads and its trails, the heights a
+/// caller owns, a label cut to its rectangle, the tag at its three sides and the switch.
+fn pills(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
+    use crate::icons::{self, Icon};
+    use crate::widgets::{
+        switch, tag, Lead, Look, Mark, Pill, Size, Tag, Trail, SWITCH_W, TAG_IN_TEXT, TAG_ON_CARD,
+        TAG_ON_STREAM,
+    };
+    use pf_client_core::lucide;
+    use pf_client_core::menu_nav::PadBattery;
+    const NAME_W: f64 = 150.0;
+    const GAP: f64 = 16.0;
+    const PITCH: f64 = 72.0;
+    let player = |number, (r, g, b)| Tag {
+        number,
+        colour: Color4f::new(r, g, b, 1.0),
+    };
+    let players = [
+        player(1, (0.42, 0.65, 1.0)),
+        player(2, (1.0, 0.48, 0.42)),
+        player(3, (0.29, 0.87, 0.58)),
+        player(4, (0.96, 0.55, 0.87)),
+    ];
+    let face = |c: &Canvas, cx: f64, cy: f64, r: f64| {
+        let at = (cx as f32, cy as f32);
+        c.draw_circle(at, r as f32, &crate::theme::fill(ui.accent(ACCENT)));
+        let initial = Type {
+            size: r,
+            weight: W::Bold,
+        };
+        let ink = ui.on(ui.accent(ACCENT));
+        fonts.at(initial, 1.0).mid_centered(c, "L", cx, cy, ink);
+    };
+    let ring = |c: &Canvas, cx: f64, cy: f64| {
+        let ink = crate::theme::stroke(crate::theme::FAILURE_RED, (1.9 * k) as f32);
+        c.draw_circle((cx as f32, cy as f32), (4.5 * k) as f32, &ink);
+    };
+    let (pad, battery) = (
+        icons::PAD_DUALSENSE,
+        PadBattery {
+            percent: 60,
+            charging: false,
+        },
+    );
+    let (chosen, rest) = (ui.accent(ACCENT_FILL), ui.ink(Tone::SECOND));
+    let green = Color4f::new(0.04, 0.10, 0.05, 1.0);
+    let plate = Color4f::new(0.0, 0.0, 0.0, 0.72);
+    let search = Lead::Icon(Icon(lucide::SEARCH));
+    let new = Pill::new;
+    // A pill painted whole, or, as the bar paints a filter at rest, its content alone.
+    let rows: [(&str, Vec<(Pill, bool)>); 7] = [
+        (
+            "Size",
+            vec![
+                (new(Size::Control, Look::Quiet, "Connect with"), true),
+                (new(Size::Filter, Look::Fill(chosen), "Default"), true),
+                (new(Size::Filter, Look::Quiet, "A-Z").ink(rest), false),
+                (
+                    new(Size::Filter, Look::Quiet, "").lead(search).ink(rest),
+                    false,
+                ),
+                (
+                    new(Size::Chip, Look::Float, "DualSense")
+                        .lead(Lead::Mark(Mark::Pad(pad)))
+                        .trail(Trail::Battery(battery)),
+                    true,
+                ),
+                (
+                    new(Size::Badge, Look::Fill(ONLINE_GREEN), "Running").ink(green),
+                    true,
+                ),
+                (
+                    new(Size::Badge, Look::Fill(plate), "Not installed")
+                        .lead(Lead::Icon(Icon(lucide::DOWNLOAD))),
+                    true,
+                ),
+            ],
+        ),
+        (
+            "Look",
+            vec![
+                (new(Size::Control, Look::Quiet, "Quiet"), true),
+                (new(Size::Control, Look::Float, "Float"), true),
+                (new(Size::Own(34.0), Look::Raised, "Raised"), true),
+                (new(Size::Control, Look::Fill(chosen), "Fill"), true),
+                (new(Size::Chip, Look::Video, "Video"), true),
+            ],
+        ),
+        (
+            "Lead",
+            vec![
+                (new(Size::Control, Look::Quiet, "Search").lead(search), true),
+                (
+                    new(Size::Control, Look::Quiet, "Living Room PC").lead(Lead::Face(&face)),
+                    true,
+                ),
+                (
+                    new(Size::Own(34.0), Look::Raised, "Player 2").lead(Lead::Tag(players[1])),
+                    true,
+                ),
+                (
+                    new(Size::Own(34.0), Look::Raised, "Couldn't connect")
+                        .lead(Lead::Mark(Mark::Paint(&ring))),
+                    true,
+                ),
+                (
+                    new(Size::Badge, Look::Fill(chosen), "Pinned")
+                        .lead(Lead::Mark(Mark::Dot(ui.on(chosen)))),
+                    true,
+                ),
+                (
+                    new(Size::Own(34.0), Look::Raised, "Connecting").lead(Lead::Spinner(0.4)),
+                    true,
+                ),
+            ],
+        ),
+        (
+            "Trail",
+            vec![
+                (
+                    new(Size::Control, Look::Quiet, "Living Room PC").trail(Trail::Chevron),
+                    true,
+                ),
+                (
+                    new(Size::Own(44.0), Look::Quiet, "Remember").trail(Trail::Switch(1.0)),
+                    true,
+                ),
+                (
+                    new(Size::Chip, Look::Float, "Xbox")
+                        .lead(Lead::Mark(Mark::Pad(icons::PAD_XBOX_ONE)))
+                        .trail(Trail::Tags(&players[..3])),
+                    true,
+                ),
+                (
+                    new(Size::Chip, Look::Video, "60 fps")
+                        .lead(Lead::Mark(Mark::Dot(crate::theme::ERROR)))
+                        .trail(Trail::Tags(&players[..2])),
+                    true,
+                ),
+            ],
+        ),
+        (
+            "Own height",
+            vec![
+                (new(Size::Own(34.0), Look::Raised, "Toast, 34"), true),
+                (
+                    new(Size::Own(44.0), Look::Quiet, "Remember, 44").trail(Trail::Switch(0.0)),
+                    true,
+                ),
+                (new(Size::Own(48.0), Look::Float, "Hint bar, 48"), true),
+            ],
+        ),
+        (
+            "Video",
+            vec![(new(Size::Chip, Look::Video, "Hold Start and Select"), true)],
+        ),
+        (
+            "Cut",
+            vec![(
+                new(Size::Control, Look::Quiet, "A name too long for its pill"),
+                true,
+            )],
+        ),
+    ];
+    let (mut y, mut right) = (0.0, 0.0f64);
+    for (name, row) in &rows {
+        let cy = (y + PITCH / 2.0) * k;
+        label(c, ui, fonts, name, 0.0, cy, k);
+        let mut x = NAME_W * k;
+        if *name == "Video" {
+            let picture = Rect::from_xywh(
+                x as f32,
+                (y * k) as f32,
+                (420.0 * k) as f32,
+                (PITCH * k) as f32,
+            );
+            c.draw_rect(
+                picture,
+                &crate::theme::fill(Color4f::new(0.33, 0.42, 0.55, 1.0)),
+            );
+            x += GAP * k;
+        }
+        for (pill, whole) in row {
+            let (mut w, h) = (pill.measure(fonts, k), pill.height(k));
+            if *name == "Cut" {
+                w *= 0.6;
+            }
+            let r = Rect::from_xywh(x as f32, (cy - h / 2.0) as f32, w as f32, h as f32);
+            match whole {
+                true => pill.paint(c, ui, fonts, r, k),
+                false => pill.content(c, ui, fonts, r, k),
+            }
+            x += w + GAP * k;
+        }
+        right = right.max(x);
+        y += PITCH;
+    }
+    // The tag at its three sides, in the four players' colours.
+    let cy = (y + PITCH / 2.0) * k;
+    label(c, ui, fonts, "Tag 16, 20, 26", 0.0, cy, k);
+    let mut x = NAME_W * k;
+    for side in [TAG_IN_TEXT, TAG_ON_STREAM, TAG_ON_CARD] {
+        for t in players {
+            let s = side * k;
+            let r = Rect::from_xywh(x as f32, (cy - s / 2.0) as f32, s as f32, s as f32);
+            tag(c, ui, fonts, t, r);
+            x += s + 8.0 * k;
+        }
+        x += GAP * k;
+    }
+    right = right.max(x);
+    y += PITCH;
+    // The switch off, gliding, on, and one that cannot be used.
+    let cy = (y + PITCH / 2.0) * k;
+    label(c, ui, fonts, "Switch", 0.0, cy, k);
+    let mut x = NAME_W * k;
+    for (glide, enabled) in [(0.0, true), (0.5, true), (1.0, true), (1.0, false)] {
+        x += SWITCH_W * k;
+        switch(c, ui, (x, cy), glide, enabled, k);
+        x += GAP * k;
+    }
+    y += PITCH;
+    (right.max(x), y * k)
 }
