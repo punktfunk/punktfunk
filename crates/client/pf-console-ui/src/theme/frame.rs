@@ -3,7 +3,7 @@
 //! the element layer's ledger. Holds no drawing: what paints under content is in `surface.rs`.
 
 use super::ink::{Ink, DARK_INK};
-use super::tokens::{EDGE_AIR, EDGE_INSET};
+use super::tokens::{Tone, EDGE_AIR, EDGE_INSET};
 use skia_safe::{Color4f, Rect};
 use std::cell::Cell;
 
@@ -67,9 +67,16 @@ impl Frame {
         }
     }
 
+    /// The foreground at `alpha`. Text takes [`Frame::ink`]; a fill or an outline names its
+    /// strength with its surface.
     pub fn fg(&self, alpha: f32) -> Color4f {
         let c = self.ink.fg;
         Color4f::new(c.r, c.g, c.b, alpha)
+    }
+
+    /// Text ink at `tone`'s rank.
+    pub fn ink(&self, tone: Tone) -> Color4f {
+        self.fg(tone.0)
     }
 
     pub fn accent(&self, alpha: f32) -> Color4f {
