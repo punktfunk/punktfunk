@@ -14,13 +14,14 @@
 
 use super::key_combo_editor::{KeyTray, TrayMsg};
 use super::preset::Scope;
-use super::ring_editor::{ring_config, ring_platform, Picked, Picker};
+use super::ring_editor::{ring_config, ring_platform};
 use crate::glyphs::{self, GlyphStyle, Hint, HintKey};
 use crate::model::PadTestState;
 use crate::platform::Platform;
 use crate::pointer::Pointer;
 use crate::screens::{Ctx, Outbox, Screen, ScreenView};
 use crate::theme::{fill, Fonts, W};
+use crate::widgets::picker::{Picked, Picker};
 use crate::widgets::{blurb, ListMsg, MenuList, RowSpec};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
 use pf_client_core::overlay_actions::{

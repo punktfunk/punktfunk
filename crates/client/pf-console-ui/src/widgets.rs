@@ -14,6 +14,7 @@ mod keyboard;
 mod list;
 pub mod notice;
 pub(crate) mod pad;
+pub(crate) mod picker;
 mod pill;
 pub mod sheet;
 mod switch;
