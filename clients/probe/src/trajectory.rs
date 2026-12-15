@@ -251,7 +251,7 @@ fn rate_pinned(requested_kbps: u32, codec: u8) -> bool {
 /// `bitrate_kbps` is the embedder's rate: `0` is Automatic, and anything else is an
 /// explicit pin. Negotiated PyroWave Automatic is pinned too; neither kind arms AIMD.
 /// `preferred_codec` is `--codec`: PyroWave joins the advertised set only when asked for,
-/// as in the hand-built Hello.
+/// as in the hand-built Hello. `tap_test` also types `--tap-test`'s shortcuts ([`send_tap`]).
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     connect: &str,
@@ -264,6 +264,7 @@ pub fn run(
     link: Link,
     profile: &str,
     decoder_hold: bool,
+    tap_test: bool,
     bitrate_kbps: u32,
     preferred_codec: u8,
 ) -> Result<()> {
@@ -304,7 +305,13 @@ pub fn run(
     let mut dropped = client.frames_dropped();
     let mut hold = Hold::default();
     let mut held_since_window = std::time::Duration::ZERO;
+    let mut taps_sent = if tap_test { 0 } else { TAP_STEPS };
     while std::time::Instant::now() < deadline && !client.is_session_ended() {
+        let tap_at = std::time::Duration::from_millis(2000 + 400 * taps_sent);
+        if taps_sent < TAP_STEPS && started.elapsed() >= tap_at {
+            send_tap(&client, taps_sent);
+            taps_sent += 1;
+        }
         // Pull at the wire's pace: a client that lets the frame channel back up
         // makes the pump drop frames, which would read as a damaged link.
         if let Ok(f) = client.next_frame(std::time::Duration::from_millis(20)) {
@@ -359,6 +366,35 @@ pub fn run(
     println!("{}", metrics::HEADER);
     println!("{row}");
     Ok(())
+}
+
+/// `--tap-test` sends this many shortcuts, 400 ms apart: F10 and Shift+Tab, five times each.
+const TAP_STEPS: u64 = 10;
+
+/// `--tap-test`'s shortcut `step`: F10 when even, Shift+Tab when odd. Each release is a tap
+/// release, so the client holds the keys down for a game that reads them once per frame.
+fn send_tap(client: &NativeClient, step: u64) {
+    use punktfunk_core::input::{InputEvent, InputKind};
+    let (name, vks): (&str, &[u32]) = if step % 2 == 0 {
+        ("F10", &[0x79])
+    } else {
+        ("Shift+Tab", &[0x10, 0x09])
+    };
+    let key = |kind, code| InputEvent {
+        kind,
+        _pad: [0; 3],
+        code,
+        x: 0,
+        y: 0,
+        flags: 0,
+    };
+    for &vk in vks {
+        let _ = client.send_input(&key(InputKind::KeyDown, vk));
+    }
+    for &vk in vks.iter().rev() {
+        let _ = client.send_input(&key(InputKind::KeyUp, vk).tap_release());
+    }
+    tracing::info!(round = step / 2 + 1, keys = name, "tap test: shortcut sent");
 }
 
 /// One JSON line per window, then the summary. Returns the summary's
