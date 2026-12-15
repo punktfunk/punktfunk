@@ -28,8 +28,9 @@ use crate::library::{store_label, LibraryGame, LibraryPhase, LibraryShared, Libr
 use crate::model::{ConsoleCmd, HostRow};
 use crate::pointer::{Pointer, PointerKind};
 use crate::screens::{ConnectIntent, Ctx, Outbox, ScreenView};
-use crate::theme::{art_sampling, fill, stroke, Fonts, Frame, W};
+use crate::theme::{art_sampling, stroke, CardState, Fonts, Frame, Tone, Type, W};
 use crate::widgets::cover::{crop, draw_poster_placeholder};
+use crate::widgets::heading;
 use crate::widgets::{button, button_w, BUTTON_H};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use skia_safe::{Canvas, Image, RRect, Rect, M44};
@@ -90,12 +91,12 @@ fn draw_loading(canvas: &Canvas, ui: &Frame, rect: Rect, k: f64, fonts: &Fonts, 
     let cx = f64::from(rect.left) + w / 2.0;
     let cy = f64::from(rect.top) + f64::from(rect.height()) / 2.0;
     // Same arc as `shell::overlays::draw_takeover`. A frozen arc under reduced motion reads hung.
-    fonts.centered(
+    let line = fonts.at(Type::BODY, k);
+    let loading = pf_l10n::client::lib_loading();
+    line.centered(
         canvas,
-        pf_l10n::client::lib_loading(),
-        W::Regular,
-        14.0 * k,
-        ui.fg(0.55),
+        loading,
+        ui.ink(Tone::THIRD),
         cx,
         cy + 26.0 * k,
         w * 0.8,
@@ -225,9 +226,8 @@ struct Hidden {
     asked: Vec<String>,
 }
 
-/// A hidden card's ink, and the focused one's: there to bring back, not to play.
-const HIDDEN_ALPHA: f32 = 0.45;
-const HIDDEN_FOCUS_ALPHA: f32 = 0.8;
+/// A shelf cover's hairline, a share of the foreground.
+const COVER_EDGE: f32 = 0.12;
 
 /// What the D-pad stands on, as a test in another module names it.
 #[cfg(test)]
@@ -983,12 +983,11 @@ impl LibraryScreen {
         self.covers.evict_art();
     }
 
-    /// A card's ink: whole, or dimmed on a hidden shelf, the focused one less.
+    /// A card's ink: whole, or resting on a hidden shelf, there to bring back and not to play.
     fn dim(&self, focused: bool) -> f32 {
-        match (self.hidden.is_some(), focused) {
-            (false, _) => 1.0,
-            (true, false) => HIDDEN_ALPHA,
-            (true, true) => HIDDEN_FOCUS_ALPHA,
+        match self.hidden.is_some() {
+            false => CardState::Live.share(focused),
+            true => CardState::Resting.share(focused),
         }
     }
 
@@ -1112,7 +1111,7 @@ impl LibraryScreen {
                     f64::from(band.left) + bump_x,
                     f64::from(band.top) + down + bump_y,
                 );
-                card::heading(canvas, ui, fonts, label, x, y, k);
+                heading::draw(canvas, ui, fonts, heading::Kind::Band, None, label, x, y, k);
             })
         };
         let cell = move |i: usize, row: usize, col: usize| {
@@ -1600,7 +1599,7 @@ impl LibraryScreen {
         let lead = self.lead_count();
         // A coverflow is one line: the heading names the group the cursor is in. On the
         // tab it sits on the margin like every row's; on its own it is centred.
-        let heading = match (g.head > 0.0, focus >= lead || lead == self.len()) {
+        let title = match (g.head > 0.0, focus >= lead || lead == self.len()) {
             (false, _) => None,
             (true, true) => Some(pf_l10n::client::lib_section_games()),
             (true, false) if lead == 1 => Some(pf_l10n::client::lib_heading_host()),
@@ -1608,21 +1607,14 @@ impl LibraryScreen {
         };
         let centred = !self.sectioned();
         let strip = El::paint(move |canvas, r| {
-            if let Some(label) = heading {
-                let tw = f64::from(fonts.measure(label, W::SemiBold, 14.0 * k));
+            if let Some(label) = title {
+                let tw = f64::from(fonts.at(Type::STRONG, k).measure(label));
                 let x = match centred {
                     true => f64::from(r.center_x()) - tw / 2.0,
                     false => f64::from(r.left),
                 };
-                card::heading(
-                    canvas,
-                    ui,
-                    fonts,
-                    label,
-                    x,
-                    f64::from(r.top) + g.head * 0.7,
-                    k,
-                );
+                let y = f64::from(r.top) + g.head * 0.7;
+                heading::draw(canvas, ui, fonts, heading::Kind::Band, None, label, x, y, k);
             }
             for c in cards.iter().filter(|c| c.i != focus) {
                 self.paint_shelf_cover(canvas, ui, fonts, c, (r.left, r.top), k);
@@ -1697,7 +1689,7 @@ impl LibraryScreen {
         match art {
             Some(img) => {
                 let src = crop(img, crect);
-                let mut p = fill(ui.fg(1.0));
+                let mut p = crate::theme::shaded();
                 p.set_alpha_f(alpha);
                 p.set_color_filter(recede);
                 canvas.draw_image_rect_with_sampling_options(
@@ -1711,11 +1703,11 @@ impl LibraryScreen {
             None => draw_poster_placeholder(canvas, ui, fonts, Some(game), crect, k, 1.0),
         }
         // The grid card's badges, at the cover's alpha, so a neighbour's badge fades with it.
-        card::paint_badges(canvas, fonts, game, crect, k, alpha);
+        card::paint_badges(canvas, ui, fonts, game, crect, k, alpha);
         let hair = (k as f32).max(1.0);
         canvas.draw_rrect(
             rr.with_inset((hair / 2.0, hair / 2.0)),
-            &stroke(ui.fg(0.12 * alpha), hair),
+            &stroke(ui.fg(COVER_EDGE * alpha), hair),
         );
         if layered {
             canvas.restore();
@@ -1958,11 +1950,13 @@ impl ScreenView for LibraryScreen {
     fn announcement(&self, ctx: &Ctx) -> Option<String> {
         match self.zone {
             Zone::Bar(i) if !self.embedded => {
-                let pill = bar::Pill::all(true)[i];
+                let pill = bar::Choice::all(true)[i];
                 let group = match pill {
-                    bar::Pill::Sort(_) => pf_l10n::client::lib_sort(),
-                    bar::Pill::View(_) => pf_l10n::client::lib_view(),
-                    bar::Pill::Search => return Some(pf_l10n::client::lib_search_titles().into()),
+                    bar::Choice::Sort(_) => pf_l10n::client::lib_sort(),
+                    bar::Choice::View(_) => pf_l10n::client::lib_view(),
+                    bar::Choice::Search => {
+                        return Some(pf_l10n::client::lib_search_titles().into())
+                    }
                 };
                 let mut said = format!("{group} {}", pill.label());
                 if self.applied().contains(&i) {

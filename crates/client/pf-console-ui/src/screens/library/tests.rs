@@ -1,6 +1,7 @@
 use super::*;
 use crate::coverflow::POSTER_W;
 use crate::screens::Screen;
+use crate::theme::fill;
 use art::{
     art_cache_size, art_to_evict, decode_poster, decode_poster_off_thread, ART_CACHE_H,
     ART_CACHE_W, DECODE_QUEUE,

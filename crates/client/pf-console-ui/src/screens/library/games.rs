@@ -8,23 +8,25 @@
 //! the Desktops row, with the state's action where the field was.
 //! A collection's shelf has only the pills and its field.
 
-use super::bar::{pill_id, Pill};
+use super::bar::{pill_id, Choice};
 use super::card::{self, Card, DESK_H, DESK_W};
 use super::{store_sort, store_view, LibraryScreen};
 use crate::el::{Axis, El, Id};
 use crate::glyphs::{Hint, HintKey};
 use crate::grid::GRID_GAP;
-use crate::icons::{self, Icon};
 use crate::library::{LibraryGame, LibraryPhase, LibraryView, Section};
 use crate::model::HostRow;
 use crate::pointer::Pointer;
 use crate::screens::card_menu::CardMenu;
 use crate::screens::profiles::{paired_hosts, ProfileBook, ProfilesScreen};
 use crate::screens::{ConnectIntent, Ctx, Outbox, Screen, ScreenView};
-use crate::theme::{Fonts, Frame, PanelStroke, W};
+use crate::theme::{Fonts, Frame};
 use crate::widgets::avatar::draw_pick;
 use crate::widgets::cover::{paint_tile, TILE_CORNER, TILE_H, TILE_W};
-use crate::widgets::{blurb, button, button_w, ListMsg, MenuList, RowSpec};
+use crate::widgets::heading;
+use crate::widgets::{
+    blurb, button, button_w, Lead, ListMsg, Look, MenuList, Pill, RowSpec, Size, Trail,
+};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use pf_client_core::profiles::ProfilePick;
 use skia_safe::{Canvas, Rect};
@@ -37,10 +39,6 @@ const CHIP_H: f64 = 38.0;
 /// The host pill and Customize; the hidden titles' chip follows them where it shows.
 const CHIPS: usize = 2;
 const HIDDEN_CHIP: usize = CHIPS;
-/// The host pill's label, its face's radius and its side padding.
-const PILL_TEXT: f64 = 15.0;
-const PILL_FACE: f64 = 11.0;
-const PILL_PAD: f64 = 18.0;
 const TOP_AIR: f64 = 4.0;
 
 /// Where the D-pad is. The field keeps its own cursor under [`Zone::Grid`].
@@ -333,7 +331,7 @@ impl LibraryScreen {
                 band,
                 item: item.min(bands[band].items.len() - 1),
             },
-            Zone::Bar(i) if has(Line::Bar) => Zone::Bar(i.min(Pill::all(true).len() - 1)),
+            Zone::Bar(i) if has(Line::Bar) => Zone::Bar(i.min(Choice::all(true).len() - 1)),
             z @ (Zone::Grid | Zone::State) if has(line_of(z)) => z,
             _ => seat(lines),
         }
@@ -401,7 +399,7 @@ impl LibraryScreen {
             MenuEvent::Move(dir) => {
                 let (i, len) = match self.zone {
                     Zone::Chip(i) => (i, chips),
-                    Zone::Bar(i) => (i, Pill::all(true).len()),
+                    Zone::Bar(i) => (i, Choice::all(true).len()),
                     Zone::Band { band, item } => (item, bands[band].items.len()),
                     Zone::Grid | Zone::State => (0, 1),
                 };
@@ -478,19 +476,19 @@ impl LibraryScreen {
     /// Pill `i`'s sort or arrangement, written to the setting; the screen adopts it next.
     /// Search opens its own screen, handing over the covers this shelf already decoded.
     fn apply_pill(&mut self, i: usize, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
-        match Pill::all(true)[i] {
-            Pill::Search => {
+        match Choice::all(true)[i] {
+            Choice::Search => {
                 let search = super::super::search::SearchScreen::new(&self.host, &self.covers.art);
                 fx.push(crate::screens::Screen::Search(search));
                 Some(MenuPulse::Confirm)
             }
-            Pill::Sort(s) if s == self.sort => Some(MenuPulse::Boundary),
-            Pill::View(v) if v == self.view_mode => Some(MenuPulse::Boundary),
-            Pill::Sort(s) => {
+            Choice::Sort(s) if s == self.sort => Some(MenuPulse::Boundary),
+            Choice::View(v) if v == self.view_mode => Some(MenuPulse::Boundary),
+            Choice::Sort(s) => {
                 store_sort(s, ctx);
                 Some(MenuPulse::Confirm)
             }
-            Pill::View(v) => {
+            Choice::View(v) => {
                 store_view(v, ctx);
                 Some(MenuPulse::Confirm)
             }
@@ -499,9 +497,12 @@ impl LibraryScreen {
 
     /// The sort's pill and the arrangement's, in row order.
     pub(super) fn applied(&self) -> [usize; 2] {
-        let all = Pill::all(true);
-        let at = |p: Pill| all.iter().position(|&x| x == p).unwrap_or(0);
-        [at(Pill::Sort(self.sort)), at(Pill::View(self.view_mode))]
+        let all = Choice::all(true);
+        let at = |p: Choice| all.iter().position(|&x| x == p).unwrap_or(0);
+        [
+            at(Choice::Sort(self.sort)),
+            at(Choice::View(self.view_mode)),
+        ]
     }
 
     /// The chips this shelf shows: the host pill, Customize, and the hidden titles where this
@@ -572,7 +573,7 @@ impl LibraryScreen {
         let pick = |len: usize| nearest(drawn(line)).unwrap_or(index).min(len - 1);
         self.zone = match line {
             Line::Chips => Zone::Chip(pick(chips)),
-            Line::Bar => Zone::Bar(pick(Pill::all(true).len())),
+            Line::Bar => Zone::Bar(pick(Choice::all(true).len())),
             Line::Band(band) => Zone::Band {
                 band,
                 item: pick(bands[band].items.len()),
@@ -727,9 +728,9 @@ impl LibraryScreen {
         hits: &'a RefCell<Vec<(Zone, Rect)>>,
     ) -> El<'a> {
         let (label, face) = self.pill(hosts, book);
-        let face_w = face.as_ref().map_or(0.0, |_| (2.0 * PILL_FACE + 8.0) * k);
-        let text_w = f64::from(fonts.measure(&label, W::SemiBold, PILL_TEXT * k));
-        let pill_w = 2.0 * PILL_PAD * k + face_w + text_w + (8.0 + 14.0) * k;
+        let no_face = |_: &Canvas, _, _, _| {};
+        let lead = face.as_ref().map_or(Lead::None, |_| Lead::Face(&no_face));
+        let pill_w = host_pill(&label, lead).measure(fonts, k);
         let (top, h) = (TOP_AIR * k, CHIP_H * k);
         // Room round the line for the plate's outset: a scroll clips what it draws, and a
         // plate cut at a chip's edge reads as a second chip.
@@ -798,7 +799,8 @@ impl LibraryScreen {
         let label = band.section.label();
         let heading = El::paint(move |canvas, r| {
             let base = f64::from(r.top) + HEADING_H * 0.62 * k;
-            card::heading(canvas, ui, fonts, label, f64::from(r.left), base, k);
+            let (x, band) = (f64::from(r.left), heading::Kind::Band);
+            heading::draw(canvas, ui, fonts, band, None, label, x, base, k);
         })
         .place(Rect::from_xywh(
             0.0,
@@ -912,45 +914,20 @@ fn draw_host_pill(
     r: Rect,
     k: f64,
 ) {
-    let corner = (f64::from(r.height()) / 2.0 / k) as f32;
-    crate::theme::panel(
-        canvas,
-        ui,
-        r,
-        corner,
-        None,
-        PanelStroke::Plain(0.08),
-        k as f32,
-    );
-    let cy = f64::from(r.center_y());
-    let mut x = f64::from(r.left) + PILL_PAD * k;
-    if let Some(pick) = face {
-        let rad = PILL_FACE * k;
-        let cx = (x + rad) as f32;
-        draw_pick(canvas, ui, fonts, pick.as_ref(), cx, cy as f32, rad);
-        x += (2.0 * PILL_FACE + 8.0) * k;
-    }
-    let size = PILL_TEXT * k;
-    fonts.draw(
-        canvas,
-        label,
-        x,
-        cy + size * 0.36,
-        W::SemiBold,
-        size,
-        ui.fg(0.92),
-    );
-    let chevron = Icon(pf_client_core::lucide::CHEVRON_DOWN);
-    let cx = (f64::from(r.right) - (PILL_PAD + 7.0) * k) as f32;
-    icons::draw_icon(
-        canvas,
-        chevron,
-        cx,
-        cy as f32,
-        (14.0 * k) as f32,
-        k as f32,
-        ui.fg(0.7),
-    );
+    let paint = |c: &Canvas, cx: f64, cy: f64, rad: f64| {
+        let pick = face.and_then(Option::as_ref);
+        draw_pick(c, ui, fonts, pick, cx as f32, cy as f32, rad);
+    };
+    let lead = face.map_or(Lead::None, |_| Lead::Face(&paint));
+    host_pill(label, lead).paint(canvas, ui, fonts, r, k);
+}
+
+/// The host pill as a control: `lead`, the player's face where that is a choice, the label
+/// and a chevron.
+fn host_pill<'a>(label: &'a str, lead: Lead<'a>) -> Pill<'a> {
+    Pill::new(Size::Control, Look::Quiet, label)
+        .lead(lead)
+        .trail(Trail::Chevron)
 }
 
 /// A band's row height at grid poster height `ch`: a poster band's is the grid's card.

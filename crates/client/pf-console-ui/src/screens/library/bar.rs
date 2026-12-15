@@ -12,44 +12,53 @@ use crate::collate::SortKey;
 use crate::el::{El, Id};
 use crate::icons::{self, Icon};
 use crate::library::LibraryView;
-use crate::theme::{Fonts, Frame, PanelStroke, W};
+use crate::theme::{Fonts, Frame, Tone, ACCENT_FILL};
+use crate::widgets::{Lead, Look, Pill, Size};
 use skia_safe::Rect;
 
 /// Row height, design units: a pill and its air.
 pub(crate) const BAR_H: f64 = 48.0;
-const PILL_H: f64 = 32.0;
-const PILL_TEXT: f64 = 15.0;
-const PILL_PAD: f64 = 13.0;
+const PILL_H: f64 = Size::Filter.h();
 const PILL_GAP: f64 = 6.0;
-/// A group's mark and Search's magnifier.
+/// A group's mark.
 const MARK: f64 = 18.0;
 const MARK_GAP: f64 = 10.0;
 /// Least air between the two groups.
 const GROUP_GAP: f64 = 24.0;
 
-/// One pill: a sort, an arrangement, or the way into a title search.
+/// One choice in the bar, drawn as a pill: a sort, an arrangement, or the way into a
+/// title search.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Pill {
+pub(crate) enum Choice {
     Sort(SortKey),
     View(LibraryView),
     Search,
 }
 
-impl Pill {
-    /// Every pill in row order; `views` adds the VIEW group and Search, the shelf's own.
-    pub(crate) fn all(views: bool) -> Vec<Pill> {
-        let sorts = SortKey::ALL.iter().map(|&s| Pill::Sort(s));
-        let rest = (LibraryView::ALL.iter().map(|&v| Pill::View(v)))
-            .chain([Pill::Search])
+impl Choice {
+    /// Every choice in row order; `views` adds the VIEW group and Search, the shelf's own.
+    pub(crate) fn all(views: bool) -> Vec<Choice> {
+        let sorts = SortKey::ALL.iter().map(|&s| Choice::Sort(s));
+        let rest = (LibraryView::ALL.iter().map(|&v| Choice::View(v)))
+            .chain([Choice::Search])
             .filter(|_| views);
         sorts.chain(rest).collect()
     }
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Pill::Sort(s) => s.label(),
-            Pill::View(v) => v.label(),
-            Pill::Search => pf_l10n::client::lib_search(),
+            Choice::Sort(s) => s.label(),
+            Choice::View(v) => v.label(),
+            Choice::Search => pf_l10n::client::lib_search(),
+        }
+    }
+
+    /// The filter pill it is drawn as: its label, or Search's magnifier alone.
+    fn pill(self) -> Pill<'static> {
+        match self {
+            Choice::Search => Pill::new(Size::Filter, Look::Quiet, "")
+                .lead(Lead::Icon(Icon(pf_client_core::lucide::SEARCH))),
+            p => Pill::new(Size::Filter, Look::Quiet, p.label()),
         }
     }
 }
@@ -65,15 +74,8 @@ struct Layout {
 }
 
 fn layout(fonts: &Fonts, k: f64, width: f64, views: bool) -> Layout {
-    let pills = Pill::all(views);
-    let widths: Vec<f64> = (pills.iter())
-        .map(|p| match p {
-            Pill::Search => PILL_H * k,
-            _ => {
-                f64::from(fonts.measure(p.label(), W::SemiBold, PILL_TEXT * k)) + 2.0 * PILL_PAD * k
-            }
-        })
-        .collect();
+    let pills = Choice::all(views);
+    let widths: Vec<f64> = (pills.iter()).map(|p| p.pill().measure(fonts, k)).collect();
     let run = |r: std::ops::Range<usize>| {
         let n = r.len();
         widths[r].iter().sum::<f64>() + PILL_GAP * k * n.saturating_sub(1) as f64
@@ -184,8 +186,9 @@ impl Bar {
             for &(x, mark) in &marks {
                 let cx = r.left + (x + MARK / 2.0 * k) as f32;
                 let size = (MARK * k) as f32;
-                icons::draw_icon(canvas, mark, cx, cy, size, k as f32, ui.fg(0.55));
+                icons::draw_icon(canvas, mark, cx, cy, size, k as f32, ui.ink(Tone::THIRD));
             }
+            let chosen = Pill::new(Size::Filter, Look::Fill(ui.accent(ACCENT_FILL)), "");
             for [left, right] in self.caps.iter().flatten() {
                 let pill = Rect::from_xywh(
                     r.left + left.pos as f32,
@@ -193,42 +196,22 @@ impl Bar {
                     (right.pos - left.pos) as f32,
                     (PILL_H * k) as f32,
                 );
-                let corner = (PILL_H / 2.0) as f32;
-                let tint = Some(ui.accent(0.85));
-                crate::theme::panel(
-                    canvas,
-                    ui,
-                    pill,
-                    corner,
-                    tint,
-                    PanelStroke::Plain(0.12),
-                    k as f32,
-                );
+                chosen.capsule(canvas, ui, pill, k);
             }
         })
         .place(Rect::from_xywh(0.0, 0.0, width as f32, h));
         let mut row = El::column().size(width as f32, h).child(under);
-        for (i, (pill, r)) in Pill::all(views).into_iter().zip(l.pills).enumerate() {
+        for (i, (choice, r)) in Choice::all(views).into_iter().zip(l.pills).enumerate() {
             let ink = match (applied.contains(&i), focus == Some(i)) {
                 (true, _) => ui.on_accent(),
-                (false, true) => ui.fg(1.0),
-                (false, false) => ui.fg(0.7),
+                (false, true) => ui.ink(Tone::FULL),
+                (false, false) => ui.ink(Tone::SECOND),
             };
-            let label = pill.label();
+            let shown = choice.pill().ink(ink);
             row = row.child(
                 El::paint(move |canvas, r| {
                     seen(i, r);
-                    if pill == Pill::Search {
-                        let (cx, cy, size) = (r.center_x(), r.center_y(), (MARK * k) as f32);
-                        let mark = Icon(pf_client_core::lucide::SEARCH);
-                        icons::draw_icon(canvas, mark, cx, cy, size, k as f32, ink);
-                        return;
-                    }
-                    let size = PILL_TEXT * k;
-                    let tw = f64::from(fonts.measure(label, W::SemiBold, size));
-                    let x = f64::from(r.center_x()) - tw / 2.0;
-                    let y = f64::from(r.center_y()) + size * 0.36;
-                    fonts.draw(canvas, label, x, y, W::SemiBold, size, ink);
+                    shown.content(canvas, ui, fonts, r, k);
                 })
                 .id(pill_id(i))
                 .focusable((PILL_H * k / 2.0) as f32)

@@ -4,21 +4,35 @@
 //! badge when it isn't installed or is downloading. Under it run two lines, both always
 //! filled: the title, cut at the end, and the meta line ([`meta`]). Every card stands the
 //! same height under every sort. The focus plate is the lift, so the card never grows. The
-//! host desk tile, the section heading and the focused-title band sit here too.
+//! host desk tile and the focused-title band sit here too.
 
 use crate::library::{LibraryGame, DESKTOP_ID};
 use crate::model::HostRow;
-use crate::theme::{art_sampling, fill, Fonts, Frame, PanelStroke, W};
+use crate::theme::{
+    art_sampling, card, corner, fill, CardState, Fonts, Frame, PanelStroke, Tone, Type,
+    ONLINE_GREEN,
+};
 use crate::widgets::cover::{crop, draw_poster_placeholder};
+use crate::widgets::{Lead, Look, Pill, Size};
 use skia_safe::{Canvas, Color4f, Image, Matrix, RRect, Rect, TileMode};
 use std::borrow::Cow;
 
 const TEXT_GAP: f64 = 8.0;
-const TITLE: f64 = 13.0;
 const TITLE_LINE: f64 = 16.5;
 const LINE_GAP: f64 = 2.0;
-const META: f64 = 12.0;
 const META_LINE: f64 = 15.0;
+/// The title's ink when the card is not focused, and the meta line's.
+const TITLE_REST: f32 = 0.72;
+const META_INK: f32 = 0.6;
+/// A badge stands this far in from the cover's top-right corner, design units.
+const BADGE_INSET: f64 = 7.0;
+/// The running badge's dark green word on its fixed green, on every palette.
+const RUNNING_INK: Color4f = Color4f::new(0.04, 0.10, 0.05, 1.0);
+/// The files badge's dark plate, which reads over any poster, and its white.
+const FILES_PLATE: Color4f = Color4f::new(0.0, 0.0, 0.0, 0.72);
+const FILES_INK: Color4f = Color4f::new(1.0, 1.0, 1.0, 0.94);
+/// The offline dot's strength on a desk tile.
+const OFFLINE_DOT: f32 = 0.28;
 /// The two baselines under the poster, design units from its foot.
 const TITLE_BASE: f64 = TEXT_GAP + TITLE_LINE * 0.78;
 const META_BASE: f64 = TEXT_GAP + TITLE_LINE + LINE_GAP + META_LINE * 0.76;
@@ -65,27 +79,22 @@ impl Card<'_> {
     ) {
         let cover = Rect::from_xywh(r.left, r.top, r.width(), ch as f32);
         paint_cover(canvas, ui, fonts, self.game, self.art, cover, k, alpha);
-        paint_badges(canvas, fonts, self.game, cover, k, alpha);
-        let ink = |a: f32| {
-            let c = ui.fg(a);
-            Color4f::new(c.r, c.g, c.b, c.a * alpha)
-        };
+        paint_badges(canvas, ui, fonts, self.game, cover, k, alpha);
+        let ui = ui.dim(alpha);
         let (x, w) = (f64::from(r.left), f64::from(r.width()));
         let foot = f64::from(cover.bottom);
-        let title = ink(if self.focused { 1.0 } else { 0.72 });
+        let title = match self.focused {
+            true => ui.ink(Tone::FULL),
+            false => ui.fg(TITLE_REST),
+        };
         let base = foot + TITLE_BASE * k;
-        fonts.draw_clipped(canvas, self.title, x, base, W::Medium, TITLE * k, title, w);
+        fonts
+            .at(Type::NOTE, k)
+            .draw_clipped(canvas, self.title, x, base, title, w);
         let base = foot + META_BASE * k;
-        fonts.draw_clipped(
-            canvas,
-            self.meta,
-            x,
-            base,
-            W::Regular,
-            META * k,
-            ink(0.6),
-            w,
-        );
+        fonts
+            .at(Type::FINE, k)
+            .draw_clipped(canvas, self.meta, x, base, ui.fg(META_INK), w);
     }
 }
 
@@ -132,6 +141,7 @@ pub(super) fn paint_cover(
 /// badge while the title downloads or is not installed. `alpha` is the cover's.
 pub(super) fn paint_badges(
     canvas: &Canvas,
+    ui: &Frame,
     fonts: &Fonts,
     game: &LibraryGame,
     rect: Rect,
@@ -139,106 +149,69 @@ pub(super) fn paint_badges(
     alpha: f32,
 ) {
     if game.running {
-        running_badge(canvas, fonts, rect, k, alpha);
+        let green = Look::Fill(faded(ONLINE_GREEN, alpha));
+        let label = pf_l10n::client::lib_badge_running();
+        let badge = Pill::new(Size::Badge, green, label).ink(faded(RUNNING_INK, alpha));
+        corner_badge(canvas, ui, fonts, badge, rect, k);
     } else if let Some(b) = game.install.as_ref().and_then(|f| {
         pf_client_core::library::TileBadge::for_title(Some(&f.install), f.download.as_ref())
     }) {
-        files_badge(canvas, fonts, rect, k, alpha, &b);
+        files_badge(canvas, ui, fonts, rect, k, alpha, &b);
     }
-}
-
-/// The running badge in `rect`'s top-right. Fixed green on every palette; `alpha` is the
-/// cover's.
-fn running_badge(canvas: &Canvas, fonts: &Fonts, rect: Rect, k: f64, alpha: f32) {
-    let label = pf_l10n::client::lib_badge_running();
-    let size = 11.0 * k;
-    let tw = f64::from(fonts.measure(label, W::SemiBold, size));
-    let (bw, bh) = (tw + 14.0 * k, 19.0 * k);
-    let pad = 7.0 * k;
-    let x = f64::from(rect.right) - pad - bw;
-    let y = f64::from(rect.top) + pad;
-    let r = Rect::from_xywh(x as f32, y as f32, bw as f32, bh as f32);
-    canvas.draw_rrect(
-        RRect::new_rect_xy(r, r.height() / 2.0, r.height() / 2.0),
-        &fill(faded(crate::theme::ONLINE_GREEN, alpha)),
-    );
-    let ink = Color4f::new(0.04, 0.10, 0.05, alpha);
-    fonts.draw(
-        canvas,
-        label,
-        x + 7.0 * k,
-        y + bh / 2.0 + size * 0.36,
-        W::SemiBold,
-        size,
-        ink,
-    );
 }
 
 /// A title's files in `rect`'s top-right: a mark and `42 %`, `26 GB` or `Not installed`, on
 /// a dark plate that reads over any poster.
 fn files_badge(
     canvas: &Canvas,
+    ui: &Frame,
     fonts: &Fonts,
     rect: Rect,
     k: f64,
     alpha: f32,
     badge: &pf_client_core::library::TileBadge,
 ) {
-    let size = 11.0 * k;
-    let mark = 12.0 * k;
-    let tw = f64::from(fonts.measure(&badge.text, W::SemiBold, size));
-    let (bw, bh) = (tw + mark + 18.0 * k, 19.0 * k);
-    let pad = 7.0 * k;
-    let x = f64::from(rect.right) - pad - bw;
-    let y = f64::from(rect.top) + pad;
-    let r = Rect::from_xywh(x as f32, y as f32, bw as f32, bh as f32);
-    canvas.draw_rrect(
-        RRect::new_rect_xy(r, r.height() / 2.0, r.height() / 2.0),
-        &fill(Color4f::new(0.0, 0.0, 0.0, 0.72 * alpha)),
-    );
-    let ink = Color4f::new(1.0, 1.0, 1.0, 0.94 * alpha);
+    let plate = Look::Fill(faded(FILES_PLATE, alpha));
+    let mut pill = Pill::new(Size::Badge, plate, &badge.text).ink(faded(FILES_INK, alpha));
     let icon = match badge.icon {
         "alert" => "triangle-alert",
         name => name,
     };
     if let Some(icon) = crate::icons::by_name(icon) {
-        let (cx, cy) = (x + 6.0 * k + mark / 2.0, y + bh / 2.0);
-        crate::icons::draw_icon(
-            canvas,
-            icon,
-            cx as f32,
-            cy as f32,
-            mark as f32,
-            k as f32,
-            ink,
-        );
+        pill = pill.lead(Lead::Icon(icon));
     }
-    fonts.draw(
-        canvas,
-        &badge.text,
-        x + mark + 11.0 * k,
-        y + bh / 2.0 + size * 0.36,
-        W::SemiBold,
-        size,
-        ink,
-    );
+    corner_badge(canvas, ui, fonts, pill, rect, k);
+}
+
+/// `badge` in `rect`'s top-right, [`BADGE_INSET`] in.
+fn corner_badge(canvas: &Canvas, ui: &Frame, fonts: &Fonts, badge: Pill, rect: Rect, k: f64) {
+    let (bw, bh) = (badge.measure(fonts, k), badge.height(k));
+    let pad = BADGE_INSET * k;
+    let x = f64::from(rect.right) - pad - bw;
+    let y = f64::from(rect.top) + pad;
+    let r = Rect::from_xywh(x as f32, y as f32, bw as f32, bh as f32);
+    badge.paint(canvas, ui, fonts, r, k);
 }
 
 /// `c` at `alpha` of its own opacity.
 fn faded(c: Color4f, alpha: f32) -> Color4f {
-    Color4f::new(c.r, c.g, c.b, c.a * alpha)
+    Color4f {
+        a: c.a * alpha,
+        ..c
+    }
 }
 
 /// A host's desk in the Desktops row: OS mark and presence up top, name and what OK does
 /// below — "Resume <title>" in green when the host has a game up.
 pub(super) fn desk_tile(canvas: &Canvas, ui: &Frame, fonts: &Fonts, h: &HostRow, r: Rect, k: f64) {
-    crate::theme::panel(
+    let corner = corner::BLOCK as f32;
+    let ui = &card(
         canvas,
         ui,
         r,
-        14.0,
-        None,
-        PanelStroke::Plain(0.08),
+        corner,
+        PanelStroke::QUIET,
+        CardState::Live,
         k as f32,
     );
     let pad = 16.0 * k;
@@ -247,16 +220,21 @@ pub(super) fn desk_tile(canvas: &Canvas, ui: &Frame, fonts: &Fonts, h: &HostRow,
     let mark = Rect::from_xywh(l as f32, t as f32, side as f32, side as f32);
     match crate::os_marks::os_mark(&h.os, mark) {
         Some(path) => {
-            canvas.draw_path(&path, &fill(ui.fg(0.92)));
+            canvas.draw_path(&path, &fill(ui.ink(Tone::TEXT)));
         }
         None => {
             if let Some(icon) = crate::icons::by_name(crate::library::DESKTOP_ICON) {
                 let (cx, cy) = (mark.center_x(), mark.center_y());
-                crate::icons::draw_icon(canvas, icon, cx, cy, side as f32, k as f32, ui.fg(0.92));
+                let ink = ui.ink(Tone::TEXT);
+                crate::icons::draw_icon(canvas, icon, cx, cy, side as f32, k as f32, ink);
             }
         }
     }
-    let dot = if h.online { ui.live() } else { ui.fg(0.28) };
+    let dot = if h.online {
+        ui.live()
+    } else {
+        ui.fg(OFFLINE_DOT)
+    };
     let rd = 4.0 * k;
     let at = (
         (f64::from(r.right) - pad - rd) as f32,
@@ -266,43 +244,18 @@ pub(super) fn desk_tile(canvas: &Canvas, ui: &Frame, fonts: &Fonts, h: &HostRow,
     let w = f64::from(r.width()) - 2.0 * pad;
     let status_base = f64::from(r.bottom) - pad - 2.0 * k;
     let (line, ink) = if h.running.is_empty() {
-        (pf_l10n::client::lib_desktop().to_string(), ui.fg(0.7))
+        (
+            pf_l10n::client::lib_desktop().to_string(),
+            ui.ink(Tone::SECOND),
+        )
     } else {
         (pf_l10n::client::lib_resume_title(&h.running), ui.live())
     };
-    fonts.draw_clipped(canvas, &line, l, status_base, W::Medium, 13.0 * k, ink, w);
+    let status = fonts.at(Type::NOTE, k);
+    status.draw_clipped(canvas, &line, l, status_base, ink, w);
     let name_base = status_base - 21.0 * k;
-    fonts.draw_clipped(
-        canvas,
-        &h.name,
-        l,
-        name_base,
-        W::Bold,
-        17.0 * k,
-        ui.fg(1.0),
-        w,
-    );
-}
-
-/// A section's name over its row: semibold, in the secondary ink.
-pub(super) fn heading(
-    canvas: &Canvas,
-    ui: &Frame,
-    fonts: &Fonts,
-    label: &str,
-    x: f64,
-    baseline: f64,
-    k: f64,
-) {
-    fonts.draw(
-        canvas,
-        label,
-        x,
-        baseline,
-        W::SemiBold,
-        14.0 * k,
-        ui.fg(0.7),
-    );
+    let name = fonts.at(Type::TILE, k);
+    name.draw_clipped(canvas, &h.name, l, name_base, ui.ink(Tone::FULL), w);
 }
 
 /// What the focused-title band says: the title, the provenance line under it, and the
@@ -322,12 +275,12 @@ mod tests {
     #[test]
     fn the_two_lines_fit_the_text_height() {
         let fonts = crate::theme::build_fonts().unwrap();
-        let span = |w: W, size: f64, base: f64| {
-            let (_, m) = fonts.font(w, size).metrics();
+        let span = |style: Type, base: f64| {
+            let (_, m) = fonts.font(style.weight, style.size).metrics();
             (base + f64::from(m.ascent), base + f64::from(m.descent))
         };
-        let title = span(W::Medium, TITLE, TITLE_BASE);
-        let meta = span(W::Regular, META, META_BASE);
+        let title = span(Type::NOTE, TITLE_BASE);
+        let meta = span(Type::FINE, META_BASE);
         assert!(
             title.0 >= 0.0,
             "the title stands under the poster: {title:?}"
