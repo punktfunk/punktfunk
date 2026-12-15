@@ -6,6 +6,7 @@
 //! slice.
 
 pub(crate) mod avatar;
+pub(crate) mod cover;
 mod flick;
 mod keyboard;
 mod list;

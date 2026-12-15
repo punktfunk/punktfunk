@@ -29,6 +29,7 @@ use crate::model::{ConsoleCmd, HostRow};
 use crate::pointer::{Pointer, PointerKind};
 use crate::screens::{ConnectIntent, Ctx, Outbox, ScreenView};
 use crate::theme::{art_sampling, fill, stroke, Fonts, Frame, W};
+use crate::widgets::cover::{crop, draw_poster_placeholder};
 use crate::widgets::{button, button_w, BUTTON_H};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use skia_safe::{Canvas, Image, RRect, Rect, M44};
@@ -40,7 +41,7 @@ pub(crate) mod art;
 pub(crate) mod bar;
 pub(crate) mod card;
 mod games;
-use art::{draw_poster_placeholder, ArtBudget, Covers};
+use art::{ArtBudget, Covers};
 pub(crate) use games::CustomizeScreen;
 use games::{Band, Line, Zone};
 
@@ -1144,7 +1145,7 @@ impl LibraryScreen {
                 canvas.restore();
             })
             .id(grid_cell(i))
-            .focusable((card::COVER_CORNER * k) as f32)
+            .focusable((crate::theme::corner::COVER * k) as f32)
             .size(cw as f32, card_h as f32)
         };
         // Rows `from..to` of the grid, built only while in view.
@@ -1695,7 +1696,7 @@ impl LibraryScreen {
         let alpha = if layered { 1.0 } else { c.fade as f32 };
         match art {
             Some(img) => {
-                let src = card::crop(img, crect);
+                let src = crop(img, crect);
                 let mut p = fill(ui.fg(1.0));
                 p.set_alpha_f(alpha);
                 p.set_color_filter(recede);

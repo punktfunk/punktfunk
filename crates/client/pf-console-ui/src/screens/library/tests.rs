@@ -1,10 +1,9 @@
 use super::*;
 use crate::coverflow::POSTER_W;
 use crate::screens::Screen;
-use crate::theme::{contrast, over};
 use art::{
-    art_cache_size, art_to_evict, decode_poster, decode_poster_off_thread, placeholder_face,
-    ART_CACHE_H, ART_CACHE_W, DECODE_QUEUE,
+    art_cache_size, art_to_evict, decode_poster, decode_poster_off_thread, ART_CACHE_H,
+    ART_CACHE_W, DECODE_QUEUE,
 };
 use skia_safe::{Color4f, Point};
 
@@ -815,20 +814,6 @@ fn decoded_art_arms_the_entrance_without_waiting_out_the_deadline() {
     s.covers.art.insert("g1".into(), surface.image_snapshot());
     s.arm_entrance(4.05, false);
     assert!(s.entrance_armed, "a decoded poster is the whole point");
-}
-
-/// Coverless monogram vs face must contrast on every palette. Side cards overlap: alpha leaks.
-#[test]
-fn a_coverless_card_reads_on_every_palette() {
-    for p in &crate::palette::PALETTES {
-        let ui = &crate::theme::Frame::new(crate::theme::Ink::of(p), false, false, 0.0);
-        for launcher in [false, true] {
-            let face = placeholder_face(ui, launcher);
-            assert_eq!(face.a, 1.0, "{} face is translucent", p.id);
-            let c = contrast(over(ui.fg(0.85), face), face);
-            assert!(c > 3.0, "the monogram is unreadable on {}: {c:.2}:1", p.id);
-        }
-    }
 }
 
 /// Stamp after draw. Arrival-order LRU drops the neighbourhood the cursor is in.

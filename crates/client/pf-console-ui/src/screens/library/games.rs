@@ -8,7 +8,6 @@
 //! the Desktops row, with the state's action where the field was.
 //! A collection's shelf has only the pills and its field.
 
-use super::super::collections::{paint_tile, TILE_CORNER, TILE_H, TILE_W};
 use super::bar::{pill_id, Pill};
 use super::card::{self, Card, DESK_H, DESK_W};
 use super::{store_sort, store_view, LibraryScreen};
@@ -24,6 +23,7 @@ use crate::screens::profiles::{paired_hosts, ProfileBook, ProfilesScreen};
 use crate::screens::{ConnectIntent, Ctx, Outbox, Screen, ScreenView};
 use crate::theme::{Fonts, Frame, PanelStroke, W};
 use crate::widgets::avatar::draw_pick;
+use crate::widgets::cover::{paint_tile, TILE_CORNER, TILE_H, TILE_W};
 use crate::widgets::{blurb, button, button_w, ListMsg, MenuList, RowSpec};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use pf_client_core::profiles::ProfilePick;
@@ -810,7 +810,7 @@ impl LibraryScreen {
         let corner = match band.section {
             Section::Desktops => 14.0,
             Section::Collections => TILE_CORNER,
-            _ => card::COVER_CORNER,
+            _ => crate::theme::corner::COVER,
         };
         let rh = row_h(band, ch, k) as f32;
         // Room round the row for the plate's outset, and under it for the plate's shadow: a

@@ -704,7 +704,7 @@ impl Shell {
                     &fill(ui.fg(1.0)),
                 );
             }
-            None => crate::screens::library::art::draw_poster_placeholder(
+            None => crate::widgets::cover::draw_poster_placeholder(
                 canvas, ui, fonts, game, card, k, 1.0,
             ),
         }

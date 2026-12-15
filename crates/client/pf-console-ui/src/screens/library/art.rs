@@ -1,11 +1,10 @@
 //! Poster art for the library screens: the decode off the drawing thread, the cache size
-//! and budget, one screen's covers ([`Covers`]), the covers screens share, and the face a
-//! coverless cell draws instead.
+//! and budget, one screen's covers ([`Covers`]) and the covers screens share.
 
 use crate::grid::{GRID_H, GRID_W};
-use crate::library::{initials, store_label, LibraryGame, LibraryShared};
-use crate::theme::{art_sampling, fill, Fonts, Frame, W};
-use skia_safe::{Canvas, Color4f, Data, Image, Rect};
+use crate::library::{LibraryGame, LibraryShared};
+use crate::theme::art_sampling;
+use skia_safe::{Data, Image};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -514,97 +513,4 @@ pub(super) fn art_to_evict(
         .take(live.len() - held)
         .map(|(_, id)| id.clone())
         .collect()
-}
-
-/// Accent mixed into an opaque face ([`crate::theme::card_face`]). Launcher is louder.
-const FACE_TINT: f32 = 0.20;
-const LAUNCHER_FACE_TINT: f32 = 0.38;
-
-/// Own function so the contrast test asserts this colour, not a re-derived one.
-pub(super) fn placeholder_face(ui: &Frame, launcher: bool) -> Color4f {
-    ui.card_face(if launcher {
-        LAUNCHER_FACE_TINT
-    } else {
-        FACE_TINT
-    })
-}
-
-/// Coverless cell. Brand mark, else UI mark, else a monogram (launcher: its name). `None`: stale index.
-/// `alpha` fades each piece on its own, so an entrance needs no layer per card: on a tiled GPU
-/// each layer stores and reloads the whole framebuffer.
-pub(crate) fn draw_poster_placeholder(
-    canvas: &Canvas,
-    ui: &Frame,
-    fonts: &Fonts,
-    game: Option<&LibraryGame>,
-    rect: Rect,
-    k: f64,
-    alpha: f32,
-) {
-    let ink = |a: f32| {
-        let c = ui.fg(a);
-        Color4f::new(c.r, c.g, c.b, c.a * alpha)
-    };
-    // Side cards overlap; glass shows the neighbour. `card_face` tints without alpha.
-    let launcher = matches!(game, Some(g) if g.launcher);
-    let face = placeholder_face(ui, launcher);
-    canvas.draw_rect(
-        rect,
-        &fill(Color4f::new(face.r, face.g, face.b, face.a * alpha)),
-    );
-    let Some(game) = game else { return };
-    // ~44 % so the mark reads as a glyph, not a cropped cover; `launcher_mark` letterboxes.
-    let mark = (!game.icon.is_empty())
-        .then(|| {
-            let side = rect.width().min(rect.height()) * 0.44;
-            crate::launcher_icons::launcher_mark(
-                &game.icon,
-                Rect::from_xywh(
-                    rect.left + (rect.width() - side) / 2.0,
-                    rect.top + (rect.height() - side) / 2.0,
-                    side,
-                    side,
-                ),
-            )
-        })
-        .flatten();
-    if let Some(path) = mark {
-        canvas.draw_path(&path, &fill(ink(0.85)));
-        return;
-    }
-    // Not a brand: the desktop tile names a Lucide mark. Stroked, not filled — Lucide's paths
-    // are outlines, so filling one gives a blob.
-    if let Some(icon) = crate::icons::by_name(&game.icon) {
-        let side = rect.width().min(rect.height()) * 0.34;
-        crate::icons::draw_icon(
-            canvas,
-            icon,
-            rect.center_x(),
-            rect.center_y(),
-            side,
-            k as f32,
-            ink(0.85),
-        );
-        return;
-    }
-    // Size off the card, not `k`: grid cells are two-thirds the shelf.
-    let (glyph, size) = if game.launcher {
-        (
-            store_label(&game.store).to_string(),
-            f64::from(rect.height()) * 0.067,
-        )
-    } else {
-        (initials(&game.title), f64::from(rect.height()) * 0.115)
-    };
-    let px = size.max(9.0 * k);
-    let tw = fonts.measure(&glyph, W::Bold, px);
-    fonts.draw(
-        canvas,
-        &glyph,
-        f64::from(rect.left + (rect.width() - tw) / 2.0),
-        f64::from(rect.center_y()) + size * 0.36,
-        W::Bold,
-        px,
-        ink(0.85),
-    );
 }

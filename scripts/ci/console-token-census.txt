@@ -19,10 +19,6 @@ screens/bind_preset.rs fg 1
 screens/bind_preset.rs text 1
 screens/card_menu.rs fg 3
 screens/card_menu.rs text 2
-screens/collections.rs accent 3
-screens/collections.rs color 1
-screens/collections.rs fg 5
-screens/collections.rs text 6
 screens/home.rs accent 1
 screens/home.rs color 1
 screens/home.rs fg 12
@@ -40,8 +36,6 @@ screens/key_combo_editor.rs plain 1
 screens/key_combo_editor.rs text 5
 screens/library.rs fg 5
 screens/library.rs text 4
-screens/library/art.rs color 2
-screens/library/art.rs text 2
 screens/library/bar.rs accent 1
 screens/library/bar.rs fg 3
 screens/library/bar.rs plain 1
@@ -99,6 +93,10 @@ widgets/avatar.rs accent 5
 widgets/avatar.rs color 2
 widgets/avatar.rs fg 4
 widgets/avatar.rs text 6
+widgets/cover.rs accent 3
+widgets/cover.rs color 3
+widgets/cover.rs fg 5
+widgets/cover.rs text 8
 widgets/keyboard.rs fg 1
 widgets/keyboard.rs plain 1
 widgets/keyboard.rs text 6

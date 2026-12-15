@@ -17,6 +17,7 @@ use crate::screens::profiles::ProfileBook;
 use crate::screens::{Ctx, Device, Outbox, Screen, ScreenView};
 use crate::store::{PresetEntry, SettingsStore};
 use crate::theme::{Fonts, Frame, W};
+use crate::widgets::cover::{crop, draw_poster_placeholder};
 use crate::widgets::{blurb, ListMsg, MenuList, RowSpec, TabStrip, TAB_STRIP_H};
 use pf_client_core::console::OverlayAction;
 use pf_client_core::display_targets::{RowKind, ScreenRow};
@@ -1287,7 +1288,7 @@ fn title_card(
     canvas.clip_rrect(rr, None, true);
     match cover {
         Some(img) => {
-            let src = super::library::card::crop(img, art);
+            let src = crop(img, art);
             canvas.draw_image_rect_with_sampling_options(
                 img,
                 Some((&src, skia_safe::canvas::SrcRectConstraint::Fast)),
@@ -1296,9 +1297,7 @@ fn title_card(
                 &crate::theme::fill(ui.fg(1.0)),
             );
         }
-        None => {
-            super::library::art::draw_poster_placeholder(canvas, ui, fonts, Some(game), art, k, 1.0)
-        }
+        None => draw_poster_placeholder(canvas, ui, fonts, Some(game), art, k, 1.0),
     }
     canvas.restore();
     let x = f64::from(art.right) + 28.0 * k;

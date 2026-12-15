@@ -6,15 +6,13 @@
 //! same height under every sort. The focus plate is the lift, so the card never grows. The
 //! host desk tile, the section heading and the focused-title band sit here too.
 
-use super::art::draw_poster_placeholder;
 use crate::library::{LibraryGame, DESKTOP_ID};
 use crate::model::HostRow;
 use crate::theme::{art_sampling, fill, Fonts, Frame, PanelStroke, W};
+use crate::widgets::cover::{crop, draw_poster_placeholder};
 use skia_safe::{Canvas, Color4f, Image, Matrix, RRect, Rect, TileMode};
 use std::borrow::Cow;
 
-/// Poster corner, design units.
-pub(super) const COVER_CORNER: f64 = 11.0;
 const TEXT_GAP: f64 = 8.0;
 const TITLE: f64 = 13.0;
 const TITLE_LINE: f64 = 16.5;
@@ -103,7 +101,7 @@ pub(super) fn paint_cover(
     k: f64,
     alpha: f32,
 ) {
-    let corner = (COVER_CORNER * k) as f32;
+    let corner = (crate::theme::corner::COVER * k) as f32;
     let rr = RRect::new_rect_xy(cell, corner, corner);
     let Some(img) = art else {
         canvas.save();
@@ -127,19 +125,6 @@ pub(super) fn paint_cover(
         p.set_shader(shader);
         p.set_alpha_f(alpha);
         canvas.draw_rrect(rr, &p);
-    }
-}
-
-/// The centred part of `img` with `cell`'s aspect.
-pub(crate) fn crop(img: &Image, cell: Rect) -> Rect {
-    let (iw, ih) = (img.width() as f32, img.height() as f32);
-    let aspect = cell.width() / cell.height();
-    if iw / ih > aspect {
-        let sw = ih * aspect;
-        Rect::from_xywh((iw - sw) / 2.0, 0.0, sw, ih)
-    } else {
-        let sh = iw / aspect;
-        Rect::from_xywh(0.0, (ih - sh) / 2.0, iw, sh)
     }
 }
 
