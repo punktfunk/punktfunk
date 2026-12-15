@@ -13,6 +13,7 @@ mod keyboard;
 mod list;
 pub(crate) mod pad;
 mod pill;
+pub mod sheet;
 mod switch;
 mod tabs;
 
