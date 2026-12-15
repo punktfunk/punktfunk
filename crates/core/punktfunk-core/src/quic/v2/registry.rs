@@ -85,7 +85,7 @@ pub const MSG_PROBE_RESULT: u64 = 0x2C;
 pub const MSG_PHASE_REPORT: u64 = 0x2D;
 /// `host → client`: the pointer bitmap changed.
 pub const MSG_CURSOR_SHAPE: u64 = 0x30;
-/// `host → client`: who draws the cursor.
+/// `client → host`: who draws the cursor.
 pub const MSG_CURSOR_RENDER: u64 = 0x31;
 /// `host → client`: grants or remaining lifetime changed.
 pub const MSG_ACCESS_UPDATE: u64 = 0x32;
@@ -128,61 +128,130 @@ pub const MSG_PAD_IDENTITY: u64 = 0x51;
 /// device, for the physical pad (`PadFeature`). Under [`FEATURE_PAD_WRITES`].
 pub const MSG_PAD_FEATURE: u64 = 0x52;
 
-/// Every frame type, its name and the bound on its body.
-pub const FRAMES: &[(&str, u64, usize)] = &[
-    ("MSG_CLIENT_HELLO", MSG_CLIENT_HELLO, 16 * 1024),
-    ("MSG_SERVER_HELLO", MSG_SERVER_HELLO, 16 * 1024),
-    ("MSG_READY", MSG_READY, 256),
-    ("MSG_PENDING", MSG_PENDING, 1024),
-    ("MSG_REDIRECT", MSG_REDIRECT, 1024),
-    ("MSG_REFUSED", MSG_REFUSED, 1024),
-    ("MSG_PROFILE_UNLOCK", MSG_PROFILE_UNLOCK, 2048),
-    ("MSG_ROLLOVER", MSG_ROLLOVER, 256),
-    ("MSG_PAIR_REQUEST", MSG_PAIR_REQUEST, 8 * 1024),
-    ("MSG_PAIR_CHALLENGE", MSG_PAIR_CHALLENGE, 1024),
-    ("MSG_PAIR_PROOF", MSG_PAIR_PROOF, 256),
-    ("MSG_PAIR_RESULT", MSG_PAIR_RESULT, 256),
-    ("MSG_AUTH_CHALLENGE", MSG_AUTH_CHALLENGE, 256),
-    ("MSG_AUTH_RESPONSE", MSG_AUTH_RESPONSE, 8 * 1024),
-    ("MSG_RECONFIGURE", MSG_RECONFIGURE, 1024),
-    ("MSG_RECONFIGURED", MSG_RECONFIGURED, 1024),
-    ("MSG_STREAM_CONFIG", MSG_STREAM_CONFIG, 4096),
-    ("MSG_AUDIO_CONFIG", MSG_AUDIO_CONFIG, 1024),
-    ("MSG_SET_BITRATE", MSG_SET_BITRATE, 256),
-    ("MSG_BITRATE_CHANGED", MSG_BITRATE_CHANGED, 256),
-    ("MSG_PIPELINE_GAP", MSG_PIPELINE_GAP, 256),
-    ("MSG_SCREEN_LAYOUT", MSG_SCREEN_LAYOUT, 1024),
-    ("MSG_SCREENS", MSG_SCREENS, 1024),
-    ("MSG_PROBE_REQUEST", MSG_PROBE_REQUEST, 256),
-    ("MSG_PROBE_RESULT", MSG_PROBE_RESULT, 256),
-    ("MSG_PHASE_REPORT", MSG_PHASE_REPORT, 256),
-    ("MSG_CURSOR_SHAPE", MSG_CURSOR_SHAPE, 128 * 1024),
-    ("MSG_CURSOR_RENDER", MSG_CURSOR_RENDER, 256),
-    ("MSG_ACCESS_UPDATE", MSG_ACCESS_UPDATE, 256),
-    ("MSG_AUDIO_STATE", MSG_AUDIO_STATE, 256),
-    ("MSG_LAUNCH_OUTCOME", MSG_LAUNCH_OUTCOME, 1024),
-    ("MSG_PAD_SLOTS", MSG_PAD_SLOTS, 256),
-    ("MSG_SHARD_PAYLOAD_CHANGED", MSG_SHARD_PAYLOAD_CHANGED, 256),
-    ("MSG_SHARD_PAYLOAD_ACK", MSG_SHARD_PAYLOAD_ACK, 256),
-    ("MSG_CLOCK_PROBE", MSG_CLOCK_PROBE, 256),
-    ("MSG_CLOCK_ECHO", MSG_CLOCK_ECHO, 256),
-    ("MSG_START_STATUS", MSG_START_STATUS, 256),
-    ("MSG_CLIP_CONTROL", MSG_CLIP_CONTROL, 256),
-    ("MSG_CLIP_STATE", MSG_CLIP_STATE, 256),
-    ("MSG_CLIP_OFFER", MSG_CLIP_OFFER, 8 * 1024),
-    ("MSG_CLIP_FETCH", MSG_CLIP_FETCH, 1024),
-    ("MSG_CLIP_FETCH_HDR", MSG_CLIP_FETCH_HDR, 256),
-    ("MSG_INPUT_EVENT", MSG_INPUT_EVENT, 256),
-    ("MSG_PAD_IDENTITY", MSG_PAD_IDENTITY, 8 * 1024),
-    ("MSG_PAD_FEATURE", MSG_PAD_FEATURE, 256),
-];
+/// The end of a connection that reads a frame type. A browser is a client: it alone reads
+/// [`MSG_AUTH_CHALLENGE`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reader {
+    Host,
+    Client,
+    Both,
+    /// A retired type: a peer that gets one skips it.
+    Nobody,
+}
+
+/// Every frame type: its name, its number, the bound on its body and the end that reads it. A
+/// test beside each end's control stream holds its readers' source to the last column.
+pub const FRAMES: &[(&str, u64, usize, Reader)] = {
+    use Reader::*;
+    &[
+        ("MSG_CLIENT_HELLO", MSG_CLIENT_HELLO, 16 * 1024, Host),
+        ("MSG_SERVER_HELLO", MSG_SERVER_HELLO, 16 * 1024, Client),
+        ("MSG_READY", MSG_READY, 256, Host),
+        ("MSG_PENDING", MSG_PENDING, 1024, Client),
+        ("MSG_REDIRECT", MSG_REDIRECT, 1024, Client),
+        ("MSG_REFUSED", MSG_REFUSED, 1024, Client),
+        ("MSG_PROFILE_UNLOCK", MSG_PROFILE_UNLOCK, 2048, Host),
+        ("MSG_ROLLOVER", MSG_ROLLOVER, 256, Client),
+        ("MSG_PAIR_REQUEST", MSG_PAIR_REQUEST, 8 * 1024, Host),
+        ("MSG_PAIR_CHALLENGE", MSG_PAIR_CHALLENGE, 1024, Client),
+        ("MSG_PAIR_PROOF", MSG_PAIR_PROOF, 256, Host),
+        ("MSG_PAIR_RESULT", MSG_PAIR_RESULT, 256, Client),
+        ("MSG_AUTH_CHALLENGE", MSG_AUTH_CHALLENGE, 256, Client),
+        ("MSG_AUTH_RESPONSE", MSG_AUTH_RESPONSE, 8 * 1024, Host),
+        ("MSG_RECONFIGURE", MSG_RECONFIGURE, 1024, Host),
+        ("MSG_RECONFIGURED", MSG_RECONFIGURED, 1024, Client),
+        ("MSG_STREAM_CONFIG", MSG_STREAM_CONFIG, 4096, Client),
+        ("MSG_AUDIO_CONFIG", MSG_AUDIO_CONFIG, 1024, Client),
+        ("MSG_SET_BITRATE", MSG_SET_BITRATE, 256, Host),
+        ("MSG_BITRATE_CHANGED", MSG_BITRATE_CHANGED, 256, Client),
+        ("MSG_PIPELINE_GAP", MSG_PIPELINE_GAP, 256, Client),
+        ("MSG_SCREEN_LAYOUT", MSG_SCREEN_LAYOUT, 1024, Client),
+        ("MSG_SCREENS", MSG_SCREENS, 1024, Host),
+        ("MSG_PROBE_REQUEST", MSG_PROBE_REQUEST, 256, Host),
+        ("MSG_PROBE_RESULT", MSG_PROBE_RESULT, 256, Client),
+        ("MSG_PHASE_REPORT", MSG_PHASE_REPORT, 256, Nobody),
+        ("MSG_CURSOR_SHAPE", MSG_CURSOR_SHAPE, 128 * 1024, Client),
+        ("MSG_CURSOR_RENDER", MSG_CURSOR_RENDER, 256, Host),
+        ("MSG_ACCESS_UPDATE", MSG_ACCESS_UPDATE, 256, Client),
+        ("MSG_AUDIO_STATE", MSG_AUDIO_STATE, 256, Client),
+        ("MSG_LAUNCH_OUTCOME", MSG_LAUNCH_OUTCOME, 1024, Client),
+        ("MSG_PAD_SLOTS", MSG_PAD_SLOTS, 256, Client),
+        (
+            "MSG_SHARD_PAYLOAD_CHANGED",
+            MSG_SHARD_PAYLOAD_CHANGED,
+            256,
+            Client,
+        ),
+        ("MSG_SHARD_PAYLOAD_ACK", MSG_SHARD_PAYLOAD_ACK, 256, Host),
+        ("MSG_CLOCK_PROBE", MSG_CLOCK_PROBE, 256, Host),
+        ("MSG_CLOCK_ECHO", MSG_CLOCK_ECHO, 256, Client),
+        ("MSG_START_STATUS", MSG_START_STATUS, 256, Client),
+        ("MSG_CLIP_CONTROL", MSG_CLIP_CONTROL, 256, Host),
+        ("MSG_CLIP_STATE", MSG_CLIP_STATE, 256, Client),
+        ("MSG_CLIP_OFFER", MSG_CLIP_OFFER, 8 * 1024, Both),
+        ("MSG_CLIP_FETCH", MSG_CLIP_FETCH, 1024, Both),
+        ("MSG_CLIP_FETCH_HDR", MSG_CLIP_FETCH_HDR, 256, Both),
+        ("MSG_INPUT_EVENT", MSG_INPUT_EVENT, 256, Host),
+        ("MSG_PAD_IDENTITY", MSG_PAD_IDENTITY, 8 * 1024, Host),
+        ("MSG_PAD_FEATURE", MSG_PAD_FEATURE, 256, Client),
+    ]
+};
 
 /// The bound on a body of type `ty`; [`UNKNOWN_MAX_BODY`] for a type this build does not know.
 pub fn max_body(ty: u64) -> usize {
     FRAMES
         .iter()
-        .find(|(_, t, _)| *t == ty)
-        .map_or(UNKNOWN_MAX_BODY, |&(_, _, bound)| bound)
+        .find(|(_, t, ..)| *t == ty)
+        .map_or(UNKNOWN_MAX_BODY, |&(_, _, bound, _)| bound)
+}
+
+/// The frame types a reader's source file reads, in [`FRAMES`] order. A read is a
+/// `decode::<T>`, a `T::from_body`, a match arm on `T::TYPE` or on a frame's constant, or
+/// `decode_input_event`. The file's test module and `//` comments do not count. Each end's
+/// tests hold its readers to the table with it.
+#[doc(hidden)]
+pub fn frames_read_in(src: &str) -> Vec<u64> {
+    macro_rules! names {
+        ($($t:ty),* $(,)?) => {
+            const NAMES: &[(fn() -> &'static str, u64)] =
+                &[$((std::any::type_name::<$t>, <$t as super::msg::V2Message>::TYPE)),*];
+        };
+    }
+    crate::typed_v2_messages!(names);
+    let lines: Vec<&str> = src.lines().collect();
+    let tests = lines
+        .windows(2)
+        .position(|w| w[0].starts_with("#[cfg(") && w[0].contains("test") && w[1].contains("mod "));
+    let code = lines[..tests.unwrap_or(lines.len())]
+        .iter()
+        .map(|l| l.split("//").next().unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let decoded: Vec<&str> = code
+        .split("decode::<")
+        .skip(1)
+        .filter_map(|s| s.split('>').next())
+        .map(|t| t.rsplit("::").next().unwrap_or_default().trim())
+        .collect();
+    // `pat` at the start of a word.
+    let has = |pat: String| {
+        code.match_indices(&pat)
+            .any(|(i, _)| !code[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+    };
+    let arm = |name: &str| has(format!("{name} =>")) || has(format!("{name} if "));
+    FRAMES
+        .iter()
+        .filter(|&&(name, ty, ..)| {
+            let typed = NAMES.iter().find(|n| n.1 == ty).is_some_and(|n| {
+                let t = (n.0)().rsplit("::").next().unwrap_or_default();
+                decoded.contains(&t)
+                    || has(format!("{t}::from_body("))
+                    || arm(&format!("{t}::TYPE"))
+            });
+            typed || arm(name) || (ty == MSG_INPUT_EVENT && has("decode_input_event(".into()))
+        })
+        .map(|r| r.1)
+        .collect()
 }
 
 // Stream types: the first varint on every QUIC stream. A stream of a type this build does not
@@ -551,7 +620,7 @@ mod tests {
 
     #[test]
     fn numbers_are_unique() {
-        assert_unique("frame type", FRAMES.iter().map(|&(n, t, _)| (n, t)));
+        assert_unique("frame type", FRAMES.iter().map(|&(n, t, ..)| (n, t)));
         assert_unique("stream type", STREAMS.iter().copied());
         assert_unique("datagram kind", DGRAMS.iter().copied());
         assert_unique("payload tag", TAGS.iter().map(|&(n, t, _, _)| (n, t)));
@@ -617,7 +686,7 @@ mod tests {
                 continue;
             };
             let tabled = if name.starts_with("MSG_") {
-                FRAMES.iter().any(|(n, _, _)| *n == name)
+                FRAMES.iter().any(|(n, ..)| *n == name)
             } else if name.starts_with("STREAM_") {
                 STREAMS.iter().any(|(n, _)| *n == name)
             } else if name.starts_with("DGRAM_") {
@@ -666,6 +735,6 @@ mod tests {
     fn bounds_are_set_and_unknown_types_get_the_default() {
         assert_eq!(max_body(MSG_CURSOR_SHAPE), 128 * 1024);
         assert_eq!(max_body(0x3FFF), UNKNOWN_MAX_BODY);
-        assert!(FRAMES.iter().all(|&(_, _, b)| b >= 256));
+        assert!(FRAMES.iter().all(|&(_, _, b, _)| b >= 256));
     }
 }

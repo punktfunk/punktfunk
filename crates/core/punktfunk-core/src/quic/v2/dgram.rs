@@ -383,7 +383,7 @@ mod tests {
         let mut r = RetiredFeedback::default();
         assert!(RetiredFeedback::reads(RETIRED_RFI_REQUEST));
         assert!(!RetiredFeedback::reads(MSG_SET_BITRATE));
-        assert!(FRAMES.iter().all(|(_, t, _)| !RETIRED.contains(t)));
+        assert!(FRAMES.iter().all(|(_, t, ..)| !RETIRED.contains(t)));
 
         let link = r.read(RETIRED_LINK_REPORT, &body(Fields::new().u32(1, 80_000)));
         assert_eq!(
