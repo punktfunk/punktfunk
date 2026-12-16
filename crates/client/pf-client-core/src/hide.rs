@@ -1,6 +1,7 @@
-//! "Hide for me": a player takes a title off the library of the locked profile this device is let
-//! into, and brings it back. `enumerate` marks such a row `person`; a client offers the action on
-//! the saved pick's row so marked, and on no other. A host that sends no mark has no action.
+//! "Hide for {name}" (`lib_hide_for`): a player takes a title off the library of the locked profile
+//! this device is let into, and brings it back. `{name}` is that profile's name. `enumerate` marks
+//! such a row `person`; a client offers the action on the saved pick's row so marked, and on no
+//! other. A host that sends no mark has no action.
 //!
 //! A hide or a show is `PUT /api/v1/library/hidden/{id}?as=<profile>`. A refusal reads as the
 //! host's own sentence. What the profile hides is `GET /api/v1/library/page?hidden=true&as=`,

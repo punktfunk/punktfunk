@@ -647,7 +647,7 @@ pub struct WakeTick {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WakeOutcome {
     Online,
-    /// Budget ran out. The UI PARKS (Try again / Cancel); it does not error out —
+    /// Budget ran out. The UI PARKS (Retry / Cancel); it does not error out —
     /// "didn't wake in time" is often "give it 10 more".
     TimedOut,
 }
@@ -668,7 +668,7 @@ pub fn start_line(status: punktfunk_core::quic::StartStatus) -> Option<String> {
 }
 
 /// The parked headline on [`WakeOutcome::TimedOut`]: `Desk didn't wake`, above
-/// `dial_wake_parked_hint` and Try Again / Cancel. The console's wake card (`pf-console-ui`)
+/// `dial_wake_parked_hint` and Retry / Cancel. The console's wake card (`pf-console-ui`)
 /// reads the same two messages itself.
 pub fn wake_parked_line(name: &str) -> String {
     pf_l10n::client::dial_wake_parked(name)
@@ -711,7 +711,7 @@ impl WakeWait {
         }
     }
 
-    /// Replay the same wait. "Try again" after a timeout.
+    /// Replay the same wait: Retry after a timeout.
     pub fn restart(&mut self) {
         self.elapsed_secs = 0;
     }

@@ -25,6 +25,12 @@ final class HostOffersTests: XCTestCase {
         XCTAssertEqual(offers(host()), [.browse, .speedTest, .sendLogs, .details, .power])
     }
 
+    /// The log upload needs a host that answers, as on every other client.
+    func testSendLogsNeedsAnOnlineHost() {
+        XCTAssertFalse(offers(host(), online: false).contains(.sendLogs))
+        XCTAssertTrue(offers(host(), pinned: true).contains(.sendLogs))
+    }
+
     /// Library, speed test and logs dial with the pinned identity.
     func testAnUnpairedHostWaitsForAPairing() {
         XCTAssertEqual(offers(host(paired: false)), [.details, .power])
@@ -55,7 +61,7 @@ final class HostOffersTests: XCTestCase {
     func testAPinnedCardCarriesNoHostActs() {
         XCTAssertEqual(
             offers(host(pick: true), pinned: true, online: false, canWake: true),
-            [.browse, .speedTest, .sendLogs])
+            [.browse, .speedTest])
         XCTAssertEqual(offers(host(paired: false), pinned: true), [])
     }
 

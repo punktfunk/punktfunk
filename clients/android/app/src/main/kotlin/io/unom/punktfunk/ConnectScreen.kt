@@ -467,6 +467,7 @@ fun ConnectScreen(
                 wake = if (kh.mac.isNotEmpty() && !online) ({ ctl.wakeHost(kh) }) else null,
                 power = { a -> hostAction(kh, a) },
                 // The upload authenticates with the streaming cert: a paired host that answers.
+                // As `logring::can_send`: a paired identity, to a host that answers.
                 sendLogs = if (kh.paired && online) ({ sendLogs(kh) }) else null,
                 remove = {
                     detailId = null

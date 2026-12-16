@@ -1848,7 +1848,7 @@ fn spawn_wake(
                 if cancel.load(Ordering::SeqCst) {
                     return false;
                 }
-                // Timed out → the card waits for Try Again / Cancel; a retry spawns a fresh
+                // Timed out → the card waits for Retry / Cancel; a retry spawns a fresh
                 // thread.
                 seconds = tick.seconds;
                 let timed_out = tick.outcome == Some(WakeOutcome::TimedOut);

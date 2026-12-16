@@ -255,7 +255,7 @@
 	"apple_intent_open_library_desc": "Öffnet die Spielebibliothek eines Hosts in Punktfunk, ohne einen Stream zu starten.",
 	"apple_intent_wake_title": "Host aufwecken",
 	"apple_intent_wake_desc": "Weckt einen schlafenden Host auf.",
-	"apple_intent_error_no_wake": "Für diesen Host ist noch keine MAC-Adresse gespeichert. Verbinde dich einmal mit ihm oder trage sie auf seiner Host-Karte unter „Verbindung“ ein.",
+	"apple_intent_error_no_wake": "Für diesen Host ist noch keine MAC-Adresse gespeichert. Verbinde dich einmal mit ihm oder trage sie in den Host-Details unter „Verbindung“ ein.",
 	"apple_entity_host": "Host",
 	"apple_entity_preset": "Voreinstellung",
 	"apple_shortcut_connect_phrase": "Mit {host} in {application_name} verbinden",

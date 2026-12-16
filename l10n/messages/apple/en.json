@@ -255,7 +255,7 @@
 	"apple_intent_open_library_desc": "Open a host's game library in Punktfunk, without starting a stream.",
 	"apple_intent_wake_title": "Wake Host",
 	"apple_intent_wake_desc": "Wake a sleeping host.",
-	"apple_intent_error_no_wake": "That host has no saved MAC address yet. Connect to it once, or add it under Connection on its host card.",
+	"apple_intent_error_no_wake": "That host has no saved MAC address yet. Connect to it once, or add it under Connection in the host's details.",
 	"apple_entity_host": "Host",
 	"apple_entity_preset": "Settings Preset",
 	"apple_shortcut_connect_phrase": "Connect to {host} in {application_name}",

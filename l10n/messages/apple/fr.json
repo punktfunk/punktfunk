@@ -243,7 +243,7 @@
 	"apple_intent_open_library_desc": "Ouvre la bibliothèque de jeux d’un hôte dans Punktfunk, sans démarrer de streaming.",
 	"apple_intent_wake_title": "Réveiller un hôte",
 	"apple_intent_wake_desc": "Réveille un hôte en veille.",
-	"apple_intent_error_no_wake": "Aucune adresse MAC n’est encore enregistrée pour cet hôte. Connectez-vous-y une fois, ou ajoutez-la sous « Connexion » sur sa carte d’hôte.",
+	"apple_intent_error_no_wake": "Aucune adresse MAC n’est encore enregistrée pour cet hôte. Connectez-vous-y une fois, ou ajoutez-la sous « Connexion » dans les détails de l’hôte.",
 	"apple_entity_host": "Hôte",
 	"apple_entity_preset": "Préréglage de paramètres",
 	"apple_shortcut_connect_phrase": "Connexion à {host} dans {application_name}",

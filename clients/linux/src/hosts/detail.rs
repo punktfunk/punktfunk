@@ -559,7 +559,8 @@ impl DetailPage {
             client::hostcard_send_logs_hint()
         };
         self.logs_row.set_subtitle(logs_reason);
-        self.logs_row.set_sensitive(k.paired && live.online);
+        self.logs_row
+            .set_sensitive(pf_client_core::logring::can_send(k.paired, live.online));
         self.ctx.quiet.set(false);
     }
 

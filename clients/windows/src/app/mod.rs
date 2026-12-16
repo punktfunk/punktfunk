@@ -78,7 +78,7 @@ pub(crate) enum Screen {
     /// Wake-on-LAN "wait until up": a magic packet was sent to an offline saved host and we're
     /// polling mDNS for it to reappear (re-sending periodically) before dialing. Cancelable.
     Waking,
-    /// The wake ran out of budget: Try again replays it for the same target, Cancel goes home.
+    /// The wake ran out of budget: Retry replays it for the same target, Cancel goes home.
     WakeParked,
     Stream,
     Settings,

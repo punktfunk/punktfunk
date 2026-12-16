@@ -1936,8 +1936,9 @@ typedef struct {
     // Always `0`. Fills what would otherwise be padding.
     uint8_t reserved4[5];
     // Called once, on the connecting thread, when the host answers that its operator is
-    // deciding about this device: show "waiting for approval". The connect then waits for the
-    // host's verdict, up to ten minutes, not `timeout_ms`. Null: `timeout_ms` stands.
+    // deciding about this device: show "waiting for approval". The connect then waits three
+    // minutes for the host's verdict, the host's own wait, then `timeout_ms` for a session
+    // slot. Null: `timeout_ms` stands.
     void (*on_pending)(void *ctx);
     // Handed back to `on_pending` untouched.
     void *on_pending_ctx;
@@ -2677,9 +2678,10 @@ PunktfunkConnection *punktfunk_connect_ex3(const char *host,
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
-// [`punktfunk_connect_ex3`] plus a library title. `launch_id` is a store-qualified
-// id (`steam:<appid>` / `custom:<id>`); the host resolves it against its own
-// library. `NULL` / empty / unknown ⇒ default session, no game.
+// [`punktfunk_connect_ex3`] plus a library title. `launch_id` is any id from the host's
+// library, such as `steam:<appid>`; the host resolves it against its own library. `NULL` /
+// empty ⇒ default session, no game. An id the host can't start gives the default session and
+// a refused launch outcome.
 //
 // # Safety
 // Same as [`punktfunk_connect`]; non-NULL `launch_id` is a NUL-terminated C string.
@@ -3657,7 +3659,8 @@ PunktfunkStatus punktfunk_connection_chroma_format(PunktfunkConnection *c, uint8
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
 // Host-resolved video codec: `PUNKTFUNK_CODEC_H264` / `PUNKTFUNK_CODEC_HEVC` /
-// `PUNKTFUNK_CODEC_AV1`. Build the decoder from this (never assume HEVC).
+// `PUNKTFUNK_CODEC_AV1` / `PUNKTFUNK_CODEC_PYROWAVE`. Build the decoder from this (never
+// assume HEVC).
 // `*out` is filled when non-NULL. A host that did not negotiate reports HEVC. Moves with
 // [`punktfunk_connection_color_info`].
 //

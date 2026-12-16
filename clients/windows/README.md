@@ -48,7 +48,7 @@ Walk this after a reactor bump or a change to the render/state architecture:
 - **Library** — a chip per paired host and pinned preset; posters load art; the store badge and
   "…" stay legible over a dark cover; the wheel scrolls with the pointer over a band; search in
   the title bar filters; a title's menu opens Details; Customize moves and hides sections, and
-  the page scrolls after a section comes back, from Customize or a first favorite; an offline host's shelf shows Try again.
+  the page scrolls after a section comes back, from Customize or a first favorite; an offline host's shelf shows Retry.
 - **Settings** — every section renders; combos still show their selection after a section switch
   *and* a scope switch (the historic blank-combo reconciler bug); preset create / rename / delete;
   colour swatches repaint; the Overridden marker appears on edit and clears on Reset; the GPU combo

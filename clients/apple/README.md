@@ -26,8 +26,9 @@ swift run PunktfunkClient             # or the unbundled dev shell
 swift build && swift test             # units + loopback/remote (self-skip without a host)
 ```
 
-tvOS and visionOS slices are tier-3 Rust targets built from source:
-`rustup toolchain install nightly && rustup component add rust-src --toolchain nightly`.
+tvOS and visionOS slices are tier-3 Rust targets built from source with the nightly that
+`scripts/build-xcframework.sh` pins in its `NIGHTLY=` line. From the repository root:
+`rustup toolchain install "$(sed -n 's/^NIGHTLY=//p' scripts/build-xcframework.sh)" --profile minimal --component rust-src`.
 visionOS is a destination of the `Punktfunk-iOS` scheme.
 
 Against a host:

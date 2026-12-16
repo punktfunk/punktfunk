@@ -123,7 +123,7 @@ is on Linux, Windows and the Steam Deck.
 | **Bitrate** | Automatic | The whole budget on the wire: video, error correction and audio. **Automatic** starts at 20 Mbps, adapts to the link and never drops below 2 Mbps. A fixed rate holds for the session. With PyroWave it offers **Automatic** or **Fixed**, and **PyroWave quality** sets the rate. | All. Linux and Windows: type any rate. Android, Apple TV and the console: **Automatic** or a rate from a list. Mac, iPhone, iPad and Apple Vision Pro: **Automatic bitrate** and a slider, or the switch alone with PyroWave. |
 | **Render scale** | Native (1×) | The host renders at your resolution times this, 0.5× to 4×: pick a stop, or type any percent from 50 to 400. Above 1× is supersampling: the host renders the larger picture and scales it down to your resolution before sending it, so it is sharper and costs the host's GPU, not bandwidth. An older host, or one whose encoder can't scale, sends the larger picture and your device scales it, which costs bandwidth and decoding too. Coloured text stays sharpest with **Full chroma (4:4:4)**. Below 1× is lighter on the host, and your device enlarges the picture. | All |
 | **Picture fit** | Fit | When the stream's shape differs from the screen: **Fit** adds black bars, **Crop to fill** cuts the edges, **Stretch to fill** distorts. | All. On Android 9, **Crop to fill** squeezes instead. |
-| **Second screen** | On | A dual-screen handheld's lower panel, or a foldable half open, shows the companion panel, or the picture with the **Screens** quick action ([dual-screen handhelds](/docs/input#dual-screen-handhelds)). Off keeps the stream on this screen and leaves the other to the system: for a phone on a TV. A preset can carry it. | Android |
+| **Dual screen** | On | A dual-screen handheld's lower panel, or a foldable half open, shows the companion panel, or the picture with the **Screens** quick action ([dual-screen handhelds](/docs/input#dual-screen-handhelds)). Off keeps the stream on this screen and leaves the other to the system: for a phone on a TV. A preset can carry it. | Android |
 | **Screens** | This monitor | **All monitors** opens a fullscreen window on each of this computer's monitors, one host screen each, laid out as your monitors sit. A monitor plugged in mid-stream joins; close a window to give its monitor back. Needs a host that builds its own displays. In Game Mode (gamescope) only this monitor streams; the others join when the host switches to its desktop. A preset can carry it. | Linux, Windows, Mac |
 | **Video codec** | Automatic | Your pick when the host can encode it, otherwise HEVC, then AV1, then H.264. [PyroWave](/docs/pyrowave) is never picked automatically. | All. Apple and Android hide AV1 and PyroWave when the device can't decode them; a row still set to one says HEVC is used instead. |
 | **PyroWave quality** | 1.6 bits per pixel | Sets the rate while the codec is PyroWave. The slider reads as the rate it needs at your stream's size and refresh, such as `3840×2160 at 120 Hz: 1.6 Gbit/s`; higher is sharper. A warning says when this device is on Wi-Fi or its port can't carry that rate. With **Bitrate** on **Automatic**, a weak network lowers it; on **Fixed** the stream holds it. See [Bits per pixel](/docs/pyrowave#bits-per-pixel). | All. Apple TV picks from a list of rates. |
@@ -138,7 +138,7 @@ is on Linux, Windows and the Steam Deck.
 | **Video decoder**, **GPU** | Automatic | The decoder and graphics card this device uses. Change them only to debug; `PUNKTFUNK_DECODER` [overrides](/docs/configuration#client-side-native-clients) the decoder. | Linux, Windows. **GPU**: Windows, and Linux with more than one GPU. |
 | **Low-latency mode** | On | Asks the decoder and system for their low-latency paths. Turn it off if a device misbehaves. | Android |
 | **Keep screen awake** | On | When off, a stream keeps the screen awake only while you play: five minutes after your last key, touch or controller input, this device's own screen saver or sleep takes over. | All |
-| **Screen** | Flat | Flat, or bent like a curved monitor: the radius in millimetres, 800R the tightest. | Apple Vision Pro |
+| **Screen curve** | Flat | Flat, or bent like a curved monitor: the radius in millimetres, 800R the tightest. | Apple Vision Pro |
 
 **Test network speed…**, on a host's page, measures the link: what it carries, then loss and
 jitter at half that rate. It suggests a bitrate and names what holds the link back, such as a host
@@ -250,7 +250,7 @@ device's touch and remote controls. See [Changing a shortcut](/docs/shortcuts#ch
 ## Settings that are facts about your device
 
 These describe the device you hold, so a preset can't change them and they don't show while you edit
-one: **Video decoder**, **GPU**, **Keep screen awake**, the Vision Pro's **Screen**, **Spatial
+one: **Video decoder**, **GPU**, **Keep screen awake**, the Vision Pro's **Screen curve**, **Spatial
 audio**, the **Speaker** and **Microphone** devices, **Capture pointer for games**, **Controller
 rumble**, **Use controller**, **Controller haptics**, **Controller speaker**, **Steam Controller 2
 passthrough**, **DualSense over USB**, **Rumble on this device**, **Gyro from this device**,
