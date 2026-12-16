@@ -1,11 +1,11 @@
 use super::*;
+use crate::art::{
+    art_cache_size, art_to_evict, decode_poster, decode_poster_off_thread, ART_CACHE_H,
+    ART_CACHE_W, DECODE_QUEUE,
+};
 use crate::coverflow::POSTER_W;
 use crate::screens::Screen;
-use crate::theme::{contrast, over};
-use art::{
-    art_cache_size, art_to_evict, decode_poster, decode_poster_off_thread, placeholder_face,
-    ART_CACHE_H, ART_CACHE_W, DECODE_QUEUE,
-};
+use crate::theme::fill;
 use skia_safe::{Color4f, Point};
 
 #[test]
@@ -325,6 +325,30 @@ fn pulling_the_games_past_their_top_brings_the_hosts_row_back() {
     assert!(home.shelf().is_some(), "back onto the games from the row");
 }
 
+/// A pointer reaches a sort pill short of its edge: the pill is 32 dp high and answers on 44,
+/// so a hover 4 dp above it focuses it.
+#[test]
+fn a_hover_just_above_a_pill_focuses_it() {
+    let (mut s, library) = live_shelf();
+    let mut settings = pf_client_core::trust::Settings {
+        library_view: LibraryView::Grid.id().to_string(),
+        ..Default::default()
+    };
+    grid_frames(&mut s, &library, &mut settings, 60, "pill-reach");
+    let pill = (s.hits.iter())
+        .find(|(z, _)| *z == Zone::Bar(1))
+        .expect("the pill is drawn")
+        .1;
+    let hover = Pointer {
+        x: f64::from(pill.center_x()),
+        y: f64::from(pill.top) - 4.0,
+        kind: PointerKind::Move,
+    };
+    let mut fx = Outbox::default();
+    s.pointer(hover, &mut Ctx::test(&mut settings, &library), &mut fx);
+    assert_eq!(s.zone, Zone::Bar(1));
+}
+
 /// On a plain grid, Up from row 0 reaches the pills; anywhere else it is a row move.
 #[test]
 fn up_reaches_the_pills_from_the_grids_top_row_only() {
@@ -552,6 +576,60 @@ fn a_failed_list_offers_retry_and_a_way_up() {
     assert_eq!(s.zone, Zone::State);
     let (_, fx) = press(&mut s, &library, &mut settings, MenuEvent::Confirm);
     assert!(!fx.cmds.is_empty());
+}
+
+/// A failed list's line that wraps pushes Retry down: between the line's last row and the
+/// button stands the same air for a line of two rows as for one, at 1280 and at 710 dp.
+#[test]
+fn a_wrapped_state_line_keeps_its_air_over_the_button() {
+    let fonts = crate::theme::build_fonts().unwrap();
+    let short = "The host didn't answer.";
+    let long = "The host didn't answer. Check that it is awake, on this network, and that \
+                nothing between the two blocks the ports it listens on.";
+    // The line's height and the air under it to the button, px.
+    let laid = |body: &str, width: i32| -> (f32, f32) {
+        crate::screens::settings::tests::fake_home();
+        let library = LibraryShared::default();
+        let error = LibraryPhase::Error {
+            title: "Couldn't load the library".into(),
+            body: body.into(),
+            can_retry: true,
+        };
+        library.set_phase(&library.req(), error);
+        let mut settings = pf_client_core::trust::Settings::default();
+        let mut s = LibraryScreen::new(&host());
+        let mut surface = skia_safe::surfaces::raster_n32_premul((width, 800)).unwrap();
+        let rect = Rect::from_xywh(0.0, 0.0, width as f32, 800.0);
+        let mut frame = |s: &mut LibraryScreen| {
+            let ctx = &mut Ctx::test(&mut settings, &library);
+            s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, ctx);
+        };
+        for _ in 0..60 {
+            frame(&mut s);
+        }
+        crate::textprobe::begin();
+        frame(&mut s);
+        let runs = crate::textprobe::end();
+        let line = runs
+            .iter()
+            .find(|r| r.text == body)
+            .expect("the line is drawn");
+        let button = s.grid.borrow().rect(games::state_id()).expect("Retry");
+        (line.y1 - line.y0, button.top - line.y1)
+    };
+    for width in [1280, 710] {
+        let (one, air) = laid(short, width);
+        let (two, wrapped_air) = laid(long, width);
+        assert!(
+            two > 1.5 * one,
+            "the long line wraps at {width}: {one} {two}"
+        );
+        assert!(
+            (wrapped_air - air).abs() <= 1.0,
+            "at {width} px the button keeps {air} px under a line of one row, {wrapped_air} \
+             under two"
+        );
+    }
 }
 
 /// While the list loads the tab's Desktops row holds focus, and Up still leaves.
@@ -815,20 +893,6 @@ fn decoded_art_arms_the_entrance_without_waiting_out_the_deadline() {
     s.covers.art.insert("g1".into(), surface.image_snapshot());
     s.arm_entrance(4.05, false);
     assert!(s.entrance_armed, "a decoded poster is the whole point");
-}
-
-/// Coverless monogram vs face must contrast on every palette. Side cards overlap: alpha leaks.
-#[test]
-fn a_coverless_card_reads_on_every_palette() {
-    for p in &crate::palette::PALETTES {
-        let ui = &crate::theme::Frame::new(crate::theme::Ink::of(p), false, false, 0.0);
-        for launcher in [false, true] {
-            let face = placeholder_face(ui, launcher);
-            assert_eq!(face.a, 1.0, "{} face is translucent", p.id);
-            let c = contrast(over(ui.fg(0.85), face), face);
-            assert!(c > 3.0, "the monogram is unreadable on {}: {c:.2}:1", p.id);
-        }
-    }
 }
 
 /// Stamp after draw. Arrival-order LRU drops the neighbourhood the cursor is in.
@@ -1658,7 +1722,7 @@ fn the_shelf_badges_a_title_that_is_not_installed() {
 /// scroll's covers wait behind a bounded queue and not behind every cover it passed.
 #[test]
 fn the_decoder_queue_is_bounded() {
-    let mut decoder = art::ArtDecoder::default();
+    let mut decoder = crate::art::ArtDecoder::default();
     let bytes: std::sync::Arc<[u8]> = poster_png(0).into();
     assert_eq!(decoder.room(), DECODE_QUEUE);
     for i in 0..DECODE_QUEUE {
@@ -1717,12 +1781,14 @@ fn poster_png(seed: usize) -> Vec<u8> {
 
 /// Ignored eyeball dump of the Games tab, `PF_CONSOLE_DUMP=<dir> cargo test -p
 /// pf-console-ui --release --lib -- --ignored dump_library`: the rows, the pills, the
-/// shelf, the three list states, the Collections row, and a phone.
+/// shelf, the three list states, the Collections row, and a phone. All but the phone frames
+/// take `PF_DUMP_SIZE` (1280x800 when unset) and `PF_DUMP_SCALE`; the phone keeps its landscape
+/// geometry, its subject.
 #[test]
 #[ignore]
 fn dump_library() {
     use crate::shell::{ConsoleOptions, Shell};
-    let dir = std::env::var("PF_CONSOLE_DUMP").expect("set PF_CONSOLE_DUMP to an output dir");
+    let d = crate::dump::Dump::from_env((1280, 800));
     crate::screens::settings::tests::fake_home();
     let fonts = crate::theme::build_fonts().unwrap();
     let hosts = || {
@@ -1804,23 +1870,18 @@ fn dump_library() {
         s
     };
     let dump = |s: &mut Shell, frames: usize, name: &str| {
-        let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+        let mut surface = d.surface();
         for _ in 0..frames {
-            s.render(
+            s.render_in(
                 surface.canvas(),
-                1280,
-                800,
+                &d.viewport(),
                 &fonts,
                 Some("Xbox Wireless Controller"),
                 Some(punktfunk_core::config::GamepadPref::Xbox360),
                 &[],
             );
         }
-        let png = surface
-            .image_snapshot()
-            .encode(None, skia_safe::EncodedImageFormat::PNG, 100)
-            .unwrap();
-        std::fs::write(format!("{dir}/{name}.png"), png.as_bytes()).unwrap();
+        d.save(&mut surface, name);
     };
     let tab = |view: LibraryView, sort: &str, palette: &str, library: &LibraryShared| {
         let mut settings = pf_client_core::trust::Settings {
@@ -1921,10 +1982,10 @@ fn dump_library() {
     dump(&mut s, 60, "LA-collections-row");
 
     // A phone in landscape, as the shell's own phone dump sizes it.
-    let (w, h) = (2868_i32, 1320_i32);
+    let phone_size = crate::dump::Dump::fixed((2868, 1320));
     let viewport = crate::console::Viewport {
-        width: w as u32,
-        height: h as u32,
+        width: phone_size.w as u32,
+        height: phone_size.h as u32,
         insets: crate::console::Insets {
             left: 186.0,
             top: 0.0,
@@ -1936,15 +1997,11 @@ fn dump_library() {
     let mut s = games_tab(LibraryView::Grid, &full());
     s.device.platform = crate::platform::Platform::Apple;
     let phone = |s: &mut Shell, frames: usize, name: &str| {
-        let mut surface = skia_safe::surfaces::raster_n32_premul((w, h)).unwrap();
+        let mut surface = phone_size.surface();
         for _ in 0..frames {
             s.render_in(surface.canvas(), &viewport, &fonts, None, None, &[]);
         }
-        let png = surface
-            .image_snapshot()
-            .encode(None, skia_safe::EncodedImageFormat::PNG, 100)
-            .unwrap();
-        std::fs::write(format!("{dir}/{name}.png"), png.as_bytes()).unwrap();
+        phone_size.save(&mut surface, name);
     };
     phone(&mut s, 90, "LP1-phone-games");
     menu(&mut s, &[down(), down(), down(), down()]);

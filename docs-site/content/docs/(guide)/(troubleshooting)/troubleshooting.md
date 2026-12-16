@@ -3,8 +3,9 @@ title: Troubleshooting
 description: Find what you see and jump to its fix — install, connection, picture, input and audio problems.
 ---
 
-Find what you see and follow it to the fix. Start on the web console's **Troubleshooting** page:
-its **Health checks** catch most setup problems and give the command that fixes each.
+Find what you see in the lists below and follow it to the fix. First, open **Diagnostics** →
+**Troubleshooting** in the web console: its **Health checks** catch most setup problems and give
+the command that fixes each one.
 
 ## Install & startup
 
@@ -20,8 +21,8 @@ its **Health checks** catch most setup problems and give the command that fixes 
 
 ### The Linux host service won't start
 
-Usually an old hand-copied unit in `~/.config/systemd/user/` shadows the packaged one, and
-`systemctl --user status punktfunk-host` shows `status=203/EXEC`. Remove it:
+Usually an old unit file that was copied into `~/.config/systemd/user/` by hand hides the packaged
+one, and `systemctl --user status punktfunk-host` shows `status=203/EXEC`. Remove it:
 
 ```sh
 rm ~/.config/systemd/user/punktfunk-host.service
@@ -29,13 +30,12 @@ systemctl --user daemon-reload
 systemctl --user restart punktfunk-host
 ```
 
-Any other failure: `journalctl --user -u punktfunk-host -e` names the reason.
+For any other failure, `journalctl --user -u punktfunk-host -e` shows the reason.
 
 ### `nvidia-smi` says it can't communicate with the driver
 
-The NVIDIA kernel module didn't load. With Secure Boot on (`mokutil --sb-state`), its signing key
-isn't enrolled yet. Import the key, reboot, and on the blue **MOK Manager** screen, at the machine
-itself, choose **Enroll MOK** → **Continue** → **Yes**, enter the password, then **Reboot**:
+The NVIDIA kernel module didn't load. If Secure Boot is on (`mokutil --sb-state` tells you), the
+module's signing key isn't enrolled yet. Import the key, choosing a password when asked:
 
 ```sh
 sudo mokutil --import /var/lib/shim-signed/mok/MOK.der    # Ubuntu
@@ -43,11 +43,18 @@ sudo mokutil --import /var/lib/dkms/mok.pub               # Debian (DKMS)
 sudo akmods --force && sudo mokutil --import /etc/pki/akmods/certs/public_key.der   # Fedora
 ```
 
-Or turn Secure Boot off in the firmware. Then `cat /sys/module/nvidia_drm/parameters/modeset` must
-print `Y`. If it doesn't, turn modesetting on, rebuild the initramfs and reboot:
+Reboot. On the blue **MOK Manager** screen, at the machine itself, choose **Enroll MOK** →
+**Continue** → **Yes**, enter that password, then **Reboot**. Or turn Secure Boot off in the
+firmware instead.
+
+Then `cat /sys/module/nvidia_drm/parameters/modeset` must print `Y`. If it doesn't, turn
+modesetting on, rebuild the initramfs and reboot:
 
 ```sh
 echo 'options nvidia-drm modeset=1' | sudo tee /etc/modprobe.d/nvidia-drm.conf
+sudo update-initramfs -u    # Debian, Ubuntu
+sudo dracut --force         # Fedora
+sudo mkinitcpio -P          # Arch
 ```
 
 ## Connection & discovery
@@ -61,18 +68,19 @@ echo 'options nvidia-drm modeset=1' | sudo tee /etc/modprobe.d/nvidia-drm.conf
 
 ### No client can reach a Windows host [#windows-firewall]
 
-Setup opens the host's ports on **Private** and **Domain** networks only, so a network Windows marks
-**Public** blocks every client. The host log warns about it at startup.
+Setup opens the host's ports on **Private** and **Domain** networks only, so on a network Windows
+marks **Public**, the firewall blocks every client. The host log warns about this at startup.
 
 Set the network to Private in **Settings** → **Network & internet** → your network → **Network
-profile type**. Running the setup again offers the same switch. On a trusted network that has to stay
-Public, run this from an elevated PowerShell:
+profile type**. Running the setup again offers the same switch. On a trusted network that has to
+stay Public, run this from an elevated PowerShell:
 
 ```powershell
 punktfunk-host service install --allow-public-network=on
 ```
 
-It opens the streaming ports on Public networks; the console's ports keep their scope.
+This opens the streaming ports on Public networks too. The web console's ports stay limited to
+Private and Domain networks.
 
 ## Picture & session
 
@@ -106,6 +114,6 @@ It opens the streaming ports on Public networks; the console's ports keep their 
 
 ## Still stuck?
 
-Collect the logs in one file and file a report: [Reporting an Issue](/docs/report-an-issue). The
-console's **Troubleshooting** page shows the host's recent log at debug detail, whatever the log
-level, and a **Sources** filter for [plugin](/docs/plugins) output.
+Put the logs in one file and report the problem: [Reporting an Issue](/docs/report-an-issue). The
+console's **Troubleshooting** page also shows the host's recent log at debug detail, whatever log
+level the host runs at, and its **Sources** filter adds [plugin](/docs/plugins) output.

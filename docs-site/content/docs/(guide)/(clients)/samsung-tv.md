@@ -4,20 +4,20 @@ description: Stream to a Samsung TV with the Punktfunk app for Tizen — turn on
 ---
 
 The Samsung TV app is the [browser client](/docs/browser-client) packaged for Tizen: the same
-page, started in Punktfunk Console for the remote. It lives in its own repository,
-[client-tizen](https://github.com/punktfunk/client-tizen). It runs on sets from 2024 on (Tizen
-8.0). It is a preview, and it is sideloaded: Samsung's store does not carry it.
+page, opening in the controller interface so you can drive it with the remote. It lives in its own
+repository, [client-tizen](https://github.com/punktfunk/client-tizen), and runs on sets from 2024
+on (Tizen 8.0). It is a preview, and Samsung's store doesn't carry it, so you sideload it.
 
-The app is signed for the one set it is installed on, so there is no package to download and
-open. Apps2Samsung does the signing and the install from your PC; the CLI route below does the
+Each copy has to be signed for the one set it goes on, so there is no ready-made package to
+download. Apps2Samsung signs and installs it from your PC; the command-line route below does the
 same by hand.
 
 ## 1. Turn on browser streaming on the host
 
 1. In the host's [web console](/docs/web-console), open **Host** and turn on **Browser
    streaming**.
-2. Leave **Browser origins** as it is. The list is a rule for browser pages; the TV app is not one
-   and is admitted either way. Pairing is what lets it stream.
+2. Leave **Browser origins** as it is. That list only applies to pages in a browser; the TV app
+   gets in either way, and pairing is what lets it stream.
 3. Click **Restart Punktfunk**.
 4. Open TCP 47990 and UDP 9778 on the host. On Linux both are in the `punktfunk-native` firewall
    profile; on Windows the host opens them ([Ports](/docs/ports)).
@@ -57,19 +57,19 @@ makes the certificate for your set and installs apps on it.
 
 ## 4. Pair and stream
 
-1. Open **punktfunk** from the Apps page. It starts in Punktfunk Console.
-2. **Add a host** and type the host's address with the remote (the on-screen keyboard opens).
-3. In the host's console, open **Devices** and click **Pair a device**, then type the PIN it shows
-   on the TV ([Pair with a PIN](/docs/pairing#pair-with-a-pin)).
+1. Open **punktfunk** from the Apps page. It opens in the controller interface.
+2. Choose **Add host** and type the host's address with the remote (the on-screen keyboard opens).
+3. In the host's web console, open **Devices** and click **Pair a device**, then type the PIN it
+   shows on the TV ([Pair with a PIN](/docs/pairing#pair-with-a-pin)).
 4. Pick a title, or stream the desktop.
 
-In a stream, **Back** on the remote opens the quick menu: **Disconnect, keep the game running** is
-the first row, **End stream** closes the title. The TV's **Home** leaves the stream the same way; the
-title keeps running on the host and the library offers **Resume**. Back at the console's home asks
-to exit the app.
+In a stream, **Back** on the remote opens the quick menu with **Disconnect, keep the game running**
+selected; **End stream** closes the title. The TV's **Home** button leaves the stream the same way
+as **Disconnect**: the title keeps running on the host, and the library offers **Resume**. Pressing
+**Back** on the app's home screen asks whether to exit the app.
 
-A controller paired with the set works as on any client. The TV stays paired until you remove the
-app; a reinstall keeps the pairing too.
+A controller paired with the TV works as it does on any other client. The TV stays paired until
+you remove the app; installing it again over the old copy keeps the pairing.
 
 ## What the TV app does and does not do
 
@@ -81,24 +81,26 @@ app; a reinstall keeps the pairing too.
 
 ### "Browser streaming is off on this host"
 
-Step 1. The host answers the TV's first request only while its browser plane runs.
+Do [step 1](#1-turn-on-browser-streaming-on-the-host). The host answers the TV only while
+**Browser streaming** is on.
 
-### "Nothing responded"
+### "No answer"
 
-The address is wrong, the host is off, or TCP 47990 is blocked between the TV and the host. The
-TV and the host need not share a subnet; they need a route and the two ports.
+The address is wrong, the host is off, or something between the TV and the host blocks TCP 47990.
+The TV and the host don't need to be on the same subnet, as long as the TV can reach the host on
+both ports.
 
 ### The install fails with `Invalid certificate chain`
 
-The set refuses a certificate not made for it. Apps2Samsung makes one for the set it installs
-on; by hand, check the DUID in your distributor certificate is the one `sdb shell 0 getduid`
-prints — it is not the one `webapis.productinfo.getDuid()` returns.
+The set refuses a certificate that wasn't made for it. Apps2Samsung makes the right one by itself.
+By hand, check that the DUID in your distributor certificate is the one `sdb shell 0 getduid`
+prints, not the one `webapis.productinfo.getDuid()` returns.
 
 ### The app is gone after a firmware update
 
-Sideloaded apps can vanish after a major firmware update. Install it again; the pairing is kept.
+A major firmware update can remove sideloaded apps. Install it again; the pairing is kept.
 
 ### The Frame
 
-A set in the Frame line on Tizen 9 has refused certificates even when they were made for it. Not
-solved yet.
+Some sets in Samsung's The Frame line on Tizen 9 refuse a certificate even when it was made for
+them. There is no fix for this yet.

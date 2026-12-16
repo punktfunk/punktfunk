@@ -12,7 +12,8 @@
 //! out in full every frame is the one way to make this slow.
 //!
 //! Focus is the tree's too: a node marked [`El::focusable`] is a target, a [`Group`] is a
-//! container, and [`Tree::move_focus`] answers a direction from last frame's rects.
+//! container, and [`Tree::move_focus`] answers a direction from last frame's rects. A
+//! target answers a pointer ([`Tree::hit`]) on at least 44 dp each way.
 //! [`Ledger::census`] tells the shell whether a surface has any target at all; the ledger
 //! rides the frame's [`crate::theme::Frame`].
 

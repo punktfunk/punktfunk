@@ -1,6 +1,6 @@
 ---
 title: Steam Deck (Decky)
-description: Install the Punktfunk Decky plugin to discover, pair, and stream from the Steam Deck's Gaming Mode — no drop to Desktop.
+description: Install the Punktfunk Decky plugin to find, pair with and stream from hosts in the Steam Deck's Gaming Mode, without switching to Desktop Mode.
 ---
 
 The Decky plugin adds a **Punktfunk** panel to the Quick Access Menu (the `…` button), so you can
@@ -44,19 +44,21 @@ the running stream, your hosts, then **Punktfunk**, **Games in Steam**, **Troubl
   fullscreen. A sleeping host is [woken](/docs/wake-on-lan) first once the client knows its MAC
   address; its row then reads **Offline · wakes on connect**. A host that runs on this Deck opens
   the console instead: its games [play on the Deck](/docs/play-on-this-device), with no stream.
-- **▾** beside a host opens its options. The **☰** button does the same while the host is
-  selected. Pick a profile to stream as it this time only; the check marks the profile this Deck
-  plays as. Pick a [preset](/docs/presets-and-links) to stream with it. It also holds **Wake host**
-  while the host sleeps, and the [host power](/docs/host-power) actions this Deck may run while it's
-  on. A host with nothing to pick has no ▾. Pin presets in the Punktfunk app; the panel only shows
-  them.
-- **Screen**, in the same menu, picks how this Deck uses the host's
+- **▾** beside a host opens its menu; the **☰** button does the same while the host is selected.
+  When the host has two or more profiles, pick one to stream as that profile this time only; a
+  check marks the profile this Deck usually plays as. Pick a pinned
+  [preset](/docs/presets-and-links) to stream with it. While the host sleeps, the menu offers
+  **Wake host**; while it's on, it offers the [host power](/docs/host-power) actions this Deck is
+  allowed to run. A host with nothing to pick has no ▾. Pin presets in the Punktfunk app; the
+  panel only shows them.
+- **Screen**, in the same menu while the host is on, picks how this Deck uses the host's
   [screens](/docs/client-settings#screen) from the next stream on. **Only screen** turns the host's
   monitors off while you stream. **Main screen** leaves them on and opens apps on the Deck.
   **Second screen** makes the Deck one more screen beside them. Under **Show a monitor**, pick a
-  monitor to stream what it shows. The check marks what the next stream gets. Picking needs
+  monitor to stream what it shows. A check marks what the next stream gets. Picking needs
   **Choose its screen** in this Deck's [access](/docs/access-levels#individual-grants). Without it,
-  or while the host's preset picks the screen, the menu shows the current pick and says why.
+  or when the host's settings file or the host's preset picks the screen, the menu shows the
+  current pick and says why.
 - **Needs access** lists hosts that haven't let this Deck in yet. Tap one and choose **Request
   access** or **Use a PIN instead…**. See [Request access](#request-access), or
   [pair with a PIN](/docs/pairing#pair-with-a-pin). After that, the host moves to **Hosts**.
@@ -98,14 +100,14 @@ While a stream runs, the panel opens with a **Streaming** section.
 - **End game:** a stream started from a game's page adds **End game** to **Streaming**. It closes
   the game on the host, then the stream.
 - **Steam Input.** The host always gets the full Steam Deck controller: paddles, both trackpads
-  and gyro. Set a game's controls in Steam on the host, during a stream so Steam there sees the
-  Deck: send the Steam button to the host as above, then open the game's controller settings.
-  On the Deck, every stream uses the **Punktfunk** layout the plugin installs, even when the
-  overlay shows the game's name. A Steam Controller connected to the Deck gets a gamepad-only
-  layout too. The Punktfunk layout sends the touchscreen as real touch. A different layout stops
-  touch, and any key or mouse binding in it reaches the host on top of the controller.
-  Other handhelds running SteamOS, such as a Legion Go or ROG Ally, get the layout too, and a
-  touchpad on one moves the host's mouse.
+  and gyro. To change a game's controls, use Steam on the host during a stream, so that Steam
+  there sees the Deck: send the Steam button to the host as above, then open the game's controller
+  settings. On the Deck, every stream uses the **Punktfunk** layout the plugin installs, even when
+  the overlay shows the game's name. That layout sends the touchscreen as real touch. With a
+  different layout, touch stops working, and any key or mouse binding in that layout reaches the
+  host on top of the controller. A Steam Controller connected to the Deck gets a gamepad-only
+  layout. Other handhelds running SteamOS, such as a Legion Go or ROG Ally, get the Punktfunk
+  layout too, and a touchpad on one moves the host's mouse.
 
 ## Games in Steam
 
@@ -114,19 +116,20 @@ so Gaming Mode starts them with their own art and controller layout: see
 [Play on this device](/docs/play-on-this-device#steams-game-mode). The section shows while the host
 runs and Gaming Mode is on screen.
 
-- **One switch per source**, a launcher or ROM Manager, named for it and off until you turn it on.
-  A game in a source that is on gets an entry named for the game, with the host's art.
+- **One switch per source.** Each launcher or ROM Manager has its own switch, named for it and off
+  until you turn it on. Each game from a source that's on gets a Steam entry named for the game,
+  with the host's art.
 - **Collections.** Each entry is filed in a Steam collection named for its platform, or for its
   source when it has none. A collection of that name you already have is used as it is. The plugin
   deletes only a collection it made, once it is empty.
 - **A big source takes minutes.** The plugin adds a few games a second and shows **Updating your
-  Steam library**, with the games left. It adds when it loads, when you turn a switch on, and when
-  you open the panel with the last run over ten minutes old.
-- **Taking them out.** Turning a source off removes the entries of its games. A game that leaves
-  the host's library keeps its entry until **Remove**, which shows with the count. Nothing else
+  Steam library**, with the number of games left. It catches up when it loads, when you turn a
+  switch on, and when you open the panel more than ten minutes after its last run.
+- **Taking them out.** Turning a source off removes its games' entries. A game that leaves the
+  host's library keeps its entry until you tap **Remove**, which shows with the count. Nothing else
   leaves Steam.
 - **Layouts.** An entry gets no Punktfunk layout. Steam keeps one layout per name, so two games with
-  the same name share one. A game named like one you stream shares that stream's
+  the same name share one. A game with the same name as one you stream shares that stream's
   [layout](#controls-while-streaming), and its row in the section says so.
 
 The host's [library](/docs/game-library#hide-games) hides these entries, so each game shows once.
@@ -155,13 +158,13 @@ The plugin found no client on the Deck. [Install the Flatpak](#before-you-start)
 
 ### No hosts listed
 
-The host isn't reachable over mDNS. Check it runs on the same network and tap **Refresh**. For a
-VPN or another subnet, add it by address in **Open Punktfunk**.
+The host isn't reachable over mDNS. Check that it runs on the same network and tap **Refresh**. For
+a VPN or another subnet, add it by address in **Open Punktfunk**.
 
 ### Pairing fails
 
-The PIN was wrong or had run out. Click **Pair a device** in the host's console again and retry, or
-use **Request access**.
+The PIN was wrong or had expired. Click **Pair a device** in the host's web console again and
+retry, or use **Request access**.
 
 ### Request access isn't offered
 
@@ -228,7 +231,7 @@ Panel → **Troubleshooting** → **Recreate library shortcut**.
    Delete `~/.config/punktfunk` as well to forget this Deck's identity and saved hosts.
 6. On the host, [unpair the Deck](/docs/pairing#managing-paired-devices).
 
-The Steam Input template stays behind at `~/.local/share/Steam/controller_base/templates/punktfunk.vdf`;
-delete it if you like.
+The Steam Input templates stay behind in `~/.local/share/Steam/controller_base/templates/`, as
+`punktfunk.vdf` and the other `punktfunk_*.vdf` files; delete them if you like.
 
 The plugin source is [`clients/decky`](https://git.unom.io/unom/punktfunk/src/branch/main/clients/decky/README.md).

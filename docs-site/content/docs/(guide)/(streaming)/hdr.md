@@ -36,10 +36,19 @@ and forces it off for an SDR session; Windows' own **Use HDR** switch doesn't ma
 - Vulkan games need the installer's **HDR Vulkan layer** (on by default); see
   [the troubleshooting entry](#a-vulkan-game-on-windows-says-hdr-isnt-supported).
 
+### macOS
+
+Nothing to set. Each session's own display is HDR when the client asks for HDR. When the host
+[streams a real monitor](/docs/stream-a-monitor) instead, the stream is HDR if that monitor has
+HDR on when you connect.
+
+- Only HEVC carries HDR from a Mac host. It encodes neither AV1 nor PyroWave.
+- An HDR stream from a Mac host is 4:2:0, even with [Full chroma](/docs/client-settings#video) on.
+
 ### Linux + gamescope
 
-The Linux route to HDR on KDE and GNOME, and in Game Mode everywhere. On KDE and GNOME, start the
-game from the client's library: it opens in its own gamescope
+This is how a KDE or GNOME host streams HDR, and how every Linux host does in Game Mode. On KDE
+and GNOME, start the game from the client's library: it opens in its own gamescope
 ([Dedicated game sessions](/docs/virtual-displays#dedicated-game-sessions), the default). A
 desktop stream stays SDR.
 
@@ -47,8 +56,8 @@ desktop stream stays SDR.
    [HDR on gamescope](/docs/gamescope#hdr-on-gamescope) covers every distro.
 2. Restart the host. It reads what the gamescope build can do once, at startup.
 3. Let the host start the gamescope session, which is the default. A session it attaches to
-   instead streams SDR: clear **Stream this monitor** under **Displays**, and delete any
-   `PUNKTFUNK_GAMESCOPE_ATTACH` line from `host.env`.
+   instead streams SDR: under **Displays**, click **Streamed to devices** to clear it, and delete
+   any `PUNKTFUNK_GAMESCOPE_ATTACH` line from `host.env`.
 4. For Steam's own HDR setting to be available, the build must be `+pfhdr14` or newer. Check with
    `punktfunk-gamescope --version`.
 
@@ -61,11 +70,11 @@ instead. On a host that lets devices [share one screen](/docs/play-together), th
 for as long as a second device is connected, and switches again once one device is left.
 
 SDR content in an HDR picture (the Steam overlay, or everything in a session that stays HDR)
-starts at **Host → Game Mode → SDR brightness** (advanced, `PUNKTFUNK_GAMESCOPE_SDR_NITS`):
-203 nits, the level the clients expect. Steam's SDR brightness setting moves it during the
+shows at **Host → Game Mode → SDR brightness** (advanced, `PUNKTFUNK_GAMESCOPE_SDR_NITS`), by
+default 203 nits, the level the clients expect. Steam's SDR brightness setting moves it during the
 session. Builds older than `+pfhdr16` ignore both and show SDR content oversaturated.
 
-**Game Mode HDR** (`PUNKTFUNK_GAMESCOPE_HDR`) on the same page, turned off, keeps gamescope
+Turn off **Game Mode HDR** (`PUNKTFUNK_GAMESCOPE_HDR`) on the same page to keep gamescope
 sessions SDR.
 
 A session that follows the switch between Game Mode and the desktop streams SDR on the desktop
@@ -85,9 +94,9 @@ monitor is in HDR mode, the session streams SDR and says so in the host log.
 
 ### Linux + Hyprland
 
-A virtual display is lit in 10-bit HDR when the client asks for HDR. SDR content inside it
-starts at **SDR brightness** (the Game Mode setting, 203 nits). A Hyprland too old to light it
-in HDR streams SDR until the host restarts.
+The host makes the virtual display 10-bit HDR when the client asks for HDR. SDR content inside
+it shows at **SDR brightness** (the Game Mode setting, by default 203 nits). If Hyprland is too old
+to make the display HDR, the session streams SDR until the host restarts.
 
 HDR needs Hyprland's colour management, which is on by default. With `render:cm_enabled = false`
 the session streams SDR.
@@ -97,8 +106,8 @@ to set on the host.
 
 ### Other Linux desktops
 
-SDR. KDE and GNOME's virtual displays capture 8-bit, and so does streaming a physical monitor
-on KDE to a Punktfunk app. No setting changes this.
+These stream SDR. KDE and GNOME's virtual displays capture 8-bit, and so does streaming a
+physical monitor on KDE to a Punktfunk app. No setting changes this.
 
 On Sway and scroll, streaming a physical monitor is HDR when that monitor is in HDR mode, as on
 Hyprland. Their virtual displays are SDR.
@@ -114,6 +123,7 @@ The setting is **10-bit HDR**, **on by default** in every client, and can differ
 | Linux, Steam Deck | the setting is on. Shows HDR10 where the display offers it, otherwise tone-maps to SDR |
 | Windows | the setting is on **and** Windows HDR is on for the monitor the stream window is on |
 | macOS, iPhone, iPad | the setting is on **and** the display is HDR-capable |
+| Apple Vision Pro | the setting is on |
 | Apple TV | the setting is on **and** the TV is HDR-capable. The TV switches to HDR10 only with tvOS **Match Content** on; otherwise the stream is tone-mapped to SDR |
 | Android, Android TV | the setting is on. It is greyed out on a panel without HDR10. Where Android reports no extra brightness for HDR, it starts off and asks once before it turns on: the whole picture is dimmed to fit the highlights in, and may look darker than SDR |
 | Moonlight | its own HDR toggle is on. The toggle appears when the host offers a 10-bit codec |
@@ -130,12 +140,14 @@ desktop's own bits past 8, wherever a game or app renders them.
 Other desktops hand the host only 8 bits of SDR, so the host could only widen each frame:
 smoother gradients after the encoder, one more colour pass on the GPU, no detail the desktop
 didn't have. There the host streams 8-bit SDR unless **Host → Video → Allow 10-bit
-SDR** (`PUNKTFUNK_10BIT_SDR_WIDEN`, advanced, off by default) is on.
+SDR** (`PUNKTFUNK_10BIT_SDR_WIDEN`, advanced, off by default) is on. A Mac host always streams
+SDR at 8 bits.
 
 ## HDR and 4:4:4
 
 [Full chroma](/docs/client-settings#video) and HDR work together on Windows and Linux hosts,
-with HEVC or PyroWave. AV1 is always 4:2:0.
+with HEVC on an NVIDIA GPU or with PyroWave. A Mac host streams HDR in 4:2:0, and AV1 is always
+4:2:0.
 
 ## HDR on a shared screen
 
@@ -190,8 +202,9 @@ restart.
 NVIDIA and AMD Vulkan drivers hide HDR from games on a virtual display. The installer's **HDR
 Vulkan layer** option (`VK_LAYER_PUNKTFUNK_hdr_inject`) shows it to them again; re-run the
 installer with it ticked. The layer does nothing in an SDR session or on a physical monitor, and
-skips a built-in list of anti-cheat titles. To turn it off for one game, set `DISABLE_PF_VKHDR=1` in its environment, or
-list executables in `PF_VKHDR_EXCLUDE=foo.exe,bar.exe`. D3D11 and D3D12 games don't need it.
+skips a built-in list of anti-cheat titles. To turn it off for one game, set `DISABLE_PF_VKHDR=1`
+in its environment, or list executables in `PF_VKHDR_EXCLUDE=foo.exe,bar.exe`. D3D11 and D3D12
+games don't need it.
 
 ### An HDR stream is green on a Windows client with an AMD GPU
 

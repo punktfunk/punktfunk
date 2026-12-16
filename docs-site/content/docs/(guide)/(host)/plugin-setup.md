@@ -9,28 +9,29 @@ than the install: ROM Manager, Playnite, VirtualHere, Game slots or RTSS Frame C
 ## ROM Manager
 
 Point it at your ROM folders or a [RomM](https://romm.app) server. Each game launches in the best
-emulator this host has for its system, after first-run setup and its firmware. A missing emulator
-is one **Ask to install** away; you allow it under **Library → Sources**. A RomM game downloads
-on its first launch with its updates and DLC, and its saves go back to the server. Install
-**Libretro** for box art and details, and **SteamGridDB** with an API key for the games Libretro
-has no art for.
+emulator this host has for its system, after the emulator's first-run setup and with the firmware
+it needs. If the host lacks an emulator, press **Ask to install** in ROM Manager, then allow the
+install under **Library** → **Sources**. A RomM game downloads on its first launch with its updates
+and DLC, and its saves go back to the server. Install **Libretro** for box art and details, and
+**SteamGridDB** with an API key for the games Libretro has no art for.
 
 The host keeps the emulators it installed up to date, once a day while nobody is playing. In a
-stream, an emulator still at its own resolution renders at the multiple that fills your screen; a
-resolution you set in the emulator stays. Lichii's own update prompt stays closed in a launch.
+stream, an emulator still at its native resolution renders at the multiple that fills your
+screen; a resolution you set in the emulator stays. An emulator that checks for its own updates,
+such as Lichii, doesn't show that prompt in a launch.
 
 On a box with seats, each seat plays these games with the box's emulators and keeps its own saves;
 [Profiles](/docs/profiles#on-linux) names the exceptions on Linux. On Windows, RPCS3, Snes9x and
-Supermodel keep one set for everyone. So does an emulator installed while seats were off or by an
-earlier version, until it is reinstalled under **Library** → **Sources** → **Emulators**.
+Supermodel keep one set of saves for everyone. So does an emulator installed while seats were off
+or by an earlier version, until you reinstall it under **Library** → **Sources** → **Emulators**.
 
 The console doesn't install, prepare or remove emulators, or move saves, inside a profile that
 uses an existing Linux account. On an existing Windows account it adds no emulator copy by hand.
 
 Add folders and servers on the console's **ROM Manager** page, under **Sources**. A server signs
 in with a code you approve in RomM. Without the console, write
-`plugin-state/rom-manager/config.json` in the config directory (`~/.config/punktfunk` or
-`%ProgramData%\punktfunk`):
+`plugin-state/rom-manager/config.json` in the config directory (`~/.config/punktfunk` on Linux and
+macOS, `%ProgramData%\punktfunk` on Windows):
 
 ```jsonc
 {
@@ -41,9 +42,9 @@ in with a code you approve in RomM. Without the console, write
 }
 ```
 
-A folder of system folders (`snes`, `psx`, `ps2`, …) needs nothing else; a folder of one system's
-games names it. Firmware goes in `bios/<system>/` beside the system folders. On Windows, write
-paths as `D:\\roms`. Options:
+A folder of system folders (`snes`, `psx`, `ps2`, …) needs nothing else. A folder that holds one
+system's games names that system with `platform`, like the second folder above. Firmware goes in `bios/<system>/`
+beside the system folders. On Windows, write paths as `D:\\roms`. Every option is in
 [the plugin's repository](https://git.unom.io/unom/punktfunk-plugin-rom-manager).
 
 ## Playnite
@@ -51,10 +52,10 @@ paths as `D:\\roms`. Options:
 Mirrors your [Playnite](https://playnite.link) library; launching a title hands it back to
 Playnite. It has two parts, both on the Windows host:
 
-1. The plugin, from an elevated PowerShell: `punktfunk-host plugins add playnite`.
-2. The **Punktfunk Sync** extension in Playnite: download `punktfunk-sync.pext` from the
-   [plugin's builds](https://git.unom.io/unom/punktfunk-plugin-playnite/actions), double-click it
-   and restart Playnite.
+1. The plugin, from **Plugins** or from an elevated PowerShell: `punktfunk-host plugins add playnite`.
+2. The **Punktfunk Sync** extension in Playnite: download `punktfunk-sync.pext` from the plugin's
+   [latest release](https://git.unom.io/unom/punktfunk-plugin-playnite/releases/latest),
+   double-click it and restart Playnite. The console's **Playnite** page links the same file.
 
 The console's **Playnite** page then shows "Exporter connected", and games sync within seconds of a
 library change. Filters are on that page. Details:
@@ -65,7 +66,8 @@ library change. Filters are on that page. Details:
 Hands a physical USB device on your couch machine (a wheel, HOTAS, pedals, an arcade stick) to the
 host while you play, so the game sees the real device. It drives
 [VirtualHere](https://www.virtualhere.com/), a commercial product you buy and install yourself;
-Punktfunk bundles none of it and isn't affiliated with it.
+Punktfunk bundles none of it and isn't affiliated with it. The plugin runs on Linux and Windows
+hosts.
 
 You need both halves of VirtualHere running first:
 
@@ -86,9 +88,7 @@ nothing happens, the **Diagnostics** tab names the part to fix. Details:
 
 ### Recipe: full controller passthrough (VirtualHere)
 
-To give the host the real device (DualSense gyro and adaptive triggers, a racing wheel, a HOTAS),
-hand it over USB with [VirtualHere](https://www.virtualhere.com/), a commercial product sold
-separately.
+To give the host the real controller, with DualSense gyro and adaptive triggers, hand it over USB:
 
 1. Set up the plugin as above. It finds the device by name, hands it back if anything crashes,
    and tells you which side is misconfigured.
@@ -96,8 +96,9 @@ separately.
    ([Client settings](/docs/client-settings#input)). Otherwise games see two controllers, and on
    Linux and Windows VirtualHere can't take a pad the client holds.
 
-Without the plugin, two [hooks](/docs/automation#hooks) do the basic job. The address comes from `vhclientx86_64 -t LIST`;
-it changes when the couch reboots, and an abnormal end leaves the device on the host:
+Without the plugin, two [hooks](/docs/automation#hooks) on a Linux host do the basic job. The
+device's address comes from `vhclientx86_64 -t LIST` and changes when the couch machine reboots. If
+the stream ends abnormally, the device stays on the host:
 
 ```json
 { "hooks": [
@@ -130,7 +131,7 @@ the game's config instead, or turn Steam Cloud off for that game. Details:
 
 ## RTSS Frame Cap
 
-Caps the game at the refresh rate the client streams at, through
+On a Windows host, caps the game at the refresh rate the client streams at, through
 [RivaTuner Statistics Server](https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download/),
 and puts your own limit back when the stream ends. RTSS is a separate download; Punktfunk bundles
 none of it.
@@ -149,7 +150,7 @@ none of it.
 4. Start the stream, then the game. A game that was already running keeps the limit it started
    with.
 
-Nothing capped? Open **Diagnostics** → **Troubleshooting** and pick the `plugin:rtss` source: each missing step is a
-`FAIL` line with the command that fixes it, and each stream start logs `rtss: 120 fps for …`. A
-per-game profile in RTSS overrides the cap. Details and the `doctor` command:
-[the plugin's repository](https://git.unom.io/unom/punktfunk-plugin-rtss).
+If nothing is capped, open **Diagnostics** → **Troubleshooting** and pick the `plugin:rtss` source.
+Each missing step shows as a `FAIL` line with the command that fixes it, and each stream start logs
+`rtss: 120 fps for …`. A per-game profile in RTSS overrides the cap. Details and the `doctor`
+command: [the plugin's repository](https://git.unom.io/unom/punktfunk-plugin-rtss).

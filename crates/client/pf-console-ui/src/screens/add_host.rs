@@ -482,7 +482,7 @@ impl ScreenView for AddHostScreen {
             k,
         );
 
-        self.keyboard.seat(self.editing.is_some(), ctx.device, dt);
+        self.keyboard.seat(self.editing.is_some(), ctx, dt);
         let tray_h = self.keyboard.reserve(k);
         let list_rect = Rect::from_ltrb(
             rect.left,

@@ -13,9 +13,9 @@ does steps 2 to 4 and warns when step 1 is missing:
 
 ## 1. GPU driver
 
-- **NVIDIA:** `sudo pacman -S --needed nvidia-utils`. NVENC comes from it.
-- **AMD / Intel:** the Mesa stack a desktop usually has already: `vulkan-radeon` or `vulkan-intel`
-  for Vulkan Video, `libva-mesa-driver` or `intel-media-driver` for VAAPI.
+- **NVIDIA:** `sudo pacman -S --needed nvidia-utils`, which includes NVENC.
+- **AMD / Intel:** a desktop usually has the Mesa drivers already: `vulkan-radeon` or
+  `vulkan-intel` for Vulkan Video, and `libva-mesa-driver` or `intel-media-driver` for VAAPI.
 
 ## 2. Install the host
 
@@ -30,7 +30,7 @@ or let the [console update it](/docs/updating).
 
 ## 3. Let it use your controllers
 
-Join the groups, then **restart the computer**:
+Add yourself to the `input` and `punktfunk` groups, then **restart the computer**:
 
 ```sh
 sudo usermod -aG input "$USER"       # virtual gamepads
@@ -39,15 +39,14 @@ sudo usermod -aG punktfunk "$USER"   # virtual Steam Deck controller
 
 ## 4. Start it
 
-From a terminal inside your desktop session. The install already enabled the plugin runner for
-every user; this starts it with the host and the console:
+From a terminal inside your desktop session:
 
 ```sh
-systemctl --user enable --now punktfunk-host punktfunk-web punktfunk-scripting
+systemctl --user enable --now punktfunk-host punktfunk-web
 ```
 
-Stock Arch has no firewall. **CachyOS** enables `ufw` and **EndeavourOS** enables firewalld; open
-the host, and the console for other devices:
+Stock Arch has no firewall. **CachyOS** turns on `ufw` and **EndeavourOS** turns on firewalld. On
+those, open the ports for the host, and for the console if you want to reach it from other devices:
 
 ```sh
 # ufw (CachyOS)

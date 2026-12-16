@@ -22,7 +22,7 @@ graph LR
 
 ## A first call
 
-On the host, as the user that runs it:
+On a Linux or macOS host, as the user that runs it:
 
 ```sh
 . ~/.config/punktfunk/mgmt-endpoint   # sets PUNKTFUNK_MGMT_URL
@@ -33,8 +33,9 @@ curl -k -H "Authorization: Bearer $PUNKTFUNK_MGMT_TOKEN" "$PUNKTFUNK_MGMT_URL/ap
 On Windows, from an elevated PowerShell:
 
 ```powershell
+$u = (Get-Content "$env:ProgramData\punktfunk\mgmt-endpoint") -replace '^PUNKTFUNK_MGMT_URL=', ''
 $t = (Get-Content "$env:ProgramData\punktfunk\mgmt-token") -replace '^PUNKTFUNK_MGMT_TOKEN=', ''
-curl.exe -k -H "Authorization: Bearer $t" https://127.0.0.1:47990/api/v1/status
+curl.exe -k -H "Authorization: Bearer $t" "$u/api/v1/status"
 ```
 
 `-k` is needed because the certificate is self-signed and names no host. The SDK pins it instead.
@@ -52,7 +53,7 @@ the token and certificate for you.
 - On every start the host writes the URL it bound to `<config>/mgmt-endpoint`, as
   `PUNKTFUNK_MGMT_URL=https://127.0.0.1:<port>`. Read that instead of assuming 47990.
 
-`<config>` is `~/.config/punktfunk` on Linux and `%ProgramData%\punktfunk` on Windows
+`<config>` is `~/.config/punktfunk` on Linux and macOS and `%ProgramData%\punktfunk` on Windows
 (`PUNKTFUNK_CONFIG_DIR` overrides it).
 
 ## Credentials
@@ -64,12 +65,14 @@ call:
 |---|---|---|---|
 | Admin token | `<config>/mgmt-token` | Loopback | Everything |
 | Plugin token | `<config>/plugin-token`, minted while the plugin runner is installed | Loopback | The plugin allowlist |
-| Per-plugin token | The runner hands one to each plugin | Loopback | The plugin allowlist, for its own registration and library provider only |
+| Per-plugin token | The runner hands one to each plugin | Loopback | The plugin allowlist, but it writes only its own registration, library provider, scanner and metadata source |
 | Tray token | `<config>/tray-token`, minted fresh at every start; every local account but a seat's may read it | Loopback | `GET /local/summary` and nothing else |
 | Paired device | A paired client certificate over mTLS, or a browser's device-key token | Anywhere | A short list of reads, and its own actions |
 
-**The plugin allowlist** is status, library, sessions, displays, events and plugin registration.
-Not hooks, pairing admin, host logs, the plugin store or updates.
+**The plugin allowlist** covers host and status reads, events, the profile and device lists
+(read-only), the library and its providers and metadata sources, displays, sessions, stats
+recordings, emulators, folder and network access requests, and plugin registration. It never
+includes hooks, pairing admin, host logs, the plugin store or updates.
 
 **A paired device** reads host, status, compositors, actions, display targets, the library, and
 the profile list and pictures. It may also:
@@ -80,7 +83,9 @@ the profile list and pictures. It may also:
 - end its own game, and [start a game on the host's own screen](#start-a-game-on-the-hosts-own-screen)
   from the host's own machine;
 - upload logs;
-- invoke an action it holds the grant for.
+- invoke an action it holds the grant for;
+- change a locked profile's own library view and session settings, when the device belongs to that
+  profile's person.
 
 The exact lists are code: `paired_may_access` in `crates/core/punktfunk-core/src/mgmt_routes.rs`
 and `plugin_may_access` in `crates/host/punktfunk-host/src/mgmt/auth.rs`.
@@ -91,8 +96,8 @@ credential.
 
 The token files hold one `KEY=<hex>` line (`PUNKTFUNK_MGMT_TOKEN=…`, `PUNKTFUNK_TRAY_TOKEN=…`),
 so a shell or a systemd `EnvironmentFile` can source them. Send only the value after `=`. The
-admin file is owner-only: your user on Linux, Administrators on Windows. To pin a token of your
-own, see `PUNKTFUNK_MGMT_TOKEN` in [Configuration](/docs/configuration).
+admin file is owner-only: your user on Linux and macOS, Administrators on Windows. To pin a token
+of your own, see `PUNKTFUNK_MGMT_TOKEN` in [Configuration](/docs/configuration).
 
 Errors come back as `{"error": "<message>"}` with the HTTP status. A message written for a person
 also carries `code`, naming the host message `apierr_<code>`, and the `params` it is worded with.
@@ -175,7 +180,7 @@ refused. `punktfunk-host ctl launch <ID>` calls it.
 | `403` `device_not_allowed_to_start_games` | No launch grant, or a locked owner profile. |
 | `403` `local_not_this_device` | The caller isn't on the host's own machine. |
 | `404` `local_no_such_game` | The id isn't in the library. |
-| `409` `local_no_desk` | A seat, or the owner's session while it runs in the background with nobody signed in at the box. |
+| `409` `local_no_desk` | This host has no screen of its own: it is a seat, or the owner's host running in a background session with nobody signed in at the box. |
 | `409` `local_nobody_signed_in` | Windows: nobody is signed in. |
 | `409` `local_no_session` | Linux: no desktop is running. |
 | `409` `local_not_in_steam` | Game Mode: the title has no Steam entry. |
@@ -214,8 +219,9 @@ document, so a route nobody classified fails the build.
 | Which host answers it on a [door](/docs/developers/multi-seat-contract/door) | `DOOR` in `mgmt/owner.rs` | `every_route_has_a_side_on_the_door` |
 | Whether the console asks for its password before a call that changes something | `web/server/util/gates.ts` | `gates.test.ts` |
 
-The Rust tests are in `mgmt/tests/routes.rs`. The browser client's page server relays by
-`paired_may_access`. The scopes are defined in
+The Rust tests are in `mgmt/tests/routes.rs`. The plugin, device and door tests keep a table of
+their own with one expected row per route, so add the new route's row there too. The browser
+client's page server relays by `paired_may_access`. The scopes are defined in
 [`CONTEXT.md`](https://git.unom.io/unom/punktfunk/src/branch/main/CONTEXT.md).
 
 Then:

@@ -1,0 +1,37 @@
+# pf-console-ui look literals: <path under src> <kind> <count>, production code.
+# scripts/console-token-census.py says what counts. A count may fall, never rise;
+# python3 scripts/console-token-census.py . --update writes this file.
+blur.rs color 1
+brand.rs accent 3
+brand.rs color 1
+brand.rs fg 2
+el/focus.rs accent 1
+el/focus.rs color 1
+el/focus.rs fg 2
+glyphs.rs accent 1
+glyphs.rs color 7
+glyphs.rs fg 22
+glyphs.rs text 2
+ring.rs color 3
+shell.rs color 1
+skia_overlay.rs color 1
+stream_chrome.rs color 6
+theme/frame.rs color 7
+theme/ink.rs color 5
+theme/paint.rs color 7
+theme/surface.rs accent 1
+theme/surface.rs color 3
+theme/surface.rs fg 2
+theme/surface.rs plain 1
+widgets/avatar.rs accent 5
+widgets/avatar.rs color 2
+widgets/avatar.rs fg 4
+widgets/avatar.rs text 6
+widgets/cover.rs accent 3
+widgets/cover.rs color 3
+widgets/cover.rs fg 5
+widgets/cover.rs text 8
+widgets/pad.rs accent 10
+widgets/pad.rs color 1
+widgets/pad.rs text 2
+widgets/switch.rs color 2

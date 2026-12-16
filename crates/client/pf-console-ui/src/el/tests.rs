@@ -3,6 +3,8 @@ use crate::pointer::{Pointer, PointerKind};
 use crate::theme::Frame as Ui;
 use std::cell::RefCell;
 
+mod in_window;
+
 fn canvas() -> skia_safe::Surface {
     skia_safe::surfaces::raster_n32_premul((1280, 800)).expect("raster surface")
 }
@@ -521,6 +523,22 @@ fn a_follow_glides_to_its_target_and_lands() {
     assert_eq!(tree.offset(list), 1690.0);
 }
 
+/// A caller under Reduce Motion snaps every frame, and its own sum for the end may lie past
+/// the laid-out one: the scroll rests at the end and does not bounce.
+#[test]
+fn a_snap_past_the_end_rests_at_the_end() {
+    let list = Id::new("list", 0);
+    let mut tree = Tree::new();
+    frame_of(&mut tree, list);
+    for _ in 0..5 {
+        tree.follow(list, 1698.0, true);
+        tree.tick(1.0 / 60.0);
+        frame_of(&mut tree, list);
+        assert_eq!(tree.offset(list), 1690.0);
+        assert!(!tree.moving(list));
+    }
+}
+
 /// A finger leaves the scroll where it let go; the follow resumes once focus asks for
 /// somewhere new.
 #[test]
@@ -597,4 +615,162 @@ fn a_sideways_drag_moves_a_row_and_flings_it() {
     let coasted = tree.offset(row);
     assert!(coasted > 400.0, "{coasted}");
     assert!(!tree.moving(row));
+}
+
+/// `x, y, w, h` in dp at `k` px per dp.
+fn dp(k: f32, x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect::from_xywh(x * k, y * k, w * k, h * k)
+}
+
+/// Lays `root` out on a 1280 x 800 dp surface at `k` and paints it with the plate, which is
+/// how a tree learns `k`. Answers [`Tree::hit`] at a point in dp.
+fn hit_at<'a>(k: f32, root: El<'a>) -> impl Fn(f32, f32) -> Option<Id> {
+    let mut tree = Tree::new();
+    let frame = tree.layout(root, dp(k, 0.0, 0.0, 1280.0, 800.0));
+    tree.paint_focus(canvas().canvas(), &Ui::default(), frame, k, 1.0 / 60.0);
+    move |x, y| tree.hit(x * k, y * k)
+}
+
+/// A focus target grows to 44 dp each way where nothing else is near; a node that takes no
+/// focus answers on its painted rect alone, and a container under the target gives way.
+#[test]
+fn a_lone_chip_answers_on_44_dp() {
+    for k in [0.75, 3.0] {
+        let bar = Id::new("bar", 0);
+        let root = El::column()
+            .child(El::row().id(bar).place(dp(k, 0.0, 100.0, 600.0, 24.0)))
+            .child(target("chip", 0, dp(k, 100.0, 100.0, 24.0, 24.0)))
+            .child(
+                El::paint(|_, _| {})
+                    .id(Id::new("label", 0))
+                    .place(dp(k, 300.0, 300.0, 24.0, 24.0)),
+            );
+        let hit = hit_at(k, root);
+        let chip = Some(Id::new("chip", 0));
+        // 24 dp grows by 10 each side: 90..134 on both axes, half-open.
+        for (x, y) in [(90.5, 112.0), (133.5, 112.0), (112.0, 90.5), (112.0, 133.5)] {
+            assert_eq!(hit(x, y), chip, "inside the 44 dp at k {k}: {x}, {y}");
+        }
+        assert_eq!(hit(89.5, 112.0), Some(bar), "past it, the bar, at k {k}");
+        assert_eq!(hit(112.0, 134.5), None, "past it, at k {k}");
+        assert_eq!(
+            hit(134.5, 112.0),
+            Some(bar),
+            "the bar beyond the chip's reach"
+        );
+        assert_eq!(hit(312.0, 312.0), Some(Id::new("label", 0)));
+        assert_eq!(hit(312.0, 325.0), None, "a label does not grow");
+    }
+}
+
+/// Two 32 dp pills 6 dp apart split the gap at its middle; each still grows to 44 dp across.
+#[test]
+fn two_pills_split_the_gap_between_them() {
+    for k in [0.75, 3.0] {
+        let root = El::column()
+            .child(target("pill", 0, dp(k, 40.0, 40.0, 32.0, 32.0)))
+            .child(target("pill", 1, dp(k, 78.0, 40.0, 32.0, 32.0)));
+        let hit = hit_at(k, root);
+        let (a, b) = (Some(Id::new("pill", 0)), Some(Id::new("pill", 1)));
+        assert_eq!(
+            hit(75.0, 56.0),
+            b,
+            "the middle of the gap, half-open, at k {k}"
+        );
+        assert_eq!(hit(74.9, 56.0), a, "just short of the middle, at k {k}");
+        assert_eq!(hit(56.0, 34.5), a, "6 dp above, at k {k}");
+        assert_eq!(hit(56.0, 33.5), None, "past 44 dp, at k {k}");
+        assert_eq!(
+            hit(115.5, 56.0),
+            b,
+            "the far side grows its full 6 dp, at k {k}"
+        );
+    }
+}
+
+/// A chip laid over a card's edge takes the card's points only where it is painted, and the
+/// points around it that neither covers.
+#[test]
+fn a_small_target_over_a_large_one_takes_only_what_neither_covers() {
+    for k in [0.75, 3.0] {
+        let root = El::column()
+            .child(target("card", 0, dp(k, 0.0, 0.0, 200.0, 100.0)))
+            .child(target("chip", 0, dp(k, 190.0, 40.0, 24.0, 24.0)));
+        let hit = hit_at(k, root);
+        let (card, chip) = (Some(Id::new("card", 0)), Some(Id::new("chip", 0)));
+        assert_eq!(hit(185.0, 50.0), card, "the card's own point, at k {k}");
+        assert_eq!(hit(195.0, 50.0), chip, "painted last, on top, at k {k}");
+        assert_eq!(hit(220.0, 50.0), chip, "beside both, at k {k}");
+        assert_eq!(
+            hit(205.0, 35.0),
+            chip,
+            "above the chip, off the card, at k {k}"
+        );
+        assert_eq!(
+            hit(100.0, 101.0),
+            None,
+            "a card is past 44 dp and does not grow"
+        );
+    }
+}
+
+/// A chip at the start of a sideways row grows into the row but never past its viewport,
+/// scrolled or not; where nothing reaches, the viewport answers.
+#[test]
+fn a_target_reaches_no_further_than_its_scroll_viewport() {
+    for k in [0.75, 3.0] {
+        let row = Id::new("row", 0);
+        let build = || {
+            El::column().child(
+                El::scroll(row, Axis::Horizontal)
+                    .place(dp(k, 100.0, 50.0, 200.0, 24.0))
+                    .children((0..20).map(|i| {
+                        El::paint(|_, _| {})
+                            .id(Id::new("chip", i))
+                            .focusable(8.0)
+                            .size(24.0 * k, 24.0 * k)
+                            .style(|s| {
+                                s.margin.right = taffy::LengthPercentageAuto::length(60.0 * k)
+                            })
+                    })),
+            )
+        };
+        let chip = Some(Id::new("chip", 0));
+        let mut tree = Tree::new();
+        let paint = |tree: &mut Tree| {
+            let frame = tree.layout(build(), dp(k, 0.0, 0.0, 1280.0, 800.0));
+            tree.paint_focus(canvas().canvas(), &Ui::default(), frame, k, 1.0 / 60.0);
+        };
+        paint(&mut tree);
+        let hit = |tree: &Tree, x: f32, y: f32| tree.hit(x * k, y * k);
+        assert_eq!(
+            hit(&tree, 130.0, 62.0),
+            chip,
+            "grown into the row, at k {k}"
+        );
+        assert_eq!(
+            hit(&tree, 95.0, 62.0),
+            None,
+            "not past the viewport's edge, at k {k}"
+        );
+        assert_eq!(hit(&tree, 112.0, 45.0), None, "nor above it, at k {k}");
+        assert_eq!(
+            hit(&tree, 160.0, 62.0),
+            Some(row),
+            "the viewport, where nothing reaches"
+        );
+        // Half the chip scrolled out: it still answers in the row, and only there.
+        tree.set_offset(row, 12.0 * k);
+        paint(&mut tree);
+        assert_eq!(
+            hit(&tree, 118.0, 62.0),
+            chip,
+            "the shown half grows, at k {k}"
+        );
+        assert_eq!(
+            hit(&tree, 95.0, 62.0),
+            None,
+            "and stops at the edge, at k {k}"
+        );
+    }
 }

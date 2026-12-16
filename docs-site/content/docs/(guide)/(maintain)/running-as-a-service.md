@@ -8,17 +8,17 @@ box.
 
 ## What the unit starts
 
-The service runs `punktfunk-host serve`: the Punktfunk plane and the management API. Two more
-planes stay off until you turn them on under **Host** in the
+The service runs `punktfunk-host serve`, which serves Punktfunk's own clients and the management
+API. Two more kinds of client stay shut out until you turn them on under **Host** in the
 [web console](/docs/web-console), or in `~/.config/punktfunk/host.env`:
 
-| Plane | Setting | `host.env` | Firewall |
+| Clients | Setting | `host.env` | Firewall |
 |---|---|---|---|
 | Stock [Moonlight](/docs/moonlight) (GameStream) | **GameStream** | `PUNKTFUNK_GAMESTREAM=1` | open the `punktfunk-gamestream` service |
 | [Browser client](/docs/browser-client) (preview) | **Browser streaming** | `PUNKTFUNK_WEBTRANSPORT=1` | UDP 9778, in `punktfunk-native` (`PUNKTFUNK_WEBTRANSPORT_PORT` moves it) |
 
-Both take effect after a host restart. GameStream pairs over plain HTTP with weaker encryption, so
-turn it on only on a LAN you trust ([Security](/docs/security)).
+Each takes effect after the host restarts. GameStream pairs over plain HTTP with weaker
+encryption, so turn it on only on a LAN you trust ([Security](/docs/security)).
 `systemctl --user cat punktfunk-host` shows the unit in effect, drop-ins included.
 
 ## A desktop you log into [#a-a-desktop-you-log-into]
@@ -33,9 +33,10 @@ systemctl --user status punktfunk-host
 
 The host finds your live session by itself, so it needs no `host.env` and no
 `systemctl --user import-environment`. For settings, use the console or copy a template to
-`~/.config/punktfunk/host.env` — they are in `/usr/share/punktfunk/` (`/usr/share/punktfunk-host/`
-on Ubuntu); every knob is in [Configuration](/docs/configuration). A line in `host.env` locks
-that setting in the console until you delete it. Built from source?
+`~/.config/punktfunk/host.env`. The templates are in `/usr/share/punktfunk/`
+(`/usr/share/punktfunk-host/` on Debian and Ubuntu); every setting is in
+[Configuration](/docs/configuration). A line in `host.env` locks that setting in the console until
+you delete it. Built from source?
 [Build from source](/docs/developers/build-from-source) installs the unit.
 
 ### Restart the host with your desktop
@@ -45,7 +46,7 @@ answering but failing every session at capture. The drop-in makes a desktop rest
 
 ```sh
 mkdir -p ~/.config/systemd/user/punktfunk-host.service.d
-# /usr/share/punktfunk-host/ on Ubuntu
+# /usr/share/punktfunk-host/ on Debian and Ubuntu
 cp /usr/share/punktfunk/punktfunk-host-desktop-session.conf \
    ~/.config/systemd/user/punktfunk-host.service.d/desktop-session.conf
 systemctl --user daemon-reload
@@ -76,6 +77,9 @@ that comes up at boot.
 2. Bring up a session at boot:
    - GNOME: [GNOME → Headless session](/docs/gnome#headless-session).
    - KDE Plasma: [KDE → Headless session](/docs/kde#headless-session).
+   - Hyprland, sway, niri, Umbriel: let your display manager log you in automatically
+     ([Hyprland](/docs/hyprland#headless-session), [sway](/docs/sway#headless-session),
+     [niri](/docs/niri#headless-session), [Umbriel](/docs/umbriel#headless-session)).
    - Steam / gamescope, Bazzite: nothing to set up — the host starts a session per client
      ([gamescope](/docs/gamescope)).
 3. Enable the host unit as above, and reboot.
@@ -83,8 +87,8 @@ that comes up at boot.
 ## Windows
 
 The installer registers the host as the **`PunktfunkHost`** service: `LocalSystem`, started at
-boot, so it captures the lock screen and UAC prompts with nobody logged in. Keep a host with that
-much reach on a network you trust ([Security](/docs/security)).
+boot, so it captures the lock screen and UAC prompts with nobody logged in. Keep it on a network
+you trust ([Security](/docs/security)).
 
 Manage it from an elevated prompt:
 
@@ -93,8 +97,8 @@ punktfunk-host service status
 punktfunk-host service restart
 ```
 
-Every `service` subcommand is in [Host CLI](/docs/host-cli#service-windows). The planes in
-[What the unit starts](#what-the-unit-starts) work the same way; `host.env` is
+Every `service` subcommand is in [Host CLI](/docs/host-cli#service-windows). GameStream and
+browser streaming ([What the unit starts](#what-the-unit-starts)) work the same way; `host.env` is
 `%ProgramData%\punktfunk\host.env`. The installer opens the firewall on Private and Domain networks
 only; a LAN Windows calls Public needs [one more step](/docs/troubleshooting#windows-firewall).
 
@@ -150,6 +154,6 @@ punktfunk-host service stop                 # Windows, elevated
 ```
 
 `punktfunk-host service uninstall` removes the Windows service and its firewall rules; the rest of
-the install goes through **Settings → Apps**. A Linux package update restarts the running service
+the install goes through **Settings** → **Apps**. A Linux package update restarts the running service
 for you — [Updating](/docs/updating#restart-after-a-linux-package-update). Your config
 and pairings survive all of this; [Uninstall](/docs/uninstall) clears them.

@@ -5,154 +5,170 @@ description: Choose what happens to your screens when a device connects — pres
 
 When a device connects, Punktfunk creates a virtual display at that device's resolution and
 refresh rate and streams it. The **Displays** page of the [web console](/docs/web-console) decides
-what happens around it. A change applies to the next connection; moving a screen on the map can
+what happens around it. A change applies from the next connection; moving a screen on the map can
 apply sooner (see [Up to this many screens at once](#up-to-this-many-screens-at-once)).
 
-The page shows your monitors and streamed screens to scale, with a dashed **Next device** where the
-next device's screen lands. Under the map, **Screens** lists every monitor and streamed screen;
-**When a device connects** says what the next device gets and holds the presets. The settings live
-in `display-settings.json` in the host's config directory.
+The page draws your monitors and streamed screens to scale. A dashed **Next device** box shows
+where the next device's screen will appear. Under the map, **Screens** lists every monitor and
+streamed screen, and **When a device connects** says what the next device gets and holds the
+presets. The host saves these settings in `display-settings.json` in its config directory.
 
 ## Pick a preset
 
-Click one under **When a device connects**; hover a preset to preview it on the map.
+Click a preset under **When a device connects**. Hover over one to preview it on the map.
 
 | Preset | For | After a device disconnects | Your monitors | A second device |
 |---|---|---|---|---|
 | **Default** | Most setups | Kept 10 s | Automatic | Gets its own screen |
 | **Play together** | Friends playing or watching one screen | Kept 10 s | Automatic | Shares the screen |
 | **Desk PC** | A PC you also use in person | Removed at once | Stay on | Gets its own screen |
-| **Hot-desk** | One person, roaming between their devices | Kept 5 min | Turn off | Is told it's busy |
+| **Hot-desk** | One person, moving between their own devices | Kept 5 min | Turn off | Is told it's busy |
 | **Workstation** | A multi-monitor daily driver, arranged by you | Kept 5 min | Turn off | Gets its own screen |
 | **No monitor** | A machine with no monitor | Kept until released | Turn off | Takes over |
 
-Hot-desk remembers display settings per device and resolution; the others per device.
+Hot-desk remembers display settings per device and resolution; the other presets remember them
+per device.
 
-**Save as preset…** stores the settings in force, including
-[Dedicated game sessions](#dedicated-game-sessions), beside the built-ins. The buttons beside it
-rename it, update it to the current settings, or delete it. The built-in presets leave Dedicated game
-sessions as they are.
+**Save as preset…** saves the settings in force, including
+[Dedicated game sessions](#dedicated-game-sessions), as a preset of your own beside the built-in
+ones. Its card has buttons to rename it, update it to the current settings, or delete it. Picking a
+built-in preset leaves Dedicated game sessions as it is.
 
 ## Customize
 
-**Customize** asks the questions below that your host acts on, including
-[Dedicated game sessions](#dedicated-game-sessions). Each answer saves at once.
+**Customize** asks each question below that your host acts on, including
+[Dedicated game sessions](#dedicated-game-sessions). Each answer saves as soon as you pick it.
 
 ### After a device disconnects [#keep-alive]
 
-- **Remove its screen**. A host does this until you choose otherwise.
-- **Keep for** a number of seconds (up to 24 hours). A reconnect inside the window drops straight
-  back in.
-- **Keep until released**. The screen stays until you click **Release** on it in **Displays**, or
-  **Release all kept screens**.
+- **Remove its screen**: the screen goes as soon as the device disconnects. A host does this
+  until you pick a preset or another answer.
+- **Keep for** a number of seconds, up to 24 hours. A device that reconnects within that time gets
+  the same screen back.
+- **Keep until released**: the screen stays until you click **Release** on its row in **Screens**,
+  click **Release all kept screens** at the top of the page, or restart the host.
 
-Stopping the stream on the client skips the **Keep for** window and removes the screen at once. A
-dropped connection is noticed after the **Disconnect timeout** (8 s, an advanced setting in
-**Host**), then the window starts.
+When you stop the stream on the device, the host skips the **Keep for** time and removes the screen
+at once. When the connection drops instead, the host notices after the **Disconnect timeout**
+(8 seconds, an advanced setting under **Host**), and then the **Keep for** time starts.
 
-**Keep for** keeps counting while the host sleeps: a host that sleeps past the window removes the
-screen a few seconds after it wakes, unless a device reconnects first. On gamescope the game keeps
-running as long as its screen does. A screen kept until released stays through a sleep; to
-release it each time the host sleeps, add the hook in
+The **Keep for** time keeps running while the host sleeps. If the host sleeps longer than that, it
+removes the screen a few seconds after it wakes, unless the device reconnects first. On gamescope,
+the game keeps running for as long as its screen stays. A screen kept until released stays through
+a sleep; to release it each time the host goes to sleep, add the hook from
 [Before the host sleeps](/docs/automation#before-the-host-sleeps).
 
-> **Keeping a screen with Turn off keeps your monitors dark after you disconnect**, until the
-> window ends or you release it. On a PC you also use in person, pick **Desk PC**.
+A Mac host doesn't keep screens: it removes a device's screen when its stream ends, so it doesn't
+ask this question.
+
+> **Keeping a screen with Turn off keeps your monitors dark after you disconnect**, until the time
+> runs out or you release the screen. On a PC you also use in person, pick **Desk PC**.
 
 ### Your monitors while streaming [#topology]
 
 - **Stay on**: the stream is an extra screen beside your monitors.
-- **Stay on, stream is main**: the stream becomes the main screen.
+- **Stay on, stream is main**: your monitors stay on, and the stream becomes the main screen.
 - **Turn off**: the stream is the only screen until streaming ends.
 - **Automatic**: **Turn off**, or **Stay on** when `PUNKTFUNK_COMPOSITOR` pins a compositor.
 
-Devices that may [choose their screen](/docs/access-levels#individual-grants) can pick otherwise
-([Per-device settings](#per-device-settings)).
+Devices allowed to [choose their screen](/docs/access-levels#individual-grants) can pick a
+different answer, and you can give any device its own answer in its
+[Per-device settings](#per-device-settings).
 
-| | KWin | GNOME | Sway · Hyprland · niri · Umbriel · mango | Windows |
-|---|---|---|---|---|
-| Stay on | ✅ | ✅ | ✅ | ✅ |
-| Stay on, stream is main | ✅ | ✅ | acts as Stay on | ✅ |
-| Turn off | ✅ | ✅ | ✅ | ✅ |
+| | KWin | GNOME | Sway · Hyprland · niri · Umbriel · mango | Windows | macOS |
+|---|---|---|---|---|---|
+| Stay on | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Stay on, stream is main | ✅ | ✅ | acts as Stay on | ✅ | ✅ |
+| Turn off | ✅ | ✅ | ✅ | ✅ | monitors show the stream |
 
-- **Sway, Hyprland, niri, Umbriel and mango** have no main screen. The host focuses the streamed screen at session start
-  and before each library launch; a window that opens later follows whatever has focus then.
-- **Hyprland** turns monitors back on with `hyprctl reload` when the screen is removed. That
-  re-reads your config: changes made with `hyprctl keyword` are lost, and `exec =` lines run again.
-- **niri** switches monitors off and on over its IPC when the screen is created and removed. If the
-  host dies first, its next start lights them again.
+- **Sway, Hyprland, niri, Umbriel and mango** have no main screen. The host moves the focus to the
+  streamed screen when the session starts and before each game it launches from the library; a
+  window that opens later appears wherever the focus is then.
+- **Hyprland** turns your monitors back on with `hyprctl reload` when the streamed screen is
+  removed. That reloads your config: changes you made with `hyprctl keyword` are lost, and
+  `exec =` lines run again.
+- **niri** switches monitors off and on over its IPC as the streamed screen is created and
+  removed. If the host stops before it can turn them back on, it does so the next time it starts.
 - **Umbriel** switches monitors off and on over its IPC. Saving an output change in its config
-  lights them mid-stream: see [Umbriel](/docs/umbriel#config-save).
-- **mango** switches monitors off and on over output management, and puts each back where it was.
-  A config reload lights them mid-stream.
-- **KWin, Sway, Hyprland, niri, Umbriel and mango** can keep chosen monitors lit under **Turn off**: set each to
-  **Stay on** on its row in **Screens**.
-- Punktfunk never turns off a screen it created, so a second device never goes dark.
+  turns them back on mid-stream: see [Umbriel](/docs/umbriel#config-save).
+- **mango** switches monitors off and on over output management, and puts each one back where it
+  was. Reloading its config turns them back on mid-stream.
+- **macOS** can't switch a monitor off, so under **Turn off** your other displays mirror the stream
+  until the streamed screen is removed.
+- **KWin, Sway, Hyprland, niri, Umbriel, mango and macOS** can keep chosen monitors on under
+  **Turn off**: set each one to **Stay on** on its row in **Screens**.
+- Punktfunk never turns off a screen it created, so a second device's screen never goes dark.
 
 ### A second device connects
 
 - **Gets its own screen**.
 - **Takes over**: the first device's stream ends.
-- **Shares the screen**: it joins the live screen at the size, refresh rate and HDR the first
-  device set. [Play together](/docs/play-together) covers what the devices share.
+- **Shares the screen**: the second device joins the live screen, at the size, refresh rate and
+  HDR setting the first device chose. [Play together](/docs/play-together) covers what the devices
+  share.
 - **Is told it's busy**.
 
-The same device reconnecting always resumes. A Moonlight device that shares the screen gets the
-picture fitted into the resolution it asked for, and the app picked in Moonlight doesn't start.
-Only one Moonlight device streams at a time: **Shares the screen** turns a second one away, and
-the other two hand the host over.
+A device that reconnects always gets its own stream back, whatever the answer. The host streams to
+only one Moonlight device at a time: under **Gets its own screen** or **Takes over**, a second
+Moonlight device takes the host over, and under **Shares the screen** or **Is told it's busy** it
+is turned away. A Moonlight device can still share the screen of a device using a Punktfunk app: it
+gets the picture fitted into the resolution it asked for, and the app picked in Moonlight doesn't
+start.
 
 ### Remember display settings
 
-**Per device**, **Per device and resolution**, or **Shared**. Your desktop keys its scaling to the
-identity each device gets: see [Persistent scaling](#persistent-scaling).
+**Per device**, **Per device and resolution**, or **Shared**. This decides when your desktop
+recognises a streamed screen as one it has seen before, so it can restore settings such as
+scaling: see [Persistent scaling](#persistent-scaling).
 
 ### Up to this many screens at once
 
-Under **Advanced**: 1 to 16 (default 4). Several devices become monitors of one desktop, side by
-side. Drag a streamed screen on the map to place it; the host then keeps each device where you put
-it. On Linux and Windows the screen moves at once, and a Mac host does not move streamed screens
-from the map. **Arrange automatically**, under **Advanced**, places them again: devices side by
-side, each device's screens as its monitors sit.
+Under **Advanced**: 1 to 16 (default 4). With several devices connected, each device's screen
+becomes another monitor of the same desktop, side by side. Drag a streamed screen on the map to
+place it; the host then keeps each device where you put it. On Windows and Linux the screen moves
+at once, except on mango, which places its own outputs. A Mac host places streamed screens itself
+and doesn't follow the map. Once you have placed screens by hand, **Arrange automatically** under
+**Advanced** places them again: devices side by side, and each device's screens arranged like its
+monitors.
 
-A device that streams several screens gets them side by side as its own monitors sit. On KDE
-Plasma, screens you rearrange in System Settings stay there until the device's monitors move or
-it streams a different number of screens. Gamescope shows one screen, so there the device's other
-screens wait until it streams a desktop.
+A device that streams several screens gets them side by side, arranged like its own monitors. On
+KDE Plasma, screens you rearrange in System Settings stay where you put them until the device's
+monitors move or it streams a different number of screens. Gamescope shows only one screen, so
+there a device's other screens wait until it streams a desktop.
 
 ## Per-device settings
 
 Open **Display settings…** from a device's row in **Devices**. Each question offers **Follow
 host** or an answer for this device only:
 
-- **This device is** (Linux and Windows hosts): **Only screen**, **Main screen**, **Second
-  screen**, or one of your monitors. The three roles are **Turn off**, **Stay on, stream is main**
-  and **Stay on** from [Your monitors while streaming](#topology), for this device only, and each
-  keeps it off a monitor the whole host streams. A device whose access includes **Choose its
-  screen** ([Access levels](/docs/access-levels#individual-grants)) can also pick its role in its
-  own app ([Screen](/docs/client-settings#screen)); the sheet then says **Chosen on the device.**
-  The latest pick wins, from either side. Without the grant the sheet says **You decide this for**
-  the device, and the device's own pick does not count;
-- the keep-alive (including **Keep for** a number of seconds), second-device and remember
-  questions above;
-- **Largest screen this device gets**, such as `2560x1440@60`. The device is told the smaller mode
-  when it asks for more, in its own screen's shape: a 2560×1600 device under `1920x1080@60` gets
-  1728×1080;
+- **This device is**: **Only screen**, **Main screen**, **Second screen**, or one of your
+  monitors. The three roles are **Turn off**, **Stay on, stream is main** and **Stay on** from
+  [Your monitors while streaming](#topology), for this device only, and each gives the device its
+  own screen even while the host streams a monitor. If the device's access includes **Choose its
+  screen** ([Access levels](/docs/access-levels#individual-grants)), it can also pick its role in
+  its own app ([Screen](/docs/client-settings#screen)), and the sheet then says **Chosen on the
+  device.** The latest pick wins, whichever side made it. Without that access, the sheet says
+  **You decide this for** the device, and a pick made on the device doesn't count.
+- The keep-alive, second-device and remember questions above, where your host acts on them.
+- **Largest screen this device gets**, such as `2560x1440@60`. When the device asks for more, it
+  gets a smaller mode in its own screen's shape: a 2560×1600 device capped at `1920x1080@60` gets
+  1728×1080.
 - **Scale its screen at** (GNOME and niri hosts): the scale the device's first screen starts at.
-  On GNOME it holds until you change the scale in Settings; the host then keeps yours. On niri it
-  applies on every connect, over a scale from niri's config. On KDE, set the scale in System
-  Settings while the device streams; KDE keeps it for that device.
+  On GNOME it applies until you change the scale in Settings; from then on the host keeps your
+  scale. On niri it applies on every connection and overrides a scale from niri's config. On KDE,
+  set the scale in System Settings while the device streams instead; KDE remembers it for that
+  device.
 
-**Follow the host in everything** removes the device's overrides.
+**Follow the host in everything** removes all of the device's own answers.
 
 ## Two devices at once
 
 The first device to stream decides what your monitors do. A device that connects while another
-one holds a screen, live or [kept](#keep-alive), never turns them off:
+device holds a screen, live or [kept](#keep-alive), never turns them off:
 
 - A later **Only screen** acts as **Main screen**, or as **Second screen** on Sway, Hyprland, niri,
   Umbriel and mango. **Main screen** and **Second screen** keep their role.
-- A device set to a monitor that is off or streamed by another device gets its own screen.
+- A device set to a monitor that is off, or that another device is streaming, gets its own screen.
 
 Monitors the first device turned off come back as each desktop restores them: see the notes
 under [Your monitors while streaming](#topology).
@@ -164,71 +180,71 @@ To show every device one of your real monitors instead of a virtual screen, see
 
 ## Dedicated game sessions
 
-**Linux hosts with gamescope installed.** The last question in **Customize**:
+**Linux hosts with gamescope installed.** This is the last question in **Customize**:
 
-- **Dedicated** (default): each library launch gets its own headless gamescope at the device's
-  resolution and refresh, with only the game inside. On KDE and GNOME, this is how a game streams
-  in HDR. With keep-alive, the game keeps running when you disconnect.
-- **Auto**: a library launch runs in the session the box is in: Steam Game Mode, a bare
-  gamescope, or your desktop.
+- **Dedicated** (the default): each game launched from the library gets its own headless gamescope
+  at the device's resolution and refresh rate, with only the game inside. On KDE and GNOME, this is
+  how a game streams in HDR. With keep-alive on, the game keeps running when you disconnect.
+- **Auto**: a game launched from the library runs in whatever session the box is in: Steam Game
+  Mode, a gamescope session, or your desktop.
 
 On a box in Steam Game Mode, a dedicated Steam launch borrows Game Mode's Steam and hands it back
-when the session ends. Moonlight launches follow the same choice.
+when the session ends. Games launched from Moonlight follow the same choice.
 
-What happens to a game when it or its session ends is under
+What happens to a game when it or its session ends is covered in
 [When a game ends](/docs/when-a-game-ends).
 
 ## Advanced Windows options
 
-Under **Advanced** on a Windows host. They act while your monitors are turned off for a stream,
-and each is undone when streaming ends, or at the next host start after a crash.
+These appear under **Advanced** on a Windows host. They act only while your monitors are turned off
+for a stream. Each is undone when streaming ends, or at the next host start if the host crashed.
 
 ### Power monitors off (DDC/CI)
 
-Off by default. Tells your monitors to switch their panels off, and back on afterwards. It stops
-the stutter some setups get while a dark monitor keeps probing its inputs. Monitors without DDC/CI
-are skipped. A monitor that stays dark: press its power button, then turn this off.
+Off by default. Tells your monitors to switch their panels off, and back on afterwards. This stops
+the stutter some setups get while a dark monitor keeps searching its inputs for a signal. Monitors
+without DDC/CI are skipped. If a monitor stays dark, press its power button, then turn this off.
 
 ### Disable monitor devices (PnP)
 
-On by default. Disables your monitors' Windows devices while streaming, so a standby monitor or TV
-can't wake up mid-stream. Turn it off if a monitor fails to come back. After a crash, the next
-host start re-enables them, or do it in Device Manager.
+On by default. Disables your monitors in Windows' device list while streaming, so a monitor or TV
+in standby can't wake up mid-stream. Turn it off if a monitor doesn't come back after a stream.
+After a crash, the next host start turns them back on, or you can do it in Device Manager.
 
 ### Hold monitor identity (EDID)
 
-AMD graphics only; shown where the AMD driver is installed. Keeps each sleeping monitor present to
-the driver, like a dummy plug, which stops a rhythmic stutter every few seconds. If a monitor
-misbehaves afterwards, turn this off and replug it.
+AMD graphics only; this option appears where the AMD driver is installed. It keeps each sleeping
+monitor visible to the driver, the way a dummy plug would, which stops a rhythmic stutter every few
+seconds. If a monitor misbehaves afterwards, turn this off and unplug and replug the monitor.
 
 ## Persistent scaling
 
-Set scaling once while streaming and each device gets it back on the next connection.
+Set the scaling once while streaming, and each device gets it back the next time it connects.
 
-Windows and macOS hosts give the streamed screen the physical size the picture has on your device,
-so Windows starts it at the scale it picks for a monitor that size. A macOS host draws the screen
-as macOS draws a monitor of that size: at two pixels to a point, like a Retina display, for a
-picture of 4K or more and for a smaller one that is dense enough, such as an iPad's. A device
-that does not report its screen's size gets a screen sized at 96 DPI, which keeps a TV at its
-couch scale.
+Windows and macOS hosts give the streamed screen the physical size the picture has on your device.
+Windows then starts the screen at the scale it picks for a monitor of that size. A macOS host draws
+the screen the way macOS draws a monitor of that size: at two pixels to a point, like a Retina
+display, for a picture of 4K or more and for a smaller one that is dense enough, such as an iPad's.
+A device that doesn't report its screen size gets a screen sized at 96 DPI, which keeps a TV at a
+scale that reads well from the couch.
 
-With **Match window** on, the size is the window's, and each resize sends the new one. A Windows
-host keeps the scale the screen already has. A macOS host draws a window as it draws the monitor
-the window is on, so a stream looks the same in a window as full screen.
+With **Match window** on, the size is the window's, and each resize sends the new size. A Windows
+host keeps the scale the screen already has. A macOS host draws a window the way it draws the
+monitor the window is on, so a stream looks the same in a window as in full screen.
 
-A Linux desktop takes a scale, not a size. A KDE Plasma, GNOME, niri, Hyprland or Sway host
-starts the streamed screen at the scale that fits your device's screen: 150% for a 27-inch 4K
-monitor. A scale you set as the table says stays. A device that does not report its screen's size
-starts at 100%.
+A Linux desktop takes a scale rather than a size. A KDE Plasma, GNOME, niri, Hyprland or Sway host
+starts the streamed screen at the scale that fits your device's screen, for example 150% for a
+27-inch 4K monitor. A scale you set as the table below describes stays. A device that doesn't
+report its screen size starts at 100%.
 
-A device that streams several screens reports each monitor's size, so every screen starts at the
-scale that fits its own monitor: a 27-inch 4K beside a 1440p monitor starts at 150%, the 1440p
-at 100%.
+A device that streams several screens reports the size of each of its monitors, so every screen
+starts at the scale that fits its own monitor: with a 27-inch 4K monitor beside a 1440p one, the 4K
+screen starts at 150% and the 1440p screen at 100%.
 
-Steam Gaming Mode has no desktop scale: Steam sizes its own interface. A host with
+Steam Game Mode has no desktop scale, because Steam sizes its own interface. A host with
 [`punktfunk-gamescope`](/docs/gamescope#hdr-on-gamescope) tells Steam the size of your device's
-screen, so Steam draws its interface larger on a phone or a handheld than on a monitor or a TV.
-A **UI Scale** you set in Steam's Display settings stays.
+screen, so Steam draws its interface larger on a phone or handheld than on a monitor or TV. A
+**UI Scale** you set in Steam's Display settings stays.
 
 | Host | How |
 |---|---|
@@ -245,29 +261,29 @@ A **UI Scale** you set in Steam's Display settings stays.
 
 ### My monitors stayed off after I disconnected
 
-The screen is kept with **Turn off**. Click **Release** on its row in **Displays** → **Screens**,
-or pick **Desk PC**.
+The screen is being kept, and your monitors are set to **Turn off**. Click **Release** on the
+screen's row in **Displays** → **Screens**, or pick **Desk PC**.
 
 ### The streamed screen shows only my wallpaper
 
 The device is a **Second screen**: your monitors **Stay on**, and the stream is an empty extra
 screen beside them. Pick **Main screen** or **Only screen** for the device, in its app or its
-**Display settings…**, or **Stay on, stream is main** or **Turn off** for every device.
+**Display settings…**, or pick **Stay on, stream is main** or **Turn off** for every device.
 
 ### KWin can't create the virtual output
 
-"Could not find output" has a few causes, by KWin version: see
+"Could not find output" has a few causes, depending on the KWin version: see
 [KDE Plasma](/docs/kde#troubleshooting).
 
 ### Keep-alive, monitors or layout settings do nothing
 
-A real monitor is being streamed, and those settings only apply to virtual screens. In
-**Screens**, click **Streamed to devices** on the streamed monitor.
+One of your real monitors is being streamed, and those settings apply only to virtual screens. In
+**Screens**, click **Streamed to devices** on that monitor to give each device its own screen again.
 
 ### My couch box's TV stayed on the stream after I disconnected
 
-**No monitor** keeps the screen until released. Click **Release** on its row in **Displays**,
+**No monitor** keeps the screen until you release it. Click **Release** on its row in **Displays**,
 return to Game Mode on the box, or restart the host.
 
-A few display knobs in `host.env` apply only while the console has never saved a display setting;
-[Configuration](/docs/configuration) lists them.
+A few display settings in `host.env` apply only while nobody has saved a display setting in the
+console; [Configuration](/docs/configuration) lists them.

@@ -1,5 +1,6 @@
 use super::backdrop::{build_mesh_os, FIELD_STEP};
 use super::*;
+use crate::dump::Dump;
 use crate::screens::ScreenView;
 
 #[test]
@@ -2124,8 +2125,8 @@ fn a_shaded_paint_is_opaque_enough_to_draw() {
     );
 }
 
-/// Code lines in the crate's source, files named in `skip` aside, that carry one of
-/// `needles`. Comments are not code.
+/// Code lines in the crate's source, files whose path ends in an entry of `skip` aside, that
+/// carry one of `needles`. Comments are not code.
 fn source_offenders(needles: &[&str], skip: &[&str]) -> Vec<String> {
     let mut offenders = Vec::new();
     let mut stack = vec![std::path::PathBuf::from(concat!(
@@ -2142,10 +2143,7 @@ fn source_offenders(needles: &[&str], skip: &[&str]) -> Vec<String> {
             if path.extension().is_none_or(|e| e != "rs") {
                 continue;
             }
-            if path
-                .file_name()
-                .is_some_and(|f| skip.iter().any(|s| f == *s))
-            {
+            if skip.iter().any(|s| path.ends_with(s)) {
                 continue;
             }
             let text = std::fs::read_to_string(&path).expect("source is UTF-8");
@@ -2171,8 +2169,8 @@ fn source_offenders(needles: &[&str], skip: &[&str]) -> Vec<String> {
 fn paints_are_built_by_the_theme_constructors() {
     // Concat so the needles do not appear in this file — the scan reads its own source.
     let needles = [concat!("Paint", "::new("), concat!("Paint", "::default()")];
-    // theme.rs holds the sanctioned constructors; raw paints are allowed there only.
-    let offenders = source_offenders(&needles, &["theme.rs"]);
+    // theme/paint.rs holds the sanctioned constructors; raw paints are allowed there only.
+    let offenders = source_offenders(&needles, &["theme/paint.rs"]);
     assert!(
         offenders.is_empty(),
         "these build a Skia paint directly, which means anti-aliasing is OFF on whatever they \
@@ -2241,7 +2239,7 @@ fn no_text_is_letter_spaced() {
     );
 }
 
-/// `theme.rs` builds the one font collection, so every label is set in the same faces.
+/// `theme/text.rs` builds the one font collection, so every label is set in the same faces.
 #[test]
 fn fonts_are_built_by_the_theme() {
     let needles = [
@@ -2249,7 +2247,7 @@ fn fonts_are_built_by_the_theme() {
         concat!("Font", "Collection::"),
         concat!("Typeface", "FontProvider::"),
     ];
-    let offenders = source_offenders(&needles, &["theme.rs"]);
+    let offenders = source_offenders(&needles, &["theme/text.rs"]);
     assert!(
         offenders.is_empty(),
         "these build fonts of their own — take `theme::Fonts`:\n  {}",
@@ -2760,17 +2758,17 @@ fn the_takeover_field_reaches_past_a_side_cutout() {
     );
 }
 
-/// Ignored phone dump at an iPhone Pro Max's landscape geometry, for the mockup check.
+/// Ignored phone dump at an iPhone Pro Max's landscape geometry, for the mockup check. That
+/// geometry is its subject: `PF_DUMP_SIZE` and `PF_DUMP_SCALE` do not apply.
 /// `PF_CONSOLE_DUMP=<dir> cargo test -p pf-console-ui --release -- --ignored phone`.
 #[test]
 #[ignore]
 fn dump_phone_home() {
-    let dir = std::env::var("PF_CONSOLE_DUMP").expect("set PF_CONSOLE_DUMP to an output dir");
+    let d = Dump::fixed((2868, 1320));
     let fonts = crate::theme::build_fonts().unwrap();
-    let (w, h) = (2868_i32, 1320_i32);
     let viewport = crate::console::Viewport {
-        width: w as u32,
-        height: h as u32,
+        width: d.w as u32,
+        height: d.h as u32,
         insets: crate::console::Insets {
             left: 186.0,
             top: 0.0,
@@ -2783,15 +2781,11 @@ fn dump_phone_home() {
     s.fake_clock = Some((0.0, 1.0 / 60.0));
     s.device.platform = crate::platform::Platform::Apple;
     let dump = |s: &mut Shell, frames: usize, name: &str| {
-        let mut surface = skia_safe::surfaces::raster_n32_premul((w, h)).unwrap();
+        let mut surface = d.surface();
         for _ in 0..frames {
             s.render_in(surface.canvas(), &viewport, &fonts, None, None, &[]);
         }
-        let png = surface
-            .image_snapshot()
-            .encode(None, skia_safe::EncodedImageFormat::PNG, 100)
-            .unwrap();
-        std::fs::write(format!("{dir}/{name}.png"), png.as_bytes()).unwrap();
+        d.save(&mut surface, name);
     };
     console.set_hosts(Vec::new());
     dump(&mut s, 60, "p0-no-hosts");
@@ -2868,8 +2862,15 @@ fn dump_phone_home() {
     s.sync();
     for kbps in [120_000, 410_000, 690_000, 810_000, 780_000, 860_000] {
         console.advance_speed("aa11", SpeedPhase::Progress { kbps });
-        std::thread::sleep(std::time::Duration::from_millis(250));
     }
+    // The chart reads each sample's second and the burst's start off the wall clock, so two
+    // dumps would not agree. The samples sit 0.25 s apart and the burst began a minute ago.
+    let mut burst = console.speed().expect("the speed test is open");
+    for (i, sample) in burst.trace.iter_mut().enumerate() {
+        sample.0 = i as f32 * 0.25;
+    }
+    burst.trace_start = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(60));
+    console.set_speed(Some(burst));
     dump(&mut s, 30, "pe-speed-measuring");
     console.advance_speed(
         "aa11",
@@ -2907,21 +2908,16 @@ fn dump_phone_home() {
 }
 
 /// Every device mark at the chip's 15 dp and the card's 44 dp, at k = 1 and 2, then the
-/// Controllers tab with the chip naming each of three pads.
+/// Controllers tab with the chip naming each of three pads. The sheet of marks keeps its own
+/// size, its subject; the Controllers frames take `PF_DUMP_SIZE` (1920x1080 when unset) and
+/// `PF_DUMP_SCALE`.
 /// `PF_CONSOLE_DUMP=<dir> cargo test -p pf-console-ui -- --ignored dump_device_marks`.
 #[test]
 #[ignore]
 fn dump_device_marks() {
     use crate::theme::W;
-    let dir = std::env::var("PF_CONSOLE_DUMP").expect("set PF_CONSOLE_DUMP to an output dir");
+    let d = Dump::from_env((1920, 1080));
     let fonts = crate::theme::build_fonts().unwrap();
-    let save = |surface: &mut skia_safe::Surface, name: &str| {
-        let png = surface
-            .image_snapshot()
-            .encode(None, skia_safe::EncodedImageFormat::PNG, 100)
-            .unwrap();
-        std::fs::write(format!("{dir}/{name}.png"), png.as_bytes()).unwrap();
-    };
     let marks = crate::icons::DEVICE_MARKS;
     // (box dp, k, row height px)
     let rows = [
@@ -2949,7 +2945,7 @@ fn dump_device_marks() {
             top += row_h;
         }
     }
-    save(&mut sheet, "device-marks");
+    d.save(&mut sheet, "device-marks");
 
     let pad = |name: &str, id: &str, pref: GamepadPref| PadInfo {
         name: name.into(),
@@ -2980,49 +2976,36 @@ fn dump_device_marks() {
             crate::screens::players::PlayersScreen::new(),
         )]);
         s.fake_clock = Some((0.0, 1.0 / 60.0));
-        let mut surface = skia_safe::surfaces::raster_n32_premul((1920, 1080)).unwrap();
+        let mut surface = d.surface();
         for _ in 0..60 {
-            s.render(
+            s.render_in(
                 surface.canvas(),
-                1920,
-                1080,
+                &d.viewport(),
                 &fonts,
                 Some(&chip.name),
                 Some(chip.pref),
                 &pads,
             );
         }
-        save(&mut surface, &format!("players-chip-{i}"));
+        d.save(&mut surface, &format!("players-chip-{i}"));
     }
 }
 
-/// Ignored eyeball dump: the plate leaving the tab strip, one PNG a frame, on each tab.
+/// Ignored eyeball dump: the plate leaving the tab strip, one PNG a frame, on each tab, at
+/// `PF_DUMP_SIZE` (960x540 when unset) and `PF_DUMP_SCALE`.
 /// `PF_CONSOLE_DUMP=<dir> cargo test -p pf-console-ui --release -- --ignored dump_plate_flight`.
 #[test]
 #[ignore]
 fn dump_plate_flight() {
-    let dir = std::env::var("PF_CONSOLE_DUMP").expect("set PF_CONSOLE_DUMP to an output dir");
+    let d = Dump::from_env((960, 540));
     let fonts = crate::theme::build_fonts().unwrap();
-    let (w, h) = (960_i32, 540_i32);
     let pads: Vec<PadInfo> = Vec::new();
-    let mut surface = skia_safe::surfaces::raster_n32_premul((w, h)).unwrap();
+    let mut surface = d.surface();
     let mut run = |s: &mut Shell, frames: usize, name: Option<&str>| {
         for i in 0..frames {
-            s.render(
-                surface.canvas(),
-                w as u32,
-                h as u32,
-                &fonts,
-                None,
-                None,
-                &pads,
-            );
+            s.render_in(surface.canvas(), &d.viewport(), &fonts, None, None, &pads);
             if let Some(name) = name {
-                let png = surface
-                    .image_snapshot()
-                    .encode(None, skia_safe::EncodedImageFormat::PNG, 100)
-                    .unwrap();
-                std::fs::write(format!("{dir}/{name}-{i:02}.png"), png.as_bytes()).unwrap();
+                d.save(&mut surface, &format!("{name}-{i:02}"));
             }
         }
     };
@@ -3096,9 +3079,9 @@ fn an_explainer_reaches_the_shells_tray_in() {
     let library = LibraryShared::default();
     let ctx = crate::screens::Ctx::test(&mut settings, &library);
     let band = (0.0, crate::widgets::FOOT_DETAIL_H as f32);
-    let customize = Screen::Customize(crate::screens::library::CustomizeScreen::new());
-    assert!(customize.view().foot(&ctx).is_some());
-    assert_eq!(customize.pinned(1.0, &ctx), band);
+    let grants = Screen::Grants(crate::screens::grants::GrantsScreen::new());
+    assert!(grants.view().foot(&ctx).is_some());
+    assert_eq!(grants.pinned(1.0, &ctx), band);
     // No saved host to pin to: the screen says so mid-list and explains nothing below.
     let pin = Screen::PinHosts(crate::screens::pin_hosts::PinHostsScreen::new(
         "p1".into(),
@@ -3106,6 +3089,85 @@ fn an_explainer_reaches_the_shells_tray_in() {
     ));
     assert_eq!(pin.view().foot(&ctx), None);
     assert_eq!(pin.pinned(1.0, &ctx), (0.0, 0.0));
+}
+
+/// On a phone the root tabs need the controller chip's room: the chip gives way to the pad's
+/// mark, and no tab's label reaches under it.
+#[test]
+fn the_controller_chip_gives_way_to_the_tabs() {
+    let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+    s.fake_clock = Some((100.0, 0.5));
+    let fonts = crate::theme::build_fonts().unwrap();
+    let viewport = crate::console::Viewport {
+        scale: Some(2.0),
+        ..crate::console::Viewport::plain(780, 1688)
+    };
+    let mut surface = skia_safe::surfaces::raster_n32_premul((780, 1688)).unwrap();
+    let pad = Some("Xbox Wireless Controller");
+    s.render_in(surface.canvas(), &viewport, &fonts, pad, None, &[]);
+    crate::textprobe::begin();
+    s.render_in(surface.canvas(), &viewport, &fonts, pad, None, &[]);
+    let runs = crate::textprobe::end();
+    assert!(
+        runs.iter().all(|r| r.text != "Xbox Wireless Controller"),
+        "the chip still names the pad: {runs:?}"
+    );
+    let chip_h = crate::widgets::Size::Chip.h() * 2.0;
+    let chip_left = (780.0 - s.ui.edge(2.0) - chip_h) as f32;
+    for tab in super::TABS {
+        let Some(r) = runs.iter().find(|r| r.text == tab.name()) else {
+            continue;
+        };
+        let shown = r.clip.map_or(r.x1, |(_, right)| r.x1.min(right));
+        assert!(
+            shown <= chip_left,
+            "{r:?} runs under the chip at {chip_left}"
+        );
+    }
+}
+
+/// A toast too long for a narrow window wraps inside the screen's margin, onto two lines at
+/// most, and the second ends in an ellipsis.
+#[test]
+fn a_long_toast_wraps_inside_the_margin() {
+    let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+    s.fake_clock = Some((100.0, 0.4));
+    let text = "Dota 2 is hidden for Kid, and for every other profile on this console, until \
+                someone with the parent profile shows it on the shelf again";
+    s.show_toast(text.into());
+    let fonts = crate::theme::build_fonts().unwrap();
+    let viewport = crate::console::Viewport {
+        width: 390,
+        height: 844,
+        insets: crate::console::Insets::default(),
+        scale: Some(1.0),
+    };
+    let mut surface = skia_safe::surfaces::raster_n32_premul((390, 844)).unwrap();
+    for _ in 0..3 {
+        s.render_in(surface.canvas(), &viewport, &fonts, None, None, &[]);
+    }
+    crate::textprobe::begin();
+    s.render_in(surface.canvas(), &viewport, &fonts, None, None, &[]);
+    let runs = crate::textprobe::end();
+    let lines: Vec<_> = (runs.iter())
+        .filter(|r| r.text.len() > 8 && text.contains(r.text.trim_end_matches('\u{2026}')))
+        .collect();
+    assert!(
+        !lines.is_empty() && lines.len() <= 2,
+        "one or two lines: {lines:?}"
+    );
+    let edge = s.ui.edge(1.0) as f32;
+    for line in &lines {
+        assert!(
+            line.x0 >= edge && line.x1 <= 390.0 - edge,
+            "{line:?} crosses the margin at {edge}"
+        );
+    }
+    let last = lines.iter().max_by(|a, b| a.y0.total_cmp(&b.y0)).unwrap();
+    assert!(
+        last.text.ends_with('\u{2026}'),
+        "{last:?} ends without an ellipsis"
+    );
 }
 
 /// A toast over the Games tab sits above the focused title's band, never on its lines.

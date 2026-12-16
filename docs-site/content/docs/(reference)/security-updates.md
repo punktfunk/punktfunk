@@ -7,24 +7,23 @@ How long Punktfunk gets security fixes, how they reach you, and who stands behin
 
 ## Support period
 
-Punktfunk gets security fixes for at least five years after a stable release comes out: through
-December of the fifth year after that year.
+Each stable release gets security fixes for at least five years: through December of the fifth
+year after the year it came out.
 
 | Released in | Security fixes until at least |
 |---|---|
 | 2026 | December 2031 |
 
-A fix goes into the newest release, not into older ones. Every release is a free update for every
-install and every store copy, so an install stays covered by staying current. Security fixes are
-free, and on the stable channel they ship as patch releases instead of waiting for the next
-feature release.
+A fix goes into the newest release, not into older ones, so an install stays covered by staying
+current. Updates are free, including for an app bought in a store. On the stable channel, a
+security fix ships as a patch release instead of waiting for the next feature release.
 
 ## How fixes reach you
 
 | Install | Update |
 |---|---|
-| Host | The web console shows a newer release, and on most installs **Update now** installs it: [Updating the Host](/docs/updating). [Turn the check off](/docs/updating#turn-the-check-off) there too. |
-| App from the App Store or Google Play | The store updates it. |
+| Host | The web console shows a newer release, and on most installs **Update now** installs it. See [Updating the Host](/docs/updating), which also shows how to [turn the check off](/docs/updating#turn-the-check-off). |
+| App from the App Store, Google Play or the Amazon Appstore | The store updates it. |
 | Every other app | [Keeping a client up to date](/docs/install-client#keeping-a-client-up-to-date) |
 
 Every download is signed or ships with a checksum:
@@ -33,10 +32,10 @@ Every download is signed or ships with a checksum:
 ## Fixed flaws
 
 Each release's notes list its security fixes under **Security**, with what each flaw allowed:
-[Releases](https://git.unom.io/unom/punktfunk/releases). A version older than a release has the
-flaws that release fixed. Updating to the newest release removes them all.
+[Releases](https://git.unom.io/unom/punktfunk/releases). Any version older than a release still
+has the flaws that release fixed. Updating to the newest release fixes them all.
 
-Where a fix names a severity, the word rates the worst thing its flaw allowed:
+A fix's severity names the worst thing its flaw allowed:
 
 | Severity | What the flaw allowed |
 |---|---|

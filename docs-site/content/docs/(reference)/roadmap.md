@@ -13,8 +13,8 @@ For what works today, see the [Support matrix](/docs/support-matrix); for what c
 ## Not planned, or blocked upstream
 
 - **HDR on Mutter, KWin and Sway virtual displays.** Those compositors' virtual outputs are
-  SDR-only upstream. gamescope, Hyprland and the GNOME 50+ monitor mirror carry HDR — see
+  SDR-only upstream. Windows, Mac, Hyprland and gamescope hosts can stream HDR — see
   [HDR](/docs/hdr).
-- **Hosting on iOS, tvOS or Android.** They are client-only platforms.
-- **HEVC 4:4:4 on AMD.** AMD's encoder can't produce it. Intel's VAAPI path has no 4:4:4 yet
-  either. [PyroWave](/docs/pyrowave) carries full chroma on both.
+- **Hosting on iOS, iPadOS, tvOS, visionOS or Android.** They are client-only platforms.
+- **HEVC 4:4:4 on AMD.** AMD's encoder can't produce it. Punktfunk has no 4:4:4 path for Intel
+  GPUs either. [PyroWave](/docs/pyrowave) carries full chroma on both.

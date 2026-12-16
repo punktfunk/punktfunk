@@ -1,0 +1,194 @@
+//! The look's names: a number two things must agree on has one here, and nothing else types it.
+//! A number one primitive alone needs is a constant at the top of that primitive's file.
+//!
+//! - [`Type`]: a text style, a size and a weight named for what the text is.
+//! - [`Tone`]: a rank of text ink, for [`Frame::ink`]; [`ACCENT`] and its strengths.
+//! - [`PanelStroke::QUIET`] and [`PanelStroke::FLOAT`], [`FLOAT_REST`] and [`FLOAT_RAISED`]: the
+//!   outlines and fills of what sits in the flow and what floats over it.
+//! - [`corner`], [`space`] and [`fade`]: bare numbers, in design units and seconds.
+//! - The glyph stroke, the hairline, the screen-edge inset and the two modal plates.
+//!
+//! The kit gallery (`gallery.rs`, test-only) draws each under its name.
+
+use super::surface::PanelStroke;
+use super::text::W;
+use skia_safe::Color4f;
+
+#[cfg(doc)]
+use super::{
+    frame::Frame,
+    text::{Fonts, Styled},
+};
+
+/// A text style: a size in design units and a weight. The weight says what kind of text it is:
+/// Regular a sentence, Medium a value the device reports, SemiBold a control or a label, Bold a
+/// name or a title. Text is drawn at one through [`Fonts::at`]. A size only one primitive uses
+/// is a `Type` constant in that primitive.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Type {
+    pub size: f64,
+    pub weight: W,
+}
+
+impl Type {
+    /// The one thing a takeover is about.
+    pub const HERO: Type = Type::of(34.0, W::SemiBold);
+    /// A screen's title.
+    pub const TITLE: Type = Type::of(30.0, W::Bold);
+    /// A title inside a screen.
+    pub const SECTION: Type = Type::of(25.0, W::Bold);
+    /// A name on a card; a sheet's title.
+    pub const NAME: Type = Type::of(21.0, W::Bold);
+    /// A name on a tile.
+    pub const TILE: Type = Type::of(17.0, W::Bold);
+    /// A row's label.
+    pub const ROW: Type = Type::of(16.0, W::SemiBold);
+    /// A button, a pill, a key.
+    pub const CONTROL: Type = Type::of(15.0, W::SemiBold);
+    /// What a row is set to; a state the device reports.
+    pub const VALUE: Type = Type::of(15.0, W::Medium);
+    /// A sentence.
+    pub const BODY: Type = Type::of(14.0, W::Regular);
+    /// A line that carries state: a status, a band's heading, a hint.
+    pub const STRONG: Type = Type::of(14.0, W::SemiBold);
+    /// A short message on a float; a cover's title.
+    pub const NOTE: Type = Type::of(13.0, W::Medium);
+    /// A line that explains.
+    pub const CAPTION: Type = Type::of(13.0, W::Regular);
+    /// A group's caption.
+    pub const LEGEND: Type = Type::of(12.0, W::SemiBold);
+    /// The smallest sentence: a cover's second line, a row's note.
+    pub const FINE: Type = Type::of(12.0, W::Regular);
+    /// A badge, a tag, a keycap's word.
+    pub const BADGE: Type = Type::of(11.0, W::SemiBold);
+
+    const fn of(size: f64, weight: W) -> Type {
+        Type { size, weight }
+    }
+}
+
+/// Half Geist's cap height, em: a baseline this far below a line's centre centres capitals on
+/// it. [`Styled::mid`] applies it.
+pub const HALF_CAP: f64 = 0.36;
+
+/// A rank of text ink: the share of the foreground's opacity text of that rank keeps
+/// ([`Frame::ink`]). A strength that is a fill or an outline is named with its surface.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Tone(pub(super) f32);
+
+impl Tone {
+    /// A name, a title, the focused thing.
+    pub const FULL: Tone = Tone(1.0);
+    /// First-rank text on a control or a float.
+    pub const TEXT: Tone = Tone(0.92);
+    /// Second rank: a status, a heading, an idle tab.
+    pub const SECOND: Tone = Tone(0.70);
+    /// Third rank: a caption, a placeholder.
+    pub const THIRD: Tone = Tone(0.55);
+    /// What cannot be used now.
+    pub const OFF: Tone = Tone(0.30);
+}
+
+/// The accent as ink and as a mark: `ui.accent(ACCENT)`.
+pub const ACCENT: f32 = 1.0;
+/// The accent filling a chosen capsule.
+pub const ACCENT_FILL: f32 = 0.85;
+/// The accent washed behind a chosen thing.
+pub const ACCENT_WASH: f32 = 0.15;
+
+impl PanelStroke {
+    /// The outline of a thing you press that sits in the flow: a button, a row, a host card.
+    pub const QUIET: PanelStroke = PanelStroke::Plain(0.08);
+    /// The outline of a thing that floats over the flow: a chip, the hint bar, a toast.
+    pub const FLOAT: PanelStroke = PanelStroke::Plain(0.12);
+}
+
+/// The wash under a float that stays put, the hint bar: `ui.shade(FLOAT_REST)`.
+pub const FLOAT_REST: f32 = 0.30;
+/// The wash under a float that arrives and leaves, a toast: `ui.shade(FLOAT_RAISED)`.
+pub const FLOAT_RAISED: f32 = 0.60;
+
+/// Corners, design units. A capsule is `h / 2` and is its own shape: a capsule inside a
+/// rectangle follows no rule. A rounded rectangle inside a rounded rectangle takes
+/// [`corner::nest`], and its inset is equal on every side.
+pub mod corner {
+    /// A key.
+    pub const KEY: f64 = 9.0;
+    /// A cover.
+    pub const COVER: f64 = 11.0;
+    /// A cover on the shelf.
+    pub const COVER_LARGE: f64 = 16.0;
+    /// A row, a tile, a cover inside a card, a host's badge.
+    pub const BLOCK: f64 = 14.0;
+    /// A card, and a modal card: its rows of [`BLOCK`] sit 8 in, `nest(BLOCK, 8.0)`.
+    pub const CARD: f64 = 22.0;
+
+    /// The corner of a rounded rectangle that holds one of corner `inner` at `pad` from each of
+    /// its sides, so the two curves share a centre.
+    pub const fn nest(inner: f64, pad: f64) -> f64 {
+        inner + pad
+    }
+}
+
+/// Space two things must agree on, design units. The screen's margin is [`super::EDGE_INSET`].
+/// A pill's padding is the pill's own.
+pub mod space {
+    /// A card's content from its edge, on every side.
+    pub const CARD_INSET: f64 = 20.0;
+    /// Cards in a row; sections down a screen.
+    pub const CARD_GAP: f64 = 24.0;
+    /// Rows in a list.
+    pub const ROW_GAP: f64 = 10.0;
+    /// Controls in a row.
+    pub const CONTROL_GAP: f64 = 12.0;
+    /// A mark and its text.
+    pub const MARK_GAP: f64 = 8.0;
+}
+
+/// Fade times, seconds. The first three are time constants for `anim::approach`.
+pub mod fade {
+    /// A thing changes state.
+    pub const STATE: f64 = 0.06;
+    /// A thing arrives.
+    pub const APPEAR: f64 = 0.08;
+    /// The background follows.
+    pub const FIELD: f64 = 0.12;
+    /// A notice fades out over the last this many seconds of its life. The life is the caller's.
+    pub const NOTICE_TAIL: f64 = 0.6;
+}
+
+/// The scale `k`, device px per design unit, for a surface `height` px tall: the console is
+/// laid out for 800 high. The one rule for `k`; a host that sizes the kit itself calls it.
+pub fn scale_for(height: f64) -> f64 {
+    (height / 800.0).clamp(0.75, 3.0)
+}
+
+/// A modal card's plate over its scrim: the ring editor's picker, the shortcut recorder.
+pub(crate) const SHEET_FILL: Color4f = Color4f::new(0.06, 0.055, 0.1, 0.96);
+/// A key tray's plate: the on-screen keyboard's and the key combination editor's.
+pub(crate) const TRAY_FILL: Color4f = Color4f::new(0.05, 0.045, 0.09, 0.55);
+
+/// Glyph stroke, dp: every Lucide mark and device silhouette, whatever its box, so a 44 dp
+/// mark and a 20 dp chevron on one screen share a weight. `icons::draw_icon` and
+/// `glyphs::pad_mark` apply it; nothing else picks a stroke for a glyph.
+pub const GLYPH_STROKE: f64 = 1.5;
+/// Hairline, dp: the edge of a badge, a keycap or a battery cell — a container, not a glyph.
+/// Unscaled it reads thinner than every other edge on HiDPI.
+pub const HAIRLINE: f64 = 1.2;
+
+/// Content inset from the screen edge, design units: a ten-foot column, read from a sofa.
+pub const EDGE_INSET: f64 = 40.0;
+/// Least air between the safe area and content, design units. A notch or a rounded
+/// corner is not a margin.
+pub(super) const EDGE_AIR: f64 = 20.0;
+
+#[cfg(test)]
+mod tests {
+    use super::corner::{nest, BLOCK, CARD};
+
+    /// A modal card holds rows of the block corner 8 in; the card corner is what that nests to.
+    #[test]
+    fn a_modal_card_nests_its_rows() {
+        assert_eq!(nest(BLOCK, 8.0), CARD);
+    }
+}

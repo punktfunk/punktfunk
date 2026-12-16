@@ -3,32 +3,35 @@ title: Configuration
 description: Host settings in the web console, the host.env file that pins them, and the environment variables for everything else.
 ---
 
-Every host setting is on the web console's **Host** page; `host.env` pins those settings
-and holds the environment-only variables below. The host detects the compositor, input backend and
-encoder on its own, so most variables here are overrides you rarely need.
+Every host setting is on the web console's **Host** page. `host.env` can pin any of them, and it
+holds the environment-only variables below. The host detects the compositor, input backend and
+encoder on its own, so you will rarely need most of these variables.
 
 ## host.env
 
-| | Linux | Windows |
-|---|---|---|
-| File | `~/.config/punktfunk/host.env` | `%ProgramData%\punktfunk\host.env` |
-| Apply an edit | `systemctl --user restart punktfunk-host` | `punktfunk-host service restart` (elevated) |
+| | Linux | Windows | macOS |
+|---|---|---|---|
+| File | `~/.config/punktfunk/host.env` | `%ProgramData%\punktfunk\host.env` | `~/.config/punktfunk/host.env` |
+| Apply an edit | `systemctl --user restart punktfunk-host` | `punktfunk-host service restart` (elevated) | **Restart Punktfunk Host** in the menu bar |
 
-One `KEY=value` per line; `#` starts a comment and keys are case-sensitive. The host reads the file
-when it starts, so an edit does nothing until you restart it. A console setting set here shows as
-locked in the console until you remove the line.
+Write one `KEY=value` per line. A `#` starts a comment, and keys are case-sensitive. The host reads
+the file when it starts, so an edit does nothing until you restart the host. The console's
+**Restart Punktfunk** does that too. A console setting set here shows as locked in the console
+until you remove the line.
 
-Unless its row says otherwise, an on/off variable is off at `0`, `false`, `off` or `no` (any case)
-and on at any other value, so `PUNKTFUNK_NO_MIC_INSTALL=0` still installs the virtual microphone.
+A console setting that is on or off takes `on` or `off` (also `1`/`0`, `true`/`false`,
+`yes`/`no`). The host ignores any other value and logs a warning. An environment-only on/off
+variable is off at `0`, `false`, `off` or `no` (any case) and on at any other value, unless its row
+says otherwise, so `PUNKTFUNK_NO_MIC_INSTALL=0` still installs the virtual microphone.
 
 Resolution and bitrate aren't host settings — the client picks them. See [Bitrate](#bitrate).
 
 ## Settings in the web console
 
-Each row is on **Host**; **Show advanced** reveals the rest, and searching for the
-`host.env` name finds a row. A `host.env` line or a command-line flag wins and locks the row: remove
-it and restart to hand the setting back. **Restart Punktfunk** applies the rows marked *after a
-restart*.
+Each row is on **Host**. **Show advanced** shows the rest, and searching for a `host.env` name
+finds its row. A `host.env` line or a command-line flag wins and locks the row: remove it and
+restart to hand the setting back to the console. **Restart Punktfunk** applies the rows marked
+*after a restart*.
 
 | Setting | `host.env` | Values | Default | Applies |
 |---|---|---|---|---|
@@ -90,7 +93,8 @@ restart*.
 | Console updates | `PUNKTFUNK_UPDATE_APPLY` | `on` · `off` | `on` | at once |
 | Tray autostart (Linux, Windows) | `PUNKTFUNK_TRAY_AUTOSTART` | `on` · `off` | `on` | at once |
 
-The table shows the Linux values. On Windows, **Encoder** takes `auto` · `nvenc` · `amf` · `qsv` ·
+The table shows the values a Linux host takes. A Mac host always encodes with VideoToolbox,
+whatever **Encoder** says. On Windows, **Encoder** takes `auto` · `nvenc` · `amf` · `qsv` ·
 `mf`, and **Default controller** takes `auto` · `xbox360` · `xboxone` · `xboxelite` · `dualsense` ·
 `dualsenseedge` · `dualshock4` · `steamdeck` · `steamcontroller2` · `switchpro` · `joyconpair` ·
 `8bitdoultimate2` · `8bitdopro2` · `8bitdopro3` · `horipadsteam`. Older names still work:
@@ -102,32 +106,32 @@ The table shows the Linux values. On Windows, **Encoder** takes `auto` · `nvenc
 | Setting | What to know |
 |---|---|
 | **GameStream encryption** | **Offer** offers video, audio and control encryption and lets Moonlight choose; **Video only** encrypts video; `off` offers none; **Require** refuses a client that can't encrypt. |
-| **ChaCha20 cipher** | Used only by clients without AES hardware that ask for it (older ARM TVs); the rest stay on AES-GCM. Both are full strength. |
+| **ChaCha20 cipher** | Used only by clients that have no AES hardware and ask for it, such as older ARM TVs. The rest stay on AES-GCM. Both are full strength. |
 | **Seat limit** | The most seats the host holds. On Windows a higher limit leaves fewer displays for devices that stream your own desktop: [How many seats](/docs/profiles#how-many-seats). |
 | **Encoder** | `software` is Linux-only, and `auto` never picks it. How `auto` chooses: [Support matrix](/docs/support-matrix#how-the-host-picks-a-backend). |
-| **Full color 4:4:4** | A host-side allow; each client's **Full chroma** setting asks for it. Native clients only — Moonlight stays 4:2:0. |
+| **Full color 4:4:4** | Allows 4:4:4 on this host; each client asks for it with its own **Full chroma (4:4:4)** setting. Punktfunk apps only: Moonlight stays 4:2:0, except [PyroWave from a Moonlight fork](/docs/pyrowave#from-a-moonlight-client). |
 | **Game frame limit** | gamescope only. Games also see the display as that many Hz; the stream still runs at the client's rate. |
 | **Display refresh multiple** | Runs the virtual display at a multiple of the stream rate, so a frame that just misses the desktop's next paint still shows. The stream stays at its own rate. `0` lets the host pick: 2× on Windows for streams up to 500 Hz, otherwise off. `1` turns it off. A game with V-Sync on renders at the display's rate unless something caps it. |
 | **Cursor capture** | A troubleshooting knob: which cursor mode the host asks the screen-cast portal for. `auto` settles on one the portal offers. |
 | **Vulkan encoding** | AMD: HEVC and AV1 through Vulkan Video. Intel: AV1 only, since its HEVC encodes in half the time through VAAPI. Off uses VAAPI, which has no AV1. |
-| **Direct capture** | wlroots, Hyprland and niri: capture the output directly instead of through the screen cast, on GPU sessions. A failure falls back to the screen cast. Umbriel and mango have no screen cast, so they can't stream with this off. |
+| **Direct capture** | wlroots, Hyprland and niri: capture the output directly instead of through the screen cast, on GPU sessions. If that fails, the host falls back to the screen cast. Umbriel and mango have no screen cast, so they can't stream with this off. |
 | **On-demand capture** | GNOME 49+: the virtual monitor paints once per streamed frame instead of on a timer. |
-| **KWin capture pacing** | KWin 6.7+: keep KWin's own recording throttle. |
+| **KWin capture pacing** | KWin: keep KWin's own recording throttle. |
 | **PyroWave quality** | The most bits per pixel a [PyroWave](/docs/pyrowave) session uses when the client sends no quality of its own; a client's **PyroWave quality** takes its place. With the client's bitrate on **Automatic** the session adapts between 0.5 and this value; a fixed client bitrate runs at it. |
 | **PyroWave bitrate cap** | A ceiling on every [PyroWave](/docs/pyrowave) session's bitrate, Automatic or not, over what the link measurement found. |
 | **Pause Instant Replay** | Windows, NVIDIA. Instant Replay shares the encoder with the stream. `auto` pauses it once a stream falls behind while another app encodes; `on` pauses it for every stream. Both turn it back on after the last stream. [Stutter while Instant Replay is on](/docs/troubleshooting-stream#stutter-while-nvidia-instant-replay-is-on-windows). |
 | **Where audio plays** | **Device only**: the host goes quiet while streaming. **Device and host**: the host's speakers play too. **Host's own output**: the host leaves its audio devices alone and captures what plays there — a client asks for this per session with **Play audio on**. |
-| **Audio quality** | `high` is stereo 256 kbps Opus, `standard` 128 kbps, `low` for tight links. |
-| **Lossless audio** | Serves uncompressed audio (1.4–8.5 Mbps in stereo) to a client that asks, when it fits a quarter of the video bitrate. The desktop clients read the same variable to ask — see [Client-side](#client-side-native-clients). |
+| **Audio quality** | In stereo, `high` is 256 kbps Opus, `standard` 128 kbps and `low` 96 kbps, for tight links. |
+| **Lossless audio** | Sends uncompressed audio (1.4–8.5 Mbps in stereo) to a client that asks, when it fits in a quarter of the video bitrate. The desktop clients read the same variable to ask for it — see [Client-side](#client-side-native-clients). |
 | **Voice chat** | **On the host** keeps voice-chat apps on the host's output, so friends who stream in don't hear themselves. Recognised: Discord, Vesktop, WebCord, ArmCord, Legcord, TeamSpeak, Mumble; **Voice chat apps** adds name fragments such as `firefox`. See [Friends over the internet](/docs/friends-over-the-internet#voice-chat-while-they-play). |
 | **Audio redundancy** | `auto` sends audio twice only to clients that support it, and only while the link loses packets. |
-| **Seats kept warm** | How many people's seats are ready before they connect, so a pick skips the wait: the seats of the profiles played in the last 14 days start with the host. A seat nobody plays on for 4 hours stops. |
-| **Disconnect timeout** | How long before a vanished client counts as gone and a kept display starts its linger. A deliberate quit is instant. |
+| **Seats kept warm** | How many seats start with the host, so the people who play most recently skip the wait. Only profiles played in the last 14 days count. An idle seat stops after **Stop an idle seat after**, 240 minutes by default. |
+| **Disconnect timeout** | How long a client can go silent before the host counts it as gone. A [kept display](/docs/virtual-displays#keep-alive) starts its wait from then. A client that quits on purpose counts as gone at once. |
 
 ## Session anchors
 
-Leave these unset. As a `systemctl --user` service the host follows the active session (Game Mode ↔
-Desktop) and rewrites them on every connect.
+Leave these unset. As a `systemctl --user` service, the host follows the active session (Game Mode
+or Desktop) and sets them again on every connect.
 
 | Variable | Set it only when |
 |---|---|
@@ -142,11 +146,11 @@ Desktop) and rewrites them on every connect.
 | `PUNKTFUNK_COMPOSITOR` | `kwin` · `mutter` · `gamescope` · `wlroots` · `hyprland` · `niri` · `umbriel` · `mango` (also `kde`, `plasma`, `gnome`, `sway`, `wlr`, `river`, `hypr`, `biri`, `mangowm`, `mangowc`) | Pins the virtual-display backend and turns session following off, so a Game Mode ↔ Desktop switch ends the stream. For single-purpose appliances only. |
 | `PUNKTFUNK_INPUT_BACKEND` | `libei` · `kwin` · `gamescope` · `wlr` · `wlr-layout` (Umbriel) | Pins input injection. Detected with the compositor; an unknown value is ignored. |
 | `PUNKTFUNK_VIDEO_SOURCE` | `virtual` (default) · `portal` | Moonlight sessions only: `portal` streams an existing monitor, which the GNOME 50+ HDR mirror needs — see [HDR](/docs/hdr#linux--gnome). |
-| `PUNKTFUNK_CAPTURE_MONITOR` | connector name, e.g. `DP-2`; on Windows the display name, e.g. `\\.\DISPLAY1` | Linux and Windows: stream this physical monitor instead of a virtual display, overriding the console. On Linux, `punktfunk-host list-monitors` lists the names; one that matches nothing fails the session. See [Stream a real monitor](/docs/stream-a-monitor). |
-| `PUNKTFUNK_MONITOR_LINGER_MS` | ms | Keep a client's virtual display this long after it disconnects. Unset, the display is removed at once. **After a device disconnects** in [Virtual displays](/docs/virtual-displays#keep-alive) supersedes it. |
+| `PUNKTFUNK_CAPTURE_MONITOR` | connector name, e.g. `DP-2`; on Windows the display name, e.g. `\\.\DISPLAY1`; on a Mac the display number | Stream this physical monitor instead of a virtual display, overriding the console. On Linux and macOS, `punktfunk-host list-monitors` lists the names. A name that matches nothing fails the session. See [Stream a real monitor](/docs/stream-a-monitor). |
+| `PUNKTFUNK_MONITOR_LINGER_MS` | ms | Keep a client's virtual display this long after it disconnects. Unset, the display is removed at once. [After a device disconnects](/docs/virtual-displays#keep-alive) replaces it. |
 | `PUNKTFUNK_ZEROCOPY` | `1` · `0` | Linux: zero-copy capture to encode, on by default with a CPU fallback. `0` forces the CPU path; `1` turns a failed zero-copy setup into an error. |
 | `PUNKTFUNK_RENDER_NODE` | path, e.g. `/dev/dri/renderD129` | Linux: the GPU to capture and encode on, and the one a gamescope the host starts renders on (default: the GPU the computer boots its display on, unless it is NVIDIA's; else `/dev/dri/renderD128`). A GPU picked under **Host → GPUs** wins. |
-| `PUNKTFUNK_RENDER_ADAPTER` | name substring, e.g. `4090` | The GPU to encode on, by adapter name. A GPU picked under **Host → GPUs** wins. |
+| `PUNKTFUNK_RENDER_ADAPTER` | name substring, e.g. `4090` | Windows: the GPU to encode on, by adapter name. A GPU picked under **Host → GPUs** wins. |
 | `PUNKTFUNK_VAAPI_LOW_POWER` | `0` | Intel on Linux: skip the low-power (VDEnc) encoder. Unset uses it wherever it exists and does bitrate control. |
 
 ## gamescope (Linux)
@@ -166,8 +170,8 @@ Env-only additions to the **Game Mode** rows above. See [gamescope](/docs/gamesc
 
 | Variable | Values | What it does |
 |---|---|---|
-| `PUNKTFUNK_KWIN_VIRTUAL_PRIMARY` | `1` · `0` | `1` makes the streamed output the only desktop, `0` extends it. **Topology** in [Virtual displays](/docs/virtual-displays) supersedes it. |
-| `PUNKTFUNK_MUTTER_VIRTUAL_PRIMARY` | `1` · `0` | The same; either name works on any compositor, and the first one set wins. |
+| `PUNKTFUNK_KWIN_VIRTUAL_PRIMARY` | `1` · `0` | `1` makes the streamed output the only desktop, `0` extends it. [Your monitors while streaming](/docs/virtual-displays#topology) replaces it. |
+| `PUNKTFUNK_MUTTER_VIRTUAL_PRIMARY` | `1` · `0` | The same. Either name works on any compositor, and the first one set wins. |
 
 ## Hooks
 
@@ -181,7 +185,7 @@ Env-only additions to the **Game Mode** rows above. See [gamescope](/docs/gamesc
 
 | Variable | Values | What it does |
 |---|---|---|
-| `PUNKTFUNK_FEC_PCT` | `0`–`90` (percent) | Pins error correction and turns adaptive FEC off (normally 5–50 %, starting at 10 %). `0` disables it. On GameStream it sets the starting percent and floor instead. Leave it unset. |
+| `PUNKTFUNK_FEC_PCT` | `0`–`90` (percent) | Pins error correction and turns adaptive FEC off (normally 5–50 %, starting at 10 %). `0` turns it off. On GameStream it sets the starting percent and the floor instead. Leave it unset. |
 | `PUNKTFUNK_OH264_THREADS` | number (default `2`) | Software encoder threads. |
 | `PUNKTFUNK_OH264_GOP` | frames (default fps × 600) | Software encoder keyframe interval; `0` lets the encoder decide. |
 | `PUNKTFUNK_NVENC_RAW` | `1` · `0` | NVIDIA on Linux: convert the captured buffer straight into NVENC's input, on by default. `0` uses the copy-and-blend path. |
@@ -207,7 +211,7 @@ Env-only additions to the **Game Mode** rows above. See [gamescope](/docs/gamesc
 | `PUNKTFUNK_AUDIO_GAIN` | number (default `1.0`, max `8.0`) | Boosts captured desktop audio on both protocols; a soft limiter rounds off peaks. The only host-side level on Windows, where capture ignores the speaker volume. |
 | `PUNKTFUNK_STREAM_SINK` | unset · `stream` · `0` | Linux: where desktop audio is captured. Unset, the host creates **Punktfunk Stream Speaker**, makes it the default while streaming and records it. `stream` uses a capture stream in its place; `0` records your current default output. |
 | `PUNKTFUNK_MIC_DEVICE` | name substring | Windows: the device the client's microphone is routed to. |
-| `PUNKTFUNK_LOOPBACK_DEVICE` | name substring | Windows: the output device desktop audio is captured from, in place of the host's own pick. `follow_default` captures the default output instead. |
+| `PUNKTFUNK_LOOPBACK_DEVICE` | name substring | Windows: the output device desktop audio is captured from, in place of the host's own pick. With **Where audio plays** on **Host's own output**, the host captures the default output instead. |
 | `PUNKTFUNK_MIC_LEGACY_BUFFER` | `1` | Fixed microphone buffering instead of the adaptive one. If the mic only sounds right with this set, [report it](/docs/report-an-issue). |
 | `PUNKTFUNK_NO_MIC_INSTALL` | `1` | Windows: don't install the virtual microphone. |
 | `PUNKTFUNK_NO_AUDIO_MINT` | `1` | Windows: don't create the host's own audio endpoints from Steam's streaming-audio driver; pick devices by name instead. |
@@ -216,9 +220,9 @@ Env-only additions to the **Game Mode** rows above. See [gamescope](/docs/gamesc
 
 | Variable | Values | What it does |
 |---|---|---|
-| `PUNKTFUNK_EXCLUSIVE_REASSERT_MS` | ms (default `2000`), `0` off | How often the host checks that exclusive topology held, re-applying it when Windows or a driver turns a physical monitor back on. |
+| `PUNKTFUNK_EXCLUSIVE_REASSERT_MS` | ms (default `2000`), `0` off | While a stream has your monitors turned off ([Your monitors while streaming](/docs/virtual-displays#topology)), how often the host checks that they stay off. It turns one off again if Windows or a driver turns it back on. |
 | `PUNKTFUNK_STANDBY_SINK_KEEP` | any value but `0`/`off` | Keep a connected but inactive external display (a TV on standby, a capture card) powered while streaming; by default the host turns it off, because Windows keeps drawing for it. Also keeps enabled the monitors **Disable monitor devices (PnP)** would disable. |
-| `PUNKTFUNK_NO_ISOLATE` | `1` | Extend the desktop onto the virtual display instead of making it the only one. **Topology** in [Virtual displays](/docs/virtual-displays) supersedes it. |
+| `PUNKTFUNK_NO_ISOLATE` | `1` | Extend the desktop onto the virtual display instead of making it the only one. [Your monitors while streaming](/docs/virtual-displays#topology) replaces it. |
 | `PUNKTFUNK_HOST_CMD` | `serve` | The command the service runs; every install writes `serve`. With no line the service runs `serve --gamestream`, which `punktfunk-host service install` rewrites to `serve` with **GameStream** kept on. |
 | `PUNKTFUNK_WEB_CONSOLE` | `off` | Don't run the web console alongside the service. |
 | `PUNKTFUNK_AMF_FULL_RANGE` | `on` · `off` | AMD: whether this GPU's encoder writes full-range colour. Unset, the host tests the GPU once at the first stream; Radeon RX 9000 cards write limited range whatever they are asked, so their 8-bit streams are sent and labelled limited range. `off` sends limited range on any AMD GPU; `on` skips the test. Leave it unset. |
@@ -259,16 +263,16 @@ can't carry them stays at standard size. Native protocol only.
 
 | Variable | Values | What it does |
 |---|---|---|
-| `PUNKTFUNK_MGMT_TOKEN` | token | Normally unset: the host generates the management token into `~/.config/punktfunk/mgmt-token`. A value set here is saved to that file and removed from the host's environment. |
+| `PUNKTFUNK_MGMT_TOKEN` | token | Normally unset: the host writes its own management token to `~/.config/punktfunk/mgmt-token`. A value set here is saved to that file and removed from the host's environment. A Mac host doesn't read this line from `host.env`. |
 | `PUNKTFUNK_PLUGIN_TOKEN` | token | The plugin runner's narrower token, handled the same way (`~/.config/punktfunk/plugin-token`). |
 | `PUNKTFUNK_UI_PASSWORD_HASH` | argon2id hash | What a console sign-in is checked against; the console writes it to `~/.config/punktfunk/web-password`. See [Forgot your Password?](/docs/forgot-password). |
 | `PUNKTFUNK_UI_PASSWORD` | password | A console password in clear text; the next sign-in replaces it with the hash. This is how you reset it. |
 | `PUNKTFUNK_MGMT_BIND` | `IP:PORT` (default `0.0.0.0:47990`) | Where the management API listens; `--mgmt-bind` overrides it. `127.0.0.1:47990` keeps it off the LAN (paired clients then can't browse your library); another port lets it share the machine with Sunshine or Apollo. The console, plugin runner and tray follow the port through the `mgmt-endpoint` file. See [another streaming host is installed](/docs/troubleshooting-connect#another-streaming-host-sunshine-apollo--is-installed). |
-| `PUNKTFUNK_UI_BIND` | address (default `0.0.0.0`) | Where the web console listens: `0.0.0.0` for your network, `127.0.0.1` for this machine, or one address such as a VPN interface. It never answers the internet. The installers ask; on NixOS use `services.punktfunk.web.bind`. |
+| `PUNKTFUNK_UI_BIND` | address (default `0.0.0.0`) | Where the web console listens: `0.0.0.0` for your network, `127.0.0.1` for this machine, or one address such as a VPN interface. It never answers the internet. The Linux and Windows installers ask, a Mac host writes `0.0.0.0` on first start, and on NixOS use `services.punktfunk.web.bind`. |
 | `PUNKTFUNK_UI_PLUGIN_PORT` | port (default console port + 1) | The separate origin plugin pages load from. If the console log says it couldn't open, point it at a free port. |
 | `PUNKTFUNK_UI_SIGNIN_LOG` | `0` | Turns off the console's sign-in log. Without it the console writes a line for each sign-in and each wrong password, with the address it came from. |
 | `PUNKTFUNK_CONFIG_DIR` | path | The config directory (default `~/.config/punktfunk`, `%ProgramData%\punktfunk` on Windows): pairing state, certificates, `apps.json`. The desktop clients read the same name for their own files — see [Client-side](#client-side-native-clients). |
-| `PUNKTFUNK_PLUGIN_SANDBOX` | `off` | Runs [plugins](/docs/plugins) without their sandboxes, with your account's access — only for a kernel that refuses unprivileged user namespaces. The runner doesn't read `host.env`: set it with `systemctl --user edit punktfunk-scripting` as `Environment=PUNKTFUNK_PLUGIN_SANDBOX=off`. |
+| `PUNKTFUNK_PLUGIN_SANDBOX` | `off` | Runs [plugins](/docs/plugins) without their sandboxes, with your account's access. On Linux this is only for a kernel that refuses unprivileged user namespaces, and the plugin runner doesn't read `host.env`: set it with `systemctl --user edit punktfunk-scripting` as `Environment=PUNKTFUNK_PLUGIN_SANDBOX=off`. On Windows and macOS, set it in `host.env` and restart the host. |
 | `PUNKTFUNK_LIBRARY_ART_ROOTS` | directories, separated like `PATH` | Where the host may read local game art. Replaces the defaults (your home plus the system icon and Flatpak directories on Linux; `C:\Users` and your Steam and Playnite installs on Windows), so list every root. The host logs `dropped local art the proxy may not serve` when one is missing. |
 | `PUNKTFUNK_LIBRARY_ART_CACHE` | path | Where downloaded covers are kept (default under `~/.cache` or `%LOCALAPPDATA%`). `punktfunk-host library art --clear` empties it. |
 | `PUNKTFUNK_LIBRARY_ART_CACHE_MB` | MB (default `512`) | Size cap on that cache; the oldest covers go first. |
@@ -304,8 +308,9 @@ The host also reads debugging variables not listed here; they change between rel
 
 ## Client-side (native clients)
 
-Read by the Linux and Windows clients, the Decky plugin and the `punktfunk` CLI — not the host. `PUNKTFUNK_AUDIO_HIRES` and `PUNKTFUNK_CONFIG_DIR` are also read by the host, each for its own files. On/off variables read
-like the host's: `0`, `false`, `off` or `no` (any case) is off, any other value on.
+The Linux and Windows clients, the Decky plugin and the `punktfunk` CLI read these, not the host.
+The host also reads `PUNKTFUNK_AUDIO_HIRES` and `PUNKTFUNK_CONFIG_DIR`, each for its own purpose.
+An on/off variable here is off at `0`, `false`, `off` or `no` (any case) and on at any other value.
 
 | Variable | Values | What it does |
 |---|---|---|
@@ -316,7 +321,7 @@ like the host's: `0`, `false`, `off` or `no` (any case) is off, any other value 
 | `PUNKTFUNK_PREFER_PYROWAVE` | `1` | Ask for [PyroWave](/docs/pyrowave) where the client's own setting isn't reachable, such as a headless launch. |
 | `PUNKTFUNK_PAD_SPEAKER_PATH` · `PUNKTFUNK_PAD_SPEAKER_VOLUME` | byte (default `0x20` / `0x64`) | Which DualSense output [controller audio](/docs/controller-audio) plays to, and how loud. Change them only if the pad's speaker stays silent. |
 | `PUNKTFUNK_PAD_AUDIO_PROFILE` | `0` | Linux: don't switch a wired DualSense's sound card to **Pro Audio** while streaming controller audio. Without it the voice coils fold into the speaker pair. |
-| `PUNKTFUNK_OSD_SCALE` | multiplier (default `1`) | Size of the in-stream overlay on top of display scaling, from 0.5 to 4. |
+| `PUNKTFUNK_OSD_SCALE` | multiplier (default `1`) | Scales the in-stream overlay on top of display scaling. The overlay's final scale stays between 0.5× and 4×. |
 | `PUNKTFUNK_CONFIG_DIR` | path | Where this client keeps its identity, saved hosts and settings (default `$XDG_CONFIG_HOME/punktfunk`, which is `~/.config/punktfunk` unless that variable is set, and `%APPDATA%\punktfunk` on Windows). Empty is ignored. Moving it moves that identity, so paired hosts need pairing again. The Flatpak keeps its own in `~/.var/app/io.unom.punktfunk/config/punktfunk` and copies an older `~/.config/punktfunk` the first time it starts. The private key is readable only by the account that created it. |
 | `PUNKTFUNK_AUDIO_HIRES` | `1` · `48000` · `96000` · `<rate>/<bits>` · `0` | Asks for lossless audio, over the client's audio-format setting: `1` is 96 kHz/24-bit, a bare rate is 24-bit, `48000/16` is the cheapest. `0` or empty forces Opus; anything else is ignored. The host's **Lossless audio** reads the same name as on/off. |
 | `PUNKTFUNK_NO_AEC` | `1` | Turn microphone echo cancellation off for this run. |
@@ -343,20 +348,22 @@ like the host's: `0`, `false`, `off` or `no` (any case) is off, any other value 
 
 ## Bitrate
 
-The client picks the bitrate; there is no host setting. On the native protocol it is the whole wire
-budget — video, error correction and audio fit inside it. Native clients default to **Automatic**,
-which measures the link; their speed test suggests a fixed rate. In Moonlight, set it in Moonlight.
+The client picks the bitrate; the host has no setting for it. In a Punktfunk app the bitrate is the
+whole budget: video, error correction and audio all fit inside it. The apps default to
+**Automatic**, which measures the link, and their speed test suggests a fixed rate. With Moonlight,
+set the bitrate in Moonlight.
 
 ## Multiple devices at once
 
-`serve` streams up to 4 sessions at once, each on its own virtual display at its own mode; further
-clients wait until a slot frees. The limit isn't configurable.
+The host runs up to 4 streams at once. A fifth waits until one of them ends, and the limit can't be
+changed. Whether a second device gets its own screen is up to
+[A second device connects](/docs/virtual-displays#a-second-device-connects).
 
 ## Settings documented elsewhere
 
-- **Virtual-display policy** — keep-alive, topology, scaling: [Virtual displays](/docs/virtual-displays).
-- **Which GPU** on a multi-GPU box: **Host → GPUs**. A pick there outranks `PUNKTFUNK_RENDER_NODE`
-  and `PUNKTFUNK_RENDER_ADAPTER`.
+- **Virtual displays**: what happens after a device disconnects, what your monitors do while
+  streaming, and scaling: [Virtual displays](/docs/virtual-displays).
+- **Which GPU** on a multi-GPU machine: **Host → GPUs**.
 - **Event hooks and webhooks** — `hooks.json`: [Events & hooks](/docs/automation).
 - **Per-game stream settings** — `library-overrides.json`:
   [Stream settings for a game](/docs/game-library#stream-settings-for-a-game).

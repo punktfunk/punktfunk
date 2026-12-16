@@ -18,9 +18,9 @@ network and read [Security & Safe Use](/docs/security).
   canary build only, with video but no audio, and Media Foundation as its only encoder.
 - **A GPU with a hardware encoder:** NVIDIA (NVENC), AMD (AMF) or Intel (QSV), picked
   automatically. Windows has no software encoder.
-- **Steam installed and opened once** for game audio and the microphone. After that it never has
-  to run. Without it the host streams video only, and picks Steam up within minutes of its first
-  start.
+- **Steam installed and opened once** for game audio and the microphone. After that, Steam never
+  has to run. Without it the host streams video only; once Steam has run, the host picks it up
+  within minutes.
 - **Windows Server 2025** takes the same setup, for [seats](/docs/windows-seats).
   [Prepare the server](/docs/windows-seats#prepare-windows-server) first.
 
@@ -54,8 +54,8 @@ The wizard's **Configure** step lists what it sets up. The defaults suit most PC
 
 ### winget
 
-winget runs setup silently with the wizard's defaults. Before it downloads anything it asks you to
-accept two notes: audio needs Steam, and Moonlight compat is off. Add `--interactive` for the
+winget runs setup silently with the wizard's defaults. Before it downloads anything, it asks you to
+accept two notes: audio needs Steam, and Moonlight support is off. Add `--interactive` for the
 wizard. winget carries stable releases only; canary builds come as the setup `.exe`.
 
 ### Unattended install
@@ -72,9 +72,10 @@ With winget, pass the whole line through `--override`:
 winget install unom.PunktfunkHost --override "/VERYSILENT /SUPPRESSMSGBOXES /MERGETASKS=gamestream"
 ```
 
-An upgrade always updates both drivers and keeps your earlier Moonlight, firewall, console,
-HDR-layer and tray choices. A silent install shows no console password: print it from an elevated
-PowerShell with `punktfunk-host web password` before your first sign-in.
+An upgrade always updates the virtual display and controller drivers, and keeps your earlier
+choices for Moonlight support, the firewall, the web console, the HDR layer and the tray. A silent
+install shows no console password: print it from an elevated PowerShell with
+`punktfunk-host web password` before your first sign-in.
 
 ### About the signatures
 
@@ -97,23 +98,23 @@ a device.
   [`punktfunk-host tray`](/docs/host-cli#tray-windows) controls it by hand. **Punktfunk Host** in
   the Start menu opens it and starts a stopped host.
 - **Settings.** Change them in the console under **Host**; **Moonlight support** is
-  **GameStream** there. A line in `%ProgramData%\punktfunk\host.env` pins a setting. After editing
-  it, run `punktfunk-host service restart` from an elevated prompt. See
+  **GameStream** there. A line in `%ProgramData%\punktfunk\host.env` locks that setting in the
+  console. After editing it, run `punktfunk-host service restart` from an elevated prompt. See
   [Configuration](/docs/configuration).
 - **Encoder.** `PUNKTFUNK_ENCODER` in `host.env` forces `nvenc`, `amf`, `qsv` or `mf` (Media
   Foundation). A pin that doesn't match the selected GPU's vendor is ignored. When the native
-  encoder can't open, an 8-bit SDR session falls back to Media Foundation. NVENC has the most field
-  time; AMF and QSV see less.
-- **HDR.** For a 10-bit session the host turns HDR on for its virtual display; you never touch
-  **Use HDR** in Windows. See [HDR → Windows](/docs/hdr#windows).
+  encoder can't open, an 8-bit SDR session falls back to Media Foundation. NVENC is the most
+  tested; AMF and QSV less so.
+- **HDR.** For a 10-bit session the host turns HDR on for its virtual display; you don't need to
+  turn on **Use HDR** in Windows. See [HDR → Windows](/docs/hdr#windows).
 - **Logs.** `%ProgramData%\punktfunk\logs\` holds `service.log` and `host.log`, each rotated at
   10 MB. Only Administrators can read them, so use an elevated PowerShell or **Diagnostics** →
   **Troubleshooting** in the console. `RUST_LOG=debug` in `host.env` adds detail.
 - **Several people, taking turns.** Give each person their own account, Steam and saves with a
-  [take-turns profile](/docs/profiles#on-windows) — any edition, no extra licence. Playing at the
-  **same time** is the part that needs **Windows Server** and a Remote Desktop Services CAL per
-  player ([Seats on Windows](/docs/windows-seats)); [Windows 11](/docs/windows-seats#windows-11)
-  runs one desktop at a time.
+  [take-turns profile](/docs/profiles#on-windows), on any edition with no extra license. Playing
+  at the **same time** needs **Windows Server** and a Remote Desktop Services CAL per person
+  ([Seats on Windows](/docs/windows-seats)); [Windows 11](/docs/windows-seats#windows-11) runs one
+  desktop at a time.
 - **Two processes.** Task Manager shows two `punktfunk-host.exe`: the service and the worker it
   starts in your session. Ending the worker only makes the service start another; stop the host
   from the status icon or with `punktfunk-host service stop`.
@@ -129,7 +130,7 @@ run a newer setup over the old one. All three keep your config, pairings and con
 Open **Settings** → **Apps** → **Installed apps** → **Punktfunk Host** → **Uninstall**, or run
 `winget uninstall unom.PunktfunkHost`. It turns [seats](/docs/windows-seats) off and removes the
 service, the status icon and its Start menu entry, the virtual display, gamepad and audio devices
-with the driver certificate, the scheduled task, the firewall rules, the HDR layer and the `PATH`
-entry. `%ProgramData%\punktfunk` stays unless you tick **Delete all data**, so
-a reinstall keeps your identity and pairings; [Uninstall → Windows host](/docs/uninstall-windows)
-clears it.
+with the driver certificate, the scheduled tasks of the web console and plugin runner, the firewall
+rules, the HDR layer and the `PATH` entry. `%ProgramData%\punktfunk` stays unless you tick
+**Delete all data**, so a reinstall keeps your identity and pairings;
+[Uninstalling the Windows Host](/docs/uninstall-windows) covers what else stays.

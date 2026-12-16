@@ -10,26 +10,43 @@ Stream from a source build, then run the checks that prove a change before you p
 | Setup | Needs | Exercises |
 |---|---|---|
 | [Synthetic host and the probe](#without-a-desktop) | Any OS. No GPU, no desktop. | The protocol: handshake, encryption, error correction, reassembly |
-| [A real host and a real client](#on-a-linux-desktop) | A Linux desktop session | The whole pipeline, on glass |
+| [A real host and a real client](#on-a-linux-desktop) | A Linux desktop session | The whole pipeline, on a real screen |
 | [The probe against a live host](#one-plane-at-a-time) | A running host | One plane: input, microphone, touch |
 
 ### Without a desktop
 
 The [first run](/docs/developers#first-run) is this setup: the synthetic host speaks `punktfunk/2`
 with generated frames, and `punktfunk-probe` byte-checks them. It runs anywhere the host
-compiles, macOS included. `--allow-tofu` lets an unpaired client connect; leave it out to test
-pairing.
+compiles, macOS included. `--allow-tofu` lets an unpaired client connect. Leave it out to test
+pairing: the host logs a PIN when it starts, and `punktfunk-probe --pair -` reads that PIN from
+standard input.
 
 ### On a Linux desktop
 
-Start the host inside the session, then, in a second terminal, open a pairing window:
+The host runs in your desktop session, and a client on another computer pairs with it and streams.
 
-```sh
-cargo run -rp punktfunk-host -- serve
-cargo run -rp punktfunk-host -- ctl pair arm       # prints the PIN
+```mermaid Pairing and streaming between two source builds
+sequenceDiagram
+  participant T as Host terminal
+  participant H as Host
+  participant C as Client
+  T->>H: ctl pair arm
+  H-->>T: PIN
+  C->>H: pair with the PIN
+  C->>H: launch
+  H-->>C: video and audio
 ```
 
-On the client box, pair and stream with the CLI (it starts `punktfunk-session` from beside itself):
+Build the host with its encoder features as in [Linux host](/docs/developers/build-from-source#linux-host).
+Start it inside the desktop session, then open a pairing window from a second terminal:
+
+```sh
+target/release/punktfunk-host serve
+target/release/punktfunk-host ctl pair arm         # in a second terminal; prints the PIN
+```
+
+On the client computer, pair and stream with the CLI. It starts `punktfunk-session` from its own
+folder, so build both:
 
 ```sh
 cargo build --release -p punktfunk-cli -p punktfunk-client-session
@@ -37,8 +54,9 @@ target/release/punktfunk pair <host-ip>            # asks for the PIN
 target/release/punktfunk launch <host-ip>
 ```
 
-Any installed client pairs the same way. For the web console against this host, run
-`bun run dev` in `web/`.
+Any installed client pairs the same way. To manage this host from the web console, run
+`bun run dev` in `web/` with `PUNKTFUNK_MGMT_TOKEN` set
+([Web console, runner and docs site](/docs/developers/build-from-source#web-console-runner-and-docs-site)).
 
 ### One plane at a time
 
@@ -77,10 +95,10 @@ Two traps:
 | Scroll, on the wire | `cargo test -p punktfunk-core --features quic scroll` |
 | Scroll, host mapping (any OS) | `cargo test -p pf-inject --lib scroll` |
 | Touch and scroll in the presenter (macOS too) | `cargo test -p pf-presenter --no-default-features` |
-| The console UI (macOS too, CPU raster) | `cargo test -p pf-console-ui` |
+| The console UI (macOS too, CPU raster) | `cargo test -p pf-console-ui`; how to compare its screens is on [Build a screen](/docs/developers/console-ui#check-your-change) |
 | Messages in `l10n/` | `cargo run -p pf-l10n --locked -- check` |
 | A Linux GPU encoder | `cargo test -p pf-encode -p pf-encode-core --locked --features nvenc,vulkan-encode,pyrowave` |
-| Vulkan code, on a box with a device and the validation layer | `sh scripts/vk-validation-tests.sh` |
+| Vulkan code, on a machine with a Vulkan device and the validation layer | `sh scripts/vk-validation-tests.sh` |
 | The host without GameStream | `cargo clippy -p punktfunk-host --no-default-features --features pyrowave --all-targets -- -D warnings` |
 | The guided installer | `cargo test -p punktfunk-setup` and `sh scripts/ci/check-installer-behavior.sh` |
 | A host setting | `cargo test -p pf-host-config docs_table_is_current` |
@@ -89,7 +107,7 @@ Two traps:
 
 `scripts/xcheck.sh` type-checks and lints the Windows code of the capture, display and frame crates.
 It needs the target installed: `rustup target add x86_64-pc-windows-msvc`. Linux-only code needs a
-Linux box or container, because pipewire's build script needs the Linux library. Regenerating a
+Linux machine or container, because pipewire's build script needs the Linux library. Regenerating a
 checked-in file is under [Generated files](/docs/developers/contributing#generated-files).
 
 ## JavaScript packages

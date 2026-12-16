@@ -540,7 +540,7 @@ fn settings(g: &mut Gate) {
     let desk = g.viewport;
     let k = desk
         .scale
-        .unwrap_or_else(|| (f64::from(desk.height) / 800.0).clamp(0.75, 3.0));
+        .unwrap_or_else(|| crate::theme::scale_for(f64::from(desk.height)));
     // The longest section ends near 1200 dp, plus its footer.
     let insets = desk.insets.top + desk.insets.bottom;
     g.resize(Viewport {

@@ -11,7 +11,7 @@
 //! out. Under Reduce Motion it jumps and fades. Pinned by `el::tests`.
 
 use crate::anim::{Spring, SpringSpec};
-use crate::theme::{fill, stroke, Frame};
+use crate::theme::{fade, fill, stroke, Frame};
 use pf_client_core::menu_nav::MenuDir;
 use skia_safe::{gradient, BlurStyle, Canvas, Color4f, MaskFilter, Point, RRect, Rect, TileMode};
 use std::cell::Cell;
@@ -96,8 +96,6 @@ const SQUASH_MAX: f64 = 0.12;
 /// Of a stretch, the share the cross axis gives up; of a squash, the share it bulges.
 const THIN: f64 = 0.2;
 const BULGE: f64 = 0.6;
-/// Fade time constant, seconds: out with no target or while dormant, in on the way back.
-const FADE_TAU: f64 = 0.06;
 
 /// A plate's name in a [`Handoff`]: unique across trees, never 0.
 static NEXT_PLATE: AtomicU64 = AtomicU64::new(1);
@@ -399,8 +397,9 @@ impl Plate {
         self.space
     }
 
-    /// Spring the edges and size `dt` toward the goal and fade toward `live`. Along the hop
-    /// the leading edge takes [`LEAD`] and the trailing edge [`TRAIL`].
+    /// Spring the edges and size `dt` toward the goal and fade toward `live` at the state fade:
+    /// out with no target or while dormant, in on the way back. Along the hop the leading edge
+    /// takes [`LEAD`] and the trailing edge [`TRAIL`].
     fn travel(&mut self, dt: f64, live: bool) {
         self.t += dt;
         let Some(edges) = self.edges.as_mut() else {
@@ -424,7 +423,7 @@ impl Plate {
             s.settle(g, 0.25, 4.0);
         }
         self.fade_to = if live { 1.0 } else { 0.0 };
-        self.shown = crate::anim::approach(self.shown, self.fade_to, dt, FADE_TAU);
+        self.shown = crate::anim::approach(self.shown, self.fade_to, dt, fade::STATE);
         if (self.shown - self.fade_to).abs() < 0.01 {
             self.shown = self.fade_to;
         }

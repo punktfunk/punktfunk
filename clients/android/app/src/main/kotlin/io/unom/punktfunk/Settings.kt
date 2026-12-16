@@ -209,7 +209,7 @@ data class Settings(
     val gamepadUiMode: String = GAMEPAD_UI_WHEN_CONNECTED,
     /**
      * The console's backdrop palette — the cross-client `ui_palette` key, named by the table in
-     * `pf-console-ui`'s `theme.rs`. A device preference, never part of a preset. An unknown value
+     * `pf-console-ui`'s `palette.rs`. A device preference, never part of a preset. An unknown value
      * reads as the default: a newer client may have shipped a palette this build doesn't know.
      */
     val uiPalette: String = "violet",

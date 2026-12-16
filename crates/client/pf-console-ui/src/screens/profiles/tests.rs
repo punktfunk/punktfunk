@@ -183,13 +183,33 @@ fn notes_and_empty_states_read_as_one_line() {
     assert_eq!(s.line().as_deref(), Some("Everyone on Desk plays as Ben."));
     s.set_answer(ProfilesAnswer::NoProfiles);
     assert_eq!(s.line().as_deref(), Some(pf_l10n::client::profile_none()));
+    let fx = press(&mut s, MenuEvent::Confirm, &[]);
+    assert!(fx.cmds.is_empty(), "nothing to pick");
     s.set_answer(ProfilesAnswer::Failed("the host refused it (500)".into()));
     assert_eq!(
         s.line().as_deref(),
         Some("Couldn't load the profiles \u{2014} the host refused it (500)")
     );
-    let fx = press(&mut s, MenuEvent::Confirm, &[]);
-    assert!(fx.cmds.is_empty(), "nothing to pick");
+}
+
+/// A host that did not answer offers Retry, and OK on it asks the host again and waits.
+#[test]
+fn a_failed_answer_offers_retry() {
+    let h = host(None);
+    let hosts = [h.clone()];
+    let mut s = ProfilesScreen::switch(&h, &NO_PROFILES).unwrap();
+    s.set_answer(ProfilesAnswer::Failed("the host isn't answering".into()));
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = skia_safe::surfaces::raster_n32_premul((900, 700)).unwrap();
+    let rect = Rect::from_xywh(0.0, 0.0, 900.0, 700.0);
+    with_ctx(&hosts, &NO_PROFILES, |ctx| {
+        s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, ctx);
+        let ok = s.hints(ctx).into_iter().find(|h| h.key == HintKey::Confirm);
+        assert_eq!(ok.map(|h| h.label).as_deref(), Some("Retry"));
+    });
+    let fx = press(&mut s, MenuEvent::Confirm, &hosts);
+    assert_eq!(fx.cmds, vec![ProfilesScreen::fetch(&h)]);
+    assert!(s.waiting());
 }
 
 #[test]
@@ -312,6 +332,44 @@ fn a_circle_scrolled_out_of_view_takes_no_pointer() {
     assert_eq!(s.focus, last);
 }
 
+/// Remember's switch glides as a row's does: part way after a frame, on once it lands, and
+/// on at once under Reduce Motion.
+#[test]
+fn the_remember_switch_glides_unless_motion_is_reduced() {
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = skia_safe::surfaces::raster_n32_premul((900, 700)).unwrap();
+    let rect = Rect::from_xywh(0.0, 0.0, 900.0, 700.0);
+    for reduce in [false, true] {
+        let h = host(None);
+        let intent = ConnectIntent::to_host(&h, None);
+        let ask = intent.ask.clone().unwrap();
+        let mut s = ProfilesScreen::before(intent, ask, listed(), None, None);
+        s.focus = Focus::Remember;
+        press(&mut s, MenuEvent::Confirm, &[]);
+        let ui = Frame {
+            reduce_motion: reduce,
+            ..Frame::default()
+        };
+        let mut settings = Settings::default();
+        let library = crate::library::LibraryShared::default();
+        let mut ctx = Ctx {
+            ui: &ui,
+            ..Ctx::test(&mut settings, &library)
+        };
+        let mut frame = |s: &mut ProfilesScreen| {
+            s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, &mut ctx);
+            s.knob
+        };
+        let first = frame(&mut s);
+        match reduce {
+            true => assert_eq!(first, 1.0, "no glide under Reduce Motion"),
+            false => assert!(first > 0.0 && first < 1.0, "part way: {first}"),
+        }
+        let last = (0..60).fold(first, |_, _| frame(&mut s));
+        assert_eq!(last, 1.0, "lands on");
+    }
+}
+
 /// The book learns lists and drops an ask once answered; a failure keeps the last list.
 #[test]
 fn the_book_learns_and_keeps_what_it_knew() {
@@ -328,26 +386,52 @@ fn the_book_learns_and_keeps_what_it_knew() {
     assert!(book.choice(&host(Some(pick("kid", "Kid", true)))));
 }
 
-/// A picture fills the face's circle and nothing past it; bytes that won't decode leave none.
+/// Ignored eyeball dump of this area's screens with nothing to list or nothing yet: Who plays
+/// loading, failed and with no profiles, a default preset with no presets, a pin with no saved
+/// host, the input test before a press and the licences before the host's arrive. Each stands
+/// over Home at `PF_DUMP_SIZE` (1280x800 when unset) and `PF_DUMP_SCALE`.
+/// `PF_CONSOLE_DUMP=<dir> cargo test -p pf-console-ui --lib -- --ignored dump_people_states`.
 #[test]
-fn a_picture_draws_once_it_decodes_and_fills_its_circle() {
-    let mut art = skia_safe::surfaces::raster_n32_premul((40, 20)).unwrap();
-    art.canvas().clear(skia_safe::Color::RED);
-    let png = art
-        .image_snapshot()
-        .encode(None, skia_safe::EncodedImageFormat::PNG, 100)
-        .unwrap();
-    let mut surface = skia_safe::surfaces::raster_n32_premul((64, 64)).unwrap();
-    assert!(!draw_picture(surface.canvas(), "/kid", 32.0, 32.0, 32.0));
-
-    offer_picture("/kid".into(), png.as_bytes().into());
-    offer_picture("/bad".into(), vec![1u8, 2, 3].into());
-    adopt_pictures();
-    assert!(picture_known("/bad"));
-    assert!(!draw_picture(surface.canvas(), "/bad", 32.0, 32.0, 32.0));
-    assert!(draw_picture(surface.canvas(), "/kid", 32.0, 32.0, 32.0));
-
-    let pixmap = surface.peek_pixels().unwrap();
-    assert_eq!(pixmap.get_color((32, 32)), skia_safe::Color::RED);
-    assert_eq!(pixmap.get_color((1, 1)).a(), 0, "the corner is outside it");
+#[ignore]
+fn dump_people_states() {
+    use crate::model::{ConsoleBus, ConsoleShared};
+    use crate::screens::bind_preset::BindPresetScreen;
+    use crate::screens::pin_hosts::PinHostsScreen;
+    use crate::shell::{ConsoleOptions, Shell};
+    let d = crate::dump::Dump::from_env((1280, 800));
+    let fonts = crate::theme::build_fonts().unwrap();
+    crate::screens::settings::tests::fake_home();
+    let shoot = |hosts: Vec<HostRow>, top: Screen, name: &str| {
+        let console = ConsoleShared::default();
+        console.set_hosts(hosts);
+        let mut opts = ConsoleOptions::desktop("deck".into(), false);
+        let store = crate::store::SnapshotStore::new(Settings::default(), Vec::new());
+        opts.store = Some(std::sync::Arc::new(store));
+        let library = crate::library::LibraryShared::default();
+        let stack = vec![Screen::Home(crate::screens::home::HomeScreen::new()), top];
+        let mut s = Shell::new(console, library, ConsoleBus::default(), opts, stack).unwrap();
+        s.fake_clock = Some((0.0, 1.0 / 60.0));
+        let mut surface = d.surface();
+        for _ in 0..40 {
+            s.render_in(surface.canvas(), &d.viewport(), &fonts, None, None, &[]);
+        }
+        d.save(&mut surface, name);
+    };
+    let desk = || vec![host(None)];
+    let who = || ProfilesScreen::switch(&host(None), &NO_PROFILES).unwrap();
+    shoot(desk(), Screen::Profiles(who()), "12e-profiles-loading");
+    let mut failed = who();
+    failed.set_answer(ProfilesAnswer::Failed("the host isn't answering".into()));
+    shoot(desk(), Screen::Profiles(failed), "12f-profiles-failed");
+    let mut none = who();
+    none.set_answer(ProfilesAnswer::NoProfiles);
+    shoot(desk(), Screen::Profiles(none), "12g-profiles-none");
+    let bind = BindPresetScreen::new("aa".into(), "Desk".into(), Vec::new());
+    shoot(desk(), Screen::BindPreset(bind), "15-bind-preset-empty");
+    let pin = PinHostsScreen::new("p1".into(), "Work".into());
+    shoot(Vec::new(), Screen::PinHosts(pin), "16-pin-hosts-empty");
+    let test = crate::screens::input_test::InputTestScreen::new();
+    shoot(desk(), Screen::InputTest(test), "17-input-test");
+    let licenses = crate::screens::licenses::LicensesScreen::new(&mut Outbox::default());
+    shoot(desk(), Screen::Licenses(licenses), "18-licenses");
 }

@@ -23,36 +23,41 @@ own mode.
 | **[mango](/docs/mango)** | A headless output created over mango's IPC |
 | **[sway, scroll](/docs/sway)** | A headless output added over the compositor's IPC |
 | **Windows** | Punktfunk's own display driver, which also shows the secure desktop (UAC, lock screen) |
+| **macOS** | A virtual display created through macOS, or a mirror of the main display where macOS can't make one |
 
 You can stream one of your real monitors instead — see
 [Stream a real monitor](/docs/stream-a-monitor).
 
 ## From screen to wire
 
-Captured frames stay on the GPU all the way into the encoder. Which encoder runs depends on the GPU:
+Captured frames stay on the GPU all the way into the encoder. A Mac host encodes with
+VideoToolbox. On Linux and Windows, the GPU decides:
 
 | GPU | Linux | Windows |
 |---|---|---|
 | **NVIDIA** | NVENC | NVENC |
 | **AMD** | Vulkan Video for HEVC and AV1, VAAPI for H.264 | AMF |
-| **Intel** | Vulkan Video for HEVC and AV1, VAAPI for H.264 | QSV |
-| **Other** | Software H.264, only if you set `PUNKTFUNK_ENCODER=software` | Media Foundation |
+| **Intel** | Vulkan Video for AV1, VAAPI for H.264 and HEVC | QSV |
+| **Other** | VAAPI | Media Foundation |
+
+Linux also has a software H.264 encoder, used only if you set `PUNKTFUNK_ENCODER=software`.
 
 Client and host then agree on a codec: the one the client asks for if the host can encode it,
-otherwise **HEVC**, then **AV1**, then **H.264**, the software encoder's only codec.
-**[PyroWave](/docs/pyrowave)** runs when you pick it, on a wired link. **[HDR](/docs/hdr)** works
-where the host's capture, its encoder and your client all support it. The full breakdown is in the
+otherwise **HEVC**, then **AV1**, then **H.264**. **[PyroWave](/docs/pyrowave)**, a codec for
+wired networks, runs only when you pick it. **[HDR](/docs/hdr)** works where the host's capture,
+its encoder and your client all support it. The full breakdown is in the
 [Support matrix](/docs/support-matrix).
 
 ## Two protocols
 
 - **punktfunk/2** — Punktfunk's own protocol: control, video and audio over one encrypted QUIC
-  port, with forward error correction on the video. The [native clients](/docs/clients) (Apple, Android, Linux,
-  Windows) use it. It is always on.
+  port, with forward error correction on the video. The [Punktfunk apps](/docs/clients) use it.
+  It is always on. The [browser client](/docs/browser-client) speaks it over WebTransport once
+  **Browser streaming** is on under **Host** → **Streaming**.
 - **GameStream** — the protocol [Moonlight](/docs/moonlight) speaks, so any Moonlight client
-  connects. It is off until you turn on **GameStream** in **Host**, and it pairs over
-  plain HTTP, so use it on a [trusted network](/docs/security#gamestream--moonlight-compatibility-is-the-weak-crypto-path)
-  only.
+  connects. It is off until you turn on **GameStream** under **Host** → **Streaming**. It pairs
+  over plain HTTP, so use it only on a
+  [trusted network](/docs/security#gamestream--moonlight-compatibility-is-the-weak-crypto-path).
 
 Both run in one host process.
 

@@ -9,16 +9,16 @@ nothing a client sends can widen its own access. A friend outside your LAN also 
 see [Friends over the internet](/docs/friends-over-the-internet).
 
 Pick the access when you
-[approve a device or arm a PIN](/docs/pairing#choosing-access-when-you-admit-a-device). Change it
-later in the console: **Devices** → the device's **Edit access**. Each row shows the
-device's level and time left. Pairing a device again keeps its access.
+[approve a device or show a pairing PIN](/docs/pairing#choosing-access-when-you-admit-a-device).
+Change it later in the console: **Devices** → the device's **Edit access**. Each row shows the
+device's level and the time it has left. Pairing a device again keeps its access.
 
 ## The three presets
 
 | Access level | The device can |
 |---|---|
 | **Full control** | Do everything: keyboard, mouse, controllers, clipboard, microphone, launching games, host power, managing the host, choosing its screen. A plain **Approve** gives this. |
-| **Controller only** | Send controller input. Its pads appear as extra controllers, with rumble and pad audio. |
+| **Controller only** | Send controller input. Each of its controllers is added on the host, with rumble and controller audio. |
 | **View only** | Watch and listen, and send nothing. |
 
 A hand-picked mix shows as **Custom**.
@@ -29,7 +29,7 @@ Under **Advanced** in the access dialog:
 
 | Grant | Covers |
 |---|---|
-| **Controller** | Buttons, sticks and motion, the host's virtual pads, rumble and pad audio. |
+| **Controller** | Buttons, sticks and motion, the host's virtual controllers, rumble and controller audio. |
 | **Mouse, touch and pen** | Mouse, scroll, touch and pen input. |
 | **Keyboard** | Key presses. |
 | **Clipboard** | The [shared clipboard](/docs/clipboard), when the host's own clipboard setting allows it too. Without it the client's clipboard control is greyed out. |
@@ -48,13 +48,13 @@ pick games.
 disconnect**, or **Custom…** hours. **Approve as guest** is Controller only for 4 hours.
 
 - Times run on the host's clock.
-- A streaming device gets warnings 5 minutes and 1 minute before, then its sessions end with "Your
-  access to this host has expired." Other devices keep streaming.
-- **Until they disconnect** removes the pairing a minute after the device's last session ends. A
-  reconnect inside that minute is free.
+- A streaming device gets a warning 5 minutes and 1 minute before the end. Then its sessions end
+  with "Your access to this host has expired." Other devices keep streaming.
+- **Until they disconnect** removes the pairing a minute after the device's last session ends. If
+  the device reconnects within that minute, it stays paired.
 - An expired device stays listed as **Expired**. Its next connect waits under **Waiting for
   approval**; approve it again with one click.
-- A new expiry, **Expire now**, a changed level or **Unpair** reaches live sessions within
+- A new expiry, **Expire now**, a changed level or **Unpair** reaches running sessions within
   moments.
 
 Access belongs to the device: two sessions from one device share it.
@@ -69,21 +69,23 @@ To add a second player to the game you're streaming:
 1. Pair the guest's device **Controller only**.
 2. In its **Display settings…**, set **A second device connects** to **Shares the screen**
    ([Per-device settings](/docs/virtual-displays#per-device-settings)).
-3. The guest connects. **Now** on **Home** lists them; the row's **Details** say **Joined another
-   session**, and their pads arrive as extra controllers on your desktop. On a host with
-   [profiles](/docs/profiles), the guest picks theirs on connect and the row shows it.
+3. The guest connects. **Now** on **Home** lists them with **Joined another stream**, and their
+   controllers show up on your desktop next to yours. On a host with
+   [profiles](/docs/profiles), the guest picks their profile when they connect, and the row shows
+   it.
 
-A row's player picker under **Now** sets **Player 1–4** for each session, and the device keeps that
-player on its next connect. A pad that is already plugged in keeps its slot until it reconnects. A slot
-another live session asked for first stays theirs. Clients show *player 2* in the
+**Player** in a row's **⋯** under **Now** sets **Player 1** to **Player 4** for that session, and
+the device keeps that player the next time it connects. A controller that is already plugged in
+keeps its player until it reconnects. If another running session asked for that player first, it
+stays theirs. Clients show the player number, such as *player 2*, in the
 [stats overlay](/docs/stats).
 
 ## Changing a live session
 
-A row on **Home** also has an access picker per session: hand a view-only friend
-the controller, take it back when your turn comes. It changes that session only, never beyond
-what the device is paired for, and ends with the session. Resolution, bitrate and keyframe
-requests are never restricted; they shape only that device's own stream.
+**Access level** in a row's **⋯** under **Now** changes one running session: hand a view-only
+friend the controller, and take it back when it's your turn. It changes that session only, never
+goes beyond what the device is paired for, and ends with the session. Resolution, bitrate and
+keyframe requests are never restricted, because they shape only that device's own stream.
 
 ## What access doesn't cover
 
@@ -95,5 +97,6 @@ requests are never restricted; they shape only that device's own stream.
   expiry warnings, and an ungranted keyboard does nothing. If a guest says their keyboard is dead,
   check their access, then their client version.
 
-Current clients stop capturing what can't land, hide ungranted controls, show the access and time
-left in the [stats overlay](/docs/stats), and show expiry warnings whatever the overlay is set to.
+Current clients don't capture input the device isn't allowed to send, and hide controls it can't
+use. They show the access and the time left in the [stats overlay](/docs/stats), and show expiry
+warnings whatever the overlay is set to.

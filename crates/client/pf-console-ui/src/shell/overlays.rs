@@ -2,13 +2,32 @@
 
 use crate::anim::{approach, springs};
 use crate::coverflow::{card_matrix, PERSPECTIVE};
-use crate::glyphs::{hint_bar, Hint, HintKey};
-use crate::theme::{fill, Fonts, Frame, PanelStroke, W};
+use crate::glyphs::{hint_bar, hint_bar_size, Hint, HintKey};
+use crate::theme::{fade, fill, Fonts, Frame, Tone, Type, W};
+use crate::widgets::notice::{self, Notice, Stand};
+use crate::widgets::{Lead, Look, Mark, Pill, Size};
 use skia_safe::{gradient, Canvas, Color4f, Image, PathBuilder, Point, RRect, Rect, TileMode, M44};
 
 use super::{Connect, Launching, Shell, Takeover, ToastMark, BOTTOM_BAND};
 use crate::model::{SpeedPhase, SpeedStatus};
 use pf_client_core::menu_nav::MenuEvent;
+
+/// A toast's height, dp, and how long it stays up, seconds.
+const TOAST_H: f64 = 34.0;
+const TOAST_LIFE: f64 = 4.0;
+
+/// Where a toast's first line ends, a byte index into `text`: after the last word that fits in
+/// `room`, px, or inside a first word too wide to fit alone. `measure` is the text's width, px.
+fn toast_break(text: &str, room: f64, measure: impl Fn(&str) -> f64) -> usize {
+    let spaces = (text.char_indices()).filter(|&(i, c)| i > 0 && c.is_whitespace());
+    let fits = |&i: &usize| measure(&text[..i]) <= room;
+    if let Some(at) = spaces.map(|(i, _)| i).take_while(fits).last() {
+        return at;
+    }
+    let ends = text.char_indices().map(|(i, c)| i + c.len_utf8());
+    let first = text.chars().next().map_or(0, char::len_utf8);
+    ends.take_while(fits).last().unwrap_or(first)
+}
 
 /// Kind mark in a 13 dp box.
 fn draw_toast_mark(canvas: &Canvas, mark: ToastMark, cx: f64, cy: f64, k: f64, ink: Color4f) {
@@ -229,7 +248,7 @@ impl Shell {
     }
 
     /// `foot`: how far the bottom tray reaches into the content (a screen's pinned band), px.
-    /// A toast sits above it.
+    /// A toast sits above it, inside the window's margins, on two lines at most.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::shell) fn draw_overlays(
         &mut self,
@@ -245,13 +264,18 @@ impl Shell {
         // The fades and the hold's flight advance first: the card reads them.
         match &mut self.connect {
             Connect::Connecting(c) | Connect::Asking { card: Some(c), .. } => {
-                c.appear = approach(c.appear, 1.0, dt, 0.07);
+                c.appear = approach(c.appear, 1.0, dt, fade::APPEAR);
             }
-            Connect::SeatWait(sw) => sw.appear = approach(sw.appear, 1.0, dt, 0.07),
+            Connect::SeatWait(sw) => sw.appear = approach(sw.appear, 1.0, dt, fade::APPEAR),
             Connect::Launching(l) => {
-                l.appear = approach(l.appear, 1.0, dt, 0.09);
-                l.flight.step_spec(1.0, crate::anim::springs::LAUNCH, dt);
-                l.flight.settle(1.0, 0.001, 0.01);
+                l.appear = approach(l.appear, 1.0, dt, fade::APPEAR);
+                // Reduce Motion drops the flight: the cover stands where it lands.
+                if self.ui.reduce_motion {
+                    l.flight = crate::anim::Spring::rest(1.0);
+                } else {
+                    l.flight.step_spec(1.0, crate::anim::springs::LAUNCH, dt);
+                    l.flight.settle(1.0, 0.001, 0.01);
+                }
                 // A title a link launched may sit rows out of the shelf's view.
                 if let Some(crate::screens::Screen::Library(lib)) = self.stack.last_mut() {
                     lib.keep_cover(&l.host.id);
@@ -305,7 +329,11 @@ impl Shell {
         }
 
         let ui = &self.ui;
-        if self.toast.as_ref().is_some_and(|toast| t - toast.at > 4.0) {
+        if self
+            .toast
+            .as_ref()
+            .is_some_and(|toast| t - toast.at > TOAST_LIFE)
+        {
             self.toast = None;
         }
         if let Some(toast) = &mut self.toast {
@@ -316,23 +344,36 @@ impl Shell {
                 toast.seat.step_spec(1.0, springs::MODAL, dt);
                 toast.seat.settle(1.0, 0.001, 0.01);
             }
-            // Seat springs the slide. Fade stays linear: dismissal is a 4 s deadline, not a gesture.
+            // Seat springs the slide. Fade stays linear: dismissal is a deadline, not a gesture.
             let slide = toast.seat.pos.clamp(0.0, 1.0);
-            let fade = if age > 3.4 {
-                (1.0 - (age - 3.4) / 0.6).max(0.0)
+            let tail = TOAST_LIFE - fade::NOTICE_TAIL;
+            let fading = if age > tail {
+                (1.0 - (age - tail) / fade::NOTICE_TAIL).max(0.0)
             } else {
                 1.0
             };
-            let alpha = (slide * fade) as f32;
+            let alpha = (slide * fading) as f32;
             let (tint, mark) = toast.kind.look(ui);
-            let size = 13.0 * k;
-            let tw = f64::from(fonts.measure(&toast.text, W::Medium, size));
-            let (pad_x, bh) = (16.0 * k, 34.0 * k);
-            // Kind mark, then text. Pad is 13 dp (shy of `pad_x`) because the 13 dp mark
-            // never fills its box; equal pad leaves the pill left-heavy.
-            let (mark_pad, mark_w, gap) = (13.0 * k, 13.0 * k, 9.0 * k);
-            let lead = mark_pad + mark_w + gap;
-            let bw = lead + tw + pad_x;
+            let paint = |c: &Canvas, cx: f64, cy: f64| draw_toast_mark(c, mark, cx, cy, k, tint);
+            let pill = Pill::new(Size::Own(TOAST_H), Look::Raised, &toast.text)
+                .lead(Lead::Mark(Mark::Paint(&paint)));
+            // Wider than the window's margins allow, the words wrap onto a second line.
+            let (most, full) = (w - 2.0 * ui.edge(k), pill.measure(fonts, k));
+            let text = fonts.at(Type::NOTE, k);
+            let words = |s: &str| f64::from(text.measure(s));
+            let chrome = full - words(&toast.text);
+            let lines = (full > most).then(|| {
+                let at = toast_break(&toast.text, most - chrome, words);
+                (&toast.text[..at], toast.text[at..].trim_start())
+            });
+            let pitch = f64::from(fonts.font(Type::NOTE.weight, text.size()).metrics().0);
+            let (bw, bh) = match lines {
+                None => (full, pill.height(k)),
+                Some((one, two)) => {
+                    let widest = words(one).max(words(two));
+                    ((chrome + widest).min(most), pill.height(k) + pitch)
+                }
+            };
             let bx = (w - bw) / 2.0;
             let by = h - BOTTOM_BAND * k - foot - bh - 8.0 * k + (1.0 - slide) * 12.0 * k;
             let rect = Rect::from_xywh(bx as f32, by as f32, bw as f32, bh as f32);
@@ -340,36 +381,29 @@ impl Shell {
             // offscreen every frame. 12 k outset is stroke slack (no blur to reach further).
             let bounds = rect.with_outset((12.0 * k as f32, 12.0 * k as f32));
             crate::theme::save_layer_alpha(canvas, Some(bounds), alpha);
-            canvas.draw_rrect(
-                skia_safe::RRect::new_rect_xy(rect, (bh / 2.0) as f32, (bh / 2.0) as f32),
-                &fill(ui.shade(0.6)),
-            );
-            crate::theme::panel(
-                canvas,
-                ui,
-                rect,
-                (bh / 2.0 / k) as f32,
-                None,
-                PanelStroke::Plain(0.14),
-                k as f32,
-            );
-            let cy = by + bh / 2.0;
-            draw_toast_mark(canvas, mark, bx + mark_pad + mark_w / 2.0, cy, k, tint);
-            fonts.draw(
-                canvas,
-                &toast.text,
-                bx + lead,
-                cy + size * 0.36,
-                W::Medium,
-                size,
-                ui.fg(0.92),
-            );
+            match lines {
+                None => pill.paint(canvas, ui, fonts, rect, k),
+                Some((one, two)) => {
+                    pill.capsule(canvas, ui, rect, k);
+                    let row = |dy: f64| {
+                        let top = by + bh / 2.0 + dy - TOAST_H * k / 2.0;
+                        Rect::from_xywh(bx as f32, top as f32, bw as f32, (TOAST_H * k) as f32)
+                    };
+                    let first = Pill { label: one, ..pill };
+                    first.content(canvas, ui, fonts, row(-pitch / 2.0), k);
+                    // A lead that paints nothing starts the second line under the first.
+                    let none = |_: &Canvas, _: f64, _: f64| {};
+                    let second = Pill::new(Size::Own(TOAST_H), Look::Raised, two)
+                        .lead(Lead::Mark(Mark::Paint(&none)));
+                    second.content(canvas, ui, fonts, row(pitch / 2.0), k);
+                }
+            }
             canvas.restore();
         }
     }
-    /// Full-screen connect/wake takeover: aurora, optional spinner, title, one
-    /// detail line, own hint row. `appear` = 1.0 when a wake hands off to a connect
-    /// so the two never blink. Not a centered card.
+    /// Full-screen connect or wake takeover: the takeover field, a notice standing on the
+    /// screen (an optional spinner, the title, one detail line) and its own legend. `appear`
+    /// is 1.0 when a wake hands off to a connect, so the two never blink.
     #[allow(clippy::too_many_arguments)]
     fn draw_takeover(
         &self,
@@ -387,8 +421,6 @@ impl Shell {
     ) -> Vec<(HintKey, Rect)> {
         #[cfg(test)]
         cardprobe::shape(cardprobe::Shape::Plain { spinner });
-        let ui = &self.ui;
-        let cx = w / 2.0;
         // Only while it is arriving: an unbounded layer is a full-screen offscreen per frame,
         // and `appear` is at 1.0 within half a second of a hold that runs for many.
         if appear < 0.999 {
@@ -398,32 +430,18 @@ impl Shell {
         }
         self.draw_takeover_field(canvas, w, h, t);
 
-        let title_y = h / 2.0 + if spinner { 14.0 * k } else { 0.0 };
-        if spinner {
-            crate::theme::spinner(canvas, ui, cx, title_y - 52.0 * k, 22.0 * k, t);
-        }
-        fonts.centered(
-            canvas,
+        let lead = match spinner {
+            true => notice::Lead::Spinner,
+            false => notice::Lead::None,
+        };
+        let n = Notice {
+            lead,
             title,
-            W::SemiBold,
-            23.0 * k,
-            ui.fg(1.0),
-            cx,
-            title_y,
-            w * 0.82,
-        );
-        if !body.is_empty() {
-            fonts.centered(
-                canvas,
-                body,
-                W::Regular,
-                14.0 * k,
-                ui.fg(0.55),
-                cx,
-                title_y + 32.0 * k,
-                w * 0.66,
-            );
-        }
+            line: body,
+            buttons: &[],
+        };
+        let area = Rect::from_wh(w as f32, h as f32);
+        notice::draw(canvas, &self.ui, fonts, &n, Stand::Screen, area, k, t);
         let rects = self.draw_takeover_hints(canvas, w, h, k, fonts, hints);
         canvas.restore();
         rects
@@ -464,30 +482,16 @@ impl Shell {
         let ch = (180.0 * k).min(h * 0.34);
         // Caption, figure, chart and body, centred as one block.
         let top = (h - (96.0 * k + ch + 64.0 * k)) / 2.0;
-        fonts.centered(
-            canvas,
-            title,
-            W::SemiBold,
-            15.0 * k,
-            ui.fg(0.62),
-            cx,
-            top,
-            cw,
-        );
+        let caption = fonts.at(Type::CONTROL, k);
+        caption.centered(canvas, title, ui.ink(Tone::SECOND), cx, top, cw);
         let figure = match (done, sp.trace.is_empty()) {
             (None, true) => "\u{2014}".into(),
             _ => mbps(self.speed_view.figure.round() as u32),
         };
-        fonts.centered(
-            canvas,
-            &figure,
-            W::Bold,
-            44.0 * k,
-            ui.fg(1.0),
-            cx,
-            top + 22.0 * k,
-            cw,
-        );
+        let ink = ui.ink(Tone::FULL);
+        fonts
+            .at(FIGURE, k)
+            .centered(canvas, &figure, ink, cx, top + 22.0 * k, cw);
         let chart = Rect::from_xywh(
             (cx - cw / 2.0) as f32,
             (top + 96.0 * k) as f32,
@@ -506,16 +510,10 @@ impl Shell {
             t,
         );
         let body_top = f64::from(chart.bottom) + 34.0 * k;
-        fonts.centered(
-            canvas,
-            body,
-            W::Regular,
-            14.0 * k,
-            ui.fg(0.55),
-            cx,
-            body_top,
-            cw,
-        );
+        let ink = ui.ink(Tone::THIRD);
+        fonts
+            .at(Type::BODY, k)
+            .centered(canvas, body, ink, cx, body_top, cw);
         let rects = self.draw_takeover_hints(canvas, w, h, k, fonts, hints);
         canvas.restore();
         rects
@@ -567,23 +565,15 @@ impl Shell {
         if hints.is_empty() {
             return Vec::new();
         }
-        let probe = hint_bar(
-            canvas,
-            &self.ui,
-            fonts,
-            hints,
-            self.glyphs,
-            -10_000.0,
-            -10_000.0,
-            k,
-        );
+        let (bar_w, _) = hint_bar_size(fonts, hints, self.glyphs, k);
+        let x = w / 2.0 - bar_w / 2.0;
         let rects = hint_bar(
             canvas,
             &self.ui,
             fonts,
             hints,
             self.glyphs,
-            w / 2.0 - probe.size.0 / 2.0,
+            x,
             h - 34.0 * k,
             k,
         )
@@ -596,7 +586,8 @@ impl Shell {
     /// The launch hold: the title's poster on the takeover field, or the face `game`'s tile
     /// wears without one, its name, store and what the host set for it beneath, and `hold`'s
     /// word beside a spinner for the wait and its key. `appear` fades the copy in; the field
-    /// starts at `ground`, so one a connect card left up never blinks.
+    /// starts at `ground`, so one a connect card left up never blinks. Under Reduce Motion the
+    /// cover stands where it settles and fades in with the copy.
     #[allow(clippy::too_many_arguments)]
     fn draw_launch_hold(
         &self,
@@ -625,12 +616,13 @@ impl Shell {
         self.draw_takeover_field(canvas, w, h, t);
         canvas.restore();
 
-        let a = l.appear as f32;
-        let rows: Vec<(&String, f64, f32)> = [
-            (&l.facts, 15.0, 0.62),
-            (&l.host_line, 14.0, 0.62),
-            (&l.developer, 14.0, 0.45),
-            (&l.genres, 14.0, 0.45),
+        // The column's words fade in with `appear`.
+        let copy = ui.dim(l.appear as f32);
+        let rows: Vec<(&String, Type, Tone)> = [
+            (&l.facts, FACTS, Tone::SECOND),
+            (&l.host_line, Type::BODY, Tone::SECOND),
+            (&l.developer, Type::BODY, Tone::THIRD),
+            (&l.genres, Type::BODY, Tone::THIRD),
         ]
         .into_iter()
         .filter(|(text, _, _)| !text.is_empty())
@@ -639,9 +631,13 @@ impl Shell {
         // download's bar and two lines, 66 k. On this device the download follows the answer.
         let downloading = l.download.as_ref().filter(|_| !l.connected || l.local);
         let tail = if downloading.is_some() { 66.0 } else { 38.0 };
-        let rest = (11.0 + rows.iter().map(|(_, size, _)| size + 7.0).sum::<f64>() + tail) * k;
+        let lines: f64 = rows.iter().map(|(_, style, _)| style.size + 7.0).sum();
+        let rest = (11.0 + lines + tail) * k;
+        // A styled handle has no wrapping title: the hero style goes in as its weight and size.
+        let (weight, size) = (Type::HERO.weight, Type::HERO.size * k);
+        let title_ink = copy.ink(Tone::FULL);
         let lay = launch_layout(w, h, k, rest, |dw| {
-            fonts.title_height(&l.title, W::SemiBold, 34.0 * k, ui.fg(a), dw)
+            fonts.title_height(&l.title, weight, size, title_ink, dw)
         });
         let (cw, ch) = (lay.cw, lay.ch);
         let settled = Rect::from_xywh(lay.cover_x as f32, lay.cover_y as f32, cw as f32, ch as f32);
@@ -669,9 +665,12 @@ impl Shell {
             PERSPECTIVE * k,
         );
         canvas.concat_44(&M44::row_major(&m));
+        // With no flight to watch, the cover fades in with the words instead.
+        let faded = ui.reduce_motion.then(|| ui.dim(l.appear as f32));
+        let cover = faded.as_ref().unwrap_or(ui);
         let card = Rect::from_wh(cw as f32, ch as f32);
         let corner = (14.0 * k) as f32;
-        let mut shadow = fill(ui.shade(0.6));
+        let mut shadow = fill(cover.shade(0.6));
         shadow.set_mask_filter(skia_safe::MaskFilter::blur(
             skia_safe::BlurStyle::Normal,
             (18.0 * k) as f32,
@@ -701,61 +700,37 @@ impl Shell {
                     Some((&src, skia_safe::canvas::SrcRectConstraint::Fast)),
                     card,
                     crate::theme::art_sampling(),
-                    &fill(ui.fg(1.0)),
+                    &fill(cover.ink(Tone::FULL)),
                 );
             }
-            None => crate::screens::library::art::draw_poster_placeholder(
-                canvas, ui, fonts, game, card, k, 1.0,
+            None => crate::widgets::cover::draw_poster_placeholder(
+                canvas, cover, fonts, game, card, k, 1.0,
             ),
         }
         canvas.restore();
         canvas.draw_rrect(
             RRect::new_rect_xy(card, corner, corner),
-            &crate::theme::stroke(ui.fg(0.14), k.max(1.0) as f32),
+            &crate::theme::stroke(cover.fg(COVER_EDGE), k.max(1.0) as f32),
         );
         canvas.restore();
 
         // The column, placed from the title's measured height: a wrapped title would
         // otherwise be painted over by the rows placed for one line.
         let (dx, dw) = (lay.col_x, lay.dw);
-        fonts.title(
-            canvas,
-            &l.title,
-            W::SemiBold,
-            34.0 * k,
-            ui.fg(a),
-            dx,
-            lay.col_y,
-            dw,
-        );
+        fonts.title(canvas, &l.title, weight, size, title_ink, dx, lay.col_y, dw);
         let mut y = lay.col_y + lay.title_h + 11.0 * k;
-        for (text, size, alpha) in rows {
-            fonts.leading(
-                canvas,
-                text,
-                W::Regular,
-                size * k,
-                ui.fg(alpha * a),
-                dx,
-                y,
-                dw,
-            );
-            y += (size + 7.0) * k;
+        for (text, style, tone) in rows {
+            fonts
+                .at(style, k)
+                .leading(canvas, text, copy.ink(tone), dx, y, dw);
+            y += (style.size + 7.0) * k;
         }
+        let caption = fonts.at(Type::CAPTION, k);
         match (l.failed.as_deref(), downloading) {
             // Where the spinner was, because the wait is what ended. Brighter than the status
             // line it replaces: this is the one thing on screen the player has to read.
             (Some(why), _) => {
-                fonts.leading(
-                    canvas,
-                    why,
-                    W::Regular,
-                    12.5 * k,
-                    ui.fg(0.85 * a),
-                    dx,
-                    y + 26.0 * k,
-                    dw,
-                );
+                caption.leading(canvas, why, copy.ink(Tone::TEXT), dx, y + 26.0 * k, dw);
             }
             (None, Some(d)) => {
                 // A bar where the spinner was: the wait has a length now, and the player can
@@ -767,7 +742,7 @@ impl Shell {
                     (4.0 * k) as f32,
                 );
                 let r = (2.0 * k) as f32;
-                canvas.draw_rrect(RRect::new_rect_xy(bar, r, r), &fill(ui.fg(0.14 * a)));
+                canvas.draw_rrect(RRect::new_rect_xy(bar, r, r), &fill(copy.fg(TRACK)));
                 let (from, width) = match d.fraction() {
                     Some(f) => (0.0, f as f32),
                     // No total: a segment travels the track.
@@ -779,7 +754,7 @@ impl Shell {
                     bar.width() * width,
                     bar.height(),
                 );
-                canvas.draw_rrect(RRect::new_rect_xy(done, r, r), &fill(ui.fg(0.85 * a)));
+                canvas.draw_rrect(RRect::new_rect_xy(done, r, r), &fill(copy.fg(DONE)));
                 let line = if d.state == "downloading" {
                     format!(
                         "{} \u{b7} {}",
@@ -789,44 +764,33 @@ impl Shell {
                 } else {
                     d.line()
                 };
-                fonts.leading(
-                    canvas,
-                    &line,
-                    W::Regular,
-                    12.5 * k,
-                    ui.fg(0.7 * a),
-                    dx,
-                    y + 36.0 * k,
-                    dw,
-                );
-                fonts.leading(
-                    canvas,
-                    pf_l10n::client::lib_hold_leaving(),
-                    W::Regular,
-                    11.5 * k,
-                    ui.fg(0.4 * a),
-                    dx,
-                    y + 54.0 * k,
-                    dw,
-                );
+                caption.leading(canvas, &line, copy.ink(Tone::SECOND), dx, y + 36.0 * k, dw);
+                let leaving = pf_l10n::client::lib_hold_leaving();
+                let ink = copy.ink(Tone::THIRD);
+                fonts
+                    .at(Type::FINE, k)
+                    .leading(canvas, leaving, ink, dx, y + 54.0 * k, dw);
             }
             (None, None) => {
                 crate::theme::spinner(canvas, ui, dx + 8.0 * k, y + 30.0 * k, 8.0 * k, t);
-                fonts.leading(
-                    canvas,
-                    &hold.body,
-                    W::Regular,
-                    12.5 * k,
-                    ui.fg(0.5 * a),
-                    dx + 24.0 * k,
-                    y + 22.0 * k,
-                    dw,
-                );
+                let ink = copy.ink(Tone::THIRD);
+                caption.leading(canvas, &hold.body, ink, dx + 24.0 * k, y + 22.0 * k, dw);
             }
         }
         self.draw_takeover_hints(canvas, w, h, k, fonts, &hold.keys)
     }
 }
+
+/// The launch hold's facts, a size up from the lines under them: no style is 15 Regular.
+const FACTS: Type = Type {
+    size: 15.0,
+    weight: W::Regular,
+};
+/// The foreground's strength in the hold's cover edge, and in the download bar's track and
+/// its filled part.
+const COVER_EDGE: f32 = 0.14;
+const TRACK: f32 = 0.14;
+const DONE: f32 = 0.85;
 
 /// The launch hold's card: the word beside its spinner, and its one key. Before the dial
 /// lands B cancels it, as it does on the connect card, even once the launch failed; after,
@@ -1051,14 +1015,19 @@ impl SpeedView {
             (None, Some(t0)) => t0.elapsed().as_secs_f64().clamp(last_s, last_s + RUN_ON_S),
             _ => last_s,
         };
-        self.now = approach(self.now, to, dt, 0.05);
-        self.head = approach(self.head, f64::from(last), dt, 0.08);
-        self.figure = approach(self.figure, f64::from(done.unwrap_or(last)), dt, 0.1);
+        self.now = approach(self.now, to, dt, fade::STATE);
+        self.head = approach(self.head, f64::from(last), dt, fade::APPEAR);
+        self.figure = approach(
+            self.figure,
+            f64::from(done.unwrap_or(last)),
+            dt,
+            fade::APPEAR,
+        );
         let peak = sp.trace.iter().map(|p| p.1).chain(rec).max().unwrap_or(0);
         let (_, y) = chart_scale(&sp.trace, peak);
         self.y_round = y;
-        self.x_max = approach(self.x_max, self.now.max(2.0).ceil(), dt, 0.15);
-        self.y_max = approach(self.y_max, f64::from(y), dt, 0.15);
+        self.x_max = approach(self.x_max, self.now.max(2.0).ceil(), dt, fade::FIELD);
+        self.y_max = approach(self.y_max, f64::from(y), dt, fade::FIELD);
     }
 
     /// The samples as drawn: the last one at the head's rate, the line run on to now.
@@ -1101,6 +1070,21 @@ fn chart_points(trace: &[(f32, u32)], r: Rect, x_max: f32, y_max: f32) -> Vec<Po
         .collect()
 }
 
+/// The speed test is a picture: the foreground's strength in its gridlines, under its line
+/// from top to foot, in its line, its head and the head's halo; its line's and its rule's
+/// widths, dp; the figure over it.
+const GRID: f32 = 0.16;
+const FILL: [f32; 2] = [0.30, 0.0];
+const LINE: f32 = 0.95;
+const HEAD: f32 = 1.0;
+const HALO: f32 = 0.5;
+const LINE_W: f32 = 2.5;
+const RULE_W: f32 = 1.5;
+const FIGURE: Type = Type {
+    size: 44.0,
+    weight: W::Bold,
+};
+
 /// The burst's throughput over time in `r`, as `view` has it this frame: a smoothed line
 /// over a fading fill, a faint grid at round rates that slides as the scale eases, and once
 /// measured the recommendation as a dashed green rule. While it measures, the head pulses.
@@ -1118,7 +1102,8 @@ fn speed_chart(
 ) {
     let kf = k as f32;
     let (x_max, y_max) = (view.x_max as f32, view.y_max as f32);
-    let grid = crate::theme::stroke(ui.fg(0.16), kf);
+    let grid = crate::theme::stroke(ui.fg(GRID), kf);
+    let (axis_label, axis_ink) = (fonts.at(Type::BADGE, k), ui.ink(Tone::THIRD));
     for i in 0..=2u32 {
         let value = view.y_round / 2 * i;
         let y = r.bottom - r.height() * value as f32 / y_max;
@@ -1127,33 +1112,15 @@ fn speed_chart(
         }
         canvas.draw_line((r.left, y), (r.right, y), &grid);
         if i > 0 {
-            let label = mbps(value);
             let base = f64::from(y) - 6.0 * k;
-            fonts.draw(
-                canvas,
-                &label,
-                f64::from(r.left),
-                base,
-                W::Medium,
-                11.0 * k,
-                ui.fg(0.45),
-            );
+            axis_label.draw(canvas, &mbps(value), f64::from(r.left), base, axis_ink);
         }
     }
     let axis = f64::from(r.bottom) + 18.0 * k;
-    fonts.draw(
-        canvas,
-        "0 s",
-        f64::from(r.left),
-        axis,
-        W::Medium,
-        11.0 * k,
-        ui.fg(0.45),
-    );
+    axis_label.draw(canvas, "0 s", f64::from(r.left), axis, axis_ink);
     let end = format!("{:.0} s", view.x_max.round());
-    let end_w = f64::from(fonts.measure(&end, W::Medium, 11.0 * k));
-    let end_x = f64::from(r.right) - end_w;
-    fonts.draw(canvas, &end, end_x, axis, W::Medium, 11.0 * k, ui.fg(0.45));
+    let end_x = f64::from(r.right) - f64::from(axis_label.measure(&end));
+    axis_label.draw(canvas, &end, end_x, axis, axis_ink);
     if trace.is_empty() {
         if rec.is_none() {
             crate::theme::spinner(
@@ -1183,11 +1150,11 @@ fn speed_chart(
     area.line_to((last.x, r.bottom));
     area.line_to((pts[0].x, r.bottom));
     area.close();
-    let mut fade = fill(ui.fg(1.0));
+    let mut fade = crate::theme::shaded();
     fade.set_shader(gradient::shaders::linear_gradient(
         (Point::new(0.0, r.top), Point::new(0.0, r.bottom)),
         &gradient::Gradient::new(
-            gradient::Colors::new_evenly_spaced(&[ui.fg(0.30), ui.fg(0.0)], TileMode::Clamp, None),
+            gradient::Colors::new_evenly_spaced(&FILL.map(|a| ui.fg(a)), TileMode::Clamp, None),
             gradient::Interpolation::default(),
         ),
         None,
@@ -1195,28 +1162,28 @@ fn speed_chart(
     canvas.draw_path(&area.detach(), &fade);
     let mut line = PathBuilder::new();
     curve(&mut line);
-    let mut ink = crate::theme::stroke(ui.fg(0.95), 2.5 * kf);
+    let mut ink = crate::theme::stroke(ui.fg(LINE), LINE_W * kf);
     ink.set_stroke_cap(skia_safe::paint::Cap::Round);
     ink.set_stroke_join(skia_safe::paint::Join::Round);
     canvas.draw_path(&line.detach(), &ink);
     match rec {
         Some(rec) => {
             let y = r.bottom - r.height() * (rec as f32 / y_max).min(1.0);
-            let mut rule = crate::theme::stroke(crate::theme::ONLINE_GREEN, 1.5 * kf);
+            let mut rule = crate::theme::stroke(crate::theme::ONLINE_GREEN, RULE_W * kf);
             rule.set_path_effect(skia_safe::PathEffect::dash(&[6.0 * kf, 4.0 * kf], 0.0));
             canvas.draw_line((r.left, y), (r.right, y), &rule);
             let label = pf_l10n::client::speedtest_chart_recommended(mbps(rec));
-            let lw = f64::from(fonts.measure(&label, W::SemiBold, 12.0 * k));
+            let legend = fonts.at(Type::LEGEND, k);
+            let lw = f64::from(legend.measure(&label));
             let (x, base) = (f64::from(r.right) - lw, f64::from(y) - 6.0 * k);
-            let green = crate::theme::ONLINE_GREEN;
-            fonts.draw(canvas, &label, x, base, W::SemiBold, 12.0 * k, green);
+            legend.draw(canvas, &label, x, base, crate::theme::ONLINE_GREEN);
         }
         None => {
             // The newest sample breathes while more are coming.
             let pulse = (t * 1.4).fract() as f32;
-            let halo = ui.fg(0.5 * (1.0 - pulse));
+            let halo = ui.fg(HALO * (1.0 - pulse));
             canvas.draw_circle(last, (4.0 + 10.0 * pulse) * kf, &fill(halo));
-            canvas.draw_circle(last, 4.0 * kf, &fill(ui.fg(1.0)));
+            canvas.draw_circle(last, 4.0 * kf, &fill(ui.fg(HEAD)));
         }
     }
 }

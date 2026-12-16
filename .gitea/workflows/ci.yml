@@ -811,6 +811,10 @@ jobs:
         run: |
           python3 scripts/l10n-census-test.py
           python3 scripts/l10n-census.py . --check
+      # Sizes, inks, outlines, fade times and colours typed in the console UI instead of taken
+      # from its tokens: a count may fall, never rise.
+      - name: Console token census ratchet
+        run: python3 scripts/console-token-census.py . --check
       # Touched Rust and Swift comments fail at 6 (`//`) / 24 (`//!`/`///`). Self-test plants
       # those failures before the live tree is checked.
       - name: Writing-style gates

@@ -3,7 +3,8 @@ title: Security & Safe Use
 description: What a streaming host exposes, what protects it, and how to keep it on a network you trust.
 ---
 
-A host is remote control of its machine. This page covers what protects it and how to harden it.
+A streaming host hands control of its machine to every device that streams from it. This page
+covers what protects it and how to harden it.
 
 > **The short version**
 > - **Keep the host on a network you trust** — your LAN, or a VPN that puts client and host on one
@@ -25,30 +26,32 @@ access to a host like handing someone your unlocked keyboard.
 
 ## Keep it on a trusted network
 
-Punktfunk isn't built for direct internet exposure: there is no rate-limited public login gateway
-and no DDoS protection. To stream from outside, use a VPN (WireGuard, Tailscale, NetBird, your
-router's VPN) that puts the client on the host's network — the tunnel then handles internet-facing
-authentication. To let a friend in, see [Friends over the internet](/docs/friends-over-the-internet).
+Punktfunk isn't built to face the internet directly: it has no login gateway hardened for the
+public internet and no protection against floods of traffic (DDoS). To stream from outside, use a
+VPN (WireGuard, Tailscale, NetBird, your router's VPN) that puts the client on the host's network.
+The VPN then handles authentication against the internet. To let a friend in, see
+[Friends over the internet](/docs/friends-over-the-internet).
 
-A host doesn't announce itself across a VPN: on the device, add the host by its VPN address.
-Pairing is with the host, not its address. The app on Linux, Windows, Android and Apple devices
-checks who answers there: a host the device is already paired with gets the address on its card,
-with no PIN. That app then uses the host's address on your network at home, and the VPN one away.
-A device new to the host [pairs with a PIN](/docs/pairing#pair-with-a-pin).
+A host doesn't announce itself across a VPN, so add it on the device by its VPN address. A device
+pairs with the host, not with one of its addresses. The apps for Linux, Windows, Android and Apple
+devices check which host answers at the new address: if the device is already paired with it, the
+address joins that host's card with no PIN. The app then uses the host's home address at home and
+its VPN address away. A device that is new to the host [pairs with a PIN](/docs/pairing#pair-with-a-pin).
 
 The [browser client](/docs/browser-client)'s page is the one piece built to face the internet,
-over Tailscale or at a domain with a real certificate. It holds no key of its own: each host still
-decides what a browser may do. A visitor whose browser isn't paired sees your hosts' names and can
-ask for access, a few requests at a time and rate-limited. They can't wake a host or reach
-anything else on your network, and a request that comes through the page is admitted only with a
-PIN you arm for that device. With its default self-made certificate, the page refuses browsers
-from the internet.
+over Tailscale or at a domain with a real certificate. The page holds no keys of its own: each host
+still decides what a browser may do. A visitor whose browser isn't paired can see your hosts' names
+and ask for access, but only a few requests at a time. They can't wake a host or reach anything
+else on your network, and a host admits a request that comes through the page only with a PIN you
+show for that device. With its default self-signed certificate, the page refuses browsers from the
+internet.
 
 **Windows network profiles.** The installer opens its firewall ports on **Private** and **Domain**
-networks only. On a **Public** network — Windows' default for an unknown one — clients can't
-connect, and the host logs a warning at startup. If the installer finds your network set to Public,
-it offers to make it Private or to open the firewall for Public networks as well; take the second
-only for a network you trust. On the move, stop the service when you don't need it.
+networks only. On a **Public** network, which is what Windows picks for a network it doesn't know,
+clients can't connect, and the host logs a warning at startup. If the installer finds your network
+set to Public, it offers to make it Private or to open the firewall for Public networks as well;
+take the second only for a network you trust. On a laptop you take to other networks, stop the
+service when you don't need it.
 
 ## What protects you
 
@@ -57,10 +60,10 @@ There are no accounts and no cloud. Trust is set up device to device, then pinne
 | Layer | What it does |
 |---|---|
 | **PIN pairing** | A new device can't stream until it pairs or you approve it in the console. The host shows a 4-digit PIN, and the SPAKE2 exchange binds both device identities to it. Any attempt uses up the PIN, so an attacker gets one online guess and nothing to crack offline. See [Pairing & Trust](/docs/pairing). |
-| **Pinned identities** | Each side stores the other's certificate fingerprint. Reconnects are mutually authenticated, and a changed host fingerprint forces a new pairing. |
-| **Management API** | A paired device can read status and the library, upload logs, and run the host actions its [access level](/docs/access-levels) allows. Pairing, removing devices and session control need the admin token, which works only from the host machine. |
-| **Web console** | The admin surface. It answers loopback, private and link-local addresses and a Tailscale or NetBird network, and refuses the internet. Anyone who reaches its [port](/docs/ports) can try to sign in. To keep it on the host machine, set `PUNKTFUNK_UI_BIND=127.0.0.1` in `host.env` — the installers ask. |
-| **Console password** | Generated at install on Linux and SteamOS (`~/.config/punktfunk/web-password`); chosen or generated by the Windows installer and readable only by Administrators and SYSTEM. After the first sign-in only an argon2id hash is kept, and wrong guesses are rate-limited per address. See [Forgot your Password?](/docs/forgot-password). |
+| **Pinned identities** | Each side stores the other's certificate fingerprint. Reconnects are mutually authenticated, and a changed host fingerprint forces a new pairing. Each side also holds an ML-DSA-87 certificate; once a client has pinned the host's, both sides authenticate with those ([Sessions](/docs/developers/sessions)). |
+| **Management API** | A paired device can read status and the library, upload logs, and run the host actions its [access level](/docs/access-levels) allows. Pairing and removing devices need the admin token, and session control the admin token or a plugin's token. Both tokens work only from the host machine. |
+| **Web console** | The admin surface. It answers loopback, private and link-local addresses and a Tailscale or NetBird network, and refuses the internet. Anyone who reaches its [port](/docs/ports) can try to sign in. To keep it on the host machine, set `PUNKTFUNK_UI_BIND=127.0.0.1` in `host.env`. The Linux and Windows installers ask; a Mac host opens it to your network. |
+| **Console password** | Generated on first start on Linux, SteamOS and macOS (`~/.config/punktfunk/web-password`); chosen or generated by the Windows installer and readable only by Administrators and SYSTEM. After the first sign-in only an argon2id hash is kept, and wrong guesses are rate-limited per address. See [Forgot your Password?](/docs/forgot-password). |
 | **Shared clipboard** | Off on the host until an operator turns it on, and a per-host switch on each client. See [Shared clipboard](/docs/clipboard). |
 
 ### Pairing policy: open hosts and trust-on-first-use
@@ -81,16 +84,17 @@ request. Where a device shows no code, a PIN is the way to be sure of the host.
 
 ### GameStream / Moonlight compatibility is the weak-crypto path
 
-To serve stock [Moonlight](/docs/moonlight) clients, the host can also speak GameStream. That plane
-doesn't get the protections above: it pairs over plain HTTP, and a client that doesn't take the
-newer control encryption falls back to a legacy scheme that can reuse GCM nonces. An attacker on
-your network could intercept a pairing or recover input. The host logs a warning whenever the plane
-is on.
+To serve stock [Moonlight](/docs/moonlight) clients, the host can also speak GameStream. That part
+of the host doesn't get the protections above: it pairs over plain HTTP, and a client that doesn't
+take the newer control encryption falls back to a legacy scheme that can reuse GCM nonces. An
+attacker on your network could intercept a pairing or recover input. The host logs a warning
+whenever GameStream is on.
 
 GameStream is off on every install. Turn it on or off with **GameStream** in **Host**,
-then **Restart Punktfunk**. If the setting shows as locked, remove the pin where it was set:
+then **Restart Punktfunk**. If the setting shows as locked, something outside the console sets it.
+Remove it there:
 
-| Pinned by | Remove it |
+| Set by | Remove it |
 |---|---|
 | `PUNKTFUNK_GAMESTREAM=1` in `host.env` | Delete the line. |
 | `serve --gamestream` in a unit drop-in or `PUNKTFUNK_HOST_CMD` | Drop the flag. See [What the unit starts](/docs/running-as-a-service#what-the-unit-starts). |
@@ -107,13 +111,15 @@ Hardening limits what an attacker can do; the machine you pick limits what they 
 
 To capture the secure desktop and stream with nobody signed in, the Windows service runs as
 **`LocalSystem`**, as Sunshine and Apollo do. A compromised host, or a device you shouldn't have
-paired, gets that level. What narrows it:
+paired, gets that level. What limits the damage:
 
-- **User-mode drivers.** The virtual display, both virtual gamepads and the virtual pointer are UMDF
-  drivers, so a driver bug stays in a restricted service account. The audio endpoints are instances
-  of Steam's signed streaming-audio drivers; Punktfunk ships no kernel-mode driver.
-- **Sealed channels.** The frame ring and the gamepad channels pass between host and drivers as
-  duplicated handles to unnamed objects, so no other local process can open them by name.
+- **User-mode drivers.** The virtual display, both virtual gamepad drivers, the virtual pointer and
+  the virtual touchpad are UMDF drivers, so a driver bug stays in a restricted service account.
+  The audio endpoints are instances of Steam's signed streaming-audio drivers; Punktfunk ships no
+  kernel-mode driver.
+- **Sealed channels.** The frame ring and the gamepad and touchpad channels pass between the host
+  and its drivers as duplicated handles to unnamed objects, so no other local process can open them
+  by name.
 - **Locked secrets.** The management token, the host identity key and the console password are
   readable by Administrators and SYSTEM only.
 
@@ -153,21 +159,21 @@ runs as that account too, so a compromise is scoped to that user.
 ### Linux seats share your games
 
 **Reachable without logging in** runs the box's host as the `punktfunk` system user, and a root
-service, `punktfunk-seats`, gives each profile with an [own desktop](/docs/profiles#on-linux) a
-Linux user and host of its own. The service keeps its state in `/var/lib/punktfunk-seats`, which
-only root can change.
+service, `punktfunk-seats`, gives each profile with a [desktop of its own](/docs/profiles#on-linux)
+a Linux user and a host of its own. The service keeps its state in `/var/lib/punktfunk-seats`,
+which only root can change.
 
 - **Controllers.** The service builds a seat's controllers from its own tables, and their device
   nodes belong to that seat alone. A seat's input can't type or move a pointer on the box.
 - **Stopping.** When a seat stops, everything its user runs ends, and its controllers go with it.
 - **The owner.** Only the account that turned on **Reachable without logging in** is hosted as
-  the box's owner. To hand that to another account, turn it off, then on from that account. The
-  box keeps none of the first account's pairings, profiles or console password for the next. If the
-  owner's account is deleted, a member of `punktfunk-update` can turn it on from their own account,
-  and turning it off leaves the files in `/var/lib/punktfunk`. The box only takes that on when its
-  accounts are all local. With a directory service such as LDAP, a missing account might be an
-  outage, so the door refuses; delete `/var/lib/punktfunk-seats/owner` as root once you know the
-  account is gone.
+  the box's owner. To hand that role to another account, turn the switch off, then on again from
+  that account. The new owner gets none of the first account's pairings, profiles or console
+  password. If the owner's account is deleted, a member of the `punktfunk-update` group can turn
+  the switch on from their own account, and turning it off leaves the files in
+  `/var/lib/punktfunk`. The box allows that only when all its accounts are local: with a directory
+  service such as LDAP, a missing account might just be an outage, so the box refuses. Once you
+  know the account is gone, delete `/var/lib/punktfunk-seats/owner` as root.
 - **Games.** Every seat writes the shared games folder, `/var/lib/punktfunk-seats/games`. With
   **Seats update your games** on, the default, every seat also updates and installs into your own
   Steam libraries. So a seat can change game files that you and the other seats run. Turn
@@ -178,15 +184,15 @@ only root can change.
 ### What the box's host can reach
 
 With **Reachable without logging in** on, the host and console that face the network run as
-`punktfunk`. Taken over, they reach what the console password reaches:
+`punktfunk`. An attacker who takes them over reaches what the console password reaches:
 
 - **The owner's account and every profile with a desktop of its own.** The console sets hooks,
   plugins and custom titles there, and they run as that account. A host without **Reachable
   without logging in** runs as the owner's account outright.
-- **An existing account, in two cases.** With its password, typed after the takeover
-  ([below](#only-its-person-opens-an-existing-linux-account)). And while that person has
-  [their own console](/docs/own-account) open: the box's console carries that sign-in, for 12
-  hours at most.
+- **An existing account, in two cases.** First, with its password, if someone types it after the
+  takeover ([below](#only-its-person-opens-an-existing-linux-account)). Second, while that person
+  has [their own console](/docs/own-account) open, because the box's console carries that sign-in
+  for up to 12 hours.
 
 Turning **Reachable without logging in** off doesn't undo a takeover. The box's identity, paired
 devices and console password go back to the owner's account as they are. To start clean,
@@ -214,7 +220,7 @@ signed in, never with the console password:
 
 | | |
 |---|---|
-| Who decides | `punktfunk-seats`, as root. It checks the password through the machine's login (PAM), keeps the seat's list of signed-in devices, and starts the session. The host that faces the network only passes the password on. Taken over, it can read a password typed after that, and with that password open the person's session for a device of its own. Without a password it can't: face or finger unlock gives it nothing to reuse. |
+| Who decides | `punktfunk-seats`, as root. It checks the password through the machine's login (PAM), keeps the seat's list of signed-in devices, and starts the session. The host that faces the network only passes the password on. An attacker who takes that host over can read a password typed after the takeover, and with it open the person's session for a device of their own. Without a password they can't: face or finger unlock gives them nothing to reuse. |
 | The password | The app sends it only to a host whose certificate it pinned at pairing, over the encrypted connection, and the host reads it only from a paired device. It is wiped after the check and never written to disk, a log, a command line or an environment. Nothing on the device stores it. |
 | Limits | 5 wrong passwords per device, then 15 minutes. At most 2 wrong passwords per account in 15 minutes reach the login, so a distro that locks an account after 3 failures never does it from a stream. That 15 minutes doubles with every 10 wrong passwords, up to a day, until the right one. |
 | Face or finger unlock | A key in the device's secure hardware (Secure Enclave, Android Keystore, Windows Hello) that signs only after a match. `punktfunk-seats` checks its signature over a one-time challenge, good for 2 minutes and bound to this seat, this device and this box. A failed signature never reaches the login. |
@@ -236,37 +242,27 @@ it:
   catalog. **External source**: from a catalog you added — pinned and hash-checked, curated by
   someone else. **Unverified**: installed by hand from a package spec; nothing pins it.
 - **Signed sources.** Adding a catalog source trusts every plugin in it. Paste the source's
-  `ed25519:` key when you add it, and the host refuses any index from it that isn't signed.
+  `ed25519:`, `mldsa65:` or `slhdsa256s:` key when you add it, and the host refuses any index from it that isn't signed.
 - **Declared programs only.** A package declares which programs the host may start for it and the
   shape of their arguments; a library entry only fills in values. Paths outside what the package
   declares or you allowed are refused, and folder grants are read-only unless you allow a write.
   A write the package declares waits for that yes too and shows as a request; one under `/tmp`
   doesn't. A program never runs from a folder the package declares as a write, or from a network
   folder.
-- **A sandbox per plugin.** On Linux each plugin runs in its own
-  [bubblewrap](https://github.com/containers/bubblewrap) sandbox: an empty home, no network unless
-  its manifest asks, read access to the paths it declared and you allowed, and its own PID namespace,
-  so it can't reach the host process. Your `~/.ssh`, browser profile and the host's credentials
-  aren't in it. A plugin that asks for the network gets a network of its own through
-  [passt](https://passt.top), which the runner needs installed: it reaches the internet and your
-  LAN, but no service listening on the host's own loopback and no abstract socket. A service that
-  listens on every address is reachable through another address of the host, such as a Docker
-  bridge's. On macOS each plugin runs under its own Seatbelt profile: it reaches the paths it
-  declared and you allowed, its own state and a temporary folder, and no network unless its
-  manifest asks. macOS doesn't keep a plugin away from your Mac's own loopback, though. Any plugin,
-  with or without network, can reach a program on the Mac that listens on `localhost` or on the
-  Mac's network address. On a Mac, install only plugins you trust, and don't count on a service
-  that listens only on `localhost` to keep a plugin out. On Windows each plugin runs in its own
-  AppContainer under the runner's
-  `NT AUTHORITY\LocalService` account: it sees only the folders and registry keys its manifest
-  declared and you allowed, its own state, no other plugin's, and no network unless its manifest
-  asks. It reaches the host over a pipe of its own, not the management port. A box that can't
-  build a sandbox runs no plugins and says so on the **Troubleshooting** page.
-- **A token per plugin.** A plugin can register itself and manage its own library entries, nothing
-  more — never hooks or device admission. On Windows the pipe itself is the credential: a plugin
-  holds no token at all.
+- **A credential per plugin.** Each plugin gets a token of its own. It never reaches hooks,
+  pairing, device admission, the plugin store or updates, and it can't read the host's log. A
+  plugin can ask for a folder, but never grant one. On Windows the pipe itself is the credential:
+  a plugin holds no token at all.
 - **A page of its own.** A plugin's page in the console runs sandboxed on an origin of its own, so
   it can't read the console or another plugin's page.
+- **A sandbox per plugin.** Each plugin runs in a sandbox of its own, as the table below shows. A
+  box that can't build one runs no plugins and says so on the **Troubleshooting** page.
+
+| Host | Sandbox | What a plugin reaches |
+|---|---|---|
+| Linux | [bubblewrap](https://github.com/containers/bubblewrap), with its own PID namespace, so it can't reach the host process | An empty home and the paths it declared and you allowed. Your `~/.ssh`, browser profile and the host's credentials aren't in it. No network unless its manifest asks; then it gets a network of its own through [passt](https://passt.top), which the runner needs installed. That network reaches the internet and your LAN, but on the host's own loopback only the ports you grant, and no abstract socket. A service that listens on every address is still reachable through another address of the host, such as a Docker bridge's. |
+| macOS | A Seatbelt profile | The paths it declared and you allowed, its own state and a temporary folder. No network unless its manifest asks. macOS doesn't keep a plugin away from the Mac's own loopback, though: any plugin, with or without network, can reach a program that listens on `localhost` or on the Mac's network address. Install only plugins you trust, and don't count on `localhost` to keep a plugin out. |
+| Windows | An AppContainer under the runner's `NT AUTHORITY\LocalService` account | Only the folders and registry keys its manifest declared and you allowed, and its own state, never another plugin's. No network unless its manifest asks. It reaches the host over a pipe of its own, not the management port. |
 
 ## Hardening checklist
 

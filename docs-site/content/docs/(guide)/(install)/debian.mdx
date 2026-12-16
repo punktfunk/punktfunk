@@ -27,7 +27,7 @@ does steps 2 to 4 and warns when step 1 is missing:
   If `nvidia-smi` can't reach the driver afterwards, Secure Boot is blocking it:
   [Troubleshooting](/docs/troubleshooting#nvidia-smi-says-it-cant-communicate-with-the-driver).
 - **AMD / Intel:** nothing to install. The host package pulls in the VAAPI drivers, and Mesa
-  carries Vulkan Video.
+  includes Vulkan Video.
 
 ## 2. Install the host
 
@@ -41,7 +41,7 @@ uses:
 
 ## 3. Let it use your controllers
 
-Join the groups, then **restart the computer**:
+Add yourself to the `input` and `punktfunk` groups, then **restart the computer**:
 
 ```sh
 sudo usermod -aG input "$USER"       # virtual gamepads
@@ -56,8 +56,8 @@ From a terminal inside your desktop session:
 systemctl --user enable --now punktfunk-host punktfunk-web
 ```
 
-Debian enables no firewall. If you run one, the package installed profiles for ufw and firewalld:
-[Ports & firewall](/docs/ports).
+Debian doesn't turn on a firewall. If you run one, the package has installed profiles for ufw and
+firewalld: [Ports & firewall](/docs/ports).
 
 **Next:** [Quick Start, step 3](/docs/quickstart#3-open-the-web-console): open the console and pair
 a device.

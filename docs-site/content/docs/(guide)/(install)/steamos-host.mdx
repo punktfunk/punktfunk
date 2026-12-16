@@ -36,11 +36,12 @@ runs the same two lines and also asks about Moonlight compatibility and the shar
 
 <Installer />
 
-The script asks for your `sudo` password first, then builds; it is safe to re-run. It builds the
-host, the web console and the plugin runner, sets up gamepad access, UDP buffers and the `input`
-and `punktfunk` groups so they survive SteamOS updates, and starts the `punktfunk-host` and
-`punktfunk-web` user services, which run without anyone logged in. It also sets up
-[Reachable without logging in](/docs/profiles#on-linux), off until you tick it under **Profiles**.
+The script asks for your `sudo` password first, then builds; you can run it again safely. It
+builds the host, the web console, the plugin runner and the status tray. It sets up gamepad
+access, UDP buffers and the `input` and `punktfunk` groups so they survive SteamOS updates, and
+starts the `punktfunk-host` and `punktfunk-web` user services, which run without anyone logged in.
+It also installs [Reachable without logging in](/docs/profiles#on-linux), which stays off until
+you turn it on under **Profiles**.
 
 | Flag | Effect |
 | --- | --- |
@@ -51,10 +52,9 @@ and `punktfunk` groups so they survive SteamOS updates, and starts the `punktfun
 | `--src=DIR` | Build from `DIR` instead of `~/punktfunk`. **Update now** and the boot rebuild check only look in `~/punktfunk`, so link it: `ln -s DIR ~/punktfunk`. |
 
 <Callout type="warn">
-**Reboot once after the first install.** Desktop-mode capture and the new groups only apply to a
-fresh login. Until then Game Mode streams with a generic Xbox pad, Desktop sessions end with
-`KWin does not expose zkde_screencast_unstable_v1`, and a Steam Deck pad arrives as an Xbox 360
-controller.
+**Reboot once after the first install.** Desktop Mode capture and the new groups take effect only
+after a fresh login. Until then Game Mode streams, but a Steam Deck controller arrives as an Xbox
+360 pad, and Desktop Mode sessions end with `KWin does not expose zkde_screencast_unstable_v1`.
 </Callout>
 
 ## 2. Pair
@@ -68,13 +68,13 @@ is live when a client connects; see [Steam / gamescope](/docs/gamescope).
 
 ## HDR
 
-The installer also builds `punktfunk-gamescope`, gamescope with 10-bit capture, and points the host
-at it. A 10-bit client with HDR on then streams HDR10 from Game Mode; anything else streams SDR. If
-that build fails, the rest works in SDR; run `update.sh` to retry. `PUNKTFUNK_GAMESCOPE_HDR=0` in
-`~/.config/punktfunk/host.env` forces SDR.
+The installer also builds `punktfunk-gamescope`, a gamescope with 10-bit capture, and points the
+host at it. A 10-bit client with HDR on then streams HDR10 from Game Mode; anything else streams
+SDR. If that build fails, everything else still works in SDR; run `update.sh` to try again.
+`PUNKTFUNK_GAMESCOPE_HDR=0` in `~/.config/punktfunk/host.env` forces SDR.
 
-Check what the host resolved. Load `host.env` first, as the service does, or the probe describes
-the wrong environment:
+To see what the host picked, load `host.env` first, as the service does. Without it, the probe
+checks the wrong settings:
 
 ```sh
 ( set -a; . ~/.config/punktfunk/host.env; set +a
@@ -91,33 +91,30 @@ Press **Update now** on the console's **Updates** card, or run:
 bash ~/punktfunk/scripts/steamdeck/update.sh --pull
 ```
 
-Both rebuild on the device and keep your config and pairings. While Reachable without logging in
-is on, the console's Updates card can't see the checkout: run `update.sh --pull` in Konsole, which
-asks for your password to update the switch too. The checkout follows the `stable`
-branch, which moves to each release when it is announced. To follow `main`, the
-[canary channel](/docs/channels), switch the branch and rebuild:
+Both rebuild on the device and keep your config and pairings. While **Reachable without logging
+in** is on, the card shows this command instead of the button. Run it in Konsole: it asks for your
+password, so it can also update the copy that runs before anyone logs in.
 
-```sh
-git -C ~/punktfunk fetch && git -C ~/punktfunk switch main
-bash ~/punktfunk/scripts/steamdeck/update.sh --pull
-```
-
-`switch stable` goes back. More in [Updating](/docs/updating).
+The checkout follows the `stable` branch, which moves to each release. To follow `main` (canary)
+instead, see [Release Channels](/docs/channels#switch-an-installed-box-between-channels). More in
+[Updating](/docs/updating).
 
 ## Good to know
 
-- **Wi-Fi.** A Deck's Wi-Fi sends about 250 Mbps at best: enough for 1080p or 1440p60, not 4K.
-  A wired dock lifts it.
-- **Keep it awake.** Game Mode suspends on idle and drops the host off the network. Turn
-  auto-suspend off under **Settings** → **Power**.
-- **Steam Deck controller.** After the first-install reboot a client's pad arrives as a real Steam
-  Deck controller, with paddles, trackpads and gyro. It needs the `input` and `punktfunk` groups;
-  check with `id -nG`. Streaming to another Deck? [Turn Steam Input off](/docs/steam-deck) there.
-- **One mode at a time.** Two clients asking for different resolutions fight over the Game Mode
-  session.
-- **Plugins.** The first install starts the plugin runner; a re-run leaves it as you set it. Turn
-  it off with `systemctl --user disable --now punktfunk-scripting`, and back on with `enable --now`.
-  See [plugins](/docs/plugins). A profile with a desktop of its own turns its runner on from its own **Plugins** page.
+- **Wi-Fi.** A Deck's Wi-Fi carries about 250 Mbit/s at best: enough for 1080p or 1440p60, not
+  4K. A wired dock does better.
+- **Keep it awake.** Game Mode suspends the Deck when it sits idle, which takes the host off the
+  network. Turn auto-suspend off under **Settings** → **Power**.
+- **Steam Deck controller.** After the first-install reboot, a Steam Deck controller on the client
+  arrives as a real Steam Deck controller, with paddles, trackpads and gyro. It needs the `input`
+  and `punktfunk` groups; check with `id -nG`. Streaming to another Deck?
+  [Turn Steam Input off](/docs/steam-deck) there.
+- **One resolution at a time.** Two clients that ask for different resolutions fight over the one
+  Game Mode session.
+- **Plugins.** The first install starts the plugin runner; a re-run leaves it on or off as you set
+  it. Turn it off with `systemctl --user disable --now punktfunk-scripting`, and back on with
+  `systemctl --user enable --now punktfunk-scripting`. See [Plugins](/docs/plugins). An **Own
+  desktop** profile turns its own runner on from its **Plugins** page.
 
 ## Uninstalling
 

@@ -12,9 +12,9 @@ Fixes for a stream that connects but shows the wrong picture.
 The host can't capture this session. Check:
 
 - You're logged into a Wayland session, not X11. Pick it on the login screen.
-- The compositor meets its floor: [Requirements → Desktop](/docs/requirements#desktop).
-- `host.env` has no `PUNKTFUNK_COMPOSITOR` line. The host finds the live compositor itself; a pin
-  aims it at one backend even when another session runs.
+- Your desktop is new enough: [Requirements → Desktop](/docs/requirements#desktop).
+- `host.env` has no `PUNKTFUNK_COMPOSITOR` line, or the line names the desktop you're running. The
+  host finds the running desktop by itself; the line pins it to one, even while another runs.
 - Hyprland with `ecosystem.enforce_permissions` on: grant the host
   ([Hyprland → Permission system](/docs/hyprland#permission-system)).
 
@@ -36,10 +36,10 @@ physical monitor, or a launcher (Steam Big Picture, Heroic) that opens the game 
 
 ### Game Mode: black screen on connect, or the stream is stuck at the box's resolution
 
-A screen is pinned under **Displays** → **Stream this monitor**, or `host.env` sets
-`PUNKTFUNK_GAMESCOPE_ATTACH`, so the host mirrors the box's own screen instead of taking the
-session over. The checks and the fix:
-[gamescope → Troubleshooting](/docs/gamescope#the-stream-is-black-on-connect-or-stuck-at-the-boxs-resolution).
+A monitor was picked with **Displays** → **Stream this monitor**, or `host.env` sets
+`PUNKTFUNK_GAMESCOPE_ATTACH`, so the host mirrors the machine's own screen instead of taking over the
+session. [gamescope → Troubleshooting](/docs/gamescope#the-stream-is-black-on-connect-or-stuck-at-the-boxs-resolution)
+has the checks and the fix.
 
 ## Windows
 
@@ -54,34 +54,34 @@ The virtual display driver isn't answering, isn't installed, or doesn't match th
 
 ### Stutter while NVIDIA Instant Replay is on (Windows)
 
-Instant Replay is a second encoder on the same NVENC engine, and NVENC has no priority: the stream's
-frames wait behind its frames. The console's **Troubleshooting** page shows it under **Video
-encoder sharing**.
+Instant Replay records with the same NVENC encoder as the stream, and NVENC doesn't put the stream
+first, so the stream's frames wait behind Instant Replay's. The console's **Troubleshooting** page
+shows this under **Video encoder sharing**.
 
-- By default the host pauses Instant Replay once a stream falls behind while another app encodes,
-  and turns it back on when the last stream ends. **Host → Pause Instant Replay**: **On**
-  pauses it for every stream, **Off** leaves it alone.
-- Or press Alt+Shift+F10 before you connect, or turn it off in the NVIDIA App overlay.
+- By default (**Auto**), the host pauses Instant Replay once a stream falls behind while another app
+  is encoding, and turns it back on when the last stream ends. Set **Host** → **Pause Instant
+  Replay** to **On** to pause it for every stream, or **Off** to leave it alone.
+- Or press Alt+Shift+F10 before you connect, or turn Instant Replay off in the NVIDIA App overlay.
 
 ### The picture freezes for a moment, over and over (Windows)
 
-A freeze on a steady rhythm is a display or driver disturbance, not bandwidth. While it happens,
-the session's row on **Home** → **Details** → **Capture health** reads `stalled`.
+Freezes on a steady rhythm come from a display or the graphics driver, not from the network. While
+they happen, **Capture health** in the session's **Details** on **Home** reads `stalled`.
 
 Search the log on the console's **Troubleshooting** page for `capture stalls repeat`. The line
-names the cause and its cures:
+names the cause and what to do:
 
-- **…coincide with Windows monitor hot-plug events**: a display, cable, switch or
-  AVR re-probes its link. Turn off the display's auto input scan (on a TV also instant-on and CEC),
-  unplug it at the GPU, or fit a dummy plug.
+- **…coincide with Windows monitor hot-plug events**: a display, or its cable, switch or AV
+  receiver, keeps re-checking its connection. Turn off the display's automatic input scan (on a TV,
+  also instant-on and CEC), unplug it from the graphics card, or fit a dummy plug.
   [Disable monitor devices (PnP)](/docs/virtual-displays#disable-monitor-devices-pnp) stops
-  Windows reacting.
-- **…with no Windows display event**: the cause is below Windows, such as a sleeping screen the
-  GPU driver services, display-poller software (SteelSeries GG, SignalRGB) or the refresh rate. Try
-  another refresh rate. A laptop panel settles with **Displays** → **Customize** → **Your monitors
-  while streaming** → **Stay on, stream is main**.
+  Windows from reacting to it.
+- **…with no Windows display event**: the cause sits below Windows. It can be the graphics driver
+  tending a sleeping screen, software that polls displays (SteelSeries GG, SignalRGB), or the
+  refresh rate, so try another refresh rate. A laptop's own panel settles with **Displays** →
+  **Customize** → **Your monitors while streaming** → **Stay on, stream is main**.
 
-A freeze with no steady rhythm logs `repeat without a stable period` with the same fields.
+Freezes with no steady rhythm log `capture stalls repeat without a stable period` instead.
 
 ## Any host
 
@@ -89,8 +89,8 @@ A freeze with no steady rhythm logs `repeat without a stable period` with the sa
 
 The link can't carry the stream's bitrate.
 
-- Set **Bitrate** to **Automatic** so it adapts, or pick a lower fixed rate. The host menu's speed
-  test suggests one. In Moonlight, lower it in Moonlight's settings.
+- Set **Bitrate** to **Automatic** so it adapts, or pick a lower fixed rate. **Test network
+  speed…** on the host's details page suggests one. In Moonlight, lower it in Moonlight's settings.
 - Use a wired connection or 5 GHz Wi-Fi.
 - Several devices streaming at once share one encoder.
 

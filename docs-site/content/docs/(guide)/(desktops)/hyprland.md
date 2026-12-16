@@ -53,17 +53,19 @@ too, see [What the unit starts](/docs/running-as-a-service#what-the-unit-starts)
 
 ## Headless session
 
-There is no packaged headless Hyprland session. Log in on the box, or autologin through your
-display manager, and enable lingering so the host starts at boot:
+There is no packaged headless Hyprland session. Log in on the box, or let your display manager log
+you in automatically, and enable lingering so the host starts at boot:
 `sudo loginctl enable-linger "$USER"`.
 
 ## Known limits
 
-- The streamed output runs at scale 1.
-- Under **Turn off** in [Your monitors while streaming](/docs/virtual-displays#topology), your
-  monitors come back through `hyprctl reload` when the display is released. That reload also
-  drops runtime `hyprctl keyword` changes and re-runs `exec =` lines. A reload during the stream
-  lights them early.
+- The streamed output starts at the scale that fits your device's screen. The host doesn't
+  remember a scale you set for a device: see
+  [Persistent scaling](/docs/virtual-displays#persistent-scaling).
+- Under **Turn off** in [Your monitors while streaming](/docs/virtual-displays#topology), the host
+  brings your monitors back with `hyprctl reload` when the display is released. That reload also
+  drops changes you made with `hyprctl keyword` and runs your `exec =` lines again. A reload during
+  the stream lights your monitors, and the host switches them off again.
 
 ## Troubleshooting
 
@@ -79,10 +81,10 @@ Hyprland as a real session and check your driver's GBM support.
 
 ### Black frames with `enforce_permissions` on [#permission-system]
 
-Hyprland's permission system (0.49+, off by default) denies screen capture silently: the stream
-shows black frames. When it's on, the host logs a warning at its first stream. Grant
-`screencopy` to the host and to xdph, which the host falls back to, with the paths your packages
-installed. In `hyprland.lua`:
+Hyprland 0.49 and newer has a permission system, off by default. When it is on, it denies screen
+capture without an error, and the stream shows black frames; the host logs a warning at its first
+stream. Grant `screencopy` to the host and to xdph, which the host falls back to, with the paths
+your packages installed. In `hyprland.lua`:
 
 ```lua
 hl.permission("/usr/bin/punktfunk-host", "screencopy", "allow")
@@ -96,8 +98,8 @@ permission = /usr/bin/punktfunk-host, screencopy, allow
 permission = /usr/(lib|libexec|lib64)/xdg-desktop-portal-hyprland, screencopy, allow
 ```
 
-Restart Hyprland afterwards; it reads permissions only at startup. The virtual pointer needs no
-grant. Keyboards are allowed by default; a `keyboard` rule that denies new keyboards also blocks
-the host's.
+Restart Hyprland afterwards: it reads permissions only at startup. The virtual pointer needs no
+grant. Keyboards are allowed by default, but a `keyboard` rule that denies new keyboards also
+blocks the host's.
 
 More fixes in [Troubleshooting](/docs/troubleshooting).
