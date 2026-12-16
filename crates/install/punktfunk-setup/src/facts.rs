@@ -58,14 +58,6 @@ impl Family {
         }
     }
 
-    /// Native `punktfunk-client` in the host repo; otherwise the client is a user-scope flatpak.
-    pub fn has_native_client(self) -> bool {
-        matches!(
-            self,
-            Family::Apt | Family::Dnf | Family::Zypper | Family::Pacman
-        )
-    }
-
     /// Every host install puts the console on the box: the package lines name it and the
     /// SteamOS build script builds it (`--no-web` is that script's own opt-out).
     pub fn installs_console(self) -> bool {
@@ -258,6 +250,9 @@ pub struct Facts {
     pub desktop_sessions: bool,
     pub sunshine_active: bool,
     pub current_channel: Option<Channel>,
+    /// The box's glibc as `(major, minor)`, from `getconf GNU_LIBC_VERSION`. `None` when unread.
+    #[serde(default)]
+    pub glibc: Option<(u32, u32)>,
     pub installed_pf: Vec<String>,
     /// Labels from `BINARIES` that are not on `PATH`.
     pub missing: Vec<String>,
@@ -335,6 +330,9 @@ impl Facts {
             desktop_sessions: desktop_sessions(paths),
             sunshine_active: sunshine_active(run),
             current_channel: crate::platform::backend(family).current_channel(paths, run),
+            glibc: run
+                .first_line("getconf", &["GNU_LIBC_VERSION"])
+                .and_then(|l| parse_glibc(&l)),
             installed_pf: crate::platform::backend(family).installed_pf(run),
             missing,
             host_version: run.first_line("punktfunk-host", &["--version"]),
@@ -371,6 +369,16 @@ impl Facts {
         self.missing.is_empty()
     }
 
+    /// A native `punktfunk-client` from the host repo installs here; otherwise the client is a
+    /// user-scope flatpak. The apt client needs the glibc of the Ubuntu it is built on.
+    pub fn has_native_client(&self) -> bool {
+        match self.family {
+            Family::Apt => self.glibc.is_some_and(|v| v >= CLIENT_DEB_GLIBC),
+            Family::Dnf | Family::Zypper | Family::Pacman => true,
+            Family::Sysext | Family::Steamos | Family::Flatpak => false,
+        }
+    }
+
     /// The host in the console URL when `ip` is unknown: the host name, else a stand-in to read.
     pub fn console_host(&self) -> &str {
         self.host_name.as_deref().unwrap_or("<host-ip>")
@@ -389,6 +397,16 @@ impl Family {
             Family::Flatpak => None,
         }
     }
+}
+
+/// The glibc the client `.deb` needs: it is built on Ubuntu 26.04 (`scripts/ci/deb-install-smoke.sh`).
+const CLIENT_DEB_GLIBC: (u32, u32) = (2, 43);
+
+/// `glibc 2.41` as `(2, 41)`.
+fn parse_glibc(line: &str) -> Option<(u32, u32)> {
+    let (major, minor) = line.strip_prefix("glibc ")?.trim().split_once('.')?;
+    let minor = minor.split('.').next()?;
+    Some((major.parse().ok()?, minor.parse().ok()?))
 }
 
 type Detected = (Family, &'static str, Option<Punt>);
@@ -715,6 +733,24 @@ mod tests {
         assert!(os("bazzite", "fedora", "43").like("bazzite"));
         assert!(!os("silverblue", "fedora", "43").like("bazzite"));
         assert!(!os("bluefin", "fedora", "43").like("nobara"));
+    }
+
+    #[test]
+    fn the_apt_client_needs_the_glibc_it_is_built_on() {
+        assert_eq!(parse_glibc("glibc 2.41"), Some((2, 41)));
+        assert_eq!(parse_glibc("glibc 2.43.9000"), Some((2, 43)));
+        assert_eq!(parse_glibc("musl"), None);
+        let mut f = crate::fixtures::fresh_facts("ubuntu", Family::Apt);
+        assert!(f.has_native_client());
+        f.glibc = Some((2, 41));
+        assert!(!f.has_native_client(), "Debian 13");
+        f.glibc = None;
+        assert!(
+            !f.has_native_client(),
+            "unread: the flatpak installs anywhere"
+        );
+        f.family = Family::Dnf;
+        assert!(f.has_native_client());
     }
 
     #[test]

@@ -89,9 +89,11 @@ pub fn backend(family: Family) -> &'static dyn PkgBackend {
     }
 }
 
-/// Keep the platforms.json line verbatim; append or swap in `punktfunk-client` when asked.
-fn compose_install(base_line: &str, choices: &Choices) -> String {
-    match (choices.components.host, choices.components.client) {
+/// Keep the platforms.json line verbatim; append or swap in `punktfunk-client` when it is asked
+/// for and installs here.
+fn compose_install(base_line: &str, facts: &Facts, choices: &Choices) -> String {
+    let client = choices.components.client && facts.has_native_client();
+    match (choices.components.host, client) {
         (true, true) => format!("{base_line} punktfunk-client"),
         (false, true) => client_only(base_line),
         _ => base_line.to_string(),
@@ -131,7 +133,7 @@ impl PkgBackend for Apt {
     fn install(&self, facts: &Facts, choices: &Choices) -> Vec<Step> {
         let (_, install) = split_at("debian", "sudo apt install");
         let mut steps = self.write_repo(facts, choices);
-        steps.push(Step::run(compose_install(&install[0], choices)));
+        steps.push(Step::run(compose_install(&install[0], facts, choices)));
         steps
     }
 
@@ -216,7 +218,7 @@ impl PkgBackend for Dnf {
     fn install(&self, facts: &Facts, choices: &Choices) -> Vec<Step> {
         let (_, install) = split_at("fedora", "sudo dnf install");
         let mut steps = self.write_repo(facts, choices);
-        steps.push(Step::run(compose_install(&install[0], choices)));
+        steps.push(Step::run(compose_install(&install[0], facts, choices)));
         steps
     }
 
@@ -224,7 +226,7 @@ impl PkgBackend for Dnf {
     fn switch(&self, facts: &Facts, choices: &Choices) -> Vec<Step> {
         let (_, install) = split_at("fedora", "sudo dnf install");
         let mut steps = self.write_repo(facts, choices);
-        steps.push(Step::run(compose_install(&install[0], choices)));
+        steps.push(Step::run(compose_install(&install[0], facts, choices)));
         steps.push(Step::run(format!(
             "sudo dnf distro-sync {}",
             switch_pkgs(&self.base_pkgs(), &facts.installed_pf, choices.components).join(" ")
@@ -307,7 +309,7 @@ impl PkgBackend for Zypper {
     fn install(&self, facts: &Facts, choices: &Choices) -> Vec<Step> {
         let (_, install) = split_at("opensuse", "sudo zypper install");
         let mut steps = self.write_repo(facts, choices);
-        steps.push(Step::run(compose_install(&install[0], choices)));
+        steps.push(Step::run(compose_install(&install[0], facts, choices)));
         steps
     }
 
@@ -385,7 +387,7 @@ impl PkgBackend for Pacman {
             .split_last()
             .expect("pacman entry has an install line");
         steps.extend(rest.iter().map(|l| Step::run(l.to_string())));
-        steps.push(Step::run(compose_install(last, choices)));
+        steps.push(Step::run(compose_install(last, facts, choices)));
         steps
     }
 

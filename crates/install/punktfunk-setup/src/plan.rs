@@ -330,7 +330,7 @@ fn install_phase(
     let mut steps = flatpak_client(facts, choices);
     // The family backend also installs a native client in the same transaction, including
     // a client-only run on apt, dnf, and pacman.
-    let native_client = choices.components.client && facts.family.has_native_client();
+    let native_client = choices.components.client && facts.has_native_client();
     if choices.components.host || native_client {
         steps.extend(backend.install(facts, choices));
     }
@@ -354,7 +354,7 @@ fn install_phase(
 /// under either id. Planned before the host steps: SteamOS's on-device build ends the run.
 fn flatpak_client(facts: &Facts, choices: &Choices) -> Vec<Step> {
     if choices.components.client
-        && !facts.family.has_native_client()
+        && !facts.has_native_client()
         && !facts.has_flatpak_client
         && !facts.legacy_flatpak_client
     {

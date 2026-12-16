@@ -2,11 +2,7 @@
 ==> Choices (nothing below has run yet)
   Channel: stable
 ==> Installing: client (stable channel)
-  + sudo install -d -m 0755 /etc/apt/keyrings
-  + curl -fsSL https://git.unom.io/api/packages/unom/debian/repository.key | sudo tee /etc/apt/keyrings/punktfunk.asc >/dev/null
-  + echo "deb [signed-by=/etc/apt/keyrings/punktfunk.asc] https://git.unom.io/api/packages/unom/debian stable main" | sudo tee /etc/apt/sources.list.d/punktfunk.list
-  + sudo apt update
-  + sudo apt install -y punktfunk-client
+  + flatpak install --user -y https://flatpak.unom.io/io.unom.punktfunk.flatpakref
 ==> Checking the host
 
   Done. Next: pair a device.
