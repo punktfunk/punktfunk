@@ -825,22 +825,24 @@ impl Worker {
     }
 
     /// What the rules moved since the last call. In a session every open pad that now has a
-    /// number is declared, in number order, and each pad whose hold ended is removed. A changed
+    /// number is declared, in number order, after each pad whose hold ended is removed. A changed
     /// order is saved, a changed board published, and the menu pads' lights follow their
     /// numbers. A retired pin's controller, once placed first and saved, takes the stored pin
     /// with it.
     fn apply_numbers(&mut self) {
         if let Some(c) = self.attached.clone() {
+            // Removes first: a hold that ran out can hand its number to a newcomer in the same
+            // step, and the host must see the remove before that index's next arrival.
+            for index in self.numbers.take_ended() {
+                send(&c, InputKind::GamepadRemove, 0, 0, index);
+                tracing::info!(index, "held gamepad removed");
+            }
             let open: Vec<u32> = self.undeclared.iter().map(|(id, _)| *id).collect();
             for (id, index) in self.numbers.due(&open) {
                 if let Some(i) = self.undeclared.iter().position(|(u, _)| *u == id) {
                     let (_, pad) = self.undeclared.remove(i);
                     self.declare(id, pad, index);
                 }
-            }
-            for index in self.numbers.take_ended() {
-                send(&c, InputKind::GamepadRemove, 0, 0, index);
-                tracing::info!(index, "held gamepad removed");
             }
         }
         // A hold that ends outside a session owes the next one no remove.
@@ -1101,7 +1103,10 @@ impl Worker {
             Self::flush_slot(&c, &mut self.slots[i]);
             let s = &self.slots[i];
             // After the flush so seq is past the zeroing snapshots; host seq-gates resurrection.
-            if !self.numbers.hold(s.index, s.declared, &s.key, s.pref) {
+            if self.numbers.hold(s.index, s.declared, &s.key, s.pref) {
+                // No remove stops the host's pad audio, so the arrival's re-send says none.
+                c.set_pad_audio_caps(s.index, 0);
+            } else {
                 send(&c, InputKind::GamepadRemove, 0, 0, s.index);
             }
         }
@@ -1562,7 +1567,9 @@ impl Worker {
             Ctl::MenuRumble(pulse) => self.on_menu_rumble(pulse),
             Ctl::PadsHook(hook) => {
                 self.pads_hook = hook;
-                let count = self.pads_out.lock().unwrap().len();
+                let count = (self.pads_out.lock().unwrap().iter())
+                    .filter(|p| p.held.is_none())
+                    .count();
                 self.tell_pads(count);
             }
             Ctl::Pad(pad, cmd) => self.on_pad(pad, cmd),
@@ -1679,13 +1686,23 @@ impl Worker {
         self.bindings = bindings;
     }
 
-    /// A synthetic tap on the first forwarded slot (pad 0 if none). `MISC1` is Quick Access,
-    /// pressed as that pad's host device reads it. The first press goes out now; the rest
-    /// are owed to [`Self::shortcut_poll`].
+    /// A synthetic tap on the first forwarded slot (pad 0 if none). With no slot, a controller
+    /// that waits for a number gets one first, as its press would, so the host builds its kind.
+    /// `MISC1` is Quick Access, pressed as that pad's host device reads it. The first press goes
+    /// out now; the rest are owed to [`Self::shortcut_poll`].
     fn on_tap(&mut self, bit: u32) {
         let Some(c) = self.attached.clone() else {
             return;
         };
+        if let Some(&(id, _)) = self
+            .slots
+            .is_empty()
+            .then(|| self.undeclared.first())
+            .flatten()
+        {
+            self.numbers.press(id, Instant::now());
+            self.apply_numbers();
+        }
         let slot = self.slots.first();
         let pad = slot.map_or(0, |s| s.index);
         let presses: &[u32] = if bit == wire::BTN_MISC1 {
