@@ -457,7 +457,6 @@ pub static SETTINGS: &[Setting] = &[
     row("gamestream", "PUNKTFUNK_GAMESTREAM", Kind::Bool, D::Bool(false), Streaming, Restart, "GameStream", "moonlight"),
     row("webtransport", "PUNKTFUNK_WEBTRANSPORT", Kind::Bool, D::Bool(false), Streaming, Restart, "Browser streaming", "clients"),
     row("clipboard", "PUNKTFUNK_CLIPBOARD", Kind::Enum(&["off", "text", "files"]), D::Str("off"), Streaming, NextSession, "Shared clipboard", "clipboard")
-        .only(LINUX_WINDOWS)
         .spellings(&[
             ("0", "off"),
             ("false", "off"),
