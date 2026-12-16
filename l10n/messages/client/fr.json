@@ -250,7 +250,6 @@
 	"screen_wish_monitors_held": "Les moniteurs de l’hôte n’ont pas été modifiés, car un streaming était déjà en cours sur un autre appareil.",
 	"screen_wish_unavailable": "Impossible d’utiliser « {role} » — ce moniteur ne peut pas être diffusé pour l’instant",
 	"screen_wish_no_monitors": "Impossible d’utiliser « {role} » — le bureau diffusé n’a aucun moniteur",
-	"hostcard_resume": "Reprendre",
 	"hostcard_send_logs": "Envoyer les journaux à l’hôte",
 	"hostcard_send_logs_hint": "Envoie à l’hôte le journal récent de cet appareil, pour un rapport de bogue.",
 	"hostcard_sending_logs": "Envoi des journaux à {host}…",

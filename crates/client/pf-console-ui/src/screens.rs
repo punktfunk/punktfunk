@@ -467,14 +467,10 @@ impl ProfileAsk {
 
 impl ConnectIntent {
     /// Stream `h`: launch `game` (id, title), else its desk; on this device's own host the
-    /// game starts there instead. The takeover names the game, else what the host has up,
-    /// else the host. A pinned card's preset rides along and adds its name to the title.
+    /// game starts there instead. The takeover names the game, else the host. A pinned card's
+    /// preset rides along and adds its name to the title.
     pub(crate) fn to_host(h: &HostRow, game: Option<(&str, &str)>) -> ConnectIntent {
-        let subject = match game {
-            Some((_, title)) => title,
-            None if !h.running.is_empty() => &h.running,
-            None => &h.name,
-        };
+        let subject = game.map_or(h.name.as_str(), |(_, title)| title);
         ConnectIntent {
             addr: h.addr.clone(),
             port: h.port,

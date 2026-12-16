@@ -91,6 +91,9 @@ pub struct Layout<'a> {
     pub games: &'a [GameEntry],
     pub sections: &'a [(Section, bool)],
     pub favorites: &'a [String],
+    /// The ids this device can resume ([`crate::library::RunningGame::resumable`]): the row
+    /// above every section.
+    pub resumable: &'a [String],
     pub sort: SortKey,
     pub group: Option<GroupBy>,
     pub search: &'a str,
@@ -120,8 +123,9 @@ impl Layout<'_> {
     }
 }
 
-/// The rows for one shelf. An empty section hides; Desktops ignores the search. The grid leads
-/// with the shelf host's desktop when Desktops does not show and the host has one to stream.
+/// The rows for one shelf, the Running row first. An empty section hides; Desktops ignores
+/// the search. The grid leads with the shelf host's desktop when Desktops does not show and
+/// the host has one to stream.
 /// One sort serves every section when the grid is not grouped.
 pub fn rows(l: &Layout) -> Vec<Row> {
     let mut out = Vec::new();
@@ -132,7 +136,7 @@ pub fn rows(l: &Layout) -> Vec<Row> {
         .sections
         .iter()
         .any(|(s, on)| *s == Section::Desktops && *on && !l.desktops.is_empty());
-    for (section, on) in l.sections {
+    for (section, on) in std::iter::once(&(Section::Running, true)).chain(l.sections) {
         if !on {
             continue;
         }
@@ -146,6 +150,13 @@ pub fn rows(l: &Layout) -> Vec<Row> {
             Section::Desktops if !l.desktops.is_empty() => {
                 out.push(Row::Heading(client::lib_section_desktops().into()));
                 out.push(Row::Desktops(l.desktops.clone()));
+            }
+            Section::Running => {
+                let tiles = (0..l.games.len())
+                    .filter(|&i| shown(i) && l.resumable.contains(&l.games[i].id))
+                    .map(Tile::Game)
+                    .collect();
+                band(tiles, Caption::None, section.label(), &mut out);
             }
             Section::Recent => {
                 let tiles = recent(l.games, shown).into_iter().map(Tile::Game).collect();
@@ -206,6 +217,7 @@ pub fn hidden(
         games,
         sections: &[],
         favorites: &[],
+        resumable: &[],
         sort,
         group: None,
         search,
@@ -343,7 +355,7 @@ pub fn favorites<T: Collatable>(
 mod tests {
     use super::*;
     use crate::library::GameStats;
-    use crate::library_layout::sections;
+    use crate::library_layout::{sections, stored_sections};
 
     fn game(id: &str, title: &str, played: u64) -> GameEntry {
         GameEntry {
@@ -387,6 +399,7 @@ mod tests {
             games,
             sections,
             favorites,
+            resumable: &[],
             sort: SortKey::HostOrder,
             group: None,
             search,
@@ -424,6 +437,37 @@ mod tests {
             })
             .unwrap();
         assert_eq!(recent, [Tile::Game(2), Tile::Game(0)], "newest first");
+    }
+
+    /// What this device can resume leads whatever order is stored, and only while there is
+    /// something to resume. The title keeps its place in the grid.
+    #[test]
+    fn the_running_row_leads_every_stored_order() {
+        let games = [game("a", "Alpha", 0), game("b", "Beta", 0)];
+        let order = sections("games,desktops");
+        let up = ["b".to_string()];
+        let of = |resumable, search| {
+            rows(&Layout {
+                resumable,
+                ..layout(&games, &order, &[], search)
+            })
+        };
+        let shown = of(&up, "");
+        assert_eq!(headings(&shown), ["Running", "Games", "Desktops"]);
+        assert_eq!(
+            shown[1],
+            Row::Band {
+                tiles: vec![Tile::Game(1)],
+                caption: Caption::None,
+            }
+        );
+        assert!(shown.contains(&Row::Posters {
+            tiles: vec![Tile::Game(0), Tile::Game(1)],
+            caption: Caption::None,
+        }));
+        assert_eq!(headings(&of(&[], "")), ["Games", "Desktops"]);
+        assert_eq!(headings(&of(&up, "alpha")), ["Games", "Desktops"]);
+        assert!(!stored_sections(&order).contains("running"));
     }
 
     #[test]

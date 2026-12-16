@@ -202,7 +202,7 @@ impl LibraryScreen {
         }
         let ready = matches!(self.phase, LibraryPhase::Ready);
         let favorites = crate::library::favorites(ctx.settings, &self.host.fp_hex);
-        for &(section, on) in &self.sections {
+        for &(section, on) in std::iter::once(&(Section::Running, true)).chain(&self.sections) {
             if section == Section::Games {
                 before = Some(out.len());
                 continue;
@@ -211,6 +211,10 @@ impl LibraryScreen {
                 continue;
             }
             let items: Vec<Item> = match section {
+                Section::Running => (0..self.games.len())
+                    .filter(|&i| self.games[i].resumable)
+                    .map(Item::Game)
+                    .collect(),
                 Section::Desktops => {
                     // This shelf's host first.
                     let mut hosts: Vec<&HostRow> = paired_hosts(ctx.hosts).collect();
@@ -642,14 +646,9 @@ impl LibraryScreen {
             Zone::Band { band, item } => {
                 let (bands, _) = self.bands(ctx);
                 Some(match bands.get(band)?.items.get(item)? {
-                    Item::Desktop(h) if h.running.is_empty() => {
+                    Item::Desktop(h) => {
                         format!("{} \u{b7} {}", h.name, pf_l10n::client::lib_desktop())
                     }
-                    Item::Desktop(h) => format!(
-                        "{} \u{b7} {}",
-                        h.name,
-                        pf_l10n::client::lib_resume_title(&h.running)
-                    ),
                     Item::Game(i) => self.games[*i].title.clone(),
                     Item::Collection(c) => self.collections[*c].label.clone(),
                 })
@@ -683,11 +682,8 @@ impl LibraryScreen {
             Zone::Chip(HIDDEN_CHIP) => c::common_open(),
             Zone::Chip(_) => m::lib_customize(),
             Zone::Band { band, item } => match bands.get(band)?.items.get(item)? {
-                Item::Desktop(h) if h.running.is_empty() => m::lib_desktop_action(),
-                Item::Desktop(_) => m::lib_resume(),
-                Item::Game(i) if self.games[*i].running => m::lib_resume(),
-                Item::Game(i) if self.games[*i].launcher => c::common_open(),
-                Item::Game(_) => c::common_play(),
+                Item::Desktop(_) => m::lib_desktop_action(),
+                Item::Game(i) => Self::ok_word(&self.host, &self.games[*i]),
                 Item::Collection(_) => c::common_open(),
             },
         };

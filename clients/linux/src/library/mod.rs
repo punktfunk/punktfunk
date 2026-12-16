@@ -17,7 +17,7 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use pf_client_core::collate::{GroupBy, SortKey};
 use pf_client_core::hide;
-use pf_client_core::library::{self, GameEntry, LibraryError, RunningGame, ShelfStep};
+use pf_client_core::library::{self, GameEntry, LibraryError, PlayAct, RunningGame, ShelfStep};
 use pf_client_core::library_layout as layout;
 use pf_client_core::library_rows::{self as rows, Row};
 use pf_client_core::orchestrate::HostTarget;
@@ -56,8 +56,6 @@ pub struct Shelf {
 pub struct Desktop {
     pub name: String,
     pub os: String,
-    /// What the host has up, empty when nothing.
-    pub playing: String,
     pub req: ConnectRequest,
 }
 
@@ -92,6 +90,11 @@ impl View {
             Some(hidden) => f(hidden),
             None => f(&self.games.borrow()),
         }
+    }
+
+    /// What Play on title `id` does now.
+    pub fn play_act(&self, id: &str) -> PlayAct {
+        PlayAct::of(self.running.borrow().get(id), self.here.get())
     }
 }
 
@@ -506,9 +509,9 @@ impl SimpleComponent for LibraryPage {
             LibraryMsg::Play(id) if self.here() => self.play_here(id),
             LibraryMsg::Play(id) => {
                 if let Some(mut req) = self.shelf().map(|s| s.req) {
-                    // A title already up resumes: launching it again is how a second copy starts.
-                    let up = self.view.running.borrow().contains_key(&id);
-                    req.launch = (!up && id != library::DESKTOP_ID).then_some(id);
+                    let act = self.view.play_act(&id);
+                    let launches = act != PlayAct::Desktop && id != library::DESKTOP_ID;
+                    req.launch = launches.then_some(id);
                     out(connect(req));
                 }
             }
@@ -960,7 +963,6 @@ impl LibraryPage {
             desktops.push(Desktop {
                 name: k.name.clone(),
                 os: k.os.clone(),
-                playing: library::now_playing(&k.fp_hex),
                 req,
             });
         }
@@ -1044,7 +1046,7 @@ impl LibraryPage {
     }
 
     /// Ask the host of the shelf on screen again what it has up, on a worker: a title left
-    /// running there resumes, and Play never starts a second copy of it.
+    /// running there can be resumed.
     fn ask_running(&self) {
         let Some(shelf) = self.loaded.clone() else {
             return;
@@ -1177,21 +1179,13 @@ impl LibraryPage {
         self.chips_drawn = Some(next);
     }
 
-    /// Keep what is up, one row per title; the endable row wins, since it carries End Game.
     fn set_running(&mut self, games: Vec<RunningGame>) {
         self.drawn.clear();
-        let mut by_id: HashMap<String, RunningGame> = HashMap::new();
-        for g in games.into_iter().filter(RunningGame::is_up) {
-            let Some(id) = g.app_id.clone() else { continue };
-            if by_id.get(&id).is_none_or(|kept| !kept.endable) {
-                by_id.insert(id, g);
-            }
-        }
-        *self.view.running.borrow_mut() = by_id;
+        *self.view.running.borrow_mut() = library::by_title(games);
     }
 
     /// The rows for the shelf as it stands. This device's own host leads its grid with no
-    /// desktop, and its titles are played, never resumed.
+    /// desktop and no Running row: its titles are played, never resumed.
     fn relayout(&mut self) {
         let started = std::time::Instant::now();
         let sections = layout::sections(&self.store.settings().library_sections);
@@ -1207,6 +1201,10 @@ impl LibraryPage {
                 games: &games,
                 sections: &sections,
                 favorites: &favorites,
+                resumable: &match view.here.get() {
+                    true => Vec::new(),
+                    false => library::resumable_ids(&view.running.borrow()),
+                },
                 sort: self.sort,
                 group: self.group,
                 search: &self.search,
@@ -1214,7 +1212,7 @@ impl LibraryPage {
                 desktops: (view.desktops.borrow().iter())
                     .map(|d| {
                         let key = d.req.card_key();
-                        format!("{}\0{}\0{}\0{}", key.as_str(), d.name, d.os, d.playing)
+                        format!("{}\0{}\0{}", key.as_str(), d.name, d.os)
                     })
                     .collect(),
                 own_desktop: !view.here.get(),

@@ -235,8 +235,9 @@ fn status_line(m: &CardModel) -> gtk::Box {
     line
 }
 
-/// At most five rows and one submenu (design/linux-client-overhaul.md §2.3). A pinned card is
-/// a shortcut: it browses, hands out its link and unpins itself. This device's own host offers
+/// At most five rows and one submenu (design/linux-client-overhaul.md §2.3), led by Resume while
+/// this device's game runs there. A pinned card is a shortcut: it browses, hands out its link
+/// and unpins itself. This device's own host offers
 /// no Connect with and no Wake.
 fn menu(
     m: &CardModel,
@@ -262,6 +263,11 @@ fn menu(
         actions.add_action(&a);
     };
     let pin_id = pinned.as_ref().map(|(id, _)| id.clone());
+    if let Some(game) = &m.resume {
+        let mut req = m.request.clone();
+        req.launch = Some(game.id.clone());
+        add("resume", Box::new(move || Act::Connect(req.clone())));
+    }
     {
         let req = m.request.clone();
         add("library", Box::new(move || Act::Library(req.clone())));
@@ -329,6 +335,12 @@ fn menu(
     }
 
     let menu = gio::Menu::new();
+    if let Some(game) = &m.resume {
+        menu.append(
+            Some(&client::lib_resume_title(&game.title)),
+            Some("card.resume"),
+        );
+    }
     if pinned.is_some() {
         if *paired {
             menu.append(
@@ -501,6 +513,7 @@ mod tests {
             screen: screen.map(String::from),
             kind,
             request: super::super::ConnectRequest::default(),
+            resume: None,
             last_used: None,
         }
     }

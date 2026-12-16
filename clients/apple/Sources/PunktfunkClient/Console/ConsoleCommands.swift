@@ -342,6 +342,10 @@ extension ConsoleModel {
         artTask?.cancel()
         artShown = []
         bridge.push(.libraryBegin, "{}")
+        // The Running row stands from the shelf's first frame, before the host is asked.
+        if let up = nowPlaying.games(for: host) {
+            bridge.push(.libraryRunning, ConsoleJSON.runningGames(up))
+        }
         // The session binary's console wakes on the same switch.
         let autoWake = UserDefaults.standard.object(forKey: DefaultsKey.autoWake) as? Bool
             ?? SettingDefault.autoWake

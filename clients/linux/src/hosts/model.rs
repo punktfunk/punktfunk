@@ -11,6 +11,7 @@ use pf_client_core::host_list::HostEntry;
 use pf_client_core::host_order::{self, Arrangeable};
 use pf_client_core::host_status::Found;
 pub use pf_client_core::host_status::{Phase, Status};
+use pf_client_core::library::ResumeGame;
 use pf_client_core::profiles::ProfilePick;
 use std::collections::HashMap;
 
@@ -72,6 +73,8 @@ pub struct CardModel {
     pub screen: Option<String>,
     pub kind: CardKind,
     pub request: ConnectRequest,
+    /// The game this device left running there, for the menu's Resume.
+    pub resume: Option<ResumeGame>,
     pub last_used: Option<u64>,
 }
 
@@ -118,6 +121,8 @@ pub struct Live<'a> {
     pub sessions: &'a HashMap<CardKey, Phase>,
     /// What a host has up, by fingerprint; empty when nothing is.
     pub playing: &'a dyn Fn(&str) -> String,
+    /// The game up there that this device can resume, by fingerprint.
+    pub resume: &'a dyn Fn(&str) -> Option<ResumeGame>,
     /// The host's Screen answer, by fingerprint.
     pub screen: &'a dyn Fn(&str) -> Option<Targets>,
 }
@@ -154,6 +159,10 @@ pub fn saved_bands(
             let screen = (!local).then(|| (live.screen)(&k.fp_hex)).flatten();
             ((live.playing)(&k.fp_hex), screen)
         };
+        // One session per host: a host this device streams now has nothing to resume.
+        let resume = (e.online && k.paired && !local && !live.sessions.contains_key(&e.key))
+            .then(|| (live.resume)(&k.fp_hex))
+            .flatten();
         let is_default = k.id.is_some() && settings.default_host.as_deref() == k.id.as_deref();
         let card = |pinned: Option<&Preset>, phase: Option<Phase>| {
             let bound = (k.preset_id.as_deref())
@@ -183,6 +192,7 @@ pub fn saved_bands(
                     local,
                 },
                 request,
+                resume: resume.clone(),
                 last_used: k.last_used,
             }
         };
@@ -232,6 +242,7 @@ pub fn discovered_cards(
             screen: None,
             kind: CardKind::Discovered(Found::of(e.pair_optional, e.online)),
             request: request_of(e),
+            resume: None,
             last_used: None,
         })
         .collect()
@@ -283,6 +294,12 @@ mod tests {
                     String::new()
                 }
             },
+            resume: &|fp| {
+                (fp == "ab").then(|| ResumeGame {
+                    id: "steam:1145360".into(),
+                    title: "Hades".into(),
+                })
+            },
             screen: &|_| None,
         };
         let entries = listed(hosts, &[], |key| key.as_str() == "ab", |_| false);
@@ -313,6 +330,8 @@ mod tests {
         assert_eq!(cards[1].chip, Some(game));
         assert_eq!(cards[1].request.preset.as_deref(), Some("g"));
         for c in cards {
+            let resume = c.resume.as_ref().map(|g| g.title.as_str());
+            assert_eq!(resume, Some("Hades"), "a pin resumes with its preset");
             assert!(matches!(
                 c.kind,
                 CardKind::Saved {
@@ -416,6 +435,7 @@ mod tests {
         let live = Live {
             sessions: &sessions,
             playing: &|_| String::new(),
+            resume: &|_| None,
             screen: &|_| None,
         };
         let entries = listed(&hosts, &[], |_| false, |_| false);
@@ -455,6 +475,7 @@ mod tests {
         let live = Live {
             sessions: &HashMap::new(),
             playing: &|_| String::new(),
+            resume: &|_| None,
             screen: &|fp| (fp == "ab").then(|| roles.clone()),
         };
         let entries = listed(&[desk], &[], |_| false, |_| false);
@@ -488,6 +509,7 @@ mod tests {
             let live = Live {
                 sessions: &sessions,
                 playing: &|_| String::new(),
+                resume: &|_| None,
                 screen: &|_| Some(roles.clone()),
             };
             let entries = listed(std::slice::from_ref(&desk), &[], online, |fp| fp == "ab");

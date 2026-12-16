@@ -19,6 +19,8 @@ import io.unom.punktfunk.kit.library.DEFAULT_MGMT_PORT
 import io.unom.punktfunk.kit.library.Download
 import io.unom.punktfunk.kit.library.GameEntry
 import io.unom.punktfunk.kit.library.RunningGame
+import io.unom.punktfunk.kit.library.nowPlaying
+import io.unom.punktfunk.kit.library.toResume
 import io.unom.punktfunk.kit.library.TitleInstall
 import io.unom.punktfunk.kit.nameOrder
 import io.unom.punktfunk.kit.security.KnownHost
@@ -99,7 +101,7 @@ internal object ConsoleJson {
         hostActions: Map<String, List<HostActions.Action>> = emptyMap(),
         /** What each paired host has up, by fingerprint. Absent = nothing, or nobody has
          *  asked yet; the tile draws no line either way. */
-        running: Map<String, String> = emptyMap(),
+        running: Map<String, List<RunningGame>> = emptyMap(),
         /** The language of the actions' words. */
         res: Resources? = null,
         /** What each paired host last said this device may stream, by fingerprint. Absent = no
@@ -142,7 +144,8 @@ internal object ConsoleJson {
                     h.presetId?.let { id -> presets.firstOrNull { it.id == id } }
                         ?.let(::presetChip) ?: JSONObject.NULL,
                 )
-                .put("running", running[h.fpHex].orEmpty())
+                .put("running", running[h.fpHex]?.nowPlaying().orEmpty())
+                .put("resume", resumeJson(running[h.fpHex]?.toResume()))
                 // Ids, not chips: the bind screen only compares them. Pinned copies below
                 // inherit the map — a card is the same host's shelf.
                 .put("game_presets", JSONObject(h.gamePresets))
@@ -188,6 +191,10 @@ internal object ConsoleJson {
         }
         return out.toString()
     }
+
+    /** The game this device left running, as `HostRow::resume` reads it. */
+    private fun resumeJson(game: RunningGame?): Any =
+        if (game == null) JSONObject.NULL else JSONObject().put("id", game.appId).put("title", game.title)
 
     /** A saved host's Addresses list as `HostRow::addrs` reads it ([KnownHost.addressRows]). */
     private fun addressRows(h: KnownHost) = JSONArray(
@@ -451,7 +458,8 @@ internal object ConsoleJson {
             val id = g.appId ?: continue
             out.put(
                 JSONObject().put("app_id", id).put("state", g.state)
-                    .put("awaiting_window", g.awaitingWindow).put("endable", g.endable),
+                    .put("awaiting_window", g.awaitingWindow).put("endable", g.endable)
+                    .put("plane", g.plane),
             )
         }
         return out.toString()

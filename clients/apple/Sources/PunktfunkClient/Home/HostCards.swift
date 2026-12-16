@@ -155,6 +155,8 @@ struct HostPresetMenu {
 /// logs need a pairing, a wake needs an offline host with a known MAC.
 struct HostActions {
     var connect: () -> Void
+    /// Back into the game this device left running there, and its title; nil while there is none.
+    var resume: (title: String, run: () -> Void)?
     var pair: () -> Void
     var forget: () -> Void
     var remove: () -> Void
@@ -184,6 +186,8 @@ struct HostActions {
 /// Where one surface runs the acts that need more than the store: a sheet, a dial, a window.
 struct HostActionSurface {
     var connect: (PresetSelection) -> Void
+    /// Launches a title by its library id. Only the grid's card menus offer Resume.
+    var launch: ((String, PresetSelection) -> Void)?
     var pair: () -> Void
     var browse: (PresetSelection) -> Void
     var speedTest: () -> Void
@@ -214,8 +218,14 @@ extension HostActions {
         let offers = HostOffers.resolve(
             host: host, pinned: pinned != nil, online: online, isDemo: DemoMode.isDemo(host),
             canWake: WakePolicy.canWake(host.wakeMacs), profiles: profiles)
+        var resume: (title: String, run: () -> Void)?
+        if online, let launch = surface.launch, let game = NowPlayingStore.shared.resume(on: host),
+           let id = game.appID {
+            resume = (game.title, { launch(id, selection) })
+        }
         self.init(
             connect: { surface.connect(selection) },
+            resume: resume,
             pair: surface.pair,
             forget: { store.forgetIdentity(host) },
             remove: { store.remove(host) },
@@ -475,6 +485,11 @@ struct HostCardView: View {
     /// The daily acts (design/apple-touch-ui-overhaul.md §2.3). Setup, diagnostics, power and
     /// removal live on the host page. A pinned card offers only its shortcut's acts.
     @ViewBuilder private var menuItems: some View {
+        if let resume = actions.resume {
+            Button(
+                L10n.libResumeTitle(title: resume.title), systemImage: "play.fill",
+                action: resume.run)
+        }
         if let pinned = pinnedPreset {
             if let browse = actions.browseLibrary {
                 Button(L10n.hostcardBrowseLibrary, systemImage: "square.grid.2x2", action: browse)

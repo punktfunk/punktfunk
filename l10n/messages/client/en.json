@@ -262,7 +262,6 @@
 	"screen_wish_monitors_held": "The host's monitors weren't changed because another device was already streaming.",
 	"screen_wish_unavailable": "Couldn't use {role} — that monitor can't be streamed right now",
 	"screen_wish_no_monitors": "Couldn't use {role} — the desktop you're streaming has no monitors",
-	"hostcard_resume": "Resume",
 	"hostcard_send_logs": "Send logs to host",
 	"hostcard_send_logs_hint": "Uploads this device's recent log to the host, for a bug report.",
 	"hostcard_sending_logs": "Sending logs to {host}…",

@@ -36,6 +36,7 @@ import io.unom.punktfunk.kit.library.LibraryClient
 import io.unom.punktfunk.kit.library.LibraryResult
 import io.unom.punktfunk.kit.library.LibraryWatch
 import io.unom.punktfunk.kit.library.RunningGame
+import io.unom.punktfunk.kit.library.byTitle
 import io.unom.punktfunk.kit.link.DeepLinks
 import io.unom.punktfunk.kit.say
 import io.unom.punktfunk.kit.security.ClientIdentity
@@ -44,6 +45,7 @@ import io.unom.punktfunk.kit.security.KnownHost
 import io.unom.punktfunk.kit.security.KnownHostStore
 import io.unom.punktfunk.models.ActiveSession
 import io.unom.punktfunk.models.LaunchHold
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -93,16 +95,15 @@ internal sealed class LibState {
     data class Message(val text: Say) : LibState() // unauthorized / empty / error
 }
 
+/**
+ * What each host last said it has up, by fingerprint: a shelf opens with its Running row in place
+ * instead of growing one once `/status` answers. This process only, never on disk.
+ */
+internal val lastRunning = ConcurrentHashMap<String, List<RunningGame>>()
+
 /** A `/status` read on the shelf: what is up, what downloads, and what this device may do. */
 private fun LibState.Ready.withStatus(status: HostStatus) = copy(
-    running = status.games
-        .filter { it.isUp }
-        // Two sessions can have the same title up (the host admits concurrent sessions); for a
-        // Running badge either one is the same answer, and the endable one (sorted last, so it
-        // wins) carries End game.
-        .sortedBy { it.endable }
-        .mapNotNull { g -> g.appId?.let { it to g } }
-        .toMap(),
+    running = status.games.byTitle(),
     downloads = status.downloads.associateBy { it.appId },
     grants = status.grants,
 )
@@ -374,6 +375,7 @@ internal fun LibraryScreen(
                     host.address, host.effectiveMgmtPort, ready.identity, host.pins, host.port,
                 )
             }
+            lastRunning[host.fpHex] = status.games
             (state as? LibState.Ready)?.let { state = it.withStatus(status) }
         }
     }
@@ -530,7 +532,7 @@ internal fun LibraryScreen(
  *      and only then does the shelf say "waking";
  *   3. the live fetch runs, retrying across the boot window, and replaces the cached shelf;
  *   4. `/status` says which titles are already up, AFTER the catalog so a slow answer can never
- *      hold the titles back;
+ *      hold the titles back; until then the shelf shows what the host last said ([lastRunning]);
  *   5. last, the profile the shelf was fetched as goes to [offer] when its `enumerate` row lets
  *      this device hide its titles ([Hide.offer]), else null.
  * A cached catalog also outranks a failure: if the host never answers, the titles on screen are
@@ -553,8 +555,9 @@ private suspend fun loadLibrary(
     }
     val profile = host.asProfile?.id
     val cached = withContext(Dispatchers.IO) { cache.load(key, profile)?.games }?.takeIf { it.isNotEmpty() }
+    val up = lastRunning[host.fpHex].orEmpty().byTitle()
     if (cached != null) {
-        set(LibState.Ready(cached, loader, identity, stale = Stale.Checking))
+        set(LibState.Ready(cached, loader, identity, up, Stale.Checking))
     }
     val res = withContext(Dispatchers.IO) {
         LibraryClient.fetchAcrossWake(
@@ -581,7 +584,7 @@ private suspend fun loadLibrary(
             if (res.games.isEmpty()) {
                 set(LibState.Message(say(R.string.lib_empty)))
             } else {
-                set(LibState.Ready(res.games, loader, identity))
+                set(LibState.Ready(res.games, loader, identity, up))
                 // Remembered AFTER it is on screen: the disk write is not on the path to a shelf.
                 withContext(Dispatchers.IO) { cache.store(key, res.profile, res.games) }
                 val status = withContext(Dispatchers.IO) {
@@ -593,6 +596,7 @@ private suspend fun loadLibrary(
                         streamPort = host.port,
                     )
                 }
+                lastRunning[host.fpHex] = status.games
                 set(LibState.Ready(res.games, loader, identity).withStatus(status))
             }
             val listed = res.profile?.let {

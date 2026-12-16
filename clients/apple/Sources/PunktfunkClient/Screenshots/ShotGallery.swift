@@ -117,15 +117,10 @@ extension ShotMock {
             GalleryVariant(name: "No art") { tile("steam:prototype") },
             GalleryVariant(name: "Long title") { tile("custom:collection") },
             GalleryVariant(name: "Desktop tile") { desktop("Desktop") },
-            GalleryVariant(name: "Resume tile") { desktop("Resume Hollow Knight") },
             GalleryVariant(name: "Caption, recent") { tile("steam:starfall", caption: "2 hr. ago") },
             GalleryVariant(name: "Caption, most played") { tile("custom:aurora", caption: "14 hr") },
             GalleryVariant(name: "Desktops row") {
-                AnyView(LibraryDesktopTile(host: host, isOnline: true, nowPlaying: nil, action: {}))
-            },
-            GalleryVariant(name: "Desktops row, playing") {
-                AnyView(LibraryDesktopTile(
-                    host: host, isOnline: true, nowPlaying: "Hollow Knight", action: {}))
+                AnyView(LibraryDesktopTile(host: host, isOnline: true, action: {}))
             },
         ]
     }
@@ -172,9 +167,10 @@ extension ShotMock {
         ]
         """)
 
-    /// A `/status` entry for `id`. Decoded: `RunningGame`'s memberwise init is PunktfunkKit's.
+    /// A `/status` entry for `id`, a game this device started. Decoded: `RunningGame`'s
+    /// memberwise init is PunktfunkKit's.
     static func running(_ id: String, title: String = "Starfall Vale") -> RunningGame? {
-        let json = #"{"app_id": "\#(id)", "title": "\#(title)", "state": "running"}"#
+        let json = #"{"app_id": "\#(id)", "title": "\#(title)", "state": "running", "endable": true}"#
         return try? JSONDecoder().decode(RunningGame.self, from: Data(json.utf8))
     }
 

@@ -27,7 +27,6 @@
 	"apple_hostcard_action_done_title": "Anfrage gesendet",
 	"apple_hostcard_action_failed_title": "Das hat nicht geklappt",
 	"apple_hostcard_section_overview": "Übersicht",
-	"apple_hostcard_resume_game": "{game} fortsetzen",
 	"apple_hostcard_remove_hint": "Entfernt den Host von diesem Gerät. Der Host selbst bleibt unverändert.",
 	"apple_hostcard_presets_hint": "Die Host-Karte nutzt beim Verbinden die gewählte Voreinstellung. Eine angeheftete Voreinstellung bekommt eine eigene Karte.",
 	"apple_hostcard_no_presets_body": "Noch keine Voreinstellungen. Leg in den Einstellungen eine an und wähle sie dann hier.",

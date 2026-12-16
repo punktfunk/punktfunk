@@ -146,12 +146,7 @@ internal fun HostDetailScreen(
                         Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            // With a game up a connect resumes it.
-                            if (status is HostLine.Playing) {
-                                stringResource(R.string.lib_resume_title, status.game)
-                            } else {
-                                stringResource(R.string.common_connect)
-                            },
+                            stringResource(R.string.common_connect),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )

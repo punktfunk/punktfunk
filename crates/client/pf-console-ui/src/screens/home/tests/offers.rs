@@ -17,6 +17,7 @@ enum Flag {
     Pinned,
     AutoWakeOff,
     Remembered,
+    /// This device left a game running there.
     Running,
 }
 
@@ -65,6 +66,10 @@ fn card(flags: &[Flag]) -> HostRow {
             ..Default::default()
         }),
         running: if on(Running) { "Hades" } else { "" }.into(),
+        resume: on(Running).then(|| pf_client_core::library::ResumeGame {
+            id: "steam:1145360".into(),
+            title: "Hades".into(),
+        }),
         ..HostRow::fixture("aa", "Desk")
     }
 }
@@ -136,10 +141,16 @@ fn each_card_offers_what_its_row_says() {
         Row {
             card: &[Paired, Saved, Online, Running],
             home: &[V::Games, V::ConnectWith, V::Details],
-            hold: &[A::ConnectWith, A::Browse, A::CopyLink, A::Details],
+            hold: &[
+                A::Resume,
+                A::ConnectWith,
+                A::Browse,
+                A::CopyLink,
+                A::Details,
+            ],
             ok: Does::Connect,
-            word: pf_l10n::client::hostcard_resume,
-            note: copy,
+            word: connect,
+            note: "wanted: Resume is the hold's alone, as Copy link is.",
         },
         Row {
             card: &[Paired, Saved, Online, Remembered],

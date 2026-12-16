@@ -301,6 +301,8 @@ data class ShelfRows(
     val launchers: List<GameEntry>,
     /** The titles less their launchers, collated. */
     val games: List<ShelfSection>,
+    /** The games this device can resume, in the shelf's sort. */
+    val running: List<GameEntry> = emptyList(),
 )
 
 /** Which titles each row of the Library tab holds. */
@@ -337,7 +339,8 @@ object LibraryShelf {
 
     /**
      * The tab's rows over the titles [search] leaves. Each row is filtered before it is sorted,
-     * so a sort runs over its row and not the shelf.
+     * so a sort runs over its row and not the shelf. [resumable] holds the ids of the running
+     * games this device started.
      */
     fun rows(
         games: List<GameEntry>,
@@ -347,6 +350,7 @@ object LibraryShelf {
         favorites: Set<String>,
         search: String,
         storeLabel: (GameEntry) -> String,
+        resumable: Set<String> = emptySet(),
     ): ShelfRows {
         val needle = LibraryCollation.searchFold(search)
         val shelf = if (search.isEmpty()) {
@@ -358,13 +362,16 @@ object LibraryShelf {
         val played = titles.filter { (it.stats?.lastPlayedUnixMs ?: 0) > 0 }
         val recent = LibraryCollation.collate(played, LibrarySortKey.RECENT, null, storeLabel)
             .firstOrNull()?.indices.orEmpty()
-        val marked = shelf.filter { it.id in favorites }
+        fun sorted(ids: Set<String>): List<GameEntry> {
+            val row = shelf.filter { it.id in ids }
+            return LibraryCollation.collate(row, sort, null, storeLabel).flatMap { it.indices }.map { row[it] }
+        }
         return ShelfRows(
             recent = recent.take(RECENT_LIMIT).map { played[it] },
-            favorites = LibraryCollation.collate(marked, sort, null, storeLabel)
-                .flatMap { it.indices }.map { marked[it] },
+            favorites = sorted(favorites),
             launchers = shelf.filter { it.isLauncher },
             games = grid(titles, sort, groupBy, running, storeLabel),
+            running = sorted(resumable),
         )
     }
 }

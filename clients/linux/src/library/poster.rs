@@ -8,7 +8,7 @@ use adw::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{gdk, gio, glib};
 use pf_client_core::library::{initials, store_label, GameEntry};
-use pf_l10n::{client, common};
+use pf_l10n::client;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -414,11 +414,10 @@ fn set_class(w: &gtk::Widget, class: &str, on: bool) {
 
 /// The title's menu, built from its state now: End Game only while the host can end it, Hide
 /// for its profile only where the box lets this device. A hidden title's menu only brings it
-/// back. The rows name the page's `title.*` actions with the title's id. A title up on this
-/// device's own host is played, not resumed.
+/// back. The rows name the page's `title.*` actions with the title's id.
 fn open_menu(button: &gtk::Button, view: &View, id: &str, at: Option<(f64, f64)>) {
-    let running = view.running.borrow().get(id).cloned();
-    let resume = running.is_some() && !view.here.get();
+    let endable = (view.running.borrow().get(id)).is_some_and(|r| r.endable);
+    let play = view.play_act(id);
     let favorite = view.favorites.borrow().iter().any(|f| f == id);
     let hides = view.hides.borrow().clone();
     let menu = gio::Menu::new();
@@ -430,7 +429,7 @@ fn open_menu(button: &gtk::Button, view: &View, id: &str, at: Option<(f64, f64)>
     match (&hides, view.hidden.borrow().is_some()) {
         (Some(name), true) => item(&client::lib_show_for(name), "title.show"),
         (None, true) => return,
-        (_, false) => title_items(&item, running.as_ref(), resume, favorite, hides.as_deref()),
+        (_, false) => title_items(&item, play, endable, favorite, hides.as_deref()),
     }
     let popover = gtk::PopoverMenu::from_model(Some(&menu));
     popover.set_parent(button);
@@ -445,23 +444,15 @@ fn open_menu(button: &gtk::Button, view: &View, id: &str, at: Option<(f64, f64)>
     popover.popup();
 }
 
-/// A title's rows on the shelf, `hides` the name of the profile it may hide for; `resume` when
-/// Play rejoins a stream of it.
+/// A title's rows on the shelf, `hides` the name of the profile it may hide for.
 fn title_items(
     item: &impl Fn(&str, &str),
-    running: Option<&pf_client_core::library::RunningGame>,
-    resume: bool,
+    play: pf_client_core::library::PlayAct,
+    endable: bool,
     favorite: bool,
     hides: Option<&str>,
 ) {
-    item(
-        if resume {
-            client::lib_resume()
-        } else {
-            common::common_play()
-        },
-        "title.play",
-    );
+    item(play.label(), "title.play");
     item(
         if favorite {
             client::lib_favorite_remove()
@@ -475,7 +466,7 @@ fn title_items(
     }
     item(client::lib_title_details(), "title.details");
     item(client::hostcard_copy_link(), "title.copy-link");
-    if running.is_some_and(|r| r.endable) {
+    if endable {
         item(client::lib_end_game(), "title.end-game");
     }
 }

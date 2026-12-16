@@ -72,10 +72,7 @@ struct HostDetailView: View {
                 Section {
                     header(host, status)
                     Button(action: a.connect) {
-                        Label(
-                            playing.map { L10n.appleHostcardResumeGame(game: $0) }
-                                ?? String(localized: L10n.commonConnect),
-                            systemImage: "play.fill")
+                        Label(L10n.commonConnect, systemImage: "play.fill")
                     }
                     if let browse = a.browseLibrary {
                         Button(action: browse) {

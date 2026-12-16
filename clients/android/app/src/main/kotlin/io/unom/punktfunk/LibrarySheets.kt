@@ -55,8 +55,8 @@ import io.unom.punktfunk.kit.library.LibrarySections
 internal fun TitleDetailSheet(
     game: GameEntry,
     loader: ImageLoader,
-    /** The host has the title up: Play reads Resume. */
-    running: Boolean,
+    /** This device left the title running: Play reads Resume. */
+    resumable: Boolean,
     favorite: Boolean,
     onPlay: () -> Unit,
     onFavorite: () -> Unit,
@@ -124,7 +124,7 @@ internal fun TitleDetailSheet(
                 Button(onClick = onPlay, modifier = Modifier.weight(1f)) {
                     Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                     Text(
-                        stringResource(if (running) R.string.lib_resume else R.string.common_play),
+                        stringResource(if (resumable) R.string.lib_resume else R.string.common_play),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(start = 8.dp),

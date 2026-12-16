@@ -128,7 +128,8 @@ public enum ConsoleJSON {
         saved: [StoredHost], discovered: [DiscoveredHost], online: Set<StoredHost.ID>,
         presets: [StreamPreset], autoWake: Bool = true,
         actions hostActions: [String: [HostAction]] = [:],
-        running: [String: String] = [:], screens: [String: DisplayTargets] = [:]
+        running: [String: String] = [:], resume: [String: RunningGame] = [:],
+        screens: [String: DisplayTargets] = [:]
     ) -> String {
         var out: [[String: Any]] = []
         let same = { (d: DiscoveredHost, host: StoredHost) in
@@ -140,6 +141,9 @@ public enum ConsoleJSON {
             let advert = discovered.first { same($0, host) }
             var base = row(host, advert: advert, online: online.contains(host.id),
                            presets: presets, hostActions: hostActions, running: running)
+            base["resume"] = resume[fingerprint(host)].flatMap { g in
+                g.appID.map { ["id": $0, "title": g.title] }
+            } ?? NSNull()
             base["screens"] = screensJSON(screens, host)
             base["auto_wake_off"] = !autoWake
             out.append(base)
@@ -546,7 +550,7 @@ public enum ConsoleJSON {
                 guard let id = g.appID else { return nil }
                 return [
                     "app_id": id, "state": g.state, "awaiting_window": g.awaitingWindow ?? false,
-                    "endable": g.endable ?? false,
+                    "endable": g.endable ?? false, "plane": g.plane ?? "",
                 ]
             })
     }

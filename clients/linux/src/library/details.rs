@@ -7,7 +7,7 @@ use crate::store::Store;
 use adw::prelude::*;
 use pf_client_core::library::{host_line, store_label};
 use pf_client_core::library_layout::stats_line;
-use pf_l10n::{client, common, desktop};
+use pf_l10n::{client, desktop};
 use std::rc::Rc;
 
 /// Presents title `id`'s details over `parent`; `None` for a title the shelf does not list.
@@ -83,13 +83,8 @@ pub fn show(
         body.append(&dim(&line));
     }
 
-    // A title up on this device's own host is played, not resumed.
     let play = gtk::Button::builder()
-        .label(if running.is_some() && !view.here.get() {
-            client::lib_resume()
-        } else {
-            common::common_play()
-        })
+        .label(view.play_act(id).label())
         .css_classes(["pill", "suggested-action"])
         .build();
     {

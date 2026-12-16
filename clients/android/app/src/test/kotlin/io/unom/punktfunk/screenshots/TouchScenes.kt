@@ -20,6 +20,7 @@ import io.unom.punktfunk.components.HostLine
 import io.unom.punktfunk.kit.discovery.DiscoveredHost
 import io.unom.punktfunk.kit.library.GameStats
 import io.unom.punktfunk.kit.library.RunningGame
+import io.unom.punktfunk.kit.library.byTitle
 import io.unom.punktfunk.kit.security.ClientIdentity
 import io.unom.punktfunk.kit.security.KnownHost
 
@@ -31,6 +32,7 @@ private const val FP_OFFICE = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788
 
 private val GAME = StreamPreset("p-game", "Game", accent = "#FF8A4C")
 private val WORK = StreamPreset("p-work", "Work", accent = "#4CC2FF")
+private val STARFALL_UP = RunningGame("steam:starfall", "Starfall Vale", "running", endable = true)
 
 private val LIVING = KnownHost(
     "192.168.1.42", 9777, "Living Room PC", FP_LIVING, paired = true,
@@ -70,7 +72,8 @@ internal fun HostsScene() {
             onWake = {},
             onSwitchProfile = {},
             screens = emptyMap(),
-            nowPlaying = mapOf(FP_LIVING to "Starfall Vale"),
+            running = mapOf(FP_LIVING to listOf(STARFALL_UP)),
+            onResume = { _, _, _ -> },
             onCopyLink = { _, _ -> },
             onTogglePin = { _, _ -> },
             onBrowseLibrary = { _, _ -> },
@@ -133,14 +136,14 @@ internal fun TouchLibraryScene() {
         TouchLibrary(
             state = LibState.Ready(
                 games, loader, ClientIdentity("", ""),
-                running = mapOf("steam:starfall" to RunningGame("steam:starfall", "Starfall Vale", "running")),
+                running = listOf(STARFALL_UP).byTitle(),
             ),
             launching = false,
             onReload = {},
             onLaunch = { _, _ -> },
             onLink = { _, _ -> },
             favorites = setOf("heroic:neon", "steam:tide"),
-            desktops = listOf(DesktopTile(LIVING, online = true, playing = "Starfall Vale"), DesktopTile(OFFICE)),
+            desktops = listOf(DesktopTile(LIVING, online = true), DesktopTile(OFFICE)),
         )
     }
 }
@@ -156,7 +159,7 @@ internal fun TitleDetailScene() {
     }
     TouchLibraryScene()
     TitleDetailSheet(
-        game = game, loader = loader, running = true, favorite = true,
+        game = game, loader = loader, resumable = true, favorite = true,
         onPlay = {}, onFavorite = {}, onLink = {}, onEndGame = null, onDismiss = {},
     )
 }

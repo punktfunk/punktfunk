@@ -122,9 +122,6 @@ struct LibraryView: View {
     @Environment(\.dismiss) private var dismiss
     /// Resolves a pinned shelf's preset NAME for the title (the target carries only its id).
     @ObservedObject private var presets = PresetStore.shared
-    /// The shared "what is up on this host" answer, which this screen both READS (the menu's
-    /// Resume row) and FEEDS: its own `/status` fetch below is the freshest one anybody has.
-    @ObservedObject private var nowPlayingStore = NowPlayingStore.shared
     @ObservedObject private var favorites = LibraryFavorites.shared
     @AppStorage(DefaultsKey.librarySections) private var sectionsRaw =
         SettingDefault.librarySections
@@ -500,7 +497,8 @@ struct LibraryView: View {
 
     // MARK: - The Library tab
 
-    /// The Library tab: the stored sections in order, each hidden while it has nothing to show.
+    /// The Library tab: the games this device left running, then the stored sections in order,
+    /// each hidden while it has nothing to show.
     /// The rows are computed once here, over the titles the search leaves; a word that leaves
     /// none says so. Under an animation (`animateIn`, a cold load's first titles) the sections
     /// rise in, a beat apart; a touch screen reloads the shelf with a pull. The sections are
@@ -508,7 +506,7 @@ struct LibraryView: View {
     private var tabBody: some View {
         let rows = shelfMemo.rows(
             shelf.games, sort: sort, groupBy: groupBy, running: Set(shelf.running.keys),
-            favorites: Set(favoriteIDs), search: query)
+            resumable: shelf.resumable, favorites: Set(favoriteIDs), search: query)
         let rise: AnyTransition = reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8))
         return ScrollViewReader { proxy in
             keyNavigation(sections: rows.games, proxy: proxy) {
@@ -524,6 +522,14 @@ struct LibraryView: View {
                         ShelfEntrance(animated: animateIn) { entered in
                             VStack(alignment: .leading, spacing: 26) {
                                 if entered {
+                                    if !rows.running.isEmpty {
+                                        row(String(localized: L10n.libBadgeRunning)) {
+                                            ForEach(rows.running) { game in
+                                                rowTile(tile(game, scope: "running"))
+                                            }
+                                        }
+                                        .transition(rise)
+                                    }
                                     ForEach(Array(sectionLayout.visible.enumerated()), id: \.element) {
                                         index, section in
                                         tabSection(section, rows: rows, proxy: proxy)
@@ -549,6 +555,7 @@ struct LibraryView: View {
                 #endif
             }
             .onChange(of: refreshes) { _, _ in keepFocused(proxy) }
+            .onChange(of: shelf.resumable) { _, _ in keepFocused(proxy) }
         }
     }
 
@@ -578,7 +585,7 @@ struct LibraryView: View {
                         tabHeader
                         if query.isEmpty {
                             if !found.recent.isEmpty {
-                                row(.recent) {
+                                row(LibrarySection.recent.label) {
                                     ForEach(found.recent) { game in
                                         rowTile(tile(
                                             game, caption: PlayStatsText.lastPlayed(game.stats),
@@ -630,7 +637,7 @@ struct LibraryView: View {
             desktops(store.hosts.filter { $0.pinnedSHA256 != nil })
         case .recent:
             if !rows.recent.isEmpty {
-                row(section) {
+                row(section.label) {
                     ForEach(rows.recent) { game in
                         rowTile(
                             tile(game, caption: PlayStatsText.lastPlayed(game.stats), scope: "recent"))
@@ -639,7 +646,7 @@ struct LibraryView: View {
             }
         case .favorites:
             if !rows.favorites.isEmpty {
-                row(section) {
+                row(section.label) {
                     ForEach(rows.favorites) { game in
                         rowTile(tile(game, scope: "favorites"))
                     }
@@ -647,7 +654,7 @@ struct LibraryView: View {
             }
         case .launchers:
             if !rows.launchers.isEmpty {
-                row(section) {
+                row(section.label) {
                     ForEach(rows.launchers) { game in
                         rowTile(tile(game, scope: "launchers"))
                     }
@@ -668,11 +675,10 @@ struct LibraryView: View {
     /// The Desktops row over `hosts`: a tile streams that host's desktop. Nothing with no hosts.
     @ViewBuilder private func desktops(_ hosts: [StoredHost]) -> some View {
         if let onConnectHost, !hosts.isEmpty {
-            row(.desktops) {
+            row(LibrarySection.desktops.label) {
                 ForEach(hosts) { host in
                     LibraryDesktopTile(
                         host: host, isOnline: store.probedOnline.contains(host.id),
-                        nowPlaying: nowPlayingStore.title(for: host),
                         action: { onConnectHost(host) })
                 }
             }
@@ -681,10 +687,10 @@ struct LibraryView: View {
 
     /// A horizontal row under its shelf heading, 8 pt apart, with a scroll bar on a Mac.
     private func row<Content: View>(
-        _ section: LibrarySection, @ViewBuilder content: () -> Content
+        _ heading: String, @ViewBuilder content: () -> Content
     ) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            shelfHeader(section.label)
+            shelfHeader(heading)
                 .padding(.horizontal)
             ScrollView(.horizontal, showsIndicators: Self.rowIndicators) {
                 LazyHStack(alignment: .top, spacing: gridMetrics.spacing) {
@@ -854,7 +860,7 @@ struct LibraryView: View {
     }
 
     /// The rows that copy a title out of the games grid, each scoping its tiles' keys.
-    private static let rowScopes = ["recent", "favorites", "launchers"]
+    private static let rowScopes = ["running", "recent", "favorites", "launchers"]
 
     /// A tile's scroll id, rect and focus key: `scope` keeps a row's copy of a title from
     /// sharing the grid's, so the launch flies out of the copy that was pressed.
@@ -1026,11 +1032,11 @@ struct LibraryView: View {
         }
         let rows = LibraryShelf.rows(
             shelf.games, sort: sort, groupBy: groupBy, running: running,
-            favorites: Set(favoriteIDs), search: query)
+            resumable: shelf.resumable, favorites: Set(favoriteIDs), search: query)
         func keys(_ games: [GameEntry], _ scope: String) -> [[String]] {
             [games.map { Self.tileKey($0.id, scope: scope) }]
         }
-        return sectionLayout.visible.flatMap { section -> [[String]] in
+        return keys(rows.running, "running") + sectionLayout.visible.flatMap { section -> [[String]] in
             switch section {
             case .desktops: []
             case .recent: keys(rows.recent, "recent")
@@ -1216,7 +1222,7 @@ struct LibraryView: View {
         if isSearch {
             if model.untouched { model.markLoading() }
         } else if !keptForDetail {
-            model.reopen()
+            model.reopen(host: currentHost)
         }
     }
 

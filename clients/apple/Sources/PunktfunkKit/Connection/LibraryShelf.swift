@@ -11,6 +11,8 @@ public enum LibraryShelf {
 
     /// The Library tab's title rows, from one pass over the catalog.
     public struct Rows {
+        /// The games this device can resume, in the shelf's sort.
+        public var running: [GameEntry]
         /// Played titles, newest first, at most `recentLimit`.
         public var recent: [GameEntry]
         /// Favorite titles, in the shelf's sort.
@@ -42,20 +44,25 @@ public enum LibraryShelf {
     }
 
     /// The tab's rows over the titles `search` leaves. Each row is filtered before it is
-    /// sorted, so a sort runs over its row and not the shelf.
+    /// sorted, so a sort runs over its row and not the shelf. `resumable` holds the ids of the
+    /// running games this device started.
     public static func rows(
         _ games: [GameEntry], sort: LibrarySortKey, groupBy: LibraryGroupBy?,
-        running: Set<String>, favorites: Set<String>, search: String
+        running: Set<String>, resumable: Set<String> = [], favorites: Set<String>, search: String
     ) -> Rows {
         let shelf = search.isEmpty ? games : games.filter { $0.title.localizedStandardContains(search) }
         let titles = shelf.filter { !$0.isLauncher }
         let played = titles.filter { ($0.stats?.lastPlayedUnixMs ?? 0) > 0 }
         let recent = LibraryCollation.collate(played, sort: .recent, groupBy: nil).first?.indices ?? []
-        let marked = shelf.filter { favorites.contains($0.id) }
+        func sorted(_ ids: Set<String>) -> [GameEntry] {
+            let row = shelf.filter { ids.contains($0.id) }
+            return LibraryCollation.collate(row, sort: sort, groupBy: nil)
+                .flatMap(\.indices).map { row[$0] }
+        }
         return Rows(
+            running: sorted(resumable),
             recent: recent.prefix(recentLimit).map { played[$0] },
-            favorites: LibraryCollation.collate(marked, sort: sort, groupBy: nil)
-                .flatMap(\.indices).map { marked[$0] },
+            favorites: sorted(favorites),
             launchers: shelf.filter(\.isLauncher),
             games: grid(titles, sort: sort, groupBy: groupBy, running: running))
     }
@@ -69,6 +76,7 @@ public enum LibraryShelf {
             var sort: LibrarySortKey
             var groupBy: LibraryGroupBy?
             var running: Set<String>
+            var resumable: Set<String> = []
             var favorites: Set<String> = []
             var search = ""
         }
@@ -90,15 +98,15 @@ public enum LibraryShelf {
 
         public func rows(
             _ games: [GameEntry], sort: LibrarySortKey, groupBy: LibraryGroupBy?,
-            running: Set<String>, favorites: Set<String>, search: String
+            running: Set<String>, resumable: Set<String>, favorites: Set<String>, search: String
         ) -> Rows {
             let key = Key(
                 games: games, sort: sort, groupBy: groupBy, running: running,
-                favorites: favorites, search: search)
+                resumable: resumable, favorites: favorites, search: search)
             return Self.remembered(&lastRows, key) {
                 LibraryShelf.rows(
                     games, sort: sort, groupBy: groupBy, running: running,
-                    favorites: favorites, search: search)
+                    resumable: resumable, favorites: favorites, search: search)
             }
         }
 
@@ -133,6 +141,9 @@ public enum LibraryShelf {
 
         public init() {}
 
+        /// The titles of the Running row: the games this device can resume.
+        public var resumable: Set<String> { Set(running.filter(\.value.resumable).keys) }
+
         /// Whether the titles are remembered rather than observed, and what the host is doing
         /// about it.
         public var staleness: LibraryStaleness {
@@ -150,14 +161,19 @@ public enum LibraryShelf {
         ) -> State {
             guard let answer else { return self }
             var next = self
-            next.running = Dictionary(
-                answer.games.filter(\.isUp).compactMap { g in g.appID.map { ($0, g) } },
-                // Two sessions can have one title up; the endable one carries End Game.
-                uniquingKeysWith: { first, other in other.endable == true ? other : first })
+            next.run(answer.games)
             next.downloads = Dictionary(
                 answer.downloads.map { ($0.appID, $0) }, uniquingKeysWith: { _, last in last })
             next.grants = answer.grants
             return next
+        }
+
+        /// Takes what the host has up. Of two sessions with one title up, the one this device
+        /// may end stands for it.
+        public mutating func run(_ games: [RunningGame]) {
+            running = Dictionary(
+                games.filter(\.isUp).compactMap { g in g.appID.map { ($0, g) } },
+                uniquingKeysWith: { first, other in other.endable == true ? other : first })
         }
     }
 
@@ -191,7 +207,7 @@ public enum LibraryShelf {
 
     /// One act a title offers.
     public enum Act: Hashable, Sendable {
-        /// Play, Resume (the host has the title up), or the desktop tile's Connect.
+        /// Play, Resume (this device left the title running), or the desktop tile's Connect.
         case play, resume, desktop
         case favorite, unfavorite
         /// Takes the title off the shelf of the profile this device plays as, by its name.
@@ -254,7 +270,9 @@ public enum LibraryShelf {
     ) -> [Act] {
         let desktop = game.id == LibraryCollation.desktopID
         var acts: [Act] = []
-        if canLaunch { acts.append(desktop ? .desktop : running != nil ? .resume : .play) }
+        if canLaunch {
+            acts.append(desktop ? .desktop : running?.resumable == true ? .resume : .play)
+        }
         if let favorite, !desktop { acts.append(favorite ? .unfavorite : .favorite) }
         if let hides, !desktop { acts.append(.hide(hides)) }
         if !desktop { acts.append(.details) }

@@ -142,7 +142,7 @@ fn band(holder: &gtk::Box, view: &Rc<View>, tiles: &[Tile], caption: Caption) {
     }
 }
 
-/// One wide tile per paired host: its mark, its name, and what it has up.
+/// One wide tile per paired host: its mark and its name.
 fn desktops(view: &Rc<View>) -> gtk::Widget {
     let band = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     for (i, d) in view.desktops.borrow().iter().enumerate() {
@@ -161,14 +161,9 @@ fn desktops(view: &Rc<View>) -> gtk::Widget {
                 .css_classes(["heading"])
                 .build(),
         );
-        let what = if d.playing.is_empty() {
-            client::lib_desktop().to_string()
-        } else {
-            client::lib_resume_title(&d.playing)
-        };
         text.append(
             &gtk::Label::builder()
-                .label(what)
+                .label(client::lib_desktop())
                 .xalign(0.0)
                 .ellipsize(gtk::pango::EllipsizeMode::End)
                 .css_classes(["caption", "dim-label"])

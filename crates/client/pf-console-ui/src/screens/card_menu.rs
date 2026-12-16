@@ -3,8 +3,8 @@
 //! offers lives in section tabs. One screen in three modes; the subject names the object and
 //! [`CardMenu::actions`] owns the verbs.
 //!
-//! A host card's menu is six rows at most, a pinned card's three, a discovered one's two,
-//! a poster's four, plus Hide, its files and End game; a poster's Details is its card, cover
+//! A host card's menu is six rows at most, a pinned card's three, each led by Resume while
+//! this device's game runs there; a discovered one's two, a poster's four, plus Hide, its files and End game; a poster's Details is its card, cover
 //! and facts beside its verbs. Every
 //! row carries an icon; Back leaves any of them. Tests in this module pin each menu's rows
 //! and the arm-then-fire rule (`console-ui-redesign.md` §2), and the host-key NUL split.
@@ -13,6 +13,7 @@ use crate::glyphs::{Hint, HintKey};
 use crate::library::LibraryGame;
 use crate::model::{ConsoleCmd, HostRow};
 use crate::pointer::Pointer;
+use crate::screens::library::LibraryScreen;
 use crate::screens::profiles::ProfileBook;
 use crate::screens::{Ctx, Device, Outbox, Screen, ScreenView};
 use crate::store::{PresetEntry, SettingsStore};
@@ -37,6 +38,8 @@ pub(super) enum Action {
     ConnectWith,
     /// The Games tab on this card's shelf.
     Browse,
+    /// Back into the game this device left running on the host ([`HostRow::resume`]).
+    Resume,
     /// Who plays on this host: offered where that is a choice ([`ProfileBook::choice`]).
     SwitchProfile,
     Wake,
@@ -125,7 +128,7 @@ impl Action {
             ..of
         };
         match self {
-            Action::ConnectWith | Action::PlayWith | Action::Preset(_) => stream,
+            Action::Resume | Action::ConnectWith | Action::PlayWith | Action::Preset(_) => stream,
             Action::Browse
             | Action::SwitchProfile
             | Action::CopyLink
@@ -404,13 +407,16 @@ impl CardMenu {
             rows.retain(|a| Self::section(*a) == shown);
             return rows;
         }
+        // Leads the menu, on a pinned card too: there it streams with the card's preset.
+        let resume = host.resume.as_ref().filter(|_| host.paired && host.online);
+        let mut a: Vec<Action> = resume.map(|_| Action::Resume).into_iter().collect();
         if host.pin.is_some() {
-            return vec![Action::Browse, Action::CopyLink, Action::Unpin];
+            a.extend([Action::Browse, Action::CopyLink, Action::Unpin]);
+            return a;
         }
         if !host.saved {
             return vec![Action::Pair, Action::AddHost];
         }
-        let mut a = Vec::new();
         if host.paired {
             a.extend([Action::ConnectWith, Action::Browse]);
             if book.choice(host) {
@@ -487,7 +493,11 @@ impl CardMenu {
 
     fn icon(&self, a: Action) -> &'static str {
         match a {
-            Action::ConnectWith | Action::PlayWith | Action::Play | Action::Preset(_) => "play",
+            Action::Resume
+            | Action::ConnectWith
+            | Action::PlayWith
+            | Action::Play
+            | Action::Preset(_) => "play",
             Action::Favorite => "check",
             Action::Hide => "eye-off",
             Action::TitleDetails => "info",
@@ -569,6 +579,9 @@ impl CardMenu {
     fn label(&self, a: Action, ctx: &Ctx) -> String {
         let presets = || ctx.store.presets();
         match a {
+            Action::Resume => (self.host().resume.as_ref())
+                .map(|g| pf_l10n::client::lib_resume_title(&g.title))
+                .unwrap_or_default(),
             Action::ConnectWith => pf_l10n::console::console_card_connect_with().into(),
             Action::Browse => pf_l10n::console::console_card_browse_games().into(),
             Action::SwitchProfile => pf_l10n::client::hostcard_switch_profile().into(),
@@ -589,13 +602,18 @@ impl CardMenu {
             Action::Unpair => pf_l10n::console::console_card_unpair().into(),
             Action::AddHost => pf_l10n::console::console_card_add_host().into(),
             Action::PlayWith => match &self.subject {
+                Subject::Game { host, game, .. } if LibraryScreen::on_desk(host, game) => {
+                    pf_l10n::console::console_card_connect_with().into()
+                }
                 Subject::Game { game, .. } if game.running => {
                     pf_l10n::client::lib_resume_with_preset().into()
                 }
                 _ => pf_l10n::client::lib_play_with_preset().into(),
             },
             Action::Play => match &self.subject {
-                Subject::Game { game, .. } if game.running => pf_l10n::client::lib_resume().into(),
+                Subject::Game { host, game, .. } if game.running => {
+                    LibraryScreen::ok_word(host, game).into()
+                }
                 _ => pf_l10n::common::common_play().into(),
             },
             Action::EndGame if self.armed == Some(Action::EndGame) => {
@@ -729,13 +747,11 @@ impl CardMenu {
         }
     }
 
-    /// A connect with `preset`: a card's is the host alone. A poster's starts its title, or
-    /// resumes it where it is up, as Play does: the preset is the stream's, not the title's.
+    /// A connect with `preset`: a card's is the host alone. A poster's does what Play does:
+    /// the preset is the stream's, not the title's.
     fn connect(&self, preset: Option<String>) -> super::ConnectIntent {
         let intent = match &self.subject {
-            Subject::Game { host, game, .. } => {
-                super::library::LibraryScreen::launch_on(host, game)
-            }
+            Subject::Game { host, game, .. } => LibraryScreen::launch_on(host, game),
             Subject::Host(host) => super::ConnectIntent::to_host(host, None),
         };
         intent.with_preset(preset)
@@ -752,11 +768,17 @@ impl CardMenu {
         match action {
             Action::ConnectWith | Action::PlayWith => fx.replace(self.to(Mode::ConnectWith)),
             Action::Details | Action::TitleDetails => fx.replace(self.to(Mode::Details)),
-            // What OK on the poster does: a title that is up is resumed, not launched again.
+            // What OK on the poster does.
             Action::Play => {
                 if let Subject::Game { host, game, .. } = &self.subject {
-                    fx.connect = Some(super::library::LibraryScreen::launch_on(host, game));
+                    fx.connect = Some(LibraryScreen::launch_on(host, game));
                 }
+                fx.pop();
+            }
+            Action::Resume => {
+                let host = self.host();
+                fx.connect = (host.resume.as_ref())
+                    .map(|g| super::ConnectIntent::to_host(host, Some((&g.id, &g.title))));
                 fx.pop();
             }
             Action::Favorite => {
@@ -1148,6 +1170,11 @@ impl ScreenView for CardMenu {
         match (self.mode, &self.subject) {
             (Mode::Details, Subject::Game { .. }) | (Mode::Menu, _) => name,
             (Mode::Details, _) => pf_l10n::console::console_card_details_title(name),
+            (Mode::ConnectWith, Subject::Game { host, game, .. })
+                if LibraryScreen::on_desk(host, game) =>
+            {
+                pf_l10n::console::console_card_connect_with_title(&host.name)
+            }
             (Mode::ConnectWith, Subject::Game { game, .. }) if game.running => {
                 pf_l10n::client::lib_resume_with_title(name)
             }
@@ -2234,23 +2261,35 @@ mod tests {
         assert_eq!(intent.title, "Hollow Knight \u{b7} 4K");
     }
 
-    /// Play on a title the host has up resumes it, as OK on its poster does: a launch would
-    /// start a second copy. On this device's own host, which streams nothing, it starts it.
-    #[test]
-    fn play_resumes_a_running_title_as_its_poster_does() {
+    /// The shelf's title on `host` in each state that changes what a press does: idle, left
+    /// running by this device, run by another one, and run on this device's own host.
+    fn title_states() -> [(HostRow, LibraryGame, &'static str, bool); 4] {
         let up = LibraryGame {
             running: true,
             ..game()
+        };
+        let own = LibraryGame {
+            resumable: true,
+            ..up.clone()
         };
         let here = HostRow {
             local: true,
             ..host()
         };
-        for (h, g, launch) in [
-            (host(), game(), Some("steam:367520")),
-            (host(), up.clone(), None),
-            (here, up, Some("steam:367520")),
-        ] {
+        [
+            (host(), game(), "Play", true),
+            (host(), own, "Resume", true),
+            (host(), up.clone(), "Stream", false),
+            (here, up, "Resume", true),
+        ]
+    }
+
+    /// Play names the title, and the host gives this device its running copy back. Another
+    /// device's title would start twice, so there Play streams the desktop and says so.
+    #[test]
+    fn play_resumes_a_running_title_as_its_poster_does() {
+        for (h, g, word, launches) in title_states() {
+            let launch = launches.then_some("steam:367520");
             let mut s = CardMenu::on(
                 Subject::Game {
                     host: h,
@@ -2259,6 +2298,7 @@ mod tests {
                 },
                 Mode::Details,
             );
+            assert_eq!(label(&s, Action::Play), word);
             let mut fx = Outbox::default();
             run_action(&mut s, Action::Play, &mut fx);
             let intent = fx.connect.expect("a connect");
@@ -2267,23 +2307,12 @@ mod tests {
         }
     }
 
-    /// A preset picked for a title the host has up resumes it with that preset, as Play does:
-    /// the preset is the stream's, and a launch would start a second copy.
+    /// A preset picked for a title connects as Play does: the preset is the stream's.
     #[test]
     fn a_preset_resumes_a_running_title_as_play_does() {
-        let up = LibraryGame {
-            running: true,
-            ..game()
-        };
-        let here = HostRow {
-            local: true,
-            ..host()
-        };
-        for (h, g, launch) in [
-            (host(), game(), Some("steam:367520")),
-            (host(), up.clone(), None),
-            (here, up, Some("steam:367520")),
-        ] {
+        for (h, g, word, launches) in title_states() {
+            let launch = launches.then_some("steam:367520");
+            let name = if launches { "Hollow Knight" } else { "Desk" };
             let mut s = CardMenu::on(
                 Subject::Game {
                     host: h,
@@ -2292,11 +2321,52 @@ mod tests {
                 },
                 Mode::ConnectWith,
             );
+            let title = match word {
+                "Stream" => "Connect to Desk with".to_string(),
+                _ => format!("{word} Hollow Knight with"),
+            };
+            assert_eq!(s.title(), title);
             let mut fx = Outbox::default();
             run_action(&mut s, Action::Preset(None), &mut fx);
             let intent = fx.connect.expect("a connect");
             assert_eq!(intent.launch.as_deref(), launch);
-            assert_eq!(intent.title, "Hollow Knight");
+            assert_eq!(intent.title, name);
+        }
+    }
+
+    /// Resume leads a host card's menu while this device's game runs there, launches it by id
+    /// and keeps a pinned card's preset. Another device's game offers none.
+    #[test]
+    fn a_host_cards_resume_launches_this_devices_game() {
+        let up = |h: HostRow| HostRow {
+            running: "Hades".into(),
+            resume: Some(pf_client_core::library::ResumeGame {
+                id: "steam:1145360".into(),
+                title: "Hades".into(),
+            }),
+            ..h
+        };
+        for (h, preset) in [(host(), None), (pinned(), Some("prof-1"))] {
+            let mut s = CardMenu::for_host(&up(h));
+            assert_eq!(rows(&s)[0], Action::Resume);
+            assert_eq!(label(&s, Action::Resume), "Resume Hades");
+            let mut fx = Outbox::default();
+            run_action(&mut s, Action::Resume, &mut fx);
+            let intent = fx.connect.expect("a connect");
+            assert_eq!(intent.launch.as_deref(), Some("steam:1145360"));
+            assert_eq!(intent.preset.as_deref(), preset);
+            assert!(matches!(fx.nav, Some(Nav::Pop)));
+        }
+        let asleep = HostRow {
+            online: false,
+            ..up(host())
+        };
+        let other = HostRow {
+            resume: None,
+            ..up(host())
+        };
+        for h in [asleep, other] {
+            assert!(!rows(&CardMenu::for_host(&h)).contains(&Action::Resume));
         }
     }
 

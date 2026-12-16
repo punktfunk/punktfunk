@@ -477,12 +477,6 @@ impl DetailPage {
             self.avatar.set_icon_name(Some(&icon));
         }
         self.status.set_label(&live.status.sentence());
-        self.connect
-            .set_label(if matches!(live.status, Status::Playing(_)) {
-                client::hostcard_resume()
-            } else {
-                common::common_connect()
-            });
         // One session per host: the window's banner or the card's menu ends it.
         self.connect
             .set_sensitive(!live.status.connecting() && live.status != Status::Streaming);

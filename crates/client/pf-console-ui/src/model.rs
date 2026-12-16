@@ -115,6 +115,10 @@ pub struct HostRow {
     /// coming back claiming a game is up because it was up last night.
     #[serde(default)]
     pub running: String,
+    /// The game up here that this device launched: the card menu's Resume. Host state, as
+    /// [`Self::running`]. `None` while another device's game runs.
+    #[serde(default)]
+    pub resume: Option<pf_client_core::library::ResumeGame>,
     /// Library title id → preset id (`KnownHost::game_presets`), for the bind screen's
     /// checkmark. Ids, not chips: the shell only compares them, and a title's binding
     /// outranks `bound_preset` at launch, which the host resolves.

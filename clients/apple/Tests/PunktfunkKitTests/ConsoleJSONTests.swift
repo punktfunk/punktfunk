@@ -41,10 +41,17 @@ final class ConsoleJSONTests: XCTestCase {
         saved.pinnedPresetIDs = ["p1"]
         saved.gamePresets = ["halo": "p1"]
         let preset = StreamPreset(name: "Couch", id: "p1")
+        let game = try JSONDecoder().decode(
+            RunningGame.self,
+            from: Data(#"{"app_id":"halo","title":"Halo","state":"running","endable":true}"#.utf8))
         let json = ConsoleJSON.hostRows(
-            saved: [saved], discovered: [], online: [saved.id], presets: [preset])
+            saved: [saved], discovered: [], online: [saved.id], presets: [preset],
+            resume: ["abcd": game])
         let rows = try rows(json)
         XCTAssertEqual(rows.count, 2, "the host and its pinned card")
+        for row in rows {
+            XCTAssertEqual(row["resume"] as? [String: String], ["id": "halo", "title": "Halo"])
+        }
 
         let row = rows[0]
         XCTAssertEqual(row["key"] as? String, "abcd", "a paired row is keyed by fingerprint")

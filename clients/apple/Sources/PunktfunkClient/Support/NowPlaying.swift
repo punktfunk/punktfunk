@@ -16,14 +16,24 @@ import PunktfunkKit
 final class NowPlayingStore: ObservableObject {
     static let shared = NowPlayingStore()
 
-    /// Each host's title, "" for nothing up. 20 s, short on purpose (see the file note); the
-    /// presence beat that calls `refresh` (`HostStore.presencePeriod`) ticks faster than this.
-    private var cache = TTLCache<String>(ttl: 20)
+    /// What each host has up. 20 s, short on purpose (see the file note); the presence beat that
+    /// calls `refresh` (`HostStore.presencePeriod`) ticks faster than this.
+    private var cache = TTLCache<[RunningGame]>(ttl: 20)
 
-    /// The title `host` last said it has up, or nil for nothing running, an unpaired or
-    /// unreachable host, and one nobody has asked yet — all of which a card draws the same way.
+    /// What `host` last said it has up; nil for one nobody has asked yet.
+    func games(for host: StoredHost) -> [RunningGame]? { cache[host.id.uuidString] }
+
+    /// The first game up on `host` with a title to show, so a launch the host cannot track (no
+    /// catalog id, hence no badge on any shelf) still names itself on the card. nil for nothing
+    /// running, an unpaired or unreachable host, and one nobody has asked yet — all of which a
+    /// card draws the same way.
     func title(for host: StoredHost) -> String? {
-        cache[host.id.uuidString].flatMap { $0.isEmpty ? nil : $0 }
+        games(for: host)?.first { !$0.title.isEmpty }?.title
+    }
+
+    /// The game this device left running on `host`, for the card menu's Resume.
+    func resume(on host: StoredHost) -> RunningGame? {
+        games(for: host)?.first { $0.resumable && !$0.title.isEmpty }
     }
 
     /// Ask again unless the cached answer is still fresh. Cheap and idempotent — call it from
@@ -36,7 +46,7 @@ final class NowPlayingStore: ObservableObject {
         Task { @MainActor in
             let games = await LibraryClient.statusIfAnswered(target)?.games
             objectWillChange.send()
-            cache.land(ticket, games.map(Self.title))
+            cache.land(ticket, games?.filter(\.isUp))
         }
     }
 
@@ -45,13 +55,7 @@ final class NowPlayingStore: ObservableObject {
     /// twice. Also stamps it fresh: this IS the freshest answer available.
     func adopt(_ games: [RunningGame], for host: StoredHost) {
         objectWillChange.send()
-        cache.store(Self.title(games), for: host.id.uuidString, now: Date())
-    }
-
-    /// The first entry that is up and has a title to show, so a launch the host cannot track
-    /// (no catalog id, hence no badge on any shelf) still names itself on the card.
-    private static func title(_ games: [RunningGame]) -> String {
-        games.first { $0.isUp && !$0.title.isEmpty }?.title ?? ""
+        cache.store(games.filter(\.isUp), for: host.id.uuidString, now: Date())
     }
 
     /// Forget what this host said — the caller just ended a session on it, so the answer is

@@ -4,6 +4,7 @@ import io.unom.punktfunk.console.ConsoleJson
 import io.unom.punktfunk.kit.ProfilePick
 import io.unom.punktfunk.kit.discovery.DiscoveredHost
 import io.unom.punktfunk.kit.discovery.HostAddr
+import io.unom.punktfunk.kit.library.RunningGame
 import io.unom.punktfunk.kit.nameOrder
 import io.unom.punktfunk.kit.security.KnownHost
 import java.io.File
@@ -142,5 +143,26 @@ class HostRowVectorTest {
         val rows = JSONArray(ConsoleJson.hostRows(listOf(desk), emptyList(), emptySet(), listOf(couch), true))
         assertEquals("second", rows.getJSONObject(0).getJSONObject("bound_preset").getString("host_screen"))
         assertEquals("second", rows.getJSONObject(1).getJSONObject("pin").getString("host_screen"))
+    }
+
+    /** The game this device left running rides the host's row and its pinned card's. */
+    @Test
+    fun aRowNamesTheGameThisDeviceCanResume() {
+        val desk = KnownHost(
+            "10.0.0.2", 9777, "Desk", "ab12", paired = true, pinnedPresetIds = listOf("couch"),
+        )
+        fun rows(vararg up: RunningGame) = JSONArray(
+            ConsoleJson.hostRows(
+                listOf(desk), emptyList(), emptySet(), listOf(StreamPreset("couch", "Couch")), true,
+                running = mapOf("ab12" to up.toList()),
+            ),
+        )
+        val other = RunningGame("steam:1", "Other", "running")
+        val mine = rows(other, RunningGame("steam:2", "Mine", "running", endable = true))
+        for (i in 0..1) {
+            assertEquals("Other", mine.getJSONObject(i).getString("running"))
+            assertEquals("steam:2", mine.getJSONObject(i).getJSONObject("resume").getString("id"))
+        }
+        assertTrue(rows(other).getJSONObject(0).isNull("resume"))
     }
 }

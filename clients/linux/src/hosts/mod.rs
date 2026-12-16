@@ -544,10 +544,12 @@ impl HostsPage {
             pf_client_core::trust::local::is_this_device,
         );
         let playing = |fp: &str| pf_client_core::library::now_playing(fp);
+        let resume = |fp: &str| pf_client_core::library::resume_game(fp);
         let screen = |fp: &str| display_targets::cached(fp);
         let live = Live {
             sessions: &self.sessions,
             playing: &playing,
+            resume: &resume,
             screen: &screen,
         };
         let bands = model::saved_bands(&entries, &presets, &settings, &live);

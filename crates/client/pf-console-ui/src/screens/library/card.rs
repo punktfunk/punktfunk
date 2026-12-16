@@ -243,16 +243,9 @@ pub(super) fn desk_tile(canvas: &Canvas, ui: &Frame, fonts: &Fonts, h: &HostRow,
     canvas.draw_circle(at, rd as f32, &fill(dot));
     let w = f64::from(r.width()) - 2.0 * pad;
     let status_base = f64::from(r.bottom) - pad - 2.0 * k;
-    let (line, ink) = if h.running.is_empty() {
-        (
-            pf_l10n::client::lib_desktop().to_string(),
-            ui.ink(Tone::SECOND),
-        )
-    } else {
-        (pf_l10n::client::lib_resume_title(&h.running), ui.live())
-    };
+    let (line, ink) = (pf_l10n::client::lib_desktop(), ui.ink(Tone::SECOND));
     let status = fonts.at(Type::NOTE, k);
-    status.draw_clipped(canvas, &line, l, status_base, ink, w);
+    status.draw_clipped(canvas, line, l, status_base, ink, w);
     let name_base = status_base - 21.0 * k;
     let name = fonts.at(Type::TILE, k);
     name.draw_clipped(canvas, &h.name, l, name_base, ui.ink(Tone::FULL), w);

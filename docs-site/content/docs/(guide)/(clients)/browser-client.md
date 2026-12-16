@@ -73,8 +73,8 @@ every time.
 
 ## 4. Stream
 
-- Click a host's card to stream its desktop, or open **Library** and pick a game. **Resume**,
-  followed by the game's name, goes back to the game the host is running.
+- Click a host's card to stream its desktop, or open **Library** and pick a game. A game you left
+  running from this browser stands at the top, under **Running**; pick it to go back into it.
 - **Menu** in the bar at the top, **Ctrl+Alt+Shift+O**, or **Back+A** on a controller opens the
   quick menu. **End stream** closes the game; **Disconnect, keep the game running** leaves it
   running. The browser's other shortcuts are on

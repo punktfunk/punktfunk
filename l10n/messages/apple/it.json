@@ -27,7 +27,6 @@
 	"apple_hostcard_action_done_title": "Richiesta inviata",
 	"apple_hostcard_action_failed_title": "Operazione non riuscita",
 	"apple_hostcard_section_overview": "Panoramica",
-	"apple_hostcard_resume_game": "Riprendi {game}",
 	"apple_hostcard_remove_hint": "Rimuove l’host da questo dispositivo. Sull’host non cambia nulla.",
 	"apple_hostcard_presets_hint": "Selezionando la scheda dell’host ti connetti con il preset scelto. Un preset fissato ha una scheda tutta sua.",
 	"apple_hostcard_no_presets_body": "Ancora nessun preset. Creane uno in Impostazioni, poi sceglilo qui.",

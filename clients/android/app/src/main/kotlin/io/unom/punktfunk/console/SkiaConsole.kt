@@ -710,14 +710,14 @@ object SkiaConsole {
     }
 
     /**
-     * Adopt a `/status` answer as the carousel's "▶ <title>" line: the first entry that is up
-     * and has a title to show, else nothing. Re-pushes only on a real change, so a host
-     * answering every [NOW_PLAYING_TTL_MS] does not churn the snapshot generation.
+     * Adopt a `/status` answer as the carousel's "▶ <title>" line and its Resume. Re-pushes only
+     * on a real change, so a host answering every [NOW_PLAYING_TTL_MS] does not churn the
+     * snapshot generation.
      */
     internal fun recordNowPlaying(fpHex: String, games: List<RunningGame>) {
-        val title = games.firstOrNull { it.isUp && it.title.isNotEmpty() }?.title.orEmpty()
-        if (services.nowPlaying[fpHex] == title) return
-        services.nowPlaying[fpHex] = title
+        val up = games.filter { it.isUp }
+        if (services.nowPlaying[fpHex] == up) return
+        services.nowPlaying[fpHex] = up
         pushHosts()
     }
 

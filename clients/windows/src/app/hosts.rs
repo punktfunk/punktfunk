@@ -658,6 +658,8 @@ fn saved_cards<'a>(
 /// What a row of a saved host's menu does.
 #[derive(Clone)]
 enum MenuAction {
+    /// Back into the game this device left running there, by its title id.
+    Resume(String),
     /// A one-off connect with this preset id; `""` forces Default settings on a bound host.
     ConnectWith(String),
     /// Write a Screen row's pick on the host, with the row's name.
@@ -724,14 +726,27 @@ fn screen_submenu(
         .then(|| MenuItem::submenu("sub:screen", client::hostcard_section_screen(), leaves))
 }
 
-/// The rows of a host's own card: what a connect uses, then where else the card leads. What
-/// configures the host is on its page. This device's own host offers no Connect with, Screen
+/// The menu's rows so far: Resume, while this device's game runs on the card's host.
+fn resume_row(k: &KnownHost, online: bool) -> MenuRows<MenuAction> {
+    let mut rows = MenuRows::new();
+    let here = pf_client_core::trust::local::is_this_device(&k.fp_hex);
+    let game = (online && k.paired && !here)
+        .then(|| pf_client_core::library::resume_game(&k.fp_hex))
+        .flatten();
+    if let Some(g) = game {
+        rows.push(client::lib_resume_title(&g.title), MenuAction::Resume(g.id));
+    }
+    rows
+}
+
+/// The rows of a host's own card: Resume, what a connect uses, then where else the card leads.
+/// What configures the host is on its page. This device's own host offers no Connect with, Screen
 /// or Wake: nothing streams it.
 fn saved_menu_rows(c: &SavedCard, presets: &[CardPreset]) -> MenuRows<MenuAction> {
     use MenuAction as A;
     let (k, online) = (c.host, c.status.live());
     let streams = !pf_client_core::trust::local::is_this_device(&k.fp_hex);
-    let mut rows = MenuRows::new();
+    let mut rows = resume_row(k, online);
     // One-off connects: "Connect with" NEVER rebinds the host.
     if !presets.is_empty() && streams {
         let mut leaves = vec![rows.row(
@@ -769,10 +784,11 @@ fn saved_menu_rows(c: &SavedCard, presets: &[CardPreset]) -> MenuRows<MenuAction
     rows
 }
 
-/// A pinned card is a shortcut: its menu opens its library, copies its link or unpins it.
-fn pinned_menu_rows(k: &KnownHost) -> MenuRows<MenuAction> {
+/// A pinned card is a shortcut: its menu resumes a game with its preset, opens its library,
+/// copies its link or unpins it.
+fn pinned_menu_rows(k: &KnownHost, online: bool) -> MenuRows<MenuAction> {
     use MenuAction as A;
-    let mut rows = MenuRows::new();
+    let mut rows = resume_row(k, online);
     if k.paired {
         rows.push(client::hostcard_browse_library(), A::Library);
     }
@@ -796,7 +812,7 @@ fn saved_card(props: &HostsProps, c: &SavedCard, presets: &[CardPreset], default
         ..ConnectRequest::default()
     };
     let rows = match c.pinned {
-        Some(_) => pinned_menu_rows(k),
+        Some(_) => pinned_menu_rows(k, online),
         None => saved_menu_rows(c, presets),
     };
     let menu = {
@@ -804,6 +820,13 @@ fn saved_card(props: &HostsProps, c: &SavedCard, presets: &[CardPreset], default
         let (link_host, pin_id) = (k.clone(), c.pinned.map(|p| p.id.clone()));
         let (saved_pick, pin) = (k.profile.clone(), crate::trust::parse_hex32(&k.fp_hex));
         rows.build(svc.bump_hosts.clone(), move |action| match action {
+            MenuAction::Resume(id) => {
+                let target = ConnectRequest {
+                    launch: Some(id.clone()),
+                    ..target.clone()
+                };
+                initiate(&svc.ctx, target, false, &svc.set_screen, &svc.set_status)
+            }
             MenuAction::ConnectWith(id) => {
                 let target = ConnectRequest {
                     preset: Some(id.clone()),
@@ -1338,8 +1361,14 @@ mod tests {
         };
         assert_eq!(labels(&saved_menu_rows(&c, &[])), 3);
         // A pinned card: library, link, the separator, unpin.
-        assert_eq!(labels(&pinned_menu_rows(&host(true, false, false))), 4);
-        assert_eq!(labels(&pinned_menu_rows(&host(false, false, false))), 3);
+        assert_eq!(
+            labels(&pinned_menu_rows(&host(true, false, false), true)),
+            4
+        );
+        assert_eq!(
+            labels(&pinned_menu_rows(&host(false, false, false), true)),
+            3
+        );
     }
 
     /// The star and the host page's switch mark the host the player chose, never the only paired
