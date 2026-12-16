@@ -4614,6 +4614,7 @@ dependencies = [
 name = "punktfunk-client-session"
 version = "0.49.0"
 dependencies = [
+ "pf-bluetooth",
  "pf-client-core",
  "pf-console-ui",
  "pf-l10n",

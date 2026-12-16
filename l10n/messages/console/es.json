@@ -373,5 +373,6 @@
 	"console_pad_add_blocked_detail": "Permite el Bluetooth en los permisos de la app y vuelve a abrir esta pestaña.",
 	"console_pad_add_ended": "Búsqueda terminada",
 	"console_pad_add_ended_line": "Selecciona para buscar de nuevo",
-	"console_pad_add_next": "Al emparejarlo será el jugador {number}."
+	"console_pad_add_next": "Al emparejarlo será el jugador {number}.",
+	"console_pad_add_failed": "No se pudo emparejar {name}. Mantén pulsado su botón de emparejamiento hasta que la luz parpadee y selecciónalo de nuevo."
 }

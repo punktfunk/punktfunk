@@ -373,5 +373,6 @@
 	"console_pad_add_blocked_detail": "Permita o Bluetooth nas permissões do app e abra esta aba de novo.",
 	"console_pad_add_ended": "Busca encerrada",
 	"console_pad_add_ended_line": "Selecione para buscar de novo",
-	"console_pad_add_next": "Ao parear, ele será o jogador {number}."
+	"console_pad_add_next": "Ao parear, ele será o jogador {number}.",
+	"console_pad_add_failed": "Não foi possível parear {name}. Segure o botão de pareamento dele até a luz piscar e selecione-o de novo."
 }

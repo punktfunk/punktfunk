@@ -483,6 +483,7 @@ fn service(library: &LibraryShared) -> ServiceState {
         identity: punktfunk_core::quic::endpoint::generate_identity().expect("identity"),
         seed: None,
         gamepad: GamepadService::pumped(true).0,
+        pairing: None,
         discovered: discovery::Adverts::default(),
         swept: Arc::default(),
         probe_inflight: Arc::default(),

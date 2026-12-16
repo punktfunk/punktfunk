@@ -373,5 +373,6 @@
 	"console_pad_add_blocked_detail": "Autorisez le Bluetooth dans les permissions de l’app, puis rouvrez cet onglet.",
 	"console_pad_add_ended": "Recherche terminée",
 	"console_pad_add_ended_line": "Sélectionnez pour relancer la recherche",
-	"console_pad_add_next": "Une fois associée, elle devient le joueur {number}."
+	"console_pad_add_next": "Une fois associée, elle devient le joueur {number}.",
+	"console_pad_add_failed": "Impossible d’associer {name}. Maintenez son bouton d’association jusqu’à ce que la lumière clignote, puis sélectionnez-la à nouveau."
 }

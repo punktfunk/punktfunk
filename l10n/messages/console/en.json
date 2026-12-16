@@ -385,5 +385,6 @@
 	"console_pad_add_blocked_detail": "Allow Bluetooth in this app's permissions, then open this tab again.",
 	"console_pad_add_ended": "Search ended",
 	"console_pad_add_ended_line": "Select to search again",
-	"console_pad_add_next": "Pairing makes it Player {number}."
+	"console_pad_add_next": "Pairing makes it Player {number}.",
+	"console_pad_add_failed": "Couldn't pair {name}. Hold its pair button until the light blinks, then select it again."
 }

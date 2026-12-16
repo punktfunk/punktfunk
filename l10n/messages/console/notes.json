@@ -337,5 +337,6 @@
 	"console_pad_add_blocked_detail": "Foot text of the Add card when the app's sandbox does not allow Bluetooth.",
 	"console_pad_add_ended": "Title of the Add card after its search ended on its own.",
 	"console_pad_add_ended_line": "Line under 'Search ended' on the Add card: selecting the card searches again.",
-	"console_pad_add_next": "Foot text under a found controller's card. number = the player number it gets once paired."
+	"console_pad_add_next": "Foot text under a found controller's card. number = the player number it gets once paired.",
+	"console_pad_add_failed": "Toast when pairing a found controller did not work. name = the controller's name."
 }

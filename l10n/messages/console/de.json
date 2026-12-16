@@ -385,5 +385,6 @@
 	"console_pad_add_blocked_detail": "Erlaube Bluetooth in den Berechtigungen der App und öffne diesen Tab dann erneut.",
 	"console_pad_add_ended": "Suche beendet",
 	"console_pad_add_ended_line": "Zum erneuten Suchen auswählen",
-	"console_pad_add_next": "Beim Koppeln wird er Spieler {number}."
+	"console_pad_add_next": "Beim Koppeln wird er Spieler {number}.",
+	"console_pad_add_failed": "{name} konnte nicht gekoppelt werden. Halte die Kopplungstaste gedrückt, bis das Licht blinkt, und wähle den Controller dann erneut aus."
 }

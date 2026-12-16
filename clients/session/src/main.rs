@@ -20,6 +20,8 @@
 
 #[cfg(all(any(target_os = "linux", windows), feature = "ui"))]
 mod console;
+#[cfg(all(any(target_os = "linux", windows), feature = "ui"))]
+mod pairing;
 
 /// The session control socket: a line-per-connection unix socket other same-user
 /// processes use to poke the RUNNING stream — two verbs, `guide` and `qam`, which press

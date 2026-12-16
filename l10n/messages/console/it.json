@@ -373,5 +373,6 @@
 	"console_pad_add_blocked_detail": "Consenti il Bluetooth nei permessi dell’app, poi riapri questa scheda.",
 	"console_pad_add_ended": "Ricerca terminata",
 	"console_pad_add_ended_line": "Seleziona per cercare di nuovo",
-	"console_pad_add_next": "Una volta abbinato, sarà il giocatore {number}."
+	"console_pad_add_next": "Una volta abbinato, sarà il giocatore {number}.",
+	"console_pad_add_failed": "Impossibile abbinare {name}. Tieni premuto il suo tasto di abbinamento finché la luce lampeggia, poi selezionalo di nuovo."
 }
