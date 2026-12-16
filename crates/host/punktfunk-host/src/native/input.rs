@@ -182,6 +182,8 @@ struct Pads {
     identity_since: [Option<std::time::Instant>; MAX_WIRE_PADS],
     /// When each pad's first frame came with no kind declared ([`Pads::waits_for_arrival`]).
     undeclared_since: [Option<std::time::Instant>; MAX_WIRE_PADS],
+    /// Pads whose arrival carried the placed mark ([`Pads::fill_below`]).
+    placed: [bool; MAX_WIRE_PADS],
     /// Pads whose raw reports may build them ([`Pads::raw_builds`]): set by a declaration,
     /// cleared by a removal, so a report that lands after the remove builds nothing.
     raw_armed: [bool; MAX_WIRE_PADS],
@@ -224,6 +226,7 @@ impl Pads {
             identities: Default::default(),
             identity_since: [None; MAX_WIRE_PADS],
             undeclared_since: [None; MAX_WIRE_PADS],
+            placed: [false; MAX_WIRE_PADS],
             raw_armed: [false; MAX_WIRE_PADS],
             owner: [None; MAX_WIRE_PADS],
             xbox360: None,
@@ -310,6 +313,53 @@ impl Pads {
         }
         let since = *self.undeclared_since[idx].get_or_insert_with(std::time::Instant::now);
         since.elapsed() < ARRIVAL_WAIT
+    }
+
+    /// Before pad `k` gets its first device, each placed pad below it with no device is attached
+    /// at rest and handed to `build`, lowest first, so a game sees the pads in player order. A
+    /// pad whose build failed has an owner and counts as built. `false` while one of them waits
+    /// for its Steam identity: `k` waits too, and its next frame asks again. A frame that removes
+    /// `k`, or one for a pad already built, fills nothing.
+    fn fill_below(
+        &mut self,
+        wire: &mut WirePads,
+        k: usize,
+        mut build: impl FnMut(&mut Pads, &WirePads, usize),
+    ) -> bool {
+        if k >= MAX_WIRE_PADS || self.owner[k].is_some() || wire.mask & (1 << k) == 0 {
+            return true;
+        }
+        for j in 0..k {
+            if !self.placed[j] || self.owner[j].is_some() {
+                continue;
+            }
+            if self.waits_for_identity(j) {
+                return false;
+            }
+            wire.attach_at_rest(j);
+            build(self, wire, j);
+            if self.owner[j].is_some() {
+                tracing::info!(
+                    pad = j,
+                    first_frame = k,
+                    "placed pad built ahead of a higher pad"
+                );
+            }
+        }
+        true
+    }
+
+    /// A removal ends what wire pad `idx` declared: its kind, its placed mark, both waits, and
+    /// its raw reports' right to build it. Its Steam identity stays: a re-plugged pad sends its
+    /// own before it arrives.
+    fn forget_declaration(&mut self, idx: usize) {
+        if idx < MAX_WIRE_PADS {
+            self.declared[idx] = None;
+            self.placed[idx] = false;
+            self.identity_since[idx] = None;
+            self.undeclared_since[idx] = None;
+            self.raw_armed[idx] = false;
+        }
     }
 
     /// The device pad `idx` is: the kind it was built as, else the one it will be built as
@@ -532,9 +582,13 @@ impl Pads {
 
     /// Reserve this wire pad's OS slot without building a device — the identity every
     /// per-pad host resource is named by ([`crate::inject::pad_pool`]), which a pad-audio
-    /// streamer needs before the pad's first frame. Idempotent: the frame that follows
-    /// claims the same slot. `None` once every slot on the host is held.
+    /// streamer needs before the pad's first frame. The placed pads below it claim theirs first,
+    /// so the slots keep player order. Idempotent: the frame that follows claims the same slot.
+    /// `None` once every slot on the host is held.
     fn claim_os_slot(&mut self, wire: usize) -> Option<u8> {
+        for j in (0..wire.min(MAX_WIRE_PADS)).filter(|&j| self.placed[j]) {
+            self.slots.claim_for(j);
+        }
         self.slots.claim_for(wire)
     }
 
@@ -1235,9 +1289,9 @@ impl WirePads {
 }
 
 /// A `GamepadArrival`: `code` is the [`GamepadPref`] (`Auto` when it does not fit a byte), the
-/// low byte of `flags` the pad and bits 8/9 its audio-render caps (always
-/// [`decode_gamepad_arrival`], never the whole word). Starts or stops the pad's 0xD1 streamer
-/// when pad audio was negotiated.
+/// low byte of `flags` the pad, bits 8/9 its audio-render caps (always
+/// [`decode_gamepad_arrival`], never the whole word) and bit 10 its placed mark. Starts or stops
+/// the pad's 0xD1 streamer when pad audio was negotiated.
 ///
 /// [`decode_gamepad_arrival`]: punktfunk_core::input::decode_gamepad_arrival
 fn declare_pad(
@@ -1261,6 +1315,9 @@ fn declare_pad(
         );
     }
     pads.set_kind(idx, kind);
+    if let Some(placed) = pads.placed.get_mut(idx) {
+        *placed = ev.flags & punktfunk_core::input::ARRIVAL_FLAG_PLACED != 0;
+    }
     if !pad_audio_on {
         return;
     }
@@ -1553,10 +1610,17 @@ impl InputLoop {
         }
     }
 
-    /// Wire pad `idx`'s state to the device it plays: its own, or the shared slot's.
+    /// Wire pad `idx`'s state to the device it plays: its own, or the shared slot's. Its own
+    /// device's first build comes after the placed pads below it ([`Pads::fill_below`]); a
+    /// shared slot builds nothing, so it fills nothing.
     fn apply(&mut self, idx: usize) {
         let Some(slot) = self.joined else {
-            return self.pads.apply_wire(&self.wire, idx, &self.pad_feed);
+            let feed = &self.pad_feed;
+            let fill = |pads: &mut Pads, wire: &WirePads, j| pads.apply_wire(wire, j, feed);
+            if self.pads.fill_below(&mut self.wire, idx, fill) {
+                self.pads.apply_wire(&self.wire, idx, feed);
+            }
+            return;
         };
         let (hub, id) = (self.pads.buddy.hub(), self.pads.buddy.id);
         if self.wire.mask & (1 << idx) != 0 {
@@ -1734,8 +1798,9 @@ impl InputLoop {
         }
     }
 
-    /// A raw report builds its Steam Controller ([`Pads::raw_builds`]) before it lands; any
-    /// other rich input only reaches a device that exists. A buddy's goes nowhere.
+    /// A raw report builds its Steam Controller ([`Pads::raw_builds`]) through [`Self::apply`]
+    /// before it lands; any other rich input only reaches a device that exists. A buddy's goes
+    /// nowhere.
     fn on_rich(&mut self, rich: punktfunk_core::quic::RichInput) {
         use punktfunk_core::quic::RichInput;
         match rich {
@@ -1748,7 +1813,7 @@ impl InputLoop {
             RichInput::HidReport { pad, .. } if self.pads.raw_builds(usize::from(pad)) => {
                 let idx = usize::from(pad);
                 self.wire.attach_at_rest(idx);
-                self.pads.apply_wire(&self.wire, idx, &self.pad_feed);
+                self.apply(idx);
             }
             _ => {}
         }
@@ -1824,15 +1889,14 @@ impl InputLoop {
         }
     }
 
-    /// A hot-unplug. Its device or buddy post, rumble lease and streamer go with it; the seq
-    /// gate keeps a stale removal off a re-plugged pad.
+    /// A hot-unplug. Its device or buddy post, rumble lease, streamer and declaration go with
+    /// it, on every re-sent removal too; the seq gate keeps a stale removal off a re-plugged pad.
     fn on_remove(&mut self, ev: &InputEvent) {
         let (pad, seq) = punktfunk_core::input::decode_gamepad_remove(ev.flags);
         let idx = pad as usize;
         let Some(attached) = self.wire.remove(pad, seq) else {
             return;
         };
-        self.pads.raw_armed[idx] = false;
         self.pad_uplink.forget(idx);
         if attached {
             self.apply(idx);
@@ -1843,6 +1907,7 @@ impl InputLoop {
         }
         self.rumble.clear(idx);
         self.pad_streams.stop(idx);
+        self.pads.forget_declaration(idx);
     }
 
     /// Pointer and keyboard, noted in the held set first so a mid-press disconnect is undone,
@@ -2464,6 +2529,190 @@ mod tests {
         assert!(!pads.waits_for_arrival(1), "the wait ends");
         pads.owner[2] = Some(GamepadPref::Xbox360);
         assert!(!pads.waits_for_arrival(2), "a built pad never waits");
+    }
+
+    /// A pad declared as the client's arrival declares it, placed or not.
+    fn declared(pads: &mut Pads, idx: usize, placed: bool) {
+        pads.set_kind(idx, GamepadPref::Xbox360);
+        pads.placed[idx] = placed;
+    }
+
+    /// Pad `k` moves: [`Pads::fill_below`] with a build that records the order and owns the pad,
+    /// as a real build does even when its create fails.
+    fn first_frame(pads: &mut Pads, wire: &mut WirePads, k: u32) -> (bool, Vec<usize>) {
+        use punktfunk_core::input::gamepad::BTN_A;
+        let press = InputEvent {
+            kind: InputKind::GamepadButton,
+            _pad: [0; 3],
+            code: BTN_A,
+            x: 1,
+            y: 0,
+            flags: k,
+        };
+        let k = wire.fold(&press).expect("a press");
+        let mut built = Vec::new();
+        let go = pads.fill_below(wire, k, |pads, _, j| {
+            pads.owner[j] = Some(GamepadPref::Xbox360);
+            built.push(j);
+        });
+        (go, built)
+    }
+
+    /// Placed pads below the first to move are built before it, lowest first, and only once.
+    #[test]
+    fn a_placed_lower_pad_is_built_first() {
+        let mut pads = Pads::new(GamepadPref::Xbox360, PadIdentity::anonymous(), false);
+        let mut wire = WirePads::default();
+        for idx in 0..3 {
+            declared(&mut pads, idx, true);
+        }
+        assert_eq!(first_frame(&mut pads, &mut wire, 2), (true, vec![0, 1]));
+        assert_eq!(
+            first_frame(&mut pads, &mut wire, 2),
+            (true, vec![]),
+            "built once"
+        );
+        assert_eq!(
+            first_frame(&mut pads, &mut wire, 0),
+            (true, vec![]),
+            "none below 0"
+        );
+    }
+
+    /// A pad nobody placed keeps today's order: it is built when it first moves.
+    #[test]
+    fn an_unplaced_lower_pad_is_left_alone() {
+        let mut pads = Pads::new(GamepadPref::Xbox360, PadIdentity::anonymous(), false);
+        let mut wire = WirePads::default();
+        declared(&mut pads, 0, false);
+        declared(&mut pads, 1, true);
+        declared(&mut pads, 2, true);
+        assert_eq!(first_frame(&mut pads, &mut wire, 3), (true, vec![1, 2]));
+        assert_eq!(wire.mask & 1, 0, "pad 0 stays unattached");
+    }
+
+    /// A filled pad is attached on the wire, so every frame the next pad sends names it in its
+    /// `active_mask` and the unplug sweep keeps its device.
+    #[test]
+    fn a_filled_pad_survives_the_sweep() {
+        let mut pads = Pads::new(GamepadPref::Xbox360, PadIdentity::anonymous(), false);
+        let mut wire = WirePads::default();
+        declared(&mut pads, 0, true);
+        assert_eq!(first_frame(&mut pads, &mut wire, 1), (true, vec![0]));
+        assert_eq!(wire.frame(1).active_mask, 0b11);
+        assert_eq!(wire.state[0], Default::default(), "built at rest");
+    }
+
+    /// A placed Steam Controller below waits for its identity, and the pad above it waits with
+    /// it, until the identity wait ends.
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn a_pad_waits_for_a_lower_identity_at_most_a_second() {
+        let mut pads = Pads::new(GamepadPref::Xbox360, PadIdentity::anonymous(), false);
+        let mut wire = WirePads::default();
+        declared(&mut pads, 0, true);
+        // Set the resolved kind directly: a box without the backend folds an SC2 to Xbox 360.
+        pads.kinds[0] = GamepadPref::SteamController2;
+        pads.identity_since[0] = Some(std::time::Instant::now());
+        assert_eq!(first_frame(&mut pads, &mut wire, 1), (false, vec![]));
+        assert_eq!(wire.mask, 0b10, "the waiting pad is not attached");
+        pads.identity_since[0] = Some(std::time::Instant::now() - IDENTITY_WAIT);
+        assert_eq!(first_frame(&mut pads, &mut wire, 1), (true, vec![0]));
+    }
+
+    /// A removal clears what the pad declared, so a gone pad is never built in front of another.
+    /// What its Steam Controller said it is stays for a re-plug.
+    #[test]
+    fn a_removed_pad_is_not_filled() {
+        let mut pads = Pads::new(GamepadPref::Xbox360, PadIdentity::anonymous(), false);
+        let mut wire = WirePads::default();
+        declared(&mut pads, 0, true);
+        pads.identity_since[0] = Some(std::time::Instant::now());
+        pads.undeclared_since[0] = Some(std::time::Instant::now());
+        pads.set_identity(&punktfunk_core::quic::PadIdentity {
+            pad: 0,
+            serial: "FXA0000000001".into(),
+            replies: Vec::new(),
+            slot: 0,
+        });
+        pads.forget_declaration(0);
+        assert_eq!(first_frame(&mut pads, &mut wire, 1), (true, vec![]));
+        assert_eq!(
+            (pads.declared[0], pads.placed[0], pads.raw_armed[0]),
+            (None, false, false)
+        );
+        assert_eq!(
+            (pads.identity_since[0], pads.undeclared_since[0]),
+            (None, None)
+        );
+        assert!(pads.identities[0].is_some(), "the identity is kept");
+    }
+
+    /// An arrival's placed mark lands on its own pad, beside the index. An arrival without it,
+    /// as every client before the mark sends, fills nothing: the first pad to move is built first.
+    #[tokio::test]
+    async fn an_old_client_builds_as_before() {
+        use punktfunk_core::input::ARRIVAL_FLAG_PLACED;
+        use punktfunk_core::quic::endpoint;
+        let server = endpoint::server("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = server.local_addr().unwrap();
+        let client = endpoint::client_insecure().unwrap();
+        let (host_conn, _client_conn) = tokio::join!(
+            async { server.accept().await.expect("incoming").await.unwrap() },
+            async { client.connect(addr, "punktfunk").unwrap().await.unwrap() },
+        );
+        let link = super::super::link::SessionLink::QuicV2(
+            host_conn.clone(),
+            Arc::new(super::super::link::V2Link::new(
+                host_conn,
+                Arc::new(std::net::UdpSocket::bind("127.0.0.1:0").unwrap()),
+            )),
+        );
+        let mut streams = PadAudioSlots::new();
+        let arrival = |flags| InputEvent {
+            kind: InputKind::GamepadArrival,
+            _pad: [0; 3],
+            code: GamepadPref::Xbox360.to_u8().into(),
+            x: 0,
+            y: 0,
+            flags,
+        };
+        let mut old = Pads::new(GamepadPref::Xbox360, PadIdentity::anonymous(), false);
+        let mut wire = WirePads::default();
+        for pad in 0..2 {
+            declare_pad(&mut old, &mut streams, &link, &arrival(pad), false);
+        }
+        assert_eq!(old.placed, [false; MAX_WIRE_PADS]);
+        assert_eq!(first_frame(&mut old, &mut wire, 1), (true, vec![]));
+
+        let mut new = Pads::new(GamepadPref::Xbox360, PadIdentity::anonymous(), false);
+        declare_pad(
+            &mut new,
+            &mut streams,
+            &link,
+            &arrival(1 | ARRIVAL_FLAG_PLACED),
+            false,
+        );
+        assert!(new.placed[1] && new.declared[1].is_some());
+        assert_eq!(new.placed.iter().filter(|p| **p).count(), 1);
+    }
+
+    /// A pad-audio arrival claims its slot before any frame. The placed pads below it claim
+    /// theirs first, so the slots keep player order.
+    #[test]
+    fn an_early_slot_claim_keeps_player_order() {
+        // A pool of its own: the host-wide one hands out slots to every test at once.
+        static POOL: crate::inject::pad_pool::PadSlotPool =
+            crate::inject::pad_pool::PadSlotPool::new();
+        let mut pads = Pads::new(GamepadPref::DualSense, PadIdentity::anonymous(), false);
+        pads.slots = crate::inject::pad_pool::PadSlotMap::with_pool(&POOL);
+        declared(&mut pads, 0, true);
+        assert_eq!(pads.claim_os_slot(1), Some(1));
+        assert_eq!(
+            pads.slots.slot_of(0),
+            Some(0),
+            "the placed pad claimed first"
+        );
     }
 
     /// The console and the client are told which players this session is, once per

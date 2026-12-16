@@ -411,7 +411,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 92
+#define PUNKTFUNK_ABI_VERSION 93
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -525,6 +525,12 @@
 // ([`PAD_AUDIO_KIND_SPEAKER`](crate::quic::PAD_AUDIO_KIND_SPEAKER)). Same wire
 // discipline as [`ARRIVAL_FLAG_PAD_AUDIO_HAPTICS`].
 #define ARRIVAL_FLAG_PAD_AUDIO_SPEAKER (1 << 9)
+
+// [`InputKind::GamepadArrival`] `flags` bit 10: the person put this pad in the player order.
+// Before a higher pad's first frame builds its device, the host builds every placed lower pad
+// that has none, at rest and lowest first. Needs no capability: every host that speaks
+// `punktfunk/2` masks the index out of the word, and one that predates the bit ignores it.
+#define PUNKTFUNK_ARRIVAL_FLAG_PLACED (1 << 10)
 
 // Wire pad index 0..15. Shared by the client's snapshot fold and the host's per-pad
 // accumulators.
@@ -1494,7 +1500,8 @@ enum PunktfunkInputKind
     // wire byte) so a session can mix types. `flags` = pad in the low byte; bits 8/9
     // are [`ARRIVAL_FLAG_PAD_AUDIO_HAPTICS`]/[`ARRIVAL_FLAG_PAD_AUDIO_SPEAKER`] and
     // ride only toward a [`HOST_CAP_PAD_AUDIO`](crate::quic::HOST_CAP_PAD_AUDIO) host
-    // (an older host reads the whole word as the index). Decode with
+    // (an older host reads the whole word as the index). Bit 10 is
+    // [`ARRIVAL_FLAG_PLACED`]. Decode with
     // [`decode_gamepad_arrival`]. Idempotent, no seq. A pad that never arrives
     // uses the handshake default; older hosts ignore the unknown tag.
     PUNKTFUNK_INPUT_KIND_GAMEPAD_ARRIVAL = 14,
