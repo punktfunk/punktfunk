@@ -334,10 +334,10 @@ pub(super) async fn run(
     // time-spread seq-rising repeats, canceled the moment the pad is driven again.
     const REMOVE_RESENDS: u8 = 2;
     let mut remove_owed: [u8; MAX_PADS] = [0; MAX_PADS];
-    // Declared kind + owed re-sends. The host needs the kind before the first
-    // frame (mixed types); same lossy-plane burst as removal.
+    // Declared kind, its placed mark, and owed re-sends. The host needs the kind before the
+    // first frame (mixed types); same lossy-plane burst as removal.
     const ARRIVAL_RESENDS: u8 = 2;
-    let mut arrival: [Option<u8>; MAX_PADS] = [None; MAX_PADS];
+    let mut arrival: [Option<(u8, u32)>; MAX_PADS] = [None; MAX_PADS];
     let mut arrival_owed: [u8; MAX_PADS] = [0; MAX_PADS];
     // Caps the last arrival actually carried. `set_pad_audio_caps` cannot reach this
     // task, so the tick re-arms the burst when the live registry moves.
@@ -441,11 +441,12 @@ pub(super) async fn run(
                                 pad_audio_caps[idx].fetch_or(ev_caps, Ordering::Relaxed);
                             }
                             // Kind + burst so the host learns it before the first frame under loss.
-                            arrival[idx] = Some(ev.code as u8);
+                            let placed = ev.flags & crate::input::ARRIVAL_FLAG_PLACED;
+                            arrival[idx] = Some((ev.code as u8, placed));
                             arrival_owed[idx] = ARRIVAL_RESENDS;
                             arrival_caps_sent[idx] = caps_now(idx);
                             let arr = crate::input::InputEvent {
-                                flags: arrival_flags(idx),
+                                flags: arrival_flags(idx) | placed,
                                 ..ev
                             };
                             send_granted(&conn, &mouse_args.client.access_grants, arr);
@@ -508,7 +509,7 @@ pub(super) async fn run(
                     }
                     // Owed kind, even if the pad is still idle. Idempotent on the host.
                     if arrival_owed[idx] > 0 {
-                        if let Some(kind) = arrival[idx] {
+                        if let Some((kind, placed)) = arrival[idx] {
                             arrival_owed[idx] -= 1;
                             arrival_caps_sent[idx] = caps_now(idx);
                             let arr = crate::input::InputEvent {
@@ -517,7 +518,7 @@ pub(super) async fn run(
                                 code: kind as u32,
                                 x: 0,
                                 y: 0,
-                                flags: arrival_flags(idx),
+                                flags: arrival_flags(idx) | placed,
                             };
                             send_granted(&conn, &mouse_args.client.access_grants, arr);
                         } else {
@@ -900,6 +901,36 @@ mod tests {
                 None => return ev,
             }
         }
+    }
+
+    /// A placed pad's arrival and both of its re-sends carry the placed mark; an unplaced pad's
+    /// carry its bare index, as before.
+    #[tokio::test]
+    async fn an_arrival_repeats_its_placed_mark() {
+        use crate::input::ARRIVAL_FLAG_PLACED;
+        let (_server, _client, client_conn, host_conn) = loopback().await;
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let client = client(crate::quic::GRANT_ALL);
+        let args = mouse_args(&client);
+        let task = tokio::spawn(run(client_conn, rx, no_touch(), true, false, args));
+        let arrival = |flags| InputEvent {
+            kind: InputKind::GamepadArrival,
+            code: 2,
+            flags,
+            ..key_down(0)
+        };
+        tx.send(arrival(1 | ARRIVAL_FLAG_PLACED)).unwrap();
+        tx.send(arrival(3)).unwrap();
+        let mut seen = Vec::new();
+        for _ in 0..6 {
+            let ev = next_event(&host_conn, &[]).await;
+            assert_eq!((ev.kind, ev.code), (InputKind::GamepadArrival, 2));
+            seen.push(ev.flags);
+        }
+        seen.sort_unstable();
+        let placed = 1 | ARRIVAL_FLAG_PLACED;
+        assert_eq!(seen, [3, 3, 3, placed, placed, placed]);
+        task.abort();
     }
 
     /// The next datagram within `wait_ms`, as sent, and the snapshot it carries.
