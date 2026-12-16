@@ -616,5 +616,7 @@ fn save_at(path: &Path, order: &[Placed]) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub mod table;
+
 #[cfg(test)]
 mod tests;
