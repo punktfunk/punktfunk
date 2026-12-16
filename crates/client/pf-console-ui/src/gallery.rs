@@ -267,16 +267,14 @@ fn pills(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
     const NAME_W: f64 = 150.0;
     const GAP: f64 = 16.0;
     const PITCH: f64 = 72.0;
-    let player = |number, (r, g, b)| Tag {
-        number,
-        colour: Color4f::new(r, g, b, 1.0),
+    let player = |number| {
+        let [r, g, b] = pf_client_core::players::colour(number).map(|v| f32::from(v) / 255.0);
+        Tag {
+            number,
+            colour: Color4f::new(r, g, b, 1.0),
+        }
     };
-    let players = [
-        player(1, (0.42, 0.65, 1.0)),
-        player(2, (1.0, 0.48, 0.42)),
-        player(3, (0.29, 0.87, 0.58)),
-        player(4, (0.96, 0.55, 0.87)),
-    ];
+    let players = [player(1), player(2), player(3), player(4)];
     let face = |c: &Canvas, cx: f64, cy: f64, r: f64| {
         let at = (cx as f32, cy as f32);
         c.draw_circle(at, r as f32, &crate::theme::fill(ui.accent(ACCENT)));
