@@ -76,6 +76,41 @@ fn battery_of(pad: &sdl3::gamepad::Gamepad) -> Option<PadBattery> {
     })
 }
 
+/// Every open controller's power, read on one clock: each [`BATTERY_POLL`], and at once when a
+/// controller opens or closes.
+#[derive(Default)]
+struct Batteries {
+    read: Vec<(u32, Option<PadBattery>)>,
+    at: Option<Instant>,
+}
+
+impl Batteries {
+    /// The open controllers are `open`: true when they are due a read.
+    fn due(&self, open: &[u32], now: Instant) -> bool {
+        let same =
+            self.read.len() == open.len() && (self.read.iter()).all(|(id, _)| open.contains(id));
+        !same
+            || self
+                .at
+                .is_none_or(|t| now.saturating_duration_since(t) >= BATTERY_POLL)
+    }
+
+    /// The levels read at `now`. True when the board shows something new.
+    fn set(&mut self, read: Vec<(u32, Option<PadBattery>)>, now: Instant) -> bool {
+        self.at = Some(now);
+        let moved = read != self.read;
+        self.read = read;
+        moved
+    }
+
+    fn of(&self, id: u32) -> Option<PadBattery> {
+        self.read
+            .iter()
+            .find(|(r, _)| *r == id)
+            .and_then(|(_, b)| *b)
+    }
+}
+
 /// Log every joystick SDL sees, gamepad or not. A controller SDL has no mapping
 /// for never becomes a pad, so this line is the only place it shows up.
 fn log_joysticks(subsystem: &sdl3::GamepadSubsystem) {
@@ -583,9 +618,8 @@ pub(super) struct Worker {
     pad_test_last: Option<PadReading>,
     /// A forwarded slot or a menu pad just opened: menu navigation adopts until it has reported.
     menu_settle: MenuSettle,
-    /// Menu pad power, `(id, level)`. Cached: [`publish`](Self::publish) runs on every hotplug.
-    battery: Option<(u32, PadBattery)>,
-    battery_at: Option<Instant>,
+    /// Each open controller's power. Cached: [`publish`](Self::publish) runs on every hotplug.
+    batteries: Batteries,
     /// Connected ids in connection order (metadata only, no open).
     order: Vec<u32>,
     /// Stable key; unmatched pin is kept (survives disconnect) and falls through to automatic.
@@ -1378,11 +1412,7 @@ impl Worker {
         // not ours.
         let with_battery = |id: u32| -> Option<PadInfo> {
             let mut info = self.pad_info(id)?;
-            if let Some((bid, b)) = self.battery {
-                if bid == id {
-                    info.battery = Some(b);
-                }
-            }
+            info.battery = self.batteries.of(id);
             if let Some(c) = self.numbers.controller(id) {
                 (info.number, info.placed) = (c.number, c.placed);
             }
@@ -1420,12 +1450,18 @@ impl Worker {
         pad_link(bus, state)
     }
 
-    /// Pad `id`'s open handle: a menu pad, an undeclared pad or a slot's.
-    fn open_pad(&self, id: u32) -> Option<&sdl3::gamepad::Gamepad> {
+    /// Every open handle: the menu pads', the undeclared pads' and the slots'.
+    fn open_pads(&self) -> impl Iterator<Item = (u32, &sdl3::gamepad::Gamepad)> {
         (self.menu_open.iter().chain(&self.undeclared))
+            .map(|(id, pad)| (*id, pad))
+            .chain(self.slots.iter().map(|s| (s.id, &s.pad)))
+    }
+
+    /// Pad `id`'s open handle.
+    fn open_pad(&self, id: u32) -> Option<&sdl3::gamepad::Gamepad> {
+        self.open_pads()
             .find(|(open, _)| *open == id)
             .map(|(_, pad)| pad)
-            .or_else(|| self.slots.iter().find(|s| s.id == id).map(|s| &s.pad))
     }
 
     /// The pads hook hears `count`, outside every lock.
@@ -1453,39 +1489,18 @@ impl Worker {
         self.posted.replace(false)
     }
 
-    /// Polled: nothing reports a battery changing. Menu pads only (the ones the console holds).
-    /// Every loop pass calls this, so the cheap exits come first: finding the active pad asks
-    /// SDL about every pad.
+    /// Polled: nothing reports a battery changing. Every open controller is read on one clock.
+    /// Every loop pass calls this, so the cheap exit comes first.
     pub(super) fn battery_poll(&mut self) {
-        if self.menu_open.is_empty() {
-            if self.battery.take().is_some() {
-                self.publish();
-            }
-            self.battery_at = None;
-            return;
-        }
         let now = Instant::now();
-        if self
-            .battery_at
-            .is_some_and(|t| now.duration_since(t) < BATTERY_POLL)
-        {
+        let open: Vec<u32> = self.open_pads().map(|(id, _)| id).collect();
+        if !self.batteries.due(&open, now) {
             return;
         }
-        self.battery_at = Some(now);
-        // The UI shows one level, for the pad it calls active; with several open that is the
-        // only one worth a poll (`publish` matches it back by id).
-        let active = self.active_id();
-        let Some((id, pad)) = self
-            .menu_open
-            .iter()
-            .find(|(id, _)| Some(*id) == active)
-            .or_else(|| self.menu_open.first())
-        else {
-            return;
-        };
-        let fresh = battery_of(pad).map(|b| (*id, b));
-        if fresh != self.battery {
-            self.battery = fresh;
+        let read = (self.open_pads())
+            .map(|(id, pad)| (id, battery_of(pad)))
+            .collect();
+        if self.batteries.set(read, now) {
             self.publish();
         }
     }
@@ -2143,8 +2158,7 @@ impl Worker {
             menu_last: None,
             pad_test_last: None,
             menu_settle: MenuSettle::default(),
-            battery: None,
-            battery_at: None,
+            batteries: Batteries::default(),
             order: Vec::new(),
             pinned: None,
             forwarding: true,
@@ -2635,6 +2649,40 @@ mod player_led_tests {
     fn high_bits_are_masked_off_before_counting() {
         assert_eq!(player_index_from_bits(0xFF), Some(4));
         assert_eq!(player_index_from_bits(0xE4), Some(0));
+    }
+}
+
+#[cfg(test)]
+mod battery_tests {
+    use super::*;
+
+    fn level(percent: u8) -> Option<PadBattery> {
+        Some(PadBattery {
+            percent,
+            charging: false,
+        })
+    }
+
+    /// Two controllers keep a battery each, read together on one clock. One that opens is read
+    /// at once, and one that closes takes its battery with it.
+    #[test]
+    fn each_open_controller_has_its_own_battery_on_one_clock() {
+        let t = Instant::now();
+        let mut b = Batteries::default();
+        assert!(b.due(&[1, 2], t), "never read");
+        assert!(b.set(vec![(1, level(80)), (2, level(30))], t));
+        assert_eq!((b.of(1), b.of(2)), (level(80), level(30)));
+        assert!(
+            !b.due(&[1, 2], t + Duration::from_secs(5)),
+            "one clock for both"
+        );
+        assert!(b.due(&[1, 2], t + BATTERY_POLL));
+        assert!(!b.set(vec![(1, level(80)), (2, level(30))], t + BATTERY_POLL));
+        let later = t + BATTERY_POLL + Duration::from_secs(1);
+        assert!(b.due(&[1, 2, 3], later), "a third opens");
+        assert!(b.due(&[2], later), "the first closes");
+        assert!(b.set(vec![(2, level(29))], later));
+        assert_eq!((b.of(1), b.of(2)), (None, level(29)));
     }
 }
 
