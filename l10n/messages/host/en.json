@@ -745,7 +745,7 @@
 	"seatcheck_render_node_ok": "A graphics card render node is present",
 	"seatcheck_reservation_off": "Seats are off. Turn them on under Profiles → Seats.",
 	"seatcheck_reservation_on": "Seats are on.",
-	"seatcheck_restart": "Remote Desktop Session Host is installed. Restart the host, then press Set up Remote Desktop again to finish.",
+	"seatcheck_restart": "Remote Desktop Session Host is installed. Restart the PC, then press Set up Remote Desktop again to finish.",
 	"seatcheck_seat_audio": "Steam's streaming audio driver isn't installed on this host, so seats stream without sound. Install Steam, then restart the seats.",
 	"seatcheck_seat_display_driver_missing": "The seat display driver isn't installed. Seats reinstall it the next time they start. If this message stays, turn seats off and on under Profiles → Seats.",
 	"seatcheck_seat_display_driver_ok": "The seat display driver is installed.",

@@ -667,7 +667,7 @@
 	"seatcheck_render_node_ok": "Hay un nodo de renderizado de la tarjeta gráfica",
 	"seatcheck_reservation_off": "Los puestos están desactivados. Actívalos en Perfiles → Puestos.",
 	"seatcheck_reservation_on": "Los puestos están activados.",
-	"seatcheck_restart": "El Host de sesión de Escritorio remoto está instalado. Reinicia el host y vuelve a pulsar «Configurar Escritorio Remoto» para terminar.",
+	"seatcheck_restart": "El Host de sesión de Escritorio remoto está instalado. Reinicia el PC y vuelve a pulsar «Configurar Escritorio Remoto» para terminar.",
 	"seatcheck_seat_audio": "El controlador de audio para transmisiones de Steam no está instalado en este host, así que los puestos transmiten sin sonido. Instala Steam y reinicia los puestos.",
 	"seatcheck_seat_display_driver_missing": "El controlador de pantalla de los puestos no está instalado. Los puestos lo reinstalan la próxima vez que se inician. Si este mensaje no desaparece, desactiva y vuelve a activar los puestos en Perfiles → Puestos (Seats).",
 	"seatcheck_seat_display_driver_ok": "El controlador de pantalla de los puestos está instalado.",

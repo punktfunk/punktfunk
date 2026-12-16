@@ -667,7 +667,7 @@
 	"seatcheck_render_node_ok": "Un nœud de rendu de la carte graphique est présent",
 	"seatcheck_reservation_off": "Les postes sont désactivés. Activez-les sous Profils → Postes.",
 	"seatcheck_reservation_on": "Les postes sont activés.",
-	"seatcheck_restart": "L’hôte de session Bureau à distance est installé. Redémarrez l’hôte, puis appuyez de nouveau sur Configurer Bureau à distance pour terminer.",
+	"seatcheck_restart": "L’hôte de session Bureau à distance est installé. Redémarrez le PC, puis appuyez de nouveau sur Configurer Bureau à distance pour terminer.",
 	"seatcheck_seat_audio": "Le pilote audio de streaming de Steam n’est pas installé sur cet hôte : les postes diffusent donc sans son. Installez Steam, puis redémarrez les postes.",
 	"seatcheck_seat_display_driver_missing": "Le pilote d’affichage des postes n’est pas installé. Les postes le réinstallent à leur prochain démarrage. Si ce message persiste, désactivez puis réactivez les postes sous Profils → Postes.",
 	"seatcheck_seat_display_driver_ok": "Le pilote d’affichage des postes est installé.",

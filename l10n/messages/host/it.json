@@ -667,7 +667,7 @@
 	"seatcheck_render_node_ok": "È presente un nodo di rendering della scheda grafica",
 	"seatcheck_reservation_off": "Le postazioni sono disattivate. Attivale in Profili → Postazioni.",
 	"seatcheck_reservation_on": "Le postazioni sono attive.",
-	"seatcheck_restart": "Host sessione Desktop remoto è installato. Riavvia l’host, poi premi di nuovo Configura Desktop remoto per completare.",
+	"seatcheck_restart": "Host sessione Desktop remoto è installato. Riavvia il PC, poi premi di nuovo Configura Desktop remoto per completare.",
 	"seatcheck_seat_audio": "Il driver audio per lo streaming di Steam non è installato su questo host, quindi le postazioni trasmettono senza audio. Installa Steam, poi riavvia le postazioni.",
 	"seatcheck_seat_display_driver_missing": "Il driver dello schermo della postazione non è installato. Le postazioni lo reinstallano al prossimo avvio. Se il messaggio non scompare, disattiva e riattiva le postazioni in Profili → Postazioni.",
 	"seatcheck_seat_display_driver_ok": "Il driver dello schermo della postazione è installato.",
