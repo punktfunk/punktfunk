@@ -443,7 +443,6 @@ fn pad_info(name: &str, id: &str, pref: GamepadPref) -> PadInfo {
         name: name.into(),
         key: format!("{}:{name}", id.to_lowercase()),
         pref,
-        steam_virtual: false,
         battery: Some(pf_client_core::menu_nav::PadBattery {
             percent: 80,
             charging: false,
@@ -451,7 +450,7 @@ fn pad_info(name: &str, id: &str, pref: GamepadPref) -> PadInfo {
         detail: format!("{id} · gamepad · dpad"),
         forwarded: true,
         rumble: true,
-        audio: false,
+        ..Default::default()
     }
 }
 

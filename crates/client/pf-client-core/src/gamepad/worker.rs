@@ -2247,11 +2247,8 @@ mod slot_tests {
             key: name.into(),
             pref,
             steam_virtual,
-            battery: None,
-            detail: String::new(),
             forwarded: true,
-            rumble: false,
-            audio: false,
+            ..Default::default()
         };
         let names = |mut list: Vec<PadInfo>| {
             fold_deck_shadows(&mut list);
@@ -2396,11 +2393,8 @@ mod menu_pad_tests {
             key: String::new(),
             pref,
             steam_virtual,
-            battery: None,
-            detail: String::new(),
             forwarded: true,
-            rumble: false,
-            audio: false,
+            ..Default::default()
         }
     }
 
@@ -2534,13 +2528,9 @@ mod ctl_tests {
             w.pads_out.lock().unwrap().push(PadInfo {
                 name: "Pad".into(),
                 key: "045e:0b12:pad".into(),
-                pref: GamepadPref::Auto,
-                steam_virtual: false,
-                battery: None,
-                detail: String::new(),
                 forwarded: true,
                 rumble: true,
-                audio: false,
+                ..Default::default()
             });
             w.publish();
             assert_eq!(*heard.lock().unwrap(), [0, 0], "the pad that went");

@@ -87,12 +87,8 @@ fn a_pads_menu_names_its_own_back_button() {
         name: "Pad".into(),
         key: "pad".into(),
         pref: GamepadPref::SwitchPro,
-        steam_virtual: false,
-        battery: None,
-        detail: String::new(),
         forwarded: true,
-        rumble: false,
-        audio: false,
+        ..Default::default()
     };
     let menu = crate::screens::pad_menu::PadMenuScreen::new(&pad, true, false, false);
     let foot = with_legend(GlyphStyle::Letters, |ctx| menu.foot(ctx)).unwrap_or_default();

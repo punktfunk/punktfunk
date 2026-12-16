@@ -252,12 +252,9 @@ mod tests {
             name: "DualSense".into(),
             key: "054c:0ce6:DualSense".into(),
             pref: GamepadPref::DualSense,
-            steam_virtual: false,
-            battery: None,
-            detail: String::new(),
             forwarded: true,
             rumble: true,
-            audio: false,
+            ..Default::default()
         }
     }
 

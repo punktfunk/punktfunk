@@ -2576,12 +2576,9 @@ fn every_screen_speaks_its_focus() {
         name: "Xbox Wireless Controller".into(),
         key: "045e:0b13:xbox".into(),
         pref: GamepadPref::XboxOne,
-        steam_virtual: false,
-        battery: None,
-        detail: String::new(),
         forwarded: true,
         rumble: true,
-        audio: false,
+        ..Default::default()
     };
     let game = crate::library::LibraryGame {
         id: "steam:570".into(),
@@ -2951,12 +2948,10 @@ fn dump_device_marks() {
         name: name.into(),
         key: format!("{}:{name}", id.to_lowercase()),
         pref,
-        steam_virtual: false,
-        battery: None,
         detail: format!("{id} · gamepad · dpad"),
         forwarded: true,
         rumble: true,
-        audio: false,
+        ..Default::default()
     };
     let pads = vec![
         pad(

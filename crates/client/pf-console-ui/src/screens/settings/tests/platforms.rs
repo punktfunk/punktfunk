@@ -288,12 +288,9 @@ fn every_platform_answers_as_pinned() {
                 name: "Pad".into(),
                 key: "054c:0ce6:Pad".into(),
                 pref: punktfunk_core::config::GamepadPref::DualSense,
-                steam_virtual: false,
-                battery: None,
-                detail: String::new(),
                 forwarded: true,
                 rumble: true,
-                audio: false,
+                ..Default::default()
             };
             yes(can_rumble(&pad, p))
         }),

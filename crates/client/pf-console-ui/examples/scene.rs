@@ -203,12 +203,11 @@ mod scene {
             name: name.into(),
             key: key.into(),
             pref,
-            steam_virtual: false,
             battery: battery.map(|(percent, charging)| PadBattery { percent, charging }),
             detail: detail.into(),
             forwarded: true,
             rumble: true,
-            audio: false,
+            ..Default::default()
         }
     }
 

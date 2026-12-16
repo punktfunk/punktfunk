@@ -1344,7 +1344,6 @@ fn store_pads() -> Vec<PadInfo> {
         name: name.into(),
         key: format!("{}:{name}", id.to_lowercase()),
         pref,
-        steam_virtual: false,
         battery: Some(pf_client_core::menu_nav::PadBattery {
             percent,
             charging: false,
@@ -1352,7 +1351,7 @@ fn store_pads() -> Vec<PadInfo> {
         detail: format!("{id} · gamepad · dpad"),
         forwarded: true,
         rumble: true,
-        audio: false,
+        ..Default::default()
     };
     vec![
         pad(

@@ -239,7 +239,7 @@ impl MenuNav {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct PadInfo {
     pub name: String,
     /// Stable across runs, not per physical pad: desktop keys `vid:pid:name` (hex ids), so two

@@ -546,12 +546,10 @@ mod tests {
             name: name.into(),
             key: format!("054c:0ce6:{name}"),
             pref: GamepadPref::DualSense,
-            steam_virtual: false,
-            battery: None,
             detail: "054C:0CE6 · gamepad".into(),
             forwarded: true,
             rumble,
-            audio: false,
+            ..Default::default()
         }
     }
 

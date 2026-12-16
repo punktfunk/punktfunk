@@ -446,12 +446,10 @@ fn pads() -> Vec<PadInfo> {
         name: name.into(),
         key: format!("{id}:{name}"),
         pref,
-        steam_virtual: false,
-        battery: None,
         detail: format!("{id} · gamepad · dpad"),
         forwarded: true,
         rumble: true,
-        audio: false,
+        ..Default::default()
     };
     vec![
         pad(
