@@ -271,6 +271,9 @@ pub struct PadInfo {
     pub link: PadLink,
     /// The controller that pressed something last. It moves only when another one presses.
     pub acting: bool,
+    /// Seconds its number still waits for it after it dropped out of a running game; `None`
+    /// while it is connected.
+    pub held: Option<u32>,
 }
 
 /// How a controller reaches this device.

@@ -201,6 +201,7 @@ impl PadsJson {
                 placed: j.placed,
                 link: j.link,
                 acting: j.acting,
+                held: None,
             })
             .collect();
         (self.label, self.pref.map(GamepadPref::from_u8), pads)
