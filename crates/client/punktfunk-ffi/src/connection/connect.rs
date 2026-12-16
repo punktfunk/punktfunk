@@ -673,25 +673,6 @@ pub const PUNKTFUNK_VIDEO_FIT_CROP: u8 = 1;
 /// [`PunktfunkConnectOpts::video_fit`]: fill the view, scale each axis alone.
 pub const PUNKTFUNK_VIDEO_FIT_STRETCH: u8 = 2;
 
-/// [`punktfunk_connect_ex9`] `client_caps` bit: render the host cursor locally
-/// (`design/remote-desktop-sweep.md`).
-pub const PUNKTFUNK_CLIENT_CAP_CURSOR: u8 = 0x01;
-
-/// [`punktfunk_connect_ex9`] `client_caps` bit: pad-audio plane (0xD1 — DualSense
-/// voice-coil + speaker). Drain [`punktfunk_connection_next_pad_audio`] and declare
-/// pads via [`punktfunk_connection_set_pad_audio_caps`]. Host emits only with
-/// [`PUNKTFUNK_HOST_CAP_PAD_AUDIO`].
-pub const PUNKTFUNK_CLIENT_CAP_PAD_AUDIO: u8 = 0x08;
-
-/// Ask for lossless `0xD3`. Usually derived from a non-zero `audio_rate_hz`/
-/// `audio_bits` on [`punktfunk_connect_ex11`]. Set by hand only for 48 kHz/16-bit
-/// lossless (indistinguishable from an unspecified ask).
-pub const PUNKTFUNK_CLIENT_CAP_AUDIO_HIRES: u8 = 0x10;
-
-/// Keep host speakers live this session (do not park the mix). Request-only;
-/// hosts that do not know the bit ignore it.
-pub const PUNKTFUNK_CLIENT_CAP_KEEP_HOST_AUDIO: u8 = 0x20;
-
 /// Cut a device name to [`HELLO_NAME_MAX`] bytes on a character boundary.
 /// Truncate, don't reject: a too-long label must not fail connect.
 #[cfg(feature = "quic")]
@@ -1248,7 +1229,7 @@ impl PendingHook {
 fn legacy_opts() -> PunktfunkConnectOpts {
     PunktfunkConnectOpts {
         audio_channels: 2,
-        video_codecs: PUNKTFUNK_CODEC_HEVC,
+        video_codecs: punktfunk_core::quic::CODEC_HEVC,
         ..Default::default()
     }
 }

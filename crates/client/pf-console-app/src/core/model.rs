@@ -369,7 +369,18 @@ impl GamepadType {
             P::DualSenseEdge => Self::DualSenseEdge,
             P::SwitchPro => Self::SwitchPro,
             P::JoyConPair => Self::JoyConPair,
-            _ => return None,
+            P::Xbox360
+            | P::SteamController
+            | P::SteamDeck
+            | P::SteamController2
+            | P::SteamController2Puck
+            | P::XboxElite
+            | P::EightBitDoUltimate2
+            | P::EightBitDoPro2
+            | P::EightBitDoPro3
+            | P::HoripadSteam
+            | P::Switch2Pro
+            | P::Switch2GameCube => return None,
         })
     }
 

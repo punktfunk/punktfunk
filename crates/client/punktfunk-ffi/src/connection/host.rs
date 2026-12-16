@@ -466,26 +466,20 @@ mod tests {
     use super::{launch_message_lines, refusal_lines};
     use punktfunk_core::quic::{LaunchOutcome, LaunchOutcomeKind, Refused, StartStage};
 
-    /// Each `PUNKTFUNK_START_*` stage is the wire byte of the stage it names.
+    /// Each `PUNKTFUNK_START_*` stage is the wire byte of the stage it names. The `match` has no
+    /// wildcard, so a stage without a constant stops the build.
     #[test]
     fn start_stage_constants_are_the_wire_bytes() {
-        for (constant, stage) in [
-            (super::PUNKTFUNK_START_STARTING, StartStage::Starting),
-            (
-                super::PUNKTFUNK_START_CLOSING_STEAM,
-                StartStage::ClosingSteam,
-            ),
-            (super::PUNKTFUNK_START_STEAM, StartStage::StartingSteam),
-            (
-                super::PUNKTFUNK_START_UPDATING_STEAM,
-                StartStage::UpdatingSteam,
-            ),
-            (
-                super::PUNKTFUNK_START_INSTALLING_STEAM_UPDATE,
-                StartStage::InstallingSteamUpdate,
-            ),
-        ] {
-            assert_eq!(StartStage::from_u8(constant), stage, "{stage:?}");
+        for byte in 0..=u8::MAX {
+            let stage = StartStage::from_u8(byte);
+            let constant = match stage {
+                StartStage::Starting => super::PUNKTFUNK_START_STARTING,
+                StartStage::ClosingSteam => super::PUNKTFUNK_START_CLOSING_STEAM,
+                StartStage::StartingSteam => super::PUNKTFUNK_START_STEAM,
+                StartStage::UpdatingSteam => super::PUNKTFUNK_START_UPDATING_STEAM,
+                StartStage::InstallingSteamUpdate => super::PUNKTFUNK_START_INSTALLING_STEAM_UPDATE,
+            };
+            assert_eq!(constant, stage as u8, "{stage:?}");
         }
     }
 
@@ -507,38 +501,33 @@ mod tests {
         assert_eq!(refusal_lines(&Refused::default()), "");
     }
 
-    /// The C values are the wire's.
+    /// Each C role and reason is the wire byte of the variant it names. The matches have no
+    /// wildcard, so a variant without a C name stops the build.
     #[test]
     fn screen_role_values_are_the_wires() {
         use super::*;
         use punktfunk_core::quic::v2::hello::{Role, RoleReason};
-        let roles = [Role::Only, Role::Main, Role::Second].map(Role::to_u8);
-        assert_eq!(
-            roles,
-            [
-                PUNKTFUNK_SCREEN_ROLE_ONLY,
-                PUNKTFUNK_SCREEN_ROLE_MAIN,
-                PUNKTFUNK_SCREEN_ROLE_SECOND
-            ]
-        );
         assert_eq!(Role::from_u8(PUNKTFUNK_SCREEN_ROLE_NONE), None);
-        let reasons = [
-            RoleReason::AsAsked,
-            RoleReason::NotAllowed,
-            RoleReason::MonitorsHeld,
-            RoleReason::Unavailable,
-            RoleReason::NoMonitors,
-        ];
-        assert_eq!(
-            reasons.map(RoleReason::to_u8),
-            [
-                PUNKTFUNK_SCREEN_ROLE_REASON_AS_ASKED,
-                PUNKTFUNK_SCREEN_ROLE_REASON_NOT_ALLOWED,
-                PUNKTFUNK_SCREEN_ROLE_REASON_MONITORS_HELD,
-                PUNKTFUNK_SCREEN_ROLE_REASON_UNAVAILABLE,
-                PUNKTFUNK_SCREEN_ROLE_REASON_NO_MONITORS
-            ]
-        );
+        for byte in 0..=u8::MAX {
+            if let Some(role) = Role::from_u8(byte) {
+                let constant = match role {
+                    Role::Only => PUNKTFUNK_SCREEN_ROLE_ONLY,
+                    Role::Main => PUNKTFUNK_SCREEN_ROLE_MAIN,
+                    Role::Second => PUNKTFUNK_SCREEN_ROLE_SECOND,
+                };
+                assert_eq!(constant, byte, "{role:?}");
+            }
+            if let Some(reason) = RoleReason::from_u8(byte) {
+                let constant = match reason {
+                    RoleReason::AsAsked => PUNKTFUNK_SCREEN_ROLE_REASON_AS_ASKED,
+                    RoleReason::NotAllowed => PUNKTFUNK_SCREEN_ROLE_REASON_NOT_ALLOWED,
+                    RoleReason::MonitorsHeld => PUNKTFUNK_SCREEN_ROLE_REASON_MONITORS_HELD,
+                    RoleReason::Unavailable => PUNKTFUNK_SCREEN_ROLE_REASON_UNAVAILABLE,
+                    RoleReason::NoMonitors => PUNKTFUNK_SCREEN_ROLE_REASON_NO_MONITORS,
+                };
+                assert_eq!(constant, byte, "{reason:?}");
+            }
+        }
     }
 
     #[test]

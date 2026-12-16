@@ -23,43 +23,9 @@ pub enum Dgram<'a> {
     HostEvent(&'a [u8]),
 }
 
-/// Tags the wrapped payload of each kind may start with.
-fn inner_tags(kind: u64) -> &'static [u8] {
-    use crate::quic as q;
-    match kind {
-        DGRAM_AUDIO => &[
-            q::AUDIO_MAGIC,
-            q::AUDIO_RED_MAGIC,
-            q::AUDIO_PCM_MAGIC,
-            q::AUDIO_BITSTREAM_MAGIC,
-            q::AUDIO_PCM_PARTS_MAGIC,
-            q::PAD_AUDIO_MAGIC,
-            q::MIC_MAGIC,
-        ],
-        DGRAM_INPUT_STATE => &[crate::input::INPUT_MAGIC, q::RICH_INPUT_MAGIC],
-        DGRAM_RUMBLE => &[q::RUMBLE_MAGIC],
-        DGRAM_HID_OUTPUT => &[q::HIDOUT_MAGIC],
-        DGRAM_CURSOR_STATE => &[q::CURSOR_STATE_MAGIC],
-        DGRAM_HOST_TIMING => &[q::HOST_TIMING_MAGIC],
-        DGRAM_HDR_META => &[q::HDR_META_MAGIC],
-        _ => &[],
-    }
-}
-
-/// The v2 kind an existing datagram rides under, from its tag byte.
+/// The kind a datagram rides under, from its tag byte's row in [`TAGS`].
 pub fn kind_of(v1_datagram: &[u8]) -> Option<u64> {
-    let tag = *v1_datagram.first()?;
-    [
-        DGRAM_AUDIO,
-        DGRAM_INPUT_STATE,
-        DGRAM_RUMBLE,
-        DGRAM_HID_OUTPUT,
-        DGRAM_CURSOR_STATE,
-        DGRAM_HOST_TIMING,
-        DGRAM_HDR_META,
-    ]
-    .into_iter()
-    .find(|&k| inner_tags(k).contains(&tag))
+    tag_kind(*v1_datagram.first()?)
 }
 
 /// `kind ‖ payload`, reserved exactly: `Bytes::from` takes a full `Vec` without a new allocation.
@@ -75,8 +41,7 @@ pub fn wrap(v1_datagram: &[u8]) -> Option<Vec<u8>> {
     kind_of(v1_datagram).map(|k| encode(k, v1_datagram))
 }
 
-/// `None` for an unknown kind, a payload whose tag disagrees with its kind, or bad fields:
-/// the receiver drops the datagram and counts it.
+/// `None` for an unknown kind, a payload whose tag its kind does not carry, or bad fields.
 pub fn decode(b: &[u8]) -> Option<Dgram<'_>> {
     let (kind, n) = get_varint(b)?;
     let payload = &b[n..];
@@ -84,7 +49,7 @@ pub fn decode(b: &[u8]) -> Option<Dgram<'_>> {
         DGRAM_MEDIA => Some(Dgram::Media(payload)),
         DGRAM_FEEDBACK => Feedback::from_fields(payload).ok().map(Dgram::Feedback),
         _ => {
-            if !inner_tags(kind).contains(payload.first()?) {
+            if tag_kind(*payload.first()?) != Some(kind) {
                 return None;
             }
             Some(match kind {
@@ -418,7 +383,7 @@ mod tests {
         let mut r = RetiredFeedback::default();
         assert!(RetiredFeedback::reads(RETIRED_RFI_REQUEST));
         assert!(!RetiredFeedback::reads(MSG_SET_BITRATE));
-        assert!(FRAMES.iter().all(|(_, t, _)| !RETIRED.contains(t)));
+        assert!(FRAMES.iter().all(|(_, t, ..)| !RETIRED.contains(t)));
 
         let link = r.read(RETIRED_LINK_REPORT, &body(Fields::new().u32(1, 80_000)));
         assert_eq!(

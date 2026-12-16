@@ -59,7 +59,7 @@ pub(super) fn resolve_pad_kind(kind: GamepadPref, steam_force: bool) -> GamepadP
 ///
 /// Compile-time OS flags only. The Windows XUSB backend un-varies Xbox identity at runtime;
 /// that fold is [`degrade_xbox_identity`], not this function.
-fn pick_gamepad(
+pub(super) fn pick_gamepad(
     pref: GamepadPref,
     env: Option<&str>,
     linux: bool,
@@ -263,10 +263,7 @@ fn warn_if_ds_inhibit_storm(_chosen: GamepadPref) {}
 /// Steam Controllers or Pucks side by side, so a host's own pad never folds a streamed one.
 #[cfg(target_os = "linux")]
 fn steam_backend_product(pref: GamepadPref) -> Option<u16> {
-    match pref {
-        GamepadPref::SteamDeck => Some(0x1205),
-        _ => None,
-    }
+    (pref == GamepadPref::SteamDeck).then_some(0x1205)
 }
 
 /// True if a physical Valve device with this exact product id is already attached.
@@ -732,6 +729,98 @@ mod tests {
         assert_eq!(mac(Auto, Some("ps4")), DualShock4);
         assert_eq!(mac(Auto, Some("deck")), DualSense);
         assert_eq!(mac(Auto, Some("bogus")), Xbox360);
+    }
+
+    /// Each system's pad for every kind with `PUNKTFUNK_GAMEPAD` unset, written out by hand:
+    /// kind, Linux, Windows, macOS. A new kind fails here until it has a row.
+    #[test]
+    fn each_system_builds_these_pads() {
+        use GamepadPref::*;
+        #[rustfmt::skip]
+        let rows = [
+            (Auto,                 Xbox360,              Xbox360,             Xbox360),
+            (Xbox360,              Xbox360,              Xbox360,             Xbox360),
+            (DualSense,            DualSense,            DualSense,           DualSense),
+            (XboxOne,              XboxOne,              XboxOne,             XboxOne),
+            (DualShock4,           DualShock4,           DualShock4,          DualShock4),
+            (SteamController,      SteamController,      SteamController,     DualSense),
+            (SteamDeck,            SteamDeck,            SteamDeck,           DualSense),
+            (DualSenseEdge,        DualSenseEdge,        DualSenseEdge,       DualSenseEdge),
+            (SwitchPro,            SwitchPro,            SwitchPro,           SwitchPro),
+            (SteamController2,     SteamController2,     SteamController2,    DualSense),
+            (SteamController2Puck, SteamController2Puck, SteamController2,    DualSense),
+            (XboxElite,            XboxElite,            XboxElite,           XboxElite),
+            (EightBitDoUltimate2,  EightBitDoUltimate2,  EightBitDoUltimate2, DualSense),
+            (EightBitDoPro2,       EightBitDoPro2,       EightBitDoPro2,      DualSense),
+            (EightBitDoPro3,       EightBitDoPro3,       EightBitDoPro3,      DualSense),
+            (HoripadSteam,         HoripadSteam,         HoripadSteam,        DualSense),
+            (JoyConPair,           JoyConPair,           JoyConPair,          SwitchPro),
+            (Switch2Pro,           Switch2Pro,           SwitchPro,           SwitchPro),
+            (Switch2GameCube,      Switch2GameCube,      SwitchPro,           SwitchPro),
+        ];
+        let kinds: Vec<_> = (0..=u8::MAX)
+            .filter_map(|b| Some(GamepadPref::from_u8(b)).filter(|k| k.to_u8() == b))
+            .collect();
+        assert_eq!(rows.map(|r| r.0).to_vec(), kinds, "one row per kind");
+        for (kind, linux, windows, macos) in rows {
+            let pick = |l, w, m| pick_gamepad(kind, None, l, w, m);
+            assert_eq!(pick(true, false, false), linux, "{kind:?} on Linux");
+            assert_eq!(pick(false, true, false), windows, "{kind:?} on Windows");
+            assert_eq!(pick(false, false, true), macos, "{kind:?} on macOS");
+        }
+    }
+
+    /// Row `gamepad` lists a kind other than `auto` exactly when that OS builds the kind as
+    /// itself. Each `differ` entry is a known exception: Windows builds the classic Steam
+    /// Controller and does not list it; macOS lists kinds it folds.
+    #[test]
+    fn gamepad_setting_lists_what_each_system_builds() {
+        use pf_host_config::registry::{OTHER_GAMEPADS, WINDOWS_GAMEPADS};
+        use GamepadPref::*;
+        let mac_folds = [
+            SteamController,
+            SteamDeck,
+            SteamController2,
+            SteamController2Puck,
+            EightBitDoUltimate2,
+            EightBitDoPro2,
+            EightBitDoPro3,
+            HoripadSteam,
+            JoyConPair,
+            Switch2Pro,
+            Switch2GameCube,
+        ];
+        let systems: [(_, _, _, &[GamepadPref]); 3] = [
+            ("Linux", OTHER_GAMEPADS, (true, false, false), &[]),
+            (
+                "Windows",
+                WINDOWS_GAMEPADS,
+                (false, true, false),
+                &[SteamController],
+            ),
+            ("macOS", OTHER_GAMEPADS, (false, false, true), &mac_folds),
+        ];
+        for (system, names, (linux, windows, macos), differ) in systems {
+            for name in names {
+                let kind = GamepadPref::from_name(name);
+                assert!(
+                    kind.is_some_and(|k| k.as_str() == *name),
+                    "{system} lists {name}, which is no kind's name"
+                );
+            }
+            for kind in (1..=u8::MAX).map(GamepadPref::from_u8) {
+                if kind == Auto {
+                    continue;
+                }
+                let listed = names.contains(&kind.as_str());
+                let built = pick_gamepad(kind, None, linux, windows, macos) == kind;
+                assert_eq!(
+                    listed != built,
+                    differ.contains(&kind),
+                    "{system}: {kind:?} listed {listed}, built as itself {built}"
+                );
+            }
+        }
     }
 
     // Only a duplicate Deck folds; a host's own Steam Controller or Puck never does.

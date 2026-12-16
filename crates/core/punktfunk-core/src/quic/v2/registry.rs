@@ -1,8 +1,9 @@
 //! Every number on the `punktfunk/2` wire, in one file.
 //!
-//! Frame types, stream types, datagram kinds, feature bits and stream stop codes are allocated
-//! here, each with a doc line; a message's field tags live in the module named after it, and a
-//! close code beside its user ([`crate::reject`] for refusals) with a row in `tests::CODES`. Two
+//! Frame types, stream types, datagram kinds, feature bits, stream stop codes and the management
+//! close code are allocated here, each with a doc line. A datagram's payload tag lives beside
+//! its codec with a row in [`TAGS`], a message's field tags in the module named after it, and a
+//! close code beside its user ([`crate::reject`] for refusals) with a row in `tests::codes`. Two
 //! branches that take the same number then conflict in this file instead of on the wire. A
 //! number is never reused for a second meaning: a peer that skips an unknown one cannot tell two
 //! apart.
@@ -84,7 +85,7 @@ pub const MSG_PROBE_RESULT: u64 = 0x2C;
 pub const MSG_PHASE_REPORT: u64 = 0x2D;
 /// `host → client`: the pointer bitmap changed.
 pub const MSG_CURSOR_SHAPE: u64 = 0x30;
-/// `host → client`: who draws the cursor.
+/// `client → host`: who draws the cursor.
 pub const MSG_CURSOR_RENDER: u64 = 0x31;
 /// `host → client`: grants or remaining lifetime changed.
 pub const MSG_ACCESS_UPDATE: u64 = 0x32;
@@ -127,61 +128,130 @@ pub const MSG_PAD_IDENTITY: u64 = 0x51;
 /// device, for the physical pad (`PadFeature`). Under [`FEATURE_PAD_WRITES`].
 pub const MSG_PAD_FEATURE: u64 = 0x52;
 
-/// Every frame type, its name and the bound on its body.
-pub const FRAMES: &[(&str, u64, usize)] = &[
-    ("MSG_CLIENT_HELLO", MSG_CLIENT_HELLO, 16 * 1024),
-    ("MSG_SERVER_HELLO", MSG_SERVER_HELLO, 16 * 1024),
-    ("MSG_READY", MSG_READY, 256),
-    ("MSG_PENDING", MSG_PENDING, 1024),
-    ("MSG_REDIRECT", MSG_REDIRECT, 1024),
-    ("MSG_REFUSED", MSG_REFUSED, 1024),
-    ("MSG_PROFILE_UNLOCK", MSG_PROFILE_UNLOCK, 2048),
-    ("MSG_ROLLOVER", MSG_ROLLOVER, 256),
-    ("MSG_PAIR_REQUEST", MSG_PAIR_REQUEST, 8 * 1024),
-    ("MSG_PAIR_CHALLENGE", MSG_PAIR_CHALLENGE, 1024),
-    ("MSG_PAIR_PROOF", MSG_PAIR_PROOF, 256),
-    ("MSG_PAIR_RESULT", MSG_PAIR_RESULT, 256),
-    ("MSG_AUTH_CHALLENGE", MSG_AUTH_CHALLENGE, 256),
-    ("MSG_AUTH_RESPONSE", MSG_AUTH_RESPONSE, 8 * 1024),
-    ("MSG_RECONFIGURE", MSG_RECONFIGURE, 1024),
-    ("MSG_RECONFIGURED", MSG_RECONFIGURED, 1024),
-    ("MSG_STREAM_CONFIG", MSG_STREAM_CONFIG, 4096),
-    ("MSG_AUDIO_CONFIG", MSG_AUDIO_CONFIG, 1024),
-    ("MSG_SET_BITRATE", MSG_SET_BITRATE, 256),
-    ("MSG_BITRATE_CHANGED", MSG_BITRATE_CHANGED, 256),
-    ("MSG_PIPELINE_GAP", MSG_PIPELINE_GAP, 256),
-    ("MSG_SCREEN_LAYOUT", MSG_SCREEN_LAYOUT, 1024),
-    ("MSG_SCREENS", MSG_SCREENS, 1024),
-    ("MSG_PROBE_REQUEST", MSG_PROBE_REQUEST, 256),
-    ("MSG_PROBE_RESULT", MSG_PROBE_RESULT, 256),
-    ("MSG_PHASE_REPORT", MSG_PHASE_REPORT, 256),
-    ("MSG_CURSOR_SHAPE", MSG_CURSOR_SHAPE, 128 * 1024),
-    ("MSG_CURSOR_RENDER", MSG_CURSOR_RENDER, 256),
-    ("MSG_ACCESS_UPDATE", MSG_ACCESS_UPDATE, 256),
-    ("MSG_AUDIO_STATE", MSG_AUDIO_STATE, 256),
-    ("MSG_LAUNCH_OUTCOME", MSG_LAUNCH_OUTCOME, 1024),
-    ("MSG_PAD_SLOTS", MSG_PAD_SLOTS, 256),
-    ("MSG_SHARD_PAYLOAD_CHANGED", MSG_SHARD_PAYLOAD_CHANGED, 256),
-    ("MSG_SHARD_PAYLOAD_ACK", MSG_SHARD_PAYLOAD_ACK, 256),
-    ("MSG_CLOCK_PROBE", MSG_CLOCK_PROBE, 256),
-    ("MSG_CLOCK_ECHO", MSG_CLOCK_ECHO, 256),
-    ("MSG_START_STATUS", MSG_START_STATUS, 256),
-    ("MSG_CLIP_CONTROL", MSG_CLIP_CONTROL, 256),
-    ("MSG_CLIP_STATE", MSG_CLIP_STATE, 256),
-    ("MSG_CLIP_OFFER", MSG_CLIP_OFFER, 8 * 1024),
-    ("MSG_CLIP_FETCH", MSG_CLIP_FETCH, 1024),
-    ("MSG_CLIP_FETCH_HDR", MSG_CLIP_FETCH_HDR, 256),
-    ("MSG_INPUT_EVENT", MSG_INPUT_EVENT, 256),
-    ("MSG_PAD_IDENTITY", MSG_PAD_IDENTITY, 8 * 1024),
-    ("MSG_PAD_FEATURE", MSG_PAD_FEATURE, 256),
-];
+/// The end of a connection that reads a frame type. A browser is a client: it alone reads
+/// [`MSG_AUTH_CHALLENGE`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reader {
+    Host,
+    Client,
+    Both,
+    /// A retired type: a peer that gets one skips it.
+    Nobody,
+}
+
+/// Every frame type: its name, its number, the bound on its body and the end that reads it. A
+/// test beside each end's control stream holds its readers' source to the last column.
+pub const FRAMES: &[(&str, u64, usize, Reader)] = {
+    use Reader::*;
+    &[
+        ("MSG_CLIENT_HELLO", MSG_CLIENT_HELLO, 16 * 1024, Host),
+        ("MSG_SERVER_HELLO", MSG_SERVER_HELLO, 16 * 1024, Client),
+        ("MSG_READY", MSG_READY, 256, Host),
+        ("MSG_PENDING", MSG_PENDING, 1024, Client),
+        ("MSG_REDIRECT", MSG_REDIRECT, 1024, Client),
+        ("MSG_REFUSED", MSG_REFUSED, 1024, Client),
+        ("MSG_PROFILE_UNLOCK", MSG_PROFILE_UNLOCK, 2048, Host),
+        ("MSG_ROLLOVER", MSG_ROLLOVER, 256, Client),
+        ("MSG_PAIR_REQUEST", MSG_PAIR_REQUEST, 8 * 1024, Host),
+        ("MSG_PAIR_CHALLENGE", MSG_PAIR_CHALLENGE, 1024, Client),
+        ("MSG_PAIR_PROOF", MSG_PAIR_PROOF, 256, Host),
+        ("MSG_PAIR_RESULT", MSG_PAIR_RESULT, 256, Client),
+        ("MSG_AUTH_CHALLENGE", MSG_AUTH_CHALLENGE, 256, Client),
+        ("MSG_AUTH_RESPONSE", MSG_AUTH_RESPONSE, 8 * 1024, Host),
+        ("MSG_RECONFIGURE", MSG_RECONFIGURE, 1024, Host),
+        ("MSG_RECONFIGURED", MSG_RECONFIGURED, 1024, Client),
+        ("MSG_STREAM_CONFIG", MSG_STREAM_CONFIG, 4096, Client),
+        ("MSG_AUDIO_CONFIG", MSG_AUDIO_CONFIG, 1024, Client),
+        ("MSG_SET_BITRATE", MSG_SET_BITRATE, 256, Host),
+        ("MSG_BITRATE_CHANGED", MSG_BITRATE_CHANGED, 256, Client),
+        ("MSG_PIPELINE_GAP", MSG_PIPELINE_GAP, 256, Client),
+        ("MSG_SCREEN_LAYOUT", MSG_SCREEN_LAYOUT, 1024, Client),
+        ("MSG_SCREENS", MSG_SCREENS, 1024, Host),
+        ("MSG_PROBE_REQUEST", MSG_PROBE_REQUEST, 256, Host),
+        ("MSG_PROBE_RESULT", MSG_PROBE_RESULT, 256, Client),
+        ("MSG_PHASE_REPORT", MSG_PHASE_REPORT, 256, Nobody),
+        ("MSG_CURSOR_SHAPE", MSG_CURSOR_SHAPE, 128 * 1024, Client),
+        ("MSG_CURSOR_RENDER", MSG_CURSOR_RENDER, 256, Host),
+        ("MSG_ACCESS_UPDATE", MSG_ACCESS_UPDATE, 256, Client),
+        ("MSG_AUDIO_STATE", MSG_AUDIO_STATE, 256, Client),
+        ("MSG_LAUNCH_OUTCOME", MSG_LAUNCH_OUTCOME, 1024, Client),
+        ("MSG_PAD_SLOTS", MSG_PAD_SLOTS, 256, Client),
+        (
+            "MSG_SHARD_PAYLOAD_CHANGED",
+            MSG_SHARD_PAYLOAD_CHANGED,
+            256,
+            Client,
+        ),
+        ("MSG_SHARD_PAYLOAD_ACK", MSG_SHARD_PAYLOAD_ACK, 256, Host),
+        ("MSG_CLOCK_PROBE", MSG_CLOCK_PROBE, 256, Host),
+        ("MSG_CLOCK_ECHO", MSG_CLOCK_ECHO, 256, Client),
+        ("MSG_START_STATUS", MSG_START_STATUS, 256, Client),
+        ("MSG_CLIP_CONTROL", MSG_CLIP_CONTROL, 256, Host),
+        ("MSG_CLIP_STATE", MSG_CLIP_STATE, 256, Client),
+        ("MSG_CLIP_OFFER", MSG_CLIP_OFFER, 8 * 1024, Both),
+        ("MSG_CLIP_FETCH", MSG_CLIP_FETCH, 1024, Both),
+        ("MSG_CLIP_FETCH_HDR", MSG_CLIP_FETCH_HDR, 256, Both),
+        ("MSG_INPUT_EVENT", MSG_INPUT_EVENT, 256, Host),
+        ("MSG_PAD_IDENTITY", MSG_PAD_IDENTITY, 8 * 1024, Host),
+        ("MSG_PAD_FEATURE", MSG_PAD_FEATURE, 256, Client),
+    ]
+};
 
 /// The bound on a body of type `ty`; [`UNKNOWN_MAX_BODY`] for a type this build does not know.
 pub fn max_body(ty: u64) -> usize {
     FRAMES
         .iter()
-        .find(|(_, t, _)| *t == ty)
-        .map_or(UNKNOWN_MAX_BODY, |&(_, _, bound)| bound)
+        .find(|(_, t, ..)| *t == ty)
+        .map_or(UNKNOWN_MAX_BODY, |&(_, _, bound, _)| bound)
+}
+
+/// The frame types a reader's source file reads, in [`FRAMES`] order. A read is a
+/// `decode::<T>`, a `T::from_body`, a match arm on `T::TYPE` or on a frame's constant, or
+/// `decode_input_event`. The file's test module and `//` comments do not count. Each end's
+/// tests hold its readers to the table with it.
+#[doc(hidden)]
+pub fn frames_read_in(src: &str) -> Vec<u64> {
+    macro_rules! names {
+        ($($t:ty),* $(,)?) => {
+            const NAMES: &[(fn() -> &'static str, u64)] =
+                &[$((std::any::type_name::<$t>, <$t as super::msg::V2Message>::TYPE)),*];
+        };
+    }
+    crate::typed_v2_messages!(names);
+    let lines: Vec<&str> = src.lines().collect();
+    let tests = lines
+        .windows(2)
+        .position(|w| w[0].starts_with("#[cfg(") && w[0].contains("test") && w[1].contains("mod "));
+    let code = lines[..tests.unwrap_or(lines.len())]
+        .iter()
+        .map(|l| l.split("//").next().unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let decoded: Vec<&str> = code
+        .split("decode::<")
+        .skip(1)
+        .filter_map(|s| s.split('>').next())
+        .map(|t| t.rsplit("::").next().unwrap_or_default().trim())
+        .collect();
+    // `pat` at the start of a word.
+    let has = |pat: String| {
+        code.match_indices(&pat)
+            .any(|(i, _)| !code[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+    };
+    let arm = |name: &str| has(format!("{name} =>")) || has(format!("{name} if "));
+    FRAMES
+        .iter()
+        .filter(|&&(name, ty, ..)| {
+            let typed = NAMES.iter().find(|n| n.1 == ty).is_some_and(|n| {
+                let t = (n.0)().rsplit("::").next().unwrap_or_default();
+                decoded.contains(&t)
+                    || has(format!("{t}::from_body("))
+                    || arm(&format!("{t}::TYPE"))
+            });
+            typed || arm(name) || (ty == MSG_INPUT_EVENT && has("decode_input_event(".into()))
+        })
+        .map(|r| r.1)
+        .collect()
 }
 
 // Stream types: the first varint on every QUIC stream. A stream of a type this build does not
@@ -225,8 +295,59 @@ pub const DGRAM_HOST_TIMING: u64 = 0x08;
 /// Host → client HDR mastering metadata.
 pub const DGRAM_HDR_META: u64 = 0x09;
 
+/// The clock a datagram's host stamp is mapped onto as it leaves ([`super::clock::SessionClock`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StampClock {
+    /// A host instant, which keeps its age on the wire.
+    Audio,
+    /// A video frame's pts: every packet of the frame carries the same value.
+    Video,
+}
+
+/// The byte a payload's 8-byte host stamp starts at, and the clock it is mapped onto.
+pub type Stamp = (usize, StampClock);
+
+/// Every payload tag of an audio, input-state or host-event datagram: its name, its first byte,
+/// the kind that carries it, and its host stamp (`None`: none). A payload whose tag is not its
+/// kind's is dropped.
+#[rustfmt::skip]
+pub const TAGS: &[(&str, u8, u64, Option<Stamp>)] = {
+    use crate::quic::*;
+    use StampClock::{Audio, Video};
+    &[
+        ("INPUT_MAGIC", crate::input::INPUT_MAGIC, DGRAM_INPUT_STATE, None),
+        ("AUDIO_MAGIC", AUDIO_MAGIC, DGRAM_AUDIO, Some((5, Audio))),
+        ("RUMBLE_MAGIC", RUMBLE_MAGIC, DGRAM_RUMBLE, None),
+        ("MIC_MAGIC", MIC_MAGIC, DGRAM_AUDIO, None),
+        ("RICH_INPUT_MAGIC", RICH_INPUT_MAGIC, DGRAM_INPUT_STATE, None),
+        ("HIDOUT_MAGIC", HIDOUT_MAGIC, DGRAM_HID_OUTPUT, None),
+        ("HDR_META_MAGIC", HDR_META_MAGIC, DGRAM_HDR_META, None),
+        ("HOST_TIMING_MAGIC", HOST_TIMING_MAGIC, DGRAM_HOST_TIMING, Some((1, Video))),
+        ("CURSOR_STATE_MAGIC", CURSOR_STATE_MAGIC, DGRAM_CURSOR_STATE, None),
+        ("PAD_AUDIO_MAGIC", PAD_AUDIO_MAGIC, DGRAM_AUDIO, Some((7, Audio))),
+        ("AUDIO_RED_MAGIC", AUDIO_RED_MAGIC, DGRAM_AUDIO, Some((5, Audio))),
+        ("AUDIO_PCM_MAGIC", AUDIO_PCM_MAGIC, DGRAM_AUDIO, Some((5, Audio))),
+        ("AUDIO_BITSTREAM_MAGIC", AUDIO_BITSTREAM_MAGIC, DGRAM_AUDIO, Some((5, Audio))),
+        ("AUDIO_PCM_PARTS_MAGIC", AUDIO_PCM_PARTS_MAGIC, DGRAM_AUDIO, Some((5, Audio))),
+    ]
+};
+
+/// The kind that carries payload tag `tag`; `None` for a tag no kind carries.
+pub fn tag_kind(tag: u8) -> Option<u64> {
+    TAGS.iter().find(|r| r.1 == tag).map(|r| r.2)
+}
+
+/// The host stamp payload tag `tag` carries; `None` when it carries none.
+pub fn tag_stamp(tag: u8) -> Option<Stamp> {
+    TAGS.iter().find(|r| r.1 == tag).and_then(|r| r.3)
+}
+
 /// Stream stop code for a stream type this build does not know.
 pub const STOP_UNKNOWN_STREAM: u32 = 0x71;
+
+/// Close code for a management connection refused before its first stream: the management API
+/// is not up yet, or the address or device already holds every tunnel it may.
+pub const MANAGEMENT_REFUSED_CLOSE_CODE: u32 = 0x4d;
 
 // Feature bits 0–31 are the four `punktfunk/1` capability bytes in place, so core maps between
 // the wires exactly: `video_caps` 0–7, `client_caps` 8–15, `host_caps` 16–23, `host_caps2`
@@ -301,6 +422,8 @@ pub const FEATURE_TOUCHPAD_TAPS: u32 = 46;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input::InputKind;
+    use crate::quic::StartStage;
 
     const STREAMS: &[(&str, u64)] = &[
         ("STREAM_CONTROL", STREAM_CONTROL),
@@ -346,98 +469,142 @@ mod tests {
         ("FEATURE_TOUCHPAD_TAPS", FEATURE_TOUCHPAD_TAPS),
     ];
 
-    /// Every close and stop code either wire uses: v1's live on, and v2 adds its own.
-    const CODES: &[(&str, u32)] = &[
-        (
-            "REJECT_BUSY_CLOSE_CODE",
-            crate::reject::REJECT_BUSY_CLOSE_CODE,
-        ),
-        ("QUIT_CLOSE_CODE", crate::quic::QUIT_CLOSE_CODE),
-        ("APP_EXITED_CLOSE_CODE", crate::quic::APP_EXITED_CLOSE_CODE),
-        (
-            "PATH_SHRANK_CLOSE_CODE",
-            crate::quic::PATH_SHRANK_CLOSE_CODE,
-        ),
-        (
-            "PAIR_NOT_ARMED_CLOSE_CODE",
-            crate::reject::PAIR_NOT_ARMED_CLOSE_CODE,
-        ),
-        (
-            "PAIR_BOUND_OTHER_CLOSE_CODE",
-            crate::reject::PAIR_BOUND_OTHER_CLOSE_CODE,
-        ),
-        (
-            "PAIR_RATE_LIMITED_CLOSE_CODE",
-            crate::reject::PAIR_RATE_LIMITED_CLOSE_CODE,
-        ),
-        (
-            "PAIR_NO_IDENTITY_CLOSE_CODE",
-            crate::reject::PAIR_NO_IDENTITY_CLOSE_CODE,
-        ),
-        (
-            "PAIR_DENIED_CLOSE_CODE",
-            crate::reject::PAIR_DENIED_CLOSE_CODE,
-        ),
-        (
-            "PAIR_APPROVAL_TIMEOUT_CLOSE_CODE",
-            crate::reject::PAIR_APPROVAL_TIMEOUT_CLOSE_CODE,
-        ),
-        (
-            "PAIR_SUPERSEDED_CLOSE_CODE",
-            crate::reject::PAIR_SUPERSEDED_CLOSE_CODE,
-        ),
-        (
-            "WIRE_VERSION_CLOSE_CODE",
-            crate::reject::WIRE_VERSION_CLOSE_CODE,
-        ),
-        (
-            "SETUP_FAILED_CLOSE_CODE",
-            crate::reject::SETUP_FAILED_CLOSE_CODE,
-        ),
-        (
-            "ACCESS_EXPIRED_CLOSE_CODE",
-            crate::reject::ACCESS_EXPIRED_CLOSE_CODE,
-        ),
-        (
-            "LAUNCH_NOT_PERMITTED_CLOSE_CODE",
-            crate::reject::LAUNCH_NOT_PERMITTED_CLOSE_CODE,
-        ),
-        (
-            "HOST_POWER_CLOSE_CODE",
-            crate::reject::HOST_POWER_CLOSE_CODE,
-        ),
-        (
-            "PROFILE_UNKNOWN_CLOSE_CODE",
-            crate::reject::PROFILE_UNKNOWN_CLOSE_CODE,
-        ),
-        ("NO_SEAT_CLOSE_CODE", crate::reject::NO_SEAT_CLOSE_CODE),
-        (
-            "SEAT_OCCUPIED_CLOSE_CODE",
-            crate::reject::SEAT_OCCUPIED_CLOSE_CODE,
-        ),
-        (
-            "SEAT_UNAVAILABLE_CLOSE_CODE",
-            crate::reject::SEAT_UNAVAILABLE_CLOSE_CODE,
-        ),
-        (
-            "ACCESS_GRANTED_CLOSE_CODE",
-            crate::reject::ACCESS_GRANTED_CLOSE_CODE,
-        ),
-        (
-            "PROFILE_LOCKED_CLOSE_CODE",
-            crate::reject::PROFILE_LOCKED_CLOSE_CODE,
-        ),
-        (
-            "PAIR_AGAIN_CLOSE_CODE",
-            crate::reject::PAIR_AGAIN_CLOSE_CODE,
-        ),
-        (
-            "HOST_NEEDS_UPDATE_CLOSE_CODE",
-            crate::reject::HOST_NEEDS_UPDATE_CLOSE_CODE,
-        ),
-        ("CLIP_CANCELLED_CODE", 0x70),
-        ("STOP_UNKNOWN_STREAM", STOP_UNKNOWN_STREAM),
+    /// Every close and stop code either wire uses: each refusal by its token, then the codes
+    /// that are not a refusal. The clipboard's code exists only with the transport feature.
+    fn codes() -> Vec<(&'static str, u32)> {
+        use crate::quic::{
+            RejectReason, ACCESS_GRANTED_CLOSE_CODE, APP_EXITED_CLOSE_CODE, PATH_SHRANK_CLOSE_CODE,
+            QUIT_CLOSE_CODE,
+        };
+        let reasons = RejectReason::ALL
+            .iter()
+            .map(|r| (r.as_str(), r.close_code()));
+        reasons
+            .chain([
+                ("ACCESS_GRANTED_CLOSE_CODE", ACCESS_GRANTED_CLOSE_CODE),
+                ("QUIT_CLOSE_CODE", QUIT_CLOSE_CODE),
+                ("APP_EXITED_CLOSE_CODE", APP_EXITED_CLOSE_CODE),
+                ("PATH_SHRANK_CLOSE_CODE", PATH_SHRANK_CLOSE_CODE),
+                #[cfg(feature = "quic")]
+                (
+                    "CLIP_CANCELLED_CODE",
+                    crate::quic::clipstream::CLIP_CANCELLED_CODE,
+                ),
+                ("STOP_UNKNOWN_STREAM", STOP_UNKNOWN_STREAM),
+                (
+                    "MANAGEMENT_REFUSED_CLOSE_CODE",
+                    MANAGEMENT_REFUSED_CLOSE_CODE,
+                ),
+            ])
+            .collect()
+    }
+
+    // Sub-kinds: a byte inside a payload that says what the rest of it is.
+
+    const RICH_KINDS: &[(&str, u8)] = {
+        use crate::quic::datagram::*;
+        &[
+            ("RICH_TOUCHPAD", RICH_TOUCHPAD),
+            ("RICH_MOTION", RICH_MOTION),
+            ("RICH_TOUCHPAD_EX", RICH_TOUCHPAD_EX),
+            ("RICH_HID_REPORT", RICH_HID_REPORT),
+            ("RICH_PEN", RICH_PEN),
+            ("RICH_TOUCHPAD_FRAME", RICH_TOUCHPAD_FRAME),
+        ]
+    };
+
+    const HIDOUT_KINDS: &[(&str, u8)] = {
+        use crate::quic::datagram::*;
+        &[
+            ("HIDOUT_LED", HIDOUT_LED),
+            ("HIDOUT_PLAYER_LEDS", HIDOUT_PLAYER_LEDS),
+            ("HIDOUT_TRIGGER", HIDOUT_TRIGGER),
+            ("HIDOUT_TRACKPAD_HAPTIC", HIDOUT_TRACKPAD_HAPTIC),
+            ("HIDOUT_HID_RAW", HIDOUT_HID_RAW),
+            ("HIDOUT_AUDIO_CTL", HIDOUT_AUDIO_CTL),
+            ("HIDOUT_MIC_LED", HIDOUT_MIC_LED),
+        ]
+    };
+
+    const HID_RAW_KINDS: &[(&str, u8)] = &[
+        ("HID_RAW_OUTPUT", crate::quic::HID_RAW_OUTPUT),
+        ("HID_RAW_FEATURE", crate::quic::HID_RAW_FEATURE),
     ];
+
+    const PAD_AUDIO_KINDS: &[(&str, u8)] = &[
+        (
+            "PAD_AUDIO_KIND_HAPTICS",
+            crate::quic::PAD_AUDIO_KIND_HAPTICS,
+        ),
+        (
+            "PAD_AUDIO_KIND_SPEAKER",
+            crate::quic::PAD_AUDIO_KIND_SPEAKER,
+        ),
+    ];
+
+    /// `InputEvent::kind`, the byte after `INPUT_MAGIC`.
+    const INPUT_KINDS: &[(&str, InputKind)] = {
+        use InputKind::*;
+        &[
+            ("KeyDown", KeyDown),
+            ("KeyUp", KeyUp),
+            ("MouseMove", MouseMove),
+            ("MouseMoveAbs", MouseMoveAbs),
+            ("MouseButtonDown", MouseButtonDown),
+            ("MouseButtonUp", MouseButtonUp),
+            ("MouseScroll", MouseScroll),
+            ("GamepadButton", GamepadButton),
+            ("GamepadAxis", GamepadAxis),
+            ("TouchDown", TouchDown),
+            ("TouchMove", TouchMove),
+            ("TouchUp", TouchUp),
+            ("GamepadState", GamepadState),
+            ("GamepadRemove", GamepadRemove),
+            ("GamepadArrival", GamepadArrival),
+            ("TextInput", TextInput),
+            ("Scroll", Scroll),
+        ]
+    };
+
+    /// `StartStatus::stage`, inside `MSG_START_STATUS`.
+    const START_STAGES: &[(&str, StartStage)] = {
+        use StartStage::*;
+        &[
+            ("Starting", Starting),
+            ("ClosingSteam", ClosingSteam),
+            ("StartingSteam", StartingSteam),
+            ("UpdatingSteam", UpdatingSteam),
+            ("InstallingSteamUpdate", InstallingSteamUpdate),
+        ]
+    };
+
+    // Flags: each one bit of its word.
+
+    const CURSOR_FLAGS: &[(&str, u32)] = &[
+        ("CURSOR_VISIBLE", crate::quic::CURSOR_VISIBLE as u32),
+        (
+            "CURSOR_RELATIVE_HINT",
+            crate::quic::CURSOR_RELATIVE_HINT as u32,
+        ),
+    ];
+
+    /// The media header's `flags`, and the one bit core adds to a frame it hands out.
+    const MEDIA_FLAGS: &[(&str, u32)] = {
+        use crate::packet::*;
+        &[
+            ("FLAG_PIC", FLAG_PIC as u32),
+            ("FLAG_SOF", FLAG_SOF as u32),
+            ("FLAG_PROBE", FLAG_PROBE as u32),
+            ("USER_FLAG_RECOVERY_POINT", USER_FLAG_RECOVERY_POINT),
+            ("USER_FLAG_RECOVERY_ANCHOR", USER_FLAG_RECOVERY_ANCHOR),
+            ("USER_FLAG_CHUNK_ALIGNED", USER_FLAG_CHUNK_ALIGNED),
+            ("USER_FLAG_SLICE_STREAM", USER_FLAG_SLICE_STREAM),
+            ("USER_FLAG_REPEAT", USER_FLAG_REPEAT),
+            ("USER_FLAG_RECOVERY_CLOSE", USER_FLAG_RECOVERY_CLOSE),
+            ("V2_LAST_BLOCK", V2_LAST_BLOCK as u32),
+            ("FRAME_NEW_FORMAT", FRAME_NEW_FORMAT),
+        ]
+    };
 
     fn assert_unique<T: PartialEq + std::fmt::Debug + Copy>(
         what: &str,
@@ -453,11 +620,29 @@ mod tests {
 
     #[test]
     fn numbers_are_unique() {
-        assert_unique("frame type", FRAMES.iter().map(|&(n, t, _)| (n, t)));
+        assert_unique("frame type", FRAMES.iter().map(|&(n, t, ..)| (n, t)));
         assert_unique("stream type", STREAMS.iter().copied());
         assert_unique("datagram kind", DGRAMS.iter().copied());
-        assert_unique("close code", CODES.iter().copied());
+        assert_unique("payload tag", TAGS.iter().map(|&(n, t, _, _)| (n, t)));
+        assert_unique("close code", codes().into_iter());
         assert_unique("feature bit", FEATURES.iter().copied());
+        assert_unique("rich-input kind", RICH_KINDS.iter().copied());
+        assert_unique("HID-output kind", HIDOUT_KINDS.iter().copied());
+        assert_unique("HID raw kind", HID_RAW_KINDS.iter().copied());
+        assert_unique("pad-audio kind", PAD_AUDIO_KINDS.iter().copied());
+        assert_unique(
+            "input event kind",
+            INPUT_KINDS.iter().map(|&(n, k)| (n, k as u8)),
+        );
+        assert_unique(
+            "start stage",
+            START_STAGES.iter().map(|&(n, s)| (n, s as u8)),
+        );
+        assert_unique("cursor flag", CURSOR_FLAGS.iter().copied());
+        assert_unique("media flag", MEDIA_FLAGS.iter().copied());
+        for &(name, bit) in CURSOR_FLAGS.iter().chain(MEDIA_FLAGS) {
+            assert!(bit.is_power_of_two(), "{name} is not one bit");
+        }
         // A bit of its own never lands inside one of the four capability bytes.
         assert!(FEATURES
             .iter()
@@ -465,23 +650,49 @@ mod tests {
             .all(|&(_, bit)| (32..128).contains(&bit)));
     }
 
+    /// `from_u8` is a second list of each enum's bytes: every byte it takes is a tabled kind,
+    /// read back as itself.
+    #[test]
+    fn every_kind_reads_back_from_its_byte() {
+        for &(name, k) in INPUT_KINDS {
+            assert_eq!(InputKind::from_u8(k as u8), Some(k), "{name}");
+        }
+        let read = (0..=u8::MAX).filter_map(InputKind::from_u8).count();
+        assert_eq!(read, INPUT_KINDS.len(), "input event kinds");
+        for &(name, s) in START_STAGES {
+            assert_eq!(StartStage::from_u8(s as u8), s, "{name}");
+        }
+        for b in 0..=u8::MAX {
+            let s = StartStage::from_u8(b);
+            assert!(START_STAGES.iter().any(|&(_, t)| t == s), "{s:?}");
+        }
+    }
+
+    /// The name a line declares as a `const`, `pub(super) const` or `pub const` at the top of
+    /// its file.
+    fn const_name(line: &str) -> Option<&str> {
+        ["pub const ", "pub(super) const ", "const "]
+            .iter()
+            .find_map(|p| line.strip_prefix(p))?
+            .split(':')
+            .next()
+    }
+
     #[test]
     fn every_number_is_tabled() {
+        let codes = codes();
         for line in include_str!("registry.rs").lines() {
-            let Some(name) = line
-                .strip_prefix("pub const ")
-                .and_then(|r| r.split(':').next())
-            else {
+            let Some(name) = const_name(line) else {
                 continue;
             };
             let tabled = if name.starts_with("MSG_") {
-                FRAMES.iter().any(|(n, _, _)| *n == name)
+                FRAMES.iter().any(|(n, ..)| *n == name)
             } else if name.starts_with("STREAM_") {
                 STREAMS.iter().any(|(n, _)| *n == name)
             } else if name.starts_with("DGRAM_") {
                 DGRAMS.iter().any(|(n, _)| *n == name)
-            } else if name.starts_with("STOP_") {
-                CODES.iter().any(|(n, _)| *n == name)
+            } else if name.starts_with("STOP_") || name.ends_with("_CLOSE_CODE") {
+                codes.iter().any(|(n, _)| *n == name)
             } else if name.starts_with("FEATURE_") {
                 FEATURES.iter().any(|(n, _)| *n == name)
             } else {
@@ -489,12 +700,41 @@ mod tests {
             };
             assert!(tabled, "{name} is missing from its registry table");
         }
+        let tag_files = [
+            include_str!("../datagram.rs"),
+            include_str!("../../input.rs"),
+        ];
+        for line in tag_files.iter().flat_map(|f| f.lines()) {
+            let Some(name) = const_name(line).filter(|n| n.ends_with("_MAGIC")) else {
+                continue;
+            };
+            assert!(
+                TAGS.iter().any(|&(n, ..)| n == name),
+                "{name} is missing from TAGS"
+            );
+        }
+        let sub_kinds: [(&str, &[(&str, u8)]); 4] = [
+            ("RICH_", RICH_KINDS),
+            ("HIDOUT_", HIDOUT_KINDS),
+            ("HID_RAW_", HID_RAW_KINDS),
+            ("PAD_AUDIO_KIND_", PAD_AUDIO_KINDS),
+        ];
+        for line in include_str!("../datagram.rs").lines() {
+            let Some(name) = const_name(line).filter(|n| !n.ends_with("_MAGIC")) else {
+                continue;
+            };
+            let Some(&(_, table)) = sub_kinds.iter().find(|(p, _)| name.starts_with(p)) else {
+                continue;
+            };
+            let tabled = table.iter().any(|&(n, _)| n == name);
+            assert!(tabled, "{name} is missing from its sub-kind table");
+        }
     }
 
     #[test]
     fn bounds_are_set_and_unknown_types_get_the_default() {
         assert_eq!(max_body(MSG_CURSOR_SHAPE), 128 * 1024);
         assert_eq!(max_body(0x3FFF), UNKNOWN_MAX_BODY);
-        assert!(FRAMES.iter().all(|&(_, _, b)| b >= 256));
+        assert!(FRAMES.iter().all(|&(_, _, b, _)| b >= 256));
     }
 }

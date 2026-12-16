@@ -83,7 +83,9 @@ pub const CLIENT_CAP_AUDIO_RED: u8 = 0x04;
 /// ([`PAD_AUDIO_MAGIC`](super::datagram::PAD_AUDIO_MAGIC), `0xD1`) and
 /// [`HidOutput::AudioCtl`](super::datagram::HidOutput). Active only when the host answers
 /// [`HOST_CAP_PAD_AUDIO`] and the pad's arrival declared a renderer
-/// ([`crate::input::ARRIVAL_FLAG_PAD_AUDIO_HAPTICS`] / `_SPEAKER`).
+/// ([`crate::input::ARRIVAL_FLAG_PAD_AUDIO_HAPTICS`] / `_SPEAKER`). A C embedder drains
+/// `punktfunk_connection_next_pad_audio` and declares its pads with
+/// `punktfunk_connection_set_pad_audio_caps`.
 pub const CLIENT_CAP_PAD_AUDIO: u8 = 0x08;
 
 /// [`Welcome::host_caps`]: the host can forward the cursor out-of-band (Linux portal
@@ -105,7 +107,8 @@ pub const HOST_CAP_AUDIO_RED: u8 = 0x20;
 /// [`Welcome::host_caps`]: the host can capture pad audio onto
 /// [`PAD_AUDIO_MAGIC`](super::datagram::PAD_AUDIO_MAGIC) `0xD1`. Set only when the client
 /// asked via [`CLIENT_CAP_PAD_AUDIO`]. When both bits agree, the host emits `0xD1` toward
-/// pads whose arrivals declared a renderer.
+/// pads whose arrivals declared a renderer. A C embedder declares one with
+/// `punktfunk_connection_set_pad_audio_caps`.
 pub const HOST_CAP_PAD_AUDIO: u8 = 0x40;
 
 /// [`Hello::client_caps`]: the client can play the lossless audio plane
@@ -182,6 +185,7 @@ pub const CODEC_H264: u8 = 0x01;
 /// [`Hello::video_codecs`]: H.265 / HEVC. A peer that omits [`Hello::video_codecs`] is
 /// treated as HEVC-only.
 pub const CODEC_HEVC: u8 = 0x02;
+/// [`Hello::video_codecs`]: AV1.
 pub const CODEC_AV1: u8 = 0x04;
 /// [`Hello::video_codecs`]: PyroWave (opt-in wired-LAN intra-only wavelet,
 /// `design/pyrowave-codec-plan.md`). Deliberately absent from [`resolve_codec`]'s ladder:

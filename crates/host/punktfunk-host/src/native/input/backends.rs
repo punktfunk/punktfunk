@@ -214,3 +214,59 @@ impl PadBackends {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::native::gamepad::pick_gamepad;
+    use punktfunk_core::config::GamepadPref;
+
+    /// The kind of each row of a `MANAGERS` table, read from its source: a row opens with
+    /// `(GamepadPref::Kind,` and then its constructor's `|`.
+    fn manager_kinds(source: &str) -> Vec<String> {
+        let start = source.find("const MANAGERS").expect("a MANAGERS table");
+        let end = start + source[start..].find("\n];").expect("the table's end");
+        let flat: String = source[start..end]
+            .lines()
+            .flat_map(|l| l.split("//").next())
+            .flat_map(str::split_whitespace)
+            .collect();
+        flat.split("(GamepadPref::")
+            .skip(1)
+            .filter_map(|row| {
+                let len = row.find(|c: char| !c.is_alphanumeric())?;
+                row[len..].starts_with(",|").then(|| row[..len].to_string())
+            })
+            .collect()
+    }
+
+    /// Every pad an OS builds has a manager row there. `Pads` builds Linux's Xbox 360 pad over
+    /// uinput, so that one has none.
+    #[test]
+    fn every_pad_an_os_builds_has_a_manager() {
+        let compiled: Vec<String> = super::os::MANAGERS
+            .iter()
+            .map(|(kind, _)| format!("{kind:?}"))
+            .collect();
+        let systems = [
+            ("linux", include_str!("linux.rs"), (true, false, false)),
+            ("windows", include_str!("windows.rs"), (false, true, false)),
+            ("macos", include_str!("macos.rs"), (false, false, true)),
+        ];
+        for (os, source, (linux, windows, macos)) in systems {
+            let rows = manager_kinds(source);
+            if os == std::env::consts::OS {
+                assert_eq!(rows, compiled, "the {os} table as read from its source");
+            }
+            for kind in (0..=u8::MAX).map(GamepadPref::from_u8) {
+                let built = pick_gamepad(kind, None, linux, windows, macos);
+                if linux && built == GamepadPref::Xbox360 {
+                    continue;
+                }
+                assert!(
+                    rows.contains(&format!("{built:?}")),
+                    "{os} builds {built:?} for {kind:?} and has no manager row for it"
+                );
+            }
+        }
+    }
+}

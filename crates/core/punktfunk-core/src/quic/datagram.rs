@@ -509,13 +509,13 @@ impl RichInput {
 /// Encode and decode both clamp here.
 pub const TRIGGER_EFFECT_MAX: usize = 11;
 
-const HIDOUT_LED: u8 = 0x01;
-const HIDOUT_PLAYER_LEDS: u8 = 0x02;
-const HIDOUT_TRIGGER: u8 = 0x03;
-const HIDOUT_TRACKPAD_HAPTIC: u8 = 0x04;
-const HIDOUT_HID_RAW: u8 = 0x05;
-const HIDOUT_AUDIO_CTL: u8 = 0x06;
-const HIDOUT_MIC_LED: u8 = 0x07;
+pub(super) const HIDOUT_LED: u8 = 0x01;
+pub(super) const HIDOUT_PLAYER_LEDS: u8 = 0x02;
+pub(super) const HIDOUT_TRIGGER: u8 = 0x03;
+pub(super) const HIDOUT_TRACKPAD_HAPTIC: u8 = 0x04;
+pub(super) const HIDOUT_HID_RAW: u8 = 0x05;
+pub(super) const HIDOUT_AUDIO_CTL: u8 = 0x06;
+pub(super) const HIDOUT_MIC_LED: u8 = 0x07;
 
 /// [`HidOutput::HidRaw`] `kind`: interrupt-OUT / GATT write (`write` / `SDL_hid_write`).
 pub const HID_RAW_OUTPUT: u8 = 0;
@@ -970,9 +970,12 @@ pub fn decode_cursor_state_datagram(b: &[u8]) -> Option<CursorState> {
 /// A lost frame is a concealed gap, never state.
 pub const PAD_AUDIO_MAGIC: u8 = 0xD1;
 
-/// DualSense voice-coil actuators. 5 ms Opus, same cadence as [`AUDIO_MAGIC`]: haptics are felt latency.
+/// A pad-audio `kind` (in C, of `punktfunk_connection_next_pad_audio`): the BACK channel pair,
+/// the DualSense voice-coil actuators. 5 ms Opus, same cadence as [`AUDIO_MAGIC`]: haptics are
+/// felt latency.
 pub const PAD_AUDIO_KIND_HAPTICS: u8 = 0;
-/// Controller speaker. 10 ms Opus — speaker content can buffer for coding efficiency.
+/// A pad-audio `kind`: the FRONT channel pair, the controller's speaker. 10 ms Opus — speaker
+/// content can buffer for coding efficiency.
 pub const PAD_AUDIO_KIND_SPEAKER: u8 = 1;
 
 const PAD_AUDIO_HEADER_LEN: usize = 1 + 1 + 1 + 4 + 8;
@@ -1287,26 +1290,10 @@ mod tests {
         }
     }
 
+    /// Each audio decoder refuses a neighbour's tag. The registry's `numbers_are_unique` holds
+    /// every tag unique.
     #[test]
-    fn datagram_tags_are_disjoint() {
-        let tags = [
-            AUDIO_RED_MAGIC,
-            AUDIO_MAGIC,
-            RUMBLE_MAGIC,
-            MIC_MAGIC,
-            RICH_INPUT_MAGIC,
-            HIDOUT_MAGIC,
-            HDR_META_MAGIC,
-            HOST_TIMING_MAGIC,
-            CURSOR_STATE_MAGIC,
-            PAD_AUDIO_MAGIC,
-            AUDIO_PCM_MAGIC,
-            AUDIO_BITSTREAM_MAGIC,
-            crate::input::INPUT_MAGIC,
-        ];
-        for (i, tag) in tags.iter().enumerate() {
-            assert!(!tags[i + 1..].contains(tag), "{tag:#04x} is taken twice");
-        }
+    fn audio_decoders_refuse_each_others_tags() {
         let red = encode_audio_red_datagram(1, 2, &[9u8; 40], &[8u8; 40]);
         assert!(
             decode_audio_datagram(&red).is_none(),

@@ -350,30 +350,14 @@ impl PunktfunkRichInputEx {
     }
 }
 
-/// [`PunktfunkPenSample::state`] bit: the pen hovers in range (implied by `TOUCHING`).
-pub const PUNKTFUNK_PEN_IN_RANGE: u8 = 0x01;
-/// [`PunktfunkPenSample::state`] bit: the tip is in contact.
-pub const PUNKTFUNK_PEN_TOUCHING: u8 = 0x02;
-/// [`PunktfunkPenSample::state`] bit: primary barrel button (or squeeze mapping) held.
-pub const PUNKTFUNK_PEN_BARREL1: u8 = 0x04;
-/// [`PunktfunkPenSample::state`] bit: secondary barrel button (or double-tap mapping) held.
-pub const PUNKTFUNK_PEN_BARREL2: u8 = 0x08;
 /// [`PunktfunkPenSample::tool`]: the pen tip.
 pub const PUNKTFUNK_PEN_TOOL_PEN: u8 = 0;
 /// [`PunktfunkPenSample::tool`]: the eraser. Client-side mode — no hardware eraser
 /// end; squeeze/double-tap mapping usually drives this.
 pub const PUNKTFUNK_PEN_TOOL_ERASER: u8 = 1;
-/// Most samples one [`punktfunk_connection_send_pen`] call accepts (one wire batch).
-pub const PUNKTFUNK_PEN_BATCH_MAX: u32 = 8;
-/// [`PunktfunkPenSample::tilt_deg`] sentinel: no tilt reading.
-pub const PUNKTFUNK_PEN_TILT_UNKNOWN: u8 = 0xFF;
 /// Longest profile id, in bytes, that [`PunktfunkConnectOpts::profile_id`] sends and
 /// [`punktfunk_connection_profile`] writes (before the NUL).
 pub const PUNKTFUNK_PROFILE_ID_MAX: usize = 64;
-/// [`PunktfunkPenSample::azimuth_deg`] / `roll_deg` sentinel: no reading.
-pub const PUNKTFUNK_PEN_ANGLE_UNKNOWN: u16 = 0xFFFF;
-/// [`PunktfunkPenSample::distance`] sentinel: no hover-distance reading.
-pub const PUNKTFUNK_PEN_DISTANCE_UNKNOWN: u16 = 0xFFFF;
 
 /// Full stylus state at one instant ([`punktfunk_connection_send_pen`];
 /// `design/pen-tablet-input.md`). Fill every field (`*_UNKNOWN` if missing); the
@@ -597,63 +581,6 @@ pub const PUNKTFUNK_GAMEPAD_SWITCH2_PRO: u32 = 17;
 /// Switch 2 GameCube controller (`057E:2073`): analog triggers. Linux hosts only (usbip).
 pub const PUNKTFUNK_GAMEPAD_SWITCH2_GAMECUBE: u32 = 18;
 
-/// Extended `InputEvent` gamepad button bits: four back grips (Steam L4/L5/R4/R5 ≙
-/// Xbox-Elite P1–P4) + misc/capture, in Moonlight's `buttonFlags2 << 16` namespace.
-/// Mirror `input::gamepad::BTN_PADDLE1..4` / `BTN_MISC1`.
-pub const PUNKTFUNK_GAMEPAD_BTN_PADDLE1: u32 = 0x0001_0000;
-pub const PUNKTFUNK_GAMEPAD_BTN_PADDLE2: u32 = 0x0002_0000;
-pub const PUNKTFUNK_GAMEPAD_BTN_PADDLE3: u32 = 0x0004_0000;
-pub const PUNKTFUNK_GAMEPAD_BTN_PADDLE4: u32 = 0x0008_0000;
-pub const PUNKTFUNK_GAMEPAD_BTN_MISC1: u32 = 0x0020_0000;
-
-/// Video-capability bit for [`punktfunk_connect_ex5`]: the client can decode
-/// 10-bit (Main10) HEVC.
-pub const PUNKTFUNK_VIDEO_CAP_10BIT: u8 = 0x01;
-/// Video-capability bit: the client can present BT.2020 PQ HDR10 (implies 10-bit).
-pub const PUNKTFUNK_VIDEO_CAP_HDR: u8 = 0x02;
-/// Video-capability bit: the client can decode full-chroma 4:4:4 HEVC. The host
-/// emits 4:4:4 only when this is set, the host opted in, the codec is HEVC or PyroWave, and
-/// the GPU supports it — else 4:2:0. Read [`punktfunk_connection_chroma_format`].
-pub const PUNKTFUNK_VIDEO_CAP_444: u8 = 0x04;
-
-/// Codec bit for [`punktfunk_connect_ex7`] and [`punktfunk_connection_codec`]: H.264 / AVC.
-pub const PUNKTFUNK_CODEC_H264: u8 = 0x01;
-/// Codec bit: H.265 / HEVC — the default codec.
-pub const PUNKTFUNK_CODEC_HEVC: u8 = 0x02;
-/// Codec bit: AV1.
-pub const PUNKTFUNK_CODEC_AV1: u8 = 0x04;
-/// PyroWave. Off the codec ladder: chosen only as `preferred_codec`, or by the host's Encoder
-/// pin for a client that names none (`design/pyrowave-codec-plan.md`).
-pub const PUNKTFUNK_CODEC_PYROWAVE: u8 = 0x08;
-
-/// Host-capability bit: the host applies gamepad-state snapshots (a capable client
-/// sends full-state snapshots instead of per-transition events).
-pub const PUNKTFUNK_HOST_CAP_GAMEPAD_STATE: u8 = 0x01;
-/// Host-capability bit: the host supports the shared clipboard; a client may offer the toggle.
-pub const PUNKTFUNK_HOST_CAP_CLIPBOARD: u8 = 0x02;
-/// Host injects stylus. Without it [`punktfunk_connection_send_pen`] is `Unsupported`.
-/// (`design/pen-tablet-input.md`.)
-pub const PUNKTFUNK_HOST_CAP_PEN: u8 = 0x10;
-/// Host-capability bit: per-gamepad audio (DualSense voice-coil + speaker) on
-/// the 0xD1 plane toward pads declared via [`punktfunk_connection_set_pad_audio_caps`].
-/// Set only when the client asked via [`PUNKTFUNK_CLIENT_CAP_PAD_AUDIO`].
-pub const PUNKTFUNK_HOST_CAP_PAD_AUDIO: u8 = 0x40;
-/// Session is on lossless `0xD3`, not Opus. Distinguishes 48 kHz/16-bit PCM from
-/// 48 kHz Opus when draining [`punktfunk_connection_next_audio`]. PCM decode path
-/// does not need it; still read [`punktfunk_connection_audio_sample_rate`].
-pub const PUNKTFUNK_HOST_CAP_AUDIO_HIRES: u8 = 0x80;
-
-/// Host-capability bit in [`punktfunk_connection_host_caps2`] (second byte): the
-/// host injector puts wire touch contacts on its desktop. Without the bit, fall
-/// back to a cursor model — the host drops every contact silently.
-pub const PUNKTFUNK_HOST_CAP2_TOUCH: u8 = 0x02;
-
-/// Pad-audio `kind` ([`punktfunk_connection_next_pad_audio`]): BACK channel pair —
-/// DualSense voice-coil haptics, 5 ms Opus frames.
-pub const PUNKTFUNK_PAD_AUDIO_KIND_HAPTICS: u8 = 0;
-/// Pad-audio `kind`: FRONT channel pair — the controller's built-in speaker, 10 ms Opus frames.
-pub const PUNKTFUNK_PAD_AUDIO_KIND_SPEAKER: u8 = 1;
-
 /// [`punktfunk_connection_set_pad_audio_caps`] bit: the pad renders the HAPTICS stream
 /// (DualSense voice coils).
 pub const PUNKTFUNK_PAD_AUDIO_CAP_HAPTICS: u8 = 0x01;
@@ -663,26 +590,6 @@ pub const PUNKTFUNK_PAD_AUDIO_CAP_SPEAKER: u8 = 0x02;
 // ABI cap bits must match the wire constants.
 #[cfg(feature = "quic")]
 const _: () = {
-    assert!(PUNKTFUNK_VIDEO_CAP_10BIT == punktfunk_core::quic::VIDEO_CAP_10BIT);
-    assert!(PUNKTFUNK_VIDEO_CAP_HDR == punktfunk_core::quic::VIDEO_CAP_HDR);
-    assert!(PUNKTFUNK_VIDEO_CAP_444 == punktfunk_core::quic::VIDEO_CAP_444);
-    assert!(PUNKTFUNK_CODEC_H264 == punktfunk_core::quic::CODEC_H264);
-    assert!(PUNKTFUNK_CODEC_HEVC == punktfunk_core::quic::CODEC_HEVC);
-    assert!(PUNKTFUNK_CODEC_AV1 == punktfunk_core::quic::CODEC_AV1);
-    assert!(PUNKTFUNK_CODEC_PYROWAVE == punktfunk_core::quic::CODEC_PYROWAVE);
-    assert!(PUNKTFUNK_HOST_CAP_GAMEPAD_STATE == punktfunk_core::quic::HOST_CAP_GAMEPAD_STATE);
-    assert!(PUNKTFUNK_HOST_CAP_CLIPBOARD == punktfunk_core::quic::HOST_CAP_CLIPBOARD);
-    assert!(PUNKTFUNK_HOST_CAP_PEN == punktfunk_core::quic::HOST_CAP_PEN);
-    assert!(PUNKTFUNK_HOST_CAP_PAD_AUDIO == punktfunk_core::quic::HOST_CAP_PAD_AUDIO);
-    assert!(PUNKTFUNK_HOST_CAP_AUDIO_HIRES == punktfunk_core::quic::HOST_CAP_AUDIO_HIRES);
-    assert!(PUNKTFUNK_HOST_CAP2_TOUCH == punktfunk_core::quic::HOST_CAP2_TOUCH);
-    assert!(PUNKTFUNK_CLIENT_CAP_PAD_AUDIO == punktfunk_core::quic::CLIENT_CAP_PAD_AUDIO);
-    assert!(PUNKTFUNK_CLIENT_CAP_AUDIO_HIRES == punktfunk_core::quic::CLIENT_CAP_AUDIO_HIRES);
-    assert!(
-        PUNKTFUNK_CLIENT_CAP_KEEP_HOST_AUDIO == punktfunk_core::quic::CLIENT_CAP_KEEP_HOST_AUDIO
-    );
-    assert!(PUNKTFUNK_PAD_AUDIO_KIND_HAPTICS == punktfunk_core::quic::PAD_AUDIO_KIND_HAPTICS);
-    assert!(PUNKTFUNK_PAD_AUDIO_KIND_SPEAKER == punktfunk_core::quic::PAD_AUDIO_KIND_SPEAKER);
     // Setter cap bits are arrival flags 8/9 shifted down.
     assert!(
         (PUNKTFUNK_PAD_AUDIO_CAP_HAPTICS as u32) << 8
@@ -692,50 +599,9 @@ const _: () = {
         (PUNKTFUNK_PAD_AUDIO_CAP_SPEAKER as u32) << 8
             == punktfunk_core::input::ARRIVAL_FLAG_PAD_AUDIO_SPEAKER
     );
-    assert!(PUNKTFUNK_PEN_IN_RANGE == punktfunk_core::quic::PEN_IN_RANGE);
-    assert!(PUNKTFUNK_PEN_TOUCHING == punktfunk_core::quic::PEN_TOUCHING);
-    assert!(PUNKTFUNK_PEN_BARREL1 == punktfunk_core::quic::PEN_BARREL1);
-    assert!(PUNKTFUNK_PEN_BARREL2 == punktfunk_core::quic::PEN_BARREL2);
-    assert!(PUNKTFUNK_PEN_BATCH_MAX as usize == punktfunk_core::quic::PEN_BATCH_MAX);
-    assert!(PUNKTFUNK_PEN_TILT_UNKNOWN == punktfunk_core::quic::PEN_TILT_UNKNOWN);
-    assert!(PUNKTFUNK_PEN_ANGLE_UNKNOWN == punktfunk_core::quic::PEN_ANGLE_UNKNOWN);
-    assert!(PUNKTFUNK_PEN_DISTANCE_UNKNOWN == punktfunk_core::quic::PEN_DISTANCE_UNKNOWN);
     assert!(PUNKTFUNK_SC2_GATE_MASKED == punktfunk_core::client::SC2_GATE_MASKED);
     assert!(PUNKTFUNK_SC2_GATE_SYSTEM_LOCAL == punktfunk_core::client::SC2_GATE_SYSTEM_LOCAL);
     assert!(PUNKTFUNK_SC2_GATE_CHORDS == punktfunk_core::client::SC2_GATE_CHORDS);
-};
-
-// ABI gamepad constants must match the wire enum.
-const _: () = {
-    use punktfunk_core::config::GamepadPref;
-    use punktfunk_core::input::gamepad as g;
-    assert!(PUNKTFUNK_GAMEPAD_AUTO == GamepadPref::Auto.to_u8() as u32);
-    assert!(PUNKTFUNK_GAMEPAD_XBOX360 == GamepadPref::Xbox360.to_u8() as u32);
-    assert!(PUNKTFUNK_GAMEPAD_DUALSENSE == GamepadPref::DualSense.to_u8() as u32);
-    assert!(PUNKTFUNK_GAMEPAD_XBOXONE == GamepadPref::XboxOne.to_u8() as u32);
-    assert!(PUNKTFUNK_GAMEPAD_DUALSHOCK4 == GamepadPref::DualShock4.to_u8() as u32);
-    assert!(PUNKTFUNK_GAMEPAD_STEAMCONTROLLER == GamepadPref::SteamController.to_u8() as u32);
-    assert!(PUNKTFUNK_GAMEPAD_STEAMDECK == GamepadPref::SteamDeck.to_u8() as u32);
-    assert!(PUNKTFUNK_GAMEPAD_DUALSENSEEDGE == GamepadPref::DualSenseEdge.to_u8() as u32);
-    assert!(PUNKTFUNK_GAMEPAD_SWITCHPRO == GamepadPref::SwitchPro.to_u8() as u32);
-    assert!(PUNKTFUNK_GAMEPAD_STEAMCONTROLLER2 == GamepadPref::SteamController2.to_u8() as u32);
-    assert!(
-        PUNKTFUNK_GAMEPAD_STEAMCONTROLLER2_PUCK == GamepadPref::SteamController2Puck.to_u8() as u32
-    );
-    assert!(PUNKTFUNK_GAMEPAD_XBOXELITE == GamepadPref::XboxElite.to_u8() as u32);
-    assert!(PUNKTFUNK_GAMEPAD_8BITDO_ULTIMATE2 == GamepadPref::EightBitDoUltimate2.to_u8() as u32);
-    assert!(PUNKTFUNK_GAMEPAD_8BITDO_PRO2 == GamepadPref::EightBitDoPro2.to_u8() as u32);
-    assert!(PUNKTFUNK_GAMEPAD_8BITDO_PRO3 == GamepadPref::EightBitDoPro3.to_u8() as u32);
-    assert!(PUNKTFUNK_GAMEPAD_HORIPAD_STEAM == GamepadPref::HoripadSteam.to_u8() as u32);
-    assert!(PUNKTFUNK_GAMEPAD_JOYCON_PAIR == GamepadPref::JoyConPair.to_u8() as u32);
-    assert!(PUNKTFUNK_GAMEPAD_SWITCH2_PRO == GamepadPref::Switch2Pro.to_u8() as u32);
-    assert!(PUNKTFUNK_GAMEPAD_SWITCH2_GAMECUBE == GamepadPref::Switch2GameCube.to_u8() as u32);
-    // Extended button bits mirror the wire `input::gamepad` constants.
-    assert!(PUNKTFUNK_GAMEPAD_BTN_PADDLE1 == g::BTN_PADDLE1);
-    assert!(PUNKTFUNK_GAMEPAD_BTN_PADDLE2 == g::BTN_PADDLE2);
-    assert!(PUNKTFUNK_GAMEPAD_BTN_PADDLE3 == g::BTN_PADDLE3);
-    assert!(PUNKTFUNK_GAMEPAD_BTN_PADDLE4 == g::BTN_PADDLE4);
-    assert!(PUNKTFUNK_GAMEPAD_BTN_MISC1 == g::BTN_MISC1);
 };
 
 // No `struct_size`: growing these corrupts old callers. Additive kinds must not
@@ -772,6 +638,166 @@ mod compositor_constants {
                 CompositorPref::Mango => PUNKTFUNK_COMPOSITOR_MANGO,
             };
             assert_eq!(constant, u32::from(pref.to_u8()), "{pref:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod gamepad_constants {
+    use super::*;
+    use punktfunk_core::config::GamepadPref;
+
+    /// Each `PUNKTFUNK_GAMEPAD_*` kind constant is its row's wire byte. The `match` has no
+    /// wildcard, so a kind without a constant stops the build.
+    #[test]
+    fn ffi_constants_cover_every_pad_kind() {
+        for &kind in GamepadPref::ALL {
+            let constant = match kind {
+                GamepadPref::Auto => PUNKTFUNK_GAMEPAD_AUTO,
+                GamepadPref::Xbox360 => PUNKTFUNK_GAMEPAD_XBOX360,
+                GamepadPref::DualSense => PUNKTFUNK_GAMEPAD_DUALSENSE,
+                GamepadPref::XboxOne => PUNKTFUNK_GAMEPAD_XBOXONE,
+                GamepadPref::DualShock4 => PUNKTFUNK_GAMEPAD_DUALSHOCK4,
+                GamepadPref::SteamController => PUNKTFUNK_GAMEPAD_STEAMCONTROLLER,
+                GamepadPref::SteamDeck => PUNKTFUNK_GAMEPAD_STEAMDECK,
+                GamepadPref::DualSenseEdge => PUNKTFUNK_GAMEPAD_DUALSENSEEDGE,
+                GamepadPref::SwitchPro => PUNKTFUNK_GAMEPAD_SWITCHPRO,
+                GamepadPref::SteamController2 => PUNKTFUNK_GAMEPAD_STEAMCONTROLLER2,
+                GamepadPref::SteamController2Puck => PUNKTFUNK_GAMEPAD_STEAMCONTROLLER2_PUCK,
+                GamepadPref::XboxElite => PUNKTFUNK_GAMEPAD_XBOXELITE,
+                GamepadPref::EightBitDoUltimate2 => PUNKTFUNK_GAMEPAD_8BITDO_ULTIMATE2,
+                GamepadPref::EightBitDoPro2 => PUNKTFUNK_GAMEPAD_8BITDO_PRO2,
+                GamepadPref::EightBitDoPro3 => PUNKTFUNK_GAMEPAD_8BITDO_PRO3,
+                GamepadPref::HoripadSteam => PUNKTFUNK_GAMEPAD_HORIPAD_STEAM,
+                GamepadPref::JoyConPair => PUNKTFUNK_GAMEPAD_JOYCON_PAIR,
+                GamepadPref::Switch2Pro => PUNKTFUNK_GAMEPAD_SWITCH2_PRO,
+                GamepadPref::Switch2GameCube => PUNKTFUNK_GAMEPAD_SWITCH2_GAMECUBE,
+            };
+            assert_eq!(constant, u32::from(kind.to_u8()), "{kind:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod kind_constants {
+    use super::*;
+    use punktfunk_core::quic::{RichInput, HID_REPORT_MAX};
+
+    /// The FFI numbers the HID-output kinds itself, and `from_hid` ties each variant to its
+    /// constant with no wildcard. What is left is that no two kinds share a number.
+    #[test]
+    fn hidout_constants_are_distinct() {
+        let kinds = [
+            PUNKTFUNK_HIDOUT_LED,
+            PUNKTFUNK_HIDOUT_PLAYER_LEDS,
+            PUNKTFUNK_HIDOUT_TRIGGER,
+            PUNKTFUNK_HIDOUT_TRACKPAD_HAPTIC,
+            PUNKTFUNK_HIDOUT_AUDIO_CTL,
+            PUNKTFUNK_HIDOUT_HID_RAW,
+            PUNKTFUNK_HIDOUT_MIC_LED,
+        ];
+        for (i, kind) in kinds.iter().enumerate() {
+            assert!(!kinds[i + 1..].contains(kind), "{kind} is taken twice");
+        }
+    }
+
+    /// Each `PUNKTFUNK_RICH_*` kind is the wire byte of the `RichInput` variant it names. The
+    /// `match` has no wildcard, so a variant without a constant stops the build.
+    #[test]
+    fn rich_constants_cover_every_rich_input() {
+        let every = [
+            RichInput::Touchpad {
+                pad: 0,
+                finger: 0,
+                active: false,
+                x: 0,
+                y: 0,
+            },
+            RichInput::Motion {
+                pad: 0,
+                gyro: [0; 3],
+                accel: [0; 3],
+            },
+            RichInput::TouchpadEx {
+                pad: 0,
+                surface: 0,
+                finger: 0,
+                touch: false,
+                click: false,
+                x: 0,
+                y: 0,
+                pressure: 0,
+            },
+            RichInput::HidReport {
+                pad: 0,
+                len: 0,
+                data: [0; HID_REPORT_MAX],
+            },
+        ];
+        for rich in every {
+            let constant = match rich {
+                RichInput::Touchpad { .. } => PUNKTFUNK_RICH_TOUCHPAD,
+                RichInput::Motion { .. } => PUNKTFUNK_RICH_MOTION,
+                RichInput::TouchpadEx { .. } => PUNKTFUNK_RICH_TOUCHPAD_EX,
+                RichInput::HidReport { .. } => PUNKTFUNK_RICH_HID_REPORT,
+            };
+            assert_eq!(rich.encode()[1], constant, "{rich:?}");
+        }
+    }
+
+    /// Each C tool is the wire byte of the tool it names; the unknown tool has none. The match
+    /// has no wildcard, so a tool without a C name stops the build.
+    #[test]
+    fn pen_tool_constants_are_the_wire_bytes() {
+        use punktfunk_core::quic::PenTool;
+        for tool in [PenTool::Pen, PenTool::Eraser, PenTool::Unknown] {
+            let constant = match tool {
+                PenTool::Pen => Some(PUNKTFUNK_PEN_TOOL_PEN),
+                PenTool::Eraser => Some(PUNKTFUNK_PEN_TOOL_ERASER),
+                PenTool::Unknown => None,
+            };
+            if let Some(constant) = constant {
+                assert_eq!(constant, tool as u8, "{tool:?}");
+            }
+        }
+    }
+
+    /// The unlock and enrol numbers a C embedder writes are the ones core sends.
+    #[test]
+    fn unlock_constants_are_cores() {
+        use punktfunk_core::quic::v2::msg as m;
+        assert_eq!(PUNKTFUNK_UNLOCK_PASSWORD, m::UNLOCK_PASSWORD);
+        assert_eq!(PUNKTFUNK_UNLOCK_KEY_PROOF, m::UNLOCK_KEY_PROOF);
+        assert_eq!(PUNKTFUNK_ENROLL_NONE, m::ENROLL_NONE);
+        assert_eq!(PUNKTFUNK_ENROLL_P256, m::ENROLL_P256);
+        assert_eq!(PUNKTFUNK_ENROLL_RSA2048, m::ENROLL_RSA2048);
+        assert_eq!(PUNKTFUNK_UNLOCK_MESSAGE_LEN, m::UNLOCK_SIGNED_LEN);
+    }
+
+    /// A contact's C state bits are the wire's: each reaches the frame core encodes unchanged.
+    #[cfg(feature = "quic")]
+    #[test]
+    fn touchpad_state_bits_are_the_wires() {
+        use punktfunk_core::quic::TouchpadFrame;
+        let both = PUNKTFUNK_TOUCHPAD_TIP | PUNKTFUNK_TOUCHPAD_CONFIDENT;
+        for state in [PUNKTFUNK_TOUCHPAD_TIP, PUNKTFUNK_TOUCHPAD_CONFIDENT, both] {
+            let contact = PunktfunkTouchpadContact {
+                id: 0,
+                state,
+                x: 0,
+                y: 0,
+            };
+            let frame = PunktfunkTouchpadFrame {
+                width_dmm: 0,
+                height_dmm: 0,
+                button: 0,
+                count: 1,
+                contacts: [contact; 5],
+            };
+            let (n, contacts) = frame.to_contacts().expect("known state bits");
+            let core = TouchpadFrame::new(0, false, 0, 0, &contacts[..n]).expect("one contact");
+            // The header is 12 bytes; the contact's state follows its id.
+            assert_eq!(core.encode()[13], state);
         }
     }
 }

@@ -395,7 +395,7 @@ pub unsafe extern "C" fn punktfunk_connection_send_pen(
         if samples.is_null() {
             return PunktfunkStatus::NullPointer;
         }
-        if count == 0 || count > PUNKTFUNK_PEN_BATCH_MAX {
+        if count == 0 || count as usize > punktfunk_core::quic::PEN_BATCH_MAX {
             return PunktfunkStatus::InvalidArg;
         }
         // SAFETY: caller pointer/length; borrowed for this call only.

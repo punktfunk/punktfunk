@@ -8,7 +8,9 @@ import org.junit.Test
 
 /**
  * `clients/shared/gamepad-kind-vectors.json` against [Gamepad.PREFS]: every wire byte the core
- * knows has a row here, at its own index, under the core's name.
+ * knows has a row here, at its own index, under the core's name and brand. Kotlin keeps no copy
+ * of the other columns: it takes no other names, and it asks core for a pad's motion and Quick
+ * Access answers.
  */
 class GamepadKindVectorTest {
     @Test
@@ -23,6 +25,7 @@ class GamepadKindVectorTest {
             val pref = Gamepad.PREFS[i]
             assertEquals(kind.getInt("value"), pref.wire)
             assertEquals(kind.getString("name"), pref.name)
+            assertEquals(kind.getString("brand"), pref.label)
         }
     }
 }

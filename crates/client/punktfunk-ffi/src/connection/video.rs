@@ -308,8 +308,8 @@ pub unsafe extern "C" fn punktfunk_connection_chroma_format(
     conn_out!(c, out => c.inner.video_format().chroma_format)
 }
 
-/// Host-resolved video codec: [`PUNKTFUNK_CODEC_H264`] / [`PUNKTFUNK_CODEC_HEVC`] /
-/// [`PUNKTFUNK_CODEC_AV1`]. Build the decoder from this (never assume HEVC).
+/// Host-resolved video codec: `PUNKTFUNK_CODEC_H264` / `PUNKTFUNK_CODEC_HEVC` /
+/// `PUNKTFUNK_CODEC_AV1`. Build the decoder from this (never assume HEVC).
 /// `*out` is filled when non-NULL. A host that did not negotiate reports HEVC. Moves with
 /// [`punktfunk_connection_color_info`].
 ///

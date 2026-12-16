@@ -228,244 +228,218 @@ compositor_names! {
     Windows = 6, "windows", [], false;
 }
 
-/// Client gamepad preference on [`Hello`](crate::quic::Hello); [`Welcome`](crate::quic::Welcome)
-/// echoes the backend actually chosen. `Auto` uses `PUNKTFUNK_GAMEPAD` else Xbox 360. UHID
-/// backends (DualSense family, Switch Pro, Steam pads) fold if the host cannot build them.
-/// Older peers omit the byte; unknown bytes decode to `Auto`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum GamepadPref {
+/// One row per [`GamepadPref`]: variant, wire byte, name, other names, brand, whether motion can
+/// reach the game, whether the pad has a Quick Access button. Every table below comes from these
+/// rows, so a new kind cannot miss one. A byte never changes: it is on the wire.
+macro_rules! pad_kinds {
+    ($(
+        $(#[$meta:meta])*
+        $variant:ident = $byte:literal, $name:literal, [$($alias:literal),*], $brand:literal,
+            $motion:literal, $quick:literal;
+    )*) => {
+        /// Client gamepad preference on [`Hello`](crate::quic::Hello);
+        /// [`Welcome`](crate::quic::Welcome) echoes the backend actually chosen. `Auto` uses
+        /// `PUNKTFUNK_GAMEPAD` else Xbox 360. UHID backends (DualSense family, Switch Pro, Steam
+        /// pads) fold if the host cannot build them. Older peers omit the byte; unknown bytes
+        /// decode to `Auto`.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+        pub enum GamepadPref {
+            $($(#[$meta])* $variant,)*
+        }
+
+        impl GamepadPref {
+            /// Every kind, in byte order.
+            pub const ALL: &[GamepadPref] = &[$(Self::$variant),*];
+
+            /// Whether `RichInput::Motion` on this backend can reach the game.
+            ///
+            /// Answers one backend. For a particular pad use [`pad_motion_reaches`]: the host
+            /// builds each virtual device from that pad's `GamepadArrival`, so
+            /// [`Welcome::gamepad`](crate::quic::Welcome::gamepad) is not this pad's answer
+            /// unless it declared the session default.
+            ///
+            /// `Auto` is `true` on purpose: unknown (old host, or not yet resolved). Suppressing
+            /// on unknown would kill gyro against old DualSense hosts. No Xbox pad has a gyro in
+            /// its HID contract, the Elite Series 2 included.
+            pub const fn has_motion(self) -> bool {
+                match self {
+                    $(Self::$variant => $motion,)*
+                }
+            }
+
+            /// Whether this backend's pad has a Quick Access button. Wire `MISC1` presses it
+            /// there; on every other pad `MISC1` is another control (mute, Share, Capture) or
+            /// nothing.
+            ///
+            /// Answers one backend; [`pad_has_quick_access`] answers for a particular pad.
+            /// `Auto` is `false`: a host that names no backend builds an Xbox 360 pad.
+            pub const fn has_quick_access(self) -> bool {
+                match self {
+                    $(Self::$variant => $quick,)*
+                }
+            }
+
+            pub const fn to_u8(self) -> u8 {
+                match self {
+                    $(Self::$variant => $byte,)*
+                }
+            }
+
+            /// Unknown bytes decode to `Auto` so a future concrete value still lets the host
+            /// decide.
+            pub fn from_u8(v: u8) -> Self {
+                match v {
+                    $($byte => Self::$variant,)*
+                    _ => Self::Auto,
+                }
+            }
+
+            /// A kind's name or one of its other names, trimmed and in any case. `None` on an
+            /// unknown name, so a caller can refuse it instead of silently taking `Auto`.
+            pub fn from_name(s: &str) -> Option<Self> {
+                Some(match s.trim().to_ascii_lowercase().as_str() {
+                    $($name $(| $alias)* => Self::$variant,)*
+                    _ => return None,
+                })
+            }
+
+            /// The name a kind goes by: `PUNKTFUNK_GAMEPAD`'s value and what the host echoes.
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $name,)*
+                }
+            }
+
+            /// The pad's maker and model as a person reads them, the same in every language.
+            /// Empty for `Auto`, which names no pad.
+            pub fn brand(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $brand,)*
+                }
+            }
+
+            /// The names besides its own that [`GamepadPref::from_name`] takes for this kind.
+            #[cfg(test)]
+            fn aliases(self) -> &'static [&'static str] {
+                match self {
+                    $(Self::$variant => &[$($alias),*],)*
+                }
+            }
+        }
+    };
+}
+
+pad_kinds! {
+    // variant = byte, name, [other names], brand, motion, quick access
     /// `PUNKTFUNK_GAMEPAD`, else Xbox 360.
     #[default]
-    Auto,
+    Auto = 0, "auto", ["default"], "", true, false;
     /// Universal default: every game speaks XInput.
-    Xbox360,
+    Xbox360 = 1, "xbox360", ["xbox", "x360", "uinput"], "Xbox 360", false, false;
     /// Linux UHID DualSense (`hid-playstation`).
-    DualSense,
+    DualSense = 2, "dualsense", ["ds", "ps5"], "DualSense", true, false;
     /// Linux: Xbox 360 uinput with One/Series VID/PID/name (XInput-identical).
     /// Windows: distinct HID `045E:02FD` through the UMDF minidriver.
-    XboxOne,
+    XboxOne = 3, "xboxone", ["xbox-one", "xone", "xbox1", "series", "xboxseries"], "Xbox One",
+        false, false;
     /// Linux UHID DualShock 4 (`hid-playstation`, kernel ≥ 6.2).
-    DualShock4,
+    DualShock4 = 4, "dualshock4", ["dualshock", "ds4", "ps4"], "DualShock 4", true, false;
     /// Linux UHID classic Steam Controller (`28DE:1102`, `hid-steam`).
     /// Wire right stick drives the right pad; left-pad contact shadows the stick.
-    SteamController,
+    SteamController = 5, "steamcontroller", ["steam-controller", "steamcon"], "Steam Controller",
+        true, false;
     /// Steam Deck (`28DE:1205`): Linux `hid-steam` via UHID/usbip/gadget, or Windows UMDF.
     /// Steam Input re-grabs it with native glyphs when Steam is on the host.
-    SteamDeck,
+    SteamDeck = 6, "steamdeck", ["steam-deck", "deck"], "Steam Deck", true, true;
     /// DualSense Edge (`054C:0DF2`, `hid-playstation` ≥ 6.3 / Windows UMDF).
     /// Back paddles land on native slots instead of the fold/drop policy.
-    DualSenseEdge,
+    // "edge" names the DualSense Edge, never the Xbox Elite.
+    DualSenseEdge = 7, "dualsenseedge", ["dualsense-edge", "edge", "dsedge"], "DualSense Edge",
+        true, false;
     /// Linux UHID Switch Pro (`057E:2009`, `hid-nintendo` ≥ 5.16).
-    SwitchPro,
+    SwitchPro = 8, "switchpro", ["switch-pro", "switch", "procontroller", "pro-controller"],
+        "Switch Pro", true, false;
     /// Wired Steam Controller 2 (`28DE:1302`). Host presents that identity and
     /// mirrors client [`RichInput::HidReport`](crate::quic::RichInput); Steam on
     /// the host consumes hidraw (`hid-steam` stops at the Deck). Linux UHID.
-    SteamController2,
+    SteamController2 = 9, "steamcontroller2", ["steam-controller-2", "steamcon2", "sc2", "ibex"],
+        "Steam Controller 2", true, true;
     /// Puck dongle (`28DE:1304`) carrying a captured SC2. A Linux host presents the
     /// native seven-interface Puck topology; a Windows host folds it onto the wired `1302`.
-    SteamController2Puck,
+    SteamController2Puck = 10, "steamcontroller2puck",
+        ["steam-controller-2-puck", "sc2puck", "ibexpuck"], "Steam Controller 2 Puck", true, true;
     /// Xbox Elite Series 2. Linux: uinput `045E:0B00`, paddles on
     /// `BTN_TRIGGER_HAPPY5-8`. Windows: HID `045E:0B22` (Bluetooth, UMDF), whose
     /// report has no paddles; `xinputhid` may also claim the collection
     /// (`design/xbox-pad-windows-handoff.md`).
-    XboxElite,
+    XboxElite = 11, "xboxelite", ["xbox-elite", "elite", "xboxelite2", "elite2"],
+        "Xbox Elite Series 2", false, false;
     /// 8BitDo Ultimate 2 Wireless in its own mode (`2DC8:6012`, Bluetooth identity): L4/R4 and
     /// both back paddles, gyro, read by SDL's and Steam's `8bitdo` driver. Linux UHID, Windows
     /// UMDF, as the three kinds below.
-    EightBitDoUltimate2,
+    EightBitDoUltimate2 = 12, "8bitdoultimate2", ["8bitdo-ultimate-2", "ultimate2"],
+        "8BitDo Ultimate 2", true, false;
     /// 8BitDo Pro 2 in D-input (`2DC8:6003`): two back paddles, gyro.
-    EightBitDoPro2,
+    EightBitDoPro2 = 13, "8bitdopro2", ["8bitdo-pro-2", "pro2"], "8BitDo Pro 2", true, false;
     /// 8BitDo Pro 3 in D-input (`2DC8:6009`): L4/R4 and two back paddles, gyro.
-    EightBitDoPro3,
+    EightBitDoPro3 = 14, "8bitdopro3", ["8bitdo-pro-3", "pro3"], "8BitDo Pro 3", true, false;
     /// Wireless HORIPAD for Steam (`0F0D:01AB`): four rear buttons, QAM, gyro. No rumble.
-    HoripadSteam,
+    HoripadSteam = 15, "horipadsteam", ["horipad-steam", "hori"], "HORIPAD for Steam", true, true;
     /// Joy-Con pair: two Bluetooth halves (`057E:2006` + `2007`) that SDL and Steam combine. SL/SR
     /// carry the paddles, each half its own gyro and motor. Linux UHID, Windows UMDF.
-    JoyConPair,
+    JoyConPair = 16, "joyconpair", ["joycon-pair", "joycons"], "Joy-Con pair", true, false;
     /// Switch 2 Pro Controller (`057E:2069`): GL/GR back buttons, gyro. SDL and Steam read it only
     /// through libusb, so Linux hosts attach it over usbip; Windows hosts fold it to the Switch Pro.
-    Switch2Pro,
+    Switch2Pro = 17, "switch2pro", ["switch2-pro", "procontroller2"], "Switch 2 Pro", true, false;
     /// Switch 2 GameCube controller (`057E:2073`): analog L/R with a click, Z, ZL, no gyro. As
     /// [`GamepadPref::Switch2Pro`].
-    Switch2GameCube,
+    Switch2GameCube = 18, "switch2gamecube", ["switch2-gamecube", "gamecube"],
+        "GameCube (Switch 2)", false, false;
 }
 
-impl GamepadPref {
-    /// Whether `RichInput::Motion` on this backend can reach the game.
-    ///
-    /// Answers one backend. For a particular pad use [`pad_motion_reaches`]: the
-    /// host builds each virtual device from that pad's `GamepadArrival`, so
-    /// [`Welcome::gamepad`](crate::quic::Welcome::gamepad) is not this pad's
-    /// answer unless it declared the session default.
-    ///
-    /// `Auto` is `true` on purpose: unknown (old host, or not yet resolved).
-    /// Suppressing on unknown would kill gyro against old DualSense hosts.
-    /// Exhaustive so a new backend must pick an answer.
-    pub const fn has_motion(self) -> bool {
-        match self {
-            GamepadPref::Auto => true,
-            // No Xbox pad has a gyro in its HID contract — Elite Series 2 included.
-            GamepadPref::Xbox360 | GamepadPref::XboxOne | GamepadPref::XboxElite => false,
-            GamepadPref::Switch2GameCube => false,
-            GamepadPref::DualSense
-            | GamepadPref::DualShock4
-            | GamepadPref::DualSenseEdge
-            | GamepadPref::SwitchPro
-            | GamepadPref::SteamController
-            | GamepadPref::SteamDeck
-            | GamepadPref::SteamController2
-            | GamepadPref::SteamController2Puck
-            | GamepadPref::EightBitDoUltimate2
-            | GamepadPref::EightBitDoPro2
-            | GamepadPref::EightBitDoPro3
-            | GamepadPref::HoripadSteam
-            | GamepadPref::JoyConPair
-            | GamepadPref::Switch2Pro => true,
-        }
-    }
+/// Pads whose own kind a platform's pad type cannot name, by USB vendor and product id. SDL 3.4
+/// has one STEAM type for every Valve and HORI Steam pad and none for 8BitDo, the Edge reads as
+/// a PS5 and the Elite as an Xbox One.
+const PAD_USB_IDS: &[(u16, u16, GamepadPref)] = {
+    use GamepadPref::*;
+    &[
+        (0x28DE, 0x1205, SteamDeck),
+        // The 2015 controller: cable, dongle, and Bluetooth under either firmware's id.
+        (0x28DE, 0x1102, SteamController),
+        (0x28DE, 0x1142, SteamController),
+        (0x28DE, 0x1105, SteamController),
+        (0x28DE, 0x1106, SteamController),
+        // The 2026 controller wired and on BLE, then its two Puck dongles.
+        (0x28DE, 0x1302, SteamController2),
+        (0x28DE, 0x1303, SteamController2),
+        (0x28DE, 0x1304, SteamController2Puck),
+        (0x28DE, 0x1305, SteamController2Puck),
+        (0x054C, 0x0DF2, DualSenseEdge),
+        // Elite Series 1, Series 2 USB, Bluetooth and BLE.
+        (0x045E, 0x02E3, XboxElite),
+        (0x045E, 0x0B00, XboxElite),
+        (0x045E, 0x0B05, XboxElite),
+        (0x045E, 0x0B22, XboxElite),
+        // 8BitDo in its own HID mode; X-input mode is `310B` and stays Xbox 360.
+        (0x2DC8, 0x6012, EightBitDoUltimate2),
+        (0x2DC8, 0x6003, EightBitDoPro2),
+        (0x2DC8, 0x6006, EightBitDoPro2),
+        (0x2DC8, 0x6009, EightBitDoPro3),
+        (0x0F0D, 0x01AB, HoripadSteam),
+        (0x0F0D, 0x0196, HoripadSteam),
+        (0x057E, 0x2069, Switch2Pro),
+        (0x057E, 0x2073, Switch2GameCube),
+    ]
+};
 
-    /// Whether this backend's pad has a Quick Access button. Wire `MISC1` presses it there;
-    /// on every other pad `MISC1` is another control (mute, Share, Capture) or nothing.
-    ///
-    /// Answers one backend; [`pad_has_quick_access`] answers for a particular pad. `Auto` is
-    /// `false`: a host that names no backend builds an Xbox 360 pad. Exhaustive so a new
-    /// backend must pick an answer.
-    pub const fn has_quick_access(self) -> bool {
-        match self {
-            GamepadPref::SteamDeck
-            | GamepadPref::SteamController2
-            | GamepadPref::SteamController2Puck
-            | GamepadPref::HoripadSteam => true,
-            GamepadPref::Auto
-            | GamepadPref::Xbox360
-            | GamepadPref::DualSense
-            | GamepadPref::XboxOne
-            | GamepadPref::DualShock4
-            | GamepadPref::SteamController
-            | GamepadPref::DualSenseEdge
-            | GamepadPref::SwitchPro
-            | GamepadPref::XboxElite
-            | GamepadPref::EightBitDoUltimate2
-            | GamepadPref::EightBitDoPro2
-            | GamepadPref::EightBitDoPro3
-            | GamepadPref::JoyConPair
-            | GamepadPref::Switch2Pro
-            | GamepadPref::Switch2GameCube => false,
-        }
-    }
-
-    pub const fn to_u8(self) -> u8 {
-        match self {
-            GamepadPref::Auto => 0,
-            GamepadPref::Xbox360 => 1,
-            GamepadPref::DualSense => 2,
-            GamepadPref::XboxOne => 3,
-            GamepadPref::DualShock4 => 4,
-            GamepadPref::SteamController => 5,
-            GamepadPref::SteamDeck => 6,
-            GamepadPref::DualSenseEdge => 7,
-            GamepadPref::SwitchPro => 8,
-            GamepadPref::SteamController2 => 9,
-            GamepadPref::SteamController2Puck => 10,
-            GamepadPref::XboxElite => 11,
-            GamepadPref::EightBitDoUltimate2 => 12,
-            GamepadPref::EightBitDoPro2 => 13,
-            GamepadPref::EightBitDoPro3 => 14,
-            GamepadPref::HoripadSteam => 15,
-            GamepadPref::JoyConPair => 16,
-            GamepadPref::Switch2Pro => 17,
-            GamepadPref::Switch2GameCube => 18,
-        }
-    }
-
-    /// Unknown bytes decode to `Auto` so a future concrete value still lets the host decide.
-    pub fn from_u8(v: u8) -> Self {
-        match v {
-            1 => GamepadPref::Xbox360,
-            2 => GamepadPref::DualSense,
-            3 => GamepadPref::XboxOne,
-            4 => GamepadPref::DualShock4,
-            5 => GamepadPref::SteamController,
-            6 => GamepadPref::SteamDeck,
-            7 => GamepadPref::DualSenseEdge,
-            8 => GamepadPref::SwitchPro,
-            9 => GamepadPref::SteamController2,
-            10 => GamepadPref::SteamController2Puck,
-            11 => GamepadPref::XboxElite,
-            12 => GamepadPref::EightBitDoUltimate2,
-            13 => GamepadPref::EightBitDoPro2,
-            14 => GamepadPref::EightBitDoPro3,
-            15 => GamepadPref::HoripadSteam,
-            16 => GamepadPref::JoyConPair,
-            17 => GamepadPref::Switch2Pro,
-            18 => GamepadPref::Switch2GameCube,
-            _ => GamepadPref::Auto,
-        }
-    }
-
-    /// A compositor's name or alias, trimmed and in any case. `None` on an unknown name, so a
-    /// caller can refuse it instead of silently taking `Auto`.
-    pub fn from_name(s: &str) -> Option<Self> {
-        Some(match s.trim().to_ascii_lowercase().as_str() {
-            "auto" | "default" => GamepadPref::Auto,
-            "xbox" | "xbox360" | "x360" | "uinput" => GamepadPref::Xbox360,
-            "dualsense" | "ds" | "ps5" => GamepadPref::DualSense,
-            "xboxone" | "xbox-one" | "xone" | "xbox1" | "series" | "xboxseries" => {
-                GamepadPref::XboxOne
-            }
-            // DualSense Edge answers to "edge", never "elite".
-            "xboxelite" | "xbox-elite" | "elite" | "xboxelite2" | "elite2" => {
-                GamepadPref::XboxElite
-            }
-            "dualshock4" | "dualshock" | "ds4" | "ps4" => GamepadPref::DualShock4,
-            "steamdeck" | "steam-deck" | "deck" => GamepadPref::SteamDeck,
-            "steamcontroller" | "steam-controller" | "steamcon" => GamepadPref::SteamController,
-            "dualsenseedge" | "dualsense-edge" | "edge" | "dsedge" => GamepadPref::DualSenseEdge,
-            "switchpro" | "switch-pro" | "switch" | "procontroller" | "pro-controller" => {
-                GamepadPref::SwitchPro
-            }
-            "steamcontroller2" | "steam-controller-2" | "steamcon2" | "sc2" | "ibex" => {
-                GamepadPref::SteamController2
-            }
-            "steamcontroller2puck" | "steam-controller-2-puck" | "sc2puck" | "ibexpuck" => {
-                GamepadPref::SteamController2Puck
-            }
-            "8bitdoultimate2" | "8bitdo-ultimate-2" | "ultimate2" => {
-                GamepadPref::EightBitDoUltimate2
-            }
-            "8bitdopro2" | "8bitdo-pro-2" | "pro2" => GamepadPref::EightBitDoPro2,
-            "8bitdopro3" | "8bitdo-pro-3" | "pro3" => GamepadPref::EightBitDoPro3,
-            "horipadsteam" | "horipad-steam" | "hori" => GamepadPref::HoripadSteam,
-            "joyconpair" | "joycon-pair" | "joycons" => GamepadPref::JoyConPair,
-            "switch2pro" | "switch2-pro" | "procontroller2" => GamepadPref::Switch2Pro,
-            "switch2gamecube" | "switch2-gamecube" | "gamecube" => GamepadPref::Switch2GameCube,
-            _ => return None,
-        })
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            GamepadPref::Auto => "auto",
-            GamepadPref::Xbox360 => "xbox360",
-            GamepadPref::DualSense => "dualsense",
-            GamepadPref::XboxOne => "xboxone",
-            GamepadPref::DualShock4 => "dualshock4",
-            GamepadPref::SteamController => "steamcontroller",
-            GamepadPref::SteamDeck => "steamdeck",
-            GamepadPref::DualSenseEdge => "dualsenseedge",
-            GamepadPref::SwitchPro => "switchpro",
-            GamepadPref::SteamController2 => "steamcontroller2",
-            GamepadPref::SteamController2Puck => "steamcontroller2puck",
-            GamepadPref::XboxElite => "xboxelite",
-            GamepadPref::EightBitDoUltimate2 => "8bitdoultimate2",
-            GamepadPref::EightBitDoPro2 => "8bitdopro2",
-            GamepadPref::EightBitDoPro3 => "8bitdopro3",
-            GamepadPref::HoripadSteam => "horipadsteam",
-            GamepadPref::JoyConPair => "joyconpair",
-            GamepadPref::Switch2Pro => "switch2pro",
-            GamepadPref::Switch2GameCube => "switch2gamecube",
-        }
-    }
+/// The kind of a pad its platform's own type cannot name, by its USB vendor and product id.
+/// `None`: the platform's type decides. `clients/shared/pad-usb-id-vectors.json` pins the
+/// answer for every id a platform's table names.
+pub fn pad_kind_for_usb_id(vid: u16, pid: u16) -> Option<GamepadPref> {
+    PAD_USB_IDS
+        .iter()
+        .find(|&&(v, p, _)| (v, p) == (vid, pid))
+        .map(|&(_, _, kind)| kind)
 }
 
 /// Whether motion for one pad can reach the game.
@@ -1205,27 +1179,8 @@ mod tests {
 
     #[test]
     fn gamepad_pref_wire_and_names() {
-        for p in [
-            GamepadPref::Auto,
-            GamepadPref::Xbox360,
-            GamepadPref::DualSense,
-            GamepadPref::XboxOne,
-            GamepadPref::DualShock4,
-            GamepadPref::SteamController,
-            GamepadPref::SteamDeck,
-            GamepadPref::DualSenseEdge,
-            GamepadPref::SwitchPro,
-            GamepadPref::SteamController2,
-            GamepadPref::SteamController2Puck,
-            GamepadPref::XboxElite,
-            GamepadPref::EightBitDoUltimate2,
-            GamepadPref::EightBitDoPro2,
-            GamepadPref::EightBitDoPro3,
-            GamepadPref::HoripadSteam,
-            GamepadPref::JoyConPair,
-            GamepadPref::Switch2Pro,
-            GamepadPref::Switch2GameCube,
-        ] {
+        for (i, &p) in GamepadPref::ALL.iter().enumerate() {
+            assert_eq!(usize::from(p.to_u8()), i, "{p:?}: ALL runs in byte order");
             assert_eq!(GamepadPref::from_u8(p.to_u8()), p);
             assert_eq!(GamepadPref::from_name(p.as_str()), Some(p));
         }
@@ -1307,19 +1262,58 @@ mod tests {
         assert_eq!(GamepadPref::from_u8(200), GamepadPref::Auto);
     }
 
-    /// The cross-language contract; the Swift `GamepadType` replays the same file.
+    /// The shared vector's `rust` column is the id table's answer for every id any platform
+    /// names, and every id in the table has its one row.
+    #[test]
+    fn pad_usb_id_vectors() {
+        let raw = include_str!("../../../../clients/shared/pad-usb-id-vectors.json");
+        let file: serde_json::Value = serde_json::from_str(raw).expect("vector file parses");
+        let rows = file["ids"].as_array().expect("ids");
+        let id = |row: &serde_json::Value| {
+            let hex = |key: &str| u16::from_str_radix(row[key].as_str().unwrap(), 16).unwrap();
+            (hex("vid"), hex("pid"))
+        };
+        for row in rows {
+            let (vid, pid) = id(row);
+            let kind = pad_kind_for_usb_id(vid, pid);
+            assert_eq!(kind.map(GamepadPref::as_str), row["rust"].as_str(), "{row}");
+        }
+        for (i, &(vid, pid, _)) in PAD_USB_IDS.iter().enumerate() {
+            let twice = PAD_USB_IDS[i + 1..]
+                .iter()
+                .any(|r| (r.0, r.1) == (vid, pid));
+            assert!(!twice, "{vid:04X}:{pid:04X} is in the table twice");
+            let rows_of = rows.iter().filter(|&r| id(r) == (vid, pid)).count();
+            assert_eq!(rows_of, 1, "{vid:04X}:{pid:04X} has one row");
+        }
+        // An id the table lacks is its platform's to decide: 8BitDo's X-input mode.
+        assert_eq!(pad_kind_for_usb_id(0x2DC8, 0x310B), None);
+    }
+
+    /// The cross-language contract: each row of the file holds every column of its kind's row,
+    /// in the order of [`GamepadPref::ALL`]. Swift and Kotlin replay the same file.
     #[test]
     fn gamepad_kind_vectors() {
         let raw = include_str!("../../../../clients/shared/gamepad-kind-vectors.json");
         let file: serde_json::Value = serde_json::from_str(raw).expect("vector file parses");
         let kinds = file["kinds"].as_array().expect("kinds");
+        assert_eq!(kinds.len(), GamepadPref::ALL.len(), "one row per kind");
         for (i, row) in kinds.iter().enumerate() {
             let value = row["value"].as_u64().unwrap();
             assert_eq!(value, i as u64, "rows run 0, 1, 2… with no gap");
             let p = GamepadPref::from_u8(value as u8);
+            assert_eq!(p, GamepadPref::ALL[i], "{row}");
             assert_eq!(u64::from(p.to_u8()), value, "{row}");
             assert_eq!(p.as_str(), row["name"].as_str().unwrap(), "{row}");
             assert_eq!(GamepadPref::from_name(p.as_str()), Some(p), "{row}");
+            assert_eq!(p.brand(), row["brand"].as_str().unwrap(), "{row}");
+            let aliases: Vec<_> = row["aliases"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| a.as_str().unwrap())
+                .collect();
+            assert_eq!(aliases, p.aliases(), "{row}");
             assert_eq!(
                 p.has_motion(),
                 row["has_motion"].as_bool().unwrap(),

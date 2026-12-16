@@ -29,6 +29,7 @@ use axum::http::{header, HeaderName, HeaderValue, Method, Request, StatusCode};
 use axum::response::Response;
 use axum::Router;
 use punktfunk_core::provenance::{CLIENT_ADDR_HEADER, CLIENT_ADDR_UNKNOWN};
+use punktfunk_core::quic::v2::registry::MANAGEMENT_REFUSED_CLOSE_CODE;
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
@@ -82,8 +83,6 @@ const PASSED: [HeaderName; 4] = [
 /// The slowest an answer may leave at, bytes a second over each [`REQUEST_TIMEOUT`]: the floor
 /// HTTPS holds its answers to. An answer the peer takes slower is cut, and its slot returns.
 const MIN_ANSWER_RATE: f64 = 1024.0;
-/// Application close code for a tunnel refused before its first stream.
-const REFUSED: u32 = 0x4d;
 
 /// The router `mgmt::run` built, handed over before it serves. Unset, a tunnel is refused.
 static ROUTER: OnceLock<Router> = OnceLock::new();
@@ -141,7 +140,7 @@ pub(super) async fn serve(connection: Connection, serving: &Serving, relay: Rela
     let peer = connection.remote_address();
     let Some(router) = ROUTER.get() else {
         connection.close(
-            VarInt::from_u32(REFUSED),
+            VarInt::from_u32(MANAGEMENT_REFUSED_CLOSE_CODE),
             b"the management API is not up yet",
         );
         return Ok(());
@@ -149,7 +148,7 @@ pub(super) async fn serve(connection: Connection, serving: &Serving, relay: Rela
     let Some(_slot) = TunnelSlot::take(Holder::Address(peer.ip())) else {
         tracing::warn!(%peer, "management tunnel refused: too many from this address");
         connection.close(
-            VarInt::from_u32(REFUSED),
+            VarInt::from_u32(MANAGEMENT_REFUSED_CLOSE_CODE),
             b"too many management tunnels from this address",
         );
         return Ok(());
@@ -203,7 +202,8 @@ pub(crate) async fn serve_quic(
     device: Option<String>,
 ) -> Result<()> {
     let peer = conn.remote_address();
-    let refuse = |why: &[u8]| conn.close(quinn::VarInt::from_u32(REFUSED), why);
+    let refuse =
+        |why: &[u8]| conn.close(quinn::VarInt::from_u32(MANAGEMENT_REFUSED_CLOSE_CODE), why);
     let Some(router) = ROUTER.get() else {
         refuse(b"the management API is not up yet");
         return Ok(());

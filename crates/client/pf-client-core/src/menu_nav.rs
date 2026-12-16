@@ -270,12 +270,29 @@ pub struct PadBattery {
     pub charging: bool,
 }
 
-/// A pad kind by name, Automatic and Xbox 360 included.
+/// A pad kind by name, Automatic and Xbox 360 included: the kind's brand, except the two kinds a
+/// message words.
 pub fn pad_name(pref: GamepadPref) -> &'static str {
     match pref {
         GamepadPref::Auto => pf_l10n::client::ring_pad_type_automatic(),
-        GamepadPref::Xbox360 => "Xbox 360",
-        p => kind_label(p),
+        GamepadPref::JoyConPair => pf_l10n::client::pad_kind_joycon_pair(),
+        GamepadPref::Xbox360
+        | GamepadPref::DualSense
+        | GamepadPref::XboxOne
+        | GamepadPref::DualShock4
+        | GamepadPref::SteamController
+        | GamepadPref::SteamDeck
+        | GamepadPref::DualSenseEdge
+        | GamepadPref::SwitchPro
+        | GamepadPref::SteamController2
+        | GamepadPref::SteamController2Puck
+        | GamepadPref::XboxElite
+        | GamepadPref::EightBitDoUltimate2
+        | GamepadPref::EightBitDoPro2
+        | GamepadPref::EightBitDoPro3
+        | GamepadPref::HoripadSteam
+        | GamepadPref::Switch2Pro
+        | GamepadPref::Switch2GameCube => pref.brand(),
     }
 }
 
@@ -286,33 +303,69 @@ impl PadInfo {
     }
 }
 
+/// The pad's name, or `""` for Automatic and a plain Xbox 360 pad.
 fn kind_label(pref: GamepadPref) -> &'static str {
     match pref {
-        GamepadPref::DualSense => "DualSense",
-        GamepadPref::DualSenseEdge => "DualSense Edge",
-        GamepadPref::DualShock4 => "DualShock 4",
-        GamepadPref::XboxOne => "Xbox One",
-        // SDL has no Elite GamepadType, but a pinned setting can carry it.
-        GamepadPref::XboxElite => "Xbox Elite Series 2",
-        GamepadPref::SteamDeck => "Steam Deck",
-        GamepadPref::SteamController => "Steam Controller",
-        GamepadPref::SteamController2 => "Steam Controller 2",
-        GamepadPref::SteamController2Puck => "Steam Controller 2 Puck",
-        GamepadPref::SwitchPro => "Switch Pro",
-        GamepadPref::EightBitDoUltimate2 => "8BitDo Ultimate 2",
-        GamepadPref::EightBitDoPro2 => "8BitDo Pro 2",
-        GamepadPref::EightBitDoPro3 => "8BitDo Pro 3",
-        GamepadPref::HoripadSteam => "HORIPAD for Steam",
-        GamepadPref::JoyConPair => pf_l10n::client::pad_kind_joycon_pair(),
-        GamepadPref::Switch2Pro => "Switch 2 Pro",
-        GamepadPref::Switch2GameCube => "GameCube (Switch 2)",
-        _ => "",
+        GamepadPref::Auto | GamepadPref::Xbox360 => "",
+        GamepadPref::DualSense
+        | GamepadPref::XboxOne
+        | GamepadPref::DualShock4
+        | GamepadPref::SteamController
+        | GamepadPref::SteamDeck
+        | GamepadPref::DualSenseEdge
+        | GamepadPref::SwitchPro
+        | GamepadPref::SteamController2
+        | GamepadPref::SteamController2Puck
+        | GamepadPref::XboxElite
+        | GamepadPref::EightBitDoUltimate2
+        | GamepadPref::EightBitDoPro2
+        | GamepadPref::EightBitDoPro3
+        | GamepadPref::HoripadSteam
+        | GamepadPref::JoyConPair
+        | GamepadPref::Switch2Pro
+        | GamepadPref::Switch2GameCube => pad_name(pref),
     }
 }
 
 #[cfg(test)]
 mod menu_nav_tests {
     use super::*;
+
+    /// Every kind's name and settings-list kind, written out by hand. Automatic and the Joy-Con
+    /// pair are worded by messages, so these hold in every language.
+    #[test]
+    fn pad_names_and_kind_labels() {
+        use GamepadPref::*;
+        let automatic = pf_l10n::client::ring_pad_type_automatic();
+        let joycons = pf_l10n::client::pad_kind_joycon_pair();
+        #[rustfmt::skip]
+        let rows = [
+            (Auto,                 automatic,                 ""),
+            (Xbox360,              "Xbox 360",                ""),
+            (DualSense,            "DualSense",               "DualSense"),
+            (XboxOne,              "Xbox One",                "Xbox One"),
+            (DualShock4,           "DualShock 4",             "DualShock 4"),
+            (SteamController,      "Steam Controller",        "Steam Controller"),
+            (SteamDeck,            "Steam Deck",              "Steam Deck"),
+            (DualSenseEdge,        "DualSense Edge",          "DualSense Edge"),
+            (SwitchPro,            "Switch Pro",              "Switch Pro"),
+            (SteamController2,     "Steam Controller 2",      "Steam Controller 2"),
+            (SteamController2Puck, "Steam Controller 2 Puck", "Steam Controller 2 Puck"),
+            (XboxElite,            "Xbox Elite Series 2",     "Xbox Elite Series 2"),
+            (EightBitDoUltimate2,  "8BitDo Ultimate 2",       "8BitDo Ultimate 2"),
+            (EightBitDoPro2,       "8BitDo Pro 2",            "8BitDo Pro 2"),
+            (EightBitDoPro3,       "8BitDo Pro 3",            "8BitDo Pro 3"),
+            (HoripadSteam,         "HORIPAD for Steam",       "HORIPAD for Steam"),
+            (JoyConPair,           joycons,                   joycons),
+            (Switch2Pro,           "Switch 2 Pro",            "Switch 2 Pro"),
+            (Switch2GameCube,      "GameCube (Switch 2)",     "GameCube (Switch 2)"),
+        ];
+        assert_eq!(rows.map(|r| r.0), GamepadPref::ALL, "one row per kind");
+        for (kind, name, label) in rows {
+            assert_eq!(pad_name(kind), name, "{kind:?}");
+            assert_eq!(kind_label(kind), label, "{kind:?}");
+        }
+    }
 
     fn sample() -> MenuSample {
         MenuSample::default()

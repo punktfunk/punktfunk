@@ -31,15 +31,6 @@ const NORMALIZE_JOYSTICKS: [u8; 64] = {
     r
 };
 
-/// Wired `1302` and BLE `1303` pads are the controller itself; `1304`/`1305` are Puck dongles.
-pub(crate) fn pref_for(vid: u16, pid: u16) -> Option<GamepadPref> {
-    match (vid, pid) {
-        (0x28DE, 0x1302 | 0x1303) => Some(GamepadPref::SteamController2),
-        (0x28DE, 0x1304 | 0x1305) => Some(GamepadPref::SteamController2Puck),
-        _ => None,
-    }
-}
-
 pub(crate) fn is_sc2(pref: GamepadPref) -> bool {
     matches!(
         pref,
@@ -525,27 +516,6 @@ mod tests {
             (calls == 3).then_some(calls)
         });
         assert_eq!(reply, Some(3));
-    }
-
-    #[test]
-    fn detects_every_sc2_identity() {
-        assert_eq!(
-            pref_for(0x28DE, 0x1302),
-            Some(GamepadPref::SteamController2)
-        );
-        assert_eq!(
-            pref_for(0x28DE, 0x1303),
-            Some(GamepadPref::SteamController2)
-        );
-        assert_eq!(
-            pref_for(0x28DE, 0x1304),
-            Some(GamepadPref::SteamController2Puck)
-        );
-        assert_eq!(
-            pref_for(0x28DE, 0x1305),
-            Some(GamepadPref::SteamController2Puck)
-        );
-        assert_eq!(pref_for(0x28DE, 0x1205), None);
     }
 
     /// A raw capture needs the pad in hand and the declared kind to be the same Steam

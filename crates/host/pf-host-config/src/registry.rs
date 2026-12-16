@@ -308,8 +308,9 @@ const ENCODER_SPELLINGS: &[(&str, &str)] = &[
     ("openh264", "software"),
 ];
 
-#[cfg(target_os = "windows")]
-const GAMEPADS: &[&str] = &[
+/// Row `gamepad`'s names on a Windows host. A test in the host crate ties this list and the next
+/// to the pads each OS builds.
+pub const WINDOWS_GAMEPADS: &[&str] = &[
     "auto",
     "xbox360",
     "xboxone",
@@ -326,8 +327,8 @@ const GAMEPADS: &[&str] = &[
     "8bitdopro3",
     "horipadsteam",
 ];
-#[cfg(not(target_os = "windows"))]
-const GAMEPADS: &[&str] = &[
+/// Row `gamepad`'s names on every other host.
+pub const OTHER_GAMEPADS: &[&str] = &[
     "auto",
     "xbox360",
     "xboxone",
@@ -348,6 +349,11 @@ const GAMEPADS: &[&str] = &[
     "8bitdopro3",
     "horipadsteam",
 ];
+const GAMEPADS: &[&str] = if cfg!(target_os = "windows") {
+    WINDOWS_GAMEPADS
+} else {
+    OTHER_GAMEPADS
+};
 // Windows builds the Puck as a cabled pad and both Switch 2 pads as a Switch Pro.
 #[cfg(target_os = "windows")]
 const GAMEPAD_SPELLINGS: &[(&str, &str)] = &[

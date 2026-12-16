@@ -67,18 +67,6 @@
 // that chord stays off the wire.
 #define PUNKTFUNK_SC2_GATE_CHORDS 4
 
-// [`PunktfunkPenSample::state`] bit: the pen hovers in range (implied by `TOUCHING`).
-#define PUNKTFUNK_PEN_IN_RANGE 1
-
-// [`PunktfunkPenSample::state`] bit: the tip is in contact.
-#define PUNKTFUNK_PEN_TOUCHING 2
-
-// [`PunktfunkPenSample::state`] bit: primary barrel button (or squeeze mapping) held.
-#define PUNKTFUNK_PEN_BARREL1 4
-
-// [`PunktfunkPenSample::state`] bit: secondary barrel button (or double-tap mapping) held.
-#define PUNKTFUNK_PEN_BARREL2 8
-
 // [`PunktfunkPenSample::tool`]: the pen tip.
 #define PUNKTFUNK_PEN_TOOL_PEN 0
 
@@ -86,21 +74,9 @@
 // end; squeeze/double-tap mapping usually drives this.
 #define PUNKTFUNK_PEN_TOOL_ERASER 1
 
-// Most samples one [`punktfunk_connection_send_pen`] call accepts (one wire batch).
-#define PUNKTFUNK_PEN_BATCH_MAX 8
-
-// [`PunktfunkPenSample::tilt_deg`] sentinel: no tilt reading.
-#define PUNKTFUNK_PEN_TILT_UNKNOWN 255
-
 // Longest profile id, in bytes, that [`PunktfunkConnectOpts::profile_id`] sends and
 // [`punktfunk_connection_profile`] writes (before the NUL).
 #define PUNKTFUNK_PROFILE_ID_MAX 64
-
-// [`PunktfunkPenSample::azimuth_deg`] / `roll_deg` sentinel: no reading.
-#define PUNKTFUNK_PEN_ANGLE_UNKNOWN 65535
-
-// [`PunktfunkPenSample::distance`] sentinel: no hover-distance reading.
-#define PUNKTFUNK_PEN_DISTANCE_UNKNOWN 65535
 
 // [`PunktfunkTouchpadContact::state`] bit: the finger touches the surface.
 #define PUNKTFUNK_TOUCHPAD_TIP 1
@@ -225,77 +201,6 @@
 // Switch 2 GameCube controller (`057E:2073`): analog triggers. Linux hosts only (usbip).
 #define PUNKTFUNK_GAMEPAD_SWITCH2_GAMECUBE 18
 
-// Extended `InputEvent` gamepad button bits: four back grips (Steam L4/L5/R4/R5 ≙
-// Xbox-Elite P1–P4) + misc/capture, in Moonlight's `buttonFlags2 << 16` namespace.
-// Mirror `input::gamepad::BTN_PADDLE1..4` / `BTN_MISC1`.
-#define PUNKTFUNK_GAMEPAD_BTN_PADDLE1 65536
-
-#define PUNKTFUNK_GAMEPAD_BTN_PADDLE2 131072
-
-#define PUNKTFUNK_GAMEPAD_BTN_PADDLE3 262144
-
-#define PUNKTFUNK_GAMEPAD_BTN_PADDLE4 524288
-
-#define PUNKTFUNK_GAMEPAD_BTN_MISC1 2097152
-
-// Video-capability bit for [`punktfunk_connect_ex5`]: the client can decode
-// 10-bit (Main10) HEVC.
-#define PUNKTFUNK_VIDEO_CAP_10BIT 1
-
-// Video-capability bit: the client can present BT.2020 PQ HDR10 (implies 10-bit).
-#define PUNKTFUNK_VIDEO_CAP_HDR 2
-
-// Video-capability bit: the client can decode full-chroma 4:4:4 HEVC. The host
-// emits 4:4:4 only when this is set, the host opted in, the codec is HEVC or PyroWave, and
-// the GPU supports it — else 4:2:0. Read [`punktfunk_connection_chroma_format`].
-#define PUNKTFUNK_VIDEO_CAP_444 4
-
-// Codec bit for [`punktfunk_connect_ex7`] and [`punktfunk_connection_codec`]: H.264 / AVC.
-#define PUNKTFUNK_CODEC_H264 1
-
-// Codec bit: H.265 / HEVC — the default codec.
-#define PUNKTFUNK_CODEC_HEVC 2
-
-// Codec bit: AV1.
-#define PUNKTFUNK_CODEC_AV1 4
-
-// PyroWave. Off the codec ladder: chosen only as `preferred_codec`, or by the host's Encoder
-// pin for a client that names none (`design/pyrowave-codec-plan.md`).
-#define PUNKTFUNK_CODEC_PYROWAVE 8
-
-// Host-capability bit: the host applies gamepad-state snapshots (a capable client
-// sends full-state snapshots instead of per-transition events).
-#define PUNKTFUNK_HOST_CAP_GAMEPAD_STATE 1
-
-// Host-capability bit: the host supports the shared clipboard; a client may offer the toggle.
-#define PUNKTFUNK_HOST_CAP_CLIPBOARD 2
-
-// Host injects stylus. Without it [`punktfunk_connection_send_pen`] is `Unsupported`.
-// (`design/pen-tablet-input.md`.)
-#define PUNKTFUNK_HOST_CAP_PEN 16
-
-// Host-capability bit: per-gamepad audio (DualSense voice-coil + speaker) on
-// the 0xD1 plane toward pads declared via [`punktfunk_connection_set_pad_audio_caps`].
-// Set only when the client asked via [`PUNKTFUNK_CLIENT_CAP_PAD_AUDIO`].
-#define PUNKTFUNK_HOST_CAP_PAD_AUDIO 64
-
-// Session is on lossless `0xD3`, not Opus. Distinguishes 48 kHz/16-bit PCM from
-// 48 kHz Opus when draining [`punktfunk_connection_next_audio`]. PCM decode path
-// does not need it; still read [`punktfunk_connection_audio_sample_rate`].
-#define PUNKTFUNK_HOST_CAP_AUDIO_HIRES 128
-
-// Host-capability bit in [`punktfunk_connection_host_caps2`] (second byte): the
-// host injector puts wire touch contacts on its desktop. Without the bit, fall
-// back to a cursor model — the host drops every contact silently.
-#define PUNKTFUNK_HOST_CAP2_TOUCH 2
-
-// Pad-audio `kind` ([`punktfunk_connection_next_pad_audio`]): BACK channel pair —
-// DualSense voice-coil haptics, 5 ms Opus frames.
-#define PUNKTFUNK_PAD_AUDIO_KIND_HAPTICS 0
-
-// Pad-audio `kind`: FRONT channel pair — the controller's built-in speaker, 10 ms Opus frames.
-#define PUNKTFUNK_PAD_AUDIO_KIND_SPEAKER 1
-
 // [`punktfunk_connection_set_pad_audio_caps`] bit: the pad renders the HAPTICS stream
 // (DualSense voice coils).
 #define PUNKTFUNK_PAD_AUDIO_CAP_HAPTICS 1
@@ -311,25 +216,6 @@
 
 // [`PunktfunkConnectOpts::video_fit`]: fill the view, scale each axis alone.
 #define PUNKTFUNK_VIDEO_FIT_STRETCH 2
-
-// [`punktfunk_connect_ex9`] `client_caps` bit: render the host cursor locally
-// (`design/remote-desktop-sweep.md`).
-#define PUNKTFUNK_CLIENT_CAP_CURSOR 1
-
-// [`punktfunk_connect_ex9`] `client_caps` bit: pad-audio plane (0xD1 — DualSense
-// voice-coil + speaker). Drain [`punktfunk_connection_next_pad_audio`] and declare
-// pads via [`punktfunk_connection_set_pad_audio_caps`]. Host emits only with
-// [`PUNKTFUNK_HOST_CAP_PAD_AUDIO`].
-#define PUNKTFUNK_CLIENT_CAP_PAD_AUDIO 8
-
-// Ask for lossless `0xD3`. Usually derived from a non-zero `audio_rate_hz`/
-// `audio_bits` on [`punktfunk_connect_ex11`]. Set by hand only for 48 kHz/16-bit
-// lossless (indistinguishable from an unspecified ask).
-#define PUNKTFUNK_CLIENT_CAP_AUDIO_HIRES 16
-
-// Keep host speakers live this session (do not park the mix). Request-only;
-// hosts that do not know the bit ignore it.
-#define PUNKTFUNK_CLIENT_CAP_KEEP_HOST_AUDIO 32
 
 // [`PunktfunkProfileUnlock::kind`]: the account password as typed.
 #define PUNKTFUNK_UNLOCK_PASSWORD 1
@@ -525,7 +411,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 91
+#define PUNKTFUNK_ABI_VERSION 92
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -942,8 +828,10 @@
 // ([`PAD_AUDIO_MAGIC`](super::datagram::PAD_AUDIO_MAGIC), `0xD1`) and
 // [`HidOutput::AudioCtl`](super::datagram::HidOutput). Active only when the host answers
 // [`HOST_CAP_PAD_AUDIO`] and the pad's arrival declared a renderer
-// ([`crate::input::ARRIVAL_FLAG_PAD_AUDIO_HAPTICS`] / `_SPEAKER`).
-#define CLIENT_CAP_PAD_AUDIO 8
+// ([`crate::input::ARRIVAL_FLAG_PAD_AUDIO_HAPTICS`] / `_SPEAKER`). A C embedder drains
+// `punktfunk_connection_next_pad_audio` and declares its pads with
+// `punktfunk_connection_set_pad_audio_caps`.
+#define PUNKTFUNK_CLIENT_CAP_PAD_AUDIO 8
 
 // [`Welcome::host_caps`]: the host can forward the cursor out-of-band (Linux portal
 // `SPA_META_Cursor`, Windows the IddCx hardware-cursor channel). Not gamescope (capture has
@@ -965,8 +853,9 @@
 // [`Welcome::host_caps`]: the host can capture pad audio onto
 // [`PAD_AUDIO_MAGIC`](super::datagram::PAD_AUDIO_MAGIC) `0xD1`. Set only when the client
 // asked via [`CLIENT_CAP_PAD_AUDIO`]. When both bits agree, the host emits `0xD1` toward
-// pads whose arrivals declared a renderer.
-#define HOST_CAP_PAD_AUDIO 64
+// pads whose arrivals declared a renderer. A C embedder declares one with
+// `punktfunk_connection_set_pad_audio_caps`.
+#define PUNKTFUNK_HOST_CAP_PAD_AUDIO 64
 
 // [`Hello::client_caps`]: the client can play the lossless audio plane
 // ([`AUDIO_PCM_MAGIC`](super::datagram::AUDIO_PCM_MAGIC), `0xD3`) at the rate/depth it
@@ -1010,6 +899,12 @@
 // `ClientHello` entries. Every host sets it.
 #define PUNKTFUNK_HOST_CAP2_EXT 4
 
+// [`Welcome::host_caps2`](crate::quic::Welcome::host_caps2): the injector consumes
+// [`InputKind::Scroll`](crate::input::InputKind::Scroll) — source/phase-aware
+// normalized scroll. Without the bit the client's outbound seam converts each
+// event to the legacy `MouseScroll` vocabulary instead; the host never sees both.
+#define PUNKTFUNK_HOST_CAP2_SCROLL 8
+
 // [`Welcome::host_caps2`](crate::quic::Welcome::host_caps2): the host serves
 // [`ProbeRequest`](crate::quic::ProbeRequest)s from the moment the data plane is bound,
 // before its pipeline exists and without the one-per-10 s spacing, until the first video
@@ -1036,6 +931,7 @@
 // treated as HEVC-only.
 #define PUNKTFUNK_CODEC_HEVC 2
 
+// [`Hello::video_codecs`]: AV1.
 #define PUNKTFUNK_CODEC_AV1 4
 
 // [`Hello::video_codecs`]: PyroWave (opt-in wired-LAN intra-only wavelet,
@@ -1211,10 +1107,6 @@
 // Valve interrupt/feature reports are 64 bytes.
 #define PUNKTFUNK_HID_REPORT_MAX 64
 
-// Longest [`HidOutput::Trigger`] `effect`: DualSense mode byte plus ten parameters.
-// Encode and decode both clamp here.
-#define PUNKTFUNK_TRIGGER_EFFECT_MAX 11
-
 // [`HidOutput::HidRaw`] `kind`: interrupt-OUT / GATT write (`write` / `SDL_hid_write`).
 #define PUNKTFUNK_HID_RAW_OUTPUT 0
 
@@ -1252,13 +1144,16 @@
 // declared a renderer
 // ([`crate::input::ARRIVAL_FLAG_PAD_AUDIO_HAPTICS`]/`_SPEAKER`).
 // A lost frame is a concealed gap, never state.
-#define PAD_AUDIO_MAGIC 209
+#define PUNKTFUNK_PAD_AUDIO_MAGIC 209
 
-// DualSense voice-coil actuators. 5 ms Opus, same cadence as [`AUDIO_MAGIC`]: haptics are felt latency.
-#define PAD_AUDIO_KIND_HAPTICS 0
+// A pad-audio `kind` (in C, of `punktfunk_connection_next_pad_audio`): the BACK channel pair,
+// the DualSense voice-coil actuators. 5 ms Opus, same cadence as [`AUDIO_MAGIC`]: haptics are
+// felt latency.
+#define PUNKTFUNK_PAD_AUDIO_KIND_HAPTICS 0
 
-// Controller speaker. 10 ms Opus — speaker content can buffer for coding efficiency.
-#define PAD_AUDIO_KIND_SPEAKER 1
+// A pad-audio `kind`: the FRONT channel pair, the controller's speaker. 10 ms Opus — speaker
+// content can buffer for coding efficiency.
+#define PUNKTFUNK_PAD_AUDIO_KIND_SPEAKER 1
 
 // QUIC application close: client deliberate quit. Host tears the virtual display down
 // immediately (no keep-alive linger). Any other close still lingers for reconnect.
@@ -1347,6 +1242,7 @@
 // Implied by [`PEN_TOUCHING`]; [`PenTracker`] ORs it so a client that only sets TOUCHING still looks in-range.
 #define PUNKTFUNK_PEN_IN_RANGE 1
 
+// [`PenSample::state`] bit: the tip is in contact.
 #define PUNKTFUNK_PEN_TOUCHING 2
 
 // Primary barrel, or the client's squeeze mapping.
@@ -1359,10 +1255,13 @@
 // that sets it, and [`PenTracker::apply`] skips it until a capability says otherwise.
 #define PUNKTFUNK_PEN_PREDICTED 128
 
+// [`PenSample::tilt_deg`] sentinel: no tilt reading.
 #define PUNKTFUNK_PEN_TILT_UNKNOWN 255
 
+// [`PenSample::azimuth_deg`] / `roll_deg` sentinel: no reading.
 #define PUNKTFUNK_PEN_ANGLE_UNKNOWN 65535
 
+// [`PenSample::distance`] sentinel: no hover-distance reading.
 #define PUNKTFUNK_PEN_DISTANCE_UNKNOWN 65535
 
 // Coalesced capture at video-frame cadence: 240 Hz ÷ 30 fps = 8. More samples split across batches.
@@ -1448,34 +1347,34 @@
 #define PUNKTFUNK_HOST_POWER_CLOSE_CODE 107
 
 // `ClientHello.profile` names no profile on this host, or another seat's.
-#define PROFILE_UNKNOWN_CLOSE_CODE 108
+#define PUNKTFUNK_PROFILE_UNKNOWN_CLOSE_CODE 108
 
 // Every seat is taken. Reason bytes name the occupants.
-#define NO_SEAT_CLOSE_CODE 109
+#define PUNKTFUNK_NO_SEAT_CLOSE_CODE 109
 
 // The profile's seat is in use by another device.
-#define SEAT_OCCUPIED_CLOSE_CODE 110
+#define PUNKTFUNK_SEAT_OCCUPIED_CLOSE_CODE 110
 
 // The profile's seat can't run: removed, or its host would not start.
-#define SEAT_UNAVAILABLE_CLOSE_CODE 111
+#define PUNKTFUNK_SEAT_UNAVAILABLE_CLOSE_CODE 111
 
 // Not a rejection: the answer to an access-only hello. This device may connect now.
 // 0x70 and 0x71 are stream codes.
-#define ACCESS_GRANTED_CLOSE_CODE 114
+#define PUNKTFUNK_ACCESS_GRANTED_CLOSE_CODE 114
 
 // The profile needs an unlock this connect did not carry, or the host refused the one it
 // did. Reason bytes carry the sentence to prompt with; empty asks for the password. 0x73 is
 // `PATH_SHRANK_CLOSE_CODE`.
-#define PROFILE_LOCKED_CLOSE_CODE 116
+#define PUNKTFUNK_PROFILE_LOCKED_CLOSE_CODE 116
 
 // The keys this device and this host hold for each other no longer match, and only a PIN
 // pairing starts them over. A host sends it to a certificate its record retired whose
 // hello offers a pin the record does not hold.
-#define PAIR_AGAIN_CLOSE_CODE 117
+#define PUNKTFUNK_PAIR_AGAIN_CLOSE_CODE 117
 
 // A client's own verdict, never sent: the host shows no ML-DSA-87 certificate to a client
 // that holds an ML-DSA-87 pin for it. A pin the host never confirmed tries P-256 first.
-#define HOST_NEEDS_UPDATE_CLOSE_CODE 118
+#define PUNKTFUNK_HOST_NEEDS_UPDATE_CLOSE_CODE 118
 
 // Under-render floor; presenter upscales.
 #define PUNKTFUNK_MIN_SCALE 0.5
@@ -3757,8 +3656,8 @@ PunktfunkStatus punktfunk_connection_chroma_format(PunktfunkConnection *c, uint8
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
-// Host-resolved video codec: [`PUNKTFUNK_CODEC_H264`] / [`PUNKTFUNK_CODEC_HEVC`] /
-// [`PUNKTFUNK_CODEC_AV1`]. Build the decoder from this (never assume HEVC).
+// Host-resolved video codec: `PUNKTFUNK_CODEC_H264` / `PUNKTFUNK_CODEC_HEVC` /
+// `PUNKTFUNK_CODEC_AV1`. Build the decoder from this (never assume HEVC).
 // `*out` is filled when non-NULL. A host that did not negotiate reports HEVC. Moves with
 // [`punktfunk_connection_color_info`].
 //
