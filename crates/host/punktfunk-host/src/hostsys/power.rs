@@ -352,14 +352,16 @@ fn reopener(
 }
 
 /// Sleep, and restart when something will start the host again. The console user may sleep the
-/// Mac, as `pmset sleepnow` does.
+/// Mac, as `pmset sleepnow` does. Restarting or shutting down the Mac itself is not offered.
 #[cfg(target_os = "macos")]
 fn os_probe(verb: PowerVerb) -> Availability {
     match verb {
         PowerVerb::Sleep => Availability::yes(),
         PowerVerb::Restart if mac_restart_here() != MacRestart::Refused => Availability::yes(),
         PowerVerb::Restart => Availability::refused("host_restart_no_user_service"),
-        PowerVerb::Reboot | PowerVerb::Shutdown => unsupported(),
+        PowerVerb::Reboot | PowerVerb::Shutdown => {
+            Availability::refused("host_power_not_supported_here")
+        }
     }
 }
 
@@ -408,7 +410,7 @@ fn os_probe(_verb: PowerVerb) -> Availability {
     unsupported()
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+#[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
 fn unsupported() -> Availability {
     Availability::refused("host_power_unsupported")
 }

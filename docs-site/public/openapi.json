@@ -110,7 +110,7 @@
             }
           },
           "409": {
-            "description": "Refused: an action is already in flight, another device's session is live or a seat host doesn't answer (cert lane), the platform said no (a foreign sleep inhibitor, a second local user, a single monitor, …), or `host.update` has nothing to install or no one-click update on this install",
+            "description": "Refused: an action is already in flight, another device's session is live or a seat host doesn't answer (cert lane), the platform said no (a foreign sleep inhibitor, a second local user, a single monitor, a Mac host asked to restart or shut down, …), or `host.update` has nothing to install or no one-click update on this install",
             "content": {
               "application/json": {
                 "schema": {
@@ -130,7 +130,7 @@
             }
           },
           "501": {
-            "description": "This host platform has no executor for it (macOS host)",
+            "description": "This host platform has no power executor: neither Linux, Windows nor macOS",
             "content": {
               "application/json": {
                 "schema": {
