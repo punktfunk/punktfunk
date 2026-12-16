@@ -3,8 +3,8 @@
 //!
 //! `overlay_tick` gathers while a console exists and hands [`OverlayFacts::ctx`] to
 //! `Overlay::frame` once. The gather keeps the mute notices' clocks. The stream's chrome,
-//! notices and ring show once it is connected. The pads are gathered only while the console
-//! shows and the ring's facts only while the ring does: nothing else reads them.
+//! notices, held places and ring show once it is connected. The pads are gathered only while
+//! the console shows and the ring's facts only while the ring does: nothing else reads them.
 
 use super::shell::{capture_hint, overlay_scale};
 use super::stream::ring_facts;
@@ -27,6 +27,7 @@ pub(super) struct OverlayFacts<'s> {
     notice: Option<&'s str>,
     mic_notice: Option<bool>,
     audio_mute: Option<&'static str>,
+    held: Vec<(u8, u32)>,
     resizing: bool,
     pad: Option<PadInfo>,
     pads: Vec<PadInfo>,
@@ -52,6 +53,7 @@ impl OverlayFacts<'_> {
             notice: self.notice,
             mic_notice: self.mic_notice,
             audio_mute: self.audio_mute,
+            held: &self.held,
             resizing: self.resizing,
             pad: self.pad.as_ref().map(|p| p.name.as_str()),
             pad_pref: self.pad.as_ref().map(|p| p.pref),
@@ -123,6 +125,7 @@ impl Shell {
                 .mic_muted_at
                 .and_then(|at| punktfunk_core::client::mic_mute_notice(mic_muted, at.elapsed())),
             audio_mute,
+            held: live.map_or_else(Vec::new, |_| self.gamepad.held()),
             resizing: live.is_some_and(|st| st.resize_overlay.active()),
             pad,
             pads: if console_visible {

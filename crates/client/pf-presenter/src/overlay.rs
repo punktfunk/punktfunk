@@ -69,6 +69,9 @@ pub struct FrameCtx<'a> {
     /// while it is audible, or once a local mute has been read. A host mute stands.
     /// Independent of the stats tier.
     pub audio_mute: Option<&'a str>,
+    /// Each held player number with the seconds its place still waits
+    /// ([`pf_client_core::gamepad::GamepadService::held`]); empty outside a stream.
+    pub held: &'a [(u8, u32)],
     /// Mid-stream Match-window resize in flight. Draw a full-screen scrim and spinner until
     /// the new-resolution frame arrives.
     pub resizing: bool,

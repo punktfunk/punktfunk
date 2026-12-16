@@ -427,12 +427,14 @@ fn face_line(face: Face) -> Option<String> {
         Face::Live => None,
         Face::Resting => Some(c::console_pad_resting().into()),
         Face::Steam => Some(c::console_pad_steam_order().into()),
-        Face::Held(left) => Some(c::console_pad_held(format!(
-            "{}:{:02}",
-            left / 60,
-            left % 60
-        ))),
+        Face::Held(left) => Some(held_line(left)),
     }
+}
+
+/// A held place's line, with the `left` seconds it waits as minutes and seconds. The card and
+/// the stream's chrome both say it.
+pub(crate) fn held_line(left: u32) -> String {
+    pf_l10n::console::console_pad_held(format!("{}:{:02}", left / 60, left % 60))
 }
 
 /// Every listed controller is Steam Input's virtual one, so Steam decides who is which player.

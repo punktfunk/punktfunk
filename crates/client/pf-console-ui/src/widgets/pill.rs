@@ -18,8 +18,8 @@ use crate::el::El;
 use crate::glyphs;
 use crate::icons::{self, Icon};
 use crate::theme::{
-    corner, fill, panel, space, Fonts, Frame, PanelStroke, Tone, Type, ERROR, FLOAT_RAISED,
-    HALF_CAP, W,
+    corner, fill, panel, space, CardState, Fonts, Frame, PanelStroke, Tone, Type, ERROR,
+    FLOAT_RAISED, HALF_CAP, W,
 };
 use pf_client_core::menu_nav::PadBattery;
 use skia_safe::{Canvas, Color4f, RRect, Rect};
@@ -229,6 +229,9 @@ pub struct Tag {
     pub colour: Color4f,
     /// A red dot on the tag's corner.
     pub low: bool,
+    /// Its controller dropped out of a game and the number waits: the tag keeps a held
+    /// card's share of its ink.
+    pub held: bool,
 }
 
 impl Tag {
@@ -239,6 +242,7 @@ impl Tag {
             number,
             colour: Color4f { r, g, b, a: 1.0 },
             low: false,
+            held: false,
         }
     }
 }
@@ -564,8 +568,16 @@ fn faded(c: Color4f, ui: &Frame) -> Color4f {
 
 /// A player's number on a square of the player's colour, `r` the square, px: its corner 0.28
 /// of its side, the number Bold at 0.6 of it in black or white ([`Frame::on`]). A dimmed frame
-/// dims the square too. A low battery puts a red dot on the top right corner.
+/// dims the square too, and a held tag dims as a held card does. A low battery puts a red dot on
+/// the top right corner.
 pub fn tag(canvas: &Canvas, ui: &Frame, fonts: &Fonts, t: Tag, r: Rect) {
+    let held;
+    let ui = if t.held {
+        held = ui.dim(CardState::Held.share(false));
+        &held
+    } else {
+        ui
+    };
     let side = f64::from(r.width());
     let c = (TAG_CORNER * side) as f32;
     canvas.draw_rrect(RRect::new_rect_xy(r, c, c), &fill(faded(t.colour, ui)));

@@ -259,6 +259,14 @@ impl GamepadService {
         self.pads.lock().unwrap().clone()
     }
 
+    /// Each held number with the seconds its place still waits, read without a copy of the
+    /// list: the stream's chrome asks every frame.
+    pub fn held(&self) -> Vec<(u8, u32)> {
+        (self.pads.lock().unwrap().iter())
+            .filter_map(|p| Some((p.number?, p.held?)))
+            .collect()
+    }
+
     pub fn active(&self) -> Option<PadInfo> {
         self.active.lock().unwrap().clone()
     }

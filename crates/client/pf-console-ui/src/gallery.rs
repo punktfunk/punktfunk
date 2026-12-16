@@ -255,7 +255,8 @@ fn outlines(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
 }
 
 /// The pill family, a row each: its sizes, its looks, its leads and its trails, the heights a
-/// caller owns, a label cut to its rectangle, the tag at its three sides and the switch.
+/// caller owns, a label cut to its rectangle, the tag at its three sides, low and held, and the
+/// switch.
 fn pills(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
     use crate::icons::{self, Icon};
     use crate::widgets::{
@@ -472,6 +473,12 @@ fn pills(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
         x += GAP * k;
     }
     tag(c, ui, fonts, couch[2], square(x, TAG_ON_STREAM));
+    x += (TAG_ON_STREAM + GAP) * k;
+    let held = Tag {
+        held: true,
+        ..players[1]
+    };
+    tag(c, ui, fonts, held, square(x, TAG_ON_STREAM));
     x += (TAG_ON_STREAM + GAP) * k;
     open_tag(c, ui, square(x, TAG_ON_CARD), k);
     x += (TAG_ON_CARD + GAP) * k;
