@@ -167,6 +167,8 @@ struct Pacer {
     /// yet, and the wire clock has no anchor to continue from.
     sent_any: bool,
     bonus_taken: bool,
+    /// Rate windows ended as lost audio since the last stats line.
+    rate_resets: u64,
 }
 
 /// A stretch of capture timing the capture clock: `samples` interleaved samples since `start`.
@@ -211,6 +213,7 @@ impl Pacer {
             last_chunk_at: now,
             sent_any: false,
             bonus_taken: false,
+            rate_resets: 0,
         }
     }
 
@@ -253,10 +256,11 @@ impl Pacer {
     /// its samples took, within [`RATE_FOLLOW_PPM`] of nominal.
     ///
     /// A chunk half a chunk behind its samples is late; still behind on the next chunk, audio
-    /// was lost. Lost audio and a covered hole end the window and keep the slot: the audio lost
-    /// would read as a slow clock, and its lag stays for the hole rule to cover. A window
-    /// closes only on an on-time chunk, so a late capture wake moves no estimate. A window that
-    /// started on a late chunk would time the clock fast and leave the schedule ahead for good.
+    /// was lost, counted in `rate_resets`. Lost audio and a covered hole end the window and keep
+    /// the slot: the audio lost would read as a slow clock, and its lag stays for the hole rule
+    /// to cover. A window closes only on an on-time chunk, so a late capture wake moves no
+    /// estimate. A window that started on a late chunk would time the clock fast and leave the
+    /// schedule ahead for good.
     fn follow_capture(
         &mut self,
         now: std::time::Instant,
@@ -274,6 +278,7 @@ impl Pacer {
         let behind = lag - w.on_time_lag_ns >= (quantum.as_nanos() / 2) as i128;
         if behind && w.behind {
             self.window = None;
+            self.rate_resets += 1;
             return;
         }
         w.behind = behind;
@@ -291,6 +296,12 @@ impl Pacer {
         let ns = ns.clamp(nominal - slack, nominal + slack);
         self.interval = std::time::Duration::from_nanos(ns as u64);
         self.window = Some(RateWindow::new(now));
+    }
+
+    /// How far one slot sits from a nominal frame to follow the capture clock, in ppm.
+    fn rate_ppm(&self) -> i64 {
+        let nominal = self.nominal.as_nanos() as i128;
+        ((self.interval.as_nanos() as i128 - nominal) * 1_000_000 / nominal) as i64
     }
 
     /// Start one wake's releases: at most one bonus frame per wake.
@@ -882,6 +893,14 @@ struct Egress {
     congested_drops: u64,
     /// The last frame in parts found no room; until one fits, a frame checks once.
     stalled: bool,
+    /// How far past its deadline the current wake came back.
+    oversleep: std::time::Duration,
+    /// The queue held less than a frame before the chunk the current wake brought.
+    starved: bool,
+    /// This window's late frames that a late wake explains, and those that waited for capture.
+    late_wake: u64,
+    late_capture: u64,
+    max_oversleep_us: u64,
 }
 
 impl Egress {
@@ -895,10 +914,25 @@ impl Egress {
             oversized_drops: 0,
             congested_drops: 0,
             stalled: false,
+            oversleep: std::time::Duration::ZERO,
+            starved: false,
+            late_wake: 0,
+            late_capture: 0,
+            max_oversleep_us: 0,
         }
     }
 
-    /// Datagram `seq` left at `now`: scored against its slot and the previous departure.
+    /// A wait for capture came back `oversleep` past the deadline it asked for; `starved`: the
+    /// queue held less than a frame before the chunk it brought.
+    fn woke(&mut self, oversleep: std::time::Duration, starved: bool) {
+        self.oversleep = oversleep;
+        self.starved = starved;
+        self.max_oversleep_us = self.max_oversleep_us.max(oversleep.as_micros() as u64);
+    }
+
+    /// Datagram `seq` left at `now`: scored against its slot and the previous departure. A late
+    /// frame goes to the wake when the wake overslept half the miss or more, else to capture
+    /// when the queue was starved. The rest waited on the send itself.
     fn departed(
         &mut self,
         now: std::time::Instant,
@@ -913,6 +947,11 @@ impl Egress {
             infilled,
         );
         counters.note_audio_frame(late, infilled, was_late);
+        if was_late && self.oversleep * 2 >= late {
+            self.late_wake += 1;
+        } else if was_late && self.starved {
+            self.late_capture += 1;
+        }
         self.last_departure = Some(now);
     }
 
@@ -973,8 +1012,10 @@ impl Egress {
 
     /// Every `STATS_EVERY`, one line for the window, then a fresh window. Same window as the
     /// capture line so they read as a pair: holes at the tap with clean departures means the
-    /// host delivered everything it had.
-    fn log_window(&mut self) {
+    /// host delivered everything it had. `late_wake`, `late_capture` and `max_oversleep_ms` say
+    /// whether late frames waited on this thread's wake or on capture; `rate_ppm` and
+    /// `rate_resets` whether the schedule follows the capture clock.
+    fn log_window(&mut self, pacer: &mut Pacer) {
         if self.window_at.elapsed() < crate::audio::capture_policy::STATS_EVERY {
             return;
         }
@@ -982,9 +1023,14 @@ impl Egress {
             sent = self.stats.sent,
             infilled = self.stats.infilled,
             late = self.stats.late,
+            late_wake = self.late_wake,
+            late_capture = self.late_capture,
             max_late_ms = self.stats.max_late_ms(),
+            max_oversleep_ms = self.max_oversleep_us / 1_000,
             max_spacing_ms = self.stats.max_spacing_ms(),
             reanchors = self.stats.reanchors,
+            rate_ppm = pacer.rate_ppm(),
+            rate_resets = std::mem::take(&mut pacer.rate_resets),
             // Cumulative for the session (the rest of this line resets per window):
             // a total answers "did this ever happen". Zero on a healthy session.
             oversized_drops = self.oversized_drops,
@@ -994,6 +1040,7 @@ impl Egress {
         // Keep this session's `frame_us`. `Default` would zero it, and every
         // departure would then count as late by a whole frame.
         self.stats = crate::audio::capture_policy::SendStats::new(self.frame_us);
+        (self.late_wake, self.late_capture, self.max_oversleep_us) = (0, 0, 0);
         self.window_at = std::time::Instant::now();
     }
 }
@@ -1070,10 +1117,15 @@ fn run_plane(args: &PlaneArgs, plane: super::handshake::AudioPlane, seq_io: &mut
         }
         // Wake on a chunk or the next owed slot, whichever first. Waiting only on capture
         // would make a hole cost more than the audio it swallowed — see [`InfillPolicy`].
-        let wake = pacer.wake_budget(std::time::Instant::now(), acc.len());
+        let asked = std::time::Instant::now();
+        let wake = pacer.wake_budget(asked, acc.len());
         let Some(chunk) = lease.next_chunk(Some(wake)) else {
             continue;
         };
+        egress.woke(
+            std::time::Instant::now().saturating_duration_since(asked + wake),
+            !chunk.is_empty() && acc.len() < fmt.frame_len,
+        );
         if !chunk.is_empty() {
             let quantum = fmt.duration(chunk.len());
             if pacer.on_chunk(std::time::Instant::now(), chunk.len(), quantum) {
@@ -1184,7 +1236,7 @@ fn run_plane(args: &PlaneArgs, plane: super::handshake::AudioPlane, seq_io: &mut
             // anchor to continue from — both preconditions for synthesizing anything.
             pacer.sent();
         }
-        egress.log_window();
+        egress.log_window(&mut pacer);
     }
     lease.park(&args.audio_cap);
     *seq_io = egress.seq;
@@ -1702,6 +1754,37 @@ mod tests {
         let (fit, n) = frame(&mut egress);
         assert!(!fit && n >= 2, "a new stall waits again: {n} checks");
         assert_eq!((egress.congested_drops, egress.seq), (3, 3));
+    }
+
+    /// A late frame goes to the wake that overslept, else to capture when the queue was short
+    /// of a frame. A frame held by the send itself goes to neither.
+    #[test]
+    fn a_late_frame_is_charged_to_its_cause() {
+        let counters = crate::session_status::SessionCounters::default();
+        let mut e = Egress::new(0, 5_000);
+        let t = Instant::now();
+        e.woke(MS(5), false);
+        e.departed(t, MS(6), false, &counters);
+        e.woke(Duration::ZERO, true);
+        e.departed(t, MS(6), false, &counters);
+        e.departed(t, MS(1), false, &counters);
+        e.woke(Duration::ZERO, false);
+        e.departed(t, MS(6), false, &counters);
+        assert_eq!((e.stats.late, e.late_wake, e.late_capture), (3, 1, 1));
+        assert_eq!(e.max_oversleep_us, 5_000);
+    }
+
+    /// Two chunks in a row a whole chunk behind their samples end the rate window once.
+    #[test]
+    fn lost_audio_ends_the_rate_window_and_is_counted() {
+        let t0 = Instant::now();
+        let mut p = Pacer::new(5_000, 480, MS(5), t0);
+        for at in [0, 10, 30, 40] {
+            p.on_chunk(t0 + MS(at), 960, MS(10));
+        }
+        assert_eq!((p.rate_resets, p.window.is_none()), (1, true));
+        p.interval += Duration::from_nanos(1_000);
+        assert_eq!(p.rate_ppm(), 200);
     }
 
     /// The number this clock exists for, pinned exactly.
