@@ -90,6 +90,25 @@ pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativePadMark<'lo
         .resolve::<LogErrorAndDefault>()
 }
 
+/// `NativeBridge.nativePlayers(event)` — one event into the process's player-number table, as a
+/// JSON object; the board back, as JSON (`pf_client_core::players::table` names both). Needs no
+/// console. An event Kotlin could not hand over is the time passing.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_unom_punktfunk_kit_NativeBridge_nativePlayers<'local>(
+    mut env: EnvUnowned<'local>,
+    _this: JObject<'local>,
+    event: JString<'local>,
+) -> JString<'local> {
+    env.with_env(|env| {
+        let event = event
+            .try_to_string(env)
+            .unwrap_or_else(|_| r#"{"event":"tick"}"#.into());
+        let board = pf_client_core::players::table::step_json(&event);
+        env.new_string(board)
+    })
+    .resolve::<LogErrorAndDefault>()
+}
+
 /// `NativeBridge.nativeConsoleSurfaceCreated(handle, surface)` — the `SurfaceView`'s surface is
 /// up; the render thread wraps it in EGL and starts drawing.
 #[unsafe(no_mangle)]

@@ -841,6 +841,21 @@ pub extern "C" fn punktfunk_console_palettes() -> *mut c_char {
     })
 }
 
+/// One event into the process's player-number table, as a JSON object; the board back, as
+/// JSON (`pf_client_core::players::table` names both). Needs no console. NULL or text that is
+/// not UTF-8 is the time passing. Free with `punktfunk_console_string_free`.
+///
+/// # Safety
+/// `event` is NULL or a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_players_step(event: *const c_char) -> *mut c_char {
+    guard(std::ptr::null_mut(), || {
+        // SAFETY: NULL or NUL-terminated per this function's contract.
+        let event = unsafe { str_arg(event) }.unwrap_or(r#"{"event":"tick"}"#);
+        out_string(pf_client_core::players::table::step_json(event))
+    })
+}
+
 /// Word the Rust side's text in the first of `languages_json` that Punktfunk ships, a JSON
 /// array of BCP-47 tags, most preferred first. `punktfunk_console_new` does this from its
 /// `languages`; call it first when the palettes or the PyroWave warning are read with no
@@ -858,8 +873,8 @@ pub unsafe extern "C" fn punktfunk_console_set_languages(languages_json: *const 
     })
 }
 
-/// Free a string from `punktfunk_console_next_event`, `punktfunk_console_drain_cmds` or
-/// `punktfunk_console_palettes`.
+/// Free a string from `punktfunk_console_next_event`, `punktfunk_console_drain_cmds`,
+/// `punktfunk_console_palettes` or `punktfunk_players_step`.
 ///
 /// # Safety
 /// `s` is NULL or one of those strings, freed once.
@@ -929,6 +944,23 @@ mod tests {
             assert!(!p["name"].as_str().unwrap().starts_with('['));
             assert!(x["name"].as_str().unwrap().starts_with('['));
         }
+    }
+
+    /// The board comes back for an event, and for NULL.
+    #[test]
+    fn players_step_answers_the_board() {
+        let board = |event: *const c_char| {
+            // SAFETY: NULL or a NUL-terminated literal.
+            let raw = unsafe { punktfunk_players_step(event) };
+            // SAFETY: a NUL-terminated string from `punktfunk_players_step`, freed once.
+            let text = unsafe { CStr::from_ptr(raw) }.to_str().unwrap().to_owned();
+            // SAFETY: as above, and not used again.
+            unsafe { punktfunk_console_string_free(raw) };
+            serde_json::from_str::<serde_json::Value>(&text).unwrap()
+        };
+        let tick = board(c"{\"event\": \"tick\"}".as_ptr());
+        assert!(tick["controllers"].is_array());
+        assert!(board(std::ptr::null())["controllers"].is_array());
     }
 
     /// Bad input leaves the language alone; a list it ships is taken.
