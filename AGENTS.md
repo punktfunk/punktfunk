@@ -100,6 +100,8 @@ holds bugs and work the maintainer has already agreed to.
 Project SKILL.md files live in `.agents/skills/`. A harness that only
 scans its own vendor dir still finds them via this file.
 
+Asked to review or re-review a pull request: follow `.agents/skills/review-pr/SKILL.md`.
+
 ### Issue tracker
 
 Issues live as Gitea issues in `unom/punktfunk` on `git.unom.io`, driven by the `gitea` MCP server
