@@ -180,11 +180,12 @@ object Gamepad {
     private const val VID_AYN = 0x2020
     private const val PID_AYN_NINTENDO_STYLE = 0x0111
 
-    // Valve: Steam Deck built-in controller (0x1205); classic Steam Controller wired (0x1102) /
-    // dongle (0x1142). The host builds the virtual hid-steam pad. Sc2Capture claims the classic
-    // pad over USB and forwards its raw reports; this table is the plain InputDevice path.
+    // Valve: Steam Deck built-in controller (0x1205); classic Steam Controller wired (0x1102),
+    // on its dongle (0x1142) and over Bluetooth under either firmware (0x1105, 0x1106). The host
+    // builds the virtual hid-steam pad. Sc2Capture claims the classic pad over USB and forwards
+    // its raw reports; this table is the plain InputDevice path.
     private val PID_STEAMDECK = setOf(0x1205)
-    private val PID_STEAMCONTROLLER = setOf(0x1102, 0x1142)
+    private val PID_STEAMCONTROLLER = setOf(0x1102, 0x1142, 0x1105, 0x1106)
 
     // Steam Controller 2: wired (0x1302), BLE (0x1303), and Puck dongles (0x1304/0x1305).
     // Sc2Capture normally claims these directly; the plain InputDevice path is only a degraded
