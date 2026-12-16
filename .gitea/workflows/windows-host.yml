@@ -315,7 +315,7 @@ jobs:
             host_flags: '--features nvenc,qsv'
             encode_flags: '--features nvenc,qsv'
             bun_ship_zip: bun-windows-x64-baseline.zip
-            bun_ship_sha: 0f20ce6674d4f2dbcc8c5d59fdf99f7ba45f8c3b367e0f5781cbfa30a1c78d99
+            bun_ship_sha: 3c081c73865e7a3453a9d514cc2ba3d699880621bcf67bb17241ff5194cb1d4b
             suffix: ''
             rustflags: '-C target-feature=+crt-static'
           - arch: arm64
@@ -324,7 +324,7 @@ jobs:
             host_flags: '--no-default-features --features gamestream'
             encode_flags: ''
             bun_ship_zip: bun-windows-aarch64.zip
-            bun_ship_sha: 2d57a0eec0cb44d95c918c3f9734f60455a1306ae5085d76fc68f44e3ee30d09
+            bun_ship_sha: 41f57d49c3c6811888d9633c569e40b4eb1f7e92b5e5336e3abd3af03187d77a
             suffix: '_arm64'
             # Nothing but Opus names lrintf or floor on arm64, and the linker only serves an
             # import from a function already in the link.
@@ -532,13 +532,13 @@ jobs:
           # .output is self-contained (Nitro noExternals — deps bundled + tree-shaken, no
           # node_modules), so the installer ships just bun + a ~75-file .output instead of node +
           # a node_modules forest.
-          $ver = 'bun-v1.4.4'
+          $ver = 'bun-v1.4.5'
           # SHA-256 of each exact asset, pinned. GitHub release assets are MUTABLE at a fixed URL, so
           # the tag alone vouches for nothing — this binary is Authenticode-signed into our installer
           # and its hash published in the Ed25519 update manifest, i.e. our signature vouches for bytes
           # we downloaded. Verify them. On a bun bump, update $ver, this hash AND the matrix's
           # bun_ship_sha pair (from the release's SHASUMS256.txt).
-          $sha = 'cd2c0fccc78f3ede1f50ca827a15f063eda13d4d150a3d0674f4f6e323d864a5'
+          $sha = '815ab45ec7f549abf87e6869584b506eab088e24225683957b7e150b47d6de30'
           $td = '${{ matrix.td }}'
           New-Item -ItemType Directory -Force -Path $td | Out-Null
           function Get-Bun([string]$asset, [string]$pin, [string]$dst) {
