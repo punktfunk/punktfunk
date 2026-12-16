@@ -1048,6 +1048,7 @@
 	"display_q_remember_mode": "Option under 'Remember display settings': a separate set for each device at each resolution.",
 	"display_q_remember_help": "Hint under 'Remember display settings'. The desktop is the host's own desktop environment.",
 	"display_q_max": "Label of a number field (1 to 16) under 'Advanced', also its screen-reader label: how many device screens can exist at once.",
+	"display_q_max_help": "Help under the 'Up to this many screens at once' field (display_q_max). Kept screens (display_state_kept) count toward the limit as well as screens in a stream; one device streams at most four screens.",
 	"display_screens": "Card title on the Displays page: the list of the host's monitors and the screens streamed to devices.",
 	"display_turns_off": "Plain text on a monitor row in 'Screens': this monitor switches off while a device streams.",
 	"display_when_connects": "Card title on the Displays page above the policy summary and the preset cards.",

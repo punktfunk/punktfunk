@@ -103,7 +103,7 @@ export const AdvancedDisclosure: FC<{
 			))}
 			{effective && (
 				// 1..=16 is the host's own clamp on write.
-				<Field label={m.display_q_max()}>
+				<Field label={m.display_q_max()} help={m.display_q_max_help()}>
 					<InputNumber
 						min={1}
 						max={16}

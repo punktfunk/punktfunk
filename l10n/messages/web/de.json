@@ -1189,6 +1189,7 @@
 	"display_q_remember_mode": "Pro Gerät und Auflösung",
 	"display_q_remember_help": "Der Desktop des Hosts merkt sich die Skalierung für jedes Gerät.",
 	"display_q_max": "Höchstzahl an Bildschirmen",
+	"display_q_max_help": "Verbliebene Bildschirme zählen mit. Ein Gerät streamt bis zu vier Bildschirme.",
 	"display_screens": "Bildschirme",
 	"display_turns_off": "Wird ausgeschaltet",
 	"display_when_connects": "Wenn sich ein Gerät verbindet",

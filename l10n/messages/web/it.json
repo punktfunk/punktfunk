@@ -1234,6 +1234,7 @@
 	"display_q_remember_mode": "Per dispositivo e risoluzione",
 	"display_q_remember_help": "Permette al desktop dell’host di ricordare la scala per ogni dispositivo.",
 	"display_q_max": "Numero massimo di schermi contemporanei",
+	"display_q_max_help": "Contano anche gli schermi mantenuti. Un dispositivo trasmette fino a quattro schermi.",
 	"display_screens": "Schermi",
 	"display_turns_off": "Si spegne",
 	"display_when_connects": "Quando si connette un dispositivo",

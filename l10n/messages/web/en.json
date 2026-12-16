@@ -1374,6 +1374,7 @@
 	"display_q_remember_mode": "Per device and resolution",
 	"display_q_remember_help": "Lets the host's desktop remember scaling for each device.",
 	"display_q_max": "Up to this many screens at once",
+	"display_q_max_help": "Kept screens count too. One device streams up to four screens.",
 	"display_screens": "Screens",
 	"display_turns_off": "Turns off",
 	"display_when_connects": "When a device connects",

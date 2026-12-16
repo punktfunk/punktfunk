@@ -1234,6 +1234,7 @@
 	"display_q_remember_mode": "Por dispositivo e resolução",
 	"display_q_remember_help": "Permite que a área de trabalho do host lembre a escala de cada dispositivo.",
 	"display_q_max": "Até este número de telas ao mesmo tempo",
+	"display_q_max_help": "Telas mantidas também contam. Um dispositivo transmite até quatro telas.",
 	"display_screens": "Telas",
 	"display_turns_off": "Desliga",
 	"display_when_connects": "Quando um dispositivo se conecta",

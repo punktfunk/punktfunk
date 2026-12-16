@@ -1234,6 +1234,7 @@
 	"display_q_remember_mode": "Par appareil et résolution",
 	"display_q_remember_help": "Permet au bureau de l’hôte de mémoriser la mise à l’échelle de chaque appareil.",
 	"display_q_max": "Nombre maximal d’écrans simultanés",
+	"display_q_max_help": "Les écrans conservés comptent aussi. Un appareil diffuse jusqu’à quatre écrans.",
 	"display_screens": "Écrans",
 	"display_turns_off": "S’éteint",
 	"display_when_connects": "Quand un appareil se connecte",

@@ -1240,6 +1240,7 @@
 	"display_q_remember_mode": "Por dispositivo y resolución",
 	"display_q_remember_help": "Permite que el escritorio del host recuerde la escala de cada dispositivo.",
 	"display_q_max": "Hasta este número de pantallas a la vez",
+	"display_q_max_help": "Las pantallas retenidas también cuentan. Un dispositivo transmite hasta cuatro pantallas.",
 	"display_screens": "Pantallas",
 	"display_turns_off": "Se apaga",
 	"display_when_connects": "Cuando un dispositivo se conecta",
