@@ -200,7 +200,7 @@ pub struct CaptureMeta {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
-    /// `"h264" | "hevc" | "av1"`.
+    /// `"h264" | "hevc" | "av1" | "pyrowave"`.
     pub codec: String,
     /// Fingerprint prefix, or `""` if unknown.
     pub client: String,
