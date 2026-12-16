@@ -622,6 +622,27 @@ mod tests {
             scale,
         );
         d.save(&mut surface, "stream-pills");
+        // One held place alone: Player 2's tag and the 4:32 its number still waits.
+        let held = Hud {
+            stats: None,
+            stats_corner: HudCorner::TopRight,
+            stats_scale: 1.0,
+            mic_notice: None,
+            audio_mute: "",
+            access: None,
+            pill: None,
+            held: &[(2, 272)],
+        };
+        video(surface.canvas(), size);
+        draw_hud(
+            surface.canvas(),
+            &Frame::default(),
+            &fonts,
+            &held,
+            size,
+            scale,
+        );
+        d.save(&mut surface, "pn-stream-held");
         for (name, alpha) in [("stream-exit-hint", 1.0), ("stream-exit-hint-fading", 0.5)] {
             video(surface.canvas(), size);
             let ui = Frame::default().dim(alpha);

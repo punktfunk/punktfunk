@@ -3,12 +3,14 @@
 //! order.
 
 use super::shell;
+use crate::dump::Dump;
 use crate::screens::change_order::ChangeOrderScreen;
 use crate::screens::home::HomeScreen;
 use crate::screens::Screen;
-use crate::shell::Shell;
+use crate::shell::{Shell, Tab};
 use crate::textprobe::Run;
-use pf_client_core::menu_nav::{MenuEvent, PadBattery, PadInfo};
+use pf_client_core::menu_nav::{MenuEvent, PadBattery, PadInfo, PadLink};
+use punktfunk_core::config::GamepadPref;
 
 fn player(name: &str, n: u8) -> PadInfo {
     PadInfo {
@@ -246,4 +248,149 @@ fn a_controllers_menu_leads_its_title_with_the_tag() {
             assert!((mid(tag) - mid(title)).abs() < 3.0, "{tag:?} {title:?}");
         }
     }
+}
+
+/// Three controllers numbered 1 to 3, as the worker lists a board in use.
+fn trio() -> [PadInfo; 3] {
+    let pad = |id: &str, name: &str, ids: &str, pref, link, number| PadInfo {
+        name: name.into(),
+        key: format!("{ids}:{name}"),
+        id: id.into(),
+        pref,
+        detail: format!("{ids} \u{b7} gamepad \u{b7} dpad"),
+        forwarded: true,
+        rumble: true,
+        link,
+        number: Some(number),
+        ..Default::default()
+    };
+    [
+        pad(
+            "1",
+            "DualSense Wireless Controller",
+            "054c:0ce6",
+            GamepadPref::DualSense,
+            PadLink::Usb,
+            1,
+        ),
+        pad(
+            "2",
+            "Xbox Wireless Controller",
+            "045e:0b13",
+            GamepadPref::XboxOne,
+            PadLink::Bluetooth,
+            2,
+        ),
+        pad(
+            "3",
+            "Pro Controller",
+            "057e:2009",
+            GamepadPref::SwitchPro,
+            PadLink::Bluetooth,
+            3,
+        ),
+    ]
+}
+
+/// Ignored eyeball dump of the player board on the desktop, whose rules number controllers:
+/// the Controllers tab in four states, the notice a second controller raises, a controller's
+/// menu and Change order. Size and scale as the other dumps (1280x800 when unset).
+/// `PF_CONSOLE_DUMP=<dir> cargo test -p pf-console-ui --lib -- --ignored dump_player_board`.
+#[test]
+#[ignore]
+fn dump_player_board() {
+    use crate::screens::pad_menu::{PadMenuScreen, Row};
+    let d = Dump::from_env((1280, 800));
+    let fonts = crate::theme::build_fonts().unwrap();
+    // `n` frames at a step of 1/60 s; the chip names the first controller.
+    let draw = |s: &mut Shell, surface: &mut skia_safe::Surface, pads: &[PadInfo], n: usize| {
+        let (name, pref) =
+            (pads.first()).map_or((None, None), |p| (Some(p.name.as_str()), Some(p.pref)));
+        for _ in 0..n {
+            s.render_in(surface.canvas(), &d.viewport(), &fonts, name, pref, pads);
+        }
+    };
+    let fresh = |stack: Vec<Screen>| {
+        let (mut s, console, library) = shell(stack);
+        s.fake_clock = Some((100.0, 1.0 / 60.0));
+        (s, console, library)
+    };
+
+    let mut three = trio();
+    three[1].acting = true;
+    three[2].battery = Some(PadBattery {
+        percent: 15,
+        charging: false,
+    });
+    let mut resting = trio();
+    resting[1].acting = true;
+    resting[2].number = None;
+    let mut held = trio();
+    held[2].acting = true;
+    held[1].held = Some(272);
+    // Steam numbers its own pads, so the rules give them none.
+    let steam = ["4", "5"].map(|id| PadInfo {
+        name: "Steam Virtual Gamepad".into(),
+        key: "28de:11ff:Steam Virtual Gamepad".into(),
+        id: id.into(),
+        pref: GamepadPref::Xbox360,
+        steam_virtual: true,
+        forwarded: true,
+        detail: "28de:11ff \u{b7} gamepad \u{b7} dpad".into(),
+        ..Default::default()
+    });
+    let boards: [(&str, &[PadInfo]); 4] = [
+        ("pn-board-three", &three),
+        ("pn-board-resting", &resting),
+        ("pn-board-held", &held),
+        ("pn-board-steam", &steam),
+    ];
+    for (name, pads) in boards {
+        let (mut s, _console, _library) = fresh(vec![Screen::Home(HomeScreen::new())]);
+        let mut surface = d.surface();
+        draw(&mut s, &mut surface, pads, 30);
+        // A low battery raises its own notice; this frame shows the board.
+        s.toast = None;
+        assert!(s.switch_tab(Tab::Players));
+        draw(&mut s, &mut surface, pads, 60);
+        d.save(&mut surface, name);
+    }
+
+    // A second controller comes into use: the board, then its notice.
+    let [first, second, _] = trio();
+    let alone = [first.clone()];
+    let both = [
+        first,
+        PadInfo {
+            acting: true,
+            ..second
+        },
+    ];
+    let (mut s, _console, _library) = fresh(vec![Screen::Home(HomeScreen::new())]);
+    let mut surface = d.surface();
+    draw(&mut s, &mut surface, &alone, 30);
+    assert!(s.switch_tab(Tab::Players));
+    draw(&mut s, &mut surface, &alone, 60);
+    draw(&mut s, &mut surface, &both, 40);
+    assert!(s.toast.is_some(), "the second controller raised a notice");
+    d.save(&mut surface, "pn-toast-joined");
+
+    let pads = trio();
+    let rows = vec![Row::Player, Row::Identify, Row::ChangeOrder, Row::Forget];
+    let menu = Screen::PadMenu(PadMenuScreen::new(&pads[1], rows));
+    let (mut s, _console, _library) = fresh(vec![Screen::Home(HomeScreen::new()), menu]);
+    let mut surface = d.surface();
+    draw(&mut s, &mut surface, &pads, 60);
+    d.save(&mut surface, "pn-menu-player");
+
+    // Player 1 pressed; the worker waits on Player 2.
+    let waiting = trio().map(|p| PadInfo {
+        waits_on: Some(2),
+        ..p
+    });
+    let order = Screen::ChangeOrder(ChangeOrderScreen::new());
+    let (mut s, _console, _library) = fresh(vec![Screen::Home(HomeScreen::new()), order]);
+    let mut surface = d.surface();
+    draw(&mut s, &mut surface, &waiting, 60);
+    d.save(&mut surface, "pn-change-order");
 }
