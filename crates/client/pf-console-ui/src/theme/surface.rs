@@ -59,6 +59,8 @@ pub fn panel(
 pub enum CardState {
     /// In use.
     Live,
+    /// In use, and the last one a person pressed: its edge and a glow in this colour.
+    Acting(Color4f),
     /// Kept for someone who is away.
     Held,
     /// There, and not in use.
@@ -70,22 +72,27 @@ pub enum CardState {
 /// The share of its ink a held or resting card keeps, and keeps while it is focused.
 const QUIET: f32 = 0.45;
 const QUIET_FOCUSED: f32 = 0.8;
+/// The acting card's glow: its strength and blur, and its edge's width, design units.
+const ACTING_GLOW: f32 = 0.5;
+const ACTING_BLUR: f32 = 10.0;
+const ACTING_LINE: f32 = 1.6;
 
 impl CardState {
     /// The share of its ink a card in this state keeps: all of it unless the card is held or
     /// resting, more while it is focused.
     pub fn share(self, focused: bool) -> f32 {
         match (self, focused) {
-            (CardState::Live | CardState::Offered, _) => 1.0,
+            (CardState::Live | CardState::Acting(_) | CardState::Offered, _) => 1.0,
             (_, false) => QUIET,
             (_, true) => QUIET_FOCUSED,
         }
     }
 }
 
-/// A card in `rect`: its `edge`, dashed when it is offered. Returns the frame its content
-/// paints with, `ui` dimmed to the state's share ([`CardState::share`], unfocused); place focus
-/// with `ui`. `corner` is design units, as for [`panel`].
+/// A card in `rect`: its `edge`, dashed when it is offered, a glow and a coloured edge when it
+/// acted last. Returns the frame its content paints with, `ui` dimmed to the state's share
+/// ([`CardState::share`], unfocused); place focus with `ui`. `corner` is design units, as for
+/// [`panel`].
 pub fn card(
     canvas: &Canvas,
     ui: &Frame,
@@ -99,8 +106,32 @@ pub fn card(
         CardState::Offered => PanelStroke::EdgeDashed,
         _ => edge,
     };
-    panel(canvas, ui, rect, corner, None, edge, k);
+    match state {
+        CardState::Acting(c) => acting(canvas, ui, rect, corner, c, k),
+        _ => panel(canvas, ui, rect, corner, None, edge, k),
+    }
     ui.dim(state.share(false))
+}
+
+/// The glow and the edge of the card that acted, in `colour`. The glow is drawn only outside
+/// the card, as [`focus_halo`] is.
+fn acting(canvas: &Canvas, ui: &Frame, rect: Rect, corner: f32, colour: Color4f, k: f32) {
+    let rr = RRect::new_rect_xy(rect, corner * k, corner * k);
+    let tint = |a: f32| Color4f {
+        a: a * ui.opacity,
+        ..colour
+    };
+    let mut glow = fill(tint(ACTING_GLOW));
+    glow.set_mask_filter(MaskFilter::blur(
+        skia_safe::BlurStyle::Outer,
+        ACTING_BLUR * k,
+        None,
+    ));
+    canvas.save();
+    canvas.clip_rrect(rr, skia_safe::ClipOp::Difference, true);
+    canvas.draw_rrect(rr, &glow);
+    canvas.restore();
+    canvas.draw_rrect(rr, &stroke(tint(1.0), (ACTING_LINE * k).max(1.0)));
 }
 
 /// 4×5 row-major colour matrix: neighbours lose saturation and brightness with

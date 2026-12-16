@@ -1,6 +1,7 @@
 //! The pill: one capsule with a lead, a label and a trail. Every capsule the console draws is
 //! one: a button, a filter, the controller chip, a badge on a cover, the toast, the hint bar's
-//! body, a pill over the stream. And the tag: a player's number on a square.
+//! body, a pill over the stream. And the tag: a player's number on a square, or the dashed place
+//! for one.
 //!
 //! A [`Pill`] is a value: a [`Size`], a [`Look`], a [`Lead`], a label and a [`Trail`]. It
 //! measures its width ([`Pill::measure`]), paints into a rectangle ([`Pill::paint`]) and makes a
@@ -17,7 +18,8 @@ use crate::el::El;
 use crate::glyphs;
 use crate::icons::{self, Icon};
 use crate::theme::{
-    corner, fill, panel, space, Fonts, Frame, PanelStroke, Tone, Type, FLOAT_RAISED, HALF_CAP, W,
+    corner, fill, panel, space, Fonts, Frame, PanelStroke, Tone, Type, ERROR, FLOAT_RAISED,
+    HALF_CAP, W,
 };
 use pf_client_core::menu_nav::PadBattery;
 use skia_safe::{Canvas, Color4f, RRect, Rect};
@@ -127,6 +129,9 @@ const TAG_TYPE: Type = Type {
 };
 /// Between two tags, design units.
 const TAG_GAP: f64 = 4.0;
+/// A low battery's dot and the ring of ground round it, shares of the tag's side.
+const LOW_DOT: f64 = 0.4;
+const LOW_RING: f64 = 0.075;
 
 /// How tall a pill is, and so its text and its air.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -217,11 +222,25 @@ pub enum Trail<'a> {
     Tags(&'a [Tag]),
 }
 
-/// A player's number and the player's colour.
+/// A player's number and the player's colour, and whether its controller's battery is low.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Tag {
     pub number: u8,
     pub colour: Color4f,
+    /// A red dot on the tag's corner.
+    pub low: bool,
+}
+
+impl Tag {
+    /// Player `number` in the colour the player rules give it.
+    pub fn player(number: u8) -> Tag {
+        let [r, g, b] = pf_client_core::players::colour(number).map(|v| f32::from(v) / 255.0);
+        Tag {
+            number,
+            colour: Color4f { r, g, b, a: 1.0 },
+            low: false,
+        }
+    }
 }
 
 /// One capsule. Build it with [`Pill::new`] and the methods after it.
@@ -544,11 +563,12 @@ fn faded(c: Color4f, ui: &Frame) -> Color4f {
 }
 
 /// A player's number on a square of the player's colour, `r` the square, px: its corner 0.28
-/// of its side, the number Bold at 0.6 of it in black or white ([`Frame::on`]).
+/// of its side, the number Bold at 0.6 of it in black or white ([`Frame::on`]). A dimmed frame
+/// dims the square too. A low battery puts a red dot on the top right corner.
 pub fn tag(canvas: &Canvas, ui: &Frame, fonts: &Fonts, t: Tag, r: Rect) {
     let side = f64::from(r.width());
     let c = (TAG_CORNER * side) as f32;
-    canvas.draw_rrect(RRect::new_rect_xy(r, c, c), &fill(t.colour));
+    canvas.draw_rrect(RRect::new_rect_xy(r, c, c), &fill(faded(t.colour, ui)));
     let number = Type {
         size: TAG_TYPE.size * side,
         ..TAG_TYPE
@@ -559,6 +579,29 @@ pub fn tag(canvas: &Canvas, ui: &Frame, fonts: &Fonts, t: Tag, r: Rect) {
     fonts
         .at(number, 1.0)
         .mid_centered(canvas, digits(t.number, &mut buf), cx, cy, ink);
+    if t.low {
+        let (dot, at) = ((LOW_DOT * side) as f32, (r.right, r.top));
+        canvas.draw_circle(
+            at,
+            dot / 2.0 + (LOW_RING * side) as f32,
+            &fill(ui.shade(1.0)),
+        );
+        canvas.draw_circle(at, dot / 2.0, &fill(faded(ERROR, ui)));
+    }
+}
+
+/// The place a number takes once its controller is in use: the tag's square, dashed and empty.
+pub fn open_tag(canvas: &Canvas, ui: &Frame, r: Rect, k: f64) {
+    let corner = TAG_CORNER * f64::from(r.width()) / k;
+    panel(
+        canvas,
+        ui,
+        r,
+        corner as f32,
+        None,
+        PanelStroke::EdgeDashed,
+        k as f32,
+    );
 }
 
 /// `n` in decimal, written into `buf`: a tag's number with no allocation.
@@ -616,10 +659,7 @@ mod tests {
     /// A pill that holds a tag is a rounded rectangle whose corner follows the tag's.
     #[test]
     fn a_tag_sets_the_corner() {
-        let tags = [Tag {
-            number: 1,
-            colour: Color4f::new(0.4, 0.6, 1.0, 1.0),
-        }];
+        let tags = [Tag::player(1)];
         let chip = Pill::new(Size::Chip, Look::Float, "Pad").trail(Trail::Tags(&tags));
         let r = Rect::from_xywh(0.0, 0.0, 120.0, 24.0);
         assert!((chip.corner(r, 1.0) - 8.48).abs() < 1e-4);
