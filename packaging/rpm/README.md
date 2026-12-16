@@ -12,8 +12,8 @@ Gitea Release) — separate repos, so a stable box never jumps to a canary build
 `bazzite` stable group; use `bazzite-canary` for the latest main builds. Each group's RPM is built in
 its own image (`ci/fedora-rpm.Dockerfile` per Fedora release, `ci/opensuse-rpm.Dockerfile` for
 Tumbleweed) so its auto-generated library Requires
-match that distro's sonames; the NVIDIA driver lib (`libcuda.so.1`) is
-excluded — NVENC/EGL come from whatever NVIDIA stack the host runs (a weak Recommends).
+match that distro's sonames. No binary links the NVIDIA driver lib (`libcuda.so.1`): NVENC/EGL
+come from whatever NVIDIA stack the host runs (a weak Recommends).
 
 One spec serves both families, so a hard dependency in it names a library or a file, never one
 family's package name: `libei` is `libei1` on openSUSE, `vulkan-loader` is `libvulkan1`.

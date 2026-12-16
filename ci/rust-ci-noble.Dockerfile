@@ -8,10 +8,9 @@
 # Vulkan; opus is vendored via cmake) is soname-compatible across that range, so this ONE
 # universal host .deb replaces the 26.04-built one for every Ubuntu user.
 #
-# libcuda is deliberately NOT provided: the host dlopen's libcuda.so.1 at runtime (pf-zerocopy /
-# pf-encode) and never link-imports it, so — unlike the full-workspace rust-ci image, which builds
-# tests that DO link a cuda stub — this host-only build needs no NVIDIA driver package. NVENC/EGL
-# come from whatever driver the target runs, out of band.
+# libcuda is not provided: the host dlopen's libcuda.so.1 at runtime (pf-zerocopy / pf-encode)
+# and never link-imports it, so no build needs an NVIDIA driver package. NVENC/EGL come from
+# whatever driver the target runs, out of band.
 #
 # Rebuilt+pushed by .gitea/workflows/docker.yml (matrix: punktfunk-rust-ci-noble); consumed by the
 # `build-publish-host` job in .gitea/workflows/deb.yml. Bootstrap: like rust-ci, the first deb.yml

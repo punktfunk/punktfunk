@@ -455,6 +455,15 @@ cmd_remove() {
               /etc/gamescope-session-plus/sessions.d/steam 2>/dev/null; then
       rm -f /etc/gamescope-session-plus/sessions.d/steam
     fi
+    # The copies post_merge mirrors into /etc, while they still match the image.
+    for f in modules-load.d/punktfunk.conf udev/rules.d/60-punktfunk.rules; do
+      if cmp -s "/usr/lib/$f" "/etc/$f" 2>/dev/null; then rm -f "/etc/$f"; fi
+    done
+  fi
+  # The SELinux modules post-install loaded.
+  if command -v semodule >/dev/null 2>&1; then
+    semodule -r punktfunk-ds-inhibit >/dev/null 2>&1 || :
+    semodule -r punktfunk-pasta-nnp >/dev/null 2>&1 || :
   fi
   rm -f /etc/xdg/autostart/io.unom.Punktfunk.Tray.desktop
   # $FLOOR_FILE deliberately survives: it is anti-rollback state, not installation state, and a

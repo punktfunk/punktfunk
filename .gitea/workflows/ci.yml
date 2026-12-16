@@ -1,6 +1,6 @@
 # CI for punktfunk (Gitea Actions). Linux jobs run on the `ubuntu-24.04` fleet label; the
 # Rust job runs inside the prebuilt builder image (ci/rust-ci.Dockerfile — PipeWire, GL/GBM,
-# libcuda link stub, pinned-channel rustup) so the workspace links the
+# pinned-channel rustup) so the workspace links the
 # same libs as the dev boxes. Builder images come from the LAN registry on home-ci-core
 # (content-keyed, docker.yml) — never the WAN. Apple client CI lives in apple.yml (macOS
 # runner). The report-only benchmarks live in bench.yml (nightly + dispatch) so they do not
