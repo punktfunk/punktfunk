@@ -11,7 +11,8 @@ use super::route::{
     ring_on_select_a, route, steer, Action, Gates, MenuReads, MenuSettle, PadInput, PadRoute,
 };
 use super::{
-    is_steam_deck, set_valve_hidapi, Ctl, PadCmd, PadReading, PadsHook, ShortcutFired, PAD_TEST,
+    is_steam_deck, set_valve_hidapi, Ctl, LinkAction, LinkHook, PadCmd, PadReading, PadsHook,
+    ShortcutFired, PAD_TEST,
 };
 use crate::menu_nav::{
     ring_sector, MenuEvent, MenuNav, MenuPulse, MenuSample, PadBattery, PadInfo, PadLink,
@@ -584,6 +585,8 @@ pub(super) struct Worker {
     active_out: Arc<Mutex<Option<PadInfo>>>,
     /// Told the count whenever [`Self::publish`] changes it ([`Ctl::PadsHook`]).
     pads_hook: Option<PadsHook>,
+    /// Told what the console asks of a Bluetooth controller's link ([`Ctl::LinkHook`]).
+    link_hook: Option<LinkHook>,
     /// Open only while a session is attached; opening grabs hardware.
     slots: Vec<Slot>,
     /// Forwarded pads open in a session and not yet declared to the host: a controller that
@@ -1551,6 +1554,7 @@ impl Worker {
                     .count();
                 self.tell_pads(count);
             }
+            Ctl::LinkHook(hook) => self.link_hook = hook,
             Ctl::Pad(pad, cmd) => self.on_pad(pad, cmd),
             Ctl::Order(ask) => {
                 self.numbers.change_order(ask, Instant::now());
@@ -1560,15 +1564,33 @@ impl Worker {
     }
 
     /// A console command on controller `pad`: the Player row and Forget go to the rules,
-    /// Identify to the controller.
+    /// Identify to the controller, Turn off and Forget's pairing to the link hook.
     fn on_pad(&mut self, pad: u32, cmd: PadCmd) {
         let now = Instant::now();
         match cmd {
             PadCmd::Step(to) => self.numbers.step_to(pad, to, now),
-            PadCmd::Forget => self.numbers.forget(pad, now),
+            PadCmd::Forget => {
+                self.numbers.forget(pad, now);
+                self.link_action(pad, LinkAction::Forget);
+            }
             PadCmd::Identify => self.identify(pad, now),
+            PadCmd::TurnOff => self.link_action(pad, LinkAction::TurnOff),
         }
         self.apply_numbers();
+    }
+
+    /// Hands `what` and the serial of `pad` to the link hook, when `pad` is open on Bluetooth
+    /// and reports one.
+    fn link_action(&self, pad: u32, what: LinkAction) {
+        let Some(hook) = &self.link_hook else {
+            return;
+        };
+        if self.link_of(pad) != PadLink::Bluetooth {
+            return;
+        }
+        if let Some(serial) = self.open_pad(pad).and_then(|p| p.serial_number()) {
+            hook(what, &serial);
+        }
     }
 
     /// Rumble `pad`, and flash its light where no stream holds it. In a stream the host's
@@ -2229,6 +2251,7 @@ impl Worker {
             pads_out,
             active_out,
             pads_hook: None,
+            link_hook: None,
             slots: Vec::new(),
             undeclared: Vec::new(),
             numbers: Numbers::new(crate::players::load_order(), at_start).retiring(
@@ -2889,7 +2912,12 @@ mod ctl_tests {
     #[test]
     fn a_command_on_a_missing_controller_does_nothing() {
         with_worker(|w, tx, rx| {
-            for cmd in [PadCmd::Step(2), PadCmd::Identify, PadCmd::Forget] {
+            for cmd in [
+                PadCmd::Step(2),
+                PadCmd::Identify,
+                PadCmd::Forget,
+                PadCmd::TurnOff,
+            ] {
                 tx.send(Ctl::Pad(7, cmd)).unwrap();
             }
             tx.send(Ctl::Rumble(false)).unwrap();

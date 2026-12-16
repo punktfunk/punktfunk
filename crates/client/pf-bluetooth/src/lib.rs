@@ -52,6 +52,20 @@ impl DeviceId {
         static KEY: OnceLock<std::hash::RandomState> = OnceLock::new();
         Some(DeviceId(KEY.get_or_init(Default::default).hash_one(hex)))
     }
+
+    /// The id as text a command can carry: sixteen hex digits that mean nothing outside this
+    /// process. [`DeviceId::from_token`] reads it back.
+    pub fn token(self) -> String {
+        format!("{:016x}", self.0)
+    }
+
+    /// The id a [`DeviceId::token`] names. `None` for text that is not a token.
+    pub fn from_token(token: &str) -> Option<DeviceId> {
+        if token.len() != 16 || !token.chars().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        u64::from_str_radix(token, 16).ok().map(DeviceId)
+    }
 }
 
 /// The adapter, as the board describes it.
@@ -218,6 +232,16 @@ mod tests {
         assert_eq!(id, DeviceId::from_address("0a-0b-0c-0d-0e-0f"));
         assert_eq!(id, DeviceId::from_address("0A_0B_0C_0D_0E_0F"));
         assert_ne!(id, DeviceId::from_address("0A:0B:0C:0D:0E:10"));
+    }
+
+    #[test]
+    fn an_id_survives_its_token_and_a_stray_string_is_no_token() {
+        let id = DeviceId::from_address("0A:0B:0C:0D:0E:0F").unwrap();
+        assert_eq!(id.token().len(), 16);
+        assert_eq!(DeviceId::from_token(&id.token()), Some(id));
+        for stray in ["", "0A:0B:0C:0D:0E:0F", "xyz", "0123456789abcdeg"] {
+            assert_eq!(DeviceId::from_token(stray), None, "{stray}");
+        }
     }
 
     #[test]

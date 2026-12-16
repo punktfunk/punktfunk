@@ -607,26 +607,7 @@ fn card(
         return;
     };
     let p = &pads[i];
-    let art = art_for(Some(p.pref));
-    if let Some(d) = drawings.iter().find(|d| std::ptr::eq(d.art, art)) {
-        // The pad fills the room above its text block, centred, at rest.
-        let room_h = base - 44.0 * k - t0;
-        let scale = (ART_W * k / f64::from(art.w)).min(room_h / f64::from(art.h));
-        let (w, h) = (f64::from(art.w) * scale, f64::from(art.h) * scale);
-        let x = f64::from(r.center_x()) - w / 2.0;
-        let y = t0 + (room_h - h) / 2.0;
-        draw_pad(
-            canvas,
-            ui,
-            fonts,
-            d,
-            &PadTestState::default(),
-            x,
-            y,
-            scale,
-            k,
-        );
-    }
+    draw_art(canvas, ui, fonts, drawings, p.pref, r, k);
     // The number's tag, or the dashed place a number takes; the battery on the tag's centre line.
     let side = TAG_ON_CARD * k;
     let square = Rect::from_xywh(l as f32, t0 as f32, side as f32, side as f32);
@@ -651,6 +632,41 @@ fn card(
         })
         .collect();
     draw_parts(canvas, line, &parts, (l, base), ui.ink(Tone::SECOND), max_w);
+}
+
+/// A controller of kind `pref` drawn at rest in card `r`: it fills the room above the text
+/// block, centred.
+fn draw_art(
+    canvas: &Canvas,
+    ui: &Frame,
+    fonts: &Fonts,
+    drawings: &[Drawing],
+    pref: GamepadPref,
+    r: Rect,
+    k: f64,
+) {
+    let art = art_for(Some(pref));
+    let Some(d) = drawings.iter().find(|d| std::ptr::eq(d.art, art)) else {
+        return;
+    };
+    let pad = space::CARD_INSET * k;
+    let (t0, base) = (f64::from(r.top) + pad, f64::from(r.bottom) - pad);
+    let room_h = base - 44.0 * k - t0;
+    let scale = (ART_W * k / f64::from(art.w)).min(room_h / f64::from(art.h));
+    let (w, h) = (f64::from(art.w) * scale, f64::from(art.h) * scale);
+    let x = f64::from(r.center_x()) - w / 2.0;
+    let y = t0 + (room_h - h) / 2.0;
+    draw_pad(
+        canvas,
+        ui,
+        fonts,
+        d,
+        &PadTestState::default(),
+        x,
+        y,
+        scale,
+        k,
+    );
 }
 
 /// A controller card's state: dimmed resting or held, glowing in its colour when it acted last
