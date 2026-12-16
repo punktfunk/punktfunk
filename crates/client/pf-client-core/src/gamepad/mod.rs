@@ -130,6 +130,8 @@ enum Ctl {
     PadsHook(Option<PadsHook>),
     /// [`GamepadService::pad_action`], on the controller with this SDL instance id.
     Pad(u32, PadCmd),
+    /// Change order, on every controller.
+    Order(crate::players::Ask),
 }
 
 /// What the console asks of one controller.
@@ -358,9 +360,21 @@ impl GamepadService {
     }
 
     /// The console's `action` on controller `pad` ([`PadInfo::id`]): `step` to player `to`,
-    /// `identify` or `forget`. Another action, or a `pad` that names no controller, does
-    /// nothing.
+    /// `identify` or `forget`. `order_start`, `order_done` and `order_back` run Change order on
+    /// every controller, whatever `pad` names. Another action, or a `pad` that names no
+    /// controller, does nothing.
     pub fn pad_action(&self, action: &str, pad: &str, to: Option<u8>) {
+        use crate::players::Ask;
+        let ask = match action {
+            "order_start" => Some(Ask::Start),
+            "order_done" => Some(Ask::Done),
+            "order_back" => Some(Ask::Back),
+            _ => None,
+        };
+        if let Some(ask) = ask {
+            let _ = self.ctl.send(Ctl::Order(ask));
+            return;
+        }
         let Ok(pad) = pad.parse::<u32>() else {
             return;
         };
@@ -593,7 +607,8 @@ mod tests {
     }
 
     /// The console's step, identify and forget reach the worker for the controller its id
-    /// names. Rumble is Android's, and a step names its number.
+    /// names. Rumble is Android's, and a step names its number. Change order names no
+    /// controller.
     #[test]
     fn the_consoles_commands_name_a_controller_by_its_id() {
         let (service, pump) = GamepadService::pumped(true);
@@ -603,13 +618,20 @@ mod tests {
         service.pad_action("rumble", "7", None);
         service.pad_action("step", "7", None);
         service.pad_action("identify", "054c:0ce6:DualSense", None);
+        service.pad_action("order_start", "", None);
+        service.pad_action("order_done", "7", None);
+        service.pad_action("order_back", "", None);
         let queued: Vec<Ctl> = pump.ctl_rx.iter().flat_map(|rx| rx.try_iter()).collect();
+        use crate::players::Ask;
         assert!(matches!(
             queued[..],
             [
                 Ctl::Pad(7, PadCmd::Step(2)),
                 Ctl::Pad(7, PadCmd::Identify),
-                Ctl::Pad(12, PadCmd::Forget)
+                Ctl::Pad(12, PadCmd::Forget),
+                Ctl::Order(Ask::Start),
+                Ctl::Order(Ask::Done),
+                Ctl::Order(Ask::Back)
             ]
         ));
     }

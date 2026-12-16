@@ -14,10 +14,13 @@
 //! A controller no stream holds shows its number: the number's colour on the light bar and the
 //! number on the player lights ([`Lit`]). Identify flashes it ([`flash`]).
 //!
+//! Change order runs here, not in the console: a controller's first press in it takes the next
+//! number, and [`Numbers::awaits`] keeps that press from the console's menu.
+//!
 //! No SDL type: the tests below run on the Mac.
 
 use crate::menu_nav::PadInfo;
-use crate::players::{colour, Changed, Controller, Event, Placed, Players};
+use crate::players::{colour, Ask, Changed, Controller, Event, Placed, Players};
 use punktfunk_core::config::GamepadPref;
 use punktfunk_core::input::ARRIVAL_FLAG_PLACED;
 use std::time::{Duration, Instant};
@@ -113,9 +116,12 @@ impl Numbers {
         std::mem::take(&mut self.pin_placed)
     }
 
-    /// One event into the rules. A removed number whose pad is held ends that hold.
+    /// One event into the rules. A removed number whose pad is held ends that hold. The number
+    /// Change order waits on is on the board too.
     fn step(&mut self, ev: Event, now: Instant) {
+        let waits_on = self.players.waits_on();
         let c = self.players.step(ev, now);
+        self.changed.board |= self.players.waits_on() != waits_on;
         for &number in &c.removed {
             if let Some(i) = self.held.iter().position(|h| h.index + 1 == number) {
                 self.ended.push(self.held.remove(i).index);
@@ -285,6 +291,21 @@ impl Numbers {
     /// `pad` leaves the remembered order.
     pub(super) fn forget(&mut self, pad: u32, now: Instant) {
         self.step(Event::Forget { pad }, now);
+    }
+
+    /// Change order: start it, finish it, or leave it with the old order.
+    pub(super) fn change_order(&mut self, ask: Ask, now: Instant) {
+        self.step(Event::Order(ask), now);
+    }
+
+    /// The number Change order waits on, while it runs.
+    pub(super) fn waits_on(&self) -> Option<u8> {
+        self.players.waits_on()
+    }
+
+    /// Change order runs and `pad` has not pressed in it: the console's menu must not hear it.
+    pub(super) fn awaits(&self, pad: u32) -> bool {
+        self.players.awaits(pad)
     }
 }
 
@@ -765,6 +786,112 @@ mod tests {
             p.id.parse::<u32>().is_err(),
             "a command on it names no controller"
         );
+    }
+
+    /// Change order in the worker: presses take numbers in press order, one that never pressed
+    /// keeps its place behind them, a resting one that never presses stays resting, and OK
+    /// leaves everyone placed. Each step that moves the wait is on the board.
+    #[test]
+    fn change_order_numbers_by_press_and_keeps_the_rest() {
+        let t = Instant::now();
+        let mut n = Numbers::new(Vec::new(), vec![4]);
+        for pad in [1, 2, 3, 4] {
+            n.opened(pad, None, &info(&format!("P{pad}"), false), t);
+        }
+        n.take();
+        n.change_order(Ask::Start, t);
+        assert_eq!((n.waits_on(), n.take().board), (Some(1), true));
+        n.press(3, t);
+        n.press(2, t);
+        assert_eq!(n.waits_on(), Some(3));
+        assert!(n.take().board);
+        let numbers = |n: &Numbers| [1, 2, 3, 4].map(|pad| number(n, pad));
+        assert_eq!(numbers(&n), [Some(3), Some(2), Some(1), None]);
+        n.change_order(Ask::Done, t);
+        assert_eq!(n.waits_on(), None);
+        assert_eq!(numbers(&n), [Some(3), Some(2), Some(1), None]);
+        let order: Vec<&str> = n.order().iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(order, ["P3", "P2", "P1"], "the resting one stays out");
+    }
+
+    /// Back puts the old order back, and with it the numbers.
+    #[test]
+    fn change_order_back_keeps_the_old_order() {
+        let t = Instant::now();
+        let mut n = Numbers::new(Vec::new(), Vec::new());
+        n.opened(1, None, &info("A", false), t);
+        n.opened(2, None, &info("B", false), t);
+        n.change_order(Ask::Start, t);
+        n.press(2, t);
+        assert_eq!((number(&n, 1), number(&n, 2)), (Some(2), Some(1)));
+        n.change_order(Ask::Back, t);
+        assert_eq!((number(&n, 1), number(&n, 2)), (Some(1), Some(2)));
+        assert!(n.order().is_empty() && n.waits_on().is_none());
+    }
+
+    /// While a game runs Change order does not start, and a game's start ends one that runs.
+    #[test]
+    fn change_order_is_absent_in_a_game() {
+        let t = Instant::now();
+        let mut n = Numbers::new(Vec::new(), Vec::new());
+        n.opened(1, None, &info("A", false), t);
+        n.opened(2, None, &info("B", false), t);
+        n.playing(true, t);
+        n.change_order(Ask::Start, t);
+        assert_eq!(n.waits_on(), None);
+        n.press(2, t);
+        assert!(!n.awaits(2));
+        assert_eq!(number(&n, 2), Some(2));
+
+        n.playing(false, t);
+        n.change_order(Ask::Start, t);
+        n.playing(true, t);
+        assert_eq!(n.waits_on(), None);
+        assert!(!n.awaits(1));
+    }
+
+    /// A controller's first press in Change order steers nothing: it waits until then, and
+    /// the menu poll adopts what it holds as it joins. Its next press steers the console.
+    #[test]
+    fn a_press_during_change_order_does_not_reach_the_console() {
+        use super::super::route::steer;
+        use crate::menu_nav::{MenuEvent, MenuNav, MenuSample};
+        let t = Instant::now();
+        let mut n = Numbers::new(Vec::new(), Vec::new());
+        n.opened(1, None, &info("A", false), t);
+        n.opened(2, None, &info("B", false), t);
+        n.change_order(Ask::Start, t);
+        let a = |down: bool| MenuSample {
+            buttons: [down, false, false, false, false, false],
+            ..MenuSample::default()
+        };
+        let (mut nav, mut steering) = (MenuNav::new(), Vec::new());
+        let mut poll = |n: &Numbers, held: [bool; 2]| {
+            let pads: Vec<(u32, MenuSample)> = [(1, held[0]), (2, held[1])]
+                .into_iter()
+                .filter(|(pad, _)| !n.awaits(*pad))
+                .map(|(pad, down)| (pad, a(down)))
+                .collect();
+            steer(&mut nav, &mut steering, &pads, false, t)
+        };
+        assert!(poll(&n, [false, false]).is_empty());
+        assert!(
+            poll(&n, [true, false]).is_empty(),
+            "A before its press counts"
+        );
+        n.press(1, t);
+        assert!(
+            poll(&n, [true, false]).is_empty(),
+            "the press that took Player 1"
+        );
+        assert!(poll(&n, [false, false]).is_empty());
+        assert_eq!(n.waits_on(), Some(2));
+        assert_eq!(
+            poll(&n, [true, false]),
+            [MenuEvent::Confirm],
+            "its next press"
+        );
+        assert!(poll(&n, [false, true]).is_empty(), "B's press still waits");
     }
 
     /// A host that ignores bit 10 reads the same index and pad-audio bits, and an unplaced

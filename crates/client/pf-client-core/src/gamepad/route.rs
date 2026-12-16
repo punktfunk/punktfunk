@@ -9,7 +9,7 @@
 //! No SDL type: the worker maps SDL events to [`PadInput`] and re-reads the pad when an action
 //! asks it to. The table test below pins every route.
 
-use crate::menu_nav::MenuSample;
+use crate::menu_nav::{MenuEvent, MenuNav, MenuSample};
 use crate::overlay_actions::SlotId;
 use crate::shortcuts::{self, pad_events, Binding, Device, Engine, Event, Out, Phase};
 use punktfunk_core::client::Sc2Gate;
@@ -177,6 +177,29 @@ pub(super) fn merge_samples(samples: &[MenuSample]) -> MenuSample {
             out.lx = s.lx;
             out.ly = s.ly;
         }
+    }
+    out
+}
+
+/// One menu poll over the pads that steer the console, `(id, sample)`. When which pads steer
+/// changes, or `adopting`, what they hold is adopted, not fired: the press that lets a pad in
+/// during Change order never reaches the console.
+pub(super) fn steer(
+    nav: &mut MenuNav,
+    steering: &mut Vec<u32>,
+    pads: &[(u32, MenuSample)],
+    adopting: bool,
+    now: Instant,
+) -> Vec<MenuEvent> {
+    let ids: Vec<u32> = pads.iter().map(|p| p.0).collect();
+    if adopting || *steering != ids {
+        nav.reset();
+        *steering = ids;
+    }
+    let mut out = Vec::new();
+    if !pads.is_empty() {
+        let samples: Vec<MenuSample> = pads.iter().map(|p| p.1).collect();
+        nav.poll(&merge_samples(&samples), now, &mut out);
     }
     out
 }

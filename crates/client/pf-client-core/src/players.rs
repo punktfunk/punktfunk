@@ -225,6 +225,15 @@ impl Players {
         Some(u8::try_from(ask.pressed.len() + 1).unwrap_or(u8::MAX))
     }
 
+    /// Change order runs and controller `pad` has not pressed in it: its next press takes a
+    /// number, so that press belongs to Change order alone. A controller the rules do not count
+    /// waits as well.
+    pub fn awaits(&self, pad: u32) -> bool {
+        let Some(ask) = &self.ask else { return false };
+        self.controller(pad)
+            .is_none_or(|c| !ask.pressed.contains(&c.id))
+    }
+
     /// Every connected controller is Steam's virtual one: Steam sets the order (R8).
     pub fn steam_in_front(&self) -> bool {
         let mut connected = self.list.iter().filter(|c| c.pad.is_some()).peekable();

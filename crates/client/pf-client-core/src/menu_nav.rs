@@ -274,6 +274,9 @@ pub struct PadInfo {
     /// Seconds its number still waits for it after it dropped out of a running game; `None`
     /// while it is connected.
     pub held: Option<u32>,
+    /// While Change order runs, the number it waits on: one past the count in use once everyone
+    /// has pressed. The same on every controller.
+    pub waits_on: Option<u8>,
 }
 
 /// How a controller reaches this device.

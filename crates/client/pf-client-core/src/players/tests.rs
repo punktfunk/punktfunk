@@ -622,6 +622,23 @@ fn a_step_says_what_moved() {
     assert!(c.order);
 }
 
+/// During Change order a controller waits until its first press, and an uncounted one always
+/// does. Outside it, none waits.
+#[test]
+fn change_order_waits_on_each_controller_until_it_presses() {
+    let t = Instant::now();
+    let mut p = Players::default();
+    p.step(connect(&p, 1, 1, false, false), t);
+    p.step(connect(&p, 2, 2, false, false), t);
+    assert!(!p.awaits(1) && !p.awaits(9), "no Change order");
+    p.step(Event::Order(Ask::Start), t);
+    assert!(p.awaits(1) && p.awaits(2) && p.awaits(9));
+    p.step(Event::Pressed { pad: 2 }, t);
+    assert!(p.awaits(1) && !p.awaits(2));
+    p.step(Event::Order(Ask::Done), t);
+    assert!(!p.awaits(1) && !p.awaits(9));
+}
+
 /// 10,000 seeded events. While nothing plays the numbers are 1..n without a gap; while a game
 /// runs no controller's number changes; no two controllers share one.
 #[test]

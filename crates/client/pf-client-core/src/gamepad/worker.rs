@@ -8,8 +8,7 @@ use super::ds5::Ds5Feedback;
 use super::feedback::{hid_plan, is_dualsense, rumble_verdict, HidPlan, HidTarget, RumbleVerdict};
 use super::numbers::{arrival_flags, counted, flash, resting_at_start, Lit, Numbers};
 use super::route::{
-    merge_samples, ring_on_select_a, route, Action, Gates, MenuReads, MenuSettle, PadInput,
-    PadRoute,
+    ring_on_select_a, route, steer, Action, Gates, MenuReads, MenuSettle, PadInput, PadRoute,
 };
 use super::{
     is_steam_deck, set_valve_hidapi, Ctl, PadCmd, PadReading, PadsHook, ShortcutFired, PAD_TEST,
@@ -598,6 +597,8 @@ pub(super) struct Worker {
     menu_open: Vec<(u32, sdl3::gamepad::Gamepad)>,
     /// Menu pad that last had a button or stick engaged — the one a detent pulse belongs in.
     menu_last: Option<u32>,
+    /// The pads the last menu poll read ([`steer`]).
+    menu_steering: Vec<u32>,
     /// The input test's last reading, so it only hears changes.
     pad_test_last: Option<PadReading>,
     /// A forwarded slot or a menu pad just opened: menu navigation adopts until it has reported.
@@ -1400,6 +1401,7 @@ impl Worker {
                 (info.number, info.placed) = (c.number, c.placed);
             }
             info.acting = self.numbers.acting() == Some(id);
+            info.waits_on = self.numbers.waits_on();
             info.link = self.link_of(id);
             Some(info)
         };
@@ -1550,6 +1552,10 @@ impl Worker {
                 self.tell_pads(count);
             }
             Ctl::Pad(pad, cmd) => self.on_pad(pad, cmd),
+            Ctl::Order(ask) => {
+                self.numbers.change_order(ask, Instant::now());
+                self.apply_numbers();
+            }
         }
     }
 
@@ -1970,7 +1976,7 @@ impl Worker {
 
     /// The ring reads every forwarded pad: it opens from whichever pad pressed Select+A, which
     /// is not always slot 0. A masked menu reads none, so one stick never scrolls Steam's UI
-    /// and ours.
+    /// and ours. During Change order a pad steers only once it has pressed in it.
     pub(super) fn menu_poll(&mut self) {
         let reads = self.gates.input_route(self.attached.is_some()).menu_reads();
         let pads: Vec<(u32, &sdl3::gamepad::Gamepad)> = match reads {
@@ -1991,22 +1997,18 @@ impl Worker {
             }
         }
         self.pad_test_last = None;
-        if pads.is_empty() {
-            return;
-        }
-        let samples: Vec<MenuSample> = pads.iter().map(|(_, p)| menu_sample(p)).collect();
+        let samples: Vec<(u32, MenuSample)> = (pads.iter())
+            .filter(|(id, _)| !self.numbers.awaits(*id))
+            .map(|(id, p)| (*id, menu_sample(p)))
+            .collect();
         // Latest connected wins a tie, matching the active-pad rule everywhere else.
-        if let Some(i) = samples.iter().rposition(is_acting) {
-            self.menu_last = Some(pads[i].0);
+        if let Some(i) = samples.iter().rposition(|(_, s)| is_acting(s)) {
+            self.menu_last = Some(samples[i].0);
         }
-        let merged = merge_samples(&samples);
         let now = Instant::now();
-        if self.menu_settle.adopting(now) {
-            self.menu_nav.reset();
-        }
-        let mut out = Vec::new();
-        self.menu_nav.poll(&merged, now, &mut out);
-        for e in out {
+        let adopting = self.menu_settle.adopting(now);
+        let (nav, steering) = (&mut self.menu_nav, &mut self.menu_steering);
+        for e in steer(nav, steering, &samples, adopting, now) {
             let _ = self.menu_tx.try_send(e);
             self.posted.set(true);
         }
@@ -2236,6 +2238,7 @@ impl Worker {
             ),
             menu_open: Vec::new(),
             menu_last: None,
+            menu_steering: Vec::new(),
             pad_test_last: None,
             menu_settle: MenuSettle::default(),
             batteries: Batteries::default(),
@@ -2357,6 +2360,7 @@ fn the_first_switch_report_waits_only_for_sdl() {
 
 #[cfg(test)]
 mod menu_merge_tests {
+    use super::super::route::merge_samples;
     use super::*;
     use crate::menu_nav::MENU_DEADZONE;
 
