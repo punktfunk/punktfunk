@@ -8,7 +8,8 @@ use super::ds5::Ds5Feedback;
 use super::feedback::{hid_plan, is_dualsense, rumble_verdict, HidPlan, HidTarget, RumbleVerdict};
 use super::numbers::{arrival_flags, counted, flash, resting_at_start, Lit, Numbers};
 use super::route::{
-    ring_on_select_a, route, Action, Gates, MenuReads, MenuSettle, PadInput, PadRoute,
+    merge_samples, ring_on_select_a, route, Action, Gates, MenuReads, MenuSettle, PadInput,
+    PadRoute,
 };
 use super::{
     is_steam_deck, set_valve_hidapi, Ctl, PadCmd, PadReading, PadsHook, ShortcutFired, PAD_TEST,
@@ -284,30 +285,6 @@ fn menu_sample(pad: &sdl3::gamepad::Gamepad) -> MenuSample {
             pad.button(Button::DPadRight),
         ],
     }
-}
-
-/// Fold every open pad into the one sample [`MenuNav`] steps: buttons and dpad OR'd, stick
-/// from whoever is furthest off centre. Two pads pushing at once read as one hand instead of
-/// cancelling, and one `MenuNav` keeps one repeat clock — per-pad ones race on the same list.
-fn merge_samples(samples: &[MenuSample]) -> MenuSample {
-    let mut out = MenuSample::default();
-    let mut best = -1i64;
-    for s in samples {
-        for i in 0..out.buttons.len() {
-            out.buttons[i] |= s.buttons[i];
-        }
-        for i in 0..out.dpad.len() {
-            out.dpad[i] |= s.dpad[i];
-        }
-        // i64: two i16::MIN squares sum past i32::MAX.
-        let mag = i64::from(s.lx).pow(2) + i64::from(s.ly).pow(2);
-        if mag > best {
-            best = mag;
-            out.lx = s.lx;
-            out.ly = s.ly;
-        }
-    }
-    out
 }
 
 /// This pad is the one in someone's hands right now — a detent buzzes it, not its idle
