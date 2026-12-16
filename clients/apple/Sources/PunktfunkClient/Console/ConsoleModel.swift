@@ -395,7 +395,11 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         others += GCController.controllers()
             .filter { $0.extendedGamepad == nil && $0.microGamepad != nil }
             .map { ($0.vendorName ?? "Remote", "remote") }
-        bridge.push(.pads, ConsoleJSON.pads(pads, active: active, others: others, waitsOn: m.board.waitsOn))
+        bridge.push(
+            .pads,
+            ConsoleJSON.pads(
+                pads, active: active, others: others, waitsOn: m.board.waitsOn,
+                bluetoothOff: m.bluetoothRefused))
     }
 
     private static func number(_ pad: inout ConsoleJSON.Pad, _ card: PlayerBoard.Card) {

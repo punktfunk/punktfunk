@@ -877,6 +877,9 @@ impl Shell {
             p.others = self.console.other_devices();
             p.bluetooth = self.console.bluetooth();
         }
+        if let Some(Screen::Grants(g)) = self.stack.last_mut() {
+            g.bluetooth_off = self.console.bluetooth_off();
+        }
         if testing && matches!(self.stack.last(), Some(Screen::ShortcutRow(_))) {
             if let Some(state) = self.console.take_pad_test() {
                 let mut fx = crate::screens::Outbox::default();

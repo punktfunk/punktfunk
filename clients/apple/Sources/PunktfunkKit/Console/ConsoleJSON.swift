@@ -297,11 +297,12 @@ public enum ConsoleJSON {
     }
 
     /// The pads push: the legend's pad and its glyph family, then every pad, then the inputs
-    /// that are not pads (`kind` is `keyboard`, `mouse` or `remote`). `waitsOn` is the number
-    /// Change order waits on, which every pad carries.
+    /// that are not pads (`kind` is `keyboard`, `mouse` or `remote`), and whether this app's
+    /// Bluetooth access is refused. `waitsOn` is the number Change order waits on, which every
+    /// pad carries.
     public static func pads(
         _ pads: [Pad], active: Pad?, others: [(name: String, kind: String)] = [],
-        waitsOn: UInt8? = nil
+        waitsOn: UInt8? = nil, bluetoothOff: Bool = false
     ) -> String {
         var doc: [String: Any] = [
             "pads": pads.map { pad -> [String: Any] in
@@ -324,6 +325,7 @@ public enum ConsoleJSON {
             }
         ]
         doc["others"] = others.map { ["name": $0.name, "kind": $0.kind] }
+        if bluetoothOff { doc["bluetooth_off"] = true }
         if let active {
             doc["label"] = active.name
             doc["pref"] = active.pref

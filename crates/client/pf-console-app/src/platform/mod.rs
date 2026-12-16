@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use punktfunk_core::quic;
+use punktfunk_core::quic::Codec;
 
 use crate::core::caps::VideoCaps;
 use crate::core::media::VideoSink;
@@ -198,11 +199,11 @@ pub trait VideoDecoders: Send + Sync {
     /// What this device decodes; read once at startup into [`crate::core::caps`].
     fn caps(&self) -> VideoCaps;
 
-    /// Opens the decoder for the negotiated stream (`codec` is one `quic::CODEC_*` bit).
+    /// Opens the decoder for the negotiated stream.
     fn open(&self, spec: &StreamSpec) -> Result<Box<dyn VideoSink>>;
 
     /// The decoder [`Self::open`] picks for `codec`, as the stats overlay names it.
-    fn lane_name(&self, codec: u8) -> &'static str;
+    fn lane_name(&self, codec: Codec) -> &'static str;
 
     /// Slices per H.264 or HEVC picture the decoder wants: it decodes them on several cores. The
     /// host cuts a picture only when asked. `0`, the default, takes whole pictures.
@@ -210,9 +211,9 @@ pub trait VideoDecoders: Send + Sync {
         0
     }
 
-    /// The most pixels a second the decoder keeps up with in `codec` (one `quic::CODEC_*` bit).
-    /// A session asks for 60 Hz past it. `None`, the default, is no ceiling.
-    fn max_pixel_rate(&self, _codec: u8) -> Option<u64> {
+    /// The most pixels a second the decoder keeps up with in `codec`. A session asks for 60 Hz
+    /// past it. `None`, the default, is no ceiling.
+    fn max_pixel_rate(&self, _codec: Codec) -> Option<u64> {
         None
     }
 }
@@ -220,7 +221,7 @@ pub trait VideoDecoders: Send + Sync {
 /// What the handshake settled on, as a decoder needs it.
 #[derive(Clone)]
 pub struct StreamSpec {
-    pub codec: u8,
+    pub codec: Codec,
     pub width: u32,
     pub height: u32,
     pub refresh_hz: u32,

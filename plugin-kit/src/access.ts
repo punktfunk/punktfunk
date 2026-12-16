@@ -73,11 +73,12 @@ export const requestCores = (
 	post({ paths: [], cores: [...cores], ...(reason ? { reason } : {}) });
 
 /**
- * Ask the host for TCP ports on the computer it runs on, for the operator to approve. A Linux
- * plugin's network leads to other machines only, so a server beside the host is reached through
- * a granted port. Each outcome's `path` is `127.0.0.1:<port>`, where the plugin connects once
- * it is `granted`. A host that forwards no ports answers `refused:unsupported` (Windows) or
- * nothing at all (a host before ports): there the plugin's network is as it always was.
+ * Ask the host for TCP ports on the computer it runs on, for the operator to approve. On Linux
+ * and macOS a plugin's network leads to other machines only, so a server beside the host is
+ * reached through a granted port. Each outcome's `path` is `127.0.0.1:<port>`, where the plugin
+ * connects once it is `granted`. A host that forwards no ports answers `refused:unsupported`
+ * (Windows) or nothing at all (a host before ports): there the plugin's network is as it always
+ * was.
  */
 export const requestPorts = (
 	ports: ReadonlyArray<number>,

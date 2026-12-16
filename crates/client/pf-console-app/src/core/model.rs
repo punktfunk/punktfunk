@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use pf_client_core::presets::StreamPreset;
 use punktfunk_core::client::PqPin;
+use punktfunk_core::quic::Codec;
 
 /// Stream connection target.
 #[derive(Clone)]
@@ -299,7 +300,30 @@ pub enum CodecPref {
     Av1,
 }
 
+/// The pick that names exactly this codec.
+impl From<Codec> for CodecPref {
+    fn from(codec: Codec) -> CodecPref {
+        match codec {
+            Codec::H264 => CodecPref::H264,
+            Codec::H265 => CodecPref::Hevc,
+            Codec::Av1 => CodecPref::Av1,
+            Codec::PyroWave => CodecPref::PyroWave,
+        }
+    }
+}
+
 impl CodecPref {
+    /// The codec this pick names. `None` for automatic.
+    pub fn codec(self) -> Option<Codec> {
+        match self {
+            CodecPref::Auto => None,
+            CodecPref::PyroWave => Some(Codec::PyroWave),
+            CodecPref::H264 => Some(Codec::H264),
+            CodecPref::Hevc => Some(Codec::H265),
+            CodecPref::Av1 => Some(Codec::Av1),
+        }
+    }
+
     /// Can stream 10-bit, so HDR too. Automatic defers to the negotiated codec.
     pub fn allows_ten_bit(self) -> bool {
         self != Self::H264

@@ -513,7 +513,7 @@ pub struct PunktfunkSurfaceTouch {
 pub const PUNKTFUNK_COMPOSITOR_AUTO: u32 = 0;
 /// KWin / KDE Plasma.
 pub const PUNKTFUNK_COMPOSITOR_KWIN: u32 = 1;
-/// wlroots (Sway / River). Older clients sent it for Hyprland too; the host still honors that.
+/// wlroots (Sway). Older clients sent it for Hyprland too; the host still honors that.
 pub const PUNKTFUNK_COMPOSITOR_WLROOTS: u32 = 2;
 /// Mutter / GNOME.
 pub const PUNKTFUNK_COMPOSITOR_MUTTER: u32 = 3;

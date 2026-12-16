@@ -5,6 +5,9 @@
 import Foundation
 import PunktfunkKit
 import PunktfunkShared
+#if os(iOS)
+import UIKit
+#endif
 
 extension ConsoleModel {
     func drainCommands() {
@@ -250,9 +253,16 @@ extension ConsoleModel {
     }
 
     /// A controller card's command: the rumble test (by `key`), and the player-number rows,
-    /// which name the controller by `pad`, its `PadInfo::id`. The grants are Android's and never
-    /// reach here.
+    /// which name the controller by `pad`, its `PadInfo::id`. `app_settings` opens this app's
+    /// page in the Settings app, where Bluetooth access is allowed; the console offers it on
+    /// iPhone and iPad alone. The grants are Android's and never reach here.
     private func padAction(_ action: String, key: String, pad: String, to: Int?) {
+        #if os(iOS)
+        if action == "app_settings", let url = URL(string: UIApplication.openSettingsURLString) {
+            UIApplication.shared.open(url)
+            return
+        }
+        #endif
         let m = GamepadManager.shared
         switch action {
         case "step": if let to { m.step(pad, to: to) }

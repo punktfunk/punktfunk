@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 
 use pf_client_core::trust::Settings;
 use punktfunk_core::config::GamepadPref;
+use punktfunk_core::quic::Codec;
 
 use crate::core::model::{CodecPref, GamepadType};
 
@@ -20,14 +21,9 @@ fn shared_codec(c: CodecPref) -> &'static str {
     }
 }
 
+/// A stored codec name, or another name of the codec (`"avc"`, `"h265"`). Any other text is auto.
 fn local_codec(name: &str) -> CodecPref {
-    match name {
-        "pyrowave" => CodecPref::PyroWave,
-        "h264" => CodecPref::H264,
-        "hevc" => CodecPref::Hevc,
-        "av1" => CodecPref::Av1,
-        _ => CodecPref::Auto,
-    }
+    Codec::from_name(name).map_or(CodecPref::Auto, CodecPref::from)
 }
 
 /// The typed reads and writes a console makes on the shared document.
@@ -113,6 +109,19 @@ mod tests {
         }
         s.set_codec_pref(CodecPref::PyroWave);
         assert_eq!(s.codec, "pyrowave");
+    }
+
+    #[test]
+    fn another_name_reads_as_its_codec() {
+        let mut s = default_document();
+        for (name, codec) in [
+            ("avc", CodecPref::H264),
+            ("h265", CodecPref::Hevc),
+            ("x", CodecPref::Auto),
+        ] {
+            s.codec = name.into();
+            assert_eq!(s.codec_pref(), codec, "{name}");
+        }
     }
 
     /// The lib's tests install nothing, so every codec and eight channels are presentable.

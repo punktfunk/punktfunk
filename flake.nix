@@ -42,18 +42,18 @@
         # one in ci/bun.env; scripts/ci/check-bun-nix.sh fails when this overlay disagrees.
         (final: prev: {
           bun = prev.bun.overrideAttrs (old: {
-            version = "1.4.4";
+            version = "1.4.5";
             # src is read from passthru.sources, so it follows without being set here.
             __intentionallyOverridingVersion = true;
             passthru = old.passthru // {
               sources = {
                 x86_64-linux = final.fetchurl {
-                  url = "https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-x64-baseline.zip";
-                  hash = "sha256-4ERutVmVdy65iUvrrppr42jZhai5Jx7hJEhvmUbu3XY=";
+                  url = "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-x64-baseline.zip";
+                  hash = "sha256-3LI6GKHC//EtV7zvaW27tC62f94p9DgW7LWVRZokxGM=";
                 };
                 aarch64-linux = final.fetchurl {
-                  url = "https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-aarch64.zip";
-                  hash = "sha256-uqa7NvUdblhWHgK76oJQOKnfRU9nPW13bou/hvjHhQ4=";
+                  url = "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-aarch64.zip";
+                  hash = "sha256-GGVqO/DqVkH1eWrkITt1JVV5pwoP3tLzN5M3hVaM34Q=";
                 };
               };
             };

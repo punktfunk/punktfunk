@@ -16,9 +16,10 @@
 // No copy of the AU: the core assembles it in a `WaveletAccessUnitPool` slot (one shared
 // MTLBuffer), the parse records where each packet lies, and the dequant kernel reads it there;
 // only a FRAG chain or a misaligned body moves, within the AU. GPU, per frame: one
-// concurrent encoder for the ~42 dequant dispatches, then one per iDWT level (encoder
-// boundaries stand in for Vulkan's barriers), into a ring of plane sets (the pipeline sizes it
-// past its frame store, 4 at least) that stays alive while the presenter samples it.
+// concurrent encoder for the ~42 dequant dispatches, then one per iDWT level, into a ring of
+// plane sets (the pipeline sizes it past its frame store, 4 at least) that stays alive while
+// the presenter samples it. One fence orders each encoder after the one before, across frames
+// too, in place of Vulkan's barriers: see `stageFence`.
 
 #if canImport(Metal)
 import Foundation
@@ -464,6 +465,11 @@ public final class MetalWaveletDecoder {
     private let idwtPipeline: MTLComputePipelineState
     private let idwtShiftPipeline: MTLComputePipelineState
     private let mirrorSampler: MTLSamplerState
+    /// Each decode encoder waits on this fence and updates it at its end, so the passes run in
+    /// order, across frames too. Every frame shares one set of coefficient textures, and an iDWT
+    /// level writes its LL through a view that hazard tracking need not tie to its parent. A pass
+    /// that overtakes the one feeding it shows the previous frame's LL under this frame's detail.
+    private let stageFence: MTLFence
     /// Where the AUs lie. The pump swaps in a bigger one when a mode outgrows it; a decode
     /// in flight keeps the old one through its completion. PUMP THREAD.
     var pool: WaveletAccessUnitPool
@@ -552,8 +558,11 @@ public final class MetalWaveletDecoder {
         samp.magFilter = .nearest
         samp.mipFilter = .notMipmapped
         samp.normalizedCoordinates = true
-        guard let sampler = device.makeSamplerState(descriptor: samp) else { return nil }
+        guard let sampler = device.makeSamplerState(descriptor: samp),
+              let fence = device.makeFence()
+        else { return nil }
         mirrorSampler = sampler
+        stageFence = fence
     }
 
     /// `decode(_:)` of an AU in its own memory: copied into a pool slot first. For tests: the
@@ -633,6 +642,7 @@ public final class MetalWaveletDecoder {
             return false
         }
         dequant.label = "pyrowave dequant"
+        dequant.waitForFence(stageFence)
         dequant.setComputePipelineState(dequantPipeline)
         dequant.setBuffer(slot.offsets, offset: 0, index: 0)
         dequant.setBuffer(pool.buffer, offset: 0, index: 1)
@@ -657,15 +667,17 @@ public final class MetalWaveletDecoder {
                 }
             }
         }
+        dequant.updateFence(stageFence)
         dequant.endEncoding()
 
-        // Stage 2: iDWT, coarsest level in — one encoder per level; the encoder boundary is
-        // the write→sampled-read barrier chaining each level's LL into the next.
+        // Stage 2: iDWT, coarsest level in — one encoder per level; `stageFence` is the
+        // write→sampled-read barrier chaining each level's LL into the next.
         for inputLevel in stride(from: WaveletLayout.decompositionLevels - 1, through: 0, by: -1) {
             guard let idwt = cmd.makeComputeCommandEncoder(dispatchType: .concurrent) else {
                 return false
             }
             idwt.label = "pyrowave idwt L\(inputLevel)"
+            idwt.waitForFence(stageFence)
             idwt.setSamplerState(mirrorSampler, index: 0)
             // Resolution rides TRANSPOSED (the kernel transposes on load and store).
             let rx = layout.levelHeight(inputLevel)
@@ -701,6 +713,7 @@ public final class MetalWaveletDecoder {
                     idwt.dispatchThreadgroups(grid, threadsPerThreadgroup: group)
                 }
             }
+            idwt.updateFence(stageFence)
             idwt.endEncoding()
         }
 

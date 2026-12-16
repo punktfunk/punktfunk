@@ -1280,7 +1280,7 @@ val COMPOSITOR_OPTIONS: List<Pair<Int, OptionLabel>> = listOf(
     7 to OptionLabel.Name("niri"),
     8 to OptionLabel.Name("Umbriel"),
     9 to OptionLabel.Name("mango"),
-    2 to OptionLabel.Name("wlroots (Sway, River)"),
+    2 to OptionLabel.Name("wlroots (Sway)"),
     4 to OptionLabel.Name("gamescope"),
 )
 

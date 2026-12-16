@@ -32,8 +32,8 @@ export interface PluginManifest {
 	registry?: string[];
 }
 
-/** An id names the plugin's state dir and socket: one lowercase path component. */
-const PLUGIN_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
+/** An id names the plugin's state dir and socket, and registers as the plugin: the host's rule. */
+const PLUGIN_ID = /^[a-z][a-z0-9-]{0,63}$/;
 
 /** Read `package.json`'s `punktfunk` block; `undefined` unless `schema` is 1 and the id is valid. */
 export const readManifest = (packageDir: string): PluginManifest | undefined => {

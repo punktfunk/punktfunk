@@ -1213,7 +1213,7 @@ const COMPOSITORS: [(&str, Label); 9] = [
     ("niri", || "niri"),
     ("umbriel", || "Umbriel"),
     ("mango", || "mango"),
-    ("wlroots", || "wlroots (Sway, River)"),
+    ("wlroots", || "wlroots (Sway)"),
     ("gamescope", || "gamescope"),
 ];
 pub(crate) const CODECS: [(&str, Label); 5] = [
@@ -1352,11 +1352,11 @@ pub fn row_applies(id: RowId, ctx: &Ctx) -> bool {
         // ignores the value (`GamepadUi.kt`: the tv term alone satisfies the OR);
         // webOS obeys it — a Magic Remote with no pad is why its cursor UI exists.
         RowId::GamepadUiMode => ctx.device.fallback_ui && RowId::GamepadUi.extra_on(ctx.settings),
-        // The phone's own motor, gyro and SC2 dongle, and its second screen: only a handheld
-        // sends its screen (`Device::screen`), so a TV or a Mac never offers them.
-        RowId::PhoneRumble | RowId::PhoneGyro | RowId::Sc2Passthrough | RowId::SecondScreen => {
-            ctx.device.screen.is_some()
-        }
+        // The phone's own motor and gyro, and its second screen: only a handheld sends its
+        // screen (`Device::screen`), so a TV or a Mac never offers them.
+        RowId::PhoneRumble | RowId::PhoneGyro | RowId::SecondScreen => ctx.device.screen.is_some(),
+        // A Mac's system lists a Steam Controller without the switch.
+        RowId::Sc2Passthrough => !is_mac(ctx),
         // A Mac window has no background session; Android and the other Apple devices do.
         RowId::BackgroundKeepAlive => !is_mac(ctx),
         RowId::SpatialAudio | RowId::Screen => ctx.device.spatial,
@@ -1419,9 +1419,27 @@ pub(super) fn changed_advanced(tab: usize, ctx: &Ctx) -> Vec<RowId> {
         .1
         .iter()
         .copied()
-        .filter(|id| advanced(*id) && row_on(*id, ctx.device.platform) && row_applies(*id, ctx))
+        .filter(|id| {
+            advanced_here(*id, ctx) && row_on(*id, ctx.device.platform) && row_applies(*id, ctx)
+        })
         .collect();
     changed(&offered, ctx)
+}
+
+/// The Steam Controller switch is on: a Bluetooth Steam Controller shows up.
+pub(crate) fn sc2_on(s: &pf_client_core::trust::Settings) -> bool {
+    RowId::Sc2Passthrough.extra_on(s)
+}
+
+/// While Controller type is Steam Controller 2, the switch it needs sits directly under that
+/// row, outside Advanced. It stays there once on, so it never leaves from under the cursor.
+pub(super) fn surfaced(id: RowId, ctx: &Ctx) -> bool {
+    id == RowId::Sc2Passthrough && ctx.settings.gamepad == "steamcontroller2"
+}
+
+/// [`advanced`], less a row [`surfaced`] here.
+pub(super) fn advanced_here(id: RowId, ctx: &Ctx) -> bool {
+    advanced(id) && !surfaced(id, ctx)
 }
 
 /// This device is a Mac.
@@ -1998,6 +2016,15 @@ pub fn detail(id: RowId, ctx: &Ctx) -> Cow<'static, str> {
         RowId::Screen => m::player_screen_hint().into(),
         RowId::SpatialAudio => m::player_spatial_audio_hint().into(),
         RowId::PadForward => m::player_gamepad_forwarding_hint().into(),
+        // The switch a Steam Controller needs, offered directly below, is off.
+        RowId::PadType
+            if surfaced(RowId::Sc2Passthrough, ctx)
+                && row_on(RowId::Sc2Passthrough, ctx.device.platform)
+                && row_applies(RowId::Sc2Passthrough, ctx)
+                && !sc2_on(ctx.settings) =>
+        {
+            two(m::player_gamepad_hint(), m::pad_sc2_capture_needed().into())
+        }
         RowId::PadType => m::player_gamepad_hint().into(),
         RowId::SystemButtons => m::player_system_buttons_hint().into(),
         RowId::PadRumble => m::player_pad_rumble_hint().into(),

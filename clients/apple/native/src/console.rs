@@ -1085,7 +1085,7 @@ mod tests {
             (
                 PUNKTFUNK_CONSOLE_PUSH_PADS,
                 "pads",
-                &["other_devices", "pads"],
+                &["bluetooth_off", "other_devices", "pads"],
             ),
             (PUNKTFUNK_CONSOLE_PUSH_NAVIGATE, "navigate", &["navigate"]),
             (PUNKTFUNK_CONSOLE_PUSH_PROMPT, "prompt", &["prompt"]),

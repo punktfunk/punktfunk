@@ -308,7 +308,7 @@ impl Resolved {
     }
 
     /// Encoder half of the 4:4:4 capture gate: ingest RGB and CSC to 4:4:4.
-    /// Only Windows NVENC. Linux 4:4:4 is capture-side (portal RGB → `yuv444p`).
+    /// Windows NVENC and macOS VideoToolbox. Linux 4:4:4 is capture-side (portal RGB → `yuv444p`).
     pub fn ingests_rgb_444(&self) -> bool {
         imp::ingests_rgb_444(self)
     }
@@ -319,7 +319,8 @@ impl Resolved {
     /// Windows NVENC widens the driver's BGRA itself; Windows AMF and QSV take a BT.709 P010 the
     /// driver produces, for HEVC and AV1. Linux direct-NVENC takes the plain 8-bit surface
     /// and asks NVENC for 10-bit output. Linux VAAPI carries HEVC and Vulkan Video carries AV1,
-    /// both with the RGB→YUV matrix following the BT.709 colour, not depth.
+    /// both with the RGB→YUV matrix following the BT.709 colour, not depth. macOS VideoToolbox
+    /// carries HEVC from the 10-bit buffer ScreenCaptureKit writes.
     pub fn carries_sdr10(&self, codec: Codec) -> bool {
         imp::sdr10(self, codec)
     }
