@@ -330,7 +330,7 @@ fn install_phase(
     let mut steps = flatpak_client(facts, choices);
     // The family backend also installs a native client in the same transaction, including
     // a client-only run on apt, dnf, and pacman.
-    let native_client = choices.components.client && facts.family.has_native_client();
+    let native_client = choices.components.client && facts.has_native_client();
     if choices.components.host || native_client {
         steps.extend(backend.install(facts, choices));
     }
@@ -354,7 +354,7 @@ fn install_phase(
 /// under either id. Planned before the host steps: SteamOS's on-device build ends the run.
 fn flatpak_client(facts: &Facts, choices: &Choices) -> Vec<Step> {
     if choices.components.client
-        && !facts.family.has_native_client()
+        && !facts.has_native_client()
         && !facts.has_flatpak_client
         && !facts.legacy_flatpak_client
     {
@@ -534,11 +534,8 @@ fn start_steps(facts: &Facts, choices: &Choices, console_installed: bool) -> Vec
         ));
     }
     // Only on the run that installs the runner: a re-run must not turn back on a runner the
-    // operator switched off.
-    if console_installed
-        && facts.family == Family::Pacman
-        && facts.missing.iter().any(|m| m == "plugin-runner")
-    {
+    // operator switched off. Every package enables it for each user; this starts it now.
+    if console_installed && facts.missing.iter().any(|m| m == "plugin-runner") {
         units.push("punktfunk-scripting".to_string());
     }
     steps.push(Step {

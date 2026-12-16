@@ -54,6 +54,8 @@ fn fresh(id: &str, family: Family) -> Facts {
         desktop_sessions: true,
         sunshine_active: false,
         current_channel: None,
+        // Debian 13 ships glibc 2.41, below the client package's floor.
+        glibc: Some(if id == "debian" { (2, 41) } else { (2, 43) }),
         installed_pf: vec![],
         missing: vec!["host".into(), "web-console".into(), "plugin-runner".into()],
         host_version: None,
@@ -441,8 +443,8 @@ fn client_installs_per_family() {
     // an unfetched database dies with "target not found".
     for (name, facts, line) in [
         (
-            "debian-client-only",
-            fresh("debian", Family::Apt),
+            "ubuntu-client-only",
+            fresh("ubuntu", Family::Apt),
             "sudo apt install punktfunk-client",
         ),
         (
@@ -470,15 +472,44 @@ fn client_installs_per_family() {
     }
 
     check(
+        "ubuntu-host-and-client",
+        &fresh("ubuntu", Family::Apt),
+        &both,
+    );
+    let cmds = plan_for(&fresh("ubuntu", Family::Apt), &both).commands();
+    assert!(
+        cmds.iter()
+            .any(|c| c.ends_with("punktfunk-scripting punktfunk-client")),
+        "host and client should be one transaction: {cmds:?}"
+    );
+}
+
+/// The client package needs a newer glibc than Debian 13 has, so Debian gets the flatpak.
+#[test]
+fn a_debian_box_gets_the_client_as_a_flatpak() {
+    let both = Pins {
+        host: true,
+        client: true,
+        ..pins()
+    };
+    let client = Pins {
+        client: true,
+        ..pins()
+    };
+    check("debian-client-only", &fresh("debian", Family::Apt), &client);
+    check(
         "debian-host-and-client",
         &fresh("debian", Family::Apt),
         &both,
     );
     let cmds = plan_for(&fresh("debian", Family::Apt), &both).commands();
     assert!(
-        cmds.iter()
-            .any(|c| c.ends_with("punktfunk-scripting punktfunk-client")),
-        "host and client should be one transaction: {cmds:?}"
+        !cmds.iter().any(|c| c.contains("punktfunk-client")),
+        "no client package: {cmds:?}"
+    );
+    assert!(
+        cmds.iter().any(|c| c.contains("flatpak install")),
+        "the flatpak instead: {cmds:?}"
     );
 }
 

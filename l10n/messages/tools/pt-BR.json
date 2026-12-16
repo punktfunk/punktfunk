@@ -42,7 +42,6 @@
 	"setup_headless_gamescope": "Este sistema não tem um ambiente de desktop instalado, então o host inicia uma sessão própria do gamescope para cada transmissão",
 	"setup_firewall_none": "Nenhum firewall ativo foi encontrado, então não há nada a abrir. Portas a abrir se você adicionar um: {url}",
 	"setup_start_no_console": "O console web não está instalado, então nada responde na porta 47992. Como instalá-lo: {url}",
-	"setup_steamos_no_uninstall": "Não há script de desinstalação para a compilação no dispositivo. Remova manualmente o contêiner de compilação, os arquivos na sua pasta pessoal e os ajustes do sistema: {url}",
 	"setup_steamos_build_slow": "O host é compilado neste dispositivo. A compilação pede sua senha do sudo e depois leva cerca de 20 minutos na primeira vez e cerca de um minuto nas seguintes. Nada aparece na tela até ela terminar.",
 	"setup_step_failed": "Essa etapa falhou. Corrija o problema e execute o instalador novamente (é seguro repetir) ou instale manualmente: {url}",
 	"setup_step_last_lines": "Últimas linhas da etapa:",

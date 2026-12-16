@@ -46,7 +46,8 @@ usage: punktfunk-setup [options]
   --punktfunk-group | --no-punktfunk-group   full controller / virtual Steam Deck pad (default yes;
                         it joins the punktfunk group, which grants usbip attach)
   --linger | --no-linger           start at boot with nobody logged in (default depends on the box)
-  --console-cert | --no-console-cert     trust the console's certificate in Chromium (default yes)
+  --console-cert | --no-console-cert     trust the console's certificate in Chromium (default yes
+                        on a box with desktop sessions)
   --omarchy-setup | --no-omarchy-setup   run `punktfunk-omarchy setup` after an Omarchy install
                         (the umbrella: --no-omarchy-setup clears the three rows below too)
   --omarchy-toasts | --no-omarchy-toasts pairing and stream toasts
@@ -65,11 +66,12 @@ usage: punktfunk-setup [options]
   --fail PHASE          with --demo: show how a failure in that phase renders
   -h, --help            this text
 
-Every option has an environment twin for scripted installs: PUNKTFUNK_INSTALL_YES=1,
-PUNKTFUNK_INSTALL_CHANNEL, PUNKTFUNK_INSTALL_GAMESTREAM, PUNKTFUNK_INSTALL_CLIPBOARD,
-PUNKTFUNK_INSTALL_PUNKTFUNK_GROUP, PUNKTFUNK_INSTALL_LINGER, PUNKTFUNK_INSTALL_CONSOLE_CERT,
-PUNKTFUNK_INSTALL_OMARCHY_SETUP, PUNKTFUNK_INSTALL_MGMT_PORT, PUNKTFUNK_INSTALL_WEB_BIND
-(1/0 for the flags)."#;
+For scripted installs these options also read an environment variable, and a flag outranks it:
+PUNKTFUNK_INSTALL_YES, PUNKTFUNK_INSTALL_DRY_RUN, PUNKTFUNK_INSTALL_CHANNEL,
+PUNKTFUNK_INSTALL_GAMESTREAM, PUNKTFUNK_INSTALL_CLIPBOARD, PUNKTFUNK_INSTALL_PUNKTFUNK_GROUP,
+PUNKTFUNK_INSTALL_LINGER, PUNKTFUNK_INSTALL_CONSOLE_CERT, PUNKTFUNK_INSTALL_OMARCHY_SETUP,
+PUNKTFUNK_INSTALL_OMARCHY_TOASTS, PUNKTFUNK_INSTALL_OMARCHY_IDLE, PUNKTFUNK_INSTALL_OMARCHY_THEME,
+PUNKTFUNK_INSTALL_MGMT_PORT, PUNKTFUNK_INSTALL_WEB_BIND (1/0 for the flags). The others have none."#;
 
 /// 2 is bad usage, as `scripts/install.sh` documents.
 const BAD_USAGE: u8 = 2;

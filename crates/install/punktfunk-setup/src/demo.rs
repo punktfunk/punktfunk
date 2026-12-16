@@ -62,6 +62,8 @@ fn box_of(id: &str, pretty: &str, version: &str, family: Family, docs: &str) -> 
         desktop_sessions: true,
         sunshine_active: false,
         current_channel: None,
+        // Debian 13 ships glibc 2.41; every other demo box is new enough for every package.
+        glibc: Some(if id == "debian" { (2, 41) } else { (2, 43) }),
         installed_pf: vec![],
         missing: vec!["host".into(), "web-console".into(), "plugin-runner".into()],
         host_version: None,

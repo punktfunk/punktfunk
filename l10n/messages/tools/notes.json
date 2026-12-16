@@ -42,7 +42,6 @@
 	"setup_headless_gamescope": "Note under 'Options' on a box with no desktop. 'gamescope' is a program's name.",
 	"setup_firewall_none": "Result line under 'Firewall'. {url}: the ports docs page.",
 	"setup_start_no_console": "Warning under 'Starting the host and the web console'. 'punktfunk-web.service' is a unit's name. {url}: this distro's install docs page.",
-	"setup_steamos_no_uninstall": "Warning in a SteamOS uninstall. {url}: the SteamOS section of the uninstall docs page.",
 	"setup_steamos_build_slow": "Warning before the SteamOS on-device build starts.",
 	"setup_step_failed": "The failure line that ends a run. {url}: this distro's install docs page.",
 	"setup_step_last_lines": "Heading over the failed command's last output lines, which stay as the command printed them.",

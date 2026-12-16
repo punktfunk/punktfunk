@@ -42,7 +42,6 @@
 	"setup_headless_gamescope": "Aucun bureau n’est installé sur ce système, l’hôte lance donc sa propre session gamescope pour chaque flux",
 	"setup_firewall_none": "Aucun pare-feu actif trouvé, rien à ouvrir. Ports à ouvrir si vous en ajoutez un : {url}",
 	"setup_start_no_console": "La console web n’est pas installée, donc rien ne répond sur le port 47992. Pour l’installer : {url}",
-	"setup_steamos_no_uninstall": "Il n’existe pas de script de désinstallation pour la compilation sur l’appareil. Retirez à la main le conteneur de compilation, les fichiers de votre dossier personnel et les réglages système : {url}",
 	"setup_steamos_build_slow": "L’hôte est compilé sur cet appareil. La compilation demande votre mot de passe sudo, puis dure environ 20 minutes la première fois et environ une minute les fois suivantes. Elle n’affiche rien avant d’avoir terminé.",
 	"setup_step_failed": "Cette étape a échoué. Corrigez le problème puis relancez le programme d’installation (sans risque), ou installez manuellement : {url}",
 	"setup_step_last_lines": "Dernières lignes de l’étape :",

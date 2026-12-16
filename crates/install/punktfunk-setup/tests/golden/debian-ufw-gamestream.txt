@@ -25,7 +25,7 @@
   + sudo ufw allow punktfunk-web
   + sudo ufw allow punktfunk-gamestream
 ==> Starting the host and the web console
-  + systemctl --user enable --now punktfunk-host punktfunk-web
+  + systemctl --user enable --now punktfunk-host punktfunk-web punktfunk-scripting
   + certutil -A -d sql:/box/home/.pki/nssdb -n punktfunk-console -t P,, -i /box/config/punktfunk/native-cert.pem
 ==> Checking the host
 

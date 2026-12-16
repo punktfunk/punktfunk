@@ -12,7 +12,7 @@ pub mod windows;
 use std::sync::OnceLock;
 
 use crate::choices::Choices;
-use crate::facts::{Channel, Facts, Family, DOCS, FLATPAK_APP, LEGACY_FLATPAK_APP};
+use crate::facts::{Channel, Facts, Family, FLATPAK_APP, LEGACY_FLATPAK_APP};
 use crate::plan::{switch_pkgs, Level, Step, StepAction};
 use crate::seam::{BasePaths, CommandRunner};
 
@@ -89,9 +89,11 @@ pub fn backend(family: Family) -> &'static dyn PkgBackend {
     }
 }
 
-/// Keep the platforms.json line verbatim; append or swap in `punktfunk-client` when asked.
-fn compose_install(base_line: &str, choices: &Choices) -> String {
-    match (choices.components.host, choices.components.client) {
+/// Keep the platforms.json line verbatim; append or swap in `punktfunk-client` when it is asked
+/// for and installs here.
+fn compose_install(base_line: &str, facts: &Facts, choices: &Choices) -> String {
+    let client = choices.components.client && facts.has_native_client();
+    match (choices.components.host, client) {
         (true, true) => format!("{base_line} punktfunk-client"),
         (false, true) => client_only(base_line),
         _ => base_line.to_string(),
@@ -131,7 +133,7 @@ impl PkgBackend for Apt {
     fn install(&self, facts: &Facts, choices: &Choices) -> Vec<Step> {
         let (_, install) = split_at("debian", "sudo apt install");
         let mut steps = self.write_repo(facts, choices);
-        steps.push(Step::run(compose_install(&install[0], choices)));
+        steps.push(Step::run(compose_install(&install[0], facts, choices)));
         steps
     }
 
@@ -216,7 +218,7 @@ impl PkgBackend for Dnf {
     fn install(&self, facts: &Facts, choices: &Choices) -> Vec<Step> {
         let (_, install) = split_at("fedora", "sudo dnf install");
         let mut steps = self.write_repo(facts, choices);
-        steps.push(Step::run(compose_install(&install[0], choices)));
+        steps.push(Step::run(compose_install(&install[0], facts, choices)));
         steps
     }
 
@@ -224,7 +226,7 @@ impl PkgBackend for Dnf {
     fn switch(&self, facts: &Facts, choices: &Choices) -> Vec<Step> {
         let (_, install) = split_at("fedora", "sudo dnf install");
         let mut steps = self.write_repo(facts, choices);
-        steps.push(Step::run(compose_install(&install[0], choices)));
+        steps.push(Step::run(compose_install(&install[0], facts, choices)));
         steps.push(Step::run(format!(
             "sudo dnf distro-sync {}",
             switch_pkgs(&self.base_pkgs(), &facts.installed_pf, choices.components).join(" ")
@@ -307,7 +309,7 @@ impl PkgBackend for Zypper {
     fn install(&self, facts: &Facts, choices: &Choices) -> Vec<Step> {
         let (_, install) = split_at("opensuse", "sudo zypper install");
         let mut steps = self.write_repo(facts, choices);
-        steps.push(Step::run(compose_install(&install[0], choices)));
+        steps.push(Step::run(compose_install(&install[0], facts, choices)));
         steps
     }
 
@@ -385,7 +387,7 @@ impl PkgBackend for Pacman {
             .split_last()
             .expect("pacman entry has an install line");
         steps.extend(rest.iter().map(|l| Step::run(l.to_string())));
-        steps.push(Step::run(compose_install(last, choices)));
+        steps.push(Step::run(compose_install(last, facts, choices)));
         steps
     }
 
@@ -574,18 +576,15 @@ impl PkgBackend for Steamos {
         steps
     }
 
-    /// Nothing here is a package — the build is spread across the user session and a handful of
-    /// root-owned files. The units come off, including the rebuild check no other family has,
-    /// and the rest is a documented sequence.
+    /// Nothing here is a package. The checkout's `uninstall.sh` removes what the build put in
+    /// the home folder, `/opt` and `/etc`. Without a checkout only the units come off.
     fn uninstall(&self, _facts: &Facts) -> Vec<Step> {
         vec![
             Step::run(UNIT_TEARDOWN),
             Step::run("systemctl --user disable --now punktfunk-rebuild-check 2>/dev/null || true"),
-            Step::note(
-                Level::Warn,
-                pf_l10n::tools::setup_steamos_no_uninstall(format!(
-                    "{DOCS}/uninstall#steamos--steam-deck-host-on-device-build"
-                )),
+            Step::run(
+                "[ ! -f ~/punktfunk/scripts/steamdeck/uninstall.sh ] || \
+                 bash ~/punktfunk/scripts/steamdeck/uninstall.sh",
             ),
         ]
     }
@@ -711,10 +710,15 @@ pub const SEATS_TEARDOWN: &str = "if command -v punktfunk-seats >/dev/null 2>&1;
     sudo punktfunk-seats list | awk '/ native=/ && / owner=false /{print $1}' | \
     while read -r id; do sudo punktfunk-seats delete \"$id\" </dev/null || true; done; fi";
 
+/// Where a SteamOS build keeps `/var/lib/punktfunk` and `/var/lib/punktfunk-seats`
+/// (`scripts/steamdeck/door.sh`): its `/var` is 256 MB.
+const STEAMOS_OFFLOAD: &str = "/home/.steamos/offload/var/lib";
+
 /// The shell that deletes what a reinstall would pick up. In the home: Punktfunk's config,
 /// data, state and cache folders, a flatpak client's data, the unit drop-ins and the tray's
 /// autostart entry. Under `/var/lib`, as root: the folders of the seat supervisor, of the door
-/// and of the updater, which package removal leaves.
+/// and of the updater, which package removal leaves. A SteamOS build keeps the first two on
+/// `/home` ([`STEAMOS_OFFLOAD`]).
 ///
 /// Each path is the default one. `PUNKTFUNK_CONFIG_DIR` is not read: a folder someone pointed
 /// it at is theirs. A folder with a mount at or under it stays, because deleting through a
@@ -733,11 +737,12 @@ fn teardown_script(var_lib: &str, mounts: &str) -> String {
          \"${{XDG_STATE_HOME:-$HOME/.local/state}}/punktfunk\" \
          \"${{XDG_CACHE_HOME:-$HOME/.cache}}/punktfunk\" \
          \"$HOME/.var/app/{FLATPAK_APP}\" \"$HOME/.var/app/{LEGACY_FLATPAK_APP}\" \
-         \"$v/punktfunk\" \"$v/punktfunk-seats\" \"$v/punktfunk-update\"; do \
+         \"$v/punktfunk\" \"$v/punktfunk-seats\" \"$v/punktfunk-update\" \
+         \"{STEAMOS_OFFLOAD}/punktfunk\" \"{STEAMOS_OFFLOAD}/punktfunk-seats\"; do \
          [ -e \"$p\" ] || continue; \
          if grep -qsF -e \" $p \" -e \" $p/\" \"{mounts}\"; then \
          echo \"kept $p: a mount is inside it\"; \
-         else case \"$p\" in \"$v\"/*) sudo rm -rf \"$p\";; *) rm -rf \"$p\";; esac; fi; done"
+         else case \"$p\" in \"$v\"/*|/home/.steamos/*) sudo rm -rf \"$p\";; *) rm -rf \"$p\";; esac; fi; done"
     )
 }
 

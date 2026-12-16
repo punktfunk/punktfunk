@@ -75,8 +75,8 @@ installer_case tumbleweed-rm "$TUMBLEWEED"                             'zypp/rep
 installer_case arch-rm   'ID=arch\n'                                   '/etc/pacman.conf' --uninstall
 installer_case omarchy-rm 'ID=omarchy\nID_LIKE=arch\n'                  'punktfunk-omarchy remove' --uninstall
 installer_case bazzite-rm 'ID=bazzite\nID_LIKE="fedora"\nVERSION_ID=43\n' 'punktfunk-sysext remove' --uninstall
-# Nothing on SteamOS is a package, so --uninstall must say so instead of claiming a removal.
-installer_case steamos-rm 'ID=steamos\nID_LIKE=arch\n'                  'no uninstall script' --uninstall
+# Nothing on SteamOS is a package, so --uninstall runs the on-device build's own script.
+installer_case steamos-rm 'ID=steamos\nID_LIKE=arch\n'                  'scripts/steamdeck/uninstall.sh' --uninstall
 
 PUNKTFUNK_SETUP_BIN="$PF" sh scripts/ci/check-install-defaults.sh || fail=1
 

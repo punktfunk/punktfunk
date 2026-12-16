@@ -291,10 +291,9 @@ jobs:
       # any distro without a repo — is deliberately NOT installed here: flatpak in a container
       # needs a session bus and buys nothing, so the crate's goldens assert its line instead.
       #
-      # Debian has no leg on purpose. punktfunk-client is published there, but its deb depends
-      # on libc6 >= 2.43 and Debian 13 ships 2.41, so `--client` cannot resolve on the very
-      # release the host supports. That is a packaging floor to fix, not an installer bug; add
-      # the leg back the day the deb builds against trixie.
+      # Debian has no leg on purpose. Its client deb depends on libc6 >= 2.43 and Debian 13
+      # ships 2.41, so the installer plans the flatpak there, which this job does not install.
+      # Add the leg back the day the deb builds against trixie.
       # Two runs where a channel pin applies: `--client --channel X` makes the installer take
       # the channel-switch flow and drop --client, so the switch happens first and the client
       # follows the box's channel on a bare re-run (the re-run steps above prove it does).

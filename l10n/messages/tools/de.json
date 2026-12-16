@@ -42,7 +42,6 @@
 	"setup_headless_gamescope": "Auf diesem System ist kein Desktop installiert, daher startet der Host für jeden Stream eine eigene gamescope-Sitzung",
 	"setup_firewall_none": "Keine aktive Firewall gefunden, es muss also nichts geöffnet werden. Falls du eine einrichtest, öffne diese Ports: {url}",
 	"setup_start_no_console": "Die Web-Konsole ist nicht installiert, daher antwortet nichts auf Port 47992. So installierst du sie: {url}",
-	"setup_steamos_no_uninstall": "Für den Build auf dem Gerät gibt es kein Deinstallationsskript. Entferne den Build-Container, die Dateien in deinem Home-Ordner und die Systemanpassungen von Hand: {url}",
 	"setup_steamos_build_slow": "Der Host wird auf diesem Gerät gebaut. Der Build fragt nach deinem sudo-Passwort und dauert dann beim ersten Mal etwa 20 Minuten, bei späteren Läufen etwa eine Minute. Bis er fertig ist, gibt er nichts aus.",
 	"setup_step_failed": "Dieser Schritt ist fehlgeschlagen. Behebe das Problem und starte den Installer erneut (er lässt sich gefahrlos wiederholen) oder installiere von Hand: {url}",
 	"setup_step_last_lines": "Die letzten Zeilen des Schritts:",
