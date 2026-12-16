@@ -25,9 +25,10 @@ import java.util.concurrent.CopyOnWriteArrayList
  * A controller is named by its `InputDevice` id, or a capture link's synthetic id. Its serial is
  * `InputDevice.getDescriptor()`, which goes into the table and never comes back out or into a log.
  *
- * With no stream, each numbered controller shows its number: the number's colour on its light
- * bar and the number on its player lights (API 33+, where `LightsManager` can set them). In a
- * stream the host's lights win. Calls come from the main thread and the capture links' threads,
+ * While the app is on screen with no stream, each numbered controller shows its number: the
+ * number's colour on its light bar and the number on its player lights (API 33+, where
+ * `LightsManager` can set them). In a stream the host's lights win; in the background the
+ * system's do. Calls come from the main thread and the capture links' threads,
  * so the table's calls are synchronized.
  */
 object PlayerNumbers {
@@ -109,6 +110,10 @@ object PlayerNumbers {
     private val main = Handler(Looper.getMainLooper())
     private var started = false
     private var playing = false
+    private var foreground = true
+
+    /** The controllers show their numbers' lights now. */
+    private val showing get() = foreground && !playing
     private var lastPress = 0L
 
     /** The rules hear the time once a second: resting and holds count in minutes. */
@@ -188,11 +193,15 @@ object PlayerNumbers {
     fun playing(on: Boolean): Board {
         playing = on
         lastPress = 0
-        if (on) {
-            lights.values.forEach { it?.close() }
-            lights.clear()
-        }
-        return send(JSONObject().put("event", "playing").put("on", on)).also { if (!on) showLights(it) }
+        if (on) closeLights()
+        return send(JSONObject().put("event", "playing").put("on", on)).also { if (showing) showLights(it) }
+    }
+
+    /** The app comes on screen or leaves it: the system's lights come back while it is away. */
+    @Synchronized
+    fun foreground(on: Boolean) {
+        foreground = on
+        if (showing) showLights(board) else closeLights()
     }
 
     @Synchronized
@@ -215,7 +224,7 @@ object PlayerNumbers {
         val b = runCatching { Board.parse(NativeBridge.nativePlayers(event.toString())) }.getOrElse { return board }
         board = b
         if (b.moved || b.removed.isNotEmpty()) {
-            if (!playing) showLights(b)
+            if (showing) showLights(b)
             listeners.forEach { it(b) }
         }
         return b
@@ -231,6 +240,11 @@ object PlayerNumbers {
 
     /** By device id; null caches a controller with no lights. */
     private val lights = HashMap<Int, Lit?>()
+
+    private fun closeLights() {
+        lights.values.forEach { it?.close() }
+        lights.clear()
+    }
 
     /** Each numbered controller shows its number; the rest go back to the system's lights. */
     private fun showLights(b: Board) {
@@ -271,20 +285,20 @@ object PlayerNumbers {
     /** Identify: three white flashes over about a second, then the number's light again. */
     @Synchronized
     fun flash(pad: Int) {
-        if (Build.VERSION.SDK_INT < 33 || playing) return
+        if (Build.VERSION.SDK_INT < 33 || !showing) return
         val lit = litFor(pad) ?: return
         val number = board.card(pad)?.number ?: return
         for (step in 0 until FLASHES) {
             main.postDelayed({
                 synchronized(this) {
-                    if (!playing) write(lit, if (step % 2 == 0) Color.WHITE else Color.BLACK, number)
+                    if (showing) write(lit, if (step % 2 == 0) Color.WHITE else Color.BLACK, number)
                 }
             }, step * FLASH_MS)
         }
         main.postDelayed({
             synchronized(this) {
                 lit.shown = null
-                if (!playing) showLights(board)
+                if (showing) showLights(board)
             }
         }, FLASHES * FLASH_MS)
     }
