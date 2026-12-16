@@ -191,6 +191,8 @@ struct Toast {
     text: String,
     at: f64,
     kind: ToastKind,
+    /// A player's number leads it in place of the kind's mark.
+    tag: Option<u8>,
     /// Slide-in 0 → 1 on `springs::MODAL`.
     seat: Spring,
 }
@@ -384,6 +386,8 @@ pub(crate) struct Shell {
     input_source: Option<crate::console::InputSource>,
     chip: Option<String>,
     pads: Vec<PadInfo>,
+    /// The notices the controller list gives.
+    pad_watch: crate::screens::players::Watch,
     /// Settled top screen's hint-bar hit boxes, from [`Shell::render`].
     /// For a pointer, which has no face buttons, this *is* the button bar.
     hint_rects: Vec<(crate::glyphs::HintKey, Rect)>,
@@ -489,6 +493,7 @@ impl Shell {
             input_source: None,
             chip: None,
             pads: Vec::new(),
+            pad_watch: Default::default(),
             hint_rects: Vec::new(),
             last_insets: (0.0, 0.0),
             last_full: (0.0, 0.0),
@@ -709,8 +714,17 @@ impl Shell {
             text,
             at: self.t(),
             kind,
+            tag: None,
             seat: Spring::rest(0.0),
         });
+    }
+
+    /// A notice about a controller, led by its player number's tag where it has one.
+    fn show_pad_toast(&mut self, text: String, number: Option<u8>) {
+        self.show_toast(text);
+        if let Some(toast) = &mut self.toast {
+            toast.tag = number;
+        }
     }
 
     /// What the service reported since the last frame, taken into the shell. A host that

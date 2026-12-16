@@ -136,6 +136,16 @@ fn is_data(t: &str) -> bool {
     DATA.contains(&t)
         || DATA.iter().any(|d| crate::library::initials(d) == t)
         || t.parse::<std::net::IpAddr>().is_ok()
+        || is_usb_id(t)
+}
+
+/// A controller's USB vendor and product ids, as the host reports them: `045E:0B13`.
+fn is_usb_id(t: &str) -> bool {
+    t.split_once(':').is_some_and(|(v, p)| {
+        [v, p]
+            .iter()
+            .all(|h| h.len() == 4 && h.chars().all(|c| c.is_ascii_hexdigit()))
+    })
 }
 
 fn is_key(t: &str) -> bool {
@@ -447,7 +457,7 @@ fn pad_info(name: &str, id: &str, pref: GamepadPref) -> PadInfo {
             percent: 80,
             charging: false,
         }),
-        detail: format!("{id} · gamepad · dpad"),
+        detail: id.into(),
         forwarded: true,
         rumble: true,
         ..Default::default()

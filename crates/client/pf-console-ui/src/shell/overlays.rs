@@ -5,7 +5,7 @@ use crate::coverflow::{card_matrix, PERSPECTIVE};
 use crate::glyphs::{hint_bar, hint_bar_size, Hint, HintKey};
 use crate::theme::{fade, fill, Fonts, Frame, Tone, Type, W};
 use crate::widgets::notice::{self, Notice, Stand};
-use crate::widgets::{Lead, Look, Mark, Pill, Size};
+use crate::widgets::{Lead, Look, Mark, Pill, Size, Tag};
 use skia_safe::{gradient, Canvas, Color4f, Image, PathBuilder, Point, RRect, Rect, TileMode, M44};
 
 use super::{Connect, Launching, Shell, Takeover, ToastMark, BOTTOM_BAND};
@@ -355,8 +355,11 @@ impl Shell {
             let alpha = (slide * fading) as f32;
             let (tint, mark) = toast.kind.look(ui);
             let paint = |c: &Canvas, cx: f64, cy: f64| draw_toast_mark(c, mark, cx, cy, k, tint);
-            let pill = Pill::new(Size::Own(TOAST_H), Look::Raised, &toast.text)
-                .lead(Lead::Mark(Mark::Paint(&paint)));
+            let lead = match toast.tag {
+                Some(n) => Lead::Tag(Tag::player(n)),
+                None => Lead::Mark(Mark::Paint(&paint)),
+            };
+            let pill = Pill::new(Size::Own(TOAST_H), Look::Raised, &toast.text).lead(lead);
             // Wider than the window's margins allow, the words wrap onto a second line.
             let (most, full) = (w - 2.0 * ui.edge(k), pill.measure(fonts, k));
             let text = fonts.at(Type::NOTE, k);

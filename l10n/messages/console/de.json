@@ -335,5 +335,14 @@
 	"console_overlay_holding_keyframe": "wartet auf einen Keyframe",
 	"console_switch_applet_mode": "Punktfunk wurde aus dem Album geöffnet, hat daher wenig Speicher und wird womöglich beendet. Halte beim Starten eines Spiels {button} gedrückt, um Punktfunk mit vollem Speicher zu öffnen.",
 	"console_pad_fallback_name": "Controller",
-	"console_pad_player": "Spieler {number}"
+	"console_pad_player": "Spieler {number}",
+	"console_pad_link_usb": "USB",
+	"console_pad_link_bluetooth": "Bluetooth",
+	"console_pad_link_wireless": "Kabellos",
+	"console_pad_battery_low": "Akku fast leer",
+	"console_pad_resting": "Drücke eine Taste, um ihn zu nutzen",
+	"console_pad_steam_order": "Steam legt die Reihenfolge fest",
+	"console_pad_held": "Wird neu verbunden · Platz noch {time} reserviert",
+	"console_pad_joined": "{name} ist Spieler {number}",
+	"console_pad_battery_low_notice": "Der Akku von {name} ist fast leer"
 }

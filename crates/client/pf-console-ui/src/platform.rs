@@ -166,6 +166,9 @@ pub(crate) struct PlatformFacts {
     pub keep_address: bool,
     /// The card menu runs the whole network check, not the speed test alone.
     pub network_check: bool,
+    /// The host keeps player numbers by the player rules, and a controller can rest without
+    /// one. Elsewhere every forwarded controller is numbered in list order.
+    pub player_rules: bool,
 }
 
 /// The console is built for the device it runs on, so a Mac's build is what tells it from
@@ -208,6 +211,7 @@ const DESKTOP: PlatformFacts = PlatformFacts {
     clipboard: CLIPBOARD_OFF_TV,
     keep_address: true,
     network_check: true,
+    player_rules: true,
 };
 
 const ANDROID: PlatformFacts = PlatformFacts {
@@ -251,6 +255,7 @@ const ANDROID: PlatformFacts = PlatformFacts {
     clipboard: ByFlag::both(true),
     keep_address: true,
     network_check: false,
+    player_rules: false,
 };
 
 const WEBOS: PlatformFacts = PlatformFacts {
@@ -287,6 +292,7 @@ const WEBOS: PlatformFacts = PlatformFacts {
     clipboard: CLIPBOARD_OFF_TV,
     keep_address: false,
     network_check: false,
+    player_rules: false,
 };
 
 const WEB: PlatformFacts = PlatformFacts {
@@ -319,6 +325,7 @@ const WEB: PlatformFacts = PlatformFacts {
     clipboard: CLIPBOARD_OFF_TV,
     keep_address: false,
     network_check: false,
+    player_rules: false,
 };
 
 const APPLE: PlatformFacts = PlatformFacts {
@@ -364,6 +371,7 @@ const APPLE: PlatformFacts = PlatformFacts {
     clipboard: CLIPBOARD_OFF_TV,
     keep_address: true,
     network_check: false,
+    player_rules: false,
 };
 
 const TIZEN: PlatformFacts = PlatformFacts {
@@ -399,6 +407,7 @@ const TIZEN: PlatformFacts = PlatformFacts {
     clipboard: CLIPBOARD_OFF_TV,
     keep_address: false,
     network_check: false,
+    player_rules: false,
 };
 
 const PS5: PlatformFacts = PlatformFacts {
@@ -430,6 +439,7 @@ const PS5: PlatformFacts = PlatformFacts {
     clipboard: CLIPBOARD_OFF_TV,
     keep_address: false,
     network_check: false,
+    player_rules: false,
 };
 
 const SWITCH: PlatformFacts = PlatformFacts {
@@ -462,4 +472,5 @@ const SWITCH: PlatformFacts = PlatformFacts {
     clipboard: CLIPBOARD_OFF_TV,
     keep_address: false,
     network_check: false,
+    player_rules: false,
 };

@@ -323,5 +323,14 @@
 	"console_overlay_holding_keyframe": "in attesa di un fotogramma chiave",
 	"console_switch_applet_mode": "L’app Punktfunk è stata aperta dall’Album, quindi ha poca memoria e potrebbe chiudersi. Tieni premuto {button} mentre avvii un gioco per aprirla con tutta la memoria.",
 	"console_pad_fallback_name": "Controller",
-	"console_pad_player": "Giocatore {number}"
+	"console_pad_player": "Giocatore {number}",
+	"console_pad_link_usb": "USB",
+	"console_pad_link_bluetooth": "Bluetooth",
+	"console_pad_link_wireless": "Wireless",
+	"console_pad_battery_low": "Batteria scarica",
+	"console_pad_resting": "Premi un pulsante per usarlo",
+	"console_pad_steam_order": "Steam decide l’ordine",
+	"console_pad_held": "Riconnessione · posto tenuto ancora per {time}",
+	"console_pad_joined": "{name} è il giocatore {number}",
+	"console_pad_battery_low_notice": "La batteria di {name} è quasi scarica"
 }

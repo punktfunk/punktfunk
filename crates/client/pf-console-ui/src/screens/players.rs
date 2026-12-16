@@ -1,17 +1,18 @@
-//! Controllers: the connected pads as cards, each drawn as itself at rest, the keyboards and
-//! mice the host sees folded into one card, and on Android a last "Not showing?" card that
-//! opens the grants and tests only the host can perform ([`super::grants`]). The third tab.
+//! Controllers, the board: a card per controller in player-number order, each drawn as itself
+//! with its number's tag, then the keyboards and mice the host sees folded into one card, and
+//! on Android a last "Not showing?" card that opens the grants and tests only the host can
+//! perform ([`super::grants`]). The third tab.
 //!
-//! Cards are one focus row that glides to keep the focused card in view and takes a
-//! finger's swipe. OK, or a hold, on a pad opens its menu ([`super::pad_menu`]): the live
-//! input test where the host can run it ([`super::input_test`]) and a rumble pulse where it
-//! holds the device. Only devices the OS classifies as a gamepad are forwarded; adapters
-//! often enumerate as something else, so each card's identity line is the support answer.
+//! A card stands live, acting (the last one pressed: it glows in its number's colour),
+//! resting (no number until a press), held (its number waits for it during a game) or under
+//! Steam's order ([`Face`]). A platform whose host keeps no numbers numbers its controllers in
+//! list order ([`number_in_list_order`]). [`Watch`] raises the notices a joining controller and
+//! a low battery give.
 //!
-//! A rumble pulse on a real device stays with the host via
-//! [`crate::model::ConsoleCmd::PadAction`]; only a host that holds the device offers the
-//! pulse (`can_rumble`).
-//! Seat order joins when `seats.rs` lands (`console-ui-redesign.md` §2).
+//! Cards are one focus row that glides to keep the focused card in view and takes a finger's
+//! swipe. OK, or a hold, on a pad opens its menu ([`super::pad_menu`]). Only devices the OS
+//! classifies as a gamepad are forwarded, so each card's foot line is the support answer.
+//! Design: `controllers-and-players.md` §3.1.
 
 use crate::el::{Axis, El, Group, Id, Tree};
 use crate::glyphs::{button_name, device_icon, GlyphStyle, Hint, HintKey};
@@ -19,10 +20,14 @@ use crate::model::{OtherDevice, PadTestState};
 use crate::platform::Platform;
 use crate::pointer::{Pointer, PointerKind};
 use crate::screens::{Ctx, Outbox, Screen, ScreenView};
-use crate::theme::{corner, space, CardState, Fonts, Frame, PanelStroke, Tone, Type, ACCENT};
+use crate::theme::{
+    corner, space, CardState, Fonts, Frame, PanelStroke, Styled, Tone, Type, ACCENT, ERROR,
+};
 use crate::widgets::pad::{art_for, draw_pad, Drawing};
-use pf_client_core::menu_nav::{MenuEvent, MenuPulse, PadInfo};
-use skia_safe::{Canvas, Rect};
+use crate::widgets::{open_tag, tag, Tag, TAG_ON_CARD};
+use pf_client_core::menu_nav::{pad_name, MenuEvent, MenuPulse, PadInfo, PadLink};
+use punktfunk_core::config::GamepadPref;
+use skia_safe::{Canvas, Color4f, Rect};
 
 /// Card size, design units.
 const CARD_W: f64 = 300.0;
@@ -31,6 +36,8 @@ const CARD_H: f64 = 300.0;
 const MARK: f64 = 44.0;
 /// The pad drawing's widest, dp; the room above the card's text clamps it by height.
 const ART_W: f64 = 240.0;
+/// The battery share at or under which a card, the chip's tag and one notice call it low.
+pub(crate) const LOW_BATTERY: u8 = 20;
 
 /// Host-only pad work: a permission dialog or a real device handle. Neither
 /// exists on this side of the bridge.
@@ -108,11 +115,14 @@ pub(super) fn can_test(platform: Platform) -> bool {
     platform.facts().pad_test
 }
 
+/// The cards in row order: controllers by number, those with none after them in list order.
 pub(super) fn targets(ctx: &Ctx, others: &[OtherDevice]) -> Vec<Target> {
     let mut all: Vec<Target> = if ctx.pads.is_empty() {
         vec![Target::NoPads]
     } else {
-        (0..ctx.pads.len()).map(Target::Pad).collect()
+        let mut order: Vec<usize> = (0..ctx.pads.len()).collect();
+        order.sort_by_key(|&i| ctx.pads[i].number.unwrap_or(u8::MAX));
+        order.into_iter().map(Target::Pad).collect()
     };
     if !others.is_empty() {
         all.push(Target::Others);
@@ -227,7 +237,18 @@ impl ScreenView for PlayersScreen {
 
     fn announcement(&self, ctx: &Ctx) -> Option<String> {
         Some(match self.focused(ctx) {
-            Target::Pad(i) => format!("{}, {}", ctx.pads[i].name, pad_detail(&ctx.pads[i])),
+            Target::Pad(i) => {
+                let p = &ctx.pads[i];
+                let face = face(p, steam_in_front(ctx.pads));
+                let mut said: Vec<String> = Vec::new();
+                if let Some(n) = p.number {
+                    said.push(pf_l10n::console::console_pad_player(n));
+                }
+                said.push(p.name.clone());
+                said.extend(face_line(face));
+                said.push(pad_detail(p, told(p, ctx)));
+                said.join(", ")
+            }
             Target::NoPads => pf_l10n::client::ring_no_controller().into(),
             Target::Others => others_lines(&self.others).0,
             Target::Grants => pf_l10n::console::console_pad_grants_card_a11y().into(),
@@ -254,6 +275,10 @@ impl ScreenView for PlayersScreen {
             self.tree.set_focus(Some(target_id(all[0], ctx.pads)));
         }
         let (platform, pads) = (ctx.device.platform, ctx.pads);
+        let board = Board {
+            steam: steam_in_front(pads),
+            setting: GamepadPref::from_name(&ctx.settings.gamepad),
+        };
         for art in pads.iter().map(|p| art_for(Some(p.pref))) {
             if !self.drawings.iter().any(|d| std::ptr::eq(d.art, art)) {
                 self.drawings.push(Drawing::new(art));
@@ -299,7 +324,9 @@ impl ScreenView for PlayersScreen {
                 let t = *t;
                 let others = &self.others;
                 El::paint(move |canvas, r| {
-                    card(canvas, ui, fonts, t, pads, others, drawings, platform, r, k)
+                    card(
+                        canvas, ui, fonts, t, pads, others, drawings, platform, board, r, k,
+                    )
                 })
                 .id(target_id(t, pads))
                 .focusable((corner::CARD * k) as f32)
@@ -316,9 +343,15 @@ impl ScreenView for PlayersScreen {
         self.tree.paint_focus(canvas, ui, frame, k as f32, dt);
     }
 
-    /// Why the no-pads and grants cards exist; a pad's card says all it has.
+    /// A controller's identity and what it streams as; why the no-pads and grants cards exist.
     fn foot(&self, ctx: &Ctx) -> Option<std::borrow::Cow<'static, str>> {
-        detail(self.focused(ctx), ctx.ui.glyphs)
+        match self.focused(ctx) {
+            Target::Pad(i) => {
+                let p = &ctx.pads[i];
+                Some(format!("{} \u{b7} {}", p.name, pad_detail(p, told(p, ctx))).into())
+            }
+            t => detail(t, ctx.ui.glyphs),
+        }
     }
 
     fn title(&self) -> String {
@@ -352,8 +385,139 @@ fn activate(t: Target, ctx: &Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
     }
 }
 
-/// A card on the row, live: a pad drawn at rest with its name, what it streams as and its
-/// battery, or for any other card an icon, a title and a line.
+/// What the whole board shares: Steam's order, and the controller type the settings ask for.
+#[derive(Clone, Copy)]
+struct Board {
+    steam: bool,
+    setting: Option<GamepadPref>,
+}
+
+/// How a controller's card stands.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Face {
+    /// In use, or not forwarded at all.
+    Live,
+    /// Connected, unpressed for a while: no number until a press.
+    Resting,
+    /// Gone from a running game; its number waits this many seconds.
+    Held(u32),
+    /// Every controller is Steam's virtual one: Steam numbers them.
+    Steam,
+}
+
+fn face(p: &PadInfo, steam: bool) -> Face {
+    match p.held {
+        Some(left) => Face::Held(left),
+        None if steam => Face::Steam,
+        None if p.forwarded && p.number.is_none() => Face::Resting,
+        None => Face::Live,
+    }
+}
+
+/// The line a face says in place of the link, where it says one.
+fn face_line(face: Face) -> Option<String> {
+    use pf_l10n::console as c;
+    match face {
+        Face::Live => None,
+        Face::Resting => Some(c::console_pad_resting().into()),
+        Face::Steam => Some(c::console_pad_steam_order().into()),
+        Face::Held(left) => Some(c::console_pad_held(format!(
+            "{}:{:02}",
+            left / 60,
+            left % 60
+        ))),
+    }
+}
+
+/// Every listed controller is Steam Input's virtual one, so Steam decides who is which player.
+pub(crate) fn steam_in_front(pads: &[PadInfo]) -> bool {
+    !pads.is_empty() && pads.iter().all(|p| p.steam_virtual)
+}
+
+/// Its charge is at or under [`LOW_BATTERY`] and not on its way up.
+pub(crate) fn battery_low(p: &PadInfo) -> bool {
+    p.battery
+        .is_some_and(|b| !b.charging && b.percent <= LOW_BATTERY)
+}
+
+/// For a platform whose host keeps no player numbers: each forwarded controller without one
+/// takes the lowest free number, in list order. A number the host sent stays.
+pub(crate) fn number_in_list_order(pads: &mut [PadInfo]) {
+    for i in 0..pads.len() {
+        if pads[i].number.is_some() || !pads[i].forwarded {
+            continue;
+        }
+        pads[i].number = (1..=u8::MAX).find(|n| pads.iter().all(|p| p.number != Some(*n)));
+    }
+}
+
+/// What the board tells a person who is not looking at it: a notice when a second or later
+/// controller comes into use, and one when a controller's battery falls to [`LOW_BATTERY`],
+/// once per fall. Fed the pad list every frame.
+#[derive(Default)]
+pub(crate) struct Watch {
+    /// The first list only sets what is already in use: that is not news.
+    primed: bool,
+    in_use: Vec<String>,
+    low: Vec<String>,
+}
+
+impl Watch {
+    /// The notice this list gives, if any, and the number its tag shows.
+    pub(crate) fn step(&mut self, pads: &[PadInfo]) -> Option<(String, Option<u8>)> {
+        let ids: Vec<String> = (0..pads.len()).map(|i| ident(pads, i)).collect();
+        let in_use: Vec<usize> = (0..pads.len())
+            .filter(|&i| pads[i].number.is_some() && pads[i].held.is_none())
+            .collect();
+        let mut said = None;
+        if self.primed && in_use.len() >= 2 {
+            for &i in in_use.iter().filter(|&&i| !self.in_use.contains(&ids[i])) {
+                let (p, n) = (&pads[i], pads[i].number.unwrap_or_default());
+                said = Some((pf_l10n::console::console_pad_joined(&p.name, n), Some(n)));
+            }
+        }
+        self.in_use = in_use.iter().map(|&i| ids[i].clone()).collect();
+        self.primed = true;
+        let lows: Vec<usize> = (0..pads.len()).filter(|&i| battery_low(&pads[i])).collect();
+        self.low.retain(|id| lows.iter().any(|&i| &ids[i] == id));
+        for &i in &lows {
+            if !self.low.contains(&ids[i]) {
+                let line = pf_l10n::console::console_pad_battery_low_notice(&pads[i].name);
+                said = Some((line, pads[i].number));
+                self.low.push(ids[i].clone());
+            }
+        }
+        said
+    }
+}
+
+/// A controller's name for this run: its id, or with none its key and how many before it share
+/// that key.
+fn ident(pads: &[PadInfo], i: usize) -> String {
+    match pads[i].id.as_str() {
+        "" => {
+            let key = &pads[i].key;
+            let twins = pads[..i].iter().filter(|p| &p.key == key).count();
+            format!("{key}#{twins}")
+        }
+        id => id.to_string(),
+    }
+}
+
+/// The type the host builds for `p`: the one the settings ask for, else its own.
+fn told(p: &PadInfo, ctx: &Ctx) -> GamepadPref {
+    told_by(p, GamepadPref::from_name(&ctx.settings.gamepad))
+}
+
+fn told_by(p: &PadInfo, setting: Option<GamepadPref>) -> GamepadPref {
+    match setting {
+        Some(GamepadPref::Auto) | None => p.pref,
+        Some(asked) => asked,
+    }
+}
+
+/// A card on the row: a controller drawn at rest under its number's tag, with its name and its
+/// line, or for any other card an icon, a title and a line.
 #[allow(clippy::too_many_arguments)]
 fn card(
     canvas: &Canvas,
@@ -364,11 +528,20 @@ fn card(
     others: &[OtherDevice],
     drawings: &[Drawing],
     platform: Platform,
+    board: Board,
     r: Rect,
     k: f64,
 ) {
-    let (radius, live) = (corner::CARD as f32, CardState::Live);
-    let ui = &crate::theme::card(canvas, ui, r, radius, PanelStroke::Edge, live, k as f32);
+    let radius = corner::CARD as f32;
+    let face = match t {
+        Target::Pad(i) => Some(face(&pads[i], board.steam)),
+        _ => None,
+    };
+    let state = match (t, face) {
+        (Target::Pad(i), Some(face)) => card_state(&pads[i], face),
+        _ => CardState::Live,
+    };
+    let ui = &crate::theme::card(canvas, ui, r, radius, PanelStroke::Edge, state, k as f32);
     let pad = space::CARD_INSET * k;
     let (l, t0) = (f64::from(r.left) + pad, f64::from(r.top) + pad);
     let max_w = f64::from(r.width()) - 2.0 * pad;
@@ -407,7 +580,7 @@ fn card(
         }
         _ => {}
     }
-    let Target::Pad(i) = t else {
+    let (Target::Pad(i), Some(face)) = (t, face) else {
         // No pad: the key device that drives instead.
         let mark = device_icon(None, platform);
         crate::glyphs::pad_mark(canvas, mark, l, mark_cy, MARK * k, k, ui.ink(Tone::THIRD));
@@ -438,24 +611,92 @@ fn card(
             k,
         );
     }
-    if let Some(b) = p.battery {
-        crate::glyphs::battery_pip(
-            canvas,
-            ui,
-            f64::from(r.right) - pad - 22.0 * k,
-            t0 + 16.0 * k,
-            22.0 * k,
-            k,
-            b,
-        );
+    // The number's tag, or the dashed place a number takes; the battery on the tag's centre line.
+    let side = TAG_ON_CARD * k;
+    let square = Rect::from_xywh(l as f32, t0 as f32, side as f32, side as f32);
+    match p.number {
+        Some(n) => tag(canvas, ui, fonts, Tag::player(n), square),
+        None if face == Face::Resting => open_tag(canvas, ui, square, k),
+        None => {}
     }
-    let status = match p.forwarded {
-        false => pf_l10n::console::console_pad_not_forwarded().to_string(),
-        true => pf_l10n::console::console_pad_streams_as(streams_as(p)),
-    };
+    if let Some(b) = p.battery {
+        let x = f64::from(r.right) - pad - 22.0 * k;
+        crate::glyphs::battery_pip(canvas, ui, x, t0 + side / 2.0, 22.0 * k, k, b);
+    }
     let tile = fonts.at(Type::TILE, k);
     tile.draw_clipped(canvas, &p.name, l, title_y, ui.ink(Tone::FULL), max_w);
-    line.draw_clipped(canvas, &status, l, base, ui.ink(Tone::SECOND), max_w);
+    let parts = card_line(p, face, told_by(p, board.setting));
+    let parts: Vec<(&str, Color4f)> = (parts.iter())
+        .map(|(text, warn)| {
+            (
+                text.as_str(),
+                if *warn { ERROR } else { ui.ink(Tone::SECOND) },
+            )
+        })
+        .collect();
+    draw_parts(canvas, line, &parts, (l, base), ui.ink(Tone::SECOND), max_w);
+}
+
+/// A controller card's state: dimmed resting or held, glowing in its colour when it acted last.
+fn card_state(p: &PadInfo, face: Face) -> CardState {
+    match (face, p.number.filter(|_| p.acting)) {
+        (Face::Resting, _) => CardState::Resting,
+        (Face::Held(_), _) => CardState::Held,
+        (_, Some(n)) => CardState::Acting(Tag::player(n).colour),
+        (_, None) => CardState::Live,
+    }
+}
+
+/// A controller card's line, as parts joined by a dot; `true` marks a warning. Live: how it is
+/// connected, what it streams as when the host builds another type, and a low battery. A line
+/// with nothing to say says what it streams as.
+fn card_line(p: &PadInfo, face: Face, told: GamepadPref) -> Vec<(String, bool)> {
+    use pf_l10n::console as c;
+    if !p.forwarded {
+        return vec![(c::console_pad_not_forwarded().into(), false)];
+    }
+    if let Some(said) = face_line(face) {
+        return vec![(said, false)];
+    }
+    let mut parts: Vec<(String, bool)> = Vec::new();
+    let link = match p.link {
+        PadLink::Usb => Some(c::console_pad_link_usb()),
+        PadLink::Bluetooth => Some(c::console_pad_link_bluetooth()),
+        PadLink::Wireless => Some(c::console_pad_link_wireless()),
+        PadLink::Unknown => None,
+    };
+    parts.extend(link.map(|l| (l.to_string(), false)));
+    if told != p.pref || parts.is_empty() {
+        parts.push((c::console_pad_streams_as(streams_as(told)), false));
+    }
+    if battery_low(p) {
+        parts.push((c::console_pad_battery_low().into(), true));
+    }
+    parts
+}
+
+/// `parts` on one line from `x` at `base`, a dot in `dot` between them, cut at `max_w`.
+fn draw_parts(
+    canvas: &Canvas,
+    text: Styled,
+    parts: &[(&str, Color4f)],
+    (x, base): (f64, f64),
+    dot: Color4f,
+    max_w: f64,
+) {
+    const SEPARATOR: &str = " \u{b7} ";
+    let mut at = x;
+    for (i, (said, ink)) in parts.iter().enumerate() {
+        if i > 0 {
+            text.draw_clipped(canvas, SEPARATOR, at, base, dot, x + max_w - at);
+            at += f64::from(text.measure(SEPARATOR));
+        }
+        if at >= x + max_w {
+            return;
+        }
+        text.draw_clipped(canvas, said, at, base, *ink, x + max_w - at);
+        at += f64::from(text.measure(said));
+    }
 }
 
 /// A device's kind as a word, where the host could tell.
@@ -490,10 +731,10 @@ fn others_lines(others: &[OtherDevice]) -> (String, String) {
 }
 
 /// What a pad streams as: its kind, or the Xbox 360 pad a plain one becomes.
-fn streams_as(pad: &PadInfo) -> &'static str {
-    match pad.kind_label() {
-        "" => "Xbox 360",
-        kind => kind,
+fn streams_as(told: GamepadPref) -> &'static str {
+    match told {
+        GamepadPref::Auto | GamepadPref::Xbox360 => "Xbox 360",
+        kind => pad_name(kind),
     }
 }
 
@@ -514,7 +755,9 @@ fn detail(t: Target, style: GlyphStyle) -> Option<std::borrow::Cow<'static, str>
     }
 }
 
-fn pad_detail(pad: &PadInfo) -> String {
+/// What a controller is and does, for its foot line and a screen reader: its ids, why it is
+/// not forwarded, what it streams as and its battery.
+fn pad_detail(pad: &PadInfo, told: GamepadPref) -> String {
     use pf_l10n::console as c;
     let mut parts: Vec<String> = Vec::new();
     if !pad.detail.is_empty() {
@@ -523,7 +766,7 @@ fn pad_detail(pad: &PadInfo) -> String {
     if !pad.forwarded {
         parts.push(c::console_pad_not_forwarded_reason_a11y().into());
     }
-    parts.push(c::console_pad_streams_as(streams_as(pad)));
+    parts.push(c::console_pad_streams_as(streams_as(told)));
     if let Some(b) = pad.battery {
         parts.push(if b.charging {
             c::console_pad_battery_charging_a11y(b.percent)
@@ -531,7 +774,7 @@ fn pad_detail(pad: &PadInfo) -> String {
             c::console_pad_battery_a11y(b.percent)
         });
     }
-    parts.join(" · ")
+    parts.join(" \u{b7} ")
 }
 
 #[cfg(test)]
@@ -840,5 +1083,231 @@ mod tests {
         let out = drive(&mut s, Platform::Android, &[], &[MenuEvent::Confirm]);
         assert!(out[0].0.cmds.is_empty(), "the empty card does nothing");
         assert!(matches!(out[0].1, Some(MenuPulse::Boundary)));
+    }
+
+    /// A numbered controller on a link, `n` its player number.
+    fn player(name: &str, n: Option<u8>, link: PadLink) -> PadInfo {
+        PadInfo {
+            id: format!("id-{name}"),
+            number: n,
+            link,
+            ..pad(name, true)
+        }
+    }
+
+    /// The text one frame of the board draws at 1280 × 800 on `platform`, with the card rects
+    /// in row order.
+    fn board(pads: &[PadInfo], platform: Platform) -> (Vec<crate::textprobe::Run>, Vec<Rect>) {
+        let fonts = crate::theme::build_fonts().unwrap();
+        let mut s = PlayersScreen::new();
+        step(&mut s, platform, pads, &fonts, 1.0 / 60.0, &[]);
+        crate::textprobe::begin();
+        step(&mut s, platform, pads, &fonts, 1.0 / 60.0, &[]);
+        let runs = crate::textprobe::end();
+        let mut settings = Settings::default();
+        let library = crate::library::LibraryShared::default();
+        let ctx = Ctx {
+            pads,
+            ..Ctx::test(&mut settings, &library)
+        };
+        let rects = (targets(&ctx, &s.others).iter())
+            .filter_map(|t| s.tree.rect(target_id(*t, pads)))
+            .collect();
+        (runs, rects)
+    }
+
+    /// `text` is drawn whole, inside the card `r`.
+    fn on_card(runs: &[crate::textprobe::Run], text: &str, r: Rect) {
+        let run = (runs.iter().find(|run| run.text == text))
+            .unwrap_or_else(|| panic!("{text:?} is not drawn: {runs:?}"));
+        assert!(
+            run.x0 >= r.left && run.x1 <= r.right && run.y0 >= r.top && run.y1 <= r.bottom,
+            "{run:?} leaves its card {r:?}"
+        );
+    }
+
+    /// A live card: its number's tag, its name, and its link on the line under it. The host is
+    /// told its own type, so the line does not say what it streams as.
+    #[test]
+    fn a_live_card_shows_its_number_and_link() {
+        let pads = [player("DualSense", Some(1), PadLink::Bluetooth)];
+        let (runs, rects) = board(&pads, Platform::Desktop);
+        on_card(&runs, "1", rects[0]);
+        on_card(&runs, "DualSense", rects[0]);
+        on_card(&runs, "Bluetooth", rects[0]);
+        assert!(!runs.iter().any(|r| r.text.starts_with("Streams as")));
+        assert_eq!(card_state(&pads[0], Face::Live), CardState::Live);
+    }
+
+    /// The card that acted last glows in its number's colour; the others stay live.
+    #[test]
+    fn the_acting_card_glows_in_its_colour() {
+        let mut two = [
+            player("DualSense", Some(1), PadLink::Usb),
+            player("Xbox", Some(2), PadLink::Usb),
+        ];
+        two[1].acting = true;
+        let blue = Tag::player(2).colour;
+        assert_eq!(card_state(&two[1], Face::Live), CardState::Acting(blue));
+        assert_eq!(card_state(&two[0], Face::Live), CardState::Live);
+        let (runs, rects) = board(&two, Platform::Desktop);
+        on_card(&runs, "2", rects[1]);
+    }
+
+    /// A resting card has no number, its drawing dimmed, and says how to use it again. It
+    /// follows every numbered card, whatever the list order.
+    #[test]
+    fn a_resting_card_follows_and_says_press_a_button() {
+        let pads = [
+            player("Steam Controller", None, PadLink::Usb),
+            player("Xbox", Some(2), PadLink::Usb),
+            player("DualSense", Some(1), PadLink::Usb),
+        ];
+        let mut settings = Settings::default();
+        let library = crate::library::LibraryShared::default();
+        let ctx = Ctx {
+            pads: &pads,
+            ..Ctx::test(&mut settings, &library)
+        };
+        let order = targets(&ctx, &[]);
+        assert_eq!(order, [Target::Pad(2), Target::Pad(1), Target::Pad(0)]);
+        assert_eq!(face(&pads[0], false), Face::Resting);
+        assert_eq!(card_state(&pads[0], Face::Resting), CardState::Resting);
+        let (runs, rects) = board(&pads, Platform::Desktop);
+        on_card(&runs, "Press a button to use it", rects[2]);
+        on_card(&runs, "Steam Controller", rects[2]);
+    }
+
+    /// A held card keeps its number and says how long the place waits, dimmed.
+    #[test]
+    fn a_held_card_counts_down_its_place() {
+        let pads = [
+            player("DualSense", Some(1), PadLink::Usb),
+            PadInfo {
+                held: Some(272),
+                ..player("Xbox", Some(2), PadLink::Bluetooth)
+            },
+        ];
+        assert_eq!(face(&pads[1], false), Face::Held(272));
+        assert_eq!(card_state(&pads[1], Face::Held(272)), CardState::Held);
+        let (runs, rects) = board(&pads, Platform::Desktop);
+        on_card(&runs, "2", rects[1]);
+        on_card(&runs, "Reconnecting \u{b7} place held 4:32", rects[1]);
+    }
+
+    /// With every controller Steam's virtual one, each card keeps its number and says Steam
+    /// sets the order.
+    #[test]
+    fn under_steam_every_card_says_steam_sets_the_order() {
+        let steam = |name, n| PadInfo {
+            steam_virtual: true,
+            ..player(name, Some(n), PadLink::Unknown)
+        };
+        let pads = [steam("Steam Virtual Gamepad", 1), steam("Steam Pad 2", 2)];
+        assert!(steam_in_front(&pads));
+        assert!(!steam_in_front(&[]));
+        let (runs, rects) = board(&pads, Platform::Desktop);
+        for (i, r) in rects.iter().take(2).enumerate() {
+            let number = (i + 1).to_string();
+            on_card(&runs, &number, *r);
+        }
+        let said = runs.iter().filter(|r| r.text == "Steam sets the order");
+        assert_eq!(said.count(), 2);
+    }
+
+    /// A low battery is a red part of the line; a type the settings force is said there too.
+    #[test]
+    fn a_card_line_says_a_low_battery_and_a_forced_type() {
+        let mut p = player("Pro Controller", Some(3), PadLink::Bluetooth);
+        p.pref = GamepadPref::SwitchPro;
+        p.battery = Some(pf_client_core::menu_nav::PadBattery {
+            percent: 12,
+            charging: false,
+        });
+        let line = card_line(&p, Face::Live, p.pref);
+        assert_eq!(
+            line,
+            [
+                ("Bluetooth".to_string(), false),
+                ("Battery low".to_string(), true)
+            ]
+        );
+        let forced = card_line(&p, Face::Live, told_by(&p, Some(GamepadPref::DualSense)));
+        assert_eq!(forced[1], ("Streams as DualSense".to_string(), false));
+        p.battery = p.battery.map(|b| pf_client_core::menu_nav::PadBattery {
+            charging: true,
+            ..b
+        });
+        assert!(!battery_low(&p), "a charging controller is not low");
+        p.link = PadLink::Unknown;
+        let quiet = card_line(&p, Face::Live, p.pref);
+        assert_eq!(quiet, [("Streams as Switch Pro".to_string(), false)]);
+    }
+
+    /// Where the host keeps no numbers, forwarded controllers are numbered in list order; a
+    /// number the host sent stays, and one not forwarded gets none.
+    #[test]
+    fn without_rules_numbers_follow_the_list() {
+        let mut pads = [
+            pad("A", true),
+            PadInfo {
+                forwarded: false,
+                ..pad("Joystick", true)
+            },
+            pad("B", true),
+        ];
+        number_in_list_order(&mut pads);
+        let numbers: Vec<_> = pads.iter().map(|p| p.number).collect();
+        assert_eq!(numbers, [Some(1), None, Some(2)]);
+        let mut slots = [
+            PadInfo {
+                number: Some(2),
+                ..pad("Slot 2", true)
+            },
+            pad("New", true),
+        ];
+        number_in_list_order(&mut slots);
+        assert_eq!(slots.map(|p| p.number), [Some(2), Some(1)]);
+        assert!(Platform::Desktop.facts().player_rules);
+        for p in Platform::ALL
+            .into_iter()
+            .filter(|p| *p != Platform::Desktop)
+        {
+            assert!(!p.facts().player_rules, "{p:?}");
+        }
+    }
+
+    /// The first controller alone says nothing; the second to come into use is named with its
+    /// number, once. A battery that falls to the line says so once, and again only after it
+    /// climbed back over it.
+    #[test]
+    fn a_notice_names_the_second_controller_and_a_low_battery() {
+        let mut w = Watch::default();
+        let one = [player("DualSense", Some(1), PadLink::Usb)];
+        assert_eq!(w.step(&[]), None);
+        assert_eq!(w.step(&one), None, "one controller alone");
+        let two = [one[0].clone(), player("Xbox", Some(2), PadLink::Usb)];
+        let said = w.step(&two);
+        assert_eq!(said, Some(("Xbox is Player 2".to_string(), Some(2))));
+        assert_eq!(w.step(&two), None, "once");
+        let mut low = two.clone();
+        low[0].battery = Some(pf_client_core::menu_nav::PadBattery {
+            percent: 20,
+            charging: false,
+        });
+        let said = w.step(&low);
+        assert_eq!(
+            said,
+            Some(("DualSense's battery is low".to_string(), Some(1)))
+        );
+        assert_eq!(w.step(&low), None, "once per fall");
+        assert_eq!(w.step(&two), None);
+        assert!(w.step(&low).is_some(), "a second fall says it again");
+        let mut primed = Watch::default();
+        assert_eq!(
+            primed.step(&two),
+            None,
+            "already in use when the console opened"
+        );
     }
 }

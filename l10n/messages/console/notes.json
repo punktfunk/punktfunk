@@ -287,5 +287,14 @@
 	"console_overlay_holding_keyframe": "Switch / PS5 stats field after the present line while the picture holds.",
 	"console_switch_applet_mode": "Switch notice on the first menu when the app runs as an applet. button = the Switch button name, e.g. 'R'. 'Album' is the Switch's own name for it.",
 	"console_pad_fallback_name": "Switch / PS5 Controllers tab: a pad of a kind the console cannot name.",
-	"console_pad_player": "Switch / PS5 Controllers tab: a pad's detail line. number = its slot, 1-based."
+	"console_pad_player": "Switch / PS5 Controllers tab: a pad's detail line. number = its slot, 1-based.",
+	"console_pad_link_usb": "Controllers tab: a controller card's line, how it is connected. Joined to the card's other states by ' · '.",
+	"console_pad_link_bluetooth": "Controllers tab: a controller card's line, how it is connected.",
+	"console_pad_link_wireless": "Controllers tab: a controller card's line, connected by its own radio, such as a dongle.",
+	"console_pad_battery_low": "Controllers tab: a controller card's line, in red, when its battery is at 20 % or less.",
+	"console_pad_resting": "Controllers tab: the line of a controller nobody has pressed lately. It has no player number until a button is pressed on it.",
+	"console_pad_steam_order": "Controllers tab: a card's line when every controller is Steam Input's virtual one, so Steam decides who is Player 1, 2, 3.",
+	"console_pad_held": "Controllers tab: the line of a controller that dropped out of a running game. time = minutes and seconds its player number still waits for it, e.g. '4:32'.",
+	"console_pad_joined": "Notice when a second or later controller comes into use. name = the controller's name, e.g. 'Xbox Wireless Controller'; number = its player number, 2 or more.",
+	"console_pad_battery_low_notice": "Notice, once, when a controller's battery falls to 20 % or less. name = the controller's name, e.g. 'DualSense'."
 }

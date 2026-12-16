@@ -323,5 +323,14 @@
 	"console_overlay_holding_keyframe": "en espera de un fotograma clave",
 	"console_switch_applet_mode": "Punktfunk se abrió desde el Álbum, así que tiene poca memoria y puede cerrarse. Mantén pulsado {button} mientras inicias un juego para abrirlo con toda la memoria.",
 	"console_pad_fallback_name": "Mando",
-	"console_pad_player": "Jugador {number}"
+	"console_pad_player": "Jugador {number}",
+	"console_pad_link_usb": "USB",
+	"console_pad_link_bluetooth": "Bluetooth",
+	"console_pad_link_wireless": "Inalámbrico",
+	"console_pad_battery_low": "Batería baja",
+	"console_pad_resting": "Pulsa un botón para usarlo",
+	"console_pad_steam_order": "Steam decide el orden",
+	"console_pad_held": "Reconectando · puesto reservado, quedan {time}",
+	"console_pad_joined": "{name} es el jugador {number}",
+	"console_pad_battery_low_notice": "A {name} le queda poca batería"
 }

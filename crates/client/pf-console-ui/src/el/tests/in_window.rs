@@ -451,16 +451,43 @@ fn pads() -> Vec<PadInfo> {
         rumble: true,
         ..Default::default()
     };
+    // The board's states: two in use, one held, one resting.
+    let numbered = |n: u8, p: PadInfo| PadInfo {
+        number: Some(n),
+        id: format!("id{n}"),
+        ..p
+    };
     vec![
-        pad(
-            "Xbox Wireless Controller",
-            "045e:0b13",
-            GamepadPref::Xbox360,
+        numbered(
+            1,
+            pad(
+                "Xbox Wireless Controller",
+                "045e:0b13",
+                GamepadPref::Xbox360,
+            ),
         ),
+        PadInfo {
+            acting: true,
+            ..numbered(
+                2,
+                pad(
+                    "DualSense Wireless Controller",
+                    "054c:0ce6",
+                    GamepadPref::DualSense,
+                ),
+            )
+        },
+        PadInfo {
+            held: Some(272),
+            ..numbered(
+                3,
+                pad("Pro Controller", "057e:2009", GamepadPref::SwitchPro),
+            )
+        },
         pad(
-            "DualSense Wireless Controller",
-            "054c:0ce6",
-            GamepadPref::DualSense,
+            "Steam Controller",
+            "28de:1102",
+            GamepadPref::SteamController,
         ),
     ]
 }

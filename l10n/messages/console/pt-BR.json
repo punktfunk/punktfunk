@@ -323,5 +323,14 @@
 	"console_overlay_holding_keyframe": "aguardando um quadro-chave",
 	"console_switch_applet_mode": "O Punktfunk foi aberto pelo Álbum, por isso tem pouca memória e pode fechar. Segure {button} ao iniciar um jogo para abrir o Punktfunk com toda a memória.",
 	"console_pad_fallback_name": "Controle",
-	"console_pad_player": "Jogador {number}"
+	"console_pad_player": "Jogador {number}",
+	"console_pad_link_usb": "USB",
+	"console_pad_link_bluetooth": "Bluetooth",
+	"console_pad_link_wireless": "Sem fio",
+	"console_pad_battery_low": "Bateria fraca",
+	"console_pad_resting": "Pressione um botão para usá-lo",
+	"console_pad_steam_order": "O Steam define a ordem",
+	"console_pad_held": "Reconectando · vaga guardada por mais {time}",
+	"console_pad_joined": "{name} é o jogador {number}",
+	"console_pad_battery_low_notice": "A bateria de {name} está fraca"
 }
