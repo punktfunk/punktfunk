@@ -13226,7 +13226,7 @@
           },
           "codec": {
             "type": "string",
-            "description": "`\"h264\" | \"hevc\" | \"av1\"`."
+            "description": "`\"h264\" | \"hevc\" | \"av1\" | \"pyrowave\"`."
           },
           "duration_ms": {
             "type": "integer",

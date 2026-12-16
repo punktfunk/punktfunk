@@ -96,8 +96,8 @@ restart to hand the setting back to the console. **Restart Punktfunk** applies t
 The table shows the values a Linux host takes. A Mac host always encodes with VideoToolbox,
 whatever **Encoder** says. On Windows, **Encoder** takes `auto` · `nvenc` · `amf` · `qsv` ·
 `mf`, and **Default controller** takes `auto` · `xbox360` · `xboxone` · `xboxelite` · `dualsense` ·
-`dualsenseedge` · `dualshock4` · `steamdeck` · `steamcontroller2` · `switchpro` · `joyconpair` ·
-`8bitdoultimate2` · `8bitdopro2` · `8bitdopro3` · `horipadsteam`. Older names still work:
+`dualsenseedge` · `dualshock4` · `steamdeck` · `steamcontroller` · `steamcontroller2` · `switchpro` ·
+`joyconpair` · `8bitdoultimate2` · `8bitdopro2` · `8bitdopro3` · `horipadsteam`. Older names still work:
 `PUNKTFUNK_GS_ENCRYPT`, `PUNKTFUNK_GS_ADAPT`, `PUNKTFUNK_HOST_AUDIO=1` (**Where audio plays** =
 `host_and_client`) and `PUNKTFUNK_KEEP_DEFAULT=1` (= `follow_default`).
 

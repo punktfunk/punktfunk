@@ -270,8 +270,8 @@ pub const STREAM_MANAGEMENT: u64 = 0x03;
 /// close that follows. A client that never accepts it still reads the close.
 pub const STREAM_REFUSAL: u64 = 0x04;
 
-// Datagram kinds: the first varint of every QUIC (and WebTransport) datagram. An unknown kind
-// is dropped and counted.
+// Datagram kinds: the first varint of every QUIC (and WebTransport) datagram. A reader skips a
+// datagram of a kind it does not know, with no log and no count.
 
 /// A media packet, on a carrier that has no raw UDP path (WebTransport).
 pub const DGRAM_MEDIA: u64 = 0x00;

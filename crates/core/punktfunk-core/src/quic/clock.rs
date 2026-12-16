@@ -36,8 +36,9 @@ pub struct ClockSkew {
 /// Any other message the host sends meanwhile goes back on `recv` for the control task;
 /// past a bounded number of them the rounds end, so what is held stays small.
 ///
-/// Needs the feature for its runtime; the [`ClockProbe`]/[`ClockEcho`] codecs above do not, and a
-/// browser drives the same rounds over its own stream.
+/// The native client's pump runs it once at connect, before the control task takes the stream;
+/// [`ClockResync`] repeats the rounds mid-stream. Needs the feature for its runtime; the
+/// [`ClockProbe`]/[`ClockEcho`] codecs above do not.
 #[cfg(feature = "quic")]
 pub async fn clock_sync<W, R>(
     send: &mut W,
