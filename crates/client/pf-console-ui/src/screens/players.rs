@@ -758,7 +758,23 @@ fn others_lines(others: &[OtherDevice]) -> (String, String) {
 fn streams_as(told: GamepadPref) -> &'static str {
     match told {
         GamepadPref::Auto | GamepadPref::Xbox360 => "Xbox 360",
-        kind => pad_name(kind),
+        kind @ (GamepadPref::DualSense
+        | GamepadPref::XboxOne
+        | GamepadPref::DualShock4
+        | GamepadPref::SteamController
+        | GamepadPref::SteamDeck
+        | GamepadPref::DualSenseEdge
+        | GamepadPref::SwitchPro
+        | GamepadPref::SteamController2
+        | GamepadPref::SteamController2Puck
+        | GamepadPref::XboxElite
+        | GamepadPref::EightBitDoUltimate2
+        | GamepadPref::EightBitDoPro2
+        | GamepadPref::EightBitDoPro3
+        | GamepadPref::HoripadSteam
+        | GamepadPref::JoyConPair
+        | GamepadPref::Switch2Pro
+        | GamepadPref::Switch2GameCube) => pad_name(kind),
     }
 }
 
