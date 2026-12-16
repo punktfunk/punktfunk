@@ -633,7 +633,7 @@ fn stream(
     let mut launch_told = None;
     // Core samples for the whole session: the log takes a window every ten seconds.
     connected.set_hud_enabled(true);
-    let decoder = app.media.video.lane_name(client.codec.bit());
+    let decoder = app.media.video.lane_name(client.codec);
     let mut scale = theme::scale_for(f64::from(height)) as f32;
     let period = Duration::from_nanos(app.display.refresh().period_ns());
     app.display.set_stream(true, Fit::Contain);

@@ -50,8 +50,8 @@ pub struct DemoSession {
     /// Bumped on every new session and accepted mode switch: rebuild the encoder, start on an IDR.
     pub generation: u32,
     pub mode: Mode,
-    /// [`quic::CODEC_H264`] or [`quic::CODEC_HEVC`].
-    pub codec: u8,
+    /// H.264 or HEVC.
+    pub codec: quic::Codec,
     pub bitrate_kbps: u32,
     /// The library id the client asked to launch ([`quic::Hello::launch`]).
     pub launch: Option<String>,
@@ -330,7 +330,7 @@ async fn serve(
         DemoSession {
             generation,
             mode,
-            codec: codec.bit(),
+            codec,
             bitrate_kbps,
             launch: hello.launch.clone(),
         },
@@ -621,7 +621,7 @@ mod tests {
             })
             .expect("connect");
         let session = host.session().expect("a live session");
-        assert_eq!(session.codec, quic::CODEC_H264);
+        assert_eq!(session.codec, quic::Codec::H264);
         assert_eq!(session.launch.as_deref(), Some("custom:aurora"));
         assert_eq!((session.mode.width, session.mode.height), (1280, 720));
         assert_eq!(client.profile(), Some("9a3f1c2b7e40"));
