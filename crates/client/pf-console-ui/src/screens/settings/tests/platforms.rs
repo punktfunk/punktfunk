@@ -4,7 +4,7 @@
 use super::*;
 use crate::platform::Platform;
 use crate::screens::players::{can_rumble, can_test, targets, Target};
-use crate::screens::Device;
+use crate::screens::{Device, Pairs};
 use pf_client_core::settings::Label;
 use pf_l10n::client as m;
 
@@ -296,8 +296,44 @@ fn every_platform_answers_as_pinned() {
         }),
         row(
             "grants card",
-            in_ctx(|ctx| yes(targets(ctx, &[]).contains(&Target::Grants))),
+            in_ctx(|ctx| yes(targets(ctx, &[], &[]).contains(&Target::Grants))),
         ),
+        row("add card says", |platform| {
+            let said = crate::screens::add_controller::where_text(Pairs::Elsewhere, platform);
+            let named = [
+                (console::console_pad_add_where_settings(), "settings"),
+                (console::console_pad_add_where_controllers(), "controllers"),
+            ];
+            let said = said.unwrap_or_default();
+            named
+                .iter()
+                .find(|(s, _)| *s == said)
+                .map_or("?", |(_, n)| *n)
+                .into()
+        }),
+        row("turn off row", |platform| {
+            let device = Device {
+                platform,
+                pairs: Pairs::Here,
+                ..Device::test()
+            };
+            let pads = [pf_client_core::menu_nav::PadInfo {
+                id: "7".into(),
+                link: pf_client_core::menu_nav::PadLink::Bluetooth,
+                forwarded: true,
+                number: Some(1),
+                ..Default::default()
+            }];
+            let mut settings = Settings::default();
+            let library = crate::library::LibraryShared::default();
+            let ctx = Ctx {
+                pads: &pads,
+                device: &device,
+                ..Ctx::test(&mut settings, &library)
+            };
+            yes(crate::screens::pad_menu::rows_for(&pads[0], &ctx)
+                .contains(&crate::screens::pad_menu::Row::TurnOff))
+        }),
         row("steam chord", |platform| {
             let device = Device {
                 platform,
@@ -355,6 +391,9 @@ fn every_platform_answers_as_pinned() {
         "pad test: yes yes yes no yes no yes yes".into(),
         "pad rumble: no yes no no yes no no no".into(),
         "grants card: no yes no no no no no no".into(),
+        "add card says: settings settings settings settings settings settings controllers controllers"
+            .into(),
+        "turn off row: yes no no no no no no no".into(),
         "steam chord: yes no no no no no no no".into(),
     ];
     assert_eq!(got.join("\n"), want.join("\n"));

@@ -4,6 +4,7 @@
 //! transitions, chrome, and overlays. A screen never draws its own background or
 //! hint bar, so every screen animates and reads the same way.
 
+pub(crate) mod add_controller;
 pub(crate) mod add_host;
 pub(crate) mod bind_preset;
 pub(crate) mod card_menu;
