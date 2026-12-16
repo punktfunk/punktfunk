@@ -148,6 +148,7 @@ object Gamepad {
     private const val VID_MICROSOFT = 0x045E
     private const val VID_VALVE = 0x28DE
     private const val VID_NINTENDO = 0x057E
+    private const val VID_8BITDO = 0x2DC8
 
     // Sony product ids. DualSense (PS5), DualSense Edge, and DualShock 4 (PS4) map to distinct
     // host pad types — the Edge's back paddles get native slots on the virtual Edge (the USB
@@ -194,6 +195,11 @@ object Gamepad {
     // revisions (0x02E0/0x02FD are the Xbox One S over Bluetooth).
     private val PID_XBOXONE = setOf(0x02D1, 0x02DD, 0x02E0, 0x02EA, 0x02FD, 0x0B12, 0x0B13, 0x0B20)
 
+    // 8BitDo in its own HID mode. X-input mode (0x310B) is an Xbox 360 pad.
+    private val PID_EIGHTBITDOULTIMATE2 = setOf(0x6012)
+    private val PID_EIGHTBITDOPRO2 = setOf(0x6003, 0x6006)
+    private val PID_EIGHTBITDOPRO3 = setOf(0x6009)
+
     // Xbox Elite: Series 1 (0x02E3), Series 2 over USB (0x0B00), Bluetooth (0x0B05) and BLE
     // (0x0B22), the Series 2 Core included. The host builds a pad with four paddles.
     private val PID_XBOXELITE = setOf(0x02E3, 0x0B00, 0x0B05, 0x0B22)
@@ -215,6 +221,9 @@ object Gamepad {
         vid == VID_SONY && pid in PID_DUALSHOCK4 -> PREF_DUALSHOCK4
         vid == VID_MICROSOFT && pid in PID_XBOXONE -> PREF_XBOXONE
         vid == VID_MICROSOFT && pid in PID_XBOXELITE -> PREF_XBOXELITE
+        vid == VID_8BITDO && pid in PID_EIGHTBITDOULTIMATE2 -> PREF_EIGHTBITDOULTIMATE2
+        vid == VID_8BITDO && pid in PID_EIGHTBITDOPRO2 -> PREF_EIGHTBITDOPRO2
+        vid == VID_8BITDO && pid in PID_EIGHTBITDOPRO3 -> PREF_EIGHTBITDOPRO3
         vid == VID_VALVE && pid in PID_STEAMDECK -> PREF_STEAMDECK
         vid == VID_VALVE && pid in PID_STEAMCONTROLLER -> PREF_STEAMCONTROLLER
         vid == VID_VALVE && pid in PID_STEAMCONTROLLER2_PUCK -> PREF_STEAMCONTROLLER2_PUCK

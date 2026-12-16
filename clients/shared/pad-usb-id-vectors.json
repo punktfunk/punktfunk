@@ -38,9 +38,9 @@
     {"vid": "28DE", "pid": "1303", "rust": "steamcontroller2", "kotlin": "steamcontroller2", "browser": "xbox360"},
     {"vid": "28DE", "pid": "1304", "rust": "steamcontroller2puck", "kotlin": "steamcontroller2puck", "browser": "xbox360"},
     {"vid": "28DE", "pid": "1305", "rust": "steamcontroller2puck", "kotlin": "steamcontroller2puck", "browser": "xbox360"},
-    {"vid": "2DC8", "pid": "6003", "rust": "8bitdopro2", "kotlin": "xbox360", "browser": "xbox360"},
-    {"vid": "2DC8", "pid": "6006", "rust": "8bitdopro2", "kotlin": "xbox360", "browser": "xbox360"},
-    {"vid": "2DC8", "pid": "6009", "rust": "8bitdopro3", "kotlin": "xbox360", "browser": "xbox360"},
-    {"vid": "2DC8", "pid": "6012", "rust": "8bitdoultimate2", "kotlin": "xbox360", "browser": "xbox360"}
+    {"vid": "2DC8", "pid": "6003", "rust": "8bitdopro2", "kotlin": "8bitdopro2", "browser": "xbox360"},
+    {"vid": "2DC8", "pid": "6006", "rust": "8bitdopro2", "kotlin": "8bitdopro2", "browser": "xbox360"},
+    {"vid": "2DC8", "pid": "6009", "rust": "8bitdopro3", "kotlin": "8bitdopro3", "browser": "xbox360"},
+    {"vid": "2DC8", "pid": "6012", "rust": "8bitdoultimate2", "kotlin": "8bitdoultimate2", "browser": "xbox360"}
   ]
 }
