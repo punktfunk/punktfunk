@@ -313,6 +313,17 @@ impl From<Codec> for CodecPref {
 }
 
 impl CodecPref {
+    /// The codec this pick names. `None` for automatic.
+    pub fn codec(self) -> Option<Codec> {
+        match self {
+            CodecPref::Auto => None,
+            CodecPref::PyroWave => Some(Codec::PyroWave),
+            CodecPref::H264 => Some(Codec::H264),
+            CodecPref::Hevc => Some(Codec::H265),
+            CodecPref::Av1 => Some(Codec::Av1),
+        }
+    }
+
     /// Can stream 10-bit, so HDR too. Automatic defers to the negotiated codec.
     pub fn allows_ten_bit(self) -> bool {
         self != Self::H264

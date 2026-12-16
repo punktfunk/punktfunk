@@ -119,7 +119,7 @@ pub unsafe extern "C" fn punktfunk_demo_host_session(
                 height: s.mode.height,
                 refresh_hz: s.mode.refresh_hz,
                 bitrate_kbps: s.bitrate_kbps,
-                codec: s.codec,
+                codec: s.codec.bit(),
             }
         };
         true

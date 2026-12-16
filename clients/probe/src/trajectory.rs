@@ -243,8 +243,8 @@ pub fn summary(
 }
 
 /// Whether the negotiated session runs at a pin rather than under AIMD.
-fn rate_pinned(requested_kbps: u32, codec: u8) -> bool {
-    requested_kbps > 0 || (requested_kbps == 0 && codec == punktfunk_core::quic::CODEC_PYROWAVE)
+fn rate_pinned(requested_kbps: u32, codec: Codec) -> bool {
+    requested_kbps > 0 || codec == Codec::PyroWave
 }
 
 /// Stream for `seconds`, recording every closed window, then write the file.
@@ -292,7 +292,7 @@ pub fn run(
     .map_err(|e| anyhow::anyhow!("connect to the host: {e:?}"))?;
     tracing::info!(
         start_kbps = client.current_bitrate_kbps(),
-        pinned = rate_pinned(bitrate_kbps, client.codec.bit()),
+        pinned = rate_pinned(bitrate_kbps, client.codec),
         codec = client.codec.bit(),
         mode = ?client.mode(),
         "trajectory session open"
@@ -655,9 +655,9 @@ mod tests {
     /// Automatic PyroWave negotiation are both pins.
     #[test]
     fn trajectory_names_both_kinds_of_pinned_session() {
-        assert!(!rate_pinned(0, punktfunk_core::quic::CODEC_HEVC));
-        assert!(rate_pinned(20_000, punktfunk_core::quic::CODEC_HEVC));
-        assert!(rate_pinned(0, punktfunk_core::quic::CODEC_PYROWAVE));
+        assert!(!rate_pinned(0, Codec::H265));
+        assert!(rate_pinned(20_000, Codec::H265));
+        assert!(rate_pinned(0, Codec::PyroWave));
     }
 
     #[test]

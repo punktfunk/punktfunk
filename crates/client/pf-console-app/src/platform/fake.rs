@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
+use punktfunk_core::quic::Codec;
 use punktfunk_core::reanchor::DecoderClass;
 
 use super::{
@@ -105,7 +106,7 @@ impl VideoDecoders for FakeVideo {
         }))
     }
 
-    fn lane_name(&self, _codec: u8) -> &'static str {
+    fn lane_name(&self, _codec: Codec) -> &'static str {
         "fake"
     }
 }
