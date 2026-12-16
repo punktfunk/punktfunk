@@ -68,6 +68,8 @@ pub(crate) enum PadAction {
     Pair,
     /// Switch the Bluetooth adapter on.
     PowerOn,
+    /// Open the system's Bluetooth settings, where the console does not pair.
+    BluetoothSettings,
     /// Always shown: without `BLUETOOTH_CONNECT` a BLE SC2 is absent, not idle —
     /// detection cannot run, so hiding the row behind it would hide the grant.
     Sc2Bluetooth,
@@ -104,6 +106,7 @@ impl PadAction {
             PadAction::ScanStop => "scan_stop",
             PadAction::Pair => "pair",
             PadAction::PowerOn => "power_on",
+            PadAction::BluetoothSettings => "bluetooth_settings",
             PadAction::Sc2Bluetooth => "sc2_bluetooth",
             PadAction::Sc2Usb => "sc2_usb",
             PadAction::DsUsb => "ds_usb",
@@ -316,6 +319,9 @@ impl PlayersScreen {
                 self.adding = Some(Adding::default());
             } else if let Some(said) = add::where_text(pairs, ctx.device.platform) {
                 fx.toast = Some(said.into());
+                if pairs == Pairs::Elsewhere && ctx.device.platform.facts().pair_opens_settings {
+                    fx.cmds.push(PadAction::BluetoothSettings.command(""));
+                }
             }
             return Some(MenuPulse::Confirm);
         };
@@ -1655,7 +1661,8 @@ mod tests {
     }
 
     /// OK on the card where the console does not pair says where, in the platform's words, and
-    /// opens nothing; where it does, the card opens and Back closes it before it leaves.
+    /// on Android opens the system's Bluetooth settings too; where the console pairs, the card
+    /// opens and Back closes it before it leaves.
     #[test]
     fn ok_on_add_says_where_or_opens_the_search() {
         use pf_l10n::console as c;
@@ -1664,7 +1671,13 @@ mod tests {
             let mut s = PlayersScreen::new();
             let (_, _, out) = board_on(&mut s, &device(platform, pairs), &[], &go);
             assert!(!s.scan_wanted());
-            (out[1].0.toast.clone(), out[1].0.cmds.len())
+            let cmds: Vec<String> = (out[1].0.cmds.iter())
+                .map(|c| match c {
+                    ConsoleCmd::PadAction { action, .. } => action.clone(),
+                    other => format!("{other:?}"),
+                })
+                .collect();
+            (out[1].0.toast.clone(), cmds)
         };
         let (settings, controllers) = (
             c::console_pad_add_where_settings(),
@@ -1677,7 +1690,11 @@ mod tests {
             } else {
                 settings
             };
-            assert_eq!(said(platform, Pairs::Elsewhere), (Some(want.into()), 0));
+            let opens = (platform == Platform::Android).then(|| "bluetooth_settings".to_owned());
+            assert_eq!(
+                said(platform, Pairs::Elsewhere),
+                (Some(want.into()), opens.into_iter().collect())
+            );
         }
         let steam = said(Platform::Desktop, Pairs::Steam);
         assert_eq!(steam.0.as_deref(), Some(c::console_pad_add_where_steam()));
