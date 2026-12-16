@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use pf_client_core::presets::StreamPreset;
 use punktfunk_core::client::PqPin;
+use punktfunk_core::quic::Codec;
 
 /// Stream connection target.
 #[derive(Clone)]
@@ -297,6 +298,18 @@ pub enum CodecPref {
     Hevc,
     /// Only ever the explicit pick: the ladder ranks HEVC first.
     Av1,
+}
+
+/// The pick that names exactly this codec.
+impl From<Codec> for CodecPref {
+    fn from(codec: Codec) -> CodecPref {
+        match codec {
+            Codec::H264 => CodecPref::H264,
+            Codec::H265 => CodecPref::Hevc,
+            Codec::Av1 => CodecPref::Av1,
+            Codec::PyroWave => CodecPref::PyroWave,
+        }
+    }
 }
 
 impl CodecPref {
