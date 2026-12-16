@@ -2908,10 +2908,15 @@ mod ctl_tests {
         });
     }
 
-    /// A console command on a controller that is not there changes nothing and stops nothing.
+    /// A console command on a controller that is not there changes nothing, stops nothing and
+    /// never reaches the link hook.
     #[test]
     fn a_command_on_a_missing_controller_does_nothing() {
         with_worker(|w, tx, rx| {
+            let calls = Arc::new(Mutex::new(0));
+            let counted = calls.clone();
+            let hook: LinkHook = Box::new(move |_, _| *counted.lock().unwrap() += 1);
+            tx.send(Ctl::LinkHook(Some(hook))).unwrap();
             for cmd in [
                 PadCmd::Step(2),
                 PadCmd::Identify,
@@ -2923,6 +2928,7 @@ mod ctl_tests {
             tx.send(Ctl::Rumble(false)).unwrap();
             assert!(w.drain_ctl(&rx));
             assert!(w.identifying.is_none() && !w.rumble);
+            assert_eq!(*calls.lock().unwrap(), 0);
         });
     }
 
