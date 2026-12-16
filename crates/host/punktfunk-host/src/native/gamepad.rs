@@ -771,8 +771,7 @@ mod tests {
     }
 
     /// Row `gamepad` lists a kind other than `auto` exactly when that OS builds the kind as
-    /// itself. Each `differ` entry is a known exception: Windows builds the classic Steam
-    /// Controller and does not list it; macOS lists kinds it folds.
+    /// itself. Each `differ` entry is a known exception: macOS lists kinds it folds.
     #[test]
     fn gamepad_setting_lists_what_each_system_builds() {
         use pf_host_config::registry::{OTHER_GAMEPADS, WINDOWS_GAMEPADS};
@@ -792,12 +791,7 @@ mod tests {
         ];
         let systems: [(_, _, _, &[GamepadPref]); 3] = [
             ("Linux", OTHER_GAMEPADS, (true, false, false), &[]),
-            (
-                "Windows",
-                WINDOWS_GAMEPADS,
-                (false, true, false),
-                &[SteamController],
-            ),
+            ("Windows", WINDOWS_GAMEPADS, (false, true, false), &[]),
             ("macOS", OTHER_GAMEPADS, (false, false, true), &mac_folds),
         ];
         for (system, names, (linux, windows, macos), differ) in systems {
