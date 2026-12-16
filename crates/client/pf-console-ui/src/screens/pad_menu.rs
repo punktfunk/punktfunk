@@ -488,7 +488,7 @@ mod tests {
     }
 
     /// The rows each state of a controller and a device offers, in order. A platform with no
-    /// player rules, such as Apple's, offers none of Player, Identify, Change order and Forget.
+    /// player rules, such as webOS, offers none of Player, Identify, Change order and Forget.
     /// Change order needs two controllers in use and no stream.
     #[test]
     fn the_rows_follow_the_controller_and_the_device() {
@@ -518,7 +518,7 @@ mod tests {
         let alone = [player("7", 1)];
         let resting_beside_two = [player("7", 1), player("9", 2), resting.clone()];
         use Row::{ChangeOrder, Forget, Identify, Player, SpeakerVolume, Test};
-        let cases: [Case; 12] = [
+        let cases: [Case; 13] = [
             (
                 "live",
                 Platform::Desktop,
@@ -591,12 +591,13 @@ mod tests {
             ),
             ("nothing to offer", Platform::Web, false, &live, &[]),
             (
-                "a console",
+                "Apple keeps the rules",
                 Platform::Apple,
                 false,
                 &live,
-                &[Test, Row::Rumble],
+                &[Player, Identify, Test, Row::Rumble, ChangeOrder, Forget],
             ),
+            ("no player rules", Platform::WebOS, false, &live, &[Test]),
         ];
         for (name, platform, streaming, pads, want) in cases {
             let mut settings = Settings::default();

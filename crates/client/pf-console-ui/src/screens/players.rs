@@ -1543,7 +1543,7 @@ mod tests {
         ];
         number_in_list_order(&mut slots);
         assert_eq!(slots.map(|p| p.number), [Some(2), Some(1)]);
-        let rules = [Platform::Desktop, Platform::Android];
+        let rules = [Platform::Desktop, Platform::Android, Platform::Apple];
         for p in Platform::ALL {
             assert_eq!(p.facts().player_rules, rules.contains(&p), "{p:?}");
         }

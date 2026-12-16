@@ -393,7 +393,7 @@ fn every_platform_answers_as_pinned() {
         "grants card: no yes no no no no no no".into(),
         "add card says: settings settings settings settings settings settings controllers controllers"
             .into(),
-        "turn off row: yes yes no no no no no no".into(),
+        "turn off row: yes yes no no yes no no no".into(),
         "steam chord: yes no no no no no no no".into(),
     ];
     assert_eq!(got.join("\n"), want.join("\n"));

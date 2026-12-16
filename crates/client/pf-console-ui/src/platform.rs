@@ -385,7 +385,7 @@ const APPLE: PlatformFacts = PlatformFacts {
     clipboard: CLIPBOARD_OFF_TV,
     keep_address: true,
     network_check: false,
-    player_rules: false,
+    player_rules: true,
     pair_where: pf_l10n::console::console_pad_add_where_settings,
     pair_opens_settings: false,
 };
