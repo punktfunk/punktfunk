@@ -150,7 +150,7 @@ impl Shell {
 
         // The service before its SDL subsystem: a dial's params read it, and Auto reads no pad
         // until the loop pumps the first event either way.
-        let (gamepad, pump) = GamepadService::pumped();
+        let (gamepad, pump) = GamepadService::pumped(browse);
         let shortcut_rx = gamepad.shortcut_events();
         // With the ring the overlay will carry; `finish_open` adopts again if it does not.
         let (shortcuts, keys) =

@@ -6,7 +6,7 @@
 
 use super::ds5::Ds5Feedback;
 use super::feedback::{hid_plan, is_dualsense, rumble_verdict, HidPlan, HidTarget, RumbleVerdict};
-use super::numbers::{arrival_flags, counted, Numbers};
+use super::numbers::{arrival_flags, counted, resting_at_start, Numbers};
 use super::route::{
     ring_on_select_a, route, Action, Gates, MenuReads, MenuSettle, PadInput, PadRoute,
 };
@@ -1539,17 +1539,20 @@ impl Worker {
         }
     }
 
-    /// A session attaches: its rumble wakes this worker, the numbers freeze, and the slots
-    /// open. The Deck driver turns on only in-session and only with forwarding on; its
-    /// enumeration kills the trackpad-mouse and grabs hardware a passthrough needs.
+    /// A session attaches: its rumble wakes this worker, the slots open, and the numbers
+    /// freeze. The rules hear the open controllers first, so without a console before the
+    /// stream they still number placed ones first. The Deck driver turns on only in-session
+    /// and only with forwarding on; its enumeration kills the trackpad-mouse and grabs
+    /// hardware a passthrough needs.
     fn on_attach(&mut self, c: Arc<NativeClient>) {
         c.set_rumble_wake(self.rumble_wake.clone());
         self.attached = Some(c);
         if self.forwarding {
             set_valve_hidapi(true);
         }
-        self.numbers.playing(true, Instant::now());
         self.sync_open();
+        self.numbers.playing(true, Instant::now());
+        self.apply_numbers();
         log_joysticks(&self.subsystem);
     }
 
@@ -2120,10 +2123,12 @@ impl Worker {
         active_out: Arc<Mutex<Option<PadInfo>>>,
         menu_tx: async_channel::Sender<MenuEvent>,
         shortcut_tx: async_channel::Sender<ShortcutFired>,
+        console: bool,
     ) -> Worker {
-        let at_start = (subsystem.gamepads().unwrap_or_default().into_iter())
+        let connected = (subsystem.gamepads().unwrap_or_default().into_iter())
             .map(|id| id.raw())
             .collect();
+        let at_start = resting_at_start(console, connected);
         Worker {
             subsystem,
             // A caller-pumped worker keeps this: its owner's loop drains rumble at its tick.
@@ -2190,6 +2195,8 @@ pub(super) fn run(
         active_out,
         menu_tx.clone(),
         shortcut_tx.clone(),
+        // A desktop app's own start is one the person saw.
+        true,
     );
     w.rumble_wake = Arc::new(move || {
         let _ = sender.push_custom_event(RumbleWake);
@@ -2653,6 +2660,7 @@ mod ctl_tests {
             Arc::default(),
             menu_tx,
             shortcut_tx,
+            true,
         );
         let (tx, rx) = channel();
         test(&mut w, tx, rx);

@@ -29,6 +29,17 @@ pub(super) fn counted(pads: &[(u32, bool)]) -> Vec<u32> {
     }
 }
 
+/// The controllers resting at the worker's start, of those connected then. Only a console's
+/// start is one a person saw: a process that starts straight into a stream has none, so every
+/// controller is in use from the first frame and placed ones come first.
+pub(super) fn resting_at_start(console: bool, connected: Vec<u32>) -> Vec<u32> {
+    if console {
+        connected
+    } else {
+        Vec::new()
+    }
+}
+
 /// [`InputKind::GamepadArrival`](punktfunk_core::input::InputKind::GamepadArrival) `flags`
 /// for wire pad `index`. Unplaced, the word is the index alone, as before player numbers.
 pub(super) fn arrival_flags(index: u8, placed: bool) -> u32 {
@@ -104,7 +115,7 @@ impl Numbers {
         self.step(Event::Pressed { pad }, now);
     }
 
-    /// A session attaches (`true`, before any slot opens) or detaches.
+    /// A session attaches (`true`, once the rules know its open controllers) or detaches.
     pub(super) fn playing(&mut self, on: bool, now: Instant) {
         self.step(Event::Playing(on), now);
     }
@@ -228,6 +239,27 @@ mod tests {
         assert_eq!(n.due(&[1, 2]), [(2, 0)]);
         n.press(1, t);
         assert_eq!(n.due(&[1]), [(1, 1)]);
+    }
+
+    /// A console's start lets the controllers already there rest until a press. A process that
+    /// starts straight into a stream rests none: the stream's attach numbers everyone, placed
+    /// ones first, before the numbers freeze.
+    #[test]
+    fn only_a_console_start_rests_the_controllers_there() {
+        let t = Instant::now();
+        let b = Placed {
+            id: pad_id(None, &info("B", false).key, 0),
+            name: "B".into(),
+        };
+        let attach = |console| {
+            let mut n = Numbers::new(vec![b.clone()], resting_at_start(console, vec![1, 2]));
+            n.opened(1, None, &info("A", false), t);
+            n.opened(2, None, &info("B", false), t);
+            n.playing(true, t);
+            n.due(&[1, 2])
+        };
+        assert!(attach(true).is_empty(), "both rest until a press");
+        assert_eq!(attach(false), [(2, 0), (1, 1)], "placed B first");
     }
 
     /// The worker's order for a press on a resting controller: the rules hear it, the

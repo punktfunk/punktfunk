@@ -177,7 +177,11 @@ impl GamepadService {
     ///
     /// The pump idles until [`GamepadPump::bind`] hands it the subsystem. What the service
     /// is told before then waits for the first tick after it.
-    pub fn pumped() -> (GamepadService, GamepadPump) {
+    ///
+    /// `console`: this process opens on the console. Controllers connected at its start then
+    /// rest until their first press; a process that starts straight into a stream has every
+    /// controller in use, placed ones first.
+    pub fn pumped(console: bool) -> (GamepadService, GamepadPump) {
         let pads = Arc::new(Mutex::new(Vec::new()));
         let active = Arc::new(Mutex::new(None));
         let (ctl, ctl_rx) = std::sync::mpsc::channel();
@@ -185,7 +189,7 @@ impl GamepadService {
         let (shortcut_tx, shortcut_rx) = async_channel::unbounded();
         let (p, a) = (pads.clone(), active.clone());
         let seed: Box<dyn FnOnce(sdl3::GamepadSubsystem) -> Worker> =
-            Box::new(move |subsystem| Worker::new(subsystem, p, a, menu_tx, shortcut_tx));
+            Box::new(move |subsystem| Worker::new(subsystem, p, a, menu_tx, shortcut_tx, console));
         (
             GamepadService {
                 pads,
@@ -539,7 +543,7 @@ mod tests {
     /// reads no pad, as it did when the pump was built bound.
     #[test]
     fn an_unbound_pump_keeps_what_the_service_is_told() {
-        let (service, mut pump) = GamepadService::pumped();
+        let (service, mut pump) = GamepadService::pumped(true);
         service.set_kind_override(GamepadPref::Auto);
         service.set_forwarding(false);
         pump.tick();
