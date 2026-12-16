@@ -323,5 +323,7 @@
 	"console_overlay_holding_keyframe": "aguardando um quadro-chave",
 	"console_switch_applet_mode": "O Punktfunk foi aberto pelo Álbum, por isso tem pouca memória e pode fechar. Segure {button} ao iniciar um jogo para abrir o Punktfunk com toda a memória.",
 	"console_pad_fallback_name": "Controle",
-	"console_pad_player": "Jogador {number}"
+	"console_pad_player": "Jogador {number}",
+	"console_pad_switch_detail": "Por Bluetooth, um Steam Controller só aparece com “Repasse do Steam Controller 2”. {button} abre a chave.",
+	"console_pad_none_line_see_card": "Falta um? Veja em “Não aparece?”"
 }

@@ -115,7 +115,7 @@ impl EntryJson {
 
 /// The connected controllers: `{"label": "DualSense", "pref": 1, "pads": [{name, key, pref,
 /// steam_virtual, battery: {percent, charging} | null, detail, forwarded, rumble, audio}],
-/// "others": [{name, kind, detail}]}`.
+/// "others": [{name, kind, detail}], "bluetooth_off": bool}`.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct PadsJson {
     #[serde(default)]
@@ -128,6 +128,9 @@ pub struct PadsJson {
     /// Keyboards, mice and the like, for [`crate::ConsoleShared::set_other_devices`].
     #[serde(default)]
     others: Vec<crate::OtherDevice>,
+    /// This app's Bluetooth access is refused, for [`crate::ConsoleShared::set_bluetooth_off`].
+    #[serde(default)]
+    bluetooth_off: bool,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -621,6 +624,7 @@ pub fn apply_push(
         Push::Pads => {
             return parse::<PadsJson>(json).map(|mut p| {
                 console.set_other_devices(p.take_others());
+                console.set_bluetooth_off(p.bluetooth_off);
                 Routed::Pads(p.into_pads())
             })
         }
@@ -701,6 +705,7 @@ pub fn slots_for_test(
         ("licenses", json(c.licenses().as_deref())),
         ("pad_test", json(c.take_pad_test())),
         ("other_devices", json(c.other_devices())),
+        ("bluetooth_off", json(c.bluetooth_off())),
         ("profiles", json(c.take_profiles(fp_hex))),
         ("seat_wake", json(c.take_seat_wake())),
         ("hidden", json(c.take_hidden_list(fp_hex, profile))),

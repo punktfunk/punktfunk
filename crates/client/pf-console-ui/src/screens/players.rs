@@ -1,6 +1,7 @@
 //! Controllers: the connected pads as cards, each drawn as itself at rest, the keyboards and
-//! mice the host sees folded into one card, and on Android a last "Not showing?" card that
-//! opens the grants and tests only the host can perform ([`super::grants`]). The third tab.
+//! mice the host sees folded into one card, and a last "Not showing?" card where the device
+//! has rows for it ([`crate::screens::Device::pad_rows`]): Android's grants and tests, Apple's
+//! Steam Controller switch ([`super::grants`]). The third tab.
 //!
 //! Cards are one focus row that glides to keep the focused card in view and takes a
 //! finger's swipe. OK, or a hold, on a pad opens its menu ([`super::pad_menu`]): the live
@@ -46,6 +47,8 @@ pub(crate) enum PadAction {
     /// Ungated by session: a stream that is not sending haptics must not hide
     /// the pad-audio test that rules the pad out.
     DsHaptics,
+    /// Open this app's page in the Settings app, where Bluetooth access is allowed.
+    AppSettings,
 }
 
 impl PadAction {
@@ -57,8 +60,21 @@ impl PadAction {
             PadAction::Sc2Usb => "sc2_usb",
             PadAction::DsUsb => "ds_usb",
             PadAction::DsHaptics => "ds_haptics",
+            PadAction::AppSettings => "app_settings",
         }
     }
+}
+
+/// One row behind the "Not showing?" card.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum PadRow {
+    /// OK asks the host for this grant or test.
+    Grant(PadAction),
+    /// The Steam Controller switch: the stored `sc2_capture` value the settings row edits.
+    Sc2Switch,
+    /// Opens the Settings app. Offered on a handheld while the switch is on and Bluetooth
+    /// access is refused.
+    AppSettings,
 }
 
 /// A row's label or verb.
@@ -99,7 +115,7 @@ pub(super) enum Target {
     /// Every keyboard, mouse or other device the host reports, in one card: never pads to
     /// the host, and not what this row is about.
     Others,
-    /// The last card on Android: OK opens the grants and tests.
+    /// "Not showing?": OK opens the device's rows for a controller that does not show.
     Grants,
 }
 
@@ -117,7 +133,7 @@ pub(super) fn targets(ctx: &Ctx, others: &[OtherDevice]) -> Vec<Target> {
     if !others.is_empty() {
         all.push(Target::Others);
     }
-    if ctx.device.platform.facts().pad_grants {
+    if !ctx.device.pad_rows().is_empty() {
         all.push(Target::Grants);
     }
     all
@@ -253,7 +269,7 @@ impl ScreenView for PlayersScreen {
         if self.tree.focus().is_none() {
             self.tree.set_focus(Some(target_id(all[0], ctx.pads)));
         }
-        let (platform, pads) = (ctx.device.platform, ctx.pads);
+        let (device, pads) = (ctx.device, ctx.pads);
         for art in pads.iter().map(|p| art_for(Some(p.pref))) {
             if !self.drawings.iter().any(|d| std::ptr::eq(d.art, art)) {
                 self.drawings.push(Drawing::new(art));
@@ -299,7 +315,7 @@ impl ScreenView for PlayersScreen {
                 let t = *t;
                 let others = &self.others;
                 El::paint(move |canvas, r| {
-                    card(canvas, ui, fonts, t, pads, others, drawings, platform, r, k)
+                    card(canvas, ui, fonts, t, pads, others, drawings, device, r, k)
                 })
                 .id(target_id(t, pads))
                 .focusable((corner::CARD * k) as f32)
@@ -318,7 +334,7 @@ impl ScreenView for PlayersScreen {
 
     /// Why the no-pads and grants cards exist; a pad's card says all it has.
     fn foot(&self, ctx: &Ctx) -> Option<std::borrow::Cow<'static, str>> {
-        detail(self.focused(ctx), ctx.ui.glyphs)
+        detail(self.focused(ctx), ctx.device, ctx.ui.glyphs)
     }
 
     fn title(&self) -> String {
@@ -363,7 +379,7 @@ fn card(
     pads: &[PadInfo],
     others: &[OtherDevice],
     drawings: &[Drawing],
-    platform: Platform,
+    device: &crate::screens::Device,
     r: Rect,
     k: f64,
 ) {
@@ -408,12 +424,15 @@ fn card(
         _ => {}
     }
     let Target::Pad(i) = t else {
-        // No pad: the key device that drives instead.
-        let mark = device_icon(None, platform);
+        // No pad: the key device that drives instead, and where to look when one is missing.
+        let mark = device_icon(None, device.platform);
         crate::glyphs::pad_mark(canvas, mark, l, mark_cy, MARK * k, k, ui.ink(Tone::THIRD));
         let title = pf_l10n::console::console_pad_none_title();
         name.draw_clipped(canvas, title, l, title_y, ui.ink(Tone::SECOND), max_w);
-        let said = pf_l10n::console::console_pad_none_line();
+        let said = match device.pad_rows() {
+            [] => pf_l10n::console::console_pad_none_line(),
+            _ => pf_l10n::console::console_pad_none_line_see_card(),
+        };
         line.draw_clipped(canvas, said, l, base, ui.ink(Tone::THIRD), max_w);
         return;
     };
@@ -497,17 +516,26 @@ fn streams_as(pad: &PadInfo) -> &'static str {
     }
 }
 
-/// `t`'s line under the cards; a button in it is named in `style`, the device in hand's.
-fn detail(t: Target, style: GlyphStyle) -> Option<std::borrow::Cow<'static, str>> {
+/// `t`'s line under the cards; a button in it is named in `style`, the device in hand's. The
+/// "Not showing?" card says what its rows are for.
+fn detail(
+    t: Target,
+    device: &crate::screens::Device,
+    style: GlyphStyle,
+) -> Option<std::borrow::Cow<'static, str>> {
     use pf_l10n::console as c;
+    let ok = button_name(HintKey::Confirm, style);
     match t {
         Target::Pad(_) | Target::Others => None,
         Target::NoPads => Some(c::console_pad_none_detail().into()),
+        Target::Grants if device.pad_rows().contains(&PadRow::Sc2Switch) => {
+            Some(c::console_pad_switch_detail(ok).into())
+        }
         Target::Grants => Some(
             format!(
                 "{} {}",
                 c::console_pad_grants_detail(),
-                c::console_pad_grants_detail_open(button_name(HintKey::Confirm, style))
+                c::console_pad_grants_detail_open(ok)
             )
             .into(),
         ),
@@ -753,7 +781,7 @@ mod tests {
 
     /// Right past the last pad lands on the one card for every other device, which OK
     /// leaves alone; on Android the "Not showing?" card follows and opens the grants list.
-    /// Off Android, the others' card ends the row.
+    /// On a Mac, the others' card ends the row.
     #[test]
     fn right_from_the_cards_reaches_the_others_then_the_grants_card() {
         let pads = [pad("DualSense", true)];
@@ -792,8 +820,43 @@ mod tests {
         assert!(matches!(out[0].1, Some(MenuPulse::Move)), "onto the others");
         assert!(
             matches!(out[1].1, Some(MenuPulse::Boundary)),
-            "no grants off Android"
+            "no card on a Mac"
         );
+    }
+
+    /// An iPad's row ends in "Not showing?" too: its foot names the switch, and OK opens the
+    /// switch's screen. A Mac has no card.
+    #[test]
+    fn an_ipad_ends_its_row_in_the_switch_card() {
+        let mut settings = Settings::default();
+        let library = crate::library::LibraryShared::default();
+        let ipad = crate::screens::Device {
+            platform: Platform::Apple,
+            screen: Some(crate::shell::DeviceScreen {
+                full: (2732, 2048),
+                safe: (2732, 2048),
+            }),
+            ..crate::screens::Device::test()
+        };
+        let ctx = Ctx {
+            device: &ipad,
+            ..Ctx::test(&mut settings, &library)
+        };
+        assert_eq!(targets(&ctx, &[]), vec![Target::NoPads, Target::Grants]);
+        let foot = detail(Target::Grants, ctx.device, GlyphStyle::Remote).unwrap();
+        assert!(foot.contains("Steam Controller 2 passthrough"), "{foot}");
+        let mac = crate::screens::Device {
+            screen: None,
+            ..ipad.clone()
+        };
+        assert!(mac.pad_rows().is_empty());
+        let mut fx = Outbox::default();
+        assert!(matches!(
+            activate(Target::Grants, &ctx, &mut fx),
+            Some(MenuPulse::Confirm)
+        ));
+        assert!(matches!(fx.nav, Some(crate::screens::Nav::Push(ref b))
+            if matches!(**b, Screen::Grants(_))));
     }
 
     /// Several other devices fold into one card named by count; one keeps its name.

@@ -1273,5 +1273,8 @@
 	"notice_decoder_stuck": "El decodificador de vídeo de este dispositivo dejó de responder. Reinicia el dispositivo y vuelve a transmitir.",
 	"notice_size_too_large": "Este dispositivo no puede decodificar una transmisión a {width}×{height}. Elige una resolución más baja.",
 	"hosts_error_name_empty": "Introduce un nombre para el host.",
-	"dial_session_not_started": "La transmisión no se inició. Revisa el registro de la app."
+	"dial_session_not_started": "La transmisión no se inició. Revisa el registro de la app.",
+	"pad_sc2_capture_needed": "Un Steam Controller solo aparece con «Passthrough de Steam Controller 2» activado.",
+	"pad_bluetooth_access_off": "El acceso a Bluetooth está desactivado: permíteselo a Punktfunk en Ajustes.",
+	"pad_bluetooth_open_settings": "Abrir Ajustes"
 }

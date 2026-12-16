@@ -194,6 +194,15 @@ impl Device {
             && !self.spatial
     }
 
+    /// The rows behind the Controllers tab's "Not showing?" card; empty, no card. A Mac's
+    /// system lists a Steam Controller without the switch, so a Mac has none.
+    pub(crate) fn pad_rows(&self) -> &'static [crate::screens::players::PadRow] {
+        match self.is_mac() {
+            true => &[],
+            false => self.platform.facts().pad_rows,
+        }
+    }
+
     /// Whether the app may close itself: the platform's answer, and a Mac's, which the one
     /// Apple platform cannot give for the iPhone, the TV and the Vision Pro.
     pub(crate) fn can_quit(&self) -> bool {

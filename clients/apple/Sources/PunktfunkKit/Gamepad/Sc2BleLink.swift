@@ -21,7 +21,18 @@ import Foundation
 
 private let log = ClientLog(category: "gamepad")
 
+extension Notification.Name {
+    /// A link's central changed state, so this app's Bluetooth access may have been answered.
+    static let sc2BluetoothAccess = Notification.Name("io.unom.punktfunk.sc2-bluetooth-access")
+}
+
 final class Sc2BleLink: NSObject {
+    /// The system refuses this app Bluetooth, so no link can find a controller. Reading it never
+    /// prompts. Safe from any thread.
+    static var accessRefused: Bool {
+        [.denied, .restricted].contains(CBManager.authorization)
+    }
+
     /// How long `stop()` holds the connection open for the lizard restore to land.
     private static let restoreWait: DispatchTimeInterval = .milliseconds(150)
 
@@ -436,6 +447,7 @@ final class Sc2BleLink: NSObject {
 extension Sc2BleLink: CBCentralManagerDelegate {
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         guard central === self.central else { return }
+        NotificationCenter.default.post(name: .sc2BluetoothAccess, object: nil)
         if central.state == .poweredOn {
             acquire()
         } else {

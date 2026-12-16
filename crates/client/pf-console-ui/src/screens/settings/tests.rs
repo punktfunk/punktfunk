@@ -2306,11 +2306,11 @@ fn the_start_in_row_cycles_and_names_the_host() {
     );
 }
 
-/// The phone's own motor, gyro and SC2 dongle: only a console that has the phone's
-/// screen offers them, so a TV and a Mac never do.
+/// The phone's own motor and gyro: only a console that has the phone's screen offers them,
+/// so a TV and a Mac never do.
 #[test]
 fn the_phone_rows_need_the_phones_screen() {
-    let phone_rows = [RowId::PhoneRumble, RowId::PhoneGyro, RowId::Sc2Passthrough];
+    let phone_rows = [RowId::PhoneRumble, RowId::PhoneGyro];
     let mut settings = Settings::default();
     let library = crate::library::LibraryShared::default();
     let ctx = Ctx::test(&mut settings, &library);
@@ -2327,6 +2327,64 @@ fn the_phone_rows_need_the_phones_screen() {
         ..ctx
     };
     assert!(phone_rows.iter().all(|id| row_applies(*id, &ctx)));
+}
+
+/// With Controller type set to Steam Controller 2 on an Apple TV, the switch it needs sits
+/// directly under that row, outside Advanced, and the type's hint names it while it is off.
+/// It stays once on. A Mac never offers the switch.
+#[test]
+fn the_steam_controller_switch_sits_under_its_type() {
+    let tv = crate::screens::Device {
+        platform: crate::platform::Platform::Apple,
+        tv: true,
+        ..crate::screens::Device::test()
+    };
+    let mut settings = Settings {
+        gamepad: "steamcontroller2".into(),
+        ..Settings::default()
+    };
+    set_extra_bool(&mut settings, device_keys::SC2, false);
+    let library = crate::library::LibraryShared::default();
+    let store = crate::store::SnapshotStore::new(settings.clone(), Vec::new());
+    let mut ctx = Ctx {
+        device: &tv,
+        store: &store,
+        ..Ctx::test(&mut settings, &library)
+    };
+    let mut s = SettingsScreen::with_presets(Vec::new());
+    s.tab = tab_of(RowId::PadType);
+    let ids = s.row_ids(&ctx);
+    let at = ids.iter().position(|id| *id == RowId::PadType).unwrap();
+    assert_eq!(ids.get(at + 1), Some(&RowId::Sc2Passthrough), "{ids:?}");
+    assert_eq!(s.spec(RowId::Sc2Passthrough, &ids, &ctx).header, None);
+    let needed = pf_l10n::client::pad_sc2_capture_needed();
+    assert!(detail(RowId::PadType, &ctx).ends_with(needed));
+
+    assert!(adjust(RowId::Sc2Passthrough, 1, false, &mut ctx));
+    let ids = s.row_ids(&ctx);
+    assert_eq!(
+        ids.get(at + 1),
+        Some(&RowId::Sc2Passthrough),
+        "it stays once on"
+    );
+    assert!(!detail(RowId::PadType, &ctx).contains(needed));
+    assert!(!ids.contains(&RowId::AdvancedChanged), "{ids:?}");
+
+    ctx.settings.gamepad = "auto".into();
+    assert!(
+        !s.row_ids(&ctx).contains(&RowId::Sc2Passthrough),
+        "back in Advanced"
+    );
+
+    let mac = crate::screens::Device {
+        tv: false,
+        ..tv.clone()
+    };
+    let ctx = Ctx {
+        device: &mac,
+        ..ctx
+    };
+    assert!(!row_applies(RowId::Sc2Passthrough, &ctx));
 }
 
 /// An OS that answers takes the row's place; no answer puts the row back.

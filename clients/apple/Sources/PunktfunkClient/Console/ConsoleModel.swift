@@ -379,7 +379,10 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         others += GCController.controllers()
             .filter { $0.extendedGamepad == nil && $0.microGamepad != nil }
             .map { ($0.vendorName ?? "Remote", "remote") }
-        bridge.push(.pads, ConsoleJSON.pads(pads, active: active, others: others))
+        bridge.push(
+            .pads,
+            ConsoleJSON.pads(
+                pads, active: active, others: others, bluetoothOff: m.bluetoothRefused))
     }
 
     /// The console's input test is up (`true`) or gone. While up, the pad's every button and

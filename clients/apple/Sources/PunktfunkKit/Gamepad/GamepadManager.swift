@@ -113,6 +113,10 @@ public final class GamepadManager: ObservableObject {
     /// re-render every observing screen for every report).
     @Published public private(set) var sc2MenuAttached = false
 
+    /// The system refuses this app Bluetooth, so the Steam Controller switch reveals nothing.
+    /// Re-read each time a Steam Controller link's radio changes state.
+    @Published public private(set) var bluetoothRefused = Sc2BleLink.accessRefused
+
     /// A controller the gamepad UI can be driven by: an extended GameController pad, or an SC2
     /// only `Sc2MenuPad` can see. What `GamepadUIEnvironment.isActive` wants for
     /// `gamepadConnected` — `active` alone would leave an iOS SC2 owner on the touch UI with a
@@ -160,6 +164,11 @@ public final class GamepadManager: ObservableObject {
         })
         for c in GCController.controllers() { connectOrder.append(ObjectIdentifier(c)) }
         rebuild()
+        observers.append(NotificationCenter.default.addObserver(
+            forName: .sc2BluetoothAccess, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.bluetoothRefused = Sc2BleLink.accessRefused }
+        })
         #if !os(macOS)
         // Both switches behind the menu pad live in UserDefaults and only this app writes them,
         // so one notification covers a Settings toggle of either without a call site to forget.
