@@ -1,5 +1,6 @@
 // Player numbers as the Apple pad stack uses them: the wire index a controller plays on, the
-// held pad a dropped player leaves on the host, and the retired "Use controller" pin. The rules are the process's one Rust table, reached through
+// held pad a dropped player leaves on the host, the menu input every controller merges into, and
+// the retired "Use controller" pin. The rules are the process's one Rust table, reached through
 // `punktfunk_players_step`; no test opens a directory, so nothing is saved. Each test uses its
 // own handles and keys, and leaves no controller and no stream behind.
 
@@ -106,6 +107,43 @@ final class PlayerNumbersTests: XCTestCase {
         XCTAssertTrue(held.keep(0, kind: .dualShock4, leaves: true, board: holding))
         held.settle(.empty)
         XCTAssertTrue(held.kinds.isEmpty)
+    }
+
+    /// Every controller steers: buttons and dpad OR'd, the stick from the pad furthest off
+    /// centre.
+    func testMenuInputMergesEveryController() {
+        var a = Sc2Device.State()
+        a.buttons = Sc2Device.btnA
+        a.lsX = 8000
+        var b = Sc2Device.State()
+        b.buttons = Sc2Device.btnDpadUp
+        b.lsY = -30000
+        let merged = GamepadMenuInput.Snapshot.merged([.init(sc2: a), .init(sc2: b)])
+        XCTAssertTrue(merged.confirm && merged.up && merged.pressing)
+        XCTAssertFalse(merged.back)
+        XCTAssertEqual(merged.x, 0, accuracy: 0.001)
+        XCTAssertEqual(merged.y, -30000 / 32767, accuracy: 0.001)
+        XCTAssertEqual(GamepadMenuInput.Snapshot.merged([]), GamepadMenuInput.Snapshot())
+    }
+
+    /// While Change order waits on a controller it does not steer, and its first press lets it
+    /// in.
+    func testAControllerChangeOrderWaitsOnDoesNotSteer() throws {
+        try connect(9501, "order|A")
+        try connect(9502, "order|B")
+        var board = try send(["event": "order", "ask": "start"])
+        let pads: [(id: Int32, pad: GamepadMenuInput.Snapshot)] = [
+            (9501, .init()), (9502, .init()), (0, .init()),
+        ]
+        var steering = GamepadMenuInput.steering(pads) { board.card($0)?.awaits ?? false }
+        XCTAssertEqual(steering.map(\.id), [0], "only the pad the rules do not count steers")
+
+        board = try send(["event": "pressed", "pad": 9502])
+        steering = GamepadMenuInput.steering(pads) { board.card($0)?.awaits ?? false }
+        XCTAssertEqual(steering.map(\.id), [9502, 0])
+        XCTAssertEqual(board.index(9502), 0, "the first press takes Player 1")
+        try send(["event": "order", "ask": "back"])
+        try leave([9501, 9502])
     }
 
     /// The retired pin names its controller by the old fingerprint, and placing it makes it
