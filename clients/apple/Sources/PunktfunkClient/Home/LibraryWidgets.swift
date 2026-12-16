@@ -358,11 +358,10 @@ struct PosterImage: View {
 }
 
 /// A saved host's desktop in the Library tab's Desktops row: its mark and name, a presence dot,
-/// and what a tap does — `Desktop`, or `Resume <title>` while the host has a game up.
+/// and what a tap streams, the desktop, whatever runs there.
 struct LibraryDesktopTile: View {
     let host: StoredHost
     let isOnline: Bool
-    let nowPlaying: String?
     let action: () -> Void
 
     /// A fixed width and at least the card's height: large type makes it taller, never cut.
@@ -391,9 +390,9 @@ struct LibraryDesktopTile: View {
                     .font(.geist(m.name, .bold, relativeTo: .headline))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
-                Text(nowPlaying.map { L10n.libResumeTitle(title: $0) } ?? String(localized: L10n.libDesktop))
+                Text(L10n.libDesktop)
                     .font(.geist(m.status, relativeTo: .caption))
-                    .foregroundStyle(nowPlaying == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color.green))
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
             .padding(m.padding)

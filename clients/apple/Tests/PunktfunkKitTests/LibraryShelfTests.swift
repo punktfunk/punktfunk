@@ -17,9 +17,12 @@ final class LibraryShelfTests: XCTestCase {
         return try! JSONDecoder().decode(GameEntry.self, from: data)
     }
 
-    private func running(_ id: String, state: String = "running", endable: Bool? = nil) -> RunningGame {
+    private func running(
+        _ id: String, state: String = "running", endable: Bool? = nil, plane: String? = nil
+    ) -> RunningGame {
         var json: [String: Any] = ["app_id": id, "title": id, "state": state]
         if let endable { json["endable"] = endable }
+        if let plane { json["plane"] = plane }
         let data = try! JSONSerialization.data(withJSONObject: json)
         return try! JSONDecoder().decode(RunningGame.self, from: data)
     }
@@ -30,11 +33,12 @@ final class LibraryShelfTests: XCTestCase {
 
     private func rows(
         _ games: [GameEntry], sort: LibrarySortKey = .hostOrder, groupBy: LibraryGroupBy? = nil,
-        running: Set<String> = [], favorites: Set<String> = [], search: String = ""
+        running: Set<String> = [], resumable: Set<String> = [], favorites: Set<String> = [],
+        search: String = ""
     ) -> LibraryShelf.Rows {
         LibraryShelf.rows(
-            games, sort: sort, groupBy: groupBy, running: running, favorites: favorites,
-            search: search)
+            games, sort: sort, groupBy: groupBy, running: running, resumable: resumable,
+            favorites: favorites, search: search)
     }
 
     // MARK: - Memo
@@ -51,8 +55,8 @@ final class LibraryShelfTests: XCTestCase {
         XCTAssertEqual(grid(games + [entry("d", "Delta")]), ["a", "b", "c", "d"])
         func rows(favorites: Set<String> = [], search: String = "") -> LibraryShelf.Rows {
             memo.rows(
-                games, sort: .hostOrder, groupBy: nil, running: [], favorites: favorites,
-                search: search)
+                games, sort: .hostOrder, groupBy: nil, running: [], resumable: [],
+                favorites: favorites, search: search)
         }
         XCTAssertTrue(rows().favorites.isEmpty)
         XCTAssertEqual(ids(rows(favorites: ["b"]).favorites), ["b"])
@@ -94,6 +98,23 @@ final class LibraryShelfTests: XCTestCase {
     func testRunningTitlesLeadTheGamesSection() {
         let games = [entry("a", "Alpha"), entry("b", "Bravo"), entry("c", "Charlie")]
         XCTAssertEqual(ids(rows(games, running: ["c"]).games[0].games), ["c", "a", "b"])
+    }
+
+    /// Only a game this device left running is resumed by its id, so only that one is in the
+    /// Running row. The Rust twin is `a_device_resumes_only_its_own_streamed_launch`.
+    func testTheRunningRowHoldsOnlyWhatThisDeviceCanResume() {
+        var state = LibraryShelf.State()
+        state.games = ["own", "other", "desk", "gone"].map { entry($0, $0) }
+        state.run([
+            running("own"), running("own", endable: true, plane: "native"), running("other"),
+            running("desk", endable: true, plane: "local"),
+            running("gone", state: "exited", endable: true),
+        ])
+        XCTAssertEqual(Set(state.running.keys), ["own", "other", "desk"])
+        XCTAssertEqual(state.resumable, ["own"])
+        XCTAssertEqual(ids(rows(state.games, resumable: state.resumable).running), ["own"])
+        XCTAssertTrue(
+            rows(state.games, resumable: state.resumable, search: "other").running.isEmpty)
     }
 
     func testGroupedGamesWearTheirGroupLabels() {
@@ -258,9 +279,9 @@ final class LibraryShelfTests: XCTestCase {
         XCTAssertEqual(acts(game, canLaunch: false), [.details, .copyLink])
     }
 
-    func testARunningTitleResumesAndOnlyThisDevicesLaunchEnds() {
+    func testOnlyThisDevicesLaunchResumesAndEnds() {
         let game = entry("a", "Alpha")
-        XCTAssertEqual(acts(game, running: running("a")), [.resume, .details, .copyLink])
+        XCTAssertEqual(acts(game, running: running("a")), [.play, .details, .copyLink])
         XCTAssertEqual(
             acts(game, running: running("a", endable: true)),
             [.resume, .details, .copyLink, .endGame])

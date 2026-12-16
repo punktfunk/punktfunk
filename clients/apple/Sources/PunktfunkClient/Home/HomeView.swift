@@ -376,6 +376,7 @@ struct HomeView: View {
             screens: hostScreens.targets(for: host), profiles: hostProfiles.listed(host),
             surface: HostActionSurface(
                 connect: { connect(host, $0) },
+                launch: { onLaunchTitle(LibraryTarget(host: host, preset: $1), $0) },
                 pair: { if !model.isBusy { pairingTarget = host } },
                 browse: { libraryTarget = LibraryTarget(host: host, preset: $0) },
                 speedTest: { if !model.isBusy { speedTestTarget = host } },

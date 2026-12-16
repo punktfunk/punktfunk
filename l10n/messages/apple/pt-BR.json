@@ -27,7 +27,6 @@
 	"apple_hostcard_action_done_title": "Solicitação enviada",
 	"apple_hostcard_action_failed_title": "Não foi possível fazer isso",
 	"apple_hostcard_section_overview": "Visão geral",
-	"apple_hostcard_resume_game": "Retomar {game}",
 	"apple_hostcard_remove_hint": "Remove o host deste dispositivo. Nada muda no próprio host.",
 	"apple_hostcard_presets_hint": "Ao selecionar o cartão do host, a conexão usa a predefinição escolhida. Uma predefinição fixada ganha um cartão próprio.",
 	"apple_hostcard_no_presets_body": "Nenhuma predefinição ainda. Crie uma em Configurações e depois escolha-a aqui.",

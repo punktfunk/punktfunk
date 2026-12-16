@@ -27,7 +27,6 @@
 	"apple_hostcard_action_done_title": "Demande envoyée",
 	"apple_hostcard_action_failed_title": "Action impossible",
 	"apple_hostcard_section_overview": "Vue d’ensemble",
-	"apple_hostcard_resume_game": "Reprendre {game}",
 	"apple_hostcard_remove_hint": "Retire l’hôte de cet appareil. Rien ne change sur l’hôte lui-même.",
 	"apple_hostcard_presets_hint": "Sélectionner la carte de l’hôte lance la connexion avec le préréglage choisi. Un préréglage épinglé a sa propre carte.",
 	"apple_hostcard_no_presets_body": "Aucun préréglage pour l’instant. Créez-en un dans Paramètres, puis choisissez-le ici.",

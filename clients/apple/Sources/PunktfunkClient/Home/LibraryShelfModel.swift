@@ -40,8 +40,10 @@ final class LibraryShelfModel {
     }
 
     /// The shelf as last drawn, loading, before the first frame: the load re-derives its error,
-    /// wake offer and note.
-    func reopen() {
+    /// wake offer and note. The host list's last answer says what runs, so the Running row
+    /// stands before the host is asked.
+    func reopen(host: StoredHost) {
+        if let up = NowPlayingStore.shared.games(for: host) { shelf.run(up) }
         shelf.errorText = nil
         shelf.wakeOffered = false
         markLoading()
@@ -98,8 +100,9 @@ final class LibraryShelfModel {
         watchCursor = nil
         for await event in events {
             let next = LibraryShelf.reduce(shelf, event, autoWake: autoWake, canWake: canWake)
-            // The first titles on an empty shelf come in; every later change lands as it is.
-            if shelf.games.isEmpty, !next.games.isEmpty {
+            // The first titles on an empty shelf come in, and the Running row comes and goes
+            // animated; every other change lands as it is.
+            if shelf.games.isEmpty != next.games.isEmpty || shelf.resumable != next.resumable {
                 withAnimation(.smooth(duration: 0.3)) { shelf = next }
             } else {
                 shelf = next

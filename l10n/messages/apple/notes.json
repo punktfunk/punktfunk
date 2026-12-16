@@ -17,7 +17,6 @@
 	"apple_menu_library": "Mac View menu item (title case) that shows the library.",
 	"apple_hostcard_preset_a11y": "VoiceOver label of a host card's preset chip. {preset} is the preset's name.",
 	"apple_hostcard_action_done_title": "Alert title after a host accepted a power action.",
-	"apple_hostcard_resume_game": "Button on a host's page while a game runs. {game} is its title.",
 	"apple_hostcard_speed_test_pair_first_body": "Shown instead of the speed test for an unpaired host. {host} is its name.",
 	"apple_hostcard_pair_status": "Row label in a host's Pairing section; its value is Paired or Not paired.",
 	"apple_speedtest_about_body": "Footnote on the speed test page. {host} is the host's name.",

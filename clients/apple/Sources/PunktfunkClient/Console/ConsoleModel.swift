@@ -330,12 +330,14 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
 
     func pushHosts() {
         var running: [String: String] = [:]
+        var resume: [String: RunningGame] = [:]
         var actions: [String: [HostAction]] = [:]
         var offered: [String: DisplayTargets] = [:]
         for host in store.hosts {
             guard let fp = host.pinnedSHA256?.map({ String(format: "%02x", $0) }).joined()
             else { continue }
             if let title = nowPlaying.title(for: host) { running[fp] = title }
+            resume[fp] = nowPlaying.resume(on: host)
             let list = power.actions(for: host)
             if !list.isEmpty { actions[fp] = list }
             offered[fp] = screens.targets(for: host)
@@ -347,7 +349,7 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
             ConsoleJSON.hostRows(
                 saved: store.hosts, discovered: discovery.hosts, online: store.probedOnline,
                 presets: presets.presets, autoWake: autoWake, actions: actions, running: running,
-                screens: offered))
+                resume: resume, screens: offered))
     }
 
     private func pushPresets() { bridge.push(.presets, ConsoleJSON.presets(presets.presets)) }

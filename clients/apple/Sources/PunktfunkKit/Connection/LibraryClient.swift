@@ -478,6 +478,8 @@ public struct RunningGame: Codable, Hashable, Sendable {
     /// This device may end it (``LibraryClient/endGame(appID:on:)``):
     /// a game it launched. Absent from a host that predates the field.
     public var endable: Bool?
+    /// `native` | `gamestream` | `local`, the last for a game started on the host's own screen.
+    public var plane: String?
 
     private enum CodingKeys: String, CodingKey {
         case appID = "app_id"
@@ -486,6 +488,7 @@ public struct RunningGame: Codable, Hashable, Sendable {
         case awaitingWindow = "awaiting_window"
         case sessionID = "session_id"
         case endable
+        case plane
     }
 
     /// A game this device launched that a live session streams: what an in-stream End Game ends.
@@ -499,6 +502,11 @@ public struct RunningGame: Codable, Hashable, Sendable {
     /// which is precisely the case where getting back in promptly matters most. Only a confirmed
     /// `exited` does not.
     public var isUp: Bool { state != "exited" }
+
+    /// Would a launch of the title by this device take it back into this very game? The host
+    /// hands back the copy this device started; another device's game, or one started on the
+    /// host's own screen, it starts a second time.
+    public var resumable: Bool { isUp && endable == true && plane != "local" && appID != nil }
 }
 
 /// What asking the host to end a game came to (`POST /api/v1/game/end`). The Rust client's

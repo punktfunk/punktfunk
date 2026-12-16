@@ -27,7 +27,6 @@
 	"apple_hostcard_action_done_title": "Request sent",
 	"apple_hostcard_action_failed_title": "Couldn't do that",
 	"apple_hostcard_section_overview": "Overview",
-	"apple_hostcard_resume_game": "Resume {game}",
 	"apple_hostcard_remove_hint": "Removes the host from this device. Nothing changes on the host itself.",
 	"apple_hostcard_presets_hint": "Selecting the host card connects with the chosen preset. A pinned preset gets its own card.",
 	"apple_hostcard_no_presets_body": "No presets yet. Make one in Settings, then choose it here.",

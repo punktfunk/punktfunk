@@ -27,7 +27,6 @@
 	"apple_hostcard_action_done_title": "Solicitud enviada",
 	"apple_hostcard_action_failed_title": "No se pudo completar la acción",
 	"apple_hostcard_section_overview": "Resumen",
-	"apple_hostcard_resume_game": "Reanudar {game}",
 	"apple_hostcard_remove_hint": "Elimina el host de este dispositivo. En el propio host no cambia nada.",
 	"apple_hostcard_presets_hint": "Al seleccionar la tarjeta del host, se conecta con el preajuste elegido. Un preajuste fijado tiene su propia tarjeta.",
 	"apple_hostcard_no_presets_body": "Aún no hay preajustes. Crea uno en Ajustes y elígelo aquí.",
