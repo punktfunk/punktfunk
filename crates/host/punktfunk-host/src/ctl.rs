@@ -124,7 +124,7 @@ fn run(args: &[&str], json: bool) -> Result<()> {
         "pin" => {
             let [pin, uniqueid, fingerprint, peer_ip] = rest else {
                 return Err(Failure::usage(
-                    "pin: give PIN UNIQUEID FP PEER_IP exactly as `ctl status` shows them",
+                    "pin: give PIN UNIQUEID FP PEER_IP exactly as `ctl pair status` shows them",
                 ));
             };
             let body = json!({
