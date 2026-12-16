@@ -332,5 +332,12 @@
 	"console_pad_steam_order": "Steam définit l’ordre",
 	"console_pad_held": "Reconnexion · place gardée encore {time}",
 	"console_pad_joined": "{name} est le joueur {number}",
-	"console_pad_battery_low_notice": "La batterie de {name} est faible"
+	"console_pad_battery_low_notice": "La batterie de {name} est faible",
+	"console_pad_row_player": "Joueur",
+	"console_pad_row_identify": "Identifier",
+	"console_pad_row_forget": "Oublier cette manette",
+	"console_pad_forget_armed": "Oublier cette manette — appuyez à nouveau",
+	"console_pad_player_detail": "Choisissez le numéro d’une autre manette et les deux s’échangent. L’ordre est mémorisé.",
+	"console_pad_identify_detail": "Fait vibrer la manette et clignoter sa lumière pour que vous la reconnaissiez.",
+	"console_pad_forget_detail": "Retire cette manette de l’ordre mémorisé."
 }

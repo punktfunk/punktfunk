@@ -39,12 +39,18 @@ const ART_W: f64 = 240.0;
 /// The battery share at or under which a card, the chip's tag and one notice call it low.
 pub(crate) const LOW_BATTERY: u8 = 20;
 
-/// Host-only pad work: a permission dialog or a real device handle. Neither
-/// exists on this side of the bridge.
+/// Host-only pad work: a permission dialog, a real device handle or the player rules. None of
+/// them exists on this side of the bridge.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum PadAction {
     /// Diagnostic: is the focused pad's motor wired.
     Rumble,
+    /// The controller takes another player number; whoever holds it takes this one's.
+    Step,
+    /// Rumbles the controller and flashes its light.
+    Identify,
+    /// Takes the controller out of the remembered order.
+    Forget,
     /// Always shown: without `BLUETOOTH_CONNECT` a BLE SC2 is absent, not idle —
     /// detection cannot run, so hiding the row behind it would hide the grant.
     Sc2Bluetooth,
@@ -60,6 +66,9 @@ impl PadAction {
     pub(crate) fn id(self) -> &'static str {
         match self {
             PadAction::Rumble => "rumble",
+            PadAction::Step => "step",
+            PadAction::Identify => "identify",
+            PadAction::Forget => "forget",
             PadAction::Sc2Bluetooth => "sc2_bluetooth",
             PadAction::Sc2Usb => "sc2_usb",
             PadAction::DsUsb => "ds_usb",
@@ -359,21 +368,18 @@ impl ScreenView for PlayersScreen {
     }
 }
 
-/// OK on `t`: a pad's menu where the host can test or pulse it, or this client plays the
-/// pad's audio; the grants list for the last card. Anything else is a thud.
+/// OK on `t`: a pad's menu, unless nothing is offered on it here; the grants list for the last
+/// card. Anything else is a thud.
 fn activate(t: Target, ctx: &Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
     match t {
         Target::Pad(i) => {
             let p = &ctx.pads[i];
-            let platform = ctx.device.platform;
-            let (test, rumble) = (can_test(platform), can_rumble(p, platform));
-            // The volume matters only while the setting plays the pad's speaker (`"pad"`).
-            let speaker = p.audio && ctx.settings.pad_speaker == "pad";
-            if !test && !rumble && !speaker {
+            let rows = super::pad_menu::rows_for(p, ctx);
+            if rows.is_empty() {
                 return Some(MenuPulse::Boundary);
             }
             fx.push(Screen::PadMenu(super::pad_menu::PadMenuScreen::new(
-                p, test, rumble, speaker,
+                p, rows,
             )));
             Some(MenuPulse::Confirm)
         }
@@ -394,7 +400,7 @@ struct Board {
 
 /// How a controller's card stands.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Face {
+pub(super) enum Face {
     /// In use, or not forwarded at all.
     Live,
     /// Connected, unpressed for a while: no number until a press.
@@ -405,7 +411,7 @@ enum Face {
     Steam,
 }
 
-fn face(p: &PadInfo, steam: bool) -> Face {
+pub(super) fn face(p: &PadInfo, steam: bool) -> Face {
     match p.held {
         Some(left) => Face::Held(left),
         None if steam => Face::Steam,

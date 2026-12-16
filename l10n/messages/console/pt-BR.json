@@ -332,5 +332,12 @@
 	"console_pad_steam_order": "O Steam define a ordem",
 	"console_pad_held": "Reconectando · vaga guardada por mais {time}",
 	"console_pad_joined": "{name} é o jogador {number}",
-	"console_pad_battery_low_notice": "A bateria de {name} está fraca"
+	"console_pad_battery_low_notice": "A bateria de {name} está fraca",
+	"console_pad_row_player": "Jogador",
+	"console_pad_row_identify": "Identificar",
+	"console_pad_row_forget": "Esquecer este controle",
+	"console_pad_forget_armed": "Esquecer este controle — pressione novamente",
+	"console_pad_player_detail": "Escolha o número de outro controle e os dois trocam de lugar. A ordem fica salva.",
+	"console_pad_identify_detail": "Faz o controle vibrar e a luz piscar para você saber qual é.",
+	"console_pad_forget_detail": "Tira este controle da ordem salva."
 }

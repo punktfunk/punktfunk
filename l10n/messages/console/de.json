@@ -344,5 +344,12 @@
 	"console_pad_steam_order": "Steam legt die Reihenfolge fest",
 	"console_pad_held": "Wird neu verbunden · Platz noch {time} reserviert",
 	"console_pad_joined": "{name} ist Spieler {number}",
-	"console_pad_battery_low_notice": "Der Akku von {name} ist fast leer"
+	"console_pad_battery_low_notice": "Der Akku von {name} ist fast leer",
+	"console_pad_row_player": "Spieler",
+	"console_pad_row_identify": "Identifizieren",
+	"console_pad_row_forget": "Diesen Controller vergessen",
+	"console_pad_forget_armed": "Diesen Controller vergessen – erneut drücken",
+	"console_pad_player_detail": "Wähle eine Nummer, die schon ein anderer Controller hat, und die beiden tauschen die Plätze. Die Reihenfolge bleibt gespeichert.",
+	"console_pad_identify_detail": "Lässt den Controller kurz vibrieren und sein Licht blinken, damit du ihn erkennst.",
+	"console_pad_forget_detail": "Nimmt diesen Controller aus der gespeicherten Reihenfolge."
 }

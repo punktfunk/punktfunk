@@ -176,6 +176,8 @@ pub struct Ctx<'a> {
     /// [`Ctx::write`].
     pub store: &'a dyn crate::store::SettingsStore,
     pub pads: &'a [PadInfo],
+    /// A session streams from this process. Player numbers hold still until it ends.
+    pub streaming: bool,
     pub device: &'a Device,
     /// Shell clock in seconds (spinners, pulses).
     pub t: f64,
@@ -221,6 +223,7 @@ impl<'a> Ctx<'a> {
             settings,
             store: crate::store::file_store(),
             pads: &[],
+            streaming: false,
             device: &DESKTOP,
             t: 0.0,
             profiles: &profiles::NO_PROFILES,

@@ -296,5 +296,12 @@
 	"console_pad_steam_order": "Controllers tab: a card's line when every controller is Steam Input's virtual one, so Steam decides who is Player 1, 2, 3.",
 	"console_pad_held": "Controllers tab: the line of a controller that dropped out of a running game. time = minutes and seconds its player number still waits for it, e.g. '4:32'.",
 	"console_pad_joined": "Notice when a second or later controller comes into use. name = the controller's name, e.g. 'Xbox Wireless Controller'; number = its player number, 2 or more.",
-	"console_pad_battery_low_notice": "Notice, once, when a controller's battery falls to 20 % or less. name = the controller's name, e.g. 'DualSense'."
+	"console_pad_battery_low_notice": "Notice, once, when a controller's battery falls to 20 % or less. name = the controller's name, e.g. 'DualSense'.",
+	"console_pad_row_player": "A controller's menu: the row that steps this controller's player number, shown as the number between two arrows.",
+	"console_pad_row_identify": "A controller's menu: the row that makes this controller rumble and flash its light, so a person can tell which one it is.",
+	"console_pad_row_forget": "A controller's menu: the row that takes this controller out of the remembered player order. It needs two presses.",
+	"console_pad_forget_armed": "A controller's menu: the Forget row after its first press. A second press forgets the controller.",
+	"console_pad_player_detail": "A controller's menu: the line under the list while the Player row is focused. Stepping onto a number another controller holds swaps the two.",
+	"console_pad_identify_detail": "A controller's menu: the line under the list while the Identify row is focused.",
+	"console_pad_forget_detail": "A controller's menu: the line under the list while the Forget row is focused. The controller stays connected."
 }

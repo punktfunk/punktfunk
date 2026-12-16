@@ -332,5 +332,12 @@
 	"console_pad_steam_order": "Steam decide el orden",
 	"console_pad_held": "Reconectando · puesto reservado, quedan {time}",
 	"console_pad_joined": "{name} es el jugador {number}",
-	"console_pad_battery_low_notice": "A {name} le queda poca batería"
+	"console_pad_battery_low_notice": "A {name} le queda poca batería",
+	"console_pad_row_player": "Jugador",
+	"console_pad_row_identify": "Identificar",
+	"console_pad_row_forget": "Olvidar este mando",
+	"console_pad_forget_armed": "Olvidar este mando — pulsa de nuevo",
+	"console_pad_player_detail": "Elige el número de otro mando y los dos se intercambian. El orden se recuerda.",
+	"console_pad_identify_detail": "Hace vibrar el mando y parpadear su luz para que sepas cuál es.",
+	"console_pad_forget_detail": "Quita este mando del orden recordado."
 }

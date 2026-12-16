@@ -344,5 +344,12 @@
 	"console_pad_steam_order": "Steam sets the order",
 	"console_pad_held": "Reconnecting · place held {time}",
 	"console_pad_joined": "{name} is Player {number}",
-	"console_pad_battery_low_notice": "{name}'s battery is low"
+	"console_pad_battery_low_notice": "{name}'s battery is low",
+	"console_pad_row_player": "Player",
+	"console_pad_row_identify": "Identify",
+	"console_pad_row_forget": "Forget this controller",
+	"console_pad_forget_armed": "Forget this controller — press again",
+	"console_pad_player_detail": "Step to a number another controller holds and the two swap. The order is remembered.",
+	"console_pad_identify_detail": "Rumbles the controller and flashes its light, so you can tell which one it is.",
+	"console_pad_forget_detail": "Takes this controller out of the remembered order."
 }

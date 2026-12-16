@@ -2627,7 +2627,10 @@ fn every_screen_speaks_its_focus() {
         Screen::Customize(sc::library::CustomizeScreen::new()),
         Screen::Palette(sc::palette::PaletteScreen::new("violet")),
         Screen::Grants(sc::grants::GrantsScreen::new()),
-        Screen::PadMenu(sc::pad_menu::PadMenuScreen::new(&pad, true, true, true)),
+        Screen::PadMenu(sc::pad_menu::PadMenuScreen::new(
+            &pad,
+            sc::pad_menu::Row::ALL.to_vec(),
+        )),
         Screen::Prompt(sc::prompt::PromptScreen::new(prompt)),
         Screen::Shortcuts(sc::shortcuts::ShortcutsScreen::new(
             &ctx,

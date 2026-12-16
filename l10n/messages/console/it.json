@@ -332,5 +332,12 @@
 	"console_pad_steam_order": "Steam decide l’ordine",
 	"console_pad_held": "Riconnessione · posto tenuto ancora per {time}",
 	"console_pad_joined": "{name} è il giocatore {number}",
-	"console_pad_battery_low_notice": "La batteria di {name} è quasi scarica"
+	"console_pad_battery_low_notice": "La batteria di {name} è quasi scarica",
+	"console_pad_row_player": "Giocatore",
+	"console_pad_row_identify": "Identifica",
+	"console_pad_row_forget": "Dimentica questo controller",
+	"console_pad_forget_armed": "Dimentica questo controller — premi di nuovo",
+	"console_pad_player_detail": "Scegli il numero di un altro controller e i due si scambiano. L’ordine viene ricordato.",
+	"console_pad_identify_detail": "Fa vibrare il controller e lampeggiare la sua luce, così capisci quale è.",
+	"console_pad_forget_detail": "Toglie questo controller dall’ordine ricordato."
 }

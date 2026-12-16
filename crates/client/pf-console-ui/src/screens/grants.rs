@@ -121,8 +121,8 @@ fn detail(action: PadAction) -> &'static str {
         PadAction::Sc2Usb => c::console_pad_sc2_usb_detail(),
         PadAction::DsUsb => c::console_pad_ds_usb_detail(),
         PadAction::DsHaptics => c::console_pad_ds_haptics_detail(),
-        // Not a row; pads carry rumble.
-        PadAction::Rumble => "",
+        // Not rows here: a pad's own menu carries them.
+        PadAction::Rumble | PadAction::Step | PadAction::Identify | PadAction::Forget => "",
     }
 }
 

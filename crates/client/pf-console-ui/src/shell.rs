@@ -653,6 +653,7 @@ impl Shell {
             settings: &mut self.settings,
             store: &*self.store,
             pads: &self.pads,
+            streaming: self.console.streaming(),
             device: &self.device,
             t,
             profiles: &self.profiles,
