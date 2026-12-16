@@ -7,6 +7,10 @@
 //! A controller the rules leave resting stays open but undeclared during a stream; its first
 //! press gives it a number, and the worker declares it before it routes that press.
 //!
+//! A controller that drops out of a game the rules hold keeps its wire pad: the worker sends no
+//! remove, and the pad rests on the host until a controller resumes it ([`Numbers::resume`]) or
+//! the hold ends ([`Numbers::take_ended`]). The rules decide which drop is held.
+//!
 //! A controller no stream holds shows its number: the number's colour on the light bar and the
 //! number on the player lights ([`Lit`]). Identify flashes it ([`flash`]).
 //!
@@ -14,6 +18,7 @@
 
 use crate::menu_nav::PadInfo;
 use crate::players::{colour, Changed, Controller, Event, Placed, Players};
+use punktfunk_core::config::GamepadPref;
 use punktfunk_core::input::ARRIVAL_FLAG_PLACED;
 use std::time::{Duration, Instant};
 
@@ -54,8 +59,21 @@ pub(super) fn arrival_flags(index: u8, placed: bool) -> u32 {
     u32::from(index) | if placed { ARRIVAL_FLAG_PLACED } else { 0 }
 }
 
+/// A wire pad the host keeps for a held number: the kind it was declared as, and the key and
+/// kind of the controller that dropped, for its card.
+struct Held {
+    index: u8,
+    declared: GamepadPref,
+    key: String,
+    pref: GamepadPref,
+}
+
 pub(super) struct Numbers {
     players: Players,
+    /// Wire pads kept for held numbers.
+    held: Vec<Held>,
+    /// Wire pads whose hold ended since [`Self::take_ended`]: their remove is owed.
+    ended: Vec<u8>,
     /// SDL's pads when the worker started: each rests until its first press.
     at_start: Vec<u32>,
     acting: Option<u32>,
@@ -72,6 +90,8 @@ impl Numbers {
     pub(super) fn new(order: Vec<Placed>, at_start: Vec<u32>) -> Numbers {
         Numbers {
             players: Players::new(order),
+            held: Vec::new(),
+            ended: Vec::new(),
             at_start,
             acting: None,
             ticked: None,
@@ -93,8 +113,14 @@ impl Numbers {
         std::mem::take(&mut self.pin_placed)
     }
 
+    /// One event into the rules. A removed number whose pad is held ends that hold.
     fn step(&mut self, ev: Event, now: Instant) {
         let c = self.players.step(ev, now);
+        for &number in &c.removed {
+            if let Some(i) = self.held.iter().position(|h| h.index + 1 == number) {
+                self.ended.push(self.held.remove(i).index);
+            }
+        }
         self.changed.board |= c.board;
         self.changed.order |= c.order;
         self.changed.removed.extend(c.removed);
@@ -186,6 +212,67 @@ impl Numbers {
         due
     }
 
+    /// The slot on wire pad `index` closes. True when the rules hold its number: the host keeps
+    /// the pad, at rest, and no remove goes out. False: the caller removes it.
+    pub(super) fn hold(
+        &mut self,
+        index: u8,
+        declared: GamepadPref,
+        key: &str,
+        pref: GamepadPref,
+    ) -> bool {
+        let held = (self.players.controllers().iter())
+            .any(|c| c.held.is_some() && c.number == Some(index + 1));
+        if held {
+            self.held.push(Held {
+                index,
+                declared,
+                key: key.to_owned(),
+                pref,
+            });
+        }
+        held
+    }
+
+    /// A controller is declared on wire pad `index`: the kind the host built there when the
+    /// controller resumes a hold, so the game keeps its pad.
+    pub(super) fn resume(&mut self, index: u8) -> Option<GamepadPref> {
+        let i = self.held.iter().position(|h| h.index == index)?;
+        Some(self.held.remove(i).declared)
+    }
+
+    /// Wire pads whose hold ended, after [`HOLD_FOR`](crate::players::HOLD_FOR) or with the
+    /// stream: their remove goes out now.
+    pub(super) fn take_ended(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.ended)
+    }
+
+    pub(super) fn any_held(&self) -> bool {
+        !self.held.is_empty()
+    }
+
+    /// A card for each held number: its number, its name, and the seconds its place still
+    /// waits. `id` names no open controller, so a command on it does nothing.
+    pub(super) fn held_pads(&self, now: Instant) -> Vec<PadInfo> {
+        (self.players.controllers().iter())
+            .filter_map(|c| {
+                let (number, left) = (c.number?, c.hold_left(now)?);
+                let pad = self.held.iter().find(|h| h.index + 1 == number);
+                Some(PadInfo {
+                    id: format!("held:{number}"),
+                    name: c.name.clone(),
+                    key: pad.map(|h| h.key.clone()).unwrap_or_default(),
+                    pref: pad.map_or(GamepadPref::default(), |h| h.pref),
+                    number: Some(number),
+                    placed: c.placed,
+                    forwarded: true,
+                    held: Some(u32::try_from(left.as_secs()).unwrap_or(u32::MAX)),
+                    ..Default::default()
+                })
+            })
+            .collect()
+    }
+
     pub(super) fn take(&mut self) -> Changed {
         std::mem::take(&mut self.changed)
     }
@@ -255,7 +342,7 @@ pub(super) fn flash(elapsed: Duration) -> Option<bool> {
 mod tests {
     use super::super::route::{route, Action, Gates, PadInput, PadRoute};
     use super::*;
-    use crate::players::pad_id;
+    use crate::players::{pad_id, HOLD_FOR};
     use punktfunk_core::input::gamepad::BTN_A;
 
     fn info(name: &str, steam: bool) -> PadInfo {
@@ -540,6 +627,144 @@ mod tests {
         let on_off = [Some(true), Some(false)];
         assert_eq!(seen[..6], [on_off, on_off, on_off].concat()[..]);
         assert_eq!(seen[6..], [None, None]);
+    }
+
+    /// A stream where each of `pads` opened, in order, and pressed: each has played.
+    fn played(pads: &[u32], t: Instant) -> Numbers {
+        let mut n = Numbers::new(Vec::new(), Vec::new());
+        n.playing(true, t);
+        for &pad in pads {
+            n.opened(pad, None, &info(&format!("P{pad}"), false), t);
+            n.press(pad, t);
+        }
+        n
+    }
+
+    /// The worker's close of the slot `pad` held on wire pad `index`: true when a remove goes out.
+    fn close(n: &mut Numbers, pad: u32, index: u8, t: Instant) -> bool {
+        let left: Vec<u32> = (n.players.controllers().iter())
+            .filter_map(|c| c.pad)
+            .filter(|&p| p != pad)
+            .collect();
+        n.keep(&left, t);
+        !n.hold(
+            index,
+            GamepadPref::DualSense,
+            "054c:0ce6:P",
+            GamepadPref::DualSense,
+        )
+    }
+
+    /// One player alone: a drop removes the pad at once, so a single-player game pauses.
+    #[test]
+    fn a_lone_controller_is_removed_at_once() {
+        let t = Instant::now();
+        let mut n = played(&[1], t);
+        assert!(close(&mut n, 1, 0, t), "the remove goes out");
+        assert!(n.take().removed.contains(&1));
+        assert!(n.held_pads(t).is_empty() && n.take_ended().is_empty());
+    }
+
+    /// With two players, a drop keeps its pad on the host. The same controller back, under a
+    /// new SDL id, opens on that index with the kind the host built, and is not removed.
+    #[test]
+    fn a_second_one_is_held_and_resumes() {
+        let t = Instant::now();
+        let mut n = played(&[1, 2], t);
+        assert!(!close(&mut n, 2, 1, t), "no remove");
+        assert_eq!(n.held_pads(t)[0].number, Some(2));
+        n.opened(7, None, &info("P2", false), t + Duration::from_secs(30));
+        assert_eq!(n.due(&[7]), [(7, 1)]);
+        assert_eq!(n.resume(1), Some(GamepadPref::DualSense));
+        assert!(n.held_pads(t).is_empty());
+        n.tick(t + HOLD_FOR);
+        assert!(
+            n.take_ended().is_empty(),
+            "a resumed hold never ends in a remove"
+        );
+    }
+
+    /// A spare takes the held number, the lower of two first, and keeps the kind declared
+    /// there. A resting spare's first press seats it, so the press follows its arrival.
+    #[test]
+    fn a_spare_takes_the_held_number() {
+        let t = Instant::now();
+        let mut n = played(&[1, 2, 3], t);
+        assert!(!close(&mut n, 3, 2, t));
+        assert!(!close(&mut n, 2, 1, t));
+        n.opened(8, None, &info("Spare", false), t);
+        assert_eq!(n.due(&[8]), [(8, 1)], "the lower held number");
+        assert_eq!(n.resume(1), Some(GamepadPref::DualSense));
+
+        n.at_start.push(9);
+        n.opened(9, None, &info("Resting", false), t);
+        assert!(n.due(&[9]).is_empty(), "a resting spare waits for a press");
+        n.press(9, t);
+        assert_eq!(n.due(&[9]), [(9, 2)]);
+        assert_eq!(n.resume(2), Some(GamepadPref::DualSense));
+    }
+
+    /// A controller that never sent input in this stream is removed at once, though others play.
+    #[test]
+    fn one_that_never_played_is_not_held() {
+        let t = Instant::now();
+        let mut n = played(&[1, 2], t);
+        n.opened(3, None, &info("Idle", false), t);
+        assert_eq!(n.due(&[3]), [(3, 2)]);
+        assert!(close(&mut n, 3, 2, t), "the remove goes out");
+        assert!(n.held_pads(t).is_empty());
+    }
+
+    /// Nobody takes a held number for five minutes: its remove goes out then, once.
+    #[test]
+    fn a_hold_ends_in_a_remove() {
+        let t = Instant::now();
+        let mut n = played(&[1, 2], t);
+        assert!(!close(&mut n, 2, 1, t));
+        n.tick(t + HOLD_FOR - Duration::from_secs(1));
+        assert!(n.take_ended().is_empty());
+        n.tick(t + HOLD_FOR);
+        assert_eq!(n.take_ended(), [1]);
+        assert!(n.take_ended().is_empty() && n.held_pads(t + HOLD_FOR).is_empty());
+        assert_eq!(n.resume(1), None);
+    }
+
+    /// The stream's end drops every hold, each with its remove.
+    #[test]
+    fn a_detach_drops_the_hold() {
+        let t = Instant::now();
+        let mut n = played(&[1, 2, 3], t);
+        assert!(!close(&mut n, 2, 1, t));
+        assert!(!close(&mut n, 3, 2, t));
+        n.playing(false, t);
+        let mut ended = n.take_ended();
+        ended.sort_unstable();
+        assert_eq!(ended, [1, 2]);
+        assert!(!n.any_held() && n.held_pads(t).is_empty());
+    }
+
+    /// A held number's card: its number, name and key, the seconds left, an id no command
+    /// reaches, and no pad behind it.
+    #[test]
+    fn a_held_pad_is_published_with_its_wait() {
+        let t = Instant::now();
+        let mut n = played(&[1, 2], t);
+        assert!(!close(&mut n, 2, 1, t));
+        let pads = n.held_pads(t + Duration::from_secs(28));
+        assert_eq!(pads.len(), 1);
+        let p = &pads[0];
+        assert_eq!(
+            (p.number, p.held, p.name.as_str()),
+            (Some(2), Some(272), "P2")
+        );
+        assert_eq!(
+            (p.key.as_str(), p.pref),
+            ("054c:0ce6:P", GamepadPref::DualSense)
+        );
+        assert!(
+            p.id.parse::<u32>().is_err(),
+            "a command on it names no controller"
+        );
     }
 
     /// A host that ignores bit 10 reads the same index and pad-audio bits, and an unplaced

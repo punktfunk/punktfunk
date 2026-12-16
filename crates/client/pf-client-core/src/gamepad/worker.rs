@@ -825,12 +825,12 @@ impl Worker {
     }
 
     /// What the rules moved since the last call. In a session every open pad that now has a
-    /// number is declared, in number order. A changed order is saved, a changed board
-    /// published, and the menu pads' lights follow their numbers. `removed` needs nothing: a
-    /// slot's close already removed its pad on the host. A retired pin's controller, once
-    /// placed first and saved, takes the stored pin with it.
+    /// number is declared, in number order, and each pad whose hold ended is removed. A changed
+    /// order is saved, a changed board published, and the menu pads' lights follow their
+    /// numbers. A retired pin's controller, once placed first and saved, takes the stored pin
+    /// with it.
     fn apply_numbers(&mut self) {
-        if self.attached.is_some() {
+        if let Some(c) = self.attached.clone() {
             let open: Vec<u32> = self.undeclared.iter().map(|(id, _)| *id).collect();
             for (id, index) in self.numbers.due(&open) {
                 if let Some(i) = self.undeclared.iter().position(|(u, _)| *u == id) {
@@ -838,7 +838,13 @@ impl Worker {
                     self.declare(id, pad, index);
                 }
             }
+            for index in self.numbers.take_ended() {
+                send(&c, InputKind::GamepadRemove, 0, 0, index);
+                tracing::info!(index, "held gamepad removed");
+            }
         }
+        // A hold that ends outside a session owes the next one no remove.
+        self.numbers.take_ended();
         let changed = self.numbers.take();
         if changed.order {
             if let Err(e) = crate::players::save_order(self.numbers.order()) {
@@ -857,8 +863,8 @@ impl Worker {
     /// A controller-type change. In a session, each forwarded pad whose declared kind moves
     /// is closed and reopened, a re-plug the host builds the new kind from.
     fn set_kind_override(&mut self, pref: GamepadPref) {
-        self.kind_override = pref;
-        if self.attached.is_none() {
+        // The same setting again moves nothing: a slot that resumed a hold keeps its kind.
+        if std::mem::replace(&mut self.kind_override, pref) == pref || self.attached.is_none() {
             return;
         }
         let moved: Vec<u32> = self
@@ -905,12 +911,14 @@ impl Worker {
     }
 
     /// Declare an open pad to the host on wire pad `index`, its arrival marked placed when the
-    /// person placed it, and make it a slot.
+    /// person placed it, and make it a slot. A pad that resumes a hold declares the kind the
+    /// host built there: the host keeps a built pad's kind, and the game keeps its player.
     fn declare(&mut self, id: u32, pad: sdl3::gamepad::Gamepad, index: u8) {
         let info = self.pad_info(id);
         let pref = info.as_ref().map_or(GamepadPref::Xbox360, |p| p.pref);
         let key = info.map(|p| p.key).unwrap_or_default();
-        let declared = declared_kind(self.kind_override, pref);
+        let declared =
+            (self.numbers.resume(index)).unwrap_or_else(|| declared_kind(self.kind_override, pref));
         let quick_access = wire::quick_access_presses(self.attached.as_ref().is_some_and(|c| {
             punktfunk_core::config::pad_has_quick_access(
                 declared,
@@ -1069,6 +1077,7 @@ impl Worker {
 
     /// Flush held wire state and drop the SDL handle. Flush is wire-only, so unplug is safe.
     /// The shortcuts let go first: a key combination held down comes up on the client too.
+    /// The pad leaves the host unless the rules hold its number; a held pad stays there at rest.
     fn close_slot_at(&mut self, i: usize) {
         let acts = self.slots[i].route.flush(&self.gates, Instant::now());
         self.perform(i, acts);
@@ -1090,8 +1099,11 @@ impl Worker {
         Self::reset_slot_feedback(&mut self.slots[i]);
         if let Some(c) = self.attached.clone() {
             Self::flush_slot(&c, &mut self.slots[i]);
+            let s = &self.slots[i];
             // After the flush so seq is past the zeroing snapshots; host seq-gates resurrection.
-            send(&c, InputKind::GamepadRemove, 0, 0, self.slots[i].index);
+            if !self.numbers.hold(s.index, s.declared, &s.key, s.pref) {
+                send(&c, InputKind::GamepadRemove, 0, 0, s.index);
+            }
         }
         let slot = self.slots.remove(i);
         // Wire indices are reused: the next pad on this index starts at full.
@@ -1393,7 +1405,8 @@ impl Worker {
         });
     }
 
-    /// The pad list and the active pad, for the app side; the pads hook hears a new count.
+    /// The pad list and the active pad, for the app side; the pads hook hears a new count of
+    /// connected pads. Each held number follows the connected pads with the seconds it waits.
     fn publish(&self) {
         // `pad_info` is open-free; SDL reports power and the connection state only for an OPEN
         // device. Other pads stay without — we cannot know without grabbing hardware that is
@@ -1419,7 +1432,10 @@ impl Worker {
         }
         list.reverse();
         let count = list.len();
-        let was = std::mem::replace(&mut *self.pads_out.lock().unwrap(), list).len();
+        list.extend(self.numbers.held_pads(Instant::now()));
+        let was = (std::mem::replace(&mut *self.pads_out.lock().unwrap(), list).iter())
+            .filter(|p| p.held.is_none())
+            .count();
         *self.active_out.lock().unwrap() = self.active_id().and_then(with_battery);
         if count != was {
             self.tell_pads(count);
@@ -1472,13 +1488,16 @@ impl Worker {
         !self.slots.is_empty() || !self.undeclared.is_empty() || !self.menu_open.is_empty()
     }
 
-    /// About once a second the rules hear the time: controllers rest, holds run out. Identify's
-    /// flashes run on every pass.
+    /// About once a second the rules hear the time: controllers rest, holds run out, and a held
+    /// place's countdown is published. Identify's flashes run on every pass.
     pub(super) fn players_poll(&mut self) {
         let now = Instant::now();
         self.identify_poll(now);
         if self.numbers.tick(now) {
             self.apply_numbers();
+            if self.numbers.any_held() {
+                self.publish();
+            }
         }
     }
 
@@ -1632,11 +1651,13 @@ impl Worker {
         log_joysticks(&self.subsystem);
     }
 
-    /// The session ends, and after its slots close the numbers may move again. The Deck driver
-    /// goes off before the menu pads reopen, so no slot is left to outlive it.
+    /// The session ends, and after its slots close the numbers may move again. Every hold ends
+    /// with it, its pad removed as a slot's is. The Deck driver goes off before the menu pads
+    /// reopen, so no slot is left to outlive it.
     fn on_detach(&mut self) {
         self.close_all_slots();
         self.numbers.playing(false, Instant::now());
+        self.apply_numbers();
         self.attached = None;
         set_valve_hidapi(false);
         self.sync_open();
