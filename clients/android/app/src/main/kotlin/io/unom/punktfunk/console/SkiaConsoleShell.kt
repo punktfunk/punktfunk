@@ -42,6 +42,7 @@ import io.unom.punktfunk.SettingsStore
 import io.unom.punktfunk.kit.DsDevice
 import io.unom.punktfunk.kit.Gamepad
 import io.unom.punktfunk.kit.NativeBridge
+import io.unom.punktfunk.kit.PlayerNumbers
 import io.unom.punktfunk.kit.R
 import io.unom.punktfunk.models.ActiveSession
 import io.unom.punktfunk.models.LibraryReturn
@@ -51,7 +52,9 @@ import io.unom.punktfunk.kit.Sc2Device
 import io.unom.punktfunk.kit.deviceBodyVibrator
 import io.unom.punktfunk.rememberConsoleHaptics
 import io.unom.punktfunk.testRumble
+import kotlin.math.abs
 import kotlin.math.roundToInt
+import org.json.JSONObject
 
 /**
  * The console UI drawn by the Skia shell (`crates/client/pf-console-ui`), hosted on a `SurfaceView` this
@@ -92,7 +95,7 @@ fun SkiaConsoleShell(
             onConnected = { currentOnConnected(it) },
             onSettingsChange = { currentOnSettingsChange(it) },
             onQuit = { activity?.moveTaskToBack(true) },
-            onPadAction = { action, key -> padAction(activity, action, key) },
+            onPadAction = { cmd -> padAction(activity, cmd) },
             onPulse = { pulse ->
                 when (pulse) {
                     "move" -> haptics.tick()
@@ -237,6 +240,13 @@ fun SkiaConsoleShell(
             if (fromPad) {
                 followTest()
                 if (SkiaConsole.padTestKey(Gamepad.padKeyCode(ev), down)) return@probe true
+                if (down && ev.repeatCount == 0) {
+                    // Change order takes a controller's first press in it; the menu never hears it.
+                    val board = PlayerNumbers.board
+                    val awaits = board.waitsOn != null && board.card(ev.deviceId)?.awaits != false
+                    PlayerNumbers.pressed(ev.deviceId)
+                    if (awaits) return@probe true
+                }
                 // The CORRECTED keycode: a pad Android has no key layout for delivers its buttons
                 // under other buttons' names. Same resolution the stream uses — the console and
                 // the game must not disagree about which button a user pressed.
@@ -338,6 +348,8 @@ fun SkiaConsoleShell(
             val ly = ev.getAxisValue(MotionEvent.AXIS_Y)
             val hx = ev.getAxisValue(MotionEvent.AXIS_HAT_X)
             val hy = ev.getAxisValue(MotionEvent.AXIS_HAT_Y)
+            // Past half its travel a stick is a press: a resting controller comes into use.
+            if (abs(lx) > 0.5f || abs(ly) > 0.5f || hx != 0f || hy != 0f) PlayerNumbers.pressed(ev.deviceId)
             padState.stick(lx, ly)
             padState.hat(hx, hy)
             padState.push(handle)
@@ -345,6 +357,12 @@ fun SkiaConsoleShell(
         }
         val probes = MainActivity.PadProbes(keyProbe, motionProbe)
         activity.pushPadProbes(probes)
+        // The controllers connected as the console opens rest until their first press.
+        PlayerNumbers.start(activity, console = true)
+        val numbers: (PlayerNumbers.Board) -> Unit = {
+            activity.runOnUiThread { SkiaConsole.padsChanged(null, sc2Extras(activity)) }
+        }
+        PlayerNumbers.listen(numbers)
         SkiaConsole.padsChanged(Gamepad.firstPad(), sc2Extras(activity))
         // Hot-plug: a pad, keyboard or mouse arriving or leaving re-sends the list.
         val im = activity.getSystemService(InputManager::class.java)
@@ -356,6 +374,7 @@ fun SkiaConsoleShell(
         im.registerInputDeviceListener(plug, Handler(Looper.getMainLooper()))
         onDispose {
             im.unregisterInputDeviceListener(plug)
+            PlayerNumbers.unlisten(numbers)
             // Remove OUR claim only — a platform screen pushed over us keeps its own, and when it
             // pops, this one resurfaces.
             activity.removePadProbes(probes)
@@ -480,18 +499,38 @@ internal fun padShaped(code: Int): Boolean =
     KeyEvent.isGamepadButton(code) || code == KeyEvent.KEYCODE_BACK
 
 /**
- * A `ConsoleCmd::PadAction` from the console's Connected-controllers screen — the handful of
- * things only the platform can do: a rumble pulse on the real [InputDevice], the USB/Bluetooth
- * grant dialogs, the DualSense pad-audio self test. The touch Controllers screen keeps its own
- * buttons for the same actions; both routes end in the same helpers ([testRumble], the grant
- * intents, `nativePadAudioSelfTest`), so the support answer cannot drift between interfaces.
- * Runs on the main thread, where every console command runs; results ride [SkiaConsole.notice].
+ * A `ConsoleCmd::PadAction` from the console's Controllers tab — the handful of things only the
+ * platform can do: a rumble pulse on the real [InputDevice], the USB/Bluetooth grant dialogs, the
+ * DualSense pad-audio self test, the system's Bluetooth settings — and the player-number commands,
+ * which name a controller by its `InputDevice` id ([PlayerNumbers]). The touch Controllers screen
+ * keeps its own buttons for the same actions; both routes end in the same helpers ([testRumble],
+ * the grant intents, `nativePadAudioSelfTest`), so the support answer cannot drift between
+ * interfaces. Runs on the main thread, where every console command runs; results ride
+ * [SkiaConsole.notice].
  */
-private fun padAction(activity: MainActivity?, action: String, padKey: String) {
+private fun padAction(activity: MainActivity?, cmd: JSONObject) {
     if (activity == null) return
+    val action = cmd.optString("action")
+    val padKey = cmd.optString("pad_key")
+    val pad = cmd.optString("pad").toIntOrNull()
     val settings = SettingsStore(activity).load()
     val usb = activity.getSystemService(Context.USB_SERVICE) as UsbManager
     when (action) {
+        "step" -> if (pad != null) PlayerNumbers.step(pad, cmd.optInt("to"))
+        "forget" -> if (pad != null) PlayerNumbers.forget(pad)
+        "order_start" -> PlayerNumbers.order("start")
+        "order_done" -> PlayerNumbers.order("done")
+        "order_back" -> PlayerNumbers.order("back")
+        "identify" -> if (pad != null) {
+            InputDevice.getDevice(pad)?.let { testRumble(it, null) }
+            PlayerNumbers.flash(pad)
+        }
+        // A box without Bluetooth settings of its own opens the system's settings.
+        "bluetooth_settings" -> runCatching {
+            activity.startActivity(Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS))
+        }.recoverCatching {
+            activity.startActivity(Intent(android.provider.Settings.ACTION_SETTINGS))
+        }
         "rumble" -> {
             // A captured SC2 left the input stack, so it has no vibrator to pulse: its buzz rides
             // the capture's own HID output instead. Every other pad keeps the vibrator path.

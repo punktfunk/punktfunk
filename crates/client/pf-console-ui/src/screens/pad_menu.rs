@@ -488,8 +488,8 @@ mod tests {
     }
 
     /// The rows each state of a controller and a device offers, in order. A platform with no
-    /// player rules offers none of Player, Identify, Change order and Forget. Change order
-    /// needs two controllers in use and no stream.
+    /// player rules, such as Apple's, offers none of Player, Identify, Change order and Forget.
+    /// Change order needs two controllers in use and no stream.
     #[test]
     fn the_rows_follow_the_controller_and_the_device() {
         use crate::platform::Platform;
@@ -583,11 +583,11 @@ mod tests {
                 &[Player, Identify, Test, SpeakerVolume, Forget],
             ),
             (
-                "no player rules",
+                "Android keeps the rules",
                 Platform::Android,
                 false,
                 &live,
-                &[Test, Row::Rumble],
+                &[Player, Identify, Test, Row::Rumble, ChangeOrder, Forget],
             ),
             ("nothing to offer", Platform::Web, false, &live, &[]),
             (

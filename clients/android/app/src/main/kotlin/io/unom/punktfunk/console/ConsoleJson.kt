@@ -13,6 +13,7 @@ import io.unom.punktfunk.StatsVerbosity
 import io.unom.punktfunk.StreamPreset
 import io.unom.punktfunk.kit.DsDevice
 import io.unom.punktfunk.kit.Gamepad
+import io.unom.punktfunk.kit.PlayerNumbers
 import io.unom.punktfunk.kit.Sc2Device
 import io.unom.punktfunk.kit.discovery.DiscoveredHost
 import io.unom.punktfunk.kit.library.DEFAULT_MGMT_PORT
@@ -535,6 +536,9 @@ internal object ConsoleJson {
      * `detail`/`forwarded`/`rumble` come straight from [padInfoOf], the same reader the touch
      * Controllers screen renders from: the support answer a user gets must not depend on which
      * interface asked, and two readers of `InputDevice` would be two answers waiting to drift.
+     *
+     * [board] adds each pad's player number, its marks and the held numbers' cards. An extra pad
+     * the rules do not count takes the lowest free number, in list order.
      */
     fun pads(
         pads: List<InputDevice>,
@@ -543,6 +547,7 @@ internal object ConsoleJson {
         body: Vibrator? = null,
         others: List<InputDevice> = emptyList(),
         padAudio: Boolean = false,
+        board: PlayerNumbers.Board? = null,
     ): String {
         val arr = JSONArray()
         for (d in pads) {
@@ -569,20 +574,35 @@ internal object ConsoleJson {
             } else null
             if (padAudio && hasSpeaker(d)) entry.put("audio", true)
             entry.put("battery", battery ?: JSONObject.NULL)
+            board?.let { numbered(entry, it, it.card(d.id), d.id.toString()) }
             arr.put(entry)
         }
+        for (c in board?.cards.orEmpty().filter { it.pad == null }) {
+            val held = JSONObject()
+                .put("name", c.name)
+                .put("key", "")
+                .put("pref", 0)
+                .put("forwarded", true)
+                .put("held", c.held ?: 0)
+            arr.put(numbered(held, board!!, c, c.id))
+        }
+        val taken = board?.cards.orEmpty().mapNotNullTo(mutableSetOf()) { it.number }
         for (e in extras) {
-            arr.put(
-                JSONObject()
-                    .put("name", e.name)
-                    .put("key", e.key)
-                    .put("pref", e.pref)
-                    .put("steam_virtual", false)
-                    .put("detail", e.detail)
-                    .put("forwarded", e.forwarded)
-                    .put("rumble", e.rumble)
-                    .put("battery", JSONObject.NULL),
-            )
+            val entry = JSONObject()
+                .put("name", e.name)
+                .put("key", e.key)
+                .put("pref", e.pref)
+                .put("steam_virtual", false)
+                .put("detail", e.detail)
+                .put("forwarded", e.forwarded)
+                .put("rumble", e.rumble)
+                .put("battery", JSONObject.NULL)
+            if (board != null && e.forwarded) {
+                val n = (1..16).firstOrNull { it !in taken }
+                n?.let { taken += it }
+                entry.put("id", e.key).put("number", n ?: JSONObject.NULL)
+            }
+            arr.put(entry)
         }
         val extra = extras.firstOrNull()
         val otherRows = JSONArray()
@@ -596,6 +616,18 @@ internal object ConsoleJson {
             .put("others", otherRows)
             .toString()
     }
+
+    /** [entry] with [card]'s number and marks, named [id] for the console's commands. */
+    private fun numbered(
+        entry: JSONObject,
+        board: PlayerNumbers.Board,
+        card: PlayerNumbers.Card?,
+        id: String,
+    ): JSONObject = entry.put("id", id)
+            .put("number", card?.number ?: JSONObject.NULL)
+            .put("placed", card?.placed == true)
+            .put("acting", card?.acting == true)
+            .put("waits_on", board.waitsOn ?: JSONObject.NULL)
 
     /** A DualSense or Edge: the Sony pads with a speaker (the DualShock 4 has none). */
     private fun hasSpeaker(d: InputDevice): Boolean =

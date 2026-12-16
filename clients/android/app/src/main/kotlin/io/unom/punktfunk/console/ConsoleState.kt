@@ -40,7 +40,7 @@ internal class ConsoleState {
     var onConnected: ((ActiveSession) -> Unit)? = null
     var onSettingsChange: ((Settings) -> Unit)? = null
     var onQuit: (() -> Unit)? = null
-    var onPadAction: ((String, String) -> Unit)? = null
+    var onPadAction: ((org.json.JSONObject) -> Unit)? = null
     var onPulse: ((String) -> Unit)? = null
 
     /** The console's focus, in words, whenever it changes — the shell speaks it to TalkBack. */
