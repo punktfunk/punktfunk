@@ -3680,6 +3680,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "pf-bluetooth"
+version = "0.49.0"
+dependencies = [
+ "tracing",
+ "zbus",
+]
+
+[[package]]
 name = "pf-capture"
 version = "0.49.0"
 dependencies = [

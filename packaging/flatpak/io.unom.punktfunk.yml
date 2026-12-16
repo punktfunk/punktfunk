@@ -130,6 +130,9 @@ finish-args:
   # shell then launches the session with WAYLAND_DISPLAY=gamescope-0 (`gamescope::foreign`).
   - --env=GAMESCOPE_WAYLAND_DISPLAY=gamescope-0
   - --filesystem=xdg-run/gamescope-0   # gamescope's Wayland socket: HDR negotiation, the window
+  # --- Bluetooth: the console's "Add a controller" searches, pairs, turns off and forgets
+  #     controllers through BlueZ (crates/client/pf-bluetooth). ---
+  - --system-talk-name=org.bluez
 
 build-options:
   append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/llvm20/bin
