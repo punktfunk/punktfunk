@@ -386,8 +386,7 @@ impl GamepadService {
     /// The console's `action` on controller `pad` ([`PadInfo::id`]): `step` to player `to`,
     /// `identify`, `forget` or `turn_off`. `order_start`, `order_done` and `order_back` run
     /// Change order on every controller, whatever `pad` names. Another action, or a `pad` that
-    /// names no
-    /// controller, does nothing.
+    /// names no controller, does nothing.
     pub fn pad_action(&self, action: &str, pad: &str, to: Option<u8>) {
         use crate::players::Ask;
         let ask = match action {

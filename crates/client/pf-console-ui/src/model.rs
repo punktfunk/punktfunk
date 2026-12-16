@@ -885,9 +885,9 @@ pub enum ConsoleCmd {
         choice: Option<usize>,
     },
     /// Platform-only pad work. `action` is [`crate::screens::players::PadAction::id`], or
-    /// `step`, `identify` or `forget`, which name their controller by `pad`. `pad_key` is the
-    /// `PadInfo::key` of an entry in [`crate::screens::Ctx::pads`], empty when the pad list
-    /// cannot name the device. One command, not one per button: the host's answer is always
+    /// `step`, `identify`, `forget` or `turn_off`, which name their controller by `pad`. `pad_key`
+    /// is the `PadInfo::key` of an entry in [`crate::screens::Ctx::pads`], empty when the pad
+    /// list cannot name the device. One command, not one per button: the host's answer is always
     /// "do it, report as a notice", and a command per grant would span three crates.
     PadAction {
         action: String,

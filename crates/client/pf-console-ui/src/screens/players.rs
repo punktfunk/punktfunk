@@ -49,13 +49,16 @@ pub(crate) enum PadAction {
     Step,
     /// Rumbles the controller and flashes its light.
     Identify,
-    /// Takes the controller out of the remembered order.
+    /// Takes the controller out of the remembered order, and drops its Bluetooth pairing where
+    /// the console pairs ([`crate::screens::Pairs::Here`]).
     Forget,
     /// Change order: start it, finish it with the order as pressed, or keep the old order. It
     /// acts on every controller.
     OrderStart,
     OrderDone,
     OrderBack,
+    /// Disconnects a Bluetooth controller; a press on it connects it again.
+    TurnOff,
     /// Always shown: without `BLUETOOTH_CONNECT` a BLE SC2 is absent, not idle —
     /// detection cannot run, so hiding the row behind it would hide the grant.
     Sc2Bluetooth,
@@ -77,6 +80,7 @@ impl PadAction {
             PadAction::OrderStart => "order_start",
             PadAction::OrderDone => "order_done",
             PadAction::OrderBack => "order_back",
+            PadAction::TurnOff => "turn_off",
             PadAction::Sc2Bluetooth => "sc2_bluetooth",
             PadAction::Sc2Usb => "sc2_usb",
             PadAction::DsUsb => "ds_usb",

@@ -344,5 +344,8 @@
 	"console_pad_change_order_detail": "Chacun appuie sur un bouton à tour de rôle, et cet ordre devient celui des numéros de joueur.",
 	"console_change_order_prompt": "Appuyez sur n’importe quel bouton de votre manette",
 	"console_change_order_all_in": "Tout le monde a un numéro",
-	"console_change_order_keep": "Garder l’ancien ordre"
+	"console_change_order_keep": "Garder l’ancien ordre",
+	"console_pad_row_turn_off": "Éteindre",
+	"console_pad_turn_off_detail": "Déconnecte cette manette. Appuyez sur un bouton de la manette pour la reconnecter.",
+	"console_pad_forget_paired_detail": "Retire cette manette de l’ordre mémorisé et supprime son association Bluetooth."
 }

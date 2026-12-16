@@ -356,5 +356,8 @@
 	"console_pad_change_order_detail": "Alle drücken nacheinander eine Taste – in dieser Reihenfolge werden die Spielernummern vergeben.",
 	"console_change_order_prompt": "Drück eine beliebige Taste auf deinem Controller",
 	"console_change_order_all_in": "Alle haben eine Nummer",
-	"console_change_order_keep": "Alte Reihenfolge behalten"
+	"console_change_order_keep": "Alte Reihenfolge behalten",
+	"console_pad_row_turn_off": "Ausschalten",
+	"console_pad_turn_off_detail": "Trennt diesen Controller. Drücke eine Taste an ihm, um ihn wieder zu verbinden.",
+	"console_pad_forget_paired_detail": "Nimmt diesen Controller aus der gespeicherten Reihenfolge und entfernt seine Bluetooth-Kopplung."
 }
