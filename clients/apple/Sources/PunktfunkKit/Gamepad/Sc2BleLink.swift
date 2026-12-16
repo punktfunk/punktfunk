@@ -354,7 +354,8 @@ final class Sc2BleLink: NSObject {
         identityJob = nil
         let unit = job.replies.first { $0.request.dropFirst() == [0xAE, 0x15, 0x01] }?.reply ?? []
         let serial = String(decoding: unit.dropFirst(4).prefix { $0 != 0 }, as: UTF8.self)
-        log.info("SC2: identity \(serial, privacy: .public), \(job.replies.count)/\(job.requests.count) replies")
+        // A serial names one controller, so the log says only whether there is one.
+        log.info("SC2: identity read, serial \(serial.isEmpty ? "absent" : "present"), \(job.replies.count)/\(job.requests.count) replies")
         job.done(.init(serial: serial, replies: job.replies))
     }
 
