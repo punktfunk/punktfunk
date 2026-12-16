@@ -35,9 +35,9 @@ public enum VideoCodec: Equatable {
     /// Resolve from the wire `Welcome.codec` byte (`PUNKTFUNK_CODEC_*`; unknown → HEVC).
     public init(wire: UInt8) {
         switch wire {
-        case 0x01: self = .h264 // PUNKTFUNK_CODEC_H264
-        case 0x04: self = .av1 // PUNKTFUNK_CODEC_AV1
-        case 0x08: self = .pyrowave // PUNKTFUNK_CODEC_PYROWAVE
+        case PunktfunkConnection.codecH264: self = .h264
+        case PunktfunkConnection.codecAV1: self = .av1
+        case PunktfunkConnection.codecPyroWave: self = .pyrowave
         default: self = .hevc // PUNKTFUNK_CODEC_HEVC — the default / older-host codec
         }
     }
