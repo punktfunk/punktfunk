@@ -324,6 +324,6 @@
 	"console_switch_applet_mode": "L’app Punktfunk è stata aperta dall’Album, quindi ha poca memoria e potrebbe chiudersi. Tieni premuto {button} mentre avvii un gioco per aprirla con tutta la memoria.",
 	"console_pad_fallback_name": "Controller",
 	"console_pad_player": "Giocatore {number}",
-	"console_pad_switch_detail": "Via Bluetooth, uno Steam Controller compare solo con “Passthrough di Steam Controller 2”. {button} apre l’interruttore.",
+	"console_pad_switch_detail": "Via Bluetooth, uno Steam Controller compare solo con “Passthrough di Steam Controller 2”.",
 	"console_pad_none_line_see_card": "Ne manca uno? Guarda in “Non compare?”"
 }

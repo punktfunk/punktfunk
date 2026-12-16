@@ -336,6 +336,6 @@
 	"console_switch_applet_mode": "Punktfunk was opened from the Album, so it has little memory and may close. Hold {button} while starting a game to open it with full memory.",
 	"console_pad_fallback_name": "Controller",
 	"console_pad_player": "Player {number}",
-	"console_pad_switch_detail": "Over Bluetooth, a Steam Controller needs Steam Controller 2 passthrough to show up. {button} opens the switch.",
+	"console_pad_switch_detail": "Over Bluetooth, a Steam Controller needs Steam Controller 2 passthrough to show up.",
 	"console_pad_none_line_see_card": "Missing one? See “Not showing?”"
 }

@@ -200,7 +200,7 @@
 	"console_pad_other_devices": "Title of the card that folds keyboards, mice and remotes together. count = how many (one device shows its own name instead).",
 	"console_pad_none_detail": "Foot text under the empty Controllers card.",
 	"console_pad_grants_detail": "Foot text under the 'Not showing?' card (Android console).",
-	"console_pad_grants_detail_open": "Second sentence of the 'Not showing?' foot text. button = the confirm button's name on the attached controller, e.g. 'A'.",
+	"console_pad_grants_detail_open": "Second sentence of the 'Not showing?' foot text.",
 	"console_pad_test_controller": "Row in a pad's menu: opens the input test.",
 	"console_pad_rumble": "Row in a pad's menu: pulses the pad's motors.",
 	"console_pad_test_controller_detail": "Foot text for the 'Test controller' row.",
@@ -288,6 +288,6 @@
 	"console_switch_applet_mode": "Switch notice on the first menu when the app runs as an applet. button = the Switch button name, e.g. 'R'. 'Album' is the Switch's own name for it.",
 	"console_pad_fallback_name": "Switch / PS5 Controllers tab: a pad of a kind the console cannot name.",
 	"console_pad_player": "Switch / PS5 Controllers tab: a pad's detail line. number = its slot, 1-based.",
-	"console_pad_switch_detail": "Foot text of the 'Not showing?' card on Apple. Quote the switch's label (player_sc2_capture) as translated. button = the confirm button's name on the attached controller, e.g. 'A'.",
+	"console_pad_switch_detail": "Foot text of the 'Not showing?' card on Apple. Quote the switch's label (player_sc2_capture) as translated.",
 	"console_pad_none_line_see_card": "Line under 'No controller' on the Controllers tab where the row ends in the 'Not showing?' card. Quote that card's title (console_pad_grants_card_title) as translated."
 }

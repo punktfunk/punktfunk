@@ -529,7 +529,7 @@ fn detail(
         Target::Pad(_) | Target::Others => None,
         Target::NoPads => Some(c::console_pad_none_detail().into()),
         Target::Grants if device.pad_rows().contains(&PadRow::Sc2Switch) => {
-            Some(c::console_pad_switch_detail(ok).into())
+            Some(c::console_pad_switch_detail().into())
         }
         Target::Grants => Some(
             format!(

@@ -336,6 +336,6 @@
 	"console_switch_applet_mode": "Punktfunk wurde aus dem Album geöffnet, hat daher wenig Speicher und wird womöglich beendet. Halte beim Starten eines Spiels {button} gedrückt, um Punktfunk mit vollem Speicher zu öffnen.",
 	"console_pad_fallback_name": "Controller",
 	"console_pad_player": "Spieler {number}",
-	"console_pad_switch_detail": "Über Bluetooth erscheint ein Steam Controller erst mit „Steam Controller 2 durchreichen“. {button} öffnet den Schalter.",
+	"console_pad_switch_detail": "Über Bluetooth erscheint ein Steam Controller erst mit „Steam Controller 2 durchreichen“.",
 	"console_pad_none_line_see_card": "Einer fehlt? Sieh unter „Nicht dabei?“ nach"
 }

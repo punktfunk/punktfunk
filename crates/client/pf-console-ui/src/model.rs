@@ -349,7 +349,7 @@ struct ConsoleState {
     pad_test: Option<PadTestState>,
     /// Keyboards, mice and the like: listed on the Controllers tab, never sent as a pad.
     other_devices: Vec<OtherDevice>,
-    /// The host's Bluetooth access is refused, so the Steam Controller switch reveals nothing.
+    /// This app's Bluetooth access is refused, so the Steam Controller switch reveals nothing.
     bluetooth_off: bool,
     /// Answers to [`ConsoleCmd::FetchProfiles`] by fingerprint, each taken once.
     profiles: BTreeMap<String, ProfilesAnswer>,
