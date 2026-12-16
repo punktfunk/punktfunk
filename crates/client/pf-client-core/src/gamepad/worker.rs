@@ -786,6 +786,7 @@ impl Worker {
         }
     }
 
+    /// Open a forwarded pad and declare it on the lowest free wire index.
     fn open_slot(&mut self, id: u32) {
         let taken: Vec<u8> = self.slots.iter().map(|s| s.index).collect();
         let Some(index) = lowest_free_index(&taken) else {
@@ -796,6 +797,14 @@ impl Worker {
             );
             return;
         };
+        match self.subsystem.open(sdl3::joystick::JoystickId::new(id)) {
+            Ok(pad) => self.declare(id, pad, index),
+            Err(e) => tracing::warn!(id, error = %e, "gamepad open failed"),
+        }
+    }
+
+    /// Declare an open pad to the host on wire pad `index` and make it a slot.
+    fn declare(&mut self, id: u32, pad: sdl3::gamepad::Gamepad, index: u8) {
         let info = self.pad_info(id);
         let pref = info.as_ref().map_or(GamepadPref::Xbox360, |p| p.pref);
         let key = info.map(|p| p.key).unwrap_or_default();
@@ -807,123 +816,114 @@ impl Worker {
                 c.resolved_gamepad,
             )
         }));
-        match self.subsystem.open(sdl3::joystick::JoystickId::new(id)) {
-            Ok(pad) => {
-                let route = PadRoute::new(&self.bindings, quick_access);
-                let mut slot = Slot::new(id, key, index, pref, declared, pad, route);
-                let raw = crate::sc2_capture::raw_model(
-                    pref,
-                    declared,
-                    slot.pad.product_id().unwrap_or(0),
-                );
-                // A raw Steam Controller's IMU mode is Steam's to set, through the raw plane.
-                if raw.is_none() {
-                    Self::set_slot_sensors(&mut slot, true);
+        let route = PadRoute::new(&self.bindings, quick_access);
+        let mut slot = Slot::new(id, key, index, pref, declared, pad, route);
+        let raw = crate::sc2_capture::raw_model(pref, declared, slot.pad.product_id().unwrap_or(0));
+        // A raw Steam Controller's IMU mode is Steam's to set, through the raw plane.
+        if raw.is_none() {
+            Self::set_slot_sensors(&mut slot, true);
+        }
+        // A stop written now tells whether this pad's SDL takes Switch rumble reports,
+        // before a rumble depends on it.
+        if pref == GamepadPref::SwitchPro {
+            slot.hd_refused = slot.pad.send_effect(&switch_rumble::NEUTRAL).is_err();
+        }
+        let (audio_caps, bluetooth) = self.pad_audio_caps_for(id, &slot.pad);
+        slot.audio_caps = audio_caps;
+        self.apply_speaker_volume(&slot);
+        if let Some(path) = slot.pad.path() {
+            let (vid, pid) = (slot.pad.vendor_id(), slot.pad.product_id());
+            crate::sc2_capture::log_descriptor(&path, vid.unwrap_or(0), pid.unwrap_or(0));
+        }
+        // Kind before any input so the host builds a matching virtual device. Core
+        // re-sends against datagram loss; an older host ignores it.
+        if let Some(c) = &self.attached {
+            // Caps first — core ORs them into this arrival (and every re-send). Always
+            // set (0 for non-tier-A): wire indices are reused; leftover bits would stick.
+            c.set_pad_audio_caps(index, slot.audio_caps);
+            send(
+                c,
+                InputKind::GamepadArrival,
+                declared.to_u8() as u32,
+                0,
+                index,
+            );
+            // Always set (defaults for a well-behaved pad): wire indices are reused.
+            let quirks = if pref == GamepadPref::SteamDeck {
+                ActuatorQuirks {
+                    keepalive_ms: DECK_RUMBLE_KEEPALIVE_MS,
+                    min_pulse_ms: 0,
+                    dedup_jitter: true,
                 }
-                // A stop written now tells whether this pad's SDL takes Switch rumble reports,
-                // before a rumble depends on it.
-                if pref == GamepadPref::SwitchPro {
-                    slot.hd_refused = slot.pad.send_effect(&switch_rumble::NEUTRAL).is_err();
-                }
-                let (audio_caps, bluetooth) = self.pad_audio_caps_for(id, &slot.pad);
-                slot.audio_caps = audio_caps;
-                self.apply_speaker_volume(&slot);
-                if let Some(path) = slot.pad.path() {
-                    let (vid, pid) = (slot.pad.vendor_id(), slot.pad.product_id());
-                    crate::sc2_capture::log_descriptor(&path, vid.unwrap_or(0), pid.unwrap_or(0));
-                }
-                // Kind before any input so the host builds a matching virtual device. Core
-                // re-sends against datagram loss; an older host ignores it.
-                if let Some(c) = &self.attached {
-                    // Caps first — core ORs them into this arrival (and every re-send). Always
-                    // set (0 for non-tier-A): wire indices are reused; leftover bits would stick.
-                    c.set_pad_audio_caps(index, slot.audio_caps);
-                    send(
-                        c,
-                        InputKind::GamepadArrival,
-                        declared.to_u8() as u32,
-                        0,
+            } else {
+                ActuatorQuirks::default()
+            };
+            c.set_rumble_quirks(index as u16, quirks);
+            // After the arrival, so the host builds the as-is pad before raw reports.
+            if let Some(model) = raw {
+                slot.sc2 = slot.pad.path().and_then(|path| {
+                    c.set_sc2_gate(index, self.gates.sc2());
+                    crate::sc2_capture::Sc2Capture::open(
+                        &path,
+                        c.clone(),
                         index,
-                    );
-                    // Always set (defaults for a well-behaved pad): wire indices are reused.
-                    let quirks = if pref == GamepadPref::SteamDeck {
-                        ActuatorQuirks {
-                            keepalive_ms: DECK_RUMBLE_KEEPALIVE_MS,
-                            min_pulse_ms: 0,
-                            dedup_jitter: true,
-                        }
-                    } else {
-                        ActuatorQuirks::default()
-                    };
-                    c.set_rumble_quirks(index as u16, quirks);
-                    // After the arrival, so the host builds the as-is pad before raw reports.
-                    if let Some(model) = raw {
-                        slot.sc2 = slot.pad.path().and_then(|path| {
-                            c.set_sc2_gate(index, self.gates.sc2());
-                            crate::sc2_capture::Sc2Capture::open(
-                                &path,
-                                c.clone(),
-                                index,
-                                slot.pad.serial_number(),
-                                model,
-                            )
-                        });
-                    }
-                }
-                if slot.audio_caps != 0 {
-                    if slot.audio_caps & 0x01 != 0 {
-                        // SDL rumble sets ucEnableBits1 0x01|0x02, muting the 0xD1 coils.
-                        // Clear those bits at open; render_feedback clears them again when
-                        // haptics resume after a rumble. Fails if hid-playstation owns the HID
-                        // link — that driver asserts the same bit on every FF update.
-                        if let Err(e) = slot.pad.send_effect(&Ds5Feedback::audio_haptics_packet()) {
-                            tracing::info!(
-                                index,
-                                error = %e,
-                                "could not re-arm the DualSense's audio-haptics bit (SDL does \
-                                 not own this pad's HID link) — haptics still work unless \
-                                 something else has rumbled the pad this plug-in"
-                            );
-                        }
-                    }
-                    if slot.audio_caps & 0x02 != 0 {
-                        // Channel 1 powers up on the headphone jack; see `speaker_enable_packet`.
-                        let path = env_u8("PUNKTFUNK_PAD_SPEAKER_PATH").unwrap_or(0x20);
-                        let volume = env_u8("PUNKTFUNK_PAD_SPEAKER_VOLUME").unwrap_or(0x64);
-                        if let Err(e) = slot
-                            .pad
-                            .send_effect(&Ds5Feedback::speaker_enable_packet(volume, path))
-                        {
-                            tracing::info!(
-                                index,
-                                error = %e,
-                                "could not point the DualSense at its own speaker (SDL does \
-                                 not own this pad's HID link) — the pad's speaker may stay \
-                                 silent even though the stream reaches it"
-                            );
-                        }
-                    }
-                    crate::pad_audio::register_tier_a(index, slot.pad.path(), bluetooth);
+                        slot.pad.serial_number(),
+                        model,
+                    )
+                });
+            }
+        }
+        if slot.audio_caps != 0 {
+            if slot.audio_caps & 0x01 != 0 {
+                // SDL rumble sets ucEnableBits1 0x01|0x02, muting the 0xD1 coils.
+                // Clear those bits at open; render_feedback clears them again when
+                // haptics resume after a rumble. Fails if hid-playstation owns the HID
+                // link — that driver asserts the same bit on every FF update.
+                if let Err(e) = slot.pad.send_effect(&Ds5Feedback::audio_haptics_packet()) {
                     tracing::info!(
                         index,
-                        caps = slot.audio_caps,
-                        bluetooth,
-                        "tier-A DualSense: pad-audio render caps declared"
+                        error = %e,
+                        "could not re-arm the DualSense's audio-haptics bit (SDL does \
+                         not own this pad's HID link) — haptics still work unless \
+                         something else has rumbled the pad this plug-in"
                     );
                 }
-                tracing::info!(
-                    id,
-                    index,
-                    pref = ?pref,
-                    declared = ?declared,
-                    raw = slot.sc2.is_some(),
-                    "gamepad forwarding (slot opened)"
-                );
-                self.slots.push(slot);
-                self.menu_settle.start(Instant::now());
             }
-            Err(e) => tracing::warn!(id, error = %e, "gamepad open failed"),
+            if slot.audio_caps & 0x02 != 0 {
+                // Channel 1 powers up on the headphone jack; see `speaker_enable_packet`.
+                let path = env_u8("PUNKTFUNK_PAD_SPEAKER_PATH").unwrap_or(0x20);
+                let volume = env_u8("PUNKTFUNK_PAD_SPEAKER_VOLUME").unwrap_or(0x64);
+                if let Err(e) = slot
+                    .pad
+                    .send_effect(&Ds5Feedback::speaker_enable_packet(volume, path))
+                {
+                    tracing::info!(
+                        index,
+                        error = %e,
+                        "could not point the DualSense at its own speaker (SDL does \
+                         not own this pad's HID link) — the pad's speaker may stay \
+                         silent even though the stream reaches it"
+                    );
+                }
+            }
+            crate::pad_audio::register_tier_a(index, slot.pad.path(), bluetooth);
+            tracing::info!(
+                index,
+                caps = slot.audio_caps,
+                bluetooth,
+                "tier-A DualSense: pad-audio render caps declared"
+            );
         }
+        tracing::info!(
+            id,
+            index,
+            pref = ?pref,
+            declared = ?declared,
+            raw = slot.sc2.is_some(),
+            "gamepad forwarding (slot opened)"
+        );
+        self.slots.push(slot);
+        self.menu_settle.start(Instant::now());
     }
 
     /// Settings prefs for a physical DualSense/Edge (VID:PID, never the declared kind), and
