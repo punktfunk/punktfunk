@@ -120,6 +120,11 @@ pub enum Event {
     Forget {
         pad: u32,
     },
+    /// A retired "Use controller" pin: this controller goes first in the remembered order, as a
+    /// person's step to 1 would, though it rests or a game runs.
+    Place {
+        pad: u32,
+    },
     Order(Ask),
     /// Only time passed.
     Tick,
@@ -256,6 +261,11 @@ impl Players {
                 if let Some(id) = self.controller(pad).map(|c| c.id.clone()) {
                     let order = self.order.iter().filter(|p| p.id != id).cloned().collect();
                     self.set_order(order);
+                }
+            }
+            Event::Place { pad } => {
+                if let Some(i) = self.at(pad) {
+                    self.place_first(&[i]);
                 }
             }
             Event::Order(ask) => self.order_ask(ask),

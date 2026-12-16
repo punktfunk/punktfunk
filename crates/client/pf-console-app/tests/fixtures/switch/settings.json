@@ -10,7 +10,6 @@
     "screens": "this",
     "gamepad": "switchpro",
     "gamepad_forwarding": true,
-    "forward_pad": "",
     "system_buttons": "auto",
     "guide_gesture": "auto",
     "compositor": "auto",

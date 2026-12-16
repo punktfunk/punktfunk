@@ -111,8 +111,6 @@
 	"desktop_preferences_title": "Configurações",
 	"desktop_player_overlay_actions_hint": "Seis botões para ações e teclas. Abra-os em uma transmissão com {keys}, um giro com dois dedos ou {pad_keys}.",
 	"desktop_pad_steam_virtual": "Controle virtual do Steam Input. A opção Automático o ignora enquanto houver um controle real conectado.",
-	"desktop_player_forward_pad_missing": "{name} (não conectado)",
-	"desktop_player_forward_pad_saved_name": "Controle salvo",
 	"desktop_prefs_scope_editing_hint": "Escolha se vai editar as Configurações padrão ou uma predefinição.",
 	"desktop_prefs_scope_hint": "Uma predefinição substitui só o que você altera aqui. Todo o resto segue as Configurações padrão.",
 	"desktop_preset_this": "Esta predefinição",

@@ -111,8 +111,6 @@
 	"desktop_preferences_title": "Ajustes",
 	"desktop_player_overlay_actions_hint": "Seis botones para acciones y pulsaciones de teclas. Ábrelos en una transmisión con {keys}, un giro con dos dedos o {pad_keys}.",
 	"desktop_pad_steam_virtual": "Mando virtual de Steam Input. «Automático» lo omite mientras haya un mando real conectado.",
-	"desktop_player_forward_pad_missing": "{name} (sin conectar)",
-	"desktop_player_forward_pad_saved_name": "Mando guardado",
 	"desktop_prefs_scope_editing_hint": "Elige si editas los «Ajustes predeterminados» o un preajuste.",
 	"desktop_prefs_scope_hint": "Un preajuste solo sustituye lo que cambies aquí. Todo lo demás sigue los «Ajustes predeterminados».",
 	"desktop_preset_this": "Este preajuste",

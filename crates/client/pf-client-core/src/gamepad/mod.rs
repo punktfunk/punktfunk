@@ -105,7 +105,6 @@ pub fn is_steam_deck() -> bool {
 enum Ctl {
     Attach(Arc<NativeClient>),
     Detach,
-    Pin(Option<String>),
     KindOverride(GamepadPref),
     Forwarding(bool),
     /// Physical Guide and Quick Access reach the host.
@@ -262,12 +261,6 @@ impl GamepadService {
 
     pub fn active(&self) -> Option<PadInfo> {
         self.active.lock().unwrap().clone()
-    }
-
-    /// Pin by `PadInfo::key` — `None` = automatic. Survives disconnect; re-applies when
-    /// a matching controller returns.
-    pub fn set_pinned(&self, key: Option<String>) {
-        let _ = self.ctl.send(Ctl::Pin(key));
     }
 
     /// Explicit controller-type (`Auto` = per pad). The host builds a pad from its

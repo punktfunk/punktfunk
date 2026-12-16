@@ -42,59 +42,7 @@ pub(super) fn controllers_section(cx: &Cx) -> Vec<View> {
         preset_mode,
         ..
     } = *cx;
-    // Controller forwarding: Automatic forwards EVERY real controller, each as its own pad;
-    // pinning one restricts the session to that single controller (single-player). Persisted
-    // by stable key (`Settings::forward_pad`, GTK parity) so the pin survives restarts AND
-    // reaches the spawned session binary, whose service applies the same key.
     let pads = ctx.gamepad.pads();
-    let (fwd_names, fwd_i) = {
-        let mut names = vec![client::player_forward_pad_auto().to_string()];
-        names.extend(pads.iter().map(|p| {
-            let kind = p.kind_label();
-            if kind.is_empty() {
-                p.name.clone()
-            } else {
-                format!("{} \u{00B7} {kind}", p.name)
-            }
-        }));
-        let i = (!s.forward_pad.is_empty())
-            .then(|| pads.iter().position(|p| p.key == s.forward_pad))
-            .flatten()
-            .map_or(0, |i| i + 1);
-        (names, i)
-    };
-    let forward_combo = {
-        let svc = ctx.gamepad.clone();
-        let ctx2 = ctx.clone();
-        let keys: Vec<String> = pads.iter().map(|p| p.key.clone()).collect();
-        ComboBox::new()
-            .items_source(fwd_names)
-            .selected_index(fwd_i)
-            .on_selection_changed(move |i: Option<usize>| {
-                // None is "nothing selected" (a pad list rebuilt in place): not a pick.
-                let Some(sel) = i else {
-                    return;
-                };
-                let key = if sel == 0 {
-                    None
-                } else {
-                    keys.get(sel - 1).cloned()
-                };
-                // Apply live to the gamepad service and persist: the spawned session reads
-                // `forward_pad` at connect. This handler bypasses `commit()`, so it edits the
-                // file under its lock the same way.
-                svc.set_pinned(key.clone());
-                let mut s = ctx2.settings.lock().unwrap();
-                *s = Settings::update(|file| {
-                    file.forward_pad = key.unwrap_or_default();
-                    true
-                });
-            })
-            // Dimmed with the master switch above it, like echo cancellation under the mic:
-            // this and the three below have nothing to act on while no controller is
-            // forwarded. Every commit bumps `rev` and re-renders, so they follow it live.
-            .is_enabled(s.gamepad_forwarding)
-    };
     let pad_forward_toggle = setting_toggle(
         cx,
         scope,
@@ -144,7 +92,7 @@ pub(super) fn controllers_section(cx: &Cx) -> Vec<View> {
         [
             // The read-only pad inventory (GTK parity): what THIS device sees right
             // now — the fastest answer to "is my controller even detected?". A
-            // device fact, so defaults scope only, like the forward picker below.
+            // device fact, so defaults scope only.
             (!preset_mode).then(|| {
                 let inventory: View = if pads.is_empty() {
                     text(client::pad_none_detected())
@@ -214,16 +162,6 @@ pub(super) fn controllers_section(cx: &Cx) -> Vec<View> {
             client::player_gamepad_forwarding_hint(),
         ),
     ];
-    // Which physical pad this device forwards is a device fact (tier G): defaults scope
-    // only. Apple forwards ONE pad as player 1; this client forwards each as its own player.
-    if !preset_mode {
-        advanced.push(described_labeled(
-            cx.pal,
-            rows::FORWARD_PAD.label(),
-            forward_combo,
-            client::player_forward_pad_hint(),
-        ));
-    }
     advanced.push(described_overridable(
         cx,
         &rows::SYSTEM_BUTTONS,
@@ -246,7 +184,6 @@ pub(super) fn controllers_section(cx: &Cx) -> Vec<View> {
     }
     let changed = [
         s.gamepad_forwarding != d.gamepad_forwarding,
-        !s.forward_pad.is_empty(),
         s.system_buttons != d.system_buttons,
         s.pad_haptics != d.pad_haptics,
         s.pad_speaker != d.pad_speaker,

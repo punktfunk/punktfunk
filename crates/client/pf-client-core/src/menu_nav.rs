@@ -244,7 +244,7 @@ pub struct PadInfo {
     pub name: String,
     /// Stable across runs, not per physical pad: desktop keys `vid:pid:name` (hex ids), so two
     /// pads of one model and name share a key. SDL instance ids are per-run;
-    /// [`Settings::forward_pad`](crate::trust::Settings) and `Settings::pads` persist this.
+    /// `Settings::pads` persists this.
     pub key: String,
     /// What "Automatic" resolves this physical pad to. Fallback is Xbox 360.
     pub pref: GamepadPref,

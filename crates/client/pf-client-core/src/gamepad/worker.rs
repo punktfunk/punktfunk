@@ -633,8 +633,6 @@ pub(super) struct Worker {
     identifying: Option<(u32, Instant, Option<bool>)>,
     /// Connected ids in connection order (metadata only, no open).
     order: Vec<u32>,
-    /// Stable key; unmatched pin is kept (survives disconnect) and falls through to automatic.
-    pinned: Option<String>,
     /// Off: [`Self::forwarded_ids`] is empty so a session opens no slot (hidraw stays free).
     forwarding: bool,
     /// Menu mode, the mask, the ring and the button policy: where input goes ([`route`]).
@@ -673,28 +671,15 @@ fn attached_slot<'a>(
 }
 
 impl Worker {
-    /// The pinned pad, matched by stable key (most recent wins if two share one). An
-    /// unmatched pin is `None` here and falls through to automatic without being cleared.
-    fn pinned_id(&self) -> Option<u32> {
-        let key = self.pinned.as_ref()?;
+    /// The most recently connected pad, but never Steam Input's virtual pad while a real one
+    /// exists.
+    fn active_id(&self) -> Option<u32> {
         self.order
             .iter()
             .rev()
             .copied()
-            .find(|&id| self.pad_info(id).is_some_and(|p| &p.key == key))
-    }
-
-    /// The pin, else the most recently connected pad, but never Steam Input's virtual pad
-    /// while a real one exists.
-    fn active_id(&self) -> Option<u32> {
-        self.pinned_id().or_else(|| {
-            self.order
-                .iter()
-                .rev()
-                .copied()
-                .find(|&id| self.pad_info(id).is_some_and(|p| !p.steam_virtual))
-                .or_else(|| self.order.last().copied())
-        })
+            .find(|&id| self.pad_info(id).is_some_and(|p| !p.steam_virtual))
+            .or_else(|| self.order.last().copied())
     }
 
     /// ID-based metadata — no device open (an open would grab the hardware).
@@ -745,7 +730,8 @@ impl Worker {
     }
 
     /// Every real pad, or every virtual one when that is all Steam Input exposes (Deck
-    /// game-mode — else gyro/paddles have nowhere to land), in plug order ([`counted`]).
+    /// game-mode — else gyro/paddles have nowhere to land), in plug order ([`counted`]). These
+    /// are the pads the player numbers count and a session forwards.
     fn automatic_ids(&self) -> Vec<u32> {
         let pads: Vec<(u32, bool)> = (self.order.iter())
             .filter_map(|&id| Some((id, self.pad_info(id)?.steam_virtual)))
@@ -753,37 +739,22 @@ impl Worker {
         counted(&pads)
     }
 
-    /// Pin: only that pad. Automatic: [`Self::automatic_ids`].
+    /// What a session forwards: [`Self::automatic_ids`], none with forwarding off.
     fn forwarded_ids(&self) -> Vec<u32> {
-        if !self.forwarding {
-            return Vec::new();
+        if self.forwarding {
+            self.automatic_ids()
+        } else {
+            Vec::new()
         }
-        if let Some(id) = self.pinned_id() {
-            return vec![id];
-        }
-        self.automatic_ids()
     }
 
-    /// The pads the player numbers count: [`Self::automatic_ids`], whatever is forwarded, and
-    /// a pinned pad, which may be Steam's virtual one.
-    fn counted_ids(&self) -> Vec<u32> {
-        let mut ids = self.automatic_ids();
-        if let Some(pin) = self.pinned_id().filter(|pin| !ids.contains(pin)) {
-            ids.push(pin);
-        }
-        ids
-    }
-
-    /// What menu mode holds open: the pin, else every pad, Steam Input's virtual ones too.
-    /// Navigation folds them into one sample, so a shadow beside its real pad costs nothing,
-    /// and idle a Deck's built-in controls exist only as a virtual pad. Console navigation is
-    /// local, so a user who turned wire forwarding off still drives the launcher. Steam's pad
-    /// stands in for the raw Deck controller while both are listed ([`menu_pads`]).
+    /// What menu mode holds open: every pad, Steam Input's virtual ones too. Navigation folds
+    /// them into one sample, so a shadow beside its real pad costs nothing, and idle a Deck's
+    /// built-in controls exist only as a virtual pad. Console navigation is local, so a user
+    /// who turned wire forwarding off still drives the launcher. Steam's pad stands in for the
+    /// raw Deck controller while both are listed ([`menu_pads`]).
     fn menu_ids(&self) -> Vec<u32> {
-        let ids = self
-            .pinned_id()
-            .map_or_else(|| self.order.clone(), |id| vec![id]);
-        menu_pads(ids, &self.order, |id| self.pad_info(id))
+        menu_pads(self.order.clone(), &self.order, |id| self.pad_info(id))
     }
 
     /// The one place that opens (= grabs) hardware: forwarded slots in a session, else the
@@ -793,7 +764,7 @@ impl Worker {
     /// The rules hear a pad that is gone before a newcomer opens, so the newcomer can take its
     /// number, and hear an open pad they count once its serial is readable.
     fn sync_open(&mut self) {
-        self.numbers.keep(&self.counted_ids(), Instant::now());
+        self.numbers.keep(&self.automatic_ids(), Instant::now());
         if self.attached.is_some() {
             self.menu_open.clear();
             self.menu_last = None;
@@ -841,7 +812,7 @@ impl Worker {
     /// Every open pad the rules count and do not know yet, in plug order, with the serial SDL
     /// reads from it. The serial never reaches a log.
     fn count_open_pads(&mut self) {
-        let new: Vec<(u32, Option<String>)> = (self.counted_ids().into_iter())
+        let new: Vec<(u32, Option<String>)> = (self.automatic_ids().into_iter())
             .filter(|&id| self.numbers.controller(id).is_none())
             .filter_map(|id| Some((id, self.open_pad(id)?.serial_number())))
             .collect();
@@ -856,7 +827,8 @@ impl Worker {
     /// What the rules moved since the last call. In a session every open pad that now has a
     /// number is declared, in number order. A changed order is saved, a changed board
     /// published, and the menu pads' lights follow their numbers. `removed` needs nothing: a
-    /// slot's close already removed its pad on the host.
+    /// slot's close already removed its pad on the host. A retired pin's controller, once
+    /// placed first and saved, takes the stored pin with it.
     fn apply_numbers(&mut self) {
         if self.attached.is_some() {
             let open: Vec<u32> = self.undeclared.iter().map(|(id, _)| *id).collect();
@@ -872,6 +844,9 @@ impl Worker {
             if let Err(e) = crate::players::save_order(self.numbers.order()) {
                 tracing::warn!(error = %e, "player order not saved");
             }
+        }
+        if self.numbers.take_placed_pin() {
+            crate::trust::Settings::clear_retired_pin();
         }
         if changed.board {
             self.publish();
@@ -1546,10 +1521,6 @@ impl Worker {
         match msg {
             Ctl::Attach(c) => self.on_attach(c),
             Ctl::Detach => self.on_detach(),
-            Ctl::Pin(key) => {
-                self.pinned = key;
-                self.refresh_active();
-            }
             Ctl::KindOverride(pref) => self.set_kind_override(pref),
             Ctl::Shortcuts(bindings) => self.on_shortcuts(bindings),
             Ctl::SystemButtons(forward_raw) => {
@@ -2243,7 +2214,11 @@ impl Worker {
             pads_hook: None,
             slots: Vec::new(),
             undeclared: Vec::new(),
-            numbers: Numbers::new(crate::players::load_order(), at_start),
+            numbers: Numbers::new(crate::players::load_order(), at_start).retiring(
+                crate::trust::Settings::load()
+                    .retired_pin()
+                    .map(str::to_owned),
+            ),
             menu_open: Vec::new(),
             menu_last: None,
             pad_test_last: None,
@@ -2252,7 +2227,6 @@ impl Worker {
             lit: Lit::default(),
             identifying: None,
             order: Vec::new(),
-            pinned: None,
             forwarding: true,
             gates: Gates::default(),
             kind_override: GamepadPref::Auto,
@@ -2879,7 +2853,6 @@ mod ctl_tests {
                 Ctl::RingNav(true),
                 Ctl::PadAudioPrefs(0xFF),
                 Ctl::KindOverride(GamepadPref::DualShock4),
-                Ctl::Pin(Some("054c:0ce6:pad".into())),
             ] {
                 tx.send(msg).unwrap();
             }
@@ -2890,10 +2863,6 @@ mod ctl_tests {
             assert_eq!(w.bindings, shortcuts.bindings);
             assert_eq!(w.pad_audio_prefs, 0x03, "only haptics and speaker survive");
             assert_eq!(w.kind_override, GamepadPref::DualShock4);
-            assert_eq!(w.pinned.as_deref(), Some("054c:0ce6:pad"));
-            tx.send(Ctl::Pin(None)).unwrap();
-            assert!(w.drain_ctl(&rx));
-            assert_eq!(w.pinned, None);
         });
     }
 

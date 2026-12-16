@@ -71,8 +71,6 @@
 	"desktop_preferences_title": "Title of the Linux settings dialog.",
 	"desktop_player_overlay_actions_hint": "Explainer for Quick actions on the desktop apps. keys is the keyboard chord (Ctrl+Alt+Shift+O), pad_keys the controller chord (Select+A), both from the shortcut table.",
 	"desktop_pad_steam_virtual": "Subtitle of a detected controller that is Steam Input's virtual controller. Automatic is the option's name.",
-	"desktop_player_forward_pad_missing": "Use controller option for a saved pad that is not connected now. name is the pad's name.",
-	"desktop_player_forward_pad_saved_name": "Name shown for a saved pad whose name was not stored.",
 	"desktop_prefs_scope_editing_hint": "Caption of the Editing row on Linux.",
 	"desktop_preset_this": "Subtitle of the row holding the edited preset's Rename, Duplicate and Delete buttons.",
 	"desktop_preset_delete_body": "First line of the delete confirmation. name is the preset's name.",

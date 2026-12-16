@@ -111,8 +111,6 @@
 	"desktop_preferences_title": "Impostazioni",
 	"desktop_player_overlay_actions_hint": "Sei pulsanti per azioni e pressioni di tasti. Durante lo streaming si aprono con {keys}, una rotazione a due dita o {pad_keys}.",
 	"desktop_pad_steam_virtual": "Il controller virtuale di Steam Input. Con “Automatico” viene ignorato finché è connesso un controller reale.",
-	"desktop_player_forward_pad_missing": "{name} (non connesso)",
-	"desktop_player_forward_pad_saved_name": "Controller salvato",
 	"desktop_prefs_scope_editing_hint": "Scegli se modificare le Impostazioni predefinite o un preset.",
 	"desktop_prefs_scope_hint": "Un preset sostituisce solo ciò che modifichi qui. Tutto il resto segue le Impostazioni predefinite.",
 	"desktop_preset_this": "Questo preset",

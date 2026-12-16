@@ -232,13 +232,6 @@ pub struct Settings {
     /// host sees two controllers. See [`crate::gamepad::GamepadService::set_forwarding`].
     #[serde(default = "default_true")]
     pub gamepad_forwarding: bool,
-    /// `vid:pid:name` (`PadInfo::key`) forwarded as pad 0; empty = most recently connected.
-    ///
-    /// Per device, and NOT the same value as Apple's `gamepadID`, which is
-    /// `vendorName|productCategory`: GameController exposes no vid/pid, and iOS and tvOS have no
-    /// IOKit to get one from. The two grammars cannot be exchanged — do not "unify" them by
-    /// copying a value across.
-    pub forward_pad: String,
     /// Guide / QAM while streaming: `"auto"` (default), `"forward"`, or `"local"`.
     /// Auto forwards everywhere except Gaming Mode, where the local Steam UI also
     /// reacts — forwarding there opens both overlays. Resolved in
@@ -893,7 +886,6 @@ impl Default for Settings {
             host_screen: String::new(),
             gamepad: "auto".into(),
             gamepad_forwarding: true,
-            forward_pad: String::new(),
             system_buttons: "auto".into(),
             guide_gesture: "auto".into(),
             compositor: "auto".into(),
@@ -951,7 +943,29 @@ impl Default for Settings {
     }
 }
 
+/// The key of the retired "Use controller" row, a controller's `PadInfo::key`. [`Settings`] has
+/// no field for it: a stored value rides in [`Settings::extra`] through every save until the
+/// player rules place that controller first and clear it.
+pub const RETIRED_PIN: &str = "forward_pad";
+
 impl Settings {
+    /// The controller key the retired pin still names. Empty was Automatic.
+    pub fn retired_pin(&self) -> Option<&str> {
+        self.extra
+            .get(RETIRED_PIN)?
+            .as_str()
+            .filter(|key| !key.is_empty())
+    }
+
+    /// Takes the retired pin out of the file, under its lock.
+    pub fn clear_retired_pin() {
+        Self::update(Self::drop_retired_pin);
+    }
+
+    fn drop_retired_pin(&mut self) -> bool {
+        self.extra.remove(RETIRED_PIN).is_some()
+    }
+
     fn path() -> Result<PathBuf> {
         // GTK settings file on Linux, WinUI on Windows. Desktop shells and the session
         // console write it; a plain `--connect` stream only reads, bar the mic mute it saves.
@@ -1268,15 +1282,40 @@ mod tests {
         assert_eq!(PresentPriority::Smooth { buffer: 3 }.fifo_capacity(), 3);
     }
 
-    /// A pre-`forward_pad` store loads with the pin on automatic.
+    /// A stored pin has no field: it rides a save in `extra`, and clearing it leaves nothing.
+    /// Automatic (empty) names no controller.
     #[test]
-    fn settings_forward_pad_defaults_empty() {
-        let old = r#"{"width":1280,"height":720,"refresh_hz":60,"bitrate_kbps":0,
-            "gamepad":"auto","compositor":"auto","inhibit_shortcuts":true,"mic_enabled":true}"#;
-        let s: Settings = serde_json::from_str(old).unwrap();
-        assert_eq!(s.forward_pad, "");
-        let round: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
-        assert_eq!(round.forward_pad, "");
+    fn a_stored_pin_rides_a_save_until_it_is_cleared() {
+        let _guard = crate::trust::store_health_lock();
+        let path = crate::presets::tests::scratch_dir("settings-pin").join("settings.json");
+        std::fs::write(
+            &path,
+            br#"{"width":1280,"forward_pad":"054c:0ce6:DualSense"}"#,
+        )
+        .unwrap();
+        let kept = Settings::update_at(&path, |s| {
+            s.last_window_w = 1;
+            true
+        });
+        assert_eq!(kept.retired_pin(), Some("054c:0ce6:DualSense"));
+        let stored: Settings = load_json_or_default(&path);
+        assert_eq!(
+            stored.retired_pin(),
+            Some("054c:0ce6:DualSense"),
+            "a save keeps it"
+        );
+        let cleared = Settings::update_at(&path, Settings::drop_retired_pin);
+        assert_eq!(cleared.retired_pin(), None);
+        let stored: Settings = load_json_or_default(&path);
+        assert_eq!(stored.retired_pin(), None);
+        assert!(!std::fs::read_to_string(&path)
+            .unwrap()
+            .contains(RETIRED_PIN));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+
+        let auto: Settings = serde_json::from_str(r#"{"forward_pad":""}"#).unwrap();
+        assert_eq!(auto.retired_pin(), None);
+        assert_eq!(Settings::default().retired_pin(), None);
     }
 
     /// Older WinUI shell files still load: `show_hud` aliases onto `show_stats`,
@@ -1307,7 +1346,6 @@ mod tests {
         assert_eq!(s.adapter, "NVIDIA GeForce RTX 4080");
         assert!(s.hdr_enabled);
         assert!(!s.show_stats);
-        assert_eq!(s.forward_pad, "");
         assert!(s.fullscreen_on_stream);
         // Echo cancellation and rumble post-date every stored file: they must load on.
         assert!(s.echo_cancel);

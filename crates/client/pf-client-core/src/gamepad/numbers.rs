@@ -62,6 +62,10 @@ pub(super) struct Numbers {
     ticked: Option<Instant>,
     /// What the steps moved since [`Self::take`].
     changed: Changed,
+    /// The key the retired "Use controller" row stored, until its controller is counted.
+    pin: Option<String>,
+    /// The pin's controller went first in the order, and its key is still stored.
+    pin_placed: bool,
 }
 
 impl Numbers {
@@ -72,7 +76,21 @@ impl Numbers {
             acting: None,
             ticked: None,
             changed: Changed::default(),
+            pin: None,
+            pin_placed: false,
         }
+    }
+
+    /// The retired pin to place first: the controller with this `PadInfo::key`, the first time
+    /// the rules count it. A pin whose controller never comes stays.
+    pub(super) fn retiring(mut self, pin: Option<String>) -> Numbers {
+        self.pin = pin;
+        self
+    }
+
+    /// True once, after the retired pin's controller was placed: its stored key can go.
+    pub(super) fn take_placed_pin(&mut self) -> bool {
+        std::mem::take(&mut self.pin_placed)
     }
 
     fn step(&mut self, ev: Event, now: Instant) {
@@ -96,6 +114,11 @@ impl Numbers {
             steam: info.steam_virtual,
         };
         self.step(ev, now);
+        if self.pin.as_deref() == Some(info.key.as_str()) {
+            self.pin = None;
+            self.pin_placed = true;
+            self.step(Event::Place { pad }, now);
+        }
     }
 
     /// Every controller the rules know that is not in `counted` is gone: unplugged, or a
@@ -423,6 +446,59 @@ mod tests {
         assert!(n.take().order);
         assert_eq!(n.order().len(), 1);
         assert!(!n.controller(1).unwrap().placed);
+    }
+
+    /// The retired pin places its controller first the first time it is counted, once, and the
+    /// order says so. A pin whose controller is absent waits; one already first is still done.
+    #[test]
+    fn a_retired_pin_places_its_controller_first_once() {
+        let t = Instant::now();
+        let pin = Some(info("B", false).key);
+        let mut n = Numbers::new(Vec::new(), Vec::new()).retiring(pin.clone());
+        n.opened(1, None, &info("A", false), t);
+        assert!(!n.take_placed_pin(), "A is not the pin's controller");
+        n.take();
+        n.opened(2, None, &info("B", false), t);
+        assert_eq!((number(&n, 2), number(&n, 1)), (Some(1), Some(2)));
+        assert!(n.controller(2).unwrap().placed);
+        assert!(n.take().order, "the order is saved");
+        assert!(n.take_placed_pin(), "the stored key can go");
+        assert!(!n.take_placed_pin(), "once");
+        n.opened(3, None, &info("B", false), t);
+        assert!(!n.take_placed_pin(), "a twin of it later changes nothing");
+
+        let b = Placed {
+            id: pad_id(None, &info("B", false).key, 0),
+            name: "B".into(),
+        };
+        let mut first = Numbers::new(vec![b], Vec::new()).retiring(pin);
+        first.opened(2, None, &info("B", false), t);
+        assert!(!first.take().order, "already first: nothing to save");
+        assert!(first.take_placed_pin(), "and its key goes all the same");
+    }
+
+    /// A pin names a controller by its key, so a serial's id is placed from the open controller,
+    /// not from the key. During a stream the order moves and the numbers stay.
+    #[test]
+    fn a_retired_pin_places_a_controller_with_a_serial_and_a_resting_one() {
+        let t = Instant::now();
+        let pin = Some(info("B", false).key);
+        let mut n = Numbers::new(Vec::new(), vec![1, 2]).retiring(pin);
+        n.opened(1, None, &info("A", false), t);
+        n.opened(2, Some("test-serial-b"), &info("B", false), t);
+        n.press(1, t);
+        n.press(2, t);
+        assert_eq!((number(&n, 2), number(&n, 1)), (Some(1), Some(2)));
+        assert_eq!(n.order()[0].name, "B");
+        assert_eq!(n.order()[0].id, n.controller(2).unwrap().id);
+        assert!(n.take_placed_pin());
+
+        let mut n = Numbers::new(Vec::new(), Vec::new()).retiring(Some(info("B", false).key));
+        n.opened(1, None, &info("A", false), t);
+        n.playing(true, t);
+        n.opened(2, None, &info("B", false), t);
+        assert_eq!(number(&n, 1), Some(1), "a game keeps its numbers");
+        assert_eq!(n.order().len(), 1);
     }
 
     /// A controller no stream holds shows its number's colour and player lights, each written

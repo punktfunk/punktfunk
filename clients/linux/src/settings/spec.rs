@@ -227,8 +227,6 @@ specs! {
         Controllers, false, Device;
     FORWARDING: "gamepad_forwarding", client::player_gamepad_forwarding(),
         client::player_gamepad_forwarding_hint(), Controllers, true, Stream;
-    FORWARD_PAD: "forward_pad", client::player_forward_pad(), client::player_forward_pad_hint(),
-        Controllers, true, Device;
     SYSTEM_BUTTONS: "system_buttons", client::player_system_buttons(),
         client::player_system_buttons_hint(), Controllers, true, Stream;
     PAD_HAPTICS: "pad_haptics", client::player_pad_haptics(), client::player_pad_haptics_hint(),

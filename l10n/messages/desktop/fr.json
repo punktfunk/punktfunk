@@ -111,8 +111,6 @@
 	"desktop_preferences_title": "Paramètres",
 	"desktop_player_overlay_actions_hint": "Six boutons pour des actions ou des touches. En streaming, ouvrez-les avec {keys}, un pivotement à deux doigts ou {pad_keys}.",
 	"desktop_pad_steam_virtual": "Manette virtuelle de Steam Input. « Automatique » l’ignore tant qu’une vraie manette est connectée.",
-	"desktop_player_forward_pad_missing": "{name} (manette non connectée)",
-	"desktop_player_forward_pad_saved_name": "Manette enregistrée",
 	"desktop_prefs_scope_editing_hint": "Choisissez de modifier les paramètres par défaut ou un préréglage.",
 	"desktop_prefs_scope_hint": "Un préréglage ne remplace que ce que vous changez ici ; tout le reste suit les paramètres par défaut.",
 	"desktop_preset_this": "Ce préréglage",

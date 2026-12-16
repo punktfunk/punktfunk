@@ -118,8 +118,6 @@
 	"desktop_preferences_title": "Settings",
 	"desktop_player_overlay_actions_hint": "Six buttons for actions and key presses. Open them in a stream with {keys}, a two-finger twist or {pad_keys}.",
 	"desktop_pad_steam_virtual": "Steam Input's virtual controller. Automatic skips it while a real controller is connected.",
-	"desktop_player_forward_pad_missing": "{name} (not connected)",
-	"desktop_player_forward_pad_saved_name": "Saved controller",
 	"desktop_prefs_scope_editing_hint": "Choose whether to edit Default settings or a preset.",
 	"desktop_prefs_scope_hint": "A preset overrides only what you change here. Everything else follows Default settings.",
 	"desktop_preset_this": "This preset",

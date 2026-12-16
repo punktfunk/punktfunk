@@ -118,7 +118,6 @@ fn the_document() -> Persisted {
     settings.host_screen = "second".into();
     settings.set_gamepad_type(GamepadType::DualSense);
     settings.gamepad_forwarding = false;
-    settings.forward_pad = PAD_KEY.into();
     settings.system_buttons = "forward".into();
     settings.guide_gesture = "off".into();
     settings.compositor = "hyprland".into();

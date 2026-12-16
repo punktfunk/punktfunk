@@ -18,6 +18,7 @@ enum E {
     Stop,
     To(u32, u8),
     Forget(u32),
+    Place(u32),
     Ask(Ask),
     /// Seconds pass, then a tick.
     Wait(u64),
@@ -85,6 +86,7 @@ fn run(row: &Row) {
             E::Stop => Event::Playing(false),
             E::To(pad, to) => Event::Step { pad, to },
             E::Forget(pad) => Event::Forget { pad },
+            E::Place(pad) => Event::Place { pad },
             E::Ask(ask) => Event::Order(ask),
             E::Wait(secs) => {
                 now += Duration::from_secs(secs);
@@ -270,6 +272,28 @@ const TABLE: &[Row] = &[
         script: &[E::C(1), E::C(2), E::Forget(2)],
         numbers: &[(1, Some(1)), (2, Some(2))],
         placed: Some(&[1]),
+        ..ROW
+    },
+    Row {
+        name: "retired pin: its controller goes first, ahead of the rest of the order",
+        order: &[9],
+        script: &[E::C(1), E::C(2), E::Place(2)],
+        numbers: &[(2, Some(1)), (1, Some(2))],
+        placed: Some(&[2, 9]),
+        ..ROW
+    },
+    Row {
+        name: "retired pin: a resting controller is first when it comes into use",
+        script: &[E::AtStart(1), E::AtStart(2), E::Place(2), E::P(1), E::P(2)],
+        numbers: &[(2, Some(1)), (1, Some(2))],
+        placed: Some(&[2]),
+        ..ROW
+    },
+    Row {
+        name: "retired pin: in a game the order moves and the numbers stay",
+        script: &[E::C(1), E::C(2), E::Play, E::Place(2)],
+        numbers: &[(1, Some(1)), (2, Some(2))],
+        placed: Some(&[2]),
         ..ROW
     },
     Row {

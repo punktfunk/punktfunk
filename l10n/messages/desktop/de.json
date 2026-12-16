@@ -118,8 +118,6 @@
 	"desktop_preferences_title": "Einstellungen",
 	"desktop_player_overlay_actions_hint": "Sechs Schaltflächen für Aktionen und Tastendrücke. Im Stream öffnest du sie per {keys}, Zwei-Finger-Drehung oder {pad_keys}.",
 	"desktop_pad_steam_virtual": "Der virtuelle Controller von Steam Input. „Automatisch“ überspringt ihn, solange ein echter Controller verbunden ist.",
-	"desktop_player_forward_pad_missing": "{name} (nicht verbunden)",
-	"desktop_player_forward_pad_saved_name": "Gespeicherter Controller",
 	"desktop_prefs_scope_editing_hint": "Wähle, ob du die Standardeinstellungen oder eine Voreinstellung bearbeitest.",
 	"desktop_prefs_scope_hint": "Eine Voreinstellung überschreibt nur, was du hier änderst. Alles andere folgt den Standardeinstellungen.",
 	"desktop_preset_this": "Diese Voreinstellung",

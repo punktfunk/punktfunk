@@ -403,11 +403,8 @@ mod session_main {
         vulkan: Option<pf_client_core::video::VulkanDecodeDevice>,
     ) -> SessionParams {
         let settings = &spec.settings;
-        // Unconditional on every launch. Browse mode reuses one service, so a
-        // cleared pin or a stream with forwarding off must undo the previous
-        // choice before attach.
-        gamepad
-            .set_pinned((!settings.forward_pad.is_empty()).then(|| settings.forward_pad.clone()));
+        // Unconditional on every launch. Browse mode reuses one service, so a stream with
+        // forwarding off must undo the previous choice before attach.
         gamepad.set_forwarding(settings.gamepad_forwarding);
         gamepad.set_system_buttons(settings.system_buttons_forward(gaming_mode()));
         // First build binds it, for --connect and for console launches.

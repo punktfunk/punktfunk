@@ -17,8 +17,8 @@ use pf_client_core::trust::{
 use pf_l10n::{client as m, common, console};
 use std::borrow::Cow;
 
-/// Dispatch key for adjust/activate. The pad list under "Use controller" can
-/// churn between frames, so an index would act on the wrong row.
+/// Dispatch key for adjust/activate. The rows can churn between frames (a preset added, a
+/// device list that changed), so an index would act on the wrong row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowId {
     /// Index into [`super::SettingsScreen::presets`]. Activate opens the preset's menu.
@@ -71,7 +71,6 @@ pub enum RowId {
     /// window. Device-local, under [`device_keys::SPATIAL_AUDIO`].
     SpatialAudio,
     PadForward,
-    Pad,
     PadType,
     /// `trust::Settings::pad_rumble`. Off, the client drops the host's rumble and the
     /// console's own pulses.
@@ -405,14 +404,6 @@ impl RowId {
                 on: SESSION,
                 store: flag(|s| s.gamepad_forwarding, |s| &mut s.gamepad_forwarding),
                 ..preset("gamepad-2", "gamepad_forwarding")
-            },
-            RowId::Pad => RowFacts {
-                advanced: true,
-                // Which pad is player 1: a question only a client that can narrow forwarding to
-                // one pad has to answer. Android's router, webOS's slot table and the browser's
-                // Gamepad API give every controller its own wire slot.
-                on: &[Desktop],
-                ..setting("gamepad-2", "forward_pad")
             },
             RowId::PadType => preset("gamepad-2", "gamepad"),
             RowId::PadRumble => RowFacts {
@@ -1051,7 +1042,6 @@ pub(super) const TABS: [(Section, &[RowId]); 7] = [
             RowId::PhoneRumble,
             RowId::PhoneGyro,
             RowId::PadForward,
-            RowId::Pad,
             RowId::SystemButtons,
             RowId::PadHaptics,
             RowId::PadSpeaker,
@@ -1795,18 +1785,6 @@ fn row_spec_base(id: RowId, ctx: &Ctx, presets: &[PresetEntry]) -> RowSpec {
         RowId::EchoCancel => (None, m::player_echo_cancel(), extra()),
         RowId::SpatialAudio => (None, m::player_spatial_audio(), extra()),
         RowId::PadForward => (None, m::player_gamepad_forwarding(), extra()),
-        RowId::Pad => (
-            None,
-            m::player_forward_pad(),
-            if s.forward_pad.is_empty() {
-                m::player_forward_pad_auto().into()
-            } else {
-                ctx.pads
-                    .iter()
-                    .find(|p| p.key == s.forward_pad)
-                    .map_or_else(|| m::player_forward_pad_saved().into(), |p| p.name.clone())
-            },
-        ),
         RowId::PadType => (
             None,
             m::player_gamepad(),
@@ -1935,8 +1913,7 @@ fn row_spec_base(id: RowId, ctx: &Ctx, presets: &[PresetEntry]) -> RowSpec {
 fn row_enabled(id: RowId, s: &pf_client_core::trust::Settings) -> bool {
     match id {
         RowId::EchoCancel => s.mic_enabled,
-        RowId::Pad
-        | RowId::PadType
+        RowId::PadType
         | RowId::PadRumble
         | RowId::SystemButtons
         | RowId::PadHaptics
@@ -2019,7 +1996,6 @@ pub fn detail(id: RowId, ctx: &Ctx) -> Cow<'static, str> {
         RowId::Screen => m::player_screen_hint().into(),
         RowId::SpatialAudio => m::player_spatial_audio_hint().into(),
         RowId::PadForward => m::player_gamepad_forwarding_hint().into(),
-        RowId::Pad => m::player_forward_pad_hint().into(),
         RowId::PadType => m::player_gamepad_hint().into(),
         RowId::SystemButtons => m::player_system_buttons_hint().into(),
         RowId::PadRumble => m::player_pad_rumble_hint().into(),
@@ -2324,14 +2300,6 @@ pub fn adjust(id: RowId, delta: i32, wrap: bool, ctx: &mut Ctx) -> bool {
             let cur = AudioOutput::ALL.iter().position(|o| *o == s.audio_output());
             step_option(cur, AudioOutput::ALL.len(), delta, wrap)
                 .map(|i| s.audio_output = AudioOutput::ALL[i].as_name().to_string())
-        }
-        RowId::Pad => {
-            // Automatic first, then connected pads by stable key.
-            let keys: Vec<String> = std::iter::once(String::new())
-                .chain(ctx.pads.iter().map(|p| p.key.clone()))
-                .collect();
-            let cur = keys.iter().position(|c| *c == s.forward_pad);
-            step_option(cur, keys.len(), delta, wrap).map(|i| s.forward_pad = keys[i].clone())
         }
         RowId::PadType => step_str(&pad_types(platform), &mut s.gamepad, delta, wrap),
         RowId::SystemButtons => step_str(&SYSTEM_BUTTONS, &mut s.system_buttons, delta, wrap),
