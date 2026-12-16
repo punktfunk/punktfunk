@@ -961,7 +961,7 @@
 	"player_codec_av1_unsupported_hint": "Este dispositivo não tem decodificador AV1 por hardware, então a transmissão usa HEVC.",
 	"player_codec_pyrowave_unsupported_hint": "Este dispositivo não consegue decodificar o PyroWave, que exige uma GPU Vulkan 1.3. A transmissão usa HEVC.",
 	"player_enable_444": "Croma completo (4:4:4)",
-	"player_enable_444_hint": "Texto e linhas finas mais nítidos, mas com mais consumo de dados. Exige PyroWave, ou HEVC em um host NVIDIA.",
+	"player_enable_444_hint": "Texto e linhas finas mais nítidos, mas com mais consumo de dados. Exige PyroWave, ou HEVC em um host NVIDIA ou Mac.",
 	"player_ten_bit_sdr": "SDR de 10 bits",
 	"player_ten_bit_sdr_hint": "Gradientes de cor mais suaves em qualquer tela, com uma taxa de bits um pouco maior.",
 	"player_vsync_hint": "Elimina o tearing, mas pode aumentar a latência em até uma atualização da tela.",
