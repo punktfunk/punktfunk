@@ -5,6 +5,7 @@
 //! See `design/android-skia-console-port.md`.
 
 use crate::glyphs::GlyphStyle;
+use crate::screens::players::{PadAction, PadRow};
 use crate::screens::settings::rows::{
     device_keys, set_extra_bool, webos_keys, CODECS, CODECS_PS5, CODECS_TIZEN, CODECS_WEBOS,
     CUSTOM_MAX_MBPS, PAD_TYPES, PAD_TYPES_KEPT,
@@ -155,8 +156,9 @@ pub(crate) struct PlatformFacts {
     pub pad_test: bool,
     /// The host holds a pad's handle and can pulse its motor.
     pub pad_rumble: bool,
-    /// The Controllers row ends in the grants and tests card.
-    pub pad_grants: bool,
+    /// The rows behind the Controllers tab's last card, "Not showing?". None: no card.
+    /// [`crate::screens::Device::pad_rows`] is what a screen reads.
+    pub pad_rows: &'static [PadRow],
     /// A title's link goes to the home screen or a launcher file, by
     /// [`crate::screens::Device::tv`].
     pub launcher_files: ByFlag,
@@ -203,7 +205,7 @@ const DESKTOP: PlatformFacts = PlatformFacts {
     back_button: ByFlag::both(true),
     pad_test: true,
     pad_rumble: false,
-    pad_grants: false,
+    pad_rows: &[],
     launcher_files: ByFlag::both(false),
     clipboard: CLIPBOARD_OFF_TV,
     keep_address: true,
@@ -242,7 +244,12 @@ const ANDROID: PlatformFacts = PlatformFacts {
     back_button: ByFlag::both(true),
     pad_test: true,
     pad_rumble: true,
-    pad_grants: true,
+    pad_rows: &[
+        PadRow::Grant(PadAction::Sc2Bluetooth),
+        PadRow::Grant(PadAction::Sc2Usb),
+        PadRow::Grant(PadAction::DsUsb),
+        PadRow::Grant(PadAction::DsHaptics),
+    ],
     launcher_files: ByFlag {
         off: true,
         on: false,
@@ -282,7 +289,7 @@ const WEBOS: PlatformFacts = PlatformFacts {
     back_button: ByFlag::both(true),
     pad_test: true,
     pad_rumble: false,
-    pad_grants: false,
+    pad_rows: &[],
     launcher_files: ByFlag::both(false),
     clipboard: CLIPBOARD_OFF_TV,
     keep_address: false,
@@ -314,7 +321,7 @@ const WEB: PlatformFacts = PlatformFacts {
     // The page has its own recorder, so its console never gets a pad's readings.
     pad_test: false,
     pad_rumble: false,
-    pad_grants: false,
+    pad_rows: &[],
     launcher_files: ByFlag::both(false),
     clipboard: CLIPBOARD_OFF_TV,
     keep_address: false,
@@ -359,7 +366,8 @@ const APPLE: PlatformFacts = PlatformFacts {
     },
     pad_test: true,
     pad_rumble: true,
-    pad_grants: false,
+    // A Bluetooth Steam Controller shows up only with this switch on. A Mac has no card.
+    pad_rows: &[PadRow::Sc2Switch, PadRow::AppSettings],
     launcher_files: ByFlag::both(false),
     clipboard: CLIPBOARD_OFF_TV,
     keep_address: true,
@@ -394,7 +402,7 @@ const TIZEN: PlatformFacts = PlatformFacts {
     // The page has its own recorder, so its console never gets a pad's readings.
     pad_test: false,
     pad_rumble: false,
-    pad_grants: false,
+    pad_rows: &[],
     launcher_files: ByFlag::both(false),
     clipboard: CLIPBOARD_OFF_TV,
     keep_address: false,
@@ -425,7 +433,7 @@ const PS5: PlatformFacts = PlatformFacts {
     back_button: ByFlag::both(true),
     pad_test: true,
     pad_rumble: false,
-    pad_grants: false,
+    pad_rows: &[],
     launcher_files: ByFlag::both(false),
     clipboard: CLIPBOARD_OFF_TV,
     keep_address: false,
@@ -457,7 +465,7 @@ const SWITCH: PlatformFacts = PlatformFacts {
     back_button: ByFlag::both(true),
     pad_test: true,
     pad_rumble: false,
-    pad_grants: false,
+    pad_rows: &[],
     launcher_files: ByFlag::both(false),
     clipboard: CLIPBOARD_OFF_TV,
     keep_address: false,

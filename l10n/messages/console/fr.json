@@ -323,5 +323,7 @@
 	"console_overlay_holding_keyframe": "en attente d’une image clé",
 	"console_switch_applet_mode": "Punktfunk a été ouvert depuis l’Album : il dispose de peu de mémoire et peut se fermer. Maintenez {button} en lançant un jeu pour ouvrir Punktfunk avec toute la mémoire.",
 	"console_pad_fallback_name": "Manette",
-	"console_pad_player": "Joueur {number}"
+	"console_pad_player": "Joueur {number}",
+	"console_pad_switch_detail": "En Bluetooth, un Steam Controller n’apparaît qu’avec « Transmission directe du Steam Controller 2 ».",
+	"console_pad_none_line_see_card": "Il en manque une ? Voir « Manette absente ? »"
 }
