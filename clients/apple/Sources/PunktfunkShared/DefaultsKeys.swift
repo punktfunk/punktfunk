@@ -39,6 +39,8 @@ public enum DefaultsKey {
     public static let screens = "punktfunk.screens"
     public static let compositor = "punktfunk.compositor"
     public static let gamepadType = "punktfunk.gamepadType"
+    /// "Use controller", from before player numbers: `GamepadManager` places its controller
+    /// first once, then removes it.
     public static let gamepadID = "punktfunk.gamepadID"
     /// The `PunktfunkConnection.GamepadType` raw value of the last controller that was actually
     /// attached — written by `GamepadManager` whenever one becomes active, never cleared on
@@ -437,7 +439,7 @@ public enum SettingDefault {
         DefaultsKey.streamWidth, DefaultsKey.streamHeight, DefaultsKey.streamHz,
         DefaultsKey.matchWindow, DefaultsKey.renderScale, DefaultsKey.videoFit,
         DefaultsKey.screens, DefaultsKey.compositor, DefaultsKey.gamepadType,
-        DefaultsKey.gamepadID, DefaultsKey.gamepadForwarding, DefaultsKey.sc2Capture,
+        DefaultsKey.gamepadForwarding, DefaultsKey.sc2Capture,
         DefaultsKey.systemButtons, DefaultsKey.guideGesture, DefaultsKey.bitrateKbps,
         DefaultsKey.audioChannels, DefaultsKey.audioFormat, DefaultsKey.codec,
         DefaultsKey.pyrowaveBpp, DefaultsKey.micEnabled, DefaultsKey.spatialAudio,

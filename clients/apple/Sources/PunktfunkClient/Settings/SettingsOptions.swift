@@ -221,25 +221,6 @@ enum SettingsOptions {
         return options
     }
 
-    // MARK: - Controllers
-
-    /// "Use controller" choices: Automatic, every forwardable controller, and — so a stale pin
-    /// stays visible instead of leaving the selection tag-less — any pinned id that is NOT among
-    /// the selectable (extended) entries, present-but-unusable included.
-    @MainActor
-    static func controllerOptions(_ gamepads: GamepadManager) -> [(label: String, tag: String)] {
-        let selectable = gamepads.controllers.filter(\.isExtended)
-        var options: [(label: String, tag: String)] = [
-            (String(localized: L10n.playerForwardPadAuto), "")
-        ]
-        options += selectable.map { ($0.name, $0.id) }
-        if !gamepads.preferredID.isEmpty,
-           !selectable.contains(where: { $0.id == gamepads.preferredID }) {
-            options.append((String(localized: L10n.playerForwardPadSaved), gamepads.preferredID))
-        }
-        return options
-    }
-
     // MARK: - Stream mode (iOS/macOS pickers + the gamepad settings rows on all three; the
     // touch/remote tvOS SettingsView builds its own preset list)
 

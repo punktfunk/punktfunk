@@ -42,6 +42,8 @@ public final class GamepadMenuInput {
         var down = false
         var left = false
         var right = false
+        /// Any button, or a stick past half its travel: a press as the player rules count one.
+        var pressing = false
 
         init(_ gamepad: GCExtendedGamepad) {
             // By place: the bottom button confirms on every pad, a Switch Pro's B included.
@@ -59,6 +61,9 @@ public final class GamepadMenuInput {
             down = gamepad.dpad.down.isPressed
             left = gamepad.dpad.left.isPressed
             right = gamepad.dpad.right.isPressed
+            let sticks = [gamepad.leftThumbstick, gamepad.rightThumbstick, gamepad.dpad]
+            pressing = sticks.contains { abs($0.xAxis.value) > 0.5 || abs($0.yAxis.value) > 0.5 }
+                || gamepad.controller?.physicalInputProfile.buttons.values.contains { $0.isPressed } == true
         }
 
         /// A parsed SC2 state report. The sticks are the device's raw i16, scaled to the same
@@ -77,6 +82,7 @@ public final class GamepadMenuInput {
             down = held(Sc2Device.btnDpadDown)
             left = held(Sc2Device.btnDpadLeft)
             right = held(Sc2Device.btnDpadRight)
+            pressing = state.buttons != 0 || abs(x) > 0.5 || abs(y) > 0.5
         }
     }
 

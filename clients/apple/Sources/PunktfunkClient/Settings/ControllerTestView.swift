@@ -141,7 +141,7 @@ struct ControllerTestView: View {
                         ContentUnavailableView {
                             Label(L10n.applePadtestNoneTitle, systemImage: "gamecontroller")
                         } description: {
-                            Text(L10n.applePadtestNoneBody)
+                            Text(L10n.applePadtestNoneConnect)
                         }
                         .frame(maxWidth: .infinity, minHeight: 220)
                     }

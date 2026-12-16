@@ -1,18 +1,12 @@
-// Controller discovery + selection, app-lifetime. One GamepadManager (`.shared`) watches
-// GCController connect/disconnect from launch, so the Settings page shows live controller
-// state without a session, and the session components (GamepadCapture / GamepadFeedback)
-// follow `forwarded` — every forwarded controller is streamed to the host, each on its own
-// wire pad index (pf-client-core parity; up to `GamepadWire.maxPads`).
+// Controller discovery and player numbers, app-lifetime. One GamepadManager (`.shared`) watches
+// GCController connect and disconnect from launch, so Settings and the console show live
+// controller state without a session. The session components (GamepadCapture, GamepadFeedback)
+// follow `forwarded`: every extended controller, each streamed on wire pad index number − 1
+// once it has a player number (`PlayerNumbers.swift`). A resting controller has none.
 //
-// Selection (mirrors pf-client-core's `forwarded_ids` + slot model): with no pin, EVERY
-// extended controller is forwarded — each assigned a stable lowest-free pad index held for
-// its forwarded lifetime, so a disconnect frees only its own index and never renumbers the
-// others. A pin (Settings, persisted under DefaultsKey.gamepadID) forwards ONLY that one pad
-// — an explicit single-player choice. `active` stays the single "primary" pad (the pinned
-// one, else the most recently connected extended gamepad) that the Settings / launcher / menu
-// UI reads. GCController has no stable hardware serial, so the pin is a fingerprint of
-// vendorName|productCategory (+ a connect-order suffix for twins); identical twin controllers
-// may swap a pin across reconnects.
+// `active` stays the single "primary" pad, the most recently connected extended one, which the
+// button legends, the input test and the connect-time controller type read. The menus read every
+// controller (`GamepadMenuInput`).
 //
 // A singleton (not a SwiftUI environment object) because macOS shows Settings in its own
 // `Settings{}` scene — there is no common ancestor view to inject from.
@@ -72,29 +66,41 @@ public final class GamepadManager: ObservableObject {
     /// Every detected controller, in connect order (Settings lists these).
     @Published public private(set) var controllers: [DiscoveredController] = []
 
-    /// The single "primary" controller — the pinned one, else the most recently connected
-    /// extended gamepad; nil when none qualifies. The Settings / launcher / menu UI and the
+    /// The single "primary" controller, the most recently connected extended gamepad; nil when
+    /// none qualifies. The Settings / launcher / menu UI and the
     /// connect-time `resolveType` read this; the streaming input path uses `forwarded`.
     @Published public private(set) var active: DiscoveredController?
 
-    /// The controllers forwarded to the host this session, in wire-pad-index preference order
-    /// (pf-client-core's `forwarded_ids`): a pin forwards ONLY the pinned pad; Automatic forwards
-    /// every extended controller. GamepadCapture opens a slot per entry and GamepadFeedback routes
-    /// feedback back to it, each on the index from `padIndex(for:)`.
-    @Published public private(set) var forwarded: [DiscoveredController] = []
+    /// The controllers forwarded to the host (pf-client-core's `forwarded_ids`): every extended
+    /// controller but a Steam Controller 2 the passthrough holds. Republished whenever a number
+    /// moves. GamepadCapture opens a slot per numbered entry and GamepadFeedback routes feedback
+    /// back to it, each on the index from `padIndex(for:)`.
+    @Published public internal(set) var forwarded: [DiscoveredController] = []
 
-    /// Stable wire pad index (0..<`GamepadWire.maxPads`) per forwarded controller, keyed by
-    /// GCController identity. Lowest-free, held while the controller stays forwarded — a
-    /// disconnect frees only its own index so the others never renumber (pf-client-core's
-    /// `lowest_free_index`). Recomputed by `assignPadIndices` whenever `forwarded` changes.
-    private var padIndexByController: [ObjectIdentifier: UInt8] = [:]
-
-    /// Wire pad indices reserved by EXTERNAL (non-GameController) captures — the Steam
-    /// Controller 2 passthrough (`Sc2Capture`) and the on-screen pad (`VirtualPad`), which have
-    /// no GCController to key the table above. Sharing ONE allocator
-    /// (`takenIndices` feeds both `assignPadIndices` and `reserveExternalPadIndex`) is what
-    /// makes a GC pad and an external capture unable to collide on an index.
-    private var externalIndices: Set<UInt8> = []
+    /// The player-number rules' last answer that moved something (`PlayerNumbers.swift`).
+    @Published public internal(set) var board = PlayerBoard.empty
+    /// Each board that moved or removed a number, before `forwarded` republishes it: a capture
+    /// sends the removes it owes before any arrival.
+    let boards = PassthroughSubject<PlayerBoard, Never>()
+    /// The rules' handle for each counted GameController pad, by controller identity.
+    var handles: [ObjectIdentifier: Int32] = [:]
+    var nextHandle: Int32 = 1
+    /// Handles for pads with no GameController device count down from here.
+    var nextExternal: Int32 = -1
+    /// When each numbered controller last reached the rules with a press.
+    var pressedAt: [Int32: Date] = [:]
+    /// Streams running in this process. Numbers hold still while any does.
+    var streams = 0
+    /// The rules have heard the controllers connected when this manager started. Those rest
+    /// until their first press.
+    var opened = false
+    /// A "Use controller" choice stored by an older version (`DefaultsKey.gamepadID`): the first
+    /// time its controller connects, the rules place it first, and the key is cleared.
+    var pin: String
+    /// The lights `syncLights` wrote, by controller identity.
+    var lights: [ObjectIdentifier: ShownLight] = [:]
+    var consoleUp = false
+    var appActive = true
 
     /// The kind of the last controller that was actually attached — persisted under
     /// `DefaultsKey.lastGamepadKind` and deliberately NEVER cleared on disconnect. Button
@@ -122,23 +128,13 @@ public final class GamepadManager: ObservableObject {
     /// A stream's `GamepadCapture` owns the physical controllers, so menus leave the pad alone.
     public internal(set) var streamOwnsPads = false
 
-    /// The user's pinned controller fingerprint ("" = automatic). Persisted; updating it
-    /// reselects immediately, so a Settings Picker can bind straight to this.
-    @Published public var preferredID: String {
-        didSet {
-            UserDefaults.standard.set(preferredID, forKey: Self.preferredKey)
-            reselect()
-        }
-    }
-
-    private static let preferredKey = DefaultsKey.gamepadID
     private static let lastKindKey = DefaultsKey.lastGamepadKind
     /// Connect order (identity-keyed) — drives both twin de-dup suffixes and auto-pick.
     private var connectOrder: [ObjectIdentifier] = []
-    private var observers: [NSObjectProtocol] = []
+    var observers: [NSObjectProtocol] = []
 
     private init() {
-        preferredID = UserDefaults.standard.string(forKey: Self.preferredKey) ?? ""
+        pin = UserDefaults.standard.string(forKey: DefaultsKey.gamepadID) ?? ""
         // Stored as an Int (what UserDefaults round-trips losslessly) and validated back into a
         // real case: a value written by a NEWER client — a pad family this build has no case for
         // — must fall back to the neutral glyphs, not trap on an invalid raw value.
@@ -158,8 +154,10 @@ public final class GamepadManager: ObservableObject {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.rebuild() }
         })
+        openTable()
         for c in GCController.controllers() { connectOrder.append(ObjectIdentifier(c)) }
         rebuild()
+        opened = true
         #if !os(macOS)
         // Both switches behind the menu pad live in UserDefaults and only this app writes them,
         // so one notification covers a Settings toggle of either without a call site to forget.
@@ -335,10 +333,8 @@ public final class GamepadManager: ObservableObject {
         let candidates = controllers.filter {
             $0.isExtended && !suppressed.contains(ObjectIdentifier($0.controller))
         }
-        // The pin wins when present; otherwise the most recently connected extended pad
-        // (list is in connect order). A stale pin falls back to automatic.
-        let pinned = candidates.last { $0.id == preferredID }
-        active = pinned ?? candidates.last
+        // The list is in connect order.
+        active = candidates.last
         // Remember the family for the legends (see `lastKnownKind`). Only ever WRITTEN, never
         // cleared: `active` going nil is precisely the moment the memory has to survive, and a
         // pad whose `kind` is genuinely unknown never becomes active in the first place.
@@ -346,51 +342,11 @@ public final class GamepadManager: ObservableObject {
             lastKnownKind = active.kind
             UserDefaults.standard.set(Int(active.kind.rawValue), forKey: Self.lastKindKey)
         }
-        // Forwarded set (pf-client-core's `forwarded_ids`): a pin forwards ONLY the pinned pad
-        // (explicit single-player); Automatic forwards every extended controller in connect order
-        // (oldest→newest), so a game's player numbers are stable across hot-plug churn.
-        let next = pinned.map { [$0] } ?? candidates
-        // Update the pad-index assignment BEFORE publishing `forwarded`: @Published emits in
-        // `willSet`, so GamepadCapture/GamepadFeedback reconcile against `padIndex(for:)` the
-        // instant this assignment lands — a stale map here would skip a newly-forwarded pad.
-        assignPadIndices(for: next)
-        forwarded = next
-    }
-
-    /// Assign each forwarded controller a stable wire pad index (lowest-free, held while it stays
-    /// forwarded) — mirrors pf-client-core's slot model, where a disconnect frees only its own
-    /// index and the others keep theirs. A controller already holding an index keeps it across the
-    /// churn; a slot beyond `GamepadWire.maxPads` goes unassigned (that pad is not forwarded).
-    private func assignPadIndices(for next: [DiscoveredController]) {
-        let live = Set(next.map { ObjectIdentifier($0.controller) })
-        padIndexByController = padIndexByController.filter { live.contains($0.key) }
-        for dc in next {
-            let key = ObjectIdentifier(dc.controller)
-            guard padIndexByController[key] == nil,
-                  let free = Self.lowestFreeIndex(takenIndices()) else { continue }
-            padIndexByController[key] = free
-        }
-    }
-
-    /// Every index currently in use — the GC table's plus the external reservations. The one
-    /// set both allocation paths consult.
-    private func takenIndices() -> Set<UInt8> {
-        Set(padIndexByController.values).union(externalIndices)
-    }
-
-    /// Reserve the lowest free wire pad index for an external (non-GameController) capture —
-    /// `Sc2Capture` claims through here on its first state report. Held until
-    /// `releaseExternalPadIndex(_:)`; nil when all `GamepadWire.maxPads` indices are taken (the
-    /// caller drops reports until one frees).
-    public func reserveExternalPadIndex() -> UInt8? {
-        guard let free = Self.lowestFreeIndex(takenIndices()) else { return nil }
-        externalIndices.insert(free)
-        return free
-    }
-
-    /// Hand an external reservation back (link drop / capture stop). Idempotent.
-    public func releaseExternalPadIndex(_ index: UInt8) {
-        externalIndices.remove(index)
+        // The rules hear connects and drops before `forwarded` moves: @Published emits in
+        // `willSet`, and the captures read `padIndex(for:)` from the board as it lands.
+        count(candidates)
+        forwarded = candidates
+        syncLights()
     }
 
     // MARK: - Steam Controller 2 (menu)
@@ -480,26 +436,6 @@ public final class GamepadManager: ObservableObject {
         #endif
         pad.start()
         sc2Menu = pad
-    }
-
-    /// The lowest wire pad index not already taken, or nil when all `GamepadWire.maxPads` are in
-    /// use (pf-client-core's `lowest_free_index`).
-    private static func lowestFreeIndex(_ taken: Set<UInt8>) -> UInt8? {
-        (0..<UInt8(GamepadWire.maxPads)).first { !taken.contains($0) }
-    }
-
-    /// The wire pad index a forwarded controller streams on, or nil when it isn't forwarded.
-    public func padIndex(for controller: DiscoveredController) -> UInt8? {
-        padIndexByController[ObjectIdentifier(controller.controller)]
-    }
-
-    /// Drop every pad-index assignment and recompute from the current forwarded set — called when
-    /// a streaming session begins so the assignment starts fresh (a controller pinned before the
-    /// session forwards as pad 0, not whatever index it held for the Settings list). pf-client-core
-    /// assigns indices at slot-open time; this reproduces that session-scoped start.
-    public func resetForwardingAssignment() {
-        padIndexByController.removeAll()
-        reselect()
     }
 
     private static func describe(_ c: GCController, id: String) -> DiscoveredController {

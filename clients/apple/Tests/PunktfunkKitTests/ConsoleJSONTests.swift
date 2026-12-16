@@ -436,6 +436,17 @@ final class ConsoleJSONTests: XCTestCase {
             "PadsJson", 1,
             ConsoleJSON.pads([ds], active: ds, others: [(name: "Keyboard", kind: "keyboard")]),
             exact: false)
+        // Two pads with player numbers: one placed and acting, one resting.
+        var first = ConsoleJSON.Pad(
+            name: "DualSense", key: "054C:0CE6:DualSense", pref: 2, detail: "054C:0CE6 · gamepad",
+            forwarded: true, rumble: true, battery: nil, charging: false)
+        (first.id, first.number, first.placed, first.acting) = ("7", 2, true, true)
+        var resting = ConsoleJSON.Pad(
+            name: "Xbox Wireless Controller", key: "045E:0B13:Xbox Wireless Controller", pref: 1,
+            detail: "045E:0B13 · gamepad", forwarded: true, rumble: true, battery: nil,
+            charging: false)
+        resting.id = "9"
+        try check("PadsJson", 2, ConsoleJSON.pads([first, resting], active: first), exact: false)
 
         let codes = try XCTUnwrap(doc["codes"] as? [String: [String]])
         func camel(_ name: String) -> String {

@@ -277,7 +277,7 @@
 	"apple_padtest_title": "Test controller",
 	"apple_padtest_open": "Test controller…",
 	"apple_padtest_none_title": "No controller",
-	"apple_padtest_none_body": "Connect a controller and pick it under Settings → Controllers → Use controller.",
+	"apple_padtest_none_connect": "Connect a controller to test it.",
 	"apple_padtest_input": "Input",
 	"apple_padtest_not_extended": "Not an extended gamepad",
 	"apple_padtest_touchpad": "Touchpad",
