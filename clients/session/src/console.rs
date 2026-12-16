@@ -20,7 +20,7 @@ use crate::session_main::{
     arg_flag, arg_value, fullscreen_mode, parse_host_port, session_params, stats_tier, window_pos,
 };
 use pf_client_core::connect::{CardKey, HostTarget};
-use pf_client_core::gamepad::{is_steam_deck, PadReading};
+use pf_client_core::gamepad::{is_steam_deck, GamepadService, PadReading};
 use pf_client_core::library::ShelfStep;
 use pf_client_core::orchestrate::{self, emit, exit, SessionLine, WakeOutcome};
 use pf_client_core::{discovery, hide, host_list, library, profiles, start, trust};
@@ -284,6 +284,9 @@ pub fn run(target: Option<&str>) -> u8 {
         bus,
     } = handles;
 
+    // The pads' service: the presenter drives it, and the service loop sends it the console's
+    // commands on a controller.
+    let pads = GamepadService::pumped(true);
     // The service loop: discovery, probes, wake, pairing, persistence, fetches.
     let service = Service::start(
         console.clone(),
@@ -291,6 +294,7 @@ pub fn run(target: Option<&str>) -> u8 {
         bus.clone(),
         identity.clone(),
         seed,
+        pads.0.clone(),
     );
 
     // `--json-status`: a shell parent is reading stdout (the WinUI shell hides itself on
@@ -338,6 +342,7 @@ pub fn run(target: Option<&str>) -> u8 {
     };
     let result = pf_presenter::run_browse(
         opts,
+        pads,
         |action, gamepad, native, hdr, force_software, vulkan| {
             launcher.act(action, gamepad, native, hdr, force_software, vulkan)
         },
@@ -445,6 +450,7 @@ impl Service {
         bus: pf_console_ui::ConsoleBus,
         identity: (String, String),
         seed: Option<HostRow>,
+        gamepad: GamepadService,
     ) -> Service {
         let stop = Arc::new(AtomicBool::new(false));
         let stop_w = stop.clone();
@@ -458,6 +464,7 @@ impl Service {
                     bus: bus_w,
                     identity,
                     seed,
+                    gamepad,
                     discovered: discovery::Adverts::default(),
                     swept: Arc::default(),
                     probe_inflight: Arc::new(AtomicBool::new(false)),
@@ -498,6 +505,8 @@ struct ServiceState {
     /// A `--browse` target that isn't in the store yet — kept on the list until the
     /// store or discovery covers it.
     seed: Option<HostRow>,
+    /// The pads' service, for the console's commands on a controller.
+    gamepad: GamepadService,
     discovered: discovery::Adverts,
     /// The last sweep's answers, and the `--browse` seed's key when it answered at its address.
     /// Written by the sweep's thread.
@@ -881,9 +890,11 @@ impl ServiceState {
                     r.request();
                 }
             }
-            // Grants (Android) and rumble tests (Android, Apple) come from the controllers tab;
-            // the desktop console never raises them.
-            ConsoleCmd::PadAction { .. } => {}
+            // The Player row, Identify and Forget, on the controller `pad` names. Grants
+            // (Android) and rumble tests (Android, Apple) the desktop console never raises.
+            ConsoleCmd::PadAction {
+                action, pad, to, ..
+            } => self.gamepad.pad_action(&action, &pad, to),
             // While on, the menu pads feed the test instead of moving the menu.
             ConsoleCmd::PadTest { on } => {
                 let console = self.console.clone();

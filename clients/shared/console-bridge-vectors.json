@@ -33,7 +33,7 @@
     {"PadTest": {"on": true}},
     "LoadLicenses",
     {"PromptAnswer": {"id": "q1", "choice": 1}},
-    {"PadAction": {"action": "rumble", "pad_key": "1118:2834:Xbox"}},
+    {"PadAction": {"action": "step", "pad_key": "1118:2834:Xbox", "pad": "7", "to": 2}},
     {"HostAction": {"addr": "10.0.0.2", "mgmt": 47990, "fp_hex": "ab12", "host_name": "Desk", "action_id": "power.sleep", "label": "Sleep"}},
     {"SetScreen": {"addr": "10.0.0.2", "mgmt": 47990, "fp_hex": "ab12", "screen": "own", "topology": "extend", "label": "Second screen"}},
     {"EndGame": {"addr": "10.0.0.2", "mgmt": 47990, "fp_hex": "ab12", "app_id": "steam:570", "title": "Dota 2"}},

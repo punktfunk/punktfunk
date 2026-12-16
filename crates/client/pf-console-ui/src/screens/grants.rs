@@ -37,6 +37,8 @@ impl GrantsScreen {
                 fx.cmds.push(ConsoleCmd::PadAction {
                     action: PASSTHROUGH[self.list.cursor].0.id().to_string(),
                     pad_key: String::new(),
+                    pad: String::new(),
+                    to: None,
                 });
                 Some(MenuPulse::Confirm)
             }
@@ -154,6 +156,8 @@ mod tests {
             vec![ConsoleCmd::PadAction {
                 action: "sc2_usb".into(),
                 pad_key: String::new(),
+                pad: String::new(),
+                to: None,
             }]
         );
         assert_eq!(

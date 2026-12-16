@@ -482,6 +482,7 @@ fn service(library: &LibraryShared) -> ServiceState {
         bus: pf_console_ui::ConsoleBus::default(),
         identity: punktfunk_core::quic::endpoint::generate_identity().expect("identity"),
         seed: None,
+        gamepad: GamepadService::pumped(true).0,
         discovered: discovery::Adverts::default(),
         swept: Arc::default(),
         probe_inflight: Arc::default(),

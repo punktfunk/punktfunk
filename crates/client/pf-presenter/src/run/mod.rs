@@ -210,8 +210,12 @@ pub enum ActionOutcome {
     Quit,
 }
 
+/// The pads' service and the pump that drives it from this loop
+/// ([`GamepadService::pumped`]). The caller builds them, so it keeps a clone of the service.
+pub type Pads = (GamepadService, GamepadPump);
+
 /// One `--connect` stream; returns when it ends.
-pub fn run_session<F>(opts: SessionOpts, build_params: F) -> Result<Outcome>
+pub fn run_session<F>(opts: SessionOpts, pads: Pads, build_params: F) -> Result<Outcome>
 where
     F: FnOnce(
         &GamepadService,
@@ -224,6 +228,7 @@ where
     let mut build = Some(build_params);
     run_inner(
         opts,
+        pads,
         ModeCtl::Single(Box::new(move |gp, native, hdr, fs, vk| {
             (build.take().expect("single build runs once"))(gp, native, hdr, fs, vk)
         })),
@@ -234,7 +239,7 @@ where
 /// a launch needs: gamepad service, native display mode, the window display's HDR volume
 /// ([`window_display_hdr`]), a fresh `force_software` flag, the presenter's Vulkan decode
 /// device.
-pub fn run_browse<F>(opts: SessionOpts, on_action: F) -> Result<()>
+pub fn run_browse<F>(opts: SessionOpts, pads: Pads, on_action: F) -> Result<()>
 where
     F: FnMut(
         OverlayAction,
@@ -249,7 +254,7 @@ where
         opts.overlay.is_some(),
         "--browse needs the console UI (a build with the `ui` feature)"
     );
-    run_inner(opts, ModeCtl::Browse(Box::new(on_action))).map(|_| ())
+    run_inner(opts, pads, ModeCtl::Browse(Box::new(on_action))).map(|_| ())
 }
 
 /// Params builder for the one single-mode session. It runs once, after the presenter and
@@ -547,8 +552,8 @@ fn wait_event(pump: &mut sdl3::EventPump, timeout: Duration) -> Option<Event> {
 
 /// One process's loop. A single stream dials as soon as the presenter is up, and
 /// [`Shell::finish_open`] builds the overlay and the pads while the handshake runs.
-fn run_inner(opts: SessionOpts, mut mode: ModeCtl) -> Result<Outcome> {
-    let mut sh = Shell::open(opts, matches!(mode, ModeCtl::Browse(_)))?;
+fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome> {
+    let mut sh = Shell::open(opts, pads, matches!(mode, ModeCtl::Browse(_)))?;
     let mut stream: Option<StreamState> = match &mut mode {
         ModeCtl::Single(build) => {
             let force_software = Arc::new(AtomicBool::new(false));

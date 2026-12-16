@@ -6,11 +6,13 @@
 
 use super::ds5::Ds5Feedback;
 use super::feedback::{hid_plan, is_dualsense, rumble_verdict, HidPlan, HidTarget, RumbleVerdict};
-use super::numbers::{arrival_flags, counted, resting_at_start, Lit, Numbers};
+use super::numbers::{arrival_flags, counted, flash, resting_at_start, Lit, Numbers};
 use super::route::{
     ring_on_select_a, route, Action, Gates, MenuReads, MenuSettle, PadInput, PadRoute,
 };
-use super::{is_steam_deck, set_valve_hidapi, Ctl, PadReading, PadsHook, ShortcutFired, PAD_TEST};
+use super::{
+    is_steam_deck, set_valve_hidapi, Ctl, PadCmd, PadReading, PadsHook, ShortcutFired, PAD_TEST,
+};
 use crate::menu_nav::{
     ring_sector, MenuEvent, MenuNav, MenuPulse, MenuSample, PadBattery, PadInfo, PadLink,
     MENU_DEADZONE,
@@ -110,6 +112,11 @@ impl Batteries {
             .and_then(|(_, b)| *b)
     }
 }
+
+/// Identify's rumble: both motors at half, a little under half a second.
+const IDENTIFY_RUMBLE: (u16, u16, u32) = (0x8000, 0x8000, 400);
+/// Identify's light while it is on.
+const IDENTIFY_WHITE: [u8; 3] = [255, 255, 255];
 
 /// Log every joystick SDL sees, gamepad or not. A controller SDL has no mapping
 /// for never becomes a pad, so this line is the only place it shows up.
@@ -622,6 +629,8 @@ pub(super) struct Worker {
     batteries: Batteries,
     /// What the menu pads' lights show, the ones no stream holds.
     lit: Lit,
+    /// The menu pad Identify flashes, when it began, and whether its light is on now.
+    identifying: Option<(u32, Instant, Option<bool>)>,
     /// Connected ids in connection order (metadata only, no open).
     order: Vec<u32>,
     /// Stable key; unmatched pin is kept (survives disconnect) and falls through to automatic.
@@ -1468,6 +1477,14 @@ impl Worker {
             .map(|(_, pad)| pad)
     }
 
+    /// Pad `id`'s open handle, to write to.
+    fn open_pad_mut(&mut self, id: u32) -> Option<&mut sdl3::gamepad::Gamepad> {
+        (self.menu_open.iter_mut().chain(&mut self.undeclared))
+            .find(|(open, _)| *open == id)
+            .map(|(_, pad)| pad)
+            .or_else(|| (self.slots.iter_mut().find(|s| s.id == id)).map(|s| &mut s.pad))
+    }
+
     /// The pads hook hears `count`, outside every lock.
     fn tell_pads(&self, count: usize) {
         if let Some(hook) = &self.pads_hook {
@@ -1480,9 +1497,12 @@ impl Worker {
         !self.slots.is_empty() || !self.undeclared.is_empty() || !self.menu_open.is_empty()
     }
 
-    /// About once a second the rules hear the time: controllers rest, holds run out.
+    /// About once a second the rules hear the time: controllers rest, holds run out. Identify's
+    /// flashes run on every pass.
     pub(super) fn players_poll(&mut self) {
-        if self.numbers.tick(Instant::now()) {
+        let now = Instant::now();
+        self.identify_poll(now);
+        if self.numbers.tick(now) {
             self.apply_numbers();
         }
     }
@@ -1555,6 +1575,53 @@ impl Worker {
                 let count = self.pads_out.lock().unwrap().len();
                 self.tell_pads(count);
             }
+            Ctl::Pad(pad, cmd) => self.on_pad(pad, cmd),
+        }
+    }
+
+    /// A console command on controller `pad`: the Player row and Forget go to the rules,
+    /// Identify to the controller.
+    fn on_pad(&mut self, pad: u32, cmd: PadCmd) {
+        let now = Instant::now();
+        match cmd {
+            PadCmd::Step(to) => self.numbers.step_to(pad, to, now),
+            PadCmd::Forget => self.numbers.forget(pad, now),
+            PadCmd::Identify => self.identify(pad, now),
+        }
+        self.apply_numbers();
+    }
+
+    /// Rumble `pad`, and flash its light where no stream holds it. In a stream the host's
+    /// lights stay.
+    fn identify(&mut self, pad: u32, now: Instant) {
+        let Some(handle) = self.open_pad_mut(pad) else {
+            return;
+        };
+        let (low, high, ms) = IDENTIFY_RUMBLE;
+        let _ = handle.set_rumble(low, high, ms);
+        if self.menu_open.iter().any(|(id, _)| *id == pad) {
+            self.identifying = Some((pad, now, None));
+        }
+    }
+
+    /// Identify's light at `now`; when it is over, the number's light comes back.
+    fn identify_poll(&mut self, now: Instant) {
+        let Some((pad, since, shown)) = self.identifying else {
+            return;
+        };
+        let Some(on) = flash(now.saturating_duration_since(since)) else {
+            self.identifying = None;
+            self.lit.forget(pad);
+            self.light();
+            return;
+        };
+        if shown == Some(on) {
+            return;
+        }
+        self.identifying = Some((pad, since, Some(on)));
+        let [r, g, b] = if on { IDENTIFY_WHITE } else { [0; 3] };
+        if let Some((_, handle)) = self.menu_open.iter_mut().find(|(id, _)| *id == pad) {
+            let _ = handle.set_led(r, g, b);
         }
     }
 
@@ -2183,6 +2250,7 @@ impl Worker {
             menu_settle: MenuSettle::default(),
             batteries: Batteries::default(),
             lit: Lit::default(),
+            identifying: None,
             order: Vec::new(),
             pinned: None,
             forwarding: true,
@@ -2826,6 +2894,19 @@ mod ctl_tests {
             tx.send(Ctl::Pin(None)).unwrap();
             assert!(w.drain_ctl(&rx));
             assert_eq!(w.pinned, None);
+        });
+    }
+
+    /// A console command on a controller that is not there changes nothing and stops nothing.
+    #[test]
+    fn a_command_on_a_missing_controller_does_nothing() {
+        with_worker(|w, tx, rx| {
+            for cmd in [PadCmd::Step(2), PadCmd::Identify, PadCmd::Forget] {
+                tx.send(Ctl::Pad(7, cmd)).unwrap();
+            }
+            tx.send(Ctl::Rumble(false)).unwrap();
+            assert!(w.drain_ctl(&rx));
+            assert!(w.identifying.is_none() && !w.rumble);
         });
     }
 

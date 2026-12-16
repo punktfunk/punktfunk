@@ -129,6 +129,19 @@ enum Ctl {
     Shortcuts(Vec<Binding>),
     /// [`GamepadService::on_pads_changed`].
     PadsHook(Option<PadsHook>),
+    /// [`GamepadService::pad_action`], on the controller with this SDL instance id.
+    Pad(u32, PadCmd),
+}
+
+/// What the console asks of one controller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PadCmd {
+    /// The Player row: take this number, swapping with whoever holds it.
+    Step(u8),
+    /// Rumble, and flash the light where no stream holds the controller.
+    Identify,
+    /// Leave the remembered order.
+    Forget,
 }
 
 #[derive(Clone)]
@@ -341,6 +354,22 @@ impl GamepadService {
     /// last handle goes and the worker ends.
     pub fn on_pads_changed(&self, hook: Option<PadsHook>) {
         let _ = self.ctl.send(Ctl::PadsHook(hook));
+    }
+
+    /// The console's `action` on controller `pad` ([`PadInfo::id`]): `step` to player `to`,
+    /// `identify` or `forget`. Another action, or a `pad` that names no controller, does
+    /// nothing.
+    pub fn pad_action(&self, action: &str, pad: &str, to: Option<u8>) {
+        let Ok(pad) = pad.parse::<u32>() else {
+            return;
+        };
+        let cmd = match (action, to) {
+            ("step", Some(to)) => PadCmd::Step(to),
+            ("identify", _) => PadCmd::Identify,
+            ("forget", _) => PadCmd::Forget,
+            _ => return,
+        };
+        let _ = self.ctl.send(Ctl::Pad(pad, cmd));
     }
 
     pub fn attach(&self, connector: Arc<NativeClient>) {
@@ -559,6 +588,28 @@ mod tests {
         assert!(matches!(
             queued[..],
             [Ctl::KindOverride(GamepadPref::Auto), Ctl::Forwarding(false)]
+        ));
+    }
+
+    /// The console's step, identify and forget reach the worker for the controller its id
+    /// names. Rumble is Android's, and a step names its number.
+    #[test]
+    fn the_consoles_commands_name_a_controller_by_its_id() {
+        let (service, pump) = GamepadService::pumped(true);
+        service.pad_action("step", "7", Some(2));
+        service.pad_action("identify", "7", None);
+        service.pad_action("forget", "12", None);
+        service.pad_action("rumble", "7", None);
+        service.pad_action("step", "7", None);
+        service.pad_action("identify", "054c:0ce6:DualSense", None);
+        let queued: Vec<Ctl> = pump.ctl_rx.iter().flat_map(|rx| rx.try_iter()).collect();
+        assert!(matches!(
+            queued[..],
+            [
+                Ctl::Pad(7, PadCmd::Step(2)),
+                Ctl::Pad(7, PadCmd::Identify),
+                Ctl::Pad(12, PadCmd::Forget)
+            ]
         ));
     }
 }

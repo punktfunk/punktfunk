@@ -130,6 +130,8 @@ impl PadMenuScreen {
                     Row::Rumble => fx.cmds.push(ConsoleCmd::PadAction {
                         action: PadAction::Rumble.id().to_string(),
                         pad_key: self.key.clone(),
+                        pad: String::new(),
+                        to: None,
                     }),
                     Row::SpeakerVolume => return Some(MenuPulse::Boundary),
                 }
@@ -280,6 +282,8 @@ mod tests {
             vec![ConsoleCmd::PadAction {
                 action: "rumble".into(),
                 pad_key: "054c:0ce6:DualSense".into(),
+                pad: String::new(),
+                to: None,
             }]
         );
         assert!(fx.nav.is_none(), "rumble keeps the menu up");

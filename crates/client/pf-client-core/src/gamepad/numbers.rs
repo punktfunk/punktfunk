@@ -8,7 +8,7 @@
 //! press gives it a number, and the worker declares it before it routes that press.
 //!
 //! A controller no stream holds shows its number: the number's colour on the light bar and the
-//! number on the player lights ([`Lit`]).
+//! number on the player lights ([`Lit`]). Identify flashes it ([`flash`]).
 //!
 //! No SDL type: the tests below run on the Mac.
 
@@ -31,6 +31,11 @@ pub(super) fn counted(pads: &[(u32, bool)]) -> Vec<u32> {
         real
     }
 }
+
+/// Identify's light changes this often: on, off, on…
+const FLASH: Duration = Duration::from_millis(150);
+/// Light changes in one Identify: three flashes, about a second.
+const FLASHES: u128 = 6;
 
 /// The controllers resting at the worker's start, of those connected then. Only a console's
 /// start is one a person saw: a process that starts straight into a stream has none, so every
@@ -161,6 +166,16 @@ impl Numbers {
     pub(super) fn take(&mut self) -> Changed {
         std::mem::take(&mut self.changed)
     }
+
+    /// The Player row: `pad` takes number `to`, and whoever held it takes `pad`'s.
+    pub(super) fn step_to(&mut self, pad: u32, to: u8, now: Instant) {
+        self.step(Event::Step { pad, to }, now);
+    }
+
+    /// `pad` leaves the remembered order.
+    pub(super) fn forget(&mut self, pad: u32, now: Instant) {
+        self.step(Event::Forget { pad }, now);
+    }
 }
 
 /// What a controller's lights show: its number's colour on the light bar and its SDL player
@@ -199,6 +214,18 @@ impl Lit {
         }
         out
     }
+
+    /// Write `pad` again at the next plan, as after Identify's flashes.
+    pub(super) fn forget(&mut self, pad: u32) {
+        self.0.retain(|(p, _)| *p != pad);
+    }
+}
+
+/// Identify's light `elapsed` after it began: `Some(true)` on, `Some(false)` off, `None` once
+/// it is over and the number's light comes back.
+pub(super) fn flash(elapsed: Duration) -> Option<bool> {
+    let step = elapsed.as_millis() / FLASH.as_millis();
+    (step < FLASHES).then_some(step % 2 == 0)
 }
 
 #[cfg(test)]
@@ -379,6 +406,25 @@ mod tests {
         assert_eq!((n.acting(), n.take().board), (Some(2), true));
     }
 
+    /// A step swaps two numbers and places both; Forget takes a controller out of the order.
+    #[test]
+    fn step_and_forget_reach_the_rules() {
+        let t = Instant::now();
+        let mut n = Numbers::new(Vec::new(), Vec::new());
+        n.opened(1, None, &info("A", false), t);
+        n.opened(2, None, &info("B", false), t);
+        n.take();
+        n.step_to(2, 1, t);
+        assert_eq!((number(&n, 1), number(&n, 2)), (Some(2), Some(1)));
+        let c = n.take();
+        assert!(c.board && c.order);
+        assert_eq!(n.order().len(), 2);
+        n.forget(1, t);
+        assert!(n.take().order);
+        assert_eq!(n.order().len(), 1);
+        assert!(!n.controller(1).unwrap().placed);
+    }
+
     /// A controller no stream holds shows its number's colour and player lights, each written
     /// once. A stream takes it from the menu pads, and after the stream it is written again.
     #[test]
@@ -406,6 +452,18 @@ mod tests {
         );
         assert!(lit.plan(&[]).is_empty(), "a stream holds them");
         assert_eq!(lit.plan(&[(1, Some(2))]), [(1, two)], "after the stream");
+        lit.forget(1);
+        assert_eq!(lit.plan(&[(1, Some(2))]), [(1, two)], "after Identify");
+    }
+
+    /// Identify flashes on and off three times, then gives the light back.
+    #[test]
+    fn identify_flashes_three_times() {
+        let at = |ms| flash(Duration::from_millis(ms));
+        let seen: Vec<Option<bool>> = (0..8).map(|i| at(i * 150 + 10)).collect();
+        let on_off = [Some(true), Some(false)];
+        assert_eq!(seen[..6], [on_off, on_off, on_off].concat()[..]);
+        assert_eq!(seen[6..], [None, None]);
     }
 
     /// A host that ignores bit 10 reads the same index and pad-audio bits, and an unplaced
