@@ -7,8 +7,9 @@ Choose whether a stream ends with its game, and whether a game closes when you d
 
 ## When a game ends, and when a session does
 
-On Linux and Windows hosts, these settings are in the web console under **Host → Session**. They
-act only on a game the host launched for the session, never on one you started yourself.
+On Linux, Windows and macOS hosts, these settings are in the web console under **Host →
+Session**. They act only on a game the host launched for the session, never on one you started
+yourself.
 
 | Setting | Options (default first) |
 |---|---|
