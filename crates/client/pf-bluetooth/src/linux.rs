@@ -155,7 +155,6 @@ impl Worker {
         let mut shared = lock(&self.shared);
         shared.snapshot.adapter = adapter_state(self.read, self.search.searching());
         shared.snapshot.found = self.found.clone();
-        shared.snapshot.pair = self.pair;
     }
 
     fn objects(&mut self) -> zbus::Result<zbus::fdo::ManagedObjects> {
@@ -230,6 +229,8 @@ impl Worker {
         self.devices.get(&id).cloned()
     }
 
+    /// The snapshot's pair is written here and by [`crate::Bluetooth::pair`] alone: a read
+    /// between them would show the last pair's outcome as the new pair's.
     fn set_pair(&mut self, id: DeviceId, step: PairStep) {
         self.pair = Some(Pair { id, step });
         lock(&self.shared).snapshot.pair = self.pair;

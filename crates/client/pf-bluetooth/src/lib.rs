@@ -163,8 +163,14 @@ impl Bluetooth {
         self.send(Cmd::Scan(on));
     }
 
-    /// Pairs a found controller, trusts it and connects it. [`Snapshot::pair`] follows it.
+    /// Pairs a found controller, trusts it and connects it. [`Snapshot::pair`] follows it, and
+    /// names this pair as [`PairStep::Pairing`] from the moment of the call, so the last pair's
+    /// outcome never reads as this one's.
     pub fn pair(&self, id: DeviceId) {
+        lock(&self.shared).snapshot.pair = Some(Pair {
+            id,
+            step: PairStep::Pairing,
+        });
         self.send(Cmd::Pair(id));
     }
 
@@ -254,6 +260,47 @@ mod tests {
         ] {
             assert_eq!(DeviceId::from_address(serial), None, "{serial}");
         }
+    }
+
+    /// A handle over a worker that never answers, to read what a call alone leaves behind.
+    fn silent() -> Bluetooth {
+        let (tx, _rx) = mpsc::channel();
+        let snapshot = Snapshot {
+            adapter: Adapter::On,
+            found: Vec::new(),
+            pair: None,
+        };
+        let shared = Shared {
+            snapshot,
+            asked: Some(Instant::now()),
+        };
+        Bluetooth {
+            tx,
+            shared: Arc::new(Mutex::new(shared)),
+        }
+    }
+
+    #[test]
+    fn a_new_pair_reads_as_pairing_before_the_worker_answers() {
+        let bt = silent();
+        let (a, b) = (
+            DeviceId::from_address("0A:0B:0C:0D:0E:0F").unwrap(),
+            DeviceId::from_address("0A:0B:0C:0D:0E:10").unwrap(),
+        );
+        lock(&bt.shared).snapshot.pair = Some(Pair {
+            id: a,
+            step: PairStep::Failed,
+        });
+        bt.pair(b);
+        let pair = bt.snapshot().pair;
+        assert_eq!(
+            pair,
+            Some(Pair {
+                id: b,
+                step: PairStep::Pairing
+            }),
+            "the last pair's failure is not this one's"
+        );
     }
 
     #[cfg(not(target_os = "linux"))]
