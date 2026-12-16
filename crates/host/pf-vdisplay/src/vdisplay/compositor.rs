@@ -961,6 +961,19 @@ pub fn detect() -> Result<Compositor> {
     }
 }
 
+/// The backend `probe-compositor` checks: [`detect`]'s answer, except on Windows. Windows has one
+/// backend, the virtual-display driver, and [`detect`] refuses there.
+pub fn to_probe() -> Result<Compositor> {
+    #[cfg(target_os = "windows")]
+    {
+        Ok(Compositor::Windows)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        detect()
+    }
+}
+
 /// The backend [`detect`] picks from the pin or the live session, read without storing the
 /// session: for wording an error after the fact.
 #[cfg(target_os = "linux")]
