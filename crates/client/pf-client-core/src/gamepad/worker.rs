@@ -6,7 +6,7 @@
 
 use super::ds5::Ds5Feedback;
 use super::feedback::{hid_plan, is_dualsense, rumble_verdict, HidPlan, HidTarget, RumbleVerdict};
-use super::numbers::{arrival_flags, counted, resting_at_start, Numbers};
+use super::numbers::{arrival_flags, counted, resting_at_start, Lit, Numbers};
 use super::route::{
     ring_on_select_a, route, Action, Gates, MenuReads, MenuSettle, PadInput, PadRoute,
 };
@@ -620,6 +620,8 @@ pub(super) struct Worker {
     menu_settle: MenuSettle,
     /// Each open controller's power. Cached: [`publish`](Self::publish) runs on every hotplug.
     batteries: Batteries,
+    /// What the menu pads' lights show, the ones no stream holds.
+    lit: Lit,
     /// Connected ids in connection order (metadata only, no open).
     order: Vec<u32>,
     /// Stable key; unmatched pin is kept (survives disconnect) and falls through to automatic.
@@ -844,7 +846,8 @@ impl Worker {
 
     /// What the rules moved since the last call. In a session every open pad that now has a
     /// number is declared, in number order. A changed order is saved, a changed board
-    /// published. `removed` needs nothing: a slot's close already removed its pad on the host.
+    /// published, and the menu pads' lights follow their numbers. `removed` needs nothing: a
+    /// slot's close already removed its pad on the host.
     fn apply_numbers(&mut self) {
         if self.attached.is_some() {
             let open: Vec<u32> = self.undeclared.iter().map(|(id, _)| *id).collect();
@@ -864,6 +867,7 @@ impl Worker {
         if changed.board {
             self.publish();
         }
+        self.light();
     }
 
     /// A controller-type change. In a session, each forwarded pad whose declared kind moves
@@ -1554,6 +1558,25 @@ impl Worker {
         }
     }
 
+    /// Each menu pad's lights show its number: the colour on the light bar, the number on
+    /// the player lights. A slot's lights are the host's.
+    fn light(&mut self) {
+        let open: Vec<(u32, Option<u8>)> = (self.menu_open.iter())
+            .map(|(id, _)| (*id, self.numbers.controller(*id).and_then(|c| c.number)))
+            .collect();
+        for (id, light) in self.lit.plan(&open) {
+            let Some((_, pad)) = self.menu_open.iter_mut().find(|(open, _)| *open == id) else {
+                continue;
+            };
+            let [r, g, b] = light.colour;
+            let _ = pad.set_led(r, g, b);
+            let _ = match light.player {
+                Some(index) => pad.set_player_index(index),
+                None => pad.unset_player_index(),
+            };
+        }
+    }
+
     /// A session attaches: its rumble wakes this worker, the slots open, and the numbers
     /// freeze. The rules hear the open controllers first, so without a console before the
     /// stream they still number placed ones first. The Deck driver turns on only in-session
@@ -2159,6 +2182,7 @@ impl Worker {
             pad_test_last: None,
             menu_settle: MenuSettle::default(),
             batteries: Batteries::default(),
+            lit: Lit::default(),
             order: Vec::new(),
             pinned: None,
             forwarding: true,

@@ -7,10 +7,13 @@
 //! A controller the rules leave resting stays open but undeclared during a stream; its first
 //! press gives it a number, and the worker declares it before it routes that press.
 //!
+//! A controller no stream holds shows its number: the number's colour on the light bar and the
+//! number on the player lights ([`Lit`]).
+//!
 //! No SDL type: the tests below run on the Mac.
 
 use crate::menu_nav::PadInfo;
-use crate::players::{Changed, Controller, Event, Placed, Players};
+use crate::players::{colour, Changed, Controller, Event, Placed, Players};
 use punktfunk_core::input::ARRIVAL_FLAG_PLACED;
 use std::time::{Duration, Instant};
 
@@ -157,6 +160,44 @@ impl Numbers {
 
     pub(super) fn take(&mut self) -> Changed {
         std::mem::take(&mut self.changed)
+    }
+}
+
+/// What a controller's lights show: its number's colour on the light bar and its SDL player
+/// index (the number minus one) on the player lights. Without a number, dark.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Light {
+    pub(super) colour: [u8; 3],
+    pub(super) player: Option<u16>,
+}
+
+pub(super) fn light(number: Option<u8>) -> Light {
+    Light {
+        colour: number.map_or([0; 3], colour),
+        player: number.map(|n| u16::from(n.saturating_sub(1))),
+    }
+}
+
+/// The lights written to the controllers no stream holds, so each is written once per change.
+#[derive(Default)]
+pub(super) struct Lit(Vec<(u32, Light)>);
+
+impl Lit {
+    /// The lights to write now, of the open `(pad, number)`. A pad missing from `open` is
+    /// forgotten, so it is written again when it reopens after a stream.
+    pub(super) fn plan(&mut self, open: &[(u32, Option<u8>)]) -> Vec<(u32, Light)> {
+        self.0.retain(|(pad, _)| open.iter().any(|(p, _)| p == pad));
+        let mut out = Vec::new();
+        for &(pad, number) in open {
+            let want = light(number);
+            match self.0.iter_mut().find(|(p, _)| *p == pad) {
+                Some((_, shown)) if *shown == want => continue,
+                Some((_, shown)) => *shown = want,
+                None => self.0.push((pad, want)),
+            }
+            out.push((pad, want));
+        }
+        out
     }
 }
 
@@ -336,6 +377,35 @@ mod tests {
         assert!(!n.take().board);
         n.press(2, t);
         assert_eq!((n.acting(), n.take().board), (Some(2), true));
+    }
+
+    /// A controller no stream holds shows its number's colour and player lights, each written
+    /// once. A stream takes it from the menu pads, and after the stream it is written again.
+    #[test]
+    fn the_lights_show_the_number_until_a_stream_then_again() {
+        let mut lit = Lit::default();
+        let one = Light {
+            colour: crate::players::COLOURS[0],
+            player: Some(0),
+        };
+        let two = Light {
+            colour: crate::players::COLOURS[1],
+            player: Some(1),
+        };
+        let dark = Light {
+            colour: [0; 3],
+            player: None,
+        };
+        let console = [(1, Some(1)), (2, Some(2)), (3, None)];
+        assert_eq!(lit.plan(&console), [(1, one), (2, two), (3, dark)]);
+        assert!(lit.plan(&console).is_empty(), "nothing moved");
+        assert_eq!(
+            lit.plan(&[(1, Some(2)), (2, Some(1)), (3, None)]),
+            [(1, two), (2, one)],
+            "a step"
+        );
+        assert!(lit.plan(&[]).is_empty(), "a stream holds them");
+        assert_eq!(lit.plan(&[(1, Some(2))]), [(1, two)], "after the stream");
     }
 
     /// A host that ignores bit 10 reads the same index and pad-audio bits, and an unplaced
