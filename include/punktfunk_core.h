@@ -108,7 +108,7 @@
 // KWin / KDE Plasma.
 #define PUNKTFUNK_COMPOSITOR_KWIN 1
 
-// wlroots (Sway / River). Older clients sent it for Hyprland too; the host still honors that.
+// wlroots (Sway). Older clients sent it for Hyprland too; the host still honors that.
 #define PUNKTFUNK_COMPOSITOR_WLROOTS 2
 
 // Mutter / GNOME.

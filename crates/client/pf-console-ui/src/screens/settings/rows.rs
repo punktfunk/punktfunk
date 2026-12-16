@@ -1223,7 +1223,7 @@ const COMPOSITORS: [(&str, Label); 9] = [
     ("niri", || "niri"),
     ("umbriel", || "Umbriel"),
     ("mango", || "mango"),
-    ("wlroots", || "wlroots (Sway, River)"),
+    ("wlroots", || "wlroots (Sway)"),
     ("gamescope", || "gamescope"),
 ];
 pub(crate) const CODECS: [(&str, Label); 5] = [

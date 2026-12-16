@@ -10,7 +10,8 @@ use punktfunk_core::CompositorPref;
 pub enum Compositor {
     /// KWin / Plasma 6 — `zkde_screencast` virtual output.
     Kwin,
-    /// wlroots proper (Sway / scroll / River) — headless `swaymsg create_output`.
+    /// Sway and scroll — headless `swaymsg create_output`. River is detected here too, for
+    /// input only: it has no sway IPC.
     Wlroots,
     /// Mutter / GNOME — headless backend + Mutter DBus `RecordVirtual`.
     Mutter,
@@ -380,7 +381,7 @@ impl Compositor {
                 pref: CompositorPref::Wlroots,
                 id: "wlroots",
                 display_name: "wlroots",
-                label: "wlroots (Sway / River)",
+                label: "wlroots (Sway)",
                 os: Os::Linux,
                 session: Session::Desktop(ActiveKind::DesktopWlroots),
                 // scroll is a sway fork: sway IPC over `scrollmsg` and a `scroll-ipc.*` socket.
@@ -960,6 +961,19 @@ pub fn detect() -> Result<Compositor> {
     }
 }
 
+/// The backend `probe-compositor` checks: [`detect`]'s answer, except on Windows. Windows has one
+/// backend, the virtual-display driver, and [`detect`] refuses there.
+pub fn to_probe() -> Result<Compositor> {
+    #[cfg(target_os = "windows")]
+    {
+        Ok(Compositor::Windows)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        detect()
+    }
+}
+
 /// The backend [`detect`] picks from the pin or the live session, read without storing the
 /// session: for wording an error after the fact.
 #[cfg(target_os = "linux")]
@@ -1262,8 +1276,8 @@ mod tests {
                 has_primary: false,
                 places_launch_workspace: true,
                 applies_device_scale: false,
-                // accident: River is named, and the backend speaks only sway's IPC
-                label: "wlroots (Sway / River)",
+                // wanted: River is detected and takes input, but this backend speaks only sway IPC
+                label: "wlroots (Sway)",
                 id: "wlroots",
                 position: Some(3),
                 input_backend: "wlr",

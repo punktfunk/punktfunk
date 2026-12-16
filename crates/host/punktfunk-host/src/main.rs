@@ -607,7 +607,7 @@ fn real_main() -> Result<()> {
         Some("hdr-probe") => devtest::hdr_probe(),
         // Exit 0 iff a virtual output can be created now — bringup scripts poll this instead of `sleep`.
         Some("probe-compositor") => {
-            let compositor = vdisplay::detect()?;
+            let compositor = vdisplay::to_probe()?;
             vdisplay::probe(compositor).with_context(|| format!("{compositor:?} not ready"))?;
             println!("{compositor:?} ready");
             Ok(())
