@@ -18,7 +18,7 @@
     {"vid": "045E", "pid": "0B22", "rust": "xboxelite", "kotlin": "xboxelite", "browser": "xboxone"},
     {"vid": "054C", "pid": "05C4", "rust": null, "kotlin": "dualshock4", "browser": "dualshock4"},
     {"vid": "054C", "pid": "09CC", "rust": null, "kotlin": "dualshock4", "browser": "dualshock4"},
-    {"vid": "054C", "pid": "0BA0", "rust": null, "kotlin": "xbox360", "browser": "dualshock4"},
+    {"vid": "054C", "pid": "0BA0", "rust": null, "kotlin": "dualshock4", "browser": "dualshock4"},
     {"vid": "054C", "pid": "0CE6", "rust": null, "kotlin": "dualsense", "browser": "dualsense"},
     {"vid": "054C", "pid": "0DF2", "rust": "dualsenseedge", "kotlin": "dualsenseedge", "browser": "dualsenseedge"},
     {"vid": "057E", "pid": "2008", "rust": null, "kotlin": "joyconpair", "browser": "xbox360"},

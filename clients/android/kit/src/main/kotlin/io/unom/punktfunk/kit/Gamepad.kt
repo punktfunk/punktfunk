@@ -156,7 +156,7 @@ object Gamepad {
     // capture link forwards them, see DsDevice.parseState).
     private val PID_DUALSENSE = setOf(0x0CE6)
     private val PID_DUALSENSEEDGE = setOf(0x0DF2)
-    private val PID_DUALSHOCK4 = setOf(0x05C4, 0x09CC)
+    private val PID_DUALSHOCK4 = setOf(0x05C4, 0x09CC, 0x0BA0) // 0x0BA0: Sony's wireless adapter
 
     // Nintendo: Switch Pro Controller — the host builds the virtual hid-nintendo pad (correct
     // glyphs + positional layout).
