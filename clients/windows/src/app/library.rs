@@ -19,7 +19,8 @@ use super::{AppCtx, AsyncSetState, ConnectRequest, Dest, Msg, Shell, Svc};
 use pf_client_core::collate::{GroupBy, SortKey};
 use pf_client_core::hide;
 use pf_client_core::library::{
-    self, initials, store_label, GameEntry, LibraryError, ShelfStep, DESKTOP_ID,
+    self, initials, store_label, GameEntry, LibraryError, PlayAct, RunningGame, ShelfStep,
+    DESKTOP_ID,
 };
 use pf_client_core::library_layout as layout;
 pub(crate) use pf_client_core::library_layout::shelf_key;
@@ -172,9 +173,8 @@ pub(crate) struct LibraryState {
     pub(crate) games: Arc<Vec<GameEntry>>,
     pub(crate) stale: Option<Stale>,
     art: Art,
-    /// What the host has up (`/status`), by game id: `true` when this device launched it and
-    /// may end it.
-    running: HashMap<String, bool>,
+    /// What the host has up (`/status`), by game id.
+    running: HashMap<String, RunningGame>,
     /// The profile the shelf plays as, where the box lets this device hide its titles.
     pub(crate) hides: Option<Hides>,
 }
@@ -443,7 +443,9 @@ pub(crate) fn start_fetch(
                             (state.stale, state.phase) = (None, LibraryPhase::Ready);
                             publish(&state);
                         }
-                        ShelfStep::Running(games) => state.running = running(games),
+                        ShelfStep::Running(games) => {
+                            state.running = library::by_title(games.iter().cloned())
+                        }
                         ShelfStep::Offline(e) | ShelfStep::Failed(e) => {
                             failed(&mut state, e, &host.name);
                             publish(&state);
@@ -517,17 +519,6 @@ fn failed(state: &mut LibraryState, e: &LibraryError, host: &str) {
             false => Stale::Offline,
         });
     }
-}
-
-/// The titles up on the host by id, `true` where this device may end one.
-fn running(games: &[library::RunningGame]) -> HashMap<String, bool> {
-    let mut up = HashMap::new();
-    for g in games {
-        if let Some(id) = g.app_id.clone().filter(|_| g.is_up()) {
-            *up.entry(id).or_default() |= g.endable;
-        }
-    }
-    up
 }
 
 /// The profile `pick`, where its own enumerate row lets this device hide its titles.
@@ -654,10 +645,12 @@ impl Stores {
     }
 }
 
-/// What a shelf's rows are built from, beside its titles: sections, favourites, sort,
-/// grouping, search, columns, the Desktops names and whether the host has a desktop.
+/// What a shelf's rows are built from, beside its titles: sections, favourites, what this
+/// device can resume, sort, grouping, search, columns, the Desktops names and whether the host
+/// has a desktop.
 type RowsKey = (
     Vec<(layout::Section, bool)>,
+    Vec<String>,
     Vec<String>,
     SortKey,
     Option<GroupBy>,
@@ -685,6 +678,7 @@ impl RowsMemo {
         let key: RowsKey = (
             l.sections.to_vec(),
             l.favorites.to_vec(),
+            l.resumable.to_vec(),
             l.sort,
             l.group,
             l.search.to_string(),
@@ -713,8 +707,6 @@ struct Desk {
     name: String,
     os: String,
     online: bool,
-    /// What the host has up; empty when nothing.
-    playing: String,
     target: ConnectRequest,
 }
 
@@ -727,7 +719,7 @@ struct RowCx {
     /// The titles the rows index: the shelf, or the hidden ones while they show.
     games: Arc<Vec<GameEntry>>,
     art: Art,
-    running: HashMap<String, bool>,
+    running: HashMap<String, RunningGame>,
     favorites: Vec<String>,
     hides: Option<Hides>,
     /// The rows are the hidden titles: a click shows one again.
@@ -764,21 +756,26 @@ enum TitleAct {
 }
 
 impl RowCx {
-    /// Stream the shelf's host with no launch: its desktop, or the title it already runs. A
-    /// shelf is often a memory of a host that has since gone to sleep, so a MAC wakes it first.
+    /// Stream the shelf's host with no launch: its desktop. A shelf is often a memory of a host
+    /// that has since gone to sleep, so a MAC wakes it first.
     fn connect(&self) {
         let (svc, target) = (&self.svc, self.shelf.target.clone());
         initiate(&svc.ctx, target, true, &svc.set_screen, &svc.set_status);
     }
 
+    /// What Play on title `id` does now.
+    fn play_act(&self, id: &str) -> PlayAct {
+        PlayAct::of(self.running.get(id), self.here)
+    }
+
     /// Play title `id`: on this device's own host it starts there ([`Self::play_here`]); else
-    /// a stream launches it, and a title that runs is resumed.
+    /// a stream launches it, unless it is another device's running game ([`PlayAct::Desktop`]).
     fn play(&self, id: &str) {
         if self.here {
             return self.play_here(id);
         }
-        // The desktop is the host, not one of its titles; a title that runs is resumed.
-        if id == DESKTOP_ID || self.running.contains_key(id) {
+        // The desktop is the host, not one of its titles.
+        if id == DESKTOP_ID || self.play_act(id) == PlayAct::Desktop {
             return self.connect();
         }
         let target = ConnectRequest {
@@ -869,21 +866,14 @@ impl RowCx {
 
     /// The rows of a title's menu, from its state now: End game only while the host can end
     /// it, Hide for its profile only where the box lets this device. A hidden title's menu
-    /// only brings it back. A title up on this device's own host is played, not resumed.
+    /// only brings it back.
     fn menu_rows(&self, g: &GameEntry) -> MenuRows<TitleAct> {
         let mut m = MenuRows::new();
         if let Some(hides) = self.hides.as_ref().filter(|_| self.hidden_view) {
             m.push(client::lib_show_for(&hides.name), TitleAct::Show);
             return m;
         }
-        let up = self.running.get(&g.id).copied();
-        m.push(
-            match up.filter(|_| !self.here) {
-                Some(_) => client::lib_resume(),
-                None => common::common_play(),
-            },
-            TitleAct::Play,
-        );
+        m.push(self.play_act(&g.id).label(), TitleAct::Play);
         m.push(
             match self.favorites.contains(&g.id) {
                 true => client::lib_favorite_remove(),
@@ -902,7 +892,7 @@ impl RowCx {
             TitleAct::Shortcut,
         );
         // Only on a title this device launched and the host still runs.
-        if up == Some(true) {
+        if self.running.get(&g.id).is_some_and(|r| r.endable) {
             m.separator();
             m.push(client::lib_end_game(), TitleAct::End);
         }
@@ -1110,17 +1100,11 @@ fn poster(cx: &Rc<RowCx>, tile: Tile, caption: Caption, width: f64) -> View {
 }
 
 /// One Desktops tile: the host's card as the Hosts page draws it, its tile lit while the host
-/// answers, its line Desktop or the title it has up. A click streams that host's desktop.
+/// answers. A click streams that host's desktop.
 fn desktop_tile(cx: &Rc<RowCx>, i: usize) -> View {
     let pal = &cx.pal;
     let Some(d) = cx.desks.get(i) else {
         return Border::new().into();
-    };
-    let line = match d.playing.is_empty() {
-        true => muted(pal, client::lib_desktop()),
-        false => {
-            text(client::lib_resume_title(&d.playing)).foreground(pal.get(Token::SystemSuccess))
-        }
     };
     let face = hosts::Face {
         name: &d.name,
@@ -1129,7 +1113,7 @@ fn desktop_tile(cx: &Rc<RowCx>, i: usize) -> View {
             true => super::style::Tile::Lit,
             false => super::style::Tile::Asleep,
         },
-        line: line
+        line: muted(pal, client::lib_desktop())
             .font_size(12.0)
             .text_trimming(TextTrimming::CharacterEllipsis)
             .into(),
@@ -1534,6 +1518,10 @@ pub(crate) fn library_page(shell: &Shell) -> View {
                     games: &games,
                     sections: &layout::sections(&settings.library_sections),
                     favorites: &favorites,
+                    resumable: &match here(fp) {
+                        true => Vec::new(),
+                        false => library::resumable_ids(&state.running),
+                    },
                     sort: shell.library_sort,
                     group: shell.library_group,
                     search,
@@ -1623,21 +1611,14 @@ pub(crate) fn library_page(shell: &Shell) -> View {
         hides: state.hides.clone(),
         hidden_view: hidden.is_some(),
         desks: desks()
-            .map(|k| {
-                let online = shell.probed.online(&k.card_key());
-                Desk {
-                    name: k.name.clone(),
-                    os: k.os.clone(),
-                    online,
-                    playing: match online {
-                        true => library::now_playing(&k.fp_hex),
-                        false => String::new(),
-                    },
-                    target: ConnectRequest {
-                        host: HostTarget::from(k),
-                        ..ConnectRequest::default()
-                    },
-                }
+            .map(|k| Desk {
+                name: k.name.clone(),
+                os: k.os.clone(),
+                online: shell.probed.online(&k.card_key()),
+                target: ConnectRequest {
+                    host: HostTarget::from(k),
+                    ..ConnectRequest::default()
+                },
             })
             .collect(),
         here: here(fp),
@@ -1769,24 +1750,16 @@ fn details_sheet(
             cx.act(act, &game)
         }
     };
-    let up = cx.running.get(&g.id).copied();
     let favorite = cx.favorites.contains(&g.id);
     let favorite_name = match favorite {
         true => client::lib_favorite_remove(),
         false => client::lib_favorite_add(),
     };
     let mut acts: Vec<View> = vec![
-        icon_button(
-            "play",
-            // A title up on this device's own host is played, not resumed.
-            match up.filter(|_| !cx.here) {
-                Some(_) => client::lib_resume(),
-                None => common::common_play(),
-            },
-        )
-        .style(ButtonStyle::Accent)
-        .on_click(act(TitleAct::Play, true))
-        .into(),
+        icon_button("play", cx.play_act(&g.id).label())
+            .style(ButtonStyle::Accent)
+            .on_click(act(TitleAct::Play, true))
+            .into(),
         restyled(
             mark_button("heart", favorite_name).on_click(act(TitleAct::Favorite, false)),
             ButtonStyle::Accent,
@@ -1797,7 +1770,7 @@ fn details_sheet(
             .on_click(act(TitleAct::CopyLink, false))
             .tooltip(client::hostcard_copy_link()),
     ];
-    if up == Some(true) {
+    if cx.running.get(&g.id).is_some_and(|r| r.endable) {
         acts.push(
             button(client::lib_end_game())
                 .on_click(act(TitleAct::End, true))

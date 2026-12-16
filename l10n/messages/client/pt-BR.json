@@ -250,7 +250,6 @@
 	"screen_wish_monitors_held": "Os monitores do host não foram alterados porque outro dispositivo já estava transmitindo.",
 	"screen_wish_unavailable": "Não foi possível usar {role} — esse monitor não pode ser transmitido agora",
 	"screen_wish_no_monitors": "Não foi possível usar {role} — a área de trabalho que você está transmitindo não tem monitores",
-	"hostcard_resume": "Retomar",
 	"hostcard_send_logs": "Enviar logs ao host",
 	"hostcard_send_logs_hint": "Envia o log recente deste dispositivo ao host, para um relatório de bug.",
 	"hostcard_sending_logs": "Enviando logs para {host}…",

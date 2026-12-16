@@ -8,6 +8,9 @@ use crate::trust::Settings;
 /// One band of the Games tab, by the id `Settings::library_sections` stores.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Section {
+    /// The titles this device can resume. Not in [`Section::ALL`]: it leads whatever order is
+    /// stored, and nothing switches it off.
+    Running,
     Desktops,
     Recent,
     Favorites,
@@ -29,6 +32,7 @@ impl Section {
 
     pub fn id(self) -> &'static str {
         match self {
+            Section::Running => "running",
             Section::Desktops => "desktops",
             Section::Recent => "recent",
             Section::Favorites => "favorites",
@@ -41,6 +45,7 @@ impl Section {
     pub fn label(self) -> &'static str {
         use pf_l10n::client as m;
         match self {
+            Section::Running => m::lib_badge_running(),
             Section::Desktops => m::lib_section_desktops(),
             Section::Recent => m::lib_section_recent(),
             Section::Favorites => m::lib_section_favorites(),

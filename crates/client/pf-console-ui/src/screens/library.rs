@@ -750,18 +750,7 @@ impl LibraryScreen {
         }
     }
 
-    /// The desktop tile's caption: the host's desk, or the game it already has up. Reads
-    /// `HostRow::running`, as the Desktops tile does, so the two cannot disagree.
-    pub(crate) fn desktop_caption(&self) -> String {
-        if self.host.running.is_empty() {
-            pf_l10n::client::lib_desktop().into()
-        } else {
-            pf_l10n::client::lib_resume_title(&self.host.running)
-        }
-    }
-
-    /// This shelf's host itself, launching nothing — asking a host to launch what it is
-    /// already showing is how a second copy starts.
+    /// This shelf's host itself, launching nothing.
     fn desktop_intent(&self) -> ConnectIntent {
         ConnectIntent::to_host(&self.host, None)
     }
@@ -771,15 +760,31 @@ impl LibraryScreen {
         Self::launch_on(&self.host, g)
     }
 
-    /// Launch `g` on `host`, or resume it where its badge says it is up: launching a title
-    /// that is up starts a second copy. This device's own host streams nothing, so there `g`
-    /// is always started. OK on a poster and Play in its menu both read this.
+    /// Launch `g` on `host`. The host gives this device its own running launch back, so the
+    /// same launch resumes it. OK on a poster and Play in its menu both read this.
     pub(crate) fn launch_on(host: &HostRow, g: &LibraryGame) -> ConnectIntent {
-        let mut intent = ConnectIntent::to_host(host, Some((&g.id, &g.title)));
-        if g.running && !host.local {
-            intent.launch = None;
+        let game = (g.id.as_str(), g.title.as_str());
+        ConnectIntent::to_host(host, (!Self::on_desk(host, g)).then_some(game))
+    }
+
+    /// `g` is up and not this device's to resume: a launch would start a second copy, so the
+    /// host's desktop is streamed instead. This device's own host streams nothing, so there
+    /// `g` is started.
+    pub(crate) fn on_desk(host: &HostRow, g: &LibraryGame) -> bool {
+        g.running && !g.resumable && !host.local
+    }
+
+    /// The word for what OK on `g` does ([`Self::launch_on`]).
+    pub(crate) fn ok_word(host: &HostRow, g: &LibraryGame) -> &'static str {
+        if g.id == crate::library::DESKTOP_ID || Self::on_desk(host, g) {
+            pf_l10n::client::lib_desktop_action()
+        } else if g.running {
+            pf_l10n::client::lib_resume()
+        } else if g.launcher {
+            pf_l10n::common::common_open()
+        } else {
+            pf_l10n::common::common_play()
         }
-        intent
     }
 
     /// A search that found nothing: the shelf says so instead of standing empty.
@@ -1127,13 +1132,12 @@ impl LibraryScreen {
                 canvas.scale((arrive, arrive));
                 canvas.translate((-cx, -cy));
                 let art = this.covers.art.get(&game.id);
-                let desk = (game.id == crate::library::DESKTOP_ID).then(|| this.desktop_caption());
                 let stat = this.sort_caption(game);
                 let meta = card::meta(game, &this.host.name, stat.as_deref());
                 let card = card::Card {
                     game,
                     art,
-                    title: desk.as_deref().unwrap_or(&game.title),
+                    title: &game.title,
                     meta: &meta,
                     focused: focused && !this.quiet,
                 };
@@ -1493,7 +1497,6 @@ impl LibraryScreen {
         };
         let title = match (self.zone_title(ctx), game) {
             (Some(title), _) => Some(title),
-            (None, Some(g)) if g.id == crate::library::DESKTOP_ID => Some(self.desktop_caption()),
             (None, Some(g)) => Some(g.title.clone()),
             (None, None) => None,
         };
@@ -1935,12 +1938,7 @@ impl ScreenView for LibraryScreen {
         if !matches!(self.phase, LibraryPhase::Ready) {
             return None;
         }
-        let game = self.focused()?;
-        Some(if game.id == crate::library::DESKTOP_ID {
-            self.desktop_caption()
-        } else {
-            game.title.clone()
-        })
+        Some(self.focused()?.title.clone())
     }
 
     fn hints(&self, ctx: &Ctx) -> Vec<Hint> {
@@ -1949,9 +1947,12 @@ impl ScreenView for LibraryScreen {
                 return hints;
             }
         }
-        if !matches!(self.phase, LibraryPhase::Ready) || self.focused().is_none() {
+        let focused = self
+            .focused()
+            .filter(|_| matches!(self.phase, LibraryPhase::Ready));
+        let Some(game) = focused else {
             return vec![Hint::new(HintKey::Back, pf_l10n::common::common_back())];
-        }
+        };
         // Confirm and Secondary both bring a title back, so the legend lists each.
         if let Some(h) = &self.hidden {
             let show = pf_l10n::client::lib_show_for(&h.name);
@@ -1961,22 +1962,8 @@ impl ScreenView for LibraryScreen {
                 Hint::new(HintKey::Back, pf_l10n::common::common_back()),
             ];
         }
-        let desktop = self
-            .focused()
-            .is_some_and(|g| g.id == crate::library::DESKTOP_ID);
-        let running = self.focused().is_some_and(|g| g.running);
-        let launcher = self.focused().is_some_and(|g| g.launcher);
-        let ok = match (desktop, running, launcher) {
-            // The desktop tile resumes when the host has a game up, and it is the ONE tile
-            // that never launches anything.
-            (true, _, _) if !self.host.running.is_empty() => pf_l10n::client::lib_resume(),
-            (true, _, _) => pf_l10n::client::lib_desktop_action(),
-            (_, true, _) => pf_l10n::client::lib_resume(),
-            (_, false, true) => pf_l10n::common::common_open(),
-            (_, false, false) => pf_l10n::common::common_play(),
-        };
         vec![
-            Hint::new(HintKey::Confirm, ok),
+            Hint::new(HintKey::Confirm, Self::ok_word(&self.host, game)),
             Hint::new(HintKey::Secondary, pf_l10n::console::console_lib_options()),
             Hint::new(HintKey::Back, pf_l10n::common::common_back()),
         ]

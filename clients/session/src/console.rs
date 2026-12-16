@@ -1781,6 +1781,7 @@ fn build_rows(
                 // actions come from. Empty until the first refresh answers — and for
                 // an unpaired host, which has nothing to authenticate the ask with.
                 running: library::now_playing(&h.fp_hex),
+                resume: library::resume_game(&h.fp_hex),
                 // Ids straight through, dangling ones included: the bind screen only
                 // compares, and a deleted preset falls back at resolve, not here.
                 game_presets: h.game_presets.clone(),
@@ -2032,6 +2033,7 @@ fn to_model(games: &[library::GameEntry]) -> Vec<LibraryGame> {
             stats: g.stats,
             running: false,
             endable: false,
+            resumable: false,
             install: g.install.clone().map(Into::into),
             overrides: g.overrides.clone(),
         })

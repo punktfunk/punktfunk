@@ -89,6 +89,10 @@ pub struct LibraryGame {
     /// Running, and this device launched it: the host lets it end the title. Same source.
     #[serde(default)]
     pub endable: bool,
+    /// Running, and a launch by this device gets back into it
+    /// ([`pf_client_core::library::RunningGame::resumable`]). Same source.
+    #[serde(default)]
+    pub resumable: bool,
     /// A title a plugin installs. `None` is installed, as every other title is.
     #[serde(default)]
     pub install: Option<TitleFiles>,
@@ -219,8 +223,9 @@ struct Shared {
     /// Each launched title's `/status` row by library id and whether it plays on the host's own
     /// screen (`plane: local`) — the launch hold's answer: its state string (`launching`,
     /// `running`, …), whether a `window` is still to come, and why a launch there stopped. A
-    /// stream of the same title is another key. Replaced whole on every `/status` read.
-    states: std::collections::HashMap<(String, bool), pf_client_core::library::RunningGame>,
+    /// stream of the same title is another key; of two streams, the one this device may end.
+    /// Replaced whole on every `/status` read, and gone with the host's list.
+    states: HashMap<(String, bool), pf_client_core::library::RunningGame>,
     /// Every download the host reported, by library id: the launch hold's and the tiles'.
     downloads: std::collections::HashMap<String, pf_client_core::library::DownloadProgress>,
     /// This device's grants from the last `/status` read; `None` from a host without them.
@@ -293,12 +298,24 @@ impl Default for LibraryShared {
             order: 0,
             edits: 0,
             req: RequestKey::default(),
-            states: std::collections::HashMap::new(),
+            states: HashMap::new(),
             downloads: std::collections::HashMap::new(),
             grants: None,
             status_gen: 0,
             overrides: (0, HashMap::new()),
         })))
+    }
+}
+
+impl Shared {
+    /// Title `id` by the last `/status` read: up, this device's to end, this device's to resume.
+    fn title_state(&self, id: &str) -> (bool, bool, bool) {
+        let up = || (self.states.values()).filter(|r| r.is_up() && r.app_id.as_deref() == Some(id));
+        (
+            up().next().is_some(),
+            up().any(|r| r.endable),
+            up().any(|r| r.resumable()),
+        )
     }
 }
 
@@ -312,6 +329,7 @@ impl LibraryShared {
         s.req = req.clone();
         if new_host {
             s.games = Arc::default();
+            s.states.clear();
             s.order += 1;
             Self::restart(&mut s);
         }
@@ -366,8 +384,8 @@ impl LibraryShared {
     }
 
     /// `req`'s titles → carousel (empty = empty scene); dropped for any other fetch. Clears
-    /// cached staleness. A title the list on hand marks running stays so until the next
-    /// [`Self::set_running`].
+    /// cached staleness. What runs is the last [`Self::set_running`]'s, before this list or
+    /// after it.
     ///
     /// Launchers move to the front, host title order kept within each group. Grouping here
     /// so cursor math, the art pump, and [`GridShape`] all see the same prefix.
@@ -401,17 +419,8 @@ impl LibraryShared {
         if s.req != *req {
             return;
         }
-        // The list on hand is this host's (`begin` clears another's). A title it marked running
-        // stays so, and leads, until the next `/status` read: a refreshed list carries no state.
-        let up: HashMap<&str, bool> = (s.games.iter())
-            .filter(|g| g.running)
-            .map(|g| (g.id.as_str(), g.endable))
-            .collect();
         for g in &mut games {
-            if let Some(&endable) = up.get(g.id.as_str()) {
-                g.running = true;
-                g.endable = endable;
-            }
+            (g.running, g.endable, g.resumable) = s.title_state(&g.id);
         }
         order(&mut games);
         s.phase = if empty {
@@ -426,37 +435,35 @@ impl LibraryShared {
         s.order += 1;
     }
 
-    /// The host's `/status` `games[]`, read after the catalog: which titles are up (the
-    /// Resume badge, re-ordered) and each one's state (the launch hold). An empty list
-    /// clears every badge (older or unreachable host).
+    /// The host's `/status` `games[]`: which titles are up (the Running badge and row,
+    /// re-ordered) and each one's state (the launch hold). An empty list clears every badge
+    /// (older or unreachable host).
     ///
     /// The badge side is a no-op — no generation bump, no copy — when nothing changed. This is
     /// polled. The order moves only when a title's new state moves it.
     pub fn set_running(&self, games: &[pf_client_core::library::RunningGame]) {
         let mut s = self.0.lock().unwrap();
         s.status_gen += 1;
-        s.states = games
-            .iter()
-            .filter_map(|g| Some(((g.app_id.clone()?, g.plane == "local"), g.clone())))
-            .collect();
-        let state = |g: &LibraryGame| {
-            let mine = |r: &&pf_client_core::library::RunningGame| {
-                r.is_up() && r.app_id.as_deref() == Some(g.id.as_str())
-            };
-            (
-                games.iter().any(|r| mine(&r)),
-                games.iter().filter(mine).any(|r| r.endable),
-            )
-        };
-        if s.games.iter().all(|g| state(g) == (g.running, g.endable)) {
+        s.states.clear();
+        for g in games {
+            let Some(id) = g.app_id.clone() else { continue };
+            let key = (id, g.plane == "local");
+            if g.endable || !s.states.contains_key(&key) {
+                s.states.insert(key, g.clone());
+            }
+        }
+        let same = |g: &LibraryGame| s.title_state(&g.id) == (g.running, g.endable, g.resumable);
+        if s.games.iter().all(same) {
             return;
         }
-        let list = Arc::make_mut(&mut s.games);
+        let mut games = std::mem::take(&mut s.games);
+        let list = Arc::make_mut(&mut games);
         for g in list.iter_mut() {
-            (g.running, g.endable) = state(g);
+            (g.running, g.endable, g.resumable) = s.title_state(&g.id);
         }
         let moved = !list.is_sorted_by_key(order_key);
         order(list);
+        s.games = games;
         s.generation += 1;
         s.order += u64::from(moved);
     }
@@ -715,6 +722,7 @@ fn desktop_tile() -> LibraryGame {
         stats: None,
         running: false,
         endable: false,
+        resumable: false,
         install: None,
         overrides: None,
     }
@@ -864,10 +872,10 @@ mod tests {
         assert_eq!(after.order, snap.order, "no title moved, so no re-sort");
     }
 
-    /// A refreshed list carries no running state. Until the next `/status` read the titles the
-    /// list on hand marked running keep the badge and the lead; another host's list keeps none.
+    /// A list carries no running state: what runs is the last `/status` read's, taken before the
+    /// first list or after it, until the next read. Another host's list keeps none of it.
     #[test]
-    fn a_refreshed_list_keeps_the_running_titles_until_the_next_status_read() {
+    fn a_list_takes_what_runs_from_the_last_status_read() {
         let g = |title: &str| LibraryGame {
             id: format!("steam:{title}"),
             title: title.to_string(),
@@ -875,10 +883,15 @@ mod tests {
             ..Default::default()
         };
         let shared = LibraryShared::default();
-        shared.set_games(&shared.req(), vec![g("Celeste"), g("Tunic")]);
-        let mut up = running(&["steam:Tunic"], "running");
+        // Another device streams it too, listed last: this device's own row decides.
+        let mut up = running(&["steam:Tunic", "steam:Tunic"], "running");
         up[0].endable = true;
         shared.set_running(&up);
+        shared.set_games(&shared.req(), vec![g("Celeste"), g("Tunic")]);
+        assert!(
+            shared.snapshot().games[1].resumable,
+            "known before the list"
+        );
 
         shared.set_games(&shared.req(), vec![g("Celeste"), g("Rez"), g("Tunic")]);
         let snap = shared.snapshot();
@@ -889,8 +902,8 @@ mod tests {
             "Tunic still leads"
         );
         assert!(
-            snap.games[1].running && snap.games[1].endable,
-            "the badge and End Game stay"
+            snap.games[1].running && snap.games[1].endable && snap.games[1].resumable,
+            "the badge, End Game and Resume stay"
         );
 
         shared.begin(&RequestKey::new("another host"));

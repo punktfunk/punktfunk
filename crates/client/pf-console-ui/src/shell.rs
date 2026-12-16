@@ -1943,6 +1943,7 @@ fn stand_in_games() -> Vec<crate::library::LibraryGame> {
         stats: None,
         running: i == 1,
         endable: false,
+        resumable: false,
         install: None,
         overrides: None,
     };

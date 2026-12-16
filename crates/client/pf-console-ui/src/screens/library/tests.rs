@@ -805,6 +805,66 @@ fn a_band_holds_its_titles_out_of_the_grid_only_while_it_shows() {
     assert!(!s.view.is_empty(), "the titles still fill the grid");
 }
 
+/// The Running row leads every stored order with this device's own games. It comes in above
+/// the focus without taking it, and hands the focus down when its game ends.
+#[test]
+fn the_running_row_leads_and_leaves_the_focus_where_it_is() {
+    use crate::library::Section;
+    crate::screens::settings::tests::fake_home();
+    let library = LibraryShared::default();
+    library.set_games(&library.req(), games(&[("Own", None), ("Other", None)]));
+    let mut s = LibraryScreen::new(&host());
+    let mut settings = pf_client_core::trust::Settings {
+        library_sections: "games,desktops".into(),
+        ..Default::default()
+    };
+    let up = |id: &str, endable| pf_client_core::library::RunningGame {
+        app_id: Some(id.into()),
+        title: String::new(),
+        state: "running".into(),
+        awaiting_window: false,
+        session_id: None,
+        endable,
+        plane: String::new(),
+        outcome: None,
+    };
+    let mut frame = |s: &mut LibraryScreen| {
+        let ctx = Ctx::test(&mut settings, &library);
+        s.sync(&library);
+        s.adopt_settings(&ctx);
+        let (bands, _) = s.place_zone(&ctx);
+        let on = match s.zone {
+            Zone::Band { band, .. } => Some(bands[band].section),
+            _ => None,
+        };
+        (bands, on)
+    };
+    let sections = |bands: &[games::Band]| bands.iter().map(|b| b.section).collect::<Vec<_>>();
+
+    library.set_running(&[up("g1", false)]);
+    let (bands, _) = frame(&mut s);
+    assert_eq!(
+        sections(&bands),
+        [Section::Desktops],
+        "another device's game"
+    );
+
+    s.zone = Zone::Band { band: 0, item: 0 };
+    frame(&mut s);
+    library.set_running(&[up("g0", true), up("g1", false)]);
+    let (bands, on) = frame(&mut s);
+    assert_eq!(sections(&bands), [Section::Running, Section::Desktops]);
+    assert_eq!(on, Some(Section::Desktops), "the focus stays on its row");
+    assert!(matches!(bands[0].items[..], [games::Item::Game(i)] if s.games[i].id == "g0"));
+
+    s.zone = Zone::Band { band: 0, item: 0 };
+    frame(&mut s);
+    library.set_running(&[]);
+    let (bands, on) = frame(&mut s);
+    assert_eq!(sections(&bands), [Section::Desktops]);
+    assert_eq!(on, None, "the grid stood under it");
+}
+
 #[test]
 fn the_legend_swaps_with_the_focus() {
     let (mut s, library) = plain_shelf();
@@ -1578,29 +1638,25 @@ fn an_empty_library_still_streams_the_desktop() {
     );
 }
 
-/// The caption is the verb: it names the game the host already has up, so the tile
-/// does not read "Desktop" while pressing it resumes Elden Ring.
+/// The desktop tile opens the desktop and says so, whatever game the host has up.
 #[test]
-fn the_desktop_tile_says_resume_when_the_host_has_a_game_up() {
-    let busy = HostRow {
-        running: "Elden Ring".into(),
-        ..host()
-    };
-    let s = LibraryScreen::new(&busy);
-    assert_eq!(s.desktop_caption(), "Resume Elden Ring");
-    assert_eq!(s.desktop_intent().title, "Elden Ring");
-
-    let idle = LibraryScreen::new(&host());
-    assert_eq!(idle.desktop_caption(), "Desktop");
-    assert_eq!(idle.desktop_intent().title, "Desk");
+fn the_desktop_tile_streams_the_desktop_while_a_game_runs() {
+    let (mut s, library) = plain_shelf();
+    let mut settings = shelf_settings();
+    s.host.running = "Elden Ring".into();
+    let hints = s.hints(&Ctx::test(&mut settings, &library));
+    assert_eq!(hints[0].label, "Stream");
+    let (_, fx) = press(&mut s, &library, &mut settings, MenuEvent::Confirm);
+    let intent = fx.connect.expect("a connect");
+    assert_eq!((intent.launch, intent.title.as_str()), (None, "Desk"));
 }
 
-/// OK where a title reads Resume connects to it and launches nothing: a second launch of a
-/// title that is up starts a second copy. Where it reads Play, OK launches it. This device's
-/// own host streams nothing, so OK starts the title there either way.
+/// OK on a title this device left running launches it by id, which the host answers with the
+/// running copy. Another device's title would start a second copy, so OK streams the desktop.
+/// This device's own host streams nothing, so OK starts the title there either way.
 #[test]
-fn ok_on_a_title_that_is_up_resumes_it_without_a_launch() {
-    for local in [false, true] {
+fn ok_on_a_title_that_is_up_resumes_only_this_devices_own() {
+    for (local, own) in [(false, true), (false, false), (true, false)] {
         let (mut s, library) = plain_shelf();
         let mut settings = shelf_settings();
         s.host.local = local;
@@ -1610,7 +1666,7 @@ fn ok_on_a_title_that_is_up_resumes_it_without_a_launch() {
             state: "running".into(),
             awaiting_window: false,
             session_id: None,
-            endable: false,
+            endable: own,
             plane: String::new(),
             outcome: None,
         }]);
@@ -1627,12 +1683,11 @@ fn ok_on_a_title_that_is_up_resumes_it_without_a_launch() {
         };
         let up = ok_on("g2");
         let idle = ok_on("g1");
-        let launch = local.then(|| "g2".to_string());
-        assert_eq!(
-            up,
-            ("Resume".into(), launch, "Nimbus".into()),
-            "local {local}"
-        );
+        let want = match local || own {
+            true => ("Resume".into(), Some("g2".into()), "Nimbus".into()),
+            false => ("Stream".into(), None, "Desk".into()),
+        };
+        assert_eq!(up, want, "local {local}, own {own}");
         let launch = Some("g1".to_string());
         assert_eq!(
             idle,

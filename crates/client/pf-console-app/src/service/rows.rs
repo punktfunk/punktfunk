@@ -156,6 +156,7 @@ impl Service {
             game_presets: h.game_presets.clone(),
             profile: h.profile.clone(),
             running: String::new(),
+            resume: None,
             // The host's last answer for this device. Only a paired host can be asked.
             screens: self
                 .screens
@@ -254,6 +255,7 @@ fn discovered_row(d: &DiscoveredHost) -> HostRow {
         // Needs `/api/v1/status`, which this client does not ask — the same reason
         // `LibraryGame::running` is false here. Empty renders as no line.
         running: String::new(),
+        resume: None,
         screens: None,
         local: false,
     }
@@ -283,6 +285,7 @@ pub(super) fn to_model(games: &[GameEntry]) -> Vec<LibraryGame> {
             // Host state, and this client never asks for it — see `ConsoleCmd::RefreshRunning`.
             running: false,
             endable: false,
+            resumable: false,
             // Plugin installs ride on the desktop's catalog; this one lists installed titles.
             install: None,
             overrides: g.overrides.clone(),

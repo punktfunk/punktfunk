@@ -426,18 +426,12 @@ fn header(
     online: bool,
 ) -> View {
     let pal = &svc.pal;
-    let connect = icon_button(
-        "play",
-        match status {
-            Status::Playing(_) => client::hostcard_resume(),
-            _ => common::common_connect(),
-        },
-    )
-    .style(ButtonStyle::Accent)
-    .on_click({
-        let (svc, target) = (svc.clone(), target.clone());
-        move || hosts::connect_saved(&svc, target.clone(), online)
-    });
+    let connect = icon_button("play", common::common_connect())
+        .style(ButtonStyle::Accent)
+        .on_click({
+            let (svc, target) = (svc.clone(), target.clone());
+            move || hosts::connect_saved(&svc, target.clone(), online)
+        });
     let mut acts: Vec<View> = Vec::new();
     if !hosts::is_here(&target.host) {
         acts.push(connect.into());

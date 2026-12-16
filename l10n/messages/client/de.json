@@ -238,7 +238,6 @@
 	"screen_wish_monitors_held": "Die Monitore des Hosts wurden nicht geändert, weil bereits ein anderes Gerät gestreamt hat.",
 	"screen_wish_unavailable": "{role} ließ sich nicht verwenden – dieser Monitor kann gerade nicht gestreamt werden",
 	"screen_wish_no_monitors": "{role} ließ sich nicht verwenden – der Desktop, den du streamst, hat keine Monitore",
-	"hostcard_resume": "Fortsetzen",
 	"hostcard_send_logs": "Logs an den Host senden",
 	"hostcard_send_logs_hint": "Lädt das aktuelle Log dieses Geräts für einen Fehlerbericht auf den Host hoch.",
 	"hostcard_sending_logs": "Logs werden an {host} gesendet…",

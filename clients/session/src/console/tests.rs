@@ -359,7 +359,7 @@ fn the_shared_host_row_vectors_agree() {
     let file: serde_json::Value = serde_json::from_str(raw).expect("vector file parses");
     let cases = file["cases"].as_array().expect("cases");
     assert!(!cases.is_empty());
-    let answered = ["running", "actions", "screens"];
+    let answered = ["running", "resume", "actions", "screens"];
     let row = serde_json::to_value(HostRow::default()).unwrap();
     let derived: std::collections::BTreeSet<&str> = (row.as_object().unwrap().keys())
         .map(String::as_str)
@@ -516,6 +516,7 @@ fn open_shelf(library: &LibraryShared, req: &RequestKey) {
         stats: None,
         running: false,
         endable: false,
+        resumable: false,
         install: None,
         overrides: None,
     };

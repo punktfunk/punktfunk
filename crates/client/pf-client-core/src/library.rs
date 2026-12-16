@@ -13,6 +13,7 @@
 
 pub use punktfunk_core::game_overrides::GameOverrides;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 #[cfg(desktop)]
 use std::collections::VecDeque;
 #[cfg(fetch)]
@@ -1129,6 +1130,84 @@ impl RunningGame {
     pub fn streamed_here(&self) -> bool {
         self.endable && self.session_id.is_some() && self.app_id.is_some()
     }
+
+    /// A stream of this title gets back into it: this device launched it, and the host gives
+    /// a device its own running launch back when the launch names the title. Another device's
+    /// title would start a second copy, and a `local` one was never streamed.
+    pub fn resumable(&self) -> bool {
+        self.is_up() && self.endable && self.plane != "local" && self.app_id.is_some()
+    }
+}
+
+/// The game a host's menu offers to resume ([`RunningGame::resumable`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+pub struct ResumeGame {
+    /// Library title id, what the connect launches.
+    pub id: String,
+    pub title: String,
+}
+
+impl ResumeGame {
+    /// The first of `games` this device can resume that has a title to name.
+    pub fn of(games: &[RunningGame]) -> Option<ResumeGame> {
+        let g = (games.iter()).find(|g| g.resumable() && !g.title.is_empty())?;
+        Some(ResumeGame {
+            id: g.app_id.clone()?,
+            title: g.title.clone(),
+        })
+    }
+}
+
+/// What a host has up, by title id: of two rows for one title, the one this device may end.
+pub fn by_title(games: impl IntoIterator<Item = RunningGame>) -> HashMap<String, RunningGame> {
+    let mut by_id: HashMap<String, RunningGame> = HashMap::new();
+    for g in games.into_iter().filter(RunningGame::is_up) {
+        let Some(id) = g.app_id.clone() else { continue };
+        if by_id.get(&id).is_none_or(|kept| !kept.endable) {
+            by_id.insert(id, g);
+        }
+    }
+    by_id
+}
+
+/// The ids of `up` this device can resume, sorted: the Running row's titles.
+pub fn resumable_ids(up: &HashMap<String, RunningGame>) -> Vec<String> {
+    let mut ids: Vec<String> = (up.iter().filter(|(_, g)| g.resumable()))
+        .map(|(id, _)| id.clone())
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// What Play on a title does in the desktop clients.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlayAct {
+    /// Launch it.
+    Play,
+    /// Launch it, which the host answers with this device's own running copy.
+    Resume,
+    /// Stream the host's desktop: a launch would start a second copy of another device's game.
+    Desktop,
+}
+
+impl PlayAct {
+    /// `up` is the title's row in what the host runs; `here`, the host is this device's own,
+    /// which streams nothing.
+    pub fn of(up: Option<&RunningGame>, here: bool) -> PlayAct {
+        match up {
+            Some(g) if !here && g.resumable() => PlayAct::Resume,
+            Some(_) if !here => PlayAct::Desktop,
+            _ => PlayAct::Play,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PlayAct::Play => pf_l10n::common::common_play(),
+            PlayAct::Resume => pf_l10n::client::lib_resume(),
+            PlayAct::Desktop => pf_l10n::client::lib_desktop_action(),
+        }
+    }
 }
 
 /// What asking the host to end a game came to (`POST /api/v1/game/end`).
@@ -1276,7 +1355,8 @@ pub enum ShelfStep<'a> {
     Waking,
     /// The host's catalog, already stored on disk.
     Live(&'a [GameEntry]),
-    /// What the host has up, read after its catalog.
+    /// What the host has up: the last answer kept from it, before any catalog, then a read
+    /// after its catalog.
     Running(&'a [RunningGame]),
     /// The host did not answer with a catalog; the cached shelf stays.
     Offline(&'a LibraryError),
@@ -1357,11 +1437,12 @@ fn open_on(
     }
 }
 
-/// Open `host`'s shelf as `profile`, on this thread: the cached catalog first, then the host's,
-/// stored on disk, then what the host has up. With `wake` (Auto-wake) and a MAC on the target,
-/// a magic packet goes out first, and a silent host is asked again every [`WAKE_RESEND_SECS`]
-/// for [`WAKE_TIMEOUT_SECS`]; a refusal is asked once. `each` takes every step and returns
-/// `false` once a newer open owns the shelf, which ends this one. Answers the host catalog's
+/// Open `host`'s shelf as `profile`, on this thread: what [`running`] kept of the host's last
+/// answer, so the shelf's first frame has it, the cached catalog, the host's, stored on disk,
+/// then what the host has up. With `wake` (Auto-wake) and a MAC on the target, a magic packet
+/// goes out first, and a silent host is asked again every [`WAKE_RESEND_SECS`] for
+/// [`WAKE_TIMEOUT_SECS`]; a refusal is asked once. `each` takes every step and returns `false`
+/// once a newer open owns the shelf, which ends this one. Answers the host catalog's
 /// `event_seq`, where [`watch_shelf`] starts; `None` without a live catalog or from a host
 /// without the change route.
 ///
@@ -1380,6 +1461,10 @@ pub fn open_shelf(
     let mgmt = host.mgmt_port.unwrap_or(DEFAULT_MGMT_PORT);
     let cached = fp.and_then(|fp| crate::library_cache::load(fp, profile));
     let api = host.api(identity);
+    let known = fp.map(running).unwrap_or_default();
+    if !known.is_empty() && !each(ShelfStep::Running(&known)) {
+        return None;
+    }
     let started = Instant::now();
     let mut seq = None;
     {
@@ -1495,7 +1580,7 @@ pub(crate) struct FpCache<T> {
 }
 
 #[cfg(fetch)]
-type FpEntries<T> = std::collections::HashMap<String, (Instant, Vec<T>)>;
+type FpEntries<T> = HashMap<String, (Instant, Vec<T>)>;
 
 /// A best-effort mgmt GET: address, mgmt port, stream port, identity, pin.
 #[cfg(fetch)]
@@ -1600,6 +1685,12 @@ pub fn now_playing(fp_hex: &str) -> String {
         .find(|g| !g.title.is_empty())
         .map(|g| g.title)
         .unwrap_or_default()
+}
+
+/// The game a host's menu offers to resume, from the same answer as [`now_playing`].
+#[cfg(fetch)]
+pub fn resume_game(fp_hex: &str) -> Option<ResumeGame> {
+    ResumeGame::of(&RUNNING.get(fp_hex))
 }
 
 /// Ask the host what it has up unless [`RUNNING_TTL`] says the last answer still
@@ -2226,6 +2317,54 @@ mod tests {
         let left = r#"{"app_id":"steam:1","state":"detached","endable":true}"#;
         assert!(!row(left).streamed_here(), "nobody streams it");
         assert!(row(left).is_up());
+    }
+
+    /// Only a game this device launched for a stream is its to resume. The Swift and Kotlin
+    /// clients keep the same table.
+    #[test]
+    fn a_device_resumes_only_its_own_streamed_launch() {
+        let table = [
+            (
+                r#""state":"running","session_id":3,"endable":true,"plane":"native""#,
+                true,
+            ),
+            (
+                r#""state":"detached","endable":true,"plane":"native""#,
+                true,
+            ),
+            (r#""state":"running","endable":true"#, true),
+            (
+                r#""state":"running","endable":false,"plane":"native""#,
+                false,
+            ),
+            (r#""state":"running""#, false),
+            (r#""state":"running","endable":true,"plane":"local""#, false),
+            (r#""state":"exited","endable":true,"plane":"native""#, false),
+        ];
+        for (fields, want) in table {
+            let g = row(&format!(r#"{{"app_id":"steam:1","title":"A",{fields}}}"#));
+            assert_eq!(g.resumable(), want, "{fields}");
+            assert_eq!(ResumeGame::of(&[g]).is_some(), want, "{fields}");
+        }
+        let untitled = r#"{"state":"running","endable":true,"title":"Typed command"}"#;
+        assert!(!row(untitled).resumable(), "no library id to launch");
+        let other = r#"{"app_id":"steam:2","title":"B","state":"running"}"#;
+        let own = r#"{"app_id":"steam:3","title":"C","state":"grace","endable":true}"#;
+        let got = ResumeGame::of(&[row(other), row(own)]).unwrap();
+        assert_eq!((got.id.as_str(), got.title.as_str()), ("steam:3", "C"));
+
+        // Two devices stream one title: this device's row decides.
+        let twin = r#"{"app_id":"steam:3","title":"C","state":"running"}"#;
+        let up = by_title([row(own), row(twin), row(other)]);
+        assert_eq!(resumable_ids(&up), ["steam:3"]);
+        for (id, here, want) in [
+            ("steam:3", false, PlayAct::Resume),
+            ("steam:2", false, PlayAct::Desktop),
+            ("steam:1", false, PlayAct::Play),
+            ("steam:3", true, PlayAct::Play),
+        ] {
+            assert_eq!(PlayAct::of(up.get(id), here), want, "{id}, here {here}");
+        }
     }
 
     #[test]

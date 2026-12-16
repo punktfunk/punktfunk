@@ -180,7 +180,6 @@
 	"screen_wish_monitors_held": "Notice once at stream start: another device's session already decided whether the host's monitors are on.",
 	"screen_wish_unavailable": "Notice once at stream start: the monitor the preset asked for is off, taken or missing. role is the monitor's connector (HDMI-A-1).",
 	"screen_wish_no_monitors": "Notice once at stream start: the session runs on a desktop with no monitors, such as a seat. role is a screen role's name (Second screen) or a monitor's connector.",
-	"hostcard_resume": "Button that connects to a host where a game is already running.",
 	"hostcard_send_logs": "Menu item that uploads this device's log to the host for a bug report.",
 	"hostcard_sending_logs": "Notice while the log upload runs. {host} is the host's name.",
 	"hostcard_logs_sent_body": "Notice after the log upload succeeded. {host} is the host's name. 'Logs' is the name of the web console's page.",

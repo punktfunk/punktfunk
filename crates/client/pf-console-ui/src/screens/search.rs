@@ -269,16 +269,9 @@ mod tests {
     #[test]
     fn search_reads_the_pseudo_language() {
         let s = SearchScreen::new(&host(), &HashMap::new());
-        let mut shelf = super::super::library::LibraryScreen::new(&host());
-        shelf.set_query("star");
         pf_l10n::with_language("en-XA", || {
             let title = s.title();
             assert!(title.starts_with('[') && title.contains("Desk"), "{title}");
-            let caption = shelf.desktop_caption();
-            assert!(
-                caption.starts_with('[') && caption.ends_with(']'),
-                "{caption}"
-            );
         });
     }
 }

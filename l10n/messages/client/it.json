@@ -250,7 +250,6 @@
 	"screen_wish_monitors_held": "I monitor dell’host non sono stati modificati perché un altro dispositivo era già in streaming.",
 	"screen_wish_unavailable": "Impossibile usare {role} — al momento quel monitor non può essere trasmesso",
 	"screen_wish_no_monitors": "Impossibile usare {role} — il desktop in streaming non ha monitor",
-	"hostcard_resume": "Riprendi",
 	"hostcard_send_logs": "Invia log all’host",
 	"hostcard_send_logs_hint": "Carica sull’host il log recente di questo dispositivo, per una segnalazione di bug.",
 	"hostcard_sending_logs": "Invio dei log a {host}…",

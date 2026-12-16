@@ -143,9 +143,6 @@ enum OnOk<'h> {
     Games,
     /// Wake first; the overlay connects once the host answers.
     WakeConnect(&'h HostRow),
-    /// A connect to a host with a game up, which the card already names: the same press,
-    /// but one that gets back into the game.
-    Resume(&'h HostRow),
     /// Dial even when the pips say offline: a routed or VPN host can miss mDNS and still
     /// answer.
     Connect(&'h HostRow),
@@ -158,7 +155,6 @@ fn on_ok<'h>(slot: &Slot<'h>) -> OnOk<'h> {
         Slot::Host(h) if !h.paired => OnOk::Pair(h),
         Slot::Host(h) if h.local => OnOk::Games,
         Slot::Host(h) if h.wakes_on_ok() => OnOk::WakeConnect(h),
-        Slot::Host(h) if !h.running.is_empty() => OnOk::Resume(h),
         Slot::Host(h) => OnOk::Connect(h),
     }
 }
@@ -564,7 +560,7 @@ impl ScreenView for HomeScreen {
                     ))),
                     OnOk::Games => fx.tab = Some(crate::shell::Tab::Games),
                     OnOk::WakeConnect(h) => fx.cmds.push(ConsoleCmd::wake(&h.key, true)),
-                    OnOk::Resume(h) | OnOk::Connect(h) => {
+                    OnOk::Connect(h) => {
                         fx.connect = Some(ConnectIntent::to_host(h, None));
                     }
                 }
@@ -736,7 +732,6 @@ impl ScreenView for HomeScreen {
             OnOk::Pair(_) => pf_l10n::console::console_card_pair(),
             OnOk::Games => pf_l10n::console::console_verb_games(),
             OnOk::WakeConnect(_) => pf_l10n::console::console_hint_wake_connect(),
-            OnOk::Resume(_) => pf_l10n::client::hostcard_resume(),
             OnOk::Connect(_) => pf_l10n::common::common_connect(),
         };
         let mut hints = vec![Hint::new(HintKey::Confirm, word)];
@@ -1775,10 +1770,9 @@ mod tests {
         assert_eq!(intent.title, "Tower · Work");
     }
 
-    /// Connect on a host with a game up resumes it, so the takeover names the game, as the
-    /// card menu's Connect and the shelf's desk tile do.
+    /// Connect on a host with a game up opens the desktop, and the takeover names the host.
     #[test]
-    fn a_running_hosts_connect_names_the_game() {
+    fn a_running_hosts_connect_names_the_host() {
         let mut settings = ctx_settings();
         let hosts = [HostRow {
             running: "Elden Ring".into(),
@@ -1793,8 +1787,8 @@ mod tests {
         let mut fx = Outbox::default();
         s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
         let intent = fx.connect.expect("a connect");
-        assert_eq!(intent.title, "Elden Ring");
-        assert_eq!(intent.launch, None, "resuming launches nothing");
+        assert_eq!(intent.title, "busy");
+        assert_eq!(intent.launch, None, "Connect launches nothing");
     }
 
     #[test]
@@ -1808,36 +1802,6 @@ mod tests {
         assert!(
             matches!(fx.nav, Some(crate::screens::Nav::Push(b)) if matches!(*b, Screen::AddHost(_)))
         );
-    }
-
-    /// A host with a game up is one you get back INTO, and the tile says which game.
-    /// Same press either way — only the word changes.
-    #[test]
-    fn a_running_host_relabels_connect_as_resume() {
-        let mut settings = ctx_settings();
-        let idle = host("idle", true, true, false);
-        let busy = HostRow {
-            running: "Elden Ring".into(),
-            ..host("busy", true, true, false)
-        };
-        let hosts = [idle, busy];
-        let library = crate::library::LibraryShared::default();
-        let ctx = Ctx {
-            hosts: &hosts,
-            ..Ctx::test(&mut settings, &library)
-        };
-        let confirm = |s: &HomeScreen| {
-            s.hints(&ctx)
-                .into_iter()
-                .find(|h| h.key == HintKey::Confirm)
-                .map(|h| h.label)
-                .unwrap_or_default()
-        };
-        let mut s = HomeScreen::new();
-        s.reconcile(&hosts);
-        assert_eq!(confirm(&s), "Connect");
-        s.cursor = 1;
-        assert_eq!(confirm(&s), "Resume");
     }
 
     /// With Auto-wake off a sleeping card reads Offline and promises no wake. Its Wake verb,
