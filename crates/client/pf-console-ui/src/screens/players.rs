@@ -538,7 +538,7 @@ fn card(
         _ => None,
     };
     let state = match (t, face) {
-        (Target::Pad(i), Some(face)) => card_state(&pads[i], face),
+        (Target::Pad(i), Some(face)) => card_state(&pads[i], face, in_use(pads)),
         _ => CardState::Live,
     };
     let ui = &crate::theme::card(canvas, ui, r, radius, PanelStroke::Edge, state, k as f32);
@@ -637,14 +637,22 @@ fn card(
     draw_parts(canvas, line, &parts, (l, base), ui.ink(Tone::SECOND), max_w);
 }
 
-/// A controller card's state: dimmed resting or held, glowing in its colour when it acted last.
-fn card_state(p: &PadInfo, face: Face) -> CardState {
-    match (face, p.number.filter(|_| p.acting)) {
+/// A controller card's state: dimmed resting or held, glowing in its colour when it acted last
+/// and `players` controllers are in use. One player alone has nothing to tell apart.
+fn card_state(p: &PadInfo, face: Face, players: usize) -> CardState {
+    match (face, p.number.filter(|_| p.acting && players >= 2)) {
         (Face::Resting, _) => CardState::Resting,
         (Face::Held(_), _) => CardState::Held,
         (_, Some(n)) => CardState::Acting(Tag::player(n).colour),
         (_, None) => CardState::Live,
     }
+}
+
+/// Controllers in use: those with a number that are not held.
+fn in_use(pads: &[PadInfo]) -> usize {
+    (pads.iter())
+        .filter(|p| p.number.is_some() && p.held.is_none())
+        .count()
 }
 
 /// A controller card's line, as parts joined by a dot; `true` marks a warning. Live: how it is
@@ -1136,7 +1144,7 @@ mod tests {
         on_card(&runs, "DualSense", rects[0]);
         on_card(&runs, "Bluetooth", rects[0]);
         assert!(!runs.iter().any(|r| r.text.starts_with("Streams as")));
-        assert_eq!(card_state(&pads[0], Face::Live), CardState::Live);
+        assert_eq!(card_state(&pads[0], Face::Live, 2), CardState::Live);
     }
 
     /// The card that acted last glows in its number's colour; the others stay live.
@@ -1148,8 +1156,13 @@ mod tests {
         ];
         two[1].acting = true;
         let blue = Tag::player(2).colour;
-        assert_eq!(card_state(&two[1], Face::Live), CardState::Acting(blue));
-        assert_eq!(card_state(&two[0], Face::Live), CardState::Live);
+        assert_eq!(card_state(&two[1], Face::Live, 2), CardState::Acting(blue));
+        assert_eq!(card_state(&two[0], Face::Live, 2), CardState::Live);
+        assert_eq!(
+            card_state(&two[1], Face::Live, 1),
+            CardState::Live,
+            "one player alone does not glow"
+        );
         let (runs, rects) = board(&two, Platform::Desktop);
         on_card(&runs, "2", rects[1]);
     }
@@ -1172,7 +1185,7 @@ mod tests {
         let order = targets(&ctx, &[]);
         assert_eq!(order, [Target::Pad(2), Target::Pad(1), Target::Pad(0)]);
         assert_eq!(face(&pads[0], false), Face::Resting);
-        assert_eq!(card_state(&pads[0], Face::Resting), CardState::Resting);
+        assert_eq!(card_state(&pads[0], Face::Resting, 2), CardState::Resting);
         let (runs, rects) = board(&pads, Platform::Desktop);
         on_card(&runs, "Press a button to use it", rects[2]);
         on_card(&runs, "Steam Controller", rects[2]);
@@ -1189,7 +1202,7 @@ mod tests {
             },
         ];
         assert_eq!(face(&pads[1], false), Face::Held(272));
-        assert_eq!(card_state(&pads[1], Face::Held(272)), CardState::Held);
+        assert_eq!(card_state(&pads[1], Face::Held(272), 2), CardState::Held);
         let (runs, rects) = board(&pads, Platform::Desktop);
         on_card(&runs, "2", rects[1]);
         on_card(&runs, "Reconnecting \u{b7} place held 4:32", rects[1]);
