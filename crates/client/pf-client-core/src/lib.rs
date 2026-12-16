@@ -48,6 +48,7 @@ pub mod host_list;
 mod gamepad {
     mod ds5;
     mod feedback;
+    mod numbers;
     mod route;
 }
 // Player numbers on controllers: the rules every pad stack shares, and the remembered order.

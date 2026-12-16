@@ -1,0 +1,319 @@
+//! Player numbers in the pad worker, over plain values. [`Numbers`] holds the process's one
+//! [`Players`] table and feeds it what the worker sees: a counted controller once it is open
+//! (its serial is readable only then), a disconnect, a press, a stream starting and ending, and
+//! the time. [`Numbers::due`] says which open controllers to declare to the host, and where: a
+//! controller's wire index is its player number minus one, so one controller is still index 0.
+//!
+//! A controller the rules leave resting stays open but undeclared during a stream; its first
+//! press gives it a number, and the worker declares it before it routes that press.
+//!
+//! No SDL type: the tests below run on the Mac.
+
+use crate::menu_nav::PadInfo;
+use crate::players::{Changed, Controller, Event, Placed, Players};
+use punktfunk_core::input::ARRIVAL_FLAG_PLACED;
+use std::time::{Duration, Instant};
+
+/// How often the rules hear that only time passed: resting and holds count in minutes.
+const TICK: Duration = Duration::from_secs(1);
+
+/// The controllers the rules count, of the connected `(pad, steam_virtual)` in plug order:
+/// every real one, else every one of Steam's virtual pads. A Steam Input shadow beside its real
+/// controller would count the controller twice.
+pub(super) fn counted(pads: &[(u32, bool)]) -> Vec<u32> {
+    let real: Vec<u32> = pads.iter().filter(|p| !p.1).map(|p| p.0).collect();
+    if real.is_empty() {
+        pads.iter().map(|p| p.0).collect()
+    } else {
+        real
+    }
+}
+
+/// [`InputKind::GamepadArrival`](punktfunk_core::input::InputKind::GamepadArrival) `flags`
+/// for wire pad `index`. Unplaced, the word is the index alone, as before player numbers.
+pub(super) fn arrival_flags(index: u8, placed: bool) -> u32 {
+    u32::from(index) | if placed { ARRIVAL_FLAG_PLACED } else { 0 }
+}
+
+pub(super) struct Numbers {
+    players: Players,
+    /// SDL's pads when the worker started: each rests until its first press.
+    at_start: Vec<u32>,
+    acting: Option<u32>,
+    ticked: Option<Instant>,
+    /// What the steps moved since [`Self::take`].
+    changed: Changed,
+}
+
+impl Numbers {
+    pub(super) fn new(order: Vec<Placed>, at_start: Vec<u32>) -> Numbers {
+        Numbers {
+            players: Players::new(order),
+            at_start,
+            acting: None,
+            ticked: None,
+            changed: Changed::default(),
+        }
+    }
+
+    fn step(&mut self, ev: Event, now: Instant) {
+        let c = self.players.step(ev, now);
+        self.changed.board |= c.board;
+        self.changed.order |= c.order;
+        self.changed.removed.extend(c.removed);
+    }
+
+    /// A counted controller is open: the rules hear of it once, under its serial when SDL
+    /// reads one, else under its key.
+    pub(super) fn opened(&mut self, pad: u32, serial: Option<&str>, info: &PadInfo, now: Instant) {
+        if self.players.controller(pad).is_some() {
+            return;
+        }
+        let ev = Event::Connected {
+            pad,
+            id: self.players.id_for(serial, &info.key),
+            name: info.name.clone(),
+            at_start: self.at_start.contains(&pad),
+            steam: info.steam_virtual,
+        };
+        self.step(ev, now);
+    }
+
+    /// Every controller the rules know that is not in `counted` is gone: unplugged, or a
+    /// virtual pad once a real one is there.
+    pub(super) fn keep(&mut self, counted: &[u32], now: Instant) {
+        let gone: Vec<u32> = (self.players.controllers().iter())
+            .filter_map(|c| c.pad)
+            .filter(|pad| !counted.contains(pad))
+            .collect();
+        for pad in gone {
+            self.step(Event::Gone { pad }, now);
+        }
+    }
+
+    /// A button went down, or a stick or trigger passed half its travel. A controller the
+    /// rules do not count never acts.
+    pub(super) fn press(&mut self, pad: u32, now: Instant) {
+        if self.players.controller(pad).is_none() {
+            return;
+        }
+        if self.acting != Some(pad) {
+            self.acting = Some(pad);
+            self.changed.board = true;
+        }
+        self.step(Event::Pressed { pad }, now);
+    }
+
+    /// A session attaches (`true`, before any slot opens) or detaches.
+    pub(super) fn playing(&mut self, on: bool, now: Instant) {
+        self.step(Event::Playing(on), now);
+    }
+
+    /// The time, at most once a [`TICK`]. True when the rules heard it.
+    pub(super) fn tick(&mut self, now: Instant) -> bool {
+        if self
+            .ticked
+            .is_some_and(|t| now.saturating_duration_since(t) < TICK)
+        {
+            return false;
+        }
+        self.ticked = Some(now);
+        self.step(Event::Tick, now);
+        true
+    }
+
+    pub(super) fn controller(&self, pad: u32) -> Option<&Controller> {
+        self.players.controller(pad)
+    }
+
+    pub(super) fn acting(&self) -> Option<u32> {
+        self.acting
+    }
+
+    pub(super) fn order(&self) -> &[Placed] {
+        self.players.order()
+    }
+
+    /// Of the open, undeclared pads, those with a number, as `(pad, wire index)` in number
+    /// order. One without a number rests and waits for its first press.
+    pub(super) fn due(&self, undeclared: &[u32]) -> Vec<(u32, u8)> {
+        let mut due: Vec<(u32, u8)> = (undeclared.iter())
+            .filter_map(|&pad| Some((pad, self.controller(pad)?.number? - 1)))
+            .collect();
+        due.sort_by_key(|&(_, index)| index);
+        due
+    }
+
+    pub(super) fn take(&mut self) -> Changed {
+        std::mem::take(&mut self.changed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::route::{route, Action, Gates, PadInput, PadRoute};
+    use super::*;
+    use crate::players::pad_id;
+    use punktfunk_core::input::gamepad::BTN_A;
+
+    fn info(name: &str, steam: bool) -> PadInfo {
+        PadInfo {
+            name: name.into(),
+            key: format!("045e:0b12:{name}"),
+            steam_virtual: steam,
+            ..Default::default()
+        }
+    }
+
+    fn number(n: &Numbers, pad: u32) -> Option<u8> {
+        n.controller(pad).and_then(|c| c.number)
+    }
+
+    /// Placed controllers come first, and each opens on its number's index, in number order.
+    /// One controller alone is index 0, as before player numbers.
+    #[test]
+    fn a_controller_gets_its_number_as_wire_index() {
+        let t = Instant::now();
+        let mut alone = Numbers::new(Vec::new(), Vec::new());
+        alone.playing(true, t);
+        alone.opened(7, None, &info("Pad", false), t);
+        assert_eq!(alone.due(&[7]), [(7, 0)]);
+
+        let b = Placed {
+            id: pad_id(None, &info("B", false).key, 0),
+            name: "B".into(),
+        };
+        let mut n = Numbers::new(vec![b], Vec::new());
+        n.opened(1, None, &info("A", false), t);
+        n.opened(2, None, &info("B", false), t);
+        n.playing(true, t);
+        assert_eq!((number(&n, 1), number(&n, 2)), (Some(2), Some(1)));
+        assert_eq!(n.due(&[1, 2]), [(2, 0), (1, 1)]);
+        assert!(n.controller(2).unwrap().placed);
+        assert_eq!(n.order().len(), 1, "opening places nobody");
+    }
+
+    /// While a stream runs, a declared controller keeps its number whatever else happens, so
+    /// its slot's index stays right.
+    #[test]
+    fn a_live_slot_is_never_renumbered() {
+        let t = Instant::now();
+        let mut n = Numbers::new(Vec::new(), Vec::new());
+        n.playing(true, t);
+        for pad in [1, 2, 3] {
+            n.opened(pad, None, &info(&format!("P{pad}"), false), t);
+        }
+        assert_eq!(n.due(&[3, 1, 2]), [(1, 0), (2, 1), (3, 2)]);
+        let live = |n: &Numbers| (number(n, 2), number(n, 3));
+        n.keep(&[2, 3], t);
+        assert_eq!(live(&n), (Some(2), Some(3)), "a drop");
+        n.opened(4, None, &info("P4", false), t);
+        assert_eq!(n.due(&[4]), [(4, 0)], "a newcomer takes the free number");
+        n.press(3, t);
+        n.tick(t + Duration::from_secs(11 * 60));
+        assert_eq!(live(&n), (Some(2), Some(3)), "a press, then eleven minutes");
+    }
+
+    /// A controller there when the worker started rests: opened, but not due. Its first press
+    /// makes it due at the lowest free number.
+    #[test]
+    fn a_resting_controller_is_declared_on_its_first_press() {
+        let t = Instant::now();
+        let mut n = Numbers::new(Vec::new(), vec![1, 2]);
+        n.playing(true, t);
+        n.opened(1, None, &info("A", false), t);
+        n.opened(2, None, &info("B", false), t);
+        assert!(n.due(&[1, 2]).is_empty());
+        n.press(2, t);
+        assert_eq!(n.due(&[1, 2]), [(2, 0)]);
+        n.press(1, t);
+        assert_eq!(n.due(&[1]), [(1, 1)]);
+    }
+
+    /// The worker's order for a press on a resting controller: the rules hear it, the
+    /// controller is declared, then the press is routed through its new slot. The arrival goes
+    /// out first and the press follows on the same index.
+    #[test]
+    fn a_first_press_reaches_the_host_behind_its_arrival() {
+        let t = Instant::now();
+        let mut n = Numbers::new(Vec::new(), vec![5]);
+        n.playing(true, t);
+        n.opened(5, None, &info("A", false), t);
+        let mut undeclared = vec![5];
+        let mut slots: Vec<(u32, u8, PadRoute)> = Vec::new();
+        let mut wire: Vec<(&str, u8)> = Vec::new();
+
+        n.press(5, t);
+        for (pad, index) in n.due(&undeclared) {
+            undeclared.retain(|&u| u != pad);
+            wire.push(("arrival", index));
+            slots.push((pad, index, PadRoute::new(&[], &[])));
+        }
+        let (_, index, slot) = slots.iter_mut().find(|s| s.0 == 5).expect("a slot");
+        let press = PadInput::Button {
+            bit: BTN_A,
+            down: true,
+        };
+        for action in route(press, &Gates::default(), slot, t) {
+            if matches!(
+                action,
+                Action::Wire {
+                    bit: BTN_A,
+                    down: true
+                }
+            ) {
+                wire.push(("A down", *index));
+            }
+        }
+        assert_eq!(wire, [("arrival", 0), ("A down", 0)]);
+    }
+
+    /// A shadow is never counted, so it has no number and never acts. With only Steam's
+    /// virtual pads connected, they are counted, in plug order.
+    #[test]
+    fn a_shadow_pad_has_no_number() {
+        let t = Instant::now();
+        assert_eq!(counted(&[(1, false), (2, true), (3, false)]), [1, 3]);
+        assert_eq!(counted(&[(4, true), (2, true)]), [4, 2]);
+
+        let mut n = Numbers::new(Vec::new(), Vec::new());
+        n.opened(1, None, &info("DualSense", false), t);
+        n.press(1, t);
+        n.press(2, t);
+        assert_eq!((number(&n, 1), number(&n, 2)), (Some(1), None));
+        assert_eq!(n.acting(), Some(1));
+        assert!(n.due(&[2]).is_empty());
+
+        let mut steam = Numbers::new(Vec::new(), vec![4, 2]);
+        steam.opened(4, None, &info("Steam Virtual Gamepad", true), t);
+        steam.opened(2, None, &info("Steam Virtual Gamepad", true), t);
+        assert_eq!((number(&steam, 4), number(&steam, 2)), (Some(1), Some(2)));
+    }
+
+    /// `acting` moves when another controller presses, not on each press.
+    #[test]
+    fn acting_moves_only_when_another_controller_presses() {
+        let t = Instant::now();
+        let mut n = Numbers::new(Vec::new(), Vec::new());
+        n.opened(1, None, &info("A", false), t);
+        n.opened(2, None, &info("B", false), t);
+        n.take();
+        n.press(1, t);
+        assert!(n.take().board);
+        n.press(1, t);
+        assert!(!n.take().board);
+        n.press(2, t);
+        assert_eq!((n.acting(), n.take().board), (Some(2), true));
+    }
+
+    /// A host that ignores bit 10 reads the same index and pad-audio bits, and an unplaced
+    /// controller sends the word it always sent.
+    #[test]
+    fn an_old_host_reads_the_same_arrival() {
+        use punktfunk_core::input::decode_gamepad_arrival;
+        assert_eq!(arrival_flags(3, false), 3);
+        assert_eq!(decode_gamepad_arrival(arrival_flags(3, true)), (3, 0));
+        let with_audio = arrival_flags(2, true) | (0b11 << 8);
+        assert_eq!(decode_gamepad_arrival(with_audio), (2, 0b11));
+    }
+}

@@ -10,12 +10,14 @@
 //! driver stays off; an attached session supersedes. This thread is the single
 //! rumble/HID-output consumer. Menu types live in `menu_nav`.
 //!
-//! `worker` owns SDL and the forwarded slots; `route` decides where pad input goes, through
-//! each slot's [`crate::shortcuts::Engine`]; `feedback` decides what rumble and HID output a
-//! pad is told; `ds5` builds the DualSense effects packets.
+//! `worker` owns SDL and the forwarded slots; `numbers` keeps the player numbers, and a slot's
+//! wire index is its number minus one; `route` decides where pad input goes, through each
+//! slot's [`crate::shortcuts::Engine`]; `feedback` decides what rumble and HID output a pad is
+//! told; `ds5` builds the DualSense effects packets.
 
 mod ds5;
 mod feedback;
+mod numbers;
 mod route;
 mod worker;
 
@@ -429,6 +431,7 @@ impl PadThread {
             w.shortcut_poll();
             w.menu_poll();
             w.battery_poll();
+            w.players_poll();
             w.render_feedback();
             if w.take_posted() {
                 wake();
@@ -488,7 +491,8 @@ impl GamepadPump {
         }
     }
 
-    /// Per-wakeup work: ctl drain, shortcut holds, menu repeat, rumble/HID. ≲30 ms keeps
+    /// Per-wakeup work: ctl drain, shortcut holds, menu repeat, the player numbers' clock,
+    /// rumble/HID. ≲30 ms keeps
     /// shortcut holds and haptics inside the threaded worker's tolerances. Nothing while
     /// the pad thread holds the worker: it does this work itself.
     pub fn tick(&mut self) {
@@ -499,6 +503,7 @@ impl GamepadPump {
         w.shortcut_poll();
         w.menu_poll();
         w.battery_poll();
+        w.players_poll();
         w.render_feedback();
     }
 
