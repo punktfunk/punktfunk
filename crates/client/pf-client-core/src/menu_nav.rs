@@ -261,6 +261,30 @@ pub struct PadInfo {
     /// This client plays the host's pad audio on this pad (a DualSense with a lane open), so
     /// its card offers the per-controller audio rows.
     pub audio: bool,
+    /// Names this controller while it stays connected, and only in this run: the desktop's SDL
+    /// instance id. Never a serial number. A command names a controller by it, never by `key`.
+    pub id: String,
+    /// Its player number, 1 to 16; `None` while it rests or the rules do not count it.
+    pub number: Option<u8>,
+    /// The person put it in the remembered order.
+    pub placed: bool,
+    pub link: PadLink,
+    /// The controller that pressed something last. It moves only when another one presses.
+    pub acting: bool,
+}
+
+/// How a controller reaches this device.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PadLink {
+    Usb,
+    Bluetooth,
+    /// Its own radio, such as a dongle.
+    Wireless,
+    /// Not known yet: the desktop learns the link only from an open controller.
+    #[default]
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

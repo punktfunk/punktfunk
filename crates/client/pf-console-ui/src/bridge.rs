@@ -11,9 +11,10 @@ use crate::{
 };
 use pf_client_core::connect::ConnectOutcome;
 use pf_client_core::console::{OverlayAction, PointerButton, PointerInput, SessionPhase};
-use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse, PadBattery, PadInfo};
+use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse, PadBattery, PadInfo, PadLink};
 use pf_client_core::trust::{KnownHosts, Settings};
 use punktfunk_core::config::GamepadPref;
+use punktfunk_core::input::MAX_PADS;
 use punktfunk_core::reject::RejectReason;
 use std::sync::Arc;
 
@@ -114,8 +115,10 @@ impl EntryJson {
 }
 
 /// The connected controllers: `{"label": "DualSense", "pref": 1, "pads": [{name, key, pref,
-/// steam_virtual, battery: {percent, charging} | null, detail, forwarded, rumble, audio}],
-/// "others": [{name, kind, detail}]}`.
+/// steam_virtual, battery: {percent, charging} | null, detail, forwarded, rumble, audio, id,
+/// number: n | null, placed, link: "usb" | "bluetooth" | "wireless" | "unknown", acting}],
+/// "others": [{name, kind, detail}]}`. A shell that keeps no player numbers sends none of the
+/// last five.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct PadsJson {
     #[serde(default)]
@@ -149,6 +152,17 @@ struct PadJson {
     /// This client plays pad audio on the pad, so its card shows the speaker rows.
     #[serde(default)]
     audio: bool,
+    /// The shell's handle for this controller while it is connected; never a serial number.
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    number: Option<u8>,
+    #[serde(default)]
+    placed: bool,
+    #[serde(default)]
+    link: PadLink,
+    #[serde(default)]
+    acting: bool,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -182,6 +196,11 @@ impl PadsJson {
                 forwarded: j.forwarded,
                 rumble: j.rumble,
                 audio: j.audio,
+                id: j.id,
+                number: j.number.filter(|&n| (1..=MAX_PADS as u8).contains(&n)),
+                placed: j.placed,
+                link: j.link,
+                acting: j.acting,
             })
             .collect();
         (self.label, self.pref.map(GamepadPref::from_u8), pads)

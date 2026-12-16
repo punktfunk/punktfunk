@@ -654,6 +654,7 @@ impl Worker {
             name
         };
         Some(PadInfo {
+            id: id.to_string(),
             key,
             steam_virtual,
             name,
@@ -665,6 +666,7 @@ impl Worker {
             forwarded: true,
             rumble: false,
             audio: crate::pad_audio::is_tier_a_ds5(vid, pid),
+            ..Default::default()
         })
     }
 

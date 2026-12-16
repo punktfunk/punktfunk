@@ -105,7 +105,11 @@
       ], "others": []},
       {"label": "DualSense", "pref": 2, "pads": [
         {"name": "DualSense", "key": "054C:0CE6:DualSense", "pref": 2, "steam_virtual": false, "detail": "054C:0CE6 · gamepad", "forwarded": true, "rumble": true, "audio": true, "battery": {"percent": 42, "charging": false}}
-      ], "others": [{"name": "Keyboard", "kind": "keyboard", "detail": "USB"}]}
+      ], "others": [{"name": "Keyboard", "kind": "keyboard", "detail": "USB"}]},
+      {"label": "DualSense", "pref": 2, "pads": [
+        {"name": "DualSense", "key": "054C:0CE6:DualSense", "pref": 2, "steam_virtual": false, "detail": "054C:0CE6 · gamepad", "forwarded": true, "rumble": true, "battery": null, "id": "7", "number": 2, "placed": true, "link": "bluetooth", "acting": true},
+        {"name": "Xbox Wireless Controller", "key": "045E:0B13:Xbox Wireless Controller", "pref": 1, "steam_virtual": false, "detail": "045E:0B13 · gamepad", "forwarded": true, "rumble": true, "battery": null, "id": "9", "number": null, "placed": false, "link": "usb", "acting": false}
+      ], "others": []}
     ],
     "Settings": [{"bitrate_kbps": 20000, "gamepad_ui_enabled": false, "android.low_latency": false}],
     "HostRow": [

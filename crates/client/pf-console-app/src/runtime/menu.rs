@@ -358,6 +358,10 @@ fn pad_infos(batch: &[PadSample], stored: GamepadType) -> impl Iterator<Item = P
         rumble: true,
         // No pad audio lane here.
         audio: false,
+        id: format!("slot{}", s.slot),
+        // The system numbers its players by slot.
+        number: Some(s.slot + 1),
+        ..Default::default()
     })
 }
 
