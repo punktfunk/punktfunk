@@ -64,7 +64,7 @@ systemctl --user enable --now punktfunk-host
 sudo loginctl enable-linger "$USER"
 ```
 
-Reboot; the host comes up on the autologin session. Full setup:
+Reboot, and the host comes up on the autologin session. Full setup:
 [Running as a Service](/docs/running-as-a-service).
 
 ## Known limits
@@ -81,11 +81,11 @@ Reboot; the host comes up on the autologin session. Full setup:
 The session is locked. Unlock it, and turn the lock screen off as in
 [Start the host](#start-the-host).
 
-### gnome-shell won't start, or the host logs "GPU … not supported by EGL" [#the-glegl-userspace]
+### gnome-shell won't start, or its log says "GPU … not supported by EGL" [#the-glegl-userspace]
 
-The NVIDIA GL/EGL userspace is missing; the base driver package doesn't always pull it in. Install
-it — on Ubuntu `libnvidia-gl-<version>` matching your driver; on Fedora and Arch it comes with the
-driver package — then check the vendor file exists:
+The NVIDIA GL and EGL libraries are missing: the base driver package doesn't always install them.
+On Ubuntu, install `libnvidia-gl-<version>` for your driver version; on Fedora and Arch they come
+with the driver package. Then check that the vendor file exists:
 
 ```sh
 ls /usr/share/glvnd/egl_vendor.d/10_nvidia.json

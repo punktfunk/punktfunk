@@ -6,8 +6,8 @@ description: Let a friend stream from your host without joining your home networ
 Let a friend outside your home stream from your host, and reach nothing else on your network.
 [Pairing](/docs/pairing) and [access levels](/docs/access-levels) already decide what their device
 may do; this page only gets them to the host. To share your screen with them once they're in, see
-[Play together](/docs/play-together). Your own devices need none of it: put them and the host on
-[a VPN](/docs/security#keep-it-on-a-trusted-network).
+[Play together](/docs/play-together). Your own devices don't need any of this: put them and the
+host on [a VPN](/docs/security#keep-it-on-a-trusted-network).
 
 ## Pick a path
 
@@ -19,8 +19,8 @@ may do; this page only gets them to the host. To share your screen with them onc
 | A browser, with nothing to install | [The browser client](/docs/browser-client#from-outside-your-network) at a domain you own |
 
 The paths on this page open one port: UDP `9777` carries the stream, video and audio included. With
-[seats](/docs/profiles#what-a-seat-can-do) on, open UDP `9779`–`9782` too, and `9787`–`9790`
-with more than four seats: a host that places your friend on a seat sends them to that seat's
+[seats](/docs/profiles#what-a-seat-can-do) on, also open UDP `9779`–`9782`, and `9787`–`9790`
+with more than four seats. When the host puts your friend on a seat, it sends them to that seat's
 port.
 
 ## Porthole
@@ -42,8 +42,7 @@ them reach every port on it, so step 2 matters.
 
 1. In the [admin console](https://login.tailscale.com/admin/machines), open the host's **⋯**
    menu → **Share** and send the invite. Any free Tailscale account can accept it. The friend
-   installs Tailscale on the device they stream from (every client platform except LG and
-   Samsung TVs).
+   installs Tailscale on the device they stream from. LG and Samsung TVs can't run it.
 2. In [access controls](https://login.tailscale.com/admin/acls), replace the default `"src": ["*"]`
    rule (it includes shared users) with one rule for members and one for shared users, using the
    host's Tailscale IP:
@@ -62,8 +61,9 @@ them reach every port on it, so step 2 matters.
 
 ## Admit them as a guest
 
-Pair the friend with a PIN read out over voice chat. Through Porthole or Tailscale their device
-reaches the host as a local one, so its row under **Waiting for approval** offers only **Approve**.
+Pair the friend with a PIN that you read out over voice chat. Through Porthole or Tailscale, their
+device reaches the host like a device on your network, so its row under **Waiting for approval**
+offers only **Approve**.
 
 1. In the console, open **Devices** and click **Pair a device**. Pick **Controller only** and
    **Until they disconnect**, so nothing is left to clean up after the evening
@@ -82,25 +82,25 @@ Forward UDP `9777` to the host, and the seats' ports above with seats on. **Neve
 or `9778`**: the management API, the web console and browser streaming.
 
 Send your friend a [link](/docs/presets-and-links), not a bare address, so their first connect
-checks the host's identity. A device that was only given the address can't ask for access. Copy
-the **Deep link** from **Host** and swap in your public address:
+checks the host's identity. A device that only has the address can't ask for access. Copy the
+**Deep link** from **Host** and put your public address in place of the local one:
 
 ```
 punktfunk://connect/<id>?host=203.0.113.5&fp=<64 hex>
 ```
 
-Strangers will knock once the port is open. An unpaired device gets nothing. A knock from the
-internet shows **From the internet** and has no **Approve**, because the name it shows is one it
-chose itself. Click **Pair with PIN** on that row: the PIN works only for that device, and its access
-starts at Controller only until they disconnect. Read the PIN out over voice chat.
+Once the port is open, strangers will try to connect. An unpaired device gets nothing. A request
+from the internet shows **From the internet** and has no **Approve**, because the device chose the
+name it shows. Click **Pair with PIN** on that row: the PIN works only for that device, and its
+access starts at Controller only, until they disconnect. Read the PIN out over voice chat.
 
-A pairing that keeps failing usually means a stranger is hitting the same rate limit. Wait a
-moment and retry.
+If pairing keeps failing, a stranger is usually using up the same attempt limit. Wait a moment and
+try again.
 
 ## Voice chat while they play
 
-With Discord on the host, friends who stream in hear their own voices a beat late, because the
-stream captures Discord's playback. In **Host** → **Audio**:
+With Discord running on a Linux or Windows host, friends who stream in hear their own voices a beat
+late, because the stream captures Discord's playback. In **Host** → **Audio**:
 
 - **Where audio plays**: **Device and host**, so you hear the game too.
 - **Voice chat**: **On the host**. Discord, Vesktop, WebCord, ArmCord, Legcord, TeamSpeak and

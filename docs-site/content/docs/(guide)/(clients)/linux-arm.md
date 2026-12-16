@@ -46,11 +46,12 @@ itself. The app finds your PC on the adapter's network and uses it ahead of your
 the PC is not connected to the adapter, the app uses Wi-Fi.
 
 On a Linux PC, the adapter needs Linux 7.2 or SteamOS 3.9 or newer. While the adapter is
-connected, the Punktfunk packages run it in the low-latency mode Steam sets on SteamOS. Without
-it, the headset drops the adapter after a few quiet seconds, and the adapter's network scans
-interrupt the stream.
+connected, the Punktfunk host packages switch it to the low-latency mode that Steam sets on
+SteamOS. Without that mode, the headset drops the adapter after a few quiet seconds, and the
+adapter's network scans interrupt the stream.
 
-If you built the host yourself, install that part by hand, then reconnect the adapter:
+If you built the host yourself, install the hook that does this by hand, then reconnect the
+adapter:
 
 ```sh
 sudo install -m 755 packaging/linux/90-punktfunk-frame-adapter /etc/NetworkManager/dispatcher.d/
@@ -71,5 +72,5 @@ in [Steam Frame wireless adapter](#steam-frame-wireless-adapter).
 
 ### The Steam Frame's controllers do nothing
 
-Outside Steam the headset's controllers are not a gamepad. Add Punktfunk to Steam as a non-Steam
-game and start it from your library; Steam then passes them on as one.
+Outside Steam, the headset's controllers don't act as a gamepad. Add Punktfunk to Steam as a
+non-Steam game and start it from your library; Steam then passes them on as a gamepad.

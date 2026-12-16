@@ -30,7 +30,13 @@ sequenceDiagram
 The exchange is SPAKE2 with both fingerprints as its identities. The two sides agree only when
 they share the PIN and saw the same two certificates, so someone in the middle gets one guess
 and nothing to crack offline. Afterwards the host stores the client's fingerprint, the client
-pins the host's, and every later connection is mutual TLS between those two.
+pins the host's, and every later connection is mutual TLS between those two. A browser has no
+client certificate: it pairs a device key instead and signs a challenge from the host once per
+session.
+
+Each side also holds a second certificate, signed with ML-DSA-87 for post-quantum
+authentication. Once a client has pinned the host's ML-DSA-87 certificate, both sides
+authenticate with those instead.
 
 A client can also skip the PIN: it connects with its certificate, and the operator approves it in
 the console. What each proves is on [Security](/docs/security#what-protects-you).
@@ -44,8 +50,8 @@ an async runtime.
 ```mermaid How the shared socket tells packets apart
 graph TD
   SOCK[UDP socket] --> DEMUX[First byte: top two bits]
-  DEMUX -->|clear| MEDIA[Media packet]
-  DEMUX -->|set| QUIC[QUIC packet]
+  DEMUX -->|both clear| MEDIA[Media packet]
+  DEMUX -->|either set| QUIC[QUIC packet]
   MEDIA --> SESSION[Session: open, repair, reassemble]
   QUIC --> CTRL[Streams]
   QUIC --> DG[Datagrams]
@@ -71,7 +77,7 @@ sequenceDiagram
 | Frame | Says |
 |---|---|
 | `ClientHello` | What the client is and wants: display mode, the codecs and colour formats it decodes, audio layout, gamepad type, a bitrate, a game to launch |
-| `ServerHello` | What the host chose: mode, codec, bit depth and colour, FEC settings, packet size, audio format, the device's grants |
+| `ServerHello` | What the host chose: mode, codec, bit depth and colour, FEC settings, packet size, media cipher, audio format, the device's grants |
 | `Ready` | The client's decoder and reassembler exist; send the first frame |
 
 Build the decoder from what the host chose, never from what the client asked for. A capability
@@ -80,12 +86,13 @@ is in force only once one side offered it and the other agreed.
 Both sides then derive the media keys from the TLS exporter of this connection. No key crosses
 the wire.
 
-The host can answer a `ClientHello` three other ways:
+The host can answer a `ClientHello` four other ways:
 
 | Frame | Means |
 |---|---|
 | `Pending` | The operator is still deciding about this device. It repeats until they do. |
 | `Redirect` | Dial this other address instead, pinned to the certificate it names. A host that runs [seats](/docs/developers/multi-seat-contract) sends a player to their seat's host this way. |
+| `Rollover` | The host holds the ML-DSA-87 pin the client offered: dial again with the ML-DSA-87 certificate. |
 | `Refused` | Why the close that follows happens, as a code and a sentence the client shows. |
 
 ## What travels where
@@ -97,12 +104,13 @@ that must not be lost goes on a stream.
 |---|---|---|
 | Video | Raw UDP, with error correction | Repaired, or [recovered](#when-packets-are-lost) |
 | Audio, microphone, controller audio | QUIC datagram | Never resent |
-| Pointer motion, sticks, scroll, touch moves | QUIC datagram | The next one replaces it |
-| Key, button and text presses | Control stream | Resent |
+| Pointer motion, controllers, scroll, pen, touch moves | QUIC datagram | The next one replaces it |
+| Key and mouse-button presses and releases, typed text | Control stream | Resent |
 | Rumble, lights, cursor position, HDR metadata, host timing | QUIC datagram | The next one replaces it |
 | The client's receive reports and repair asks | QUIC datagram | Repeated a few times; the host acts once |
 | Mode change, bitrate, clock sync, clipboard offers | Control stream | Resent |
 | Clipboard contents and files | One QUIC stream per transfer | Resent |
+| [Management API](/docs/developers/management-api) calls from a paired client | One QUIC stream per request | Resent |
 
 ## A frame on the wire
 
@@ -161,8 +169,8 @@ PyroWave skips steps 2 to 4: every frame is a keyframe, so a loss costs one fram
   a type or a tag it doesn't know, so a message grows by adding a tag. Nothing is positional.
 - Every number on the wire is allocated in `quic/v2/registry.rs` and never reused. A test fails
   until a new one is in its table.
-- The ALPN, `pkf2`, is the only breaking version. A client that offers an older one is closed
-  with a code it shows as "update both".
+- The ALPN, `pkf2`, is the only breaking version. A client that offers only the older `pkf1` can
+  still pair, and is refused anything else with a code it shows as "update both".
 
 ## Read the code
 
@@ -170,13 +178,13 @@ Paths are under `crates/core/punktfunk-core/src/`.
 
 | Concept | Where |
 |---|---|
-| Handshake values | `quic/handshake.rs`, `quic/caps.rs` |
+| Handshake values | `quic/handshake.rs`, `quic/caps.rs`, `quic/v2/hello.rs` |
 | Pairing | `quic/pairing.rs`, `quic/pake.rs` |
 | Every wire number | `quic/v2/registry.rs` |
 | Control stream messages | `quic/control.rs` |
 | Datagrams | `quic/datagram.rs`, `input.rs` |
 | Packets and error correction | `packet/`, `fec/` |
-| Sealing | `crypto.rs` |
+| Sealing and replay protection | `crypto.rs`, `session/replay.rs` |
 | The two data-plane state machines | `session.rs` |
 | The shared socket | `transport/shared.rs` |
 | Loss recovery | `client/recovery.rs`, `reanchor.rs` |

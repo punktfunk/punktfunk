@@ -3,37 +3,41 @@ title: Stream a real monitor
 description: Show every device one of your real monitors instead of a virtual display — pick it in the console or pin it in host.env.
 ---
 
-Pick one of your monitors on the **Displays** page of the [web console](/docs/web-console), and
-every device sees that monitor instead of a [virtual display](/docs/virtual-displays) of its own.
+Pick one of your monitors on the **Displays** page of the [web console](/docs/web-console), and the
+devices that connect see that monitor instead of a [virtual display](/docs/virtual-displays) of
+their own.
 
 ## Stream a real monitor instead
 
-**Linux and Windows hosts.** In **Screens**, click **Stream this monitor** on a monitor's row. Every
-device then sees that monitor instead of its own virtual screen, and the button reads **Streamed to
-devices**. Click it again to give each device its own screen.
+**Linux, Windows and macOS hosts.** In **Screens**, click **Stream this monitor** on a monitor's
+row. Each device that connects then streams that monitor instead of getting its own virtual
+screen, and the button reads **Streamed to devices**. Click it again to give each device its own
+screen again.
 
-A device's own pick outranks this, whether made in its app or in its
-[display settings](/docs/virtual-displays#per-device-settings). One device streams a monitor at a time: a device set to
-a monitor another device is streaming gets its own screen for that session.
+A device's own setting outranks this: one you set in its
+[display settings](/docs/virtual-displays#per-device-settings), or one it picked in its app when its
+access includes **Choose its screen**. Only one device streams a monitor at a time: a device set to
+a monitor that another device is already streaming gets its own screen for that session.
 
-- The monitor is never touched, so keep-alive, **Your monitors while streaming** and layout don't
-  apply.
-- The resolution is the monitor's; the client scales the picture.
+- The host never changes the monitor, so keep-alive, **Your monitors while streaming** and the
+  screen layout don't apply.
+- The resolution is the monitor's; the device scales the picture to fit.
 - Absolute mouse and pen input lands on that monitor.
-- Works on KWin, GNOME, Sway, Hyprland, niri (stock niri too), Umbriel and gamescope Game Mode, with no
-  chooser dialog. A nested or
-  headless gamescope has no monitor to list.
-- On Windows the pointer is part of the picture, and Windows permission prompts and the lock
+- On Linux it works on KWin, GNOME, Sway, Hyprland, niri (stock niri too), Umbriel, mango and
+  gamescope Game Mode, without asking which screen to share. A nested or headless gamescope has
+  no monitor to list.
+- On Windows the pointer is part of the picture, but Windows permission prompts and the lock
   screen are not: the stream keeps showing the desktop behind a prompt, while your input goes to
   the prompt. A device that connects while the PC is locked or signed out gets a virtual screen
   instead, so you can sign in; the monitor is streamed again from the next connection.
 
-On Linux, monitors are named by connector (`HDMI-A-1`, `DP-2`); `punktfunk-host list-monitors`
-lists them ([Host CLI](/docs/host-cli#list-monitors)). On Windows they carry the Windows display
-name (`\\.\DISPLAY1`), which the console shows.
+On Linux, monitors are named by their connector (`HDMI-A-1`, `DP-2`). On Windows a monitor
+carries its Windows display name (`\\.\DISPLAY1`), and on a Mac a display number; the console
+shows these names. On Linux and macOS, `punktfunk-host list-monitors` lists them too
+([Host CLI](/docs/host-cli#list-monitors)).
 
-To pin it from the host instead, set `PUNKTFUNK_CAPTURE_MONITOR=HDMI-A-1` in
-[`host.env`](/docs/configuration). It wins over the console, which then shows the choice as locked.
+To pin a monitor from the host instead, set `PUNKTFUNK_CAPTURE_MONITOR=HDMI-A-1` in
+[`host.env`](/docs/configuration). It overrides the console, which then shows the choice as locked.
 
 ## Troubleshooting
 
@@ -44,5 +48,6 @@ To pin it from the host instead, set `PUNKTFUNK_CAPTURE_MONITOR=HDMI-A-1` in
 ### A device streams its own screen instead of the monitor I picked
 
 The monitor isn't connected, was renamed or switched off, another device is streaming it, or the
-host runs in another session. The host log names the reason. Run `punktfunk-host list-monitors` and
-pick a listed one, or wait for the other device to finish.
+host runs in a different session. The host log names the reason. Pick a monitor listed in
+**Screens** (on Linux and macOS, `punktfunk-host list-monitors` lists them too), or wait for the
+other device to finish.

@@ -35,8 +35,10 @@ REST API.
 
 A whole session runs on one machine with no GPU and no desktop: the host streams generated
 frames, and the probe client checks every byte that arrives. You need Rust from
-[rustup](https://rustup.rs), and on Linux the
-[workspace packages](/docs/developers/build-from-source#workspace-prerequisites).
+[rustup](https://rustup.rs) and your system's build tools: the
+[workspace packages](/docs/developers/build-from-source#workspace-prerequisites) on Linux, Xcode
+and CMake on a Mac, or the tools listed under
+[Windows host and client](/docs/developers/build-from-source#windows-host-and-client).
 
 ```sh
 git clone https://git.unom.io/unom/punktfunk.git && cd punktfunk
@@ -49,7 +51,8 @@ In a second terminal:
 cargo run -rp punktfunk-probe -- --connect 127.0.0.1:9777
 ```
 
-That is the QUIC handshake, sealed video with error correction, and reassembly on the far side.
+Those two commands cover the QUIC handshake, encrypted video with error correction, and
+reassembly on the client.
 [How a session works](/docs/developers/sessions) walks through each step, and
 [Run and test](/docs/developers/testing) streams a real desktop to a real client.
 
@@ -87,7 +90,7 @@ files you never touched.
 
 | You want | Build | Already out there |
 |---|---|---|
-| A client for another device | A front-end over the C ABI, or over `punktfunk-core` in Rust | The browser, LG webOS, Nintendo Switch and PlayStation 5 clients, each in its own repository |
+| A client for another device | A front-end over the C ABI, or over `punktfunk-core` in Rust | The browser, LG webOS, Samsung TV, Nintendo Switch and PlayStation 5 clients, each in its own repository |
 | Games from another launcher in every client's library | A library plugin | [Steam](https://git.unom.io/unom/punktfunk-plugin-steam), [ROM Manager](https://git.unom.io/unom/punktfunk-plugin-rom-manager) |
 | Covers and details for every game | A metadata plugin | [SteamGridDB](https://git.unom.io/unom/punktfunk-plugin-steamgriddb) |
 | Something to happen when a device connects or a game starts | A script on the event stream | [`sdk/examples`](https://git.unom.io/unom/punktfunk/src/branch/main/sdk/examples) |
@@ -97,5 +100,5 @@ files you never touched.
 - Talk a new feature through first, on [Discord](https://discord.gg/wzEGg9y45z). The tracker
   holds bugs and agreed work. [Contributing](/docs/developers/contributing) has the rest.
 - The code is MIT OR Apache-2.0, and so is what you contribute.
-- Maintainers: [Releasing](/docs/developers/releasing). Several players on one box:
+- Maintainers: [Releasing](/docs/developers/releasing). Several players on one computer:
   [Multi-seat](/docs/developers/multi-seat-contract).

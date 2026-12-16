@@ -19,15 +19,12 @@ graph TD
 
 ## Before you write code
 
-- **A new feature or design** starts as a conversation with the maintainer, on
-  [Discord](https://discord.gg/wzEGg9y45z) or as an idea on
-  [improve unom](https://improve.unom.io/p/punktfunk), before any issue or pull request. The
-  tracker holds bugs and agreed work.
-- **A bug** reported on improve unom gets its tracker issue by itself
-  ([Reporting an Issue](/docs/report-an-issue)).
-- **A new player-facing setting** needs the maintainer's yes first
-  ([docs/settings.md](https://git.unom.io/unom/punktfunk/src/branch/main/docs/settings.md)).
-- **A security report** goes to **security@punktfunk.com**, never to an issue.
+| You have | Do this first |
+|---|---|
+| A new feature or design | Talk it through with the maintainer, on [Discord](https://discord.gg/wzEGg9y45z) or as an idea on [improve unom](https://improve.unom.io/p/punktfunk), before you open an issue or a pull request. The tracker holds bugs and agreed work. |
+| A bug | Report it on improve unom, which opens its tracker issue ([Reporting an Issue](/docs/report-an-issue)). |
+| A new player-facing setting | Get the maintainer's yes ([docs/settings.md](https://git.unom.io/unom/punktfunk/src/branch/main/docs/settings.md)). |
+| A security problem | Email **security@punktfunk.com**. Never open an issue for it. |
 
 ## Git hooks
 
@@ -56,13 +53,14 @@ change touches its paths.
 
 | Pull request is | CI runs |
 |---|---|
-| A draft | The cheap gates: writing style, docs drift and links, the text census, secret scan, the `bun.nix` check, and the SDK, plugin-kit and Decky checks |
+| A draft | The cheap gates: writing style, docs drift and links, the message check, the text census, secret scan, the `bun.nix` check, and the SDK, plugin-kit and Decky checks |
 | Ready for review, or labelled `ci:all` | Also `rust`, `rust-arm64`, `web` and `docs-site` |
 | Labelled for a platform | Also that [platform lane](#platform-lanes) |
 | Merged to `main` | Every `ci.yml` lane; the platform workflows when their own paths change |
 
-Marking a pull request ready or adding a label starts no run by itself: push again, or press
-**Re-run** on the latest run in the Actions tab. The installer smoke test, the packaging lint, the
+Marking a pull request ready starts no run by itself: push again, or press **Re-run** on the latest
+run in the Actions tab. Adding a label starts a new run of the `ci.yml` lanes only, so a platform
+lane also waits for a push or a re-run. The installer smoke test, the packaging lint, the
 setup binary build, the macOS host compile check and the Windows host lint filter by path alone,
 so they run on drafts too.
 

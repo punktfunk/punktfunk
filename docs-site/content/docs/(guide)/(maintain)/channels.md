@@ -5,10 +5,10 @@ description: Stable follows releases, canary follows main — pick one per machi
 
 Pick a release channel per machine, subscribe to it, and pin or switch versions when you need to.
 
-- **Stable** moves on each `vX.Y.Z` release. Every install guide uses it. Pick it for anything you
-  don't want to babysit.
-- **Canary** is built from `main` whenever a merge touches that platform. It is fast and sometimes
-  broken; pick it for a test machine.
+- **Stable** moves on each `vX.Y.Z` release. Every install guide uses it. Pick it for any machine
+  you don't want to look after.
+- **Canary** is built from `main` whenever a merge touches that platform. It gets changes first and
+  is sometimes broken; pick it for a test machine.
 
 The channels are separate repositories, so a stable box never picks up a canary build. Canary is
 always one minor version ahead of stable, so going back to stable is a downgrade. The web console's
@@ -21,7 +21,7 @@ always one minor version ahead of stable, so going back to stable is a downgrade
 | Platform | Canary | Stable |
 |---|---|---|
 | **apt** | `canary main` at the end of the line in `/etc/apt/sources.list.d/punktfunk.list` | `stable main` |
-| **dnf / rpm-ostree** | baseurl `…/rpm/fedora-44-canary` (Bazzite: `…/rpm/bazzite-canary`) | `…/rpm/fedora-44` (`…/rpm/bazzite`) |
+| **dnf / rpm-ostree** | baseurl ending in `-canary`: `…/rpm/fedora-44-canary`, `…/rpm/fedora-45-canary`, or `…/rpm/bazzite-canary` on Fedora 43 and Bazzite | the same without `-canary` |
 | **zypper** | baseurl `…/rpm/opensuse-tumbleweed-canary` | `…/rpm/opensuse-tumbleweed` |
 | **Bazzite sysext** | `sudo punktfunk-sysext install --channel canary` | `sudo punktfunk-sysext install` |
 | **pacman** | a `[punktfunk-canary]` section in `/etc/pacman.conf` | `[punktfunk]` |
@@ -30,7 +30,8 @@ always one minor version ahead of stable, so going back to stable is a downgrade
 | **Decky plugin** | `https://unom.io/pf-decky-canary` | `https://unom.io/pf-decky` |
 | **SteamOS on-device build** | `~/punktfunk` on the `main` branch | `~/punktfunk` on the `stable` branch |
 | **Windows host and client** | `canary/` in the download URL, e.g. `…/generic/punktfunk-host-windows/canary/punktfunk-host-setup.exe` | `latest/` in the URL, the releases page, or winget |
-| **Android** | Google Play open testing, or `…/generic/punktfunk-android/canary/punktfunk-android.apk` | [Google Play](https://play.google.com/store/apps/details?id=io.unom.punktfunk), or `latest/` |
+| **Mac host** | `canary/` in the download URL, when a canary build is published | `…/generic/punktfunk-host-macos/latest/Punktfunk-Host.dmg` |
+| **Android** | Google Play open testing, or `…/generic/punktfunk-android/canary/punktfunk-android.apk` | [Google Play](https://play.google.com/store/apps/details?id=io.unom.punktfunk), the [Amazon Appstore](https://www.amazon.com/dp/B0HVK5DJX7) for Fire TV, or `latest/` |
 | **Apple** | TestFlight | [App Store](https://apps.apple.com/app/id6779991756) for iPhone, iPad and Apple TV; the `.dmg` on the releases page for the Mac |
 
 The [releases page](https://git.unom.io/unom/punktfunk/releases) and winget carry stable only.
@@ -41,6 +42,7 @@ The [releases page](https://git.unom.io/unom/punktfunk/releases) and winget carr
 |---|---|
 | **apt** | `apt-cache madison punktfunk-host` lists versions; `sudo apt install punktfunk-host=<version>`. `sudo apt-mark hold punktfunk-host` stays there, `apt-mark unhold` resumes. |
 | **dnf** | `sudo dnf --showduplicates list punktfunk` lists versions; `sudo dnf install punktfunk-<version>` or `sudo dnf downgrade punktfunk`. |
+| **zypper** | `zypper search -s punktfunk` lists versions; `sudo zypper install --oldpackage punktfunk-<version>`. `sudo zypper addlock punktfunk` stays there, `removelock` resumes. |
 | **pacman** | `sudo pacman -U /var/cache/pacman/pkg/punktfunk-host-<version>-x86_64.pkg.tar.zst`, then `IgnorePkg = punktfunk-host` in `/etc/pacman.conf` so `-Syu` leaves it. |
 | **Bazzite sysext** | `punktfunk-sysext status` prints the feed URL; download `punktfunk-<version>-x86-64.raw` from it and `sudo punktfunk-sysext install --from-file punktfunk-<version>-x86-64.raw`. |
 | **Windows installer** | Run the older `punktfunk-host-setup-<version>.exe` over the current install. |
@@ -67,16 +69,16 @@ Without `--channel` it stays on the box's current channel. By hand:
 sudo sed -i 's/ stable main/ canary main/' /etc/apt/sources.list.d/punktfunk.list
 sudo apt update && sudo apt upgrade
 
-# dnf (Fedora)
-sudo sed -i 's#/rpm/fedora-44#/rpm/fedora-44-canary#' /etc/yum.repos.d/punktfunk.repo
+# dnf (Fedora): add -canary to the end of the baseurl line
+sudo sed -i '/^baseurl=/s/$/-canary/' /etc/yum.repos.d/punktfunk.repo
 sudo dnf upgrade punktfunk punktfunk-web punktfunk-scripting
 
 # zypper (openSUSE Tumbleweed): --from also steps down, on the way back to stable
-sudo sed -i 's#/rpm/opensuse-tumbleweed#/rpm/opensuse-tumbleweed-canary#' /etc/zypp/repos.d/punktfunk.repo
+sudo sed -i '/^baseurl=/s/$/-canary/' /etc/zypp/repos.d/punktfunk.repo
 sudo zypper refresh punktfunk && sudo zypper dist-upgrade --from punktfunk
 
 # rpm-ostree layer (Bazzite / Fedora Atomic)
-sudo sed -i 's#/rpm/bazzite#/rpm/bazzite-canary#' /etc/yum.repos.d/punktfunk.repo   # or fedora-44
+sudo sed -i '/^baseurl=/s/$/-canary/' /etc/yum.repos.d/punktfunk.repo
 sudo /usr/share/punktfunk/update-punktfunk.sh
 
 # pacman: rename the section, then -Sy and -S (-Syu never steps down)
@@ -97,7 +99,8 @@ flatpak install --user https://flatpak.unom.io/io.unom.punktfunk.canary.flatpakr
 nix flake update punktfunk && sudo nixos-rebuild switch
 ```
 
-Back to stable is the same edit reversed, plus a step down the package manager allows:
+Back to stable is the same edit reversed (for the RPM repos,
+`sudo sed -i '/^baseurl=/s/-canary$//' <repo file>`), plus a step down the package manager allows:
 `sudo apt install --allow-downgrades punktfunk-host=<version>` (versions from `apt-cache madison`),
 `sudo dnf distro-sync punktfunk punktfunk-web punktfunk-scripting`, the same `pacman -S`,
 `sudo punktfunk-sysext install --channel stable`, or `switch stable` on a Steam Deck.

@@ -4,7 +4,7 @@ description: For maintainers — how canary and stable builds ship, the steps to
 ---
 
 See how a build reaches users, and follow the steps a maintainer takes to cut a stable release.
-Subscribing a box to a channel is [Release channels](/docs/channels).
+To move a host or a client to another channel, see [Release channels](/docs/channels).
 
 ```mermaid Two ways a build ships: a push makes a canary, a tag makes a release
 graph TD

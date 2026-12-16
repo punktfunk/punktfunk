@@ -12,13 +12,15 @@ graph TD
   CLIENT --> CODEC[crates/codec]
   CLIENT --> CORE[crates/core]
   INSTALL[crates/install] --> HOSTG[crates/host]
+  INSTALL --> CORE
   HOSTG --> CODEC
   HOSTG --> CORE
   CODEC --> CORE
 ```
 
-A group may also use what the groups below it use. `client` and `host` never depend on each
-other; `scripts/ci/check-crate-groups.py` fails CI if one does.
+An arrow means "may depend on". The apps in `clients/` may use `crates/client` and everything it
+may use. `client` and `host` never depend on each other; `scripts/ci/check-crate-groups.py` fails
+CI if a crate breaks these rules.
 
 ## Where to start
 
@@ -45,7 +47,9 @@ other; `scripts/ci/check-crate-groups.py` fails CI if one does.
 | `crates/core/punktfunk-core` | Wire format, FEC, crypto, pacing and the QUIC control plane (`quic` feature) |
 | `crates/core/pf-dmabuf` | dmabuf fence wait and read-only mapping (Linux) |
 | `crates/core/pf-update-check` | The signed update manifest |
-| `crates/core/pf-fluent` | WinUI theme colours and motion for the Windows client and installer |
+| `crates/core/pf-fluent` | WinUI theme colors and motion for the Windows client and installer |
+| `crates/core/pf-video-codec` | The video codec type: each codec's wire bit, name, label and size limit |
+| `crates/core/vendor`, `crates/host/vendor` | Patched copies of `mdns-sd` and `rusty_enet` |
 | `crates/codec/pf-bitstream` | Access-unit parsing and decode plans for H.264, HEVC and AV1 |
 | `crates/codec/pf-vkdecode`, `pf-vaapi`, `pf-dxvadec` | Native decoders: Vulkan Video, VAAPI, D3D11VA |
 | `crates/codec/pf-libva` | The libva that the VAAPI decoder and encoder share, loaded at run time |
@@ -82,16 +86,17 @@ other; `scripts/ci/check-crate-groups.py` fails CI if one does.
 |---|---|
 | `crates/client/punktfunk-ffi` | The C ABI over the core |
 | `crates/client/pf-client-core` | Client plumbing: session pump, audio, gamepads, trust, discovery |
-| `crates/client/pf-client-video` | Decode ladder, Vulkan device handoff, colour maths, PyroWave decode |
+| `crates/client/pf-client-video` | Decode ladder, Vulkan device handoff, color math, PyroWave decode |
 | `crates/client/pf-presenter` | SDL3 window, Vulkan swapchain, input capture |
 | `crates/client/pf-console-ui` | The Skia UI: stats overlay, gamepad home, library, settings |
+| `crates/client/pf-console-app` | The program the Switch, PS5 and webOS clients share around `pf-console-ui` |
 | `clients/session` | `punktfunk-session`, the stream window every desktop front-end starts |
 | `clients/linux`, `clients/windows` | The GTK4 and WinUI 3 apps (`punktfunk-client`) |
 | `clients/cli` | `punktfunk`, the headless CLI |
 | `clients/probe` | `punktfunk-probe`, the reference client and measurement tool |
 | `clients/apple` | The Swift app for macOS, iOS, iPadOS, tvOS and visionOS; `native/` is its static library |
 | `clients/android` | The Kotlin app for phone and TV; `native/` is its JNI core |
-| `clients/decky` | The Steam Deck plugin, which starts the CLI |
+| `clients/decky` | The Steam Deck plugin, which starts the Linux client from Steam |
 | `clients/shared` | Test vectors every client checks against |
 
 The browser, LG webOS, Nintendo Switch and PlayStation 5 clients live in their own repositories

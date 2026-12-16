@@ -15,19 +15,20 @@ nix.settings = {
 };
 ```
 
-The host, the client and the patched gamescope build against your system's nixpkgs, so they can
-load its GPU driver. The cache holds them only for punktfunk's own nixpkgs; on any other, each
-update compiles them, which can take an hour or more. To take them from the cache, let your nixpkgs
-follow punktfunk's:
+The host, the client and the patched gamescope are built against your system's nixpkgs, so they can
+load its GPU driver. The cache holds them only for the nixpkgs Punktfunk pins. With any other
+nixpkgs, each update compiles them, which can take an hour or more. To get them from the cache, let
+your nixpkgs follow Punktfunk's:
 
 ```nix
 inputs.nixpkgs.follows = "punktfunk/nixpkgs";
 ```
 
-Your system then runs the nixpkgs punktfunk pins: canary moves it to the newest nixos-unstable each
-night, stable carries the one from its release.
+Your system then runs the nixpkgs Punktfunk pins. On canary that moves to the newest nixos-unstable
+each night; on stable it is the one the release was built with.
 
-Don't set `inputs.punktfunk.inputs.nixpkgs.follows`: the console and runner then miss the cache too
+Don't set `inputs.punktfunk.inputs.nixpkgs.follows`: it makes the console and the plugin runner miss
+the cache too
 ([packaging/nix](https://git.unom.io/unom/punktfunk/src/branch/main/packaging/nix/README.md#binary-cache)).
 
 ## 2. Import the module and enable the host
@@ -45,16 +46,16 @@ services.punktfunk.host = {
   users = [ "alice" ];     # joins the input and punktfunk groups
   openFirewall = true;
   desktopSession = true;   # on a machine somebody logs into
-  settings = { RUST_LOG = "info"; };   # written to host.env
+  settings = { RUST_LOG = "info"; };   # host.env settings
 };
 ```
 
 The module sets up the user services, udev rules, kernel modules, firewall and groups, and adds the
 web console and the plugin runner.
 
-Set **`desktopSession = true`** on a machine somebody logs into with Plasma or GNOME: the host then
-restarts with the desktop, and without it capture fails after the desktop restarts. Leave it off on
-a headless or gamescope box.
+Set **`desktopSession = true`** on a machine somebody logs into with Plasma or GNOME. The host then
+restarts with the desktop; without it, capture fails after the desktop restarts. Leave it off on a
+headless or gamescope box.
 
 ## 3. Start it
 

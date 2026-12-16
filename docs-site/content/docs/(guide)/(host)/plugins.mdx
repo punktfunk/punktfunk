@@ -5,14 +5,14 @@ description: Plugins bring your game launchers into the library, sync a ROM coll
 
 Install plugins to fill the host's [game library](/docs/game-library) from your launchers and to add
 features such as USB passthrough. The host scans no launcher on its own: install one plugin per
-launcher you use, and its titles appear on every client. SteamGridDB, Libretro and IGDB fill missing
-covers and details for all of them ([Art & Metadata](/docs/game-library#filling-missing-art-and-details)).
+launcher you use, and its titles appear on every client. SteamGridDB, Libretro, IGDB and GameDB fill
+missing covers and details for all of them ([Art & Metadata](/docs/game-library#filling-missing-art-and-details)).
 
 | Plugin | Host | What it does |
 |---|---|---|
-| **Steam** | Linux, Windows | Installed games and non-Steam shortcuts with Steam's art, plus Big Picture and desktop tiles. |
+| **Steam** | Linux, macOS, Windows | Installed games and non-Steam shortcuts with Steam's art, plus Big Picture and desktop tiles. |
 | **Lutris** | Linux | Your Lutris games with art, and a tile that opens Lutris. |
-| **Heroic Games Launcher** | Linux | Everything Heroic manages (Epic, GOG, Amazon), and a tile that opens Heroic. |
+| **Heroic Games Launcher** | Linux, macOS, Windows | Everything Heroic manages (Epic, GOG, Amazon), and a tile that opens Heroic. |
 | **Hydra Launcher** | Linux, Windows | The games in your Hydra library that are installed or downloading, started through Hydra. |
 | **Desktop entries** | Linux | Every Game-category menu entry, Flatpak included, that no other plugin lists. |
 | **Bottles** | Linux | The programs in each Bottle, launched through `bottles-cli`. |
@@ -26,16 +26,17 @@ covers and details for all of them ([Art & Metadata](/docs/game-library#filling-
 | **Rockstar Games** | Windows | Games the Rockstar Games Launcher installed, launched through the launcher. |
 | **Xbox / Game Pass** | Windows | Titles the Xbox app installed, Game Pass included, launched through the Xbox app. |
 | **Windows games** | Windows | Every game Windows recognised through Game Bar that no other plugin lists. |
-| **Game slots** | Linux, Windows | Keeps a copy of a game's config or saves for each device and swaps it in at launch ([setup](/docs/plugin-setup#game-slots)). |
+| **Game slots** | Linux, macOS, Windows | Keeps a copy of a game's config or saves for each device and swaps it in at launch ([setup](/docs/plugin-setup#game-slots)). |
 | **RTSS Frame Cap** | Windows | Caps the game at the client's refresh rate through a [RivaTuner Statistics Server](https://www.guru3d.com/download/rtss-rivatuner-statistics-server-download/) you install ([setup](/docs/plugin-setup#rtss-frame-cap)). |
-| **itch.io** | Linux, Windows | Games installed by the itch app, with covers. |
+| **itch.io** | Linux, macOS, Windows | Games installed by the itch app, with covers. |
 | **Waydroid** | Linux | The Android apps installed in Waydroid. |
-| **ROM Manager** | Linux, Windows | Your ROM folders and RomM servers, each game in the host's best emulator for it ([setup](/docs/plugin-setup#rom-manager)). |
-| **SteamGridDB** | Linux, Windows | Covers, heroes and logos for every game in the library. Needs a free API key. |
-| **Libretro** | Linux, Windows | Box art, developer, publisher, year and genres for ROM Manager's games. |
-| **IGDB** | Linux, Windows | Description, developer, publisher, year, genres and player count for every game. Needs a free Twitch app. |
-| **Play history** | Linux, Windows | How long each game was played and on which device, on the game's page. |
-| **Stats black box** | Linux, Windows | Records the streaming stats of every stream and keeps the last twenty, under **Diagnostics** → **Performance**. |
+| **ROM Manager** | Linux, macOS, Windows | Your ROM folders and RomM servers, each game in the host's best emulator for it ([setup](/docs/plugin-setup#rom-manager)). |
+| **SteamGridDB** | Linux, macOS, Windows | Covers, heroes and logos for every game in the library. Needs a free API key. |
+| **Libretro** | Linux, macOS, Windows | Box art, developer, publisher, year and genres for ROM Manager's games. |
+| **IGDB** | Linux, macOS, Windows | Description, developer, publisher, year, genres and player count for every game. Needs a free Twitch app. |
+| **GameDB** | Linux, Windows | Cover, hero, description, developer, year and genres from LizardByte's GameDB, matched by exact name. No key needed. |
+| **Play history** | Linux, macOS, Windows | How long each game was played and on which device, on the game's page. |
+| **Stats black box** | Linux, macOS, Windows | Records the streaming stats of every stream and keeps the last twenty, under **Diagnostics** → **Performance**. |
 | **VirtualHere** | Linux, Windows | Hands a USB device on the couch to the host while you play ([setup](/docs/plugin-setup#virtualhere-usb-passthrough)). |
 
 ROM Manager, Playnite, VirtualHere, Game slots and RTSS Frame Cap need a few steps after you
@@ -47,15 +48,15 @@ install them: [Plugin setup](/docs/plugin-setup) walks through each one.
    this service.
    - **Not installed**: install the runner ([Troubleshooting](#the-plugin-runner-isnt-installed)).
    - **Disabled**: press **Enable runner**. The runner is on by default.
-   - **Stopped**: it is enabled but not running; see
+   - **Stopped**: the runner is enabled but not running; see
      [Troubleshooting](#the-plugin-runner-keeps-failing-to-start).
-2. **Browse** → pick a plugin → **Install**. The host installs it and restarts the runner. Browse
-   groups plugins into **Game sources**, **Art & Metadata** and **Tools**; **Detected** marks a
-   launcher found on this host.
+2. Open **Browse**, pick a plugin and press **Install**. The host installs it and restarts the
+   runner. **Browse** groups plugins into **Game sources**, **Art & Metadata** and **Tools**, and
+   marks a launcher it found on this host as **Detected**.
 
-A plugin with its own page opens from its name under **Plugins** → **Installed**; **Pin to
-sidebar** on that page keeps it in the sidebar. A plugin that keeps something per game adds a tab
-to each game's page in **Library** instead.
+A plugin with its own page opens from its name under **Plugins** → **Installed**. Press **Pin to
+sidebar** on that page to keep it in the sidebar. A plugin that keeps something per game adds a
+tab to each game's page in **Library** instead.
 
 ### Badges and catalogs
 
@@ -69,16 +70,16 @@ before it installs.
 | **Unverified** | Installed from a package spec. Nothing pins it; you type the spec again to confirm. |
 | **Installed via CLI** | Installed from the command line, so the host doesn't know where it came from. |
 
-A catalog can also withdraw a version: the console then refuses to install it and warns on
+A catalog can also withdraw a version. The console then refuses to install it, and warns on
 **Installed** if you already have it.
 
 Plugins don't run on a profile that uses an existing Linux account. A profile on an existing
-Windows account installs **Verified** plugins only: any other would run code nobody at unom
-reviewed as that person.
+Windows account installs **Verified** plugins only, because any other plugin would run code that
+nobody at unom reviewed as that person.
 
-To add a catalog: **Sources** → **Add source**, with a name, the index URL and
-optionally its `ed25519:…` public key. With a key set, the host accepts only a signed index from
-that source. Plugins from it are never **Verified**.
+To add a catalog, open **Sources** → **Add source** and enter a name, the index URL and, if the
+catalog has one, its public key (`ed25519:…`). With a key set, the host accepts only a signed index
+from that source. Plugins from it are never **Verified**.
 
 ## Install from the CLI
 
@@ -109,131 +110,145 @@ If `punktfunk-host` isn't found, open a new terminal, or use
 Every `plugins` command is in [Host CLI](/docs/host-cli#plugins).
 
 A bare name installs the first-party package from Punktfunk's registry: `playnite` is
-`@punktfunk/plugin-playnite`. Any other name comes from the public npm registry and needs
-`--allow-public-registry`.
+`@punktfunk/plugin-playnite`. A name outside the `@punktfunk` scope comes from the public npm
+registry and needs `--allow-public-registry`.
 
 ## Where plugins run
 
-Each plugin runs in a sandbox of its own: no network unless it declared one, and only the folders
-it declared plus the ones you allowed. It can change only its own library entries. On **Linux** the
-sandbox needs `bubblewrap`, which the packages install, and unprivileged user namespaces. A plugin
-that uses the network also needs `passt`, which the packages install too; it reaches the internet
-and your LAN, and of this computer's own `localhost` only the ports you allowed. On **macOS** the
-sandbox is part of the system, but it doesn't keep a plugin away from programs on your Mac that
-listen on `localhost` or on the Mac's own network address. Any plugin can reach them, whether or
-not it uses the network. On **Windows** it is an AppContainer under the
-`NT AUTHORITY\LocalService` account, which can read Program Files but not user profiles or other
-drives. Still, a plugin is code on your host: install only plugins you trust, and on a Mac don't
-count on a service that listens only on `localhost` to keep a plugin out.
+Each plugin runs in a sandbox of its own. It has no network unless it declared one, it sees only
+the folders it declared and the ones you allowed, and it can change only its own library entries.
 
-Scripts you put in `~/.config/punktfunk/scripts/` are your own code; they run in the runner itself,
-not in a plugin sandbox.
+| Host | Sandbox | What a plugin can reach |
+|---|---|---|
+| Linux | `bubblewrap` with unprivileged user namespaces, and `passt` for a plugin that uses the network. The packages install both. | With the network, the internet and your LAN. Of this computer's own `localhost`, only the ports you allowed. |
+| macOS | Seatbelt, which is part of the system. | With the network, the internet and your LAN. macOS doesn't keep any plugin, with or without the network, away from programs on your Mac that listen on `localhost` or on the Mac's own network address. |
+| Windows | An AppContainer under the `NT AUTHORITY\LocalService` account. | Program Files, but not user profiles or other drives. With the network, the internet and your LAN, but never this computer's `localhost`. |
+
+A plugin is still code on your host: install only plugins you trust. On a Mac, don't count on a
+service that listens only on `localhost` to keep a plugin out ([Security](/docs/security#plugins-run-code-on-your-host)).
+
+Scripts you put in `scripts` in the config directory (`~/.config/punktfunk` on Linux and macOS,
+`%ProgramData%\punktfunk` on Windows) are your own code. They run in the runner itself, not in a
+plugin sandbox.
 
 ## Give a plugin a folder
 
 A plugin can't know where you keep ROMs or games. When it finds a folder it can't read, the console
-asks for it, with the path and whether it wants read or write access. Choose **Allow** or **Don't
-allow**; **Later** keeps the request under **Library** → **Sources**. Allowing restarts the plugin,
-or the whole runner for a folder in your home.
+asks you for it, with the path and whether the plugin wants read or write access. Choose **Allow**
+or **Don't allow**. **Later** keeps the request under **Library** → **Sources**. Allowing restarts
+the plugin, or the whole runner for a folder in your home.
 
-On Windows the runner can't read your user profile, so a launcher installed there looks like it
+On Windows the runner can't read your user profile, so a launcher installed there looks as if it
 isn't installed until you allow its folder.
 
 A folder you type into a plugin's form, on its settings or on a game's tab, is allowed when you
-save. The form says so under the field. Only folders you add count, and the host still refuses
-your whole home, `~/.ssh` and its own config folder.
+save, and the form says so under the field. This covers only the folders you add, and the host
+still refuses your whole home, `~/.ssh` and its own config folder.
 
-**Plugins** → **Installed** lists every grant and denial: remove a grant there, or choose
+**Plugins** → **Installed** lists every folder you allowed or refused: remove one there, or choose
 **Ask again**. The CLI does the same with `grant`, `access` and `revoke`. Use `--write` only when
 the plugin must change files in that folder. On Windows, write access can't be given inside
-Program Files or ProgramData: every plugin runs as the same account there. Nor can it be given to
-a Start Menu or another folder Windows runs programs from when you sign in.
+Program Files or ProgramData, because every plugin runs as the same account there. It can't be
+given to a Start Menu either, or to another folder Windows runs programs from when you sign in.
 
-On Windows, allowing a whole folder updates every file in it, which can take minutes on a large
-game folder. The console and the CLI show how long it has been running. Plugins that ask for
-less, like Steam, land at once.
+On Windows, allowing a whole folder updates the permissions of every file in it, which can take
+minutes on a large game folder. The console and the CLI show how long it has been running.
+Plugins that ask for less, like Steam, get their folders at once.
 
 ### A folder on a network share (Windows)
 
 A drive you mapped to a share, such as `Z:`, exists only inside your own Windows sign-in. The host
-and the plugins run as other accounts, and neither has that drive. So the host opens a network
-folder as the person signed in on the host, with that person's access to the share, and a plugin
-reads and writes the folder through the host.
+and the plugins run as other accounts, and neither of them has that drive. So the host opens a
+network folder as the person signed in on the host, with that person's access to the share, and a
+plugin reads and writes the folder through the host.
 
 Name the folder either way: `Z:\roms` or `\\server\share\roms`. The request in the console shows
 the share behind a drive letter. Allowing it checks the folder, so someone has to be signed in on
-the host and the share has to answer. The grant keeps that share: mapping the letter somewhere
-else later changes nothing.
+the host and the share has to answer. The grant keeps that share: if you later map the letter to
+another share, the grant doesn't change.
 
 - While nobody is signed in on the host, the folder can't be read. A plugin built for network
   folders keeps listing what it found there last.
 - A whole share (`\\server\share`), an administrative share (`C$`) and a share on the host
   itself are refused. Name a folder inside the share.
-- If the share leads the folder somewhere else, such as another server, allowing it grants
-  nothing yet: the request comes back naming where it leads, for another yes.
+- If the share sends the folder somewhere else, such as another server, allowing it grants
+  nothing yet. The request comes back naming where the folder leads, and you allow it again.
 - A game starts as the person signed in, so it opens the folder the way you do.
 
 ## Let a plugin reach a server on this computer
 
-On Linux and macOS a plugin that uses the network reaches other machines, but not this computer's
-own `localhost`. On Linux this computer's address on your network doesn't lead back to it from
-inside a plugin either. Its other addresses do, such as a Docker bridge's or a VPN's: a server that
-listens on every address answers a plugin there. A plugin that needs a server you run beside the host, such as RomM in Docker, asks for
-that server's port. The console shows the request with the port number and, on Linux, the
-program that listens there now. Choose **Allow** or **Don't allow**; allowing restarts the plugin, which then
+On Linux and macOS, a plugin that uses the network reaches other machines but not this computer's
+own `localhost`. On Linux, this computer's address on your network doesn't lead back to it from
+inside a plugin either. Its other addresses do, such as a Docker bridge's or a VPN's, so a server
+that listens on every address answers a plugin there.
+
+A plugin that needs a server you run beside the host, such as RomM in Docker, asks for that
+server's port. The console shows the request with the port number and, on Linux, the program that
+listens there now. Choose **Allow** or **Don't allow**. Allowing restarts the plugin, which then
 reaches the server at `127.0.0.1:<port>`.
 
-A plugin that doesn't ask yet can be given the port by hand: under **Plugins** → **Installed**,
-type the port into **Allow a port on the host computer** on the plugin's row and choose **Allow**, or
-run `punktfunk-host plugins grant <plugin> 127.0.0.1:<port>`. Then point the plugin at
+You can also give a port to a plugin that doesn't ask for it: under **Plugins** → **Installed**,
+type the port into **Allow a port on the host computer** on the plugin's row and choose **Allow**,
+or run `punktfunk-host plugins grant <plugin> 127.0.0.1:<port>`. Then point the plugin at
 `http://127.0.0.1:<port>`.
 
-**Plugins** → **Installed** lists the ports a plugin was allowed or refused; remove one there, or
-choose **Ask again**. A plugin is never given a port of Punktfunk's own, 47980 to 48010.
+**Plugins** → **Installed** lists the ports a plugin was allowed or refused: remove one there, or
+choose **Ask again**. A plugin is never given one of Punktfunk's own ports, 47980 to 48010. On a
+Windows host, a plugin can't be given a port on the host computer at all.
 
 ## Update and remove
 
 - **Update:** **Update to &lt;version&gt;** or **Update all** on **Installed** installs the
   catalog's version and restarts the runner. `punktfunk-host plugins add <name>` installs the
-  newest version in the registry instead. An update the host refuses, because the package isn't
-  the one the catalog checked, leaves the version you had installed and running.
+  newest version in the registry instead. If the host refuses an update because the package isn't
+  the one the catalog checked, the version you had stays installed and running.
 - **Remove:** **Uninstall**, or `punktfunk-host plugins remove <name>`. Both drop the plugin's
   titles from the library and restart the runner. Its settings stay in
   `plugin-state/<plugin>/` in the config directory, so a reinstall picks them up.
 - **Stop every plugin:** **Disable runner** on **Installed**, or `punktfunk-host plugins disable`.
-  The host keeps streaming; you lose plugin game sources and automation.
+  The host keeps streaming, but you lose the game sources and automation that plugins provide.
 
 ## Troubleshooting
 
 ### The plugin runner isn't installed
 
-The runner is its own package. Install it, then press **Enable runner**:
+On Linux and Windows the runner is a package of its own. Install it, then press **Enable runner**:
 
 | Host | Install |
 |---|---|
-| Ubuntu | `sudo apt install punktfunk-scripting` |
+| Debian, Ubuntu | `sudo apt install punktfunk-scripting` |
 | Fedora | `sudo dnf install punktfunk-scripting` |
-| Arch | `sudo pacman -Syu punktfunk-scripting` |
+| openSUSE | `sudo zypper install punktfunk-scripting` |
+| Arch | `sudo pacman -Syu punktfunk-scripting` (on Omarchy, `sudo pacman -S punktfunk-scripting`) |
 | Steam Deck on-device build | Re-run `scripts/steamdeck/install.sh` |
 | NixOS | `services.punktfunk.scripting.enable` (on whenever the host is) |
 | Windows | Re-run the host setup |
+| macOS | The runner comes inside Punktfunk Host: reinstall the app |
 
-Installed but still reported missing? The host service can't find the `punktfunk-scripting`
-executable on its `PATH`. Point `PUNKTFUNK_SCRIPTING` at it ([Configuration](/docs/configuration)).
+If the runner is installed and still reported missing, the host service can't find the
+`punktfunk-scripting` executable on its `PATH`. Point `PUNKTFUNK_SCRIPTING` at it
+([Configuration](/docs/configuration)).
 
 ### The plugin runner keeps failing to start
 
-Read its log: `journalctl --user -u punktfunk-scripting -f` on Linux,
-`%ProgramData%\punktfunk\plugin-state\runner.log` on Windows. The console's **Troubleshooting**
-page shows plugin output too, under the `plugin:<name>` sources (`plugin:runner` for the runner).
-A log that ends with `plugins can't be sandboxed here` is the [next entry](#plugins-cant-be-sandboxed-here).
+Read its log:
+
+| Host | Runner log |
+|---|---|
+| Linux | `journalctl --user -u punktfunk-scripting -f` |
+| Windows | `%ProgramData%\punktfunk\plugin-state\runner.log` |
+| macOS | `~/.config/punktfunk/logs/runner.log` |
+
+The console's **Troubleshooting** page shows plugin output too, under the `plugin:<name>` sources
+(`plugin:runner` for the runner). A log that ends with `plugins can't be sandboxed here` is the
+[next entry](#plugins-cant-be-sandboxed-here).
 
 ### Plugins can't be sandboxed here
 
 The game library is empty and the **Plugin runner** card says **Stopped**. The runner can't build
-the sandbox each plugin runs in, so it stops at start instead of running one without it.
-**Diagnostics** → **Troubleshooting** → **Health checks** lists it as **Plugins can't be sandboxed
-here** or **The plugin runner has stopped**, with the reason.
+the sandbox each plugin runs in, so it stops at start instead of running plugins without one.
+**Diagnostics** → **Troubleshooting** → **Health checks** lists this as **Plugins can't be
+sandboxed here** or **The plugin runner has stopped**, with the reason.
 
 Repair the sandbox, then start the runner. It stays stopped until you do.
 
@@ -249,9 +264,9 @@ console warns while it is set.
 ### A plugin can't read one of its folders
 
 Open **Library** → **Sources** and allow the folder there. The host refuses missing drives and
-protected paths outright; its log names each one (`plugin folder request refused`). A mapped
+protected paths outright, and its log names each one (`plugin folder request refused`). A mapped
 drive on Windows is a [network folder](#a-folder-on-a-network-share-windows), not a missing
-drive: it can be asked for once someone is signed in on the host.
+drive: a plugin can ask for it once someone is signed in on the host.
 
 ### Plugin interfaces are unavailable
 

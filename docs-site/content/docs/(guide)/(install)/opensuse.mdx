@@ -7,7 +7,7 @@ Install the host on **openSUSE Tumbleweed**. Leap and the read-only editions (Ae
 have no host package. The [client](/docs/install-client#linux-desktop-flatpak) runs on them as a
 Flatpak.
 
-Your GPU needs its driver first: [Requirements](/docs/requirements#gpu-and-driver).
+Install your GPU's driver first: [Requirements](/docs/requirements#gpu-and-driver).
 
 **One command instead?** The [guided installer](/docs/install#guided-install-preview) (preview)
 does all three steps:
@@ -26,7 +26,7 @@ running services, or let the [console update it](/docs/updating).
 
 ## 2. Let it use your controllers
 
-Join the groups, then **restart the computer**:
+Add yourself to the `input` and `punktfunk` groups, then **restart the computer**:
 
 ```sh
 sudo usermod -aG input "$USER"       # virtual gamepads
@@ -41,8 +41,8 @@ From a terminal inside your desktop session:
 systemctl --user enable --now punktfunk-host punktfunk-web
 ```
 
-With **firewalld** running, no client reaches the host until you open it. Open the host, and the
-console for other devices:
+With **firewalld** running, no client reaches the host until you open its ports. Open them for the
+host, and for the console if you want to reach it from other devices:
 
 ```sh
 sudo firewall-cmd --reload   # load the service definitions the package installed

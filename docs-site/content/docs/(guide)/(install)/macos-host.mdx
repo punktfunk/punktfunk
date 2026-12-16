@@ -15,7 +15,7 @@ login session, so it streams while you are logged in. Keep it on a trusted netwo
 
 - **A Mac with Apple silicon, macOS 15 or newer.**
 - Nothing else. Capture, the H.264 and HEVC encoders, audio and the virtual display are part of
-  macOS; the app carries its web console and plugin runner.
+  macOS, and the app brings its own web console and plugin runner.
 
 ## Install
 
@@ -28,19 +28,19 @@ The setup window lists the permissions on one page, then asks about starting at 
 **Allow** button shows macOS's own prompt the first time; after that it opens the matching page
 of System Settings.
 
-| Step | What it allows | In System Settings → Privacy & Security |
+| Step | What it allows | In System Settings |
 | --- | --- | --- |
-| **Screen recording** | Sending the screen to the device you stream to | Screen & System Audio Recording |
-| **Keyboard and mouse** | Typing and moving the pointer from that device | Accessibility (macOS 27: Device Control and Data Access) |
-| **System audio** | Sending the Mac's sound | Screen & System Audio Recording → System Audio Recording Only |
+| **Screen recording** | Sending the screen to the device you stream to | Privacy & Security → Screen & System Audio Recording |
+| **Keyboard and mouse** | Typing and moving the pointer from that device | Privacy & Security → Accessibility (macOS 27: Device Control and Data Access) |
+| **System audio** | Sending the Mac's sound | Privacy & Security → Screen & System Audio Recording → System Audio Recording Only |
 | **Start at login** | Starting the host whenever you log in | General → Login Items & Extensions |
 
 macOS also asks once to let Punktfunk Host find devices on your local network. Allow it, or
 clients can't find or reach the host.
 
 After you allow screen recording or keyboard and mouse, the page offers **Reopen Punktfunk
-Host**: macOS applies those two only to a freshly started app. The setup window comes back
-where you left it.
+Host**, because macOS applies those two permissions only when the app starts. The setup window
+comes back where you left it.
 
 The last page shows the web console's password. Copy it: the console asks for it when you sign
 in from another device.
@@ -49,44 +49,47 @@ Controllers need no permission: the app is signed to present them itself.
 
 ## Pair
 
-Choose **Pair a Device** in the menu bar item and type the PIN it shows on the device. A device
-that asked to connect on its own appears there too, with **Approve** and **Deny**.
+Choose **Pair a Device** in the menu bar item, then enter the PIN it shows on the device you're
+pairing. A device that asks to pair without a PIN also appears there, with **Approve** and **Deny**.
 
 **Next:** [Quick Start, step 3](/docs/quickstart#3-open-the-web-console) for the same in the web
 console.
 
 ## Good to know
 
-- **Menu bar item.** It shows whether the host is idle or streaming, who is connected and at
-  what mode, and has **End Stream**, **Pair a Device**, **Open Web Console**, **Start at
-  Login**, **Open Logs Folder**, **Restart Punktfunk Host** and **Quit Punktfunk Host**. Quit
-  stops the host; with **Start at Login** on it comes back at your next login.
-- **Web console.** **Open Web Console** signs you in. From another device it is
-  `https://<this Mac's address>:47992`; the setup window's last page shows the first password,
+- **Menu bar item.** It shows whether the host is idle or streaming, and who is connected at
+  which resolution and frame rate. It has **End Stream**, **Pair a Device**, **Open Web
+  Console**, **Start at Login**, **Open Logs Folder**, **Restart Punktfunk Host** and **Quit
+  Punktfunk Host**. Quitting stops the host; with **Start at Login** on, it comes back at your
+  next login.
+- **Web console.** **Open Web Console** opens it already signed in. From another device, go to
+  `https://<this Mac's address>:47992`. The setup window's last page shows the first password,
   and `~/.config/punktfunk/web-password` holds it until you sign in with it once.
 - **Settings.** Change them in the console under **Host**. A line in
   `~/.config/punktfunk/host.env` pins a setting; **Restart Punktfunk Host** applies the file.
   See [Configuration](/docs/configuration).
 - **Displays.** Each session gets its own display at the client's mode, in HDR when the client
-  asks. The host can stream a real monitor instead: see
-  [Stream a real monitor](/docs/stream-a-monitor).
+  asks, and it goes when the session ends. What your other displays do meanwhile is under
+  [Your monitors while streaming](/docs/virtual-displays#topology). The host can stream a real
+  monitor instead: see [Stream a real monitor](/docs/stream-a-monitor).
 - **Controllers.** A client's controller reaches games as a DualSense, DualShock 4, Switch Pro
   Controller or Xbox Wireless Controller, with rumble, motion, touchpad and light bar where the
   real pad has them. Other types arrive as the nearest of these: see
   [Controller types](/docs/controller-types#types-by-host).
-- **Pen and touch.** A stylus arrives as a drawing tablet, with pressure, tilt and the eraser.
-  macOS has no touch screens, so touch works as it does with Sidecar: a tap clicks, a pan
-  scrolls, a long press right-clicks, and two fingers zoom and rotate.
-- **Monthly prompt.** macOS asks about once a month whether Punktfunk Host may keep recording
+- **Pen and touch.** A stylus arrives as a drawing tablet, with pressure, tilt and the eraser
+  ([Pen and stylus](/docs/input#pen-and-stylus)). macOS has no touch screens, so touch works as it
+  does with Sidecar: a tap clicks, a pan scrolls, a long press right-clicks, and two fingers zoom
+  and rotate.
+- **Monthly prompt.** About once a month, macOS asks whether Punktfunk Host may keep recording
   the screen. Answer it at the Mac, or the next session shows nothing.
 - **Plugins.** The plugin runner is part of the app, and each plugin runs in its own sandbox.
-  Install plugins from the console's store: [Plugin setup](/docs/plugin-setup).
+  Install plugins from the console's store: [Plugins](/docs/plugins).
 - **Logs.** `~/.config/punktfunk/logs/` holds `host.log`, `web.log` and `runner.log`.
   `RUST_LOG=debug` in `host.env` adds detail.
-- **Updates.** The console says when a new version is out and links to its disk image. Quit
-  the host, drag the new app over the old one and open it. Your permissions stay.
-- **Not on a Mac host:** the microphone, streaming before you log in, and the restart and
-  shut-down power actions (sleep works).
+- **Updates.** The console and the menu bar item say when a new version is out, and link to its
+  disk image. Quit the host, drag the new app over the old one and open it. Your permissions stay.
+- **Not on a Mac host:** the microphone, streaming before you log in, and restarting or shutting
+  down the Mac remotely. Putting it to sleep remotely works.
 
 ## Uninstall
 

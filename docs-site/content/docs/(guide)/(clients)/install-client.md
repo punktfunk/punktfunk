@@ -6,20 +6,21 @@ description: Install, update and remove the Punktfunk app on the device you stre
 Install the Punktfunk app on the device you stream *to*, then [pair](/docs/pairing) it with your
 host once. To pick between the apps, see [Clients](/docs/clients).
 
-These links are the **stable** channel. For builds of `main`, see [Release Channels](/docs/channels).
+The links below install the **stable** channel. For builds of `main`, see
+[Release Channels](/docs/channels).
 
 ## Pick your device
 
 | Device | Install |
 |--------|---------|
-| Linux desktop or laptop | [Flatpak](#linux-desktop-flatpak), or the apt, dnf or pacman package |
+| Linux desktop or laptop | [Flatpak](#linux-desktop-flatpak), or the apt, dnf, zypper or pacman package |
 | Steam Deck | [Decky plugin and Flatpak](/docs/steam-deck) |
 | Windows 10 or 11 (x64, Arm64) | [Installer or winget](#windows) |
 | Mac (macOS 14+) | [`.dmg`](#macos) |
-| iPhone, iPad, Apple TV (17+), Apple Vision Pro | [App Store](#ios-ipados-apple-tv) |
+| iPhone, iPad or Apple TV (17+), Apple Vision Pro (visionOS 26+) | [App Store](#ios-ipados-apple-tv) |
 | Android 9+ phone or TV | [Google Play or APK](#android) |
 | Amazon Fire TV or Fire tablet | [Amazon Appstore](#android) |
-| LG webOS TV (webOS 5+) | [Homebrew Channel](#lg-webos-tv-community) |
+| LG webOS TV (webOS 5+; H.264 only on 3.5 to 4.x) | [Homebrew Channel](#lg-webos-tv-community) |
 | Samsung TV (2024+) | [Samsung TV](/docs/samsung-tv) (preview) |
 | A browser | [Browser client](/docs/browser-client) (preview) |
 | Anything else | [Moonlight](/docs/moonlight) |
@@ -39,10 +40,11 @@ To use your package manager instead, add the Punktfunk repo from your distro's g
 |--------|---------|
 | Ubuntu 26.04 or newer | `sudo apt install punktfunk-client` ([packaging/debian](https://git.unom.io/unom/punktfunk/src/branch/main/packaging/debian/README.md)) |
 | Fedora 43 or newer | `sudo dnf install punktfunk-client` ([Fedora](/docs/fedora)) |
+| openSUSE Tumbleweed | `sudo zypper install punktfunk-client` ([openSUSE](/docs/opensuse)) |
 | Arch | `sudo pacman -Syu punktfunk-client` ([Arch Linux](/docs/arch)) |
 | Bazzite, Fedora Atomic | Use the Flatpak. Layering with `rpm-ostree install punktfunk-client` slows every OS update ([Bazzite](/docs/bazzite)). |
 
-On Ubuntu 24.04, Debian and older distros the client package can't install: use the Flatpak.
+On Ubuntu 24.04, Debian and older distros the client package doesn't install, so use the Flatpak.
 
 Open **Punktfunk** from your app menu, or **Punktfunk Console** for the controller interface. Every
 package, the Flatpak included, also installs the [`punktfunk` command](/docs/clients#scripting-the-punktfunk-cli)
@@ -58,11 +60,11 @@ for scripts.
 
    On an Arm device, use `_arm64` in place of `_x64`. The file is also on every
    [release](https://git.unom.io/unom/punktfunk/releases).
-2. Run it. No admin prompt: it installs to `%LOCALAPPDATA%\Programs\Punktfunk`, registers
-   `punktfunk://` links, puts `punktfunk` on your PATH and fetches the Windows App Runtime if it's
-   missing.
-3. Open **Punktfunk** from the Start menu, or **Punktfunk Console** for the controller interface
-   (x64 only: the Arm64 build has no console yet).
+2. Run it. It doesn't ask for administrator rights. It installs to
+   `%LOCALAPPDATA%\Programs\Punktfunk`, registers `punktfunk://` links, puts `punktfunk` on your
+   PATH and downloads the Windows App Runtime if it's missing.
+3. Open **Punktfunk** from the Start menu, or **Punktfunk Console** for the controller interface.
+   The Arm64 build has no controller interface yet.
 
 **winget.** Add Punktfunk's source once, from an **elevated** PowerShell, then install. The install
 needs no administrator rights, and on an Arm device winget picks the Arm64 build:
@@ -75,7 +77,7 @@ winget install unom.PunktfunkClient
 winget carries stable releases only. It's the same source as the
 [host's](/docs/windows-host#winget).
 
-**Steam overlay and Big Picture.** In Steam, **Add a Non-Steam Game** and browse to
+**Steam overlay and Big Picture.** In Steam, choose **Add a Non-Steam Game** and browse to
 `%LOCALAPPDATA%\Programs\Punktfunk\punktfunk-client.exe` (or `punktfunk-console.exe`).
 
 **Portable zip and MSIX.** The same build ships as
@@ -112,8 +114,8 @@ The same app runs on phones, tablets and Android TV.
 
 On a Fire TV or Fire tablet,
 **[get Punktfunk from the Amazon Appstore](https://www.amazon.com/dp/B0HVK5DJX7)**. Amazon signs
-its copy with its own key, so a sideloaded APK doesn't update to it: uninstall the APK first,
-which forgets the paired hosts.
+its copy with its own key, so it can't install over a sideloaded APK. Uninstall the APK first; this
+forgets your paired hosts.
 
 To skip Play, install the signed APK:
 
@@ -139,8 +141,8 @@ A client and a host don't need the same version. To update the host, see [Updati
 
 | Client | Update |
 |---|---|
-| Flatpak | `flatpak update`, without `sudo`: `sudo` skips this install |
-| apt, dnf, pacman | Your normal system upgrade, or [`punktfunk-client --apply-update`](#the-linux-client-can-update-itself) |
+| Flatpak | `flatpak update`, without `sudo` (with `sudo` it skips a per-user install) |
+| apt, dnf, zypper, pacman | Your normal system upgrade, or [`punktfunk-client --apply-update`](#the-linux-client-can-update-itself) |
 | Fedora Atomic, layered | See below |
 | Windows installer | Run the newer installer, or `winget upgrade unom.PunktfunkClient`. Hosts and pairing are kept. |
 | Windows MSIX or portable | Add the newer `.msix`, or unzip the newer build over the old one. An MSIX named `unom.Punktfunk` is the older package and doesn't upgrade: remove it as below first. |
@@ -151,7 +153,8 @@ A client and a host don't need the same version. To update the host, see [Updati
 | LG webOS | The Homebrew Channel, or install the newer `.ipk` |
 
 **Fedora Atomic with a layered client.** `rpm-ostree upgrade` doesn't pick up a newer client while
-the base image is unchanged. Run this, then reboot:
+the base image is unchanged. Run [`punktfunk-client --apply-update`](#the-linux-client-can-update-itself)
+or this, then reboot:
 
 ```sh
 sudo rpm-ostree refresh-md --force
@@ -173,12 +176,17 @@ punktfunk-client --apply-update    # install it
 ```
 
 `--check-update` exits **0** when up to date, **10** when an update is available, and **1** when it
-couldn't tell. Add `--json` for machine-readable output. `--apply-update` needs you in the
-`punktfunk-update` group (no re-login needed):
+couldn't tell. Add `--json` for machine-readable output.
+
+On an apt, dnf, zypper, pacman or rpm-ostree install, `--apply-update` needs you in the
+`punktfunk-update` group. Add yourself once; you don't need to log in again:
 
 ```sh
 sudo usermod -aG punktfunk-update $USER
 ```
+
+On Arch, also put `PACMAN_FULL_SYSUPGRADE=1` in `/etc/punktfunk/update.conf`. `--apply-update` then
+runs a full `pacman -Syu`. A Flatpak install needs neither step.
 
 ## Removing a client
 

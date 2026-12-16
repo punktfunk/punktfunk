@@ -13,8 +13,8 @@ the host first: [Ubuntu](/docs/ubuntu), [Fedora](/docs/fedora), [Arch](/docs/arc
   Intel).
 - Keyboard, mouse and touch go straight into KWin, with no "Allow remote control?" dialog.
 - A display scale you set for a client comes back on its next connect.
-- On Bazzite and SteamOS the host follows a switch to Game Mode and back mid-stream — see
-  [Steam / gamescope](/docs/gamescope).
+- On a box with Steam's Game Mode, such as Bazzite, SteamOS or Nobara, the stream follows a
+  switch to Game Mode and back: see [Steam / gamescope](/docs/gamescope).
 
 It needs Plasma 6 on a **Wayland** session; pick it on the login screen. KWin reads the host's
 permission file when you log in, so **log out and back in once** after installing the host.
@@ -76,23 +76,24 @@ the reason when it isn't.
 ### KWin does not expose `zkde_screencast_unstable_v1`
 
 KWin hasn't granted the host its screencast permission. Log out and back in once. If that doesn't
-fix it, `getcap /usr/bin/punktfunk-host` must print nothing: KWin can't identify a binary that
-carries a capability — see
+fix it, run `getcap /usr/bin/punktfunk-host`: it must print nothing, because KWin can't identify a
+binary that carries a capability. See
 [GPU scheduling priority](/docs/running-as-a-service#gpu-scheduling-priority).
 
 ### "KWin virtual output failed: Could not find output"
 
-KWin refused the display; the message arrives in your session's language. Its backend can't create
-one (a nested KWin, or `kwin_wayland --virtual` below 6.5.6), or KWin 6.6 created it disabled. The
-host enables a disabled one and retries on its own. If it keeps failing:
+KWin refused to create the display, and the message comes in your session's language. Either
+KWin's backend can't create one (a nested KWin, or `kwin_wayland --virtual` before 6.5.6), or KWin
+6.6 created it disabled. The host enables a disabled display and retries by itself. If it keeps
+failing, look for one of these:
 
 - `punktfunk-host list-monitors` shows a `Virtual-punktfunk-*` display marked `disabled`.
 - `~/.config/kwinoutputconfig.json` holds a stale entry for it.
 - `journalctl --user -b -t kwin_wayland` says "Applying output configuration failed!": KWin won't
   enable one more display beside your monitors.
 
-Meanwhile, stream a real monitor instead: **Stream this monitor** under **Displays** in the
-console, or `PUNKTFUNK_CAPTURE_MONITOR` — see
+In the meantime, you can stream a real monitor: click **Stream this monitor** under **Displays**
+in the console, or set `PUNKTFUNK_CAPTURE_MONITOR`. See
 [Stream a real monitor](/docs/stream-a-monitor).
 
 ### "Allow remote control?" appears, or input does nothing, with `PUNKTFUNK_INPUT_BACKEND=libei`
@@ -109,5 +110,5 @@ cp /usr/share/punktfunk*/headless/kde-authorized ~/.local/share/flatpak/db/kde-a
 
 ### Black screen, no picture
 
-Check you are on Wayland and, on NVIDIA, that the GL userspace is installed. More in
-[Troubleshooting](/docs/troubleshooting).
+Check that you are on a Wayland session and, on NVIDIA, that the GL userspace is installed. More
+in [Troubleshooting](/docs/troubleshooting).

@@ -3,8 +3,9 @@ title: Sway / wlroots
 description: Stream a sway or scroll session through xdg-desktop-portal-wlr, and fix portal routing and black streams.
 ---
 
-Stream a sway session, or one on scroll, a sway fork. Install the host first: [Arch](/docs/arch),
-[Ubuntu](/docs/ubuntu) or [Fedora](/docs/fedora). On Hyprland, see [Hyprland](/docs/hyprland).
+Stream a sway session, or a session on scroll, a fork of sway. Install the host first:
+[Arch](/docs/arch), [Ubuntu](/docs/ubuntu) or [Fedora](/docs/fedora). On Hyprland, see
+[Hyprland](/docs/hyprland).
 
 ## What works
 
@@ -14,8 +15,9 @@ Stream a sway session, or one on scroll, a sway fork. Install the host first: [A
 - Keyboard and mouse go in through the wlroots virtual pointer and keyboard protocols.
 - Library launches open on their own workspace on the streamed output.
 
-It needs sway 1.8 or newer, or scroll, and xdpw. The host drives the whole video side through
-`swaymsg` (`scrollmsg` on scroll), so other wlroots compositors such as River or dwl can't stream.
+It needs sway 1.8 or newer, or scroll, and xdpw. The host creates and drives the output through
+`swaymsg` (`scrollmsg` on scroll), so other wlroots compositors, such as River or dwl, can't
+stream.
 
 If another portal backend (gtk, gnome) is installed too, route ScreenCast to xdpw in
 `~/.config/xdg-desktop-portal/sway-portals.conf` (`scroll-portals.conf` on scroll), then run
@@ -29,7 +31,8 @@ org.freedesktop.impl.portal.ScreenCast=wlr
 
 ## host.env
 
-Nothing is required: the host finds sway on every connect, so you don't export `SWAYSOCK`.
+Nothing is required: the host finds sway on every connect, so you don't need to export
+`SWAYSOCK`.
 
 Don't set `PUNKTFUNK_COMPOSITOR`: a pin turns off detection and session following. Every other
 option is in [Configuration](/docs/configuration).
@@ -52,17 +55,15 @@ too, see [What the unit starts](/docs/running-as-a-service#what-the-unit-starts)
 
 ## Headless session
 
-There is no packaged headless sway session. Log in on the box, or autologin through your display
-manager, and enable lingering so the host starts at boot:
+There is no packaged headless sway session. Log in on the box, or let your display manager log
+you in automatically, and enable lingering so the host starts at boot:
 `sudo loginctl enable-linger "$USER"`.
 
 ## Known limits
 
-- sway gets far less testing than [KDE](/docs/kde) and [GNOME](/docs/gnome); scroll is untested on
-  real hardware.
-- The streamed output is SDR. A [real monitor](/docs/stream-a-monitor)
-  that sway shows in HDR streams HDR. Otherwise HDR on Linux needs
-  [gamescope](/docs/gamescope#hdr-on-gamescope) or [Hyprland](/docs/hyprland).
+- The streamed output is SDR. A [real monitor](/docs/stream-a-monitor) that sway shows in HDR
+  streams in HDR. For HDR on a screen of its own, use [gamescope](/docs/gamescope#hdr-on-gamescope)
+  or [Hyprland](/docs/hyprland).
 
 ## Troubleshooting
 

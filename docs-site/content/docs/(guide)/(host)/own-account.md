@@ -3,8 +3,8 @@ title: Someone's own account
 description: Give a person a profile on their own Linux login, opened only with their password or their own device, and sign its devices out.
 ---
 
-A profile can play on a person's own login of this Linux machine, with their home, Steam and
-saves, and only their password or a device they signed in opens it.
+A profile can play on a person's own user account on this Linux machine, with their home folder,
+Steam and saves. Only their password, or a device they signed in, opens it.
 
 ## Add the profile
 
@@ -13,11 +13,12 @@ saves, and only their password or a device they signed in opens it.
    and pick **Own desktop**, then **Existing account**.
 3. Type the account's **User name** and **Their password**, then press **Add profile**.
 
-Punktfunk checks the password once against the machine's login and keeps none. The profile then
-plays in a background session beside whatever is on the monitor, with the box's games.
+Punktfunk checks the password once against the machine's login and doesn't keep it. The profile
+then plays in a background session beside whatever is on the monitor, with this machine's games.
 
-Any ordinary user of this machine can be one, a directory account such as `jdoe@corp.example.com`
-included. Not you, the owner, who has a profile already, and not an account another profile uses.
+Any ordinary user account on this machine works, including a directory account such as
+`jdoe@corp.example.com`. Your own account doesn't, because you have a profile already, and neither
+does an account that another profile uses.
 On Windows Server, an existing account works differently: see
 [Seats on Windows](/docs/windows-seats#what-you-need).
 
@@ -40,8 +41,8 @@ password prompt back, where the switch sets the unlock up again.
 A desktop that isn't running starts only from the password or a face or finger match. A device
 that only stays signed in asks for the password then.
 
-After 5 wrong passwords a device waits 15 minutes, and only 2 wrong passwords in 15 minutes reach
-the account, so a device can't lock its person out at the desk.
+After 5 wrong passwords, a device waits 15 minutes. Only 2 wrong passwords in 15 minutes reach the
+account, so guesses from a device can't get the account locked at the machine itself.
 
 ## Who can open it
 
@@ -55,30 +56,31 @@ the account, so a device can't lock its person out at the desk.
 The profile's card under **Profiles** lists each device signed in to it, as **Signed in for now**,
 **Stays signed in** or **Unlocks with a fingerprint or face**, with when it was last used.
 
-- **Sign out** takes one device off the list, a lost phone for one. It needs the password on its
-  next connect, and its face or finger unlock is gone.
+- **Sign out** takes one device off the list, such as a lost phone. That device needs the password
+  on its next connect, and its face or finger unlock no longer works.
 - **Sign out everywhere** does the same for every device.
 
 ## What runs there
 
-- **They come first.** While that person is signed in at the machine, the profile doesn't start,
-  and one that is running ends within seconds of their login. Their session is never touched.
+- **They come first.** While that person is signed in at the machine, the profile doesn't start.
+  If it is running when they log in, it ends within seconds. Their own session is never touched.
 - **The desktop keeps running.** It doesn't stop when idle, and **Seats kept warm** never starts
   it: only its person's unlock does. **Stop** on its card logs it off, and unsaved work there is
   lost.
-- **The password opens the wallet.** When the typed password starts the desktop, KWallet opens
-  with it on a machine whose own login opens KWallet. A desktop that a face or finger match
-  started keeps the wallet locked until they type its password in the stream.
+- **The password opens the wallet.** On a machine whose login opens KWallet, a desktop started
+  with the typed password opens KWallet too. A desktop started with a face or finger match keeps
+  the wallet locked until they type its password in the stream.
 - **Nothing is set up in the account.** Punktfunk makes no user or group and doesn't prepare their
   home; the apps the profile runs write there what they always write. **Remove** ends only the
   profile's own session. The account and its files stay.
 - **The console manages nothing inside.** The console adds no plugin, folder access or emulator
-  there: **Plugins** says so for that profile. On Linux the person installs plugins from the
-  Plugins page of their own console, and only those run, as them. It sets no
-  [hooks](/docs/automation#hooks) there. The profile's [own library](/docs/profiles#each-profiles-own-library)
-  is kept on the host, not in the account. A game from the box's library starts without the
-  commands the owner set to run before it, and a tile that is itself a command isn't offered:
-  both would run the owner's command as that person.
+  there, and **Plugins** says so for that profile. The person installs plugins from the Plugins
+  page of their own console, and only those run, as them. The console sets no
+  [hooks](/docs/automation#hooks) there. The profile's
+  [own library](/docs/profiles#each-profiles-own-library) is kept on the host, not in the account.
+  A game from this machine's library starts without the commands the owner set to run before it,
+  and a library entry that is itself a command isn't offered: both would run the owner's command as
+  that person.
 - **No password to update.** Nothing stores it, so the card has no **Update password…**. If the
   account's password expires, sign in as that person once.
 
@@ -86,8 +88,8 @@ The profile's card under **Profiles** lists each device signed in to it, as **Si
 
 ### The app says `This profile needs its account password, and this version of Punktfunk can't send it. Update Punktfunk on this device.`
 
-That app can't ask for a password. Update it, or connect from the Apple, Android phone, Linux or
-Windows app.
+That app can't ask for a password. Update it, or connect from the Apple, Android, Linux or Windows
+app.
 
 ### `Too many wrong passwords. Try again in 12 minutes.`
 

@@ -48,12 +48,13 @@ See [Connect with Moonlight → Pair](/docs/moonlight#3-pair).
 **Until they disconnect** removes the device a minute after its last session ends. To come back, it
 pairs again.
 
-A device that asked **From the internet**, **Through the web client** or **From an unknown website** can't be
-approved: its name proves nothing. Click **Pair with PIN** on its row to make a PIN only that device can
-use, and pass the PIN on. See [Friends over the internet](/docs/friends-over-the-internet).
+A request marked **From the internet**, **Through the web client** or **From an unknown website**
+can't be approved, because its name proves nothing. Click **Pair with PIN** on its row to make a
+PIN only that device can use, and pass the PIN on. See
+[Friends over the internet](/docs/friends-over-the-internet).
 
-A new page is a public website that isn't in the host's **Browser origins** and that no paired
-device has come from yet. Once one device pairs from it, the next can be approved.
+An unknown website is a public website that isn't in the host's **Browser origins** and that no
+paired device has come from yet. Once one device pairs from it, the next one can be approved.
 
 ## Managing paired devices
 
@@ -68,8 +69,8 @@ Can't pair at all? See [Troubleshooting → Pairing is rejected](/docs/troublesh
 
 ## How it works
 
-The host has a stable certificate; each side pins the other's fingerprint. Someone without the PIN
-gets one online guess and nothing to attack offline. If a host's fingerprint changes, the client
-refuses it and asks you to pair again. To run without pairing on a
-fully trusted network, see [Security → Pairing policy](/docs/security#pairing-policy-open-hosts-and-trust-on-first-use).
+The host has a stable certificate, and each side pins the other's fingerprint. Someone without the
+PIN gets one guess, online, and nothing to attack offline. If a host's fingerprint changes, the
+client refuses it and asks you to pair again. To run without pairing on a fully trusted network,
+see [Security → Pairing policy](/docs/security#pairing-policy-open-hosts-and-trust-on-first-use).
 To pair from a script, use [`punktfunk pair`](/docs/clients#scripting-the-punktfunk-cli).

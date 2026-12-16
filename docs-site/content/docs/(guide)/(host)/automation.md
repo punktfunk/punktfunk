@@ -3,7 +3,7 @@ title: Events & hooks
 description: Run a command or call a webhook when the host does something, or prepare the host for one game.
 ---
 
-Make the host do something when a stream starts, a device knocks or a game exits: turn on
+Make the host do something when a stream starts, a device asks to pair or a game exits: turn on
 Do-Not-Disturb, send a phone notification, pause downloads, switch the TV's HDR, open a
 [hotspot for your phone](/docs/wifi-hotspot). The host publishes an **event** for each of these,
 and you react with:
@@ -22,17 +22,17 @@ run in the streaming path. Two things wait for a hook with `hold` set: a launch
 
 ## Hooks
 
-In the console, open **Automation** → **Add hook**, pick the event under **When** (a trailing `.*`
-matches a whole domain) and **Run a command** or **Call a webhook** under **Then**. **Only for a
-specific client or game** narrows it. **Save** asks for the console password.
+In the console, open **Automation** → **Add hook**. Pick the event under **When** (a trailing `.*`
+matches every event of that group), then **Run a command** or **Call a webhook** under **Then**.
+**Only for a specific device or game** narrows it down. Saving asks for the console password.
 
 The console writes `~/.config/punktfunk/hooks.json` (Windows:
 `%ProgramData%\punktfunk\hooks.json`). You can edit that file by hand or `PUT` it to
 `/api/v1/hooks`; changes apply from the next event.
 
-The console sets no hooks for a profile on an existing account, on Linux and Windows: its hooks
-would run as that person. Its seat refuses a hook from the console, and skips any the person
-didn't set.
+For a profile that plays on [someone's own account](/docs/own-account), the console sets no hooks,
+because they would run as that person. That profile's desktop refuses hooks from the console and
+skips any that the person didn't set up themselves.
 
 ```json
 {
@@ -54,14 +54,14 @@ didn't set.
 | `run` | A shell command. |
 | `webhook` | A URL the event JSON is POSTed to. |
 | `filter` | Optional exact matches, all of which must hold: `fingerprint` (the device), `client` (its name), `plane` (`native`, `gamestream`, `web`, `local`), `app`, `preset` (its name or id), `profile` (its id). |
-| `timeout_s` | Seconds before a command is killed with everything it started. 1–600, default 30. |
+| `timeout_s` | Seconds before the host stops the command. 1–600, default 30. |
 | `debounce_ms` | Minimum gap between firings of this hook. Default 0. |
 | `hold` | Only with `on: game.launching` or `on: host.sleeping`: the launch or the sleep waits for this hook, up to `timeout_s`. |
 | `elevated` | Windows: runs `run` as administrator. See [Run as administrator](#run-as-administrator). |
 | `hmac_secret_file` | Signs webhooks with `X-Punktfunk-Signature: sha256=<hex HMAC-SHA256 of the body>`. |
 
-Filter on `fingerprint`, not `client`: names aren't unique and change on rename. The console's
-device picker stores the fingerprint; `GET /api/v1/clients` lists both.
+Filter on `fingerprint`, not `client`: names aren't unique, and they change when a device is
+renamed. The console's device picker stores the fingerprint; `GET /api/v1/clients` lists both.
 
 A game the host starts on its own screen ([Play on this device](/docs/play-on-this-device)) has the
 plane `local` and no fingerprint, so a hook that filters on a `fingerprint` never fires for it. A
@@ -71,8 +71,8 @@ keep one off it, filter on the plane your streams use, such as `native`: see
 
 ### Commands
 
-A command runs as the host user (`sh -c` on Linux) with the event JSON on stdin and the event
-flattened into `PF_EVENT_*` variables:
+A command runs as the host user (`sh -c` on Linux and macOS), with the event JSON on stdin and each
+field of the event in a `PF_EVENT_*` variable:
 
 ```sh
 #!/bin/sh
@@ -84,9 +84,10 @@ flattened into `PF_EVENT_*` variables:
 - **Windows:** the host service runs the command as the signed-in user, never as SYSTEM, with the
   `PF_*` variables but no stdin. The event JSON arrives as a file path, appended as the last
   argument.
-- **Linux:** every absolute path in the command, and each directory above it, must be owned by
-  you or root and not group- or world-writable, or the host refuses the hook in its log. `~/…`
-  paths and bare names like `makoctl` aren't checked.
+- **Linux and macOS:** every absolute path in the command, and each directory above it, must be
+  owned by you or root and must not be writable by the group or by everyone. Otherwise the host
+  refuses the hook and says so in its log. `~/…` paths and bare names like `makoctl` aren't
+  checked.
 - At most 8 hooks run at once; more are dropped and logged, never queued.
 
 ### Run as administrator
@@ -132,9 +133,9 @@ ok = hmac.compare_digest(request.headers["X-Punktfunk-Signature"], expected)
 
 A hook on `game.launching` with `hold` set runs before the game starts, and the launch waits
 for it: the command until it exits, the webhook until it answers. Each gets `timeout_s`; past
-it, or on a failure, the game starts anyway and the log says why. The device shows its launch
-screen meanwhile. `debounce_ms` doesn't apply, and a held hook never runs a second time on its
-own. A launch at the desk is held the same way.
+it, or on a failure, the game starts anyway and the log says why. Meanwhile the device shows its
+launch screen. `debounce_ms` doesn't apply, and a held hook doesn't also run as an ordinary hook.
+A launch at the desk is held the same way.
 
 ```json
 { "on": "game.launching", "filter": { "preset": "Docked" }, "hold": true, "timeout_s": 20,
@@ -150,8 +151,8 @@ it. It fires for every sleep: a power menu, a closed lid, an idle timer, or
 [Sleep host](/docs/host-power) from a device. In the console, pick **Host going to sleep** under
 **When**; **Delay sleep until this finishes** is ticked for you.
 
-This hook ends the stream and releases a screen
-[kept until released](/docs/virtual-displays#keep-alive) each time the host sleeps:
+This hook ends the stream and releases a display you
+[kept until released](/docs/virtual-displays#keep-alive), each time the host goes to sleep:
 
 ```json
 { "on": "host.sleeping", "hold": true,
@@ -180,17 +181,18 @@ with the name the event carried.
 Attach `prep` steps to a [custom library entry](/docs/game-library#adding-a-game-by-hand) in
 `library.json`, or to a GameStream `apps.json` entry. Each `do` runs before the title launches, and
 the launch waits for it (up to 30 s per step). Each `undo` runs when the session ends, in reverse
-order, even when it ends in an error. A `do` that fails is logged and its `undo` skipped. The
-console's Library form keeps prep steps but can't edit them. A game started at the desk runs none:
-prep steps belong to a stream.
+order, even when it ends in an error. A `do` that fails is logged, and its `undo` is skipped. The
+console's Library form keeps prep steps but can't edit them. A game started at the desk runs none,
+because prep steps belong to a stream.
 
 Every step gets the session's mode: `PF_STREAM_WIDTH`, `PF_STREAM_HEIGHT`, `PF_STREAM_REFRESH`,
 `PF_STREAM_HDR` (`1` / `0`), plus `PF_APP_ID` (a Punktfunk client's launch) or `PF_APP_TITLE`
-(Moonlight), and `PF_PRESET_ID` / `PF_PRESET_NAME` when the device streamed with a preset. `undo` sees the same values as its `do`, so one entry serves every device.
-A device names its own presets, so `PF_PRESET_ID` and `PF_PRESET_NAME` hold its text: quote them,
-and never build a command line from them.
-On Windows, `"elevated": true` on a step runs its `do` and `undo` as administrator, once it is
-[turned on](#run-as-administrator).
+(Moonlight), and `PF_PRESET_ID` / `PF_PRESET_NAME` when the device streamed with a preset. `undo`
+sees the same values as its `do`, so one entry serves every device.
+
+A device names its own presets, so `PF_PRESET_ID` and `PF_PRESET_NAME` hold text the device chose.
+Quote them, and never build a command line from them. On Windows, `"elevated": true` on a step runs
+its `do` and `undo` as administrator, once you have [turned it on](#run-as-administrator).
 
 An `apps.json` entry; the `prep` array is the same in `library.json`:
 
@@ -218,9 +220,10 @@ esac
 
 ### A launch on its own workspace
 
-On Hyprland, sway, niri, Umbriel and mango, a library launch opens on an empty workspace of the streamed screen instead
-of on top of your desk, and the host switches back when the game ends. A reconnect returns to that
-game's workspace. KWin, GNOME, gamescope and Windows open it where the screen already is.
+On Hyprland, sway, niri, Umbriel and mango, a game you start from the library opens on an empty
+workspace of the streamed screen instead of on top of your desk, and the host switches back when
+the game ends. A reconnect returns to that game's workspace. KWin, GNOME, gamescope, Windows and
+macOS open it where the screen already is.
 
 Set it per entry in `library.json`, beside `prep`. The keys act once, on the game's first window:
 
