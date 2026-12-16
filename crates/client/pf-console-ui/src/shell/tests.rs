@@ -2674,6 +2674,10 @@ fn every_screen_speaks_its_focus() {
     for screen in screens {
         let name = variant(&screen);
         let (mut s, _console, shelf) = shell(vec![Screen::Home(HomeScreen::new()), screen]);
+        // A desktop has no "Not showing?" card: its rows are Android's and Apple's.
+        if name == "Grants" {
+            s.device.platform = crate::platform::Platform::Android;
+        }
         shelf.set_games(&shelf.req(), vec![game.clone()]);
         s.render(surface.canvas(), 1280, 800, &fonts, None, None, &[]);
         // A screen that opens on something other than its list is walked onto the list: the
@@ -3078,7 +3082,14 @@ fn a_pinned_plate_lands_in_device_space_under_an_inset() {
 fn an_explainer_reaches_the_shells_tray_in() {
     let mut settings = pf_client_core::trust::Settings::default();
     let library = LibraryShared::default();
-    let ctx = crate::screens::Ctx::test(&mut settings, &library);
+    let android = crate::screens::Device {
+        platform: crate::platform::Platform::Android,
+        ..crate::screens::Device::test()
+    };
+    let ctx = crate::screens::Ctx {
+        device: &android,
+        ..crate::screens::Ctx::test(&mut settings, &library)
+    };
     let band = (0.0, crate::widgets::FOOT_DETAIL_H as f32);
     let grants = Screen::Grants(crate::screens::grants::GrantsScreen::new());
     assert!(grants.view().foot(&ctx).is_some());

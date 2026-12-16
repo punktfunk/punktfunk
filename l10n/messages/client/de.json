@@ -1008,7 +1008,7 @@
 	"player_codec_av1_unsupported_hint": "Dieses Gerät hat keinen Hardware-Decoder für AV1, daher nutzt der Stream stattdessen HEVC.",
 	"player_codec_pyrowave_unsupported_hint": "Dieses Gerät kann PyroWave nicht dekodieren, dafür braucht es eine GPU mit Vulkan 1.3. Der Stream nutzt stattdessen HEVC.",
 	"player_enable_444": "Volle Farbauflösung (4:4:4)",
-	"player_enable_444_hint": "Schärferer Text und feine Linien, aber mehr Datenverbrauch. Braucht PyroWave oder einen NVIDIA-Host mit HEVC.",
+	"player_enable_444_hint": "Schärferer Text und feine Linien, aber mehr Datenverbrauch. Braucht PyroWave oder HEVC von einem NVIDIA- oder Mac-Host.",
 	"player_ten_bit_sdr": "10-Bit-SDR",
 	"player_ten_bit_sdr_hint": "Sorgt für sanftere Farbverläufe auf jeder Anzeige, bei etwas höherer Bitrate.",
 	"player_vsync_hint": "Verhindert Tearing, kann die Latenz aber um bis zu eine Bildwiederholung erhöhen.",
@@ -1361,5 +1361,8 @@
 	"notice_decoder_stuck": "Der Videodecoder dieses Geräts reagiert nicht mehr. Starte das Gerät neu und streame dann erneut.",
 	"notice_size_too_large": "Dieses Gerät kann keinen Stream in {width}×{height} dekodieren. Wähle eine niedrigere Auflösung.",
 	"hosts_error_name_empty": "Gib einen Namen für den Host ein.",
-	"dial_session_not_started": "Der Stream ist nicht gestartet. Sieh im Log der App nach."
+	"dial_session_not_started": "Der Stream ist nicht gestartet. Sieh im Log der App nach.",
+	"pad_sc2_capture_needed": "Ein Steam Controller erscheint nur, wenn „Steam Controller 2 durchreichen“ an ist.",
+	"pad_bluetooth_access_off": "Der Bluetooth-Zugriff ist aus – erlaube ihn Punktfunk in den Einstellungen.",
+	"pad_bluetooth_open_settings": "Einstellungen öffnen"
 }

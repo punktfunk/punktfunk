@@ -21,7 +21,18 @@ import Foundation
 
 private let log = ClientLog(category: "gamepad")
 
+extension Notification.Name {
+    /// A link's central changed state, so this app's Bluetooth access may have been answered.
+    static let sc2BluetoothAccess = Notification.Name("io.unom.punktfunk.sc2-bluetooth-access")
+}
+
 final class Sc2BleLink: NSObject {
+    /// The system refuses this app Bluetooth, so no link can find a controller. Reading it never
+    /// prompts. Safe from any thread.
+    static var accessRefused: Bool {
+        [.denied, .restricted].contains(CBManager.authorization)
+    }
+
     /// How long `stop()` holds the connection open for the lizard restore to land.
     private static let restoreWait: DispatchTimeInterval = .milliseconds(150)
 
@@ -343,7 +354,8 @@ final class Sc2BleLink: NSObject {
         identityJob = nil
         let unit = job.replies.first { $0.request.dropFirst() == [0xAE, 0x15, 0x01] }?.reply ?? []
         let serial = String(decoding: unit.dropFirst(4).prefix { $0 != 0 }, as: UTF8.self)
-        log.info("SC2: identity \(serial, privacy: .public), \(job.replies.count)/\(job.requests.count) replies")
+        // A serial names one controller, so the log says only whether there is one.
+        log.info("SC2: identity read, serial \(serial.isEmpty ? "absent" : "present"), \(job.replies.count)/\(job.requests.count) replies")
         job.done(.init(serial: serial, replies: job.replies))
     }
 
@@ -436,6 +448,7 @@ final class Sc2BleLink: NSObject {
 extension Sc2BleLink: CBCentralManagerDelegate {
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         guard central === self.central else { return }
+        NotificationCenter.default.post(name: .sc2BluetoothAccess, object: nil)
         if central.state == .poweredOn {
             acquire()
         } else {

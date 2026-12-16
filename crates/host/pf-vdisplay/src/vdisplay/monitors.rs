@@ -156,7 +156,7 @@ pub fn list(compositor: Compositor) -> Result<Vec<PhysicalMonitor>> {
         #[cfg(target_os = "macos")]
         Compositor::MacOs => crate::macos::list_monitors(),
         #[cfg(not(target_os = "linux"))]
-        _ => bail!("physical-monitor enumeration is implemented for the Linux backends only"),
+        _ => bail!("physical-monitor enumeration needs a Linux or macOS backend"),
     }
 }
 

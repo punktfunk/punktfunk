@@ -1903,10 +1903,9 @@ fn warn_if_permissions_enforced() {
         .is_some_and(|v| v != 0);
     if on {
         tracing::warn!(
-            "Hyprland ecosystem.enforce_permissions is on — a denied screencopy or virtual input \
-             shows up as black frames or dropped input, with no error. Grant the host with \
-             hl.permission rules (screencopy, virtual pointer and keyboard); see \
-             https://docs.punktfunk.unom.io/docs/hyprland#permission-system"
+            "Hyprland ecosystem.enforce_permissions is on — a denied screencopy shows up as black \
+             frames, with no error. Grant the host screencopy with an hl.permission rule, then \
+             restart Hyprland; see https://docs.punktfunk.unom.io/docs/hyprland#permission-system"
         );
     }
 }

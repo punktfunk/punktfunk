@@ -1028,7 +1028,7 @@ fn vdisplay_driver_check(health: DriverHealth) -> HostCheck {
 }
 
 /// Hyprland 0.49+ `ecosystem.enforce_permissions`. Off by default; when on and ungranted,
-/// screencopy and virtual input fail with no error from host or compositor.
+/// screencopy fails with no error from host or compositor. Only screencopy needs a grant.
 fn hyprland_permissions() -> HostCheck {
     let id = ids::HYPRLAND_PERMISSIONS;
     if !cfg!(target_os = "linux") {
@@ -1066,14 +1066,14 @@ fn hyprland_permissions() -> HostCheck {
         // fine; from outside the compositor the two are indistinguishable.
         Severity::Warning,
         "Hyprland enforces app permissions and may be blocking this host".to_string(),
-        "Hyprland denies screencopy and virtual input SILENTLY — the client sees black frames and \
-         input that does nothing, and neither the host nor the compositor logs an error. If \
-         streaming already works, the host is already granted and there is nothing to do."
+        "Hyprland denies screencopy SILENTLY — the client sees black frames, and neither the host \
+         nor the compositor logs an error. If streaming already works, the host is already granted \
+         and there is nothing to do."
             .to_string(),
     )
     .with_remedy(Remedy {
-        text: "Grant this host screencopy and virtual input in your Hyprland config, then reload \
-               it. On a Lua-era config (Hyprland 4.x / Omarchy) the lines go in hyprland.lua or a \
+        text: "Grant this host screencopy in your Hyprland config, then restart Hyprland, which \
+               reads permissions only at startup. On a Lua-era config (Hyprland 4.x / Omarchy) the lines go in hyprland.lua or a \
                module it includes; on hyprlang they are `permission = …` lines."
             .to_string(),
         command: Some(

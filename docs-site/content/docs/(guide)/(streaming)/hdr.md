@@ -140,8 +140,8 @@ desktop's own bits past 8, wherever a game or app renders them.
 Other desktops hand the host only 8 bits of SDR, so the host could only widen each frame:
 smoother gradients after the encoder, one more colour pass on the GPU, no detail the desktop
 didn't have. There the host streams 8-bit SDR unless **Host → Video → Allow 10-bit
-SDR** (`PUNKTFUNK_10BIT_SDR_WIDEN`, advanced, off by default) is on. A Mac host always streams
-SDR at 8 bits.
+SDR** (`PUNKTFUNK_10BIT_SDR_WIDEN`, advanced, off by default) is on. On a Mac host, it
+widens HEVC only.
 
 ## HDR and 4:4:4
 

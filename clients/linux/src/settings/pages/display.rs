@@ -148,7 +148,7 @@ pub fn display(b: &mut Build) {
             "niri",
             "Umbriel",
             "mango",
-            "wlroots (Sway, River)",
+            "wlroots (Sway)",
             "gamescope",
         ],
     );

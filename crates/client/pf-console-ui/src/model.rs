@@ -349,6 +349,8 @@ struct ConsoleState {
     pad_test: Option<PadTestState>,
     /// Keyboards, mice and the like: listed on the Controllers tab, never sent as a pad.
     other_devices: Vec<OtherDevice>,
+    /// This app's Bluetooth access is refused, so the Steam Controller switch reveals nothing.
+    bluetooth_off: bool,
     /// Answers to [`ConsoleCmd::FetchProfiles`] by fingerprint, each taken once.
     profiles: BTreeMap<String, ProfilesAnswer>,
     /// The last [`ConsoleCmd::WakeProfile`] that did not start its seat: host, profile, why.
@@ -485,6 +487,14 @@ impl ConsoleShared {
 
     pub(crate) fn other_devices(&self) -> Vec<OtherDevice> {
         self.0.lock().unwrap().other_devices.clone()
+    }
+
+    pub fn set_bluetooth_off(&self, off: bool) {
+        self.0.lock().unwrap().bluetooth_off = off;
+    }
+
+    pub(crate) fn bluetooth_off(&self) -> bool {
+        self.0.lock().unwrap().bluetooth_off
     }
 
     pub fn set_licenses(&self, sections: Vec<LicenseSection>) {
