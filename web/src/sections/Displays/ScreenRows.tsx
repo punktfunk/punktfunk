@@ -11,7 +11,7 @@ import type {
 	ClientOverlay,
 	DisplayPolicy,
 	DisplayTarget,
-	EffectivePolicy,
+	Topology,
 } from "@/api/gen/model";
 import { ROW, ROW_EXIT, ROW_GAP, staggerProps } from "@/components/stagger";
 import { Badge } from "@/components/ui/badge";
@@ -45,8 +45,8 @@ export const ScreenRows: FC<{
 	/** The host can honour a pin at all (`enforced` carries `capture_monitor`). */
 	pinSupported: boolean;
 	policy?: DisplayPolicy;
-	/** In-force policy: only `exclusive` turns a monitor off. */
-	effective?: EffectivePolicy;
+	/** The topology in force, `auto` resolved: only `exclusive` turns a monitor off. */
+	topology?: Topology;
 	/** Devices with settings of their own, by the name their screen carries. */
 	overlaid: readonly string[];
 	busy?: boolean;
@@ -61,7 +61,7 @@ export const ScreenRows: FC<{
 	pinned,
 	pinSupported,
 	policy,
-	effective,
+	topology,
 	overlaid,
 	busy,
 	releasing,
@@ -84,7 +84,7 @@ export const ScreenRows: FC<{
 	// read-only here, not a control that silently loses.
 	const envLocked = pinLocked(pinned, policy);
 	const locked = busy || envLocked;
-	const exclusive = effective?.topology === "exclusive";
+	const exclusive = topology === "exclusive";
 	const keptLit = new Set(
 		(policy?.keep_monitors ?? []).map((c) => c.toLowerCase()),
 	);
