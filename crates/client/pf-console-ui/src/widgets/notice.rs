@@ -17,8 +17,8 @@ const TITLE: Type = Type {
     size: 23.0,
     weight: W::SemiBold,
 };
-/// Air between the line's band and the buttons, dp.
-const BUTTON_AIR: f64 = 18.0;
+/// Air over a row of buttons, dp: under a notice's line, and under Change order's names.
+pub(crate) const BUTTON_AIR: f64 = 18.0;
 /// On a screen, a lead pushes the title this far under the centre line, dp, so the block
 /// reads centred.
 const LIFT: f64 = 14.0;

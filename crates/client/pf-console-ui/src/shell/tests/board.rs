@@ -122,9 +122,9 @@ fn find<'a>(runs: &'a [Run], text: &str) -> &'a Run {
     run.unwrap_or_else(|| panic!("{text:?} is drawn: {runs:?}"))
 }
 
-/// Change order at each size: the number it waits on, the prompt, then the row. Player 1's tag
-/// and name sit under the prompt and above the hint bar, the open places carry no number, and
-/// every word is inside the window.
+/// Change order at each size: the number it waits on, the prompt, the row, then the buttons.
+/// Player 1's tag and name sit under the prompt, Done and Keep the old order side by side under
+/// the name, the open places carry no number, and every word is inside the window.
 #[test]
 fn change_order_lays_out_at_every_size() {
     let waits = |p: PadInfo| PadInfo {
@@ -150,15 +150,26 @@ fn change_order_lays_out_at_every_size() {
         }
         let (title, line) = (find(&runs, "Player 2"), find(&runs, prompt));
         let (one, name) = (find(&runs, "1"), find(&runs, "Xbox"));
-        let bar = find(&runs, pf_l10n::console::console_change_order_keep());
+        let (done, keep) = buttons(&runs);
         assert!(
             title.y1 < line.y0 && line.y1 < one.y0,
             "{size:?}: the row is under the copy"
         );
+        assert!(one.y1 < name.y0, "{size:?}: the name is under its tag");
         assert!(
-            one.y1 < name.y0 && name.y1 < bar.y0,
-            "{size:?}: the name is under its tag"
+            name.y1 < done.y0 && done.y0 == keep.y0 && done.x1 < keep.x0,
+            "{size:?}: the buttons sit side by side under the row: {done:?} {keep:?}"
         );
+        let Some(Screen::ChangeOrder(order)) = s.stack.last() else {
+            panic!("{size:?}: Change order is on top");
+        };
+        let k = size.2.unwrap_or_else(|| crate::theme::scale_for(h.into()));
+        let air = crate::widgets::notice::BUTTON_AIR * k;
+        for button in [false, true].map(|keep| order.button(keep).expect("a button")) {
+            let under = f64::from(button.top - name.y1);
+            assert!(under >= air - 0.5, "{size:?}: {under} px over the buttons");
+            assert!(button.bottom <= h, "{size:?}: the buttons are on screen");
+        }
         assert!(one.x1 < w / 2.0, "{size:?}: Player 1 leads a centred row");
         assert!(
             !(runs.iter()).any(|r| r.y0 > line.y1 && (r.text == "2" || r.text == "3")),
@@ -167,8 +178,19 @@ fn change_order_lays_out_at_every_size() {
     }
 }
 
-/// The shell starts Change order when its screen comes on top. Back keeps the old order; OK
-/// keeps the new one, and the old-order ask that follows it finds nothing to undo.
+/// Done's label and Keep the old order's, as the buttons draw them: under the hint bar's text
+/// for Keep, which a keyboard's legend also shows.
+fn buttons(runs: &[Run]) -> (&Run, &Run) {
+    let done = find(runs, pf_l10n::common::common_done());
+    let keep = (runs.iter())
+        .filter(|r| r.text == pf_l10n::console::console_change_order_keep())
+        .min_by(|a, b| a.y0.total_cmp(&b.y0));
+    (done, keep.expect("Keep the old order is drawn"))
+}
+
+/// The shell starts Change order when its screen comes on top. Back, or OK on Keep the old
+/// order, keeps the old order; OK on Done keeps the new one, and the old-order ask that follows
+/// it finds nothing to undo.
 #[test]
 fn change_order_starts_on_top_and_ends_when_it_leaves() {
     use crate::model::ConsoleCmd;
@@ -179,10 +201,12 @@ fn change_order_starts_on_top_and_ends_when_it_leaves() {
         to: None,
     };
     let pads = [player("Xbox", 1), player("DualSense", 2)];
+    let right = MenuEvent::Move(pf_client_core::menu_nav::MenuDir::Right);
     for (leave, sent) in [
-        (MenuEvent::Back, vec![ask("order_back")]),
+        (&[MenuEvent::Back][..], vec![ask("order_back")]),
+        (&[right, MenuEvent::Confirm], vec![ask("order_back")]),
         (
-            MenuEvent::Confirm,
+            &[MenuEvent::Confirm],
             vec![ask("order_done"), ask("order_back")],
         ),
     ] {
@@ -197,10 +221,45 @@ fn change_order_starts_on_top_and_ends_when_it_leaves() {
         };
         frames(&mut s, None, &pads);
         assert_eq!(pad_actions(&s), [ask("order_start")]);
-        s.handle_menu(leave);
+        for ev in leave {
+            s.handle_menu(*ev);
+        }
         frames(&mut s, None, &pads);
         assert!(!matches!(s.stack.last(), Some(Screen::ChangeOrder(_))));
         assert_eq!(pad_actions(&s), sent);
+    }
+}
+
+/// A press on Done keeps the new order; a press on Keep the old order keeps the old one.
+#[test]
+fn a_press_on_a_change_order_button_presses_it() {
+    use crate::model::ConsoleCmd;
+    use crate::pointer::{Pointer, PointerKind};
+    let pads = [player("Xbox", 1), player("DualSense", 2)];
+    for (keep, sent) in [(false, "order_done"), (true, "order_back")] {
+        let (mut s, _console, _library) = shell(vec![
+            Screen::Home(HomeScreen::new()),
+            Screen::ChangeOrder(ChangeOrderScreen::new()),
+        ]);
+        let runs = runs_at(&mut s, SIZES[0], &pads);
+        let (done, keep_run) = buttons(&runs);
+        let r = if keep { keep_run } else { done };
+        let (x, y) = (f64::from(r.x0 + r.x1) / 2.0, f64::from(r.y0 + r.y1) / 2.0);
+        s.bus.drain();
+        assert!(s.pointer(Pointer {
+            x,
+            y,
+            kind: PointerKind::Press,
+        }));
+        runs_at(&mut s, SIZES[0], &pads);
+        assert!(!matches!(s.stack.last(), Some(Screen::ChangeOrder(_))));
+        let actions: Vec<String> = (s.bus.drain().into_iter())
+            .filter_map(|c| match c {
+                ConsoleCmd::PadAction { action, .. } => Some(action),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(actions.first().map(String::as_str), Some(sent), "{keep}");
     }
 }
 
