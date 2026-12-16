@@ -492,6 +492,31 @@ fn a_ten_bit_hdr_session_signals_pq_and_carries_the_mastering_volume() {
     );
 }
 
+/// A 10-bit SDR session over P010 buffers is Main 10 under BT.709, as the handshake labels it.
+#[test]
+#[ignore = "needs the media engine"]
+fn a_ten_bit_sdr_session_signals_bt709_main_10() {
+    let p = OpenParams {
+        bit_depth: 10,
+        format: PixelFormat::P010,
+        ..params(Codec::H265, 640, 360, 4_000_000)
+    };
+    let mut enc = VtEncoder::open(&p).unwrap();
+    let frames = (0..3).map(|n| {
+        pixel_frame(
+            640,
+            360,
+            n,
+            kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+        )
+    });
+    let r = reads(Codec::H265, &run(&mut enc, frames, |_, _| {}))[0];
+    assert_eq!(
+        (r.depth, r.primaries, r.transfer, r.full_range),
+        (10, 1, 1, false)
+    );
+}
+
 /// The 4:4:4 answer is VideoToolbox's: when the profile opens, the stream is 4:4:4 from BGRA.
 #[test]
 #[ignore = "needs the media engine"]

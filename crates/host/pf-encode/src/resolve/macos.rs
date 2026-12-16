@@ -48,9 +48,10 @@ pub(crate) fn ten_bit(_: &Resolved, codec: Codec) -> Option<bool> {
     Some(codec == Codec::H265 && videotoolbox::opens(Codec::H265, true, ChromaFormat::Yuv420))
 }
 
-/// VideoToolbox encodes the depth it is handed; it never widens 8-bit SDR to 10.
-pub(crate) fn sdr10(_: &Resolved, _codec: Codec) -> bool {
-    false
+/// HEVC Main 10 from the 10-bit 4:2:0 buffer ScreenCaptureKit writes for an SDR display.
+/// VideoToolbox converts that buffer's BT.601 matrix to the session's BT.709.
+pub(crate) fn sdr10(_: &Resolved, codec: Codec) -> bool {
+    codec == Codec::H265
 }
 
 /// VideoToolbox converts BGRA to studio range whatever the session asks

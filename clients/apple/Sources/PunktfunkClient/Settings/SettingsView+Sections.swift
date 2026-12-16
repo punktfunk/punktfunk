@@ -1445,19 +1445,21 @@ extension SettingsView {
                 if gamepads.controllers.isEmpty {
                     Text(L10n.padNoneDetected)
                         .foregroundStyle(.secondary)
+                    if sc2Surfaced && !sc2TypeChosen { sc2CaptureRows }
                 } else {
                     ForEach(gamepads.controllers) { controller in
                         controllerRow(controller)
                     }
                 }
             }
-            described(L10n.playerGamepadHint, field: "gamepad") {
+            described(padTypeCaption, field: "gamepad") {
                 settingPicker(
                     L10n.playerGamepad,
                     options: SettingsOptions.padTypes(current: effective.gamepadType),
                     selection: scoped(SettingsFields.gamepadType))
                     .disabled(!effective.gamepadForwarding)
             }
+            if sc2TypeChosen { sc2CaptureRows }
             if !inPresetScope {
                 described(L10n.playerPadRumbleHint) {
                     Toggle(L10n.playerPadRumble, isOn: $padRumble)
@@ -1562,19 +1564,58 @@ extension SettingsView {
         }
         // Steam Controller 2 as-is passthrough: device tier (EffectiveSettings.sc2Capture is not
         // presetable). It engages at the next stream; the in-stream badge announces it.
-        if !inPresetScope {
-            described(Self.sc2CaptureCaption) {
-                Toggle(L10n.playerSc2Capture, isOn: $sc2Capture)
-                    .disabled(!effective.gamepadForwarding)
-            }
+        if !inPresetScope && !sc2Surfaced { sc2CaptureRows }
+    }
+
+    /// The Steam Controller switch is offered above Advanced, where a missing controller is
+    /// looked for. Not on the Mac, whose system lists a Steam Controller without it.
+    private var sc2Offered: Bool {
+        #if os(macOS)
+        return false
+        #else
+        return !inPresetScope
+        #endif
+    }
+
+    /// Controller type is Steam Controller 2: the switch sits under it, and stays once on.
+    private var sc2TypeChosen: Bool {
+        let sc2 = Int(PunktfunkConnection.GamepadType.steamController2.rawValue)
+        return sc2Offered && effective.gamepadType == sc2
+    }
+
+    /// The switch shows under the type, or under "No controllers detected".
+    private var sc2Surfaced: Bool { sc2TypeChosen || (sc2Offered && gamepads.controllers.isEmpty) }
+
+    /// The type's caption names the switch while a Steam Controller needs it.
+    private var padTypeCaption: String {
+        let hint = String(localized: L10n.playerGamepadHint)
+        guard sc2TypeChosen, !sc2Capture else { return hint }
+        return hint + " " + String(localized: L10n.padSc2CaptureNeeded)
+    }
+
+    /// The switch is on and the system refuses Bluetooth, so it reveals nothing.
+    private var sc2Refused: Bool { sc2Capture && gamepads.bluetoothRefused }
+
+    /// The switch, and on iPhone and iPad a way into Settings while Bluetooth is refused.
+    @ViewBuilder private var sc2CaptureRows: some View {
+        let caption = sc2Refused
+            ? String(localized: L10n.padBluetoothAccessOff) : Self.sc2CaptureCaption
+        described(caption) {
+            Toggle(L10n.playerSc2Capture, isOn: $sc2Capture)
+                .disabled(!effective.gamepadForwarding)
         }
+        #if os(iOS)
+        if sc2Refused, let url = URL(string: UIApplication.openSettingsURLString) {
+            Button(L10n.padBluetoothOpenSettings) { UIApplication.shared.open(url) }
+        }
+        #endif
     }
 
     private var controllersChanged: Int {
         let e = effective, d = EffectiveSettings()
         return [
             e.gamepadForwarding != d.gamepadForwarding, !gamepads.preferredID.isEmpty,
-            e.systemButtons != d.systemButtons, sc2Capture,
+            e.systemButtons != d.systemButtons, sc2Capture && !sc2Surfaced,
         ].filter { $0 }.count
     }
 

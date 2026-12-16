@@ -961,7 +961,7 @@
 	"player_codec_av1_unsupported_hint": "Este dispositivo não tem decodificador AV1 por hardware, então a transmissão usa HEVC.",
 	"player_codec_pyrowave_unsupported_hint": "Este dispositivo não consegue decodificar o PyroWave, que exige uma GPU Vulkan 1.3. A transmissão usa HEVC.",
 	"player_enable_444": "Croma completo (4:4:4)",
-	"player_enable_444_hint": "Texto e linhas finas mais nítidos, mas com mais consumo de dados. Exige PyroWave, ou HEVC em um host NVIDIA.",
+	"player_enable_444_hint": "Texto e linhas finas mais nítidos, mas com mais consumo de dados. Exige PyroWave, ou HEVC em um host NVIDIA ou Mac.",
 	"player_ten_bit_sdr": "SDR de 10 bits",
 	"player_ten_bit_sdr_hint": "Gradientes de cor mais suaves em qualquer tela, com uma taxa de bits um pouco maior.",
 	"player_vsync_hint": "Elimina o tearing, mas pode aumentar a latência em até uma atualização da tela.",
@@ -1273,5 +1273,8 @@
 	"notice_decoder_stuck": "O decodificador de vídeo deste dispositivo parou de responder. Reinicie o dispositivo e transmita novamente.",
 	"notice_size_too_large": "Este dispositivo não consegue decodificar uma transmissão em {width}×{height}. Escolha uma resolução menor.",
 	"hosts_error_name_empty": "Digite um nome para o host.",
-	"dial_session_not_started": "A transmissão não começou. Verifique o log do app."
+	"dial_session_not_started": "A transmissão não começou. Verifique o log do app.",
+	"pad_sc2_capture_needed": "Um Steam Controller só aparece com “Repasse do Steam Controller 2” ativado.",
+	"pad_bluetooth_access_off": "O acesso ao Bluetooth está desativado — permita-o ao Punktfunk em Ajustes.",
+	"pad_bluetooth_open_settings": "Abrir Ajustes"
 }

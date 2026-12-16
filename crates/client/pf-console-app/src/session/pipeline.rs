@@ -137,9 +137,9 @@ impl Opener {
             let refused = match self.decoders.open(&spec) {
                 Ok(sink) => {
                     tracing::info!(
-                        "{} opened (codec 0x{:02x} {}x{}@{}fps, {}-bit, colour {:?})",
+                        "{} opened ({} {}x{}@{}fps, {}-bit, colour {:?})",
                         sink.name(),
-                        spec.codec,
+                        spec.codec.as_str(),
                         spec.width,
                         spec.height,
                         spec.refresh_hz,
@@ -152,7 +152,7 @@ impl Opener {
                 }
                 Err(e) => e.context("open the video decoder"),
             };
-            self.excluded |= spec.codec;
+            self.excluded |= spec.codec.bit();
             tracing::warn!("{refused:#} — asking the host for another codec");
             first = Some(ask_other_codec(client, self.excluded, stop).ok_or(refused)?);
         }
@@ -163,7 +163,7 @@ impl Opener {
 fn spec_of(client: &NativeClient, smoothing: usize) -> StreamSpec {
     let (mode, format) = (client.mode(), client.video_format());
     StreamSpec {
-        codec: format.codec.bit(),
+        codec: format.codec,
         width: mode.width,
         height: mode.height,
         refresh_hz: mode.refresh_hz,

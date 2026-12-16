@@ -19,13 +19,10 @@ pub const MAX_SCALE: f64 = 4.0;
 pub const PRESETS: [f64; 9] = [0.5, 0.67, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
 
 /// Per-axis encoder ceiling for a client `codec` string: the
-/// [`Codec::max_dimension`](crate::quic::Codec::max_dimension) of the codec whose name it is.
-/// Another name for a codec, and any other string (`"auto"` included), is 8192.
+/// [`Codec::max_dimension`](crate::quic::Codec::max_dimension) of the codec it names, by its
+/// name or another name of it. Any other string (`"auto"` included) is 8192.
 pub fn max_dimension(codec: &str) -> u32 {
-    crate::quic::Codec::ALL
-        .iter()
-        .find(|c| c.as_str() == codec)
-        .map_or(8192, |c| c.max_dimension())
+    crate::quic::Codec::from_name(codec).map_or(8192, |c| c.max_dimension())
 }
 
 /// NaN or `<= 0` becomes `1.0` (Native); otherwise clamp to
@@ -107,6 +104,14 @@ fn even_floor(value: f64, minimum: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Another name for a codec takes that codec's ceiling. Not in the shared vectors: the Swift
+    /// and Kotlin twins know only the names their pickers store.
+    #[test]
+    fn another_name_takes_its_codec_ceiling() {
+        assert_eq!(max_dimension("avc"), 4096);
+        assert_eq!(max_dimension("h265"), 8192);
+    }
 
     /// The cross-language contract; Swift, Kotlin and pf-encode-core read the same file.
     #[test]

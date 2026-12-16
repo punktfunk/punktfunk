@@ -910,7 +910,7 @@ pub(crate) struct SessionSettingsState {
     settings: crate::session_settings::SessionSettings,
     /// `false` means `settings` are the built-in defaults.
     configured: bool,
-    /// Axes this build enforces. Empty with no launch path (macOS) so the console
+    /// Axes this build enforces. Empty where the host has no launch path, so the console
     /// does not offer a no-op switch.
     enforced: Vec<String>,
 }

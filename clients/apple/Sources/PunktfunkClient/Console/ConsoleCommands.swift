@@ -6,6 +6,9 @@ import CoreHaptics
 import Foundation
 import PunktfunkKit
 import PunktfunkShared
+#if os(iOS)
+import UIKit
+#endif
 
 extension ConsoleModel {
     func drainCommands() {
@@ -248,9 +251,16 @@ extension ConsoleModel {
         bridge.push(.speed, ConsoleJSON.string(["key": key, "phase": phase]))
     }
 
-    /// The Players card's rumble test: one firm pulse on the pad it names. The grants are
-    /// Android's and never reach here.
+    /// The Players card's rumble test: one firm pulse on the pad it names. `app_settings` opens
+    /// this app's page in the Settings app, where Bluetooth access is allowed; the console offers
+    /// it on iPhone and iPad alone. The grants are Android's and never reach here.
     private func padAction(_ action: String, key: String) {
+        #if os(iOS)
+        if action == "app_settings", let url = URL(string: UIApplication.openSettingsURLString) {
+            UIApplication.shared.open(url)
+            return
+        }
+        #endif
         guard action == "rumble",
             let pad = GamepadManager.shared.controllers.first(where: { $0.id == key }),
             let engine = pad.controller.haptics?.createEngine(withLocality: .default)

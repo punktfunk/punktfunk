@@ -10,6 +10,7 @@ use anyhow::{Context, Result};
 use punktfunk_core::client::{NativeClient, PqPin};
 use punktfunk_core::config::{CompositorPref, Mode};
 use punktfunk_core::quic;
+use punktfunk_core::quic::Codec;
 
 use crate::core::caps::video_caps;
 use crate::platform::VideoDecoders;
@@ -138,17 +139,6 @@ pub struct ConnectParams {
     pub screen_wish: Option<quic::v2::hello::ScreenWish>,
 }
 
-/// One `quic::CODEC_*` bit, or 0 where the preference names no single codec.
-fn codec_bit(pref: CodecPref) -> u8 {
-    match pref {
-        CodecPref::Auto => 0,
-        CodecPref::PyroWave => quic::CODEC_PYROWAVE,
-        CodecPref::H264 => quic::CODEC_H264,
-        CodecPref::Hevc => quic::CODEC_HEVC,
-        CodecPref::Av1 => quic::CODEC_AV1,
-    }
-}
-
 /// What this client advertises on the wire, clamped to what the console decodes.
 struct Negotiated {
     audio_channels: u8,
@@ -187,7 +177,7 @@ fn decodable_mode(mode: Mode, ceiling: Option<u64>) -> Mode {
 
 /// Asks for 60 Hz where the live mode outruns the decoder just opened for `codec`: a host may
 /// settle on a codec at the handshake or move to it later. Core logs a refusal.
-pub(super) fn fit_mode(client: &NativeClient, decoders: &dyn VideoDecoders, codec: u8) {
+pub(super) fn fit_mode(client: &NativeClient, decoders: &dyn VideoDecoders, codec: Codec) {
     let mode = client.mode();
     let fit = decodable_mode(mode, decoders.max_pixel_rate(codec));
     if fit != mode {
@@ -233,10 +223,18 @@ impl Negotiated {
             } | if ten_bit { quic::VIDEO_CAP_10BIT } else { 0 }
                 | if hdr { quic::VIDEO_CAP_HDR } else { 0 },
             // Folded from the one codec list so the host's ladder never picks an undecodable lane.
-            video_codecs: codecs.iter().fold(0, |set, &pref| set | codec_bit(pref)),
-            preferred_codec: quic::CodecPreference::from_byte(codec_bit(codec_pref)),
+            video_codecs: codecs
+                .iter()
+                .filter_map(|pref| pref.codec())
+                .fold(0, |set, codec| set | codec.bit()),
+            preferred_codec: codec_pref
+                .codec()
+                .map_or(quic::CodecPreference::None, quic::CodecPreference::Known),
             slices,
-            mode: decodable_mode(params.mode, decoders.max_pixel_rate(codec_bit(codec_pref))),
+            mode: decodable_mode(
+                params.mode,
+                codec_pref.codec().and_then(|c| decoders.max_pixel_rate(c)),
+            ),
         }
     }
 }
@@ -497,7 +495,7 @@ mod tests {
             anyhow::bail!("the test opens no decoder")
         }
 
-        fn lane_name(&self, _codec: u8) -> &'static str {
+        fn lane_name(&self, _codec: Codec) -> &'static str {
             "sliced"
         }
 
@@ -505,8 +503,8 @@ mod tests {
             8
         }
 
-        fn max_pixel_rate(&self, codec: u8) -> Option<u64> {
-            (codec == quic::CODEC_H264).then_some(UHD_60)
+        fn max_pixel_rate(&self, codec: Codec) -> Option<u64> {
+            (codec == Codec::H264).then_some(UHD_60)
         }
     }
 

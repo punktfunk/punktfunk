@@ -864,6 +864,10 @@ fn pushed(g: &mut Gate) {
     ];
     for (name, screen) in screens {
         let (mut s, _console, _library) = g.shell(vec![Screen::Home(HomeScreen::new()), screen]);
+        // A desktop has no "Not showing?" card: its rows are Android's and Apple's.
+        if name == "grants" {
+            s.device.platform = crate::platform::Platform::Android;
+        }
         g.look(&mut s, name, true);
     }
     g.pads.clear();

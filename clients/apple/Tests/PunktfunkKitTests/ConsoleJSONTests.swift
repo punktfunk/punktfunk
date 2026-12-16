@@ -436,6 +436,7 @@ final class ConsoleJSONTests: XCTestCase {
             "PadsJson", 1,
             ConsoleJSON.pads([ds], active: ds, others: [(name: "Keyboard", kind: "keyboard")]),
             exact: false)
+        try check("PadsJson", 2, ConsoleJSON.pads([], active: nil, bluetoothOff: true))
 
         let codes = try XCTUnwrap(doc["codes"] as? [String: [String]])
         func camel(_ name: String) -> String {

@@ -27,7 +27,7 @@ jobs:
   publish:
     runs-on: ubuntu-24.04
     container:
-      image: oven/bun:1.4.4
+      image: oven/bun:1.4.5
     timeout-minutes: 15
     steps:
       # oven/bun's slim base ships neither git, a CA bundle, nor node — actions/checkout's HTTPS
@@ -52,7 +52,7 @@ jobs:
 
       # bun 1.3 symlinks each file of a `file:` dependency and, on a name clash, links it to
       # itself, so `node_modules/@punktfunk/host/package.json` dangles and every `@punktfunk/host`
-      # import reads as "cannot find module". bun 1.4.4 (this image) hardlinks the folder; the
+      # import reads as "cannot find module". bun 1.4 hardlinks the folder; the
       # step replaces the tree with a real copy only when the manifest does not resolve.
       - name: "Repair the file: dependency (bun 1.3 self-symlink)"
         working-directory: plugin-kit

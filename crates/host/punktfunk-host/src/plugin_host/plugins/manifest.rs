@@ -581,14 +581,10 @@ fn installed_in(
     out
 }
 
-/// The runner's rule for the same id: it names a state dir and a socket.
+/// The id rule the runner, the catalog and plugin registration share ([`crate::slug::plugin_id`]):
+/// the id names a state dir and a socket, and registers as the plugin.
 pub(crate) fn valid_id(id: &str) -> bool {
-    let mut chars = id.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        && id.len() <= 64
-        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    crate::slug::plugin_id(id)
 }
 
 /// The plugins dir's own `dependencies`, or `None` when it has no readable `package.json`.
