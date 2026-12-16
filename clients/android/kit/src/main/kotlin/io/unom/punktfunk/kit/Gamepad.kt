@@ -190,15 +190,13 @@ object Gamepad {
     private val PID_STEAMCONTROLLER2 = setOf(0x1302, 0x1303)
     private val PID_STEAMCONTROLLER2_PUCK = setOf(0x1304, 0x1305)
 
-    // Microsoft Xbox One / Series product ids (wired + the common Bluetooth/dongle revisions). All
-    // behave like Xbox 360 on the host minus the glyph identity, so they share one pref byte.
-    // The Bluetooth revisions (0x02E0/0x02FD Xbox One S, 0x0B05/0x0B22 Elite Series 2 and its
-    // Core) are here for the same reason as the wired ones: they are the pads a couch actually
-    // pairs to a TV box, and without them an Elite streams under the Xbox 360 identity.
-    private val PID_XBOXONE = setOf(
-        0x02D1, 0x02DD, 0x02E0, 0x02E3, 0x02EA, 0x02FD,
-        0x0B00, 0x0B05, 0x0B12, 0x0B13, 0x0B20, 0x0B22,
-    )
+    // Microsoft Xbox One / Series product ids, wired and the common Bluetooth and dongle
+    // revisions (0x02E0/0x02FD are the Xbox One S over Bluetooth).
+    private val PID_XBOXONE = setOf(0x02D1, 0x02DD, 0x02E0, 0x02EA, 0x02FD, 0x0B12, 0x0B13, 0x0B20)
+
+    // Xbox Elite: Series 1 (0x02E3), Series 2 over USB (0x0B00), Bluetooth (0x0B05) and BLE
+    // (0x0B22), the Series 2 Core included. The host builds a pad with four paddles.
+    private val PID_XBOXELITE = setOf(0x02E3, 0x0B00, 0x0B05, 0x0B22)
 
     /**
      * A connected controller's [GamepadPref] wire byte from its USB VID/PID — the answer the SDL
@@ -216,6 +214,7 @@ object Gamepad {
         vid == VID_SONY && pid in PID_DUALSENSEEDGE -> PREF_DUALSENSEEDGE
         vid == VID_SONY && pid in PID_DUALSHOCK4 -> PREF_DUALSHOCK4
         vid == VID_MICROSOFT && pid in PID_XBOXONE -> PREF_XBOXONE
+        vid == VID_MICROSOFT && pid in PID_XBOXELITE -> PREF_XBOXELITE
         vid == VID_VALVE && pid in PID_STEAMDECK -> PREF_STEAMDECK
         vid == VID_VALVE && pid in PID_STEAMCONTROLLER -> PREF_STEAMCONTROLLER
         vid == VID_VALVE && pid in PID_STEAMCONTROLLER2_PUCK -> PREF_STEAMCONTROLLER2_PUCK
