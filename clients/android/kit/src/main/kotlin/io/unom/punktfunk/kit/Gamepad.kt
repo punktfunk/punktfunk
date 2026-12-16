@@ -149,6 +149,7 @@ object Gamepad {
     private const val VID_VALVE = 0x28DE
     private const val VID_NINTENDO = 0x057E
     private const val VID_8BITDO = 0x2DC8
+    private const val VID_HORI = 0x0F0D
 
     // Sony product ids. DualSense (PS5), DualSense Edge, and DualShock 4 (PS4) map to distinct
     // host pad types — the Edge's back paddles get native slots on the virtual Edge (the USB
@@ -200,6 +201,9 @@ object Gamepad {
     private val PID_EIGHTBITDOPRO2 = setOf(0x6003, 0x6006)
     private val PID_EIGHTBITDOPRO3 = setOf(0x6009)
 
+    // Wireless HORIPAD for Steam, both of its ids.
+    private val PID_HORIPADSTEAM = setOf(0x0196, 0x01AB)
+
     // Xbox Elite: Series 1 (0x02E3), Series 2 over USB (0x0B00), Bluetooth (0x0B05) and BLE
     // (0x0B22), the Series 2 Core included. The host builds a pad with four paddles.
     private val PID_XBOXELITE = setOf(0x02E3, 0x0B00, 0x0B05, 0x0B22)
@@ -224,6 +228,7 @@ object Gamepad {
         vid == VID_8BITDO && pid in PID_EIGHTBITDOULTIMATE2 -> PREF_EIGHTBITDOULTIMATE2
         vid == VID_8BITDO && pid in PID_EIGHTBITDOPRO2 -> PREF_EIGHTBITDOPRO2
         vid == VID_8BITDO && pid in PID_EIGHTBITDOPRO3 -> PREF_EIGHTBITDOPRO3
+        vid == VID_HORI && pid in PID_HORIPADSTEAM -> PREF_HORIPADSTEAM
         vid == VID_VALVE && pid in PID_STEAMDECK -> PREF_STEAMDECK
         vid == VID_VALVE && pid in PID_STEAMCONTROLLER -> PREF_STEAMCONTROLLER
         vid == VID_VALVE && pid in PID_STEAMCONTROLLER2_PUCK -> PREF_STEAMCONTROLLER2_PUCK
