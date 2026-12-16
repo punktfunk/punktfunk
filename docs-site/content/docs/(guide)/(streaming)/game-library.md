@@ -112,8 +112,11 @@ details away again.
 
 The host must be [paired](/docs/pairing).
 
-Every library starts with a **Desktop** tile that streams the host and launches nothing. While a
-game runs on the host, the tile reads **Resume** and the game's name.
+Every library has a **Desktop** tile that streams the host and launches nothing.
+
+A game you started from this device and left running stands above it, in a **Running** row. Pick it
+to go back into the game. The host card's menu offers the same as **Resume**, followed by the
+game's name.
 
 | From | How |
 |---|---|
