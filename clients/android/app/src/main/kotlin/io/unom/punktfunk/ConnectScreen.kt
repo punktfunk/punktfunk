@@ -27,6 +27,8 @@ import io.unom.punktfunk.components.HostLine
 import io.unom.punktfunk.kit.R
 import io.unom.punktfunk.kit.discovery.DiscoveredHost
 import io.unom.punktfunk.kit.library.LibraryClient
+import io.unom.punktfunk.kit.library.RunningGame
+import io.unom.punktfunk.kit.library.nowPlaying
 import io.unom.punktfunk.kit.link.DeepLinks
 import io.unom.punktfunk.kit.link.StartScreen
 import io.unom.punktfunk.kit.security.KnownHost
@@ -201,8 +203,8 @@ fun ConnectScreen(
     fun recordScreens(fp: String, found: DisplayTargets.Targets?) {
         screens = if (found == null) screens - fp else screens + (fp to found)
     }
-    // The title each paired host has up, by fingerprint: a card's "Playing …". Asked every lap.
-    var nowPlaying by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    // What each paired host has up, by fingerprint: a card's "Playing …" and Resume. Asked every lap.
+    var running by remember { mutableStateOf<Map<String, List<RunningGame>>>(emptyMap()) }
     // The hosts that list two profiles or more, by fingerprint: where Switch profile is a choice.
     var multiProfile by remember { mutableStateOf<Set<String>>(emptySet()) }
     LaunchedEffect(ctl.savedHosts, ctl.identity) {
@@ -213,7 +215,8 @@ fun ConnectScreen(
             for (kh in ctl.savedHosts) {
                 if (!kh.paired || kh.fpHex.isEmpty()) continue
                 if (!kh.isOnline(ctl.reachable)) {
-                    nowPlaying = nowPlaying - kh.fpHex
+                    running = running - kh.fpHex
+                    lastRunning.remove(kh.fpHex)
                     continue
                 }
                 recordScreens(
@@ -226,8 +229,9 @@ fun ConnectScreen(
                     LibraryClient.fetchRunning(
                         kh.address, kh.effectiveMgmtPort, id, kh.pins, kh.port,
                     )
-                }.firstOrNull { it.isUp }?.title
-                nowPlaying = if (up == null) nowPlaying - kh.fpHex else nowPlaying + (kh.fpHex to up)
+                }
+                running = running + (kh.fpHex to up)
+                lastRunning[kh.fpHex] = up
                 if (now - (hostActionsAt[kh.fpHex] ?: 0L) < HOST_ACTIONS_TTL_MS) continue
                 // Stamp BEFORE the request, so a slow host cannot make every lap ask again.
                 hostActionsAt = hostActionsAt + (kh.fpHex to now)
@@ -412,7 +416,7 @@ fun ConnectScreen(
         pinned = kh.fpHex.isNotEmpty(),
         online = kh.isOnline(ctl.reachable),
         connecting = false,
-        playing = nowPlaying[kh.fpHex],
+        playing = running[kh.fpHex]?.nowPlaying(),
         wakes = settings.autoWakeEnabled && kh.mac.isNotEmpty(),
     )
 
@@ -495,7 +499,10 @@ fun ConnectScreen(
             onSwitchProfile = { kh -> switchProfile(kh) },
             multiProfile = multiProfile,
             screens = screens,
-            nowPlaying = nowPlaying,
+            running = running,
+            onResume = { kh, pin, id ->
+                ctl.connect(kh.address, kh.port, oneOffPreset = pin?.id, launch = id, saved = kh)
+            },
             onCopyLink = { kh, pin -> copyLink(kh, pin) },
             onTogglePin = { kh, p -> togglePin(kh, p) },
             onBrowseLibrary = { kh, pin -> onOpenLibrary(kh, pin?.id) },

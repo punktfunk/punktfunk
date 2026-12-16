@@ -41,6 +41,9 @@ import io.unom.punktfunk.components.ScreenTitle
 import io.unom.punktfunk.components.SectionLabel
 import io.unom.punktfunk.kit.R
 import io.unom.punktfunk.kit.discovery.DiscoveredHost
+import io.unom.punktfunk.kit.library.RunningGame
+import io.unom.punktfunk.kit.library.nowPlaying
+import io.unom.punktfunk.kit.library.toResume
 import io.unom.punktfunk.kit.security.KnownHost
 
 /**
@@ -83,8 +86,10 @@ internal fun ConnectGrid(
     multiProfile: Set<String> = emptySet(),
     /** What each paired host last said this device may stream, by fingerprint: the card's line. */
     screens: Map<String, DisplayTargets.Targets>,
-    /** What each host has up, by fingerprint: "Playing …". */
-    nowPlaying: Map<String, String>,
+    /** What each host has up, by fingerprint: "Playing …" and the menu's Resume. */
+    running: Map<String, List<RunningGame>>,
+    /** Back into a game this device left running there, by its library id. */
+    onResume: (KnownHost, StreamPreset?, appId: String) -> Unit,
     onCopyLink: (KnownHost, StreamPreset?) -> Unit,
     onTogglePin: (KnownHost, StreamPreset) -> Unit,
     /** Open this card's library; a pinned card's shelf launches with its preset. */
@@ -100,6 +105,10 @@ internal fun ConnectGrid(
     // host page's.
     @Composable
     fun hostMenu(kh: KnownHost, pin: StreamPreset?): List<HostMenuItem> = buildList {
+        val game = running[kh.fpHex]?.toResume()?.takeIf { kh.paired && kh.isOnline(reachable) }
+        game?.appId?.let { id ->
+            add(HostMenuItem(stringResource(R.string.lib_resume_title, game.title)) { onResume(kh, pin, id) })
+        }
         // The fetch authenticates with the pinned identity, so only a paired card browses.
         if (kh.paired) {
             add(HostMenuItem(stringResource(R.string.hostcard_browse_library)) { onBrowseLibrary(kh, pin) })
@@ -175,7 +184,7 @@ internal fun ConnectGrid(
                                 pinned = kh.fpHex.isNotEmpty(),
                                 online = kh.isOnline(reachable),
                                 connecting = false,
-                                playing = nowPlaying[kh.fpHex],
+                                playing = running[kh.fpHex]?.nowPlaying(),
                                 wakes = autoWake && kh.mac.isNotEmpty(),
                             ),
                             // Live advert preferred (the store lags a discovery tick), else stored.

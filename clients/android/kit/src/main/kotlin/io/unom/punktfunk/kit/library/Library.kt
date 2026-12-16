@@ -467,8 +467,8 @@ fun humanBytes(n: Long, locale: Locale = Locale.getDefault()): Say {
  * One game the host currently has launched, from `GET /api/v1/status`.
  *
  * A deliberately partial mirror of the host's `ActiveGame`: only the fields a client can act on.
- * The web console's view of this payload carries more (the plane, the grace countdown, the
- * seat), and none of that is a player's business from the library shelf.
+ * The web console's view of this payload carries more (the grace countdown, the seat), and none
+ * of that is a player's business from the library shelf.
  */
 data class RunningGame(
     /**
@@ -489,6 +489,8 @@ data class RunningGame(
     val sessionId: Long? = null,
     /** This device may end it ([LibraryClient.endGame]): a game it launched. False from an older host. */
     val endable: Boolean = false,
+    /** `native` | `gamestream` | `local`, the last for a game started on the host's own screen. */
+    val plane: String = "",
 ) {
     /** A game this device launched that a live session streams: what an in-stream End game ends. */
     val streamedHere: Boolean get() = endable && sessionId != null && appId != null
@@ -503,7 +505,27 @@ data class RunningGame(
      * `exited` does not.
      */
     val isUp: Boolean get() = state != "exited"
+
+    /**
+     * Would a launch of the title by this device take it back into this very game? The host hands
+     * back the copy this device started; another device's game, or one started on the host's own
+     * screen, it starts a second time.
+     */
+    val resumable: Boolean get() = isUp && endable && plane != "local" && appId != null
 }
+
+/** The first game up with a title to show: a host card's "Playing …". */
+fun List<RunningGame>.nowPlaying(): String? = firstOrNull { it.isUp && it.title.isNotEmpty() }?.title
+
+/** The game this device left running, for a host card's Resume. */
+fun List<RunningGame>.toResume(): RunningGame? = firstOrNull { it.resumable && it.title.isNotEmpty() }
+
+/**
+ * What is up, by library id. Two sessions can have the same title up (the host admits concurrent
+ * sessions); the endable one, sorted last, stands for it: it carries End game and Resume.
+ */
+fun List<RunningGame>.byTitle(): Map<String, RunningGame> =
+    filter { it.isUp }.sortedBy { it.endable }.mapNotNull { g -> g.appId?.let { it to g } }.toMap()
 
 /** What asking the host to end a game came to (`POST /api/v1/game/end`). The Rust client's `GameEnd`. */
 sealed class GameEnd {
@@ -868,6 +890,7 @@ object LibraryClient {
                     awaitingWindow = o.optBoolean("awaiting_window"),
                     sessionId = if (o.isNull("session_id")) null else o.optLong("session_id"),
                     endable = o.optBoolean("endable"),
+                    plane = o.optString("plane"),
                 ),
             )
         }

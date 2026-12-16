@@ -25,6 +25,27 @@ class RunningGameTest {
         assertTrue(games[2].endable && games[2].isUp)
     }
 
+    /** The Rust twin is `a_device_resumes_only_its_own_streamed_launch`. */
+    @Test
+    fun onlyThisDevicesStreamedLaunchIsResumed() {
+        val games = LibraryClient.parseRunning(
+            """{"games":[
+              {"app_id":"own","title":"","state":"running"},
+              {"app_id":"own","title":"Own","state":"detached","endable":true,"plane":"native"},
+              {"app_id":"own","title":"Own","state":"running"},
+              {"app_id":"other","title":"Other","state":"running"},
+              {"app_id":"desk","title":"Desk","state":"running","endable":true,"plane":"local"},
+              {"app_id":"gone","title":"Gone","state":"exited","endable":true}
+            ]}""",
+        )
+        val up = games.byTitle()
+        assertEquals(setOf("own", "other", "desk"), up.keys)
+        assertEquals(setOf("own"), up.filterValues { it.resumable }.keys)
+        assertEquals("Own", games.nowPlaying())
+        assertEquals("own", games.toResume()?.appId)
+        assertEquals(null, games.filterNot { it.resumable }.toResume())
+    }
+
     @Test
     fun aGameEndStatusMapsToWhatThePlayerIsTold() {
         assertEquals(GameEnd.Ended, GameEnd.fromStatus(200))

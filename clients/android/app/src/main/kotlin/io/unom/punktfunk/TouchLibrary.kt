@@ -119,7 +119,7 @@ import io.unom.punktfunk.kit.security.ClientIdentity
 import io.unom.punktfunk.kit.security.KnownHost
 
 /** A paired host's desktop in the Desktops row: what a tap streams, and whether the host answers. */
-internal data class DesktopTile(val host: KnownHost, val online: Boolean = false, val playing: String? = null)
+internal data class DesktopTile(val host: KnownHost, val online: Boolean = false)
 
 /**
  * The touch library: a bar with search, sort and the shelf's menu, over the shelf's sections.
@@ -285,7 +285,7 @@ internal fun TouchLibrary(
         TitleDetailSheet(
             game = game,
             loader = ready.loader,
-            running = up != null,
+            resumable = up?.resumable == true,
             favorite = game.id in favorites,
             onPlay = {
                 detail = null
@@ -547,9 +547,10 @@ private class TileContext(
 )
 
 /**
- * The shelf: its sections in [layout]'s order, each hidden while it has nothing to show. Desktops,
- * Recently played, Favorites and Launchers are rows; Games is the grid, sorted and grouped. A
- * [hidden] shelf is the grid alone. One scroll holds them all, so the page moves as one.
+ * The shelf: the games this device left running, then its sections in [layout]'s order, each
+ * hidden while it has nothing to show. Desktops, Recently played, Favorites and Launchers are
+ * rows; Games is the grid, sorted and grouped. A [hidden] shelf is the grid alone. One scroll
+ * holds them all, so the page moves as one.
  *
  * Internal (not private): the screenshot harness and the tests compose it with a mock shelf.
  */
@@ -561,7 +562,7 @@ internal fun TouchGrid(
     onLaunch: (GameEntry) -> Unit,
     onLink: (GameEntry, LinkAction) -> Unit,
     onEndGame: (GameEntry) -> Unit = {},
-    /** Which titles the host has up, by library id: a Resume badge. */
+    /** Which titles the host has up, by library id: the Running badge and row. */
     running: Map<String, RunningGame> = emptyMap(),
     /** `/status` downloads by library id, and this device's grants: a tile's badge and menu row. */
     downloads: Map<String, Download> = emptyMap(),
@@ -593,13 +594,14 @@ internal fun TouchGrid(
 ) {
     val res = LocalContext.current.resources
     val up = running.keys
-    val rows = remember(games, layout, up, favorites, search, hidden) {
+    val resumable = running.filterValues { it.resumable }.keys
+    val rows = remember(games, layout, up, resumable, favorites, search, hidden) {
         val label: (GameEntry) -> String = { it.storeLabel.words(res) }
         if (hidden) {
             val all = LibraryShelf.grid(games, LibrarySortKey.HOST, null, emptySet(), label)
             ShelfRows(emptyList(), emptyList(), emptyList(), all)
         } else {
-            LibraryShelf.rows(games, layout.sort, layout.groupBy, up, favorites, search, label)
+            LibraryShelf.rows(games, layout.sort, layout.groupBy, up, favorites, search, label, resumable)
         }
     }
     // A title that leaves hands focus to the next one in the grid, else the one before.
@@ -652,11 +654,11 @@ internal fun TouchGrid(
         // Always first, even empty: the grid holds its first item in place, so a row that
         // appears under this one shows at the top instead of above the view.
         add(Cell.Band("header") { header?.invoke() })
-        fun strip(section: LibrarySection, label: Int, games: List<GameEntry>, stat: (GameEntry) -> String?) {
+        fun strip(id: String, label: Int, games: List<GameEntry>, stat: (GameEntry) -> String? = { null }) {
             if (games.isEmpty() || tiles == null) return
-            add(Cell.Band("heading-${section.id}") { SectionHeading(stringResource(label)) })
+            add(Cell.Band("heading-$id") { SectionHeading(stringResource(label)) })
             add(
-                Cell.Band("strip-${section.id}") {
+                Cell.Band("strip-$id") {
                     // The grid's column width, so with the grid's gap a row stands on its columns.
                     BoxWithConstraints {
                         val density = LocalDensity.current
@@ -672,6 +674,7 @@ internal fun TouchGrid(
                 },
             )
         }
+        strip("running", R.string.lib_badge_running, rows.running)
         val shown = if (hidden) listOf(LibrarySection.GAMES) else layout.sections.filter { it.second }.map { it.first }
         for (section in shown) {
             when (section) {
@@ -683,11 +686,11 @@ internal fun TouchGrid(
                         },
                     )
                 }
-                LibrarySection.RECENT -> strip(section, R.string.lib_section_recent, rows.recent) {
+                LibrarySection.RECENT -> strip(section.id, R.string.lib_section_recent, rows.recent) {
                     PlayStatsText.lastPlayed(res, it.stats)
                 }
-                LibrarySection.FAVORITES -> strip(section, R.string.lib_section_favorites, rows.favorites) { null }
-                LibrarySection.LAUNCHERS -> strip(section, R.string.lib_section_launchers, rows.launchers) { null }
+                LibrarySection.FAVORITES -> strip(section.id, R.string.lib_section_favorites, rows.favorites)
+                LibrarySection.LAUNCHERS -> strip(section.id, R.string.lib_section_launchers, rows.launchers)
                 // The console's band of platform and store tiles; here Group does that.
                 LibrarySection.COLLECTIONS -> {}
                 LibrarySection.GAMES -> rows.games.forEachIndexed { i, group ->
@@ -813,7 +816,7 @@ private fun Modifier.bleed(by: Dp) = layout { measurable, constraints ->
     layout(constraints.maxWidth, placeable.height) { placeable.place(-by.roundToPx(), 0) }
 }
 
-/** A host's desktop: its mark and name, a presence dot, and what a tap does. */
+/** A host's desktop: its mark and name, a presence dot, and what a tap streams. */
 @Composable
 private fun DesktopCard(tile: DesktopTile, onClick: () -> Unit) {
     val shape = RoundedCornerShape(14.dp)
@@ -847,9 +850,9 @@ private fun DesktopCard(tile: DesktopTile, onClick: () -> Unit) {
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                tile.playing?.let { stringResource(R.string.lib_resume_title, it) } ?: stringResource(R.string.lib_desktop),
+                stringResource(R.string.lib_desktop),
                 style = MaterialTheme.typography.bodySmall,
-                color = if (tile.playing != null) PRESENCE_ONLINE else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -968,7 +971,8 @@ private fun TouchPoster(
                 return@DropdownMenu
             }
             // Play leads: a long press has no hint that a tap plays.
-            row(stringResource(if (up != null) R.string.lib_resume else R.string.common_play), launch)
+            val play = if (up?.resumable == true) R.string.lib_resume else R.string.common_play
+            row(stringResource(play), launch)
             tiles.onFavorite?.let { toggle ->
                 val marked = game.id in tiles.favorites
                 row(stringResource(if (marked) R.string.lib_favorite_remove else R.string.lib_favorite_add)) {
@@ -1048,7 +1052,7 @@ internal fun TouchPosterArt(game: GameEntry, loader: ImageLoader) {
 }
 
 /**
- * "Already up on the host": a tap resumes. A glyph, since a tile goes down to 100 dp. A fixed
+ * "Already up on the host". A glyph, since a tile goes down to 100 dp. A fixed
  * green, not the theme's primary: the host reports this state.
  */
 @Composable

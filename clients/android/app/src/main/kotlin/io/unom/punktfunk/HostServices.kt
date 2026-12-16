@@ -10,6 +10,7 @@ import io.unom.punktfunk.kit.discovery.Presence
 import io.unom.punktfunk.kit.discovery.PresenceTracker
 import io.unom.punktfunk.kit.discovery.WakeLoop
 import io.unom.punktfunk.kit.library.GameOverrides
+import io.unom.punktfunk.kit.library.RunningGame
 import io.unom.punktfunk.kit.security.ClientIdentity
 import io.unom.punktfunk.kit.security.KnownHost
 import io.unom.punktfunk.kit.security.KnownHostStore
@@ -458,8 +459,8 @@ class HostServices(val store: KnownHostStore, private val native: HostNative) {
     /** What each paired host last said this device may do TO it, by fingerprint. */
     val hostActions = ConcurrentHashMap<String, List<HostActions.Action>>()
 
-    /** The title each paired host has up, by fingerprint; `""` for none. */
-    val nowPlaying = ConcurrentHashMap<String, String>()
+    /** What each paired host has up, by fingerprint. */
+    val nowPlaying = ConcurrentHashMap<String, List<RunningGame>>()
 
     /** The screens each paired host offers this device and its pick, by fingerprint. Absent = no Screen section. */
     val screens = ConcurrentHashMap<String, DisplayTargets.Targets>()

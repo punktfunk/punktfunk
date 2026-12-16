@@ -127,6 +127,10 @@ internal fun SkiaConsole.fetchLibrary(c: JSONObject, refreshOnly: Boolean) {
     val gen = fetchGen.incrementAndGet()
     shelfWatch = null
     NativeBridge.nativeConsolePush(handle, ConsolePush.LIBRARY_BEGIN, "{}")
+    // The Running row stands from the shelf's first frame, before the host is asked.
+    services.nowPlaying[fp]?.let {
+        NativeBridge.nativeConsolePush(handle, ConsolePush.LIBRARY_RUNNING, ConsoleJson.runningGames(it))
+    }
     if (id == null) {
         NativeBridge.nativeConsolePush(
             handle, ConsolePush.LIBRARY_PHASE, ConsoleJson.libraryError(req, app.getString(R.string.lib_load_failed), identities.blockedMessage(), true),

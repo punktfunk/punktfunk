@@ -30,9 +30,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.withStarted
 import io.unom.punktfunk.components.resolveOsIcon
 import io.unom.punktfunk.kit.R
-import io.unom.punktfunk.kit.library.LibraryClient
 import io.unom.punktfunk.kit.link.StartScreen
-import io.unom.punktfunk.kit.security.IdentityHolder
 import io.unom.punktfunk.kit.security.KnownHost
 import io.unom.punktfunk.kit.security.KnownHostStore
 import io.unom.punktfunk.models.ActiveSession
@@ -57,7 +55,7 @@ internal data class Shelf(val host: KnownHost, val preset: StreamPreset? = null)
     }
 }
 
-/** How often the tab asks which hosts answer and what they have up. */
+/** How often the tab asks which hosts answer. */
 private const val PRESENCE_LAP_MS = 30_000L
 
 /**
@@ -97,15 +95,13 @@ internal fun LibraryTab(
         return
     }
 
-    // Which hosts answer, and what each has up: the Desktops row. Blocked UDP would only time out.
+    // Which hosts answer, for the Desktops row. Blocked UDP would only time out.
     // Every host is asked at once, so one that is off costs the lap one timeout, not one each.
     var online by remember { mutableStateOf(emptySet<String>()) }
-    var playing by remember { mutableStateOf(emptyMap<String, String>()) }
     val services = remember { HostServices(store, JniHostNative(context)) }
     val lifecycle = (context as? LifecycleOwner)?.lifecycle
     LaunchedEffect(hosts, lnpGranted) {
         if (!lnpGranted) return@LaunchedEffect
-        val identity = withContext(Dispatchers.IO) { IdentityHolder.shared(context).await() }
         while (true) {
             // The laps wait while the app is away.
             lifecycle?.withStarted {}
@@ -114,17 +110,6 @@ internal fun LibraryTab(
                     .awaitAll().filterNotNull()
             }
             online = up.map { it.id }.toSet()
-            if (identity != null) {
-                playing = withContext(Dispatchers.IO) {
-                    up.map { host ->
-                        async {
-                            LibraryClient.fetchRunning(
-                                host.address, host.effectiveMgmtPort, identity, host.pins, host.port,
-                            ).firstOrNull { it.isUp }?.title?.let { host.id to it }
-                        }
-                    }.awaitAll().filterNotNull().toMap()
-                }
-            }
             delay(PRESENCE_LAP_MS)
         }
     }
@@ -137,7 +122,7 @@ internal fun LibraryTab(
             onLaunched = onLaunched,
             pinnedPresetId = shelf.preset?.id,
             autoStream = autoStream,
-            desktops = hosts.map { DesktopTile(it, it.id in online, playing[it.id]) },
+            desktops = hosts.map { DesktopTile(it, it.id in online) },
             header = if (shelves.size > 1) {
                 {
                     ShelfChips(shelves, shelf.id) { picked ->

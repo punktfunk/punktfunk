@@ -240,6 +240,19 @@ class LibraryCollationTest {
     }
 
     @Test
+    fun theRunningRowFollowsTheShelfsSortAndSearch() {
+        val games = listOf(entry("c", "Charlie"), entry("a", "Alpha"), entry("b", "Bravo"))
+        fun running(q: String) = ids(
+            LibraryShelf.rows(
+                games, LibrarySortKey.TITLE, null, setOf("a", "b", "c"), emptySet(), q, label,
+                resumable = setOf("c", "a"),
+            ).running,
+        )
+        assertEquals(listOf("a", "c"), running(""))
+        assertEquals(listOf("c"), running("charlie"))
+    }
+
+    @Test
     fun searchFoldsWidthAndKana() {
         val games = listOf(
             entry("ff", "Final Fantasy"),
