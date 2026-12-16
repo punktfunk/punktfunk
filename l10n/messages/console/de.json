@@ -351,5 +351,10 @@
 	"console_pad_forget_armed": "Diesen Controller vergessen – erneut drücken",
 	"console_pad_player_detail": "Wähle eine Nummer, die schon ein anderer Controller hat, und die beiden tauschen die Plätze. Die Reihenfolge bleibt gespeichert.",
 	"console_pad_identify_detail": "Lässt den Controller kurz vibrieren und sein Licht blinken, damit du ihn erkennst.",
-	"console_pad_forget_detail": "Nimmt diesen Controller aus der gespeicherten Reihenfolge."
+	"console_pad_forget_detail": "Nimmt diesen Controller aus der gespeicherten Reihenfolge.",
+	"console_pad_row_change_order": "Reihenfolge ändern",
+	"console_pad_change_order_detail": "Alle drücken nacheinander eine Taste – in dieser Reihenfolge werden die Spielernummern vergeben.",
+	"console_change_order_prompt": "Drück eine beliebige Taste auf deinem Controller",
+	"console_change_order_all_in": "Alle haben eine Nummer",
+	"console_change_order_keep": "Alte Reihenfolge behalten"
 }

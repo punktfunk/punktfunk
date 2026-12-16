@@ -339,5 +339,10 @@
 	"console_pad_forget_armed": "Olvidar este mando — pulsa de nuevo",
 	"console_pad_player_detail": "Elige el número de otro mando y los dos se intercambian. El orden se recuerda.",
 	"console_pad_identify_detail": "Hace vibrar el mando y parpadear su luz para que sepas cuál es.",
-	"console_pad_forget_detail": "Quita este mando del orden recordado."
+	"console_pad_forget_detail": "Quita este mando del orden recordado.",
+	"console_pad_row_change_order": "Cambiar orden",
+	"console_pad_change_order_detail": "Cada uno pulsa un botón por turnos, y ese orden pasa a ser el de los números de jugador.",
+	"console_change_order_prompt": "Pulsa cualquier botón de tu mando",
+	"console_change_order_all_in": "Todos tienen un número",
+	"console_change_order_keep": "Mantener el orden anterior"
 }

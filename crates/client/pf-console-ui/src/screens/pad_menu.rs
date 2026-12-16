@@ -1,7 +1,8 @@
-//! A controller's menu, raised by OK or a hold on its Controllers card. Player steps its
-//! number and Identify flashes it, where the platform keeps player numbers. Test runs the live
-//! input test where the host can, Rumble pulses its motor where the host holds the device, and
-//! Speaker volume sets what this client plays through it. Forget takes it out of the remembered
+//! A controller's menu, raised by OK or a hold on its Controllers card, its title led by the
+//! player's tag. Player steps its number and Identify flashes it, where the platform keeps
+//! player numbers. Test runs the live input test where the host can, Rumble pulses its motor
+//! where the host holds the device, and Speaker volume sets what this client plays through it.
+//! Change order lets every controller press in turn. Forget takes it out of the remembered
 //! order. One row each; Back leaves. Design: `controllers-and-players.md` §3.3.
 
 use crate::glyphs::{button_name, GlyphStyle, Hint, HintKey};
@@ -10,7 +11,7 @@ use crate::pointer::Pointer;
 use crate::screens::players::{can_rumble, can_test, face, steam_in_front, Face, PadAction};
 use crate::screens::{Ctx, Outbox, Screen, ScreenView};
 use crate::theme::Fonts;
-use crate::widgets::{ListMsg, MenuList, RowSpec};
+use crate::widgets::{ListMsg, MenuList, RowSpec, Tag};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse, PadInfo};
 use skia_safe::{Canvas, Rect};
 
@@ -28,18 +29,20 @@ pub(crate) enum Row {
     Test,
     Rumble,
     SpeakerVolume,
+    ChangeOrder,
     Forget,
 }
 
 impl Row {
     /// Every row, as the shell's screen tests open a menu that offers them all.
     #[cfg(test)]
-    pub(crate) const ALL: [Row; 6] = [
+    pub(crate) const ALL: [Row; 7] = [
         Row::Player,
         Row::Identify,
         Row::Test,
         Row::Rumble,
         Row::SpeakerVolume,
+        Row::ChangeOrder,
         Row::Forget,
     ];
 
@@ -51,6 +54,7 @@ impl Row {
             Row::Test => c::console_pad_test_controller(),
             Row::Rumble => c::console_pad_rumble(),
             Row::SpeakerVolume => pf_l10n::client::player_pad_speaker_volume(),
+            Row::ChangeOrder => c::console_pad_row_change_order(),
             Row::Forget => c::console_pad_row_forget(),
         }
     }
@@ -58,7 +62,7 @@ impl Row {
     /// What OK does on the row, as the hint bar names it.
     fn verb(self) -> &'static str {
         match self {
-            Row::Test => pf_l10n::common::common_open(),
+            Row::Test | Row::ChangeOrder => pf_l10n::common::common_open(),
             Row::Rumble => pf_l10n::console::console_pad_test(),
             Row::Player | Row::SpeakerVolume => pf_l10n::common::common_adjust(),
             Row::Identify | Row::Forget => pf_l10n::common::common_choose(),
@@ -78,6 +82,7 @@ impl Row {
             ),
             Row::Rumble => c::console_pad_rumble_detail().into(),
             Row::SpeakerVolume => pf_l10n::client::player_pad_speaker_volume_hint().into(),
+            Row::ChangeOrder => c::console_pad_change_order_detail().into(),
             Row::Forget => c::console_pad_forget_detail().into(),
         }
     }
@@ -86,12 +91,17 @@ impl Row {
 /// The rows a controller's menu offers here, in order. None: the card has no menu.
 ///
 /// Player needs a number to step: not while a session streams (numbers hold still), not on a
-/// resting or held controller, and not while Steam sets the order. Identify and Forget are the
-/// player rules' own. Test, Rumble and Speaker volume are the host's and this client's.
+/// resting or held controller, and not while Steam sets the order. Change order needs two
+/// controllers in use, no stream and no Steam order. Identify and Forget are the player rules'
+/// own. Test, Rumble and Speaker volume are the host's and this client's.
 pub(crate) fn rows_for(pad: &PadInfo, ctx: &Ctx) -> Vec<Row> {
     let platform = ctx.device.platform;
     let rules = platform.facts().player_rules;
-    let live = face(pad, steam_in_front(ctx.pads)) == Face::Live;
+    let steam = steam_in_front(ctx.pads);
+    let live = face(pad, steam) == Face::Live;
+    let in_use = (ctx.pads.iter())
+        .filter(|p| p.number.is_some() && p.held.is_none())
+        .count();
     // The volume matters only while the setting plays the pad's speaker (`"pad"`).
     let speaker = pad.audio && ctx.settings.pad_speaker == "pad";
     [
@@ -103,6 +113,10 @@ pub(crate) fn rows_for(pad: &PadInfo, ctx: &Ctx) -> Vec<Row> {
         (Row::Test, can_test(platform)),
         (Row::Rumble, can_rumble(pad, platform)),
         (Row::SpeakerVolume, speaker),
+        (
+            Row::ChangeOrder,
+            rules && !ctx.streaming && !steam && in_use >= 2,
+        ),
         (Row::Forget, rules),
     ]
     .into_iter()
@@ -212,6 +226,12 @@ impl PadMenuScreen {
                     fx.replace(Screen::InputTest(super::input_test::InputTestScreen::new()));
                     Some(MenuPulse::Confirm)
                 }
+                // In place of this menu too: the numbers it showed move.
+                Row::ChangeOrder => {
+                    let order = super::change_order::ChangeOrderScreen::new();
+                    fx.replace(Screen::ChangeOrder(order));
+                    Some(MenuPulse::Confirm)
+                }
                 Row::Rumble | Row::Identify => {
                     let action = match self.row() {
                         Row::Rumble => PadAction::Rumble,
@@ -283,7 +303,7 @@ impl ScreenView for PadMenuScreen {
             Row::SpeakerVolume => Some(percent(ctx.settings.pad_speaker_volume(&self.key))),
             Row::Player => self.number(ctx).map(|n| n.to_string()),
             Row::Identify | Row::Forget => None,
-            Row::Test | Row::Rumble => Some(row.verb().into()),
+            Row::Test | Row::Rumble | Row::ChangeOrder => Some(row.verb().into()),
         };
         let label = self.label(row);
         Some(match what {
@@ -327,7 +347,7 @@ impl ScreenView for PadMenuScreen {
                     let v = ctx.settings.pad_speaker_volume(&self.key);
                     RowSpec::slider(r.label(), percent(v), f32::from(v) / 100.0)
                 }
-                Row::Identify => RowSpec {
+                Row::Identify | Row::ChangeOrder => RowSpec {
                     label: r.label().into(),
                     ..RowSpec::default()
                 },
@@ -354,6 +374,16 @@ impl ScreenView for PadMenuScreen {
 
     fn title(&self) -> String {
         self.name.clone()
+    }
+
+    /// The player's tag, dimmed while held. A resting controller has none.
+    fn title_tag(&self, ctx: &Ctx) -> Option<Tag> {
+        let pad = ctx.pads.iter().find(|p| p.id == self.id)?;
+        let tag = Tag::player(pad.number?);
+        Some(Tag {
+            held: pad.held.is_some(),
+            ..tag
+        })
     }
 
     fn list(&self) -> Option<&MenuList> {
@@ -436,7 +466,8 @@ mod tests {
     }
 
     /// The rows each state of a controller and a device offers, in order. A platform with no
-    /// player rules offers none of Player, Identify and Forget.
+    /// player rules offers none of Player, Identify, Change order and Forget. Change order
+    /// needs two controllers in use and no stream.
     #[test]
     fn the_rows_follow_the_controller_and_the_device() {
         use crate::platform::Platform;
@@ -462,14 +493,30 @@ mod tests {
             steam_virtual: true,
             ..player("7", 1)
         }];
-        use Row::{Forget, Identify, Player, SpeakerVolume, Test};
-        let cases: [Case; 10] = [
+        let alone = [player("7", 1)];
+        let resting_beside_two = [player("7", 1), player("9", 2), resting.clone()];
+        use Row::{ChangeOrder, Forget, Identify, Player, SpeakerVolume, Test};
+        let cases: [Case; 12] = [
             (
                 "live",
                 Platform::Desktop,
                 false,
                 &live,
+                &[Player, Identify, Test, ChangeOrder, Forget],
+            ),
+            (
+                "one controller in use",
+                Platform::Desktop,
+                false,
+                &alone,
                 &[Player, Identify, Test, Forget],
+            ),
+            (
+                "resting beside two in use",
+                Platform::Desktop,
+                false,
+                &resting_beside_two,
+                &[Identify, Test, ChangeOrder, Forget],
             ),
             (
                 "a stream runs",

@@ -351,5 +351,10 @@
 	"console_pad_forget_armed": "Forget this controller — press again",
 	"console_pad_player_detail": "Step to a number another controller holds and the two swap. The order is remembered.",
 	"console_pad_identify_detail": "Rumbles the controller and flashes its light, so you can tell which one it is.",
-	"console_pad_forget_detail": "Takes this controller out of the remembered order."
+	"console_pad_forget_detail": "Takes this controller out of the remembered order.",
+	"console_pad_row_change_order": "Change order",
+	"console_pad_change_order_detail": "Everyone presses a button in turn, and that order becomes the player numbers.",
+	"console_change_order_prompt": "Press any button on your controller",
+	"console_change_order_all_in": "Everyone has a number",
+	"console_change_order_keep": "Keep the old order"
 }

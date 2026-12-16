@@ -2548,6 +2548,7 @@ fn variant(s: &Screen) -> &'static str {
         Screen::PresetName(_) => "PresetName",
         Screen::PresetEdit(_) => "PresetEdit",
         Screen::InputTest(_) => "InputTest",
+        Screen::ChangeOrder(_) => "ChangeOrder",
         Screen::Profiles(_) => "Profiles",
         Screen::Unlock(_) => "Unlock",
     }
@@ -2653,6 +2654,7 @@ fn every_screen_speaks_its_focus() {
             Default::default(),
         )),
         Screen::InputTest(sc::input_test::InputTestScreen::new()),
+        Screen::ChangeOrder(sc::change_order::ChangeOrderScreen::new()),
         Screen::Profiles(sc::profiles::ProfilesScreen::games(
             &host,
             &hosts(),
@@ -2666,7 +2668,7 @@ fn every_screen_speaks_its_focus() {
         )),
     ];
     let names: std::collections::BTreeSet<_> = screens.iter().map(variant).collect();
-    assert_eq!(names.len(), 27, "one of each variant");
+    assert_eq!(names.len(), 28, "one of each variant");
     let fonts = crate::theme::build_fonts().unwrap();
     let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
     for screen in screens {

@@ -779,6 +779,10 @@ fn pushed(g: &mut Gate) {
             Screen::InputTest(crate::screens::input_test::InputTestScreen::new()),
         ),
         (
+            "change order",
+            Screen::ChangeOrder(crate::screens::change_order::ChangeOrderScreen::new()),
+        ),
+        (
             "shortcuts",
             Screen::Shortcuts(crate::screens::shortcuts::ShortcutsScreen::new(
                 &ctx,

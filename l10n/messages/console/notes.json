@@ -303,5 +303,10 @@
 	"console_pad_forget_armed": "A controller's menu: the Forget row after its first press. A second press forgets the controller.",
 	"console_pad_player_detail": "A controller's menu: the line under the list while the Player row is focused. Stepping onto a number another controller holds swaps the two.",
 	"console_pad_identify_detail": "A controller's menu: the line under the list while the Identify row is focused.",
-	"console_pad_forget_detail": "A controller's menu: the line under the list while the Forget row is focused. The controller stays connected."
+	"console_pad_forget_detail": "A controller's menu: the line under the list while the Forget row is focused. The controller stays connected.",
+	"console_pad_row_change_order": "A controller's menu: the row that opens Change order, where every controller presses a button in turn to take the next player number.",
+	"console_pad_change_order_detail": "A controller's menu: the line under the list while the Change order row is focused.",
+	"console_change_order_prompt": "Change order, full screen: the line under the title \"Player 2\". Each controller presses in turn to take that number.",
+	"console_change_order_all_in": "Change order, full screen: the title once every controller has pressed and has its number.",
+	"console_change_order_keep": "Change order: the hint that leaves it and puts the order from before back."
 }

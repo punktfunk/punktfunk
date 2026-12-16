@@ -339,5 +339,10 @@
 	"console_pad_forget_armed": "Esquecer este controle — pressione novamente",
 	"console_pad_player_detail": "Escolha o número de outro controle e os dois trocam de lugar. A ordem fica salva.",
 	"console_pad_identify_detail": "Faz o controle vibrar e a luz piscar para você saber qual é.",
-	"console_pad_forget_detail": "Tira este controle da ordem salva."
+	"console_pad_forget_detail": "Tira este controle da ordem salva.",
+	"console_pad_row_change_order": "Mudar ordem",
+	"console_pad_change_order_detail": "Cada um aperta um botão na sua vez, e essa ordem vira a dos números de jogador.",
+	"console_change_order_prompt": "Aperte qualquer botão do seu controle",
+	"console_change_order_all_in": "Todos têm um número",
+	"console_change_order_keep": "Manter a ordem anterior"
 }

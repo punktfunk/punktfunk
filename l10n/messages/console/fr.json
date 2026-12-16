@@ -339,5 +339,10 @@
 	"console_pad_forget_armed": "Oublier cette manette — appuyez à nouveau",
 	"console_pad_player_detail": "Choisissez le numéro d’une autre manette et les deux s’échangent. L’ordre est mémorisé.",
 	"console_pad_identify_detail": "Fait vibrer la manette et clignoter sa lumière pour que vous la reconnaissiez.",
-	"console_pad_forget_detail": "Retire cette manette de l’ordre mémorisé."
+	"console_pad_forget_detail": "Retire cette manette de l’ordre mémorisé.",
+	"console_pad_row_change_order": "Changer l’ordre",
+	"console_pad_change_order_detail": "Chacun appuie sur un bouton à tour de rôle, et cet ordre devient celui des numéros de joueur.",
+	"console_change_order_prompt": "Appuyez sur n’importe quel bouton de votre manette",
+	"console_change_order_all_in": "Tout le monde a un numéro",
+	"console_change_order_keep": "Garder l’ancien ordre"
 }

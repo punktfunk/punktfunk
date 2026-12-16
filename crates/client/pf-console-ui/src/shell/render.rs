@@ -6,8 +6,12 @@ use crate::icons::Icon;
 use crate::library::LibraryShared;
 use crate::model::HostRow;
 use crate::screens::{Bg, Ctx, Screen};
-use crate::theme::{fade, scale_for, space, Fonts, Frame, Styled, Tone, Type, EDGE_INSET, W};
-use crate::widgets::{text_tab, tray, Lead, Look, Mark, Pill, Size, Tag, Toward, Trail};
+use crate::theme::{
+    fade, scale_for, space, Fonts, Frame, Styled, Tone, Type, EDGE_INSET, HALF_CAP, W,
+};
+use crate::widgets::{
+    tag, text_tab, tray, Lead, Look, Mark, Pill, Size, Tag, Toward, Trail, TAG_ON_CARD,
+};
 use pf_client_core::menu_nav::{PadBattery, PadInfo};
 use pf_client_core::trust;
 use skia_safe::{Canvas, Picture, PictureRecorder, Rect};
@@ -399,6 +403,8 @@ struct Chrome {
     alpha: f64,
     band: Band,
     title: Option<String>,
+    /// A player's tag before the title.
+    tag: Option<Tag>,
     hints: Vec<Hint>,
     /// How far into the content the top and bottom trays reach for this screen, and the
     /// screen's own chrome to draw over them, recorded while the layer painted.
@@ -592,6 +598,9 @@ impl LayerEnv<'_> {
             self.root_targets = Some(targets);
         }
         let title = (band == Band::Title).then(|| screen.view().title());
+        let tag = (band == Band::Title)
+            .then(|| screen.view().title_tag(&ctx))
+            .flatten();
         let hints = if self.show_hints {
             shortcuts(
                 screen.view().hints(&ctx),
@@ -608,6 +617,7 @@ impl LayerEnv<'_> {
             alpha,
             band,
             title,
+            tag,
             hints,
             pinned,
             pinned_pic,
@@ -655,10 +665,25 @@ impl LayerEnv<'_> {
             };
             if open_at(canvas, c.alpha) {
                 let k = self.k;
-                let (x, top) = (self.ui.edge(k), 18.0 * k);
+                let (mut x, top) = (self.ui.edge(k), 18.0 * k);
                 let (weight, size) = (Type::TITLE.weight, Type::TITLE.size * k);
                 let ink = self.ui.ink(Tone::FULL);
-                let max_w = self.title_max_w;
+                let mut max_w = self.title_max_w;
+                // The tag's middle on the title's capitals: the first baseline is its ascent down.
+                if let Some(t) = c.tag {
+                    let side = TAG_ON_CARD * k;
+                    let ascent = -f64::from(self.fonts.font(weight, size).metrics().1.ascent);
+                    let cy = top + ascent - size * HALF_CAP;
+                    let at = Rect::from_xywh(
+                        x as f32,
+                        (cy - side / 2.0) as f32,
+                        side as f32,
+                        side as f32,
+                    );
+                    tag(canvas, self.ui, self.fonts, t, at);
+                    let step = side + space::CONTROL_GAP * k;
+                    (x, max_w) = (x + step, max_w - step);
+                }
                 self.fonts
                     .heading(canvas, title, weight, size, ink, x, top, max_w);
                 canvas.restore();
@@ -847,6 +872,7 @@ mod tray_tests {
             alpha,
             band: Band::Strip,
             title: None,
+            tag: None,
             hints: Vec::new(),
             pinned: (0.0, bottom),
             pinned_pic: None,

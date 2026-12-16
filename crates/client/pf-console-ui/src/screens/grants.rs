@@ -122,7 +122,13 @@ fn detail(action: PadAction) -> &'static str {
         PadAction::DsUsb => c::console_pad_ds_usb_detail(),
         PadAction::DsHaptics => c::console_pad_ds_haptics_detail(),
         // Not rows here: a pad's own menu carries them.
-        PadAction::Rumble | PadAction::Step | PadAction::Identify | PadAction::Forget => "",
+        PadAction::Rumble
+        | PadAction::Step
+        | PadAction::Identify
+        | PadAction::Forget
+        | PadAction::OrderStart
+        | PadAction::OrderDone
+        | PadAction::OrderBack => "",
     }
 }
 
