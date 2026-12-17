@@ -538,7 +538,18 @@ fn log_resolved_arm(cfg: &StreamConfig, offer: &Offer, ladder: &Ladder) {
             }
         );
     }
-    if want_dmabuf && !vaapi_passthrough && opts.want_444 {
+    // A 10-bit session imports packed RGB: `import_kind` keeps 10-bit frames packed, and
+    // `ImportPolicy::for_ten_bit_sdr` keeps 8-bit SDR frames packed. Native P010 is copied as is.
+    let ten_bit_session = opts.want_hdr || opts.ten_bit_sdr;
+    if want_dmabuf && !vaapi_passthrough && ten_bit_session {
+        if !plan.prefer_native_p010 {
+            tracing::info!(
+                chroma_444 = opts.want_444,
+                full_range = opts.full_range,
+                "10-bit zero-copy: dmabufs stay packed RGB, converted to YUV by the encoder"
+            );
+        }
+    } else if want_dmabuf && !vaapi_passthrough && opts.want_444 {
         tracing::info!(
             full_range = opts.full_range,
             "4:4:4 zero-copy: tiled dmabufs convert to planar YUV444 (BT.709) on the GPU — \

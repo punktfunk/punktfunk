@@ -45,7 +45,8 @@ struct CaptureOpts {
     /// `false` forces CPU mmap even when `PUNKTFUNK_ZEROCOPY` is set — the
     /// session plan does that when 4:4:4 has no zero-copy convert (`SessionPlan::output_format`).
     allow_zerocopy: bool,
-    /// Tiled dmabufs convert via `ImportKind::Tiled444`, not NV12/RGB.
+    /// An 8-bit session's tiled dmabufs convert via `ImportKind::Tiled444`, not NV12/RGB. A
+    /// 10-bit session keeps packed RGB, which NVENC converts to 4:4:4 itself.
     want_444: bool,
     /// Offer only 10-bit PQ/BT.2020 dmabufs, with the modifiers
     /// [`hdr_modifier_offers`](offers::hdr_modifier_offers) lists. SHM cannot: Mutter's

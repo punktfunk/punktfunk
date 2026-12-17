@@ -149,6 +149,9 @@ widens HEVC only.
 with HEVC on an NVIDIA GPU or with PyroWave. A Mac host streams HDR in 4:2:0, and AV1 is always
 4:2:0.
 
+On a Linux host, 4:4:4 keeps gamescope's [10-bit SDR](#10-bit-sdr) at 10 bits. Other desktops
+stream SDR in 4:4:4 HEVC at 8 bits, even with **Allow 10-bit SDR** on.
+
 ## HDR on a shared screen
 
 Devices that [share one screen](/docs/play-together) share its HDR or SDR too. A device that joins

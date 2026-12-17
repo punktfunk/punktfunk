@@ -54,11 +54,13 @@ pub(in crate::linux) struct ImportState {
 }
 
 impl ImportPolicy {
-    /// A 10-bit SDR session keeps packed RGB whatever `PUNKTFUNK_NV12` asks: NVENC widens 8-bit
-    /// to 10-bit only from packed RGB and refuses a planar 8-bit surface in a 10-bit session.
+    /// A 10-bit SDR session keeps packed RGB whatever `PUNKTFUNK_NV12` asks, and at 4:4:4 too:
+    /// NVENC widens 8-bit to 10-bit only from packed RGB, converts packed RGB to full chroma
+    /// itself, and refuses a planar 8-bit surface in a 10-bit session.
     fn for_ten_bit_sdr(mut self, ten_bit_sdr: bool) -> Self {
         if ten_bit_sdr {
             self.nv12 = false;
+            self.yuv444 = false;
         }
         self
     }
@@ -469,19 +471,33 @@ mod tests {
         [e; 8].iter().fold(Ladder::default(), |l, e| step(l, *e))
     }
 
-    /// A 10-bit SDR session's plan drops NV12 for packed RGB (NVENC widens 8-bit to 10-bit only
-    /// from packed RGB); an 8-bit session keeps what `PUNKTFUNK_NV12` configured.
+    /// A 10-bit SDR session's plan drops NV12 and planar YUV444 for packed RGB (NVENC widens
+    /// 8-bit to 10-bit only from packed RGB); an 8-bit session keeps what its knobs configured.
     #[test]
     fn ten_bit_sdr_keeps_packed_rgb() {
-        let policy = |ten_bit_sdr| {
+        use pf_zerocopy::ImportKind as K;
+        let policy = |ten_bit_sdr, want_444| {
             negotiation_plan(NegotiationInputs {
                 ten_bit_sdr,
+                want_444,
                 ..nvenc()
             })
             .import_policy
         };
-        assert!(!policy(true).nv12);
-        assert!(policy(false).nv12);
+        let rgb = ImportPolicy::default();
+        let nv12 = ImportPolicy { nv12: true, ..rgb };
+        let full = ImportPolicy {
+            yuv444: true,
+            ..nv12
+        };
+        // (10-bit SDR, 4:4:4) → policy
+        assert_eq!(policy(false, false), nv12);
+        assert_eq!(policy(true, false), rgb);
+        assert_eq!(policy(false, true), full);
+        assert_eq!(policy(true, true), rgb);
+        // An 8-bit tiled frame in a 10-bit SDR 4:4:4 session de-tiles to packed RGB.
+        assert_eq!(super::import_kind(rgb, true, false, false), K::Tiled);
+        assert_eq!(super::import_kind(full, true, false, false), K::Tiled444);
     }
 
     /// The raw lane needs the importer (its modifier offer) and a live raw-dmabuf latch.

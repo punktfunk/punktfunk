@@ -2037,7 +2037,7 @@ impl FormatFacts {
         // An 8-bit desktop's SDR-10 only widens: a colour pass per frame for no source detail, and
         // the operator opts in (`sdr10_widen`). Our gamescope composites 10-bit SDR, and Windows 11
         // 24H2 composes the virtual display in SDR wide colour unless this host saw it refused
-        // (`sdr10_source`), with no opt-in. Linux non-PyroWave 4:4:4 SDR is clamped to 8-bit below.
+        // (`sdr10_source`), with no opt-in. Only our gamescope gives Linux H.26x 4:4:4 SDR 10 bits.
         let sdr10_widen = self.sdr10_widen;
         // A Windows joiner captures through WGC, which reads an SDR display at 8 bits.
         let sdr10_source = crate::capture::capturer_delivers_sdr10_for(compositor, gamescope_route)
@@ -2159,7 +2159,7 @@ impl FormatFacts {
         );
 
         #[cfg(target_os = "linux")]
-        let bit_depth = linux_depth_under_444(bit_depth, chroma, session_hdr, codec);
+        let bit_depth = linux_depth_under_444(bit_depth, chroma, session_hdr, sdr10_source, codec);
         // Follows the depth clamp: an 8-bit stream is never labelled HDR.
         let session_hdr = session_hdr && bit_depth == 10;
 
@@ -2243,21 +2243,30 @@ async fn negotiate_video_format(
     .context("video format probe task")
 }
 
-/// Linux depth under 4:4:4. An 8-bit capture reaches NVENC 4:4:4 as planar 8-bit YUV444, so a
-/// 10-bit SDR session encodes 8. HDR capture is packed 10-bit, which NVENC converts to 4:4:4
-/// itself, and PyroWave's own CSC writes 10-bit 4:4:4: both keep 10.
+/// Linux depth under 4:4:4. A source that composites 10 bits keeps 10: HDR (`session_hdr`), or
+/// our gamescope's SDR (`sdr10_source`). So does PyroWave, whose own CSC writes 10-bit 4:4:4. An
+/// H.26x session that would widen an 8-bit desktop stays 8-bit. That is this host's choice, not
+/// an encoder limit: NVENC would widen the packed RGB, but the widen adds no source detail.
 #[cfg(target_os = "linux")]
 fn linux_depth_under_444(
     bit_depth: u8,
     chroma: crate::encode::ChromaFormat,
     session_hdr: bool,
+    sdr10_source: bool,
     codec: crate::encode::Codec,
 ) -> u8 {
-    if !chroma.is_444() || bit_depth != 10 || session_hdr || codec == crate::encode::Codec::PyroWave
+    if !chroma.is_444()
+        || bit_depth != 10
+        || session_hdr
+        || sdr10_source
+        || codec == crate::encode::Codec::PyroWave
     {
         return bit_depth;
     }
-    tracing::info!("4:4:4 SDR on the Linux path encodes 8-bit — resolving bit depth 8");
+    tracing::info!(
+        bit_depth = 8,
+        "4:4:4 SDR from an 8-bit desktop held at 8 bits"
+    );
     8
 }
 
@@ -3046,17 +3055,24 @@ pub(crate) mod tests {
         assert_eq!(gate(false, true, true, true), ((false, false), 0));
     }
 
-    /// HDR keeps 10-bit at 4:4:4 on Linux; only an SDR H.26x session drops to 8.
+    /// A 10-bit source keeps 10-bit at 4:4:4 on Linux, HDR or our gamescope's SDR. Only an H.26x
+    /// session that widens an 8-bit desktop drops to 8.
     #[cfg(target_os = "linux")]
     #[test]
-    fn hdr_keeps_its_depth_at_444_on_linux() {
+    fn a_ten_bit_source_keeps_its_depth_at_444_on_linux() {
         use crate::encode::ChromaFormat::{Yuv420, Yuv444};
         use crate::encode::Codec::{PyroWave, H265};
-        assert_eq!(linux_depth_under_444(10, Yuv444, true, H265), 10);
-        assert_eq!(linux_depth_under_444(10, Yuv444, false, H265), 8);
-        assert_eq!(linux_depth_under_444(10, Yuv420, false, H265), 10);
-        assert_eq!(linux_depth_under_444(10, Yuv444, false, PyroWave), 10);
-        assert_eq!(linux_depth_under_444(8, Yuv444, false, H265), 8);
+        // (bit depth, chroma, HDR, our gamescope's 10-bit SDR, codec) → depth
+        assert_eq!(linux_depth_under_444(10, Yuv444, true, false, H265), 10);
+        assert_eq!(linux_depth_under_444(10, Yuv444, false, true, H265), 10);
+        assert_eq!(linux_depth_under_444(10, Yuv444, false, false, H265), 8);
+        assert_eq!(linux_depth_under_444(10, Yuv420, false, false, H265), 10);
+        assert_eq!(
+            linux_depth_under_444(10, Yuv444, false, false, PyroWave),
+            10
+        );
+        assert_eq!(linux_depth_under_444(8, Yuv444, false, true, H265), 8);
+        assert_eq!(linux_depth_under_444(8, Yuv444, false, false, H265), 8);
     }
 
     /// The Game Mode tile asks for gamescope whatever the device prefers; no other launch does.
