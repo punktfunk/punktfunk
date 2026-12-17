@@ -2574,4 +2574,124 @@ mod tests {
         assert_eq!(os(gs.in_slot_space(&frame(-1, 0xffff), now)), None);
         assert_eq!(os(gs.in_slot_space(&frame(16, 0xffff), now)), None);
     }
+
+    /// A live session ends on the tick its owner's access runs out: on the deadline's own
+    /// second, and once the record is deleted. Both end it as a quit. Before that it plays on.
+    #[test]
+    fn a_live_session_ends_the_tick_its_access_runs_out() {
+        use crate::native_pairing::{Access, NativePairing};
+        let owner = [0xef; 32];
+        let fp_hex = hex::encode(owner);
+        let p = crate::test_support::scratch().join("pf-gs-access-ends.json");
+        let np =
+            std::sync::Arc::new(NativePairing::load_with(Some(p.clone()), None, false).unwrap());
+        let until = |expires_unix| Access {
+            grants: GRANT_ALL,
+            expires_unix,
+            until_disconnect: false,
+        };
+        let now = crate::clock::unix_secs();
+        let expire =
+            |np: &NativePairing| assert!(np.set_access(&fp_hex, until(Some(now))).unwrap());
+        let unpair = |np: &NativePairing| assert!(np.remove(&fp_hex).unwrap());
+        for (why, end) in [
+            ("expiry", &expire as &dyn Fn(&NativePairing)),
+            ("unpair", &unpair),
+        ] {
+            np.add_with_access("Deck", &fp_hex, Some(until(Some(now + 600))))
+                .unwrap();
+            let state = launched_state();
+            *state.launch.lock().unwrap() = launched(None).map(|l| super::LaunchSession {
+                gcm_key: KEY,
+                owner_fp: Some(owner),
+                ..l
+            });
+            let _ = state.access.set(np.clone());
+            let mut access = None;
+            let mut peer = super::ControlPeer::new();
+            let (tx, _rx) = channel();
+            super::tick_access(&mut access, &state, &mut peer, &tx);
+            assert!(
+                state.launch.lock().unwrap().is_some(),
+                "{why}: plays before"
+            );
+            end(&np);
+            super::tick_access(&mut access, &state, &mut peer, &tx);
+            assert!(state.launch.lock().unwrap().is_none(), "{why}: ended");
+            assert!(
+                state.quit.load(Ordering::SeqCst),
+                "{why}: a quit, not a drop"
+            );
+            assert!(access.is_none(), "{why}");
+        }
+        let _ = std::fs::remove_file(&p);
+    }
+
+    /// A control peer that replaces the tracked one lets go of what the first held: its key
+    /// comes up and its queued key no longer types. The same peer again releases nothing.
+    #[test]
+    fn a_peer_that_replaces_another_releases_what_the_first_held() {
+        let state = launched_state();
+        let mut peer = super::ControlPeer::new();
+        let (tx, rx) = channel();
+        peer.track(rusty_enet::PeerID(0), &tx);
+        super::on_receive(
+            &state,
+            &client_seal(0, &key_msg(true, 30)),
+            &mut peer,
+            &tx,
+            GRANT_ALL,
+        );
+        let press = rx.try_recv().expect("the key-down is queued");
+        peer.track(rusty_enet::PeerID(0), &tx);
+        assert!(rx.try_recv().is_err(), "the same peer keeps its keys");
+        assert!(press.admitted());
+        peer.track(rusty_enet::PeerID(1), &tx);
+        let ups: Vec<_> = rx.try_iter().map(|q| (q.ev.kind, q.ev.code)).collect();
+        assert_eq!(ups, [(InputKind::KeyUp, 30)]);
+        assert!(
+            !press.admitted(),
+            "the first peer's queued key no longer types"
+        );
+        assert!(peer.held.is_empty());
+        assert_eq!(peer.id, Some(rusty_enet::PeerID(1)));
+    }
+
+    /// A removal sent again restarts the pad's grace: the slot goes back 400 ms after the last
+    /// one, and a re-plug after that lands on the same slot.
+    #[test]
+    fn a_removal_sent_twice_restarts_a_moonlight_pads_grace() {
+        use super::{GamepadEvent, GamepadFrame, SessionPads};
+        use crate::inject::pad_pool::{PadSlotMap, PadSlotPool};
+        let ms = std::time::Duration::from_millis;
+        let frame = |active_mask| {
+            GamepadEvent::State(GamepadFrame {
+                index: 0,
+                active_mask,
+                ..Default::default()
+            })
+        };
+        let os = |ev: Option<GamepadEvent>| match ev {
+            Some(GamepadEvent::State(f)) => Some((f.index, f.active_mask)),
+            _ => None,
+        };
+        let pool: &'static PadSlotPool = Box::leak(Box::new(PadSlotPool::new()));
+        let mut gs = SessionPads::with_slots(PadSlotMap::with_pool(pool));
+        let t = std::time::Instant::now();
+        assert_eq!(os(gs.in_slot_space(&frame(0b1), t)), Some((0, 0b1)));
+        assert_eq!(os(gs.in_slot_space(&frame(0), t)), Some((0, 0)));
+        assert_eq!(os(gs.in_slot_space(&frame(0), t + ms(300))), Some((0, 0)));
+        gs.release_removed(t + ms(699));
+        assert_eq!(
+            gs.slots.slot_of(0),
+            Some(0),
+            "the second removal restarted it"
+        );
+        gs.release_removed(t + ms(700));
+        assert_eq!(gs.slots.slot_of(0), None);
+        assert_eq!(
+            os(gs.in_slot_space(&frame(0b1), t + ms(800))),
+            Some((0, 0b1))
+        );
+    }
 }

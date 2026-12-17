@@ -193,4 +193,158 @@ mod tests {
             std::time::Duration::from_secs(1)
         );
     }
+
+    /// One session's access task on a loopback link, and what a test reads back from it.
+    struct Live {
+        watch: tokio::sync::watch::Sender<crate::native_pairing::AccessState>,
+        controls: crate::session_status::SessionControls,
+        clip: Arc<AtomicBool>,
+        told: tokio::sync::mpsc::UnboundedReceiver<AccessUpdate>,
+        life: crate::lifecycle::Lifecycle,
+        task: tokio::task::JoinHandle<()>,
+        client: quinn::Connection,
+    }
+
+    /// A session admitted with full, permanent access.
+    async fn live() -> Live {
+        use punktfunk_core::quic::{endpoint, GRANT_ALL};
+        let server = endpoint::server("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = server.local_addr().unwrap();
+        let client = endpoint::client_insecure().unwrap();
+        let (host_conn, client) = tokio::join!(
+            async { server.accept().await.expect("incoming").await.unwrap() },
+            async { client.connect(addr, "punktfunk").unwrap().await.unwrap() },
+        );
+        let conn = link::SessionLink::QuicV2(
+            host_conn.clone(),
+            Arc::new(link::V2Link::new(
+                host_conn,
+                Arc::new(std::net::UdpSocket::bind("127.0.0.1:0").unwrap()),
+            )),
+        );
+        let (watch, watch_rx) = tokio::sync::watch::channel(crate::native_pairing::AccessState {
+            grants: GRANT_ALL,
+            deadline_unix: None,
+            revoked: false,
+        });
+        let controls = crate::session_status::SessionControls::open();
+        let clip = Arc::new(AtomicBool::new(true));
+        let (access_tx, told) = tokio::sync::mpsc::unbounded_channel();
+        let life = crate::lifecycle::Lifecycle::new();
+        let device = crate::events::DeviceRef {
+            name: "Deck".into(),
+            fingerprint: "ab12".into(),
+            plane: crate::events::Plane::Native,
+        };
+        let task = tokio::spawn(access_lifecycle(
+            conn,
+            watch_rx,
+            controls.clone(),
+            clip.clone(),
+            access_tx,
+            device,
+            life.clone(),
+        ));
+        Live {
+            watch,
+            controls,
+            clip,
+            told,
+            life,
+            task,
+            client,
+        }
+    }
+
+    /// The task has ended the session as an operator stop, closed the link typed, and told the
+    /// client nothing before the close. It ends at once: 800 ms is under the task's 1 s lap, so
+    /// an end that waits for the next lap fails.
+    async fn ended_typed(live: &mut Live) {
+        let sent = std::time::Instant::now();
+        while live.life.reason().is_none() {
+            assert!(
+                sent.elapsed() < std::time::Duration::from_millis(800),
+                "ended late"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let hang = std::time::Duration::from_secs(5);
+        tokio::time::timeout(hang, &mut live.task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            live.life.reason(),
+            Some(crate::events::SessionEndReason::StoppedByOperator)
+        );
+        let code = match tokio::time::timeout(hang, live.client.closed())
+            .await
+            .unwrap()
+        {
+            quinn::ConnectionError::ApplicationClosed(ac) => u64::from(ac.error_code),
+            other => panic!("expected an application close, got {other:?}"),
+        };
+        assert_eq!(
+            code,
+            u64::from(punktfunk_core::reject::ACCESS_EXPIRED_CLOSE_CODE)
+        );
+        assert!(
+            live.told.try_recv().is_err(),
+            "nothing told before the close"
+        );
+    }
+
+    /// A grant edit stores the mask as the live mask and the ceiling, and the deadline the
+    /// routes read; the clipboard stops with its bit. An unpair then ends the session.
+    #[tokio::test]
+    async fn an_edit_is_stored_and_an_unpair_ends_the_session() {
+        use crate::native_pairing::AccessState;
+        use punktfunk_core::quic::GRANT_GAMEPAD;
+        let mut live = live().await;
+        let deadline = crate::clock::unix_secs() + 600;
+        let edit = AccessState {
+            grants: GRANT_GAMEPAD,
+            deadline_unix: Some(deadline),
+            revoked: false,
+        };
+        live.watch.send(edit).unwrap();
+        let hang = std::time::Duration::from_secs(5);
+        let told = tokio::time::timeout(hang, live.told.recv()).await.unwrap();
+        assert_eq!(told.map(|u| u.grants), Some(GRANT_GAMEPAD));
+        let c = &live.controls;
+        assert_eq!(
+            (
+                c.grants.load(Ordering::Relaxed),
+                c.ceiling.load(Ordering::Relaxed),
+                c.deadline_unix.load(Ordering::Relaxed)
+            ),
+            (GRANT_GAMEPAD, GRANT_GAMEPAD, deadline)
+        );
+        assert!(!live.clip.load(Ordering::SeqCst));
+        assert_eq!(live.life.reason(), None, "an edit ends nothing");
+        let unpaired = AccessState {
+            grants: 0,
+            deadline_unix: None,
+            revoked: true,
+        };
+        live.watch.send(unpaired).unwrap();
+        ended_typed(&mut live).await;
+    }
+
+    /// A deadline edited to the current second ends the session: that second is expired.
+    #[tokio::test]
+    async fn a_deadline_at_this_second_ends_the_session() {
+        use crate::native_pairing::AccessState;
+        use punktfunk_core::quic::GRANT_ALL;
+        let mut live = live().await;
+        let now = crate::clock::unix_secs();
+        live.watch
+            .send(AccessState {
+                grants: GRANT_ALL,
+                deadline_unix: Some(now),
+                revoked: false,
+            })
+            .unwrap();
+        ended_typed(&mut live).await;
+    }
 }

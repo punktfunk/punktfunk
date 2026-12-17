@@ -2895,6 +2895,32 @@ mod tests {
         );
     }
 
+    /// A removal sent again finds the pad gone, as `on_remove` and `unplug_all` route it: the
+    /// grace the first removal began runs on, and the slot goes back when it ends.
+    #[test]
+    fn a_removal_sent_twice_keeps_the_first_ones_grace() {
+        use punktfunk_core::input::{GamepadEvent, GamepadFrame};
+        let mut pads = Pads::new(GamepadPref::Xbox360, PadIdentity::anonymous(), false);
+        let slot = pads.slots.claim_for(0).expect("a free OS slot");
+        pads.owner[0] = Some(GamepadPref::Xbox360);
+        pads.handle(&GamepadEvent::State(GamepadFrame {
+            index: 0,
+            active_mask: 0,
+            ..Default::default()
+        }));
+        let first = std::time::Instant::now();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        pads.release_unbuilt(0);
+        pads.unplug_all(&WirePads::default());
+        assert_eq!(pads.slots.slot_of(0), Some(slot), "held through the grace");
+        pads.reap_pending_at(first + Pads::RELEASE_GRACE);
+        assert_eq!(
+            pads.slots.slot_of(0),
+            None,
+            "the first removal's grace counts"
+        );
+    }
+
     /// Incremental events fold in, a newer snapshot replaces the pad, and a removal
     /// shares the snapshot seq gate so a reordered packet can't roll state back.
     #[test]
