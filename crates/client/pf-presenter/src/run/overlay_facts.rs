@@ -76,7 +76,7 @@ impl Shell {
         let stream = side.stream.as_ref();
         let (width, height) = self.window.size_in_pixels();
         let live = stream.filter(|st| st.connector.is_some());
-        let chrome = self.stats_verbosity != StatsVerbosity::Off;
+        let chrome = stream.is_some_and(|st| st.chosen.stats != StatsVerbosity::Off);
         let pad = self.gamepad.active();
         let overlay = self.overlay.as_deref();
         let console_visible = overlay.is_some_and(|o| o.console_visible(side.id));
@@ -142,7 +142,6 @@ impl Shell {
                 ring_facts(
                     st,
                     &self.opts,
-                    self.stats_verbosity,
                     mic_muted,
                     side.ring_opener,
                     self.gamepad.kind_override(),

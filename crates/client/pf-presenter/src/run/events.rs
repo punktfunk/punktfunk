@@ -509,7 +509,7 @@ impl Shell {
         let Some(st) = side.stream.as_mut() else {
             return;
         };
-        let video = st.last_video;
+        let (video, fit) = (st.last_video, st.chosen.video_fit);
         st.cursor.user_moved(Instant::now());
         let Some(cap) = st.capture.as_mut() else {
             return;
@@ -530,7 +530,6 @@ impl Shell {
                 let (pw, ph) = self.window.size_in_pixels();
                 let nx = aim::across(x / lw.max(1) as f32, part.x, part.w, pw);
                 let ny = aim::across(y / lh.max(1) as f32, part.y, part.h, ph);
-                let fit = self.opts.video_fit;
                 cap.on_motion_abs(finger_to_frame(fit, (part.w, part.h), video, nx, ny));
             }
         } else if st.touch_mouse.leaks(xrel, yrel) {
@@ -653,10 +652,8 @@ impl Shell {
             x,
             y,
             timestamp,
-            self.opts.video_fit,
         ) {
-            let verbosity = &mut self.stats_verbosity;
-            on_touch_act(act, verbosity, side.id, stream, &mut self.overlay);
+            on_touch_act(act, side.id, stream, &mut self.overlay);
         }
     }
 }
@@ -690,7 +687,7 @@ impl Shell {
         // host px) over what the backend scales a cursor by itself, so the pointer is the
         // size it has in the picture, as on Apple. Stretch keeps the shape undistorted.
         let cursor_scale = st.last_video.map_or(1.0, |video| {
-            let p = video_fit::place(self.opts.video_fit, (part.w, part.h), video);
+            let p = video_fit::place(st.chosen.video_fit, (part.w, part.h), video);
             p.scale_x.min(p.scale_y) as f32 / cursor_surface_scale(&self.window)
         });
         // Over a further screen's window the host's pointer is in the picture.
@@ -719,7 +716,7 @@ impl Shell {
                 self.capture_on(cap);
                 // Reappear where the host last had the pointer so the hand-back is seamless.
                 if let (true, Some(video)) = (cap.desktop(), st.last_video) {
-                    self.warp_to_host(part, video, (hs.x, hs.y));
+                    self.warp_to_host(st.chosen.video_fit, part, video, (hs.x, hs.y));
                 }
                 tracing::info!(
                     desktop = cap.desktop(),
@@ -731,7 +728,7 @@ impl Shell {
         let inputs = self.cursor_inputs(st, hint_state, ring_open);
         if st.cursor.follow(&inputs, Instant::now()) {
             if let (Some(cap), Some(video)) = (st.capture.as_mut(), st.last_video) {
-                self.warp_to_host(part, video, (hs.x, hs.y));
+                self.warp_to_host(st.chosen.video_fit, part, video, (hs.x, hs.y));
                 cap.followed_host((hs.x, hs.y));
             }
         }
@@ -768,16 +765,15 @@ impl Shell {
         }
     }
 
-    /// Put the local cursor on the host's pointer at frame pixel `pos` of the picture in
-    /// `part` of the window.
-    fn warp_to_host(&self, part: Rect, video: (u32, u32), pos: (i32, i32)) {
+    /// Put the local cursor on the host's pointer at frame pixel `pos` of the picture placed by
+    /// `fit` in `part` of the window.
+    fn warp_to_host(&self, fit: VideoFit, part: Rect, video: (u32, u32), pos: (i32, i32)) {
         let (lw, lh) = self.window.size();
         let (pw, ph) = self.window.size_in_pixels();
         // The part in window coordinates: its size, and where it starts.
         let logical = (part.w * lw / pw.max(1), part.h * lh / ph.max(1));
         let ox = (part.x * lw / pw.max(1)) as f32;
         let oy = (part.y * lh / ph.max(1)) as f32;
-        let fit = self.opts.video_fit;
         let surface = (part.w, part.h);
         let (wx, wy) = content_to_window(fit, logical, surface, video, pos.0, pos.1);
         self.mouse
@@ -1287,7 +1283,7 @@ pub(super) fn pointer_in_window(window: &sdl3::video::Window) -> (f32, f32) {
 
 /// Route one SDL touchscreen finger into the session's [`Capture`]. `x`/`y` (0..1) are
 /// normalized to the side's `part` of the window, and `timestamp` is in nanoseconds; the
-/// dispatcher adds the part's size and the frame position under `fit` (pointer +
+/// dispatcher adds the part's size and the frame position under the stream's fit (pointer +
 /// passthrough). Down/Move before the first decoded frame are dropped; a lift or cancel
 /// always dispatches so it can release a held contact.
 #[allow(clippy::too_many_arguments)]
@@ -1300,12 +1296,12 @@ pub(super) fn dispatch_finger(
     x: f32,
     y: f32,
     timestamp: u64,
-    fit: VideoFit,
 ) -> Vec<Act> {
     let Some(st) = stream.as_mut() else {
         return Vec::new();
     };
     let (pw, ph) = (part.w, part.h);
+    let fit = st.chosen.video_fit;
     let abs = match st.last_video {
         Some(video) => finger_to_frame(fit, (pw, ph), video, x, y),
         None if matches!(phase, FingerPhase::Up | FingerPhase::Cancel) => Abs {
@@ -1327,13 +1323,12 @@ pub(super) fn dispatch_finger(
 /// `side`.
 pub(super) fn on_touch_act(
     act: Act,
-    verbosity: &mut StatsVerbosity,
     side: SideId,
     stream: &mut Option<StreamState>,
     overlay: &mut Option<Box<dyn Overlay>>,
 ) {
     let input = match act {
-        Act::CycleStats => return bump_stats_tier(verbosity, stream),
+        Act::CycleStats => return bump_stats_tier(stream),
         Act::Dial {
             progress,
             clockwise,

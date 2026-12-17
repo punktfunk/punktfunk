@@ -558,7 +558,7 @@ impl Shell {
             return;
         };
         st.cursor.user_moved(Instant::now());
-        let abs = st.screens.abs_at(screen, self.opts.video_fit, x, y);
+        let abs = st.screens.abs_at(screen, st.chosen.video_fit, x, y);
         if let (Some(cap), Some(abs)) = (st.capture.as_mut(), abs) {
             if cap.desktop() {
                 cap.on_motion_abs_on(screen, abs);
@@ -624,7 +624,7 @@ impl Shell {
             return;
         };
         let scale = (self.opts.render_scale, self.opts.render_scale_max_dim);
-        let fit = self.opts.video_fit;
+        let fit = st.chosen.video_fit;
         let planned = client_screens(&self.sdl_video, &self.window, connector.mode(), scale, fit);
         let ask = st.screens.plan(&planned, connector.screen_layout().0);
         tracing::info!(

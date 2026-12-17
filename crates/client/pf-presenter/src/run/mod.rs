@@ -310,6 +310,8 @@ struct Shell {
     /// start/stop are not free on Wayland.
     text_input_on: Option<events::TextWant>,
     overlay_frame: Option<OverlayFrame>,
+    /// The stats tier the next stream starts with: the last launch's. Each stream then keeps
+    /// its own ([`Chosen`]).
     stats_verbosity: StatsVerbosity,
     fullscreen: bool,
     /// A pad's Release input left fullscreen; its press back in restores it.
@@ -431,6 +433,17 @@ impl Side {
     fn capture_mut(&mut self) -> Option<&mut Capture> {
         self.stream.as_mut().and_then(|s| s.capture.as_mut())
     }
+}
+
+/// What a launch chose for its own stream: how the picture fills its side, the stats tier and
+/// the input models. Each side's stream keeps its own, and a retry carries it over.
+#[derive(Clone, Copy)]
+struct Chosen {
+    video_fit: VideoFit,
+    stats: StatsVerbosity,
+    touch_mode: TouchMode,
+    mouse_mode: MouseMode,
+    invert_scroll: bool,
 }
 
 /// Decoded frame plus when the source cadence says it is due on glass. Due time is
@@ -555,6 +568,7 @@ struct StreamState {
     native_mhz: u32,
     /// The further screens' windows, empty unless the stream asked for screens.
     screens: screens::ScreenWindows,
+    chosen: Chosen,
     /// Launch params, kept for codec-fallback re-dial. Clone is at start, so a mid-session
     /// accepted mode switch is not in here — the retry re-reads it from the connector. The
     /// view of the last mode request is written back here.

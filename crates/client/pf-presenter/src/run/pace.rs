@@ -319,13 +319,7 @@ impl Shell {
                 forced,
                 scanout,
             };
-            let (pace_ms, latch_ms) = close_window(
-                st,
-                &self.presenter,
-                &present,
-                replaced,
-                self.stats_verbosity,
-            );
+            let (pace_ms, latch_ms) = close_window(st, &self.presenter, &present, replaced);
             // Submit → our GPU done (latch) and GPU done → glass (floor), p50 and the
             // window's worst: a hold after the present call lands in one of the two.
             let ms = |us: u32| us as f32 / 1000.0;
@@ -1483,10 +1477,10 @@ impl OverlayDamage {
 
 /// Advance the stats-overlay tier and re-render the OSD immediately from the last
 /// window (waiting for the next Stats event would lag the trigger by up to 1 s).
-pub(super) fn bump_stats_tier(verbosity: &mut StatsVerbosity, stream: &mut Option<StreamState>) {
-    *verbosity = verbosity.next();
+pub(super) fn bump_stats_tier(stream: &mut Option<StreamState>) {
     if let Some(st) = stream {
-        render_osd(st, *verbosity);
+        st.chosen.stats = st.chosen.stats.next();
+        render_osd(st, st.chosen.stats);
     }
 }
 
@@ -1510,8 +1504,8 @@ pub(super) fn close_window(
     presenter: &Presenter,
     present: &PresentCounters,
     replaced: u32,
-    tier: StatsVerbosity,
 ) -> (f32, f32) {
+    let tier = st.chosen.stats;
     let Some(c) = st.connector.clone() else {
         return (0.0, 0.0);
     };

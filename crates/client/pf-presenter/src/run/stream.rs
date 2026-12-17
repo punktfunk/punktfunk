@@ -19,6 +19,7 @@ impl StreamState {
         priority: PresentPriority,
         native_refresh_hz: u32,
         knobs: &crate::knobs::Knobs,
+        chosen: Chosen,
     ) -> StreamState {
         let preset = params.hud_preset();
         // Rate we asked for, until Welcome resolves it. No frames flow before that,
@@ -82,6 +83,7 @@ impl StreamState {
             resize_overlay: ResizeIndicator::default(),
             last_video: None,
             screens: Default::default(),
+            chosen,
             params: retry_params,
         }
     }
@@ -471,7 +473,6 @@ impl ResizeIndicator {
 pub(super) fn ring_facts(
     st: &StreamState,
     opts: &SessionOpts,
-    stats: StatsVerbosity,
     mic_muted: bool,
     ring_opener: Option<u8>,
     pad_type: punktfunk_core::config::GamepadPref,
@@ -489,7 +490,7 @@ pub(super) fn ring_facts(
             .into(),
         invert_scroll: c.invert_scroll(),
         host_accepts_touch: c.host_caps2() & punktfunk_core::quic::HOST_CAP2_TOUCH != 0,
-        stats_tier: stats.label().into(),
+        stats_tier: st.chosen.stats.label().into(),
         // The mic control answers `toggle` with `None` when no uplink runs; a session
         // with a mic is one whose settings asked for it.
         mic_available: st.params.mic_enabled,
@@ -666,9 +667,11 @@ impl Shell {
         };
         let force_software = Arc::new(AtomicBool::new(false));
         params.force_software = force_software.clone();
+        let chosen = st.chosen;
         self.end_stream(side, SessionPhase::Reconnecting(r.phase));
         let mut next = self.start_stream(params, force_software, None, alone);
         next.redial = redial;
+        next.chosen = chosen;
         side.stream = Some(next);
     }
 
@@ -781,7 +784,7 @@ impl Shell {
         // dropped, so desktop mode is pinned off. Auto (a host that never
         // said) stays allowed.
         let abs_ok = c.resolved_compositor != CompositorPref::Gamescope;
-        if self.opts.mouse_mode == MouseMode::Desktop && !abs_ok {
+        if st.chosen.mouse_mode == MouseMode::Desktop && !abs_ok {
             tracing::info!(
                 "desktop mouse mode unavailable on a gamescope host \
                  (relative-only input) — using capture"
@@ -793,7 +796,7 @@ impl Shell {
         // Passthrough needs a host that injects touch. Without the bit every
         // contact would vanish with no error, so the session runs the trackpad
         // model and the notice says so.
-        let touch_mode = if self.opts.touch_mode == TouchMode::Touch
+        let touch_mode = if st.chosen.touch_mode == TouchMode::Touch
             && c.host_caps2() & punktfunk_core::quic::HOST_CAP2_TOUCH == 0
         {
             st.session_notice = Some((
@@ -802,13 +805,13 @@ impl Shell {
             ));
             TouchMode::Trackpad
         } else {
-            self.opts.touch_mode
+            st.chosen.touch_mode
         };
         let mut cap = Capture::new(
             c.clone(),
             touch_mode,
-            self.opts.invert_scroll,
-            self.opts.mouse_mode,
+            st.chosen.invert_scroll,
+            st.chosen.mouse_mode,
             abs_ok,
             st.access.grants,
         );
@@ -861,6 +864,7 @@ impl Shell {
             self.present_priority,
             self.native.refresh_hz,
             &self.knobs,
+            self.chosen(),
         );
         st.screens = screens;
         if alone {
@@ -894,10 +898,25 @@ impl Shell {
         on
     }
 
+    /// What a stream started now chooses: this launch's settings, as [`Shell::adopt_launch`]
+    /// took them.
+    fn chosen(&self) -> Chosen {
+        let o = &self.opts;
+        Chosen {
+            video_fit: o.video_fit,
+            stats: self.stats_verbosity,
+            touch_mode: o.touch_mode,
+            mouse_mode: o.mouse_mode,
+            invert_scroll: o.invert_scroll,
+        }
+    }
+
     /// Take the settings a console launch on `side` resolved: the console outlives every
     /// stream, and the player may change them between two. Not in `start_stream`: a retry
     /// rebuilds from a clone of these params and would undo a stats chord the player just made.
-    fn adopt_launch(&mut self, side: SideId, p: &SessionParams) {
+    /// The present mode is the window's: only a launch with no other side streaming
+    /// (`alone`) sets it.
+    fn adopt_launch(&mut self, side: SideId, p: &SessionParams, alone: bool) {
         self.stats_verbosity = p.stats_verbosity;
         if self.pacing_active {
             self.present_priority = p.present_priority;
@@ -909,8 +928,10 @@ impl Shell {
         o.mouse_mode = p.mouse_mode;
         o.invert_scroll = p.invert_scroll;
         o.inhibit_shortcuts = p.inhibit_shortcuts;
-        o.vsync = p.vsync;
-        o.allow_vrr = p.allow_vrr;
+        if alone {
+            o.vsync = p.vsync;
+            o.allow_vrr = p.allow_vrr;
+        }
         o.match_window = p.match_window;
         o.render_scale = p.render_scale;
         o.render_scale_max_dim = p.render_scale_max_dim;
@@ -923,10 +944,11 @@ impl Shell {
             }
         }
         let fullscreen = self.fullscreen;
-        if let Err(e) =
-            self.presenter
-                .set_present_pref(&self.window, p.vsync, p.allow_vrr, fullscreen)
-        {
+        let (vsync, vrr) = (self.opts.vsync, self.opts.allow_vrr);
+        if let (true, Err(e)) = (
+            alone,
+            (self.presenter).set_present_pref(&self.window, vsync, vrr, fullscreen),
+        ) {
             tracing::warn!(error = %format!("{e:#}"), "present mode did not change");
         }
     }
@@ -1016,7 +1038,7 @@ impl Shell {
                                 );
                                 prev.shutdown(&mut self.presenter, id);
                             }
-                            self.adopt_launch(id, &params);
+                            self.adopt_launch(id, &params, !others);
                             let st = self.start_stream(*params, force_software, None, !others);
                             *stream = Some(st);
                             if let Some(o) = self.overlay.as_mut() {
@@ -1118,7 +1140,7 @@ impl Shell {
         let stream = &mut side.stream;
         match cmd {
             RingCommand::CycleStats => {
-                bump_stats_tier(&mut self.stats_verbosity, stream);
+                bump_stats_tier(stream);
             }
             RingCommand::Keyboard => self.ring_keyboard = !self.ring_keyboard,
             RingCommand::CyclePadMouse => {
