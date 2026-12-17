@@ -406,6 +406,28 @@ impl ProfilesScreen {
         }
     }
 
+    /// Another side of the split screen plays as `p` on this host.
+    fn elsewhere(&self, p: &ListedProfile, ctx: &Ctx) -> bool {
+        let mut on = ctx
+            .split
+            .into_iter()
+            .flat_map(|s| s.others_on(&self.fp_hex));
+        on.any(|(_, id)| id == Some(p.id.as_str()))
+    }
+
+    /// The one line under `p`'s circle: another side plays as it, else its seat's own.
+    fn note(&self, p: &ListedProfile, ctx: &Ctx) -> Option<String> {
+        match self.elsewhere(p, ctx) {
+            true => Some(pf_l10n::console::console_profile_other_side().into()),
+            false => p.note(),
+        }
+    }
+
+    /// OK before a connect plays as circle `i`: not a profile another side plays as here.
+    fn playable(&self, i: usize, ctx: &Ctx) -> bool {
+        self.faces().get(i).is_some_and(|p| !self.elsewhere(p, ctx))
+    }
+
     /// Show `h`'s profiles under the hosts line.
     fn show_host(&mut self, h: &HostRow, book: &ProfileBook, fx: &mut Outbox) {
         let Some(ask) = ProfileAsk::of(h) else {
@@ -445,6 +467,9 @@ impl ProfilesScreen {
             }
             Focus::Face(i) => i,
         };
+        if self.then.is_some() && !self.playable(i, ctx) {
+            return None;
+        }
         let key = self.ask.key.clone();
         match (self.faces().get(i).cloned(), self.then.take()) {
             (Some(row), Some(intent)) => {
@@ -674,7 +699,7 @@ impl ScreenView for ProfilesScreen {
                         _ => pf_l10n::console::console_profile_locked_a11y(&p.display_name),
                     };
                     let say = selected(name, self.current(i));
-                    Some(match p.note() {
+                    Some(match self.note(p, ctx) {
                         Some(note) => pf_l10n::console::console_profile_note_a11y(say, note),
                         None => say,
                     })
@@ -688,13 +713,13 @@ impl ScreenView for ProfilesScreen {
         }
     }
 
-    fn hints(&self, _ctx: &Ctx) -> Vec<Hint> {
+    fn hints(&self, ctx: &Ctx) -> Vec<Hint> {
         let ok = match self.focus {
             Focus::Remember => Some(pf_l10n::common::common_change()),
             Focus::Host(_) => Some(pf_l10n::common::common_open()),
             Focus::Retry => Some(pf_l10n::common::common_retry()),
-            Focus::Face(_) if self.then.is_some() && !self.faces().is_empty() => {
-                Some(pf_l10n::common::common_play())
+            Focus::Face(i) if self.then.is_some() => {
+                self.playable(i, ctx).then(pf_l10n::common::common_play)
             }
             Focus::Face(_) if !self.faces().is_empty() => Some(pf_l10n::common::common_select()),
             Focus::Face(_) => None,
@@ -781,6 +806,8 @@ impl ScreenView for ProfilesScreen {
             used = (lines * cell_h + (lines - 1.0) * gap + 2.0 * f64::from(air)).min(grid_h);
             let current: Vec<bool> = (0..cells).map(|i| self.current(i)).collect();
             let current: &[bool] = &current;
+            let notes: Vec<Option<String>> = faces.iter().map(|p| self.note(p, ctx)).collect();
+            let notes: &[Option<String>] = &notes;
             let cells_at: Vec<usize> = (0..cells).collect();
             let rows = cells_at.chunks(cols).map(move |chunk| {
                 El::row()
@@ -788,6 +815,7 @@ impl ScreenView for ProfilesScreen {
                     .children(chunk.iter().map(move |&i| {
                         let chosen = current[i];
                         let p = faces.get(i);
+                        let note = notes.get(i).cloned().flatten();
                         El::column()
                             .gap((14.0 * k) as f32)
                             .style(|s| s.align_items = taffy::AlignItems::CENTER)
@@ -826,7 +854,10 @@ impl ScreenView for ProfilesScreen {
                             )
                             .child(
                                 El::paint(move |canvas, cell| match p {
-                                    Some(p) => draw_caption(canvas, ui, fonts, p, cell, k),
+                                    Some(p) => {
+                                        let (name, note) = (&p.display_name, note.as_deref());
+                                        draw_caption(canvas, ui, fonts, name, note, cell, k)
+                                    }
                                     None => draw_label(
                                         canvas,
                                         ui,
@@ -906,15 +937,23 @@ impl ScreenView for ProfilesScreen {
     }
 }
 
-/// The name under a circle, and its one line where it has one (`ListedProfile::note`).
-fn draw_caption(canvas: &Canvas, ui: &Frame, fonts: &Fonts, p: &ListedProfile, cell: Rect, k: f64) {
-    draw_label(canvas, ui, fonts, &p.display_name, cell, k);
-    if let Some(note) = p.note() {
+/// A circle's `name`, and its one line where it has one ([`ProfilesScreen::note`]).
+fn draw_caption(
+    canvas: &Canvas,
+    ui: &Frame,
+    fonts: &Fonts,
+    name: &str,
+    note: Option<&str>,
+    cell: Rect,
+    k: f64,
+) {
+    draw_label(canvas, ui, fonts, name, cell, k);
+    if let Some(note) = note {
         let (w, body) = (f64::from(cell.width()), fonts.at(Type::BODY, k));
-        let tw = f64::from(body.measure(&note)).min(w);
+        let tw = f64::from(body.measure(note)).min(w);
         let x = f64::from(cell.center_x()) - tw / 2.0;
         let base = f64::from(cell.top) + 42.0 * k;
-        body.draw_clipped(canvas, &note, x, base, ui.ink(Tone::SECOND), w);
+        body.draw_clipped(canvas, note, x, base, ui.ink(Tone::SECOND), w);
     }
 }
 

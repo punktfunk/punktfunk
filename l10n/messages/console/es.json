@@ -403,5 +403,6 @@
 	"console_side_bottom_left": "Zona inferior izquierda",
 	"console_side_bottom_right": "Zona inferior derecha",
 	"console_side_no_controller_title": "Mando desconectado",
-	"console_side_no_controller_body": "Otro jugador puede pasarse aquí desde «Pantalla dividida»."
+	"console_side_no_controller_body": "Otro jugador puede pasarse aquí desde «Pantalla dividida».",
+	"console_profile_other_side": "Juega en otra zona"
 }

@@ -659,6 +659,22 @@ fn split_beside_kid(s: &mut Shell) -> pf_client_core::sides::SideId {
     left
 }
 
+/// `ids` listed, each profile on a seat of its own: a box's door.
+fn on_seats(ids: &[(&str, &str)]) -> ProfilesAnswer {
+    let ProfilesAnswer::Listed(rows) = listed(ids) else {
+        unreachable!()
+    };
+    let seat = Some(Seat::default());
+    ProfilesAnswer::Listed(
+        rows.into_iter()
+            .map(|p| ListedProfile {
+                seat: seat.clone(),
+                ..p
+            })
+            .collect(),
+    )
+}
+
 /// A host whose profiles all play on its own desktop has no second seat: the right side's
 /// controller moves to the left side, which plays there, and nothing dials.
 #[test]
@@ -676,4 +692,65 @@ fn a_host_without_a_second_seat_joins_the_side_that_plays_on_it() {
         Some(MapAction::Move(Who::Pad(2), left))
     );
     assert_eq!(s.take_map_action(), None, "the keyboard stays on the left");
+}
+
+/// A door asks who plays even with a pick remembered: the profile the left side plays as is
+/// marked and can't be picked, and the side that streams names its own profile in a call for
+/// its seat while the screen is split, and no profile once it is whole.
+#[test]
+fn a_door_asks_who_plays_with_the_profile_in_use_marked() {
+    let (mut s, console, bus, row) = asking(pick("kid", "Kid"));
+    split_beside_kid(&mut s);
+    s.start_connect(ConnectIntent::to_host(&row, None));
+    console.set_profiles("aa11", on_seats(&[("kid", "Kid"), ("own", "Ben")]));
+    s.sync();
+    assert_eq!(
+        launched_as(&mut s),
+        None,
+        "Kid, remembered and in use, is not applied"
+    );
+    assert!(matches!(s.stack.last(), Some(Screen::Profiles(_))));
+    finish_motion(&mut s);
+    draw(&mut s);
+    // Ben leads; Kid beside him plays on the left.
+    s.handle_menu(MenuEvent::Move(MenuDir::Right));
+    let say = s.focus_announcement().unwrap_or_default();
+    assert!(
+        say.contains(pf_l10n::console::console_profile_other_side()),
+        "{say}"
+    );
+    s.handle_menu(MenuEvent::Confirm);
+    assert_eq!(launched_as(&mut s), None, "Kid can't be picked here");
+    s.handle_menu(MenuEvent::Move(MenuDir::Left));
+    s.handle_menu(MenuEvent::Confirm);
+    assert_eq!(launched_as(&mut s), Some(Some("own".into())));
+
+    s.session_phase(pf_client_core::console::SessionPhase::Streaming);
+    s.first_picture();
+    let end = || ConsoleCmd::EndGame {
+        addr: row.addr.clone(),
+        mgmt: row.mgmt_port,
+        fp_hex: "aa11".into(),
+        app_id: "steam:570".into(),
+        title: "Dota 2".into(),
+        profile: None,
+    };
+    let sent = |bus: &ConsoleBus| {
+        bus.drain().into_iter().find_map(|c| match c {
+            ConsoleCmd::EndGame { profile, .. } => Some(profile),
+            _ => None,
+        })
+    };
+    bus.drain();
+    s.send_cmd(end());
+    assert_eq!(
+        sent(&bus),
+        Some(Some("own".into())),
+        "split: the side's profile"
+    );
+    let mut whole = pf_client_core::sides::Sides::new(4);
+    whole.came_into_use(2);
+    s.set_sides(&whole, whole.keyboard(), |_| None);
+    s.send_cmd(end());
+    assert_eq!(sent(&bus), Some(None), "one side: no name");
 }
