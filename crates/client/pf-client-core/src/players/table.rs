@@ -9,8 +9,9 @@
 //! is kept in; until then nothing is saved. `tick` is the time passing, once a second.
 //!
 //! Events, by `"event"`: `open {dir}`, `connected {pad, serial?, key, name, at_start, steam}`,
-//! `gone {pad}`, `pressed {pad}`, `playing {on}`, `step {pad, to}`, `forget {pad}`,
-//! `place {pad}`, `order {ask: start|done|back}`, `tick`. The answer is [`Board`].
+//! `gone {pad}`, `pressed {pad}`, `playing {on}`, `hold_ends {number}`, `split {on}`,
+//! `step {pad, to}`, `forget {pad}`, `place {pad}`, `order {ask: start|done|back}`, `tick`. The
+//! answer is [`Board`]. Android sends neither `hold_ends` nor `split`.
 
 use super::{colour, load_at, save_at, Ask, Event, Players, FILE};
 use serde::{Deserialize, Serialize};
@@ -42,6 +43,12 @@ enum In {
         pad: i32,
     },
     Playing {
+        on: bool,
+    },
+    HoldEnds {
+        number: u8,
+    },
+    Split {
         on: bool,
     },
     Step {
@@ -153,6 +160,8 @@ impl Table {
                 Event::Pressed { pad: pad as u32 }
             }
             In::Playing { on } => Event::Playing(on),
+            In::HoldEnds { number } => Event::HoldEnds { number },
+            In::Split { on } => Event::Split(on),
             In::Step { pad, to } => Event::Step {
                 pad: pad as u32,
                 to,
@@ -409,6 +418,62 @@ mod tests {
         for text in out {
             assert!(!text.contains(SERIAL), "{text}");
         }
+    }
+
+    /// `split` keeps a held place for the controller that left it, and `hold_ends` lets it go
+    /// while the game plays on: the number leaves the host.
+    #[test]
+    fn split_and_hold_ends_reach_the_rules() {
+        let t0 = Instant::now();
+        let mut t = Table::default();
+        send(&mut t, connect(1, "A", None), t0);
+        send(&mut t, connect(2, "B", None), t0);
+        let b = send(&mut t, json!({"event": "split", "on": true}), t0);
+        assert!(b.removed.is_empty() && b.waits_on.is_none());
+        send(&mut t, json!({"event": "playing", "on": true}), t0);
+        send(&mut t, json!({"event": "pressed", "pad": 1}), t0);
+        send(&mut t, json!({"event": "pressed", "pad": 2}), t0);
+        send(&mut t, json!({"event": "gone", "pad": 2}), t0);
+        let b = send(&mut t, connect(3, "Spare", None), t0);
+        assert_eq!(
+            numbers(&b),
+            [(Some(1), Some(1)), (None, Some(2)), (Some(3), Some(3))],
+            "during a split the spare takes no held place"
+        );
+        let b = send(&mut t, json!({"event": "hold_ends", "number": 2}), t0);
+        assert_eq!(b.removed, [2]);
+        assert_eq!(numbers(&b), [(Some(1), Some(1)), (Some(3), Some(3))]);
+        assert!(b.board);
+    }
+
+    /// Android's events, which never split, answer as they did before the two events existed:
+    /// a spare takes the held place.
+    #[test]
+    fn a_stack_that_never_splits_answers_as_before() {
+        let t0 = Instant::now();
+        let mut t = Table::default();
+        let mut boards = Vec::new();
+        for ev in [
+            connect(1, "A", None),
+            connect(2, "B", None),
+            json!({"event": "playing", "on": true}),
+            json!({"event": "pressed", "pad": 1}),
+            json!({"event": "pressed", "pad": 2}),
+            json!({"event": "gone", "pad": 2}),
+            connect(3, "Spare", None),
+            json!({"event": "playing", "on": false}),
+        ] {
+            boards.push(send(&mut t, ev, t0));
+        }
+        assert_eq!(
+            numbers(&boards[6]),
+            [(Some(1), Some(1)), (Some(3), Some(2))]
+        );
+        assert!(boards[6].removed.is_empty());
+        assert_eq!(
+            numbers(&boards[7]),
+            [(Some(1), Some(1)), (Some(3), Some(2))]
+        );
     }
 
     /// Bad JSON is only the time passing, and the board still answers.
