@@ -686,6 +686,49 @@
 	"seatcheck_steam_client_none": "Este puesto no tiene Steam porque el host no tiene ninguna instalación de Steam que se pueda copiar.",
 	"seatcheck_steam_client_ok": "Este puesto tiene su propia copia de Steam.",
 	"seatcheck_steam_client_pending": "Este puesto aún no tiene su propio Steam. Recibe una copia la primera vez que se inicia y, a partir de entonces, los juegos de Steam funcionan.",
+	"seatcheck_shortcut_in_home": "Los puestos no reciben {game}: su carpeta está directamente en tu carpeta personal. Mueve el juego a una carpeta propia y luego detén e inicia los puestos.",
+	"seatcheck_shortcut_path_characters": "Los puestos no reciben {game}: la ruta de su carpeta tiene un carácter que los puestos no pueden usar, como : o $. Cambia el nombre de la carpeta y luego detén e inicia los puestos.",
+	"seatcheck_shortcut_program_outside_folder": "Los puestos no reciben {game}: su programa no está dentro de su carpeta de inicio. En Steam, pon la carpeta de su programa como carpeta de inicio y luego detén e inicia los puestos.",
+	"seatcheck_shortcut_account_cant_open": "Los puestos no reciben {game}: sus cuentas no pueden abrir el programa del juego. Saca el juego de tu carpeta de usuario y luego detén e inicia los puestos.",
+	"seatcheck_shortcut_steam_library": "Los puestos no reciben {game}: su carpeta está dentro de una biblioteca de Steam.",
+	"seatcheck_shortcut_system_folder": "Los puestos no reciben {game}: se inicia desde una carpeta del sistema. Para jugarlo en un puesto, añádelo al Steam de ese puesto.",
+	"seatcheck_shortcut_not_yours": "Los puestos no reciben {game}: su carpeta pertenece a otra cuenta.",
+	"seatcheck_shortcut_unreadable": "Los puestos no reciben {game}: no puedes abrir su carpeta.",
+	"seatcheck_shortcut_missing": "Los puestos no reciben {game}: sus archivos ya no están.",
+	"seatcheck_shortcut_no_folder": "Los puestos no reciben {game}: Steam no lo inicia desde una carpeta propia.",
+	"seatcheck_shortcut_launch_options_home": "Los puestos no reciben {game}: sus opciones de lanzamiento mencionan tu carpeta personal.",
+	"seatcheck_shortcuts_more": [
+		{
+			"declarations": [
+				"input count",
+				"local n = count: plural"
+			],
+			"selectors": [
+				"n"
+			],
+			"match": {
+				"n=one": "Los puestos no reciben {count} juego más que no es de Steam.",
+				"n=many": "Los puestos no reciben {count} juegos más que no son de Steam.",
+				"n=other": "Los puestos no reciben {count} juegos más que no son de Steam."
+			}
+		}
+	],
+	"seatcheck_shortcuts_pending": [
+		{
+			"declarations": [
+				"input count",
+				"local n = count: plural"
+			],
+			"selectors": [
+				"n"
+			],
+			"match": {
+				"n=one": "{count} de tus juegos que no son de Steam aún no está en este puesto. Detén e inicia el puesto para actualizar sus juegos.",
+				"n=many": "{count} de tus juegos que no son de Steam aún no están en este puesto. Detén e inicia el puesto para actualizar sus juegos.",
+				"n=other": "{count} de tus juegos que no son de Steam aún no están en este puesto. Detén e inicia el puesto para actualizar sus juegos."
+			}
+		}
+	],
 	"seatcheck_steam_elsewhere": "Steam está instalado en {path}, así que los puestos no tienen Steam. Los puestos solo copian Steam desde C:\\\\Program Files (x86)\\\\Steam. Reinstálalo ahí.",
 	"seatcheck_steam_installed": "Steam está instalado en {path}. Cada puesto recibe una copia propia.",
 	"seatcheck_steam_libraries_unreachable": "Su Steam no puede abrir las bibliotecas de juegos del host, así que esos juegos no aparecen en este puesto. Reinicia el puesto. Si siguen sin aparecer, informa de un error.",

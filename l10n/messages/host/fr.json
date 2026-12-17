@@ -686,6 +686,49 @@
 	"seatcheck_steam_client_none": "Ce poste n’a pas Steam, car l’hôte n’a aucune installation de Steam à copier.",
 	"seatcheck_steam_client_ok": "Ce poste a sa propre copie de Steam.",
 	"seatcheck_steam_client_pending": "Ce poste n’a pas encore sa propre copie de Steam. Il en reçoit une à son premier démarrage, et les jeux Steam fonctionnent ensuite.",
+	"seatcheck_shortcut_in_home": "Les postes ne reçoivent pas {game} — son dossier se trouve directement dans votre dossier personnel. Déplacez le jeu dans un dossier à lui, puis arrêtez et redémarrez les postes.",
+	"seatcheck_shortcut_path_characters": "Les postes ne reçoivent pas {game} — le chemin de son dossier contient un caractère que les postes ne peuvent pas utiliser, comme : ou $. Renommez le dossier, puis arrêtez et redémarrez les postes.",
+	"seatcheck_shortcut_program_outside_folder": "Les postes ne reçoivent pas {game} — son programme ne se trouve pas dans son dossier de démarrage. Dans Steam, choisissez le dossier de son programme comme dossier de démarrage, puis arrêtez et redémarrez les postes.",
+	"seatcheck_shortcut_account_cant_open": "Les postes ne reçoivent pas {game} — leurs comptes ne peuvent pas ouvrir le programme du jeu. Sortez le jeu de votre dossier utilisateur, puis arrêtez et redémarrez les postes.",
+	"seatcheck_shortcut_steam_library": "Les postes ne reçoivent pas {game} — son dossier se trouve dans une bibliothèque Steam.",
+	"seatcheck_shortcut_system_folder": "Les postes ne reçoivent pas {game} — il démarre depuis un dossier système. Pour y jouer sur un poste, ajoutez-le au Steam de ce poste.",
+	"seatcheck_shortcut_not_yours": "Les postes ne reçoivent pas {game} — son dossier appartient à un autre compte.",
+	"seatcheck_shortcut_unreadable": "Les postes ne reçoivent pas {game} — vous ne pouvez pas ouvrir son dossier.",
+	"seatcheck_shortcut_missing": "Les postes ne reçoivent pas {game} — ses fichiers n’existent plus.",
+	"seatcheck_shortcut_no_folder": "Les postes ne reçoivent pas {game} — Steam ne le démarre depuis aucun dossier qui lui soit propre.",
+	"seatcheck_shortcut_launch_options_home": "Les postes ne reçoivent pas {game} — ses options de lancement mentionnent votre dossier personnel.",
+	"seatcheck_shortcuts_more": [
+		{
+			"declarations": [
+				"input count",
+				"local n = count: plural"
+			],
+			"selectors": [
+				"n"
+			],
+			"match": {
+				"n=one": "Les postes ne reçoivent pas {count} autre jeu non-Steam.",
+				"n=many": "Les postes ne reçoivent pas {count} autres jeux non-Steam.",
+				"n=other": "Les postes ne reçoivent pas {count} autres jeux non-Steam."
+			}
+		}
+	],
+	"seatcheck_shortcuts_pending": [
+		{
+			"declarations": [
+				"input count",
+				"local n = count: plural"
+			],
+			"selectors": [
+				"n"
+			],
+			"match": {
+				"n=one": "{count} de vos jeux non-Steam n’est pas encore sur ce poste. Arrêtez et redémarrez le poste pour mettre à jour ses jeux.",
+				"n=many": "{count} de vos jeux non-Steam ne sont pas encore sur ce poste. Arrêtez et redémarrez le poste pour mettre à jour ses jeux.",
+				"n=other": "{count} de vos jeux non-Steam ne sont pas encore sur ce poste. Arrêtez et redémarrez le poste pour mettre à jour ses jeux."
+			}
+		}
+	],
 	"seatcheck_steam_elsewhere": "Steam est installé dans {path} : les postes ne reçoivent donc pas Steam. Les postes ne copient Steam que depuis C:\\\\Program Files (x86)\\\\Steam. Réinstallez-le à cet endroit.",
 	"seatcheck_steam_installed": "Steam est installé dans {path}. Chaque poste en reçoit sa propre copie.",
 	"seatcheck_steam_libraries_unreachable": "Le Steam de ce poste ne peut pas ouvrir les bibliothèques de jeux de l’hôte : ces jeux n’apparaissent donc pas sur ce poste. Redémarrez le poste. S’ils manquent toujours, signalez un bug.",

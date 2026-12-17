@@ -764,6 +764,47 @@
 	"seatcheck_steam_client_none": "This seat has no Steam because the host has none it can copy.",
 	"seatcheck_steam_client_ok": "This seat has its own copy of Steam.",
 	"seatcheck_steam_client_pending": "This seat doesn't have its own Steam yet. It gets a copy the first time it starts, and Steam games work after that.",
+	"seatcheck_shortcut_in_home": "Seats don't get {game} — its folder sits directly in your home folder. Move the game into a folder of its own, then stop and start the seats.",
+	"seatcheck_shortcut_path_characters": "Seats don't get {game} — its folder's path has a character seats can't use, such as : or $. Rename the folder, then stop and start the seats.",
+	"seatcheck_shortcut_program_outside_folder": "Seats don't get {game} — its program isn't inside its start folder. In Steam, set its start folder to the folder of its program, then stop and start the seats.",
+	"seatcheck_shortcut_account_cant_open": "Seats don't get {game} — their accounts can't open its program. Move the game out of your user folder, then stop and start the seats.",
+	"seatcheck_shortcut_steam_library": "Seats don't get {game} — its folder is inside a Steam library.",
+	"seatcheck_shortcut_system_folder": "Seats don't get {game} — it starts from a system folder. To play it on a seat, add it to that seat's Steam.",
+	"seatcheck_shortcut_not_yours": "Seats don't get {game} — its folder belongs to another account.",
+	"seatcheck_shortcut_unreadable": "Seats don't get {game} — you can't open its folder.",
+	"seatcheck_shortcut_missing": "Seats don't get {game} — its files aren't there any more.",
+	"seatcheck_shortcut_no_folder": "Seats don't get {game} — Steam starts it from no folder of its own.",
+	"seatcheck_shortcut_launch_options_home": "Seats don't get {game} — its launch options name your home folder.",
+	"seatcheck_shortcuts_more": [
+		{
+			"declarations": [
+				"input count",
+				"local n = count: plural"
+			],
+			"selectors": [
+				"n"
+			],
+			"match": {
+				"n=one": "Seats don't get {count} more non-Steam game.",
+				"n=other": "Seats don't get {count} more non-Steam games."
+			}
+		}
+	],
+	"seatcheck_shortcuts_pending": [
+		{
+			"declarations": [
+				"input count",
+				"local n = count: plural"
+			],
+			"selectors": [
+				"n"
+			],
+			"match": {
+				"n=one": "{count} of your non-Steam games isn't on this seat yet. Stop and start the seat to update its games.",
+				"n=other": "{count} of your non-Steam games aren't on this seat yet. Stop and start the seat to update its games."
+			}
+		}
+	],
 	"seatcheck_steam_elsewhere": "Steam is installed in {path}, so seats get no Steam. Seats copy Steam only from C:\\\\Program Files (x86)\\\\Steam. Reinstall it there.",
 	"seatcheck_steam_installed": "Steam is installed in {path}. Each seat gets a copy of its own.",
 	"seatcheck_steam_libraries_unreachable": "Its Steam can't open the host's game libraries, so those games are missing on this seat. Restart the seat. If they're still missing, report a bug.",

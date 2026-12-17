@@ -21,7 +21,7 @@ use super::util::{port_open, udp_port_owners};
 use super::{enable, keeper, rdp, seat_listener, steam};
 use crate::backend::{Adopted, BackendError, PlatformBackend, PresentPad};
 use crate::ipc::{Diagnostic, DiagnosticLevel, SeatingStatus};
-use crate::model::{Ledger, RuntimeStatus, Seat};
+use crate::model::{Ledger, RuntimeState, RuntimeStatus, Seat};
 use crate::persistence::SecretRoot;
 use crate::secret::Secret;
 use std::collections::HashSet;
@@ -424,9 +424,10 @@ impl PlatformBackend for WindowsBackend {
 }
 
 impl WindowsBackend {
-    /// The box's rows, then each seat's. Every row is one plain sentence; a problem names the
-    /// next move. `seating` adds what turning seats on checks (role, licensing, a GPU). The pin
-    /// row records a new Remote Desktop certificate the machine holds, as a seat start does.
+    /// The box's rows, then each seat's, then those about the owner's shortcuts on made seats.
+    /// Every row is one plain sentence; a problem names the next move. `seating` adds what
+    /// turning seats on checks (role, licensing, a GPU). The pin row records a new Remote Desktop
+    /// certificate the machine holds, as a seat start does.
     fn doctor_report(&self, ledger: &Ledger) -> Vec<Diagnostic> {
         let deadline = Instant::now() + enable::DOCTOR_BUDGET;
         let build = windows_build().map_err(|error| error.message);
@@ -480,9 +481,15 @@ impl WindowsBackend {
             seat_sound: seat_sound(),
             has_seats: !ledger.seats.is_empty(),
         });
+        let mut made = Vec::new();
         for seat in &ledger.seats {
-            rows.extend(seat_rows(seat, &self.seat_facts(seat)));
+            let facts = self.seat_facts(seat);
+            if seat.kind.supervisor_owns_account() {
+                made.push((seat.id.clone(), facts.status.state == RuntimeState::Running));
+            }
+            rows.extend(seat_rows(seat, &facts));
         }
+        rows.extend(steam::doctor_rows(&made));
         rows
     }
 

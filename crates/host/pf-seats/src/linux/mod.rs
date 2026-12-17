@@ -827,6 +827,7 @@ impl PlatformBackend for LinuxBackend {
         if ledger.seats.iter().any(made) {
             out.extend(adoptions::diagnostics());
         }
+        let mut made_seats = Vec::new();
         for seat in &ledger.seats {
             let found = accounts::lookup(&seat.account)?;
             let kind = SeatAccount::of(&seat.kind);
@@ -887,6 +888,9 @@ impl PlatformBackend for LinuxBackend {
                 ..Diagnostic::info("unit_state", message).worded(id)
             });
             let running = kind == SeatAccount::Made && runtime == RuntimeState::Running;
+            if kind == SeatAccount::Made {
+                made_seats.push((seat.id.clone(), running));
+            }
             let missed = (found.as_ref().filter(|_| running))
                 .and_then(|passwd| reach::missed(&passwd.home))
                 .filter(|missed| reach::this_run(missed, &session::unit(&seat.account)));
@@ -921,6 +925,7 @@ impl PlatformBackend for LinuxBackend {
                 }
             }
         }
+        out.extend(shortcuts::doctor_rows(&self.inner.state, &made_seats));
         out.extend(devices::pin_diagnostic(
             &self.inner.box_dir,
             &self.inner.state,

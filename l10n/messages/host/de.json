@@ -743,6 +743,47 @@
 	"seatcheck_steam_client_none": "Dieser Seat hat kein Steam, weil es auf dem Host keins zum Kopieren gibt.",
 	"seatcheck_steam_client_ok": "Dieser Seat hat eine eigene Kopie von Steam.",
 	"seatcheck_steam_client_pending": "Dieser Seat hat noch kein eigenes Steam. Er bekommt beim ersten Start eine Kopie, danach funktionieren Steam-Spiele.",
+	"seatcheck_shortcut_in_home": "Seats bekommen {game} nicht – der Ordner des Spiels liegt direkt in deinem persönlichen Ordner. Verschieb das Spiel in einen eigenen Ordner, dann stoppe die Seats und starte sie wieder.",
+	"seatcheck_shortcut_path_characters": "Seats bekommen {game} nicht – der Pfad zum Ordner des Spiels enthält ein Zeichen, das Seats nicht verwenden können, etwa : oder $. Benenne den Ordner um, dann stoppe die Seats und starte sie wieder.",
+	"seatcheck_shortcut_program_outside_folder": "Seats bekommen {game} nicht – das Programm des Spiels liegt nicht in seinem Startordner. Stell in Steam den Ordner des Programms als Startordner ein, dann stoppe die Seats und starte sie wieder.",
+	"seatcheck_shortcut_account_cant_open": "Seats bekommen {game} nicht – ihre Konten können das Programm des Spiels nicht öffnen. Verschieb das Spiel aus deinem Benutzerordner, dann stoppe die Seats und starte sie wieder.",
+	"seatcheck_shortcut_steam_library": "Seats bekommen {game} nicht – der Ordner des Spiels liegt in einer Steam-Bibliothek.",
+	"seatcheck_shortcut_system_folder": "Seats bekommen {game} nicht – Steam startet es aus einem Systemordner. Um es auf einem Seat zu spielen, füge es im Steam dieses Seats hinzu.",
+	"seatcheck_shortcut_not_yours": "Seats bekommen {game} nicht – der Ordner des Spiels gehört einem anderen Konto.",
+	"seatcheck_shortcut_unreadable": "Seats bekommen {game} nicht – du kannst den Ordner des Spiels nicht öffnen.",
+	"seatcheck_shortcut_missing": "Seats bekommen {game} nicht – die Dateien des Spiels sind nicht mehr da.",
+	"seatcheck_shortcut_no_folder": "Seats bekommen {game} nicht – Steam startet es aus keinem eigenen Ordner.",
+	"seatcheck_shortcut_launch_options_home": "Seats bekommen {game} nicht – die Startoptionen des Spiels nennen deinen persönlichen Ordner.",
+	"seatcheck_shortcuts_more": [
+		{
+			"declarations": [
+				"input count",
+				"local n = count: plural"
+			],
+			"selectors": [
+				"n"
+			],
+			"match": {
+				"n=one": "Seats bekommen {count} weiteres Nicht-Steam-Spiel nicht.",
+				"n=other": "Seats bekommen {count} weitere Nicht-Steam-Spiele nicht."
+			}
+		}
+	],
+	"seatcheck_shortcuts_pending": [
+		{
+			"declarations": [
+				"input count",
+				"local n = count: plural"
+			],
+			"selectors": [
+				"n"
+			],
+			"match": {
+				"n=one": "{count} deiner Nicht-Steam-Spiele ist noch nicht auf diesem Seat. Stoppe den Seat und starte ihn wieder, um seine Spiele zu aktualisieren.",
+				"n=other": "{count} deiner Nicht-Steam-Spiele sind noch nicht auf diesem Seat. Stoppe den Seat und starte ihn wieder, um seine Spiele zu aktualisieren."
+			}
+		}
+	],
 	"seatcheck_steam_elsewhere": "Steam ist in {path} installiert, deshalb bekommen Seats kein Steam. Seats kopieren Steam nur aus C:\\\\Program Files (x86)\\\\Steam. Installiere es dort neu.",
 	"seatcheck_steam_installed": "Steam ist in {path} installiert. Jeder Seat bekommt eine eigene Kopie.",
 	"seatcheck_steam_libraries_unreachable": "Sein Steam kann die Spielbibliotheken des Hosts nicht öffnen, deshalb fehlen diese Spiele auf diesem Seat. Starte den Seat neu. Fehlen sie danach noch, melde einen Fehler.",

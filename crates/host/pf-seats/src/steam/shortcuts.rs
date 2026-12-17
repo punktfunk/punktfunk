@@ -497,19 +497,26 @@ pub const SEAT_FILE: &str = "library-seat-shortcuts.json";
 
 /// Seat `seat`'s appids in a [`SEAT_FILE`]: none when the file or the seat's row doesn't read.
 pub fn shared_with(file: &[u8], seat: &str) -> BTreeSet<u32> {
-    serde_json::from_slice::<BTreeMap<String, BTreeSet<u32>>>(file)
-        .ok()
-        .and_then(|mut rows| rows.remove(seat))
-        .unwrap_or_default()
+    row_of(file, seat).unwrap_or_default()
 }
 
-/// `file`, a [`SEAT_FILE`], with seat `seat`'s row set to `ours`. One that doesn't read starts
-/// afresh.
-pub fn with_seat(file: Option<&[u8]>, seat: &str, ours: &BTreeSet<u32>) -> Vec<u8> {
-    let mut rows: BTreeMap<String, BTreeSet<u32>> = file
+/// Seat `seat`'s row in a file keyed by seat id, such as [`SEAT_FILE`]: `None` when the file or
+/// the row doesn't read.
+pub fn row_of<T: serde::de::DeserializeOwned>(file: &[u8], seat: &str) -> Option<T> {
+    let mut rows = serde_json::from_slice::<BTreeMap<String, Json>>(file).ok()?;
+    serde_json::from_value(rows.remove(seat)?).ok()
+}
+
+/// `file`, keyed by seat id as a [`SEAT_FILE`] is, with seat `seat`'s row set to `row`. One that
+/// doesn't read starts afresh.
+pub fn with_seat(file: Option<&[u8]>, seat: &str, row: &impl serde::Serialize) -> Vec<u8> {
+    let mut rows: BTreeMap<String, Json> = file
         .and_then(|f| serde_json::from_slice(f).ok())
         .unwrap_or_default();
-    rows.insert(seat.to_owned(), ours.clone());
+    rows.insert(
+        seat.to_owned(),
+        serde_json::to_value(row).unwrap_or_default(),
+    );
     serde_json::to_vec(&rows).unwrap_or_default()
 }
 
