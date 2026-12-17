@@ -153,7 +153,9 @@ pub mod fade {
     pub const APPEAR: f64 = 0.08;
     /// The background follows.
     pub const FIELD: f64 = 0.12;
-    /// A notice fades out over the last this many seconds of its life. The life is the caller's.
+    /// How long a notice that comes and goes stays up, seconds: a toast, a side's player tags.
+    pub const NOTICE_LIFE: f64 = 4.0;
+    /// A notice fades out over the last this many seconds of its life.
     pub const NOTICE_TAIL: f64 = 0.6;
 }
 
@@ -162,6 +164,10 @@ pub mod fade {
 pub fn scale_for(height: f64) -> f64 {
     (height / 800.0).clamp(0.75, 3.0)
 }
+
+/// The least `k` of a side shorter than its window. A quarter of a 1080p window, 540 px high,
+/// draws at 0.9 and so lays out at 1066 × 600 dp, where the console's screens still fit.
+pub const SIDE_FLOOR: f64 = 0.9;
 
 /// A modal card's plate over its scrim: the ring editor's picker, the shortcut recorder.
 pub(crate) const SHEET_FILL: Color4f = Color4f::new(0.06, 0.055, 0.1, 0.96);

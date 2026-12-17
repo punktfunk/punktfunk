@@ -3,6 +3,7 @@
 //! change to the data plane, and returns whether the task goes on.
 
 use super::*;
+use crate::native::wiring::FormatAsk;
 
 impl ControlTask {
     pub(super) async fn on_frame(&mut self, frame: std::io::Result<(u64, Vec<u8>)>) -> Step {
@@ -52,19 +53,28 @@ impl ControlTask {
         Ok(())
     }
 
+    /// Whether the session may change its capture's format now: not a mirror, not a joiner
+    /// while its display is held, and no codec or HDR ask pending.
+    fn format_open(&self) -> bool {
+        self.task.format_change_ok
+            && !self.task.held()
+            && self.asked == 0
+            && self.asked_hdr.is_none()
+    }
+
     /// A codec ask: the client cannot decode `exclude`. The stream thread rebuilds when the
-    /// session may change its capture, another codec is left and no ask is pending; otherwise
-    /// the ask is refused at once.
+    /// format is open ([`Self::format_open`]) and another codec is left; otherwise the ask is
+    /// refused at once.
     async fn on_codec_ask(&mut self, exclude: u8) -> Step {
         let mut to = None;
-        if self.task.format_change_ok && !self.task.held() && self.asked == 0 {
+        if self.format_open() {
             self.excluded |= exclude;
             let left = self.task.client_codecs & !self.excluded;
             let t = &self.task;
             to = next_codec(t.codec, left, t.host_codecs, t.preferred_codec);
         }
         match to {
-            Some(to) if self.task.ends.format_tx.send(to).is_ok() => {
+            Some(to) if self.task.ends.format_tx.send(FormatAsk::Codec(to)).is_ok() => {
                 self.asked = exclude;
                 tracing::info!(from = ?self.task.codec, ?to, "codec change accepted — rebuilding");
                 Ok(())
@@ -77,13 +87,36 @@ impl ControlTask {
                     accepted: false,
                     mode: self.held.mode(),
                     exclude_codecs: exclude,
+                    hdr: None,
                 };
                 self.send(&ack).await
             }
         }
     }
 
-    /// A `Reconfigure`, as [`reconfigure_ask`] reads it: a codec ask goes on as one; a mode
+    /// An HDR ask: the stream thread runs the format rule again with the client's wish when the
+    /// format is open ([`Self::format_open`]); otherwise the ask is refused at once. The stream
+    /// thread refuses it too where the session does not follow its source or shares its display.
+    async fn on_hdr_ask(&mut self, hdr: bool) -> Step {
+        if self.format_open() && self.task.ends.format_tx.send(FormatAsk::Hdr(hdr)).is_ok() {
+            self.asked_hdr = Some(hdr);
+            tracing::info!(hdr, "HDR ask accepted — rebuilding");
+            return Ok(());
+        }
+        tracing::info!(
+            hdr,
+            "HDR ask refused (a mirror, a held display, or an ask already pending)"
+        );
+        let ack = Reconfigured {
+            accepted: false,
+            mode: self.held.mode(),
+            exclude_codecs: 0,
+            hdr: Some(hdr),
+        };
+        self.send(&ack).await
+    }
+
+    /// A `Reconfigure`, as [`reconfigure_ask`] reads it: a codec or HDR ask goes on as one; a mode
     /// switch is acked at once with the mode the client now holds, then handed to the stream
     /// thread with its view, after the size its picture has on the glass when that changed. A
     /// refused switch hands nothing on; a joiner's is refused while its display is held.
@@ -101,6 +134,7 @@ impl ControlTask {
         let live = t.live_reconfig_ok && !t.held();
         let accepted = match reconfigure_ask(&req, &self.held, t.codec, live, too_soon) {
             Ask::Codec(exclude) => return self.on_codec_ask(exclude).await,
+            Ask::Hdr(hdr) => return self.on_hdr_ask(hdr).await,
             Ask::Mode(asked) => Some(asked),
             Ask::Refused => None,
         };
@@ -112,6 +146,7 @@ impl ControlTask {
             accepted: accepted.is_some(),
             mode: self.held.mode(),
             exclude_codecs: 0,
+            hdr: None,
         };
         self.send(&ack).await?;
         if let Some(asked) = accepted {
@@ -321,6 +356,8 @@ enum Ask {
     Mode(crate::native::geometry::Intent),
     /// These `CODEC_*` bits off. The mode and view stay as they run.
     Codec(u8),
+    /// SDR (`false`) or the connect's HDR (`true`). The mode and view stay as they run.
+    Hdr(bool),
     /// A mode switch refused.
     Refused,
 }
@@ -338,6 +375,9 @@ fn reconfigure_ask(
     let mode = req.mode;
     if req.exclude_codecs != 0 {
         return Ask::Codec(req.exclude_codecs);
+    }
+    if let Some(hdr) = req.hdr {
+        return Ask::Hdr(hdr);
     }
     // Same bound as the handshake.
     let valid = crate::encode::validate_refresh(mode.refresh_hz).is_ok()
@@ -388,7 +428,7 @@ pub(crate) mod tests {
         };
         match reconfigure_ask(&req, &held, codec, live, false) {
             Ask::Mode(asked) => (Some(asked), asked),
-            Ask::Codec(_) | Ask::Refused => (None, held),
+            Ask::Codec(_) | Ask::Hdr(_) | Ask::Refused => (None, held),
         }
     }
 
@@ -447,6 +487,9 @@ pub(crate) mod tests {
             row("a codec ask hands no mode on", viewed, Reconfigure {
                     exclude_codecs: punktfunk_core::quic::CODEC_HEVC, ..req(uhd, None) },
                 on, None, viewed, Wanted),
+            row("an HDR ask hands no mode on", viewed, Reconfigure {
+                    hdr: Some(false), ..req(uhd, None) },
+                on, None, viewed, Wanted),
             row("after a framed resize on a shared display was corrected, a rate pick at the \
                  told size keeps the told view", (hd, Some((1280, 720))),
                 req(mode(1920, 1080, 120), None), on,
@@ -492,7 +535,7 @@ pub(crate) mod tests {
         assert_eq!(cleared, None, "a view the mode's size keeps none of it");
     }
 
-    /// A mode ask hands on its view only while its mode can be scaled to it; a codec ask
+    /// A mode ask hands on its view only while its mode can be scaled to it; a codec or HDR ask
     /// leaves the mode and view alone; a refused switch hands nothing on.
     #[test]
     fn a_reconfigure_hands_on_the_view_it_keeps() {
@@ -521,6 +564,13 @@ pub(crate) mod tests {
         }
         let hevc = punktfunk_core::quic::CODEC_HEVC;
         assert_eq!(ask(req(Some((1366, 768)), hevc)), Ask::Codec(hevc));
+        for hdr in [false, true] {
+            let hdr_ask = Reconfigure {
+                hdr: Some(hdr),
+                ..req(Some((1366, 768)), 0)
+            };
+            assert_eq!(ask(hdr_ask), Ask::Hdr(hdr));
+        }
         let viewed = req(Some((1366, 768)), 0);
         let refused = |live, too_soon, r: &Reconfigure| {
             reconfigure_ask(r, &held, H265, live, too_soon) == Ask::Refused

@@ -51,6 +51,14 @@ impl Shell {
             }
             st.win.ticks += 1;
         }
+        // A side's first SDR picture waits while another side still shows HDR: the screen
+        // turns once, and no picture is tone-mapped for a split.
+        let hdr_shown = (streams.iter()).any(|(_, st)| st.ready_announced && st.hdr);
+        for (_, st) in streams.iter_mut() {
+            st.waits_sdr = !st.ready_announced
+                && hdr_shown
+                && (st.store.front()).is_some_and(|p| !is_pq(&p.frame.image));
+        }
         self.clock.note_refresh(&self.presenter);
         let now_ns = session::now_ns();
         let facts = (self.clock).facts(&self.presenter, self.pacing_active, now_ns, streams.len());
@@ -62,9 +70,10 @@ impl Shell {
         let mut takes: Vec<_> = (streams.iter_mut().zip(&side_facts))
             .map(|((_, st), f)| {
                 let newest = f.on_grid(facts.anchored) && !f.smoothing;
-                move || match newest {
-                    true => st.store.take_newest_due(due),
-                    false => st.store.take(due),
+                move || match (st.waits_sdr, newest) {
+                    (true, _) => None,
+                    (false, true) => st.store.take_newest_due(due),
+                    (false, false) => st.store.take(due),
                 }
             })
             .collect();
@@ -1441,6 +1450,20 @@ pub(super) fn frame_interval_ns(refresh_mhz: u32, fallback_mhz: u32) -> i64 {
 /// unrecoverable by spec — every object on it is dead, and demote-to-software would
 /// rebuild the decoder against that same dead device. Fail the session and let the
 /// shell relaunch.
+/// The frame carries PQ (HDR10) colour.
+fn is_pq(image: &DecodedImage) -> bool {
+    match image {
+        DecodedImage::Cpu(c) => c.color.is_pq(),
+        #[cfg(target_os = "linux")]
+        DecodedImage::NativeDmabuf(d) => d.color.is_pq(),
+        #[cfg(windows)]
+        DecodedImage::D3d11(d) => d.color().is_pq(),
+        #[cfg(all(any(target_os = "linux", windows), feature = "pyrowave"))]
+        DecodedImage::PyroWave(f) => f.color.is_pq(),
+        DecodedImage::NativeVk(v) => v.color.is_pq(),
+    }
+}
+
 pub(super) fn device_lost(e: &anyhow::Error) -> bool {
     e.chain()
         .any(|c| c.downcast_ref::<ash::vk::Result>() == Some(&ash::vk::Result::ERROR_DEVICE_LOST))

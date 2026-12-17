@@ -222,10 +222,11 @@ pub struct AudioPlayer {
 impl AudioPlayer {
     /// Failure (no render endpoint) is survivable — the caller streams video-only. `policy` is
     /// the session's ([`punktfunk_core::audio::AudioPlayout::jitter`]); the render thread owns
-    /// it from here.
+    /// it from here. `_name` is PipeWire's: Windows lists a process's streams under one name.
     pub fn spawn(
         fmt: PlaybackFormat,
         policy: punktfunk_core::audio::JitterPolicy,
+        _name: Option<&str>,
     ) -> Result<AudioPlayer> {
         // 64 chunks of slack — 320 ms at Opus 5 ms, 128 ms at lossless 2 ms. A chunk COUNT,
         // not scaled to the negotiated frame, matching core's `AUDIO_QUEUE`.

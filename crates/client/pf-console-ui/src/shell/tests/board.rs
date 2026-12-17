@@ -453,3 +453,101 @@ fn dump_player_board() {
     draw(&mut s, &mut surface, &waiting, 60);
     d.save(&mut surface, "pn-change-order");
 }
+
+/// Controllers as the platform hands them out, their ids the handles `Sides` knows them by.
+fn handled() -> [PadInfo; 3] {
+    let [a, b, c] = [
+        ("DualSense", 1),
+        ("Pro Controller", 2),
+        ("Xbox Controller", 3),
+    ];
+    [a, b, c].map(|(name, n)| PadInfo {
+        id: n.to_string(),
+        ..player(name, n)
+    })
+}
+
+/// The board's text at 1280 × 800 after three settled frames.
+fn board(s: &mut Shell, pads: &[PadInfo]) -> Vec<String> {
+    frames(s, None, pads);
+    let runs = frames(s, None, pads);
+    runs.into_iter().map(|r| r.text).collect()
+}
+
+/// On a split screen the board groups the controllers by side, this side first, each side
+/// saying whom it plays as. With one side it is the board it always was.
+#[test]
+fn the_board_groups_by_side() {
+    use crate::screens::map::Plays;
+    use pf_client_core::sides::{Sides, Who};
+    let pads = handled();
+    let fresh = || {
+        let (mut s, console, library) = shell(vec![Screen::Home(HomeScreen::new())]);
+        s.fake_clock = Some((100.0, 0.5));
+        assert!(s.switch_tab(Tab::Players));
+        (s, console, library)
+    };
+    let (mut plain, _c, _l) = fresh();
+    let today = board(&mut plain, &pads);
+
+    let mut sides = Sides::new(4);
+    for pad in 1..=3 {
+        sides.came_into_use(pad);
+    }
+    let (mut one, _c, _l) = fresh();
+    one.set_sides(&sides, sides.keyboard(), |_| None);
+    assert_eq!(board(&mut one, &pads), today, "one side: today's board");
+
+    let left = sides.keyboard();
+    let right = sides.open(Who::Pad(2)).unwrap();
+    let plays = |s| {
+        (s == left).then(|| Plays {
+            host: "Battlestation".into(),
+            game: Some("Aurora Drift".into()),
+            profile: Some("Anna".into()),
+        })
+    };
+    let (mut split, _c, _l) = fresh();
+    split.set_sides(&sides, right, plays);
+    let text = board(&mut split, &pads);
+    let at = |t: &str| {
+        text.iter()
+            .position(|r| r == t)
+            .unwrap_or_else(|| panic!("{t}: {text:?}"))
+    };
+    assert!(at("This side") < at("Left side"), "this side first");
+    at("Plays as Anna on Battlestation");
+    let names = ["Pro Controller", "DualSense", "Xbox Controller"].map(at);
+    assert!(names.is_sorted(), "this side's controller first: {text:?}");
+}
+
+/// The map over a console takes its menu events until it answers: OK hops to the other side,
+/// and the run loop hears it once. Before the host splits the screen nothing opens.
+#[test]
+fn the_map_takes_the_menu_until_it_answers() {
+    use crate::screens::map::MapAction;
+    use pf_client_core::sides::{Sides, Who};
+    let pads = handled();
+    let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+    s.fake_clock = Some((100.0, 0.5));
+    let mut sides = Sides::new(4);
+    sides.came_into_use(1);
+    s.open_map(&sides, Who::Pad(1));
+    assert_eq!(s.map_open(), None, "no sides yet");
+    let left = sides.keyboard();
+    let right = sides.open(Who::Pad(2)).unwrap();
+    s.set_sides(&sides, left, |_| None);
+    s.open_map(&sides, Who::Pad(1));
+    let text: Vec<String> = frames(&mut s, None, &pads)
+        .into_iter()
+        .map(|r| r.text)
+        .collect();
+    assert!(text.iter().any(|t| t == "Split screen"), "{text:?}");
+    s.handle_menu(MenuEvent::Confirm);
+    assert_eq!(
+        s.take_map_action(),
+        Some(MapAction::Move(Who::Pad(1), right))
+    );
+    assert_eq!(s.take_map_action(), None);
+    assert_eq!(s.map_open(), None, "an answer closes the map");
+}

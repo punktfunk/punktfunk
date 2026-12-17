@@ -14,7 +14,7 @@ use ash::vk;
 use pf_client_core::gamepad::{MenuEvent, MenuPulse};
 use pf_client_core::overlay_actions::SlotId;
 use pf_client_core::shortcuts::{Action, Client, Device, Shortcuts};
-use pf_client_core::sides::{Rect, SideId};
+use pf_client_core::sides::{MapAction, Rect, SideId, Sides, Who};
 use punktfunk_core::config::GamepadPref;
 
 /// Presenter's Vulkan handles. Overlay allocations use this device and queue.
@@ -247,6 +247,12 @@ pub trait Overlay {
 
     fn ring_input(&mut self, _side: SideId, _input: RingInput) {}
 
+    /// The player numbers of the connected controllers on `side`. While the window is split,
+    /// a change shows them as tags on that side's stream for a few seconds, and a change to
+    /// none says that the side lost its last controller. Calling it with an unchanged list costs
+    /// nothing, so the run loop may call it every pass.
+    fn side_players(&mut self, _side: SideId, _numbers: &[u8]) {}
+
     /// Ring is up: pointer and keys belong to it; touch fingers stop feeding
     /// the gesture engine.
     fn ring_open(&self, _side: SideId) -> bool {
@@ -283,6 +289,60 @@ pub trait Overlay {
 
     /// Drain one ring command of `side`. Each iteration while streaming.
     fn take_ring_command(&mut self, _side: SideId) -> Option<RingCommand> {
+        None
+    }
+
+    /// How many sides the window offers: the platform's most, and no more than `playable`.
+    /// One where there is no console: a stream started outside it has no split.
+    fn sides(&self, _playable: usize) -> usize {
+        1
+    }
+
+    /// What `side`'s console dialed, for the mixer: its host, and its game when it named one.
+    fn plays_name(&self, _side: SideId) -> Option<String> {
+        None
+    }
+
+    /// The window's sides changed: every console hears them, and the ring of a side with a
+    /// console offers Split screen.
+    fn set_sides(&mut self, _sides: &Sides) {}
+
+    /// Opens `side`'s map for `who`, over its console or its stream.
+    fn open_map(&mut self, _side: SideId, _sides: &Sides, _who: Who) {}
+
+    /// Who `side`'s open map is for; `None` while it is closed. Until it closes, `side` hears
+    /// only that one's menu events.
+    fn map_open(&self, _side: SideId) -> Option<Who> {
+        None
+    }
+
+    /// Drain one thing `side`'s map asked of the sides.
+    fn take_map_action(&mut self, _side: SideId) -> Option<MapAction> {
+        None
+    }
+
+    /// A click on `side`'s chip or its hint tray's ☰ asked for the map: it opens for the
+    /// keyboard.
+    fn map_asked(&mut self, _side: SideId) -> bool {
+        false
+    }
+
+    /// `side`'s ring picked Split screen: the map opens for whoever opened the ring.
+    fn ring_asked_map(&mut self, _side: SideId) -> bool {
+        false
+    }
+
+    /// Opens the compact map across the window for controller `pad`, which came into use
+    /// during a split and has no side yet.
+    fn open_compact(&mut self, _sides: &Sides, _pad: u32) {}
+
+    /// The controller the compact map is open for.
+    fn compact_for(&self) -> Option<u32> {
+        None
+    }
+
+    /// One menu event of [`Self::compact_for`]'s controller. A move closes the compact map.
+    fn compact_menu(&mut self, _event: MenuEvent) -> Option<MapAction> {
         None
     }
 }

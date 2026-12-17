@@ -1,10 +1,15 @@
 //! The pseudo-language gate: the screens the dump walks, drawn in `en-XA` at the sizes the kit
 //! ships. It fails on text that skips pf-l10n, on text wider than the room it was given, and on
-//! a char that draws as a box.
+//! a char that draws as a box. The same walk, in English at a side's two sizes, fails on text
+//! wider than its room and on text over text.
 
 use super::*;
 use crate::console::{Insets, Viewport};
 use crate::platform::Platform;
+use crate::screens::card_menu::CardMenu;
+use crate::screens::key_combo_editor::KeyComboEditorScreen;
+use crate::screens::preset::{PresetEdit, PresetMenu, PresetName, PresetStarter};
+use crate::screens::shortcuts::ShortcutRowScreen;
 use crate::textprobe::{self, Run};
 use std::collections::BTreeMap;
 
@@ -241,17 +246,23 @@ fn overflow(r: &Run) -> Option<(f32, f32)> {
         // `…` has already stopped at the box.
         (Some(w), _) => (measured > w + SLACK).then_some((w, measured)),
         // Given none, the clip is the room: a run that starts inside it and ends past it.
-        (None, Some((left, right))) if r.x0 >= left && r.x0 < right => {
-            (r.x1 > right + SLACK).then_some((right - r.x0, measured))
+        (None, Some(c)) if r.x0 >= c.left && r.x0 < c.right => {
+            (r.x1 > c.right + SLACK).then_some((c.right - r.x0, measured))
         }
         _ => None,
     }
 }
 
-/// Two runs of one pass that sit on each other: a label grown into its value.
+/// Two runs of one pass that sit on each other where the clip shows them: a label grown into
+/// its value.
 fn collides(a: &Run, b: &Run) -> bool {
+    let rows = |r: &Run| {
+        r.clip
+            .map_or((r.y0, r.y1), |c| (r.y0.max(c.top), r.y1.min(c.bottom)))
+    };
+    let ((a0, a1), (b0, b1)) = (rows(a), rows(b));
     let across = a.x1.min(b.x1) - a.x0.max(b.x0);
-    let down = a.y1.min(b.y1) - a.y0.max(b.y0);
+    let down = a1.min(b1) - a0.max(b0);
     let line = (a.y1 - a.y0).min(b.y1 - b.y0);
     a.layer == b.layer && across > SLACK && down > line / 2.0 && a.text != b.text
 }
@@ -821,11 +832,7 @@ fn pushed(g: &mut Gate) {
         ),
         (
             "card menu: game",
-            Screen::CardMenu(crate::screens::card_menu::CardMenu::for_game(
-                &host,
-                &game(0, "Hades II"),
-                None,
-            )),
+            Screen::CardMenu(CardMenu::for_game(&host, &game(0, "Hades II"), None)),
         ),
         (
             "search",
@@ -836,7 +843,7 @@ fn pushed(g: &mut Gate) {
         ),
         (
             "card menu: connect with",
-            Screen::CardMenu(crate::screens::card_menu::CardMenu::connect_with(&host)),
+            Screen::CardMenu(CardMenu::connect_with(&host)),
         ),
         (
             "ring editor",
@@ -846,10 +853,32 @@ fn pushed(g: &mut Gate) {
         ),
         (
             "key combination editor",
-            Screen::KeyComboEditor(crate::screens::key_combo_editor::KeyComboEditorScreen::new(
-                &ctx,
-                None,
+            Screen::KeyComboEditor(KeyComboEditorScreen::new(&ctx, None, Default::default())),
+        ),
+        (
+            "preset menu",
+            Screen::PresetMenu(PresetMenu::new("p1".into(), "Gaming rig".into())),
+        ),
+        (
+            "preset starter",
+            Screen::PresetStarter(PresetStarter::new()),
+        ),
+        ("preset name", Screen::PresetName(PresetName::new())),
+        (
+            "preset",
+            Screen::PresetEdit(PresetEdit::new(
+                "p1".into(),
+                "Gaming rig".into(),
                 Default::default(),
+            )),
+        ),
+        (
+            "unlock",
+            Screen::Unlock(crate::screens::unlock::UnlockScreen::new(
+                crate::screens::ConnectIntent::to_host(&host, None),
+                ("Ben".into(), host.name.clone()),
+                false,
+                None,
             )),
         ),
         (
@@ -871,6 +900,55 @@ fn pushed(g: &mut Gate) {
         g.look(&mut s, name, true);
     }
     g.pads.clear();
+}
+
+/// Scenes whose text the pseudo-language gate has no rule for: a title's facts, and each tray
+/// of key names up over its list.
+fn side_only(g: &mut Gate) {
+    let mut game = game(0, "Hades II");
+    game.platform = Some("PC".into());
+    game.developer = Some("Supergiant Games".into());
+    game.year = Some(2024);
+    game.genres = vec!["Roguelike".into(), "Action".into()];
+    let details = CardMenu::title_details_for_test(&hosts()[0], &game, None);
+    let (mut s, _console, _library) = g.shell(vec![
+        Screen::Home(HomeScreen::new()),
+        Screen::CardMenu(details),
+    ]);
+    g.look(&mut s, "title details", true);
+
+    let mut settings = pf_client_core::trust::Settings::default();
+    let library = LibraryShared::default();
+    let ctx = crate::screens::Ctx::test(&mut settings, &library);
+    let editor = KeyComboEditorScreen::new(&ctx, None, Default::default());
+    let (mut s, _console, _library) = g.shell(vec![
+        Screen::Home(HomeScreen::new()),
+        Screen::KeyComboEditor(editor),
+    ]);
+    press(&mut s, &[MenuEvent::Confirm]);
+    g.look(&mut s, "key combination editor: keys", true);
+    press(&mut s, &[MenuEvent::Back, UP, MenuEvent::Confirm]);
+    g.look(&mut s, "key combination editor: name", true);
+    // A shortcut's row with each tray up: OK on Press, for a key and for the pad's buttons.
+    let client = crate::screens::shortcuts::client(ctx.device.platform);
+    let list = crate::screens::shortcuts::bindings(ctx.settings, client, ctx.device.platform);
+    let device = |b: &pf_client_core::shortcuts::Binding| b.trigger.device();
+    for (scene, on) in [
+        (
+            "shortcut: keys",
+            pf_client_core::shortcuts::Device::Keyboard,
+        ),
+        ("shortcut: buttons", pf_client_core::shortcuts::Device::Pad),
+    ] {
+        let at = list.bindings.iter().position(|b| device(b) == on);
+        let row = ShortcutRowScreen::edit(&ctx, Default::default(), client, at.unwrap());
+        let (mut s, _console, _library) = g.shell(vec![
+            Screen::Home(HomeScreen::new()),
+            Screen::ShortcutRow(Box::new(row)),
+        ]);
+        press(&mut s, &[DOWN, MenuEvent::Confirm]);
+        g.look(&mut s, scene, true);
+    }
 }
 
 /// Everything the gate walks, at the size `g` draws.
@@ -974,6 +1052,46 @@ fn every_screen_reads_the_pseudo_language() {
             }
         }
     }
+    assert!(report.is_empty(), "\n{report}");
+}
+
+/// A side's two sizes: a half, 710 x 800 dp, and a quarter, 1066 x 600 dp at the side floor.
+fn sides() -> [Size; 2] {
+    let quarter = Viewport::plain(960, 540);
+    [
+        Size {
+            name: "half 710x800",
+            viewport: Viewport::plain(710, 800),
+            platform: Platform::Desktop,
+        },
+        Size {
+            name: "quarter 960x540 at the side floor",
+            viewport: Viewport {
+                scale: Some(crate::theme::SIDE_FLOOR),
+                ..quarter
+            },
+            platform: Platform::Desktop,
+        },
+    ]
+}
+
+/// Every screen the gate walks, in English at a side's two sizes: no run is wider than its
+/// room, and none sits on another where the clip shows them.
+#[test]
+fn every_screen_lays_out_at_a_sides_size() {
+    textprobe::set_bare(true);
+    let mut report = String::new();
+    for size in sides() {
+        let mut g = Gate::new(&size);
+        walk(&mut g);
+        side_only(&mut g);
+        for ((at, scene), runs) in by_scene(&g.seen) {
+            for (i, what) in problems(&runs) {
+                report += &format!("{at} / {scene}: {:?} {what}\n", runs[i].text);
+            }
+        }
+    }
+    textprobe::set_bare(false);
     assert!(report.is_empty(), "\n{report}");
 }
 

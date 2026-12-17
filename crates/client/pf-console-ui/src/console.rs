@@ -12,6 +12,7 @@ use crate::theme::Fonts;
 use anyhow::Result;
 use pf_client_core::console::{OverlayAction, PointerInput, SessionPhase};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse, PadInfo};
+use pf_client_core::sides::{SideId, Sides, Who};
 use punktfunk_core::config::GamepadPref;
 use skia_safe::Canvas;
 use std::time::{Duration, Instant};
@@ -327,6 +328,52 @@ impl Console {
     /// Drain after every input and every frame.
     pub fn take_action(&mut self) -> Option<OverlayAction> {
         self.shell.take_action()
+    }
+
+    /// The host splits the screen, or its sides changed. `this` is the side this console draws,
+    /// `plays` what each side streams. With one side the console draws as it always has, bar
+    /// the hint tray's ☰ entry for the map.
+    pub fn set_sides(
+        &mut self,
+        sides: &Sides,
+        this: SideId,
+        plays: impl Fn(SideId) -> Option<crate::Plays>,
+    ) {
+        self.shell.set_sides(sides, this, plays);
+    }
+
+    /// Opens the map for `who` over this console: the run loop calls it on ☰ and when
+    /// [`Self::map_asked`] says yes. Until it closes, send this console only `who`'s menu events.
+    pub fn open_map(&mut self, sides: &Sides, who: Who) {
+        self.shell.open_map(sides, who);
+    }
+
+    /// Who the open map is for; `None` while it is closed.
+    pub fn map_open(&self) -> Option<Who> {
+        self.shell.map_open()
+    }
+
+    /// Drain after every input: what the map asks of `Sides` and the sides' streams.
+    pub fn take_map_action(&mut self) -> Option<crate::MapAction> {
+        self.shell.take_map_action()
+    }
+
+    /// Draws the compact map across the foot of a `w` × `h` px window, over every side: the
+    /// run loop calls it on any console after the sides drew.
+    pub fn draw_map(
+        &mut self,
+        canvas: &Canvas,
+        map: &mut crate::Map,
+        w: u32,
+        h: u32,
+        pads: &[PadInfo],
+    ) {
+        self.shell.draw_map(canvas, map, w, h, &self.fonts, pads);
+    }
+
+    /// A click or a touch on the chip or the hint tray's ☰ asked for the map.
+    pub fn map_asked(&mut self) -> bool {
+        self.shell.map_asked()
     }
 
     /// What a screen reader should speak for the focused row: its label, then its value.

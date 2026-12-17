@@ -100,6 +100,8 @@ pub(crate) struct ClientShared {
     pub(crate) video_format: Mutex<crate::quic::VideoFormat>,
     /// `CODEC_*` bits of the last codec ask the host refused; `0` while none was.
     pub(crate) codec_refused: AtomicU8,
+    /// The host's answer to the last HDR ask: `0` none yet, `1` taken, `2` refused.
+    pub(crate) hdr_answer: AtomicU8,
     /// Mode switches the host refused; the control task counts them.
     pub(crate) mode_refusals: AtomicU32,
     /// The desktop audio stream's live format and the `AudioConfig` that moves it next.
@@ -194,6 +196,7 @@ impl ClientShared {
             anchor: Mutex::default(),
             video_format: Mutex::default(),
             codec_refused: AtomicU8::new(0),
+            hdr_answer: AtomicU8::new(0),
             mode_refusals: AtomicU32::new(0),
             audio_anchor: Mutex::default(),
             audio_out: Mutex::default(),

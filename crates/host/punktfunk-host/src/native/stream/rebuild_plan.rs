@@ -23,6 +23,8 @@ pub(super) enum RebuildAsk {
     Mode(Intent),
     /// The client's codec ask, vetted by the control task.
     Format(Codec),
+    /// The client's HDR ask, vetted by the control task: SDR (`false`) or the connect's HDR.
+    Hdr(bool),
     /// The Windows topology watchdog's generation now.
     TopologyReassert(u64),
     /// The lost capturer's keepalive, when its display is still up.
@@ -303,13 +305,20 @@ pub(super) fn plan(ask: &RebuildAsk, f: &RebuildFacts) -> Option<RebuildPlan> {
             },
             ..at_live
         },
-        // The depth, HDR and chroma rule judges the mode the session runs (S2-5). A joiner
-        // took the display's format at admission and does not follow it.
-        RebuildAsk::Format(codec) => RebuildPlan {
+        // The depth, HDR and chroma rule judges the mode the session runs (S2-5), for the codec
+        // asked or, on an HDR ask, the one that runs. A joiner took the display's format at
+        // admission and does not follow it.
+        RebuildAsk::Format(_) | RebuildAsk::Hdr(_) => RebuildPlan {
             reason: SwapReason::Format,
-            display: Some(match f.hold {
-                Hold::Shared => DisplayChange::FormatKept(codec),
-                _ => DisplayChange::Format(codec),
+            display: Some({
+                let codec = match *ask {
+                    RebuildAsk::Format(codec) => codec,
+                    _ => f.plan.codec,
+                };
+                match f.hold {
+                    Hold::Shared => DisplayChange::FormatKept(codec),
+                    _ => DisplayChange::Format(codec),
+                }
             }),
             trace: Some("format"),
             stops_joining,
@@ -746,6 +755,48 @@ mod tests {
             want: || {
                 Some(RebuildPlan {
                     display: Some(DisplayChange::Format(Codec::H264)),
+                    trace: Some("format"),
+                    epilogue: Epilogue {
+                        tell: Some(Tell::Codec),
+                        screens: Screens::Rebase,
+                        ..REBUILT
+                    },
+                    rollback: Rollback {
+                        tell: Some(Tell::Codec),
+                        ..SURVIVES
+                    },
+                    ..at_live(SwapReason::Format, Build::Once)?
+                })
+            },
+        },
+        Row {
+            name: "HDR ask: a codec change to the codec that runs",
+            ask: || RebuildAsk::Hdr(false),
+            facts: |_| {},
+            want: || {
+                Some(RebuildPlan {
+                    display: Some(DisplayChange::Format(Codec::H265)),
+                    trace: Some("format"),
+                    epilogue: Epilogue {
+                        tell: Some(Tell::Codec),
+                        screens: Screens::Rebase,
+                        ..REBUILT
+                    },
+                    rollback: Rollback {
+                        tell: Some(Tell::Codec),
+                        ..SURVIVES
+                    },
+                    ..at_live(SwapReason::Format, Build::Once)?
+                })
+            },
+        },
+        Row {
+            name: "HDR ask on a display another session is on: the display stays as it is lit",
+            ask: || RebuildAsk::Hdr(false),
+            facts: shared,
+            want: || {
+                Some(RebuildPlan {
+                    display: Some(DisplayChange::FormatKept(Codec::H265)),
                     trace: Some("format"),
                     epilogue: Epilogue {
                         tell: Some(Tell::Codec),

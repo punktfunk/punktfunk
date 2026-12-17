@@ -16,6 +16,8 @@ pub(crate) enum CtrlRequest {
     ),
     /// A codec ask: these `CODEC_*` bits can't be decoded here.
     Codec(u8),
+    /// An HDR ask: `false` for SDR, `true` for what the connect asked for.
+    Hdr(bool),
     Probe(ProbeRequest),
     ProbeShaped(crate::quic::ProbeShaped),
     /// The pump's [`BitrateController`] sends this (kbps) when bitrate is Automatic.

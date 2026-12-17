@@ -349,17 +349,32 @@ impl ScreenView for KeyComboEditorScreen {
     ) {
         let ui = ctx.ui;
         let kf = k as f32;
+        let r = 30.0 * kf;
+        // The list keeps two rows over whichever tray is seated. Where the key tray leaves less,
+        // the blurb, preview and list ride up together, under the title band, until two show.
+        self.keyboard.seat(self.editing_name, ctx, dt);
+        let seat_keys = self.keys.seat(self.picking_key, ui.reduce_motion, dt);
+        let keys_h = (self.keys.height() + 12.0) * k * seat_keys;
+        let tray_h = self.keyboard.reserve(k) + keys_h;
+        let floor = (LIST_FLOOR * k) as f32;
+        let below = rect.top + 40.0 * kf + 2.0 * r + 22.0 * kf;
+        let rise = (below + floor - (rect.bottom - keys_h as f32)).clamp(0.0, below - rect.top);
+        let list_top = below - rise;
+        if rise > 0.0 {
+            canvas.save();
+            canvas.clip_rect(rect, None, true);
+        }
+        let head = Rect::from_ltrb(rect.left, rect.top - rise, rect.right, rect.bottom);
         crate::widgets::blurb(
             canvas,
             ui,
             fonts,
             c::ring_shortcut_modifiers_hint(),
-            rect,
+            head,
             k,
         );
 
-        let top = rect.top + 40.0 * kf;
-        let r = 30.0 * kf;
+        let top = head.top + 40.0 * kf;
         let chip = chord_chip(&self.draft.chord.keys());
         let row_w = (ROW_MAX_W * k).min(f64::from(rect.width()) - 48.0 * k);
         let left = (f64::from(rect.center_x()) - row_w / 2.0) as f32;
@@ -376,15 +391,11 @@ impl ScreenView for KeyComboEditorScreen {
         let (note, base) = (c::ring_shortcut_preview(), f64::from(top) + 46.0 * k);
         let fine = fonts.at(Type::FINE, k);
         fine.draw(canvas, note, legend_x, base, ui.ink(Tone::THIRD));
+        if rise > 0.0 {
+            canvas.restore();
+        }
 
-        // Shrink the list by whichever tray is seated so the edited row stays in view, down to
-        // two rows: on a short screen the tray covers the rest.
-        self.keyboard.seat(self.editing_name, ctx, dt);
-        let seat_keys = self.keys.seat(self.picking_key, ui.reduce_motion, dt);
-        let tray_h = self.keyboard.reserve(k) + (self.keys.height() + 12.0) * k * seat_keys;
-        let list_top = top + 2.0 * r + 22.0 * kf;
-        let floor = list_top + (LIST_FLOOR * k) as f32;
-        let bottom = (rect.bottom - tray_h as f32).max(floor);
+        let bottom = (rect.bottom - tray_h as f32).max(list_top + floor);
         let list_rect = Rect::from_ltrb(rect.left, list_top, rect.right, bottom);
         let rows = rows(&self.draft, self.editing_name, self.picking_key);
         self.list.lift = self.keyboard.lift(rect, k);
@@ -487,29 +498,41 @@ mod tests {
         assert_eq!(row_count(&d), ROW_REMOVE + 1);
     }
 
-    /// On a short screen the key tray leaves the list two rows; the list never turns over.
+    /// With the key tray up the Key row stays in view over it, at the console's own size and
+    /// at a side's: a half, and a quarter at the side floor. Where the tray leaves less than
+    /// two rows the screen rides up; where it leaves more, nothing moves.
     #[test]
-    fn the_list_keeps_two_rows_over_the_key_tray() {
+    fn the_key_row_stays_over_the_key_tray() {
         use crate::library::LibraryShared;
         let fonts = crate::theme::build_fonts().unwrap();
         let mut settings = pf_client_core::trust::Settings::default();
         let library = LibraryShared::default();
         let mut ctx = Ctx::test(&mut settings, &library);
-        let mut editor = KeyComboEditorScreen::new(&ctx, None, Scope::Global);
-        editor.open_keys();
-        // A quarter's screen under the shell's bands: 960 x 540 at 0.9.
-        let (k, rect) = (0.9, Rect::from_ltrb(0.0, 79.2, 960.0, 462.6));
-        let mut surface = skia_safe::surfaces::raster_n32_premul((960, 540)).unwrap();
-        for _ in 0..60 {
-            editor.render(surface.canvas(), rect, k, 1.0 / 60.0, &fonts, &mut ctx);
+        let floor = crate::theme::SIDE_FLOOR;
+        for (w, h, k, rides) in [
+            (1280, 800, 1.0, false),
+            (710, 800, 1.0, false),
+            (960, 540, floor, true),
+        ] {
+            let mut editor = KeyComboEditorScreen::new(&ctx, None, Scope::Global);
+            editor.open_keys();
+            // The shell's content: under its 88 dp title band, over its 86 dp hint band.
+            let kf = k as f32;
+            let rect = Rect::from_ltrb(0.0, 88.0 * kf, w as f32, h as f32 - 86.0 * kf);
+            let mut surface = skia_safe::surfaces::raster_n32_premul((w, h)).unwrap();
+            for _ in 0..60 {
+                editor.render(surface.canvas(), rect, k, 1.0 / 60.0, &fonts, &mut ctx);
+            }
+            let tray = rect.bottom - (editor.keys.height() * k) as f32;
+            let key = editor.list.row_rect(ROW_KEY).unwrap();
+            assert!(
+                key.top >= rect.top - 0.5 && key.bottom <= tray + 0.5,
+                "{w}x{h}: the Key row {key:?} lies between {} and the tray at {tray}",
+                rect.top
+            );
+            let under_preview = rect.top + 122.0 * kf;
+            assert_eq!(key.top < under_preview, rides, "{w}x{h}: {key:?}");
         }
-        // The list starts under the preview, 122 dp down the screen.
-        let (top, two) = (79.2 + 122.0 * 0.9, (2.0 * 50.0 + 10.0) * 0.9);
-        let key = editor.list.row_rect(ROW_KEY).unwrap();
-        assert!(
-            key.top >= top - 0.5 && key.bottom <= top + two + 0.5,
-            "{key:?}"
-        );
     }
 
     /// `PF_CONSOLE_DUMP=dir cargo test -p pf-console-ui --lib dump_key_combo -- --ignored`

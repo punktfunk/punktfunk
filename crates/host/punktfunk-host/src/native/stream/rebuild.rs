@@ -370,8 +370,9 @@ impl StreamState {
     /// Snapshot what the plan changes, take the ask's payload — the framing of the intent the
     /// plan builds goes into the session plan — and apply its display change:
     /// a joiner that stops joining, a switch's env, route, format and cursor plan, a codec's
-    /// (refused where it would relight a display another session is on), or the format of
-    /// content that turned HDR or SDR.
+    /// or an HDR ask's (refused where it would relight a display another session is on), or the
+    /// format of content that turned HDR or SDR. An HDR ask is refused outright on a session
+    /// that does not follow its source.
     fn prepare(&mut self, plan: &RebuildPlan, ask: RebuildAsk) -> Prepared {
         let d = &self.display;
         let mut prep = Prepared {
@@ -418,6 +419,20 @@ impl StreamState {
                 let feed = self.live.capturer.feed();
                 prep.keepalive = feed.and_then(|f| f.take_keepalive());
             }
+            // The rule reads the client's abilities as the connect stated them, less HDR on an
+            // SDR ask.
+            RebuildAsk::Hdr(hdr) if self.facts.format_facts.follows => {
+                let connect = self.facts.terms.hello.video_caps;
+                self.facts.format_facts.video_caps = match hdr {
+                    true => connect,
+                    false => connect & !punktfunk_core::quic::VIDEO_CAP_HDR,
+                };
+            }
+            RebuildAsk::Hdr(_) => {
+                prep.refused = Some(anyhow::anyhow!(
+                    "an HDR ask on a session that does not follow its source"
+                ));
+            }
             RebuildAsk::Format(_) | RebuildAsk::SourceMode(_) | RebuildAsk::Bitrate(_) => {}
         }
 
@@ -429,7 +444,7 @@ impl StreamState {
             self.display.vd_params.join_live = false;
             self.display.vd.set_join_live(false);
         }
-        match plan.display {
+        match plan.display.filter(|_| prep.refused.is_none()) {
             Some(DisplayChange::Switch(to)) => {
                 let route = crate::vdisplay::resolve_gamescope_route(to, false);
                 if to.settles_env() {
@@ -449,7 +464,7 @@ impl StreamState {
                 self.show(v.display_hdr, &mut prep);
                 tracing::info!(from = ?prep.before.plan.codec, to = ?codec,
                     bit_depth = v.bit_depth, hdr = v.hdr, chroma = ?v.chroma,
-                    "rebuilding the pipeline for a codec change");
+                    "rebuilding the pipeline for a format change");
             }
             Some(DisplayChange::FormatKept(codec)) => {
                 let read = self.joiners_read(self.display.vd_params.hdr);
@@ -457,7 +472,7 @@ impl StreamState {
                 if self.joiners_read(v.display_hdr) == read {
                     self.show(v.display_hdr, &mut prep);
                     tracing::info!(from = ?prep.before.plan.codec, to = ?codec,
-                        "rebuilding the pipeline for a codec change on a shared display");
+                        "rebuilding the pipeline for a format change on a shared display");
                 } else {
                     prep.refused = Some(anyhow::anyhow!(
                         "{codec:?} needs the display lit otherwise, and another session is on it"
@@ -924,16 +939,22 @@ impl StreamState {
         }
     }
 
-    /// The client's codec ask, vetted by the control task: rebuild at the current mode with the
-    /// depth, HDR and chroma the handshake's rule gives the new codec. The control task acks
-    /// from the outcome; a failed rebuild keeps the old plan and pipeline.
+    /// The client's codec or HDR ask, vetted by the control task: rebuild at the current mode
+    /// with the depth, HDR and chroma the handshake's rule gives the codec and the client's HDR
+    /// wish. The control task acks from the outcome; a failed or refused rebuild keeps the old
+    /// plan and pipeline.
     pub(super) fn on_format_change(&mut self) {
-        let Some(codec) = self.ends.format_rx.try_iter().last() else {
+        use crate::native::wiring::FormatAsk;
+        let Some(asked) = self.ends.format_rx.try_iter().last() else {
             return;
         };
-        if let Ok(Rebuilt::Kept(e)) | Err(e) = self.rebuild(RebuildAsk::Format(codec)) {
-            tracing::warn!(error = %format!("{e:#}"), ?codec,
-                "codec-change rebuild failed — staying on the current codec");
+        let ask = match asked {
+            FormatAsk::Codec(codec) => RebuildAsk::Format(codec),
+            FormatAsk::Hdr(hdr) => RebuildAsk::Hdr(hdr),
+        };
+        if let Ok(Rebuilt::Kept(e)) | Err(e) = self.rebuild(ask) {
+            tracing::warn!(error = %format!("{e:#}"), ?asked,
+                "format-change rebuild failed — staying on the current format");
         }
     }
 
@@ -1244,8 +1265,10 @@ pub(crate) mod tests {
             run: |f| {
                 let (tx, rx) = std::sync::mpsc::channel();
                 f.st.ends.format_rx = rx;
-                tx.send(crate::encode::Codec::H264)
-                    .expect("the loop's end is open");
+                tx.send(crate::native::wiring::FormatAsk::Codec(
+                    crate::encode::Codec::H264,
+                ))
+                .expect("the loop's end is open");
                 f.st.on_format_change();
             },
             gap: Some(true),
@@ -2355,6 +2378,98 @@ pub(crate) mod tests {
             assert_eq!(f.st.plan.codec, runs, "lit {lit}");
             let heard = f.codecs.try_recv().ok();
             assert_eq!(heard, Some(changes.then_some(H264)), "lit {lit}");
+        }
+    }
+
+    /// An HDR client's session that follows its source. Returns the abilities its connect stated.
+    fn hdr_client(f: &mut Session) -> u8 {
+        use punktfunk_core::quic::{VIDEO_CAP_10BIT, VIDEO_CAP_HDR};
+        let connect = VIDEO_CAP_10BIT | VIDEO_CAP_HDR;
+        let terms = Arc::get_mut(&mut f.st.facts.terms).expect("the fake's own terms");
+        terms.hello.video_caps = connect;
+        f.st.facts.format_facts.video_caps = connect;
+        f.st.facts.format_facts.follows = true;
+        connect
+    }
+
+    /// An SDR ask runs the format rule again for the codec that runs, with no HDR in the
+    /// client's abilities: the display takes the verdict, and the control task hears the codec
+    /// runs. A build that never comes up puts the abilities and the display back.
+    #[test]
+    fn an_sdr_ask_runs_the_format_rule_again() {
+        use punktfunk_core::quic::VIDEO_CAP_HDR;
+        let keyframes = Arc::new(AtomicU32::new(0));
+        for (build, built) in [
+            (Script::Fails, false),
+            (Script::Pipeline(SMALL, 20_000), true),
+        ] {
+            let mut f = super::super::swap::tests::fake();
+            let connect = hdr_client(&mut f);
+            f.st.display.vd_params.hdr = true;
+            let codec = f.st.plan.codec;
+            let ask = RebuildAsk::Hdr(false);
+            let plan = rebuild_plan::plan(&ask, &f.st.rebuild_facts()).expect("a format rebuild");
+            assert_eq!(plan.display, Some(DisplayChange::Format(codec)));
+            let out =
+                f.st.perform(plan, ask, |_, plan, _, _| script(build, plan, &keyframes));
+            assert_eq!(matches!(out, Ok(Rebuilt::Built)), built);
+            let read = if built {
+                connect & !VIDEO_CAP_HDR
+            } else {
+                connect
+            };
+            assert_eq!(f.st.facts.format_facts.video_caps, read, "built {built}");
+            assert_eq!(
+                f.st.display.vd_params.hdr, !built,
+                "built {built}: the display"
+            );
+            assert_eq!(f.codecs.try_recv().ok(), Some(built.then_some(codec)));
+        }
+    }
+
+    /// An HDR ask after an SDR one gives the rule the abilities the connect stated.
+    #[test]
+    fn an_ask_for_hdr_restores_what_the_connect_had() {
+        use punktfunk_core::quic::VIDEO_CAP_HDR;
+        let keyframes = Arc::new(AtomicU32::new(0));
+        let mut f = super::super::swap::tests::fake();
+        let connect = hdr_client(&mut f);
+        for (hdr, read) in [(false, connect & !VIDEO_CAP_HDR), (true, connect)] {
+            let ask = RebuildAsk::Hdr(hdr);
+            let plan = rebuild_plan::plan(&ask, &f.st.rebuild_facts()).expect("a format rebuild");
+            let out = f.st.perform(plan, ask, |_, plan, _, _| {
+                script(Script::Pipeline(SMALL, 20_000), plan, &keyframes)
+            });
+            assert!(matches!(out, Ok(Rebuilt::Built)), "hdr {hdr}");
+            assert_eq!(f.st.facts.format_facts.video_caps, read, "hdr {hdr}");
+        }
+    }
+
+    /// An HDR ask that would relight a display another session is on is refused, and so is one
+    /// on a session that does not follow its source: nothing builds, the abilities and the
+    /// display stay, and the control task hears the ask failed.
+    #[test]
+    fn a_shared_display_refuses_the_ask() {
+        let keyframes = Arc::new(AtomicU32::new(0));
+        for (hold, follows) in [(Hold::Shared, true), (Hold::Alone, false)] {
+            let mut f = super::super::swap::tests::fake();
+            let connect = hdr_client(&mut f);
+            f.st.facts.format_facts.follows = follows;
+            f.st.display.vd_params.hdr = true;
+            let facts = RebuildFacts {
+                hold,
+                ..f.st.rebuild_facts()
+            };
+            let ask = RebuildAsk::Hdr(false);
+            let plan = rebuild_plan::plan(&ask, &facts).expect("a format rebuild");
+            let out = f.st.perform(plan, ask, |_, plan, _, _| {
+                script(Script::Pipeline(SMALL, 20_000), plan, &keyframes)
+            });
+            let name = format!("{hold:?}, follows {follows}");
+            assert!(!matches!(out, Ok(Rebuilt::Built)), "{name}");
+            assert_eq!(f.st.facts.format_facts.video_caps, connect, "{name}");
+            assert!(f.st.display.vd_params.hdr, "{name}: the display stays lit");
+            assert_eq!(f.codecs.try_recv().ok(), Some(None), "{name}");
         }
     }
 

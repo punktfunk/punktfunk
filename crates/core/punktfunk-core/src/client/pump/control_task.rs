@@ -91,6 +91,7 @@ impl ControlTask {
                         CtrlRequest::Mode(mode, view, display_mm, monitor_mm) => Reconfigure {
                             mode,
                             exclude_codecs: 0,
+                            hdr: None,
                             view,
                             display_mm,
                             monitor_mm,
@@ -99,9 +100,16 @@ impl ControlTask {
                         CtrlRequest::Codec(exclude) => Reconfigure {
                             mode: *mode_slot.lock().unwrap_or_else(|e| e.into_inner()),
                             exclude_codecs: exclude,
+                            hdr: None,
                             view: None,
                             display_mm: crate::quic::DisplaySize::Kept,
                             monitor_mm: crate::quic::DisplaySize::Kept,
+                        }
+                        .encode_v2(),
+                        CtrlRequest::Hdr(hdr) => Reconfigure {
+                            mode: *mode_slot.lock().unwrap_or_else(|e| e.into_inner()),
+                            hdr: Some(hdr),
+                            ..Reconfigure::default()
                         }
                         .encode_v2(),
                         CtrlRequest::Probe(p) => crate::quic::ProbeShaped::from(p).encode_v2(),
@@ -158,6 +166,14 @@ impl ControlTask {
                             tracing::warn!(excluded = ack.exclude_codecs, "host refused codec change");
                             shared.codec_refused.store(ack.exclude_codecs, Ordering::Relaxed);
                         }
+                    } else if let Some((ack, hdr)) = decode::<Reconfigured>(ty, &body)
+                        .ok()
+                        .and_then(|a| Some((a, a.hdr?)))
+                    {
+                        // An HDR answer: a yes arrives as the new epoch's config and frames.
+                        tracing::info!(hdr, accepted = ack.accepted, "host answered HDR ask");
+                        let answer = if ack.accepted { 1 } else { 2 };
+                        shared.hdr_answer.store(answer, Ordering::Relaxed);
                     } else if let Ok(ack) = decode::<Reconfigured>(ty, &body) {
                         // An anchored host says what it delivers in a `StreamConfig` instead.
                         if ack.accepted && !anchor.lock().unwrap_or_else(|e| e.into_inner()).on {

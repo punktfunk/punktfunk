@@ -15,6 +15,7 @@ pub(crate) mod input_test;
 pub(crate) mod key_combo_editor;
 pub(crate) mod library;
 pub(crate) mod licenses;
+pub(crate) mod map;
 
 pub(crate) mod pad_menu;
 pub(crate) mod pair;
@@ -208,6 +209,8 @@ pub struct Ctx<'a> {
     pub t: f64,
     /// What each paired host listed of its profiles this run.
     pub(crate) profiles: &'a profiles::ProfileBook,
+    /// The sides of a split screen; `None` with no sides.
+    pub(crate) split: Option<&'a map::Split>,
     /// This frame's ink, motion and inset. Input reads the last frame's.
     pub ui: &'a crate::theme::Frame,
 }
@@ -261,6 +264,7 @@ impl<'a> Ctx<'a> {
             device: &DESKTOP,
             t: 0.0,
             profiles: &profiles::NO_PROFILES,
+            split: None,
             ui: Box::leak(Box::default()),
         }
     }

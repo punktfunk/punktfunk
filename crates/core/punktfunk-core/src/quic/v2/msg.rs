@@ -231,6 +231,19 @@ impl FieldValue for StartStage {
     }
 }
 
+/// A yes or no a message may leave out: `None` writes nothing.
+impl FieldValue for Option<bool> {
+    fn put(&self, f: Fields, tag: u64) -> Fields {
+        match self {
+            Some(b) => f.bool(tag, *b),
+            None => f,
+        }
+    }
+    fn get(v: &[u8]) -> Result<Self> {
+        bool_of(v).map(Some)
+    }
+}
+
 /// A byte a message may leave out: `None` writes nothing.
 impl FieldValue for Option<u8> {
     fn put(&self, f: Fields, tag: u64) -> Fields {
@@ -326,10 +339,10 @@ v2_message!(Refused = reg::MSG_REFUSED,
     check |m| m.bounded());
 
 v2_message!(Reconfigure = reg::MSG_RECONFIGURE,
-    { 1 => mode, 2 => exclude_codecs, 3 => view, 5 => display_mm, 6 => monitor_mm },
+    { 1 => mode, 2 => exclude_codecs, 3 => view, 5 => display_mm, 6 => monitor_mm, 7 => hdr },
     exact 4 => mode);
 v2_message!(Reconfigured = reg::MSG_RECONFIGURED,
-    { 1 => accepted, 2 => mode, 3 => exclude_codecs }, exact 4 => mode,
+    { 1 => accepted, 2 => mode, 3 => exclude_codecs, 5 => hdr }, exact 4 => mode,
     check |m| m.mode.in_reach());
 v2_message!(SetBitrate = reg::MSG_SET_BITRATE, { 1 => bitrate_kbps });
 v2_message!(PipelineGap = reg::MSG_PIPELINE_GAP, { 1 => gap_ms });
@@ -1275,6 +1288,7 @@ mod tests {
         round_trip(Reconfigure {
             mode,
             exclude_codecs: 0,
+            hdr: None,
             view: None,
             display_mm: DisplaySize::Kept,
             monitor_mm: DisplaySize::Kept,
@@ -1282,6 +1296,7 @@ mod tests {
         round_trip(Reconfigure {
             mode,
             exclude_codecs: 0,
+            hdr: None,
             view: Some((1920, 1080)),
             display_mm: DisplaySize::Mm(286, 179),
             monitor_mm: DisplaySize::Mm(929, 392),
@@ -1289,6 +1304,7 @@ mod tests {
         round_trip(Reconfigure {
             mode,
             exclude_codecs: CODEC_HEVC | CODEC_AV1,
+            hdr: None,
             view: None,
             display_mm: DisplaySize::Unknown,
             monitor_mm: DisplaySize::Unknown,
@@ -1297,11 +1313,13 @@ mod tests {
             accepted: true,
             mode,
             exclude_codecs: 0,
+            hdr: None,
         });
         round_trip(Reconfigured {
             accepted: false,
             mode,
             exclude_codecs: CODEC_HEVC,
+            hdr: None,
         });
         round_trip(SetBitrate {
             bitrate_kbps: 80_000,
@@ -1603,6 +1621,7 @@ mod tests {
             round_trip(Reconfigure {
                 mode,
                 exclude_codecs: 0,
+                hdr: None,
                 view: None,
                 display_mm: DisplaySize::Kept,
                 monitor_mm: DisplaySize::Kept,
@@ -1611,6 +1630,7 @@ mod tests {
                 accepted: true,
                 mode,
                 exclude_codecs: 0,
+                hdr: None,
             });
             round_trip(StreamConfig {
                 mode,
@@ -1627,6 +1647,7 @@ mod tests {
             Reconfigure {
                 mode,
                 exclude_codecs: 0,
+                hdr: None,
                 view: None,
                 display_mm: DisplaySize::Kept,
                 monitor_mm: DisplaySize::Kept,
@@ -1730,6 +1751,51 @@ mod tests {
         assert_ne!(
             unknown.fields().into_body(),
             Reconfigure::default().fields().into_body()
+        );
+    }
+
+    /// An HDR ask rides tag 7 and its answer echoes it on tag 5. A mode switch carries
+    /// neither, so its bytes are the ones a host without the ask reads.
+    #[test]
+    fn an_hdr_ask_and_its_echo_cross_the_wire() {
+        let mode = Mode::exact(1920, 1080, 60_000);
+        for hdr in [Some(false), Some(true)] {
+            round_trip(Reconfigure {
+                mode,
+                hdr,
+                ..Default::default()
+            });
+            for accepted in [false, true] {
+                round_trip(Reconfigured {
+                    accepted,
+                    mode,
+                    hdr,
+                    ..Default::default()
+                });
+            }
+        }
+        let body = |hdr| {
+            Reconfigure {
+                mode,
+                hdr,
+                ..Default::default()
+            }
+            .fields()
+            .into_body()
+        };
+        let switch = body(None);
+        assert_eq!(body(Some(false))[switch.len()..], [0x07, 0x01, 0x00]);
+        assert_eq!(body(Some(true))[switch.len()..], [0x07, 0x01, 0x01]);
+        let echo = Reconfigured {
+            accepted: true,
+            mode,
+            ..Default::default()
+        };
+        assert_eq!(
+            Reconfigured::from_body(&echo.fields().into_body())
+                .unwrap()
+                .hdr,
+            None
         );
     }
 
@@ -1978,6 +2044,7 @@ mod tests {
             accepted: true,
             mode,
             exclude_codecs: 0,
+            hdr: None,
         };
         round_trip(answer(reached));
         assert!(Reconfigured::from_body(&answer(far).fields().into_body()).is_err());
@@ -1985,6 +2052,7 @@ mod tests {
             accepted: false,
             mode: Mode::default(),
             exclude_codecs: CODEC_HEVC,
+            hdr: None,
         });
         let config = |mode, picture| StreamConfig {
             mode,

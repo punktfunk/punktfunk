@@ -66,6 +66,12 @@ impl Platform {
         self.facts().can_quit
     }
 
+    /// How many sides of the screen this device offers: the platform's most, and no more than
+    /// `playable`, the streams the device can play at once. Never fewer than one.
+    pub fn sides(self, playable: usize) -> usize {
+        self.facts().sides.min(playable).max(1)
+    }
+
     /// Every answer that follows from the platform alone.
     pub(crate) const fn facts(self) -> &'static PlatformFacts {
         match self {
@@ -176,6 +182,9 @@ pub(crate) struct PlatformFacts {
     /// OK on the Add card also opens the system's Bluetooth settings, where the console does not
     /// pair.
     pub pair_opens_settings: bool,
+    /// The most sides of the screen this platform offers. One is a device that plays one stream
+    /// at a time, and the map says so; a platform whose host has no sides yet offers one too.
+    pub sides: usize,
 }
 
 /// The console is built for the device it runs on, so a Mac's build is what tells it from
@@ -221,6 +230,7 @@ const DESKTOP: PlatformFacts = PlatformFacts {
     player_rules: true,
     pair_where: pf_l10n::console::console_pad_add_where_settings,
     pair_opens_settings: false,
+    sides: 4,
 };
 
 const ANDROID: PlatformFacts = PlatformFacts {
@@ -272,6 +282,7 @@ const ANDROID: PlatformFacts = PlatformFacts {
     player_rules: true,
     pair_where: pf_l10n::console::console_pad_add_where_settings,
     pair_opens_settings: true,
+    sides: 1,
 };
 
 const WEBOS: PlatformFacts = PlatformFacts {
@@ -311,6 +322,7 @@ const WEBOS: PlatformFacts = PlatformFacts {
     player_rules: false,
     pair_where: pf_l10n::console::console_pad_add_where_settings,
     pair_opens_settings: false,
+    sides: 1,
 };
 
 const WEB: PlatformFacts = PlatformFacts {
@@ -346,6 +358,7 @@ const WEB: PlatformFacts = PlatformFacts {
     player_rules: false,
     pair_where: pf_l10n::console::console_pad_add_where_settings,
     pair_opens_settings: false,
+    sides: 1,
 };
 
 const APPLE: PlatformFacts = PlatformFacts {
@@ -395,6 +408,7 @@ const APPLE: PlatformFacts = PlatformFacts {
     player_rules: true,
     pair_where: pf_l10n::console::console_pad_add_where_settings,
     pair_opens_settings: false,
+    sides: 1,
 };
 
 const TIZEN: PlatformFacts = PlatformFacts {
@@ -433,6 +447,7 @@ const TIZEN: PlatformFacts = PlatformFacts {
     player_rules: false,
     pair_where: pf_l10n::console::console_pad_add_where_settings,
     pair_opens_settings: false,
+    sides: 1,
 };
 
 const PS5: PlatformFacts = PlatformFacts {
@@ -467,6 +482,7 @@ const PS5: PlatformFacts = PlatformFacts {
     player_rules: false,
     pair_where: pf_l10n::console::console_pad_add_where_controllers,
     pair_opens_settings: false,
+    sides: 1,
 };
 
 const SWITCH: PlatformFacts = PlatformFacts {
@@ -502,4 +518,5 @@ const SWITCH: PlatformFacts = PlatformFacts {
     player_rules: false,
     pair_where: pf_l10n::console::console_pad_add_where_controllers,
     pair_opens_settings: false,
+    sides: 1,
 };

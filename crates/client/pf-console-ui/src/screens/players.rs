@@ -21,6 +21,7 @@ use crate::model::{BluetoothView, BtStep, ConsoleCmd, FoundPad, OtherDevice, Pad
 use crate::platform::Platform;
 use crate::pointer::{Pointer, PointerKind};
 use crate::screens::add_controller::{self as add, AddCard, Adding, Mode};
+use crate::screens::map::{side_name, Plays, SideFacts};
 use crate::screens::{Ctx, Outbox, Pairs, Screen, ScreenView};
 use crate::theme::{
     corner, space, CardState, Fonts, Frame, PanelStroke, Styled, Tone, Type, ACCENT, ERROR,
@@ -38,6 +39,11 @@ const CARD_H: f64 = 300.0;
 const MARK: f64 = 44.0;
 /// The pad drawing's widest, dp; the room above the card's text clamps it by height.
 const ART_W: f64 = 240.0;
+/// A side's heading over its controllers on a split board, dp: its height, its name's
+/// baseline, and the line's baseline under the name.
+const HEAD_H: f64 = 56.0;
+const HEAD_TITLE: f64 = 14.0;
+const HEAD_LINE: f64 = 24.0;
 /// The battery share at or under which a card, the chip's tag and one notice call it low.
 pub(crate) const LOW_BATTERY: u8 = 20;
 
@@ -182,14 +188,42 @@ pub(super) fn can_test(platform: Platform) -> bool {
     platform.facts().pad_test
 }
 
-/// The cards in row order: controllers by number, those with none after them in list order,
-/// then the `found` ones, "Add a controller", the other devices and the grants.
+/// The sides of a split screen in the board's order: this console's first, then the others as
+/// the screen lays them out. Empty while the screen is not split.
+fn sides<'a>(ctx: &Ctx<'a>) -> Vec<&'a SideFacts> {
+    let Some(split) = ctx.split.filter(|s| s.split()) else {
+        return Vec::new();
+    };
+    let this = split.sides.iter().filter(|f| f.side == split.this);
+    this.chain(split.sides.iter().filter(|f| f.side != split.this))
+        .collect()
+}
+
+/// A controller's group on a split board: its side's place in [`sides`], or past them for a
+/// controller with no side yet. `None` while the screen is not split.
+fn group(ctx: &Ctx, p: &PadInfo) -> Option<usize> {
+    let sides = sides(ctx);
+    if sides.is_empty() {
+        return None;
+    }
+    let handle = p.id.parse::<u32>().ok();
+    let on = |f: &&SideFacts| handle.is_some_and(|h| f.pads.contains(&h));
+    Some(sides.iter().position(on).unwrap_or(sides.len()))
+}
+
+/// The cards in row order: controllers by number, grouped by side on a split screen, those
+/// with no number after them in list order, then the `found` ones, "Add a controller", the other devices and the grants.
 pub(super) fn targets(ctx: &Ctx, others: &[OtherDevice], found: &[FoundPad]) -> Vec<Target> {
     let mut all: Vec<Target> = if ctx.pads.is_empty() {
         vec![Target::NoPads]
     } else {
         let mut order: Vec<usize> = (0..ctx.pads.len()).collect();
-        order.sort_by_key(|&i| ctx.pads[i].number.unwrap_or(u8::MAX));
+        order.sort_by_key(|&i| {
+            (
+                group(ctx, &ctx.pads[i]),
+                ctx.pads[i].number.unwrap_or(u8::MAX),
+            )
+        });
         order.into_iter().map(Target::Pad).collect()
     };
     all.extend((0..found.len()).map(Target::Found));
@@ -485,7 +519,25 @@ impl ScreenView for PlayersScreen {
         let drawings = &self.drawings;
         let (cw, ch, gap) = (CARD_W * k, CARD_H * k, space::CARD_GAP * k);
         let cards = &all;
-        let row_w = cards.len() as f64 * (cw + gap) - gap;
+        // On a split screen each side's controllers stand under its heading, a gap apart.
+        let groups: Vec<Option<usize>> = (cards.iter())
+            .map(|t| match t {
+                Target::Pad(i) => group(ctx, &pads[*i]),
+                _ => None,
+            })
+            .collect();
+        let grouped = groups.iter().any(Option::is_some);
+        let head = if grouped { HEAD_H * k } else { 0.0 };
+        let mut xs = Vec::with_capacity(cards.len());
+        let mut x = 0.0;
+        for (i, g) in groups.iter().enumerate() {
+            if i > 0 && grouped && *g != groups[i - 1] {
+                x += gap;
+            }
+            xs.push(x);
+            x += cw + gap;
+        }
+        let row_w = x - gap;
         let w = f64::from(rect.width());
         // The viewport reaches past the cards so the plate's lift is not clipped: its shadow
         // sits 10 down with a 12 blur, so the foot needs the plate's reach, not the air.
@@ -498,7 +550,7 @@ impl ScreenView for PlayersScreen {
         let focus_x = cards
             .iter()
             .position(|t| Some(target_id(*t, pads, found)) == self.tree.focus())
-            .map(|i| x0 + i as f64 * (cw + gap) + cw / 2.0);
+            .map(|i| x0 + xs[i] + cw / 2.0);
         let max = (x0 * 2.0 + row_w - w).max(0.0);
         let want = focus_x.map_or(0.0, |x| (x - w / 2.0).clamp(0.0, max));
         self.tree.follow(
@@ -512,10 +564,20 @@ impl ScreenView for PlayersScreen {
             .group(Group::Row)
             .id(strip)
             .child(El::column().place(Rect::from_xywh(0.0, 0.0, (x0 * 2.0 + row_w) as f32, 1.0)))
+            .children(group_heads(
+                ctx,
+                &groups,
+                &xs,
+                (x0, air),
+                cw,
+                head,
+                fonts,
+                k,
+            ))
             .children(cards.iter().enumerate().map(|(i, t)| {
                 let r = Rect::from_xywh(
-                    (x0 + i as f64 * (cw + gap)) as f32,
-                    air as f32,
+                    (x0 + xs[i]) as f32,
+                    (air + head) as f32,
                     cw as f32,
                     ch as f32,
                 );
@@ -534,7 +596,7 @@ impl ScreenView for PlayersScreen {
                 -air as f32,
                 (top - air) as f32,
                 (w + air) as f32,
-                (ch + air + reach) as f32,
+                (head + ch + air + reach) as f32,
             ));
         let root = El::column().child(row);
         let frame = self.tree.layout(root, rect);
@@ -563,6 +625,99 @@ impl ScreenView for PlayersScreen {
     fn title(&self) -> String {
         pf_l10n::client::pad_title().into()
     }
+}
+
+/// Each side's heading over its controllers, `groups` and `xs` as the row places the cards:
+/// the side's name, and under it whom it plays as on which host, the profile's face leading.
+#[allow(clippy::too_many_arguments)]
+fn group_heads<'a>(
+    ctx: &Ctx<'a>,
+    groups: &[Option<usize>],
+    xs: &[f64],
+    (x0, top): (f64, f64),
+    cw: f64,
+    head: f64,
+    fonts: &'a Fonts,
+    k: f64,
+) -> Vec<El<'a>> {
+    let sides = sides(ctx);
+    let ui = ctx.ui;
+    let mut heads = Vec::new();
+    for (i, g) in groups.iter().enumerate() {
+        let Some(g) = *g else { continue };
+        if i > 0 && groups[i - 1] == Some(g) {
+            continue;
+        }
+        let end = (i..groups.len())
+            .take_while(|j| groups[*j] == Some(g))
+            .last()
+            .unwrap_or(i);
+        let width = xs[end] + cw - xs[i];
+        let facts = sides.get(g);
+        let title = match facts {
+            Some(f) if f.side == ctx.split.map_or(f.side, |s| s.this) && g == 0 => {
+                pf_l10n::console::console_board_this_side()
+            }
+            Some(f) => side_name(f.part).unwrap_or_default(),
+            None => pf_l10n::console::console_board_no_side(),
+        };
+        let plays = facts.and_then(|f| f.plays.clone());
+        let r = Rect::from_xywh((x0 + xs[i]) as f32, top as f32, width as f32, head as f32);
+        heads.push(
+            El::paint(move |canvas, r| group_head(canvas, ui, fonts, title, plays.as_ref(), r, k))
+                .place(r),
+        );
+    }
+    heads
+}
+
+/// One side's heading in `r`: its name, and the line of whom it plays as, cut to `r`.
+fn group_head(
+    canvas: &Canvas,
+    ui: &Frame,
+    fonts: &Fonts,
+    title: &str,
+    plays: Option<&Plays>,
+    r: Rect,
+    k: f64,
+) {
+    use crate::widgets::heading::{self, Kind};
+    canvas.save();
+    canvas.clip_rect(r, None, None);
+    let x = f64::from(r.left);
+    let base = f64::from(r.top) + HEAD_TITLE * k;
+    heading::draw(canvas, ui, fonts, Kind::Band, None, title, x, base, k);
+    if let Some(p) = plays {
+        let base = base + HEAD_LINE * k;
+        match &p.profile {
+            Some(name) => {
+                let line = pf_l10n::console::console_board_plays_as(name, &p.host);
+                let face = |canvas: &Canvas, f: Rect| {
+                    let r = f64::from(f.width()) / 2.0;
+                    let (cx, cy) = (f.center_x(), f.center_y());
+                    crate::widgets::avatar::draw_face(
+                        canvas, ui, fonts, name, None, None, cx, cy, r,
+                    );
+                };
+                heading::draw(
+                    canvas,
+                    ui,
+                    fonts,
+                    Kind::Group,
+                    Some(&face),
+                    &line,
+                    x,
+                    base,
+                    k,
+                );
+            }
+            None => {
+                let line = pf_l10n::console::console_board_plays_on(&p.host);
+                heading::draw(canvas, ui, fonts, Kind::Group, None, &line, x, base, k);
+            }
+        }
+    }
+    canvas.restore();
 }
 
 /// What the whole board shares: Steam's order, and the controller type the settings ask for.

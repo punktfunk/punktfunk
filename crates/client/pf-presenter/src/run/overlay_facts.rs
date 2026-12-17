@@ -4,7 +4,8 @@
 //! `overlay_tick` gathers while a console exists and hands [`OverlayFacts::ctx`] to
 //! `Overlay::frame` once. The gather keeps the mute notices' clocks. The stream's chrome,
 //! notices, held places and ring show once it is connected. The pads are gathered only while
-//! the console shows and the ring's facts only while the ring does: nothing else reads them.
+//! the console or a map shows and the ring's facts only while the ring does: nothing else
+//! reads them.
 
 use super::shell::{capture_hint, overlay_scale};
 use super::stream::ring_facts;
@@ -79,7 +80,10 @@ impl Shell {
         let chrome = stream.is_some_and(|st| st.chosen.stats != StatsVerbosity::Off);
         let pad = self.gamepad.active();
         let overlay = self.overlay.as_deref();
-        let console_visible = overlay.is_some_and(|o| o.console_visible(side.id));
+        // A map names the controllers too, over a console or a stream.
+        let console_visible = overlay.is_some_and(|o| {
+            o.console_visible(side.id) || o.map_open(side.id).is_some() || o.compact_for().is_some()
+        });
         let ring_visible = overlay.is_some_and(|o| o.ring_visible(side.id));
         // Read live from the session's control rather than mirrored into StreamState: the
         // pump knows whether an uplink exists, and a copy would go stale at session end.

@@ -12,9 +12,8 @@ use super::{Connect, Launching, Shell, Takeover, ToastMark, BOTTOM_BAND};
 use crate::model::{SpeedPhase, SpeedStatus};
 use pf_client_core::menu_nav::MenuEvent;
 
-/// A toast's height, dp, and how long it stays up, seconds.
+/// A toast's height, dp.
 const TOAST_H: f64 = 34.0;
-const TOAST_LIFE: f64 = 4.0;
 
 /// Where a toast's first line ends, a byte index into `text`: after the last word that fits in
 /// `room`, px, or inside a first word too wide to fit alone. `measure` is the text's width, px.
@@ -332,7 +331,7 @@ impl Shell {
         if self
             .toast
             .as_ref()
-            .is_some_and(|toast| t - toast.at > TOAST_LIFE)
+            .is_some_and(|toast| t - toast.at > fade::NOTICE_LIFE)
         {
             self.toast = None;
         }
@@ -346,7 +345,7 @@ impl Shell {
             }
             // Seat springs the slide. Fade stays linear: dismissal is a deadline, not a gesture.
             let slide = toast.seat.pos.clamp(0.0, 1.0);
-            let tail = TOAST_LIFE - fade::NOTICE_TAIL;
+            let tail = fade::NOTICE_LIFE - fade::NOTICE_TAIL;
             let fading = if age > tail {
                 (1.0 - (age - tail) / fade::NOTICE_TAIL).max(0.0)
             } else {

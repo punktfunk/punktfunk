@@ -344,5 +344,10 @@
 	"console_pad_add_ended": "Title of the Add card after its search ended on its own.",
 	"console_pad_add_ended_line": "Line under 'Search ended' on the Add card: selecting the card searches again.",
 	"console_pad_add_next": "Foot text under a found controller's card. number = the player number it gets once paired.",
-	"console_pad_add_failed": "Toast when pairing a found controller did not work. name = the controller's name."
+	"console_pad_add_failed": "Toast when pairing a found controller did not work. name = the controller's name.",
+	"console_map_end_armed": "Hint while closing a side that plays is armed: a second press ends its stream. game: the game title that side plays.",
+	"console_board_plays_as": "Group line over the controllers of one side of a split screen. profile: the profile name that side plays as. host: the host name.",
+	"console_board_plays_on": "Group line over the controllers of one side of a split screen whose host names no profile. host: the host name.",
+	"console_side_no_controller_title": "Title of the card over one side of a split screen whose last controller disconnected or moved to another side. The game on that side keeps running.",
+	"console_side_no_controller_body": "Line under that title. Split screen is the name of the panel that moves players between sides (console_map_title)."
 }

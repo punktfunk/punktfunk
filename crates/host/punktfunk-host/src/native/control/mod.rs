@@ -341,6 +341,7 @@ fn tell(
             accepted: true,
             mode: d.delivered,
             exclude_codecs: 0,
+            hdr: None,
         })),
     }
 }
@@ -431,9 +432,11 @@ struct ControlTask {
     held_config: Option<v2msg::StreamConfig>,
     pyrowave_pin: rate::PyroWavePin,
     last_accepted_switch: Option<std::time::Instant>,
-    /// Codecs this session's client asked off, and the ask the stream thread has not answered.
+    /// Codecs this session's client asked off, and the codec or HDR ask the stream thread has
+    /// not answered.
     excluded: u8,
     asked: u8,
+    asked_hdr: Option<bool>,
     probe_spacing: ProbeSpacing,
     /// An RFI ask is a frame parity could not repair; the report that closes the window
     /// carries only what parity did repair.
@@ -572,6 +575,7 @@ impl ControlTask {
             last_accepted_switch: None,
             excluded: 0,
             asked: 0,
+            asked_hdr: None,
             probe_spacing: ProbeSpacing::default(),
             unrecovered: UnrecoveredRun::default(),
             offload_guard,
@@ -975,7 +979,7 @@ impl ControlTask {
         }
     }
 
-    /// The stream thread's answer to a codec ask, acked with the ask it answers. A yes
+    /// The stream thread's answer to a codec or HDR ask, acked with the ask it answers. A yes
     /// reached the client as the new epoch's config already.
     async fn on_format_result(&mut self, outcome: Option<super::wiring::FormatOutcome>) -> Step {
         let outcome = outcome.ok_or(Ended)?;
@@ -983,6 +987,7 @@ impl ControlTask {
             accepted: outcome.is_some(),
             mode: self.held.mode(),
             exclude_codecs: std::mem::take(&mut self.asked),
+            hdr: self.asked_hdr.take(),
         };
         self.send(&ack).await
     }
@@ -1398,6 +1403,7 @@ pub(crate) mod tests {
                 accepted: true,
                 mode: mode(800),
                 exclude_codecs: 0,
+                hdr: None,
             }))
         );
     }

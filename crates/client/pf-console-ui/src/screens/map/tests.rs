@@ -1,0 +1,507 @@
+use super::*;
+use MenuDir::{Down, Right, Up};
+
+/// `inner` lies in `outer`, give or take the half pixel a fractional scale rounds an edge by.
+fn within(outer: Rect, inner: Rect) -> bool {
+    inner.left >= outer.left - 0.5
+        && inner.top >= outer.top - 0.5
+        && inner.right <= outer.right + 0.5
+        && inner.bottom <= outer.bottom + 0.5
+}
+
+/// A side that plays a game, as the run loop reports it.
+fn game() -> Plays {
+    Plays {
+        host: "Battlestation".into(),
+        game: Some("Aurora Drift".into()),
+        profile: Some("Anna".into()),
+    }
+}
+
+/// `sides` with every side in `playing` streaming a game, seen by `who`.
+fn facts(sides: &Sides, playing: &[SideId], who: Who, compact: bool) -> Facts {
+    let split = Split::of(sides, sides.keyboard(), |s| playing.contains(&s).then(game));
+    Facts::of(sides, &split, who, compact)
+}
+
+/// The sides of each row: one side with pad 1 on it; two sides with pad 1 on the first and
+/// pad 2 on the second; three; four at the limit; a device that plays one stream.
+struct World {
+    one: Sides,
+    two: Sides,
+    three: Sides,
+    four: Sides,
+    tv: Sides,
+    a: SideId,
+    b: SideId,
+}
+
+fn world() -> World {
+    let mut one = Sides::new(4);
+    one.came_into_use(1);
+    let a = one.keyboard();
+    let mut two = Sides::new(4);
+    two.came_into_use(1);
+    let b = two.open(Who::Pad(2)).unwrap();
+    let mut three = Sides::new(4);
+    three.came_into_use(1);
+    three.open(Who::Pad(2)).unwrap();
+    three.open(Who::Pad(3)).unwrap();
+    let mut four = Sides::new(4);
+    four.came_into_use(1);
+    for pad in 2..=4 {
+        four.open(Who::Pad(pad)).unwrap();
+    }
+    let mut tv = Sides::new(1);
+    tv.came_into_use(1);
+    World {
+        one,
+        two,
+        three,
+        four,
+        tv,
+        a,
+        b,
+    }
+}
+
+/// One row per rule of §8.4 and §8.6 the map enforces: where it opens, then what one press
+/// does from a state.
+#[test]
+fn the_map_follows_the_rules_of_the_split() {
+    let w = world();
+    let (a, b) = (w.a, w.b);
+    let p1 = Who::Pad(1);
+    let third = w.three.side_of(3).unwrap();
+    // Where the map opens: the likeliest move.
+    let opens: [(&str, Facts, Spot); 6] = [
+        (
+            "one side: on New side",
+            facts(&w.one, &[], p1, false),
+            Spot::New,
+        ),
+        (
+            "two sides: on the other",
+            facts(&w.two, &[], p1, false),
+            Spot::Side(b),
+        ),
+        (
+            "three: on your own",
+            facts(&w.three, &[], Who::Pad(3), false),
+            Spot::Side(third),
+        ),
+        (
+            "plays one stream: on your own",
+            facts(&w.tv, &[], p1, false),
+            Spot::Side(a),
+        ),
+        (
+            "the keyboard, one side",
+            facts(&w.one, &[], Who::Keyboard, false),
+            Spot::New,
+        ),
+        (
+            "compact: on the first side",
+            facts(&w.two, &[], Who::Pad(9), true),
+            Spot::Side(a),
+        ),
+    ];
+    for (name, f, spot) in opens {
+        assert_eq!(f.likeliest(), spot, "{name}");
+    }
+    let at = |s: SideId| State::At(Spot::Side(s));
+    // A side on the foot of the full screen.
+    let low = (Split::of(&w.four, a, |_| None).sides.iter())
+        .find(|f| f.part.y > 0)
+        .unwrap()
+        .side;
+    let new = State::At(Spot::New);
+    let console_two = facts(&w.two, &[], p1, false);
+    let playing_two = facts(&w.two, &[a, b], p1, false);
+    let empty_b = {
+        let mut sides = Sides::new(4);
+        sides.came_into_use(1);
+        let b = sides.open(Who::Keyboard).unwrap();
+        (facts(&sides, &[b], p1, false), b)
+    };
+    type Row = (&'static str, Facts, State, Input, State, Option<MapAction>);
+    let rows: Vec<Row> = vec![
+        // Getting there and moving.
+        (
+            "☰ then OK splits",
+            facts(&w.one, &[], p1, false),
+            new,
+            Input::Ok,
+            new,
+            Some(MapAction::Open(p1)),
+        ),
+        (
+            "☰ then OK hops",
+            console_two.clone(),
+            at(b),
+            Input::Ok,
+            at(b),
+            Some(MapAction::Move(p1, b)),
+        ),
+        (
+            "OK on your own side changes nothing",
+            console_two.clone(),
+            at(a),
+            Input::Ok,
+            at(a),
+            Some(MapAction::Cancel),
+        ),
+        (
+            "a click picks a side",
+            console_two.clone(),
+            at(a),
+            Input::Pick(Spot::Side(b)),
+            at(b),
+            Some(MapAction::Move(p1, b)),
+        ),
+        (
+            "the stick crosses to the other side",
+            console_two.clone(),
+            at(a),
+            Input::Move(Right),
+            at(b),
+            None,
+        ),
+        (
+            "down from the screen is New side",
+            console_two.clone(),
+            at(a),
+            Input::Move(Down),
+            new,
+            None,
+        ),
+        (
+            "up from New side is the screen",
+            console_two.clone(),
+            new,
+            Input::Move(Up),
+            at(a),
+            None,
+        ),
+        (
+            "at the limit no New side",
+            facts(&w.four, &[], p1, false),
+            at(low),
+            Input::Move(Down),
+            at(low),
+            None,
+        ),
+        (
+            "plays one stream: OK on the row does nothing",
+            facts(&w.tv, &[], p1, false),
+            new,
+            Input::Ok,
+            new,
+            None,
+        ),
+        (
+            "Back closes the map",
+            console_two.clone(),
+            at(b),
+            Input::Back,
+            at(b),
+            Some(MapAction::Cancel),
+        ),
+        // Closing.
+        (
+            "your console side closes at once",
+            console_two.clone(),
+            at(a),
+            Input::Close,
+            at(a),
+            Some(MapAction::Close(a)),
+        ),
+        (
+            "your playing side arms first",
+            playing_two.clone(),
+            at(a),
+            Input::Close,
+            State::Armed(a),
+            None,
+        ),
+        (
+            "the second press closes it",
+            playing_two.clone(),
+            State::Armed(a),
+            Input::Close,
+            State::Armed(a),
+            Some(MapAction::Close(a)),
+        ),
+        (
+            "a move disarms",
+            playing_two.clone(),
+            State::Armed(a),
+            Input::Move(Right),
+            at(b),
+            None,
+        ),
+        (
+            "another player's side stays",
+            playing_two.clone(),
+            at(b),
+            Input::Close,
+            at(b),
+            None,
+        ),
+        (
+            "an empty side anyone closes",
+            empty_b.0.clone(),
+            at(empty_b.1),
+            Input::Close,
+            State::Armed(empty_b.1),
+            None,
+        ),
+        (
+            "New side closes nothing",
+            console_two.clone(),
+            new,
+            Input::Close,
+            new,
+            None,
+        ),
+        (
+            "the last side stays",
+            facts(&w.one, &[], p1, false),
+            at(a),
+            Input::Close,
+            at(a),
+            None,
+        ),
+        // Stacking.
+        (
+            "two sides stack, the map stays",
+            console_two.clone(),
+            at(b),
+            Input::Stack,
+            at(b),
+            Some(MapAction::Stack),
+        ),
+        (
+            "three sides do not stack",
+            facts(&w.three, &[], p1, false),
+            at(a),
+            Input::Stack,
+            at(a),
+            None,
+        ),
+        // The compact map.
+        (
+            "compact: OK places the controller",
+            facts(&w.two, &[], Who::Pad(9), true),
+            at(b),
+            Input::Ok,
+            at(b),
+            Some(MapAction::Move(Who::Pad(9), b)),
+        ),
+        (
+            "compact: Back waits for an answer",
+            facts(&w.two, &[], Who::Pad(9), true),
+            at(a),
+            Input::Back,
+            at(a),
+            None,
+        ),
+        (
+            "compact: closes nothing",
+            facts(&w.two, &[a], Who::Pad(9), true),
+            at(a),
+            Input::Close,
+            at(a),
+            None,
+        ),
+        (
+            "compact: stacks nothing",
+            facts(&w.two, &[], Who::Pad(9), true),
+            at(a),
+            Input::Stack,
+            at(a),
+            None,
+        ),
+        (
+            "compact: no New side",
+            facts(&w.two, &[], Who::Pad(9), true),
+            at(a),
+            Input::Move(Down),
+            at(a),
+            None,
+        ),
+    ];
+    for (name, f, from, input, to, action) in rows {
+        assert_eq!(step(from, input, &f), (to, action), "{name}");
+    }
+}
+
+/// Opened by the keyboard, the map closes the side it types in; the keyboard counts as on it.
+#[test]
+fn the_keyboard_closes_the_side_it_types_in() {
+    let w = world();
+    let f = facts(&w.two, &[], Who::Keyboard, false);
+    let a = w.a;
+    assert_eq!(f.yours, Some(a));
+    let at = State::At(Spot::Side(a));
+    assert_eq!(step(at, Input::Close, &f), (at, Some(MapAction::Close(a))));
+}
+
+/// The sides change while the map is open: focus stays on a side still there, and leaves one
+/// that closed for the likeliest move.
+#[test]
+fn an_open_map_follows_the_sides() {
+    let mut w = world();
+    let split = |s: &Sides| Split::of(s, s.keyboard(), |_| None);
+    let mut map = Map::open(&w.two, &split(&w.two), Who::Pad(1));
+    assert_eq!(map.state, State::At(Spot::Side(w.b)));
+    w.two.stack();
+    map.update(&w.two, &split(&w.two));
+    assert_eq!(map.state, State::At(Spot::Side(w.b)), "a stack keeps focus");
+    w.two.close(w.b);
+    map.update(&w.two, &split(&w.two));
+    assert_eq!(map.state, State::At(Spot::New), "one side again: New side");
+}
+
+/// Each side is named by where it lies.
+#[test]
+fn a_side_is_named_by_where_it_lies() {
+    let w = world();
+    let names = |s: &Sides| -> Vec<Option<&str>> {
+        Split::of(s, s.keyboard(), |_| None)
+            .sides
+            .iter()
+            .map(|f| side_name(f.part))
+            .collect()
+    };
+    assert_eq!(names(&w.one), [None]);
+    assert_eq!(names(&w.two), [Some("Left side"), Some("Right side")]);
+    let four: Vec<_> = names(&w.four).into_iter().flatten().collect();
+    assert_eq!(
+        four,
+        [
+            "Top left side",
+            "Bottom left side",
+            "Top right side",
+            "Bottom right side"
+        ]
+    );
+}
+
+/// The map at the console's five sizes, open on two sides and on four, and the compact map:
+/// every word and the card inside the window, the cells inside the card.
+#[test]
+fn the_map_lays_out_at_every_size() {
+    let w = world();
+    let fonts = crate::theme::build_fonts().unwrap();
+    let pads: Vec<PadInfo> = (1..=4)
+        .map(|n| PadInfo {
+            name: format!("Pad {n}"),
+            id: n.to_string(),
+            number: Some(n as u8),
+            ..Default::default()
+        })
+        .collect();
+    let sizes = [
+        (1280, 800, None),
+        (710, 800, None),
+        (960, 540, Some(0.9)),
+        (780, 1688, Some(2.0)),
+        (2130, 2400, Some(3.0)),
+    ];
+    for (sw, sh, scale) in sizes {
+        let k = scale.unwrap_or_else(|| crate::theme::scale_for(f64::from(sh)));
+        let area = Rect::from_wh(sw as f32, sh as f32);
+        let all = [w.a, w.b];
+        let maps = [
+            (
+                "one",
+                Map::open(&w.one, &Split::of(&w.one, w.a, |_| None), Who::Pad(1)),
+            ),
+            (
+                "two",
+                Map::open(
+                    &w.two,
+                    &Split::of(&w.two, w.a, |s| all.contains(&s).then(game)),
+                    Who::Pad(1),
+                ),
+            ),
+            (
+                "four",
+                Map::open(
+                    &w.four,
+                    &Split::of(&w.four, w.a, |_| Some(game())),
+                    Who::Pad(1),
+                ),
+            ),
+            (
+                "tv",
+                Map::open(&w.tv, &Split::of(&w.tv, w.a, |_| None), Who::Pad(1)),
+            ),
+            ("compact", Map::compact(&w.two, 3, |_| None)),
+        ];
+        for (name, mut map) in maps {
+            let mut surface = skia_safe::surfaces::raster_n32_premul((sw, sh)).unwrap();
+            let ui = Frame::default();
+            crate::textprobe::begin();
+            map.draw(surface.canvas(), &ui, &fonts, area, &pads, k, 1.0 / 60.0);
+            let runs = crate::textprobe::end();
+            let at = format!("{name} at {sw}x{sh}");
+            assert!(within(area, map.card), "{at}: the card {:?}", map.card);
+            assert!(!runs.is_empty(), "{at}: words are drawn");
+            for r in &runs {
+                let inside = r.x0 >= map.card.left - 0.5
+                    && r.x1 <= map.card.right + 0.5
+                    && r.y0 >= map.card.top - 0.5
+                    && r.y1 <= map.card.bottom + 0.5;
+                assert!(inside, "{at}: {r:?} leaves the card {:?}", map.card);
+            }
+            for cell in &map.facts.cells {
+                let r = map.tree.rect(cell_id(cell.facts.side)).expect("a cell");
+                assert!(within(map.card, r), "{at}: a cell leaves the card");
+                assert!(r.height() > 20.0 * k as f32, "{at}: a cell has room: {r:?}");
+            }
+            if name == "one" {
+                let r = map.tree.rect(new_id()).expect("New side");
+                assert!(within(map.card, r), "{at}: New side leaves the card");
+                assert!(runs.iter().any(|r| r.text == "New side"), "{at}");
+            }
+            if name == "tv" {
+                let says = c::console_map_one_stream();
+                assert!(runs.iter().any(|r| r.text == says), "{at}: {runs:?}");
+            }
+            if name == "compact" {
+                assert!(runs.iter().any(|r| r.text == "Pad 3 is Player 3"), "{at}");
+            }
+        }
+    }
+}
+
+/// A press on a cell picks it, a press outside the card is Back.
+#[test]
+fn a_press_picks_a_side_or_leaves() {
+    let w = world();
+    let fonts = crate::theme::build_fonts().unwrap();
+    let split = Split::of(&w.two, w.a, |_| None);
+    let mut map = Map::open(&w.two, &split, Who::Pad(1));
+    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+    let area = Rect::from_wh(1280.0, 800.0);
+    map.draw(
+        surface.canvas(),
+        &Frame::default(),
+        &fonts,
+        area,
+        &[],
+        1.0,
+        0.0,
+    );
+    let r = map.tree.rect(cell_id(w.b)).unwrap();
+    let press = |x: f32, y: f32| Pointer {
+        x: f64::from(x),
+        y: f64::from(y),
+        kind: PointerKind::Press,
+    };
+    let picked = map.pointer(press(r.center_x(), r.center_y()));
+    assert_eq!(picked, Some(MapAction::Move(Who::Pad(1), w.b)));
+    assert_eq!(map.pointer(press(2.0, 2.0)), Some(MapAction::Cancel));
+}

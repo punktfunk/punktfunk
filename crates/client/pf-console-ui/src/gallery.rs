@@ -255,13 +255,13 @@ fn outlines(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
 }
 
 /// The pill family, a row each: its sizes, its looks, its leads and its trails, the heights a
-/// caller owns, a label cut to its rectangle, the tag at its three sides, low and held, and the
-/// switch.
+/// caller owns, a label cut to its rectangle, the tag at its three sides, low and held, the
+/// keyboard's tag, and the switch.
 fn pills(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
     use crate::icons::{self, Icon};
     use crate::widgets::{
-        open_tag, switch, tag, Lead, Look, Mark, Pill, Size, Tag, Trail, SWITCH_W, TAG_IN_TEXT,
-        TAG_ON_CARD, TAG_ON_STREAM,
+        keyboard_tag, open_tag, switch, tag, Lead, Look, Mark, Pill, Size, Tag, Trail, SWITCH_W,
+        TAG_IN_TEXT, TAG_ON_CARD, TAG_ON_STREAM,
     };
     use pf_client_core::lucide;
     use pf_client_core::menu_nav::PadBattery;
@@ -482,6 +482,8 @@ fn pills(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
     x += (TAG_ON_STREAM + GAP) * k;
     open_tag(c, ui, square(x, TAG_ON_CARD), k);
     x += (TAG_ON_CARD + GAP) * k;
+    keyboard_tag(c, ui, square(x, TAG_ON_STREAM), k);
+    x += (TAG_ON_STREAM + GAP) * k;
     right = right.max(x);
     y += PITCH;
     // The switch off, gliding, on, and one that cannot be used.
@@ -497,9 +499,9 @@ fn pills(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
     (right.max(x), y * k)
 }
 
-/// What lies over a screen and the cards under it: a sheet bare and with a title and hints, each
-/// scrimming only its own box; a notice whose line wraps over two buttons; the two headings and
-/// one with a lead; a card in each state.
+/// What lies over a screen and the cards under it: a sheet bare and with a title and hints, ☰
+/// among them, each scrimming only its own box; a notice whose line wraps over two buttons; the
+/// two headings and one with a lead; a card in each state.
 fn over(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
     use crate::glyphs::{Hint, HintKey};
     use crate::theme::{card, CardState};
@@ -508,6 +510,7 @@ fn over(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
     let hints = [
         Hint::new(HintKey::Confirm, "Choose"),
         Hint::new(HintKey::Back, "Cancel"),
+        Hint::new(HintKey::Menu, "Split screen"),
     ];
     let sheets = [
         (None, &hints[..0], "Mouse mode"),

@@ -20,6 +20,7 @@
 mod focus;
 mod layout;
 
+pub(crate) use focus::score;
 pub use focus::{Group, Ledger, Plate};
 pub use layout::{Frame, Tree};
 

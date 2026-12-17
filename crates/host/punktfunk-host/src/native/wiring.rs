@@ -24,8 +24,17 @@ pub(crate) struct Delivered {
     pub(crate) corrects: bool,
 }
 
-/// The stream thread's answer to a codec ask: the codec it now encodes, or `None` when the
-/// rebuild failed and the old pipeline streams on.
+/// A format ask the control task vetted, for the stream thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FormatAsk {
+    /// Stream on in this codec.
+    Codec(crate::encode::Codec),
+    /// Stream on in SDR (`false`), or in the HDR the connect asked for (`true`).
+    Hdr(bool),
+}
+
+/// The stream thread's answer to a format ask: the codec it now encodes, or `None` when the
+/// rebuild failed or was refused and the old pipeline streams on.
 pub(crate) type FormatOutcome = Option<crate::encode::Codec>;
 
 /// What the screens past the first tell the client, on the control stream.
@@ -173,8 +182,8 @@ pub(crate) struct ControlEnds {
     /// What an accepted mode ask says of the glass its picture is on. Sent before the ask on
     /// `reconfig_tx`, and only for an ask that states a size.
     pub(crate) glass_tx: std::sync::mpsc::Sender<SizesOnGlass>,
-    /// A codec ask the control task vetted; [`FormatOutcome`] comes back on `format_result_rx`.
-    pub(crate) format_tx: std::sync::mpsc::Sender<crate::encode::Codec>,
+    /// A format ask the control task vetted; [`FormatOutcome`] comes back on `format_result_rx`.
+    pub(crate) format_tx: std::sync::mpsc::Sender<FormatAsk>,
     pub(crate) format_result_rx: tokio::sync::mpsc::UnboundedReceiver<FormatOutcome>,
     /// A keyframe ask, with the anchor it names as failed when it names one.
     pub(crate) keyframe_tx: std::sync::mpsc::Sender<Option<u32>>,
@@ -204,7 +213,7 @@ pub(crate) struct StreamEnds {
     pub(crate) reconfig: std::sync::mpsc::Receiver<Intent>,
     /// [`ControlEnds::glass_tx`]: what the asks on `reconfig` said, oldest first.
     pub(crate) glass: std::sync::mpsc::Receiver<SizesOnGlass>,
-    pub(crate) format_rx: std::sync::mpsc::Receiver<crate::encode::Codec>,
+    pub(crate) format_rx: std::sync::mpsc::Receiver<FormatAsk>,
     pub(crate) format_result_tx: tokio::sync::mpsc::UnboundedSender<FormatOutcome>,
     pub(crate) keyframe: std::sync::mpsc::Receiver<Option<u32>>,
     /// Lost-frame range `(first, last)`.

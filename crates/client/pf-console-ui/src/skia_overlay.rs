@@ -14,7 +14,7 @@ use anyhow::{anyhow, Context as _, Result};
 use ash::vk as avk;
 use ash::vk::Handle as _;
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
-use pf_client_core::sides::{Rect, SideId};
+use pf_client_core::sides::{MapAction, Rect, SideId, Sides, Who};
 use pf_client_core::trust::HudCorner;
 use pf_presenter::overlay::{
     FrameCtx, HudLine, Overlay, OverlayAction, OverlayFrame, PointerInput, RingCommand, RingInput,
@@ -77,6 +77,9 @@ struct DrawnKey {
     resize_step: u16,
     /// Ring draw state (`0` = closed). Opening animates every frame; settled is free.
     ring: u64,
+    /// The players' tags shown, one bit per number, and bit 0 while the side lost its last
+    /// controller.
+    players: u32,
 }
 
 impl DrawnKey {
@@ -98,6 +101,10 @@ impl DrawnKey {
             banner_step: c.banner_step,
             resize_step: c.resize_step,
             ring: c.ring_key,
+            players: c
+                .tags
+                .iter()
+                .fold(u32::from(c.lost), |m, &n| m | 1 << n.min(31)),
         }
     }
 }
@@ -165,6 +172,8 @@ struct Side {
     ring_touch: crate::pointer::Touch,
     /// Scale the ring last drew at; its touch slop and drag ticks grow with it.
     ring_k: f64,
+    /// The players on this side, as its stream's chrome shows them while the window is split.
+    roster: crate::stream_chrome::Roster,
     /// What this side's part of the split slot on glass shows, and where. `None` while that
     /// slot holds no part of this side.
     split_drawn: Option<(Rect, PartDrawn)>,
@@ -225,6 +234,8 @@ pub struct SkiaOverlay {
     /// Last console render, for the idle rate. `None` once stream chrome took the slots.
     console_at: Option<Instant>,
     console_cost: FrameCost,
+    /// The compact map across the window, and the controller it is open for.
+    compact: Option<(u32, crate::Map)>,
 }
 
 /// What builds the console of a side opened later: the first console's handles, which give
@@ -265,6 +276,7 @@ impl SkiaOverlay {
             more: None,
             console_at: None,
             console_cost: FrameCost::default(),
+            compact: None,
         }
     }
 
@@ -307,6 +319,23 @@ impl SkiaOverlay {
     fn side_mut(&mut self, side: SideId) -> Option<&mut Side> {
         self.sides.iter_mut().find(|s| s.side == side)
     }
+
+    /// `side`'s console, when it has one.
+    fn shell_mut(&mut self, side: SideId) -> Option<&mut Shell> {
+        self.side_mut(side)?.shell.as_mut()
+    }
+
+    /// What each side streams, as its console dialed it.
+    fn plays(&self) -> Vec<(SideId, Option<crate::Plays>)> {
+        (self.sides.iter())
+            .map(|s| (s.side, s.shell.as_ref().and_then(Shell::plays)))
+            .collect()
+    }
+}
+
+/// What side `side` streams, out of [`SkiaOverlay::plays`].
+fn plays_of(plays: &[(SideId, Option<crate::Plays>)], side: SideId) -> Option<crate::Plays> {
+    (plays.iter().find(|(s, _)| *s == side)).and_then(|(_, p)| p.clone())
 }
 
 impl MoreConsoles {
@@ -341,11 +370,16 @@ impl MoreConsoles {
 
 /// What a side's stream chrome shows this frame, read before the damage gate.
 struct Chrome {
+    /// The console's map is open over the stream: the part redraws every frame.
+    map: bool,
     banner_alpha: f64,
     banner_step: u8,
     resize_phase: Option<f64>,
     resize_step: u16,
     ring_key: u64,
+    /// The players' tags and the loss of the last one: shown only while the window is split.
+    tags: Vec<u8>,
+    lost: bool,
 }
 
 impl Side {
@@ -360,6 +394,7 @@ impl Side {
             ring_drawn_at: None,
             ring_touch: crate::pointer::Touch::default(),
             ring_k: 1.0,
+            roster: Default::default(),
             split_drawn: None,
         }
     }
@@ -369,7 +404,7 @@ impl Side {
     }
 
     /// Console keys and text only while visible. Chord-modified keys stay the run loop's.
-    /// During a stream, only the open ring consumes keys.
+    /// During a stream, only the open map, else the open ring, consumes keys.
     fn handle_event(&mut self, event: &sdl3::event::Event) -> bool {
         if !self.console_visible() {
             if let sdl3::event::Event::KeyDown {
@@ -380,10 +415,14 @@ impl Side {
             } = event
             {
                 use sdl3::keyboard::Mod;
-                if self.ring.open()
-                    && !keymod
-                        .intersects(Mod::LCTRLMOD | Mod::RCTRLMOD | Mod::LALTMOD | Mod::RALTMOD)
-                {
+                let chord =
+                    keymod.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD | Mod::LALTMOD | Mod::RALTMOD);
+                let map = self.shell.as_mut().filter(|s| s.map_open().is_some());
+                if let (Some(shell), Some(key), false) = (map, key_of(*sc), chord) {
+                    let shift = keymod.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD);
+                    return shell.key(key, shift, *repeat);
+                }
+                if self.ring.open() && !chord {
                     if let Some(key) = key_of(*sc) {
                         return self.ring.key(key, *repeat);
                     }
@@ -423,10 +462,15 @@ impl Side {
         }
     }
 
+    /// An open map takes the event first, over the console or the stream; then the open ring
+    /// over a stream, else the visible console.
     fn handle_menu(&mut self, event: MenuEvent) -> Option<MenuPulse> {
         // ☰ moves nothing, not even the glyph legend or the ring's idle clock.
         if event == MenuEvent::Menu {
             return None;
+        }
+        if let Some(shell) = (self.shell.as_mut()).filter(|s| s.map_open().is_some()) {
+            return shell.handle_menu(event);
         }
         if !self.console_visible() && self.ring.open() {
             let pulse = self.ring.menu(event);
@@ -446,12 +490,17 @@ impl Side {
         }
     }
 
-    /// The console takes the pointer while visible, the open ring otherwise. The one that
-    /// skips an event drops its finger, so no gesture outlives a switch.
+    /// The console takes the pointer while visible or while its map is open over the stream,
+    /// the open ring otherwise. The one that skips an event drops its finger, so no gesture
+    /// outlives a switch.
     fn handle_pointer(&mut self, input: PointerInput) -> bool {
         if self.console_visible() {
             self.ring_touch.reset();
             return self.shell.as_mut().is_some_and(|s| s.pointer_input(input));
+        }
+        if let Some(shell) = (self.shell.as_mut()).filter(|s| s.map_open().is_some()) {
+            self.ring_touch.reset();
+            return shell.pointer_input(input);
         }
         if let Some(shell) = &mut self.shell {
             shell.touch.reset();
@@ -480,9 +529,11 @@ impl Side {
             | SessionPhase::AwaitingApproval
             | SessionPhase::LaunchRefused(_) => {}
         }
-        // An open ring is the ended stream's. Left up, it masks the next stream's pad.
+        // An open ring is the ended stream's. Left up, it masks the next stream's pad. The
+        // players' tags and the loss card are that stream's too.
         if matches!(phase, SessionPhase::Ended(_)) {
             self.ring.input(RingInput::Cancel);
+            self.roster.shows = crate::stream_chrome::Shows::Nothing;
         }
         if let Some(shell) = &mut self.shell {
             shell.session_phase(phase);
@@ -504,6 +555,7 @@ impl Side {
             }
         }
         Chrome {
+            map: self.shell.as_ref().is_some_and(|s| s.map_open().is_some()),
             banner_alpha,
             banner_step: (banner_alpha * 32.0).round() as u8,
             resize_phase,
@@ -511,12 +563,15 @@ impl Side {
             // the damage gate. `+ 1` keeps phase 0 nonzero so the first frame draws.
             resize_step: resize_phase.map_or(0, |p| (p * 120.0) as u16 + 1),
             ring_key: self.ring.damage(),
+            tags: Vec::new(),
+            lost: false,
         }
     }
 
-    /// The chrome on `canvas` over `size` pixels: the scrim under the HUD, the exit hint
-    /// where no other pill stands, the ring on top. Answers the HUD's rects, and whether the
-    /// HUD alone drew; the scrim, the banner and the ring blend over the whole part.
+    /// The chrome on `canvas` over `size` pixels: the scrim under the HUD, which holds the
+    /// players' chip and the loss card of a split window, the exit hint where no other pill
+    /// stands, the ring on top. Answers the HUD's rects, and whether the HUD alone drew; the
+    /// scrim, the banner and the ring blend over the whole part.
     fn draw_chrome(
         &mut self,
         canvas: &skia_safe::Canvas,
@@ -543,6 +598,9 @@ impl Side {
             // Access toast outranks the capture hint for its few seconds.
             pill: ctx.notice.or(ctx.hint),
             held: ctx.held,
+            tags: &c.tags,
+            pad: ctx.pad_pref.unwrap_or_default(),
+            lost: c.lost,
         };
         let hud_rects = draw_hud(canvas, ui, fonts, &hud, size, scale);
         let banner = hud.pill.is_none() && c.banner_step > 0;
@@ -556,7 +614,9 @@ impl Side {
                 .render(canvas, ui, size.0, size.1, scale, fonts, dt);
             self.ring_k = f64::from(scale);
         }
-        let hud_only = c.resize_phase.is_none() && !banner && c.ring_key == 0;
+        let map = (self.shell.as_mut())
+            .is_some_and(|s| s.draw_own_map(canvas, size.0, size.1, fonts, ctx.pads));
+        let hud_only = c.resize_phase.is_none() && !banner && c.ring_key == 0 && !map;
         (hud_rects, hud_only)
     }
 }
@@ -701,6 +761,12 @@ impl Overlay for SkiaOverlay {
         self.side_mut(side)?.shell.as_mut()?.take_action()
     }
 
+    fn side_players(&mut self, side: SideId, numbers: &[u8]) {
+        if let Some(s) = self.side_mut(side) {
+            s.roster.set(numbers, Instant::now());
+        }
+    }
+
     fn ring_input(&mut self, side: SideId, input: RingInput) {
         if let Some(s) = self.side_mut(side) {
             s.ring.input(input);
@@ -774,6 +840,75 @@ impl Overlay for SkiaOverlay {
         if let Some(shell) = self.side_mut(side).and_then(|s| s.shell.as_mut()) {
             shell.first_picture();
         }
+    }
+
+    fn sides(&self, playable: usize) -> usize {
+        let console = self.sides.iter().find_map(|s| s.shell.as_ref());
+        match (&self.more, console) {
+            (Some(_), Some(shell)) => shell.device.platform.sides(playable),
+            _ => 1,
+        }
+    }
+
+    fn plays_name(&self, side: SideId) -> Option<String> {
+        let plays = self.side(side)?.shell.as_ref()?.dialed_plays()?;
+        Some(match plays.game {
+            Some(game) => format!("{} · {game}", plays.host),
+            None => plays.host,
+        })
+    }
+
+    fn set_sides(&mut self, sides: &Sides) {
+        let plays = self.plays();
+        for s in &mut self.sides {
+            s.ring.offer_split(s.shell.is_some());
+            if let Some(shell) = &mut s.shell {
+                shell.set_sides(sides, s.side, |side| plays_of(&plays, side));
+            }
+        }
+        if let Some((_, map)) = &mut self.compact {
+            map.refresh(sides, |side| plays_of(&plays, side));
+        }
+    }
+
+    fn open_map(&mut self, side: SideId, sides: &Sides, who: Who) {
+        if let Some(shell) = self.shell_mut(side) {
+            shell.open_map(sides, who);
+        }
+    }
+
+    fn map_open(&self, side: SideId) -> Option<Who> {
+        self.side(side)?.shell.as_ref()?.map_open()
+    }
+
+    fn take_map_action(&mut self, side: SideId) -> Option<MapAction> {
+        self.shell_mut(side)?.take_map_action()
+    }
+
+    fn map_asked(&mut self, side: SideId) -> bool {
+        self.shell_mut(side).is_some_and(Shell::map_asked)
+    }
+
+    fn ring_asked_map(&mut self, side: SideId) -> bool {
+        self.side_mut(side).is_some_and(|s| s.ring.take_map())
+    }
+
+    fn open_compact(&mut self, sides: &Sides, pad: u32) {
+        let plays = self.plays();
+        let map = crate::Map::compact(sides, pad, |side| plays_of(&plays, side));
+        self.compact = Some((pad, map));
+    }
+
+    fn compact_for(&self) -> Option<u32> {
+        self.compact.as_ref().map(|(pad, _)| *pad)
+    }
+
+    fn compact_menu(&mut self, event: MenuEvent) -> Option<MapAction> {
+        let action = self.compact.as_mut()?.1.menu(event);
+        if action.is_some() {
+            self.compact = None;
+        }
+        action
     }
 
     fn frame(&mut self, sides: &[FrameCtx]) -> Result<Option<OverlayFrame>> {
@@ -886,13 +1021,14 @@ impl SkiaOverlay {
             && c.banner_step == 0
             && c.resize_step == 0
             && c.ring_key == 0
+            && !c.map
         {
             self.drawn = Drawn::default(); // forget content so re-show re-renders
             return Ok(None);
         }
         let scale = ctx.scale.clamp(0.5, 4.0);
         let key = DrawnKey::of(ctx, &c, ctx.width, ctx.height);
-        if (self.drawn).shows(key, ctx, self.sides[at].banner_text.as_deref()) {
+        if !c.map && (self.drawn).shows(key, ctx, self.sides[at].banner_text.as_deref()) {
             return Ok(self.slots[self.current].as_ref().map(Slot::frame));
         }
 
@@ -936,7 +1072,12 @@ impl SkiaOverlay {
                 if let Some(shell) = &mut side.shell {
                     shell.device.native_mode = Some(ctx.native);
                 }
-                (!side.console_visible()).then(|| side.chrome(ctx))
+                (!side.console_visible()).then(|| {
+                    let mut c = side.chrome(ctx);
+                    let (tags, lost) = side.roster.shown(Instant::now());
+                    (c.tags, c.lost) = (tags.to_vec(), lost);
+                    c
+                })
             });
             chromes.push(chrome);
         }
@@ -944,7 +1085,9 @@ impl SkiaOverlay {
         let on_glass = self.slots[self.current]
             .as_ref()
             .filter(|s| (s.width, s.height, s.ten_bit) == (width, height, ten_bit));
+        let maps = self.compact.is_some() || chromes.iter().flatten().any(|c| c.map);
         let unchanged = on_glass.is_some()
+            && !maps
             && ctxs.iter().zip(&chromes).all(|(ctx, chrome)| {
                 let Some(side) = self.sides.iter().find(|s| s.side == ctx.side) else {
                     return true;
@@ -971,6 +1114,7 @@ impl SkiaOverlay {
             slots,
             sides,
             fonts,
+            compact,
             ..
         } = self;
         let gpu = gpu.as_mut().expect("init ran");
@@ -1003,6 +1147,12 @@ impl SkiaOverlay {
             let key = DrawnKey::of(ctx, c, r.w, r.h);
             let drawn = Drawn::of(key, ctx, side.banner_text.as_deref());
             side.split_drawn = Some((r, PartDrawn::Chrome(drawn)));
+        }
+        // The compact map across every side, drawn by any console in the window's look.
+        let console = sides.iter_mut().find_map(|s| s.shell.as_mut());
+        if let (Some((_, map)), Some(shell)) = (compact.as_mut(), console) {
+            let pads = ctxs.iter().map(|c| c.pads).find(|p| !p.is_empty());
+            shell.draw_map(canvas, map, width, height, fonts, pads.unwrap_or_default());
         }
         let budget = match ks.is_empty() {
             true => base,
@@ -1259,6 +1409,24 @@ mod tests {
         w: 1280,
         h: 800,
     };
+
+    /// One side draws as it did before sides had players: whatever the run loop says of who is
+    /// on it, its chrome shows no tags and no loss, and its damage key stays the same.
+    #[test]
+    fn one_side_shows_no_players() {
+        let shortcuts = pf_client_core::shortcuts::Shortcuts::default();
+        let ctx = hint_only(&shortcuts, WHOLE);
+        let mut side = Side::new(SideId::FIRST, None);
+        let before = side.chrome(&ctx);
+        side.roster.set(&[1, 2], Instant::now());
+        let tags = side.chrome(&ctx);
+        side.roster.set(&[], Instant::now());
+        let lost = side.chrome(&ctx);
+        for c in [&tags, &lost] {
+            assert!(c.tags.is_empty() && !c.lost);
+            assert!(DrawnKey::of(&ctx, c, 1280, 800) == DrawnKey::of(&ctx, &before, 1280, 800));
+        }
+    }
 
     /// The exit hint's words are part of what the slot shows: a pad plugged in while the hint
     /// is up swaps them, though nothing else moved.

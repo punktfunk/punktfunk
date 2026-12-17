@@ -144,7 +144,7 @@ impl Shell {
     }
 
     /// The keyboard leaves `side`: what it holds there lifts first ([`aim::leave`]).
-    fn leave(&mut self, side: &mut Side) {
+    pub(super) fn leave(&mut self, side: &mut Side) {
         let captured = (side.stream.as_ref())
             .and_then(|st| st.capture.as_ref())
             .map(|cap| cap.captured());
@@ -197,9 +197,11 @@ impl Shell {
                     .is_some_and(|input| o.handle_pointer(side, in_part(input, part))))
     }
 
-    /// The console holds `side`'s stream: its ring is up, or a launch holds over it.
+    /// The console holds `side`'s stream: its ring or its map is up, or a launch holds over it.
     pub(super) fn overlay_holds(&self, side: SideId) -> bool {
-        (self.overlay.as_ref()).is_some_and(|o| o.ring_open(side) || o.holds_stream(side))
+        (self.overlay.as_ref()).is_some_and(|o| {
+            o.ring_open(side) || o.holds_stream(side) || o.map_open(side).is_some()
+        })
     }
 
     /// A further screen's window event or pointer move; its close button gives that
@@ -409,13 +411,11 @@ impl Shell {
                     return Ok(());
                 }
                 self.present_sides(|_| FrameInput::Redraw)?;
-                // Match-window: restamp the debounce. The request fires once
+                // Match-window or a split: restamp the debounce. The request fires once
                 // `resize_decision`'s DEBOUNCE passes with no further size events,
                 // never per drag-frame.
-                if self.opts.match_window {
-                    for st in sides.iter_mut().filter_map(|s| s.stream.as_mut()) {
-                        st.resize_pending = Some(Instant::now());
-                    }
+                if self.opts.match_window || self.layout.count() > 1 {
+                    super::map::ask_sizes(sides);
                 }
             }
             // Dragged to another monitor: latch grid and VRR verdict belong to
@@ -509,7 +509,7 @@ impl Shell {
         let Some(st) = side.stream.as_mut() else {
             return;
         };
-        let (video, fit) = (st.last_video, st.chosen.video_fit);
+        let (video, fit) = (st.last_video, st.fit());
         st.cursor.user_moved(Instant::now());
         let Some(cap) = st.capture.as_mut() else {
             return;
@@ -687,7 +687,7 @@ impl Shell {
         // host px) over what the backend scales a cursor by itself, so the pointer is the
         // size it has in the picture, as on Apple. Stretch keeps the shape undistorted.
         let cursor_scale = st.last_video.map_or(1.0, |video| {
-            let p = video_fit::place(st.chosen.video_fit, (part.w, part.h), video);
+            let p = video_fit::place(st.fit(), (part.w, part.h), video);
             p.scale_x.min(p.scale_y) as f32 / cursor_surface_scale(&self.window)
         });
         // Over a further screen's window the host's pointer is in the picture.
@@ -711,12 +711,13 @@ impl Shell {
         let Some(hs) = hint_state else {
             return;
         };
+        let fit = st.fit();
         if let (Some(desktop), Some(cap)) = (a.want_desktop, st.capture.as_mut()) {
             if cap.set_desktop(desktop) {
                 self.capture_on(cap);
                 // Reappear where the host last had the pointer so the hand-back is seamless.
                 if let (true, Some(video)) = (cap.desktop(), st.last_video) {
-                    self.warp_to_host(st.chosen.video_fit, part, video, (hs.x, hs.y));
+                    self.warp_to_host(fit, part, video, (hs.x, hs.y));
                 }
                 tracing::info!(
                     desktop = cap.desktop(),
@@ -728,7 +729,7 @@ impl Shell {
         let inputs = self.cursor_inputs(st, hint_state, ring_open);
         if st.cursor.follow(&inputs, Instant::now()) {
             if let (Some(cap), Some(video)) = (st.capture.as_mut(), st.last_video) {
-                self.warp_to_host(st.chosen.video_fit, part, video, (hs.x, hs.y));
+                self.warp_to_host(fit, part, video, (hs.x, hs.y));
                 cap.followed_host((hs.x, hs.y));
             }
         }
@@ -917,20 +918,25 @@ impl Shell {
         }
     }
 
-    /// Each controller's menu events go to its own side: to the ring while it is up, else to
-    /// the console while no stream is engaged there (a connect in flight included, so B can
+    /// Each controller's menu events go to its own side: an open map hears only its opener,
+    /// and ☰ on a console opens it ([`Shell::map_menu`]). Then to the ring while it is up, else
+    /// to the console while no stream is engaged there (a connect in flight included, so B can
     /// cancel the dial), whose detent goes back to that side's pads. `ring_first`: the ring's
-    /// pass, where a side with both hears the ring. A side with neither drops the event.
+    /// pass, where a side with both hears the ring. A side with neither drops the event. A
+    /// controller with no side picks one in the compact map.
     pub(super) fn menu_tick(&mut self, sides: &[Side], ring_first: bool) {
         while let Ok(ev) = self.menu_rx.try_recv() {
             let Some(id) = ev.side else {
-                sideless_menu_event(ev);
+                self.sideless_menu_event(ev);
                 continue;
             };
             let Some(side) = sides.iter().find(|s| s.id == id) else {
                 continue;
             };
             let console = self.browse && !side.engaged();
+            if self.map_menu(id, console, &ev) {
+                continue;
+            }
             let Some(o) = self.overlay.as_mut() else {
                 continue;
             };
@@ -967,12 +973,6 @@ fn menu_taker(ring: bool, console: bool, ring_first: bool) -> Option<MenuTaker> 
         (_, true) => Some(MenuTaker::Console),
         (false, false) => None,
     }
-}
-
-/// A menu event of a controller that has no side during a split. It steers nothing until it
-/// picks one, and nothing here asks it yet.
-fn sideless_menu_event(ev: PadMenuEvent) {
-    tracing::trace!(pad = ev.pad, event = ?ev.event, "menu event of a controller with no side");
 }
 
 /// Why SDL text input is on.
@@ -1301,7 +1301,7 @@ pub(super) fn dispatch_finger(
         return Vec::new();
     };
     let (pw, ph) = (part.w, part.h);
-    let fit = st.chosen.video_fit;
+    let fit = st.fit();
     let abs = match st.last_video {
         Some(video) => finger_to_frame(fit, (pw, ph), video, x, y),
         None if matches!(phase, FingerPhase::Up | FingerPhase::Cancel) => Abs {

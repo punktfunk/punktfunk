@@ -1122,6 +1122,36 @@ impl NativeClient {
             .map_err(|_| PunktfunkError::Closed)
     }
 
+    /// The host turns the running stream to SDR and back when asked
+    /// ([`FEATURE_HDR_ASK`](crate::quic::v2::registry::FEATURE_HDR_ASK)).
+    pub fn takes_hdr_asks(&self) -> bool {
+        self.features
+            .has(crate::quic::v2::registry::FEATURE_HDR_ASK)
+    }
+
+    /// Ask the host to stream on in SDR (`false`), or in the HDR the connect asked for (`true`),
+    /// from a new epoch, without a reconnect. The answer is [`hdr_answer`](Self::hdr_answer); a
+    /// yes arrives as a frame whose [`Frame::new_format`] carries the new colour.
+    /// [`PunktfunkError::Unsupported`] without [`takes_hdr_asks`](Self::takes_hdr_asks).
+    pub fn request_hdr(&self, hdr: bool) -> Result<()> {
+        if !self.takes_hdr_asks() {
+            return Err(PunktfunkError::Unsupported("HDR asks"));
+        }
+        self.shared.hdr_answer.store(0, Ordering::Relaxed);
+        self.ctrl_tx
+            .try_send(CtrlRequest::Hdr(hdr))
+            .map_err(|_| PunktfunkError::Closed)
+    }
+
+    /// The host's answer to the last [`request_hdr`](Self::request_hdr): `None` while it has
+    /// not answered, `Some(true)` taken, `Some(false)` refused with the stream unchanged.
+    pub fn hdr_answer(&self) -> Option<bool> {
+        match self.shared.hdr_answer.load(Ordering::Relaxed) {
+            0 => None,
+            answer => Some(answer == 1),
+        }
+    }
+
     /// The desktop audio format the newest packet from [`next_audio`](Self::next_audio) is in:
     /// the Welcome's until a packet's [`AudioPacket::new_format`] moves it.
     pub fn audio_format(&self) -> crate::audio::plane::PlaneFormat {

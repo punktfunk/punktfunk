@@ -18,8 +18,9 @@ pub(crate) struct Run {
     pub y1: f32,
     /// The width the caller gave the run, when it gave one.
     pub box_w: Option<f32>,
-    /// The canvas clip's left and right edge: what clips the run when the caller gave no box.
-    pub clip: Option<(f32, f32)>,
+    /// The canvas clip: what clips the run when the caller gave no box, and hides the part of
+    /// it outside.
+    pub clip: Option<skia_safe::Rect>,
     /// Which pass drew it: [`layer`] starts a new one.
     pub layer: u32,
     /// A char drew as the missing-glyph box: no face, fallback included, has it.
@@ -75,7 +76,6 @@ pub(crate) fn run(
             if bounds.is_some_and(|c| y1 <= c.top || y0 >= c.bottom) {
                 return;
             }
-            let clip = bounds.map(|c| (c.left, c.right));
             runs.push(Run {
                 text: text.to_owned(),
                 x0: x,
@@ -83,7 +83,7 @@ pub(crate) fn run(
                 y0,
                 y1,
                 box_w,
-                clip,
+                clip: bounds,
                 layer: LAYER.with(Cell::get),
                 missing,
             });

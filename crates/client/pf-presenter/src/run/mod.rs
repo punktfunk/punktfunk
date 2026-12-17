@@ -51,6 +51,7 @@ use std::time::{Duration, Instant};
 
 mod aim;
 mod events;
+mod map;
 mod overlay_facts;
 mod pace;
 mod pace_step;
@@ -368,6 +369,12 @@ struct Shell {
     layout: Sides,
     /// The sides a held mouse button and each finger act on.
     aim: aim::Aim,
+    /// Each side and whether its stream is engaged, as the consoles last heard them.
+    streams_told: Vec<(SideId, bool)>,
+    /// HDR or SDR for every stream on the screen ([`stream::screen_step`]).
+    screen: stream::ScreenMode,
+    /// A side closed since the last [`Shell::screen_tick`]: the one moment SDR turns back.
+    side_closed: bool,
 }
 
 /// One side of the window: its stream, or none while its console shows, and what the loop
@@ -531,6 +538,19 @@ struct StreamState {
     /// Last size and view actually requested. Each distinct ask at most once: a rejected
     /// one is not re-asked until it changes, and a host-side rollback cannot loop forever.
     resize_requested: Option<stream::SizeAsk>,
+    /// It showed SDR while the screen was HDR, so the screen is SDR for it.
+    own_sdr: bool,
+    /// Its first picture is SDR and waits while another side still shows HDR.
+    waits_sdr: bool,
+    /// Its microphone was live and unmuted last pass ([`Shell::mic_tick`]).
+    mic_open: bool,
+    /// The size this stream asks for alone, which a split gives back once the window is whole.
+    lone_size: (u32, u32),
+    /// A split asked this stream for its part's size ([`stream::side_ask`]).
+    split_sized: bool,
+    /// A size the sides asked is on its way: until it arrives the picture shows whole
+    /// ([`StreamState::fit`]).
+    contain: bool,
     /// Connector mode last shown in the HUD/title — a change refreshes both.
     shown_mode: Option<Mode>,
     /// The picture size and refresh the window title names.
@@ -614,7 +634,7 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
                     .view
                     .unwrap_or((params.mode.width, params.mode.height)),
             );
-            Some(sh.start_stream(params, force_software, asked, true))
+            Some(sh.start_stream(SideId::FIRST, params, force_software, asked, true))
         }
         ModeCtl::Browse(_) => None,
     };
@@ -676,9 +696,12 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
             }
             sh.text_input_tick(sides[kb].id);
             sh.pad_owner_tick(&mut sides, want_mask_ui);
-            if sh.browse && !sides.iter().all(Side::engaged) {
+            if sh.browse && (!sides.iter().all(Side::engaged) || sh.layout.count() > 1) {
                 sh.menu_tick(&sides, false);
             }
+            sh.placement_tick(&sides);
+            sh.players_tick(&sides);
+            sh.map_tick(&mut sides);
             for i in 0..sides.len() {
                 if let ModeCtl::Browse(on_action) = &mut mode {
                     let others = others_stream(&sides, i);
@@ -699,6 +722,10 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
                     sh.stream_tick(side.id, st);
                 }
             }
+            sh.screen_tick(&mut sides);
+            sh.clipboard_tick(&sides);
+            sh.mic_tick(&mut sides);
+            sh.lean_tick(&sides);
             for side in sides.iter_mut() {
                 sh.ring_tick(side);
             }
@@ -752,10 +779,13 @@ fn others_stream(sides: &[Side], i: usize) -> bool {
 
 impl Shell {
     /// Opens a side for `who`, cut from the side `who` is on, with its console in front. The
-    /// pad worker hears the new sides first, so its menu mode names a side it holds. `None`
-    /// once the presenter draws no more sides.
-    #[allow(dead_code)] // No caller until players can open a side.
+    /// first split keeps every controller in use on the side it plays on. The pad worker hears
+    /// the new sides first, so its menu mode names a side it holds; every console hears them
+    /// once the new one is built. `None` once the window offers no more sides.
     fn open_side(&mut self, sides: &mut Vec<Side>, who: Who) -> Option<SideId> {
+        if self.layout.count() == 1 {
+            self.place_in_use();
+        }
         let id = self.layout.open(who)?;
         self.gamepad.set_sides(&self.layout);
         if self.browse {
@@ -765,13 +795,14 @@ impl Shell {
         if let Some(o) = self.overlay.as_mut() {
             o.open_side(id);
         }
+        self.sides_changed();
+        map::ask_sizes(sides);
         Some(id)
     }
 
     /// Closes `side`: its pads let go of its stream, which quits and stops, then its picture
-    /// and its console go. The side that takes its room takes the keyboard if it was there.
-    /// The last side stays open.
-    #[allow(dead_code)] // No caller until players can open a side.
+    /// and its console go, and every other console hears the sides. The side that takes its
+    /// room takes the keyboard if it was there. The last side stays open.
     fn close_side(&mut self, sides: &mut Vec<Side>, side: SideId) {
         let Some(i) = sides.iter().position(|s| s.id == side) else {
             return;
@@ -794,6 +825,9 @@ impl Shell {
             o.close_side(side);
         }
         self.aim.forget(side);
+        self.side_closed = true;
+        self.sides_changed();
+        map::ask_sizes(sides);
     }
 }
 

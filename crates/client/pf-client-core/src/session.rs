@@ -18,7 +18,7 @@ use punktfunk_core::config::{CompositorPref, GamepadPref, Mode};
 pub use punktfunk_core::reject::WAKE_SETTLE;
 use punktfunk_core::session::Frame;
 use punktfunk_core::PunktfunkError;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -60,6 +60,12 @@ pub struct SessionParams {
     /// Advertised `quic::VIDEO_CAP_*` bits, built by `video::video_caps_for`. The host
     /// still gates the upgrade behind `PUNKTFUNK_10BIT`.
     pub video_caps: u8,
+    /// Connect without HDR whatever `video_caps` holds: a split screen streams SDR while one
+    /// of its sides has no HDR. A running stream turns through [`SessionHandle::ask_hdr`].
+    pub sdr: bool,
+    /// The stream's name in the system's mixer: a side of a split names its host and game.
+    /// `None` keeps the one name every stream had before sides.
+    pub audio_name: Option<String>,
     /// The Full chroma switch as set. `video_caps` holds 4:4:4 only when HEVC 4:4:4
     /// decodes here; a PyroWave session asks on this alone, as it decodes 4:4:4 on any GPU.
     pub want_444: bool,
@@ -279,6 +285,8 @@ impl SessionParams {
                 caps_444,
                 crate::video::multi_slice_decodable(probes.vulkan.as_ref().map(|v| v.vendor_id)),
             ),
+            sdr: false,
+            audio_name: None,
             want_444: settings.enable_444,
             display_hdr,
             mic_enabled: settings.mic_enabled,
@@ -406,6 +414,12 @@ pub enum SessionEvent {
         retry_caps: u8,
         msg: String,
     },
+    /// The host can't turn the running stream's HDR as [`SessionHandle::ask_hdr`] asked: it
+    /// is older, or it refused. Terminal like [`Self::Ended`]; the embedder dials again with
+    /// [`SessionParams::sdr`] set to `!hdr`.
+    HdrRestart {
+        hdr: bool,
+    },
     /// About once a second while the pump runs.
     DecodeFacts(DecodeFacts),
     /// Session access, once after [`Self::Connected`] from Welcome, then on every
@@ -489,6 +503,42 @@ pub struct SessionHandle {
     /// join this before any `vkDeviceWaitIdle` / teardown (external-sync over every
     /// device queue).
     pub thread: Option<std::thread::JoinHandle<()>>,
+    /// The HDR the embedder wants the stream in ([`Self::ask_hdr`]).
+    hdr: Arc<AtomicBool>,
+    /// The stream shares the clipboard now ([`Self::share_clipboard`]).
+    clipboard_here: Arc<AtomicBool>,
+    /// The f32 bits of the stream's lean ([`Self::lean`]).
+    lean: Arc<AtomicU32>,
+}
+
+impl SessionHandle {
+    /// Turn the running stream to SDR (`false`), or back to the HDR its connect asked for
+    /// (`true`). A host that takes the ask changes the stream live, and a frame's
+    /// `new_format` carries the new colour. Any other host ends the stream with
+    /// [`SessionEvent::HdrRestart`].
+    pub fn ask_hdr(&self, hdr: bool) {
+        self.hdr.store(hdr, Ordering::Relaxed);
+    }
+
+    /// The HDR asked last, or the connect's: a dial of this stream again connects with it.
+    pub fn wants_hdr(&self) -> bool {
+        self.hdr.load(Ordering::Relaxed)
+    }
+
+    /// Share the clipboard with this stream's host (`true`, as a stream starts), or hold it
+    /// (`false`): no copy goes out and none comes in. A copy made while held goes out on the
+    /// share's return.
+    pub fn share_clipboard(&self, on: bool) {
+        self.clipboard_here.store(on, Ordering::Relaxed);
+    }
+
+    /// Lean the stream's stereo sound toward its side of the window: `-1.0` is all left,
+    /// `1.0` all right, `0.0` (as a stream starts) both channels whole. The far channel
+    /// plays at `1 - |lean|`.
+    pub fn lean(&self, lean: f32) {
+        self.lean
+            .store(lean.clamp(-1.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
 }
 
 pub fn start(params: SessionParams) -> SessionHandle {
@@ -503,9 +553,19 @@ pub fn start(params: SessionParams) -> SessionHandle {
     // Before the session thread exists, so no frame leaves ahead of the player's mute.
     mic.set_muted(crate::trust::Settings::load().mic_muted());
     let mic_w = mic.clone();
+    let hdr = Arc::new(AtomicBool::new(!params.sdr));
+    let hdr_w = hdr.clone();
+    let clipboard_here = Arc::new(AtomicBool::new(true));
+    let clip_w = clipboard_here.clone();
+    let lean = Arc::new(AtomicU32::new(0f32.to_bits()));
+    let lean_w = lean.clone();
     let thread = std::thread::Builder::new()
         .name("punktfunk-session".into())
-        .spawn(move || pump(params, ev_tx, frame_tx, stop_w, mic_w))
+        .spawn(move || {
+            pump(
+                params, ev_tx, frame_tx, stop_w, mic_w, hdr_w, clip_w, lean_w,
+            )
+        })
         .expect("spawn session thread");
     SessionHandle {
         events: ev_rx,
@@ -513,6 +573,9 @@ pub fn start(params: SessionParams) -> SessionHandle {
         stop,
         mic,
         thread: Some(thread),
+        hdr,
+        clipboard_here,
+        lean,
     }
 }
 
@@ -661,6 +724,10 @@ fn connect_plan(params: &SessionParams) -> ConnectPlan {
         params.video_caps | punktfunk_core::quic::VIDEO_CAP_444
     } else {
         params.video_caps
+    };
+    let video_caps = match params.sdr {
+        true => video_caps & !punktfunk_core::quic::VIDEO_CAP_HDR,
+        false => video_caps,
     };
     if params.exclude_codecs != 0 {
         tracing::info!(
@@ -923,6 +990,9 @@ struct PlaneSettings {
     clipboard: bool,
     mic_enabled: bool,
     echo_cancel: bool,
+    audio_name: Option<String>,
+    clipboard_here: Arc<AtomicBool>,
+    lean: Arc<AtomicU32>,
 }
 
 fn spawn_plane_threads(
@@ -934,7 +1004,12 @@ fn spawn_plane_threads(
 ) -> PlaneThreads {
     // Audio is best-effort: a session without it still streams. Gamepads are the
     // app-lifetime service. Audio runs on its own thread (one puller per plane).
-    let audio_thread = spawn_audio(connector.clone(), stop.clone());
+    let audio_thread = spawn_audio(
+        connector.clone(),
+        stop.clone(),
+        settings.audio_name,
+        settings.lean,
+    );
     // Own drain thread. The output device opens lazily once frames arrive — a
     // session without a DualSense costs one idle 10 ms poll loop.
     let pad_audio_thread = settings
@@ -956,9 +1031,10 @@ fn spawn_plane_threads(
     .then(|| {
         let c = connector.clone();
         let s = stop.clone();
+        let here = settings.clipboard_here;
         std::thread::Builder::new()
             .name("pf-clipboard".into())
-            .spawn(move || crate::clipboard::run(c, s))
+            .spawn(move || crate::clipboard::run(c, s, here))
             .ok()
     })
     .flatten();
@@ -1235,12 +1311,16 @@ fn screen_pump(
 /// The session thread: dial, open the decoder and the plane threads, run [`Pump`] until
 /// the session ends, then send exactly one terminal event. A stop raised during the redial
 /// pause ends the session without dialing.
+#[allow(clippy::too_many_arguments)] // `start` and one test call it
 fn pump(
     params: SessionParams,
     ev_tx: async_channel::Sender<SessionEvent>,
     frame_tx: async_channel::Sender<DecodedFrame>,
     stop: Arc<AtomicBool>,
     mic: MicControl,
+    hdr_wish: Arc<AtomicBool>,
+    clipboard_here: Arc<AtomicBool>,
+    lean: Arc<AtomicU32>,
 ) {
     crate::audio_rt::boost_and_log("decode");
     let plan = connect_plan(&params);
@@ -1314,6 +1394,9 @@ fn pump(
             clipboard: params.clipboard,
             mic_enabled: params.mic_enabled,
             echo_cancel: params.echo_cancel,
+            audio_name: params.audio_name.clone(),
+            clipboard_here,
+            lean,
         },
     );
 
@@ -1349,6 +1432,9 @@ fn pump(
         codec_fallback: None,
         codec_ask: None,
         asked_off: 0,
+        hdr: HdrAsk::Settled(!params.sdr),
+        hdr_wish,
+        hdr_restart: None,
         not_ready: false,
         debug_reconfig,
         pump_start,
@@ -1384,9 +1470,66 @@ fn av1_intake(codec: punktfunk_core::quic::Codec) -> Option<crate::video::av1_in
 /// pin on. An app saves a host first reached by a session as the first frame shows.
 const PQ_PIN_KEEP_WAIT: Duration = Duration::from_secs(30);
 
-/// How long a codec ask may go unanswered before the session redials without the codec. A
+/// How long a codec or HDR ask may go unanswered before the session redials without it. A
 /// rebuild at the host is a pipeline swap: hundreds of milliseconds.
 const CODEC_ASK_WAIT: Duration = Duration::from_secs(3);
+
+/// Where the stream's HDR stands between the embedder's wish and the host.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum HdrAsk {
+    /// The stream runs in HDR (`true`) or SDR, as the connect or the last ask the host took
+    /// left it.
+    Settled(bool),
+    /// The host was asked for `hdr` at `at` and has not answered.
+    Asked { hdr: bool, at: Instant },
+}
+
+/// What the pump does about the HDR wish this pass.
+#[derive(Debug, PartialEq)]
+enum HdrMove {
+    Wait,
+    /// Ask the host to turn the stream.
+    Ask(bool),
+    /// End the stream, to dial again in that HDR.
+    Restart(bool),
+}
+
+/// What one pump pass knows of the HDR wish.
+struct HdrFacts {
+    /// What the embedder wants ([`SessionHandle::ask_hdr`]).
+    wish: bool,
+    /// The host takes HDR asks, and the connect asked for HDR, which an ask can take back.
+    asks: bool,
+    /// The host's answer to the ask out ([`NativeClient::hdr_answer`]).
+    answer: Option<bool>,
+    now: Instant,
+}
+
+/// The next HDR state and move. A wish the stream does not run is asked of a host that takes
+/// asks, else the stream restarts in it. A refusal, or no answer within [`CODEC_ASK_WAIT`],
+/// restarts it too. A wish that moves while an ask is out waits for the answer.
+fn hdr_step(state: HdrAsk, f: &HdrFacts) -> (HdrAsk, HdrMove) {
+    match state {
+        HdrAsk::Settled(runs) if runs == f.wish => (state, HdrMove::Wait),
+        HdrAsk::Settled(_) if f.asks => (
+            HdrAsk::Asked {
+                hdr: f.wish,
+                at: f.now,
+            },
+            HdrMove::Ask(f.wish),
+        ),
+        HdrAsk::Settled(_) => (state, HdrMove::Restart(f.wish)),
+        HdrAsk::Asked { hdr, .. } if f.answer == Some(true) => {
+            (HdrAsk::Settled(hdr), HdrMove::Wait)
+        }
+        HdrAsk::Asked { hdr, at }
+            if f.answer == Some(false) || f.now.duration_since(at) >= CODEC_ASK_WAIT =>
+        {
+            (state, HdrMove::Restart(hdr))
+        }
+        HdrAsk::Asked { .. } => (state, HdrMove::Wait),
+    }
+}
 
 /// What the pump does after one AU.
 enum Pass {
@@ -1420,6 +1563,11 @@ struct Pump {
     codec_ask: Option<(SessionEvent, Instant)>,
     /// Every codec this session asked the host off, so a redial never asks for one again.
     asked_off: u8,
+    /// Where the stream's HDR stands, the embedder's wish for it, and the HDR a restart dials
+    /// in when the host can't turn the stream.
+    hdr: HdrAsk,
+    hdr_wish: Arc<AtomicBool>,
+    hdr_restart: Option<bool>,
     /// Set when the host refused setup before any frame while it may still be waking.
     not_ready: bool,
     /// The `PUNKTFUNK_DEBUG_RECONFIGURE` switch still to send, and when.
@@ -1485,7 +1633,7 @@ impl Pump {
             }
             self.debug_reconfigure();
             self.on_access_update();
-            if self.codec_ask_settled() {
+            if self.codec_ask_settled() || self.hdr_ask_settled() {
                 return None;
             }
             // A decode still on the GPU is handed on the moment its pixels are done: its
@@ -1706,6 +1854,39 @@ impl Pump {
         true
     }
 
+    /// The HDR wish against the stream ([`hdr_step`]): ask the host, or end the stream to dial
+    /// again in that HDR. `true` = end now.
+    fn hdr_ask_settled(&mut self) -> bool {
+        let facts = HdrFacts {
+            wish: self.hdr_wish.load(Ordering::Relaxed),
+            asks: self.connector.takes_hdr_asks() && !self.params.sdr,
+            answer: self.connector.hdr_answer(),
+            now: Instant::now(),
+        };
+        let (next, mv) = hdr_step(self.hdr, &facts);
+        self.hdr = next;
+        let restart = match mv {
+            HdrMove::Wait => return false,
+            HdrMove::Ask(hdr) => match self.connector.request_hdr(hdr) {
+                Ok(()) => {
+                    tracing::info!(hdr, "asking the host to turn the stream's HDR");
+                    return false;
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, hdr, "HDR ask not sent");
+                    hdr
+                }
+            },
+            HdrMove::Restart(hdr) => hdr,
+        };
+        tracing::warn!(
+            hdr = restart,
+            "the host did not turn the stream's HDR — reconnecting in it"
+        );
+        self.hdr_restart = Some(restart);
+        true
+    }
+
     /// Lend the decoder's in-place AU memory to the connector when it is new: at open, and
     /// after a resize outgrew the last ring. The reassembler then writes AUs where the
     /// decoder reads them.
@@ -1884,7 +2065,8 @@ impl Pump {
         }
         self.keep_pq_pin();
         let lost = self.connector.end_class() == punktfunk_core::client::PunktfunkEndClass::Lost;
-        let last = match self.codec_fallback.take() {
+        let restart = self.hdr_restart.map(|hdr| SessionEvent::HdrRestart { hdr });
+        let last = match self.codec_fallback.take().or(restart) {
             Some(ev) => ev,
             None if self.not_ready => SessionEvent::HostNotReady(end.unwrap_or_default()),
             None if lost => SessionEvent::Lost(end),
@@ -2079,6 +2261,8 @@ fn codec_fallback_event(
 fn spawn_audio(
     connector: Arc<NativeClient>,
     stop: Arc<AtomicBool>,
+    name: Option<String>,
+    lean: Arc<AtomicU32>,
 ) -> Option<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
         .name("punktfunk-audio-rx".into())
@@ -2089,7 +2273,8 @@ fn spawn_audio(
             crate::audio_rt::boost_and_log("punktfunk-audio-rx");
             let mut fmt = connector.audio_format();
             let mut first = None;
-            while let Some(next) = play_audio(&connector, &stop, fmt, first.take()) {
+            let name = name.as_deref();
+            while let Some(next) = play_audio(&connector, &stop, fmt, first.take(), name, &lean) {
                 fmt = next
                     .new_format
                     .expect("a plane ends only on a marked packet");
@@ -2101,8 +2286,23 @@ fn spawn_audio(
         .ok()
 }
 
+/// Turn down the channel away from `lean` ([`SessionHandle::lean`]) in interleaved stereo.
+/// Any other layout, and a lean of zero, play untouched.
+fn lean_stereo(pcm: &mut [f32], channels: usize, lean: f32) {
+    if channels != 2 || lean == 0.0 {
+        return;
+    }
+    let gains = [(1.0 - lean).min(1.0), (1.0 + lean).min(1.0)];
+    for frame in pcm.chunks_exact_mut(2) {
+        frame[0] *= gains[0];
+        frame[1] *= gains[1];
+    }
+}
+
 /// One audio format's decoder, player and pull loop, from the host-resolved `fmt`, never the
 /// request. `first` is the packet that opened this format, played before anything is pulled.
+/// `name` is the player's name in the mixer ([`SessionParams::audio_name`]); `lean` the
+/// stereo lean ([`SessionHandle::lean`]).
 /// `Some` = a packet in another format arrived: the next plane opens with it. `None` = the
 /// session ended, or this format cannot play.
 fn play_audio(
@@ -2110,6 +2310,8 @@ fn play_audio(
     stop: &AtomicBool,
     fmt: punktfunk_core::audio::plane::PlaneFormat,
     first: Option<punktfunk_core::client::AudioPacket>,
+    name: Option<&str>,
+    lean: &AtomicU32,
 ) -> Option<punktfunk_core::client::AudioPacket> {
     let mut first = first.map(|pkt| punktfunk_core::client::AudioPacket {
         new_format: None,
@@ -2161,6 +2363,7 @@ fn play_audio(
             frame_us,
         },
         playout.jitter(),
+        name,
     )
     .map_err(|e| tracing::warn!(error = %e, "audio disabled"))
     .ok()?;
@@ -2190,6 +2393,7 @@ fn play_audio(
             buf.resize(pcm.len(), 0.0);
         } else {
             buf.extend_from_slice(pcm);
+            lean_stereo(&mut buf, ch, f32::from_bits(lean.load(Ordering::Relaxed)));
         }
         player.push(buf);
     };
@@ -2338,6 +2542,104 @@ fn parse_debug_reconfigure(s: &str) -> Option<(Mode, Duration)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A lean turns down only the far channel, and only in stereo.
+    #[test]
+    fn a_lean_turns_down_the_far_channel() {
+        let mut pcm = [1.0f32, 1.0, 0.5, 0.5];
+        lean_stereo(&mut pcm, 2, -0.5);
+        assert_eq!(pcm, [1.0, 0.5, 0.5, 0.25], "leaning left");
+        let mut pcm = [1.0f32, 1.0];
+        lean_stereo(&mut pcm, 2, 1.0);
+        assert_eq!(pcm, [0.0, 1.0], "all right");
+        let mut pcm = [1.0f32; 6];
+        lean_stereo(&mut pcm, 6, -1.0);
+        assert_eq!(pcm, [1.0; 6], "surround plays untouched");
+    }
+
+    fn hdr_facts(wish: bool, asks: bool, answer: Option<bool>, now: Instant) -> HdrFacts {
+        HdrFacts {
+            wish,
+            asks,
+            answer,
+            now,
+        }
+    }
+
+    /// A host without HDR asks, or a stream whose connect had no HDR to take back, gets a
+    /// restart in the HDR wished for.
+    #[test]
+    fn an_older_host_gets_a_restart() {
+        let now = Instant::now();
+        for (runs, wish) in [(true, false), (false, true)] {
+            let (state, mv) = hdr_step(HdrAsk::Settled(runs), &hdr_facts(wish, false, None, now));
+            assert_eq!(state, HdrAsk::Settled(runs));
+            assert_eq!(mv, HdrMove::Restart(wish), "runs {runs}");
+        }
+    }
+
+    /// A host that takes asks is asked once. A yes settles the stream in the HDR asked, a no or
+    /// no answer within the wait restarts it, and a wish the stream runs moves nothing.
+    #[test]
+    fn the_hdr_wish_asks_a_host_that_takes_asks() {
+        let at = Instant::now();
+        let wait = at + CODEC_ASK_WAIT - Duration::from_millis(1);
+        let late = at + CODEC_ASK_WAIT;
+        let asked = HdrAsk::Asked { hdr: false, at };
+        let rows = [
+            (
+                "the wish runs",
+                HdrAsk::Settled(true),
+                hdr_facts(true, true, None, at),
+                (HdrAsk::Settled(true), HdrMove::Wait),
+            ),
+            (
+                "SDR wished: asked",
+                HdrAsk::Settled(true),
+                hdr_facts(false, true, None, at),
+                (asked, HdrMove::Ask(false)),
+            ),
+            (
+                "HDR wished back: asked",
+                HdrAsk::Settled(false),
+                hdr_facts(true, true, None, at),
+                (HdrAsk::Asked { hdr: true, at }, HdrMove::Ask(true)),
+            ),
+            (
+                "no answer yet",
+                asked,
+                hdr_facts(false, true, None, wait),
+                (asked, HdrMove::Wait),
+            ),
+            (
+                "the wish moved while asked: the answer first",
+                asked,
+                hdr_facts(true, true, None, wait),
+                (asked, HdrMove::Wait),
+            ),
+            (
+                "taken",
+                asked,
+                hdr_facts(false, true, Some(true), wait),
+                (HdrAsk::Settled(false), HdrMove::Wait),
+            ),
+            (
+                "refused",
+                asked,
+                hdr_facts(false, true, Some(false), wait),
+                (asked, HdrMove::Restart(false)),
+            ),
+            (
+                "no answer within the wait",
+                asked,
+                hdr_facts(false, true, None, late),
+                (asked, HdrMove::Restart(false)),
+            ),
+        ];
+        for (name, state, facts, want) in rows {
+            assert_eq!(hdr_step(state, &facts), want, "{name}");
+        }
+    }
 
     /// Every spelling the env-var doc promises has to land on the right side of
     /// `CLIENT_CAP_AUDIO_HIRES`.
@@ -2676,7 +2978,18 @@ mod tests {
         let (ev_tx, ev_rx) = async_channel::unbounded();
         let (frame_tx, _frames) = async_channel::bounded(2);
         let stop = Arc::new(AtomicBool::new(true));
-        pump(params, ev_tx, frame_tx, stop, MicControl::default());
+        let hdr = Arc::new(AtomicBool::new(true));
+        let here = Arc::new(AtomicBool::new(true));
+        pump(
+            params,
+            ev_tx,
+            frame_tx,
+            stop,
+            MicControl::default(),
+            hdr,
+            here,
+            Arc::new(AtomicU32::new(0)),
+        );
         assert!(matches!(ev_rx.try_recv(), Ok(SessionEvent::Ended(None))));
         assert!(
             ev_rx.try_recv().is_err(),

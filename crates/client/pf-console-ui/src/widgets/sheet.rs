@@ -87,6 +87,22 @@ fn ink(ui: &Frame) -> Option<Frame> {
     })
 }
 
+/// The most room `s` gives its content in `area`, px: its card's width less its insets, and the
+/// card's tallest less its title, its hints and its insets. A content that takes more is cut.
+pub fn room(fonts: &Fonts, ui: &Frame, area: Rect, s: &Sheet, k: f64) -> (f64, f64) {
+    let (_, hints_h) = hint_bar_size(fonts, s.hints, ui.glyphs, k);
+    let air = if hints_h > 0.0 { HINT_AIR * k } else { 0.0 };
+    let title = if s.title.is_some() { TITLE_BAND } else { 0.0 };
+    let w = (s.width * k).min(f64::from(area.width() * WIDTH_SHARE));
+    let share = match s.look {
+        Look::Modal => MODAL_SHARE,
+        Look::Video { .. } => VIDEO_SHARE,
+    };
+    let tall = f64::from(area.height() * share);
+    let h = tall - (2.0 * END + title) * k - hints_h - air;
+    (w - 2.0 * SIDE * k, h.max(0.0))
+}
+
 /// Draws `s` in `area` and its content through `body`, which takes the frame to paint with
 /// and the content's rectangle, px. Returns the card's rectangle and each hint's
 /// box, px.

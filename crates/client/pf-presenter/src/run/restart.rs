@@ -1,9 +1,12 @@
 //! Why a stream is dialled again without the player. The pump ends a stream with one terminal
-//! [`SessionEvent`]; three dial the same host again: a lost link on the stream's [`Redial`],
-//! a woken host that isn't ready yet inside its settle window, and a codec out of decode rungs
-//! with that codec excluded. [`restart_for`] decides from the event and [`RestartFacts`];
-//! `Shell::restart` in `stream.rs` performs it. `None` ends the stream as the event says.
-//! The table test pins every branch.
+//! [`SessionEvent`]; four dial the same host again: a lost link on the stream's [`Redial`],
+//! a woken host that isn't ready yet inside its settle window, a codec out of decode rungs
+//! with that codec excluded, and an HDR change the host can't make live. Every dial connects
+//! in the HDR the stream was last asked for ([`SessionHandle::ask_hdr`]). [`restart_for`]
+//! decides from the event and [`RestartFacts`]; `Shell::restart` in `stream.rs` performs it.
+//! `None` ends the stream as the event says. The table test pins every branch.
+//!
+//! [`SessionHandle::ask_hdr`]: pf_client_core::session::SessionHandle::ask_hdr
 
 use super::session::WAKE_SETTLE;
 use super::{Redial, SessionEvent, StreamState};
@@ -18,6 +21,8 @@ pub(crate) enum Dial {
     Wake { settle_until: Instant },
     /// Advertising none of the codecs in `exclude`.
     Fallback { exclude: u8 },
+    /// In the HDR asked for, which the host could not turn the running stream to.
+    Hdr,
 }
 
 impl Dial {
@@ -25,7 +30,7 @@ impl Dial {
     pub(crate) fn wait(&self) -> Duration {
         match self {
             Dial::Redial { wait, .. } => *wait,
-            Dial::Wake { .. } | Dial::Fallback { .. } => Duration::ZERO,
+            Dial::Wake { .. } | Dial::Fallback { .. } | Dial::Hdr => Duration::ZERO,
         }
     }
 }
@@ -38,6 +43,8 @@ pub(crate) struct Restart<'a> {
     pub release: bool,
     /// Dial at the mode the connector ended on: a mid-session reconfigure lives only there.
     pub connector_mode: bool,
+    /// Dial without HDR ([`SessionParams::sdr`](pf_client_core::session::SessionParams::sdr)).
+    pub sdr: bool,
     /// The console's `Reconnecting` line.
     pub phase: &'a str,
 }
@@ -52,6 +59,8 @@ pub(crate) struct RestartFacts {
     pub settle_until: Option<Instant>,
     /// The codecs the params already exclude.
     pub exclude_codecs: u8,
+    /// The stream was last asked for SDR, or connected without HDR.
+    pub sdr: bool,
     pub now: Instant,
 }
 
@@ -62,6 +71,7 @@ impl RestartFacts {
             canceled: st.canceled,
             settle_until: st.params.settle_until,
             exclude_codecs: st.params.exclude_codecs,
+            sdr: !st.handle.wants_hdr(),
             now: Instant::now(),
         }
     }
@@ -88,6 +98,7 @@ pub(crate) fn restart_for<'a>(ev: &'a SessionEvent, f: &RestartFacts) -> Option<
                 dial: Dial::Redial { wait, redial },
                 release: lost,
                 connector_mode: true,
+                sdr: f.sdr,
                 phase: pf_l10n::client::notice_reconnecting(),
             })
         }
@@ -97,6 +108,7 @@ pub(crate) fn restart_for<'a>(ev: &'a SessionEvent, f: &RestartFacts) -> Option<
             },
             release: true,
             connector_mode: false,
+            sdr: f.sdr,
             phase: pf_l10n::client::notice_host_not_ready_retry(),
         }),
         // Widened, never replaced: a second fallback must not re-offer what the first ruled out.
@@ -111,7 +123,15 @@ pub(crate) fn restart_for<'a>(ev: &'a SessionEvent, f: &RestartFacts) -> Option<
             },
             release: true,
             connector_mode: true,
+            sdr: f.sdr,
             phase: msg,
+        }),
+        SessionEvent::HdrRestart { hdr } if !f.canceled => Some(Restart {
+            dial: Dial::Hdr,
+            release: true,
+            connector_mode: true,
+            sdr: !hdr,
+            phase: pf_l10n::client::dial_connecting(),
         }),
         _ => None,
     }
@@ -125,6 +145,7 @@ mod tests {
     const LOST: &str = "Connection lost. Reconnecting…";
     const WAKE: &str = "The host isn't ready to stream yet — trying again.";
     const FELL_BACK: &str = "This device couldn't decode HEVC. Reconnecting with another codec.";
+    const CONNECTING: &str = "Connecting…";
 
     fn failed(trust_rejected: bool, refused: Option<RejectReason>) -> SessionEvent {
         SessionEvent::Failed {
@@ -151,6 +172,7 @@ mod tests {
             canceled: false,
             settle_until: None,
             exclude_codecs: 0,
+            sdr: false,
             now,
         };
         let cancelled = |redials| RestartFacts {
@@ -165,6 +187,7 @@ mod tests {
                 },
                 release,
                 connector_mode: true,
+                sdr: false,
                 phase: LOST,
             })
         };
@@ -173,6 +196,7 @@ mod tests {
                 dial: Dial::Wake { settle_until },
                 release: true,
                 connector_mode: false,
+                sdr: false,
                 phase: WAKE,
             })
         };
@@ -181,6 +205,7 @@ mod tests {
                 dial: Dial::Fallback { exclude },
                 release: true,
                 connector_mode: true,
+                sdr: false,
                 phase: FELL_BACK,
             })
         };
@@ -195,6 +220,17 @@ mod tests {
             exclude_codecs: 0b010,
             retry_caps: 0b101,
             msg: FELL_BACK.into(),
+        };
+        let to_sdr = SessionEvent::HdrRestart { hdr: false };
+        let to_hdr = SessionEvent::HdrRestart { hdr: true };
+        let hdr = |sdr| {
+            Some(Restart {
+                dial: Dial::Hdr,
+                release: true,
+                connector_mode: true,
+                sdr,
+                phase: CONNECTING,
+            })
         };
         let open = now + s(3);
         let late = now + WAKE_SETTLE + s(5);
@@ -280,6 +316,28 @@ mod tests {
                 &codec,
                 cancelled(0),
                 None,
+            ),
+            (
+                "an older host gets a restart in SDR, at the connector's mode",
+                &to_sdr,
+                at(0),
+                hdr(true),
+            ),
+            (
+                "and in HDR again",
+                &to_hdr,
+                RestartFacts { sdr: true, ..at(0) },
+                hdr(false),
+            ),
+            ("a cancelled HDR restart ends", &to_sdr, cancelled(0), None),
+            (
+                "a lost link redials in the HDR asked last",
+                &lost,
+                RestartFacts { sdr: true, ..at(0) },
+                Some(Restart {
+                    sdr: true,
+                    ..redial(0, 1, true).expect("a redial")
+                }),
             ),
         ];
         for (name, ev, facts, want) in rows {

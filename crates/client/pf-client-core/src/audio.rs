@@ -133,10 +133,13 @@ impl AudioPlayer {
     /// No PipeWire, or a stream that does not connect within [`OPEN_TIMEOUT`] → `Err`; caller
     /// continues video-only. `policy` is the session's
     /// ([`punktfunk_core::audio::AudioPlayout::jitter`]); the callback owns it from here.
+    /// `name` is the stream's name in the mixer; `None` is "Punktfunk Stream".
     pub fn spawn(
         fmt: PlaybackFormat,
         policy: punktfunk_core::audio::JitterPolicy,
+        name: Option<&str>,
     ) -> Result<AudioPlayer> {
+        let name = name.map(str::to_owned);
         // 64 chunks of slack (320 ms at Opus 5 ms, 128 ms at lossless 2 ms) — still above de-jitter.
         // Chunk COUNT, not scaled to frame duration, matching core `AUDIO_QUEUE`.
         let (pcm_tx, pcm_rx) = std::sync::mpsc::sync_channel::<Vec<f32>>(64);
@@ -153,7 +156,7 @@ impl AudioPlayer {
             .name("punktfunk-audio".into())
             .spawn(move || {
                 if let Err(e) = pw_thread(
-                    pcm_rx, recycle_tx, quit_rx, &ready_tx, fmt, policy, sync_cb, vitals_cb,
+                    pcm_rx, recycle_tx, quit_rx, &ready_tx, fmt, policy, name, sync_cb, vitals_cb,
                 ) {
                     tracing::warn!(error = %format!("{e:#}"), "audio playback thread ended");
                     let _ = ready_tx.try_send(Err(e));
@@ -248,6 +251,7 @@ fn pw_thread(
     ready: &SyncSender<Result<()>>,
     fmt: PlaybackFormat,
     policy: punktfunk_core::audio::JitterPolicy,
+    name: Option<String>,
     sync: Arc<punktfunk_core::audio::AudioSyncCell>,
     vitals: Arc<crate::audio_vitals::PlaybackVitals>,
 ) -> Result<()> {
@@ -283,6 +287,10 @@ fn pw_thread(
         *pw::keys::NODE_DESCRIPTION => "Punktfunk Stream",
     };
     props.insert(*pw::keys::NODE_LATENCY, node_latency.as_str());
+    if let Some(name) = &name {
+        props.insert(*pw::keys::NODE_DESCRIPTION, name.as_str());
+        props.insert(*pw::keys::MEDIA_NAME, name.as_str());
+    }
     // Settings speaker pick; unset/empty = PipeWire's default routing.
     if let Ok(target) = std::env::var("PUNKTFUNK_AUDIO_SINK") {
         if !target.is_empty() {
