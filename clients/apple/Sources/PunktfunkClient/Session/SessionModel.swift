@@ -175,7 +175,7 @@ final class SessionModel: ObservableObject {
     /// and the redial budget the dial carries.
     struct Redial {
         var host: StoredHost
-        let effective: EffectiveSettings
+        var effective: EffectiveSettings
         let gamepad: PunktfunkConnection.GamepadType
         let overrides: GameOverrides?
         let launchID: String?
@@ -325,6 +325,8 @@ final class SessionModel: ObservableObject {
     func cyclePadType() {
         guard let capture = gamepadCapture else { return }
         capture.setPadType(capture.padType.nextInRing)
+        // A redial of this session keeps it.
+        lastDial?.effective.gamepadType = Int(capture.padType.rawValue)
     }
 
     /// The virtual on-screen controller (design/touch-client-overlay.md §4): shown from the
@@ -1316,8 +1318,9 @@ final class SessionModel: ObservableObject {
         // Every controller GamepadManager selected, each on its own wire pad. With forwarding
         // off the host gets the pads elsewhere: capture still runs the shortcuts.
         let capture = GamepadCapture(
-            connection: conn, manager: .shared, forwarding: settings.gamepadForwarding,
-            systemForward: settings.systemButtonsForward)
+            connection: conn, manager: .shared,
+            padType: PunktfunkConnection.GamepadType(rawValue: UInt32(clamping: settings.gamepadType)) ?? .auto,
+            forwarding: settings.gamepadForwarding, systemForward: settings.systemButtonsForward)
         // End stream (by default L1+R1+Start+Select held 1 s) — on tvOS the only controller way
         // out of a stream (B/Menu is swallowed during sessions; see SideView).
         capture.onDisconnectRequest = { [weak self] in self?.disconnect() }

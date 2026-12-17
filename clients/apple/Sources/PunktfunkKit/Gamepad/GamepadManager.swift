@@ -194,24 +194,11 @@ public final class GamepadManager: ObservableObject {
         GCController.stopWirelessControllerDiscovery()
     }
 
-    /// The user's controller-type choice AS CHOSEN (not resolved) for the session being dialed —
-    /// adopted by `resolveType`, changed mid-stream by `GamepadCapture.setPadType`, and read back
-    /// by `declaredKind(for:)`. `.auto` = detect per pad.
-    public internal(set) var typeSetting: PunktfunkConnection.GamepadType = .auto
-
-    /// The kind to DECLARE to the host for one forwarded controller (its `GamepadArrival`).
-    /// An explicit setting wins for every pad — the handshake's session default alone does NOT
-    /// stick, because a current host honors the per-pad arrival over it (punktfunk-host's
-    /// `Pads::set_kind`), so a client that declared only the detected kind here would silently
-    /// undo the user's choice. `.auto` keeps per-pad detection, which is what makes a mixed
-    /// session (pad 0 a DualSense, pad 1 an Xbox pad) honest.
-    public func declaredKind(
-        for controller: DiscoveredController
-    ) -> PunktfunkConnection.GamepadType {
-        Self.declaredKind(setting: typeSetting, detected: controller.kind)
-    }
-
-    /// The pure fold behind `declaredKind(for:)` (pf-client-core's `declared_kind`).
+    /// The kind a controller DECLARES to the host (its `GamepadArrival`) under a side's
+    /// "Controller type" `setting` (pf-client-core's `declared_kind`). An explicit setting wins
+    /// for every pad: a current host honors the per-pad arrival over the handshake's default
+    /// (punktfunk-host's `Pads::set_kind`). `.auto` declares each pad as itself, so a mixed
+    /// session (pad 0 a DualSense, pad 1 an Xbox pad) stays honest.
     nonisolated static func declaredKind(
         setting: PunktfunkConnection.GamepadType,
         detected: PunktfunkConnection.GamepadType
@@ -219,16 +206,14 @@ public final class GamepadManager: ObservableObject {
         setting == .auto ? detected : setting
     }
 
-    /// Connect-time resolution of the user's controller-type setting: an explicit choice
+    /// The handshake's default pad for a side's controller-type `setting`: an explicit choice
     /// wins; `.auto` matches the virtual pad to the active physical controller (DualSense →
     /// DualSense, DualShock 4 → DualShock 4, an Xbox pad → Xbox One, anything else → Xbox
-    /// 360); no controller at all defers to the host. Called once per dial with the RAW setting,
-    /// which it also adopts for `declaredKind(for:)` so the handshake default and every pad's
-    /// arrival can never disagree about an explicit choice.
+    /// 360); no controller at all defers to the host. Each pad's arrival declares the same
+    /// setting through its side's `GamepadCapture`.
     public func resolveType(
         setting: PunktfunkConnection.GamepadType
     ) -> PunktfunkConnection.GamepadType {
-        typeSetting = setting
         guard setting == .auto else { return setting }
         // Refresh from the LIVE controller list first. `active` is otherwise only populated by the
         // async `.GCControllerDidConnect` notification, so at connect time it can still be nil even

@@ -868,15 +868,15 @@ struct ContentView: View {
            let c = PunktfunkConnection.Compositor(name: name) {
             effective.compositor = Int(c.rawValue)
         }
-        var pad = GamepadManager.shared.resolveType(
-            setting: PunktfunkConnection.GamepadType(
-                rawValue: UInt32(clamping: effective.gamepadType)) ?? .auto)
         if let name = ProcessInfo.processInfo.environment["PUNKTFUNK_REMOTE_GAMEPAD"],
            let g = PunktfunkConnection.GamepadType(name: name) {
-            // Back through resolveType so the lever is adopted as the session's setting: the
-            // per-pad arrivals declare it too, which is what the host actually builds from.
-            pad = GamepadManager.shared.resolveType(setting: g)
+            // The session's setting, so the per-pad arrivals declare it too: the host builds
+            // from those.
+            effective.gamepadType = Int(g.rawValue)
         }
+        let pad = GamepadManager.shared.resolveType(
+            setting: PunktfunkConnection.GamepadType(
+                rawValue: UInt32(clamping: effective.gamepadType)) ?? .auto)
         if let kbps = ProcessInfo.processInfo.environment["PUNKTFUNK_BITRATE_KBPS"],
            let v = Int(kbps) {
             effective.bitrateKbps = v

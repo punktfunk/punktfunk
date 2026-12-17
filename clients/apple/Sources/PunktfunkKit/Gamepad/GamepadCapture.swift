@@ -57,7 +57,7 @@ public final class GamepadCapture {
         let pad: UInt32
         /// The controller KIND declared to the host (GamepadArrival) when the slot opened — the
         /// user's explicit "Controller type" setting when they picked one, else the detected
-        /// kind (`GamepadManager.declaredKind(for:)`). NOT the physical pad's kind: local feedback
+        /// kind (`declaredKind(for:)`). NOT the physical pad's kind: local feedback
         /// keys off the live `GCController` subclass instead, so whatever the host DOES send is
         /// applied natively to the pad in the user's hands. What the host sends is bounded by the
         /// emulated type, though — a virtual DualShock 4 has no adaptive-trigger reports in its
@@ -268,11 +268,13 @@ public final class GamepadCapture {
     #endif
 
     public init(
-        connection: PunktfunkConnection, manager: GamepadManager, forwarding: Bool = true,
+        connection: PunktfunkConnection, manager: GamepadManager,
+        padType: PunktfunkConnection.GamepadType = .auto, forwarding: Bool = true,
         systemForward: Bool = true
     ) {
         self.connection = connection
         self.manager = manager
+        self.padType = padType
         self.forwarding = forwarding
         self.systemForward = systemForward
         self.shortcuts = connection.settings.resolvedShortcuts
@@ -455,8 +457,14 @@ public final class GamepadCapture {
         return downs + presses.reversed().map { (bit: $0, down: false, after: up) }
     }
 
-    /// The controller type every forwarded pad declares (`.auto` = each pad as itself).
-    public var padType: PunktfunkConnection.GamepadType { manager.typeSetting }
+    /// The side's "Controller type": what every forwarded pad declares (`.auto` = each pad as
+    /// itself).
+    public private(set) var padType: PunktfunkConnection.GamepadType
+
+    /// The kind `controller` declares under `padType`.
+    func declaredKind(for controller: GamepadManager.DiscoveredController) -> PunktfunkConnection.GamepadType {
+        GamepadManager.declaredKind(setting: padType, detected: controller.kind)
+    }
 
     /// Whether any physical controller holds a slot.
     public var hasForwardedPads: Bool { !slots.isEmpty }
@@ -465,10 +473,10 @@ public final class GamepadCapture {
     /// never swaps a built one, so each slot whose declared kind moves is closed and reopened.
     /// The SC2 passthrough declares its own kind and is left alone.
     public func setPadType(_ type: PunktfunkConnection.GamepadType) {
-        manager.typeSetting = type
+        padType = type
         for slot in slots {
             guard let dc = manager.forwarded.first(where: { $0.controller === slot.controller }),
-                  manager.declaredKind(for: dc) != slot.pref else { continue }
+                  declaredKind(for: dc) != slot.pref else { continue }
             closeSlot(slot)
             openSlot(dc)
         }
@@ -543,7 +551,7 @@ public final class GamepadCapture {
         guard let index = manager.padIndex(for: dc), let ext = dc.controller.extendedGamepad else { return }
         let pad = UInt32(index)
         let slot = Slot(controller: dc.controller, pad: pad,
-                        pref: held.resume(pad, detected: manager.declaredKind(for: dc)),
+                        pref: held.resume(pad, detected: declaredKind(for: dc)),
                         engine: Shortcuts.Engine(padBindings, device: .pad))
         slots.append(slot)
         // Declare the pad's KIND before any input: the host builds its virtual device from this,
