@@ -73,6 +73,8 @@ The patches here add the missing half, and nothing else. See
 | `0060-steamcompmgr-wake-for-a-commit-that-is-ready-when-it.patch` | A commit whose explicit-sync acquire point has signalled when it is imported goes onto the done list with no wake, after the pass has handled that list. It waited for the next pass, up to a refresh cycle on headless, whose only other wake is the vblank timer. The import nudges the loop | **Yes** — a missing wake on any backend |
 | `0061-steamcompmgr-let-the-capture-push-schedule-fall-back.patch` | The push schedule of `0014` only moved later. After a compositor stall a game at exactly the consumer's rate sat ahead of it, and every frame from then on waited for the next vblank. Once a second an early frame is pushed and the schedule restarts from it | **No** — fixes `0014` |
 | `0062-punktfunk-stamp-pfhdr46.patch` | Stamp `+pfhdr46`, so a banner shows whether the box has `0059` to `0061` | **No** — ours only, as `0005` |
+| `0063-steamcompmgr-move-the-framerate-limit-fallback-with-.patch` | `0032` keeps `--framerate-limit` as the cap Steam's "Off" falls back to, and `0023` moved only the overrides when the mode changed. A kept display started at 120 Hz and moved to 175 Hz fell back to 120 fps. The fallback now follows the mode when it equals the refresh left behind; any other limit stays | **No** — fixes `0023` with `0032` |
+| `0064-punktfunk-stamp-pfhdr47.patch` | Stamp `+pfhdr47`, so a banner shows whether the box has `0063` | **No** — ours only, as `0005` |
 
 ### Why the headless patch matters
 
@@ -195,10 +197,11 @@ The number is a **monotonic patch-set revision**, so one probe answers every cap
 | `+pfhdr44` | …and `--output-size-mm` with `GAMESCOPE_SET_OUTPUT_SIZE_MM`: the headless display reports the size of the client's screen; the host passes it from this level |
 | `+pfhdr45` | …and in Game Mode Steam's own Xwayland keeps the headless output's size; `+pfhdr44` lets Steam draw itself and default its games at 1080p on a larger client (no new capability) |
 | `+pfhdr46` | …and the frame limiter holds a game before it starts a frame; `+pfhdr45` holds the finished frame, which adds 20 to 70 ms to a game at the client's refresh rate (no new capability) |
+| `+pfhdr47` | …and a kept display's `--framerate-limit` fallback follows a mode change; `+pfhdr46` keeps the first rate's cap when Steam's limit is Off (no new capability) |
 
 Require `+pfhdr10` for headless `--adaptive-sync` with a CLI cap: `+pfhdr9` clears that cap
 on the first paint unless Steam or a control command supplies an override. The Arch package is
-`3.17.0.pfhdr46-1`; its build checks the complete upstream version and capability level.
+`3.17.0.pfhdr47-1`; its build checks the complete upstream version and capability level.
 
 Bump it whenever a patch adds or changes something the host must know about before it spawns.
 

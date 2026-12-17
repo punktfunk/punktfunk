@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: unom <packages@unom.io>
+Date: Thu, 17 Dec 2026 12:00:00 +0100
+Subject: [PATCH 64/64] punktfunk: stamp pfhdr47
+
+A banner shows whether the box has 0063.
+---
+ src/meson.build | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/src/meson.build b/src/meson.build
+index 68ec253..d7a6c03 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -239,7 +239,8 @@ vcs_tag = run_command(vcs_tag_cmd, check: false).stdout().strip()
+ #   +pfhdr44 — …and the headless display takes the size of the screen it is shown on
+ #   +pfhdr45 — …and in Game Mode Steam's own Xwayland keeps the headless output's size
+ #   +pfhdr46 — …and the frame limiter paces a game before it starts a frame, not after it finished one
+-version_tag = vcs_tag + '+pfhdr46' + ' (' + compiler_name + ' ' + compiler_version + ')'
++#   +pfhdr47 — …and the --framerate-limit fallback follows a kept display's mode change
++version_tag = vcs_tag + '+pfhdr47' + ' (' + compiler_name + ' ' + compiler_version + ')'
+ 
+ gamescope_version_conf = configuration_data()
+ gamescope_version_conf.set('VCS_TAG', version_tag)
+-- 
+2.54.0 (Apple Git-157)
+

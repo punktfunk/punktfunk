@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Maxime Imperatori <2396555-mimperatori@users.noreply.gitlab.com>
+Date: Thu, 17 Dec 2026 13:09:05 +0100
+Subject: [PATCH 63/63] steamcompmgr: move the --framerate-limit fallback with
+ the output mode
+
+0023 moves a refresh-cycle override that still equals the refresh a
+virtual output leaves to the new refresh. 0032 keeps the CLI limit aside
+as the cap a request for 0 falls back to, and that value never moved.
+
+A gamescope kept across clients changes mode at runtime: started at 120 Hz
+and moved to 175 Hz, it went back to a 120 fps cap whenever Steam's frame
+limit was Off. The fallback now follows the mode on 0023's rule. A limit
+below the old refresh is a deliberate cap and keeps its value.
+---
+ src/steamcompmgr.cpp | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/src/steamcompmgr.cpp b/src/steamcompmgr.cpp
+index 4d6bd5c..aaa0434 100644
+--- a/src/steamcompmgr.cpp
++++ b/src/steamcompmgr.cpp
+@@ -7920,8 +7920,9 @@ handle_property_notify(xwayland_ctx_t *ctx, XPropertyEvent *ev)
+ 				wlserver_unlock();
+ 			}
+ 
+-			// A cap seeded from the refresh the display has just left would pace the game to a
+-			// rate that no longer exists. One Steam chose is Steam's, and keeps its value.
++			// A cap equal to the refresh the display has just left, Steam's or the
++			// `--framerate-limit` fallback, would pace the game to a rate that no longer exists, so
++			// it follows the new refresh. Any other cap keeps its value.
+ 			const int nOldRefreshHz = gamescope::ConvertmHzToHz( nOldRefresh );
+ 			const int nNewRefreshHz = gamescope::ConvertmHzToHz( g_nOutputRefresh );
+ 			for ( int i = 0; i < gamescope::GAMESCOPE_SCREEN_TYPE_COUNT; i++ )
+@@ -7929,6 +7930,8 @@ handle_property_notify(xwayland_ctx_t *ctx, XPropertyEvent *ev)
+ 				if ( g_nCombinedAppRefreshCycleOverride[ i ] == nOldRefreshHz )
+ 					g_nCombinedAppRefreshCycleOverride[ i ] = nNewRefreshHz;
+ 			}
++			if ( g_nCLIFramerateLimit == nOldRefreshHz )
++				g_nCLIFramerateLimit = nNewRefreshHz;
+ 			// The connector's valid rates are new, so the dynamic-refresh pick is re-derived too.
+ 			update_app_target_refresh_cycle();
+ 
+-- 
+2.54.0 (Apple Git-157)
+
