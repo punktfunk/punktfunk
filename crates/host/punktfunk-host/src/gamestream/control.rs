@@ -2141,7 +2141,7 @@ mod tests {
         use std::time::{Duration, Instant};
         let state = launched_state();
         let mut source = Waiting::default();
-        super::super::stream::publish_poke(&mut source, &state.gs.video_poke);
+        crate::capture::publish_poke(&mut source, &state.gs.video_poke);
         let interval = Duration::from_secs(2);
         let waiter = std::thread::spawn(move || {
             let frame = crate::capture::CapturedFrame {

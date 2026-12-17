@@ -1726,19 +1726,10 @@ impl GsWindow {
     }
 }
 
-/// Hand the control thread `capturer`'s poke: its feed's, or its remote encoder's, which
-/// reaches every proxy the capturer opens. `None` from a source with neither: an ask then
-/// waits for the next tick.
-pub(super) fn publish_poke(capturer: &mut dyn Capturer, slot: &super::VideoPoke) {
-    let poke = (capturer.feed().and_then(|f| f.arrival_poke()))
-        .or_else(|| capturer.remote_encoder().and_then(|r| r.arrival_poke()));
-    *slot.lock().unwrap_or_else(|e| e.into_inner()) = poke;
-}
-
 impl GsLoop<'_> {
     /// The tick loop. Every phase is a method; the order is the contract.
     fn run(mut self) -> Result<()> {
-        publish_poke(&mut **self.capturer, &self.live.poke);
+        capture::publish_poke(&mut **self.capturer, &self.live.poke);
         while self.running.load(Ordering::SeqCst) {
             self.publish_health();
             // An operator stop ends the session the way a lost client does — `on_lost` clears
@@ -1875,7 +1866,7 @@ impl GsLoop<'_> {
         if let Some(feed) = self.capturer.feed() {
             feed.set_active(true);
         }
-        publish_poke(&mut **self.capturer, &self.live.poke);
+        capture::publish_poke(&mut **self.capturer, &self.live.poke);
         self.frame = self
             .capturer
             .next_frame(pf_capture::FirstFrame::Default)
