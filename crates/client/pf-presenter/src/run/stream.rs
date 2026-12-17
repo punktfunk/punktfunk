@@ -613,7 +613,9 @@ impl Shell {
                     break;
                 }
                 // A restart the model declined: the player cancelled the dial.
-                SessionEvent::HostNotReady(_) | SessionEvent::CodecFallback { .. } => {
+                SessionEvent::HostNotReady(_)
+                | SessionEvent::CodecFallback { .. }
+                | SessionEvent::HdrRestart { .. } => {
                     self.release_stream(id, st);
                     self.end_stream(side, SessionPhase::Ended(ConnectOutcome::Cancelled));
                     break;
@@ -623,12 +625,12 @@ impl Shell {
         ControlFlow::Continue(())
     }
 
-    /// Dial the stream's host again as `r` says, on a clone of its params with a fresh
-    /// demote flag: the old one would open a software decoder on good hardware. The host,
-    /// port and `launch` ride along verbatim: the resume id is keyed on the host and port,
-    /// and pf-vdisplay's reuse keys leave the launch command out, so a kept display is reused.
-    /// Every restart keeps the stream's redial budget; only a dial the player starts takes a new one.
-    /// `alone`: no other side has a stream.
+    /// Dial the stream's host again as `r` says, on a clone of its params in the HDR `r` names
+    /// and with a fresh demote flag: the old one would open a software decoder on good
+    /// hardware. The host, port and `launch` ride along verbatim: the resume id is keyed on the
+    /// host and port, and pf-vdisplay's reuse keys leave the launch command out, so a kept
+    /// display is reused. Every restart keeps the stream's redial budget; only a dial the
+    /// player starts takes a new one. `alone`: no other side has a stream.
     fn restart(&mut self, side: &mut Side, r: Restart<'_>, alone: bool) {
         let Some(st) = side.stream.as_mut() else {
             return;
@@ -643,6 +645,7 @@ impl Shell {
             params.mode = c.mode();
         }
         params.redial_wait = r.dial.wait();
+        params.sdr = r.sdr;
         let redial = match r.dial {
             Dial::Redial { wait, redial } => {
                 tracing::info!(
@@ -663,6 +666,13 @@ impl Shell {
                     "decode ladder exhausted — reconnecting with reduced codec caps"
                 );
                 params.exclude_codecs = exclude;
+                st.redial.clone()
+            }
+            Dial::Hdr => {
+                tracing::info!(
+                    sdr = r.sdr,
+                    "the host can't turn the stream's HDR live — dialing again"
+                );
                 st.redial.clone()
             }
         };
