@@ -357,6 +357,9 @@ pub fn check(current: &str) -> Status {
         return status;
     }
 
+    // ureq panics without a process-wide provider. [`install`]'s download follows a check, so
+    // this covers it too.
+    punktfunk_core::tls::install_default_provider();
     let manifest = match pf_update_check::feed::fetch_manifest_blocking(
         &pf_update_check::feed::feed_base(),
         channel.as_str(),
