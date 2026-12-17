@@ -30,7 +30,9 @@ use super::vsync::{VsyncClock, VsyncShared};
 use super::{Backstops, DecodeOptions, IN_FLIGHT_CAP};
 use crate::au_intake::{Delivery, Intake};
 use crate::bring_up::{bring_up_rungs, ladder_label, Rung};
-use crate::codec_format::{codec_mime, has_spare_capacity, is_realtek, take_by_pts, take_flags};
+use crate::codec_format::{
+    codec_mime, has_spare_capacity, is_realtek, qti_fence_eligible, take_by_pts, take_flags,
+};
 use crate::feed_rules::{colour_after, one_slice, render_after, Cause, Piece, Sliced, Spoiled};
 use crate::feed_step::{Feed, Handoff, Step, OVERSIZE_RUN};
 use crate::hold::{Tail, Trial};
@@ -43,10 +45,10 @@ use crate::rung_memory::{Key, Memory};
 use crate::sys::{now_monotonic_ns, sysprop};
 use punktfunk_core::quic::ColorInfo;
 
-/// One decoded output buffer ready to release: its codec buffer index + the pts the codec echoed
-/// (from the output callback's `BufferInfo`), used to pair the `decode` HUD stat, and the
-/// hand-back instant, stamped at the callback so the event-channel hop + coalescing wait in the
-/// loop never inflates the decode stage. `received_ns` is the receipt stamp the loop paired,
+/// One output buffer the codec handed back, ready to release: its codec buffer index + the pts
+/// the codec echoed (from the output callback's `BufferInfo`), used to pair the `decode` HUD
+/// stat, and the hand-back instant, stamped at the callback so the event-channel hop +
+/// coalescing wait in the loop never inflates the decode stage. `received_ns` is the receipt stamp the loop paired,
 /// `None` before then or when nothing measures the stage.
 pub(super) struct OutputReady {
     pub(super) index: usize,
@@ -71,7 +73,7 @@ pub(crate) enum DecodeEvent {
     },
     /// An input buffer slot freed (index) — we can queue an AU into it.
     InputAvailable(usize),
-    /// A decoded frame is ready (buffer index + echoed pts + the hand-back stamps).
+    /// The codec handed an output buffer back (buffer index + echoed pts + the hand-back stamps).
     OutputAvailable {
         index: usize,
         pts_us: u64,
@@ -102,12 +104,13 @@ fn backend_label(backend: Option<bool>) -> &'static str {
     }
 }
 
-/// Human label for a rung's low-latency keys, for the same log lines.
-fn keys_label(keys: Option<bool>) -> &'static str {
-    match keys {
-        Some(true) => "aggressive low-latency keys ON",
-        Some(false) => "aggressive low-latency keys OFF",
-        None => "no low-latency keys",
+/// Human label for a rung's low-latency keys and output fence, for the same log lines.
+fn keys_label(keys: Option<bool>, fence: bool) -> &'static str {
+    match (keys, fence) {
+        (Some(true), true) => "aggressive low-latency keys ON, Qualcomm output fence ON",
+        (Some(true), false) => "aggressive low-latency keys ON",
+        (Some(false), _) => "aggressive low-latency keys OFF",
+        (None, _) => "no low-latency keys",
     }
 }
 
@@ -787,13 +790,21 @@ fn teardown(
 /// ([`asc_backend_selected`]) and the layer's colour tag it follows. Below Android 12 the tag
 /// is `None` for any colour but sRGB and full-range PQ ([`layer_dataspace`]), and that session
 /// presents through the SurfaceView (its decoder tags its own buffers). A box that decodes this
-/// codec without low-latency keys ([`keyless_box`]) gets a ladder with none.
+/// codec without low-latency keys ([`keyless_box`]) gets a ladder with none. Kotlin's pick
+/// decides the fence rung, so the ladder is known before any codec exists.
 fn ladder_for(client: &NativeClient, opts: &DecodeOptions) -> (Vec<Rung>, bool, Option<i32>) {
     let format = client.video_format();
-    let dataspace = layer_dataspace(&format.color, crate::sys::sdk_int());
+    let sdk = crate::sys::sdk_int();
+    let dataspace = layer_dataspace(&format.color, sdk);
     let selected = asc_backend_selected(opts.chromeos);
     let keys = (!keyless_box(format.codec)).then_some(opts.low_latency_mode);
-    let rungs = bring_up_rungs(selected && dataspace.is_some(), keys);
+    let pick = super::ranked_for(
+        opts.decoder_name.as_deref(),
+        opts.decoder_mime,
+        codec_mime(format.codec),
+    );
+    let fence = pick.is_some_and(|name| qti_fence_eligible(name, sdk));
+    let rungs = bring_up_rungs(selected && dataspace.is_some(), keys, fence);
     (rungs, selected, dataspace)
 }
 
@@ -817,15 +828,15 @@ struct Started {
 /// each rung builds a fresh one. A codec can also start and then hang a few frames in, every
 /// time; [`RungFloor`] raises `floor` for that. The rungs shed, most-suspect first:
 ///
-///   1. The ASC reader's `COMPOSER_OVERLAY` usage — overlay + GPU-sampled + vendor-vdec in one
-///      allocation is what an old OMX-era gralloc refuses (see [`AscSink::create`]) — and
-///      Qualcomm's output-fence keys, which only the overlay rung sets
-///      ([`crate::codec_format::fence_by_default`]).
-///      A hang on a fenced rung steps down here, not past every reader.
-///   2. The `AImageReader` entirely — an app-side BufferQueue consumer at all is the residual
+///   1. Qualcomm's output-fence keys, on an eligible decoder's first overlay rung only. A hang
+///      there steps to the overlay rung without them, not past every reader, so a reader at
+///      fault costs one more step.
+///   2. The ASC reader's `COMPOSER_OVERLAY` usage — overlay + GPU-sampled + vendor-vdec in one
+///      allocation is what an old OMX-era gralloc refuses (see [`AscSink::create`]).
+///   3. The `AImageReader` entirely — an app-side BufferQueue consumer at all is the residual
 ///      suspect (a vendor OMX component keying on queues-to-composer).
-///   3. The aggressive low-latency key set.
-///   4. Every low-latency key. ACodec fails `configure` when an OMX decoder refuses the standard
+///   4. The aggressive low-latency key set.
+///   5. Every low-latency key. ACodec fails `configure` when an OMX decoder refuses the standard
 ///      `low-latency` key; Codec2 ignores that key instead.
 ///
 /// The rung that wins is logged: on a device that needs one, that line names the real culprit.
@@ -863,12 +874,12 @@ fn bring_up(
     let floor = floor.min(rungs.len() - 1);
     let mut rung = floor;
     let mut refused = false;
-    while let Some(&(backend, keys)) = rungs.get(rung) {
+    while let Some(&(backend, keys, fence)) = rungs.get(rung) {
         if std::mem::take(&mut refused) {
             log::warn!(
                 "decode: decoder refused that configuration — retrying through {} with {}",
                 backend_label(backend),
-                keys_label(keys)
+                keys_label(keys, fence)
             );
         }
         let Some(mut codec) = stats.codec_call(|| create_codec(mime, opts.decoder_for(mime)))
@@ -914,7 +925,7 @@ fn bring_up(
         // SurfaceView presenter covers API < 29, ChromeOS, an ASC init failure, the sysprop, or a
         // rung that dropped it. A non-null `asc` means the codec renders into the reader, not the
         // SurfaceView window.
-        let asc = backend.and_then(|overlay| {
+        let mut asc = backend.and_then(|overlay| {
             // The negotiated colour is authoritative (PQ vs HLG, range) — not a guess the codec's
             // output format later corrects; many decoders never echo `color-transfer` at all.
             AscSink::create(
@@ -945,8 +956,11 @@ fn bring_up(
             keys,
             hdr_static.as_ref(),
             low_delay,
-            asc.is_some() && backend == Some(true),
+            fence && asc.is_some(),
         );
+        if let Some(a) = asc.as_mut() {
+            a.set_fence_keys(fenced);
+        }
         // The decoder's output surface: the reader's window when ASC is active, else the SurfaceView.
         let configure_window: &NativeWindow = asc.as_ref().map_or(window, |a| a.reader_window());
         if let Err(e) = codec.configure(
@@ -968,7 +982,7 @@ fn bring_up(
             "decode: decoder started (async) at {}x{} through {backend} with {} (rung {rung})",
             mode.width,
             mode.height,
-            keys_label(keys)
+            keys_label(keys, fenced)
         );
         // A configured format lists the vendor keys the decoder declares, with their values.
         log::info!("decode: input format: {}", codec.input_format());
@@ -977,10 +991,7 @@ fn bring_up(
                 log::info!("decode: Realtek census — {line}");
             }
         }
-        let backends: Vec<Option<bool>> = rungs.iter().map(|r| r.0).collect();
-        // A hang on a fenced rung blames the fence keys first: the next rung, a reader too,
-        // has none.
-        let lower_rung = rung_after_failure(&backends, rung, asc.is_some() && !fenced);
+        let lower_rung = rung_after_failure(&rungs, rung, asc.is_some());
         return Some(Started {
             codec,
             asc,

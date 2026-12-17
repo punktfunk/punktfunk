@@ -1,6 +1,7 @@
 //! The SurfaceView sink: decoded buffers go straight to the SurfaceView's window through
 //! `releaseOutputBuffer[AtTime]`, and `OnFrameRendered` (`display.rs`) confirms what reached
-//! glass. No output-fence keys run on this sink, so a frame's hand-back is its decode's end.
+//! glass. The bring-up ladder never sets Qualcomm's output-fence keys on this sink, so a
+//! frame's decode ends at its hand-back.
 //!
 //! The timeline presenter, the Android port of the Apple client's stage-4 deadline discipline
 //! (`Stage2Pipeline.swift`, `.deadline` pacing), holds frames in a [`Store`] and releases them

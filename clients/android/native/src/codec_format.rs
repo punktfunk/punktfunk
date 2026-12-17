@@ -47,19 +47,6 @@ pub(crate) fn qti_fence_eligible(codec_name: &str, sdk: u32) -> bool {
     codec_name.to_ascii_lowercase().starts_with("c2.qti") && sdk >= 33
 }
 
-/// Whether a decoder gets `qti-fence` without a forced profile: it is [`qti_fence_eligible`], the
-/// low-latency keys are aggressive, and it renders into the ASC overlay reader. Only the ASC sink
-/// reads the acquire fence, and only the ladder's first rung sets the keys, so the next rung
-/// sheds them and keeps ASC.
-pub(crate) fn fence_by_default(
-    overlay_reader: bool,
-    aggressive: bool,
-    codec_name: &str,
-    sdk: u32,
-) -> bool {
-    overlay_reader && aggressive && qti_fence_eligible(codec_name, sdk)
-}
-
 /// A fence as one read sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FenceState {
@@ -105,9 +92,10 @@ pub(crate) fn decode_end(
 }
 
 /// The low-latency profile to apply: `forced` when it names one (`standard`, `off`, `mtk-tv`,
-/// `mtk-boost`, `qti-fence`, `rtk-lowdelay`), else `qti-fence` when `fence`
-/// ([`fence_by_default`]), else `mtk-tv` for a `c2.mtk` decoder when `half_rate_tv` says the
-/// platform is one, else `standard`. `half_rate_tv` runs only for a `c2.mtk` decoder.
+/// `mtk-boost`, `qti-fence`, `rtk-lowdelay`), else `qti-fence` when `fence` (the bring-up rung
+/// sets it, [`crate::bring_up::bring_up_rungs`]), else `mtk-tv` for a `c2.mtk` decoder when
+/// `half_rate_tv` says the platform is one, else `standard`. `half_rate_tv` runs only for a
+/// `c2.mtk` decoder.
 pub(crate) fn low_latency_profile<'a>(
     forced: Option<&'a str>,
     codec_name: &str,
@@ -943,61 +931,6 @@ mod tests {
                 tv
             });
             assert_eq!((got, ran.get()), (want, asked), "{name}");
-        }
-    }
-
-    #[test]
-    fn only_the_overlay_reader_with_aggressive_keys_takes_the_fence_by_default() {
-        // (name, overlay reader, aggressive, decoder, sdk, fence)
-        let rows = [
-            (
-                "all four",
-                true,
-                true,
-                "c2.qti.hevc.decoder.low_latency",
-                33,
-                true,
-            ),
-            (
-                "no overlay reader",
-                false,
-                true,
-                "c2.qti.hevc.decoder",
-                35,
-                false,
-            ),
-            (
-                "Low-latency mode off",
-                true,
-                false,
-                "c2.qti.hevc.decoder",
-                35,
-                false,
-            ),
-            ("Android 12", true, true, "c2.qti.hevc.decoder", 32, false),
-            (
-                "OMX Qualcomm",
-                true,
-                true,
-                "omx.qcom.video.decoder.hevc",
-                35,
-                false,
-            ),
-            (
-                "another vendor",
-                true,
-                true,
-                "c2.mtk.hevc.decoder",
-                35,
-                false,
-            ),
-        ];
-        for (name, overlay, aggressive, decoder, sdk, want) in rows {
-            assert_eq!(
-                fence_by_default(overlay, aggressive, decoder, sdk),
-                want,
-                "{name}"
-            );
         }
     }
 

@@ -227,6 +227,8 @@ pub(crate) struct AscSink {
     fenced: u64,
     fence_err: u64,
     fence_tail_us: Vec<u64>,
+    /// The codec runs with Qualcomm's output-fence keys ([`Self::set_fence_keys`]).
+    fence_keys: bool,
     /// Each latch against the grid, |latch + lead − vsync|: SurfaceFlinger's wake jitter.
     sf_jitter_us: Vec<u64>,
     last_flush: Instant,
@@ -372,6 +374,7 @@ impl AscSink {
             e2e_us: Vec::with_capacity(256),
             phase_err_us: Vec::with_capacity(256),
             fenced: 0,
+            fence_keys: false,
             fence_err: 0,
             fence_tail_us: Vec::with_capacity(256),
             sf_jitter_us: Vec::with_capacity(256),
@@ -384,10 +387,17 @@ impl AscSink {
         &self.reader_window
     }
 
-    /// Route one decoded output buffer: render it into the reader when `present` (the re-anchor
-    /// gate approved it), else drop it off-glass. A rendered one parks its decode stamps for the
-    /// pts the codec echoes onto the buffer, so the pump pairs them after acquire. One that is
-    /// not rendered has no fence: its decode ends at the hand-back.
+    /// The codec runs with Qualcomm's output-fence keys: its hand-back comes before the pixels
+    /// are written, so an output released unrendered, which has no fence, is counted, not timed.
+    pub(crate) fn set_fence_keys(&mut self, on: bool) {
+        self.fence_keys = on;
+    }
+
+    /// Route one output buffer the codec handed back: render it into the reader when `present`
+    /// (the re-anchor gate approved it), else drop it off-glass. A rendered one parks its decode
+    /// stamps for the pts the codec echoes onto the buffer, so the pump pairs them after
+    /// acquire. One that is not rendered has no fence: its decode ends at the hand-back, unless
+    /// [`Self::set_fence_keys`] says the hand-back is early.
     fn on_output(&mut self, ctx: &Ctx, o: &OutputReady, present: bool) {
         let rendered = match ctx.codec.release_output_buffer_by_index(o.index, present) {
             Ok(()) => present,
@@ -400,7 +410,8 @@ impl AscSink {
             }
         };
         if !rendered {
-            ctx.note_decode_done(o.pts_us, o.received_ns, o.handed_back_ns);
+            let received_ns = o.received_ns.filter(|_| !self.fence_keys);
+            ctx.note_decode_done(o.pts_us, received_ns, o.handed_back_ns);
             return;
         }
         let stamps = OutputStamps {
