@@ -79,6 +79,29 @@ struct DrawnKey {
     ring: u64,
 }
 
+impl DrawnKey {
+    /// The chrome `c` of `ctx` over a part of `width`×`height` pixels.
+    fn of(ctx: &FrameCtx, c: &Chrome, width: u32, height: u32) -> DrawnKey {
+        // 1 %: fine enough that no real display scale rounds into another, coarse
+        // enough that float noise on the same monitor cannot churn the damage gate.
+        let scale = ctx.scale.clamp(0.5, 4.0);
+        DrawnKey {
+            width,
+            height,
+            stats_corner: HudCorner::ALL
+                .iter()
+                .position(|c| *c == ctx.stats_corner)
+                .unwrap_or(0) as u8,
+            stats_pct: (ctx.stats_scale * 100.0).round() as u16,
+            mic_notice: ctx.mic_notice,
+            scale_pct: (scale * 100.0).round() as u16,
+            banner_step: c.banner_step,
+            resize_step: c.resize_step,
+            ring: c.ring_key,
+        }
+    }
+}
+
 /// What the current ring slot shows — re-render only when this changes. The texts are
 /// compared with the next frame's before any of them is copied.
 #[derive(Default)]
@@ -142,6 +165,48 @@ struct Side {
     ring_touch: crate::pointer::Touch,
     /// Scale the ring last drew at; its touch slop and drag ticks grow with it.
     ring_k: f64,
+    /// What this side's part of the split slot on glass shows, and where. `None` while that
+    /// slot holds no part of this side.
+    split_drawn: Option<(Rect, PartDrawn)>,
+}
+
+/// What one side's part of a split slot shows.
+enum PartDrawn {
+    /// The console, rendered at this instant.
+    Console(Instant),
+    /// The stream chrome, with its key and texts.
+    Chrome(Drawn),
+}
+
+/// What one side's part asks to show this frame.
+enum PartWants<'a> {
+    /// The console; `idle` when no input moved it lately.
+    Console { idle: bool },
+    /// The stream chrome under `key`, with `ctx`'s texts and the exit hint's `banner`.
+    Chrome {
+        key: DrawnKey,
+        ctx: &'a FrameCtx<'a>,
+        banner: Option<&'a str>,
+    },
+}
+
+/// A part at `part` that drew `drawn` already shows what it `wants` at `now`: the same
+/// chrome, or an idle console drawn less than [`IDLE_FRAME`] ago.
+fn part_shows(
+    drawn: Option<&(Rect, PartDrawn)>,
+    part: Rect,
+    wants: &PartWants<'_>,
+    now: Instant,
+) -> bool {
+    match (drawn, wants) {
+        (Some((at, PartDrawn::Console(drew))), PartWants::Console { idle }) => {
+            *at == part && *idle && now.duration_since(*drew) < IDLE_FRAME
+        }
+        (Some((at, PartDrawn::Chrome(d))), PartWants::Chrome { key, ctx, banner }) => {
+            *at == part && d.shows(*key, ctx, *banner)
+        }
+        _ => false,
+    }
 }
 
 pub struct SkiaOverlay {
@@ -295,6 +360,7 @@ impl Side {
             ring_drawn_at: None,
             ring_touch: crate::pointer::Touch::default(),
             ring_k: 1.0,
+            split_drawn: None,
         }
     }
 
@@ -732,6 +798,10 @@ impl SkiaOverlay {
         let Some(at) = self.sides.iter().position(|s| s.side == ctx.side) else {
             return Ok(None);
         };
+        // The slots stop holding the parts of a split frame.
+        for side in &mut self.sides {
+            side.split_drawn = None;
+        }
         // The window may have moved to another display since the last frame.
         if let Some(shell) = &mut self.sides[at].shell {
             shell.device.native_mode = Some(ctx.native);
@@ -820,23 +890,8 @@ impl SkiaOverlay {
             self.drawn = Drawn::default(); // forget content so re-show re-renders
             return Ok(None);
         }
-        // 1 %: fine enough that no real display scale rounds into another, coarse
-        // enough that float noise on the same monitor cannot churn the damage gate.
         let scale = ctx.scale.clamp(0.5, 4.0);
-        let key = DrawnKey {
-            width: ctx.width,
-            height: ctx.height,
-            stats_corner: HudCorner::ALL
-                .iter()
-                .position(|c| *c == ctx.stats_corner)
-                .unwrap_or(0) as u8,
-            stats_pct: (ctx.stats_scale * 100.0).round() as u16,
-            mic_notice: ctx.mic_notice,
-            scale_pct: (scale * 100.0).round() as u16,
-            banner_step: c.banner_step,
-            resize_step: c.resize_step,
-            ring: c.ring_key,
-        };
+        let key = DrawnKey::of(ctx, &c, ctx.width, ctx.height);
         if (self.drawn).shows(key, ctx, self.sides[at].banner_text.as_deref()) {
             return Ok(self.slots[self.current].as_ref().map(Slot::frame));
         }
@@ -865,13 +920,50 @@ impl SkiaOverlay {
         ))
     }
 
-    /// Several sides: every frame redraws each side into its part of the other slot, its
-    /// console or its stream chrome, moved and clipped there. The image blends over the whole
-    /// window; a part with neither stays clear over its picture.
-    // Every part redraws each frame while split: no part has a damage gate of its own yet.
+    /// Several sides: each side draws into its part of one slot, its console or its stream
+    /// chrome, moved and clipped there. The image blends over the whole window; a part with
+    /// neither stays clear over its picture. While every part shows what it drew last
+    /// ([`part_shows`]) the slot on glass is handed back; otherwise every part redraws into
+    /// the other slot.
     fn frame_split(&mut self, ctxs: &[FrameCtx]) -> Result<Option<OverlayFrame>> {
         let (width, height, ten_bit) = (ctxs[0].width, ctxs[0].height, ctxs[0].ten_bit);
         let base = self.base_cache_bytes();
+        // Each chrome reads its clocks once per frame, before the gate.
+        let mut chromes = Vec::with_capacity(ctxs.len());
+        for ctx in ctxs {
+            let side = self.sides.iter_mut().find(|s| s.side == ctx.side);
+            let chrome = side.and_then(|side| {
+                if let Some(shell) = &mut side.shell {
+                    shell.device.native_mode = Some(ctx.native);
+                }
+                (!side.console_visible()).then(|| side.chrome(ctx))
+            });
+            chromes.push(chrome);
+        }
+        let now = Instant::now();
+        let on_glass = self.slots[self.current]
+            .as_ref()
+            .filter(|s| (s.width, s.height, s.ten_bit) == (width, height, ten_bit));
+        let unchanged = on_glass.is_some()
+            && ctxs.iter().zip(&chromes).all(|(ctx, chrome)| {
+                let Some(side) = self.sides.iter().find(|s| s.side == ctx.side) else {
+                    return true;
+                };
+                let wants = match chrome {
+                    None => PartWants::Console {
+                        idle: side.shell.as_ref().is_some_and(Shell::idle),
+                    },
+                    Some(c) => PartWants::Chrome {
+                        key: DrawnKey::of(ctx, c, ctx.part.w, ctx.part.h),
+                        ctx,
+                        banner: side.banner_text.as_deref(),
+                    },
+                };
+                part_shows(side.split_drawn.as_ref(), ctx.part, &wants, now)
+            });
+        if unchanged {
+            return Ok(on_glass.map(Slot::frame));
+        }
         let next = 1 - self.current;
         self.ensure_slot(next, width, height, ten_bit)?;
         let Self {
@@ -889,28 +981,28 @@ impl SkiaOverlay {
         // One clock tick per window frame, then each side into its part.
         fonts.begin_frame();
         let mut ks = Vec::new();
-        for ctx in ctxs {
+        for (ctx, chrome) in ctxs.iter().zip(&chromes) {
             let Some(side) = sides.iter_mut().find(|s| s.side == ctx.side) else {
                 continue;
             };
-            if let Some(shell) = &mut side.shell {
-                shell.device.native_mode = Some(ctx.native);
-            }
-            if side.console_visible() {
+            let Some(c) = chrome else {
                 let shell = side.shell.as_mut().expect("console_visible");
                 shell.render_part(canvas, ctx.part, fonts, ctx.pad, ctx.pad_pref, ctx.pads);
                 ks.push(shell.last_k);
+                side.split_drawn = Some((ctx.part, PartDrawn::Console(now)));
                 continue;
-            }
-            let c = side.chrome(ctx);
+            };
             let r = ctx.part;
             canvas.save();
             let clip = skia_safe::Rect::from_xywh(r.x as f32, r.y as f32, r.w as f32, r.h as f32);
             canvas.clip_rect(clip, None, false);
             canvas.translate((r.x as f32, r.y as f32));
             let scale = ctx.scale.clamp(0.5, 4.0);
-            side.draw_chrome(canvas, fonts, ctx, (r.w, r.h), scale, &c);
+            side.draw_chrome(canvas, fonts, ctx, (r.w, r.h), scale, c);
             canvas.restore();
+            let key = DrawnKey::of(ctx, c, r.w, r.h);
+            let drawn = Drawn::of(key, ctx, side.banner_text.as_deref());
+            side.split_drawn = Some((r, PartDrawn::Chrome(drawn)));
         }
         let budget = match ks.is_empty() {
             true => base,
@@ -1132,19 +1224,11 @@ pub(crate) fn exit_hint(
 mod tests {
     use super::*;
 
-    /// The exit hint's words are part of what the slot shows: a pad plugged in while the hint
-    /// is up swaps them, though nothing else moved.
-    #[test]
-    fn new_exit_hint_words_redraw_the_slot() {
-        let shortcuts = pf_client_core::shortcuts::Shortcuts::default();
-        let ctx = FrameCtx {
+    /// A frame over `part` of a 1280×800 window with nothing to show but the exit hint.
+    fn hint_only(shortcuts: &pf_client_core::shortcuts::Shortcuts, part: Rect) -> FrameCtx<'_> {
+        FrameCtx {
             side: SideId::FIRST,
-            part: Rect {
-                x: 0,
-                y: 0,
-                w: 1280,
-                h: 800,
-            },
+            part,
             width: 1280,
             height: 800,
             ten_bit: false,
@@ -1164,13 +1248,91 @@ mod tests {
             pad_pref: None,
             pads: &[],
             ring: None,
-            shortcuts: &shortcuts,
+            shortcuts,
             native: Default::default(),
-        };
+        }
+    }
+
+    const WHOLE: Rect = Rect {
+        x: 0,
+        y: 0,
+        w: 1280,
+        h: 800,
+    };
+
+    /// The exit hint's words are part of what the slot shows: a pad plugged in while the hint
+    /// is up swaps them, though nothing else moved.
+    #[test]
+    fn new_exit_hint_words_redraw_the_slot() {
+        let shortcuts = pf_client_core::shortcuts::Shortcuts::default();
+        let ctx = hint_only(&shortcuts, WHOLE);
         let key = DrawnKey::default();
         let drawn = Drawn::of(key, &ctx, Some("keyboard words"));
         assert!(drawn.shows(key, &ctx, Some("keyboard words")));
         assert!(!drawn.shows(key, &ctx, Some("pad words")));
+    }
+
+    /// A split slot is handed back while each part shows what it drew: an idle console
+    /// within its frame interval, or chrome with the same key and texts. Anything else in
+    /// any part redraws the slot.
+    #[test]
+    fn a_split_part_redraws_only_when_it_changed() {
+        let shortcuts = pf_client_core::shortcuts::Shortcuts::default();
+        let left = Rect { w: 640, ..WHOLE };
+        let right = Rect { x: 640, ..left };
+        let ctx = hint_only(&shortcuts, left);
+        let hinted = FrameCtx {
+            hint: Some("Click to capture"),
+            ..hint_only(&shortcuts, left)
+        };
+        let key = DrawnKey::default();
+        let now = Instant::now();
+        let console = |drew| Some((left, PartDrawn::Console(drew)));
+        let chrome = || Some((left, PartDrawn::Chrome(Drawn::of(key, &ctx, None))));
+        let chrome_of = |ctx| PartWants::Chrome {
+            key,
+            ctx,
+            banner: None,
+        };
+        let (idle, busy) = (
+            PartWants::Console { idle: true },
+            PartWants::Console { idle: false },
+        );
+        let rows = [
+            (
+                "an idle console just drawn",
+                console(now),
+                left,
+                &idle,
+                true,
+            ),
+            ("a console in use", console(now), left, &busy, false),
+            (
+                "an idle console past its interval",
+                console(now - IDLE_FRAME),
+                left,
+                &idle,
+                false,
+            ),
+            (
+                "a console in another part",
+                console(now),
+                right,
+                &idle,
+                false,
+            ),
+            ("the same chrome", chrome(), left, &chrome_of(&ctx), true),
+            ("a new pill", chrome(), left, &chrome_of(&hinted), false),
+            ("a stream ends to its console", chrome(), left, &idle, false),
+            ("nothing drawn yet", None, left, &idle, false),
+        ];
+        for (name, drawn, part, wants, shows) in rows {
+            assert_eq!(
+                part_shows(drawn.as_ref(), part, wants, now),
+                shows,
+                "{name}"
+            );
+        }
     }
 
     /// A side opened later gets a console of its own, which the binary hears of as it comes

@@ -454,8 +454,11 @@ impl Shell {
     /// resize scrim (the host's rebuild gap), and once per change while browsing or
     /// after a mid-stream picture has gone still. An idle console hands back the same
     /// image, so browsing presents only what the overlay re-rendered. Nothing while a title
-    /// plays here: its window is in front. Each condition holds when any side meets it; the
-    /// swapchain goes back to SDR only once every side is idle.
+    /// plays here: its window is in front. A stream with a picture and no scrim carries every
+    /// side's overlay on its frames, so the other sides' scrims, connect cards and consoles
+    /// present alone only after its picture has gone still: one present a refresh, and the
+    /// fast side never waits behind a slow one. The swapchain goes back to SDR only once every
+    /// side is idle.
     pub(super) fn present_overlay_alone(
         &mut self,
         sides: &[Side],
@@ -466,18 +469,19 @@ impl Shell {
         }
         let streams = || sides.iter().filter_map(|side| side.stream.as_ref());
         let idle = |side: &Side| side.stream.as_ref().is_none_or(|s| s.connector.is_none());
-        let resize_scrim = streams().any(|s| s.resize_overlay.active());
-        let browse_idle = self.browse && sides.iter().any(idle);
+        let carried = streams().any(|s| s.last_video.is_some() && !s.resize_overlay.active());
+        let resize_scrim = !carried && streams().any(|s| s.resize_overlay.active());
         let all_idle = self.browse && sides.iter().all(idle);
         let still_picture = streams().any(|s| s.last_video.is_some())
             && self.overlay_damage.take_due(Instant::now());
         // Connected with no picture yet: the console's connect card is all there is to show.
         let card_alone = self.browse
+            && !carried
             && sides.iter().any(|side| {
                 side.stream.as_ref().is_some_and(|s| s.last_video.is_none())
                     && (self.overlay.as_ref()).is_some_and(|o| o.console_visible(side.id))
             });
-        let browse_changed = (browse_idle || card_alone) && self.overlay_damage.take_dirty();
+        let browse_changed = (all_idle || card_alone) && self.overlay_damage.take_dirty();
         if !presented_video && (resize_scrim || browse_changed || still_picture) {
             // The UI owns the screen: hand the swapchain back to SDR. A finished PQ stream
             // leaves HDR10 live, and UI presents carry no frame. Not applied to
