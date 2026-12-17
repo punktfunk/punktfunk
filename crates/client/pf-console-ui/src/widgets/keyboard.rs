@@ -545,6 +545,9 @@ fn draw_key(
 
 /// A tray's plate at `rect`, px, with a card's corner: the keyboard's and the key tray's.
 fn plate(canvas: &Canvas, ui: &Frame, rect: Rect, k: f64) {
+    // The plate covers the screen's text under it.
+    #[cfg(test)]
+    crate::textprobe::layer();
     let (fill, edge) = (Some(TRAY_FILL), PanelStroke::FLOAT);
     crate::theme::panel(canvas, ui, rect, corner::CARD as f32, fill, edge, k as f32);
 }
