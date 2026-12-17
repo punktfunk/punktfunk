@@ -848,9 +848,10 @@ fn open_gs_virtual_source(
 }
 
 /// The source on `vd`, opened on `compositor` and `gamescope_route`, or on the display `joined`
-/// shares. Does not launch the app — a rebuild must not re-spawn it — but hands `command` to a
-/// display that starts the launch with itself, and says where a launch lands. The capturer owns
-/// the output keepalive; the factory is dropped here.
+/// shares. `vd` takes the session's display request before the registry acquires it. Does not
+/// launch the app — a rebuild must not re-spawn it — but hands `command` to a display that
+/// starts the launch with itself, and says where a launch lands. The capturer owns the output
+/// keepalive; the factory is dropped here.
 fn open_gs_source_on(
     mut vd: Box<dyn crate::vdisplay::VirtualDisplay>,
     cfg: &StreamConfig,
@@ -860,16 +861,29 @@ fn open_gs_source_on(
     compositor: crate::vdisplay::Compositor,
     gamescope_route: Option<crate::vdisplay::GamescopeRoute>,
 ) -> Result<GsSource> {
-    vd.set_hw_cursor(host_composites_metadata_cursor(compositor, cfg));
-    // gamescope takes its HDR flags and display-reuse key from this. An HDR plan captures PQ
-    // only, so without it an SDR gamescope streams SDR inside a PQ container. A joiner asks
-    // for the display as its owner lit it, which may stream SDR.
-    vd.set_hdr(joined.as_ref().map_or(cfg.hdr, |(_, d)| d.hdr));
-    // Per-session, not a process-global env: concurrent sessions must not stomp launch targets.
-    vd.set_launch_command(command.map(str::to_owned));
-    // Same reason: a process env let either plane retarget the other's `create`.
-    vd.set_gamescope_route(gamescope_route.clone());
-    vd.set_join_live(cfg.joined.is_some());
+    // The display is nobody's screen: no identity, topology, glass, isolation or start report.
+    let params = crate::vdisplay::SessionParams {
+        screen: None,
+        topology: None,
+        client_fp: None,
+        screen_of: None,
+        client_hdr: None,
+        display_mm: None,
+        monitor_mm: None,
+        // gamescope takes its HDR flags and display-reuse key from this. An HDR plan captures
+        // PQ only, so without it an SDR gamescope streams SDR inside a PQ container. A joiner
+        // asks for the display as its owner lit it, which may stream SDR.
+        hdr: joined.as_ref().map_or(cfg.hdr, |(_, d)| d.hdr),
+        hw_cursor: host_composites_metadata_cursor(compositor, cfg),
+        join_live: cfg.joined.is_some(),
+        // Quit App / management stop / game exit skip linger; only a real drop lingers.
+        quit: life.quit.clone(),
+        launch: command.map(str::to_owned),
+        route: gamescope_route.clone(),
+        isolation: None,
+        start_report: None,
+    };
+    params.apply(&mut *vd);
     // Register an unread stop flag so a later session can preempt (3 s grace, then force).
     // Anonymous slot 0 — only another slot-0 connect preempts it.
     let _idd_setup_guard = crate::windows::idd::setup_guard(
@@ -889,11 +903,9 @@ fn open_gs_source_on(
             refresh_hz,
             refresh_mhz: 0,
         },
-        // A GameStream client says nothing of whose device it is or of its glass.
-        None,
-        crate::vdisplay::Glass::default(),
-        // Quit App / management stop / game exit skip linger; only a real drop lingers.
-        life.quit.clone(),
+        params.client_fp,
+        params.glass(),
+        params.quit.clone(),
         None,
     )
     .context("create virtual output at client resolution")?;
