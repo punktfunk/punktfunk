@@ -257,11 +257,9 @@ pub struct Presenter {
     csc: CscPass,
     /// Planar (3-plane) CSC. Always built: the CPU rung is the last decode fallback.
     csc_planar: CscPass,
-    /// CSC through a sampler Y'CbCr conversion. Built by the first picture that needs it:
-    /// only a device with no plane views has any.
-    csc_ycbcr: CscPass,
-    /// The picture format [`Self::csc_ycbcr`] converts; `UNDEFINED` until it exists.
-    csc_ycbcr_format: vk::Format,
+    /// CSC through a sampler Y'CbCr conversion, one pass per picture format. Each is built by
+    /// the first picture that needs it: only a device with no plane views has any.
+    csc_ycbcr: Vec<(vk::Format, CscPass)>,
     /// Selected presenter-device facts plus shared handles for the decode lanes.
     /// `video_decode` inside says whether Vulkan Video is usable; the rest of the
     /// bundle answers vendor/import gates without it, so Linux always has a
@@ -1495,7 +1493,9 @@ impl Drop for Presenter {
             self.hw.take();
             self.csc.destroy(&self.device);
             self.csc_planar.destroy(&self.device);
-            self.csc_ycbcr.destroy(&self.device);
+            for (_, pass) in &mut self.csc_ycbcr {
+                pass.destroy(&self.device);
+            }
             self.overlay_pipe.destroy(&self.device);
             self.scale.destroy(&self.device);
             self.direct.destroy(&self.device);

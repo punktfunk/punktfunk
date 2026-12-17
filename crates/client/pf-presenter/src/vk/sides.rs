@@ -48,6 +48,9 @@ pub(super) struct SideState {
     pub(super) id: SideId,
     /// Which descriptor set of each CSC pass this side binds. No two open sides share one.
     pub(super) set: usize,
+    /// The format of the Y'CbCr pass this side's set was last bound in; `UNDEFINED` until a
+    /// picture needed one.
+    pub(super) ycbcr_format: vk::Format,
     /// The last real frame was PQ. With several sides the window is HDR only while every
     /// side's is.
     pub(super) pq: bool,
@@ -87,6 +90,7 @@ impl SideState {
         SideState {
             id,
             set,
+            ycbcr_format: vk::Format::UNDEFINED,
             pq: false,
             video: None,
             held: None,

@@ -198,7 +198,8 @@ impl Shell {
                     busy = Some((*on, busy.is_some_and(|(_, r)| r) || image.is_some()));
                     Ok(Shown::Busy(image, *on))
                 }
-                (None, Some(Err(e))) => Err(e),
+                (None, Some(Err(e))) if charged(side, e) => Err(e),
+                (None, Some(Err(_))) => Ok(Shown::Stale),
                 (None, None) => continue,
             };
             if st.settle(laned, res) {
@@ -890,10 +891,16 @@ impl Lane {
 /// What a present did with its frame, whatever the lane.
 enum Shown {
     Yes,
-    /// Swapchain out of date; recreated, frame dropped.
+    /// Dropped: the swapchain was out of date and recreated, or another side's frame failed
+    /// the present.
     Stale,
     /// No swapchain image yet: the frame comes back for a retry.
     Busy(Option<DecodedImage>, crate::vk::BusyOn),
+}
+
+/// A failed present counts against `side`'s lane when the error names that side or no side.
+fn charged(side: SideId, e: &anyhow::Error) -> bool {
+    crate::vk::PresentError::side(e).is_none_or(|s| s == side)
 }
 
 /// One frame through its lane, until its present settles.
@@ -1700,6 +1707,36 @@ mod tests {
         assert!(h.cpu_warned, "stale is not a recovery");
         h.presented(Rung::Software, true);
         assert!(!h.cpu_warned);
+    }
+
+    /// A failure that names its side counts on that side alone; one that names none counts
+    /// on every side, which with one side is every failure.
+    #[test]
+    fn a_failed_present_counts_on_the_side_it_names() {
+        use crate::vk::PresentError;
+        let a = SideId::FIRST;
+        let mut layout = pf_client_core::sides::Sides::new(2);
+        let b = layout
+            .open(pf_client_core::sides::Who::Keyboard)
+            .expect("a second side");
+        let of = |side| anyhow::anyhow!("import").context(PresentError::Side(side));
+        let window = anyhow::anyhow!("acquire").context(PresentError::Window);
+        let rows = [
+            ("a's import, on a", of(a), a, true),
+            ("a's import, on b", of(a), b, false),
+            (
+                "b's import, on b",
+                of(b).context("hardware present"),
+                b,
+                true,
+            ),
+            ("an unnamed error, on a", anyhow::anyhow!("submit"), a, true),
+            ("an unnamed error, on b", anyhow::anyhow!("submit"), b, true),
+            ("the window's, on b", window, b, true),
+        ];
+        for (name, e, side, counts) in rows {
+            assert_eq!(charged(side, &e), counts, "{name}");
+        }
     }
 
     /// The audio plane chases only a plausible video leg.

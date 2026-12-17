@@ -96,15 +96,20 @@ impl Lane<'_> {
 
 /// The class of a present error, a context marker in its `anyhow` chain. `Window`: the
 /// surface, the swapchain or the compositor failed, not the frame; it says nothing about
-/// the decoder. Untagged errors are the frame's lane.
+/// the decoder. `Side`: that side's frame failed, and the other sides' frames only dropped.
+/// Untagged errors are every lane's in the present.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PresentError {
     Window,
+    Side(SideId),
 }
 
 impl std::fmt::Display for PresentError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("present to the window")
+        match self {
+            PresentError::Window => f.write_str("present to the window"),
+            PresentError::Side(side) => write!(f, "draw {side:?}"),
+        }
     }
 }
 
@@ -112,6 +117,14 @@ impl PresentError {
     /// `e` carries the `Window` marker anywhere in its chain.
     pub(crate) fn is_window(e: &anyhow::Error) -> bool {
         e.downcast_ref::<PresentError>() == Some(&PresentError::Window)
+    }
+
+    /// The side whose frame failed, when `e` names one.
+    pub(crate) fn side(e: &anyhow::Error) -> Option<SideId> {
+        match e.downcast_ref::<PresentError>() {
+            Some(PresentError::Side(side)) => Some(*side),
+            _ => None,
+        }
     }
 }
 
@@ -261,13 +274,9 @@ impl Presenter {
         let inputs = take_inputs(pics);
         let mut at = Vec::with_capacity(inputs.len());
         for pic in pics.iter() {
-            let side = sides::open(&mut self.sides, pic.side).with_context(|| {
-                format!(
-                    "open {:?}: all {} sides are taken",
-                    pic.side,
-                    sides::MAX_SIDES
-                )
-            })?;
+            let side = sides::open(&mut self.sides, pic.side)
+                .with_context(|| format!("open: all {} sides are taken", sides::MAX_SIDES))
+                .context(PresentError::Side(pic.side))?;
             anyhow::ensure!(
                 !at.contains(&side),
                 "{:?} is named twice in one present",
@@ -280,20 +289,10 @@ impl Presenter {
         // Import before acquire: a rejected import must not consume the acquire semaphore.
         // An error before `park` drops the lanes unsubmitted, which releases their decoder
         // slots.
-        let mut ycbcr = None;
         let mut lanes = Vec::with_capacity(inputs.len());
         for (at, input) in inputs {
-            // One conversion pass per window: each view must match the conversion it was made
-            // with.
-            if let FrameInput::NativeVk(f) = &input {
-                let format = (f.ycbcr_view != 0).then_some(f.vk_format.0);
-                anyhow::ensure!(
-                    format.is_none() || ycbcr.is_none() || ycbcr == format,
-                    "two sides need different Y'CbCr conversions in one present"
-                );
-                ycbcr = ycbcr.or(format);
-            }
-            lanes.push((at, self.import(at, input)?));
+            let side = PresentError::Side(self.sides[at].id);
+            lanes.push((at, self.import(at, input).context(side)?));
         }
         // Taken before the fence wait: the waiter's slice in flight ends while the GPU does.
         let _turn = self.glass.turn();
@@ -313,14 +312,16 @@ impl Presenter {
         }
         let mut cpu_offsets = Vec::with_capacity(lanes.len());
         for (at, lane) in &lanes {
-            cpu_offsets.push(self.bind(*at, lane)?);
+            let side = PresentError::Side(self.sides[*at].id);
+            cpu_offsets.push(self.bind(*at, lane).context(side)?);
         }
         if let Some(o) = overlay {
             self.bind_overlay(o);
         }
         let mut plans = Vec::with_capacity(lanes.len());
         for ((at, lane), pic) in lanes.iter().zip(pics.iter()) {
-            plans.push(self.plan(*at, pic.rect, lane, index, lanes.len())?);
+            let plan = self.plan(*at, pic.rect, lane, index, lanes.len());
+            plans.push(plan.context(PresentError::Side(pic.side))?);
         }
 
         // SAFETY: `cmd_buf` is owned and idle (fence wait above) and records from `begin` to
@@ -860,7 +861,7 @@ impl Presenter {
             self.record_csc(
                 CscPipe::Nv12,
                 video_target(v),
-                side.set,
+                plan.at,
                 [1.0, 1.0],
                 d.color,
                 depth,
@@ -1072,7 +1073,7 @@ impl Presenter {
             self.record_csc(
                 l.src.pipe(),
                 target,
-                self.sides[plan.at].set,
+                plan.at,
                 l.uv_scale,
                 l.color,
                 l.depth,
@@ -1728,8 +1729,11 @@ impl Presenter {
                 }
                 // Decoder-owned views.
                 if f.ycbcr_view != 0 {
+                    let format = vk::Format::from_raw(f.vk_format.0);
                     let view = vk::ImageView::from_raw(f.ycbcr_view);
-                    self.csc_ycbcr.bind_ycbcr(&self.device, set, view);
+                    let pass = self.ycbcr_pass(format).context("find the Y'CbCr pass")?;
+                    pass.bind_ycbcr(&self.device, set, view);
+                    self.sides[at].ycbcr_format = format;
                 } else {
                     self.csc.bind_planes(
                         &self.device,
@@ -1751,14 +1755,13 @@ impl Presenter {
         Ok(None)
     }
 
-    /// The conversion pipe for `format`, built on the first picture that needs it and again
-    /// when the stream changes format. One per window: two sides in one present share it. `import` calls this: a failure there spends no acquire,
-    /// and the wait here leaves nothing submitted that references the pipe it replaces.
+    /// Build the conversion pass for `format` on the first picture that needs it. It stays
+    /// for the presenter's life, so sides of two formats each keep theirs; a decoder emits a
+    /// handful of formats. `import` calls this: a failure there spends no acquire.
     fn ensure_csc_ycbcr(&mut self, format: vk::Format) -> Result<()> {
-        if self.csc_ycbcr_format == format {
+        if self.ycbcr_pass(format).is_some() {
             return Ok(());
         }
-        self.quiesce_own()?;
         // SAFETY: `pdev` is one of `instance`'s physical devices.
         let conversion = unsafe {
             pf_vkdecode::caps::device_ycbcr_conversion(&self.instance, self.pdev, format)
@@ -1766,25 +1769,31 @@ impl Presenter {
         .with_context(|| format!("find a Y'CbCr conversion for {format:?}"))?;
         let descriptors = ycbcr_descriptors(&self.instance, self.pdev, format)?;
         let pass = CscPass::new_ycbcr(&self.device, super::VIDEO_FORMAT, &conversion, descriptors)?;
-        std::mem::replace(&mut self.csc_ycbcr, pass).destroy(&self.device);
-        self.csc_ycbcr_format = format;
+        self.csc_ycbcr.push((format, pass));
         Ok(())
     }
 
+    /// The conversion pass built for `format`.
+    fn ycbcr_pass(&self, format: vk::Format) -> Option<&CscPass> {
+        let mut passes = self.csc_ycbcr.iter();
+        passes.find(|(f, _)| *f == format).map(|(_, pass)| pass)
+    }
+
     /// YCbCr→RGBA CSC: a fullscreen triangle with the CICP push-constant rows, drawn where
-    /// `target` says. `pipe` is the pass that matches the bound views, and `set` the side's
-    /// descriptor set of it. `uv_scale` is picture/surface per axis: `[1.0, 1.0]` unless the
-    /// bound planes are a decode pool larger than the picture (see the shader's `params.zw`).
+    /// `target` says. `pipe` is the pass that matches the bound views, and side `at` binds its
+    /// descriptor set of it; a Y'CbCr picture takes the pass of the side's last bound format.
+    /// `uv_scale` is picture/surface per axis: `[1.0, 1.0]` unless the bound planes are a
+    /// decode pool larger than the picture (see the shader's `params.zw`).
     ///
     /// # Safety
-    /// `self.cmd_buf` must be recording; the pass's descriptor set `set` must point at live
-    /// plane views.
+    /// `self.cmd_buf` must be recording; side `at`'s descriptor set of the pass must point at
+    /// live plane views.
     #[allow(clippy::too_many_arguments)]
     unsafe fn record_csc(
         &self,
         pipe: CscPipe,
         target: CscTarget,
-        set: usize,
+        at: usize,
         uv_scale: [f32; 2],
         color: pf_client_core::video::ColorDesc,
         depth: u8,
@@ -1793,8 +1802,12 @@ impl Presenter {
         let csc = match pipe {
             CscPipe::Nv12 => &self.csc,
             CscPipe::Planar => &self.csc_planar,
-            CscPipe::Ycbcr => &self.csc_ycbcr,
+            CscPipe::Ycbcr => match self.ycbcr_pass(self.sides[at].ycbcr_format) {
+                Some(pass) => pass,
+                None => return,
+            },
         };
+        let set = self.sides[at].set;
         let full = |extent: vk::Extent2D| vk::Rect2D {
             offset: vk::Offset2D { x: 0, y: 0 },
             extent,
