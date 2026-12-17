@@ -170,9 +170,6 @@ enum PadDevices {
 struct SessionPads {
     dev: PadDevices,
     slots: crate::inject::pad_pool::PadSlotMap<'static>,
-    /// When each wire pad's removal frame came. Its slot goes back after
-    /// [`PAD_RELEASE_GRACE`], once the device and its mailbox are gone.
-    removed_at: [Option<std::time::Instant>; MAX_PADS],
     /// Native sessions sharing one of these slots post into it ([`crate::inject::pad_buddy`]).
     buddy: crate::inject::pad_buddy::BuddyMember,
     /// Each present wire pad's last frame, written again when a buddy moves.
@@ -180,9 +177,6 @@ struct SessionPads {
     /// The buddy-post stamp last written, by OS slot.
     posts_seen: [u32; MAX_PADS],
 }
-
-/// The managers' 300 ms unplug grace plus one pump, as the native plane waits.
-const PAD_RELEASE_GRACE: Duration = Duration::from_millis(400);
 
 impl SessionPads {
     fn new() -> SessionPads {
@@ -201,7 +195,6 @@ impl SessionPads {
         SessionPads {
             dev,
             slots,
-            removed_at: [None; MAX_PADS],
             buddy: crate::inject::pad_buddy::BuddyMember::new(crate::inject::pad_buddy::global()),
             last: [None; MAX_PADS],
             posts_seen: [0; MAX_PADS],
@@ -220,9 +213,9 @@ impl SessionPads {
         }
     }
 
-    /// The event renumbered to the slot its device is made under, `active_mask` included, with
-    /// the slot's buddy posts folded in. A present pad claims its slot; a removal never mints
-    /// one. `None`: out of range, a removal of a pad that holds no slot, or every slot held.
+    /// The event in the slot space its device is made under (`PadSlotMap::seat`), with the
+    /// slot's buddy posts folded in. `None`: out of range, a removal of a pad that holds no slot,
+    /// or every slot held.
     fn in_slot_space(
         &mut self,
         ev: &GamepadEvent,
@@ -235,40 +228,18 @@ impl SessionPads {
             }
             GamepadEvent::Arrival { index, .. } => (usize::from(*index), true),
         };
-        let slot = if present {
-            let slot = self.slots.claim_for(wire)?;
-            self.removed_at[wire] = None;
-            slot
-        } else {
-            let slot = self.slots.slot_of(wire)?;
-            self.removed_at[wire] = Some(now);
+        let slot = self.slots.seat(wire, present, now)?;
+        if !present {
             self.buddy.stop_leading(slot);
-            slot
-        };
+        }
         if let GamepadEvent::State(f) = *ev {
             self.last[wire] = present.then_some(f);
         }
-        let hub = self.buddy.hub();
-        Some(match *ev {
-            GamepadEvent::State(f) => {
-                let f = GamepadFrame {
-                    index: i16::from(slot),
-                    active_mask: self.slots.os_mask(f.active_mask),
-                    ..f
-                };
-                GamepadEvent::State(if present { hub.merge_into(slot, f) } else { f })
+        Some(match self.slots.to_slot(ev, slot) {
+            GamepadEvent::State(f) if present => {
+                GamepadEvent::State(self.buddy.hub().merge_into(slot, f))
             }
-            GamepadEvent::Arrival {
-                kind,
-                capabilities,
-                audio_caps,
-                ..
-            } => GamepadEvent::Arrival {
-                index: slot,
-                kind,
-                capabilities,
-                audio_caps,
-            },
+            ev => ev,
         })
     }
 
@@ -286,24 +257,15 @@ impl SessionPads {
         }
     }
 
-    /// Hand back the slots of pads removed at least [`PAD_RELEASE_GRACE`] ago.
-    fn release_removed(&mut self, now: std::time::Instant) {
-        for wire in 0..MAX_PADS {
-            if self.removed_at[wire].is_some_and(|t| now.duration_since(t) >= PAD_RELEASE_GRACE) {
-                self.removed_at[wire] = None;
-                self.slots.release(wire);
-            }
-        }
-    }
-
     /// Pump force-feedback every tick: games block inside the kernel handshake until answered.
     /// HID rich-feedback is discarded — GameStream's rumble (`0x010B`) carries the two handle
     /// motors only, so trigger levels are dropped at the call site. `rumble` gets the client's
     /// wire index; feedback from a slot this session does not hold is dropped. Buddy posts are
-    /// followed here, and the rumble goes to the slot's buddies too. With `forward` false the
-    /// handshakes are still answered, and the rumble goes nowhere.
+    /// followed here, and the rumble goes to the slot's buddies too. Removed pads whose grace has
+    /// run give their slots back. With `forward` false the handshakes are still answered, and the
+    /// rumble goes nowhere.
     fn pump_rumble(&mut self, forward: bool, mut rumble: impl FnMut(u16, u16, u16, u16, u16)) {
-        self.release_removed(std::time::Instant::now());
+        self.slots.release_due(std::time::Instant::now());
         self.follow_buddies();
         let (slots, buddy) = (&self.slots, &mut self.buddy);
         let to_wire = |slot: u16, low, high, lt, rt| {
@@ -2502,8 +2464,8 @@ mod tests {
     /// session that holds slot 0, it is made elsewhere and still answers to wire 0.
     #[test]
     fn moonlight_pads_take_host_wide_slots() {
-        use super::{GamepadEvent, GamepadFrame, SessionPads, PAD_RELEASE_GRACE};
-        use crate::inject::pad_pool::{PadSlotMap, PadSlotPool};
+        use super::{GamepadEvent, GamepadFrame, SessionPads};
+        use crate::inject::pad_pool::{PadSlotMap, PadSlotPool, RELEASE_GRACE};
         let pool = || -> &'static PadSlotPool { Box::leak(Box::new(PadSlotPool::new())) };
         let frame = |index, active_mask| {
             GamepadEvent::State(GamepadFrame {
@@ -2543,13 +2505,14 @@ mod tests {
 
         // Wire 0 unplugs: the frame reaches its device, and the slot follows it out.
         assert_eq!(os(gs.in_slot_space(&frame(0, 0b10), now)), Some((1, 0b100)));
-        gs.release_removed(now + PAD_RELEASE_GRACE - std::time::Duration::from_millis(1));
+        gs.slots
+            .release_due(now + RELEASE_GRACE - std::time::Duration::from_millis(1));
         assert_eq!(
             gs.slots.slot_of(0),
             Some(1),
             "held through the device's grace"
         );
-        gs.release_removed(now + PAD_RELEASE_GRACE);
+        gs.slots.release_due(now + RELEASE_GRACE);
         assert_eq!(gs.slots.slot_of(0), None);
 
         assert_eq!(
@@ -2667,13 +2630,13 @@ mod tests {
         assert_eq!(os(gs.in_slot_space(&frame(0b1), t)), Some((0, 0b1)));
         assert_eq!(os(gs.in_slot_space(&frame(0), t)), Some((0, 0)));
         assert_eq!(os(gs.in_slot_space(&frame(0), t + ms(300))), Some((0, 0)));
-        gs.release_removed(t + ms(699));
+        gs.slots.release_due(t + ms(699));
         assert_eq!(
             gs.slots.slot_of(0),
             Some(0),
             "the second removal restarted it"
         );
-        gs.release_removed(t + ms(700));
+        gs.slots.release_due(t + ms(700));
         assert_eq!(gs.slots.slot_of(0), None);
         assert_eq!(
             os(gs.in_slot_space(&frame(0b1), t + ms(800))),
