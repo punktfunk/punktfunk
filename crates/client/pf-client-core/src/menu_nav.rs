@@ -54,6 +54,17 @@ pub enum MenuPulse {
     Boundary,
 }
 
+/// The event each of [`MenuSample::buttons`] makes when pressed, in the same order.
+pub const BUTTON_EVENTS: [MenuEvent; 7] = [
+    MenuEvent::Confirm,
+    MenuEvent::Back,
+    MenuEvent::Tertiary,
+    MenuEvent::Secondary,
+    MenuEvent::JumpBack,
+    MenuEvent::JumpForward,
+    MenuEvent::Menu,
+];
+
 #[derive(Clone, Copy, Default)]
 pub struct MenuSample {
     /// a, b, x, y, l1, r1, ☰ — the order [`MenuNav::poll`] maps to events.
@@ -171,7 +182,7 @@ impl MenuNav {
 
     /// True while this stick axis is still past [`MENU_RELEASE`]. Holds the
     /// engaged direction so dominant-axis cannot flip mid-gesture.
-    fn stick_holds(s: &MenuSample, d: MenuDir) -> bool {
+    pub(crate) fn stick_holds(s: &MenuSample, d: MenuDir) -> bool {
         match d {
             MenuDir::Left => s.lx < -(MENU_RELEASE as i16),
             MenuDir::Right => s.lx > MENU_RELEASE as i16,
@@ -209,16 +220,7 @@ impl MenuNav {
             }
             self.sector_announced = sector.is_some();
         }
-        const EVENTS: [MenuEvent; 7] = [
-            MenuEvent::Confirm,
-            MenuEvent::Back,
-            MenuEvent::Tertiary,
-            MenuEvent::Secondary,
-            MenuEvent::JumpBack,
-            MenuEvent::JumpForward,
-            MenuEvent::Menu,
-        ];
-        for (i, ev) in EVENTS.iter().enumerate() {
+        for (i, ev) in BUTTON_EVENTS.iter().enumerate() {
             if s.buttons[i] && !self.was[i] {
                 out.push(*ev);
             }

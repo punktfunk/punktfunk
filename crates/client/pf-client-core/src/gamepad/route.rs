@@ -12,7 +12,7 @@
 //! No SDL type: the worker maps SDL events to [`PadInput`] and re-reads the pad when an action
 //! asks it to. The table tests below pin every route, alone and beside another side.
 
-use crate::menu_nav::{ring_sector, MenuEvent, MenuNav, MenuSample};
+use crate::menu_nav::{ring_sector, MenuEvent, MenuNav, MenuSample, BUTTON_EVENTS};
 use crate::overlay_actions::SlotId;
 use crate::shortcuts::{self, pad_events, Binding, Device, Engine, Event, Out, Phase};
 use crate::sides::SideId;
@@ -208,22 +208,19 @@ pub(super) fn steer(
     out
 }
 
-/// This pad is the one in someone's hands right now — a detent buzzes it, not its idle
-/// neighbour. The stick test is the engage deadzone, so resting drift never claims the pulse.
-pub(super) fn is_acting(s: &MenuSample) -> bool {
-    s.buttons.iter().chain(&s.dpad).any(|&b| b) || ring_sector(s.lx, s.ly, None).is_some()
-}
-
 /// The menu navigation of one side's console or ring: one [`MenuNav`] over the merged sample of
-/// the pads it reads, the settle after one of them opens, and the pad that acted last.
+/// the pads it reads, the settle after one of them opens, and the pad that steered last.
 #[derive(Default)]
 pub(super) struct Steer {
     nav: MenuNav,
     /// The pads the last poll read ([`steer`]).
     steering: Vec<u32>,
+    /// Each pad's sample at the last poll, to tell which pad changed.
+    was: Vec<(u32, MenuSample)>,
     /// A slot or a menu pad just opened: navigation adopts until it has reported.
     pub(super) settle: MenuSettle,
-    /// The pad that last had a button or stick engaged: a detent pulse belongs in its hands.
+    /// The pad whose input made the last event other than ☰: a detent pulse belongs in its
+    /// hands, and ☰ moves no detent.
     pub(super) last: Option<u32>,
 }
 
@@ -233,20 +230,37 @@ impl Steer {
         self.nav.reset();
     }
 
-    /// One poll over `pads`, each event with the pad that sent it: the one acting, the latest
-    /// connected on a tie, matching the active-pad rule everywhere else.
+    /// One poll over `pads`, each event with the pad whose input made it ([`Self::sender`]).
     fn poll(&mut self, pads: &[(u32, MenuSample)], now: Instant) -> Vec<(u32, MenuEvent)> {
-        if let Some(i) = pads.iter().rposition(|(_, s)| is_acting(s)) {
-            self.last = Some(pads[i].0);
-        }
         let adopting = self.settle.adopting(now);
-        let from = (self.last)
-            .filter(|last| pads.iter().any(|(id, _)| id == last))
-            .or_else(|| pads.first().map(|(id, _)| *id));
         let events = steer(&mut self.nav, &mut self.steering, pads, adopting, now);
-        (events.into_iter())
-            .filter_map(|e| Some((from?, e)))
-            .collect()
+        let out: Vec<(u32, MenuEvent)> = (events.into_iter())
+            .filter_map(|e| Some((self.sender(pads, e)?, e)))
+            .collect();
+        if let Some(&(pad, _)) = out.iter().rev().find(|(_, e)| *e != MenuEvent::Menu) {
+            self.last = Some(pad);
+        }
+        self.was = pads.to_vec();
+        out
+    }
+
+    /// The pad whose input made `event`: one that pressed its button, or turned its stick or
+    /// D-pad that way, since the last poll; else one that still holds it; else one that just
+    /// let it go, as a stick back in the centre ends a sector; else the first.
+    fn sender(&self, pads: &[(u32, MenuSample)], event: MenuEvent) -> Option<u32> {
+        let makes = |s: &MenuSample| match event {
+            MenuEvent::Move(dir) => {
+                MenuNav::resolve_dir(s) == Some(dir) || MenuNav::stick_holds(s, dir)
+            }
+            MenuEvent::Sector(_) => ring_sector(s.lx, s.ly, None).is_some(),
+            _ => (BUTTON_EVENTS.iter().zip(s.buttons)).any(|(e, down)| *e == event && down),
+        };
+        let made = |id: u32| (self.was.iter()).any(|(pad, s)| *pad == id && makes(s));
+        (pads.iter().find(|(id, s)| makes(s) && !made(*id)))
+            .or_else(|| pads.iter().find(|(_, s)| makes(s)))
+            .or_else(|| pads.iter().find(|(id, _)| made(*id)))
+            .or(pads.first())
+            .map(|(id, _)| *id)
     }
 }
 
@@ -1351,23 +1365,6 @@ mod tests {
         assert!(ring_on_select_a(&desktop()));
         assert!(!ring_on_select_a(&no_ring()));
     }
-    /// A pad is acting with a button or the D-pad down, or its stick past the engage deadzone.
-    #[test]
-    fn acting_needs_a_press_or_a_stick_past_the_deadzone() {
-        use crate::menu_nav::MENU_DEADZONE;
-        let stick = |lx| MenuSample {
-            lx,
-            ..MenuSample::default()
-        };
-        assert!(!is_acting(&MenuSample::default()));
-        assert!(!is_acting(&stick(MENU_DEADZONE as i16 - 1)));
-        assert!(is_acting(&stick(MENU_DEADZONE as i16 + 1)));
-        assert!(is_acting(&MenuSample {
-            dpad: [false, false, false, true],
-            ..MenuSample::default()
-        }));
-    }
-
     fn a_down(down: bool) -> MenuSample {
         MenuSample {
             buttons: [down, false, false, false, false, false, false],
@@ -1385,7 +1382,7 @@ mod tests {
     }
 
     /// With one side, its console hears every pad as one merged sample, as [`steer`] makes it.
-    /// An event names the pad that acted last, and a reset or a settle adopts what is held.
+    /// An event names the pad whose press made it, and a reset or a settle adopts what is held.
     #[test]
     fn one_side_steers_as_one_console() {
         let first = SideId::FIRST;
@@ -1415,6 +1412,44 @@ mod tests {
         assert!(poll(&mut sides, &pads(false, false), ms(60)).is_empty());
         sides[0].menu.settle.start(ms(70));
         assert!(poll(&mut sides, &pads(true, false), ms(80)).is_empty());
+    }
+
+    /// Two pads on one side: an event names the pad whose press made it, not the one holding
+    /// another button. ☰ moves no detent: the pad that steered last keeps it.
+    #[test]
+    fn an_event_names_the_controller_whose_press_made_it() {
+        let first = SideId::FIRST;
+        let mut sides = one_side(host());
+        let t = Instant::now();
+        let ms = |n| t + Duration::from_millis(n);
+        let held = |a, b, menu| MenuSample {
+            buttons: [a, b, false, false, false, false, menu],
+            ..MenuSample::default()
+        };
+        let poll = |sides: &mut [Side], four, nine, at| {
+            let pads = [(4, Some(first), four), (9, Some(first), nine)];
+            let events = menu_events(sides, &mut Vec::new(), &pads, &[first], at);
+            events.iter().map(|e| (e.pad, e.event)).collect::<Vec<_>>()
+        };
+        let idle = held(false, false, false);
+        assert!(poll(&mut sides, idle, idle, ms(0)).is_empty());
+        let nine_a = held(true, false, false);
+        assert_eq!(
+            poll(&mut sides, idle, nine_a, ms(10)),
+            [(9, MenuEvent::Confirm)]
+        );
+        let four_b = held(false, true, false);
+        assert_eq!(
+            poll(&mut sides, four_b, nine_a, ms(20)),
+            [(4, MenuEvent::Back)]
+        );
+        assert_eq!(sides[0].menu.last, Some(4));
+        let nine_menu = held(true, false, true);
+        assert_eq!(
+            poll(&mut sides, four_b, nine_menu, ms(30)),
+            [(9, MenuEvent::Menu)]
+        );
+        assert_eq!(sides[0].menu.last, Some(4), "☰ moves no detent");
     }
 
     /// How a controller is open follows what its side shows: a slot where the side streams, a
