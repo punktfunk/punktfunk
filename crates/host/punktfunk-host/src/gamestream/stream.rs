@@ -2978,4 +2978,284 @@ mod tests {
             );
         }
     }
+
+    /// What GameStream hands its display and asks of the capture, through the functions `run`
+    /// opens its source with. The display records what it holds and never comes up; the
+    /// capture keeps its request ([`crate::capture::asked`]).
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    mod source {
+        use super::*;
+        use crate::capture::asked::{self, Asked};
+        use crate::session_plan::CaptureBackend;
+        use crate::vdisplay::{Compositor, DisplayKind, GamescopeRoute};
+        use std::sync::Mutex;
+
+        /// The title a launch hands its display.
+        const GAME: &str = "steam steam://rungameid/1";
+
+        /// What a display holds when the registry asks it for a screen.
+        #[derive(Debug, Default, PartialEq)]
+        struct Handed {
+            /// The screen `create` was asked for, as `Debug` prints it.
+            screen: Option<String>,
+            hdr: bool,
+            hw_cursor: bool,
+            join_live: bool,
+            launch: Option<String>,
+            route: Option<GamescopeRoute>,
+            client_fp: Option<[u8; 32]>,
+            topology: Option<crate::vdisplay::policy::Topology>,
+            client_hdr: Option<pf_frame::HdrMeta>,
+            isolation: Option<crate::vdisplay::SessionIsolation>,
+            start_report: bool,
+        }
+
+        /// What a display was handed, and the address of the quit flag it was handed.
+        type Held = Arc<Mutex<(Handed, Option<usize>)>>;
+
+        /// A display that holds what it is handed and never comes up. Its backend name is its
+        /// own, so the registry keeps nothing of it for another test.
+        struct Recorder(DisplayKind, Held);
+
+        impl crate::vdisplay::VirtualDisplay for Recorder {
+            fn kind(&self) -> DisplayKind {
+                self.0
+            }
+            fn name(&self) -> &'static str {
+                "gamestream-recorder"
+            }
+            fn create(
+                &mut self,
+                screen: &crate::vdisplay::Screen,
+            ) -> anyhow::Result<crate::vdisplay::VirtualOutput> {
+                self.1.lock().unwrap().0.screen = Some(format!("{screen:?}"));
+                anyhow::bail!("the recorder never comes up")
+            }
+            fn set_launch_command(&mut self, cmd: Option<String>) {
+                self.1.lock().unwrap().0.launch = cmd;
+            }
+            fn set_gamescope_route(&mut self, route: Option<GamescopeRoute>) {
+                self.1.lock().unwrap().0.route = route;
+            }
+            fn set_session_isolation(&mut self, iso: Option<crate::vdisplay::SessionIsolation>) {
+                self.1.lock().unwrap().0.isolation = iso;
+            }
+            fn set_start_report(&mut self, report: Option<crate::vdisplay::StartReport>) {
+                self.1.lock().unwrap().0.start_report = report.is_some();
+            }
+            fn set_client_identity(&mut self, fingerprint: Option<[u8; 32]>) {
+                self.1.lock().unwrap().0.client_fp = fingerprint;
+            }
+            fn set_topology(&mut self, topology: Option<crate::vdisplay::policy::Topology>) {
+                self.1.lock().unwrap().0.topology = topology;
+            }
+            fn set_join_live(&mut self, on: bool) {
+                self.1.lock().unwrap().0.join_live = on;
+            }
+            fn set_quit_flag(&mut self, quit: Arc<AtomicBool>) {
+                self.1.lock().unwrap().1 = Some(Arc::as_ptr(&quit) as usize);
+            }
+            fn set_client_hdr(&mut self, hdr: Option<pf_frame::HdrMeta>) {
+                self.1.lock().unwrap().0.client_hdr = hdr;
+            }
+            fn set_hdr(&mut self, on: bool) {
+                self.1.lock().unwrap().0.hdr = on;
+            }
+            fn set_hw_cursor(&mut self, on: bool) {
+                self.1.lock().unwrap().0.hw_cursor = on;
+            }
+        }
+
+        /// A Moonlight session's game-lifetime wiring.
+        fn lifetime() -> GameLifetime {
+            GameLifetime {
+                quit: Arc::new(AtomicBool::new(false)),
+                preempted: Arc::new(AtomicBool::new(false)),
+                fingerprint: None,
+                owner_ip: None,
+                av_ping: [0; crate::gamestream::AV_PING_LEN],
+                on_game_exit: Arc::new(|| {}),
+            }
+        }
+
+        /// What a `compositor` display holds when [`open_gs_source_on`] asks it for a screen,
+        /// and whether the only quit flag it was handed is the session's. The registry hands
+        /// it the flag off Linux; Linux's registry keeps the flag itself.
+        fn opened(
+            compositor: Compositor,
+            cfg: &StreamConfig,
+            command: Option<&str>,
+            route: Option<GamescopeRoute>,
+        ) -> (Handed, bool) {
+            let held = Held::default();
+            let life = lifetime();
+            let vd = Box::new(Recorder(DisplayKind::Own(compositor), held.clone()));
+            let joined = cfg.joined.clone();
+            let opened = open_gs_source_on(vd, cfg, command, &life, joined, compositor, route);
+            assert!(opened.is_err(), "the recorder never comes up");
+            let (handed, quit) = std::mem::take(&mut *held.lock().unwrap());
+            let session = Arc::as_ptr(&life.quit) as usize;
+            (
+                handed,
+                quit.map_or(cfg!(target_os = "linux"), |q| q == session),
+            )
+        }
+
+        /// The screen nobody's display of `compositor` is asked for at `(width, height, hz)`.
+        fn screen(compositor: Compositor, (width, height, refresh_hz): (u32, u32, u32)) -> String {
+            let mode = punktfunk_core::Mode {
+                width,
+                height,
+                refresh_hz,
+                refresh_mhz: 0,
+            };
+            let kind = DisplayKind::Own(compositor);
+            format!("{:?}", crate::vdisplay::Screen::without_client(kind, mode))
+        }
+
+        /// GameStream's own display opens at the client's size and rate, not a multiple, for
+        /// nobody's device and glass. It holds the session's HDR, the launch command and the
+        /// route, no join, and no identity, topology, client HDR, isolation or start report.
+        /// gamescope's capture carries no pointer metadata, so the hardware cursor stays off.
+        #[test]
+        fn a_moonlight_display_opens_at_the_clients_mode() {
+            let cfg = StreamConfig {
+                width: 2560,
+                height: 1440,
+                fps: 120,
+                ..cfg(1, true)
+            };
+            let route = Some(GamescopeRoute::Spawn);
+            let (handed, quit) = opened(Compositor::Gamescope, &cfg, Some(GAME), route.clone());
+            assert!(quit, "the session's quit flag");
+            assert_eq!(
+                handed,
+                Handed {
+                    screen: Some(screen(Compositor::Gamescope, (2560, 1440, 120))),
+                    hdr: true,
+                    hw_cursor: false,
+                    join_live: false,
+                    launch: Some(GAME.into()),
+                    route,
+                    client_fp: None,
+                    topology: None,
+                    client_hdr: None,
+                    isolation: None,
+                    start_report: false,
+                }
+            );
+        }
+
+        /// A joiner opens the owner's display at the owner's mode, lit as the owner lit it,
+        /// with join on.
+        #[test]
+        fn a_moonlight_joiner_opens_the_owners_display() {
+            let owner = crate::vdisplay::admission::LiveDisplay {
+                compositor: Some(Compositor::Kwin),
+                hdr: true,
+                ..Default::default()
+            };
+            let cfg = StreamConfig {
+                joined: Some(((3840, 2160, 120), owner)),
+                ..cfg(1, false)
+            };
+            let (handed, quit) = opened(Compositor::Kwin, &cfg, None, None);
+            assert!(quit, "the session's quit flag");
+            assert_eq!(
+                handed,
+                Handed {
+                    screen: Some(screen(Compositor::Kwin, (3840, 2160, 120))),
+                    hdr: true,
+                    hw_cursor: false,
+                    join_live: true,
+                    launch: None,
+                    route: None,
+                    client_fp: None,
+                    topology: None,
+                    client_hdr: None,
+                    isolation: None,
+                    start_report: false,
+                }
+            );
+        }
+
+        /// A rebuild's display holds the launch command again. `run`'s rebuild calls
+        /// `open_gs_virtual_source(&cfg, app, command.as_deref(), life, false, device)` with the
+        /// first open's `command`, so a gamescope spawned for the rebuild starts the title too.
+        #[test]
+        fn a_moonlight_rebuild_hands_the_launch_command_again() {
+            let cfg = cfg(1, false);
+            let route = Some(GamescopeRoute::Spawn);
+            let (first, _) = opened(Compositor::Gamescope, &cfg, Some(GAME), route.clone());
+            let (rebuilt, _) = opened(Compositor::Gamescope, &cfg, Some(GAME), route);
+            assert_eq!(first.launch.as_deref(), Some(GAME));
+            assert_eq!(rebuilt, first);
+        }
+
+        /// What [`gs_capture_output`] asks of the capture on a `compositor` output.
+        fn capture_asked(
+            cfg: &StreamConfig,
+            compositor: Compositor,
+            route: Option<&GamescopeRoute>,
+        ) -> Asked {
+            let mode = Some((cfg.width, cfg.height, cfg.fps));
+            let vout = crate::vdisplay::VirtualOutput::owned(7, mode, Box::new(()));
+            asked::keep();
+            let opened = gs_capture_output(vout, cfg, compositor, route);
+            assert!(opened.is_err(), "the capture keeps its request");
+            asked::take().expect("the capture was asked")
+        }
+
+        /// GameStream's own display asks the capture for the session plan's format, codec and
+        /// capture, the session's encoder, its compositor's producer, the client's rate, the
+        /// first screen, a display of its own and no framing. On gamescope the pointer is read
+        /// from the nested Xwayland where gamescope paints none.
+        #[test]
+        fn a_moonlight_display_asks_the_capture_for_its_plan() {
+            let cfg = cfg(1, false);
+            let encoder = Arc::as_ptr(&cfg.encoder) as usize;
+            let output = |blend| {
+                format!(
+                    "{:?}",
+                    gs_session_plan(&cfg, blend).output_format(&cfg.encoder)
+                )
+            };
+            assert_eq!(
+                capture_asked(&cfg, Compositor::Kwin, None),
+                Asked {
+                    output: output(false),
+                    codec: Some(Codec::H265),
+                    encoder,
+                    capture: CaptureBackend::Portal,
+                    #[cfg(target_os = "linux")]
+                    producer: pf_capture::Producer::Kwin,
+                    stream_hz: 60,
+                    screen: 0,
+                    gamescope_cursor: false,
+                    mirrored: false,
+                    #[cfg(target_os = "macos")]
+                    framing: None,
+                }
+            );
+            let route = GamescopeRoute::Spawn;
+            let blend = gs_cursor_blend(Compositor::Gamescope, Some(&route), &cfg);
+            assert_eq!(
+                capture_asked(&cfg, Compositor::Gamescope, Some(&route)),
+                Asked {
+                    output: output(blend),
+                    codec: Some(Codec::H265),
+                    encoder,
+                    capture: CaptureBackend::Portal,
+                    #[cfg(target_os = "linux")]
+                    producer: pf_capture::Producer::Gamescope,
+                    stream_hz: 60,
+                    screen: 0,
+                    gamescope_cursor: crate::session_plan::gamescope_cursor_for(true, Some(&route)),
+                    mirrored: false,
+                    #[cfg(target_os = "macos")]
+                    framing: None,
+                }
+            );
+        }
+    }
 }
