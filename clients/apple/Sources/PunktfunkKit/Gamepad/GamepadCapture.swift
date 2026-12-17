@@ -206,7 +206,7 @@ public final class GamepadCapture {
     private var owed = OwedPresses()
     /// The pad's End stream shortcut fired (by default L1+R1+Start+Select held 1 s). On tvOS
     /// this and the Siri Remote's hold-Back are the only ways out of a stream: B and Menu are
-    /// swallowed during a session (see ContentView's tvOS session branch).
+    /// swallowed during a session (see SideView's tvOS session branch).
     public var onDisconnectRequest: (() -> Void)?
 
     /// Fired ON MAIN, once per slot at open, when a controller that HAS a gyro was given a host

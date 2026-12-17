@@ -2,7 +2,7 @@
 //
 // An iPhone clips the picture in HARDWARE: the sensor housing (notch / Dynamic Island) and the four
 // rounded corners eat whatever the stream draws underneath them. The session view is deliberately
-// edge-to-edge (ContentView's `.ignoresSafeArea()` on iOS) and the presenter aspect-FITS the host
+// edge-to-edge (SideView's `.ignoresSafeArea()` on iOS) and the presenter aspect-FITS the host
 // mode into it (`VideoFit.fit`, the default), so its aspect ratio decides which pixels survive:
 //
 //   * A 16:9 mode on a 19.5:9 phone pillarboxes, and the black bars land on the unsafe regions.
