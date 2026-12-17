@@ -239,11 +239,11 @@ pub(super) async fn connect_and_handshake(
     }
 }
 
-/// What this client offers. A format epoch is the embedder's promise to rebuild its decoder,
-/// screens its promise to show more than one picture, asked for at Hello or later, studio
-/// range its report that the display mishandles full range, and a profile unlock its promise
-/// to prompt, so core offers each only when the embedder made it. PCM parts need no promise:
-/// the datagram task joins them before any embedder sees a packet.
+/// What this client offers. A format epoch and an HDR ask are the embedder's promise to
+/// rebuild its decoder, screens its promise to show more than one picture, asked for at Hello
+/// or later, studio range its report that the display mishandles full range, and a profile
+/// unlock its promise to prompt, so core offers each only when the embedder made it. PCM parts
+/// need no promise: the datagram task joins them before any embedder sees a packet.
 fn client_features(p: &ConnectParams) -> crate::quic::v2::features::FeatureSet {
     use crate::quic::v2::registry;
     let mut set = crate::quic::v2::features::FeatureSet::default()
@@ -260,7 +260,9 @@ fn client_features(p: &ConnectParams) -> crate::quic::v2::features::FeatureSet {
             .with(registry::FEATURE_TOUCHPAD_TAPS);
     }
     if p.rebuilds_decoder {
-        set = set.with(registry::FEATURE_FORMAT_EPOCH);
+        set = set
+            .with(registry::FEATURE_FORMAT_EPOCH)
+            .with(registry::FEATURE_HDR_ASK);
     }
     if p.reopens_audio {
         set = set.with(registry::FEATURE_AUDIO_EPOCH);
@@ -892,6 +894,19 @@ mod tests {
             ..Default::default()
         }];
         assert!(client_features(&p).has(FEATURE_SCREENS), "an ask");
+    }
+
+    /// An HDR ask moves the format at an epoch, so it is offered beside format epochs only.
+    #[test]
+    fn hdr_asks_are_offered_with_format_epochs() {
+        use crate::quic::v2::registry::{FEATURE_FORMAT_EPOCH, FEATURE_HDR_ASK};
+        let mode = Mode::exact(1920, 1080, 60_000);
+        let mut p = ConnectParams::new("couch-pc", 9777, mode, Duration::from_secs(1));
+        p.rebuilds_decoder = false;
+        assert!(!client_features(&p).has(FEATURE_HDR_ASK));
+        p.rebuilds_decoder = true;
+        let offered = client_features(&p);
+        assert!(offered.has(FEATURE_HDR_ASK) && offered.has(FEATURE_FORMAT_EPOCH));
     }
 
     /// The unlock feature is offered on the embedder's promise to prompt, never by default.

@@ -16,10 +16,15 @@ use crate::config::Mode;
 /// `exclude_codecs` non-zero is a codec ask instead, and `mode` and `view` are ignored: drop
 /// these `CODEC_*` bits and stream on in another codec, from a new epoch. Only under
 /// [`FEATURE_FORMAT_EPOCH`](super::v2::registry::FEATURE_FORMAT_EPOCH).
+///
+/// `hdr` set is an HDR ask instead, and `mode` and `view` are ignored: `false` streams on in
+/// SDR, `true` in what the connect asked for, from a new epoch. Only under
+/// [`FEATURE_HDR_ASK`](super::v2::registry::FEATURE_HDR_ASK): an older host reads a mode switch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Reconfigure {
     pub mode: Mode,
     pub exclude_codecs: u8,
+    pub hdr: Option<bool>,
     /// The size the client shows the picture at, when smaller than `mode`: the host builds the
     /// display at `mode` and scales the picture to `view` before encoding. `None` keeps the
     /// view in force while the size stays, else encodes `mode`; a view the size of `mode`
@@ -69,12 +74,14 @@ impl DisplaySize {
 
 /// `host → client` answer to [`Reconfigure`]. `accepted = false`: request
 /// rejected (encoder limits); `mode` is the still-active one. `true`: `mode`
-/// is being switched to live. `exclude_codecs` echoes a codec ask; `0` answers a mode switch.
+/// is being switched to live. `exclude_codecs` echoes a codec ask and `hdr` an HDR ask; `0` and
+/// `None` answer a mode switch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Reconfigured {
     pub accepted: bool,
     pub mode: Mode,
     pub exclude_codecs: u8,
+    pub hdr: Option<bool>,
 }
 
 /// `host → client`: sealed shard payload changes mid-session

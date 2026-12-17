@@ -450,6 +450,7 @@ async fn control_loop(
                 accepted: true,
                 mode,
                 exclude_codecs: 0,
+                hdr: None,
             };
             v2io::send(&mut send, &answer).await?;
         }

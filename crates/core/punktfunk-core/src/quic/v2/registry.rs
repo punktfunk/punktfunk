@@ -418,6 +418,10 @@ pub const FEATURE_TOUCHPAD: u32 = 45;
 /// Without it a source with no button of its own makes its own clicks and retracts its taps.
 /// The client offers it to read it.
 pub const FEATURE_TOUCHPAD_TAPS: u32 = 46;
+/// Both ends, beside [`FEATURE_FORMAT_EPOCH`]: a `Reconfigure` may ask for SDR, or for the HDR
+/// the connect asked for, on the running stream (`Reconfigure::hdr`). A host without it reads
+/// the ask as a mode switch.
+pub const FEATURE_HDR_ASK: u32 = 47;
 
 #[cfg(test)]
 mod tests {
@@ -467,6 +471,7 @@ mod tests {
         ("FEATURE_PCM_PARTS", FEATURE_PCM_PARTS),
         ("FEATURE_TOUCHPAD", FEATURE_TOUCHPAD),
         ("FEATURE_TOUCHPAD_TAPS", FEATURE_TOUCHPAD_TAPS),
+        ("FEATURE_HDR_ASK", FEATURE_HDR_ASK),
     ];
 
     /// Every close and stop code either wire uses: each refusal by its token, then the codes
