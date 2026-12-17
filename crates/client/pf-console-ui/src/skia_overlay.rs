@@ -14,7 +14,7 @@ use anyhow::{anyhow, Context as _, Result};
 use ash::vk as avk;
 use ash::vk::Handle as _;
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
-use pf_client_core::sides::Rect;
+use pf_client_core::sides::{Rect, SideId};
 use pf_client_core::trust::HudCorner;
 use pf_presenter::overlay::{
     FrameCtx, HudLine, Overlay, OverlayAction, OverlayFrame, PointerInput, RingCommand, RingInput,
@@ -125,15 +125,9 @@ impl Drawn {
     }
 }
 
-pub struct SkiaOverlay {
-    /// Set in `init`. After a failed init the run loop drops us, so mid-session this is `Some`.
-    gpu: Option<Gpu>,
-    slots: [Option<Slot>; 2],
-    /// Slot of the last returned frame; the next render takes the other.
-    current: usize,
-    drawn: Drawn,
-    /// The console's faces, which the stream chrome draws in too.
-    fonts: Option<Fonts>,
+/// One side's console and stream chrome.
+struct Side {
+    side: SideId,
     /// `--browse` shell. `None` for a plain `--connect` session.
     shell: Option<Shell>,
     /// Stream start; drives the start banner.
@@ -148,9 +142,33 @@ pub struct SkiaOverlay {
     ring_touch: crate::pointer::Touch,
     /// Scale the ring last drew at; its touch slop and drag ticks grow with it.
     ring_k: f64,
+}
+
+pub struct SkiaOverlay {
+    /// Set in `init`. After a failed init the run loop drops us, so mid-session this is `Some`.
+    gpu: Option<Gpu>,
+    slots: [Option<Slot>; 2],
+    /// Slot of the last returned frame; the next render takes the other.
+    current: usize,
+    drawn: Drawn,
+    /// The consoles' faces, which the stream chrome draws in too.
+    fonts: Option<Fonts>,
+    /// Every side's console and chrome; the window's first side comes first.
+    sides: Vec<Side>,
+    /// Builds the console of a side opened later. `None` for a plain `--connect` session.
+    more: Option<MoreConsoles>,
     /// Last console render, for the idle rate. `None` once stream chrome took the slots.
     console_at: Option<Instant>,
     console_cost: FrameCost,
+}
+
+/// What builds the console of a side opened later: the first console's handles, which give
+/// each later console its own ([`ConsoleHandles::another`]), the options it starts with, and
+/// the binary's hook that hears of a side's console coming (`Some`) or going (`None`).
+struct MoreConsoles {
+    handles: ConsoleHandles,
+    options: Box<dyn Fn() -> ConsoleOptions>,
+    register: Box<dyn FnMut(SideId, Option<ConsoleHandles>)>,
 }
 
 struct Gpu {
@@ -161,12 +179,15 @@ struct Gpu {
     /// graphics queue, which FFmpeg's decode prep also uses from the pump thread —
     /// every `flush*`/`submit` below holds this.
     queue_lock: std::sync::Arc<pf_client_core::video::QueueLock>,
+    /// The device decodes AV1; a console built later shows it as one built at `init` does.
+    av1_decode: bool,
     // Loader + instance dispatch must outlive DirectContext (fn pointers live in libvulkan).
     _entry: ash::Entry,
     _instance: ash::Instance,
 }
 
 impl SkiaOverlay {
+    /// The window's first side, with stream chrome only.
     #[allow(clippy::new_without_default)]
     pub fn new() -> SkiaOverlay {
         SkiaOverlay {
@@ -175,14 +196,8 @@ impl SkiaOverlay {
             current: 0,
             drawn: Drawn::default(),
             fonts: None,
-            shell: None,
-            streaming_since: None,
-            banner_text: None,
-            ring: crate::ring::Ring::new(),
-            ring_drawn_at: None,
-            ring_touch: crate::pointer::Touch::default(),
-            ring_k: 1.0,
-            resizing_since: None,
+            sides: vec![Side::new(SideId::FIRST, None)],
+            more: None,
             console_at: None,
             console_cost: FrameCost::default(),
         }
@@ -199,121 +214,97 @@ impl SkiaOverlay {
         let mut o = SkiaOverlay::new();
         let (mut shell, fonts) = console.into_parts();
         shell.pictures = true;
-        o.shell = Some(shell);
+        o.sides[0].shell = Some(shell);
         o.fonts = Some(fonts);
         Ok((o, handles))
     }
-}
 
-impl Drop for SkiaOverlay {
-    /// The run loop quiesces the queue before drop. Views + Skia surfaces (which
-    /// free their VkImages) can then go. The loop takes the slots here, so their surfaces
-    /// drop before `gpu` (declared first) drops the DirectContext.
-    fn drop(&mut self) {
-        if let Some(gpu) = &mut self.gpu {
-            for slot in self.slots.iter_mut().flat_map(Option::take) {
-                // SAFETY: the view belongs to this slot and the overlay is being dropped, so no
-                // further recording can reference it; the flush/submit + queue guard below is what
-                // retires any work that still could.
-                unsafe { gpu.device.destroy_image_view(slot.view, None) };
-                drop(slot.surface);
-            }
-            let _q = gpu.queue_lock.guard(); // queue external sync vs FFmpeg's pump
-            let _ = gpu.context.flush_and_submit();
-        }
+    /// Give each side opened later a console of its own: handles from `first`, the first
+    /// console's, options from `options`. `register` hears of each side's console as it
+    /// comes, and with `None` as it goes.
+    pub fn more_consoles(
+        &mut self,
+        first: &ConsoleHandles,
+        options: impl Fn() -> ConsoleOptions + 'static,
+        register: impl FnMut(SideId, Option<ConsoleHandles>) + 'static,
+    ) {
+        self.more = Some(MoreConsoles {
+            handles: first.clone(),
+            options: Box::new(options),
+            register: Box::new(register),
+        });
+    }
+
+    fn side(&self, side: SideId) -> Option<&Side> {
+        self.sides.iter().find(|s| s.side == side)
+    }
+
+    fn side_mut(&mut self, side: SideId) -> Option<&mut Side> {
+        self.sides.iter_mut().find(|s| s.side == side)
     }
 }
 
-impl Overlay for SkiaOverlay {
-    fn init(&mut self, shared: &SharedDevice) -> Result<()> {
-        // Skia resolves Vulkan entry points through us (same ash dispatch). The
-        // DirectContext bakes the table in `make_vulkan`; this closure dies with `init`.
-        let entry = shared.entry.clone();
-        let instance = shared.instance.clone();
-        let get_proc = move |of: skvk::GetProcOf| -> *const std::ffi::c_void {
-            // SAFETY: Skia calls this loader with raw instance/device handles it received from the
-            // `BackendContext` below — i.e. the very ones owned by `shared`, still live for the
-            // overlay's lifetime — and `from_raw` only rewraps them for the ash entry points. Each
-            // name is a NUL-terminated C string from Skia, borrowed for the call.
-            unsafe {
-                match of {
-                    skvk::GetProcOf::Instance(raw_instance, name) => entry
-                        .get_instance_proc_addr(avk::Instance::from_raw(raw_instance as _), name)
-                        .map_or(std::ptr::null(), |f| f as *const std::ffi::c_void),
-                    skvk::GetProcOf::Device(raw_device, name) => {
-                        (instance.fp_v1_0().get_device_proc_addr)(
-                            avk::Device::from_raw(raw_device as _),
-                            name,
-                        )
-                        .map_or(std::ptr::null(), |f| f as *const std::ffi::c_void)
-                    }
-                }
+impl MoreConsoles {
+    /// A console for `side`, at home, on handles of its own. The binary hears of it first.
+    fn console(&mut self, side: SideId, av1_decode: Option<bool>) -> Option<Shell> {
+        let handles = self.handles.another();
+        let home = vec![crate::screens::Screen::Home(
+            crate::screens::home::HomeScreen::new(),
+        )];
+        let built = Shell::new(
+            handles.console.clone(),
+            handles.library.clone(),
+            handles.bus.clone(),
+            (self.options)(),
+            home,
+        );
+        let mut shell = match built {
+            Ok(shell) => shell,
+            Err(e) => {
+                tracing::warn!(error = %format!("{e:#}"), "side console not built");
+                return None;
             }
         };
-        let backend_builder = skvk::BackendContext::new_builder(
-            shared.instance.handle().as_raw() as _,
-            shared.physical_device.as_raw() as _,
-            shared.device.handle().as_raw() as _,
-            (
-                shared.queue.as_raw() as _,
-                shared.queue_family_index as usize,
-            ),
-            &get_proc,
-            // Must be the presenter's declared version, never `None`.
-            // `None` leaves Skia's `fMaxAPIVersion` at 0, so Skia takes
-            // `vkEnumerateInstanceVersion()` (the loader's ceiling, not ours)
-            // and validates a newer table against a 1.3 instance.
-            Some(skvk::Version::from(shared.api_version)),
-        );
-        // SAFETY: the instance/physical-device/device handles come from `shared`, which owns them
-        // and outlives this backend context, and `get_proc` above resolves through those same
-        // handles. Skia stores them but does not take ownership — teardown stays ours.
-        let backend = unsafe { backend_builder.build() };
-        let mut context = gpu::direct_contexts::make_vulkan(&backend, None)
-            .ok_or_else(|| anyhow!("Skia DirectContext over the shared device"))?;
-        context.set_resource_cache_limit(
-            self.shell
-                .as_ref()
-                .map_or(crate::shell::DEFAULT_GPU_CACHE_BYTES, |s| s.gpu_cache_bytes),
-        );
-        // The console is built before the presenter, so the codec row starts optimistic.
-        // This is the first moment the real device can answer, and it runs before any frame.
-        if let Some(shell) = &mut self.shell {
-            shell.device.av1_ok = shared.av1_decode;
+        shell.pictures = true;
+        if let Some(av1) = av1_decode {
+            shell.device.av1_ok = av1;
         }
+        (self.register)(side, Some(handles));
+        Some(shell)
+    }
+}
 
-        if self.fonts.is_none() {
-            self.fonts = Some(crate::theme::build_fonts()?);
+/// What a side's stream chrome shows this frame, read before the damage gate.
+struct Chrome {
+    banner_alpha: f64,
+    banner_step: u8,
+    resize_phase: Option<f64>,
+    resize_step: u16,
+    ring_key: u64,
+}
+
+impl Side {
+    fn new(side: SideId, shell: Option<Shell>) -> Side {
+        Side {
+            side,
+            shell,
+            streaming_since: None,
+            banner_text: None,
+            resizing_since: None,
+            ring: crate::ring::Ring::new(),
+            ring_drawn_at: None,
+            ring_touch: crate::pointer::Touch::default(),
+            ring_k: 1.0,
         }
-
-        self.gpu = Some(Gpu {
-            device: shared.device.clone(),
-            queue_family_index: shared.queue_family_index,
-            context,
-            queue_lock: shared.queue_lock.clone(),
-            _entry: shared.entry.clone(),
-            _instance: shared.instance.clone(),
-        });
-        tracing::info!("Skia console UI on the presenter's device");
-        Ok(())
     }
 
+    fn console_visible(&self) -> bool {
+        self.shell.as_ref().is_some_and(|s| !s.in_stream)
+    }
+
+    /// Console keys and text only while visible. Chord-modified keys stay the run loop's.
+    /// During a stream, only the open ring consumes keys.
     fn handle_event(&mut self, event: &sdl3::event::Event) -> bool {
-        // Focus is the shell's to read, never to consume: it brings the console back over a
-        // title playing here.
-        if let sdl3::event::Event::Window { win_event, .. } = event {
-            use sdl3::event::WindowEvent;
-            let gained = match win_event {
-                WindowEvent::FocusGained => Some(true),
-                WindowEvent::FocusLost => Some(false),
-                _ => None,
-            };
-            if let (Some(gained), Some(shell)) = (gained, self.shell.as_mut()) {
-                shell.focus(gained);
-            }
-        }
-        // Console keys/text only while visible. Chord-modified keys stay the
-        // run loop's. During a stream, only the open ring consumes keys.
         if !self.console_visible() {
             if let sdl3::event::Event::KeyDown {
                 scancode: Some(sc),
@@ -385,8 +376,8 @@ impl Overlay for SkiaOverlay {
         }
     }
 
-    /// The console takes the pointer while visible, the open ring otherwise. The side
-    /// that skips an event drops its finger, so no gesture outlives a switch.
+    /// The console takes the pointer while visible, the open ring otherwise. The one that
+    /// skips an event drops its finger, so no gesture outlives a switch.
     fn handle_pointer(&mut self, input: PointerInput) -> bool {
         if self.console_visible() {
             self.ring_touch.reset();
@@ -405,63 +396,8 @@ impl Overlay for SkiaOverlay {
             .feed(input, self.ring_k, 0.0, |p| ring.pointer(p))
     }
 
-    fn take_action(&mut self) -> Option<OverlayAction> {
-        self.shell.as_mut().and_then(|s| s.take_action())
-    }
-
-    fn ring_input(&mut self, input: RingInput) {
-        self.ring.input(input);
-    }
-
-    fn ring_open(&self) -> bool {
-        self.ring.open()
-    }
-
-    fn ring_visible(&self) -> bool {
-        self.ring.visible()
-    }
-
-    fn console_visible(&self) -> bool {
-        self.shell.as_ref().is_some_and(|s| !s.in_stream)
-    }
-
-    fn holds_stream(&self) -> bool {
-        self.shell.as_ref().is_some_and(Shell::holds_stream)
-    }
-
-    fn playing_here(&self) -> bool {
-        self.shell.as_ref().is_some_and(Shell::playing_here)
-    }
-
-    fn tick(&mut self) {
-        if let Some(shell) = &mut self.shell {
-            shell.sync();
-        }
-    }
-
-    fn take_ring_command(&mut self) -> Option<RingCommand> {
-        self.ring.take_command()
-    }
-
     fn text_input_active(&self) -> bool {
         self.console_visible() && self.shell.as_ref().is_some_and(Shell::editing)
-    }
-
-    fn text_input_secure(&self) -> bool {
-        self.text_input_active()
-            && (self.shell.as_ref())
-                .and_then(Shell::edit_field)
-                .is_some_and(|f| f.secure)
-    }
-
-    fn text_input_area(&self) -> Option<(sdl3::rect::Rect, i32)> {
-        if !self.text_input_active() {
-            return None;
-        }
-        let (field, caret) = self.shell.as_ref()?.ui.caret.get()?;
-        let (w, h) = (field.width().round(), field.height().round());
-        let at = sdl3::rect::Rect::new(field.left as i32, field.top as i32, w as u32, h as u32);
-        Some((at, caret.round() as i32))
     }
 
     fn session_phase(&mut self, phase: SessionPhase) {
@@ -483,27 +419,323 @@ impl Overlay for SkiaOverlay {
         }
     }
 
-    fn start_status(&mut self, status: punktfunk_core::quic::StartStatus) {
-        if let Some(shell) = &mut self.shell {
+    /// This frame's chrome: the banner's fade, the scrim's spinner and the ring's step. The
+    /// ring's host actions ride the console command bus, as the power rows do.
+    fn chrome(&mut self, ctx: &FrameCtx) -> Chrome {
+        let banner_alpha = self.banner_alpha(ctx);
+        let resize_phase = self.resize_phase(ctx);
+        if let Some(facts) = ctx.ring {
+            self.ring.set_facts(facts);
+        }
+        self.ring.tick();
+        for cmd in self.ring.take_cmds() {
+            if let Some(shell) = &mut self.shell {
+                shell.send_cmd(cmd);
+            }
+        }
+        Chrome {
+            banner_alpha,
+            banner_step: (banner_alpha * 32.0).round() as u8,
+            resize_phase,
+            // 120 steps/s: a ~16 ms frame hits a new step, so the spinner passes
+            // the damage gate. `+ 1` keeps phase 0 nonzero so the first frame draws.
+            resize_step: resize_phase.map_or(0, |p| (p * 120.0) as u16 + 1),
+            ring_key: self.ring.damage(),
+        }
+    }
+
+    /// The chrome on `canvas` over `size` pixels: the scrim under the HUD, the exit hint
+    /// where no other pill stands, the ring on top. Answers the HUD's rects, and whether the
+    /// HUD alone drew; the scrim, the banner and the ring blend over the whole part.
+    fn draw_chrome(
+        &mut self,
+        canvas: &skia_safe::Canvas,
+        fonts: &Fonts,
+        ctx: &FrameCtx,
+        size: (u32, u32),
+        scale: f32,
+        c: &Chrome,
+    ) -> (Vec<skia_safe::IRect>, bool) {
+        // The stream's chrome draws in the look the console last drew; a plain connect in
+        // the default one.
+        let fallback = crate::theme::Frame::default();
+        let ui = self.shell.as_ref().map_or(&fallback, |s| &s.ui);
+        if let Some(phase) = c.resize_phase {
+            draw_resize_scrim(canvas, fonts, size.0, size.1, phase, scale);
+        }
+        let hud = Hud {
+            stats: ctx.stats,
+            stats_corner: ctx.stats_corner,
+            stats_scale: ctx.stats_scale,
+            mic_notice: ctx.mic_notice,
+            audio_mute: ctx.audio_mute.unwrap_or_default(),
+            access: ctx.access,
+            // Access toast outranks the capture hint for its few seconds.
+            pill: ctx.notice.or(ctx.hint),
+            held: ctx.held,
+        };
+        let hud_rects = draw_hud(canvas, ui, fonts, &hud, size, scale);
+        let banner = hud.pill.is_none() && c.banner_step > 0;
+        if let Some(text) = self.banner_text.as_ref().filter(|_| banner) {
+            let faded = ui.dim(c.banner_alpha as f32);
+            draw_hint_pill(canvas, &faded, fonts, text, size, scale);
+        }
+        if c.ring_key != 0 {
+            let dt = ring_dt(&mut self.ring_drawn_at);
+            self.ring
+                .render(canvas, ui, size.0, size.1, scale, fonts, dt);
+            self.ring_k = f64::from(scale);
+        }
+        let hud_only = c.resize_phase.is_none() && !banner && c.ring_key == 0;
+        (hud_rects, hud_only)
+    }
+}
+
+impl Drop for SkiaOverlay {
+    /// The run loop quiesces the queue before drop. Views + Skia surfaces (which
+    /// free their VkImages) can then go. The loop takes the slots here, so their surfaces
+    /// drop before `gpu` (declared first) drops the DirectContext.
+    fn drop(&mut self) {
+        if let Some(gpu) = &mut self.gpu {
+            for slot in self.slots.iter_mut().flat_map(Option::take) {
+                // SAFETY: the view belongs to this slot and the overlay is being dropped, so no
+                // further recording can reference it; the flush/submit + queue guard below is what
+                // retires any work that still could.
+                unsafe { gpu.device.destroy_image_view(slot.view, None) };
+                drop(slot.surface);
+            }
+            let _q = gpu.queue_lock.guard(); // queue external sync vs FFmpeg's pump
+            let _ = gpu.context.flush_and_submit();
+        }
+    }
+}
+
+impl Overlay for SkiaOverlay {
+    fn init(&mut self, shared: &SharedDevice) -> Result<()> {
+        // Skia resolves Vulkan entry points through us (same ash dispatch). The
+        // DirectContext bakes the table in `make_vulkan`; this closure dies with `init`.
+        let entry = shared.entry.clone();
+        let instance = shared.instance.clone();
+        let get_proc = move |of: skvk::GetProcOf| -> *const std::ffi::c_void {
+            // SAFETY: Skia calls this loader with raw instance/device handles it received from the
+            // `BackendContext` below — i.e. the very ones owned by `shared`, still live for the
+            // overlay's lifetime — and `from_raw` only rewraps them for the ash entry points. Each
+            // name is a NUL-terminated C string from Skia, borrowed for the call.
+            unsafe {
+                match of {
+                    skvk::GetProcOf::Instance(raw_instance, name) => entry
+                        .get_instance_proc_addr(avk::Instance::from_raw(raw_instance as _), name)
+                        .map_or(std::ptr::null(), |f| f as *const std::ffi::c_void),
+                    skvk::GetProcOf::Device(raw_device, name) => {
+                        (instance.fp_v1_0().get_device_proc_addr)(
+                            avk::Device::from_raw(raw_device as _),
+                            name,
+                        )
+                        .map_or(std::ptr::null(), |f| f as *const std::ffi::c_void)
+                    }
+                }
+            }
+        };
+        let backend_builder = skvk::BackendContext::new_builder(
+            shared.instance.handle().as_raw() as _,
+            shared.physical_device.as_raw() as _,
+            shared.device.handle().as_raw() as _,
+            (
+                shared.queue.as_raw() as _,
+                shared.queue_family_index as usize,
+            ),
+            &get_proc,
+            // Must be the presenter's declared version, never `None`.
+            // `None` leaves Skia's `fMaxAPIVersion` at 0, so Skia takes
+            // `vkEnumerateInstanceVersion()` (the loader's ceiling, not ours)
+            // and validates a newer table against a 1.3 instance.
+            Some(skvk::Version::from(shared.api_version)),
+        );
+        // SAFETY: the instance/physical-device/device handles come from `shared`, which owns them
+        // and outlives this backend context, and `get_proc` above resolves through those same
+        // handles. Skia stores them but does not take ownership — teardown stays ours.
+        let backend = unsafe { backend_builder.build() };
+        let mut context = gpu::direct_contexts::make_vulkan(&backend, None)
+            .ok_or_else(|| anyhow!("Skia DirectContext over the shared device"))?;
+        context.set_resource_cache_limit(self.base_cache_bytes());
+        // A console is built before the presenter, so its codec row starts optimistic.
+        // This is the first moment the real device can answer, and it runs before any frame.
+        for shell in self.sides.iter_mut().filter_map(|s| s.shell.as_mut()) {
+            shell.device.av1_ok = shared.av1_decode;
+        }
+
+        if self.fonts.is_none() {
+            self.fonts = Some(crate::theme::build_fonts()?);
+        }
+
+        self.gpu = Some(Gpu {
+            device: shared.device.clone(),
+            queue_family_index: shared.queue_family_index,
+            context,
+            queue_lock: shared.queue_lock.clone(),
+            av1_decode: shared.av1_decode,
+            _entry: shared.entry.clone(),
+            _instance: shared.instance.clone(),
+        });
+        tracing::info!("Skia console UI on the presenter's device");
+        Ok(())
+    }
+
+    fn open_side(&mut self, side: SideId) {
+        if self.side(side).is_some() {
+            return;
+        }
+        let av1 = self.gpu.as_ref().map(|g| g.av1_decode);
+        let shell = self.more.as_mut().and_then(|m| m.console(side, av1));
+        self.sides.push(Side::new(side, shell));
+    }
+
+    fn close_side(&mut self, side: SideId) {
+        let Some(at) = self.sides.iter().position(|s| s.side == side) else {
+            return;
+        };
+        let gone = self.sides.remove(at);
+        if let (Some(_), Some(more)) = (gone.shell, self.more.as_mut()) {
+            (more.register)(side, None);
+        }
+    }
+
+    fn handle_event(&mut self, side: SideId, event: &sdl3::event::Event) -> bool {
+        // Focus is every console's to read, never to consume: it brings a console back over a
+        // title playing here.
+        if let sdl3::event::Event::Window { win_event, .. } = event {
+            use sdl3::event::WindowEvent;
+            let gained = match win_event {
+                WindowEvent::FocusGained => Some(true),
+                WindowEvent::FocusLost => Some(false),
+                _ => None,
+            };
+            if let Some(gained) = gained {
+                for shell in self.sides.iter_mut().filter_map(|s| s.shell.as_mut()) {
+                    shell.focus(gained);
+                }
+            }
+        }
+        self.side_mut(side).is_some_and(|s| s.handle_event(event))
+    }
+
+    fn handle_menu(&mut self, side: SideId, event: MenuEvent) -> Option<MenuPulse> {
+        self.side_mut(side)?.handle_menu(event)
+    }
+
+    fn handle_pointer(&mut self, side: SideId, input: PointerInput) -> bool {
+        self.side_mut(side).is_some_and(|s| s.handle_pointer(input))
+    }
+
+    fn take_action(&mut self, side: SideId) -> Option<OverlayAction> {
+        self.side_mut(side)?.shell.as_mut()?.take_action()
+    }
+
+    fn ring_input(&mut self, side: SideId, input: RingInput) {
+        if let Some(s) = self.side_mut(side) {
+            s.ring.input(input);
+        }
+    }
+
+    fn ring_open(&self, side: SideId) -> bool {
+        self.side(side).is_some_and(|s| s.ring.open())
+    }
+
+    fn ring_visible(&self, side: SideId) -> bool {
+        self.side(side).is_some_and(|s| s.ring.visible())
+    }
+
+    fn console_visible(&self, side: SideId) -> bool {
+        self.side(side).is_some_and(Side::console_visible)
+    }
+
+    fn holds_stream(&self, side: SideId) -> bool {
+        (self.side(side).and_then(|s| s.shell.as_ref())).is_some_and(Shell::holds_stream)
+    }
+
+    fn playing_here(&self, side: SideId) -> bool {
+        (self.side(side).and_then(|s| s.shell.as_ref())).is_some_and(Shell::playing_here)
+    }
+
+    fn tick(&mut self) {
+        for shell in self.sides.iter_mut().filter_map(|s| s.shell.as_mut()) {
+            shell.sync();
+        }
+    }
+
+    fn take_ring_command(&mut self, side: SideId) -> Option<RingCommand> {
+        self.side_mut(side)?.ring.take_command()
+    }
+
+    fn text_input_active(&self, side: SideId) -> bool {
+        self.side(side).is_some_and(Side::text_input_active)
+    }
+
+    fn text_input_secure(&self, side: SideId) -> bool {
+        self.text_input_active(side)
+            && (self.side(side).and_then(|s| s.shell.as_ref()))
+                .and_then(Shell::edit_field)
+                .is_some_and(|f| f.secure)
+    }
+
+    fn text_input_area(&self, side: SideId) -> Option<(sdl3::rect::Rect, i32)> {
+        if !self.text_input_active(side) {
+            return None;
+        }
+        let (field, caret) = self.side(side)?.shell.as_ref()?.ui.caret.get()?;
+        let (w, h) = (field.width().round(), field.height().round());
+        let at = sdl3::rect::Rect::new(field.left as i32, field.top as i32, w as u32, h as u32);
+        Some((at, caret.round() as i32))
+    }
+
+    fn session_phase(&mut self, side: SideId, phase: SessionPhase) {
+        if let Some(s) = self.side_mut(side) {
+            s.session_phase(phase);
+        }
+    }
+
+    fn start_status(&mut self, side: SideId, status: punktfunk_core::quic::StartStatus) {
+        if let Some(shell) = self.side_mut(side).and_then(|s| s.shell.as_mut()) {
             shell.start_status(status);
         }
     }
 
-    fn first_picture(&mut self) {
-        if let Some(shell) = &mut self.shell {
+    fn first_picture(&mut self, side: SideId) {
+        if let Some(shell) = self.side_mut(side).and_then(|s| s.shell.as_mut()) {
             shell.first_picture();
         }
     }
 
-    fn frame(&mut self, ctx: &FrameCtx) -> Result<Option<OverlayFrame>> {
+    fn frame(&mut self, sides: &[FrameCtx]) -> Result<Option<OverlayFrame>> {
+        match sides {
+            [] => Ok(None),
+            [ctx] => self.frame_whole(ctx),
+            sides => self.frame_split(sides),
+        }
+    }
+}
+
+impl SkiaOverlay {
+    /// The cache budget of the first console, else the default one.
+    fn base_cache_bytes(&self) -> usize {
+        (self.sides.iter().find_map(|s| s.shell.as_ref()))
+            .map_or(crate::shell::DEFAULT_GPU_CACHE_BYTES, |s| s.gpu_cache_bytes)
+    }
+
+    /// One side, the whole window: its console, else its stream chrome, each behind its own
+    /// damage gate.
+    fn frame_whole(&mut self, ctx: &FrameCtx) -> Result<Option<OverlayFrame>> {
+        let Some(at) = self.sides.iter().position(|s| s.side == ctx.side) else {
+            return Ok(None);
+        };
         // The window may have moved to another display since the last frame.
-        if let Some(shell) = &mut self.shell {
+        if let Some(shell) = &mut self.sides[at].shell {
             shell.device.native_mode = Some(ctx.native);
         }
         // Full-screen and opaque; the aurora animates every frame. Idle, the slot on glass
         // is handed back until `IDLE_FRAME` passes, and the presenter skips its present.
-        if self.console_visible() {
-            let idle = self.shell.as_ref().is_some_and(Shell::idle)
+        if self.sides[at].console_visible() {
+            let idle = self.sides[at].shell.as_ref().is_some_and(Shell::idle)
                 && self.console_at.is_some_and(|t| t.elapsed() < IDLE_FRAME);
             if let Some(slot) = self.slots[self.current].as_ref().filter(|s| {
                 idle && (s.width, s.height, s.ten_bit) == (ctx.width, ctx.height, ctx.ten_bit)
@@ -516,13 +748,13 @@ impl Overlay for SkiaOverlay {
             let Self {
                 gpu,
                 slots,
-                shell,
+                sides,
                 fonts,
                 ..
             } = self;
             let gpu = gpu.as_mut().expect("init ran");
             let slot = slots[next].as_mut().expect("just ensured");
-            let shell = shell.as_mut().expect("console_visible");
+            let shell = sides[at].shell.as_mut().expect("console_visible");
             let fonts = fonts.as_ref().expect("init ran");
             // One clock tick per window frame, then each console into its part.
             fonts.begin_frame();
@@ -543,19 +775,7 @@ impl Overlay for SkiaOverlay {
             slot.rects = None; // opaque, window-wide
             let budget = crate::shell::gpu_cache_budget(shell.gpu_cache_bytes, [shell.last_k]);
             set_cache_limit(&mut gpu.context, budget);
-            {
-                // Queue external sync vs FFmpeg's pump-thread submits (same queue).
-                let _q = gpu.queue_lock.guard();
-                let _ = gpu.context.flush_surface_with_texture_state(
-                    &mut slot.surface,
-                    &gpu::FlushInfo::default(),
-                    Some(&skvk::mutable_texture_states::new_vulkan(
-                        skvk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                        gpu.queue_family_index,
-                    )),
-                );
-                gpu.context.submit(None);
-            }
+            flush(gpu, slot);
             self.current = next;
             self.drawn = Drawn::default(); // stream chrome re-renders when it returns
             let now = Instant::now();
@@ -578,27 +798,10 @@ impl Overlay for SkiaOverlay {
         self.console_at = None;
         self.console_cost = FrameCost::default();
         // The console's covers stay cached through a stream only up to the unscaled budget.
-        let base = (self.shell.as_ref())
-            .map_or(crate::shell::DEFAULT_GPU_CACHE_BYTES, |s| s.gpu_cache_bytes);
+        let base = self.base_cache_bytes();
         set_cache_limit(&mut self.gpu.as_mut().expect("init ran").context, base);
 
-        let banner_alpha = self.banner_alpha(ctx);
-        let banner_step = (banner_alpha * 32.0).round() as u8;
-        let resize_phase = self.resize_phase(ctx);
-        // 120 steps/s: a ~16 ms frame hits a new step, so the spinner passes
-        // the damage gate. `+ 1` keeps phase 0 nonzero so the first frame draws.
-        let resize_step = resize_phase.map_or(0, |p| (p * 120.0) as u16 + 1);
-        if let Some(facts) = ctx.ring {
-            self.ring.set_facts(facts);
-        }
-        self.ring.tick();
-        // Host actions ride the console command bus (same as the power rows).
-        for cmd in self.ring.take_cmds() {
-            if let Some(shell) = &mut self.shell {
-                shell.send_cmd(cmd);
-            }
-        }
-        let ring_key = self.ring.damage();
+        let c = self.sides[at].chrome(ctx);
         if ctx.stats.is_none()
             && ctx.hint.is_none()
             && ctx.access.is_none()
@@ -606,9 +809,9 @@ impl Overlay for SkiaOverlay {
             && ctx.mic_notice.is_none()
             && ctx.audio_mute.is_none()
             && ctx.held.is_empty()
-            && banner_step == 0
-            && resize_step == 0
-            && ring_key == 0
+            && c.banner_step == 0
+            && c.resize_step == 0
+            && c.ring_key == 0
         {
             self.drawn = Drawn::default(); // forget content so re-show re-renders
             return Ok(None);
@@ -626,11 +829,11 @@ impl Overlay for SkiaOverlay {
             stats_pct: (ctx.stats_scale * 100.0).round() as u16,
             mic_notice: ctx.mic_notice,
             scale_pct: (scale * 100.0).round() as u16,
-            banner_step,
-            resize_step,
-            ring: ring_key,
+            banner_step: c.banner_step,
+            resize_step: c.resize_step,
+            ring: c.ring_key,
         };
-        if self.drawn.shows(key, ctx, self.banner_text.as_deref()) {
+        if (self.drawn).shows(key, ctx, self.sides[at].banner_text.as_deref()) {
             return Ok(self.slots[self.current].as_ref().map(Slot::frame));
         }
 
@@ -645,68 +848,96 @@ impl Overlay for SkiaOverlay {
         // Size the face per drawer, don't scale the canvas: Skia hints at the
         // requested size. A magnified 14 px bitmap is mush.
         let fonts = self.fonts.as_ref().expect("init ran");
-        // The stream's chrome draws in the look the console last drew; a plain connect in
-        // the default one.
-        let fallback = crate::theme::Frame::default();
-        let ui = self.shell.as_ref().map_or(&fallback, |s| &s.ui);
-        // Scrim under OSD/hint so those stay legible.
-        if let Some(phase) = resize_phase {
-            draw_resize_scrim(canvas, fonts, ctx.width, ctx.height, phase, scale);
-        }
-        let hud = Hud {
-            stats: ctx.stats,
-            stats_corner: ctx.stats_corner,
-            stats_scale: ctx.stats_scale,
-            mic_notice: ctx.mic_notice,
-            audio_mute: ctx.audio_mute.unwrap_or_default(),
-            access: ctx.access,
-            // Access toast outranks the capture hint for its few seconds.
-            pill: ctx.notice.or(ctx.hint),
-            held: ctx.held,
-        };
-        let hud_rects = draw_hud(canvas, ui, fonts, &hud, (ctx.width, ctx.height), scale);
-        // The exit hint, fading out, where no other pill stands.
-        let banner = hud.pill.is_none() && banner_step > 0;
-        if let Some(text) = self.banner_text.as_ref().filter(|_| banner) {
-            let faded = ui.dim(banner_alpha as f32);
-            draw_hint_pill(canvas, &faded, fonts, text, (ctx.width, ctx.height), scale);
-        }
-
-        // Ring on top.
-        if ring_key != 0 {
-            let dt = ring_dt(&mut self.ring_drawn_at);
-            if let Some(fonts) = self.fonts.as_ref() {
-                self.ring
-                    .render(canvas, ui, ctx.width, ctx.height, scale, fonts, dt);
-                self.ring_k = f64::from(scale);
-            }
-        }
-        // The scrim, the banner and the ring are blended over the whole window, the HUD
-        // only where it drew.
-        let hud_only = resize_phase.is_none() && !banner && ring_key == 0;
+        let side = &mut self.sides[at];
+        let size = (ctx.width, ctx.height);
+        let (hud_rects, hud_only) = side.draw_chrome(canvas, fonts, ctx, size, scale, &c);
         slot.rects = hud_only.then(|| hud_rects.iter().map(vk_rect).collect());
-
-        // Flush on the shared queue, ending SHADER_READ_ONLY on our family
-        // (the layout the composite samples). Lock: vs FFmpeg's pump submits.
-        {
-            let _q = gpu.queue_lock.guard();
-            let _ = gpu.context.flush_surface_with_texture_state(
-                &mut slot.surface,
-                &gpu::FlushInfo::default(),
-                Some(&skvk::mutable_texture_states::new_vulkan(
-                    skvk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                    gpu.queue_family_index,
-                )),
-            );
-            gpu.context.submit(None);
-        }
+        flush(gpu, slot);
 
         self.current = next;
-        self.drawn = Drawn::of(key, ctx, self.banner_text.as_deref());
+        self.drawn = Drawn::of(key, ctx, self.sides[at].banner_text.as_deref());
         Ok(Some(
             self.slots[next].as_ref().expect("just rendered").frame(),
         ))
     }
+
+    /// Several sides: every frame redraws each side into its part of the other slot, its
+    /// console or its stream chrome, moved and clipped there. The image blends over the whole
+    /// window; a part with neither stays clear over its picture.
+    // Every part redraws each frame while split: no part has a damage gate of its own yet.
+    fn frame_split(&mut self, ctxs: &[FrameCtx]) -> Result<Option<OverlayFrame>> {
+        let (width, height, ten_bit) = (ctxs[0].width, ctxs[0].height, ctxs[0].ten_bit);
+        let base = self.base_cache_bytes();
+        let next = 1 - self.current;
+        self.ensure_slot(next, width, height, ten_bit)?;
+        let Self {
+            gpu,
+            slots,
+            sides,
+            fonts,
+            ..
+        } = self;
+        let gpu = gpu.as_mut().expect("init ran");
+        let slot = slots[next].as_mut().expect("just ensured");
+        let fonts = fonts.as_ref().expect("init ran");
+        let canvas = slot.surface.canvas();
+        canvas.clear(Color4f::new(0.0, 0.0, 0.0, 0.0));
+        // One clock tick per window frame, then each side into its part.
+        fonts.begin_frame();
+        let mut ks = Vec::new();
+        for ctx in ctxs {
+            let Some(side) = sides.iter_mut().find(|s| s.side == ctx.side) else {
+                continue;
+            };
+            if let Some(shell) = &mut side.shell {
+                shell.device.native_mode = Some(ctx.native);
+            }
+            if side.console_visible() {
+                let shell = side.shell.as_mut().expect("console_visible");
+                shell.render_part(canvas, ctx.part, fonts, ctx.pad, ctx.pad_pref, ctx.pads);
+                ks.push(shell.last_k);
+                continue;
+            }
+            let c = side.chrome(ctx);
+            let r = ctx.part;
+            canvas.save();
+            let clip = skia_safe::Rect::from_xywh(r.x as f32, r.y as f32, r.w as f32, r.h as f32);
+            canvas.clip_rect(clip, None, false);
+            canvas.translate((r.x as f32, r.y as f32));
+            let scale = ctx.scale.clamp(0.5, 4.0);
+            side.draw_chrome(canvas, fonts, ctx, (r.w, r.h), scale, &c);
+            canvas.restore();
+        }
+        let budget = match ks.is_empty() {
+            true => base,
+            false => crate::shell::gpu_cache_budget(base, ks),
+        };
+        set_cache_limit(&mut gpu.context, budget);
+        slot.rects = None;
+        flush(gpu, slot);
+        self.current = next;
+        // The one-side gates start over: the slot no longer shows what they last drew.
+        self.drawn = Drawn::default();
+        self.console_at = None;
+        Ok(Some(
+            self.slots[next].as_ref().expect("just rendered").frame(),
+        ))
+    }
+}
+
+/// Flush `slot` on the shared queue, ending `SHADER_READ_ONLY` on our family (the layout the
+/// composite samples). The queue lock keeps FFmpeg's pump-thread submits off the same queue.
+fn flush(gpu: &mut Gpu, slot: &mut Slot) {
+    let _q = gpu.queue_lock.guard();
+    let _ = gpu.context.flush_surface_with_texture_state(
+        &mut slot.surface,
+        &gpu::FlushInfo::default(),
+        Some(&skvk::mutable_texture_states::new_vulkan(
+            skvk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+            gpu.queue_family_index,
+        )),
+    );
+    gpu.context.submit(None);
 }
 
 /// Seconds since the ring last drew (spring clock). Cap so a paused loop does not snap.
@@ -719,7 +950,7 @@ fn ring_dt(drawn_at: &mut Option<Instant>) -> f64 {
     dt
 }
 
-impl SkiaOverlay {
+impl Side {
     /// Exit-hint alpha 1→0 across the fade tail; 0 when the player turned the hint off.
     /// The words refresh while visible so a pad hot-plug swaps them.
     fn banner_alpha(&mut self, ctx: &FrameCtx) -> f64 {
@@ -752,7 +983,9 @@ impl SkiaOverlay {
                 .as_secs_f64(),
         )
     }
+}
 
+impl SkiaOverlay {
     /// `ten_bit` follows the swapchain: a deep slot under an 8-bit blit gains nothing. F16,
     /// not 10/10/10/2: the overlay blends over video, and two bits of alpha step its fades.
     /// Unbudgeted: the slot lives as long as the surface, and in the budget it would only
@@ -901,6 +1134,13 @@ mod tests {
     fn new_exit_hint_words_redraw_the_slot() {
         let shortcuts = pf_client_core::shortcuts::Shortcuts::default();
         let ctx = FrameCtx {
+            side: SideId::FIRST,
+            part: Rect {
+                x: 0,
+                y: 0,
+                w: 1280,
+                h: 800,
+            },
             width: 1280,
             height: 800,
             ten_bit: false,
@@ -927,5 +1167,41 @@ mod tests {
         let drawn = Drawn::of(key, &ctx, Some("keyboard words"));
         assert!(drawn.shows(key, &ctx, Some("keyboard words")));
         assert!(!drawn.shows(key, &ctx, Some("pad words")));
+    }
+
+    /// A side opened later gets a console of its own, which the binary hears of as it comes
+    /// and goes. Each side's phase and ring are its own.
+    #[test]
+    fn each_side_has_its_own_console_and_ring() {
+        use pf_client_core::sides::{Sides, Who};
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let options = || {
+            let mut opts = ConsoleOptions::desktop("deck".into(), false);
+            let store = crate::SnapshotStore::new(Default::default(), Vec::new());
+            opts.store = Some(Arc::new(store));
+            opts
+        };
+        let (mut overlay, first) =
+            SkiaOverlay::console(options(), ConsoleEntry::Home).expect("console");
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let log = heard.clone();
+        overlay.more_consoles(&first, options, move |side, handles| {
+            log.borrow_mut().push((side, handles.is_some()));
+        });
+        let (a, b) = (SideId::FIRST, Sides::new(2).open(Who::Keyboard).unwrap());
+        overlay.open_side(b);
+        assert_eq!(*heard.borrow(), [(b, true)]);
+        assert!(overlay.console_visible(a) && overlay.console_visible(b));
+        overlay.session_phase(b, SessionPhase::Streaming);
+        assert!(overlay.console_visible(a));
+        assert!(!overlay.console_visible(b), "B streams");
+        overlay.ring_input(b, RingInput::Toggle { x: 10.0, y: 10.0 });
+        assert!(overlay.ring_open(b));
+        assert!(!overlay.ring_open(a), "A's ring stays shut");
+        overlay.close_side(b);
+        assert_eq!(*heard.borrow(), [(b, true), (b, false)]);
+        assert!(!overlay.ring_open(b), "B is gone");
+        assert!(overlay.console_visible(a));
     }
 }

@@ -12,8 +12,10 @@ use super::*;
 use pf_client_core::gamepad::PadInfo;
 use punktfunk_core::hud::HudCorner;
 
-/// What `Overlay::frame` reads this pass, owned or borrowed from the stream.
+/// What `Overlay::frame` reads of one side this pass, owned or borrowed from its stream.
 pub(super) struct OverlayFacts<'s> {
+    side: SideId,
+    part: Rect,
     width: u32,
     height: u32,
     ten_bit: bool,
@@ -40,6 +42,8 @@ impl OverlayFacts<'_> {
     /// The overlay's frame context over these facts.
     pub(super) fn ctx(&self) -> FrameCtx<'_> {
         FrameCtx {
+            side: self.side,
+            part: self.part,
             width: self.width,
             height: self.height,
             ten_bit: self.ten_bit,
@@ -66,17 +70,17 @@ impl OverlayFacts<'_> {
 }
 
 impl Shell {
-    /// The console's facts for `side` this pass, read once; the side's mute notice clocks
-    /// move here.
-    pub(super) fn overlay_facts<'s>(&mut self, side: &'s mut Side) -> OverlayFacts<'s> {
+    /// The console's facts for `side` in `part` of the window this pass, read once; the
+    /// side's mute notice clocks move here.
+    pub(super) fn overlay_facts<'s>(&mut self, side: &'s mut Side, part: Rect) -> OverlayFacts<'s> {
         let stream = side.stream.as_ref();
         let (width, height) = self.window.size_in_pixels();
         let live = stream.filter(|st| st.connector.is_some());
         let chrome = self.stats_verbosity != StatsVerbosity::Off;
         let pad = self.gamepad.active();
         let overlay = self.overlay.as_deref();
-        let console_visible = overlay.is_some_and(|o| o.console_visible());
-        let ring_visible = overlay.is_some_and(|o| o.ring_visible());
+        let console_visible = overlay.is_some_and(|o| o.console_visible(side.id));
+        let ring_visible = overlay.is_some_and(|o| o.ring_visible(side.id));
         // Read live from the session's control rather than mirrored into StreamState: the
         // pump knows whether an uplink exists, and a copy would go stale at session end.
         let mic_muted = stream.is_some_and(|st| st.handle.mic.muted());
@@ -97,6 +101,8 @@ impl Shell {
             punktfunk_core::client::audio_mute_notice(mask, side.audio_mute_at.elapsed())
         });
         OverlayFacts {
+            side: side.id,
+            part,
             width,
             height,
             ten_bit: self.presenter.ten_bit(),

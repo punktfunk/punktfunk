@@ -23,6 +23,7 @@ use pf_client_core::connect::{CardKey, HostTarget};
 use pf_client_core::gamepad::{is_steam_deck, GamepadService, PadReading};
 use pf_client_core::library::ShelfStep;
 use pf_client_core::orchestrate::{self, emit, exit, SessionLine, WakeOutcome};
+use pf_client_core::sides::SideId;
 use pf_client_core::{discovery, hide, host_list, library, profiles, start, trust};
 use pf_console_ui::{
     ConsoleCmd, ConsoleEntry, ConsoleHandles, ConsoleOptions, ConsoleShared, HiddenAnswer,
@@ -112,19 +113,25 @@ fn note_connected(fingerprint: [u8; 32], mgmt_port: u16) {
 struct Launcher {
     identity: (String, String),
     all_screens: bool,
-    console: ConsoleShared,
+    /// Each side's console, the first side's first. The overlay adds and removes a side's.
+    consoles: SideConsoles,
 }
 
+/// Each side's console model, shared by the launcher and the overlay's console hook.
+type SideConsoles = std::rc::Rc<std::cell::RefCell<Vec<(SideId, ConsoleShared)>>>;
+
 impl Launcher {
-    /// One overlay action. A launch becomes the session's params, re-resolved from the
+    /// One overlay action from `side`'s console. A launch becomes the session's params, re-resolved from the
     /// settings and the host's preset binding each time, with the unlock the console's password
     /// prompt left for it. A launch to this device's own host is refused: there is nothing to
     /// stream, and a host this process never asked is asked first, blocking for at most
     /// [`trust::local::LOOK_TIMEOUT`]. The run-loop-side and Android-only actions are handled
     /// there, listed so adding an action to the enum keeps failing loudly here instead of
     /// falling into a wildcard that silently drops it.
+    #[allow(clippy::too_many_arguments)]
     fn act(
         &self,
+        side: SideId,
         action: OverlayAction,
         gamepad: &pf_client_core::gamepad::GamepadService,
         native: punktfunk_core::config::Mode,
@@ -142,8 +149,14 @@ impl Launcher {
                 preset,
                 profile,
             } => {
+                let consoles = self.consoles.borrow();
+                let console = (consoles.iter())
+                    .find(|(s, _)| *s == side)
+                    .or(consoles.first())
+                    .map(|(_, c)| c)
+                    .expect("the first side's console");
                 // Taken first, so a refused launch drops and wipes it.
-                let unlock = self.console.take_unlock();
+                let unlock = console.take_unlock();
                 let Some(pin) = trust::parse_hex32(&fp_hex) else {
                     // A connect pins the host's advertised fingerprint; a pinless launch is a
                     // logic slip, never a silent TOFU.
@@ -155,7 +168,7 @@ impl Launcher {
                 if trust::local::is_this_device(&fp_hex) {
                     tracing::info!(%addr, "stream to this device's own host refused");
                     let line = pf_l10n::client::error_local_nothing_to_stream();
-                    self.console.set_notice(line.into());
+                    console.set_notice(line.into());
                     return ActionOutcome::Refused;
                 }
                 tracing::info!(%addr, %title,
@@ -274,7 +287,7 @@ pub fn run(target: Option<&str>) -> u8 {
     opts.device.code = trust::device_code(&identity);
     let pairs = crate::pairing::pairs();
     opts.device.pairs = pairs;
-    let (overlay, handles) = match SkiaOverlay::console(opts, entry) {
+    let (mut overlay, handles) = match SkiaOverlay::console(opts, entry) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("console UI: {e:#}");
@@ -299,6 +312,30 @@ pub fn run(target: Option<&str>) -> u8 {
         pads.0.clone(),
         pairing,
     );
+    // A side opened later gets a console of its own, which the service and the launcher
+    // answer from then on.
+    let consoles: SideConsoles = std::rc::Rc::new(std::cell::RefCell::new(vec![(
+        SideId::FIRST,
+        handles.console.clone(),
+    )]));
+    let code = trust::device_code(&identity);
+    let options = move || {
+        let mut opts = ConsoleOptions::desktop(trust::device_name(), is_steam_deck());
+        opts.device.code = code.clone();
+        opts.device.pairs = pairs;
+        opts
+    };
+    let (joins, bus, side_consoles) =
+        (service.joins.clone(), handles.bus.clone(), consoles.clone());
+    overlay.more_consoles(&handles, options, move |side, handles| {
+        let mut consoles = side_consoles.borrow_mut();
+        consoles.retain(|(s, _)| *s != side);
+        if let Some(h) = &handles {
+            consoles.push((side, h.console.clone()));
+        }
+        joins.lock().unwrap().push((side, handles));
+        bus.nudge();
+    });
 
     // `--json-status`: a shell parent is reading stdout (the WinUI shell hides itself on
     // `{"ready":true}` and restores on exit) — plain CLI/gamescope runs stay silent.
@@ -341,13 +378,13 @@ pub fn run(target: Option<&str>) -> u8 {
     let launcher = Launcher {
         identity,
         all_screens: arg_flag("--all-screens"),
-        console: handles.console,
+        consoles,
     };
     let result = pf_presenter::run_browse(
         opts,
         pads,
-        |action, gamepad, native, hdr, force_software, vulkan| {
-            launcher.act(action, gamepad, native, hdr, force_software, vulkan)
+        |side, action, gamepad, native, hdr, force_software, vulkan| {
+            launcher.act(side, action, gamepad, native, hdr, force_software, vulkan)
         },
     );
 
@@ -444,8 +481,14 @@ struct Service {
     stop: Arc<AtomicBool>,
     /// Woken on `stop`, so the loop ends at once.
     bus: pf_console_ui::ConsoleBus,
+    /// Consoles that came (`Some`) or went (`None`) with a side; the loop takes them in at
+    /// its next pass.
+    joins: Joins,
     thread: Option<std::thread::JoinHandle<()>>,
 }
+
+/// Side consoles on their way to the service loop.
+type Joins = Arc<Mutex<Vec<(SideId, Option<ConsoleHandles>)>>>;
 
 impl Service {
     fn start(
@@ -458,11 +501,16 @@ impl Service {
         let stop = Arc::new(AtomicBool::new(false));
         let stop_w = stop.clone();
         let bus = consoles[0].bus.clone();
+        let joins = Joins::default();
+        let joins_w = joins.clone();
         let thread = std::thread::Builder::new()
             .name("punktfunk-console".into())
             .spawn(move || {
                 ServiceState {
-                    consoles: consoles.into_iter().map(Console::new).collect(),
+                    consoles: (consoles.into_iter())
+                        .map(|h| Console::new(SideId::FIRST, h))
+                        .collect(),
+                    joins: joins_w,
                     bt_asker: 0,
                     identity,
                     seed,
@@ -481,7 +529,12 @@ impl Service {
                 .run(stop_w)
             })
             .ok();
-        Service { stop, bus, thread }
+        Service {
+            stop,
+            bus,
+            joins,
+            thread,
+        }
     }
 
     fn stop(mut self) {
@@ -499,6 +552,8 @@ type Worker = Option<std::thread::JoinHandle<()>>;
 /// One console the service answers. A command's answer goes back on the handles of the
 /// console that sent it, and each console has its own wake and its own pairing.
 struct Console {
+    /// The side of the window this console shows in.
+    side: SideId,
     handles: ConsoleHandles,
     /// Cancels this console's wake thread (it owns the console's wake status).
     wake_cancel: Option<Arc<AtomicBool>>,
@@ -513,8 +568,9 @@ struct Console {
 }
 
 impl Console {
-    fn new(handles: ConsoleHandles) -> Console {
+    fn new(side: SideId, handles: ConsoleHandles) -> Console {
         Console {
+            side,
             handles,
             wake_cancel: None,
             woken: WokenSlot::default(),
@@ -528,6 +584,8 @@ impl Console {
 struct ServiceState {
     /// Every console of the process; the first one's bus wakes the loop.
     consoles: Vec<Console>,
+    /// Consoles that came or went with a side since the last pass.
+    joins: Joins,
     /// The console that last spoke to Bluetooth: a failed pair's notice goes there.
     bt_asker: usize,
     identity: (String, String),
@@ -664,6 +722,8 @@ impl ServiceState {
         let mut last_rows = Instant::now();
         let mut wait = Duration::ZERO;
         while !stop.load(Ordering::SeqCst) {
+            // Before the wait, so every command below names a console still here.
+            self.take_joins();
             // Shell commands (plus the binary's own seeded initial fetch), each with its console.
             let first = self.consoles[0].handles.bus.wait(wait);
             let mut cmds: Vec<(usize, ConsoleCmd)> = first.into_iter().map(|c| (0, c)).collect();
@@ -729,6 +789,40 @@ impl ServiceState {
         }
         for c in self.consoles.iter().filter_map(|c| c.wake_cancel.as_ref()) {
             c.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Take in the consoles that came or went with a side. A gone console's wake and pairing
+    /// are withdrawn and its unread commands dropped. The last console stays.
+    fn take_joins(&mut self) {
+        let joins = std::mem::take(&mut *self.joins.lock().unwrap());
+        for (side, handles) in joins {
+            if let Some(handles) = handles {
+                self.consoles.push(Console::new(side, handles));
+                continue;
+            }
+            let at = self.consoles.iter().position(|c| c.side == side);
+            let Some(at) = at.filter(|_| self.consoles.len() > 1) else {
+                continue;
+            };
+            let gone = self.consoles.remove(at);
+            if let Some(flag) = &gone.wake_cancel {
+                flag.store(true, Ordering::SeqCst);
+            }
+            if let Some((_, flag)) = &gone.pair_cancel {
+                flag.store(true, Ordering::SeqCst);
+            }
+            gone.handles.bus.drain();
+            if gone.pad_test {
+                let testing = (self.consoles.iter()).filter(|c| c.pad_test);
+                let testing = testing.map(|c| c.handles.console.clone()).collect();
+                pf_client_core::gamepad::set_pad_test(pad_test_sink(testing));
+            }
+            self.bt_asker = match self.bt_asker {
+                a if a == at => 0,
+                a if a > at => a - 1,
+                a => a,
+            };
         }
     }
 

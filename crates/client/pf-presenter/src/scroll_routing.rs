@@ -1,5 +1,4 @@
 use crate::input::Capture;
-use crate::overlay::Overlay;
 #[cfg(target_os = "linux")]
 use crate::wayland_scroll::WaylandScroll;
 #[cfg(target_os = "linux")]
@@ -42,9 +41,11 @@ impl ScrollRouting {
         }
     }
 
-    pub(crate) fn begin(&mut self, capture: Option<&Capture>, overlay: Option<&dyn Overlay>) {
+    /// A new batch. `overlay_holds`: the console holds the stream, its ring up or a launch
+    /// held over it.
+    pub(crate) fn begin(&mut self, capture: Option<&Capture>, overlay_holds: bool) {
         self.captured_before = capture.is_some_and(Capture::captured);
-        self.blocked = overlay_blocks(overlay);
+        self.blocked = overlay_holds;
         self.native_active = false;
         #[cfg(target_os = "linux")]
         self.drain();
@@ -76,14 +77,14 @@ impl ScrollRouting {
         self.blocked = true;
     }
 
-    pub(crate) fn finish(&mut self, capture: Option<&mut Capture>, overlay: Option<&dyn Overlay>) {
+    pub(crate) fn finish(&mut self, capture: Option<&mut Capture>, overlay_holds: bool) {
         #[cfg(target_os = "linux")]
         {
             let Some(native) = self.native.as_mut() else {
                 return;
             };
             let captured_after = capture.as_ref().is_some_and(|c| c.captured());
-            self.blocked |= overlay_blocks(overlay);
+            self.blocked |= overlay_holds;
             let events = if crate::scroll::forward_native_scroll(
                 self.captured_before,
                 captured_after,
@@ -100,10 +101,6 @@ impl ScrollRouting {
             }
         }
         #[cfg(not(target_os = "linux"))]
-        let _ = (capture, overlay);
+        let _ = (capture, overlay_holds);
     }
-}
-
-fn overlay_blocks(overlay: Option<&dyn Overlay>) -> bool {
-    overlay.is_some_and(|o| o.ring_open() || o.holds_stream())
 }

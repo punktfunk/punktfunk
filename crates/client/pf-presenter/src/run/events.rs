@@ -22,7 +22,7 @@ impl Shell {
         let screen = event
             .get_window_id()
             .and_then(|id| side.stream.as_ref()?.screens.screen_of(id));
-        let overlay_took = self.overlay_takes(&event, screen.is_none());
+        let overlay_took = self.overlay_takes(side.id, &event, screen.is_none());
         let keys = self.key_step(&event, overlay_took);
         let fired = keys.iter().any(|o| matches!(o, Out::Fire(..)));
         let facts = RouteFacts {
@@ -82,16 +82,21 @@ impl Shell {
         }
     }
 
-    /// The console's verdict, asked before routing: keys and text anywhere; the pointer and
-    /// fingers in its own pixels, off a further screen's window.
-    fn overlay_takes(&mut self, event: &Event, off_screen: bool) -> bool {
+    /// The verdict of `side`'s console, asked before routing: keys and text anywhere; the
+    /// pointer and fingers in its own pixels, off a further screen's window.
+    fn overlay_takes(&mut self, side: SideId, event: &Event, off_screen: bool) -> bool {
         let Some(o) = self.overlay.as_mut() else {
             return false;
         };
-        o.handle_event(event)
+        o.handle_event(side, event)
             || (off_screen
                 && overlay_pointer(event, &self.window)
-                    .is_some_and(|input| o.handle_pointer(input)))
+                    .is_some_and(|input| o.handle_pointer(side, input)))
+    }
+
+    /// The console holds `side`'s stream: its ring is up, or a launch holds over it.
+    pub(super) fn overlay_holds(&self, side: SideId) -> bool {
+        (self.overlay.as_ref()).is_some_and(|o| o.ring_open(side) || o.holds_stream(side))
     }
 
     /// A further screen's window event or pointer move; its close button gives that
@@ -480,15 +485,7 @@ impl Shell {
             } => (FingerPhase::Cancel, touch_id, finger_id, x, y, timestamp),
             _ => return,
         };
-        self.on_finger(
-            &mut side.stream,
-            phase,
-            touch_id,
-            finger_id,
-            x,
-            y,
-            timestamp,
-        );
+        self.on_finger(side, phase, touch_id, finger_id, x, y, timestamp);
     }
 
     /// Touchscreen fingers → the session's touch model. `x`/`y` are window-normalized;
@@ -497,7 +494,7 @@ impl Shell {
     #[allow(clippy::too_many_arguments)]
     fn on_finger(
         &mut self,
-        stream: &mut Option<StreamState>,
+        side: &mut Side,
         phase: FingerPhase,
         touch_id: u64,
         finger_id: u64,
@@ -505,6 +502,7 @@ impl Shell {
         y: f32,
         timestamp: u64,
     ) {
+        let stream = &mut side.stream;
         if !is_direct_touch(touch_id) {
             // A finger from a device SDL does not call a touchscreen: ignored, and said
             // once — otherwise "touch arrived and was thrown away" is indistinguishable
@@ -531,7 +529,8 @@ impl Shell {
             st.touch_mouse.fingers_seen = true;
         }
         // The lift also reaches the engine, so it never keeps a finger that is gone.
-        if ring_finger(&mut self.overlay, &self.window, phase, x, y) && phase != FingerPhase::Up {
+        let ring = ring_finger(&mut self.overlay, side.id, &self.window, phase, x, y);
+        if ring && phase != FingerPhase::Up {
             return;
         }
         for act in dispatch_finger(
@@ -544,7 +543,8 @@ impl Shell {
             timestamp,
             self.opts.video_fit,
         ) {
-            on_touch_act(act, &mut self.stats_verbosity, stream, &mut self.overlay);
+            let verbosity = &mut self.stats_verbosity;
+            on_touch_act(act, verbosity, side.id, stream, &mut self.overlay);
         }
     }
 }
@@ -668,14 +668,14 @@ impl Shell {
         self.mouse.warp_mouse_in_window(&self.window, wx, wy);
     }
 
-    /// SDL text input tracks overlay editing, the ring's Keyboard slot (IME / Steam OSK) and
-    /// Steam's keyboard opened from Steam, edge-wise. A password field starts it as a hidden
-    /// password, so an IME neither shows nor learns it ([`text_input_want`]). The IME's
-    /// candidate window follows the overlay's field, set only when it moved.
-    pub(super) fn text_input_tick(&mut self) {
+    /// SDL text input tracks the editing of `side`'s console, the ring's Keyboard slot (IME /
+    /// Steam OSK) and Steam's keyboard opened from Steam, edge-wise. A password field starts it
+    /// as a hidden password, so an IME neither shows nor learns it ([`text_input_want`]). The
+    /// IME's candidate window follows the console's field, set only when it moved.
+    pub(super) fn text_input_tick(&mut self, side: SideId) {
         let overlay = self.overlay.as_ref();
         let ti = self.sdl_video.text_input();
-        if let Some((field, caret)) = overlay.and_then(|o| o.text_input_area()) {
+        if let Some((field, caret)) = overlay.and_then(|o| o.text_input_area(side)) {
             let area = area_in_window(
                 field,
                 caret,
@@ -695,9 +695,9 @@ impl Shell {
         let following = false;
         let want = text_input_want(
             self.ring_keyboard,
-            overlay.is_some_and(|o| o.text_input_active()),
+            overlay.is_some_and(|o| o.text_input_active(side)),
             following,
-            overlay.is_some_and(|o| o.text_input_secure()),
+            overlay.is_some_and(|o| o.text_input_secure(side)),
             steam_keyboard,
         );
         if want == self.text_input_on {
@@ -745,7 +745,10 @@ impl Shell {
         // for rumble and lights: closed while the title plays here.
         let let_go = self.browse
             && side.stream.is_none()
-            && self.overlay.as_ref().is_some_and(|o| o.playing_here());
+            && self
+                .overlay
+                .as_ref()
+                .is_some_and(|o| o.playing_here(side.id));
         if let_go != self.let_go {
             self.let_go = let_go;
             self.gamepad.set_menu_mode(!let_go);
@@ -753,11 +756,7 @@ impl Shell {
         // While the ring is up, or the console holds a launch over the live stream, the
         // pad belongs to the overlay: masked off the wire, polled into menu events. The
         // three gates that keep pad input off client UI flip together.
-        let ring_open = side.stream.is_some()
-            && self
-                .overlay
-                .as_ref()
-                .is_some_and(|o| o.ring_open() || o.holds_stream());
+        let ring_open = side.stream.is_some() && self.overlay_holds(side.id);
         if ring_open != side.ring_was_open {
             side.ring_was_open = ring_open;
             self.gamepad.set_ring_nav(ring_open);
@@ -790,7 +789,7 @@ impl Shell {
         if ring_open {
             while let Ok(ev) = self.menu_rx.try_recv() {
                 if let Some(o) = self.overlay.as_mut() {
-                    o.handle_menu(ev);
+                    o.handle_menu(side.id, ev);
                 }
             }
         }
@@ -1107,10 +1106,12 @@ pub(super) fn dispatch_finger(
     cap.dispatch_finger(phase, finger_id, x, y, abs, timestamp)
 }
 
-/// Three-finger tap bumps the stats tier; a two-finger twist turns the quick-action ring.
+/// Three-finger tap bumps the stats tier; a two-finger twist turns the quick-action ring of
+/// `side`.
 pub(super) fn on_touch_act(
     act: Act,
     verbosity: &mut StatsVerbosity,
+    side: SideId,
     stream: &mut Option<StreamState>,
     overlay: &mut Option<Box<dyn Overlay>>,
 ) {
@@ -1132,20 +1133,21 @@ pub(super) fn on_touch_act(
         _ => return,
     };
     if let Some(o) = overlay.as_mut() {
-        o.ring_input(input);
+        o.ring_input(side, input);
     }
 }
 
-/// A touchscreen finger while the ring is up goes to the ring as a pointer, not the
+/// A touchscreen finger while the ring of `side` is up goes to the ring as a pointer, not the
 /// gesture engine. Returns true when the ring took it; a cancel is the engine's alone.
 pub(super) fn ring_finger(
     overlay: &mut Option<Box<dyn Overlay>>,
+    side: SideId,
     window: &sdl3::video::Window,
     phase: FingerPhase,
     x: f32,
     y: f32,
 ) -> bool {
-    let Some(o) = overlay.as_mut().filter(|o| o.ring_open()) else {
+    let Some(o) = overlay.as_mut().filter(|o| o.ring_open(side)) else {
         return false;
     };
     let (pw, ph) = window.size_in_pixels();
@@ -1165,7 +1167,7 @@ pub(super) fn ring_finger(
             button: PointerButton::Primary,
         },
     };
-    o.handle_pointer(input);
+    o.handle_pointer(side, input);
     true
 }
 

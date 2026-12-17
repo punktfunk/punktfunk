@@ -9,10 +9,10 @@ use crate::vk::PresentedSample;
 use std::collections::VecDeque;
 
 impl Shell {
-    /// This pass's video: HDR metadata, the glass fold, intake, the pace step and its
-    /// action, and the 1 Hz window. `true` when a frame reached the swapchain, carrying
-    /// the overlay with it.
-    pub(super) fn video_tick(&mut self, st: &mut StreamState) -> Result<bool> {
+    /// This pass's video of `side`'s stream: HDR metadata, the glass fold, intake, the pace
+    /// step and its action, and the 1 Hz window. `true` when a frame reached the swapchain,
+    /// carrying the overlay with it.
+    pub(super) fn video_tick(&mut self, side: SideId, st: &mut StreamState) -> Result<bool> {
         // Mastering metadata (0xCE) → the presentation engine, ahead of the frame
         // that needs it.
         if let Some(c) = &st.connector {
@@ -27,7 +27,7 @@ impl Shell {
         if !samples.is_empty() {
             let locked = self.presenter.vblank_locked();
             let estimated = self.presenter.glass_estimated();
-            let sides = &mut [(SideId::FIRST, &mut *st)];
+            let sides = &mut [(side, &mut *st)];
             self.clock.fold_glass(sides, &samples, locked, estimated);
         }
         st.intake();
@@ -40,10 +40,10 @@ impl Shell {
         let facts = self
             .clock
             .facts(&self.presenter, self.pacing_active, now_ns, 1);
-        let side = st.side_facts(&facts);
+        let side_facts = st.side_facts(&facts);
         // At a latch slot the newest due frame wins; everywhere else the store's own rule.
         let due = move |p: &Paced| p.due_ns <= now_ns as i64;
-        let newest = side.on_grid(facts.anchored) && !side.smoothing;
+        let newest = side_facts.on_grid(facts.anchored) && !side_facts.smoothing;
         let mut take = || {
             if newest {
                 st.store.take_newest_due(due)
@@ -52,7 +52,7 @@ impl Shell {
             }
         };
         let mut sides = [SideStep {
-            facts: side,
+            facts: side_facts,
             take: &mut take,
             frame: None,
         }];
@@ -60,7 +60,7 @@ impl Shell {
         let [SideStep { frame, .. }] = sides;
         let presented = match (action, frame) {
             (PaceAction::Vend { aim_ns }, Some(frame)) => {
-                self.present_vended(st, frame, aim_ns, now_ns)?
+                self.present_vended(side, st, frame, aim_ns, now_ns)?
             }
             (PaceAction::Park, Some(frame)) => {
                 st.store.put_back(frame);
@@ -84,11 +84,12 @@ impl Shell {
         Ok(presented)
     }
 
-    /// Present the frame the pace step vended at `aim_ns`, then book it: the HUD window,
-    /// the ready line, and under a glass clock the window's booking, which hands the
+    /// Present the frame the pace step vended at `aim_ns` for `side`, then book it: the HUD
+    /// window, the ready line, and under a glass clock the window's booking, which hands the
     /// present's stamp back to this stream. `true` when it reached the swapchain.
     fn present_vended(
         &mut self,
+        side: SideId,
         st: &mut StreamState,
         paced: Paced,
         aim_ns: u64,
@@ -125,7 +126,7 @@ impl Shell {
                 emit(SessionLine::Ready);
             }
             if let Some(o) = self.overlay.as_mut() {
-                o.first_picture();
+                o.first_picture(side);
             }
         }
         if self.presenter.present_timing_active() {
@@ -133,7 +134,7 @@ impl Shell {
             // samples arrive via `take_presented_samples` with a true on-glass stamp.
             self.presenter.note_presented(pts_ns, decoded_ns);
             st.win.out_max = st.win.out_max.max(self.presenter.presents_outstanding());
-            let frames = [(SideId::FIRST, pts_ns, decoded_ns)];
+            let frames = [(side, pts_ns, decoded_ns)];
             let latency = !st.store.is_smoothing();
             let taken_over = self.clock.booked(&frames, aim_ns, now_ns, latency);
             st.win.taken_over += u32::from(taken_over);

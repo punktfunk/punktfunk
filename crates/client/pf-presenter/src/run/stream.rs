@@ -542,6 +542,7 @@ impl Shell {
     /// event re-borrows it and a terminal one stops the drain. `Break` is a single-mode
     /// stream ending the loop.
     pub(super) fn drain_session_events(&mut self, side: &mut Side) -> ControlFlow<Outcome> {
+        let id = side.id;
         while let Some(st) = side.stream.as_mut() {
             let Ok(ev) = st.handle.events.try_recv() else {
                 break;
@@ -559,7 +560,7 @@ impl Shell {
                 SessionEvent::AwaitingApproval => {
                     emit(SessionLine::AwaitingApproval);
                     if let Some(o) = self.overlay.as_mut() {
-                        o.session_phase(SessionPhase::AwaitingApproval);
+                        o.session_phase(id, SessionPhase::AwaitingApproval);
                     }
                 }
                 SessionEvent::Connected {
@@ -568,7 +569,7 @@ impl Shell {
                     fingerprint,
                 } => {
                     st.redial.streamed(Instant::now());
-                    self.on_connected(st, connector, mode, fingerprint)
+                    self.on_connected(id, st, connector, mode, fingerprint)
                 }
                 SessionEvent::DecodeFacts(f) => st.facts = f,
                 SessionEvent::Notice(n) => {
@@ -578,7 +579,7 @@ impl Shell {
                         st.launch_told = verdict;
                         let line = st.launch_told.as_ref().and_then(launch_refusal);
                         if let (Some(line), Some(o)) = (line, self.overlay.as_mut()) {
-                            o.session_phase(SessionPhase::LaunchRefused(&line));
+                            o.session_phase(id, SessionPhase::LaunchRefused(&line));
                         }
                     }
                     st.session_notice = Some((n, Instant::now()));
@@ -725,10 +726,11 @@ impl Shell {
         ControlFlow::Continue(())
     }
 
-    /// The dial landed: title, pads, capture and the cursor channel come up for `c`. A
-    /// connect canceled from the console quit-closes the host instead.
+    /// The dial of `side`'s stream landed: title, pads, capture and the cursor channel come
+    /// up for `c`. A connect canceled from the console quit-closes the host instead.
     fn on_connected(
         &mut self,
+        side: SideId,
         st: &mut StreamState,
         c: Arc<NativeClient>,
         m: Mode,
@@ -817,7 +819,7 @@ impl Shell {
             f(fingerprint, mgmt_port);
         }
         if let Some(o) = self.overlay.as_mut() {
-            o.session_phase(SessionPhase::Streaming);
+            o.session_phase(side, SessionPhase::Streaming);
         }
     }
 
@@ -934,7 +936,7 @@ impl Shell {
         }
         self.ring_keyboard = false;
         if let Some(o) = self.overlay.as_mut() {
-            o.session_phase(phase);
+            o.session_phase(side.id, phase);
         }
     }
 }
@@ -948,20 +950,20 @@ impl Shell {
         side: &mut Side,
         on_action: &mut OnAction<'_>,
     ) -> ControlFlow<Outcome> {
-        let stream = &mut side.stream;
+        let (id, stream) = (side.id, &mut side.stream);
         // Menu events flow while no stream is engaged — including a connect in
         // flight, so B can cancel the dial. Once attached, the worker forwards raw
         // input instead.
         if stream.as_ref().is_none_or(|s| s.connector.is_none()) {
             while let Ok(ev) = self.menu_rx.try_recv() {
                 if let Some(o) = self.overlay.as_mut() {
-                    if let Some(pulse) = o.handle_menu(ev) {
+                    if let Some(pulse) = o.handle_menu(id, ev) {
                         self.gamepad.menu_rumble(pulse);
                     }
                 }
             }
         }
-        if let Some(action) = self.overlay.as_mut().and_then(|o| o.take_action()) {
+        if let Some(action) = self.overlay.as_mut().and_then(|o| o.take_action(id)) {
             match action {
                 OverlayAction::CancelConnect => {
                     if let Some(st) = stream {
@@ -987,6 +989,7 @@ impl Shell {
                 action => {
                     let force_software = Arc::new(AtomicBool::new(false));
                     match on_action(
+                        id,
                         action,
                         &self.gamepad,
                         self.native,
@@ -997,7 +1000,8 @@ impl Shell {
                         ActionOutcome::Handled => {}
                         ActionOutcome::Refused => {
                             if let Some(o) = self.overlay.as_mut() {
-                                o.session_phase(SessionPhase::Ended(ConnectOutcome::Ended(None)));
+                                let ended = SessionPhase::Ended(ConnectOutcome::Ended(None));
+                                o.session_phase(id, ended);
                             }
                         }
                         ActionOutcome::Start(params) => {
@@ -1010,12 +1014,12 @@ impl Shell {
                                     "launch while a session was still attached — \
                                      stopping it first"
                                 );
-                                prev.shutdown(&mut self.presenter, side.id);
+                                prev.shutdown(&mut self.presenter, id);
                             }
                             self.adopt_launch(&params);
                             *stream = Some(self.start_stream(*params, force_software, None));
                             if let Some(o) = self.overlay.as_mut() {
-                                o.session_phase(SessionPhase::Connecting);
+                                o.session_phase(id, SessionPhase::Connecting);
                             }
                         }
                         ActionOutcome::Quit => return ControlFlow::Break(Outcome::Ended(None)),
@@ -1035,9 +1039,9 @@ impl Shell {
 }
 
 impl Shell {
-    /// Per-pass stream upkeep: the HUD/title mode, the Match-window request, the resize
-    /// scrim's timeout and the touch long-press clock.
-    pub(super) fn stream_tick(&mut self, st: &mut StreamState) {
+    /// Per-pass upkeep of `side`'s stream: the HUD/title mode, the Match-window request, the
+    /// resize scrim's timeout and the touch long-press clock.
+    pub(super) fn stream_tick(&mut self, side: SideId, st: &mut StreamState) {
         // HUD/title follow the live mode slot on any accepted switch — also when the
         // match-window follower is off (another trigger, or a host-side rollback).
         hud_mode_tick(st, &mut self.window, &self.opts.window_title);
@@ -1057,7 +1061,7 @@ impl Shell {
             st.resize_overlay.refusals(c.mode_refusals());
         }
         st.resize_overlay.tick(Instant::now());
-        self.start_tick(st);
+        self.start_tick(side, st);
         // Touch long-press: a still finger raises no SDL event, so the gesture engine
         // needs the clock — SDL ticks, the millisecond base the finger timestamps use.
         if let Some(cap) = st.capture.as_mut() {
@@ -1067,7 +1071,7 @@ impl Shell {
 
     /// Pass on what the host waits on before the first picture: to the shell on stdout and to
     /// the overlay's connect card. Each change once.
-    fn start_tick(&mut self, st: &mut StreamState) {
+    fn start_tick(&mut self, side: SideId, st: &mut StreamState) {
         if st.ready_announced {
             return;
         }
@@ -1081,7 +1085,7 @@ impl Shell {
             emit(SessionLine::Start(status));
         }
         if let Some(o) = self.overlay.as_mut() {
-            o.start_status(status);
+            o.start_status(side, status);
         }
     }
 
@@ -1089,7 +1093,7 @@ impl Shell {
     pub(super) fn ring_tick(&mut self, side: &mut Side) {
         let mut ring_cmds = Vec::new();
         if let (Some(o), true) = (self.overlay.as_mut(), side.stream.is_some()) {
-            while let Some(cmd) = o.take_ring_command() {
+            while let Some(cmd) = o.take_ring_command(side.id) {
                 ring_cmds.push(cmd);
             }
         }

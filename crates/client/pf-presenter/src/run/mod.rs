@@ -32,7 +32,7 @@ use anyhow::{Context as _, Result};
 use pf_client_core::gamepad::{GamepadPump, GamepadService, MenuEvent, ShortcutFired};
 use pf_client_core::orchestrate::{emit, SessionLine};
 use pf_client_core::session::{self, DecodeFacts, SessionEvent, SessionHandle, SessionParams};
-use pf_client_core::sides::SideId;
+use pf_client_core::sides::{Rect, SideId};
 use pf_client_core::trust::{MouseMode, PresentPriority, StatsVerbosity, TouchMode};
 use pf_client_core::video::VulkanDecodeDevice;
 use pf_client_core::video::{DecodeHealth, DecodedFrame, DecodedImage};
@@ -234,13 +234,14 @@ where
     )
 }
 
-/// Console library idles between streams. `on_action` gets every overlay action plus what
-/// a launch needs: gamepad service, native display mode, the window display's HDR volume
-/// ([`window_display_hdr`]), a fresh `force_software` flag, the presenter's Vulkan decode
-/// device.
+/// Console library idles between streams. `on_action` gets every overlay action with the side
+/// whose console raised it, plus what a launch needs: gamepad service, native display mode,
+/// the window display's HDR volume ([`window_display_hdr`]), a fresh `force_software` flag,
+/// the presenter's Vulkan decode device.
 pub fn run_browse<F>(opts: SessionOpts, pads: Pads, on_action: F) -> Result<()>
 where
     F: FnMut(
+        SideId,
         OverlayAction,
         &GamepadService,
         Mode,
@@ -270,6 +271,7 @@ type BuildParams<'a> = Box<
 >;
 type OnAction<'a> = Box<
     dyn FnMut(
+            SideId,
             OverlayAction,
             &GamepadService,
             Mode,
@@ -617,7 +619,7 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
             }
             sh.scroll_routing.begin(
                 side.stream.as_ref().and_then(|s| s.capture.as_ref()),
-                sh.overlay.as_deref(),
+                sh.overlay_holds(side.id),
             );
             for event in queued.drain(..) {
                 if let ControlFlow::Break(outcome) = sh.on_event(&mut side, event)? {
@@ -626,8 +628,8 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
             }
             sh.send_typed_key(&mut side);
             // Native events forward only when capture owns the entire SDL batch.
-            sh.scroll_routing
-                .finish(side.capture_mut(), sh.overlay.as_deref());
+            let holds = sh.overlay_holds(side.id);
+            sh.scroll_routing.finish(side.capture_mut(), holds);
             let want_mask_ui = sh.ui_wants_mask(&side);
             sh.pump.tick();
             // One coalesced MouseMove per iteration — pure motion must reach the host
@@ -638,7 +640,7 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
             if let Some(st) = side.stream.as_mut() {
                 sh.cursor_tick(st, side.ring_was_open);
             }
-            sh.text_input_tick();
+            sh.text_input_tick(side.id);
             sh.pad_owner_tick(&mut side, want_mask_ui);
             if let ModeCtl::Browse(on_action) = &mut mode {
                 if let ControlFlow::Break(outcome) = sh.browse_tick(&mut side, on_action) {
@@ -651,13 +653,13 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
             }
 
             if let Some(st) = side.stream.as_mut() {
-                sh.stream_tick(st);
+                sh.stream_tick(side.id, st);
             }
             sh.ring_tick(&mut side);
             sh.overlay_tick(&mut side)?;
 
             let presented_video = match side.stream.as_mut() {
-                Some(st) => sh.video_tick(st)?,
+                Some(st) => sh.video_tick(side.id, st)?,
                 None => false,
             };
             if let Some(st) = side.stream.as_mut() {

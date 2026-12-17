@@ -167,10 +167,13 @@ impl Shell {
         };
         side.ring_opener = pad;
         let (pw, ph) = self.window.size_in_pixels();
-        o.ring_input(RingInput::Toggle {
-            x: pw as f32 / 2.0,
-            y: ph as f32 / 2.0,
-        });
+        o.ring_input(
+            side.id,
+            RingInput::Toggle {
+                x: pw as f32 / 2.0,
+                y: ph as f32 / 2.0,
+            },
+        );
     }
 
     /// A pad's Release input: capture out, or back in, so a pad alone gets back in. A release

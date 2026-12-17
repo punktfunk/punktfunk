@@ -487,7 +487,10 @@ fn service(library: &LibraryShared) -> ServiceState {
 /// A service over these consoles' handles.
 fn service_of(consoles: Vec<ConsoleHandles>) -> ServiceState {
     ServiceState {
-        consoles: consoles.into_iter().map(Console::new).collect(),
+        consoles: (consoles.into_iter())
+            .map(|h| Console::new(SideId::FIRST, h))
+            .collect(),
+        joins: Joins::default(),
         bt_asker: 0,
         identity: punktfunk_core::quic::endpoint::generate_identity().expect("identity"),
         seed: None,
@@ -890,6 +893,33 @@ fn each_console_gets_its_own_wake_and_pairing() {
     assert!(!flag.load(Ordering::SeqCst), "A's cancel ended B's wake");
     svc.handle(1, ConsoleCmd::CancelWake);
     assert!(flag.load(Ordering::SeqCst));
+}
+
+/// A side's console joins the service and leaves with its side: its wake ends with it, and
+/// the index of the console Bluetooth answers stays on a console that is still there.
+#[test]
+fn a_side_console_joins_and_leaves() {
+    use pf_client_core::sides::{Sides, Who};
+    let a = ConsoleHandles::new();
+    let mut svc = service_of(vec![a.clone()]);
+    let side = Sides::new(2).open(Who::Keyboard).expect("a second side");
+    svc.joins.lock().unwrap().push((side, Some(a.another())));
+    svc.take_joins();
+    assert_eq!(svc.consoles.len(), 2);
+    let flag = Arc::new(AtomicBool::new(false));
+    svc.consoles[1].wake_cancel = Some(flag.clone());
+    svc.bt_asker = 1;
+    svc.joins.lock().unwrap().push((side, None));
+    svc.take_joins();
+    assert_eq!(svc.consoles.len(), 1);
+    assert!(
+        flag.load(Ordering::SeqCst),
+        "the wake ends with its console"
+    );
+    assert_eq!(svc.bt_asker, 0);
+    svc.joins.lock().unwrap().push((SideId::FIRST, None));
+    svc.take_joins();
+    assert_eq!(svc.consoles.len(), 1, "the last console stays");
 }
 
 /// The input test's readings go to each console that runs it, and to no other.
