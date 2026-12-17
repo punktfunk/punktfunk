@@ -53,7 +53,15 @@ NOTES_PATH="$(_release_notes_path "$TAG" || true)"
 payload_file="$(mktemp)"
 trap 'rm -f "$payload_file"' EXIT
 
-RELEASE_JSON="$release_json" NOTES_PATH="$NOTES_PATH" TAG="$TAG" python3 - "$payload_file" <<'PY'
+if [ -n "$NOTES_PATH" ]; then
+  LEAD="$(python3 "$_here/release-lead.py" 1800 < "$NOTES_PATH")"
+else
+  LEAD="$(printf '%s' "$release_json" \
+    | python3 -c 'import json,sys;print(json.load(sys.stdin).get("body") or "")' \
+    | python3 "$_here/release-lead.py" 1800)"
+fi
+
+RELEASE_JSON="$release_json" LEAD="$LEAD" TAG="$TAG" python3 - "$payload_file" <<'PY'
 import json, os, sys
 
 rel = json.loads(os.environ["RELEASE_JSON"])
@@ -62,33 +70,7 @@ version = tag[1:] if tag.startswith("v") else tag
 url = rel.get("html_url") or ""
 published = rel.get("published_at") or rel.get("created_at") or ""
 
-notes_path = os.environ.get("NOTES_PATH") or ""
-body = ""
-if notes_path and os.path.isfile(notes_path):
-    with open(notes_path, encoding="utf-8") as f:
-        body = f.read()
-else:
-    body = rel.get("body") or ""
-
-# Lead-in = text before the first `## ` section header (the intro paragraphs); fall back to the
-# whole body when the notes open straight into a section.
-lead = body
-idx = body.find("\n## ")
-if idx != -1:
-    lead = body[:idx]
-lead = lead.strip()
-if not lead:
-    lead = body.strip()
-
-LIMIT = 1800
-if len(lead) > LIMIT:
-    cut = lead.rfind("\n\n", 0, LIMIT)
-    if cut < LIMIT // 2:
-        cut = lead.rfind(" ", 0, LIMIT)
-    if cut <= 0:
-        cut = LIMIT
-    lead = lead[:cut].rstrip() + " …"
-
+lead = os.environ["LEAD"]
 description = lead
 if url:
     description = (description + "\n\n" if description else "") + \

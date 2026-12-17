@@ -153,7 +153,24 @@ jobs:
           else
             echo "no macOS host image on ${TAG} - leaving it out of the manifest"; MAC_URL=""; MAC_SHA=""
           fi
-          CHANNEL=stable VERSION="$VER" REQUIRE_KEY=1 \
+          # The Windows client's installers, each optional. A present one must carry our signature.
+          client_asset() { # arch -> "<url> <sha256>", empty when the release has none
+            local url="https://git.unom.io/unom/punktfunk/releases/download/${TAG}/punktfunk-client-setup-${VER}.0_$1.exe"
+            if ! curl -fsSL "$url" -o "/tmp/client-$1.exe"; then
+              echo "no $1 client installer on ${TAG} - leaving it out of the manifest" >&2
+              return 0
+            fi
+            bash scripts/ci/authenticode-signer.sh "/tmp/client-$1.exe" "$AUTHENTICODE_SUBJECT" >&2
+            echo "$url $(sha256sum "/tmp/client-$1.exe" | awk '{print $1}')"
+          }
+          # Assigned on lines of their own, so a bad signature stops the step.
+          CLIENT="$(set -e; client_asset x64)"
+          CLIENT_A64="$(set -e; client_asset arm64)"
+          python3 scripts/ci/release-lead.py 1800 < "docs/releases/${TAG}.md" > /tmp/notes.md
+          CHANNEL=stable VERSION="$VER" REQUIRE_KEY=1 NOTES_FILE=/tmp/notes.md \
+            WINDOWS_CLIENT_VERSION="$VER" \
+            WINDOWS_CLIENT_URL="${CLIENT% *}" WINDOWS_CLIENT_SHA256="${CLIENT#* }" \
+            WINDOWS_CLIENT_ARM64_URL="${CLIENT_A64% *}" WINDOWS_CLIENT_ARM64_SHA256="${CLIENT_A64#* }" \
             WINDOWS_URL="$URL" WINDOWS_SHA256="$SHA" \
             WINDOWS_ARM64_URL="$A64_URL" WINDOWS_ARM64_SHA256="$A64_SHA" \
             MACOS_ARM64_URL="$MAC_URL" MACOS_ARM64_SHA256="$MAC_SHA" \
