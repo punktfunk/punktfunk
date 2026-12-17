@@ -419,5 +419,6 @@
 	"console_side_bottom_left": "Bottom left side",
 	"console_side_bottom_right": "Bottom right side",
 	"console_side_no_controller_title": "Controller disconnected",
-	"console_side_no_controller_body": "Another player can move here from “Split screen”."
+	"console_side_no_controller_body": "Another player can move here from “Split screen”.",
+	"console_profile_other_side": "Plays on another side"
 }

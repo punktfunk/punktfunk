@@ -1383,6 +1383,9 @@ impl Shell {
                 let (tx, rx) = std::sync::mpsc::channel();
                 let (addr, mgmt, fp) = (st.params.host.clone(), c.mgmt_port(), st.fp_hex.clone());
                 let port = st.params.port;
+                let plays = Some((fp.as_str(), st.params.profile.as_deref()));
+                let profile = pf_client_core::sides::seat_profile(self.layout.count(), plays, &fp)
+                    .map(str::to_string);
                 std::thread::Builder::new()
                     .name("punktfunk-endgame".into())
                     .spawn(move || {
@@ -1394,6 +1397,7 @@ impl Shell {
                                 &id,
                                 pf_client_core::trust::parse_hex32(&fp),
                                 &app_id,
+                                profile.as_deref(),
                             ),
                             Err(e) => pf_client_core::library::GameEnd::Failed(e.to_string()),
                         };

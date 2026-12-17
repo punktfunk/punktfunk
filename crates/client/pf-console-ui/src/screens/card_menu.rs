@@ -998,6 +998,7 @@ impl CardMenu {
                     fp_hex: host.fp_hex.clone(),
                     app_id: game.id.clone(),
                     title: game.title.clone(),
+                    profile: None,
                 });
                 fx.toast = Some(pf_l10n::client::lib_end_game_ending(&game.title));
                 fx.pop();
@@ -1085,6 +1086,7 @@ impl CardMenu {
                     screen: pick.screen,
                     topology: pick.topology,
                     label: row.label,
+                    profile: None,
                 });
                 fx.pop();
             }
@@ -2196,6 +2198,7 @@ mod tests {
                 fp_hex: "aa".into(),
                 app_id: "steam:367520".into(),
                 title: "Hollow Knight".into(),
+                profile: None,
             }]
         );
     }
@@ -2898,6 +2901,7 @@ mod tests {
                     screen,
                     topology: topology.map(String::from),
                     label: name.into(),
+                    profile: None,
                 }]
             );
             assert_eq!(fx.toast.as_deref(), Some(toast));

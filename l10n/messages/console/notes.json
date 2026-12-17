@@ -349,5 +349,6 @@
 	"console_board_plays_as": "Group line over the controllers of one side of a split screen. profile: the profile name that side plays as. host: the host name.",
 	"console_board_plays_on": "Group line over the controllers of one side of a split screen whose host names no profile. host: the host name.",
 	"console_side_no_controller_title": "Title of the card over one side of a split screen whose last controller disconnected or moved to another side. The game on that side keeps running.",
-	"console_side_no_controller_body": "Line under that title. Split screen is the name of the panel that moves players between sides (console_map_title)."
+	"console_side_no_controller_body": "Line under that title. Split screen is the name of the panel that moves players between sides (console_map_title).",
+	"console_profile_other_side": "Line under a profile's picture in Who plays: another side of this split screen already plays as this profile on this host, so this side can't pick it."
 }

@@ -270,6 +270,22 @@ pub fn picker_decision(
     }
 }
 
+/// Whether a host whose profiles are `listed` has a seat for this device beside the sides that
+/// play on it already, `in_use` the profile each of those dialed as (`None`: it named none). A
+/// profile with its own seat plays apart; profiles without one share the box's own session,
+/// which a side that named none is taken to hold. A host that lists nothing has one place. A
+/// side picks again from the list either way: the door decides whether it reaches the seat.
+pub fn second_seat(listed: Option<&[ListedProfile]>, in_use: &[Option<&str>]) -> bool {
+    let listed = listed.unwrap_or_default();
+    let on_box = |id: &str| listed.iter().any(|p| p.id == id && p.seat.is_none());
+    let box_held = in_use.iter().any(|id| id.is_none_or(on_box));
+    let free = |p: &&ListedProfile| !in_use.contains(&Some(p.id.as_str()));
+    listed
+        .iter()
+        .filter(free)
+        .any(|p| p.seat.is_some() || !box_held)
+}
+
 /// The longest a desktop connect waits for the host's profile list. Past it, the connect dials
 /// as a failed list would.
 pub const ASK_BUDGET: Duration = Duration::from_secs(3);
@@ -640,6 +656,45 @@ mod tests {
     use super::*;
     #[cfg(fetch)]
     use std::sync::atomic::AtomicBool;
+
+    /// A host another side plays on: the list × the profiles in use → whether a new side asks
+    /// who plays (a second seat) or joins the side that plays there.
+    #[test]
+    fn a_second_seat_is_a_free_profile_apart_from_the_sides_in_play() {
+        let row = |id: &str, seat: bool| ListedProfile {
+            id: id.into(),
+            seat: seat.then(Seat::default),
+            ..ListedProfile::default()
+        };
+        let desk = [row("anna", false), row("ben", false)];
+        let seats = [row("anna", true), row("ben", true)];
+        let one_seat = [row("anna", true)];
+        let mixed = [row("anna", false), row("ben", true)];
+        type Row<'a> = (Option<&'a [ListedProfile]>, &'a [Option<&'a str>], bool);
+        let rows: &[Row] = &[
+            // No list, or an empty one: one place, and it is taken.
+            (None, &[Some("anna")], false),
+            (Some(&[]), &[None], false),
+            // Profiles on the box's own session share it.
+            (Some(&desk), &[Some("anna")], false),
+            (Some(&desk), &[None], false),
+            // A door: each profile its own seat.
+            (Some(&seats), &[Some("anna")], true),
+            (Some(&seats), &[Some("anna"), Some("ben")], false),
+            (Some(&seats), &[None], true),
+            (Some(&one_seat), &[Some("anna")], false),
+            // A seat beside the box's session, either way round.
+            (Some(&mixed), &[Some("anna")], true),
+            (Some(&mixed), &[Some("ben")], true),
+            (Some(&mixed), &[None], true),
+            (Some(&mixed), &[None, Some("ben")], false),
+        ];
+        for &(listed, in_use, want) in rows {
+            let ids: Vec<_> = listed.unwrap_or_default().iter().map(|p| &p.id).collect();
+            let got = second_seat(listed, in_use);
+            assert_eq!(got, want, "{ids:?} with {in_use:?} in use");
+        }
+    }
 
     #[test]
     fn a_pick_carries_the_picture_and_a_kept_pick_follows_a_new_one() {

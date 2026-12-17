@@ -726,7 +726,9 @@ impl HostsPage {
             .name("punktfunk-screen".into())
             .spawn(move || {
                 let (addr, port, fp) = (&req.host.addr, req.host.port, req.host.pin_or_empty());
-                if let Err(e) = display_targets::set_pick(addr, mgmt, port, &identity, fp, &pick) {
+                if let Err(e) =
+                    display_targets::set_pick(addr, mgmt, port, &identity, fp, &pick, None)
+                {
                     tracing::warn!(?pick, error = %e, "screen pick refused");
                     let said = client::hostcard_action_failed(&label, e);
                     sender.emit(HostsMsg::Act(Act::Toast(said)));

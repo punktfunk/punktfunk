@@ -450,6 +450,7 @@ impl Service {
                 screen,
                 topology,
                 label,
+                ..
             } => self.set_screen(addr, mgmt, fp_hex, Pick { screen, topology }, label),
             // Nothing to do: no status client (Resume badges stay off), no clipboard, no prompt
             // here, no title is endable or installable (`rows::to_model`), no shelf hides a

@@ -1874,8 +1874,15 @@ fn end_game_dialog(
                     let host = &target.host;
                     let pin = host.pin().and_then(crate::trust::parse_hex32);
                     let mgmt = host.mgmt_port.unwrap_or(library::DEFAULT_MGMT_PORT);
-                    let outcome =
-                        library::end_game(&host.addr, mgmt, host.port, &ctx.identity, pin, &id);
+                    let outcome = library::end_game(
+                        &host.addr,
+                        mgmt,
+                        host.port,
+                        &ctx.identity,
+                        pin,
+                        &id,
+                        None,
+                    );
                     tracing::info!(app = %id, ?outcome, "end game");
                     se.call(EndGameUi {
                         ask: None,

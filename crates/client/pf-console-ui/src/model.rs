@@ -1115,6 +1115,10 @@ pub enum ConsoleCmd {
         topology: Option<String>,
         /// The row's word, for the notice.
         label: String,
+        /// The split side's profile the write names ([`pf_client_core::sides::seat_profile`]).
+        /// The shell fills it as it sends; a bridge never does.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
     },
     /// End a title this device launched (`POST /api/v1/game/end`). The outcome is a
     /// notice ([`pf_client_core::library::GameEnd::notice`]), then a running refresh.
@@ -1124,6 +1128,9 @@ pub enum ConsoleCmd {
         fp_hex: String,
         app_id: String,
         title: String,
+        /// As [`Self::SetScreen`]'s.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
     },
     /// Ask this device's own host to start `app_id` on its own screen
     /// ([`pf_client_core::library::launch_local`]); no session opens. The answer arrives as

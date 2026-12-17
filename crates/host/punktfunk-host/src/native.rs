@@ -2557,8 +2557,8 @@ const SEAT_SILENCE: std::time::Duration = std::time::Duration::from_secs(60);
 const SEAT_HOLD_CAP: std::time::Duration =
     std::time::Duration::from_secs(pf_seats::unlock::CAP_SECS.unsigned_abs());
 
-/// Resumes the hold of each device a redirect record names, as the records stood before this
-/// host restarted, timed from the record. A "this session" guest the startup sweep kept holds
+/// Resumes the hold of each redirect record, as the records stood before this host restarted,
+/// timed from the record. A "this session" guest the startup sweep kept holds
 /// its grant's count again. Spawns tasks, so it runs inside the runtime.
 pub(crate) fn hold_guests_kept_at_start(np: &Arc<NativePairing>) {
     let kept: std::collections::HashMap<String, bool> = np

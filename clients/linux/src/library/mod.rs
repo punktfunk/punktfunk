@@ -1418,7 +1418,8 @@ impl LibraryPage {
             std::thread::Builder::new()
                 .name("punktfunk-endgame".into())
                 .spawn(move || {
-                    let outcome = library::end_game(&addr, port, stream_port, &identity, pin, &id);
+                    let outcome =
+                        library::end_game(&addr, port, stream_port, &identity, pin, &id, None);
                     let running = library::fetch_running(&addr, port, stream_port, &identity, pin);
                     let _ = sender.send(LibraryMsg::Ended(generation, outcome, title, running));
                 })

@@ -485,8 +485,8 @@ impl Seats for SessionSeats {
         ))
     }
 
-    fn sent_to(&self, _: &str) -> Option<String> {
-        None
+    fn sent_to(&self, _: &str) -> Vec<crate::seats::sent::Sent> {
+        Vec::new()
     }
 
     fn call(&self, target: &Target, call: Forwarded, _: &crate::seats::Turn) -> Answer {

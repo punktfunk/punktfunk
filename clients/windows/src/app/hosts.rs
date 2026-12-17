@@ -957,7 +957,7 @@ pub(super) fn set_host_screen(svc: &Svc, target: &ConnectRequest, pick: &Pick, n
             let mgmt = h
                 .mgmt_port
                 .unwrap_or(pf_client_core::library::DEFAULT_MGMT_PORT);
-            match display_targets::set_pick(&h.addr, mgmt, h.port, &identity, fp, &pick) {
+            match display_targets::set_pick(&h.addr, mgmt, h.port, &identity, fp, &pick, None) {
                 Ok(()) => svc.report(Ok(picked)),
                 Err(e) => {
                     tracing::warn!(?pick, error = %e, "screen pick refused");

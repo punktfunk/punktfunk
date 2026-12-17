@@ -532,6 +532,18 @@ impl HostApi {
     }
 }
 
+/// `path` naming `profile` with the `as` query, as a person's or a side's call does; `None`
+/// leaves it as it is.
+pub(crate) fn named(path: &str, profile: Option<&str>) -> String {
+    match profile {
+        Some(p) => {
+            let sep = if path.contains('?') { '&' } else { '?' };
+            format!("{path}{sep}as={}", query_value(p))
+        }
+        None => path.to_string(),
+    }
+}
+
 /// `s` percent-encoded for a query value.
 pub(crate) fn query_value(s: &str) -> String {
     s.bytes()
@@ -567,12 +579,8 @@ pub fn fetch_catalog_with_seq(
 ) -> Result<Fetched<'_>, LibraryError> {
     let gone = std::cell::Cell::new(false);
     let mut walk = |profile: Option<&str>| {
-        let mut body = |mut path: String| {
-            if let Some(p) = profile {
-                let sep = if path.contains('?') { '&' } else { '?' };
-                path = format!("{path}{sep}as={}", query_value(p));
-            }
-            let (status, body) = get(&path)?;
+        let mut body = |path: String| {
+            let (status, body) = get(&named(&path, profile))?;
             if profile.is_some() && status == 404 {
                 let coded = serde_json::from_slice::<serde_json::Value>(&body);
                 gone.set(coded.is_ok_and(|v| v["code"] == "profile_unknown"));
@@ -1234,6 +1242,19 @@ impl GameEnd {
         }
     }
 
+    /// [`Self::from_status`], except a `403` whose body says the host's door refused the
+    /// profile the call named: that is the host's own sentence, not an expired access.
+    pub fn from_reply(code: u16, body: &[u8]) -> GameEnd {
+        let coded = serde_json::from_slice::<serde_json::Value>(body);
+        if code == 403 && coded.is_ok_and(|v| v["code"] == "profile_change_not_allowed") {
+            let said = crate::host_text::api_error(&String::from_utf8_lossy(body));
+            return GameEnd::Failed(
+                said.unwrap_or_else(|| pf_l10n::client::error_mgmt_refused(code)),
+            );
+        }
+        GameEnd::from_status(code)
+    }
+
     /// The outcome as an id, for a plugin that words it in its own language.
     pub fn id(&self) -> &'static str {
         match self {
@@ -1259,7 +1280,8 @@ impl GameEnd {
 }
 
 /// `POST /api/v1/game/end` for one title, live session included. The host ends
-/// it only if this device launched it. Blocking.
+/// it only if this device launched it. `profile` names the side's profile on a split screen
+/// ([`crate::sides::seat_profile`]), so a box's door ends it on that profile's seat. Blocking.
 #[cfg(fetch)]
 pub fn end_game(
     addr: &str,
@@ -1268,6 +1290,7 @@ pub fn end_game(
     identity: &(String, String),
     pin: Option<[u8; 32]>,
     app_id: &str,
+    profile: Option<&str>,
 ) -> GameEnd {
     let https = match agent(identity, pin) {
         Ok(a) => a,
@@ -1276,8 +1299,8 @@ pub fn end_game(
     let api = HostApi::new(addr, mgmt_port, stream_port, identity, pin);
     let body = serde_json::json!({ "app_id": app_id, "streaming": true }).to_string();
     let json = Some(("application/json", body.as_bytes()));
-    match api.call(&https, "POST", "/api/v1/game/end", json) {
-        Ok(r) => GameEnd::from_status(r.status),
+    match api.call(&https, "POST", &named("/api/v1/game/end", profile), json) {
+        Ok(r) => GameEnd::from_reply(r.status, &r.body),
         Err(e) => GameEnd::Failed(e.to_string()),
     }
 }
@@ -2572,6 +2595,17 @@ mod tests {
         assert_eq!(GameEnd::from_status(401), GameEnd::Unsupported);
         assert_eq!(GameEnd::from_status(404), GameEnd::Unsupported);
         assert_eq!(GameEnd::from_status(403), GameEnd::Expired);
+        // The door refused the profile a split side named: the host's sentence by its code.
+        let refused = br#"{"error":"x","code":"profile_change_not_allowed"}"#;
+        let said = pf_l10n::host::apierr_profile_change_not_allowed().to_string();
+        assert_eq!(GameEnd::from_reply(403, refused), GameEnd::Failed(said));
+        let expired = br#"{"error":"x","code":"device_access_expired"}"#;
+        assert_eq!(GameEnd::from_reply(403, expired), GameEnd::Expired);
+        // How a split side names its profile; the door's test sends this path.
+        let path = named("/api/v1/game/end", Some("a1b2c3d4e5f6"));
+        assert_eq!(path, "/api/v1/game/end?as=a1b2c3d4e5f6");
+        assert_eq!(named("/x?limit=2", Some("k")), "/x?limit=2&as=k");
+        assert_eq!(named("/api/v1/game/end", None), "/api/v1/game/end");
         assert_eq!(
             GameEnd::NotRunning.notice("Hades"),
             "Hades isn't running anymore."
