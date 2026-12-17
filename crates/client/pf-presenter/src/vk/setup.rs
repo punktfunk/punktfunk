@@ -875,9 +875,7 @@ impl Presenter {
                 .import
                 .fence
                 .then(|| ash::khr::external_semaphore_win32::Device::new(&instance, &device)),
-            imports: crate::d3d11::ImportCache::default(),
             reads: 0,
-            parked: None,
         });
         b.made.csc = CscPass::new(&device, super::VIDEO_FORMAT)?;
         // Writes the same intermediate as `csc`. Always built: the software decode rung
@@ -970,15 +968,11 @@ impl Presenter {
             csc_planar: m.csc_planar,
             csc_ycbcr: CscPass::default(),
             csc_ycbcr_format: vk::Format::UNDEFINED,
-            cpu_planes: None,
             video_export,
             overlay_pipe: m.overlay_pipe,
             scale: m.scale,
             direct: m.direct,
-            cpu_direct: None,
-            retired_hw: None,
-            #[cfg(windows)]
-            retained_slot: None,
+            side: super::sides::SideState::new(),
             last_import_us: 0,
             last_submit_us: 0,
             last_fence_us: 0,
@@ -1001,8 +995,6 @@ impl Presenter {
             fence: m.fence,
             cmd_pool: m.cmd_pool,
             cmd_buf: m.cmd_buf,
-            staging: None,
-            video: None,
             owner: crate::reconfig_model::Owner::Swapchain,
             state: crate::swapchain_state::SwapchainState::new(),
             glass: {
@@ -1022,8 +1014,6 @@ impl Presenter {
             },
             #[cfg(windows)]
             fse,
-            video_fit: Default::default(),
-            placement_logged: None,
             #[cfg(target_os = "linux")]
             native: if crate::wl_native::enabled() {
                 crate::wl_native::NativeLane::new(window, native_timelines).unwrap_or_else(|e| {
@@ -1277,7 +1267,6 @@ fn hw_ctx(
     HwCtx {
         ext_mem_fd: ash::khr::external_memory_fd::Device::new(instance, device),
         modifier_cache: Default::default(),
-        imports: Default::default(),
         sync,
         timelines,
     }

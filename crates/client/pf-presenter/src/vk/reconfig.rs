@@ -449,7 +449,7 @@ impl Presenter {
         };
         tracing::info!(hdr = on, format = ?target, "switching presentation mode");
         self.quiesce_own()?;
-        if let Some(v) = self.video.take() {
+        if let Some(v) = self.side.video.take() {
             v.destroy(&self.device); // `quiesce_own` above: GPU idle on it
         }
         // The overlay, scale and direct passes render into the swapchain format. Build all
@@ -481,8 +481,8 @@ impl Presenter {
         std::mem::replace(&mut self.overlay_pipe, new_pipe).destroy(&self.device);
         std::mem::replace(&mut self.scale, new_scale).destroy(&self.device);
         std::mem::replace(&mut self.direct, new_direct).destroy(&self.device);
-        self.cpu_direct = None;
-        if let Some(h) = self.retired_hw.as_mut() {
+        self.side.cpu_direct = None;
+        if let Some(h) = self.side.held.as_mut() {
             h.direct = None;
         }
         let flipped = Input::Flipped { on, format: target };

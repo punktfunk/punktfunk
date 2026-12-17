@@ -170,8 +170,8 @@ impl DirectSrc {
 impl Presenter {
     /// How a frame of another aspect fills the swapchain. Takes effect on the next present.
     pub fn set_video_fit(&mut self, fit: punktfunk_core::video_fit::VideoFit) {
-        self.video_fit = fit;
-        self.placement_logged = None;
+        self.side.fit = fit;
+        self.side.placement_logged = None;
     }
 
     /// Log where a `width`×`height` frame lands and how it is drawn (`path`). A new frame
@@ -185,17 +185,18 @@ impl Presenter {
         path: &'static str,
     ) {
         let key = (self.targets.extent, width, height, path);
-        if self.placement_logged == Some(key) {
+        if self.side.placement_logged == Some(key) {
             return;
         }
         let new_frame = self
+            .side
             .placement_logged
             .is_none_or(|(_, w, h, was)| (w, h, was) != (width, height, path));
-        self.placement_logged = Some(key);
+        self.side.placement_logged = Some(key);
         macro_rules! log_placement {
             ($level:ident) => {
                 tracing::$level!(
-                    fit = self.video_fit.name(),
+                    fit = self.side.fit.name(),
                     path,
                     view = ?(self.targets.extent.width, self.targets.extent.height),
                     frame = ?(width, height),
@@ -288,7 +289,7 @@ impl Presenter {
         // Next CPU upload must transition from SHADER_READ_ONLY_OPTIMAL. Set here after
         // record, before submit: a submit failure tears the presenter down rather than
         // re-recording.
-        if let Some(p) = self.cpu_planes.as_mut() {
+        if let Some(p) = self.side.cpu_planes.as_mut() {
             p.initialized = true;
         }
         // SAFETY: `cmd_buf` holds the recording ended above, `fence` was reset by
@@ -460,32 +461,31 @@ impl Presenter {
     /// the retired frame again through the direct pass, so it goes with the next real
     /// frame, whose fence covers the redraw's reads too.
     fn retire(&mut self, lane: &Lane) {
+        let side = &mut self.side;
         if !matches!(lane, Lane::Redraw) {
-            self.retired_hw = None;
+            side.held = None;
         }
         // Nothing is in flight past the fence wait: imports of a superseded ring
         // generation can go now.
         #[cfg(windows)]
-        if let (Lane::D3d11(d, _), Some(hw)) = (lane, self.hw_win.as_mut()) {
+        if let Lane::D3d11(d, _) = lane {
             // The retained slot may name a retired import; a `Redraw` must not sample it.
-            if hw.imports.retire_stale(&self.device, d.generation) {
-                self.retained_slot = None;
+            if side.imports.retire_stale(&self.device, d.generation) {
+                side.retained_slot = None;
             }
         }
         // Same for a rebuilt VAAPI pool; another lane's frame means that decoder is
         // gone, and its cached imports pin the pool's memory until they go too.
         #[cfg(target_os = "linux")]
-        if let Some(hw) = self.hw.as_mut() {
-            match lane {
-                Lane::Dmabuf(f) => hw.imports.retire_stale(&self.device, f.generation()),
-                l if l.is_hw() && !hw.imports.is_empty() => hw.imports.destroy_all(&self.device),
-                _ => {}
-            }
+        match lane {
+            Lane::Dmabuf(f) => side.imports.retire_stale(&self.device, f.generation()),
+            l if l.is_hw() && !side.imports.is_empty() => side.imports.destroy_all(&self.device),
+            _ => {}
         }
         // First fence wait is the first moment the software plane images are
         // unreferenced. Hardware lane will not sample them again.
         if lane.is_hw() {
-            if let Some(p) = self.cpu_planes.take() {
+            if let Some(p) = side.cpu_planes.take() {
                 tracing::debug!("freeing the software rung's plane images (hardware lane)");
                 p.destroy(&self.device);
             }
@@ -520,21 +520,25 @@ impl Presenter {
         #[cfg(windows)]
         let slot = match lane {
             Lane::D3d11(d, f) if f.planes.is_none() => Some((*f, d.width, d.height)),
-            _ => self.retained_slot.filter(|_| redraw),
+            _ => self.side.retained_slot.filter(|_| redraw),
         };
         #[cfg(windows)]
         let from_slot = slot.is_some();
         #[cfg(not(windows))]
         let from_slot = false;
-        let source = self.video.as_ref().map(|v| (v.image, v.width, v.height));
+        let source = self
+            .side
+            .video
+            .as_ref()
+            .map(|v| (v.image, v.width, v.height));
         #[cfg(windows)]
         let source = slot.map(|(f, w, h)| (f.image, w, h)).or(source);
         let view = (self.targets.extent.width, self.targets.extent.height);
         let placement = source
-            .map(|(_, w, h)| punktfunk_core::video_fit::place(self.video_fit, view, (w, h)))
+            .map(|(_, w, h)| punktfunk_core::video_fit::place(self.side.fit, view, (w, h)))
             .filter(|p| !p.is_empty());
         let targets_ready = self.targets.overlay.framebuffers.len() == self.targets.images.len();
-        let filtered = match (placement, &self.video) {
+        let filtered = match (placement, &self.side.video) {
             (Some(p), Some(v)) if !from_slot && targets_ready && crate::scale::needs_filter(&p) => {
                 self.scale
                     .prepare(&self.device, &self.mem_props, v.height, &p, v.view)?;
@@ -580,7 +584,7 @@ impl Presenter {
             _ => None,
         };
         if !redraw {
-            self.cpu_direct = last.filter(|l| direct.is_some() && l.src == DirectSrc::Cpu);
+            self.side.cpu_direct = last.filter(|l| direct.is_some() && l.src == DirectSrc::Cpu);
         }
         if let (Some((_, w, h)), Some(p)) = (source, placement) {
             // A D3D11 RGB ring slot is imported TRANSFER_SRC only, so a fractional scale of it
@@ -613,11 +617,9 @@ impl Presenter {
     /// slot, or nothing to replay.
     fn sampled_planes(&self, lane: &Lane) -> Option<DirectLast> {
         match lane {
-            Lane::Redraw => self
-                .retired_hw
-                .as_ref()
+            Lane::Redraw => (self.side.held.as_ref())
                 .and_then(|h| h.direct)
-                .or(self.cpu_direct.filter(|_| self.cpu_planes.is_some())),
+                .or((self.side.cpu_direct).filter(|_| self.side.cpu_planes.is_some())),
             // Depth/packing from the picture format (can change mid-stream): 8-bit math
             // over P010 decodes and displays the wrong range. `uv_scale` is picture/coded
             // so a taller decode pool does not show.
@@ -721,7 +723,7 @@ impl Presenter {
     /// `self.cmd_buf` is recording, and the NV12 CSC set points at `f`'s planes.
     #[cfg(target_os = "linux")]
     unsafe fn record_dmabuf(&self, f: &HwFrame, plan: &FramePlan) {
-        let (Some(v), Some(l)) = (&self.video, plan.last) else {
+        let (Some(v), Some(l)) = (&self.side.video, plan.last) else {
             return;
         };
         for view_image in [f.luma_image(), f.chroma_image()] {
@@ -742,7 +744,7 @@ impl Presenter {
         d: &pf_client_core::video::SharedSlot,
         f: &crate::d3d11::Imported,
     ) {
-        let (Some(v), true) = (&self.video, f.planes.is_some()) else {
+        let (Some(v), true) = (&self.side.video, f.planes.is_some()) else {
             return;
         };
         self.slot_acquire_barrier(
@@ -814,7 +816,7 @@ impl Presenter {
         f: &NativeVkFrame,
         plan: &FramePlan,
     ) -> Option<(vk::Semaphore, u64)> {
-        let (Some(v), Some(l)) = (&self.video, plan.last) else {
+        let (Some(v), Some(l)) = (&self.side.video, plan.last) else {
             return None;
         };
         let image = vk::Image::from_raw(f.image);
@@ -849,7 +851,7 @@ impl Presenter {
     /// `self.cmd_buf` is recording, and the planar CSC set points at the frame's planes.
     #[cfg(all(any(target_os = "linux", windows), feature = "pyrowave"))]
     unsafe fn record_pyro(&self, plan: &FramePlan) {
-        let (Some(v), Some(l)) = (&self.video, plan.last) else {
+        let (Some(v), Some(l)) = (&self.side.video, plan.last) else {
             return;
         };
         // SAFETY: `cmd_buf` is recording and the set points at the frame (`# Safety` above).
@@ -866,9 +868,9 @@ impl Presenter {
     unsafe fn record_cpu(&self, f: &CpuPlanarFrame, offsets: Option<[usize; 3]>, plan: &FramePlan) {
         let (Some(offsets), Some(v), Some(s), Some(p), Some(l)) = (
             offsets,
-            &self.video,
-            &self.staging,
-            &self.cpu_planes,
+            &self.side.video,
+            &self.side.staging,
+            &self.side.cpu_planes,
             plan.last,
         ) else {
             return;
@@ -930,19 +932,19 @@ impl Presenter {
     /// `self.cmd_buf` is recording, and the CSC sets still point at the last real frame's
     /// planes.
     unsafe fn record_redraw(&self, plan: &FramePlan) {
-        let (Some(v), Some(l)) = (&self.video, plan.last) else {
+        let (Some(v), Some(l)) = (&self.side.video, plan.last) else {
             return;
         };
         let target = plan.csc_target(v);
         // SAFETY: `cmd_buf` is recording and the sets point at the held planes (`# Safety`
-        // above); `retired_hw` keeps the frame behind them alive.
+        // above); `side.held` keeps the frame behind them alive.
         unsafe {
             match l.src {
                 DirectSrc::Native | DirectSrc::NativeYcbcr => {
                     if let Some(Held {
                         frame: Retired::NativeVk(f),
                         ..
-                    }) = &self.retired_hw
+                    }) = &self.side.held
                     {
                         self.record_native(f, plan);
                     }
@@ -987,7 +989,7 @@ impl Presenter {
             // The direct pass drew the picture, and the letterbox when there is one.
             return vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
         }
-        if let (Some(p), Some(v)) = (plan.filtered, &self.video) {
+        if let (Some(p), Some(v)) = (plan.filtered, &self.side.video) {
             // The CSC pass leaves the video image in TRANSFER_SRC; the blit path and the
             // next `Redraw` expect it back there.
             barrier(
@@ -1325,7 +1327,7 @@ impl Presenter {
         // A real frame from any other lane ends the D3D11 picture; `Redraw` keeps it.
         #[cfg(windows)]
         {
-            self.retained_slot = plan.slot;
+            self.side.retained_slot = plan.slot;
         }
         Ok(())
     }
@@ -1349,7 +1351,7 @@ impl Presenter {
                     (pair, &mut fresh)
                 }
                 (Lane::Redraw, Some((f, _, _))) => {
-                    let (Some(pair), Some(parked)) = (f.fences, hw.parked.as_mut()) else {
+                    let (Some(pair), Some(parked)) = (f.fences, self.side.parked.as_mut()) else {
                         return None;
                     };
                     (pair, &mut parked.reads)
@@ -1365,7 +1367,7 @@ impl Presenter {
 
     /// Park the submitted hardware frame, with what the direct pass drew from it, until
     /// the fence proves its reads done (next present's wait, or Drop). A D3D11 slot stays
-    /// in the import cache; a fenced one stays parked in `hw_win` for `Redraw` until a later
+    /// in the import cache; a fenced one stays parked in the side for `Redraw` until a later
     /// frame's submit. A `Redraw` keeps the parked frame: it read it again. Only after a
     /// submit that succeeded.
     fn park(&mut self, lane: Lane, direct: Option<DirectLast>) {
@@ -1375,7 +1377,7 @@ impl Presenter {
         // This submit waited the last one's fence before recording and does not read the
         // parked slot (the ring never hands out a held one): it goes back now.
         #[cfg(windows)]
-        if let Some(parked) = self.hw_win.as_mut().and_then(|hw| hw.parked.take()) {
+        if let Some(parked) = self.side.parked.take() {
             parked.release();
         }
         let frame = match lane {
@@ -1393,8 +1395,8 @@ impl Presenter {
             // `ring_fence` stamped this submit's `read` as the latest of `reads`.
             #[cfg(windows)]
             Lane::D3d11(d, _) => {
-                if let (Some(fence), Some(hw)) = (d.fence, self.hw_win.as_mut()) {
-                    hw.parked = Some(crate::d3d11::Parked {
+                if let (Some(fence), Some(hw)) = (d.fence, self.hw_win.as_ref()) {
+                    self.side.parked = Some(crate::d3d11::Parked {
                         guard: fence.guard,
                         reads: crate::d3d11::SlotReads {
                             written: fence.written,
@@ -1406,7 +1408,7 @@ impl Presenter {
             }
             _ => None,
         };
-        self.retired_hw = frame.map(|frame| Held { frame, direct });
+        self.side.held = frame.map(|frame| Held { frame, direct });
     }
 
     /// Present image `index` under the next present id, asking for a timing stamp while the
@@ -1507,7 +1509,7 @@ impl Presenter {
                     &self.device,
                     &hw.ext_mem_fd,
                     &mut hw.modifier_cache,
-                    &mut hw.imports,
+                    &mut self.side.imports,
                     hw.sync.as_mut(),
                     d,
                     self.knobs.hw_fault,
@@ -1517,11 +1519,11 @@ impl Presenter {
             FrameInput::D3d11(d) => {
                 let hw = self
                     .hw_win
-                    .as_mut()
+                    .as_ref()
                     .context("D3D11 frame without win32 import support")?;
                 let d = crate::d3d11::shared_slot(d)?;
                 let started = std::time::Instant::now();
-                let imported = hw.imports.get_or_import(
+                let imported = self.side.imports.get_or_import(
                     &self.device,
                     &hw.ext_mem_win32,
                     hw.ext_sem_win32.as_ref(),
@@ -1556,6 +1558,7 @@ impl Presenter {
             Lane::Cpu(f) => {
                 let offsets = self.stage_frame(f)?;
                 let views = self
+                    .side
                     .cpu_planes
                     .as_ref()
                     .context("software frame without plane images")?

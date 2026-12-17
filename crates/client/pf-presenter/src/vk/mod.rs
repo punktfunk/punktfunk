@@ -39,6 +39,7 @@ pub(crate) use present_timing::PresentedSample;
 mod reconfig;
 mod resources;
 mod setup;
+mod sides;
 #[cfg(target_os = "linux")]
 mod sync_timeline;
 mod targets;
@@ -131,8 +132,6 @@ struct HwCtx {
     /// (format, modifier) importability answers — immutable per device, so the
     /// driver queries run once, not per frame.
     modifier_cache: crate::dmabuf::ModifierCache,
-    /// Plane images per decoder surface, imported once per pool generation.
-    imports: crate::dmabuf::ImportCache,
     /// Decode sync_file → semaphore. `None`: the frame's fences are polled instead.
     sync: Option<crate::dmabuf::SyncImport>,
     /// Exportable timelines for the native lane's explicit sync; `None` keeps it implicit.
@@ -146,14 +145,9 @@ struct HwCtxWin {
     ext_mem_win32: ash::khr::external_memory_win32::Device,
     /// Loaded when the device imports the ring's shared fences.
     ext_sem_win32: Option<ash::khr::external_semaphore_win32::Device>,
-    /// Ring slots imported once per ring generation, not per frame.
-    imports: crate::d3d11::ImportCache,
     /// Last `read` value a fenced submit signalled. It only goes up, across ring
     /// generations, so every fresh `read` fence sees increasing values.
     reads: u64,
-    /// The last real fenced frame. Kept past a suspend, which drops `retired_hw` while
-    /// `retained_slot` still names this slot.
-    parked: Option<crate::d3d11::Parked>,
 }
 
 /// Hardware frame held until the in-flight fence proves GPU reads are done. Dropping one
@@ -263,8 +257,6 @@ pub struct Presenter {
     csc_ycbcr: CscPass,
     /// The picture format [`Self::csc_ycbcr`] converts; `UNDEFINED` until it exists.
     csc_ycbcr_format: vk::Format,
-    /// CPU-rung Y/Cb/Cr R8 images. `None` until the first CPU frame.
-    cpu_planes: Option<CpuPlanes>,
     /// Selected presenter-device facts plus shared handles for the decode lanes.
     /// `video_decode` inside says whether Vulkan Video is usable; the rest of the
     /// bundle answers vendor/import gates without it, so Linux always has a
@@ -276,17 +268,8 @@ pub struct Presenter {
     scale: crate::scale::ScalePass,
     /// CSC straight into the swapchain image; rebuilt with the overlay pipe on an HDR flip.
     direct: crate::csc::DirectPass,
-    /// What the last real frame drew direct from the CPU planes, so a `Redraw` can sample
-    /// them again. `None`: it was another lane's, or went through the video image.
-    cpu_direct: Option<DirectLast>,
-    /// In-flight hardware frame; released after the next fence wait. A `Redraw` keeps it:
-    /// the direct path samples it again, so it lives until the next real frame's fence.
-    retired_hw: Option<Held>,
-    /// D3D11 lane: the slot last composited and its picture size, which `Redraw` blits
-    /// again. The import cache owns the objects; a newer picture in that slot (six
-    /// decodes later) is not a visual error.
-    #[cfg(windows)]
-    retained_slot: Option<(crate::d3d11::Imported, u32, u32)>,
+    /// The picture this window shows and what it keeps between presents.
+    side: sides::SideState,
     /// Wall time of this present's D3D11 import lookup and of `vkQueueSubmit`, for the
     /// presenter window line. A submit that blocks on a keyed-mutex acquire shows here.
     last_import_us: u32,
@@ -322,8 +305,6 @@ pub struct Presenter {
     fence: vk::Fence,
     cmd_pool: vk::CommandPool,
     cmd_buf: vk::CommandBuffer,
-    staging: Option<Staging>,
-    video: Option<VideoImage>,
     /// Who presents into the window. Only `Presenter::decide` writes it.
     owner: crate::reconfig_model::Owner,
     /// The submit in flight, the held image.
@@ -333,9 +314,6 @@ pub struct Presenter {
     /// Exclusive fullscreen, opt-in: the swapchain owns the monitor's flips.
     #[cfg(windows)]
     fse: Option<FullScreenExclusive>,
-    video_fit: punktfunk_core::video_fit::VideoFit,
-    /// Extent, frame size and draw path of the last logged placement.
-    placement_logged: Option<(vk::Extent2D, u32, u32, &'static str)>,
     /// Wayland lane that hands a dma-buf to the compositor as the window's own buffer.
     #[cfg(target_os = "linux")]
     native: Option<crate::wl_native::NativeLane>,
@@ -438,27 +416,11 @@ impl Presenter {
     /// pools once the held frame's token is back or its budget runs out, and a `Redraw`
     /// after that samples freed memory. The console paints opaque over the empty screen.
     pub(crate) fn drop_video(&mut self) {
-        // A lost device reads nothing more, so a failed wait still lets go.
+        // A lost device reads nothing more, so a failed wait still lets go. The ended
+        // decoder's pool goes too: cached imports pin its memory, and only a later hardware
+        // frame would retire them.
         self.quiesce_own().ok();
-        self.retired_hw = None;
-        // The ended decoder's pool: cached imports pin its memory, and only a later
-        // hardware frame would retire them.
-        #[cfg(target_os = "linux")]
-        if let Some(hw) = self.hw.as_mut() {
-            hw.imports.destroy_all(&self.device);
-        }
-        #[cfg(windows)]
-        if let Some(hw) = self.hw_win.as_mut() {
-            hw.imports.destroy_all(&self.device);
-        }
-        self.cpu_direct = None;
-        if let Some(v) = self.video.take() {
-            v.destroy(&self.device);
-        }
-        #[cfg(windows)]
-        {
-            self.retained_slot = None;
-        }
+        self.side.drop_picture(&self.device);
     }
 
     /// True when present-wait, the vblank waiter or the native lane's presentation feedback
@@ -538,7 +500,7 @@ impl Presenter {
             }
             false
         });
-        if !lane.takes(&d, view, self.video_fit) {
+        if !lane.takes(&d, view, self.side.fit) {
             return Outcome::Declined(d);
         }
         if !self.native_keys.contains(&d.pool_key) {
@@ -666,7 +628,7 @@ impl Presenter {
             self.surface_i.destroy_surface(self.surface, None);
         }
         self.surface = vk::SurfaceKHR::null();
-        self.retired_hw = None; // queue drained above: its reads are done
+        self.side.held = None; // queue drained above: its reads are done
         self.decide(Input::Suspended);
         if let Some(lane) = self.native.as_mut() {
             lane.take_window();
@@ -777,7 +739,7 @@ impl Presenter {
             && even(f.height)
             && even(f.crop_x)
             && even(f.crop_y)
-            && lane.fits(f.color, (f.width, f.height), view, self.video_fit);
+            && lane.fits(f.color, (f.width, f.height), view, self.side.fit);
         if !takes {
             return NativeVkOutcome::Declined(f);
         }
@@ -851,7 +813,7 @@ impl Presenter {
         let takes = !f.chroma444
             && f.width % 2 == 0
             && f.height % 2 == 0
-            && lane.fits(f.color, (f.width, f.height), view, self.video_fit);
+            && lane.fits(f.color, (f.width, f.height), view, self.side.fit);
         if !takes {
             return NativeVkOutcome::Declined(f);
         }
@@ -1473,32 +1435,19 @@ impl Drop for Presenter {
                 }
                 self.device.device_wait_idle().ok();
             }
-            self.retired_hw = None; // GPU idle above — reads are done
-            #[cfg(windows)]
-            if let Some(hw) = self.hw_win.as_mut() {
-                hw.imports.destroy_all(&self.device); // GPU idle above
-            }
+            // GPU idle above: the side's reads are done.
+            std::mem::replace(&mut self.side, sides::SideState::new()).destroy(&self.device);
             #[cfg(target_os = "linux")]
             if let Some(hw) = self.hw.as_mut() {
-                hw.imports.destroy_all(&self.device); // GPU idle above
                 if let Some(s) = hw.sync.take() {
                     s.destroy(&self.device);
                 }
-            }
-            if let Some(s) = self.staging.take() {
-                s.destroy(&self.device);
-            }
-            if let Some(v) = self.video.take() {
-                v.destroy(&self.device);
             }
             #[cfg(target_os = "linux")]
             self.hw.take();
             self.csc.destroy(&self.device);
             self.csc_planar.destroy(&self.device);
             self.csc_ycbcr.destroy(&self.device);
-            if let Some(p) = self.cpu_planes.take() {
-                p.destroy(&self.device);
-            }
             self.overlay_pipe.destroy(&self.device);
             self.scale.destroy(&self.device);
             self.direct.destroy(&self.device);
