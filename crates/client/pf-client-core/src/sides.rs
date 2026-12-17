@@ -12,10 +12,14 @@
 //! side clicked or touched last, as windows do. The design is `design/controllers-and-players.md`
 //! §8.4 to §8.6 in the planning repo.
 
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub mod board;
+
 /// One side. A closed side's id is never used again.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct SideId(u32);
 
 impl SideId {
