@@ -11,6 +11,10 @@
 //! frame, and every picture after it. A P slice with one active reference gets its set with
 //! that one picture current ([`one_current`]); the others stay in the set, unused.
 //!
+//! After a loss NVENC goes on naming the lost picture, for as long as it marks every frame
+//! long-term. The rewritten set leaves out every picture the decoder never got.
+//! [`PocWidener::keeping_count`] does that and leaves the count in the stream's own width.
+//!
 //! A picture after a gap of half a cycle or more gets the POC its long-term entries need:
 //! the widener knows which pictures the decoder holds.
 
@@ -32,11 +36,15 @@ const GAP_CYCLES: i32 = 8;
 #[derive(Default)]
 pub struct PocWidener {
     parser: Parser,
+    /// The stream's own count width stays.
+    keep_count: bool,
     /// `PicOrderCntVal` of the picture in progress and of the last TemporalId 0 reference.
     cur: i32,
     prev_tid0: i32,
-    /// POCs the decoder holds: the last picture and what its RPS kept.
+    /// POCs the decoder should hold: the last picture and what its RPS kept.
     held: Vec<i32>,
+    /// Those of `held` that were fed.
+    got: Vec<i32>,
     refresh_asked: bool,
 }
 
@@ -45,10 +53,18 @@ impl PocWidener {
         Self::default()
     }
 
+    /// For a decoder that takes the stream's own count: rewrites reference sets and no more.
+    pub fn keeping_count() -> Self {
+        Self {
+            keep_count: true,
+            ..Self::default()
+        }
+    }
+
     /// `true` once per keyframe interval when the count nears its 16-bit wrap: ask the host
     /// for a keyframe.
     pub fn refresh_due(&mut self) -> bool {
-        let due = self.cur >= REFRESH_AT && !self.refresh_asked;
+        let due = !self.keep_count && self.cur >= REFRESH_AT && !self.refresh_asked;
         self.refresh_asked |= due;
         due
     }
@@ -83,7 +99,11 @@ impl PocWidener {
                     if sps.num_long_term_ref_pics_sps != 0 {
                         return None;
                     }
-                    out.extend(widen_sps(nal)?);
+                    if self.keep_count {
+                        out.extend_from_slice(nal);
+                    } else {
+                        out.extend(widen_sps(nal)?);
+                    }
                 }
                 34 => {
                     self.parser.parse_pps(&nalu).ok()?;
@@ -99,12 +119,21 @@ impl PocWidener {
                     if hdr.first_slice_segment_in_pic_flag {
                         self.begin_picture(hdr, nal_type, tid, bits);
                     }
-                    if idr || hdr.dependent_slice_segment_flag || bits == WIDE_BITS {
+                    let untouched = match self.keep_count {
+                        true => !single,
+                        false => bits == WIDE_BITS,
+                    };
+                    if idr || hdr.dependent_slice_segment_flag || untouched {
                         out.extend_from_slice(nal);
                     } else {
-                        let lt = long_term_pocs(hdr, self.cur, bits, &self.held);
-                        let cur = self.cur;
-                        out.extend(widen_slice(nal, nal_type, hdr, &pps, cur, &lt, single)?);
+                        let pic = Picture {
+                            cur: self.cur,
+                            lt: long_term_pocs(hdr, self.cur, bits, &self.held),
+                            got: &self.got,
+                            single,
+                            to_bits: if self.keep_count { bits } else { WIDE_BITS },
+                        };
+                        out.extend(widen_slice(nal, nal_type, hdr, &pps, &pic)?);
                     }
                     if hdr.first_slice_segment_in_pic_flag {
                         self.end_picture(hdr, sps, bits);
@@ -171,6 +200,8 @@ impl PocWidener {
             held.extend(s0.iter().chain(s1).map(|d| self.cur + d));
         }
         held.extend(long_term_pocs(hdr, self.cur, bits, &self.held));
+        self.got.retain(|poc| held[1..].contains(poc));
+        self.got.push(self.cur);
         self.held = held;
     }
 }
@@ -277,13 +308,12 @@ struct OneRef {
     rest: usize,
 }
 
-/// `Some` for a P slice with one active reference whose set marks more than one picture
-/// current: the picture `RefPicList0[0]` names (8.3.4). `b` stands behind the long-term
-/// entries. `None` leaves the set as it came.
+/// `Some` for a P slice with one active reference: the picture `RefPicList0[0]` names
+/// (8.3.4). `b` stands behind the long-term entries. `None` leaves the set as it came.
 fn one_current(mut b: Bits, slice_type: u32, hdr: &SliceHeader, pps: &Pps) -> Option<OneRef> {
     let (sps, total) = (&pps.sps, hdr.num_pic_total_curr);
     // A picture that references itself counts in `total` and sits in neither set.
-    if slice_type != 1 || total < 2 || pps.scc_extension.curr_pic_ref_enabled_flag {
+    if slice_type != 1 || total == 0 || pps.scc_extension.curr_pic_ref_enabled_flag {
         return None;
     }
     let from = b.pos;
@@ -334,12 +364,13 @@ fn one_current(mut b: Bits, slice_type: u32, hdr: &SliceHeader, pps: &Pps) -> Op
     })
 }
 
-/// `set` as the slice's own, with only entry `current` used by the picture.
+/// `set` as the slice's own: the entries `keep` names, only `current` used by the picture.
 fn write_short_term(
     w: &mut BitWriter,
     set: &ShortTermRefPicSet,
     sps_sets: u32,
     current: Option<usize>,
+    keep: impl Fn(i32) -> bool,
 ) -> Option<()> {
     w.u(0, 1); // short_term_ref_pic_set_sps_flag
     if sps_sets != 0 {
@@ -347,16 +378,18 @@ fn write_short_term(
     }
     let neg = usize::from(set.num_negative_pics);
     let pos = usize::from(set.num_positive_pics);
-    w.ue(neg as u32);
-    w.ue(pos as u32);
+    let s0: Vec<usize> = (0..neg).filter(|&i| keep(set.delta_poc_s0[i])).collect();
+    let s1: Vec<usize> = (0..pos).filter(|&i| keep(set.delta_poc_s1[i])).collect();
+    w.ue(s0.len() as u32);
+    w.ue(s1.len() as u32);
     let mut prev = 0;
-    for i in 0..neg {
+    for i in s0 {
         w.ue(u32::try_from(prev - set.delta_poc_s0[i] - 1).ok()?);
         w.u(u32::from(current == Some(i)), 1);
         prev = set.delta_poc_s0[i];
     }
     let mut prev = 0;
-    for i in 0..pos {
+    for i in s1 {
         w.ue(u32::try_from(set.delta_poc_s1[i] - prev - 1).ok()?);
         w.u(u32::from(current == Some(neg + i)), 1);
         prev = set.delta_poc_s1[i];
@@ -364,24 +397,43 @@ fn write_short_term(
     Some(())
 }
 
-/// One slice segment NAL with the picture's and its long-term entries' full POC in 16 bits
-/// and, in a `single` slice picture, one current reference ([`one_current`]). `lt` holds
-/// each long-term entry's `PicOrderCntVal`.
+/// The picture a slice belongs to, as [`widen_slice`] needs it.
+struct Picture<'a> {
+    /// `PicOrderCntVal` of the picture and of each slice long-term entry.
+    cur: i32,
+    lt: Vec<i32>,
+    /// POCs the decoder was fed and still holds.
+    got: &'a [i32],
+    /// Coded in one slice.
+    single: bool,
+    /// Width of the count the recoded slice codes.
+    to_bits: u32,
+}
+
+/// One slice segment NAL with the picture's and its long-term entries' POC in `to_bits` and,
+/// in a single-slice picture, one current reference ([`one_current`]) and no entry the
+/// decoder never got.
 fn widen_slice(
     nal: &[u8],
     nal_type: u8,
     hdr: &SliceHeader,
     pps: &Pps,
-    cur: i32,
-    lt: &[i32],
-    single: bool,
+    pic: &Picture,
 ) -> Option<Vec<u8>> {
+    let Picture {
+        cur,
+        ref lt,
+        got,
+        single,
+        to_bits,
+    } = *pic;
     let sps = &pps.sps;
     let old_bits = u32::from(sps.log2_max_pic_order_cnt_lsb_minus4) + 4;
-    let rbsp = unescape(nal);
-    // The header ends byte-aligned behind its stop bit; slice data follows untouched.
-    let data_at = (hdr.header_bit_size / 8) as usize;
-    let stop = last_set_bit(rbsp.get(..data_at)?)?;
+    // The header ends byte-aligned behind its stop bit. That byte is never zero, so the
+    // slice data behind it keeps its own escaping.
+    let data_at = hdr.header_bit_size as usize / 8 + hdr.n_emulation_prevention_bytes as usize;
+    let rbsp = unescape(nal.get(..data_at)?);
+    let stop = last_set_bit(&rbsp)?;
 
     let mut b = Bits {
         data: &rbsp,
@@ -461,26 +513,51 @@ fn widen_slice(
         .then(|| one_current(after_lt, slice_type, hdr, pps))
         .flatten()
         .filter(|one| one.rest <= stop);
+    let set = short_term_set(hdr, sps)?;
+    let has = |poc: i32| got.contains(&poc);
+    // A count derived wrong after a long gap names no picture right: then every entry stays.
+    let sure = one.as_ref().is_some_and(|one| match (one.st, one.lt) {
+        (Some(i), _) => {
+            let neg = usize::from(set.num_negative_pics);
+            let delta = match i.checked_sub(neg) {
+                Some(after) => set.delta_poc_s1[after],
+                None => set.delta_poc_s0[i],
+            };
+            has(cur + delta)
+        }
+        (None, Some(i)) => has(lt[i]),
+        (None, None) => false,
+    });
+    let keep = |poc: i32| !sure || has(poc);
+    let gone = |deltas: &[i32], n: u8| deltas[..usize::from(n)].iter().any(|d| !keep(cur + d));
+    let whole = !gone(&set.delta_poc_s0, set.num_negative_pics)
+        && !gone(&set.delta_poc_s1, set.num_positive_pics)
+        && lt.iter().all(|&poc| keep(poc));
+    let one = one.filter(|_| hdr.num_pic_total_curr > 1 || !whole);
+    if one.is_none() && to_bits == old_bits {
+        return Some(nal.to_vec());
+    }
 
-    let wide = |poc: i32| (poc & 0xffff) as u32;
+    let wide = |poc: i32| (poc & ((1 << to_bits) - 1)) as u32;
     let mut w = BitWriter::default();
     w.copy(&rbsp, 0..poc_at);
-    w.u(wide(cur), WIDE_BITS);
+    w.u(wide(cur), to_bits);
     match &one {
-        Some(one) => write_short_term(&mut w, short_term_set(hdr, sps)?, sets, one.st)?,
+        Some(one) => write_short_term(&mut w, set, sets, one.st, |delta| keep(cur + delta))?,
         None => w.copy(&rbsp, poc_at + old_bits as usize..lt_at),
     }
     if sps.long_term_ref_pics_present_flag {
-        w.ue(n as u32);
+        let kept = |poc: i32| one.is_none() || keep(poc);
+        w.ue(lt.iter().filter(|&&poc| kept(poc)).count() as u32);
         let mut cycles = 0i32;
-        for (i, &poc) in lt.iter().enumerate() {
-            w.u(wide(poc), WIDE_BITS);
+        for (i, &poc) in lt.iter().enumerate().filter(|&(_, &poc)| kept(poc)) {
+            w.u(wide(poc), to_bits);
             let used = one
                 .as_ref()
                 .map_or(hdr.used_by_curr_pic_lt[i], |one| one.lt == Some(i));
             w.u(u32::from(used), 1);
-            // Whole 16-bit cycles between the two; 0 until the count wraps.
-            let cycle = (cur - poc - (wide(cur) as i32 - wide(poc) as i32)) >> WIDE_BITS;
+            // Whole cycles between the two; in 16 bits 0 until the count wraps.
+            let cycle = (cur - poc - (wide(cur) as i32 - wide(poc) as i32)) >> to_bits;
             let step = cycle - cycles;
             // An entry coded without its msb stays so; a step back cannot be coded.
             if hdr.delta_poc_msb_present_flag[i] && step >= 0 {
@@ -500,9 +577,9 @@ fn widen_slice(
         }
         None => w.copy(&rbsp, b.pos..stop),
     }
-    let mut out = w.finish();
-    out.extend_from_slice(&rbsp[data_at..]);
-    Some(escape(&out))
+    let mut out = escape(&w.finish());
+    out.extend_from_slice(&nal[data_at..]);
+    Some(out)
 }
 
 /// The RBSP stop bit: the last set bit.
@@ -578,8 +655,11 @@ mod tests {
 
     /// The last slice header of each AU as a decoder reads the widened stream.
     fn headers(aus: &[Vec<u8>]) -> Vec<SliceHeader> {
+        headers_from(PocWidener::new(), aus)
+    }
+
+    fn headers_from(mut widener: PocWidener, aus: &[Vec<u8>]) -> Vec<SliceHeader> {
         let mut parser = Parser::default();
-        let mut widener = PocWidener::new();
         aus.iter()
             .map(|au| {
                 let wide = widener.widen(au).expect("recodes");
@@ -709,6 +789,72 @@ mod tests {
         );
         assert_eq!(current(&h[4]), (vec![true], true, 2), "two slices");
         assert_eq!((h[3].pic_order_cnt_lsb, h[3].poc_lsb_lt[0]), (3, 0));
+    }
+
+    /// Picture 2 never reached the decoder, and NVENC names it in every later set. The
+    /// recoded sets name fed pictures alone, the kept long-term one included, in either
+    /// count width.
+    #[test]
+    fn a_picture_never_fed_leaves_every_set() {
+        let mut sps = SpsOpts::default();
+        sps.long_term = true;
+        let mut opening = param_sets_lists(&sps);
+        opening.extend(idr_slice());
+        let p = |poc_lsb, neg: &[(u32, bool)], lt: &[(u32, bool, Option<u32>)], entry| {
+            synth_slice(&SliceOpts {
+                poc_lsb,
+                neg: neg.to_vec(),
+                lt: lt.to_vec(),
+                sps_long_term: true,
+                num_ref_idx_l0: 1,
+                pps_lists_modification: true,
+                list_entry_l0: entry,
+                ..Default::default()
+            })
+        };
+        let lost = (2, true, None);
+        let aus = [
+            opening,
+            p(1, &[(0, true)], &[], None),
+            // The anchor predicts from 1; 2 is its short-term neighbour.
+            p(3, &[(0, true), (0, false)], &[(0, true, None)], Some(1)),
+            p(4, &[(0, true)], &[(0, false, None), lost], None),
+            p(5, &[(0, true)], &[lost], None),
+        ];
+        for widener in [PocWidener::new(), PocWidener::keeping_count()] {
+            let sets: Vec<(Vec<i32>, Vec<u32>, u32)> = headers_from(widener, &aus)[1..]
+                .iter()
+                .map(|h| {
+                    let set = &h.short_term_ref_pic_set;
+                    (
+                        set.delta_poc_s0[..usize::from(set.num_negative_pics)].to_vec(),
+                        h.poc_lsb_lt[..usize::from(h.num_long_term_pics)].to_vec(),
+                        h.num_pic_total_curr,
+                    )
+                })
+                .collect();
+            assert_eq!(
+                sets,
+                [
+                    (vec![-1], vec![], 1),
+                    (vec![-2], vec![0], 1),
+                    (vec![-1], vec![0], 1),
+                    (vec![-1], vec![], 1),
+                ]
+            );
+        }
+    }
+
+    /// With the count kept, a set that is one fed picture already passes byte for byte, the
+    /// parameter sets with it, and no keyframe is ever due.
+    #[test]
+    fn a_kept_count_touches_nothing_else() {
+        let mut widener = PocWidener::keeping_count();
+        for au in [opening(), p(1, 0, 0), p(2, 0, 0)] {
+            assert_eq!(widener.widen(&au).expect("recodes"), au);
+        }
+        widener.cur = REFRESH_AT;
+        assert!(!widener.refresh_due());
     }
 
     /// The header bits after the widened POC, entry points included, and the slice data
