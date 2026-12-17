@@ -539,9 +539,13 @@ pub(super) fn cycle_pad_mouse(c: &NativeClient, ring_opener: Option<u8>) {
 impl Shell {
     /// Drain the pump's session events of `side`'s stream. A terminal event restarts the
     /// stream ([`restart_for`]) or ends it; either replaces the stream mid-drain, so each
-    /// event re-borrows it and a terminal one stops the drain. `Break` is a single-mode
-    /// stream ending the loop.
-    pub(super) fn drain_session_events(&mut self, side: &mut Side) -> ControlFlow<Outcome> {
+    /// event re-borrows it and a terminal one stops the drain. `others`: another side has a
+    /// stream. `Break` is a single-mode stream ending the loop ([`aim::on_end`]).
+    pub(super) fn drain_session_events(
+        &mut self,
+        side: &mut Side,
+        others: bool,
+    ) -> ControlFlow<Outcome> {
         let id = side.id;
         while let Some(st) = side.stream.as_mut() {
             let Ok(ev) = st.handle.events.try_recv() else {
@@ -551,7 +555,7 @@ impl Shell {
                 tracing::info!(host_said = %said, "host not ready to stream");
             }
             if let Some(r) = restart_for(&ev, &RestartFacts::of(st)) {
-                self.restart(side, r);
+                self.restart(side, r, !others);
                 break;
             }
             match ev {
@@ -592,10 +596,10 @@ impl Shell {
                     msg,
                     trust_rejected,
                     refused,
-                } => return self.on_failed(side, msg, trust_rejected, refused),
+                } => return self.on_failed(side, others, msg, trust_rejected, refused),
                 SessionEvent::Ended(reason) | SessionEvent::Lost(reason) => {
                     self.release_stream(st);
-                    if !self.browse {
+                    if aim::on_end(self.browse, others) == aim::End::Exit {
                         return ControlFlow::Break(Outcome::Ended(reason));
                     }
                     self.window.set_title(&self.opts.window_title).ok();
@@ -622,7 +626,8 @@ impl Shell {
     /// port and `launch` ride along verbatim: the resume id is keyed on the host and port,
     /// and pf-vdisplay's reuse keys leave the launch command out, so a kept display is reused.
     /// Every restart keeps the stream's redial budget; only a dial the player starts takes a new one.
-    fn restart(&mut self, side: &mut Side, r: Restart<'_>) {
+    /// `alone`: no other side has a stream.
+    fn restart(&mut self, side: &mut Side, r: Restart<'_>, alone: bool) {
         let Some(st) = side.stream.as_mut() else {
             return;
         };
@@ -662,7 +667,7 @@ impl Shell {
         let force_software = Arc::new(AtomicBool::new(false));
         params.force_software = force_software.clone();
         self.end_stream(side, SessionPhase::Reconnecting(r.phase));
-        let mut next = self.start_stream(params, force_software, None);
+        let mut next = self.start_stream(params, force_software, None, alone);
         next.redial = redial;
         side.stream = Some(next);
     }
@@ -697,16 +702,18 @@ impl Shell {
         }
     }
 
-    /// A dial that is not dialled again. Single mode ends on it; browse hands the console its
-    /// typed end, which routes a refusal by its reason. A dial the player cancelled ends silent.
+    /// A dial that is not dialled again. A single stream alone ends on it; otherwise the side's
+    /// console gets its typed end, which routes a refusal by its reason. A dial the player
+    /// cancelled ends silent. `others`: another side has a stream.
     fn on_failed(
         &mut self,
         side: &mut Side,
+        others: bool,
         msg: String,
         trust_rejected: bool,
         refused: Option<punktfunk_core::reject::RejectReason>,
     ) -> ControlFlow<Outcome> {
-        if !self.browse {
+        if aim::on_end(self.browse, others) == aim::End::Exit {
             return ControlFlow::Break(Outcome::ConnectFailed {
                 msg,
                 trust_rejected,
@@ -825,13 +832,14 @@ impl Shell {
 
     /// A new stream on `params`, sized to the window under Match-window, with the size its
     /// picture has on the glass. `asked` is a window size requested just before, which the
-    /// window may not have yet. The stream is the window's only one, so the window's clock
-    /// starts over with it.
+    /// window may not have yet. `alone`: no other side has a stream, so the window's clock
+    /// starts over with this one.
     pub(super) fn start_stream(
         &mut self,
         mut params: SessionParams,
         force_software: Arc<AtomicBool>,
         asked: Option<(u32, u32)>,
+        alone: bool,
     ) -> StreamState {
         if self.opts.match_window {
             apply_match_window(
@@ -854,7 +862,9 @@ impl Shell {
             &self.knobs,
         );
         st.screens = screens;
-        self.clock = WindowClock::new(self.native.refresh_hz);
+        if alone {
+            self.clock = WindowClock::new(self.native.refresh_hz);
+        }
         st
     }
 
@@ -883,10 +893,10 @@ impl Shell {
         on
     }
 
-    /// Take the settings this console launch resolved: the console outlives every stream, and
-    /// the player may change them between two. Not in `start_stream`: a retry rebuilds from a
-    /// clone of these params and would undo a stats chord the player just made.
-    fn adopt_launch(&mut self, p: &SessionParams) {
+    /// Take the settings a console launch on `side` resolved: the console outlives every
+    /// stream, and the player may change them between two. Not in `start_stream`: a retry
+    /// rebuilds from a clone of these params and would undo a stats chord the player just made.
+    fn adopt_launch(&mut self, side: SideId, p: &SessionParams) {
         self.stats_verbosity = p.stats_verbosity;
         if self.pacing_active {
             self.present_priority = p.present_priority;
@@ -904,7 +914,7 @@ impl Shell {
         o.render_scale = p.render_scale;
         o.render_scale_max_dim = p.render_scale_max_dim;
         o.video_fit = p.video_fit;
-        self.presenter.set_video_fit(SideId::FIRST, p.video_fit);
+        self.presenter.set_video_fit(side, p.video_fit);
         if p.fullscreen && !self.fullscreen {
             self.fullscreen = true;
             if let Err(e) = self.window.set_fullscreen(true) {
@@ -942,19 +952,21 @@ impl Shell {
 }
 
 impl Shell {
-    /// Browse mode's console: menu events while no stream is engaged, and the action the
-    /// console took; a launch refused before its dial ends the console's connect. `Break` is
-    /// the console's Quit.
+    /// Browse mode's console on `side`: menu events while no stream is engaged there, and the
+    /// action the console took; a launch refused before its dial ends the console's connect.
+    /// `others`: another side has a stream. `Break` is the console's Quit.
     pub(super) fn browse_tick(
         &mut self,
         side: &mut Side,
+        others: bool,
         on_action: &mut OnAction<'_>,
     ) -> ControlFlow<Outcome> {
         let (id, stream) = (side.id, &mut side.stream);
-        // Menu events flow while no stream is engaged — including a connect in
-        // flight, so B can cancel the dial. Once attached, the worker forwards raw
-        // input instead.
-        if stream.as_ref().is_none_or(|s| s.connector.is_none()) {
+        // Menu events flow to the keyboard's side while no stream is engaged there —
+        // including a connect in flight, so B can cancel the dial. Once attached, the worker
+        // forwards raw input instead.
+        let menus = id == self.layout.keyboard();
+        if menus && stream.as_ref().is_none_or(|s| s.connector.is_none()) {
             while let Ok(ev) = self.menu_rx.try_recv() {
                 if let Some(o) = self.overlay.as_mut() {
                     if let Some(pulse) = o.handle_menu(id, ev) {
@@ -1016,8 +1028,9 @@ impl Shell {
                                 );
                                 prev.shutdown(&mut self.presenter, id);
                             }
-                            self.adopt_launch(&params);
-                            *stream = Some(self.start_stream(*params, force_software, None));
+                            self.adopt_launch(id, &params);
+                            let st = self.start_stream(*params, force_software, None, !others);
+                            *stream = Some(st);
                             if let Some(o) = self.overlay.as_mut() {
                                 o.session_phase(id, SessionPhase::Connecting);
                             }
@@ -1028,7 +1041,8 @@ impl Shell {
             }
         }
         if self.opts.until_no_pads {
-            let pads = stream.is_none().then(|| self.gamepad.pads().len());
+            let idle = stream.is_none() && !others;
+            let pads = idle.then(|| self.gamepad.pads().len());
             if self.pad_absence.tick(pads, Instant::now()) {
                 tracing::info!("no controller left — returning to the desktop");
                 return ControlFlow::Break(Outcome::Ended(None));

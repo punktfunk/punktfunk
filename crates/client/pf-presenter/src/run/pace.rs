@@ -9,15 +9,24 @@ use crate::vk::PresentedSample;
 use std::collections::VecDeque;
 
 impl Shell {
-    /// This pass's video of `side`'s stream: HDR metadata, the glass fold, intake, the pace
-    /// step and its action, and the 1 Hz window. `true` when a frame reached the swapchain,
-    /// carrying the overlay with it.
-    pub(super) fn video_tick(&mut self, side: SideId, st: &mut StreamState) -> Result<bool> {
-        // Mastering metadata (0xCE) → the presentation engine, ahead of the frame
-        // that needs it.
-        if let Some(c) = &st.connector {
-            while let Ok(m) = c.next_hdr_meta(Duration::ZERO) {
-                self.presenter.set_hdr_metadata(m);
+    /// This pass's video over every side with a stream: HDR metadata, the glass fold, intake,
+    /// one pace step over the sides and its action, and the 1 Hz window. `true` when a frame
+    /// reached the swapchain, carrying the overlay with it.
+    pub(super) fn video_tick(&mut self, sides: &mut [Side]) -> Result<bool> {
+        let mut streams: Vec<(SideId, &mut StreamState)> = (sides.iter_mut())
+            .filter_map(|side| Some((side.id, side.stream.as_mut()?)))
+            .collect();
+        if streams.is_empty() {
+            return Ok(false);
+        }
+        self.clock.note_sides(streams.len());
+        // Mastering metadata (0xCE) → the presentation engine, ahead of the frame that needs
+        // it.
+        for (_, st) in &streams {
+            if let Some(c) = &st.connector {
+                while let Ok(m) = c.next_hdr_meta(Duration::ZERO) {
+                    self.presenter.set_hdr_metadata(m);
+                }
             }
         }
         // Present-wait completions drive the latch clock, the glass gate, and the
@@ -27,119 +36,218 @@ impl Shell {
         if !samples.is_empty() {
             let locked = self.presenter.vblank_locked();
             let estimated = self.presenter.glass_estimated();
-            let sides = &mut [(side, &mut *st)];
-            self.clock.fold_glass(sides, &samples, locked, estimated);
+            self.clock
+                .fold_glass(&mut streams, &samples, locked, estimated);
         }
-        st.intake();
-        if let Some((turn, frame)) = &st.newest_turn {
-            turn.begin(*frame);
+        for (_, st) in streams.iter_mut() {
+            st.intake();
+            if let Some((turn, frame)) = &st.newest_turn {
+                turn.begin(*frame);
+            }
+            st.win.ticks += 1;
         }
-        st.win.ticks += 1;
         self.clock.note_refresh(&self.presenter);
         let now_ns = session::now_ns();
-        let facts = self
-            .clock
-            .facts(&self.presenter, self.pacing_active, now_ns, 1);
-        let side_facts = st.side_facts(&facts);
+        let facts = (self.clock).facts(&self.presenter, self.pacing_active, now_ns, streams.len());
+        let side_facts: Vec<SideFacts> = (streams.iter_mut())
+            .map(|(_, st)| st.side_facts(&facts))
+            .collect();
         // At a latch slot the newest due frame wins; everywhere else the store's own rule.
         let due = move |p: &Paced| p.due_ns <= now_ns as i64;
-        let newest = side_facts.on_grid(facts.anchored) && !side_facts.smoothing;
-        let mut take = || {
-            if newest {
-                st.store.take_newest_due(due)
-            } else {
-                st.store.take(due)
+        let mut takes: Vec<_> = (streams.iter_mut().zip(&side_facts))
+            .map(|((_, st), f)| {
+                let newest = f.on_grid(facts.anchored) && !f.smoothing;
+                move || match newest {
+                    true => st.store.take_newest_due(due),
+                    false => st.store.take(due),
+                }
+            })
+            .collect();
+        let mut steps: Vec<SideStep<'_, Paced>> = (takes.iter_mut().zip(side_facts))
+            .map(|(take, facts)| SideStep {
+                facts,
+                take,
+                frame: None,
+            })
+            .collect();
+        let action = self.clock.step(&facts, &mut steps);
+        let frames: Vec<Option<Paced>> = steps.into_iter().map(|step| step.frame).collect();
+        drop(takes);
+        let presented = match action {
+            PaceAction::Vend { aim_ns } => {
+                self.present_vended(&mut streams, frames, aim_ns, now_ns)?
             }
-        };
-        let mut sides = [SideStep {
-            facts: side_facts,
-            take: &mut take,
-            frame: None,
-        }];
-        let action = self.clock.step(&facts, &mut sides);
-        let [SideStep { frame, .. }] = sides;
-        let presented = match (action, frame) {
-            (PaceAction::Vend { aim_ns }, Some(frame)) => {
-                self.present_vended(side, st, frame, aim_ns, now_ns)?
-            }
-            (PaceAction::Park, Some(frame)) => {
-                st.store.put_back(frame);
+            PaceAction::Park => {
+                for ((_, st), frame) in streams.iter_mut().zip(frames) {
+                    if let Some(frame) = frame {
+                        st.store.put_back(frame);
+                    }
+                }
                 false
             }
-            // The loop's sleep is `wake_timeout`: the same rule over the store as it stands.
-            _ => false,
+            // The loop's sleep is `wake_timeout`: the same rule over the stores as they stand.
+            PaceAction::Wait => false,
         };
         // Nothing taken in is waiting on this pass any more, unless the presenter was busy.
-        if let Some((turn, frame)) = st
-            .newest_turn
-            .as_ref()
-            .filter(|_| !self.clock.pace.is_busy())
-        {
-            turn.end(*frame);
+        if !self.clock.pace.is_busy() {
+            for (_, st) in &streams {
+                if let Some((turn, frame)) = &st.newest_turn {
+                    turn.end(*frame);
+                }
+            }
         }
         // Close the overlay window once per second.
         if self.clock.second.elapsed() >= Duration::from_secs(1) {
-            self.close_present_window(&mut [st]);
+            let mut window: Vec<&mut StreamState> = streams.into_iter().map(|(_, st)| st).collect();
+            self.close_present_window(&mut window);
         }
         Ok(presented)
     }
 
-    /// Present the frame the pace step vended at `aim_ns` for `side`, then book it: the HUD
-    /// window, the ready line, and under a glass clock the window's booking, which hands the
-    /// present's stamp back to this stream. `true` when it reached the swapchain.
+    /// Present the frames the pace step vended at `aim_ns`, at most one per stream in
+    /// `streams`, in one present of every side, then book them: each side's HUD window and
+    /// ready line, and under a glass clock the window's booking, which hands each side its own
+    /// frame's stamp. `true` when a frame reached the swapchain.
     fn present_vended(
         &mut self,
-        side: SideId,
-        st: &mut StreamState,
-        paced: Paced,
+        streams: &mut [(SideId, &mut StreamState)],
+        frames: Vec<Option<Paced>>,
         aim_ns: u64,
         now_ns: u64,
     ) -> Result<bool> {
-        let (pts_ns, decoded_ns) = (paced.frame.pts_ns, paced.frame.decoded_ns);
-        tracing::trace!(
-            pts_ns,
-            // Present pass against the due time (0 = none); against arrival otherwise.
-            slip_us = (now_ns as i64 - paced.due_ns) / 1000 * i64::from(paced.due_ns != 0),
-            waited_us = now_ns.saturating_sub(decoded_ns) / 1000,
-            "frame out"
-        );
-        // Resize end: a frame at the steered target size means the new-mode
-        // picture is here.
-        let (fw, fh) = paced.frame.image.dimensions();
-        st.resize_overlay.decoded(fw, fh);
-        st.last_video = Some((fw, fh));
-        let overlay = self.overlay_frame.as_ref();
-        if !st.present(
-            &mut self.clock,
-            &mut self.presenter,
-            &self.window,
-            overlay,
-            paced,
-        )? {
+        let lone = self.layout.count() == 1;
+        // Each frame through its stream's lane: `(stream, lane, image for the window's present)`.
+        let mut lanes: Vec<(usize, Laned, Option<DecodedImage>)> = Vec::with_capacity(1);
+        for (i, paced) in frames.into_iter().enumerate() {
+            let Some(paced) = paced else {
+                continue;
+            };
+            let st = &mut *streams[i].1;
+            let (pts_ns, decoded_ns) = (paced.frame.pts_ns, paced.frame.decoded_ns);
+            tracing::trace!(
+                pts_ns,
+                // Present pass against the due time (0 = none); against arrival otherwise.
+                slip_us = (now_ns as i64 - paced.due_ns) / 1000 * i64::from(paced.due_ns != 0),
+                waited_us = now_ns.saturating_sub(decoded_ns) / 1000,
+                "frame out"
+            );
+            // Resize end: a frame at the steered target size means the new-mode
+            // picture is here.
+            let (fw, fh) = paced.frame.image.dimensions();
+            st.resize_overlay.decoded(fw, fh);
+            st.last_video = Some((fw, fh));
+            if let Some((laned, image)) = st.lane(&mut self.presenter, paced, lone) {
+                lanes.push((i, laned, image));
+            }
+        }
+        // One present of every side for the frames no native lane showed; the presenter
+        // borrows a CPU frame, which stays here.
+        let mut cpu = Vec::new();
+        let mut inputs = Vec::new();
+        for (i, _, image) in lanes.iter_mut() {
+            match image.take().map(owned_input) {
+                Some(Ok(input)) => inputs.push((streams[*i].0, input)),
+                Some(Err(c)) => cpu.push((streams[*i].0, c)),
+                None => {}
+            }
+        }
+        let mut went: Option<Result<Presented>> = None;
+        // A busy present's frames, back for their stores.
+        let mut back: Vec<(SideId, DecodedImage)> = Vec::new();
+        if !inputs.is_empty() || !cpu.is_empty() {
+            let (owned, borrowed) = (&mut inputs, &cpu);
+            let presented = self.present_sides(move |side| {
+                if let Some(k) = owned.iter().position(|(s, _)| *s == side) {
+                    return owned.swap_remove(k).1;
+                }
+                match borrowed.iter().find(|(s, _)| *s == side) {
+                    Some((_, c)) => FrameInput::Cpu(c),
+                    None => FrameInput::Redraw,
+                }
+            });
+            went = Some(match presented {
+                Ok((presented, pics)) => {
+                    if let Presented::Busy(_) = presented {
+                        let pics = pics.into_iter();
+                        back.extend(pics.filter_map(|p| Some((p.side, p.input.into_image()?))));
+                        back.extend(cpu.drain(..).map(|(side, c)| (side, DecodedImage::Cpu(c))));
+                    }
+                    Ok(presented)
+                }
+                Err(e) => Err(e),
+            });
+        }
+        // Import/CSC failure is survivable — a hardware streak means this box
+        // cannot do the hw path. A lost device is not survivable and must not demote.
+        if let Some(Err(e)) = went.take_if(|w| w.as_ref().is_err_and(device_lost)) {
+            return Err(e).context("GPU device lost");
+        }
+        // What each frame's present did, settled on its stream.
+        let mut shown = Vec::with_capacity(lanes.len());
+        let mut busy = None;
+        for (i, laned, _) in &lanes {
+            let (side, st) = (streams[*i].0, &mut *streams[*i].1);
+            let res = match (laned.native, &went) {
+                (Some(true), _) => Ok(Shown::Yes),
+                (Some(false), _) => Ok(Shown::Stale),
+                (None, Some(Ok(Presented::Shown))) => Ok(Shown::Yes),
+                (None, Some(Ok(Presented::Stale))) => Ok(Shown::Stale),
+                (None, Some(Ok(Presented::Busy(on)))) => {
+                    let image =
+                        (back.iter().position(|(s, _)| *s == side)).map(|k| back.swap_remove(k).1);
+                    busy = Some((*on, busy.is_some_and(|(_, r)| r) || image.is_some()));
+                    Ok(Shown::Busy(image, *on))
+                }
+                (None, Some(Err(e))) => Err(e),
+                (None, None) => continue,
+            };
+            if st.settle(laned, res) {
+                shown.push(*i);
+            }
+        }
+        if let Some((on, returned)) = busy {
+            self.clock.note_busy(on, returned);
+        }
+        let Some(&first) = shown.first() else {
             return Ok(false);
-        }
+        };
         self.overlay_damage.video_presented(Instant::now());
-        st.win.push(&self.presenter);
-        if !st.ready_announced {
-            st.ready_announced = true;
-            if self.opts.json_status {
-                emit(SessionLine::Ready);
-            }
-            if let Some(o) = self.overlay.as_mut() {
-                o.first_picture(side);
+        for &i in &shown {
+            let (side, st) = (streams[i].0, &mut *streams[i].1);
+            st.win.push(&self.presenter);
+            if !st.ready_announced {
+                st.ready_announced = true;
+                if self.opts.json_status {
+                    emit(SessionLine::Ready);
+                }
+                if let Some(o) = self.overlay.as_mut() {
+                    o.first_picture(side);
+                }
             }
         }
+        let stamps = |i: usize| {
+            let laned = lanes.iter().find(|(k, ..)| *k == i).map(|(_, l, _)| l);
+            laned.map_or((0, 0), |l| (l.stamps.0, l.stamps.1))
+        };
         if self.presenter.present_timing_active() {
-            // Hand the frame's stamps to the present-wait waiter — e2e/display
+            // Hand the first frame's stamps to the present-wait waiter — e2e/display
             // samples arrive via `take_presented_samples` with a true on-glass stamp.
+            let (pts_ns, decoded_ns) = stamps(first);
             self.presenter.note_presented(pts_ns, decoded_ns);
-            st.win.out_max = st.win.out_max.max(self.presenter.presents_outstanding());
-            let frames = [(side, pts_ns, decoded_ns)];
-            let latency = !st.store.is_smoothing();
+            let outstanding = self.presenter.presents_outstanding();
+            let frames: Vec<(SideId, u64, u64)> = (shown.iter())
+                .map(|&i| (streams[i].0, stamps(i).0, stamps(i).1))
+                .collect();
+            let latency = shown.iter().all(|&i| !streams[i].1.store.is_smoothing());
             let taken_over = self.clock.booked(&frames, aim_ns, now_ns, latency);
+            let st = &mut *streams[first].1;
+            st.win.out_max = st.win.out_max.max(outstanding);
             st.win.taken_over += u32::from(taken_over);
         } else {
-            st.note_submitted(pts_ns, decoded_ns);
+            for &i in &shown {
+                let (pts_ns, decoded_ns) = stamps(i);
+                streams[i].1.note_submitted(pts_ns, decoded_ns);
+            }
         }
         Ok(true)
     }
@@ -166,9 +274,10 @@ impl Shell {
         let scanout = None;
         // Under MAILBOX a missed latch leaves no stamp: the successor replaces the frame and
         // the engine reports it unshown. Both feed the margin, for either intent on a grid.
-        // A present given up on purpose is no miss.
-        let misses: u32 = sides.iter().map(|st| st.win.misses).sum();
-        let early: u32 = sides.iter().map(|st| st.win.early).sum();
+        // A present given up on purpose is no miss. Misses count presents, not the frames a
+        // present carried.
+        let misses = std::mem::take(&mut self.clock.missed);
+        let early = std::mem::take(&mut self.clock.early);
         let taken_over: u32 = sides.iter().map(|st| st.win.taken_over).sum();
         let unaimed = unshown.saturating_sub(taken_over);
         let on_grid = sides.iter().any(|st| {
@@ -331,7 +440,7 @@ impl StreamState {
         let clock_offset_ns = self.clock_offset_ns();
         let period = w.latch.period_ns();
         for g in glass {
-            let (s, target_ns, sent_ns) = (&g.sample, g.target_ns, g.sent_ns);
+            let (s, target_ns) = (&g.sample, g.target_ns);
             self.win.exact += u32::from(s.exact);
             if self.last_displayed_ns != 0 && s.displayed_ns > self.last_displayed_ns {
                 let off = off_grid_ns(s.displayed_ns - self.last_displayed_ns, w.mode_period_ns);
@@ -350,24 +459,9 @@ impl StreamState {
                     s.displayed_ns,
                 );
             }
-            // Latch miss: the frame landed past the slot it was aimed at (half a period
-            // of stamp slack). Smoothing without an aim: past one period plus the margin from
-            // submit. Store evictions happen whenever the stream out-runs the panel and say
-            // nothing about the latch.
-            if target_ns > 0 || self.store.is_smoothing() {
-                let missed = if target_ns > 0 {
-                    s.displayed_ns > target_ns + period / 2
-                } else {
-                    s.displayed_ns.saturating_sub(s.submitted_ns) > period + w.slots.margin_ns()
-                };
+            if let Some((missed, early)) = g.latch(self.store.is_smoothing(), w) {
                 self.win.misses += u32::from(missed);
-                // Shown a slot before its aim on at least a step less than the lead: the
-                // lead is long. A frame that had the whole lead says nothing against it.
-                let took =
-                    s.displayed_ns.saturating_sub(sent_ns) + crate::slot_pick::MARGIN_STEP_NS;
-                let spare = took <= w.slots.lead_ns(period);
-                self.win.early +=
-                    u32::from(spare && target_ns > 0 && s.displayed_ns + period / 2 < target_ns);
+                self.win.early += u32::from(early);
             }
             tracing::trace!(
                 pts_ns = s.pts_ns,
@@ -465,17 +559,16 @@ impl StreamState {
         self.store.front().map(|p| p.due_ns.max(0) as u64)
     }
 
-    /// Present one paced frame through its lane. `Ok(true)`: it reached the swapchain, and
-    /// entry → return is Moonlight's rendering time. Only a lost device is an error; other
-    /// failures run the lane's [`Rung`] policy. A busy present holds the frame on `w`'s pace.
-    pub(super) fn present(
+    /// One paced frame into its lane, ahead of the window's present: the stream's HDR flags
+    /// follow it, and while the window shows this side alone (`lone`) a native lane presents
+    /// it itself. Answers the lane and the frame left for the window's present; `None` when
+    /// the lane is drained or demoted and the frame drops.
+    fn lane(
         &mut self,
-        w: &mut WindowClock,
         presenter: &mut Presenter,
-        window: &sdl3::video::Window,
-        overlay: Option<&OverlayFrame>,
         paced: Paced,
-    ) -> Result<bool> {
+        lone: bool,
+    ) -> Option<(Laned, Option<DecodedImage>)> {
         let Paced {
             frame:
                 DecodedFrame {
@@ -488,7 +581,14 @@ impl StreamState {
             due_ns,
         } = paced;
         let started_ns = session::now_ns();
-        let (rung, res) = match image {
+        let laned = |rung| Laned {
+            rung,
+            native: None,
+            stamps: (pts_ns, decoded_ns, returned_ns),
+            due_ns,
+            started_ns,
+        };
+        let (laned, image) = match image {
             // PyroWave: already on the presenter's device and fence-complete — a
             // present failure has no demote rung; only device loss ends the session.
             #[cfg(all(any(target_os = "linux", windows), feature = "pyrowave"))]
@@ -497,31 +597,25 @@ impl StreamState {
                 // session presents through the HDR10 path like the H.26x codecs.
                 self.hdr = f.color.is_pq();
                 self.hdr_untonemapped = false;
+                let laned = laned(Rung::PyroWave);
                 // The native lane first: the planes copied into the window's buffer.
-                let res = match presenter.present_native_pyro(f, pts_ns, decoded_ns) {
-                    crate::vk::NativeVkOutcome::Shown => Ok(Shown::Yes),
-                    crate::vk::NativeVkOutcome::Dropped => Ok(Shown::Stale),
-                    crate::vk::NativeVkOutcome::Declined(f) => {
-                        super::present_whole(presenter, window, FrameInput::PyroWave(f), overlay)
-                            .map(Shown::of)
-                    }
+                use crate::vk::NativeVkOutcome as Native;
+                let went = match lone {
+                    true => presenter.present_native_pyro(f, pts_ns, decoded_ns),
+                    false => Native::Declined(f),
                 };
-                (Rung::PyroWave, res)
+                match went {
+                    Native::Shown => (native(laned, true), None),
+                    Native::Dropped => (native(laned, false), None),
+                    Native::Declined(f) => (laned, Some(DecodedImage::PyroWave(f))),
+                }
             }
             DecodedImage::Cpu(c) => {
                 self.hdr = c.color.is_pq();
                 // Software lane uploads planes into the same planar CSC pass as
                 // hardware, so PQ is tone-mapped there too.
                 self.hdr_untonemapped = false;
-                // The lane borrows its frame, and the borrow ends inside `map`, so a busy
-                // frame goes back whole from here.
-                let res = super::present_whole(presenter, window, FrameInput::Cpu(&c), overlay)
-                    .map(Shown::of);
-                let res = res.map(|s| match s {
-                    Shown::Busy(_, on) => Shown::Busy(Some(DecodedImage::Cpu(c)), on),
-                    s => s,
-                });
-                (Rung::Software, res)
+                (laned(Rung::Software), Some(DecodedImage::Cpu(c)))
             }
             // VAAPI output: dmabuf fds plus a plane layout. Import and failure-
             // streak demotion are the same contract as the other hardware arms.
@@ -531,16 +625,18 @@ impl StreamState {
             {
                 self.hdr = d.color.is_pq();
                 self.hdr_untonemapped = false;
+                let laned = laned(Rung::Hardware(Lane::Import));
                 // The native lane first: the compositor takes the dma-buf itself.
-                let res = match presenter.present_native(d, pts_ns, decoded_ns) {
-                    crate::wl_native::Outcome::Shown => Ok(Shown::Yes),
-                    crate::wl_native::Outcome::Dropped => Ok(Shown::Stale),
-                    crate::wl_native::Outcome::Declined(d) => {
-                        super::present_whole(presenter, window, FrameInput::Dmabuf(d), overlay)
-                            .map(Shown::of)
-                    }
+                use crate::wl_native::Outcome as Native;
+                let went = match lone {
+                    true => presenter.present_native(d, pts_ns, decoded_ns),
+                    false => Native::Declined(d),
                 };
-                (Rung::Hardware(Lane::Import), res)
+                match went {
+                    Native::Shown => (native(laned, true), None),
+                    Native::Dropped => (native(laned, false), None),
+                    Native::Declined(d) => (laned, Some(DecodedImage::NativeDmabuf(d))),
+                }
             }
             #[cfg(target_os = "linux")]
             DecodedImage::NativeDmabuf(_) => {
@@ -551,7 +647,7 @@ impl StreamState {
                     );
                     self.force_software.store(true, Ordering::Relaxed);
                 }
-                return Ok(false);
+                return None;
             }
             // D3D11VA: shared-texture import, same gate + failure-streak demotion
             // as dmabuf.
@@ -561,8 +657,10 @@ impl StreamState {
             {
                 self.hdr = d.color().is_pq();
                 self.hdr_untonemapped = false;
-                let res = super::present_whole(presenter, window, FrameInput::D3d11(d), overlay);
-                (Rung::Hardware(Lane::Import), res.map(Shown::of))
+                (
+                    laned(Rung::Hardware(Lane::Import)),
+                    Some(DecodedImage::D3d11(d)),
+                )
             }
             #[cfg(windows)]
             DecodedImage::D3d11(_) => {
@@ -573,7 +671,7 @@ impl StreamState {
                     );
                     self.force_software.store(true, Ordering::Relaxed);
                 }
-                return Ok(false);
+                return None;
             }
             // Native Vulkan Video: decoded on the presenter's own device —
             // present is views + CSC, no import step. Same failure-streak demotion.
@@ -582,42 +680,48 @@ impl StreamState {
             DecodedImage::NativeVk(v) if !self.health.demoted(Lane::Vulkan) => {
                 self.hdr = v.color.is_pq();
                 self.hdr_untonemapped = false;
+                let laned = laned(Rung::Hardware(Lane::Vulkan));
                 // The native lane first: a copy of the picture as the window's buffer.
-                let res = match presenter.present_native_vk(v, pts_ns, decoded_ns) {
-                    crate::vk::NativeVkOutcome::Shown => Ok(Shown::Yes),
-                    crate::vk::NativeVkOutcome::Dropped => Ok(Shown::Stale),
-                    crate::vk::NativeVkOutcome::Declined(v) => {
-                        super::present_whole(presenter, window, FrameInput::NativeVk(v), overlay)
-                            .map(Shown::of)
-                    }
+                use crate::vk::NativeVkOutcome as Native;
+                let went = match lone {
+                    true => presenter.present_native_vk(v, pts_ns, decoded_ns),
+                    false => Native::Declined(v),
                 };
-                (Rung::Hardware(Lane::Vulkan), res)
+                match went {
+                    Native::Shown => (native(laned, true), None),
+                    Native::Dropped => (native(laned, false), None),
+                    Native::Declined(v) => (laned, Some(DecodedImage::NativeVk(v))),
+                }
             }
-            DecodedImage::NativeVk(_) => return Ok(false), // demoted — drain until rebuild
+            DecodedImage::NativeVk(_) => return None, // demoted — drain until rebuild
         };
+        Some((laned, image))
+    }
+
+    /// What became of this stream's frame through `l`'s lane. `Ok(true)`: it reached the
+    /// swapchain, and lane entry → now is Moonlight's rendering time. A busy present holds
+    /// the frame for a retry; a failure runs the lane's [`Rung`] policy.
+    fn settle(&mut self, l: &Laned, res: Result<Shown, &anyhow::Error>) -> bool {
         match res {
             Ok(Shown::Busy(image, on)) => {
-                self.hold_busy(w, on, image, (pts_ns, decoded_ns, returned_ns), due_ns);
-                Ok(false)
+                self.hold_busy(on, image, l.stamps, l.due_ns);
+                false
             }
             Ok(shown) => {
                 let shown = matches!(shown, Shown::Yes);
-                self.health.presented(rung, shown);
+                self.health.presented(l.rung, shown);
                 if let Some(c) = self.connector.as_ref().filter(|_| shown) {
                     let hud = c.hud();
-                    hud.note_moonlight_render(returned_ns, started_ns, session::now_ns());
+                    hud.note_moonlight_render(l.stamps.2, l.started_ns, session::now_ns());
                 }
-                Ok(shown)
+                shown
             }
-            // Import/CSC failure is survivable — a hardware streak means this box
-            // cannot do the hw path. A lost device is not survivable and must not demote.
-            Err(e) if device_lost(&e) => Err(e).context("GPU device lost"),
             Err(e) => {
-                if self.health.failed(rung, &e) {
+                if self.health.failed(l.rung, e) {
                     tracing::warn!("demoting the decoder");
                     self.force_software.store(true, Ordering::Relaxed);
                 }
-                Ok(false)
+                false
             }
         }
     }
@@ -798,14 +902,41 @@ enum Shown {
     Busy(Option<DecodedImage>, crate::vk::BusyOn),
 }
 
-impl Shown {
-    fn of((p, input): (Presented, FrameInput)) -> Shown {
-        match p {
-            Presented::Shown => Shown::Yes,
-            Presented::Stale => Shown::Stale,
-            Presented::Busy(on) => Shown::Busy(input.into_image(), on),
-        }
+/// One frame through its lane, until its present settles.
+struct Laned {
+    rung: Rung,
+    /// A native lane presented it: `true` shown, `false` dropped. `None`: the window's
+    /// present takes it.
+    native: Option<bool>,
+    /// `(pts, decoded, returned)`.
+    stamps: (u64, u64, u64),
+    due_ns: i64,
+    /// Lane entry: Moonlight's rendering time runs from here.
+    started_ns: u64,
+}
+
+/// `l` after its native lane presented the frame: `shown`, or dropped.
+fn native(l: Laned, shown: bool) -> Laned {
+    Laned {
+        native: Some(shown),
+        ..l
     }
+}
+
+/// A decoded image as a present's input. A CPU frame comes back: the present borrows it.
+fn owned_input(
+    image: DecodedImage,
+) -> std::result::Result<FrameInput<'static>, pf_client_core::video::CpuPlanarFrame> {
+    Ok(match image {
+        DecodedImage::Cpu(c) => return Err(c),
+        #[cfg(target_os = "linux")]
+        DecodedImage::NativeDmabuf(d) => FrameInput::Dmabuf(d),
+        #[cfg(windows)]
+        DecodedImage::D3d11(d) => FrameInput::D3d11(d),
+        #[cfg(all(any(target_os = "linux", windows), feature = "pyrowave"))]
+        DecodedImage::PyroWave(f) => FrameInput::PyroWave(f),
+        DecodedImage::NativeVk(v) => FrameInput::NativeVk(v),
+    })
 }
 
 /// Present-failure streaks. A hardware streak of three demotes the decoder, once per lane
@@ -889,17 +1020,15 @@ impl PresentHealth {
 
 impl StreamState {
     /// The presenter found `on` busy for `image`: it goes back, with its `(pts, decoded,
-    /// returned)` stamps, for the next pass and the busy row of `w`'s pace step holds the
-    /// loop's wake. Newest-wins drops it if a fresher frame lands meanwhile.
-    pub(super) fn hold_busy(
+    /// returned)` stamps, for the next pass; the window's pace step holds the loop's wake
+    /// ([`WindowClock::note_busy`]). Newest-wins drops it if a fresher frame lands meanwhile.
+    fn hold_busy(
         &mut self,
-        w: &mut WindowClock,
         on: crate::vk::BusyOn,
         image: Option<DecodedImage>,
         (pts_ns, decoded_ns, returned_ns): (u64, u64, u64),
         due_ns: i64,
     ) {
-        let returned = image.is_some();
         if let Some(image) = image {
             self.store.put_back(Paced {
                 frame: DecodedFrame {
@@ -913,7 +1042,6 @@ impl StreamState {
                 due_ns,
             });
         }
-        w.note_busy(on, returned);
         self.win.busy[on as usize] += 1;
     }
 }
@@ -948,6 +1076,12 @@ pub(super) struct WindowClock {
     last_forced: u32,
     /// When this second of presents began; every side's numbers close with it.
     second: Instant,
+    /// How many sides played the last pass. The refresh probe starts over when it changes.
+    sides: usize,
+    /// This second's presents that missed their latch, and that showed a slot early. A
+    /// present counts once, whatever number of sides it carried.
+    missed: u32,
+    early: u32,
 }
 
 /// Bookings kept per side before the oldest goes: a present's stamp comes back within a
@@ -976,6 +1110,33 @@ pub(super) struct SideGlass {
     sent_ns: u64,
 }
 
+impl SideGlass {
+    /// Whether the present missed its latch, and whether it showed a slot early, on `w` as
+    /// it stood before this batch. `None`: nothing judges it, with no aim and `smoothing` off.
+    ///
+    /// A miss lands past the slot it was aimed at (half a period of stamp slack); smoothing
+    /// without an aim, past one period plus the margin from submit. Store evictions happen
+    /// whenever a stream out-runs the panel and say nothing about the latch. Shown a slot
+    /// before its aim on at least a step less than the lead: the lead is long. A frame that had
+    /// the whole lead says nothing against it.
+    fn latch(&self, smoothing: bool, w: &WindowClock) -> Option<(bool, bool)> {
+        let (s, target_ns) = (&self.sample, self.target_ns);
+        if target_ns == 0 && !smoothing {
+            return None;
+        }
+        let period = w.latch.period_ns();
+        let missed = if target_ns > 0 {
+            s.displayed_ns > target_ns + period / 2
+        } else {
+            s.displayed_ns.saturating_sub(s.submitted_ns) > period + w.slots.margin_ns()
+        };
+        let took = s.displayed_ns.saturating_sub(self.sent_ns) + crate::slot_pick::MARGIN_STEP_NS;
+        let spare = took <= w.slots.lead_ns(period);
+        let early = spare && target_ns > 0 && s.displayed_ns + period / 2 < target_ns;
+        Some((missed, early))
+    }
+}
+
 impl WindowClock {
     /// A clock seeded from the display mode's `refresh_hz`; 0 seeds 60.
     pub(super) fn new(refresh_hz: u32) -> WindowClock {
@@ -990,6 +1151,17 @@ impl WindowClock {
             pace: PaceState::default(),
             last_forced: 0,
             second: Instant::now(),
+            sides: 1,
+            missed: 0,
+            early: 0,
+        }
+    }
+
+    /// `n` sides play this pass. The refresh probe follows one side's source stamps, so it
+    /// starts over when the number changes.
+    pub(super) fn note_sides(&mut self, n: usize) {
+        if std::mem::replace(&mut self.sides, n) != n {
+            self.cadence.reset();
         }
     }
 
@@ -1098,11 +1270,12 @@ impl WindowClock {
         out.extend(present.map(|c| share(c.side, c.pts_ns, c.decoded_ns, c.aim_ns, c.sent_ns)));
     }
 
-    /// Fold present-wait completions into the latch clock and the VRR probe once per present,
-    /// and each frame's share into its side's numbers. `vblank_locked`: the present mode
-    /// waits for vblank, which the VRR probe needs. `estimated`: the stamps are the vblank
-    /// waiter's estimate, which never trains the latch clock — on a variable panel those
-    /// vblanks follow our own presents.
+    /// Fold present-wait completions into the latch clock, the VRR probe and the latch misses
+    /// once per present, and each frame's share into its side's numbers. The probe reads the
+    /// source stamps of the first side only: two streams' stamps would mix two cadences.
+    /// `vblank_locked`: the present mode waits for vblank, which the VRR probe needs.
+    /// `estimated`: the stamps are the vblank waiter's estimate, which never trains the latch
+    /// clock — on a variable panel those vblanks follow our own presents.
     pub(super) fn fold_glass(
         &mut self,
         sides: &mut [(SideId, &mut StreamState)],
@@ -1117,10 +1290,16 @@ impl WindowClock {
         let mut shares = Vec::with_capacity(samples.len());
         let mut stamps = Vec::with_capacity(samples.len());
         let mut glass = Vec::with_capacity(samples.len());
+        let probed = sides.first().map(|(side, _)| *side);
+        let smooths = |side| (sides.iter()).any(|(id, st)| *id == side && st.store.is_smoothing());
         for s in samples {
-            self.cadence.note_source(s.pts_ns);
             let first = shares.len();
             self.claim(s, lone, &mut shares);
+            let present = &shares[first..];
+            if let Some(g) = present.iter().find(|g| Some(g.side) == probed) {
+                self.cadence.note_source(g.sample.pts_ns);
+            }
+            self.judge(present, smooths);
             let target_ns = shares.get(first).map_or(0, |g| g.target_ns);
             self.cadence
                 .note_aimed(s.displayed_ns, target_ns, s.exact, self.mode_period_ns);
@@ -1146,6 +1325,16 @@ impl WindowClock {
         // learned one adopts a slow stream's cadence as "the grid").
         let healthy = self.last_forced == 0;
         self.cadence.note(&glass, self.mode_period_ns, healthy);
+    }
+
+    /// One present's latch, judged once whatever number of sides' frames it carried.
+    /// `smooths`: a side smooths.
+    fn judge(&mut self, present: &[SideGlass], smooths: impl Fn(SideId) -> bool) {
+        let judged = present.iter().find_map(|g| g.latch(smooths(g.side), self));
+        if let Some((missed, early)) = judged {
+            self.missed += u32::from(missed);
+            self.early += u32::from(early);
+        }
     }
 
     /// The presenter found `on` busy for the present. `returned`: a frame went back to its
@@ -1199,6 +1388,7 @@ impl WindowClock {
         }
         self.cadence.reset();
         self.slots.reset_margin();
+        self.missed = 0;
         tracing::info!(
             refresh_hz = hz,
             "display changed — relearning the latch grid"
@@ -1755,6 +1945,33 @@ mod tests {
     }
 
     type Share = (SideId, u64, u64, u64, u64, u64);
+
+    /// A present that carried two sides' frames past its latch is one miss, not two; an
+    /// unaimed present is judged only for a side that smooths.
+    #[test]
+    fn a_missed_present_counts_once_whatever_it_carried() {
+        use pf_client_core::sides::{Sides, Who};
+        let left = SideId::FIRST;
+        let right = Sides::new(2).open(Who::Keyboard).expect("a second side");
+        let mut w = WindowClock::new(60);
+        let late = |side, target_ns| SideGlass {
+            side,
+            sample: PresentedSample {
+                submitted_ns: 0,
+                ..stamp(10, 11, 100_000_000)
+            },
+            target_ns,
+            sent_ns: 0,
+        };
+        w.judge(&[late(left, 50_000_000), late(right, 50_000_000)], |_| {
+            false
+        });
+        assert_eq!((w.missed, w.early), (1, 0));
+        w.judge(&[late(left, 0), late(right, 0)], |_| false);
+        assert_eq!(w.missed, 1, "nothing judges an unaimed latency present");
+        w.judge(&[late(left, 0), late(right, 0)], |side| side == right);
+        assert_eq!(w.missed, 2);
+    }
 
     /// A present's stamp reaches every side whose frame it carried, with that frame's own
     /// stamps and the present's aim. The same picture booked twice is two presents. A stamp

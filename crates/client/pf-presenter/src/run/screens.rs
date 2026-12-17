@@ -214,7 +214,7 @@ impl ScreenWindow {
             knobs,
         )?;
         presenter.set_video_fit(SideId::FIRST, opts.video_fit);
-        super::present_whole(&mut presenter, &window, FrameInput::Redraw, None)?;
+        presenter.present(&window, &mut [SidePicture::whole(FrameInput::Redraw)], None)?;
         let decode = session::start_screen(
             connector.clone(),
             index,
@@ -256,7 +256,12 @@ impl ScreenWindow {
             image,
         } = frame;
         let (p, w) = (&mut self.presenter, &self.window);
-        let mut present = |input| super::present_whole(p, w, input, None).map(took);
+        let mut present = |input| {
+            let mut pics = [SidePicture::whole(input)];
+            let presented = p.present(w, &mut pics, None)?;
+            let [pic] = pics;
+            anyhow::Ok(took((presented, pic.input)))
+        };
         let took = match image {
             DecodedImage::Cpu(c) => match present(FrameInput::Cpu(&c))? {
                 Took::Busy(_) => Took::Busy(Some(DecodedImage::Cpu(c))),
@@ -291,12 +296,12 @@ impl ScreenWindow {
         match event {
             WindowEvent::PixelSizeChanged(..) | WindowEvent::Resized(..) => {
                 self.presenter.recreate_swapchain(&self.window)?;
-                let (p, w) = (&mut self.presenter, &self.window);
-                super::present_whole(p, w, FrameInput::Redraw, None)?;
+                let redraw = &mut [SidePicture::whole(FrameInput::Redraw)];
+                self.presenter.present(&self.window, redraw, None)?;
             }
             WindowEvent::Exposed => {
-                let (p, w) = (&mut self.presenter, &self.window);
-                super::present_whole(p, w, FrameInput::Redraw, None)?;
+                let redraw = &mut [SidePicture::whole(FrameInput::Redraw)];
+                self.presenter.present(&self.window, redraw, None)?;
             }
             _ => {}
         }

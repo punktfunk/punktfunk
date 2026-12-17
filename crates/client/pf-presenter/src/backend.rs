@@ -320,6 +320,12 @@ mod presenter {
             vk_or!(self, p => p.quiesce_queue(), ())
         }
 
+        /// Forget `side` once its stream is stopped. The D3D11 backend draws one side, which
+        /// never closes.
+        pub(crate) fn close_side(&mut self, side: SideId) {
+            vk_or!(self, p => p.close_side(side), ())
+        }
+
         /// The D3D11 backend's one side lets go of its picture for any `side`.
         pub(crate) fn drop_video(&mut self, side: SideId) {
             match self {

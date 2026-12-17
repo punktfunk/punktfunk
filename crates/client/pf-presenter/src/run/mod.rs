@@ -13,8 +13,10 @@
 //!
 //! Each pass runs the same phases in order: SDL events and the input ticks (`events.rs`),
 //! browse actions and the session drain (`stream.rs`), the overlay (`shell.rs`), then the
-//! video present and its 1 Hz window (`pace.rs`). [`Shell`] holds what setup built,
-//! [`StreamState`] one stream's life.
+//! video present and its 1 Hz window (`pace.rs`). [`Shell`] holds what setup built, [`Side`]
+//! one side of the window and [`StreamState`] one stream's life. The window starts with one
+//! side; each phase runs over every side, and `aim.rs` says which side an event acts on. One
+//! present a pass shows every side.
 //!
 //! In-stream shortcuts are the launch's bindings (`shortcuts.rs`): the keyboard's engine runs
 //! here, each forwarded pad's in the gamepad worker.
@@ -32,7 +34,7 @@ use anyhow::{Context as _, Result};
 use pf_client_core::gamepad::{GamepadPump, GamepadService, MenuEvent, ShortcutFired};
 use pf_client_core::orchestrate::{emit, SessionLine};
 use pf_client_core::session::{self, DecodeFacts, SessionEvent, SessionHandle, SessionParams};
-use pf_client_core::sides::{Rect, SideId};
+use pf_client_core::sides::{Rect, SideId, Sides, Who};
 use pf_client_core::trust::{MouseMode, PresentPriority, StatsVerbosity, TouchMode};
 use pf_client_core::video::VulkanDecodeDevice;
 use pf_client_core::video::{DecodeHealth, DecodedFrame, DecodedImage};
@@ -47,6 +49,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod aim;
 mod events;
 mod overlay_facts;
 mod pace;
@@ -358,6 +361,10 @@ struct Shell {
     /// Browse mode: the console idles between streams.
     browse: bool,
     pad_absence: PadAbsence,
+    /// The window's sides: each one's part of it, and the side the keyboard is on.
+    layout: Sides,
+    /// The sides a held mouse button and each finger act on.
+    aim: aim::Aim,
 }
 
 /// One side of the window: its stream, or none while its console shows, and what the loop
@@ -544,20 +551,6 @@ struct StreamState {
     params: SessionParams,
 }
 
-/// Present `input` as the window's one side, over the whole window. Returns what the present
-/// did and what is left of the input: the frame itself after `Busy`, else `Redraw`.
-fn present_whole<'a>(
-    presenter: &mut Presenter,
-    window: &sdl3::video::Window,
-    input: FrameInput<'a>,
-    overlay: Option<&OverlayFrame>,
-) -> Result<(Presented, FrameInput<'a>)> {
-    let mut pics = [SidePicture::whole(input)];
-    let presented = presenter.present(window, &mut pics, overlay)?;
-    let [pic] = pics;
-    Ok((presented, pic.input))
-}
-
 /// One event, waiting up to `timeout` for it.
 ///
 /// The sdl3 crate floors a timeout to whole milliseconds and SDL's Windows wait floors what is
@@ -573,8 +566,8 @@ fn wait_event(pump: &mut sdl3::EventPump, timeout: Duration) -> Option<Event> {
     pump.wait_event_timeout(timeout)
 }
 
-/// One process's loop. A single stream dials as soon as the presenter is up, and
-/// [`Shell::finish_open`] builds the overlay and the pads while the handshake runs.
+/// One process's loop over the window's sides. A single stream dials as soon as the presenter
+/// is up, and [`Shell::finish_open`] builds the overlay and the pads while the handshake runs.
 fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome> {
     let mut sh = Shell::open(opts, pads, matches!(mode, ModeCtl::Browse(_)))?;
     let stream = match &mut mode {
@@ -592,11 +585,11 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
                     .view
                     .unwrap_or((params.mode.width, params.mode.height)),
             );
-            Some(sh.start_stream(params, force_software, asked))
+            Some(sh.start_stream(params, force_software, asked, true))
         }
         ModeCtl::Browse(_) => None,
     };
-    let mut side = Side::new(SideId::FIRST, stream);
+    let mut sides = vec![Side::new(SideId::FIRST, stream)];
 
     // A closure, so an error exit (the shell's rest, device lost, a failed resize) still
     // reaches the teardown, which stops a dial already running.
@@ -608,65 +601,85 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
             // Block in SDL's wait: input/window events and decoded frames (FrameWake) all
             // land in this queue. The timeout only bounds stop-flag/pump-tick latency.
             // Smoothness tightens it to the next latch-slot deadline.
-            let timeout = side
-                .stream
-                .as_ref()
-                .map_or(Duration::from_millis(15), |st| sh.clock.wake_timeout(&[st]));
+            let streams: Vec<&StreamState> =
+                sides.iter().filter_map(|s| s.stream.as_ref()).collect();
+            let timeout = match streams.is_empty() {
+                true => Duration::from_millis(15),
+                false => sh.clock.wake_timeout(&streams),
+            };
             let first = wait_event(&mut sh.event_pump, timeout);
             queued.extend(first);
             while let Some(e) = sh.event_pump.poll_event() {
                 queued.push(e);
             }
+            // Scroll routing reads the side the keyboard was on as the batch began.
+            let batch = at(&sides, sh.layout.keyboard());
             sh.scroll_routing.begin(
-                side.stream.as_ref().and_then(|s| s.capture.as_ref()),
-                sh.overlay_holds(side.id),
+                sides[batch]
+                    .stream
+                    .as_ref()
+                    .and_then(|s| s.capture.as_ref()),
+                sh.overlay_holds(sides[batch].id),
             );
             for event in queued.drain(..) {
-                if let ControlFlow::Break(outcome) = sh.on_event(&mut side, event)? {
+                if let ControlFlow::Break(outcome) = sh.on_event(&mut sides, event)? {
                     break 'main outcome;
                 }
             }
-            sh.send_typed_key(&mut side);
+            let kb = at(&sides, sh.layout.keyboard());
+            sh.send_typed_key(&mut sides[kb]);
             // Native events forward only when capture owns the entire SDL batch.
-            let holds = sh.overlay_holds(side.id);
-            sh.scroll_routing.finish(side.capture_mut(), holds);
-            let want_mask_ui = sh.ui_wants_mask(&side);
+            let holds = sh.overlay_holds(sides[batch].id);
+            sh.scroll_routing.finish(sides[batch].capture_mut(), holds);
+            let want_mask_ui = sh.ui_wants_mask(&sides[kb]);
             sh.pump.tick();
             // One coalesced MouseMove per iteration — pure motion must reach the host
             // without waiting for a click/key to flush it.
-            if let Some(cap) = side.capture_mut() {
-                cap.flush_motion();
+            for side in sides.iter_mut() {
+                if let Some(cap) = side.capture_mut() {
+                    cap.flush_motion();
+                }
             }
+            // The window has one local pointer: the keyboard's side drives it.
+            let side = &mut sides[kb];
             if let Some(st) = side.stream.as_mut() {
-                sh.cursor_tick(st, side.ring_was_open);
+                sh.cursor_tick(st, side.id, side.ring_was_open);
             }
-            sh.text_input_tick(side.id);
-            sh.pad_owner_tick(&mut side, want_mask_ui);
-            if let ModeCtl::Browse(on_action) = &mut mode {
-                if let ControlFlow::Break(outcome) = sh.browse_tick(&mut side, on_action) {
+            sh.text_input_tick(sides[kb].id);
+            sh.pad_owner_tick(&mut sides, want_mask_ui);
+            for i in 0..sides.len() {
+                if let ModeCtl::Browse(on_action) = &mut mode {
+                    let others = others_stream(&sides, i);
+                    let side = &mut sides[i];
+                    if let ControlFlow::Break(outcome) = sh.browse_tick(side, others, on_action) {
+                        break 'main outcome;
+                    }
+                }
+                let others = others_stream(&sides, i);
+                if let ControlFlow::Break(outcome) = sh.drain_session_events(&mut sides[i], others)
+                {
                     break 'main outcome;
                 }
             }
 
-            if let ControlFlow::Break(outcome) = sh.drain_session_events(&mut side) {
-                break 'main outcome;
+            for side in sides.iter_mut() {
+                if let Some(st) = side.stream.as_mut() {
+                    sh.stream_tick(side.id, st);
+                }
+            }
+            for side in sides.iter_mut() {
+                sh.ring_tick(side);
+            }
+            sh.overlay_tick(&mut sides)?;
+
+            let presented_video = sh.video_tick(&mut sides)?;
+            for side in sides.iter_mut() {
+                if let Some(st) = side.stream.as_mut() {
+                    sh.screens_tick(st);
+                }
             }
 
-            if let Some(st) = side.stream.as_mut() {
-                sh.stream_tick(side.id, st);
-            }
-            sh.ring_tick(&mut side);
-            sh.overlay_tick(&mut side)?;
-
-            let presented_video = match side.stream.as_mut() {
-                Some(st) => sh.video_tick(side.id, st)?,
-                None => false,
-            };
-            if let Some(st) = side.stream.as_mut() {
-                sh.screens_tick(st);
-            }
-
-            sh.present_overlay_alone(&side, presented_video)?;
+            sh.present_overlay_alone(&sides, presented_video)?;
         })
     })();
 
@@ -675,16 +688,67 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
     // GamepadRemove, rumble stop); `GamepadService::detach` only queues a close that waits
     // for the next pump tick.
     sh.pump.shutdown();
-    // Join the pump before the device-wide idle: its decode submissions would race
+    // Join the pumps before the device-wide idle: their decode submissions would race
     // vkDeviceWaitIdle otherwise.
-    if let Some(st) = side.stream.take() {
-        st.shutdown(&mut sh.presenter, side.id);
+    for side in sides.iter_mut() {
+        if let Some(st) = side.stream.take() {
+            st.shutdown(&mut sh.presenter, side.id);
+        }
     }
     // Overlay resources live on the presenter's device: quiesce the queue first, drop
     // the overlay, then the presenter tears down.
     sh.presenter.wait_idle();
     drop(sh.overlay.take());
     outcome
+}
+
+/// Where `side` is in `sides`; the first side for one that is gone.
+fn at(sides: &[Side], side: SideId) -> usize {
+    sides.iter().position(|s| s.id == side).unwrap_or(0)
+}
+
+/// A side other than `sides[i]` has a stream.
+fn others_stream(sides: &[Side], i: usize) -> bool {
+    (sides.iter().enumerate()).any(|(j, s)| j != i && s.stream.is_some())
+}
+
+impl Shell {
+    /// Opens a side for `who`, cut from the side `who` is on, with its console in front.
+    /// `None` once the presenter draws no more sides.
+    #[allow(dead_code)] // No caller until players can open a side.
+    fn open_side(&mut self, sides: &mut Vec<Side>, who: Who) -> Option<SideId> {
+        let id = self.layout.open(who)?;
+        sides.push(Side::new(id, None));
+        if let Some(o) = self.overlay.as_mut() {
+            o.open_side(id);
+        }
+        Some(id)
+    }
+
+    /// Closes `side`: its stream quits and stops, then its picture and its console go. The
+    /// side that takes its room takes the keyboard if it was there. The last side stays open.
+    #[allow(dead_code)] // No caller until players can open a side.
+    fn close_side(&mut self, sides: &mut Vec<Side>, side: SideId) {
+        let Some(i) = sides.iter().position(|s| s.id == side) else {
+            return;
+        };
+        if self.layout.close(side).is_none() {
+            return;
+        }
+        if let Some(mut st) = sides.remove(i).stream {
+            let held = st.capture.as_ref().is_some_and(|cap| cap.captured());
+            st.request_quit();
+            if held {
+                self.capture_off();
+            }
+            st.shutdown(&mut self.presenter, side);
+        }
+        self.presenter.close_side(side);
+        if let Some(o) = self.overlay.as_mut() {
+            o.close_side(side);
+        }
+        self.aim.forget(side);
+    }
 }
 
 /// An `SDL_DisplayMode` as the panel's real pixels — the `0 = native` stream mode.

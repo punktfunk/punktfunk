@@ -7,17 +7,32 @@ use pf_client_core::shortcuts::Out;
 use sdl3::keyboard::{Scancode, TextInputOptions, TextInputType};
 
 impl Shell {
-    /// One SDL event: a held typed key goes out unless this is its text, a drag past its
-    /// window's edge lands on the window under it, the console gives its verdict, then
-    /// [`route`] picks who takes it, and this performs. `Break` ends the session.
+    /// One SDL event: a held typed key goes out unless this is its text, [`aim`] picks the
+    /// side it acts on (a click moves the keyboard there, and the side it leaves lets go), a
+    /// drag past its window's edge lands on the window under it, that side's console gives its
+    /// verdict, then [`route`] picks who takes it, and this performs. `Break` ends the session.
     pub(super) fn on_event(
         &mut self,
-        side: &mut Side,
+        sides: &mut [Side],
         event: Event,
     ) -> Result<ControlFlow<Outcome>> {
+        let kb = at(sides, self.layout.keyboard());
         if !matches!(event, Event::TextInput { .. }) {
-            self.send_typed_key(side);
+            self.send_typed_key(&mut sides[kb]);
         }
+        let i = match self.aim_event(&sides[kb], &event) {
+            aim::Target::Window => kb,
+            aim::Target::Side(side) => at(sides, side),
+            aim::Target::Click(side) => {
+                let i = at(sides, side);
+                if i != kb {
+                    self.leave(&mut sides[kb]);
+                    self.layout.click(side);
+                }
+                i
+            }
+        };
+        let side = &mut sides[i];
         let event = self.across_windows(&mut side.stream, event);
         let screen = event
             .get_window_id()
@@ -39,20 +54,20 @@ impl Shell {
             Target::Overlay => self.scroll_routing.consumed(&event),
             Target::Screen => {
                 if let Some(screen) = screen {
-                    self.on_screen_event(side, screen, event);
+                    self.on_screen_event(&mut sides[i], screen, event);
                 }
             }
-            Target::Chord => self.on_key_shortcut(side, keys),
-            Target::Capture => self.on_capture_event(side, event),
-            Target::Gesture => self.on_finger_event(side, event),
+            Target::Chord => self.on_key_shortcut(&mut sides[i], keys),
+            Target::Capture => self.on_capture_event(&mut sides[i], event),
+            Target::Gesture => self.on_finger_event(&mut sides[i], event),
             Target::Window => {
                 if let Event::Window { win_event, .. } = event {
-                    self.on_window_event(side, win_event)?;
+                    self.on_window_event(sides, win_event)?;
                 }
             }
-            Target::Loop => self.on_loop_event(side, event),
+            Target::Loop => self.on_loop_event(sides, event),
             Target::Quit => {
-                if let Some(st) = side.stream.as_mut() {
+                for st in sides.iter_mut().filter_map(|s| s.stream.as_mut()) {
                     st.request_quit();
                 }
                 return Ok(ControlFlow::Break(Outcome::Ended(None)));
@@ -60,6 +75,80 @@ impl Shell {
             Target::Drop => {}
         }
         Ok(ControlFlow::Continue(()))
+    }
+
+    /// The side `event` acts on, by [`aim::Aim`]; `kb` is the side the keyboard is on.
+    fn aim_event(&mut self, kb: &Side, event: &Event) -> aim::Target {
+        let (pw, ph) = self.window.size_in_pixels();
+        let (lw, lh) = self.window.size();
+        // Window coordinates and window-normalized fingers, as window pixels.
+        let px = |x: f32, y: f32| {
+            let x = x * pw as f32 / lw.max(1) as f32;
+            (
+                x.max(0.0) as u32,
+                (y * ph as f32 / lh.max(1) as f32).max(0.0) as u32,
+            )
+        };
+        let input = match *event {
+            Event::KeyDown { .. } | Event::KeyUp { .. } | Event::TextInput { .. } => {
+                aim::Input::Keys
+            }
+            Event::MouseMotion { .. } | Event::MouseWheel { .. } => aim::Input::Pointer,
+            Event::MouseButtonDown { x, y, .. } => {
+                let (x, y) = px(x, y);
+                aim::Input::Press { x, y }
+            }
+            Event::MouseButtonUp { .. } => aim::Input::Lift,
+            Event::FingerDown {
+                finger_id, x, y, ..
+            } => {
+                let (x, y) = px(x * lw as f32, y * lh as f32);
+                aim::Input::Touch {
+                    finger: finger_id,
+                    x,
+                    y,
+                }
+            }
+            Event::FingerMotion { finger_id, .. } => aim::Input::Finger {
+                finger: finger_id,
+                gone: false,
+            },
+            Event::FingerUp { finger_id, .. } | Event::FingerCanceled { finger_id, .. } => {
+                aim::Input::Finger {
+                    finger: finger_id,
+                    gone: true,
+                }
+            }
+            _ => aim::Input::Window,
+        };
+        let cap = kb.stream.as_ref().and_then(|st| st.capture.as_ref());
+        let facts = aim::Facts {
+            layout: &self.layout,
+            size: (pw, ph),
+            locked: cap.is_some_and(|cap| cap.captured() && !cap.desktop()),
+        };
+        self.aim.step(input, &facts)
+    }
+
+    /// The keyboard leaves `side`: what it holds there lifts first ([`aim::leave`]).
+    fn leave(&mut self, side: &mut Side) {
+        let captured = (side.stream.as_ref())
+            .and_then(|st| st.capture.as_ref())
+            .map(|cap| cap.captured());
+        let drawn = (self.overlay.as_ref())
+            .is_some_and(|o| o.console_visible(side.id) || o.ring_open(side.id));
+        let leave = aim::leave(captured, drawn);
+        if let Some(cap) = side.capture_mut() {
+            if leave.release && cap.release(true) {
+                self.capture_off();
+            }
+            if leave.lift {
+                cap.flush_held();
+            }
+        }
+        if let (true, Some(o)) = (leave.cancel, self.overlay.as_mut()) {
+            o.handle_pointer(side.id, PointerInput::Cancel);
+        }
     }
 
     /// A key into the keyboard's shortcuts: a first press the console did not take, and every
@@ -83,15 +172,16 @@ impl Shell {
     }
 
     /// The verdict of `side`'s console, asked before routing: keys and text anywhere; the
-    /// pointer and fingers in its own pixels, off a further screen's window.
+    /// pointer and fingers in its part's own pixels, off a further screen's window.
     fn overlay_takes(&mut self, side: SideId, event: &Event, off_screen: bool) -> bool {
+        let part = self.part(side);
         let Some(o) = self.overlay.as_mut() else {
             return false;
         };
         o.handle_event(side, event)
             || (off_screen
                 && overlay_pointer(event, &self.window)
-                    .is_some_and(|input| o.handle_pointer(side, input)))
+                    .is_some_and(|input| o.handle_pointer(side, in_part(input, part))))
     }
 
     /// The console holds `side`'s stream: its ring is up, or a launch holds over it.
@@ -200,8 +290,10 @@ impl Shell {
     }
 
     /// The loop's own events: the panel's mode, the client's monitors, frame wakes, pads.
-    fn on_loop_event(&mut self, side: &mut Side, event: Event) {
-        let stream = &mut side.stream;
+    fn on_loop_event(&mut self, sides: &mut [Side], event: Event) {
+        let streams = || sides.iter().filter_map(|s| s.stream.as_ref());
+        let any_stream = streams().next().is_some();
+        let screens = streams().any(|st| st.params.shows_screens);
         match event {
             // The panel's rate changed under the window (60 ↔ 165 Hz in the OS
             // settings): no window event fires, and the grid describes the old rate.
@@ -214,8 +306,10 @@ impl Shell {
                 if let Some(m) = super::shell::native_mode_of(&self.window) {
                     self.native = m;
                 }
-                if let Some(st) = stream.as_mut() {
+                for st in sides.iter_mut().filter_map(|s| s.stream.as_mut()) {
                     st.relearn_pacer();
+                }
+                if any_stream {
                     self.clock.relearn_grid(&self.window);
                 }
             }
@@ -223,9 +317,11 @@ impl Shell {
             Event::Display {
                 display_event: DisplayEvent::Added | DisplayEvent::Removed | DisplayEvent::Moved,
                 ..
-            } if stream.as_ref().is_some_and(|st| st.params.shows_screens) => {
-                if let Some(st) = stream.as_mut() {
-                    self.replan_screens(st);
+            } if screens => {
+                for st in sides.iter_mut().filter_map(|s| s.stream.as_mut()) {
+                    if st.params.shows_screens {
+                        self.replan_screens(st);
+                    }
                 }
             }
             // A frame wake only wakes: the frame drain runs this pass either way.
@@ -234,20 +330,23 @@ impl Shell {
         }
     }
 
-    fn on_window_event(&mut self, side: &mut Side, win_event: WindowEvent) -> Result<()> {
-        let ring_open = side.ring_was_open;
-        let stream = &mut side.stream;
+    /// The window's own events, for every side. Focus coming back re-engages the capture of
+    /// the keyboard's side only.
+    fn on_window_event(&mut self, sides: &mut [Side], win_event: WindowEvent) -> Result<()> {
+        let any_stream = sides.iter().any(|s| s.stream.is_some());
         match win_event {
             WindowEvent::FocusLost => {
                 self.scroll_routing.focus_lost();
                 // The compositor may take variable refresh away from an unfocused window.
-                if stream.is_some() {
+                if any_stream {
                     self.clock.forget_refresh_verdict();
                 }
-                if let Some(cap) = stream.as_mut().and_then(|s| s.capture.as_mut()) {
-                    if cap.release(false) {
-                        self.capture_off();
-                        tracing::info!("focus lost — input released");
+                for side in sides.iter_mut() {
+                    if let Some(cap) = side.capture_mut() {
+                        if cap.release(false) {
+                            self.capture_off();
+                            tracing::info!("focus lost — input released");
+                        }
                     }
                 }
                 // Controllers go with keyboard and mouse. SDL already stops
@@ -256,7 +355,7 @@ impl Shell {
                 self.focus_lost = true;
             }
             WindowEvent::FocusGained => {
-                if stream.is_some() {
+                if any_stream {
                     self.clock.forget_refresh_verdict();
                 }
                 // Unlike capture, the controller mask has no "the user meant it"
@@ -265,7 +364,9 @@ impl Shell {
                 self.focus_lost = false;
                 // An auto-release (Alt-Tab) undoes itself; a chord release stays
                 // until the user opts in. With the ring up the grab waits for its close.
-                if let Some(cap) = stream.as_mut().and_then(|s| s.capture.as_mut()) {
+                let side = &mut sides[at(sides, self.layout.keyboard())];
+                let ring_open = side.ring_was_open;
+                if let Some(cap) = side.capture_mut() {
                     if cap.should_reengage() && cap.engage() && !ring_open {
                         self.capture_on(cap);
                         tracing::info!("focus gained — input recaptured");
@@ -289,22 +390,17 @@ impl Shell {
                     if let Err(e) = self.window.set_fullscreen(false) {
                         tracing::warn!(error = %e, "fullscreen exit failed");
                     }
-                    if stream.is_some() {
+                    if any_stream {
                         self.clock.forget_refresh_verdict();
                     }
                     return Ok(());
                 }
-                super::present_whole(
-                    &mut self.presenter,
-                    &self.window,
-                    FrameInput::Redraw,
-                    self.overlay_frame.as_ref(),
-                )?;
+                self.present_sides(|_| FrameInput::Redraw)?;
                 // Match-window: restamp the debounce. The request fires once
                 // `resize_decision`'s DEBOUNCE passes with no further size events,
                 // never per drag-frame.
                 if self.opts.match_window {
-                    if let Some(st) = stream.as_mut() {
+                    for st in sides.iter_mut().filter_map(|s| s.stream.as_mut()) {
                         st.resize_pending = Some(Instant::now());
                     }
                 }
@@ -317,9 +413,13 @@ impl Shell {
                 if let Some(m) = super::shell::native_mode_of(&self.window) {
                     self.native = m;
                 }
-                if let Some(st) = stream.as_mut() {
+                for st in sides.iter_mut().filter_map(|s| s.stream.as_mut()) {
                     st.relearn_pacer();
+                }
+                if any_stream {
                     self.clock.relearn_grid(&self.window);
+                }
+                for st in sides.iter_mut().filter_map(|s| s.stream.as_mut()) {
                     // Screen 0 stands for this window's monitor: off the planned one, replan.
                     let moved = self
                         .window
@@ -331,12 +431,7 @@ impl Shell {
                 }
             }
             WindowEvent::Exposed => {
-                super::present_whole(
-                    &mut self.presenter,
-                    &self.window,
-                    FrameInput::Redraw,
-                    self.overlay_frame.as_ref(),
-                )?;
+                self.present_sides(|_| FrameInput::Redraw)?;
             }
             _ => {}
         }
@@ -397,6 +492,7 @@ impl Shell {
         xrel: f32,
         yrel: f32,
     ) {
+        let part = self.part(side.id);
         let Some(st) = side.stream.as_mut() else {
             return;
         };
@@ -418,15 +514,11 @@ impl Shell {
             };
             if let Some(video) = video {
                 let (lw, lh) = self.window.size();
-                let nx = x / lw.max(1) as f32;
-                let ny = y / lh.max(1) as f32;
-                cap.on_motion_abs(finger_to_frame(
-                    self.opts.video_fit,
-                    self.window.size_in_pixels(),
-                    video,
-                    nx,
-                    ny,
-                ));
+                let (pw, ph) = self.window.size_in_pixels();
+                let nx = aim::across(x / lw.max(1) as f32, part.x, part.w, pw);
+                let ny = aim::across(y / lh.max(1) as f32, part.y, part.h, ph);
+                let fit = self.opts.video_fit;
+                cap.on_motion_abs(finger_to_frame(fit, (part.w, part.h), video, nx, ny));
             }
         } else if st.touch_mouse.leaks(xrel, yrel) {
             // Gaming Mode touch-as-mouse: a leaked position, not a delta — dropped,
@@ -488,9 +580,9 @@ impl Shell {
         self.on_finger(side, phase, touch_id, finger_id, x, y, timestamp);
     }
 
-    /// Touchscreen fingers → the session's touch model. `x`/`y` are window-normalized;
-    /// only DIRECT devices (an INDIRECT trackpad drives the mouse). A three-finger tap
-    /// bumps the stats tier.
+    /// Touchscreen fingers → the session's touch model. `x`/`y` are window-normalized, and
+    /// reach the side's ring and capture normalized to its part. Only DIRECT devices (an
+    /// INDIRECT trackpad drives the mouse). A three-finger tap bumps the stats tier.
     #[allow(clippy::too_many_arguments)]
     fn on_finger(
         &mut self,
@@ -528,14 +620,21 @@ impl Shell {
             }
             st.touch_mouse.fingers_seen = true;
         }
+        let part = self.part(side.id);
+        let (pw, ph) = self.window.size_in_pixels();
+        let (x, y) = (
+            aim::across(x, part.x, part.w, pw),
+            aim::across(y, part.y, part.h, ph),
+        );
         // The lift also reaches the engine, so it never keeps a finger that is gone.
-        let ring = ring_finger(&mut self.overlay, side.id, &self.window, phase, x, y);
+        let ring = ring_finger(&mut self.overlay, side.id, part, phase, x, y);
         if ring && phase != FingerPhase::Up {
             return;
         }
         for act in dispatch_finger(
             phase,
             &self.window,
+            part,
             stream,
             finger_id,
             x,
@@ -568,16 +667,17 @@ impl Shell {
         crate::route::pad_mask(self.focus_lost, overlay_now, capture)
     }
 
-    /// Drain forwarded cursor shape/state and drive the local OS cursor — only
-    /// meaningful in the desktop mouse model (capture's relative lock hides it). The
+    /// Drain forwarded cursor shape/state of `side`'s stream and drive the local OS cursor —
+    /// only meaningful in the desktop mouse model (capture's relative lock hides it). The
     /// decisions are [`CursorModel`](crate::cursor_model::CursorModel)'s; this gathers
     /// its inputs and performs them. `ring_open` is whether the side's ring is up.
-    pub(super) fn cursor_tick(&mut self, st: &mut StreamState, ring_open: bool) {
+    pub(super) fn cursor_tick(&mut self, st: &mut StreamState, side: SideId, ring_open: bool) {
+        let part = self.part(side);
         // Host-framebuffer px → cursor-surface px: the placement scale (physical px per
         // host px) over what the backend scales a cursor by itself, so the pointer is the
         // size it has in the picture, as on Apple. Stretch keeps the shape undistorted.
         let cursor_scale = st.last_video.map_or(1.0, |video| {
-            let p = video_fit::place(self.opts.video_fit, self.window.size_in_pixels(), video);
+            let p = video_fit::place(self.opts.video_fit, (part.w, part.h), video);
             p.scale_x.min(p.scale_y) as f32 / cursor_surface_scale(&self.window)
         });
         // Over a further screen's window the host's pointer is in the picture.
@@ -606,7 +706,7 @@ impl Shell {
                 self.capture_on(cap);
                 // Reappear where the host last had the pointer so the hand-back is seamless.
                 if let (true, Some(video)) = (cap.desktop(), st.last_video) {
-                    self.warp_to_host(video, (hs.x, hs.y));
+                    self.warp_to_host(part, video, (hs.x, hs.y));
                 }
                 tracing::info!(
                     desktop = cap.desktop(),
@@ -618,7 +718,7 @@ impl Shell {
         let inputs = self.cursor_inputs(st, hint_state, ring_open);
         if st.cursor.follow(&inputs, Instant::now()) {
             if let (Some(cap), Some(video)) = (st.capture.as_mut(), st.last_video) {
-                self.warp_to_host(video, (hs.x, hs.y));
+                self.warp_to_host(part, video, (hs.x, hs.y));
                 cap.followed_host((hs.x, hs.y));
             }
         }
@@ -655,17 +755,20 @@ impl Shell {
         }
     }
 
-    /// Put the local cursor on the host's pointer at frame pixel `pos`.
-    fn warp_to_host(&self, video: (u32, u32), pos: (i32, i32)) {
-        let (wx, wy) = content_to_window(
-            self.opts.video_fit,
-            self.window.size(),
-            self.window.size_in_pixels(),
-            video,
-            pos.0,
-            pos.1,
-        );
-        self.mouse.warp_mouse_in_window(&self.window, wx, wy);
+    /// Put the local cursor on the host's pointer at frame pixel `pos` of the picture in
+    /// `part` of the window.
+    fn warp_to_host(&self, part: Rect, video: (u32, u32), pos: (i32, i32)) {
+        let (lw, lh) = self.window.size();
+        let (pw, ph) = self.window.size_in_pixels();
+        // The part in window coordinates: its size, and where it starts.
+        let logical = (part.w * lw / pw.max(1), part.h * lh / ph.max(1));
+        let ox = (part.x * lw / pw.max(1)) as f32;
+        let oy = (part.y * lh / ph.max(1)) as f32;
+        let fit = self.opts.video_fit;
+        let surface = (part.w, part.h);
+        let (wx, wy) = content_to_window(fit, logical, surface, video, pos.0, pos.1);
+        self.mouse
+            .warp_mouse_in_window(&self.window, wx + ox, wy + oy);
     }
 
     /// SDL text input tracks the editing of `side`'s console, the ring's Keyboard slot (IME /
@@ -673,9 +776,19 @@ impl Shell {
     /// as a hidden password, so an IME neither shows nor learns it ([`text_input_want`]). The
     /// IME's candidate window follows the console's field, set only when it moved.
     pub(super) fn text_input_tick(&mut self, side: SideId) {
+        let part = self.part(side);
         let overlay = self.overlay.as_ref();
         let ti = self.sdl_video.text_input();
         if let Some((field, caret)) = overlay.and_then(|o| o.text_input_area(side)) {
+            // The console's field is in its part's pixels.
+            let (dx, dy) = (part.x as i32, part.y as i32);
+            let field = sdl3::rect::Rect::new(
+                field.x() + dx,
+                field.y() + dy,
+                field.width(),
+                field.height(),
+            );
+            let caret = caret + dx;
             let area = area_in_window(
                 field,
                 caret,
@@ -733,22 +846,25 @@ impl Shell {
     }
 
     /// Who owns the pads: what their shortcuts fire, the ring, the mask, and a title playing
-    /// here, which takes them from the console. `want_mask_ui` is [`Shell::ui_wants_mask`]
-    /// from before the pump tick.
-    pub(super) fn pad_owner_tick(&mut self, side: &mut Side, want_mask_ui: bool) {
+    /// here, which takes them from the console. The pads are the window's, so each gate is the
+    /// union over the sides: a pad's shortcut fires on the keyboard's side, the ring holds them
+    /// while any side's ring is up, and the menu events go to the keyboard's side's ring first.
+    /// `want_mask_ui` is [`Shell::ui_wants_mask`] of the keyboard's side, from before the pump
+    /// tick.
+    pub(super) fn pad_owner_tick(&mut self, sides: &mut [Side], want_mask_ui: bool) {
+        let kb = at(sides, self.layout.keyboard());
         // The worker reads the pads' shortcuts before the mask: the exit chord still works
         // with input released or the ring up.
         while let Ok((pad, action, phase)) = self.shortcut_rx.try_recv() {
-            self.fire_action(side, Some(pad), &action, phase);
+            self.fire_action(&mut sides[kb], Some(pad), &action, phase);
         }
         // A pad the console holds open is shared with the game, and a second writer fights it
         // for rumble and lights: closed while the title plays here.
         let let_go = self.browse
-            && side.stream.is_none()
-            && self
-                .overlay
-                .as_ref()
-                .is_some_and(|o| o.playing_here(side.id));
+            && sides.iter().all(|side| {
+                side.stream.is_none()
+                    && (self.overlay.as_ref()).is_some_and(|o| o.playing_here(side.id))
+            });
         if let_go != self.let_go {
             self.let_go = let_go;
             self.gamepad.set_menu_mode(!let_go);
@@ -756,40 +872,54 @@ impl Shell {
         // While the ring is up, or the console holds a launch over the live stream, the
         // pad belongs to the overlay: masked off the wire, polled into menu events. The
         // three gates that keep pad input off client UI flip together.
-        let ring_open = side.stream.is_some() && self.overlay_holds(side.id);
-        if ring_open != side.ring_was_open {
-            side.ring_was_open = ring_open;
-            self.gamepad.set_ring_nav(ring_open);
-            if !ring_open {
-                side.ring_opener = None;
-            }
-            // The ring eats every pointer event, so a button already down would stay pressed
-            // on the host without a flush. It also needs a pointer to aim with: under a lock
-            // the cursor is hidden and every event carries the position the lock froze, so
-            // capture hands the local one back while it is up and takes the window on close.
-            if let Some(cap) = side.capture_mut() {
-                if ring_open {
-                    cap.flush_held();
+        let nav_was = sides.iter().any(|side| side.ring_was_open);
+        let masked_was = sides.iter().any(|side| side.mask_applied);
+        for (i, side) in sides.iter_mut().enumerate() {
+            let ring_open = side.stream.is_some() && self.overlay_holds(side.id);
+            if ring_open != side.ring_was_open {
+                side.ring_was_open = ring_open;
+                if !ring_open {
+                    side.ring_opener = None;
                 }
-                if cap.captured() {
+                // The ring eats every pointer event, so a button already down would stay
+                // pressed on the host without a flush. It also needs a pointer to aim with:
+                // under a lock the cursor is hidden and every event carries the position the
+                // lock froze, so capture hands the local one back while it is up.
+                if let Some(cap) = side.capture_mut() {
                     if ring_open {
-                        self.capture_off();
-                    } else {
-                        self.capture_on(cap);
+                        cap.flush_held();
+                    }
+                    if cap.captured() {
+                        if ring_open {
+                            self.capture_off();
+                        } else {
+                            self.capture_on(cap);
+                        }
                     }
                 }
             }
+            // One owner for the mask: any gate that wants the pads keeps them masked.
+            side.mask_applied = (want_mask_ui && i == kb) || ring_open;
         }
-        // One owner for the mask: any gate that wants the pads keeps them masked.
-        let want_mask = want_mask_ui || ring_open;
-        if want_mask != side.mask_applied {
-            side.mask_applied = want_mask;
-            self.gamepad.set_masked(want_mask);
+        let nav = sides.iter().any(|side| side.ring_was_open);
+        if nav != nav_was {
+            self.gamepad.set_ring_nav(nav);
         }
-        if ring_open {
+        let masked = sides.iter().any(|side| side.mask_applied);
+        if masked != masked_was {
+            self.gamepad.set_masked(masked);
+        }
+        let ring = match sides[kb].ring_was_open {
+            true => Some(sides[kb].id),
+            false => sides
+                .iter()
+                .find(|side| side.ring_was_open)
+                .map(|side| side.id),
+        };
+        if let Some(ring) = ring {
             while let Ok(ev) = self.menu_rx.try_recv() {
                 if let Some(o) = self.overlay.as_mut() {
-                    o.handle_menu(side.id, ev);
+                    o.handle_menu(ring, ev);
                 }
             }
         }
@@ -982,6 +1112,39 @@ pub(super) fn overlay_pointer(event: &Event, window: &sdl3::video::Window) -> Op
     })
 }
 
+/// `input` in the own pixels of `part`, a side's part of the window.
+fn in_part(input: PointerInput, part: Rect) -> PointerInput {
+    let (dx, dy) = (part.x as f32, part.y as f32);
+    match input {
+        PointerInput::Move { x, y } => PointerInput::Move {
+            x: x - dx,
+            y: y - dy,
+        },
+        PointerInput::Down {
+            x,
+            y,
+            button,
+            touch,
+        } => PointerInput::Down {
+            x: x - dx,
+            y: y - dy,
+            button,
+            touch,
+        },
+        PointerInput::Up { x, y, button } => PointerInput::Up {
+            x: x - dx,
+            y: y - dy,
+            button,
+        },
+        PointerInput::Wheel { x, y, dy: wheel } => PointerInput::Wheel {
+            x: x - dx,
+            y: y - dy,
+            dy: wheel,
+        },
+        PointerInput::Cancel => PointerInput::Cancel,
+    }
+}
+
 /// Every touch device SDL sees, as `(id, kind, name)` — logged at connect. Under
 /// gamescope this is the tell for whether Steam Input hands the touchscreen through.
 pub(super) fn touch_devices() -> Vec<(u64, &'static str, String)> {
@@ -1069,15 +1232,16 @@ pub(super) fn pointer_in_window(window: &sdl3::video::Window) -> (f32, f32) {
     (gx - wx as f32, gy - wy as f32)
 }
 
-/// Route one SDL touchscreen finger into the session's [`Capture`]. SDL delivers
-/// window-normalized `x`/`y` (0..1) and a nanosecond `timestamp`; the dispatcher adds
-/// the view's size and the frame position under `fit` (pointer + passthrough).
-/// Down/Move before the first decoded frame are dropped; a lift or cancel always
-/// dispatches so it can release a held contact.
+/// Route one SDL touchscreen finger into the session's [`Capture`]. `x`/`y` (0..1) are
+/// normalized to the side's `part` of the window, and `timestamp` is in nanoseconds; the
+/// dispatcher adds the part's size and the frame position under `fit` (pointer +
+/// passthrough). Down/Move before the first decoded frame are dropped; a lift or cancel
+/// always dispatches so it can release a held contact.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn dispatch_finger(
     phase: FingerPhase,
     window: &sdl3::video::Window,
+    part: Rect,
     stream: &mut Option<StreamState>,
     finger_id: u64,
     x: f32,
@@ -1088,7 +1252,7 @@ pub(super) fn dispatch_finger(
     let Some(st) = stream.as_mut() else {
         return Vec::new();
     };
-    let (pw, ph) = window.size_in_pixels();
+    let (pw, ph) = (part.w, part.h);
     let abs = match st.last_video {
         Some(video) => finger_to_frame(fit, (pw, ph), video, x, y),
         None if matches!(phase, FingerPhase::Up | FingerPhase::Cancel) => Abs {
@@ -1138,11 +1302,12 @@ pub(super) fn on_touch_act(
 }
 
 /// A touchscreen finger while the ring of `side` is up goes to the ring as a pointer, not the
-/// gesture engine. Returns true when the ring took it; a cancel is the engine's alone.
+/// gesture engine. `x`/`y` are normalized to the side's `part`. Returns true when the ring took
+/// it; a cancel is the engine's alone.
 pub(super) fn ring_finger(
     overlay: &mut Option<Box<dyn Overlay>>,
     side: SideId,
-    window: &sdl3::video::Window,
+    part: Rect,
     phase: FingerPhase,
     x: f32,
     y: f32,
@@ -1150,8 +1315,7 @@ pub(super) fn ring_finger(
     let Some(o) = overlay.as_mut().filter(|o| o.ring_open(side)) else {
         return false;
     };
-    let (pw, ph) = window.size_in_pixels();
-    let (x, y) = (x * pw as f32, y * ph as f32);
+    let (x, y) = (x * part.w as f32, y * part.h as f32);
     let input = match phase {
         FingerPhase::Cancel => return false,
         FingerPhase::Down => PointerInput::Down {

@@ -159,14 +159,16 @@ impl Shell {
         }
     }
 
-    /// The dial at the window centre (a locked pointer has no position worth opening at). Its
-    /// highlight starts on the centre, so Select+A then A opens the sheet. `pad` opened it.
+    /// The dial at the centre of the side's part (a locked pointer has no position worth
+    /// opening at). Its highlight starts on the centre, so Select+A then A opens the sheet.
+    /// `pad` opened it.
     fn toggle_ring(&mut self, side: &mut Side, pad: Option<u8>) {
+        let part = self.part(side.id);
         let Some(o) = self.overlay.as_mut() else {
             return;
         };
         side.ring_opener = pad;
-        let (pw, ph) = self.window.size_in_pixels();
+        let (pw, ph) = (part.w, part.h);
         o.ring_input(
             side.id,
             RingInput::Toggle {
