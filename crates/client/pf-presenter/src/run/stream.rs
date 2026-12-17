@@ -79,6 +79,9 @@ impl StreamState {
             resize_pending: None,
             resize_sent_at: None,
             resize_requested: None,
+            lone_size: (0, 0),
+            split_sized: false,
+            contain: false,
             shown_mode: None,
             titled: None,
             resize_overlay: ResizeIndicator::default(),
@@ -86,6 +89,15 @@ impl StreamState {
             screens: Default::default(),
             chosen,
             params: retry_params,
+        }
+    }
+
+    /// How the picture fills its side: whole while a size the sides asked is on its way
+    /// ([`Self::contain`]), else as the launch chose.
+    pub(super) fn fit(&self) -> punktfunk_core::video_fit::VideoFit {
+        match self.contain {
+            true => punktfunk_core::video_fit::VideoFit::Fit,
+            false => self.chosen.video_fit,
         }
     }
 
@@ -194,17 +206,16 @@ impl std::task::Wake for FrameWaker {
     }
 }
 
-/// Replace the params' requested w/h with the window's physical pixel size × the render
-/// scale — even-floored (the host's `validate_dimensions` rejects odd) and clamped to a
-/// sane minimum — keeping the resolved refresh. Above 1x the view is the window's own
-/// pixels. Fullscreen, the window is the display.
+/// Replace the params' requested w/h with `pw`×`ph`, the side's physical pixels (the whole
+/// window with one side), × the render scale — even-floored (the host's
+/// `validate_dimensions` rejects odd) and clamped to a sane minimum — keeping the resolved
+/// refresh. Above 1x the view is the side's own pixels. Fullscreen, the window is the display.
 pub(super) fn apply_match_window(
     params: &mut SessionParams,
-    window: &sdl3::video::Window,
+    (pw, ph): (u32, u32),
     render_scale: f64,
     max_dim: u32,
 ) {
-    let (pw, ph) = window.size_in_pixels();
     let ((w, h), view) = window_mode(pw, ph, render_scale, max_dim);
     params.mode.width = w;
     params.mode.height = h;
@@ -268,12 +279,13 @@ pub(super) fn hud_mode_tick(
     st.shown_mode = Some(m);
 }
 
-/// The size `mode` has on `window`'s panel as `fit` places it over the window, and the size
-/// of that whole panel. Neither when the panel states no size or the display's mode is
-/// unknown.
+/// The size `mode` has on `window`'s panel as `fit` places it over `shown` pixels of the
+/// window, and the size of that whole panel. Neither when the panel states no size or the
+/// display's mode is unknown.
 fn resized_on_glass(
     window: &sdl3::video::Window,
     mode: (u32, u32),
+    shown: (u32, u32),
     fit: punktfunk_core::video_fit::VideoFit,
 ) -> crate::display_size::OnGlass {
     let Some(desktop) = super::shell::native_mode_of(window) else {
@@ -281,47 +293,65 @@ fn resized_on_glass(
     };
     let desktop = (desktop.width, desktop.height);
     let panel = window_panel_mm(window);
-    crate::display_size::OnGlass::of(mode, window.size_in_pixels(), desktop, panel, fit)
+    crate::display_size::OnGlass::of(mode, shown, desktop, panel, fit)
 }
 
-/// Fire the debounced `Reconfigure` once [`resize_decision`] settles. Physical pixels × the
-/// render scale, with the view [`window_mode`] pairs with them and the size the picture then
-/// has on the glass. [`resize_decision`] owns the debounce, the spacing between requests (the
-/// accept ack round-trips in milliseconds, so the spacing also keeps ~one request
-/// outstanding), the clamp, and the once-per-ask rule.
-pub(super) fn resize_tick(
-    st: &mut StreamState,
-    window: &mut sdl3::video::Window,
-    persist: &mut dyn FnMut(u32, u32),
+/// The size and view a side's stream asks for while it shows in `part` pixels: the part, at
+/// the render scale, while the window is split or the stream follows the window; the size it
+/// streams at alone (`alone`) once the window is whole again after a split sized it. `None`:
+/// the launch's own size stands, as with one side and no Match-window.
+pub(super) fn side_ask(
+    split: bool,
+    match_window: bool,
+    split_sized: bool,
+    part: (u32, u32),
+    alone: (u32, u32),
     render_scale: f64,
     max_dim: u32,
-    fullscreen: bool,
-) {
+) -> Option<SizeAsk> {
+    match (split || match_window, split_sized) {
+        (true, _) => Some(window_mode(part.0, part.1, render_scale, max_dim)),
+        (false, true) => Some((alone, None)),
+        (false, false) => None,
+    }
+}
+
+/// Fire the debounced `Reconfigure` toward `target` ([`side_ask`]) once [`resize_decision`]
+/// settles, with the size the picture then has over `shown` pixels of the glass.
+/// [`resize_decision`] owns the debounce, the spacing between requests (the accept ack
+/// round-trips in milliseconds, so the spacing also keeps ~one request outstanding), the
+/// clamp, and the once-per-ask rule. `persist` hears the window's logical size at each settle.
+/// `true` when an ask went out.
+pub(super) fn resize_tick(
+    st: &mut StreamState,
+    window: &sdl3::video::Window,
+    target: SizeAsk,
+    shown: (u32, u32),
+    persist: Option<&mut dyn FnMut(u32, u32)>,
+) -> bool {
     let Some(c) = &st.connector else {
-        return; // not connected yet — the pending stamp survives until we are
+        return false; // not connected yet — the pending stamp survives until we are
     };
     let m = c.mode();
-    // resize_decision re-normalizes idempotently.
-    let (pw, ph) = window.size_in_pixels();
-    let (pixel_size, view) = window_mode(pw, ph, render_scale, max_dim);
     match resize_decision(
         Instant::now(),
         &mut st.resize_pending,
         st.resize_sent_at,
         st.resize_requested,
         ((m.width, m.height), st.params.view),
-        (pixel_size, view),
+        target,
     ) {
-        ResizeAction::Wait => {}
+        ResizeAction::Wait => false,
         ResizeAction::Settled(target) => {
             // Persist the window's logical size for the next launch even when no request
-            // goes out (e.g. resized back to the streamed size). Not a fullscreen size: the
-            // next windowed start would open at the display's.
-            if !fullscreen {
+            // goes out (e.g. resized back to the streamed size).
+            if let Some(persist) = persist {
                 let (lw, lh) = window.size();
                 persist(lw, lh);
             }
-            let Some(((w, h), view)) = target else { return };
+            let Some(((w, h), view)) = target else {
+                return false;
+            };
             tracing::info!(w, h, ?view, "window resized — requesting mode switch");
             // The live rate stays, fraction and all.
             let mode = Mode {
@@ -330,7 +360,7 @@ pub(super) fn resize_tick(
                 ..m
             };
             // The mode follows the window, so the picture covers it.
-            let on = resized_on_glass(window, (w, h), st.params.video_fit);
+            let on = resized_on_glass(window, (w, h), shown, st.params.video_fit);
             let size = punktfunk_core::quic::DisplaySize::changed(on.picture);
             let monitor = punktfunk_core::quic::DisplaySize::changed(on.monitor);
             if c.request_mode_on_monitor(mode, Some(view.unwrap_or((w, h))), size, monitor)
@@ -346,6 +376,7 @@ pub(super) fn resize_tick(
             // Scrim + spinner until a frame at this size lands: the live drag stays
             // sharp; only the host's rebuild gap is covered.
             st.resize_overlay.steering((w, h), view, Instant::now());
+            true
         }
     }
 }
@@ -680,7 +711,8 @@ impl Shell {
         params.force_software = force_software.clone();
         let chosen = st.chosen;
         self.end_stream(side, SessionPhase::Reconnecting(r.phase));
-        let mut next = self.start_stream(params, force_software, None, alone);
+        self.presenter.set_video_fit(side.id, chosen.video_fit);
+        let mut next = self.start_stream(side.id, params, force_software, None, alone);
         next.redial = redial;
         next.chosen = chosen;
         side.stream = Some(next);
@@ -845,26 +877,33 @@ impl Shell {
         }
     }
 
-    /// A new stream on `params`, sized to the window under Match-window, with the size its
-    /// picture has on the glass. `asked` is a window size requested just before, which the
-    /// window may not have yet. `alone`: no other side has a stream, so the window's clock
-    /// starts over with this one.
+    /// A new stream on `params` for `side`, sized to the side's part while the window is split
+    /// or under Match-window, with the size its picture has on the glass. `asked` is a window
+    /// size requested just before, which the window may not have yet. `alone`: no other side
+    /// has a stream, so the window's clock starts over with this one.
     pub(super) fn start_stream(
         &mut self,
+        side: SideId,
         mut params: SessionParams,
         force_software: Arc<AtomicBool>,
         asked: Option<(u32, u32)>,
         alone: bool,
     ) -> StreamState {
-        if self.opts.match_window {
+        let split = self.layout.count() > 1;
+        let lone = match (params.mode.width, params.mode.height) {
+            (0, _) | (_, 0) => (self.native.width, self.native.height),
+            size => size,
+        };
+        let part = self.part(side);
+        if self.opts.match_window || split {
             apply_match_window(
                 &mut params,
-                &self.window,
+                (part.w, part.h),
                 self.opts.render_scale,
                 self.opts.render_scale_max_dim,
             );
         }
-        let on = self.on_glass(&params, asked);
+        let on = self.on_glass(&params, asked, (part.w, part.h));
         (params.display_mm, params.monitor_mm) = (on.picture, on.monitor);
         let mut screens = screens::ScreenWindows::default();
         params.screens = self.plan_screens(&mut screens, params.shows_screens, params.mode);
@@ -878,6 +917,7 @@ impl Shell {
             self.chosen(),
         );
         st.screens = screens;
+        (st.lone_size, st.split_sized) = (lone, split);
         if alone {
             self.clock = WindowClock::new(self.native.refresh_hz);
         }
@@ -885,23 +925,19 @@ impl Shell {
     }
 
     /// The size `p.mode` has on the window's panel, as `p.video_fit` places it over the size
-    /// the client asked for ([`crate::display_size::shown_px`]), then the size of that whole
-    /// panel. Under Match-window the first is the window's own size, and each resize sends
-    /// the next ([`resize_tick`]).
+    /// the client asked for ([`crate::display_size::shown_px`]) of `part`, the side's pixels,
+    /// then the size of that whole panel. Under Match-window the first is the side's own size,
+    /// and each resize sends the next ([`resize_tick`]).
     fn on_glass(
         &self,
         p: &SessionParams,
         asked: Option<(u32, u32)>,
+        part: (u32, u32),
     ) -> crate::display_size::OnGlass {
         let panel = window_panel_mm(&self.window);
         let desktop = super::shell::native_mode_of(&self.window).unwrap_or(self.native);
         let desktop = (desktop.width, desktop.height);
-        let shown = crate::display_size::shown_px(
-            self.fullscreen,
-            desktop,
-            asked,
-            self.window.size_in_pixels(),
-        );
+        let shown = crate::display_size::shown_px(self.fullscreen, desktop, asked, part);
         let mode = (p.mode.width, p.mode.height);
         let on = crate::display_size::OnGlass::of(mode, shown, desktop, panel, p.video_fit);
         let (mm, monitor) = (on.picture, on.monitor);
@@ -1050,7 +1086,7 @@ impl Shell {
                                 prev.shutdown(&mut self.presenter, id);
                             }
                             self.adopt_launch(id, &params, !others);
-                            let st = self.start_stream(*params, force_software, None, !others);
+                            let st = self.start_stream(id, *params, force_software, None, !others);
                             *stream = Some(st);
                             if let Some(o) = self.overlay.as_mut() {
                                 o.session_phase(id, SessionPhase::Connecting);
@@ -1074,33 +1110,56 @@ impl Shell {
 }
 
 impl Shell {
-    /// Per-pass upkeep of `side`'s stream: the HUD/title mode, the Match-window request, the
-    /// resize scrim's timeout and the touch long-press clock.
+    /// Per-pass upkeep of `side`'s stream: the HUD/title mode, the size it asks for
+    /// ([`side_ask`]), the resize scrim's timeout and the touch long-press clock.
     pub(super) fn stream_tick(&mut self, side: SideId, st: &mut StreamState) {
         // HUD/title follow the live mode slot on any accepted switch — also when the
         // match-window follower is off (another trigger, or a host-side rollback).
         hud_mode_tick(st, &mut self.window, &self.opts.window_title);
-        if self.opts.match_window {
-            resize_tick(
-                st,
-                &mut self.window,
-                self.opts.on_window_size.as_mut(),
-                self.opts.render_scale,
-                self.opts.render_scale_max_dim,
-                self.fullscreen,
-            );
-        }
+        self.size_tick(side, st);
         // A switch the host rejected/capped never delivers the exact target frame —
         // drop the scrim so it cannot linger.
         if let Some(c) = &st.connector {
             st.resize_overlay.refusals(c.mode_refusals());
         }
         st.resize_overlay.tick(Instant::now());
+        if st.contain && !st.resize_overlay.active() {
+            st.contain = false;
+            self.presenter.set_video_fit(side, st.fit());
+        }
         self.start_tick(side, st);
         // Touch long-press: a still finger raises no SDL event, so the gesture engine
         // needs the clock — SDL ticks, the millisecond base the finger timestamps use.
         if let Some(cap) = st.capture.as_mut() {
             cap.tick(sdl3::timer::ticks() as f64);
+        }
+    }
+
+    /// The size `side`'s stream asks for ([`side_ask`]) once its stamp settles. An ask the
+    /// sides made shows the picture whole until the new size arrives.
+    fn size_tick(&mut self, side: SideId, st: &mut StreamState) {
+        let split = self.layout.count() > 1;
+        let part = self.part(side);
+        let Some(target) = side_ask(
+            split,
+            self.opts.match_window,
+            st.split_sized,
+            (part.w, part.h),
+            st.lone_size,
+            self.opts.render_scale,
+            self.opts.render_scale_max_dim,
+        ) else {
+            return;
+        };
+        // Not a fullscreen size: the next windowed start would open at the display's.
+        let persist = (self.opts.match_window && !self.fullscreen)
+            .then_some(self.opts.on_window_size.as_mut() as &mut dyn FnMut(u32, u32));
+        if !resize_tick(st, &self.window, target, (part.w, part.h), persist) {
+            return;
+        }
+        if split || st.split_sized {
+            (st.split_sized, st.contain) = (split, true);
+            self.presenter.set_video_fit(side, st.fit());
         }
     }
 
@@ -1527,6 +1586,51 @@ mod tests {
         assert_eq!(window_mode(1600, 900, 0.5, 8192), ((800, 450), None));
         // The codec wall leaves the mode no larger than the window: nothing to shrink.
         assert_eq!(window_mode(4096, 2304, 2.0, 4096), ((4096, 2304), None));
+    }
+
+    /// A side's stream asks for its part while the window is split, and for the size it
+    /// streams at alone once the window is whole again. One side without Match-window asks
+    /// nothing, as before sides.
+    #[test]
+    fn a_side_asks_for_its_part_while_split() {
+        let (part, alone) = ((960, 1080), (1920, 1080));
+        // (split, match_window, split_sized) → ask
+        let rows = [
+            ("one side, launch size", (false, false, false), None),
+            (
+                "one side, Match-window",
+                (false, true, false),
+                Some(((960, 1080), None)),
+            ),
+            ("split", (true, false, false), Some(((960, 1080), None))),
+            (
+                "split again",
+                (true, false, true),
+                Some(((960, 1080), None)),
+            ),
+            (
+                "whole again",
+                (false, false, true),
+                Some(((1920, 1080), None)),
+            ),
+            (
+                "whole, Match-window",
+                (false, true, true),
+                Some(((960, 1080), None)),
+            ),
+        ];
+        for (name, (split, mw, sized), want) in rows {
+            assert_eq!(
+                side_ask(split, mw, sized, part, alone, 1.0, 8192),
+                want,
+                "{name}"
+            );
+        }
+        assert_eq!(
+            side_ask(true, false, false, part, alone, 2.0, 8192),
+            Some(((1920, 2160), Some((960, 1080)))),
+            "the render scale holds for a side"
+        );
     }
 
     /// A host that reads the view sends a frame at it, any other host one at the mode:

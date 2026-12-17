@@ -534,6 +534,13 @@ struct StreamState {
     /// Last size and view actually requested. Each distinct ask at most once: a rejected
     /// one is not re-asked until it changes, and a host-side rollback cannot loop forever.
     resize_requested: Option<stream::SizeAsk>,
+    /// The size this stream asks for alone, which a split gives back once the window is whole.
+    lone_size: (u32, u32),
+    /// A split asked this stream for its part's size ([`stream::side_ask`]).
+    split_sized: bool,
+    /// A size the sides asked is on its way: until it arrives the picture shows whole
+    /// ([`StreamState::fit`]).
+    contain: bool,
     /// Connector mode last shown in the HUD/title — a change refreshes both.
     shown_mode: Option<Mode>,
     /// The picture size and refresh the window title names.
@@ -617,7 +624,7 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
                     .view
                     .unwrap_or((params.mode.width, params.mode.height)),
             );
-            Some(sh.start_stream(params, force_software, asked, true))
+            Some(sh.start_stream(SideId::FIRST, params, force_software, asked, true))
         }
         ModeCtl::Browse(_) => None,
     };
@@ -774,6 +781,7 @@ impl Shell {
             o.open_side(id);
         }
         self.sides_changed();
+        map::ask_sizes(sides);
         Some(id)
     }
 
@@ -803,6 +811,7 @@ impl Shell {
         }
         self.aim.forget(side);
         self.sides_changed();
+        map::ask_sizes(sides);
     }
 }
 

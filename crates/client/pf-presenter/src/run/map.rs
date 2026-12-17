@@ -128,7 +128,10 @@ impl Shell {
                 self.close_side(sides, side);
                 return;
             }
-            MapAction::Stack => self.layout.stack(),
+            MapAction::Stack => {
+                self.layout.stack();
+                ask_sizes(sides);
+            }
             MapAction::Cancel => return,
         }
         self.sides_changed();
@@ -169,6 +172,13 @@ impl Shell {
         if let (true, Some(o)) = (self.browse, self.overlay.as_mut()) {
             o.set_sides(&self.layout);
         }
+    }
+}
+
+/// The sides' parts changed: each stream asks for its new size once the debounce settles.
+pub(super) fn ask_sizes(sides: &mut [Side]) {
+    for st in sides.iter_mut().filter_map(|s| s.stream.as_mut()) {
+        st.resize_pending = Some(Instant::now());
     }
 }
 
