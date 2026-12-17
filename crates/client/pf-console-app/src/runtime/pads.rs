@@ -438,6 +438,7 @@ pub fn menu_sample(batch: &[PadSample], face: [u32; 4]) -> MenuSample {
             b(y),
             b(gamepad::BTN_LB),
             b(gamepad::BTN_RB),
+            b(gamepad::BTN_START),
         ]) {
             *o |= v;
         }

@@ -42,6 +42,8 @@ pub enum MenuEvent {
     Tertiary,
     JumpBack,
     JumpForward,
+    /// ☰, the Menu or Start button.
+    Menu,
 }
 
 /// Menu haptic pulse. Never during a stream.
@@ -54,8 +56,8 @@ pub enum MenuPulse {
 
 #[derive(Clone, Copy, Default)]
 pub struct MenuSample {
-    /// a, b, x, y, l1, r1 — the order [`MenuNav::poll`] maps to events.
-    pub buttons: [bool; 6],
+    /// a, b, x, y, l1, r1, ☰ — the order [`MenuNav::poll`] maps to events.
+    pub buttons: [bool; 7],
     /// Left stick, SDL convention (+y = down).
     pub lx: i16,
     pub ly: i16,
@@ -68,7 +70,7 @@ pub struct MenuSample {
 pub struct MenuNav {
     /// Next poll adopts held state without firing (mode entry, stream detach, pad change).
     snapshot_pending: bool,
-    was: [bool; 6],
+    was: [bool; 7],
     dir: Option<MenuDir>,
     /// Instant `dir` engaged; start of [`MENU_REPEAT_DELAY`].
     dir_since: Instant,
@@ -120,7 +122,7 @@ impl MenuNav {
     pub fn new() -> MenuNav {
         MenuNav {
             snapshot_pending: true,
-            was: [false; 6],
+            was: [false; 7],
             dir: None,
             dir_since: Instant::now(),
             last_repeat: Instant::now(),
@@ -207,13 +209,14 @@ impl MenuNav {
             }
             self.sector_announced = sector.is_some();
         }
-        const EVENTS: [MenuEvent; 6] = [
+        const EVENTS: [MenuEvent; 7] = [
             MenuEvent::Confirm,
             MenuEvent::Back,
             MenuEvent::Tertiary,
             MenuEvent::Secondary,
             MenuEvent::JumpBack,
             MenuEvent::JumpForward,
+            MenuEvent::Menu,
         ];
         for (i, ev) in EVENTS.iter().enumerate() {
             if s.buttons[i] && !self.was[i] {
@@ -633,7 +636,7 @@ mod menu_nav_tests {
         let t = Instant::now();
         events(&mut nav, &sample(), t);
         let mut s = sample();
-        s.buttons = [false, false, true, true, true, true]; // x, y, l1, r1
+        s.buttons = [false, false, true, true, true, true, true]; // x, y, l1, r1, ☰
         assert_eq!(
             events(&mut nav, &s, t + Duration::from_millis(10)),
             vec![
@@ -641,6 +644,7 @@ mod menu_nav_tests {
                 MenuEvent::Secondary,
                 MenuEvent::JumpBack,
                 MenuEvent::JumpForward,
+                MenuEvent::Menu,
             ]
         );
     }

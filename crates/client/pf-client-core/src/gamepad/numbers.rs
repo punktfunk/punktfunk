@@ -1021,7 +1021,7 @@ mod tests {
         n.opened(2, None, &info("B", false), t);
         n.change_order(Ask::Start, t);
         let a = |down: bool| MenuSample {
-            buttons: [down, false, false, false, false, false],
+            buttons: [down, false, false, false, false, false, false],
             ..MenuSample::default()
         };
         let (mut nav, mut steering) = (MenuNav::new(), Vec::new());

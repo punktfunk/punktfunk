@@ -278,6 +278,7 @@ fn menu_sample(pad: &sdl3::gamepad::Gamepad) -> MenuSample {
             pad.button(Button::North),
             pad.button(Button::LeftShoulder),
             pad.button(Button::RightShoulder),
+            pad.button(Button::Start),
         ],
         lx: pad.axis(Axis::LeftX),
         ly: pad.axis(Axis::LeftY),
@@ -2569,7 +2570,7 @@ mod menu_merge_tests {
     fn either_pad_drives_the_menu() {
         let idle = MenuSample::default();
         let pressing = MenuSample {
-            buttons: [true, false, false, false, false, false],
+            buttons: [true, false, false, false, false, false, false],
             ..MenuSample::default()
         };
         // Player 2's A must survive the fold: polling only one pad would leave a second

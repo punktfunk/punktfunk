@@ -358,6 +358,10 @@ impl Side {
     }
 
     fn handle_menu(&mut self, event: MenuEvent) -> Option<MenuPulse> {
+        // ☰ moves nothing, not even the glyph legend or the ring's idle clock.
+        if event == MenuEvent::Menu {
+            return None;
+        }
         if !self.console_visible() && self.ring.open() {
             let pulse = self.ring.menu(event);
             return match &self.shell {

@@ -860,7 +860,8 @@ impl LibraryScreen {
             | MenuEvent::Move(_)
             | MenuEvent::Sector(_)
             | MenuEvent::JumpBack
-            | MenuEvent::JumpForward => None,
+            | MenuEvent::JumpForward
+            | MenuEvent::Menu => None,
         }
     }
 

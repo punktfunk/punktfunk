@@ -1269,7 +1269,7 @@ mod tests {
     fn a_button_held_across_attach_is_adopted() {
         use crate::menu_nav::{MenuEvent, MenuNav, MenuSample};
         let b = |down| MenuSample {
-            buttons: [false, down, false, false, false, false],
+            buttons: [false, down, false, false, false, false, false],
             ..MenuSample::default()
         };
         // What `menu_poll` does with one merged sample.
@@ -1370,7 +1370,7 @@ mod tests {
 
     fn a_down(down: bool) -> MenuSample {
         MenuSample {
-            buttons: [down, false, false, false, false, false],
+            buttons: [down, false, false, false, false, false, false],
             ..MenuSample::default()
         }
     }
@@ -1594,5 +1594,35 @@ mod tests {
             fired.iter().map(|e| e.side).collect::<Vec<_>>(),
             [Some(right)]
         );
+    }
+
+    /// ☰ on a console side is [`MenuEvent::Menu`] from its controller. On a streaming side it
+    /// stays the game's Start, forwarded both ways.
+    #[test]
+    fn the_menu_button_is_a_menu_event_on_the_console_and_the_games_in_a_stream() {
+        let first = SideId::FIRST;
+        let t = Instant::now();
+        let mut sides = one_side(console());
+        let menu = |held| MenuSample {
+            buttons: [false, false, false, false, false, false, held],
+            ..MenuSample::default()
+        };
+        let mut poll = |held, at| {
+            let pads = [(3, Some(first), menu(held))];
+            menu_events(&mut sides, &mut Vec::new(), &pads, &[first], at)
+        };
+        assert!(poll(false, t).is_empty());
+        let fired = poll(true, t + Duration::from_millis(10));
+        assert_eq!(
+            fired
+                .iter()
+                .map(|e| (e.side, e.pad, e.event))
+                .collect::<Vec<_>>(),
+            [(Some(first), 3, MenuEvent::Menu)]
+        );
+
+        let mut pad = PadRoute::new(&desktop(), &[]);
+        assert_eq!(route(down(START), &host(), &mut pad, t), [on(START)]);
+        assert_eq!(route(up(START), &host(), &mut pad, t), [off(START)]);
     }
 }

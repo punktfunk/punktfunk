@@ -159,7 +159,7 @@
   "codes": {
     "phase": ["connecting", "streaming", "failed", "ended", "reconnecting", "retired", "awaiting_approval", "retired"],
     "stale": ["fresh", "waking", "offline"],
-    "menu": ["up", "down", "left", "right", "confirm", "back", "secondary", "tertiary", "jump_back", "jump_forward", "ok_down", "ok_up"],
+    "menu": ["up", "down", "left", "right", "confirm", "back", "secondary", "tertiary", "jump_back", "jump_forward", "ok_down", "ok_up", "menu"],
     "push": ["hosts", "pair", "wake", "notice", "speed", "library_begin", "library_phase", "library_games", "library_cached", "library_running", "library_stale", "settings", "presets", "known_hosts", "pads", "navigate", "prompt", "licenses", "pad_test", "library_downloads", "profiles", "hidden", "hide", "launch_refused", "device_code", "dial_end", "seat_wake"]
   },
   "$codes": "The integer codes a host passes, each list indexed by code (bridge::phase_code, stale_code, menu_code, Push::from_code). A phase, menu or push code past its list is refused; a stale code past it reads as fresh."

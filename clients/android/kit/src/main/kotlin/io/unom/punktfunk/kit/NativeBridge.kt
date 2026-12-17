@@ -1227,7 +1227,7 @@ object NativeBridge {
     )
 
     /**
-     * The raw pad, whenever it changes: [buttons] bit i = a, b, x, y, l1, r1 held; [lx]/[ly] the left
+     * The raw pad, whenever it changes: [buttons] bit i = a, b, x, y, l1, r1, ☰ held; [lx]/[ly] the left
      * stick in wire units (±32767, +y down); [dpad] bit i = up, down, left, right held. Native runs
      * the shared menu synthesizer over it (dead zone, repeat, hysteresis).
      */
@@ -1236,7 +1236,7 @@ object NativeBridge {
     /**
      * A discrete menu event: 0..3 move up/down/left/right, 4 confirm, 5 back, 6 secondary (Y),
      * 7 tertiary (X), 8 jump back (L1), 9 jump forward (R1), 10/11 a remote's OK down/up (acts on
-     * release; held, it opens the card's menu). For input that is already an event on this side
+     * release; held, it opens the card's menu), 12 ☰. For input that is already an event on this side
      * (a TV remote's D-pad keys, the touch legend).
      */
     external fun nativeConsoleMenu(handle: Long, event: Int)

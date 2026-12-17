@@ -239,7 +239,11 @@ impl Console {
             .warm_up(canvas, viewport, &self.fonts, &mut frame_done);
     }
 
+    /// One menu event from `source`. ☰ moves nothing, not even the glyph legend.
     pub fn menu(&mut self, event: MenuEvent, source: InputSource) -> Option<MenuPulse> {
+        if event == MenuEvent::Menu {
+            return None;
+        }
         self.shell.note_input_source(source);
         self.shell.handle_menu(event)
     }

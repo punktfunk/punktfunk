@@ -378,7 +378,7 @@ pub enum MenuCode {
 }
 
 /// 0..3 move up/down/left/right, 4 confirm, 5 back, 6 secondary (Y), 7 tertiary (X),
-/// 8 jump back (L1), 9 jump forward (R1), 10/11 a remote's OK down/up.
+/// 8 jump back (L1), 9 jump forward (R1), 10/11 a remote's OK down/up, 12 ☰.
 pub fn menu_code(code: u8) -> Option<MenuCode> {
     Some(MenuCode::Menu(match code {
         0 => MenuEvent::Move(MenuDir::Up),
@@ -392,6 +392,7 @@ pub fn menu_code(code: u8) -> Option<MenuCode> {
         8 => MenuEvent::JumpBack,
         9 => MenuEvent::JumpForward,
         10 | 11 => return Some(MenuCode::Ok(code == 10)),
+        12 => MenuEvent::Menu,
         _ => return None,
     }))
 }
@@ -960,6 +961,7 @@ mod tests {
                 "jump_forward" => MenuCode::Menu(MenuEvent::JumpForward),
                 "ok_down" => MenuCode::Ok(true),
                 "ok_up" => MenuCode::Ok(false),
+                "menu" => MenuCode::Menu(MenuEvent::Menu),
                 _ => panic!("menu code {code} names {name}"),
             };
             assert_eq!(menu_code(code as u8), Some(want), "menu {code}");
