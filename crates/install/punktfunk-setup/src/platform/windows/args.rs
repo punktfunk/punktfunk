@@ -1,8 +1,8 @@
 //! The Inno Setup command-line dialect.
 //!
 //! Winget, `punktfunk-host`'s auto-update (`update/windows.rs`), the client's own update, and
-//! rollback spawn this installer with these flags, and an already-installed box hands the new installer the
-//! old flags on its first update. This parser is a compatibility floor:
+//! rollback spawn this installer with these flags, and an already-installed box hands the new
+//! installer the old flags on its first update. This parser is a compatibility floor:
 //! `design/installer-v2-windows.md` D5.
 //!
 //! Inno ignores flags it does not know. A strict exit here bricks a future updater

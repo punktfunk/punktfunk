@@ -11,7 +11,6 @@ use pf_update_check::manifest::WindowsClientAsset;
 use std::os::windows::process::CommandExt as _;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::time::Duration;
 
 const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -28,10 +27,6 @@ const INSTALLER_ARGS: [&str; 5] = [
 ];
 
 const INSTALLER_PREFIX: &str = "punktfunk-client-setup-";
-
-/// A healthy install ends this app within seconds of starting, by closing it.
-const EARLY_EXIT: Duration = Duration::from_secs(5);
-const POLL: Duration = Duration::from_millis(250);
 
 /// `%LOCALAPPDATA%\punktfunk`, the folder the client's log already lives in.
 fn data_dir() -> PathBuf {
@@ -65,8 +60,9 @@ pub(super) fn log_path(version: &str) -> PathBuf {
     data_dir().join("logs").join(format!("update-{name}.log"))
 }
 
-/// Blocking: download, verify, start the installer. `Ok` once it runs; this app is then closed
-/// by the install itself. `Err` when it does not run, or ends while this app is still open.
+/// Blocking: download, verify, run the installer. The install closes this app, so a healthy run
+/// never returns. `Err` when the installer does not run, or ends while this app is still open.
+/// `Ok` only when the installer runs but cannot be waited on.
 pub(super) fn install(
     asset: &WindowsClientAsset,
     progress: &dyn Fn(u64, Option<u64>),
@@ -123,18 +119,13 @@ pub(super) fn install(
     }
     .map_err(|e| format!("spawn installer: {e}"))?;
 
-    let mut waited = Duration::ZERO;
-    while waited < EARLY_EXIT {
-        std::thread::sleep(POLL);
-        waited += POLL;
-        if let Ok(Some(status)) = child.try_wait() {
-            return Err(format!(
-                "installer exited ({status}) with this app still running — log: {}",
-                log.display()
-            ));
-        }
-    }
-    Ok(())
+    let Ok(status) = child.wait() else {
+        return Ok(());
+    };
+    Err(format!(
+        "installer exited ({status}) with this app still running — log: {}",
+        log.display()
+    ))
 }
 
 #[cfg(test)]
