@@ -252,6 +252,12 @@ mod presenter {
             each!(self, p => p.recreate_swapchain(window))
         }
 
+        /// A fresh Vulkan swapchain; the D3D11 swapchain keeps no such state.
+        #[cfg(windows)]
+        pub(crate) fn renew_swapchain(&mut self, window: &Window, reason: &str) -> Result<()> {
+            vk_or!(self, p => p.renew_swapchain(window, reason), Ok(()))
+        }
+
         pub(crate) fn set_present_pref(
             &mut self,
             window: &Window,

@@ -129,6 +129,10 @@ pub(crate) enum Input<F, M> {
     OutOfDate,
     /// The present-timing result queue is full; the shell has disarmed the engine.
     QueueFull,
+    /// A fresh swapchain at the same configuration. AMD's Windows driver stops taking a
+    /// covering window fullscreen after two failures, for that swapchain's life.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Renew,
 }
 
 /// What the presenter performs. `Skip` performs nothing and the caller carries on (a frame
@@ -245,6 +249,9 @@ pub(crate) fn step<F: Copy, M: Copy + PartialEq>(
         }
         Input::OutOfDate | Input::QueueFull if lane => Plan::Skip,
         Input::OutOfDate | Input::QueueFull => Plan::Rebuild,
+        // Minimized, the restore's resize rebuilds anyway.
+        Input::Renew if lane || s.minimized() => Plan::Skip,
+        Input::Renew => Plan::Rebuild,
     };
     (n, plan)
 }
@@ -365,6 +372,34 @@ mod tests {
                     r.pref = NO_VSYNC;
                     r.present_mode = "immediate";
                 }),
+            ),
+            (
+                "a renewal rebuilds at the same configuration",
+                base(),
+                Input::Renew,
+                Plan::Rebuild,
+                base(),
+            ),
+            (
+                "a renewal after a failed build rebuilds",
+                with(down),
+                Input::Renew,
+                Plan::Rebuild,
+                with(down),
+            ),
+            (
+                "a renewal while minimized waits for the restore",
+                with(|r| r.extent = (0, 0)),
+                Input::Renew,
+                Plan::Skip,
+                with(|r| r.extent = (0, 0)),
+            ),
+            (
+                "a renewal under the lane asks nothing",
+                with(|r| on_lane(r, LANE_PQ)),
+                Input::Renew,
+                Plan::Skip,
+                with(|r| on_lane(r, LANE_PQ)),
             ),
             (
                 "R1-7: a pick on the same mode rebuilds nothing",
