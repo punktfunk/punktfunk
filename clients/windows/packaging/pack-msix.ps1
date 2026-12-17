@@ -125,6 +125,15 @@ foreach ($f in $required) {
     Copy-Item $src (Join-Path $layout $dest) -Force
 }
 
+# The shell and the session (the console's About and update check) report the version in their
+# slots (clients/windows/src/version.rs, clients/session/src/version.rs), and the run number must
+# not reach cargo, so the packer writes it: three parts, 1.0.56964 for 1.0.56964.0. Before
+# signing, which covers the bytes it rewrites. The copies in the layout are stamped, never cargo's.
+$shown = ($Version -split '\.')[0..2] -join '.'
+foreach ($exe in @('punktfunk-client.exe', 'punktfunk-session.exe')) {
+    & (Join-Path $PSScriptRoot '..\..\..\packaging\windows\stamp-version.ps1') -Path (Join-Path $layout $exe) -Version $shown
+}
+
 # The VC++ runtime, app-local. Everything here links the DYNAMIC CRT (/MD): the Rust exes,
 # SDL3.dll, and Skia, whose bundled HarfBuzz locks a std::mutex. A msvcp140.dll older than
 # 14.40 (VS 17.10's constexpr std::mutex) dereferences null on that lock, and the session dies

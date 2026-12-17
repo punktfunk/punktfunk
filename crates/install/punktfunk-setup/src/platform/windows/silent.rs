@@ -8,7 +8,7 @@
 //! installer's transcript. Goldens under `tests/golden/win-silent-*.txt` pin it on every OS.
 //! D12: a Public network only ever warns here — a profile change needs the wizard's consent.
 
-use super::args::InnoArgs;
+use super::args::{InnoArgs, Relaunch};
 use super::choices::WinChoices;
 use super::exec::WinExecutor;
 use super::plan::{self, Artifact};
@@ -74,7 +74,18 @@ pub fn run(
         report::choices_summary(ui, &choices, artifact);
     }
     let plan = plan::build(facts, &choices, artifact, uninstall);
-    if let Err(failed) = exec.execute(&plan) {
+    let ran = exec.execute(&plan);
+    // A failed update has stopped the client without replacing it, so this runs either way.
+    if let Some(relaunch) = args
+        .relaunch
+        .filter(|_| artifact == Artifact::Client && !uninstall)
+    {
+        exec.start_client(&match relaunch {
+            Relaunch::App => plan::client_exe(&choices),
+            Relaunch::Console => plan::console_exe(&choices),
+        });
+    }
+    if let Err(failed) = ran {
         ui.die(&failed.0);
         return Err(failed);
     }

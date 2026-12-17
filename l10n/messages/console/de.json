@@ -173,6 +173,10 @@
 	"console_prefs_controllers_hint": "Sieh dir die mit diesem Gerät verbundenen Controller an und teste sie.",
 	"console_about_version_hint": "Der Build dieser App.",
 	"console_about_loading_notices": "Drittanbieter-Hinweise werden geladen…",
+	"console_about_update_hint": "Sucht nach einer neuen Version von Punktfunk und zeigt das Ergebnis.",
+	"console_about_update_check_hint": "Fragt beim Start von Punktfunk und danach alle sechs Stunden den Update-Server nach neuen Versionen.",
+	"console_about_update_check_off_hint": "Update-Prüfungen sind auf diesem Gerät aus.",
+	"console_update_download_page": "Die neue Version gibt es auf dieser Seite:",
 	"console_preset_not_pinned": "Nicht angeheftet",
 	"console_preset_pinned": [
 		{

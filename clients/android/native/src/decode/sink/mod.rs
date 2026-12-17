@@ -41,7 +41,8 @@ pub(super) struct Routed {
 /// One present backend, as the decode loop drives it.
 pub(super) trait Sink {
     /// The ASurfaceControl sink: the rate vote, the render callback and the completion sender
-    /// follow from it.
+    /// follow from it, and so does who ends a frame's decode stage: this sink, at the acquire
+    /// fence, else the decode loop, at the hand-back.
     fn is_asc(&self) -> bool;
 
     /// The sink paces against the vsync clock (every sink but the SurfaceView arrival path).

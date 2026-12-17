@@ -1,0 +1,32 @@
+==> Detected Windows (build 26200), x64 — client installer
+  ok existing install: 0.35.0 at C:\Users\me\AppData\Local\Programs\Punktfunk
+==> Choices (nothing below has run yet)
+  Desktop shortcut: no
+==> Stopping running Punktfunk apps
+  + taskkill /F /IM punktfunk-client.exe
+  + taskkill /F /IM punktfunk-session.exe
+  + taskkill /F /IM punktfunk-console.exe
+  + taskkill /F /IM punktfunk.exe
+==> Copying the files to C:\Users\me\AppData\Local\Programs\Punktfunk
+  ok would unpack the payload into C:\Users\me\AppData\Local\Programs\Punktfunk
+  + icacls C:\Users\me\AppData\Local\Programs\Punktfunk /grant *S-1-5-19:(OI)(CI)RX /Q
+==> Registering Punktfunk with Windows
+  + reg add HKCU\Software\Classes\punktfunk /ve /t REG_SZ /d "URL:Punktfunk stream link" /f
+  + reg add HKCU\Software\Classes\punktfunk /v "URL Protocol" /t REG_SZ /d  /f
+  + reg add HKCU\Software\Classes\punktfunk\DefaultIcon /ve /t REG_SZ /d C:\Users\me\AppData\Local\Programs\Punktfunk\punktfunk-client.exe,0 /f
+  + reg add HKCU\Software\Classes\punktfunk\shell\open\command /ve /t REG_SZ /d ""C:\Users\me\AppData\Local\Programs\Punktfunk\punktfunk-client.exe" "%1"" /f
+  ok would add C:\Users\me\AppData\Local\Programs\Punktfunk to the user PATH
+==> Adding the shortcuts
+  ok would create <start menu>\Punktfunk.lnk → C:\Users\me\AppData\Local\Programs\Punktfunk\punktfunk-client.exe
+  ok would create <start menu>\Punktfunk Console.lnk → C:\Users\me\AppData\Local\Programs\Punktfunk\punktfunk-console.exe
+==> Checking the Windows App Runtime
+  ok would ensure the Windows App Runtime (x64; downloaded when missing — a failure warns and never aborts)
+==> Registering the uninstaller
+  ok would register 'Punktfunk' in Add/Remove Programs (HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{52464E61-68A1-4621-B6B3-5B8BBB823D1A}_is1)
+  ok would start C:\Users\me\AppData\Local\Programs\Punktfunk\punktfunk-client.exe
+
+  Done. Next:
+  1. Open Punktfunk from the Start menu and pick your host.
+  2. Pairing help: https://docs.punktfunk.unom.io/docs/pairing
+  Stuck? https://docs.punktfunk.unom.io/docs/troubleshooting
+

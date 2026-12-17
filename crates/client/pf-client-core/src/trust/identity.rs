@@ -735,10 +735,11 @@ mod tests {
         #[cfg(windows)]
         {
             let dacl = dacl(&key);
-            let trustee = dacl
-                .strip_prefix("D:PAI(A;;FA;;;")
-                .and_then(|t| t.strip_suffix(')'));
-            assert!(trustee.is_some_and(is_user), "{dacl}");
+            let trustees = full_access_trustees(&dacl);
+            assert!(
+                matches!(trustees.as_deref(), Some([t]) if is_user(t)),
+                "{dacl}"
+            );
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -757,9 +758,11 @@ mod tests {
         run_icacls(&key, &["/inheritance:r", "/grant:r", "*S-1-3-4:(F)"]).unwrap();
         grant_user(&key).unwrap();
         let dacl = dacl(&key);
-        let trustee =
-            (dacl.strip_prefix("D:PAI(A;;FA;;;OW)(A;;FA;;;")).and_then(|t| t.strip_suffix(')'));
-        assert!(trustee.is_some_and(is_user), "{dacl}");
+        let opened = match full_access_trustees(&dacl).as_deref() {
+            Some(["OW", t] | [t, "OW"]) => is_user(t),
+            _ => false,
+        };
+        assert!(opened, "{dacl}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -790,6 +793,26 @@ mod tests {
     #[cfg(windows)]
     fn is_user(trustee: &str) -> bool {
         trustee == user_sid().unwrap() || (trustee.len() == 2 && trustee != "OW")
+    }
+
+    /// The trustees of a protected DACL's full-access ACEs in the order `icacls` wrote them,
+    /// which is not the order they were granted. `None` when an ACE is anything else.
+    fn full_access_trustees(dacl: &str) -> Option<Vec<&str>> {
+        let aces = dacl.strip_prefix("D:PAI(")?.strip_suffix(')')?;
+        aces.split(")(")
+            .map(|a| a.strip_prefix("A;;FA;;;"))
+            .collect()
+    }
+
+    #[test]
+    fn a_dacl_lists_its_full_access_trustees() {
+        let both = full_access_trustees("D:PAI(A;;FA;;;SY)(A;;FA;;;OW)");
+        assert_eq!(both, Some(vec!["SY", "OW"]));
+        assert_eq!(full_access_trustees("D:PAI(A;;FA;;;OW)"), Some(vec!["OW"]));
+        assert_eq!(
+            full_access_trustees("D:PAI(A;;FA;;;OW)(A;;0x1200a9;;;BU)"),
+            None
+        );
     }
 
     #[test]

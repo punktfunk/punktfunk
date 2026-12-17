@@ -117,6 +117,7 @@ on:
       - 'crates/codec/pf-vkdecode/**'
       - 'crates/codec/pyrowave-sys/**'
       - 'crates/core/pf-fluent/**'
+      - 'crates/core/pf-installer-fetch/**'
       - 'crates/core/pf-update-check/**'
       - 'crates/core/pf-video-codec/**'
       - 'crates/core/punktfunk-core/**'
@@ -143,6 +144,7 @@ on:
       - 'crates/codec/pf-vkdecode/**'
       - 'crates/codec/pyrowave-sys/**'
       - 'crates/core/pf-fluent/**'
+      - 'crates/core/pf-installer-fetch/**'
       - 'crates/core/pf-update-check/**'
       - 'crates/core/pf-video-codec/**'
       - 'crates/core/punktfunk-core/**'
@@ -324,7 +326,7 @@ jobs:
           # `cargo clippy -p X` BUILDS a dependency but only LINTS the packages it is given. Of
           # the `paths:` crates above, punktfunk-core, pf-fluent and pf-l10n are not named here.
           # The arm64 build has no Skia console and no PyroWave, so those two are x64 only.
-          $pkgs = @('-p','punktfunk-client-windows','-p','punktfunk-client-session','-p','punktfunk-cli','-p','pf-client-core','-p','pf-client-video','-p','pf-presenter','-p','pf-bitstream','-p','pf-vkdecode','-p','pf-dxvadec','-p','pf-update-check')
+          $pkgs = @('-p','punktfunk-client-windows','-p','punktfunk-client-session','-p','punktfunk-cli','-p','pf-client-core','-p','pf-client-video','-p','pf-presenter','-p','pf-bitstream','-p','pf-vkdecode','-p','pf-dxvadec','-p','pf-update-check','-p','pf-installer-fetch')
           $sf = @()
           if ('${{ matrix.target }}' -eq 'aarch64-pc-windows-msvc') { $sf = @('--no-default-features') } else { $pkgs += @('-p','pf-console-ui','-p','pyrowave-sys') }
           cargo clippy --release --locked @pkgs --all-targets @sf --target ${{ matrix.target }} -- -D warnings

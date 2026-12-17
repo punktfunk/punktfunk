@@ -3,6 +3,7 @@
 
 use super::Page;
 use crate::platform::Platform;
+use crate::screens::update::RowPress;
 use crate::screens::{home, Ctx};
 use crate::store::PresetEntry;
 use crate::widgets::RowSpec;
@@ -157,6 +158,10 @@ pub enum RowId {
     LibrarySections,
     /// This build's version. Nothing to change.
     Version,
+    /// Action row: checks for a newer version of this app, or opens the one a check found.
+    Update,
+    /// The updater's "Check for updates" switch, which the updater stores.
+    UpdateCheck,
     /// `trust::Settings::show_advanced`: whether the tabs list their [`advanced`] rows.
     ShowAdvanced,
     /// `trust::Settings::stats_scale_pct`: the statistics panel's size.
@@ -213,6 +218,8 @@ pub(crate) enum RowAction {
     Reveal,
     /// Shows a fact. There is nothing to choose.
     Info,
+    /// Asks this app's updater ([`crate::model::UpdateAsk`]).
+    Update,
 }
 
 /// What [`RowId::facts`] starts from: offered everywhere, not advanced, its value its own.
@@ -622,6 +629,15 @@ impl RowId {
                 ..setting("grip-vertical", "library_sections")
             },
             RowId::Version => action_row("info", RowAction::Info),
+            // `row_applies` also needs the host's updater.
+            RowId::Update => RowFacts {
+                on: &[Desktop],
+                ..action_row("download", RowAction::Update)
+            },
+            RowId::UpdateCheck => RowFacts {
+                on: &[Desktop],
+                ..action_row("refresh-cw", RowAction::Update)
+            },
             RowId::ShowAdvanced => RowFacts {
                 store: flag(|s| s.show_advanced, |s| &mut s.show_advanced),
                 ..setting("wrench", "show_advanced")
@@ -1050,7 +1066,15 @@ pub(super) const TABS: [(Section, &[RowId]); 7] = [
         ],
     ),
     (Section::Presets, &[]),
-    (Section::About, &[RowId::Version, RowId::Licenses]),
+    (
+        Section::About,
+        &[
+            RowId::Version,
+            RowId::Update,
+            RowId::UpdateCheck,
+            RowId::Licenses,
+        ],
+    ),
 ];
 
 /// The Presets section — catalog-built, not [`TABS`] rows.
@@ -1373,6 +1397,8 @@ pub fn row_applies(id: RowId, ctx: &Ctx) -> bool {
         RowId::FollowOsTheme => crate::os_theme::available(),
         // Hidden while follow_os_theme; sits below the switch that drops it.
         RowId::Palette => !(ctx.settings.follow_os_theme && crate::os_theme::available()),
+        // Where the host has an updater, and never over a stream.
+        RowId::Update | RowId::UpdateCheck => ctx.device.update.is_some() && !ctx.streaming,
         _ => true,
     }
 }
@@ -1651,6 +1677,22 @@ fn row_spec_base(id: RowId, ctx: &Ctx, presets: &[PresetEntry]) -> RowSpec {
                 label: m::about_version().into(),
                 value: Some(ctx.device.version.clone()),
                 ..RowSpec::default()
+            };
+        }
+        RowId::Update => {
+            let u = crate::screens::update::view(ctx.device);
+            let (label, note) = crate::screens::update::row_text(u);
+            let enabled = crate::screens::update::row_press(u) != RowPress::Wait;
+            return RowSpec {
+                note,
+                ..RowSpec::action(label, enabled)
+            };
+        }
+        RowId::UpdateCheck => {
+            let u = crate::screens::update::view(ctx.device);
+            return RowSpec {
+                enabled: !u.check_locked,
+                ..RowSpec::toggle(m::appupdate_check(), u.auto_check)
             };
         }
         // The rate the quality needs at the picture the host encodes; the link's warning under it.
@@ -2120,6 +2162,11 @@ pub fn detail(id: RowId, ctx: &Ctx) -> Cow<'static, str> {
         RowId::ResetSettings => m::prefs_reset_all_hint().into(),
         RowId::LibrarySections => m::player_library_sections_hint().into(),
         RowId::Version => console::console_about_version_hint().into(),
+        RowId::Update => console::console_about_update_hint().into(),
+        RowId::UpdateCheck if ctx.device.update.as_ref().is_some_and(|u| u.check_locked) => {
+            console::console_about_update_check_off_hint().into()
+        }
+        RowId::UpdateCheck => console::console_about_update_check_hint().into(),
         RowId::Preset(_) => console::console_preset_row_hint().into(),
         RowId::NewPreset => console::console_preset_new_hint().into(),
     }

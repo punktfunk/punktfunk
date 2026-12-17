@@ -2,8 +2,9 @@
 //! [`Store`], navigation, and the spawned session children's lives. Hosts and Library are
 //! child components, the two destinations of one view stack
 //! (design/linux-client-overhaul.md §2.1); dialogs are plain GTK invoked from `update`. The
-//! connect flow is in `connect.rs`, host requests beside a stream in `host_ops.rs`. Every
-//! stream runs in the `punktfunk-session` Vulkan binary — the shell never touches video.
+//! connect flow is in `connect.rs`, host requests beside a stream in `host_ops.rs`, the app's
+//! own update in `updates.rs`. Every stream runs in the `punktfunk-session` Vulkan binary — the
+//! shell never touches video.
 
 mod connect;
 pub mod gate;
@@ -11,6 +12,7 @@ mod host_ops;
 mod profile;
 pub mod spawn;
 mod unlock;
+mod updates;
 
 use crate::hosts::{self, ConnectRequest, HostsMsg, HostsOutput, HostsPage, Phase};
 use crate::library::{LibraryInit, LibraryMsg, LibraryOutput, LibraryPage};
@@ -66,6 +68,8 @@ pub struct AppModel {
     fullscreen_by_setting: bool,
     /// "Streaming from …" on both pages, with Disconnect.
     streaming: Banners,
+    /// The app's own update: its notice, its dialog and the timer that checks.
+    updates: updates::Updates,
 }
 
 #[derive(Debug)]
@@ -207,6 +211,8 @@ pub enum AppMsg {
     Hidden(String, String),
     /// A plain connect the host parked for its operator: show the card's waiting dialog.
     AwaitingApproval(CardKey),
+    /// The app's own update.
+    Update(updates::UpdateMsg),
 }
 
 pub struct AppInit {
@@ -378,6 +384,7 @@ impl SimpleComponent for AppModel {
             let sender = sender.clone();
             move || sender.input(AppMsg::Disconnect(None))
         });
+        let updates = updates::Updates::new(&pages, &sender);
         nav.add(
             &adw::NavigationPage::builder()
                 .title("Punktfunk")
@@ -403,6 +410,7 @@ impl SimpleComponent for AppModel {
             flights: connect::Flights::default(),
             pads: 0,
             streaming,
+            updates,
             fullscreen_by_setting: false,
         };
         install_actions(&model.window, &sender);
@@ -438,6 +446,9 @@ impl SimpleComponent for AppModel {
         }
         window.present();
         model.apply_fullscreen();
+        if crate::shots::shot_scene().is_none() {
+            model.update_startup();
+        }
 
         // The deep-link seam is live from here: anything GApplication delivered during a cold
         // start has been parked, and everything from now on arrives as a message.
@@ -625,6 +636,7 @@ impl SimpleComponent for AppModel {
                 self.show_streams();
             }
             AppMsg::Toast(msg) => self.toast(&msg),
+            AppMsg::Update(msg) => self.on_update(msg, &sender),
             AppMsg::Hidden(msg, id) => {
                 let toast = plain_toast(&msg);
                 toast.set_button_label(Some(pf_l10n::common::common_undo()));
@@ -908,6 +920,11 @@ fn install_actions(window: &adw::ApplicationWindow, sender: &ComponentSender<App
     window.add_action(&add("show-library", || AppMsg::ShowView("library")));
     window.add_action(&add("find", || AppMsg::Find));
     window.add_action(&add("reload", || AppMsg::Reload));
+    let check = add("check-updates", || {
+        AppMsg::Update(updates::UpdateMsg::Check)
+    });
+    check.set_enabled(!pf_client_core::update::check_disabled());
+    window.add_action(&check);
     let app = relm4::main_application();
     for (_, action, accels) in ACCELS {
         app.set_accels_for_action(action, accels);

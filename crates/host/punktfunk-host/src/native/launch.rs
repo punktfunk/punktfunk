@@ -1,58 +1,38 @@
 //! A session's library launch, settled before its display opens: the title asked for or the
-//! profile's home, its command, and the claim, prep and hold `session_launch` takes.
+//! profile's home and its prep, which [`crate::session_launch::SessionLaunch`] claims and runs.
 
 #[cfg(target_os = "linux")]
 use super::plays_seat_mode;
-use super::{opens_big_picture, Admitted, Agreed, SessionScope};
+use super::{opens_big_picture, Agreed, SessionScope};
 use anyhow::{Context, Result};
 use punktfunk_core::quic::Hello;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 
 /// The session's library launch, before the display opens: the title (the one asked for, else
-/// the profile's home), the command the display runs for it, then reprieve, claim, prep and
-/// the launch hold. A title refused in the profile's view runs none of its prep. A title whose
-/// files never arrived is dropped and the client told why on `outcome`; the returned
-/// [`Prepared`](crate::session_launch::Prepared) has `declined` taken. `hdr`: the session's
+/// the profile's home) and, for a title, its prep steps and their environment. A title refused
+/// in the profile's view is told on `outcome`, and nothing of it runs. `hdr`: the session's
 /// display is lit in HDR.
-pub(super) async fn prepare_launch(
+pub(super) async fn launch_title(
     hello: &Hello,
     hdr: bool,
     profile: &crate::profiles::Resolved,
-    owner: &crate::session_launch::LaunchOwner,
+    preset: Option<&crate::events::PresetRef>,
     outcome: &crate::gamelease::OutcomeTx,
-    stop: &AtomicBool,
 ) -> Result<(
     Option<crate::library::LaunchTarget>,
-    Option<String>,
-    crate::session_launch::Prepared,
+    Vec<crate::hooks::PrepCmd>,
+    Vec<(String, String)>,
 )> {
     let view = crate::library::View::session(profile);
     let target = match resolve_launch(hello.launch.as_deref(), view, outcome).await? {
         Some(t) => Some(t),
         None => home_launch(hello.launch.as_deref(), profile),
     };
-    #[cfg(target_os = "windows")]
-    let command = target.as_ref().and(hello.launch.clone());
-    #[cfg(not(target_os = "windows"))]
-    let command = target.as_ref().and_then(|t| t.command.clone());
-    let (prep_cmds, prep_env) = match &target {
-        Some(_) => launch_prep(hello, hdr, owner.preset.as_ref()),
+    let (prep, prep_env) = match &target {
+        Some(_) => launch_prep(hello, hdr, preset),
         None => Default::default(),
     };
-    // `block_in_place`: operator code is blocking and this is a multi-thread runtime.
-    let mut prepared = tokio::task::block_in_place(|| {
-        crate::session_launch::prepare(target.as_ref(), owner, &prep_cmds, &prep_env, &|| {
-            stop.load(Ordering::Relaxed)
-        })
-    });
-    // The title's files never arrived: stream without it, and say why.
-    match prepared.declined.take() {
-        Some(refusal) => {
-            let _ = outcome.send(refusal);
-            Ok((None, None, prepared))
-        }
-        None => Ok((target, command, prepared)),
-    }
+    Ok((target, prep, prep_env))
 }
 
 /// One library lookup in the session profile's `view`: command, title, process identity. The
@@ -162,89 +142,65 @@ fn launch_prep(
     (crate::library::prep_for(id), env)
 }
 
-/// What the launch settled, for the stream: the title, its command, the launch record and
-/// the owner it is registered under.
-pub(super) struct Launch {
-    pub(super) target: Option<crate::library::LaunchTarget>,
-    pub(super) command: Option<String>,
-    pub(super) claim: Option<crate::launchreg::Claim>,
-    pub(super) stamp: Option<f64>,
-    pub(super) owner: crate::session_launch::LaunchOwner,
-    /// Registry and stats label; an anonymous `--open` client is labelled by its address.
-    pub(super) client_label: String,
-}
-
 /// The library launch, before the display opens. Its prep guard, waiting row and audio
-/// policy are held to the session's end. A game the join dropped is refused onto `outcome`.
+/// policy are held to the session's end. A game the join dropped, or one whose files never
+/// arrived, is refused onto `outcome`. A game's exit closes the link with the app-exited code.
 pub(super) async fn launch_session(
     scope: &mut SessionScope,
-    who: &Admitted,
     agreed: &Agreed,
     controls: &crate::session_status::SessionControls,
     outcome: &crate::gamelease::OutcomeTx,
-) -> Result<Launch> {
+) -> Result<crate::session_launch::SessionLaunch> {
     let (conn, n) = (scope.conn().clone(), &agreed.n);
-    let client_label = super::stream::session_client_label(
-        conn.peer_fingerprint().map(hex::encode).as_deref(),
-        Some(conn.remote_address().ip()),
-    );
-    let owner = crate::session_launch::LaunchOwner {
-        client: client_label.clone(),
-        fingerprint: conn.peer_fingerprint().map(hex::encode),
-        plane: conn.plane(),
-        preset: n.preset.clone(),
-        profile: Some(who.profile_ref.clone()),
-        pads: crate::session_launch::Pads::Session {
-            kind: n.welcome.gamepad,
-            roster: Some(controls.pads.clone()),
-            device: controls.fingerprint.clone(),
-        },
-        screen: Some(hermir::Size {
-            width: n.welcome.mode.width,
-            height: n.welcome.mode.height,
-        }),
-    };
     #[cfg(test)]
     super::tests::fail_at_launch(&conn, scope.life())?;
     if n.launch_dropped {
         let _ = outcome.send(shared_screen_refusal());
     }
-    let (
+    let hello = &n.terms.hello;
+    let hdr = n.terms.verdict.display_hdr;
+    let (target, prep, prep_env) =
+        launch_title(hello, hdr, &n.resolved, n.preset.as_ref(), outcome).await?;
+    let titled = target.is_some();
+    let ask = crate::session_launch::LaunchAsk {
         target,
-        command,
-        crate::session_launch::Prepared {
-            claim,
-            stamp,
-            prep,
-            waiting,
-            ..
+        client: super::stream::session_client_label(
+            conn.peer_fingerprint().map(hex::encode).as_deref(),
+            Some(conn.remote_address().ip()),
+        ),
+        plane: conn.plane(),
+        pads: crate::session_launch::PadsAsk::Declared(n.welcome.gamepad),
+        screen: hermir::Size {
+            width: n.welcome.mode.width,
+            height: n.welcome.mode.height,
         },
-    ) = prepare_launch(
-        &n.terms.hello,
-        n.terms.verdict.display_hdr,
-        &n.resolved,
-        &owner,
-        outcome,
-        scope.life().stop_flag(),
-    )
-    .await?;
-    scope.hold(prep);
-    scope.hold(waiting);
+        prep,
+        prep_env,
+    };
+    let closes = conn.clone();
+    let after_exit: crate::session_launch::AfterExit = std::sync::Arc::new(move || {
+        closes.close(punktfunk_core::quic::APP_EXITED_CLOSE_CODE, b"game exited");
+    });
+    let (life, stop) = (scope.life(), scope.life().stop_flag());
+    // `block_in_place`: operator code is blocking and this is a multi-thread runtime.
+    let (launch, held, declined) = tokio::task::block_in_place(|| {
+        let gone = || stop.load(Ordering::Relaxed);
+        crate::session_launch::SessionLaunch::prepare(ask, controls, life, &gone, after_exit)
+    });
+    // The title's files never arrived: stream without it, and say why.
+    let titled = titled && declined.is_none();
+    if let Some(refusal) = declined {
+        let _ = outcome.send(refusal);
+    }
+    scope.hold(held);
     // The launched title's `audio.sessions`, over every session on this display. Lifted with the
     // session. A refused title has none.
+    let client = launch.client().to_owned();
     scope.hold(
-        target
-            .as_ref()
-            .and(n.terms.hello.launch.as_deref())
+        (hello.launch.as_deref())
+            .filter(|_| titled)
             .and_then(crate::library::audio_sessions_for)
-            .map(|policy| crate::session_status::apply_audio_policy(policy, &client_label)),
+            .map(|policy| crate::session_status::apply_audio_policy(policy, &client)),
     );
-    Ok(Launch {
-        target,
-        command,
-        claim,
-        stamp,
-        owner,
-        client_label,
-    })
+    Ok(launch)
 }

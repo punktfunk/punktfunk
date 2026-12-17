@@ -3,7 +3,8 @@
 //! Keys are pinned in [`crate::OFFICIAL_UPDATE_KEYS`] and checked by [`crate::sig`].
 //! TLS and the serving registry are transport, never trust. Host and Linux client share
 //! `version`/`ci_run`/`commit`; ignore a payload leg you do not need
-//! (`windows_host`, `windows_host_arm64` for an ARM64 host, `macos_host_arm64` for a Mac).
+//! (`windows_host`, `windows_host_arm64` for an ARM64 host, `macos_host_arm64` for a Mac,
+//! `windows_client` and `windows_client_arm64` for the Windows client).
 //!
 //! Fail closed: signature over the exact bytes, then strict JSON — HTML stubs
 //! never parse. `channel` must match the URL we fetched (canary cannot replay
@@ -19,6 +20,9 @@ pub const SCHEMA: u32 = 1;
 
 /// Cap on fetched bytes. The real document is <1 KB; 64 KiB is a DoS floor.
 pub const MAX_MANIFEST_BYTES: usize = 64 * 1024;
+
+/// Cap on [`Manifest::notes`]. The publisher cuts the text far below it.
+pub const MAX_NOTES_BYTES: usize = 8 * 1024;
 
 /// `notes_url` must start with this origin or parse fails.
 const NOTES_ORIGIN: &str = "https://git.unom.io/";
@@ -36,6 +40,10 @@ pub struct Manifest {
     pub version: String,
     #[serde(default)]
     pub notes_url: String,
+    /// What changed, for people: the release notes up to their first section, as Markdown.
+    /// English. Empty on canary.
+    #[serde(default)]
+    pub notes: String,
     /// Canary "newer" axis. Packaging channels spell the same build differently.
     #[serde(default)]
     pub ci_run: Option<u64>,
@@ -54,6 +62,25 @@ pub struct Manifest {
     /// it itself. Absent from manifests published before the macOS host.
     #[serde(default)]
     pub macos_host_arm64: Option<MacHostAsset>,
+    /// The Windows client's installer. Absent when the release carries none.
+    #[serde(default)]
+    pub windows_client: Option<WindowsClientAsset>,
+    /// The ARM64 client's installer. An ARM64 client never falls back to `windows_client`.
+    #[serde(default)]
+    pub windows_client_arm64: Option<WindowsClientAsset>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct WindowsClientAsset {
+    /// The installer's own version. A canary client and host are separate builds, so
+    /// [`Manifest::version`] can name a client build that does not exist.
+    pub version: String,
+    /// Per-version URL, never a `latest/` alias.
+    pub url: String,
+    pub sha256: String,
+    /// Signing-certificate CN. Required on stable.
+    #[serde(default)]
+    pub authenticode_subject: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -115,6 +142,9 @@ pub fn parse_verified(bytes: &[u8], expected_channel: &str) -> Result<Manifest> 
     if m.serial == 0 {
         bail!("manifest serial is zero");
     }
+    if m.notes.len() > MAX_NOTES_BYTES || m.notes.chars().any(|c| c.is_control() && c != '\n') {
+        bail!("manifest notes are too long or carry control characters");
+    }
     if !m.notes_url.is_empty() && !m.notes_url.starts_with(NOTES_ORIGIN) {
         bail!("manifest notes_url is not on {NOTES_ORIGIN}");
     }
@@ -124,6 +154,14 @@ pub fn parse_verified(bytes: &[u8], expected_channel: &str) -> Result<Manifest> 
     ] {
         if let Some(w) = asset {
             validate_asset(key, w, expected_channel)?;
+        }
+    }
+    for (key, asset) in [
+        ("windows_client", &m.windows_client),
+        ("windows_client_arm64", &m.windows_client_arm64),
+    ] {
+        if let Some(c) = asset {
+            validate_client(key, c, expected_channel)?;
         }
     }
     if let Some(mac) = &m.macos_host_arm64 {
@@ -152,13 +190,31 @@ fn validate_asset(key: &str, w: &WindowsHostAsset, expected_channel: &str) -> Re
     {
         bail!("{key}.authenticode_sha256 contains an invalid pin");
     }
-    if w.authenticode_subject.len() > 256 || w.authenticode_subject.chars().any(char::is_control) {
-        bail!("{key}.authenticode_subject is invalid");
-    }
+    validate_subject(key, &w.authenticode_subject)?;
     if expected_channel == "stable"
         && (w.authenticode_sha256.is_empty() || w.authenticode_subject.is_empty())
     {
         bail!("stable {key} requires an Authenticode leaf pin and subject");
+    }
+    Ok(())
+}
+
+/// The client leg. It carries no leaf pin: every client that reads it checks the subject.
+fn validate_client(key: &str, c: &WindowsClientAsset, expected_channel: &str) -> Result<()> {
+    validate_download(key, &c.url, &c.sha256)?;
+    if c.version.len() > 64 || crate::version::triple(&c.version).is_none() {
+        bail!("{key}.version is not a version");
+    }
+    validate_subject(key, &c.authenticode_subject)?;
+    if expected_channel == "stable" && c.authenticode_subject.is_empty() {
+        bail!("stable {key} requires an Authenticode subject");
+    }
+    Ok(())
+}
+
+fn validate_subject(key: &str, subject: &str) -> Result<()> {
+    if subject.len() > 256 || subject.chars().any(char::is_control) {
+        bail!("{key}.authenticode_subject is invalid");
     }
     Ok(())
 }
@@ -327,5 +383,53 @@ mod tests {
         let mut v = doc();
         v["published_at"] = serde_json::json!("x".repeat(MAX_MANIFEST_BYTES));
         assert!(parse_verified(&bytes(&v), "stable").is_err());
+    }
+
+    #[test]
+    fn client_asset_is_optional_and_validated() {
+        let m = parse_verified(&bytes(&doc()), "stable").unwrap();
+        assert!(m.windows_client.is_none() && m.windows_client_arm64.is_none());
+        for key in ["windows_client", "windows_client_arm64"] {
+            let mut good = doc();
+            good[key] = serde_json::json!({
+                "version": "0.23.0",
+                "url": "https://git.unom.io/unom/punktfunk/releases/download/v0.23.0/c.exe",
+                "sha256": "dd".repeat(32),
+                "authenticode_subject": "unom UG",
+            });
+            parse_verified(&bytes(&good), "stable").unwrap();
+            for (field, bad) in [
+                ("version", "newest"),
+                ("url", "http://git.unom.io/c.exe"),
+                ("sha256", "nothex"),
+                ("authenticode_subject", "bad\nsubject"),
+                ("authenticode_subject", ""),
+            ] {
+                let mut v = good.clone();
+                v[key][field] = serde_json::json!(bad);
+                let err = parse_verified(&bytes(&v), "stable")
+                    .unwrap_err()
+                    .to_string();
+                assert!(err.contains(key), "{field}: {err}");
+            }
+            good["channel"] = serde_json::json!("canary");
+            good[key]
+                .as_object_mut()
+                .unwrap()
+                .remove("authenticode_subject");
+            parse_verified(&bytes(&good), "canary").unwrap();
+        }
+    }
+
+    #[test]
+    fn notes_are_bounded_text() {
+        let mut v = doc();
+        v["notes"] = serde_json::json!("- **Pens.** Tilt arrives.\n- Größe");
+        let m = parse_verified(&bytes(&v), "stable").unwrap();
+        assert!(m.notes.ends_with("Größe"));
+        for bad in ["\u{1b}[31m".to_string(), "x".repeat(MAX_NOTES_BYTES + 1)] {
+            v["notes"] = serde_json::json!(bad);
+            assert!(parse_verified(&bytes(&v), "stable").is_err());
+        }
     }
 }

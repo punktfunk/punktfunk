@@ -173,6 +173,10 @@
 	"console_prefs_controllers_hint": "Affichez et testez les manettes connectées à cet appareil.",
 	"console_about_version_hint": "Le build de cette application.",
 	"console_about_loading_notices": "Chargement des mentions des logiciels tiers…",
+	"console_about_update_hint": "Recherche une nouvelle version de Punktfunk et affiche le résultat.",
+	"console_about_update_check_hint": "Interroge le serveur de mises à jour au démarrage de Punktfunk, puis toutes les six heures.",
+	"console_about_update_check_off_hint": "La recherche de mises à jour est désactivée sur cet appareil.",
+	"console_update_download_page": "Téléchargez la nouvelle version depuis cette page :",
 	"console_preset_not_pinned": "Non épinglé",
 	"console_preset_pinned": [{
 		"declarations": ["input count", "local n = count: plural"],

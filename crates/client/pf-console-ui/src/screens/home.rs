@@ -1,5 +1,6 @@
-//! Console home: a row of host cards plus trailing Add Host and Rescan actions, the
-//! focused card's verbs under it, and under those the focused host's games.
+//! Console home: a row of host cards plus trailing Add Host and Rescan actions, and an
+//! update tile while a newer version of this app is on offer; the focused card's verbs under
+//! the row, and under those the focused host's games.
 //!
 //! Every card and verb is a focus target in one [`el::Tree`], so the plate travels from
 //! card to verb. The row keeps the focused card on the shared margin until its end reaches
@@ -36,6 +37,7 @@ use crate::widgets::{Look, Pill, Size};
 use pf_client_core::host_status::{Status, Tile};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, MenuPulse};
 use skia_safe::{Canvas, Color4f, PathBuilder, RRect, Rect};
+use std::borrow::Cow;
 
 const TILE_W: f64 = 340.0;
 /// A card's inset round its badge, the same on the badge's three free sides.
@@ -117,27 +119,40 @@ impl pf_client_core::host_order::Arrangeable for HostRow {
 const ADD_KEY: &str = "\0add";
 /// Sentinel for the trailing Rescan tile; same `\0` prefix as [`ADD_KEY`].
 const SCAN_KEY: &str = "\0scan";
+/// Sentinel for the update tile after Rescan.
+const UPDATE_KEY: &str = "\0update";
 
-/// Do not use `hosts.get(i)`: `None` is both trailing actions.
+/// Do not use `hosts.get(i)`: `None` is every trailing action.
 enum Slot<'h> {
     Host(&'h HostRow),
     AddHost,
     /// Re-run discovery. A pad has no pull-to-refresh.
     Rescan,
+    /// Opens the update screen. Only a row that holds the tile reaches past Rescan.
+    Update,
 }
 
 fn slot_at(i: usize, hosts: &[HostRow]) -> Slot<'_> {
     match hosts.get(i) {
         Some(h) => Slot::Host(h),
         None if i == hosts.len() => Slot::AddHost,
-        None => Slot::Rescan,
+        None if i == hosts.len() + 1 => Slot::Rescan,
+        None => Slot::Update,
     }
+}
+
+/// The version the update tile offers: a check found it, Later did not set it aside, and no
+/// stream runs.
+fn offer<'c>(ctx: &'c Ctx) -> Option<&'c str> {
+    let u = (ctx.device.update.as_ref()).filter(|u| u.notice && !ctx.streaming)?;
+    u.offer.as_ref().map(|o| o.version.as_str())
 }
 
 /// What OK does on a tile. The press and the legend's word for it both read [`on_ok`].
 enum OnOk<'h> {
     Add,
     Rescan,
+    Update,
     Pair(&'h HostRow),
     /// This device's own host has nothing to stream: OK opens its games.
     Games,
@@ -152,6 +167,7 @@ fn on_ok<'h>(slot: &Slot<'h>) -> OnOk<'h> {
     match *slot {
         Slot::AddHost => OnOk::Add,
         Slot::Rescan => OnOk::Rescan,
+        Slot::Update => OnOk::Update,
         Slot::Host(h) if !h.paired => OnOk::Pair(h),
         Slot::Host(h) if h.local => OnOk::Games,
         Slot::Host(h) if h.wakes_on_ok() => OnOk::WakeConnect(h),
@@ -380,12 +396,13 @@ impl HomeScreen {
         }
     }
 
-    /// Focus follows the tile key, not the index.
-    fn reconcile(&mut self, hosts: &[HostRow]) {
+    /// Focus follows the tile key, not the index. `update` holds the update tile.
+    fn reconcile(&mut self, hosts: &[HostRow], update: bool) {
         let keys: Vec<String> = hosts
             .iter()
             .map(|h| h.key.clone())
             .chain([ADD_KEY.to_string(), SCAN_KEY.to_string()])
+            .chain(update.then(|| UPDATE_KEY.to_string()))
             .collect();
         if keys != self.keys {
             let followed = self
@@ -416,10 +433,6 @@ impl HomeScreen {
 
     fn slot<'h>(&self, hosts: &'h [HostRow]) -> Slot<'h> {
         slot_at(self.cursor.max(0) as usize, hosts)
-    }
-
-    fn len(hosts: &[HostRow]) -> usize {
-        hosts.len() + 2
     }
 
     fn tile_id(key: &str) -> Id {
@@ -498,7 +511,7 @@ impl ScreenView for HomeScreen {
     }
 
     fn menu(&mut self, ev: MenuEvent, ctx: &mut Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
-        self.reconcile(ctx.hosts);
+        self.reconcile(ctx.hosts, offer(ctx).is_some());
         if self.below && !self.shelf_live(ctx.hosts) {
             self.go_up(false);
         }
@@ -511,7 +524,7 @@ impl ScreenView for HomeScreen {
             }
             return shelf.menu(ev, ctx, fx);
         }
-        let len = Self::len(ctx.hosts);
+        let len = self.keys.len();
         let slot = self.slot(ctx.hosts);
         let on = verbs(&slot, ctx);
         if let Some(i) = self.verb {
@@ -552,6 +565,12 @@ impl ScreenView for HomeScreen {
                     OnOk::Rescan => {
                         fx.cmds.push(ConsoleCmd::Probe);
                         fx.toast = Some(pf_l10n::client::hosts_scanning().into());
+                    }
+                    OnOk::Update => {
+                        let update = ctx.device.update.as_ref();
+                        if let Some(screen) = update.and_then(super::update::open) {
+                            fx.push(screen);
+                        }
                     }
                     OnOk::Pair(h) => fx.push(Screen::Pair(super::pair::PairScreen::new(
                         h,
@@ -597,7 +616,7 @@ impl ScreenView for HomeScreen {
     /// Only the focused card activates. A press that also connected would start a session
     /// for a host that was merely aimed at. A verb acts on the first press.
     fn pointer(&mut self, p: Pointer, ctx: &mut Ctx, fx: &mut Outbox) -> bool {
-        self.reconcile(ctx.hosts);
+        self.reconcile(ctx.hosts, offer(ctx).is_some());
         if self.shelf_live(ctx.hosts) && p.hits(self.shelf_rect) {
             let Some(shelf) = self.shelf.as_mut() else {
                 return false;
@@ -653,7 +672,7 @@ impl ScreenView for HomeScreen {
                 _ => false,
             };
         }
-        let len = Self::len(ctx.hosts);
+        let len = self.keys.len();
         match p.kind {
             PointerKind::Scroll { up } => {
                 self.step(if up { -1 } else { 1 }, len, false);
@@ -700,7 +719,7 @@ impl ScreenView for HomeScreen {
         if let (Some(v), Slot::Host(h)) = (verb, self.slot(hosts)) {
             return Some(v.label(h).trim_end_matches('\u{2026}').to_string());
         }
-        let say = |(title, sub): (&str, &str)| format!("{title}, {sub}");
+        let say = |(title, sub): (&str, Cow<str>)| format!("{title}, {sub}");
         Some(match self.slot(hosts) {
             Slot::Host(h) => {
                 let s = host_status(h);
@@ -719,6 +738,9 @@ impl ScreenView for HomeScreen {
             }
             Slot::AddHost => say(action_text(ActionTile::AddHost)),
             Slot::Rescan => say(action_text(ActionTile::Rescan)),
+            Slot::Update => say(action_text(ActionTile::Update(
+                offer(ctx).unwrap_or_default(),
+            ))),
         })
     }
 
@@ -729,6 +751,7 @@ impl ScreenView for HomeScreen {
         let word = match on_ok(&self.slot(ctx.hosts)) {
             OnOk::Add => pf_l10n::client::hosts_add(),
             OnOk::Rescan => pf_l10n::client::hosts_rescan(),
+            OnOk::Update => pf_l10n::client::appupdate_show(),
             OnOk::Pair(_) => pf_l10n::console::console_card_pair(),
             OnOk::Games => pf_l10n::console::console_verb_games(),
             OnOk::WakeConnect(_) => pf_l10n::console::console_hint_wake_connect(),
@@ -764,7 +787,7 @@ impl ScreenView for HomeScreen {
         ctx: &mut Ctx,
     ) {
         let ui = ctx.ui;
-        self.reconcile(ctx.hosts);
+        self.reconcile(ctx.hosts, offer(ctx).is_some());
         self.anim
             .step(f64::from(self.cursor), SPRING_K, SPRING_C, dt);
         self.anim.settle(f64::from(self.cursor), 0.001, 0.01);
@@ -797,7 +820,7 @@ impl ScreenView for HomeScreen {
         let tile_w = (TILE_W * k).min((w - 2.0 * margin) * 0.8);
         let tile_h = TILE_H * k;
         let pitch = tile_w + space::CARD_GAP * k;
-        let len = Self::len(ctx.hosts);
+        let len = self.keys.len();
         let slot = self.slot(ctx.hosts);
         let verbs = verbs(&slot, ctx);
         if self.verb.is_some_and(|i| i >= verbs.len()) {
@@ -856,6 +879,7 @@ impl ScreenView for HomeScreen {
             .group(Group::Row)
             .child(El::column().place(Rect::from_xywh(0.0, 0.0, content_w as f32, 1.0)));
         let default = default_key(ctx.hosts, ctx.settings);
+        let offered = offer(ctx).unwrap_or_default();
         for i in 0..len {
             let f = 1.0 - (i as f64 - self.anim.pos).abs().min(1.0);
             let ent = self
@@ -911,7 +935,7 @@ impl ScreenView for HomeScreen {
                         let ui = &ui.dim(look.fade as f32);
                         heading::draw(canvas, ui, fonts, Kind::Group, None, text, x, y, k);
                     }
-                    look.paint(canvas, ui, fonts, &slot)
+                    look.paint(canvas, ui, fonts, &slot, offered)
                 })
             };
             row = row.child(
@@ -1023,7 +1047,8 @@ struct TileLook {
 }
 
 impl TileLook {
-    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, slot: &Slot<'_>) {
+    /// `offer` is the version the update tile names.
+    fn paint(&self, canvas: &Canvas, ui: &Frame, fonts: &Fonts, slot: &Slot<'_>, offer: &str) {
         let TileLook {
             tile,
             center: (cx, cy),
@@ -1046,6 +1071,7 @@ impl TileLook {
             Slot::Host(h) => draw_host_tile(canvas, ui, fonts, h, starred, tile, k),
             Slot::AddHost => draw_action_tile(canvas, ui, fonts, tile, k, ActionTile::AddHost),
             Slot::Rescan => draw_action_tile(canvas, ui, fonts, tile, k, ActionTile::Rescan),
+            Slot::Update => draw_action_tile(canvas, ui, fonts, tile, k, ActionTile::Update(offer)),
         }
         if layered {
             canvas.restore();
@@ -1275,21 +1301,27 @@ fn status(ui: &Frame, h: &HostRow, s: &Status) -> (String, Color4f) {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ActionTile {
+enum ActionTile<'a> {
     AddHost,
     Rescan,
+    /// The version on offer.
+    Update(&'a str),
 }
 
 /// The tile's title and the line over it. Drawn and spoken from the same pair.
-fn action_text(kind: ActionTile) -> (&'static str, &'static str) {
+fn action_text(kind: ActionTile) -> (&'static str, Cow<'static, str>) {
     match kind {
         ActionTile::AddHost => (
             pf_l10n::client::hosts_add(),
-            pf_l10n::client::hosts_add_tile_hint(),
+            pf_l10n::client::hosts_add_tile_hint().into(),
         ),
         ActionTile::Rescan => (
             pf_l10n::client::hosts_rescan(),
-            pf_l10n::client::hosts_rescan_hint(),
+            pf_l10n::client::hosts_rescan_hint().into(),
+        ),
+        ActionTile::Update(version) => (
+            pf_l10n::client::appupdate_show(),
+            pf_l10n::client::appupdate_available(version).into(),
         ),
     }
 }
@@ -1341,6 +1373,12 @@ fn draw_action_tile(
                 &p,
             );
         }
+        ActionTile::Update(_) => {
+            let (x, y) = (bcx as f32, bcy as f32);
+            if let Some(mark) = crate::icons::by_name("download") {
+                crate::icons::draw_icon(canvas, mark, x, y, (2.0 * r) as f32, k as f32, ink);
+            }
+        }
         // Static refresh mark. A spinning tile would claim a sweep that is not running.
         ActionTile::Rescan => {
             let mut arc = PathBuilder::new();
@@ -1367,6 +1405,7 @@ fn draw_action_tile(
     }
 
     let (title, sub) = action_text(kind);
+    let sub = &*sub;
     let tx = l + side + 16.0 * k;
     let max_w = f64::from(rect.right) - pad - tx;
     let (name, line) = (cy + NAME_BASE * k, cy + LINE_BASE * k);
@@ -1610,12 +1649,12 @@ mod tests {
         let mut s = HomeScreen::new();
         let a = host("a", true, true, false);
         let b = host("b", true, true, false);
-        s.reconcile(&[a.clone(), b.clone()]);
+        s.reconcile(&[a.clone(), b.clone()], false);
         s.cursor = 1;
         s.keys = vec!["a".into(), "b".into(), ADD_KEY.into()];
         // A new host inserted in front; focus must stay on "b".
         let c = host("c", false, true, false);
-        s.reconcile(&[c, a, b]);
+        s.reconcile(&[c, a, b], false);
         assert_eq!(s.cursor, 2);
     }
 
@@ -1654,6 +1693,63 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// A version on offer adds a tile after Rescan, whose OK opens the update screen. Later
+    /// and a running stream take the tile away; the hosts never move for it.
+    #[test]
+    fn an_update_on_offer_is_the_last_tile() {
+        use crate::model::{AppUpdate, UpdateHow, UpdateOffer};
+        let mut settings = ctx_settings();
+        let hosts = [host("desk", true, true, false)];
+        let library = crate::library::LibraryShared::default();
+        let update = AppUpdate {
+            offer: Some(UpdateOffer {
+                version: "1.2.0".into(),
+                notes: Vec::new(),
+                how: UpdateHow::Install,
+                restarts_host: false,
+            }),
+            notice: true,
+            ..AppUpdate::default()
+        };
+        let device = crate::screens::Device {
+            update: Some(update.clone()),
+            ..crate::screens::Device::test()
+        };
+        let mut ctx = Ctx {
+            hosts: &hosts,
+            device: &device,
+            ..Ctx::test(&mut settings, &library)
+        };
+        let mut s = HomeScreen::new();
+        let mut fx = Outbox::default();
+        for _ in 0..3 {
+            s.menu(MenuEvent::Move(MenuDir::Right), &mut ctx, &mut fx);
+        }
+        assert_eq!(s.focused_key(), Some(UPDATE_KEY));
+        assert_eq!(s.keys[0], "desk");
+        s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
+        assert!(matches!(fx.nav, Some(crate::screens::Nav::Push(ref b))
+            if matches!(**b, Screen::Update(_))));
+
+        let later = crate::screens::Device {
+            update: Some(AppUpdate {
+                notice: false,
+                ..update
+            }),
+            ..crate::screens::Device::test()
+        };
+        for (device, streaming) in [(&later, false), (&device, true)] {
+            let mut settings = ctx_settings();
+            let ctx = Ctx {
+                hosts: &hosts,
+                device,
+                streaming,
+                ..Ctx::test(&mut settings, &library)
+            };
+            assert_eq!(offer(&ctx), None);
+        }
     }
 
     /// Up from the row is the tab strip's. Down reaches the card's verbs, which run on OK;
@@ -1722,7 +1818,7 @@ mod tests {
         let asleep = host("asleep", true, false, true);
         let hosts = [desk.clone(), asleep];
         let mut s = HomeScreen::new();
-        s.reconcile(&hosts);
+        s.reconcile(&hosts, false);
         assert_eq!(
             s.wants_shelf(&hosts, "").map(|h| h.key.as_str()),
             Some("desk")
