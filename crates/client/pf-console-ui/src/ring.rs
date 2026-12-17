@@ -77,6 +77,8 @@ struct Spec {
 #[derive(Clone, PartialEq)]
 enum SheetRow {
     Slot(SlotId),
+    /// Split screen: opens the map. Only a stream started from the console has it.
+    Split,
     Resolution,
     Refresh,
     ScrollInvert,
@@ -178,6 +180,10 @@ pub struct Ring {
     facts: RingFacts,
     /// Counts changes of `facts`, so `damage` redraws on any fact the paint reads.
     facts_gen: u64,
+    /// The stream plays on a side of the console's screen: the sheet offers Split screen.
+    split: bool,
+    /// Split screen was picked, for the host to open the map ([`Ring::take_map`]).
+    map: bool,
     cfg: OverlayConfig,
     pending: VecDeque<RingCommand>,
     cmds: Vec<ConsoleCmd>,
@@ -218,6 +224,8 @@ impl Ring {
             list: MenuList::new(),
             facts: RingFacts::default(),
             facts_gen: 0,
+            split: false,
+            map: false,
             cfg: OverlayConfig::platform_default(RingPlatform::Desktop),
             pending: VecDeque::new(),
             cmds: Vec::new(),
@@ -381,6 +389,20 @@ impl Ring {
             self.armed = None;
             self.hint = None;
         }
+    }
+
+    /// Whether the stream plays on a side of the console's screen, so the sheet offers Split
+    /// screen. A stream started outside the console has no split.
+    pub fn offer_split(&mut self, on: bool) {
+        if self.split != on {
+            self.split = on;
+            self.facts_gen = self.facts_gen.wrapping_add(1);
+        }
+    }
+
+    /// Split screen was picked: the host opens the map for the controller that opened the ring.
+    pub fn take_map(&mut self) -> bool {
+        std::mem::take(&mut self.map)
     }
 
     pub fn take_command(&mut self) -> Option<RingCommand> {
@@ -756,6 +778,9 @@ impl Ring {
         if self.facts.streamed_game.is_some() {
             rows.push(SheetRow::Slot(SlotId::EndGame));
         }
+        if self.split {
+            rows.push(SheetRow::Split);
+        }
         rows.extend([
             SheetRow::Slot(SlotId::DisconnectLinger),
             SheetRow::Resolution,
@@ -809,6 +834,7 @@ impl Ring {
 
     fn sheet_row_spec(&self, row: &SheetRow) -> RowSpec {
         match row {
+            SheetRow::Split => RowSpec::field(con::console_map_title(), String::new(), ""),
             SheetRow::Resolution => {
                 RowSpec::field(c::ring_sheet_resolution(), self.res_label(), "")
             }
@@ -881,7 +907,7 @@ impl Ring {
                     self.pending.push_back(RingCommand::ToggleScrollInvert);
                 }
             }
-            SheetRow::Slot(_) => {}
+            SheetRow::Slot(_) | SheetRow::Split => {}
         }
     }
 
@@ -894,6 +920,10 @@ impl Ring {
             ListMsg::Adjust(d) => self.adjust(&row, d),
             ListMsg::Activate => match &row {
                 SheetRow::Slot(slot) => self.fire(slot),
+                SheetRow::Split => {
+                    self.close();
+                    self.map = true;
+                }
                 SheetRow::Resolution | SheetRow::Refresh | SheetRow::ScrollInvert => {
                     self.adjust(&row, 1)
                 }
@@ -1581,6 +1611,25 @@ mod tests {
             mic_available: true,
             ..RingFacts::default()
         }
+    }
+
+    /// A stream started outside the console has no Split screen row. On a console's side the
+    /// row opens the map: the ring closes and the host hears it once.
+    #[test]
+    fn split_screen_is_offered_only_on_a_consoles_side() {
+        let mut r = Ring::new();
+        r.set_facts(&facts());
+        r.input(RingInput::Toggle { x: 1.0, y: 1.0 });
+        assert!(!r.sheet_rows().contains(&SheetRow::Split), "no console");
+        r.offer_split(true);
+        let rows = r.sheet_rows();
+        r.list.cursor = rows.iter().position(|row| *row == SheetRow::Split).unwrap();
+        assert_eq!(r.sheet_row_spec(&SheetRow::Split).label, "Split screen");
+        r.sheet_msg(ListMsg::Activate, &rows);
+        assert!(!r.open(), "the map takes the ring's place");
+        assert_eq!(r.take_command(), None);
+        assert!(r.take_map());
+        assert!(!r.take_map(), "heard once");
     }
 
     #[test]

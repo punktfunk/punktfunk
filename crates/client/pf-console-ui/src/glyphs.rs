@@ -199,6 +199,9 @@ pub enum HintKey {
     /// Settings on the home carousel. Shown instead of [`HintKey::Tertiary`]
     /// when no pad — a remote has no X.
     Down,
+    /// A pad's Menu button (☰): the map of the screen's sides. A keyboard and a remote have
+    /// none, so they show no glyph for it.
+    Menu,
     Key(&'static str),
 }
 
@@ -311,7 +314,9 @@ fn glyph_width(fonts: &Fonts, key: HintKey, style: GlyphStyle, k: f64) -> Option
     Some(match resolved(key, style)? {
         Resolved::Badge(_) | Resolved::Adjust => BADGE_D * k,
         Resolved::Shoulders => 2.0 * shoulder_w(fonts, k) + 3.0 * k,
-        Resolved::Up | Resolved::Down | Resolved::Ok | Resolved::BackArrow => BADGE_D * k,
+        Resolved::Up | Resolved::Down | Resolved::Ok | Resolved::BackArrow | Resolved::Menu => {
+            BADGE_D * k
+        }
         Resolved::Key(text) => keycap_w(fonts, text, k),
     })
 }
@@ -334,6 +339,7 @@ enum Resolved {
     Down,
     Ok,
     BackArrow,
+    Menu,
     Key(&'static str),
 }
 
@@ -361,6 +367,7 @@ fn resolved(key: HintKey, style: GlyphStyle) -> Option<Resolved> {
             HintKey::Adjust => Resolved::Adjust,
             HintKey::Up => Resolved::Up,
             HintKey::Down => Resolved::Down,
+            HintKey::Menu => return None,
             HintKey::Key(t) => Resolved::Key(t),
         });
     }
@@ -374,6 +381,7 @@ fn resolved(key: HintKey, style: GlyphStyle) -> Option<Resolved> {
             HintKey::Adjust => Some(Resolved::Adjust),
             HintKey::Up => Some(Resolved::Up),
             HintKey::Down => Some(Resolved::Down),
+            HintKey::Menu => None,
             HintKey::Key(t) => Some(Resolved::Key(t)),
         };
     }
@@ -386,6 +394,7 @@ fn resolved(key: HintKey, style: GlyphStyle) -> Option<Resolved> {
         HintKey::Adjust => Resolved::Adjust,
         HintKey::Down => Resolved::Down,
         HintKey::Up => Resolved::Up,
+        HintKey::Menu => Resolved::Menu,
         HintKey::Key(t) => Resolved::Key(t),
     })
 }
@@ -420,8 +429,26 @@ pub fn button_name(key: HintKey, style: GlyphStyle) -> &'static str {
         Some(Resolved::Ok) => "OK",
         Some(Resolved::BackArrow) => "Back",
         Some(Resolved::Key(text)) => text,
-        Some(Resolved::Shoulders | Resolved::Adjust | Resolved::Up | Resolved::Down) | None => "",
+        Some(
+            Resolved::Shoulders | Resolved::Adjust | Resolved::Up | Resolved::Down | Resolved::Menu,
+        )
+        | None => "",
     }
+}
+
+/// A badge holding a mark, left edge at `x`, centred on `cy`: the remote's Back, the pad's Menu.
+fn badge_icon(canvas: &Canvas, ui: &Frame, icon: crate::icons::Icon, x: f64, cy: f64, k: f64) {
+    let r = BADGE_D * k / 2.0;
+    let center = Point::new((x + r) as f32, cy as f32);
+    canvas.draw_circle(center, r as f32, &fill(ui.fg(0.10)));
+    canvas.draw_circle(
+        center,
+        r as f32,
+        &stroke(ui.fg(0.32), (HAIRLINE * k) as f32),
+    );
+    // 12.5 dp sits inside the 22 dp badge.
+    let (mark, ink) = ((12.5 * k) as f32, ui.fg(0.92));
+    crate::icons::draw_icon(canvas, icon, center.x, center.y, mark, k as f32, ink);
 }
 
 /// One glyph, left edge at `x`, vertically centered on `cy`.
@@ -488,26 +515,8 @@ fn draw_glyph(
                 ui.fg(0.92),
             );
         }
-        Resolved::BackArrow => {
-            let r = BADGE_D * k / 2.0;
-            let center = Point::new((x + r) as f32, cy as f32);
-            canvas.draw_circle(center, r as f32, &fill(ui.fg(0.10)));
-            canvas.draw_circle(
-                center,
-                r as f32,
-                &stroke(ui.fg(0.32), (HAIRLINE * k) as f32),
-            );
-            // 12.5 dp sits inside the 22 dp badge.
-            crate::icons::draw_icon(
-                canvas,
-                crate::icons::CORNER_DOWN_LEFT,
-                center.x,
-                center.y,
-                (12.5 * k) as f32,
-                k as f32,
-                ui.fg(0.92),
-            );
-        }
+        Resolved::BackArrow => badge_icon(canvas, ui, crate::icons::CORNER_DOWN_LEFT, x, cy, k),
+        Resolved::Menu => badge_icon(canvas, ui, crate::icons::MENU, x, cy, k),
         Resolved::Shoulders => {
             let mut pen = x;
             for label in ["L1", "R1"] {

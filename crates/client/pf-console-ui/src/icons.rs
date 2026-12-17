@@ -24,6 +24,7 @@ pub const CHEVRON_LEFT: Icon = Icon(pf_client_core::lucide::CHEVRON_LEFT);
 pub const CHEVRON_RIGHT: Icon = Icon(pf_client_core::lucide::CHEVRON_RIGHT);
 pub const CHEVRON_UP: Icon = Icon(pf_client_core::lucide::CHEVRON_UP);
 pub const CORNER_DOWN_LEFT: Icon = Icon(pf_client_core::lucide::CORNER_DOWN_LEFT);
+pub const MENU: Icon = Icon(pf_client_core::lucide::MENU);
 pub const PLUS: Icon = Icon(pf_client_core::lucide::PLUS);
 
 /// Drawn here on Lucide's `gamepad-2` body: the Xbox layout's offset sticks and its ABXY

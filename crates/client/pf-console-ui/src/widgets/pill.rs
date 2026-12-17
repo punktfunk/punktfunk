@@ -1,7 +1,7 @@
 //! The pill: one capsule with a lead, a label and a trail. Every capsule the console draws is
 //! one: a button, a filter, the controller chip, a badge on a cover, the toast, the hint bar's
-//! body, a pill over the stream. And the tag: a player's number on a square, or the dashed place
-//! for one.
+//! body, a pill over the stream. And the tag: a player's number on a square, the dashed place
+//! for one, or the keyboard's.
 //!
 //! A [`Pill`] is a value: a [`Size`], a [`Look`], a [`Lead`], a label and a [`Trail`]. It
 //! measures its width ([`Pill::measure`]), paints into a rectangle ([`Pill::paint`]) and makes a
@@ -127,6 +127,8 @@ const TAG_TYPE: Type = Type {
     size: 0.6,
     weight: W::Bold,
 };
+/// The keyboard tag's mark, a share of the tag's side.
+const KEYBOARD_MARK: f64 = 0.68;
 /// Between two tags, design units.
 const TAG_GAP: f64 = 4.0;
 /// A low battery's dot and the ring of ground round it, shares of the tag's side.
@@ -614,6 +616,27 @@ pub fn open_tag(canvas: &Canvas, ui: &Frame, r: Rect, k: f64) {
         PanelStroke::EdgeDashed,
         k as f32,
     );
+}
+
+/// The keyboard's place where tags stand: the tag's square on a float's wash and outline, with
+/// the keyboard's mark. The keyboard, the mouse, touch and a remote are one such tag.
+pub fn keyboard_tag(canvas: &Canvas, ui: &Frame, r: Rect, k: f64) {
+    let side = f64::from(r.width());
+    let corner = TAG_CORNER * side / k;
+    let wash = Some(ui.shade(FLOAT_RAISED));
+    panel(
+        canvas,
+        ui,
+        r,
+        corner as f32,
+        wash,
+        PanelStroke::FLOAT,
+        k as f32,
+    );
+    let (cx, cy) = (r.center_x(), r.center_y());
+    let mark = (side * KEYBOARD_MARK) as f32;
+    let ink = ui.ink(Tone::TEXT);
+    icons::draw_icon(canvas, icons::KEYBOARD, cx, cy, mark, k as f32, ink);
 }
 
 /// `n` in decimal, written into `buf`: a tag's number with no allocation.

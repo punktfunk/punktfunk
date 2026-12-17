@@ -1399,6 +1399,7 @@ pub fn changed(ids: &[RowId], ctx: &Ctx) -> Vec<RowId> {
         device: ctx.device,
         t: ctx.t,
         profiles: ctx.profiles,
+        split: ctx.split,
         ui: ctx.ui,
     };
     ids.iter()
@@ -1482,6 +1483,7 @@ pub fn row_spec(id: RowId, ctx: &Ctx, presets: &[PresetEntry]) -> RowSpec {
             device: ctx.device,
             t: ctx.t,
             profiles: ctx.profiles,
+            split: ctx.split,
             ui: ctx.ui,
         };
         spec.dot = true;
