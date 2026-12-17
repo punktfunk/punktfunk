@@ -47,17 +47,64 @@ pub(crate) fn qti_fence_eligible(codec_name: &str, sdk: u32) -> bool {
     codec_name.to_ascii_lowercase().starts_with("c2.qti") && sdk >= 33
 }
 
+/// A fence as one read sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FenceState {
+    /// Signalled at this `CLOCK_MONOTONIC` instant.
+    Signalled(i64),
+    /// Resolved in error: its producer gave the buffer up (a decoder's dropped or flushed
+    /// frame), and a consumer that waited on it read unfinished pixels.
+    Errored,
+    /// Still pending.
+    Pending,
+    /// Invalid, unreadable, or signalled without a time.
+    Unreadable,
+}
+
+/// Where one acquired frame's decode ends, as [`decode_end`] reads it.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DecodeEnd {
+    /// At this `CLOCK_MONOTONIC` instant.
+    At(i64),
+    /// Not yet: the fence is pending.
+    Pending,
+    /// Never: the fence errored, so the decoder gave the frame up.
+    Lost,
+}
+
+/// Where a frame's decode ends, from its acquire fence's `state` read at `now_ns` (`None`: no
+/// fence). A frame without a fence, or with one that can't be read, ends at its hand-back; a
+/// signalled fence at its signal but never before the hand-back. A fence still pending
+/// `patience_ns` after the hand-back ends at that bound, the least the decode took.
+pub(crate) fn decode_end(
+    state: Option<FenceState>,
+    handed_back_ns: i64,
+    now_ns: i64,
+    patience_ns: i64,
+) -> DecodeEnd {
+    match state {
+        None | Some(FenceState::Unreadable) => DecodeEnd::At(handed_back_ns),
+        Some(FenceState::Signalled(at)) => DecodeEnd::At(at.max(handed_back_ns)),
+        Some(FenceState::Pending) if now_ns - handed_back_ns <= patience_ns => DecodeEnd::Pending,
+        Some(FenceState::Pending) => DecodeEnd::At(handed_back_ns + patience_ns),
+        Some(FenceState::Errored) => DecodeEnd::Lost,
+    }
+}
+
 /// The low-latency profile to apply: `forced` when it names one (`standard`, `off`, `mtk-tv`,
-/// `mtk-boost`, `qti-fence`, `rtk-lowdelay`), else `mtk-tv` for a `c2.mtk` decoder when
+/// `mtk-boost`, `qti-fence`, `rtk-lowdelay`), else `qti-fence` when `fence` (the bring-up rung
+/// sets it, [`crate::bring_up::bring_up_rungs`]), else `mtk-tv` for a `c2.mtk` decoder when
 /// `half_rate_tv` says the platform is one, else `standard`. `half_rate_tv` runs only for a
 /// `c2.mtk` decoder.
 pub(crate) fn low_latency_profile<'a>(
     forced: Option<&'a str>,
     codec_name: &str,
+    fence: bool,
     half_rate_tv: impl FnOnce() -> bool,
 ) -> &'a str {
     match forced {
         Some(p @ ("standard" | "off" | "mtk-tv" | "mtk-boost" | "qti-fence" | "rtk-lowdelay")) => p,
+        _ if fence => "qti-fence",
         _ if codec_name.to_ascii_lowercase().starts_with("c2.mtk") && half_rate_tv() => "mtk-tv",
         _ => "standard",
     }
@@ -879,12 +926,58 @@ mod tests {
         ];
         for (name, forced, decoder, tv, want, asked) in rows {
             let ran = std::cell::Cell::new(false);
-            let got = low_latency_profile(forced, decoder, || {
+            let got = low_latency_profile(forced, decoder, false, || {
                 ran.set(true);
                 tv
             });
             assert_eq!((got, ran.get()), (want, asked), "{name}");
         }
+    }
+
+    #[test]
+    fn a_decode_ends_at_its_fence_and_a_stuck_fence_at_the_patience_bound() {
+        use FenceState::{Errored, Pending, Signalled, Unreadable};
+        const HANDED: i64 = 1_000;
+        const PATIENCE: i64 = 200;
+        // (name, fence, now, end)
+        let rows = [
+            ("no fence", None, 1_000, DecodeEnd::At(HANDED)),
+            (
+                "signalled after",
+                Some(Signalled(1_150)),
+                1_300,
+                DecodeEnd::At(1_150),
+            ),
+            (
+                "signalled before",
+                Some(Signalled(900)),
+                1_300,
+                DecodeEnd::At(HANDED),
+            ),
+            ("pending", Some(Pending), 1_200, DecodeEnd::Pending),
+            (
+                "pending too long",
+                Some(Pending),
+                1_201,
+                DecodeEnd::At(HANDED + PATIENCE),
+            ),
+            ("errored", Some(Errored), 1_100, DecodeEnd::Lost),
+            ("unreadable", Some(Unreadable), 1_300, DecodeEnd::At(HANDED)),
+        ];
+        for (name, fence, now, want) in rows {
+            assert_eq!(decode_end(fence, HANDED, now, PATIENCE), want, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_readable_fence_makes_qti_fence_the_default_and_a_forced_profile_still_wins() {
+        let qti = "c2.qti.hevc.decoder.low_latency";
+        assert_eq!(low_latency_profile(None, qti, true, || false), "qti-fence");
+        assert_eq!(low_latency_profile(None, qti, false, || false), "standard");
+        assert_eq!(
+            low_latency_profile(Some("standard"), qti, true, || false),
+            "standard"
+        );
     }
 
     const PICTURE_ORDER: (&str, i32) = ("vendor.qti-ext-dec-picture-order.enable", 1);

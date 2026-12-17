@@ -1,6 +1,7 @@
 //! Hung-decoder detection for the MediaCodec decode loop, and what repeated hangs cost the
 //! bring-up ladder.
 
+use crate::bring_up::Rung;
 use std::time::{Duration, Instant};
 
 /// How long access units may wait while the codec frees no input slot before the decoder counts
@@ -111,16 +112,15 @@ impl NoOutput {
 /// the pool's worth; one that ran five seconds works.
 pub(crate) const SETTLED_FRAMES: u64 = 300;
 
-/// The rung a decoder's replacement starts at once this one started and then failed, over
-/// the ladder's present backends (`None` = no reader). A started decoder proved its reader's
-/// allocation, so a hang on a reader rung sheds the reader itself; a reader-free rung sheds
-/// its keys. `reader`: the failed decoder rendered into a reader. `None` at the ladder's end.
-pub(crate) fn rung_after_failure(
-    backends: &[Option<bool>],
-    rung: usize,
-    reader: bool,
-) -> Option<usize> {
-    (rung + 1..backends.len()).find(|&i| !reader || backends[i].is_none())
+/// The rung a decoder's replacement starts at once this one started and then failed, on the
+/// bring-up ladder ([`crate::bring_up::bring_up_rungs`]). A hang on the fenced rung sheds the
+/// fence keys: the next rung is the same reader without them. Otherwise a started decoder
+/// proved its reader's allocation, so a hang on a reader rung sheds the reader itself, and a
+/// reader-free rung sheds its keys. `reader`: the failed decoder rendered into a reader. `None`
+/// at the ladder's end.
+pub(crate) fn rung_after_failure(rungs: &[Rung], rung: usize, reader: bool) -> Option<usize> {
+    let fenced = rungs.get(rung).is_some_and(|r| r.2);
+    (rung + 1..rungs.len()).find(|&i| fenced || !reader || rungs[i].0.is_none())
 }
 
 /// Clean, unsettled failures in a row before the ladder moves.
@@ -180,6 +180,7 @@ mod tests {
         rung_after_failure, InputStall, NoOutput, OutputSilence, RungFloor, INPUT_STALL_PATIENCE,
         NO_OUTPUT_PATIENCE, SETTLED_FRAMES,
     };
+    use crate::bring_up::bring_up_rungs;
     use std::time::{Duration, Instant};
 
     /// 60 fps frame `i`, in ms.
@@ -268,16 +269,28 @@ mod tests {
     /// A hang skips the second reader; the overlay bit only matters at start.
     #[test]
     fn a_hung_decoder_sheds_the_reader_then_the_keys() {
-        let backends = [Some(true), Some(false), None, None, None];
-        assert_eq!(rung_after_failure(&backends, 0, true), Some(2));
-        assert_eq!(rung_after_failure(&backends, 1, true), Some(2));
+        let rungs = bring_up_rungs(true, Some(true), false);
+        assert_eq!(rung_after_failure(&rungs, 0, true), Some(2));
+        assert_eq!(rung_after_failure(&rungs, 1, true), Some(2));
         // The reader failed to create, so the decoder already ran on the SurfaceView.
-        assert_eq!(rung_after_failure(&backends, 1, false), Some(2));
-        assert_eq!(rung_after_failure(&backends, 2, false), Some(3));
-        assert_eq!(rung_after_failure(&backends, 4, false), None);
+        assert_eq!(rung_after_failure(&rungs, 1, false), Some(2));
+        assert_eq!(rung_after_failure(&rungs, 2, false), Some(3));
+        assert_eq!(rung_after_failure(&rungs, 4, false), None);
         // No reader wanted at all: plain descent.
-        assert_eq!(rung_after_failure(&[None, None, None], 0, false), Some(1));
-        assert_eq!(rung_after_failure(&[None], 0, false), None);
+        let surface_view = bring_up_rungs(false, Some(true), false);
+        assert_eq!(rung_after_failure(&surface_view, 0, false), Some(1));
+        assert_eq!(rung_after_failure(&surface_view, 2, false), None);
+    }
+
+    /// On a fenced ladder a hang on the fenced rung sheds only the fence keys, and keeps the
+    /// overlay reader; a hang on the overlay rung after it sheds every reader, as before.
+    #[test]
+    fn a_hung_fenced_decoder_sheds_the_fence_first() {
+        let rungs = bring_up_rungs(true, Some(true), true);
+        assert_eq!(rung_after_failure(&rungs, 0, true), Some(1));
+        assert_eq!(rungs[1], (Some(true), Some(true), false));
+        assert_eq!(rung_after_failure(&rungs, 1, true), Some(3));
+        assert_eq!(rungs[3].0, None);
     }
 
     /// A decoder that starts and then hangs on an unbroken stream, every time, walks the

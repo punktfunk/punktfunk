@@ -20,7 +20,7 @@ use punktfunk_core::quic::ColorInfo;
 use std::collections::VecDeque;
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use super::super::async_loop::{Ctx, DecodeEvent, OutputReady};
@@ -31,7 +31,7 @@ use super::super::surface_control::{
 };
 use super::super::vsync::VsyncShared;
 use super::{Downrate, Routed, Sink};
-use crate::codec_format::{p50_max_ms, p50_p95_max_ms, take_by_pts};
+use crate::codec_format::{decode_end, p50_max_ms, p50_p95_max_ms, take_by_pts, DecodeEnd};
 use crate::present::budget::{AscBudget, PRESENTED_CAP};
 use crate::present::retire::Retire;
 use crate::present::slots::Slots;
@@ -53,7 +53,8 @@ const READER_MAX_IMAGES: i32 = PRESENTED_CAP as i32 + 4;
 /// Completed presents whose fence is still pending; older entries are occluded frames and drop.
 const AWAITING_CAP: usize = 8;
 
-/// A present fence pending longer than this never signals (surface occluded / mode switch).
+/// A fence pending longer than this is read as never signalling: a present fence on an occluded
+/// surface or across a mode switch, an acquire fence a decoder never resolves.
 const FENCE_PATIENCE_NS: i64 = 200_000_000;
 
 /// One image acquired from the reader, held until it is presented (or dropped as a newest-wins
@@ -63,9 +64,11 @@ struct Acquired {
     image: Option<Image>,
     buffer: HardwareBuffer,
     fence: Option<OwnedFd>,
+    /// One duplicate of the acquire fence, shared by the decode timing and `on_present`.
+    probe: Option<Arc<OwnedFd>>,
     pts_us: u64,
-    /// `CLOCK_REALTIME` decode-output stamp (for the skew-corrected end-to-end).
-    decoded_real: i128,
+    /// `CLOCK_REALTIME` hand-back stamp (for the skew-corrected end-to-end).
+    handed_back_real: i128,
 }
 
 impl Acquired {
@@ -104,7 +107,7 @@ fn release_image(image: Image, fence: Option<OwnedFd>) {
 struct Presented {
     image: Image,
     pts_us: u64,
-    decoded_real: i128,
+    handed_back_real: i128,
     /// `CLOCK_REALTIME` / `CLOCK_MONOTONIC` instants the transaction was applied.
     release_real: i128,
     release_mono: i64,
@@ -112,7 +115,7 @@ struct Presented {
     slot: Option<i64>,
     /// A duplicate of the acquire fence `setBuffer` took: it signals when the decoder's pixels
     /// are written, which an early-output decoder reports after the output callback.
-    acquire: Option<OwnedFd>,
+    acquire: Option<Arc<OwnedFd>>,
 }
 
 /// One completed present: what the clock and the display metrics need once its vsync is known.
@@ -120,10 +123,27 @@ struct PresentSample {
     slot: Option<i64>,
     latch_ns: i64,
     pts_us: u64,
-    decoded_real: i128,
+    handed_back_real: i128,
     release_real: i128,
     release_mono: i64,
-    acquire: Option<OwnedFd>,
+    acquire: Option<Arc<OwnedFd>>,
+}
+
+/// One rendered output's decode stamps, parked at [`AscSink::on_output`] until its image is
+/// acquired.
+#[derive(Clone, Copy)]
+struct OutputStamps {
+    pts_us: u64,
+    received_ns: Option<i128>,
+    handed_back_real: i128,
+    handed_back_mono: i64,
+}
+
+/// One acquired frame whose decode is not reported yet: its stamps and a duplicate of its acquire
+/// fence, which signals when the decoder has written the pixels.
+struct Decoding {
+    stamps: OutputStamps,
+    fence: Option<Arc<OwnedFd>>,
 }
 
 /// A completed present whose fence has not signalled yet.
@@ -183,9 +203,13 @@ pub(crate) struct AscSink {
 
     // -- bookkeeping --
     next_seq: u64,
-    /// Decode stamps parked at `on_output`, keyed by the pts the codec echoes onto the buffer:
-    /// `(pts_us, (decoded_real_ns, decoded_mono_ns))`.
-    stamps: VecDeque<(u64, (i128, i64))>,
+    /// Decode stamps parked at `on_output`, keyed by the pts the codec echoes onto the buffer.
+    stamps: VecDeque<(u64, OutputStamps)>,
+    /// Acquired frames, oldest first, until [`Self::poll_decoding`] reports their decode.
+    decoding: VecDeque<Decoding>,
+    /// The overlay or automatic bitrate reads the decode stage this pass: only then does an
+    /// acquired frame queue in `decoding`.
+    measuring: bool,
 
     // -- 1 Hz pf.present window --
     counters: Counters,
@@ -199,10 +223,12 @@ pub(crate) struct AscSink {
     e2e_us: Vec<u64>,
     phase_err_us: Vec<u64>,
     /// Frames acquired with a pending fence (an early output), fences that resolved in error, and
-    /// the fence's signal minus the output callback: the codec time the HUD `decode` misses.
+    /// the fence's signal minus the output callback: the codec time the hand-back misses.
     fenced: u64,
     fence_err: u64,
     fence_tail_us: Vec<u64>,
+    /// The codec runs with Qualcomm's output-fence keys ([`Self::set_fence_keys`]).
+    fence_keys: bool,
     /// Each latch against the grid, |latch + lead − vsync|: SurfaceFlinger's wake jitter.
     sf_jitter_us: Vec<u64>,
     last_flush: Instant,
@@ -337,6 +363,8 @@ impl AscSink {
             src_h: src_h.max(1),
             next_seq: 0,
             stamps: VecDeque::new(),
+            decoding: VecDeque::new(),
+            measuring: false,
             counters: Counters::default(),
             outputs: 0,
             skipped: 0,
@@ -346,6 +374,7 @@ impl AscSink {
             e2e_us: Vec::with_capacity(256),
             phase_err_us: Vec::with_capacity(256),
             fenced: 0,
+            fence_keys: false,
             fence_err: 0,
             fence_tail_us: Vec::with_capacity(256),
             sf_jitter_us: Vec::with_capacity(256),
@@ -358,27 +387,42 @@ impl AscSink {
         &self.reader_window
     }
 
-    /// Route one decoded output buffer: render it into the reader when `present` (the re-anchor
-    /// gate approved it), else drop it off-glass. Parks the decode stamps for the pts the codec
-    /// echoes onto the buffer so the pump can pair the latency metrics after acquire.
-    fn on_output(
-        &mut self,
-        codec: &MediaCodec,
-        index: usize,
-        pts_us: u64,
-        decoded_real: i128,
-        decoded_mono: i64,
-        present: bool,
-    ) {
-        if present {
-            self.stamps
-                .push_back((pts_us, (decoded_real, decoded_mono)));
-            if self.stamps.len() > 128 {
-                self.stamps.pop_front();
+    /// The codec runs with Qualcomm's output-fence keys: its hand-back comes before the pixels
+    /// are written, so an output released unrendered, which has no fence, is counted, not timed.
+    pub(crate) fn set_fence_keys(&mut self, on: bool) {
+        self.fence_keys = on;
+    }
+
+    /// Route one output buffer the codec handed back: render it into the reader when `present`
+    /// (the re-anchor gate approved it), else drop it off-glass. A rendered one parks its decode
+    /// stamps for the pts the codec echoes onto the buffer, so the pump pairs them after
+    /// acquire. One that is not rendered has no fence: its decode ends at the hand-back, unless
+    /// [`Self::set_fence_keys`] says the hand-back is early.
+    fn on_output(&mut self, ctx: &Ctx, o: &OutputReady, present: bool) {
+        let rendered = match ctx.codec.release_output_buffer_by_index(o.index, present) {
+            Ok(()) => present,
+            Err(e) => {
+                log::warn!(
+                    "asc: release_output_buffer_by_index({}, {present}): {e}",
+                    o.index
+                );
+                false
             }
+        };
+        if !rendered {
+            let received_ns = o.received_ns.filter(|_| !self.fence_keys);
+            ctx.note_decode_done(o.pts_us, received_ns, o.handed_back_ns);
+            return;
         }
-        if let Err(e) = codec.release_output_buffer_by_index(index, present) {
-            log::warn!("asc: release_output_buffer_by_index({index}, {present}): {e}");
+        let stamps = OutputStamps {
+            pts_us: o.pts_us,
+            received_ns: o.received_ns,
+            handed_back_real: o.handed_back_ns,
+            handed_back_mono: o.handed_back_mono_ns,
+        };
+        self.stamps.push_back((o.pts_us, stamps));
+        if self.stamps.len() > 128 {
+            self.stamps.pop_front();
         }
     }
 
@@ -486,9 +530,9 @@ impl AscSink {
             }
             (None, None) => &mut [],
         };
-        // `setBuffer` takes the acquire fence; this duplicate is read once the frame is on glass
+        // `setBuffer` takes the acquire fence; its duplicate is read once the frame is on glass
         // (`on_present`), for the decoder's own finish.
-        let acquire = frame.fence.as_ref().and_then(|f| f.try_clone().ok());
+        let acquire = frame.probe.take();
         let applied = present(
             targets,
             &frame.buffer,
@@ -507,7 +551,7 @@ impl AscSink {
             return false; // transaction failed; the image drops here, back to the pool
         }
         let release_real = now_realtime_ns();
-        let pace_us = ((release_real - frame.decoded_real).max(0) / 1000) as u64;
+        let pace_us = ((release_real - frame.handed_back_real).max(0) / 1000) as u64;
         self.pace_us.push(pace_us);
         let image = frame.take_presented_image();
         self.presented.push(
@@ -515,7 +559,7 @@ impl AscSink {
             Presented {
                 image,
                 pts_us: frame.pts_us,
-                decoded_real: frame.decoded_real,
+                handed_back_real: frame.handed_back_real,
                 release_real,
                 release_mono: now_monotonic_ns(),
                 slot,
@@ -554,16 +598,18 @@ impl AscSink {
     /// decode thread the moment a burst gives it two images to collapse.
     fn drain_reader(&mut self) {
         // Each evicted image returns with its acquire fence, so the codec cannot reuse it early.
-        while let Some((acq, decoded_mono)) = self.acquire() {
+        while let Some((acq, handed_back_mono)) = self.acquire() {
             let pts_us = acq.pts_us;
             self.store
-                .push(acq, pts_us, decoded_mono, &mut self.counters, drop);
+                .push(acq, pts_us, handed_back_mono, &mut self.counters, drop);
         }
     }
 
-    /// Acquire the next image and pair its decode stamps: the image and its monotonic decode
+    /// Acquire the next image and pair its decode stamps: the image and its monotonic hand-back
     /// instant. A fence still pending here is an early output (the pixels are not written yet),
-    /// counted as `fenced`. `None` when the reader is empty or a transient acquire error occurs.
+    /// counted as `fenced`. While `measuring`, the stamps queue in `decoding` with the image's
+    /// duplicate of the acquire fence. `None` when the reader is empty or a transient acquire
+    /// error occurs.
     fn acquire(&mut self) -> Option<(Acquired, i64)> {
         // SAFETY: we never touch the image's pixels. Its acquire fence goes to SurfaceFlinger when
         // presented or back to AImageReader as the release fence when discarded.
@@ -578,7 +624,7 @@ impl AscSink {
         };
         if fence
             .as_ref()
-            .is_some_and(|f| fence_signal_ns(f.as_fd()).is_none())
+            .is_some_and(|f| fence_state(f.as_fd()) == FenceState::Pending)
         {
             self.fenced += 1;
         }
@@ -593,16 +639,50 @@ impl AscSink {
         // The buffer timestamp is the pts the codec echoed (ns); pair the parked decode stamps.
         let pts_ns = image.timestamp().unwrap_or(0).max(0);
         let pts_us = (pts_ns / 1000) as u64;
-        let (decoded_real, decoded_mono) = take_by_pts(&mut self.stamps, pts_us)
-            .unwrap_or((now_realtime_ns(), now_monotonic_ns()));
+        let stamps = take_by_pts(&mut self.stamps, pts_us).unwrap_or_else(|| OutputStamps {
+            pts_us,
+            received_ns: None,
+            handed_back_real: now_realtime_ns(),
+            handed_back_mono: now_monotonic_ns(),
+        });
+        let (handed_back_real, handed_back_mono) =
+            (stamps.handed_back_real, stamps.handed_back_mono);
+        let probe = fence
+            .as_ref()
+            .and_then(|f| f.try_clone().ok())
+            .map(Arc::new);
+        if self.measuring {
+            let fence = probe.clone();
+            self.decoding.push_back(Decoding { stamps, fence });
+        }
         let acquired = Acquired {
             image: Some(image),
             buffer,
             fence,
+            probe,
             pts_us,
-            decoded_real,
+            handed_back_real,
         };
-        Some((acquired, decoded_mono))
+        Some((acquired, handed_back_mono))
+    }
+
+    /// Report each acquired frame's decode once it ends ([`decode_end`]), oldest first; a
+    /// pending fence stops the scan. A frame whose fence errored reports nothing.
+    fn poll_decoding(&mut self, ctx: &Ctx) {
+        let now = now_monotonic_ns();
+        while let Some(d) = self.decoding.front() {
+            let state = d.fence.as_ref().map(|f| fence_state(f.as_fd()));
+            let end = decode_end(state, d.stamps.handed_back_mono, now, FENCE_PATIENCE_NS);
+            if end == DecodeEnd::Pending {
+                break;
+            }
+            let s = self.decoding.pop_front().expect("front was Some").stamps;
+            if let DecodeEnd::At(done_mono) = end {
+                // The same instant on the realtime clock the receipt stamp is on.
+                let done_real = s.handed_back_real + i128::from(done_mono - s.handed_back_mono);
+                ctx.note_decode_done(s.pts_us, s.received_ns, done_real);
+            }
+        }
     }
 
     /// Read every present fence that has signalled, oldest first; a pending one stops the scan
@@ -666,26 +746,36 @@ impl AscSink {
         let displayed_real = a.release_real + on_glass_ns as i128;
         let latch_use = (on_glass_ns / 1000) as u64;
         self.latch_us.push(latch_use);
-        // On glass means the acquire fence resolved: its signal minus the output callback is the
-        // codec time an early output hides from `decode`; an error means the display showed an
-        // unfinished buffer.
-        if let Some(acq) = a.acquire.as_ref() {
-            let decoded_mono = a.release_mono - (a.release_real - a.decoded_real) as i64;
-            match fence_state(acq.as_fd()) {
-                FenceState::Signalled(done) => self
-                    .fence_tail_us
-                    .push(((done - decoded_mono).max(0) / 1000) as u64),
-                FenceState::Errored => self.fence_err += 1,
-                FenceState::Pending => {}
-            }
+        // On glass, the decode ended where `decode_end` says; a fence that never gave an end
+        // leaves the hand-back. A signal after the hand-back is the codec time an early output
+        // hides from it. An error means the display showed an unfinished buffer.
+        let handed_back_mono = a.release_mono - (a.release_real - a.handed_back_real) as i64;
+        let state = a.acquire.as_ref().map(|f| fence_state(f.as_fd()));
+        let decoded_mono = match decode_end(state, handed_back_mono, present_ns, FENCE_PATIENCE_NS)
+        {
+            DecodeEnd::At(at) => at,
+            DecodeEnd::Pending | DecodeEnd::Lost => handed_back_mono,
+        };
+        match state {
+            Some(FenceState::Signalled(_)) => self
+                .fence_tail_us
+                .push(((decoded_mono - handed_back_mono) / 1000) as u64),
+            Some(FenceState::Errored) => self.fence_err += 1,
+            _ => {}
         }
+        let decoded_real = a.handed_back_real + i128::from(decoded_mono - handed_back_mono);
         let pts_ns = a.pts_us.saturating_mul(1000);
         // Published RAW for the audio plane to align against.
         if let Some(us) = crate::stats::publish_e2e(video_e2e, displayed_real, clock_offset, pts_ns)
         {
             self.e2e_us.push(us);
         }
-        stats.note_displayed(pts_ns, a.decoded_real, a.release_real, displayed_real);
+        // Display starts where the decode ends, and the submit at the later of the apply and the
+        // decode end, so the Advanced stages tile: decode, then pace, then latch. Standard's
+        // display stays Moonlight's: hand-back to apply.
+        let submit_real = a.release_real.max(decoded_real);
+        stats.note_displayed(pts_ns, decoded_real, submit_real, displayed_real);
+        stats.note_moonlight_queue(a.handed_back_real, a.release_real);
     }
 
     /// Return every held image before the reader and codec go away. Unpresented images retain
@@ -694,6 +784,7 @@ impl AscSink {
         self.store.drain().for_each(drop);
         self.presented = Retire::default();
         self.awaiting.clear();
+        self.decoding.clear();
     }
 
     /// Tear down everything but the picture window's layer, which keeps showing its last frame. A
@@ -756,7 +847,8 @@ impl Sink for AscSink {
 
     /// The pump composites the rendered images onto the layer, and the display stage is measured
     /// there from the real transaction latches. `skipped` here is the gate-withheld frames only;
-    /// the store's drops ride [`Sink::flush`].
+    /// the store's drops ride [`Sink::flush`]. Whether the pass's acquires queue for decode
+    /// timing (`measuring`) follows the overlay and automatic bitrate.
     fn on_outputs(
         &mut self,
         ctx: &Ctx,
@@ -765,23 +857,18 @@ impl Sink for AscSink {
     ) -> Routed {
         let mut r = Routed::default();
         self.outputs += ready.len() as u64;
+        self.measuring = ctx.measures_decode();
         for o in ready.drain(..) {
             let present = shows(o.pts_us);
             r.skipped += u64::from(!present);
-            self.on_output(
-                &ctx.codec,
-                o.index,
-                o.pts_us,
-                o.decoded_ns,
-                o.decoded_mono_ns,
-                present,
-            );
+            self.on_output(ctx, &o, present);
         }
         r
     }
 
     /// The ASC sink phases on its own present fences. It takes the panel period from the
-    /// choreographer, and under `asc_sf_lead` SurfaceFlinger's own lead.
+    /// choreographer, and under `asc_sf_lead` SurfaceFlinger's own lead. Each pass also reports
+    /// the decode of every acquired frame whose fence has resolved ([`Self::poll_decoding`]).
     fn pump(&mut self, ctx: &Ctx, clock: Option<&VsyncShared>) -> bool {
         let Some(tx) = ctx.present_tx.as_ref() else {
             return false;
@@ -790,7 +877,9 @@ impl Sink for AscSink {
         let sf_lead = clock
             .filter(|_| self.sf_lead)
             .map_or(0, VsyncShared::sf_lead_ns);
-        self.present_due(now_monotonic_ns(), panel, sf_lead, tx)
+        let applied = self.present_due(now_monotonic_ns(), panel, sf_lead, tx);
+        self.poll_decoding(ctx);
+        applied
     }
 
     /// Publish the store's drops to the HUD every pass and emit the 1 Hz `pf.present` line,
@@ -940,7 +1029,7 @@ impl Sink for AscSink {
                     slot: p.slot,
                     latch_ns: pc.latch_ns,
                     pts_us: p.pts_us,
-                    decoded_real: p.decoded_real,
+                    handed_back_real: p.handed_back_real,
                     release_real: p.release_real,
                     release_mono: p.release_mono,
                     acquire: p.acquire.take(),
