@@ -239,22 +239,15 @@ pub fn run(opts: Options) -> Result<()> {
             want.pyrowave = opts.codec == Codec::PyroWave;
             capture::capture_virtual_output(
                 vout,
-                capture::VirtualCaptureRequest {
-                    output: want,
-                    codec: Some(opts.codec),
-                    encoder: resolved.clone(),
-                    capture: crate::session_plan::CaptureBackend::resolve(
-                        crate::vdisplay::mirrors_pinned(),
-                    ),
-                    #[cfg(target_os = "linux")]
-                    producer: pf_capture::Producer::of(compositor),
-                    stream_hz: opts.fps,
-                    screen: 0,
-                    gamescope_cursor: false,
-                    mirrored: crate::vdisplay::mirrors_pinned(),
-                    #[cfg(target_os = "macos")]
-                    framing: None,
-                },
+                capture::VirtualCaptureRequest::outside_session(
+                    want,
+                    Some(opts.codec),
+                    resolved.clone(),
+                    crate::session_plan::CaptureBackend::resolve(crate::vdisplay::mirrors_pinned()),
+                    compositor,
+                    opts.fps,
+                    crate::vdisplay::mirrors_pinned(),
+                ),
             )
             .context("capture virtual output")?
         }

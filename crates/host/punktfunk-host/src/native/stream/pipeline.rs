@@ -713,19 +713,8 @@ pub(super) fn reattach_pipeline(
     )
 }
 
-/// The producer a `kind` display is captured as. A mirrored KWin head is still KWin's stream:
-/// its id 0 hides the pointer. A mirrored gamescope head is captured as Other.
-#[cfg(target_os = "linux")]
-fn producer_of(kind: pf_vdisplay::DisplayKind) -> pf_capture::Producer {
-    match pf_capture::Producer::of(kind.compositor()) {
-        pf_capture::Producer::Gamescope if matches!(kind, pf_vdisplay::DisplayKind::Mirror(_)) => {
-            pf_capture::Producer::Other
-        }
-        producer => producer,
-    }
-}
-
 /// Capture + encoder on an acquired output. Consumes `vout`: the capturer owns its keepalive.
+/// The capture asks what `req`'s plan names, on `vd`'s kind of display, at the display's rate.
 /// `first_frame_budget` is a provisional wait, at least the display's own `first_frame_wait`;
 /// `None` waits the capturer's default.
 fn attach_pipeline(
@@ -775,26 +764,16 @@ fn attach_pipeline(
             "session rate with a fraction"
         );
     }
-    #[cfg(target_os = "linux")]
-    let producer = producer_of(vd.kind());
-    let mut capturer = crate::capture::capture_virtual_output(
-        vout,
-        crate::capture::VirtualCaptureRequest {
-            output: plan.output_format(encoder),
-            codec: Some(plan.codec),
-            encoder: encoder.clone(),
-            capture: plan.capture,
-            #[cfg(target_os = "linux")]
-            producer,
-            stream_hz: built.hz(),
-            screen,
-            gamescope_cursor: plan.gamescope_cursor,
-            mirrored: plan.mirrored,
-            #[cfg(target_os = "macos")]
-            framing: intent.framing(),
-        },
-    )
-    .context("capture virtual output")?;
+    let request = crate::capture::VirtualCaptureRequest::for_session(
+        &plan,
+        encoder,
+        vd.kind(),
+        built.hz(),
+        screen,
+        intent.framing(),
+    );
+    let mut capturer =
+        crate::capture::capture_virtual_output(vout, request).context("capture virtual output")?;
     if let Some(t) = trace {
         t.mark("capture_attached");
     }

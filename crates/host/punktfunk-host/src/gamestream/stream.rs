@@ -672,7 +672,8 @@ fn start_gs_launch(
 /// Capturer on the pinned physical monitor for the portal source
 /// (`design/per-monitor-portal-capture.md`). Not [`open_gs_virtual_source`]: a mirror launches
 /// nothing and creates no virtual output. A missing monitor fails the stream rather than
-/// falling back to another screen.
+/// falling back to another screen. The capture takes the session plan at the client's rate,
+/// unframed, with no pointer read from gamescope.
 #[cfg(target_os = "linux")]
 fn open_gs_mirror_source(
     connector: &str,
@@ -700,21 +701,18 @@ fn open_gs_mirror_source(
         .create(&crate::vdisplay::Screen::without_client(vd.kind(), mode))
         .context("start mirroring the pinned monitor")?;
     let plan = gs_session_plan(cfg, metadata_cursor);
-    crate::capture::capture_virtual_output(
-        vout,
-        crate::capture::VirtualCaptureRequest {
-            output: plan.output_format(&cfg.encoder),
-            codec: Some(plan.codec),
-            encoder: cfg.encoder.clone(),
-            capture: plan.capture,
-            producer: pf_capture::Producer::of(compositor),
-            stream_hz: cfg.fps,
-            screen: 0,
-            gamescope_cursor: false,
-            mirrored: plan.mirrored,
-        },
-    )
-    .context("attach a capturer to the mirrored monitor")
+    // The capture takes the head as its compositor's own producer.
+    let shown = crate::vdisplay::DisplayKind::Own(compositor);
+    let request = crate::capture::VirtualCaptureRequest::for_session(
+        &plan,
+        &cfg.encoder,
+        shown,
+        cfg.fps,
+        0,
+        None,
+    );
+    crate::capture::capture_virtual_output(vout, request)
+        .context("attach a capturer to the mirrored monitor")
 }
 
 /// Resolve a `/launch` catalog entry against the host's own library. The client sends only
@@ -929,36 +927,23 @@ fn open_gs_source_on(
     })
 }
 
-/// An active capturer on `vout` at this session's plan. On gamescope it also blends the XFixes
-/// pointer when the node carries none.
+/// An active capturer on `vout` at this session's plan, at the client's rate, unframed. On
+/// gamescope the plan reads the pointer from the nested Xwayland and blends it when the node
+/// carries none.
 fn gs_capture_output(
     vout: crate::vdisplay::VirtualOutput,
     cfg: &StreamConfig,
     compositor: crate::vdisplay::Compositor,
     route: Option<&crate::vdisplay::GamescopeRoute>,
 ) -> Result<Box<dyn Capturer>> {
-    let plan = gs_session_plan(cfg, gs_cursor_blend(compositor, route, cfg));
-    let mut capturer = capture::capture_virtual_output(
-        vout,
-        capture::VirtualCaptureRequest {
-            output: plan.output_format(&cfg.encoder),
-            codec: Some(plan.codec),
-            encoder: cfg.encoder.clone(),
-            capture: plan.capture,
-            #[cfg(target_os = "linux")]
-            producer: pf_capture::Producer::of(compositor),
-            stream_hz: cfg.fps,
-            screen: 0,
-            gamescope_cursor: crate::session_plan::gamescope_cursor_for(
-                compositor.pointer().has_own_seat(),
-                route,
-            ),
-            mirrored: plan.mirrored,
-            #[cfg(target_os = "macos")]
-            framing: None,
-        },
-    )
-    .context("capture virtual output")?;
+    let mut plan = gs_session_plan(cfg, gs_cursor_blend(compositor, route, cfg));
+    plan.gamescope_cursor =
+        crate::session_plan::gamescope_cursor_for(compositor.pointer().has_own_seat(), route);
+    let shown = crate::vdisplay::DisplayKind::Own(compositor);
+    let request =
+        capture::VirtualCaptureRequest::for_session(&plan, &cfg.encoder, shown, cfg.fps, 0, None);
+    let mut capturer =
+        capture::capture_virtual_output(vout, request).context("capture virtual output")?;
     if let Some(feed) = capturer.feed() {
         feed.set_active(true);
     }

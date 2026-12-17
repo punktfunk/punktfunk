@@ -672,17 +672,15 @@ pub fn mirror_test(args: &[String]) -> Result<()> {
     );
     let mut cap = crate::capture::capture_virtual_output(
         vout,
-        crate::capture::VirtualCaptureRequest {
-            output: fmt,
-            codec: None,
-            encoder: crate::encode::resolve(),
-            capture: crate::session_plan::CaptureBackend::resolve(true),
-            producer: pf_capture::Producer::of(compositor),
-            stream_hz: mode.refresh_hz,
-            screen: 0,
-            gamescope_cursor: false,
-            mirrored: true,
-        },
+        crate::capture::VirtualCaptureRequest::outside_session(
+            fmt,
+            None,
+            crate::encode::resolve(),
+            crate::session_plan::CaptureBackend::resolve(true),
+            compositor,
+            mode.refresh_hz,
+            true,
+        ),
     )
     .context("attach a capturer to the mirrored monitor")?;
     if let Some(feed) = cap.feed() {
