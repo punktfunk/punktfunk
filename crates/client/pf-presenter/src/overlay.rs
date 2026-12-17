@@ -247,6 +247,12 @@ pub trait Overlay {
 
     fn ring_input(&mut self, _side: SideId, _input: RingInput) {}
 
+    /// The player numbers of the connected controllers on `side`. While the window is split,
+    /// a change shows them as tags on that side's stream for a few seconds, and a change to
+    /// none says that the side lost its last controller. Calling it with an unchanged list costs
+    /// nothing, so the run loop may call it every pass.
+    fn side_players(&mut self, _side: SideId, _numbers: &[u8]) {}
+
     /// Ring is up: pointer and keys belong to it; touch fingers stop feeding
     /// the gesture engine.
     fn ring_open(&self, _side: SideId) -> bool {

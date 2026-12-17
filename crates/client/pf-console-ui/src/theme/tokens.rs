@@ -153,7 +153,7 @@ pub mod fade {
     pub const APPEAR: f64 = 0.08;
     /// The background follows.
     pub const FIELD: f64 = 0.12;
-    /// How long a notice that comes and goes stays up, seconds: a toast.
+    /// How long a notice that comes and goes stays up, seconds: a toast, a side's player tags.
     pub const NOTICE_LIFE: f64 = 4.0;
     /// A notice fades out over the last this many seconds of its life.
     pub const NOTICE_TAIL: f64 = 0.6;

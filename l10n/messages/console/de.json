@@ -413,5 +413,7 @@
 	"console_side_top_left": "Bereich oben links",
 	"console_side_top_right": "Bereich oben rechts",
 	"console_side_bottom_left": "Bereich unten links",
-	"console_side_bottom_right": "Bereich unten rechts"
+	"console_side_bottom_right": "Bereich unten rechts",
+	"console_side_no_controller_title": "Controller getrennt",
+	"console_side_no_controller_body": "Ein anderer Spieler kann über „Geteilter Bildschirm“ hierher wechseln."
 }

@@ -77,6 +77,9 @@ struct DrawnKey {
     resize_step: u16,
     /// Ring draw state (`0` = closed). Opening animates every frame; settled is free.
     ring: u64,
+    /// The players' tags shown, one bit per number, and bit 0 while the side lost its last
+    /// controller.
+    players: u32,
 }
 
 impl DrawnKey {
@@ -98,6 +101,10 @@ impl DrawnKey {
             banner_step: c.banner_step,
             resize_step: c.resize_step,
             ring: c.ring_key,
+            players: c
+                .tags
+                .iter()
+                .fold(u32::from(c.lost), |m, &n| m | 1 << n.min(31)),
         }
     }
 }
@@ -165,6 +172,8 @@ struct Side {
     ring_touch: crate::pointer::Touch,
     /// Scale the ring last drew at; its touch slop and drag ticks grow with it.
     ring_k: f64,
+    /// The players on this side, as its stream's chrome shows them while the window is split.
+    roster: crate::stream_chrome::Roster,
     /// What this side's part of the split slot on glass shows, and where. `None` while that
     /// slot holds no part of this side.
     split_drawn: Option<(Rect, PartDrawn)>,
@@ -346,6 +355,9 @@ struct Chrome {
     resize_phase: Option<f64>,
     resize_step: u16,
     ring_key: u64,
+    /// The players' tags and the loss of the last one: shown only while the window is split.
+    tags: Vec<u8>,
+    lost: bool,
 }
 
 impl Side {
@@ -360,6 +372,7 @@ impl Side {
             ring_drawn_at: None,
             ring_touch: crate::pointer::Touch::default(),
             ring_k: 1.0,
+            roster: Default::default(),
             split_drawn: None,
         }
     }
@@ -480,9 +493,11 @@ impl Side {
             | SessionPhase::AwaitingApproval
             | SessionPhase::LaunchRefused(_) => {}
         }
-        // An open ring is the ended stream's. Left up, it masks the next stream's pad.
+        // An open ring is the ended stream's. Left up, it masks the next stream's pad. The
+        // players' tags and the loss card are that stream's too.
         if matches!(phase, SessionPhase::Ended(_)) {
             self.ring.input(RingInput::Cancel);
+            self.roster.shows = crate::stream_chrome::Shows::Nothing;
         }
         if let Some(shell) = &mut self.shell {
             shell.session_phase(phase);
@@ -511,12 +526,15 @@ impl Side {
             // the damage gate. `+ 1` keeps phase 0 nonzero so the first frame draws.
             resize_step: resize_phase.map_or(0, |p| (p * 120.0) as u16 + 1),
             ring_key: self.ring.damage(),
+            tags: Vec::new(),
+            lost: false,
         }
     }
 
-    /// The chrome on `canvas` over `size` pixels: the scrim under the HUD, the exit hint
-    /// where no other pill stands, the ring on top. Answers the HUD's rects, and whether the
-    /// HUD alone drew; the scrim, the banner and the ring blend over the whole part.
+    /// The chrome on `canvas` over `size` pixels: the scrim under the HUD, which holds the
+    /// players' chip and the loss card of a split window, the exit hint where no other pill
+    /// stands, the ring on top. Answers the HUD's rects, and whether the HUD alone drew; the
+    /// scrim, the banner and the ring blend over the whole part.
     fn draw_chrome(
         &mut self,
         canvas: &skia_safe::Canvas,
@@ -543,6 +561,9 @@ impl Side {
             // Access toast outranks the capture hint for its few seconds.
             pill: ctx.notice.or(ctx.hint),
             held: ctx.held,
+            tags: &c.tags,
+            pad: ctx.pad_pref.unwrap_or_default(),
+            lost: c.lost,
         };
         let hud_rects = draw_hud(canvas, ui, fonts, &hud, size, scale);
         let banner = hud.pill.is_none() && c.banner_step > 0;
@@ -699,6 +720,12 @@ impl Overlay for SkiaOverlay {
 
     fn take_action(&mut self, side: SideId) -> Option<OverlayAction> {
         self.side_mut(side)?.shell.as_mut()?.take_action()
+    }
+
+    fn side_players(&mut self, side: SideId, numbers: &[u8]) {
+        if let Some(s) = self.side_mut(side) {
+            s.roster.set(numbers, Instant::now());
+        }
     }
 
     fn ring_input(&mut self, side: SideId, input: RingInput) {
@@ -936,7 +963,12 @@ impl SkiaOverlay {
                 if let Some(shell) = &mut side.shell {
                     shell.device.native_mode = Some(ctx.native);
                 }
-                (!side.console_visible()).then(|| side.chrome(ctx))
+                (!side.console_visible()).then(|| {
+                    let mut c = side.chrome(ctx);
+                    let (tags, lost) = side.roster.shown(Instant::now());
+                    (c.tags, c.lost) = (tags.to_vec(), lost);
+                    c
+                })
             });
             chromes.push(chrome);
         }
@@ -1259,6 +1291,24 @@ mod tests {
         w: 1280,
         h: 800,
     };
+
+    /// One side draws as it did before sides had players: whatever the run loop says of who is
+    /// on it, its chrome shows no tags and no loss, and its damage key stays the same.
+    #[test]
+    fn one_side_shows_no_players() {
+        let shortcuts = pf_client_core::shortcuts::Shortcuts::default();
+        let ctx = hint_only(&shortcuts, WHOLE);
+        let mut side = Side::new(SideId::FIRST, None);
+        let before = side.chrome(&ctx);
+        side.roster.set(&[1, 2], Instant::now());
+        let tags = side.chrome(&ctx);
+        side.roster.set(&[], Instant::now());
+        let lost = side.chrome(&ctx);
+        for c in [&tags, &lost] {
+            assert!(c.tags.is_empty() && !c.lost);
+            assert!(DrawnKey::of(&ctx, c, 1280, 800) == DrawnKey::of(&ctx, &before, 1280, 800));
+        }
+    }
 
     /// The exit hint's words are part of what the slot shows: a pad plugged in while the hint
     /// is up swaps them, though nothing else moved.

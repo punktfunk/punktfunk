@@ -401,5 +401,7 @@
 	"console_side_top_left": "Zone en haut à gauche",
 	"console_side_top_right": "Zone en haut à droite",
 	"console_side_bottom_left": "Zone en bas à gauche",
-	"console_side_bottom_right": "Zone en bas à droite"
+	"console_side_bottom_right": "Zone en bas à droite",
+	"console_side_no_controller_title": "Manette déconnectée",
+	"console_side_no_controller_body": "Un autre joueur peut venir ici depuis « Écran partagé »."
 }
