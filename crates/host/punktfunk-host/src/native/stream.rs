@@ -63,7 +63,7 @@ pub(in crate::native) use self::{rebuild::tests::tenure_plans, rebuild_plan::Bui
 pub(super) use self::synth_abr::{synthetic_abr_stream, SynthAbrContext};
 pub use self::synth_abr::{Content, KeyframeAnswer, SynthAbrShape, DEFAULT_IDR_PCT};
 
-/// Test frames at 60 Hz. The frames have no size, so an accepted mode switch or codec ask is
+/// Test frames at 60 Hz. The frames have no size, so an accepted mode switch or format ask is
 /// delivered as the next epoch at the intent asked, the way a rebuilt pipeline delivers one.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn synthetic_stream(
@@ -84,7 +84,10 @@ pub(super) fn synthetic_stream(
             break;
         }
         let asked = ends.reconfig.try_iter().last();
-        let asked_codec = ends.format_rx.try_iter().last();
+        let asked_codec = ends.format_rx.try_iter().last().map(|ask| match ask {
+            super::wiring::FormatAsk::Codec(codec) => codec,
+            super::wiring::FormatAsk::Hdr(_) => format.codec,
+        });
         if asked.is_some() || asked_codec.is_some() {
             epoch = epoch.wrapping_add(1);
             session.set_epoch(epoch);

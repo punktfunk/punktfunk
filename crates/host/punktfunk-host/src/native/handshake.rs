@@ -1139,6 +1139,7 @@ fn server_hello(n: &Negotiation<'_>, t: &SessionTerms, welcome: Welcome) -> Serv
         .with(punktfunk_core::quic::v2::registry::FEATURE_PROFILES)
         .with(punktfunk_core::quic::v2::registry::FEATURE_CLEAR_PLACEMENT)
         .with(punktfunk_core::quic::v2::registry::FEATURE_FORMAT_EPOCH)
+        .with(punktfunk_core::quic::v2::registry::FEATURE_HDR_ASK)
         .with(punktfunk_core::quic::v2::registry::FEATURE_AUDIO_EPOCH)
         .with(punktfunk_core::quic::v2::registry::FEATURE_SCROLL_AXIS_UNITS)
         .with(punktfunk_core::quic::v2::registry::FEATURE_STUDIO_RANGE)

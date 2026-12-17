@@ -91,8 +91,8 @@ pub(super) struct LoopEnds {
         tokio::sync::mpsc::UnboundedSender<crate::native::wiring::Delivered>,
     pub(super) retarget_tx: tokio::sync::mpsc::UnboundedSender<(u32, AckReason)>,
     pub(super) gap_tx: tokio::sync::mpsc::UnboundedSender<u32>,
-    /// A codec ask the control task vetted, and where its outcome goes.
-    pub(super) format_rx: std::sync::mpsc::Receiver<crate::encode::Codec>,
+    /// A format ask the control task vetted, and where its outcome goes.
+    pub(super) format_rx: std::sync::mpsc::Receiver<crate::native::wiring::FormatAsk>,
     pub(super) format_result_tx:
         tokio::sync::mpsc::UnboundedSender<crate::native::wiring::FormatOutcome>,
 }
