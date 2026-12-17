@@ -122,6 +122,9 @@ x11rb = { version = "0.14", default-features = false, optional = true }
 socket2 = { version = "0.6", optional = true }
 
 [target.'cfg(windows)'.dependencies]
+# The client's own update: download, hash and Authenticode check of its installer
+# (`update/windows.rs`), shared with the host.
+pf-installer-fetch = { path = "../../core/pf-installer-fetch", optional = true }
 wasapi = { version = "0.28", optional = true }
 # Pad-audio correlation (pad_audio/wasapi.rs): the HID devnode's ContainerID and a render
 # endpoint's stamped PKEY_Device_ContainerId both live in the registry — read-only, which
@@ -184,7 +187,7 @@ desktop = [
     "dep:tracing-subscriber", "dep:tracing-log",
     "dep:pipewire", "dep:sdl3", "dep:zbus", "dep:x11rb", "dep:socket2",
     "dep:pf-dmabuf",
-    "dep:wasapi", "dep:winreg", "dep:windows", "d3d11va",
+    "dep:wasapi", "dep:winreg", "dep:windows", "d3d11va", "dep:pf-installer-fetch",
 ]
 # `fetch` is the host's management API over pinned HTTPS (library, profiles, host actions,
 # screens, log send), the speed test and the access chip, without the media and pad stack of

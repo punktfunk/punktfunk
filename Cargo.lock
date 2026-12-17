@@ -3735,6 +3735,7 @@ dependencies = [
  "opus",
  "pf-client-video",
  "pf-dmabuf",
+ "pf-installer-fetch",
  "pf-l10n",
  "pf-update-check",
  "pipewire",
