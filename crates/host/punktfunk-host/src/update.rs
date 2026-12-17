@@ -763,23 +763,7 @@ mod tests {
         }
     }
 
-    const KINDS: [detect::InstallKind; 12] = {
-        use detect::InstallKind as K;
-        [
-            K::WindowsInstaller,
-            K::MacApp,
-            K::Flatpak,
-            K::Sysext,
-            K::RpmOstree,
-            K::Apt,
-            K::Dnf,
-            K::Zypper,
-            K::Pacman,
-            K::SteamosSource,
-            K::Nix,
-            K::Source,
-        ]
-    };
+    const KINDS: [detect::InstallKind; 15] = detect::InstallKind::ALL;
 
     /// The kill switch, Omarchy and the door refuse every kind, in status and in apply alike.
     #[test]
@@ -835,6 +819,9 @@ mod tests {
             (K::RpmOstree, Some(Leg::Helper), "staged"),
             (K::SteamosSource, Some(Leg::SteamosSource), "full"),
             (K::Flatpak, None, "notify"),
+            (K::Msix, None, "notify"),
+            (K::MsStore, None, "notify"),
+            (K::WindowsPortable, None, "notify"),
             (K::MacApp, None, "notify"),
             (K::Nix, None, "notify"),
             (K::Source, None, "notify"),

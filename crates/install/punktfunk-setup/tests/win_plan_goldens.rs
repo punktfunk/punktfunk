@@ -9,13 +9,13 @@
 
 mod common;
 
-use common::{fresh, golden, public_network, upgrade};
+use common::{client_upgrade, fresh, golden, public_network, upgrade};
 use punktfunk_setup::choices::LOOPBACK_BIND;
 use punktfunk_setup::plan::Level;
 use punktfunk_setup::platform::windows::args::InnoArgs;
 use punktfunk_setup::platform::windows::choices::{NetworkAnswer, WinChoices};
 use punktfunk_setup::platform::windows::plan::{self, Artifact, WinAction, WinPlan};
-use punktfunk_setup::platform::windows::{exec, report, TaskState, WinFacts, WinInstall};
+use punktfunk_setup::platform::windows::{exec, report, TaskState, WinFacts};
 use punktfunk_setup::seam::Env;
 use punktfunk_setup::ui::Plain;
 
@@ -141,16 +141,6 @@ fn a_host_install_below_the_os_floor_refuses_and_touches_nothing() {
     assert!(!plan::build(&facts, &choices, Artifact::Host, true)
         .steps()
         .any(|s| matches!(s, WinAction::Refuse(_))));
-}
-
-fn client_upgrade() -> WinFacts {
-    WinFacts {
-        client_installed: Some(WinInstall {
-            version: Some("0.35.0".into()),
-            location: Some(r"C:\Users\me\AppData\Local\Programs\Punktfunk".into()),
-        }),
-        ..fresh()
-    }
 }
 
 #[test]

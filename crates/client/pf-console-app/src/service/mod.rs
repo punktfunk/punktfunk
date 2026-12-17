@@ -453,7 +453,7 @@ impl Service {
             } => self.set_screen(addr, mgmt, fp_hex, Pick { screen, topology }, label),
             // Nothing to do: no status client (Resume badges stay off), no clipboard, no prompt
             // here, no title is endable or installable (`rows::to_model`), no shelf hides a
-            // title, no card offers a Keep address row, and no row is `local`.
+            // title, no card offers a Keep address row, no row is `local`, and no updater runs.
             ConsoleCmd::RefreshRunning { .. }
             | ConsoleCmd::SetClipboard { .. }
             | ConsoleCmd::PromptAnswer { .. }
@@ -462,7 +462,8 @@ impl Service {
             | ConsoleCmd::SetHidden { .. }
             | ConsoleCmd::FetchHidden { .. }
             | ConsoleCmd::SetKeepAddress { .. }
-            | ConsoleCmd::LaunchLocal { .. } => {}
+            | ConsoleCmd::LaunchLocal { .. }
+            | ConsoleCmd::AppUpdate(_) => {}
         }
     }
 

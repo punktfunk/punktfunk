@@ -121,6 +121,22 @@ impl WinExecutor<'_> {
         Ok(())
     }
 
+    /// `/RELAUNCH`: start the client again, where the update stopped it. A dry run says so and
+    /// starts nothing. A missing exe is not an error: a failed first install leaves none.
+    pub fn start_client(&self, exe: &str) {
+        let exe = self.sub(exe);
+        if self.dry {
+            self.ui.ok(&format!("would start {exe}"));
+        } else if !Path::new(&exe).is_file() {
+            self.ui.detail(&format!("no client at {exe}"));
+        } else {
+            match self.run.spawn_detached(Path::new(&exe)) {
+                Ok(()) => self.ui.ok(&format!("started {exe}")),
+                Err(e) => self.ui.warn(&format!("couldn't start {exe}: {e}")),
+            }
+        }
+    }
+
     /// A failed upgrade owes back what its stop took: run the plan's `RestoreTasks` and its
     /// `service start` wherever they sit. A host that can't start is no worse off than one
     /// left stopped. A fresh install stopped nothing and starts nothing here.
@@ -1048,6 +1064,38 @@ mod tests {
         let exec = executor(&run, &net, &payload, &paths, &ui);
         assert!(exec.execute(&fresh).is_err());
         assert!(!buf.borrow().contains("service start"), "{}", buf.borrow());
+    }
+
+    #[test]
+    fn start_client_spawns_only_an_exe_that_is_there_and_never_in_a_dry_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("punktfunk-client.exe");
+        let exe_str = exe.display().to_string();
+        let (net, payload) = (FakeNet::default(), FakePayload::default());
+        let paths = BasePaths::rooted(Path::new("/box"));
+        let run = |dry: bool| {
+            let (ui, buf) = Plain::capture();
+            let run = FakeRunner::new();
+            let mut exec = executor(&run, &net, &payload, &paths, &ui);
+            exec.dry = dry;
+            exec.start_client(&exe_str);
+            let said = buf.borrow().clone();
+            let spawned = run.ran.borrow().clone();
+            (said, spawned)
+        };
+
+        let (said, spawned) = run(false);
+        assert!(said.contains("no client at"), "{said}");
+        assert!(spawned.is_empty());
+
+        std::fs::write(&exe, b"").unwrap();
+        let (said, spawned) = run(false);
+        assert!(said.contains("started"), "{said}");
+        assert_eq!(spawned, [format!("spawn_detached {exe_str}")]);
+
+        let (said, spawned) = run(true);
+        assert!(said.contains("would start"), "{said}");
+        assert!(spawned.is_empty());
     }
 
     #[test]

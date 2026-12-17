@@ -11,5 +11,3 @@ crates/client/pf-client-core/src/omarchy_menu.rs	Connect and stream — {target}
 crates/client/pf-client-core/src/omarchy_menu.rs	{} does not parse as JSONC — fix it, then re-run
 crates/client/pf-client-core/src/pad_audio/mod.rs	Wireless Controller
 crates/client/pf-client-core/src/pad_audio/pipewire.rs	Punktfunk Pad Audio
-crates/client/pf-client-core/src/update.rs	Access denied
-crates/client/pf-client-core/src/update.rs	Permission denied

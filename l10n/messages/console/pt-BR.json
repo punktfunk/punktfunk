@@ -173,6 +173,10 @@
 	"console_prefs_controllers_hint": "Veja os controles conectados a este dispositivo e teste-os.",
 	"console_about_version_hint": "A compilação deste app.",
 	"console_about_loading_notices": "Carregando os avisos de terceiros…",
+	"console_about_update_hint": "Procura uma nova versão do Punktfunk e mostra o que encontrou.",
+	"console_about_update_check_hint": "Pergunta ao servidor de atualizações por novas versões quando o Punktfunk inicia e a cada seis horas.",
+	"console_about_update_check_off_hint": "A busca por atualizações está desativada neste dispositivo.",
+	"console_update_download_page": "Baixe a nova versão nesta página:",
 	"console_preset_not_pinned": "Não fixada",
 	"console_preset_pinned": [{
 		"declarations": ["input count", "local n = count: plural"],

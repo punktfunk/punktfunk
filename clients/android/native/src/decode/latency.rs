@@ -8,39 +8,46 @@ use std::time::Duration;
 
 pub(crate) use punktfunk_core::client::now_realtime_ns;
 
-/// HUD `decoded` point for one dequeued output frame, keyed by the echoed `presentationTimeUs`:
-/// hand the frame and its `decode` span (received→decoded, single-clock local, ≥ 0) to
-/// [`crate::stats::VideoStats::note_decoded`]. The pts keys the receipt stamp in `in_flight`;
-/// entries older than it are evicted (decode order == input order here — low-latency, no
-/// B-frames — so anything before it was dropped inside the codec or stamped before a flush).
-/// `decoded_ns` is the availability instant: the output callback's stamp. Returns the receipt
-/// stamp it paired (if any) so the caller can split the `decode` stage further (feed wait vs
-/// codec-pure) without re-walking the map.
-pub(super) fn note_decoded_pts(
-    client: &NativeClient,
-    measure_decode: bool,
+/// The hand-back point for one dequeued output frame, keyed by the echoed `presentationTimeUs`:
+/// take its receipt stamp from `in_flight` and give the overlay's Standard `decode` the received →
+/// hand-back span. Entries older than the pts are evicted (decode order == input order here —
+/// low-latency, no B-frames — so anything before it was dropped inside the codec or stamped
+/// before a flush). Returns the receipt stamp, for [`note_decode_done`] and the feed/codec split.
+pub(super) fn note_handed_back(
     stats: &crate::stats::VideoStats,
     in_flight: &mut VecDeque<(u64, i128)>,
     pts_us: u64,
-    decoded_ns: i128,
+    handed_back_ns: i128,
 ) -> Option<i128> {
     let received_ns = take_by_pts(in_flight, pts_us);
-    let decode_us = received_ns.map(|r| ((decoded_ns - r).max(0) / 1000) as u64);
-    // Adaptive bitrate: the `decode` stage (received→decoded, single-clock local) IS the decoder-
-    // backlog signal — the only bottleneck the host-side network signals can't see (a fast LAN
-    // feeding a slower mobile decoder). Report it whenever the controller is armed, regardless of
-    // the HUD; `report_decode_us` is a cheap accumulate the pump windows.
+    if let Some(r) = received_ns.filter(|_| stats.enabled()) {
+        stats.note_handed_back_us(((handed_back_ns - r).max(0) / 1000) as u64);
+    }
+    received_ns
+}
+
+/// One frame's pixels are written at `done_ns` (`CLOCK_REALTIME`). Received → done is the
+/// `decode` stage: adaptive bitrate's decoder-backlog signal and the overlay's Advanced figure;
+/// capture → done is the overlay's `decoded` point. A decoder that hands a frame back before its
+/// pixels are written is timed to its fence, never to the hand-back.
+pub(super) fn note_decode_done(
+    client: &NativeClient,
+    measure_decode: bool,
+    stats: &crate::stats::VideoStats,
+    pts_us: u64,
+    received_ns: Option<i128>,
+    done_ns: i128,
+) {
+    let decode_us = received_ns.map(|r| ((done_ns - r).max(0) / 1000) as u64);
     if measure_decode {
         if let Some(us) = decode_us {
             client.report_decode_us(us.min(u32::MAX as u64) as u32);
         }
     }
-    // Overlay only while it is visible (a measure-only caller enters here for the ABR report
-    // alone). `pts_us` is the truncated capture pts we queued: ×1000 is within 1 µs of it.
+    // `pts_us` is the truncated capture pts we queued: ×1000 is within 1 µs of it.
     if stats.enabled() {
-        stats.note_decoded(pts_us * 1000, decoded_ns, decode_us);
+        stats.note_decoded(pts_us * 1000, done_ns, decode_us);
     }
-    received_ns
 }
 
 /// The `received` point for one arriving AU: the core's reassembly stamp, which keys the

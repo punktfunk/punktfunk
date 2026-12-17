@@ -1,5 +1,5 @@
-//! General: the session, the console, Omarchy, the statistics overlay, Show advanced, and
-//! the reset that ends the page.
+//! General: the session, the console, Omarchy, the statistics overlay, Show advanced, the
+//! version with its update check, and the reset that ends the page.
 
 use super::{Build, PageB};
 use crate::settings::choice::set_row_subtitle;
@@ -93,8 +93,41 @@ pub fn general(b: &mut Build, switcher: adw::PreferencesGroup, next: &NextScope)
     let page = p.page.clone();
     b.finish(p);
     if !b.preset_scope {
+        page.add(&updates_group());
         page.add(&reset_group(&b.dialog, b.store, next));
     }
+}
+
+/// This build's version, a check by hand, and the switch for the app's own checks. The switch
+/// is this device's: the update engine keeps it, not the settings, and no preset carries it.
+fn updates_group() -> adw::PreferencesGroup {
+    use pf_client_core::update;
+    let version = adw::ActionRow::builder()
+        .title(client::about_version())
+        .subtitle(env!("PUNKTFUNK_VERSION"))
+        .subtitle_selectable(true)
+        .build();
+    let check = crate::widgets::lucide::button("refresh-cw");
+    check.set_tooltip_text(Some(client::appupdate_check()));
+    check.update_property(&[gtk::accessible::Property::Label(client::appupdate_check())]);
+    check.set_action_name(Some("win.check-updates"));
+    check.set_valign(gtk::Align::Center);
+    check.add_css_class("flat");
+    version.add_suffix(&check);
+    let auto = adw::SwitchRow::builder()
+        .title(client::appupdate_check())
+        .active(update::auto_check())
+        .sensitive(!update::check_disabled())
+        .build();
+    auto.connect_active_notify(|row| {
+        if let Err(e) = update::set_auto_check(row.is_active()) {
+            tracing::warn!(error = %e, "update check switch not saved");
+        }
+    });
+    let group = adw::PreferencesGroup::new();
+    group.add(&version);
+    group.add(&auto);
+    group
 }
 
 /// The page's last group: every setting back to a fresh install's value, asked first. The

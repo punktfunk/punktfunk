@@ -120,6 +120,14 @@ fills it again.
 after a stream. At the first key press or pointer move there, the host wakes them. Only a
 compositor that leaves a monitor dark after a client powered it off needs one.
 
+## Video
+
+**Hand-back**: the instant a decoder returns a picture to its client: MediaCodec's output
+callback on Android, the decode call returning on the desktop (the core's `returned`). Most
+decoders hand back written pixels. A Qualcomm decoder given its output-fence keys hands back
+once it has taken the input, with a fence that signals when the pixels are written. Moonlight's
+decode time ends at the hand-back; the `decode` stage ends when the pixels are written.
+
 ## Controllers
 
 **Player number**: Player 1 to 16 on one client device, held by a controller somebody is using.

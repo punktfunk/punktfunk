@@ -139,6 +139,8 @@ The host's [library](/docs/game-library#hide-games) hides these entries, so each
 When the plugin or the client has an update, the panel shows **Update Punktfunk** at the top. Tap
 it; nothing leaves Gaming Mode. A client the plugin can't update (a sysext, a nix profile, a source
 build) shows the update command instead. To check right away, tap **About → Check for updates**.
+The client's own controller interface shows its update as a command in Gaming Mode, so the panel's
+button is where you install it.
 
 The plugin follows the [channel](/docs/channels) you installed it from. If the button never
 appears, install the plugin from the same URL again; Decky replaces it in place.

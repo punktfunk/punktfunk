@@ -664,14 +664,10 @@ impl StreamState {
             bitrate_kbps,
             &c.ends.retarget_tx,
         );
-        let (game_shared, game_life) = spawn_launch_and_lease(
+        let (game_shared, game_life) = start_launch(
+            ctx.launch,
             &display,
             live.cur_display_gen,
-            &facts,
-            ctx.launch_target.as_ref(),
-            &ctx.launch_owner,
-            ctx.launch_claim,
-            ctx.launch_stamp,
             &ctx.launch_outcome,
         );
         let (send, frame_tx) = start_send(
@@ -1003,7 +999,7 @@ fn display_request(
         hw_cursor: terms.cursor_forward || metadata_composite,
         join_live: terms.tenure.join_live(),
         quit: ctx.common.life.quit_flag().clone(),
-        launch: ctx.launch.clone(),
+        launch: ctx.launch.command().map(str::to_owned),
         route: terms.gamescope_route.clone(),
         #[cfg(target_os = "linux")]
         isolation: ctx.isolation.clone(),
@@ -1420,222 +1416,40 @@ fn register_session(
     })
 }
 
-/// Launch the session's title on the display it just opened (generation `cur_display_gen`),
-/// tell the client the verdict, and take the game lease that follows it, with the
-/// dedicated-Steam exit watcher. The display's params carry the launch command, route and quit
-/// flag. Returns the lease's shared view for the registry and the guard that ends it with the
-/// session.
-#[allow(clippy::too_many_arguments)]
-fn spawn_launch_and_lease(
+/// Start the session's launch on the display it just opened (generation `cur_display_gen`): the
+/// verdict goes to the client's launch channel `outcome`, the lease watches the game's window on
+/// the head capture published and looks for it under this session's gamescope, and a dedicated
+/// Steam title ends on gamescope's atoms. Returns the lease's shared view for the registry and
+/// the guard that ends it with the session.
+fn start_launch(
+    launch: crate::session_launch::SessionLaunch,
     display: &DisplayRequest,
     cur_display_gen: Option<u64>,
-    facts: &SessionFacts,
-    launch_target: Option<&crate::library::LaunchTarget>,
-    launch_owner: &crate::session_launch::LaunchOwner,
-    launch_claim: Option<crate::launchreg::Claim>,
-    launch_stamp: Option<f64>,
-    launch_outcome: &crate::gamelease::OutcomeTx,
+    outcome: &crate::gamelease::OutcomeTx,
 ) -> (
     Option<Arc<crate::gamelease::LeaseShared>>,
     Option<crate::gamelease::SessionGuard>,
 ) {
-    let (vd, vd_params, compositor) = (&*display.vd, &display.vd_params, display.compositor);
-    let (conn, life) = (&facts.conn, &facts.life);
-    #[cfg(not(target_os = "linux"))]
-    let _ = (vd, compositor, cur_display_gen);
-    #[cfg(target_os = "linux")]
-    let (launch, gamescope_route) = (vd_params.launch.as_deref(), vd_params.route.as_ref());
-    let quit = &vd_params.quit;
-    // This session's compositor, by pool generation: a concurrent seat's gamescope is equally
-    // discoverable in `/proc`, so an unscoped launch or watch lands on somebody else's screen.
-    #[cfg(target_os = "linux")]
-    let seat: Option<String> = cur_display_gen.and_then(crate::vdisplay::registry::seat_for);
-    // The head the lease's window stage places the game on. Read here, where capture
-    // has already published it and a later session cannot have re-pointed the
-    // injector's one-per-process slot yet.
-    #[cfg(target_os = "linux")]
-    let streamed_head = crate::inject::stream_output()
-        .map(|output| crate::session_status::StreamedHead { compositor, output });
-    // This acquire spawned gamescope itself, so the launch is its primary child.
-    #[cfg(target_os = "linux")]
-    let nested_spawn = crate::vdisplay::launch_is_nested(compositor, gamescope_route)
-        && vd.nested_launch_started();
-    let spawned = crate::session_launch::spawn(
-        launch_target,
-        launch_owner,
-        launch_claim.as_ref(),
+    let (vd, params, compositor) = (&*display.vd, &display.vd_params, display.compositor);
+    let route = params.route.as_ref();
+    let at =
+        crate::session_launch::Landed::of(vd, compositor, route, cur_display_gen, params.join_live);
+    let extras = crate::session_launch::LeaseExtras {
+        outcome: Some(outcome.clone()),
+        window: true,
+        // Read before the launch, while no later session can have re-pointed the injector's
+        // one-per-process slot.
         #[cfg(target_os = "linux")]
-        crate::session_launch::SpawnAt {
-            compositor,
-            nested_spawn,
-            seat: seat.as_deref(),
-            place: crate::library::Place::Stream,
-            compositor_pid: cur_display_gen.and_then(crate::vdisplay::registry::compositor_pid_for),
-            joined: vd_params.join_live,
-        },
-        #[cfg(windows)]
-        &crate::library::View::here(),
-    );
-    let spawned_now = spawned.now;
-    if let Some(t) = launch_target {
-        let _ = launch_outcome.send(launch_verdict(
-            &t.game.title,
-            launch_claim.as_ref(),
-            spawned_now,
-        ));
-    }
-    // A dedicated Steam session ends on gamescope's own root atoms, never on process shape:
-    // Steam wraps its pre-launch work (shader precompile, the install-script evaluator) in the
-    // same `SteamLaunch AppId=` reaper the game gets, so a scan adopts a tree that was never the
-    // game and reads its exit as the game exiting, seconds before the game starts.
-    #[cfg(target_os = "linux")]
-    let steam_exit_appid: Option<u32> = launch
-        .filter(|_| crate::vdisplay::launch_is_nested(compositor, gamescope_route))
-        .and_then(crate::vdisplay::steam_appid_from_launch);
-    #[cfg(not(target_os = "linux"))]
-    let steam_exit_appid: Option<u32> = None;
-
-    // The box session the game lands in; one in its own gamescope spawn has none.
-    #[cfg(target_os = "linux")]
-    let box_session = (!crate::vdisplay::launch_is_nested(compositor, gamescope_route))
-        .then(crate::vdisplay::mark_session);
-    #[cfg(not(target_os = "linux"))]
-    let box_session = None;
-    let end_on_game_exit = {
-        let conn = conn.clone();
-        let life = life.clone();
-        crate::session_launch::end_on_game_exit(box_session, move || {
-            tracing::info!("the launched game exited — ending the session cleanly (APP_EXITED)");
-            life.end(crate::events::SessionEndReason::GameExited);
-            conn.close(punktfunk_core::quic::APP_EXITED_CLOSE_CODE, b"game exited");
-        })
+        head: crate::inject::stream_output()
+            .map(|output| crate::session_status::StreamedHead { compositor, output }),
+        scoped: true,
+        steam_exit: true,
     };
-
-    let game_lease = launch_target.map(|target| {
-        let on_exit: crate::gamelease::OnExit = if steam_exit_appid.is_some() {
-            Box::new(|| {
-                tracing::info!(
-                    "game lease: the launched game exited (status only — this dedicated Steam \
-                     session ends on gamescope's atoms)"
-                );
-            })
-        } else {
-            Box::new(end_on_game_exit.clone())
-        };
-        let extras = crate::session_launch::LeaseExtras {
-            #[cfg(target_os = "linux")]
-            nested: crate::vdisplay::launch_is_nested(compositor, gamescope_route),
-            // Two seats can play the same title and Steam's reaper looks the same in both,
-            // so recognition narrows to this session's gamescope where it may
-            // ([`crate::gamelease::scan_scope`]).
-            #[cfg(target_os = "linux")]
-            scope_pid: crate::gamelease::scan_scope(
-                nested_spawn,
-                launch.is_some_and(crate::vdisplay::launch_is_steam),
-                cur_display_gen.and_then(crate::vdisplay::registry::compositor_pid_for),
-            ),
-            #[cfg(not(target_os = "linux"))]
-            nested: false,
-            #[cfg(not(target_os = "linux"))]
-            scope_pid: None,
-            // The watcher says so when this launch dies on the spot.
-            outcome: Some(launch_outcome.clone()),
-            window: window_source(
-                #[cfg(target_os = "linux")]
-                compositor,
-                #[cfg(target_os = "linux")]
-                streamed_head.clone(),
-                #[cfg(target_os = "linux")]
-                seat.clone(),
-                target.detect.steam_appid,
-                target.on_window,
-            ),
-        };
-        crate::session_launch::lease(
-            target,
-            launch_owner,
-            launch_stamp,
-            launch_claim.as_ref(),
-            spawned,
-            extras,
-            on_exit,
-        )
-    });
-    let game_shared = game_lease.as_ref().map(|l| l.shared());
-    // The atom watcher owns the end and `game.exited` for a dedicated Steam session;
-    // `gamelease` keeps running, so the console still shows what is playing, but it no longer
-    // closes the connection.
-    #[cfg(target_os = "linux")]
-    if let Some(appid) = steam_exit_appid {
-        let stop = life.stop_flag().clone();
-        let end = end_on_game_exit.clone();
-        let seat = seat.clone();
-        let game = game_shared.clone();
-        let spawned = std::thread::Builder::new()
-            .name("pf1-steamexit".into())
-            .spawn(move || {
-                if crate::vdisplay::watch_steam_game_exit(appid, seat.as_deref(), &stop) {
-                    if let Some(g) = game.as_deref() {
-                        crate::gamelease::report_exit(g);
-                    }
-                    end();
-                }
-            });
-        if let Err(e) = spawned {
-            tracing::warn!(error = %e, "dedicated Steam exit watcher not started");
-        }
-    }
-    let game_life = game_lease.map(|lease| {
-        crate::gamelease::SessionGuard::new(
-            lease,
-            quit.clone(),
-            conn.peer_fingerprint().map(hex::encode),
-            launch_claim,
-        )
-    });
-    (game_shared, game_life)
-}
-
-/// What this session's launch came to, in the client's vocabulary.
-///
-/// One verdict from the facts the launch site has: whether it spawned, and what the
-/// registry adopted against. `Spawned` says nothing — the player asked for a game and is
-/// about to get one; the rest need words.
-fn launch_verdict(
-    title: &str,
-    claim: Option<&crate::launchreg::Claim>,
-    spawned: bool,
-) -> punktfunk_core::quic::LaunchOutcome {
-    use crate::launchreg::Liveness;
-    use punktfunk_core::quic::{LaunchOutcome, LaunchOutcomeKind as Kind};
-    if spawned {
-        return LaunchOutcome::new(Kind::Spawned, "");
-    }
-    let (kind, id, text) = match claim.and_then(|c| c.adopted()) {
-        Some(Liveness::Running) => (
-            Kind::Adopted,
-            "launch_adopted",
-            format!(
-                "{title} was already running from an earlier stream, so it wasn't started a \
-                 second time."
-            ),
-        ),
-        // Adopted on the in-flight window: the host reused a launch it cannot see.
-        Some(_) => (
-            Kind::AdoptedUnknown,
-            "launch_adopted_unknown",
-            format!(
-                "{title} was started a moment ago, so it wasn't started a second time. If it \
-                 doesn't open, start it again."
-            ),
-        ),
-        None => (
-            Kind::Refused,
-            "launch_nothing_to_run",
-            format!("Couldn't start {title} — this host had nothing to run for it"),
-        ),
-    };
-    LaunchOutcome::new(kind, &text).worded(id, &[("title", title)])
+    let guard = launch.start(&at, extras);
+    (
+        guard.as_ref().map(crate::gamelease::SessionGuard::shared),
+        guard,
+    )
 }
 
 /// Point the clipboard at the gamescope behind `lease`. A lease with no seat is the box's own
@@ -1685,46 +1499,6 @@ pub(super) fn announce_gap_since(
         gap,
         t0.elapsed().as_millis().min(u128::from(u32::MAX)) as u32,
     );
-}
-
-/// Where a lease looks for the game's window, as the compositor's row says: its own window
-/// list, staged on the streamed `head` when there is one; the focused-app atom for a Steam
-/// title (gamescope); or the Windows desktop, raising the window when `on_window` asks. `None`
-/// when the atom has no Steam title to name. The stream and the Linux desk launch ask here.
-pub(crate) fn window_source(
-    #[cfg(target_os = "linux")] compositor: crate::vdisplay::Compositor,
-    #[cfg(target_os = "linux")] head: Option<crate::session_status::StreamedHead>,
-    #[cfg(target_os = "linux")] seat: Option<String>,
-    steam_appid: Option<u32>,
-    on_window: crate::library::OnWindow,
-) -> Option<crate::gamelease::WindowSource> {
-    #[cfg(target_os = "linux")]
-    {
-        use crate::gamelease::WindowSource;
-        use crate::vdisplay::WindowList;
-        match compositor.windows() {
-            WindowList::Toplevels => Some(WindowSource::Toplevels {
-                compositor,
-                stage: head.map(|head| crate::gamelease::WindowStage { head, on_window }),
-            }),
-            WindowList::FocusAtom => {
-                steam_appid.map(|appid| WindowSource::Gamescope { seat, appid })
-            }
-            WindowList::None => None,
-        }
-    }
-    #[cfg(windows)]
-    {
-        let _ = steam_appid;
-        Some(crate::gamelease::WindowSource::Desktop {
-            raise: on_window.wants_focus(),
-        })
-    }
-    #[cfg(not(any(target_os = "linux", windows)))]
-    {
-        let _ = (steam_appid, on_window);
-        None
-    }
 }
 
 #[cfg(test)]
@@ -1957,6 +1731,25 @@ mod tests {
         (terms.codec, terms.bitrate_kbps) = (w.codec, w.kbps);
         terms.intent = asked(w.mode, w.view);
         terms.pyrowave_max_kbps = f.st.facts.knobs.pyrowave_max_kbps;
+        // A session that launches nothing.
+        let (launch, ..) = crate::session_launch::SessionLaunch::prepare(
+            crate::session_launch::LaunchAsk {
+                target: None,
+                client: String::new(),
+                plane: crate::events::Plane::Native,
+                pads: crate::session_launch::PadsAsk::Fixed(Default::default()),
+                screen: hermir::Size {
+                    width: w.mode.width,
+                    height: w.mode.height,
+                },
+                prep: Vec::new(),
+                prep_env: Vec::new(),
+            },
+            &common.controls,
+            &common.life,
+            &|| false,
+            Arc::new(|| {}),
+        );
         SessionContext {
             common,
             terms: Arc::new(terms),
@@ -1964,23 +1757,7 @@ mod tests {
             host_knobs: crate::native::HostKnobs::get(),
             knobs: f.st.facts.knobs,
             conn: f.st.facts.conn.clone(),
-            launch: None,
-            launch_target: None,
-            launch_claim: None,
-            launch_stamp: None,
-            launch_owner: crate::session_launch::LaunchOwner {
-                client: String::new(),
-                fingerprint: None,
-                plane: crate::events::Plane::Native,
-                preset: None,
-                profile: None,
-                pads: crate::session_launch::Pads::Session {
-                    kind: punktfunk_core::config::GamepadPref::Auto,
-                    roster: None,
-                    device: None,
-                },
-                screen: None,
-            },
+            launch,
             launch_outcome: unbounded_channel().0,
             frame_map: Default::default(),
             #[cfg(target_os = "linux")]
@@ -2407,6 +2184,7 @@ mod tests {
     fn the_launch_verdict_follows_what_the_registry_adopted() {
         use punktfunk_core::quic::LaunchOutcomeKind as Kind;
 
+        use crate::session_launch::launch_verdict;
         let spawned = launch_verdict("Quail", None, true);
         assert_eq!(spawned.kind, Kind::Spawned);
         assert!(spawned.message.is_empty());
@@ -2429,5 +2207,530 @@ mod tests {
         assert!(out.kind.needs_telling());
         blind.abandon();
         drop(first);
+    }
+
+    /// How native starts a game, through `launch_session` and `start_launch`, row by
+    /// row from the launch table ([`crate::session_launch::launch_rows`]). A session is the
+    /// stream loop's fake state, dialled by a device with a certificate of its own. Each test
+    /// runs in a child with a scratch config dir.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    mod launch {
+        use super::*;
+        use crate::events::SessionEndReason;
+        use crate::native::scope::SessionScope;
+        use crate::session_launch::launch_rows::{self, Setup, Title};
+        use crate::session_launch::{seen, SessionLaunch};
+        use punktfunk_core::quic::LaunchOutcome;
+
+        /// A dialled session. Field order is drop order: the stream state before the scope that
+        /// outlives it, and both before the runtime their links live on.
+        struct Session {
+            f: super::super::swap::tests::Fake,
+            scope: SessionScope,
+            /// The device's end of the link.
+            client: quinn::Connection,
+            outcome: crate::gamelease::OutcomeTx,
+            told: tokio::sync::mpsc::UnboundedReceiver<LaunchOutcome>,
+            fp: String,
+            _endpoints: (quinn::Endpoint, quinn::Endpoint),
+            rt: tokio::runtime::Runtime,
+        }
+
+        /// A loopback link from a device with a fresh certificate, its end, and its fingerprint.
+        fn dial(
+            rt: &tokio::runtime::Runtime,
+        ) -> (
+            crate::native::link::SessionLink,
+            quinn::Connection,
+            String,
+            (quinn::Endpoint, quinn::Endpoint),
+        ) {
+            use punktfunk_core::quic::endpoint;
+            let (cert, key) = endpoint::generate_identity().expect("a device identity");
+            let fp = hex::encode(endpoint::fingerprint_of_pem(&cert).expect("its fingerprint"));
+            rt.block_on(async {
+                let server = endpoint::server("127.0.0.1:0".parse().unwrap()).expect("server");
+                let addr = server.local_addr().expect("server address");
+                let (client, _) = endpoint::client_pinned_with_identity(
+                    None,
+                    Some((cert.as_str(), key.as_str())),
+                    addr.ip(),
+                );
+                let client = client.expect("client");
+                let (host, device) = tokio::join!(
+                    async { server.accept().await.expect("incoming").await },
+                    async { client.connect(addr, "punktfunk").expect("dial").await },
+                );
+                let host = host.expect("host side connects");
+                let media = std::net::UdpSocket::bind("127.0.0.1:0").expect("media socket");
+                let link = crate::native::link::SessionLink::QuicV2(
+                    host.clone(),
+                    Arc::new(crate::native::link::V2Link::new(host, Arc::new(media))),
+                );
+                let device = device.expect("device side connects");
+                (link, device, fp, (server, client))
+            })
+        }
+
+        fn session() -> Session {
+            let mut f = super::super::swap::tests::fake();
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .expect("a runtime");
+            let (link, client, fp, endpoints) = dial(&rt);
+            f.st.facts.conn = link.clone();
+            let scope = SessionScope::new(f.st.facts.life.clone(), link);
+            let (outcome, told) = tokio::sync::mpsc::unbounded_channel();
+            Session {
+                f,
+                scope,
+                client,
+                outcome,
+                told,
+                fp,
+                _endpoints: endpoints,
+                rt,
+            }
+        }
+
+        /// What admission settled for this device: the table's profile.
+        fn admitted(fp: &str) -> crate::native::Admitted {
+            crate::native::Admitted {
+                fp_hex: Some(fp.into()),
+                grants: punktfunk_core::quic::GRANT_ALL,
+                deadline_unix: None,
+                access_watch: None,
+                expires_in_secs: 0,
+                profile_ref: crate::events::ProfileRef {
+                    id: launch_rows::PROFILE.into(),
+                    display_name: "Kid".into(),
+                },
+                count: None,
+                presence: None,
+                knobs: crate::native::SessionKnobs::read(),
+                bringup: crate::bringup::Trace::start("launch-test", Arc::default()),
+                counters: Default::default(),
+                rollover: None,
+            }
+        }
+
+        /// What the handshake settled: the table's screen and preset, a DualSense, and the
+        /// title `launch` names.
+        fn agreed(launch: Option<&str>) -> crate::native::Agreed {
+            use punktfunk_core::quic::{ColorInfo, Welcome};
+            let (width, height) = launch_rows::SCREEN;
+            let mode = punktfunk_core::Mode {
+                width,
+                height,
+                refresh_hz: 60,
+                refresh_mhz: 0,
+            };
+            let mut hello = crate::native::handshake::tests::hello_at(mode);
+            hello.launch = launch.map(str::to_string);
+            let terms = crate::native::handshake::tests::terms_for(hello, crate::encode::resolve());
+            let welcome = Welcome {
+                mode,
+                fec: punktfunk_core::config::FecConfig {
+                    scheme: punktfunk_core::config::FecScheme::Gf16,
+                    fec_percent: 20,
+                    max_data_per_block: 4096,
+                },
+                shard_payload: 1200,
+                frames: 0,
+                compositor: punktfunk_core::config::CompositorPref::Auto,
+                gamepad: punktfunk_core::config::GamepadPref::DualSense,
+                bitrate_kbps: 20_000,
+                bit_depth: 8,
+                color: ColorInfo::SDR_BT709,
+                chroma_format: punktfunk_core::quic::CHROMA_IDC_420,
+                audio_channels: 2,
+                codec: crate::encode::Codec::H265,
+                host_caps: 0,
+                mgmt_port: 0,
+                grants: punktfunk_core::quic::GRANT_ALL,
+                expires_in_secs: 0,
+                audio_codec: punktfunk_core::quic::AUDIO_CODEC_OPUS,
+                audio_rate_hz: punktfunk_core::audio::SAMPLE_RATE_HZ,
+                audio_bits: 16,
+                audio_frame_us: 0,
+                host_caps2: 0,
+                audio_layout: 0,
+            };
+            crate::native::Agreed {
+                n: crate::native::handshake::Negotiated {
+                    terms: Arc::new(terms),
+                    welcome,
+                    client_label: None,
+                    preset: Some(crate::events::PresetRef {
+                        id: launch_rows::PRESET.into(),
+                        name: "Handheld".into(),
+                    }),
+                    abr_features: 0,
+                    client_link: Default::default(),
+                    probe_only: false,
+                    host_link: Default::default(),
+                    prep: None,
+                    reservation: std::sync::Mutex::new(None),
+                    features: Default::default(),
+                    resolved: crate::profiles::Resolved {
+                        id: launch_rows::PROFILE.into(),
+                        display_name: "Kid".into(),
+                        os_account: crate::profiles::OsAccount::Operator,
+                        home: Default::default(),
+                        via: crate::profiles::ResolveVia::Asked,
+                        owner: true,
+                    },
+                    launch_dropped: false,
+                },
+                codec: crate::encode::Codec::H265,
+                live_reconfig_ok: false,
+                exact_rate_ok: false,
+                format_change_ok: false,
+                screens: None,
+            }
+        }
+
+        /// The session's launch, settled before its display opens, under the controls a session
+        /// carries: its device, preset and profile.
+        fn settle(s: &mut Session, launch: Option<&str>) -> SessionLaunch {
+            let (who, agreed) = (admitted(&s.fp), agreed(launch));
+            let mut controls = crate::session_status::SessionControls::open();
+            controls.fingerprint = who.fp_hex.clone();
+            controls.preset = agreed.n.preset.clone();
+            controls.profile = Some(who.profile_ref.clone());
+            let settled =
+                crate::native::launch::launch_session(&mut s.scope, &agreed, &controls, &s.outcome);
+            s.rt.block_on(settled).expect("the launch settles")
+        }
+
+        /// A display that answers what `spawned_here` says of its gamescope, and runs `at_drop`
+        /// when it drops. The rest is the fake's display.
+        struct Shown<F: FnMut() + Send> {
+            vd: Box<dyn crate::vdisplay::VirtualDisplay>,
+            spawned_here: bool,
+            at_drop: F,
+        }
+
+        impl<F: FnMut() + Send> crate::vdisplay::VirtualDisplay for Shown<F> {
+            fn kind(&self) -> crate::vdisplay::DisplayKind {
+                self.vd.kind()
+            }
+            fn create(
+                &mut self,
+                screen: &crate::vdisplay::Screen,
+            ) -> anyhow::Result<crate::vdisplay::VirtualOutput> {
+                self.vd.create(screen)
+            }
+            fn nested_launch_started(&self) -> bool {
+                self.spawned_here
+            }
+        }
+
+        impl<F: FnMut() + Send> Drop for Shown<F> {
+            fn drop(&mut self) {
+                (self.at_drop)()
+            }
+        }
+
+        /// Opens the display `setup` describes, as bring-up leaves it, with `at_drop` run when
+        /// it drops.
+        fn show(
+            s: &mut Session,
+            setup: &Setup,
+            l: &SessionLaunch,
+            at_drop: impl FnMut() + Send + 'static,
+        ) {
+            let d = &mut s.f.st.display;
+            d.vd_params.launch = l.command().map(str::to_owned);
+            d.vd_params.join_live = setup.joined;
+            if setup.mirrored {
+                d.tenure = crate::native::geometry::Tenure::of(None, true);
+            }
+            #[cfg(target_os = "linux")]
+            if setup.gamescope.is_some() {
+                d.compositor = crate::vdisplay::Compositor::Gamescope;
+                d.vd_params.route = Some(crate::vdisplay::GamescopeRoute::Spawn);
+            }
+            #[cfg(target_os = "linux")]
+            let spawned_here = setup.gamescope == Some(true);
+            #[cfg(not(target_os = "linux"))]
+            let spawned_here = false;
+            let vd = std::mem::replace(&mut d.vd, Box::new(NoDisplay));
+            d.vd = Box::new(Shown {
+                vd,
+                spawned_here,
+                at_drop,
+            });
+        }
+
+        /// Stands in for the fake's display while [`show`] wraps it.
+        struct NoDisplay;
+
+        impl crate::vdisplay::VirtualDisplay for NoDisplay {
+            fn kind(&self) -> crate::vdisplay::DisplayKind {
+                crate::vdisplay::DisplayKind::Own(crate::vdisplay::Compositor::Kwin)
+            }
+            fn create(
+                &mut self,
+                _screen: &crate::vdisplay::Screen,
+            ) -> anyhow::Result<crate::vdisplay::VirtualOutput> {
+                anyhow::bail!("never shown")
+            }
+        }
+
+        /// The launch on the display it just opened, as `StreamState::new` starts it.
+        fn start(
+            s: &mut Session,
+            l: SessionLaunch,
+        ) -> (
+            Option<Arc<crate::gamelease::LeaseShared>>,
+            Option<crate::gamelease::SessionGuard>,
+        ) {
+            start_launch(l, &s.f.st.display, s.f.st.live.cur_display_gen, &s.outcome)
+        }
+
+        /// What the client has been told so far, in order.
+        fn told(s: &mut Session) -> Vec<LaunchOutcome> {
+            std::iter::from_fn(|| s.told.try_recv().ok()).collect()
+        }
+
+        /// A library title for `setup`, named `name`, running `command` with `prep`.
+        fn title(
+            setup: &Setup,
+            name: &str,
+            command: &str,
+            prep: &[crate::hooks::PrepCmd],
+        ) -> Option<String> {
+            match setup.title {
+                Title::None => None,
+                Title::Runs => Some(launch_rows::add_title(name, false, command, prep)),
+                Title::FilesNeverCome => Some(launch_rows::add_title(name, true, command, prep)),
+            }
+        }
+
+        /// Every row of the launch table, through native's launch.
+        #[test]
+        fn every_launch_row_runs_through_natives_launch() {
+            const TEST: &str = "every_launch_row_runs_through_natives_launch";
+            if !launch_rows::in_scratch_child(module_path!(), TEST) {
+                return;
+            }
+            launch_rows::settings(true);
+            let unknown = "0".repeat(64);
+            for row in launch_rows::cases(&unknown, &unknown)
+                .into_iter()
+                .map(|c| c.row)
+            {
+                let mut s = session();
+                // The table names the session's fingerprint, which this dial just made.
+                let case = launch_rows::cases(&s.fp, &s.fp)
+                    .into_iter()
+                    .find(|c| c.row == row)
+                    .expect("the row");
+                let want = case.native;
+                let id = title(
+                    &case.setup,
+                    &format!("{row:?}"),
+                    &launch_rows::command(),
+                    &[],
+                );
+                if case.setup.running_already {
+                    launch_rows::launched_before(&s.fp, id.as_deref());
+                }
+                seen::take();
+                let l = settle(&mut s, id.as_deref());
+                show(&mut s, &case.setup, &l, || {});
+                let (published, guard) = start(&mut s, l);
+                let steps = seen::take();
+                let told = told(&mut s).into_iter().map(|o| o.kind).collect();
+                drop(published);
+                let guard = guard.is_some_and(|guard| {
+                    drop(guard);
+                    launch_rows::reclaimable(&s.fp, id.as_deref())
+                });
+                assert_eq!(launch_rows::answer(steps, guard, told), want, "row {row:?}");
+            }
+        }
+
+        /// A game's exit ends a native session as `GameExited` and closes its link with the
+        /// app-exited code, unless the host keeps the stream up at a game's exit, or the game
+        /// went down with a switch of the box's session.
+        #[test]
+        fn a_native_game_exit_ends_the_session_unless_the_host_keeps_it() {
+            const TEST: &str = "a_native_game_exit_ends_the_session_unless_the_host_keeps_it";
+            if !launch_rows::in_scratch_child(module_path!(), TEST) {
+                return;
+            }
+            let ends = |name: &str, on_exit: bool, switched: bool| {
+                launch_rows::settings(on_exit);
+                seen::switch_sessions(switched);
+                let setup = launch_rows::plain();
+                let id = title(&setup, name, &launch_rows::command(), &[]);
+                let mut s = session();
+                let l = settle(&mut s, id.as_deref());
+                show(&mut s, &setup, &l, || {});
+                let _game = start(&mut s, l);
+                seen::fire_exit();
+                seen::switch_sessions(false);
+                // The close reaches the device a round trip later; a second is plenty on loopback.
+                let wait = std::time::Duration::from_secs(1);
+                let closed = s.rt.block_on(async {
+                    match tokio::time::timeout(wait, s.client.closed()).await {
+                        Ok(quinn::ConnectionError::ApplicationClosed(c)) => {
+                            Some(c.error_code.into_inner())
+                        }
+                        Ok(other) => panic!("closed otherwise: {other}"),
+                        Err(_) => None,
+                    }
+                });
+                (s.f.st.facts.life.reason(), closed)
+            };
+            assert_eq!(
+                ends("Exits", true, false),
+                (
+                    Some(SessionEndReason::GameExited),
+                    Some(punktfunk_core::quic::APP_EXITED_CLOSE_CODE.into())
+                )
+            );
+            assert_eq!(
+                ends("Kept", false, false),
+                (None, None),
+                "the host keeps it"
+            );
+            #[cfg(target_os = "linux")]
+            assert_eq!(
+                ends("Switched", true, true),
+                (None, None),
+                "a session switch"
+            );
+        }
+
+        /// Native tells the client its launch verdict after the spawn and before the lease, so
+        /// a launch that dies at once is told after its verdict, on the same channel.
+        #[test]
+        fn natives_verdict_comes_before_what_the_lease_reports() {
+            const TEST: &str = "natives_verdict_comes_before_what_the_lease_reports";
+            if !launch_rows::in_scratch_child(module_path!(), TEST) {
+                return;
+            }
+            launch_rows::settings(true);
+            let setup = launch_rows::plain();
+            let id = title(&setup, "Dies", "exit 3", &[]);
+            let mut s = session();
+            let l = settle(&mut s, id.as_deref());
+            show(&mut s, &setup, &l, || {});
+            let _game = start(&mut s, l);
+            let mut kinds = Vec::new();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while kinds.len() < 2 && std::time::Instant::now() < deadline {
+                kinds.extend(told(&mut s).into_iter().map(|o| o.kind));
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            use punktfunk_core::quic::LaunchOutcomeKind as Told;
+            assert_eq!(kinds, [Told::Spawned, Told::Failed]);
+        }
+
+        /// A dedicated Steam title in a gamescope this session spawned ends on gamescope's atoms:
+        /// the session takes one exit rule, after the spawn and before the lease, and gives it to
+        /// the Steam watcher. The lease's own exit only reports.
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn natives_steam_watcher_takes_the_one_exit_rule() {
+            const TEST: &str = "natives_steam_watcher_takes_the_one_exit_rule";
+            if !launch_rows::in_scratch_child(module_path!(), TEST) {
+                return;
+            }
+            launch_rows::settings(true);
+            let setup = Setup {
+                gamescope: Some(true),
+                ..launch_rows::plain()
+            };
+            let id = title(&setup, "Steam", "steam steam://rungameid/4000", &[]);
+            let mut s = session();
+            seen::take();
+            let l = settle(&mut s, id.as_deref());
+            show(&mut s, &setup, &l, || {});
+            let _game = start(&mut s, l);
+            let steps = seen::take();
+            let rules: Vec<_> = steps
+                .iter()
+                .filter(|s| matches!(s, seen::Step::ExitRule { .. }))
+                .collect();
+            assert_eq!(rules, [&seen::Step::ExitRule { box_session: false }]);
+            let answer = launch_rows::answer(steps, false, Vec::new());
+            assert!(
+                answer.lease.is_some_and(|l| l.nested),
+                "the lease follows gamescope"
+            );
+            seen::fire_exit();
+            assert_eq!(
+                s.f.st.facts.life.reason(),
+                None,
+                "the lease's exit only reports"
+            );
+            s.f.st
+                .facts
+                .life
+                .stop_flag()
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        /// Prep runs before the display opens. At the end the session's registration with its
+        /// published game drops first, then the guard, then the display, and the session's scope,
+        /// which holds prep, undoes it last, in reverse.
+        #[test]
+        fn native_prep_is_undone_last_in_reverse() {
+            const TEST: &str = "native_prep_is_undone_last_in_reverse";
+            if !launch_rows::in_scratch_child(module_path!(), TEST) {
+                return;
+            }
+            launch_rows::settings(true);
+            let log = pf_paths::config_dir().join("prep.log");
+            let setup = launch_rows::plain();
+            let prep = launch_rows::prep_steps(&log);
+            let id = title(&setup, "Prep", &launch_rows::command(), &prep);
+            let mut s = session();
+            let l = settle(&mut s, id.as_deref());
+            assert_eq!(launch_rows::log_lines(&log, 2), ["a", "b"]);
+            let at_display_drop = Arc::new(std::sync::Mutex::new(None));
+            let seen_at_drop = at_display_drop.clone();
+            let watched = log.clone();
+            show(&mut s, &setup, &l, move || {
+                let seen = (
+                    launch_rows::only_grace_row("Prep"),
+                    launch_rows::log_lines(&watched, 0),
+                );
+                *seen_at_drop.lock().unwrap() = Some(seen);
+            });
+            let (published, guard) = start(&mut s, l);
+            let st = &mut s.f.st;
+            st.game_life = guard;
+            st.live_session = register_session(
+                &st.facts,
+                &st.shared,
+                &st.plan,
+                8,
+                false,
+                "prep-test".into(),
+                None,
+                crate::session_status::SessionControls::open(),
+                published,
+            );
+            let Session { f, scope, .. } = s;
+            drop(f);
+            let (grace_only, lines) = at_display_drop.lock().unwrap().take().unwrap();
+            assert!(
+                grace_only,
+                "the published game and the guard drop before the display"
+            );
+            assert_eq!(lines, ["a", "b"], "prep holds while the display drops");
+            drop(scope);
+            assert_eq!(
+                launch_rows::log_lines(&log, 4),
+                ["a", "b", "undo-b", "undo-a"]
+            );
+        }
     }
 }

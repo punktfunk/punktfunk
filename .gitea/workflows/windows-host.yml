@@ -73,6 +73,7 @@ on:
       - 'crates/codec/libvpl-sys/**'
       - 'crates/codec/pf-bitstream/**'
       - 'crates/codec/pyrowave-sys/**'
+      - 'crates/core/pf-installer-fetch/**'
       - 'crates/core/pf-update-check/**'
       - 'crates/core/pf-video-codec/**'
       - 'crates/core/punktfunk-core/**'
@@ -121,6 +122,7 @@ on:
       - 'crates/codec/libvpl-sys/**'
       - 'crates/codec/pf-bitstream/**'
       - 'crates/codec/pyrowave-sys/**'
+      - 'crates/core/pf-installer-fetch/**'
       - 'crates/core/pf-update-check/**'
       - 'crates/core/pf-video-codec/**'
       - 'crates/core/punktfunk-core/**'
@@ -869,7 +871,24 @@ jobs:
           else
             echo "no arm64 installer for ${VER} - publishing the x64 leg only"; A64_URL=""; A64_SHA=""
           fi
+          # The client builds in a workflow of its own, on fewer pushes: take its newest build.
+          CLIENT_PKG=punktfunk-client-windows
+          CLIENT_BUILD="$(curl -fsS -H "Authorization: token ${REGISTRY_TOKEN}" \
+            "https://${REGISTRY}/api/v1/packages/${OWNER}?type=generic&q=${CLIENT_PKG}&limit=50" \
+            | python3 scripts/ci/newest-package.py "$CLIENT_PKG")"
+          client_asset() { # arch -> "<url> <sha256>", empty when that build has none
+            [ -n "$CLIENT_BUILD" ] || return 0
+            local url="https://${REGISTRY}/api/packages/${OWNER}/generic/${CLIENT_PKG}/${CLIENT_BUILD}/punktfunk-client-setup-${CLIENT_BUILD}_$1.exe"
+            curl -fsSL "$url" -o "/tmp/client-$1.exe" || return 0
+            echo "$url $(sha256sum "/tmp/client-$1.exe" | awk '{print $1}')"
+          }
+          CLIENT="$(client_asset x64)"
+          CLIENT_A64="$(client_asset arm64)"
+          echo "newest canary client: ${CLIENT_BUILD:-none}"
           CHANNEL=canary VERSION="$VER" CI_RUN="${GITHUB_RUN_NUMBER}" COMMIT="${GITHUB_SHA}" \
+            WINDOWS_CLIENT_VERSION="${CLIENT_BUILD%.0}" \
+            WINDOWS_CLIENT_URL="${CLIENT% *}" WINDOWS_CLIENT_SHA256="${CLIENT#* }" \
+            WINDOWS_CLIENT_ARM64_URL="${CLIENT_A64% *}" WINDOWS_CLIENT_ARM64_SHA256="${CLIENT_A64#* }" \
             WINDOWS_URL="$URL" WINDOWS_SHA256="$SHA" \
             WINDOWS_ARM64_URL="$A64_URL" WINDOWS_ARM64_SHA256="$A64_SHA" \
             NOTES_URL="https://git.unom.io/unom/punktfunk/releases" \

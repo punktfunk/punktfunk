@@ -287,7 +287,7 @@ Apple is one app across macOS, iOS, iPadOS, tvOS and visionOS. Android TV is the
 | Client | Presets | `punktfunk://` links | Game library | Speed test | Wake-on-LAN | Updates itself |
 |---|---|---|---|---|---|---|
 | Linux desktop | ✅ | ✅ | ✅ ¹ | ✅ | ✅ | ⚠️ ² |
-| Windows desktop | ✅ | ✅ | ✅ ¹ | ✅ | ✅ | ❌ ³ |
+| Windows desktop | ✅ | ✅ | ✅ ¹ | ✅ | ✅ | ✅ ² |
 | macOS | ✅ | ✅ | ✅ ¹ | ✅ | ✅ | ❌ ³ |
 | iPhone · iPad | ✅ | ✅ | ✅ ¹ | ✅ | ✅ | ❌ ³ |
 | Apple TV | ✅ ⁴ | ✅ | ✅ ¹ | ✅ | ✅ | ❌ ³ |
@@ -297,8 +297,10 @@ Apple is one app across macOS, iOS, iPadOS, tvOS and visionOS. Android TV is the
 | Moonlight | ❌ | ❌ | ✅ ⁹ | ❓ | ❓ | ❓ |
 
 1. On any paired host. See [Game library](/docs/game-library).
-2. System packages update through a packaged helper; a Flatpak updates with `flatpak update` (the
-   Decky plugin runs it for you); other installs show the command. See
+2. The app checks the signed feed and installs the update when you choose **Update now**. Where it
+   can't, it shows the command: pacman without `PACMAN_FULL_SYSUPGRADE=1`, NixOS, a Flatpak that
+   refuses the update, and any package in Gaming Mode. The Windows MSIX and portable zip open the
+   release page. The Microsoft Store and a source build show no notice. See
    [Keeping a client up to date](/docs/install-client#keeping-a-client-up-to-date).
 3. Through the store or installer you got it from.
 4. Made in the Apple TV's **Settings**. Presets don't sync between devices, and tvOS leaves out the

@@ -285,6 +285,7 @@ pub fn run(target: Option<&str>) -> u8 {
     };
     let mut opts = ConsoleOptions::desktop(trust::device_name(), is_steam_deck());
     opts.device.code = trust::device_code(&identity);
+    opts.device.version = crate::version::get().into();
     let pairs = crate::pairing::pairs();
     opts.device.pairs = pairs;
     let (mut overlay, handles) = match SkiaOverlay::console(opts, entry) {
@@ -507,6 +508,10 @@ impl Service {
             .name("punktfunk-console".into())
             .spawn(move || {
                 ServiceState {
+                    updater: update::Updater::start(
+                        consoles[0].console.clone(),
+                        crate::version::get(),
+                    ),
                     consoles: (consoles.into_iter())
                         .map(|h| Console::new(SideId::FIRST, h))
                         .collect(),
@@ -614,6 +619,8 @@ struct ServiceState {
     /// The titles the last hidden list held: a title shown again joins the cached catalog as
     /// that list had it.
     hidden: Arc<Mutex<Vec<library::GameEntry>>>,
+    /// This app's own update.
+    updater: update::Updater,
 }
 
 /// At most one sweep in flight. The flag is set while one runs and cleared when its thread
@@ -769,6 +776,7 @@ impl ServiceState {
                 asker.set_notice(said);
             }
             let streaming = self.hosts_asleep();
+            self.updater.tick(self.any_streams());
             let probe_due = !streaming && self.to_probe().is_zero();
             let floor_due = !streaming && last_rows.elapsed() >= ROWS_FLOOR;
             if dirty || probe_due || floor_due {
@@ -829,6 +837,11 @@ impl ServiceState {
     /// Every console streams, so no host list is on screen: the hosts are left alone.
     fn hosts_asleep(&self) -> bool {
         self.consoles.iter().all(|c| c.handles.console.streaming())
+    }
+
+    /// A console streams: an update waits until none does.
+    fn any_streams(&self) -> bool {
+        self.consoles.iter().any(|c| c.handles.console.streaming())
     }
 
     /// Time until the next reachability sweep; zero when one is due.
@@ -941,6 +954,7 @@ impl ServiceState {
             } => {
                 self.launch_local(to, mgmt, port, fp_hex, app_id);
             }
+            ConsoleCmd::AppUpdate(ask) => self.updater.ask(ask, self.any_streams()),
             ConsoleCmd::Install {
                 addr,
                 mgmt,
@@ -2381,6 +2395,8 @@ fn load_fake(shared: &LibraryShared, req: &RequestKey, path: &str) {
     }
     shared.set_games(req, to_model(&games));
 }
+
+mod update;
 
 #[cfg(test)]
 mod tests;

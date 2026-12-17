@@ -901,5 +901,21 @@
 	"hosts_error_name_empty": "Toast when the host page's Name row is applied empty.",
 	"pad_sc2_capture_needed": "Hint under Controller type on Apple while it is set to Steam Controller 2 and the passthrough switch (player_sc2_capture) is off. Quote that switch's label as translated.",
 	"pad_bluetooth_access_off": "Line under the Steam Controller 2 passthrough switch on Apple when the switch is on and the system refuses this app Bluetooth. Settings = the Settings app, by the name Apple gives it in this language.",
-	"pad_bluetooth_open_settings": "Button beside pad_bluetooth_access_off on iPhone and iPad: opens this app's page in the Settings app."
+	"pad_bluetooth_open_settings": "Button beside pad_bluetooth_access_off on iPhone and iPad: opens this app's page in the Settings app.",
+	"appupdate_available": "Banner above the app's pages. version: the new version, like 1.1.0.",
+	"appupdate_show": "Button on that banner. Opens the update dialog.",
+	"appupdate_title": "Title of the update dialog. version: the new version, like 1.1.0.",
+	"appupdate_restarts_app": "Body of the update dialog.",
+	"appupdate_restarts_host": "Body of the update dialog on a computer that also has the host installed.",
+	"appupdate_ends_stream": "Body of the update dialog while a stream runs.",
+	"appupdate_end_stream": "Confirm button of the update dialog while a stream runs.",
+	"appupdate_run_command": "Above a shell command with a Copy button, where the app can't install the update itself.",
+	"appupdate_check": "Menu item that checks at once, and the switch in About for checks at start and while the app runs.",
+	"appupdate_downloading": "Progress line. percent: 0 to 100.",
+	"appupdate_installed": "After the install. version: the new version, like 1.1.0.",
+	"appupdate_not_yet": "The package repository or Flatpak remote lags behind the release. version: the new version, like 1.1.0.",
+	"appupdate_updated": "Shown once when the app starts after an update. version: the new version, like 1.1.0.",
+	"appupdate_unfinished": "Shown once when the app starts after an update that failed. version: the new version, like 1.1.0.",
+	"appupdate_waits_for_stream": "Progress line while a stream that started after Update now holds the update.",
+	"appupdate_check_now": "Button or row in About: checks for a new version at once."
 }

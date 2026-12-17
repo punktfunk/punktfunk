@@ -102,6 +102,9 @@ fn missing(kind: InstallKind) -> ApiError {
         InstallKind::Source
         | InstallKind::Flatpak
         | InstallKind::WindowsInstaller
+        | InstallKind::Msix
+        | InstallKind::MsStore
+        | InstallKind::WindowsPortable
         | InstallKind::MacApp => ApiError::coded("door_missing_build"),
     }
 }
