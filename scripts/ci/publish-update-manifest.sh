@@ -29,6 +29,12 @@
 #   AUTHENTICODE_SHA256  comma-separated signing-leaf sha256s              (required for stable)
 #   AUTHENTICODE_SUBJECT expected signing-cert subject CN — the host then  (required for stable)
 #                        demands a trusted chain (S_OK) + this subject
+#   WINDOWS_CLIENT_VERSION       the client installer's own version        (optional)
+#   WINDOWS_CLIENT_URL           its immutable per-version URL            (paired with the version)
+#   WINDOWS_CLIENT_SHA256        hex sha256 of that installer             (paired with the version)
+#   WINDOWS_CLIENT_ARM64_URL     the ARM64 client installer, same version (optional)
+#   WINDOWS_CLIENT_ARM64_SHA256  hex sha256 of that installer             (paired with its URL)
+#   NOTES_FILE           Markdown file with what changed, ≤ 8 KiB        (optional)
 #   NOTES_URL            release-notes link (git.unom.io only)             (optional)
 #   UPDATE_MANIFEST_KEY  PKCS#8 PEM, the Ed25519 private key               (required to sign)
 #   UPDATE_MANIFEST_MLDSA65_KEY     PKCS#8 PEM, ML-DSA-65                  (optional until pinned)
@@ -66,6 +72,20 @@ if [ -n "${WINDOWS_URL:-}" ] && ! printf '%s' "${WINDOWS_SHA256:-}" | grep -Eq '
 fi
 if [ -n "${MACOS_ARM64_URL:-}" ] && ! printf '%s' "${MACOS_ARM64_SHA256:-}" | grep -Eq '^[0-9a-f]{64}$'; then
   echo "MACOS_ARM64_SHA256 must be 64 hex chars when MACOS_ARM64_URL is set" >&2; exit 1
+fi
+for LEG in WINDOWS_CLIENT WINDOWS_CLIENT_ARM64; do
+  URL_VAR="${LEG}_URL"; SHA_VAR="${LEG}_SHA256"
+  [ -n "${!URL_VAR:-}" ] || continue
+  if ! printf '%s' "${!SHA_VAR:-}" | grep -Eq '^[0-9a-f]{64}$' || [ -z "${WINDOWS_CLIENT_VERSION:-}" ]; then
+    echo "$URL_VAR needs $SHA_VAR (64 hex chars) and WINDOWS_CLIENT_VERSION" >&2; exit 1
+  fi
+done
+if [ -n "${NOTES_FILE:-}" ] && [ "$(wc -c < "$NOTES_FILE")" -gt 8192 ]; then
+  echo "NOTES_FILE is over the 8 KiB every client accepts" >&2; exit 1
+fi
+if [ -n "${NOTES_FILE:-}" ] && [ "$(tr -d '\n' < "$NOTES_FILE" | LC_ALL=C tr -d '\000-\037\177' | wc -c)" \
+    -ne "$(tr -d '\n' < "$NOTES_FILE" | wc -c)" ]; then
+  echo "NOTES_FILE carries a control character, which every client refuses" >&2; exit 1
 fi
 if [ -n "${AUTHENTICODE_SHA256:-}" ] && ! printf '%s' "$AUTHENTICODE_SHA256" \
     | grep -Eq '^[0-9a-fA-F]{64}(,[0-9a-fA-F]{64})*$'; then
@@ -153,6 +173,12 @@ MANIFEST="$WORK/manifest.json"
 AUTH_JSON="$(printf '%s\n' "${AUTHENTICODE_SHA256:-}" | jq -R 'split(",") | map(select(length > 0))')"
 AUTH_JSON="${AUTH_JSON:-[]}"
 jq -n \
+  --rawfile notes "${NOTES_FILE:-/dev/null}" \
+  --arg client_version "${WINDOWS_CLIENT_VERSION:-}" \
+  --arg client_url "${WINDOWS_CLIENT_URL:-}" \
+  --arg client_sha "${WINDOWS_CLIENT_SHA256:-}" \
+  --arg client_a64_url "${WINDOWS_CLIENT_ARM64_URL:-}" \
+  --arg client_a64_sha "${WINDOWS_CLIENT_ARM64_SHA256:-}" \
   --arg channel "$CHANNEL" \
   --arg version "$VERSION" \
   --arg published_at "$PUBLISHED_AT" \
@@ -169,8 +195,11 @@ jq -n \
   --arg ci_run "${CI_RUN:-}" \
   --arg commit "${COMMIT:-}" \
   '
+  def client($url; $sha): {version: $client_version, url: $url, sha256: $sha}
+    + (if $auth_subject != "" then {authenticode_subject: $auth_subject} else {} end);
   {schema: 1, channel: $channel, serial: $serial, published_at: $published_at, version: $version}
   + (if $notes_url != "" then {notes_url: $notes_url} else {} end)
+  + (if $notes != "" then {notes: $notes} else {} end)
   + (if $ci_run != "" then {ci_run: ($ci_run | tonumber)} else {} end)
   + (if $commit != "" then {commit: $commit} else {} end)
   + (if $win_url != "" then {windows_host: ({url: $win_url, sha256: $win_sha, authenticode_sha256: $auth}
@@ -178,6 +207,8 @@ jq -n \
   + (if $a64_url != "" then {windows_host_arm64: ({url: $a64_url, sha256: $a64_sha, authenticode_sha256: $auth}
       + (if $auth_subject != "" then {authenticode_subject: $auth_subject} else {} end))} else {} end)
   + (if $mac_url != "" then {macos_host_arm64: {url: $mac_url, sha256: $mac_sha}} else {} end)
+  + (if $client_url != "" then {windows_client: client($client_url; $client_sha)} else {} end)
+  + (if $client_a64_url != "" then {windows_client_arm64: client($client_a64_url; $client_a64_sha)} else {} end)
   ' > "$MANIFEST"
 echo "manifest:"; cat "$MANIFEST"
 
