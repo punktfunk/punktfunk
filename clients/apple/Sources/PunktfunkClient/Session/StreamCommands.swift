@@ -34,6 +34,8 @@ struct SessionFocus {
     var cycleStats: () -> Void
     var toggleQuickActions: () -> Void
     var disconnect: () -> Void
+    /// Opens the map of the window's sides for the keyboard. Nil where the device offers one side.
+    var splitScreen: (() -> Void)?
 }
 
 private struct SessionFocusKey: FocusedValueKey {
@@ -105,6 +107,10 @@ struct StreamCommands: Commands {
                 NotificationCenter.default.post(name: .punktfunkToggleFullscreen, object: nil)
             }
             .keyboardShortcut("f", modifiers: [.control, .command])
+            // The map of the window's sides, for the keyboard, inside the keyboard's side.
+            if let split = session?.splitScreen, let title = WindowSides.words?.title {
+                Button(title) { split() }
+            }
             #endif
             Divider()
             Button(L10n.commonDisconnect) { session?.disconnect() }

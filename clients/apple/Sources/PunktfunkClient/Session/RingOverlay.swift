@@ -257,6 +257,8 @@ struct RingActions {
     /// pad that fired it, down on the host until the shortcut lifts.
     var holdKeys: ([String], Bool) -> Void = { _, _ in }
     var holdPadButton: (UInt32, Bool, UInt32?) -> Void = { _, _, _ in }
+    /// Opens the map of the sides for whoever opened the ring. Nil offers no Split screen.
+    var splitScreen: (() -> Void)? = nil
 }
 
 /// The editor's hooks (design §3.3): a tap on a slot picks its action instead of firing it, and
@@ -999,6 +1001,12 @@ extension RingOverlay {
         rows.append(SheetRowSpec(header: String(localized: L10n.ringGroupView),
                                  label: String(localized: L10n.ringStats),
                                  value: a.stats().label) { a.cycleStats() })
+        if let split = a.splitScreen, let title = WindowSides.words?.title {
+            rows.append(SheetRowSpec(label: title) { [state] in
+                state.close()
+                split()
+            })
+        }
         let mic = spec(.mic, cfg, a)
         rows.append(SheetRowSpec(header: String(localized: L10n.ringGroupAudio), label: mic.label,
                                  value: mic.enabled ? mic.state : mic.reason,

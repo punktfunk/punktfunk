@@ -45,6 +45,8 @@ public final class ConsoleMetalView: ConsolePlatformView {
     private let bridge: ConsoleBridge
     private let queue: MTLCommandQueue
     private weak var delegate: ConsoleViewDelegate?
+    /// Draws only the console's map, over whatever is under the view (`ConsoleBridge.frameMap`).
+    private let mapOnly: Bool
     private var link: CADisplayLink?
     /// Touch state: the console takes one finger, the first one down.
     private var tracked: ObjectIdentifier?
@@ -64,10 +66,14 @@ public final class ConsoleMetalView: ConsolePlatformView {
     private var keyWatches: [NSObjectProtocol] = []
     #endif
 
-    public init(bridge: ConsoleBridge, device: MTLDevice, queue: MTLCommandQueue, delegate: ConsoleViewDelegate?) {
+    public init(
+        bridge: ConsoleBridge, device: MTLDevice, queue: MTLCommandQueue,
+        delegate: ConsoleViewDelegate?, mapOnly: Bool = false
+    ) {
         self.bridge = bridge
         self.queue = queue
         self.delegate = delegate
+        self.mapOnly = mapOnly
         super.init(frame: .zero)
         #if os(iOS) || os(visionOS)
         // The console takes one finger; a second would only fight the first for the cursor.
@@ -78,10 +84,11 @@ public final class ConsoleMetalView: ConsolePlatformView {
         #endif
         let metal = metalLayer
         metal.device = device
-        metal.pixelFormat = consoleDrawable
+        // The map alone blends over the picture, which takes an 8-bit alpha.
+        metal.pixelFormat = mapOnly ? .bgra8Unorm : consoleDrawable
         // Skia reads back while blending, so the drawable cannot be write-only.
         metal.framebufferOnly = false
-        metal.isOpaque = true
+        metal.isOpaque = !mapOnly
     }
 
     @available(*, unavailable)
@@ -123,13 +130,23 @@ public final class ConsoleMetalView: ConsolePlatformView {
     }
 
     /// One display-link tick. A tick the idle shell holds takes no drawable, and its events
-    /// still drain.
+    /// still drain. The map alone draws every tick: it lives only while it animates.
     @objc private func tick() {
         resize()
         let layer = metalLayer
         let size = layer.drawableSize
         guard size.width > 0 else { return }
-        if bridge.wantsFrame(width: Int(size.width), height: Int(size.height)) {
+        if mapOnly {
+            if let drawable = layer.nextDrawable(),
+                bridge.frameMap(
+                    texture: drawable.texture, width: drawable.texture.width,
+                    height: drawable.texture.height),
+                let commands = queue.makeCommandBuffer()
+            {
+                commands.present(drawable)
+                commands.commit()
+            }
+        } else if bridge.wantsFrame(width: Int(size.width), height: Int(size.height)) {
             guard let drawable = layer.nextDrawable() else { return }
             let drawn = bridge.frame(
                 texture: drawable.texture, width: drawable.texture.width,
@@ -349,7 +366,8 @@ public final class ConsoleMetalView: ConsolePlatformView {
         }
         anchorKeys()
         #else
-        if window != nil { becomeFirstResponder() }
+        // The map alone leaves the keys with the stream under it.
+        if window != nil, !mapOnly { becomeFirstResponder() }
         #endif
     }
 
@@ -551,16 +569,23 @@ public struct ConsoleView {
     private let device: MTLDevice
     private let queue: MTLCommandQueue
     private weak var delegate: ConsoleViewDelegate?
+    private let mapOnly: Bool
 
-    public init(bridge: ConsoleBridge, device: MTLDevice, queue: MTLCommandQueue, delegate: ConsoleViewDelegate?) {
+    /// `mapOnly` draws only the console's map, over whatever is under it.
+    public init(
+        bridge: ConsoleBridge, device: MTLDevice, queue: MTLCommandQueue,
+        delegate: ConsoleViewDelegate?, mapOnly: Bool = false
+    ) {
         self.bridge = bridge
         self.device = device
         self.queue = queue
         self.delegate = delegate
+        self.mapOnly = mapOnly
     }
 
     @MainActor private func make() -> ConsoleMetalView {
-        let view = ConsoleMetalView(bridge: bridge, device: device, queue: queue, delegate: delegate)
+        let view = ConsoleMetalView(
+            bridge: bridge, device: device, queue: queue, delegate: delegate, mapOnly: mapOnly)
         view.start()
         return view
     }

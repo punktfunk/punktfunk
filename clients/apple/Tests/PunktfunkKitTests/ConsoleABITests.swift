@@ -150,6 +150,28 @@ final class ConsoleABITests: XCTestCase {
     }
     #endif
 
+    /// A Mac's window opens a second side for the keyboard, and its console's map answers through
+    /// the bridge; every other Apple device keeps one side.
+    @MainActor
+    func testOnlyAMacWindowSplits() throws {
+        let mac = SidesBridge(mac: true)
+        mac.step(["event": "size", "w": 800, "h": 600])
+        let opened = try XCTUnwrap(mac.step(["event": "open"]))
+        XCTAssertEqual(opened.sides.map(\.rect), [[0, 0, 400, 600], [400, 0, 400, 600]])
+        XCTAssertEqual(opened.opened?.side, 1)
+        XCTAssertNil(opened.rest)
+        let bridge = try XCTUnwrap(ConsoleBridge(
+            options: #"{"device_name": "Test", "gpu_cache_bytes": 0, "settings": {}}"#,
+            device: device, queue: queue))
+        bridge.setSides(mac, side: 0)
+        bridge.openMap(mac, for: .keyboard)
+        XCTAssertEqual(bridge.mapWho, .keyboard)
+        XCTAssertNil(bridge.takeMap(mac), "nothing answered yet")
+        let one = SidesBridge(mac: false)
+        XCTAssertEqual(one.step(["event": "open"])?.sides.count, 1)
+        XCTAssertNotNil(SidesBridge.words?.title)
+    }
+
     /// With nothing typed into its prompt, the console hands over nothing and writes nothing;
     /// a NULL buffer is refused, not written through.
     @MainActor

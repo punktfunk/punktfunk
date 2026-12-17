@@ -243,7 +243,8 @@ struct StreamScene: View {
             }
         }
         .onChange(of: captureEnabled, initial: true) { _, on in ring.takesInput = on }
-        .onChange(of: ring.committed) { _, open in
+        // The map of the sides takes the pads and the pointer as the ring does.
+        .onChange(of: ring.committed || model.mapNav != nil) { _, open in
             model.setRingOpen(open)
             #if os(macOS) || os(iOS)
             // The Mac's pointer is grabbed while streaming and an iPad's mouse is locked,
@@ -449,7 +450,8 @@ extension SessionModel {
                 guard vks.count == keys.count else { return }
                 for vk in down ? vks : vks.reversed() { conn.send(.key(vk, down: down)) }
             },
-            holdPadButton: { [weak self] bit, down, pad in self?.holdPadButton(bit, down: down, pad: pad) })
+            holdPadButton: { [weak self] bit, down, pad in self?.holdPadButton(bit, down: down, pad: pad) },
+            splitScreen: openMap.map { open in { [ring] in open(ring.opener) } })
     }
 }
 

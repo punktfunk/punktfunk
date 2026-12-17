@@ -1,0 +1,412 @@
+// A window's sides (CONTEXT.md, *Side*) as the window lays them out. The rules are
+// pf-client-core's `sides`, behind one `SidesBridge` per window: Swift sends what happened and
+// lays out the board that comes back. Only a Mac offers more than one side; elsewhere this holds
+// the window's one side and nothing else.
+//
+// The map is the console's own. Over a side whose console shows, that console draws it. Over a
+// side that streams, and for a controller with no side, `MapOverlay` draws it alone over the
+// picture, from a console of its own that lives only while the map is open.
+
+import Combine
+import Metal
+import PunktfunkKit
+import PunktfunkShared
+import SwiftUI
+
+@MainActor
+final class WindowSides: ObservableObject {
+    /// The window's id in `PadSides`.
+    let window = UUID()
+    /// The side the window's links, fullscreen and menu bar act on: the first on the board.
+    @Published private(set) var main: Side
+    /// Every side, in the board's order.
+    @Published private(set) var all: [Side]
+    @Published private(set) var board: SidesBridge.Board?
+    /// What each streaming side of a split shows of its players.
+    @Published private(set) var players: [UUID: SidesBridge.Players] = [:]
+    /// The map drawn over the picture, while one is open there.
+    @Published private(set) var overlay: MapOverlay?
+    /// The console shows on the main side, so its ring offers the map.
+    var consoleOnMain = false {
+        didSet { if consoleOnMain != oldValue { offerMap() } }
+    }
+
+    /// Nil where the device offers one side.
+    let bridge: SidesBridge?
+    /// The map's words that Swift draws itself.
+    static let words = SidesBridge.words
+    private var ids: [UInt32: Side]
+    private var consoles: [UUID: ConsoleModel] = [:]
+    private var discoveries: [UUID: HostDiscovery] = [:]
+    private var inUse: [Int32] = []
+    private var plays: [UInt32: String] = [:]
+    private var relays: [AnyCancellable] = []
+    private var watch: AnyCancellable?
+    private var timer: Timer?
+
+    init() {
+        let side = Side()
+        main = side
+        all = [side]
+        ids = [0: side]
+        #if os(macOS)
+        bridge = SidesBridge(mac: true)
+        #else
+        bridge = nil
+        #endif
+        relay()
+        guard let bridge else { return }
+        board = bridge.step(nil)
+        watch = GamepadManager.shared.$board.receive(on: RunLoop.main).sink { [weak self] board in
+            self?.used(board)
+        }
+    }
+
+    var split: Bool { all.count > 1 }
+
+    /// This side's part of the window, in points, while the window is split.
+    func rect(of side: Side) -> CGRect? {
+        guard split, let id = id(of: side), let r = board?.sides.first(where: { $0.id == id })?.rect,
+            r.count == 4
+        else { return nil }
+        return CGRect(x: Int(r[0]), y: Int(r[1]), width: Int(r[2]), height: Int(r[3]))
+    }
+
+    /// Where the overlay's map draws: the whole window for the compact map, else its side.
+    var overlayRect: CGRect? {
+        guard let overlay else { return nil }
+        if overlay.compactPad != nil { return nil }
+        return overlay.over.flatMap(rect(of:))
+    }
+
+    /// The discovery a side's console browses with; the main side's is the window's own.
+    func discovery(for side: Side, main window: HostDiscovery) -> HostDiscovery {
+        if side === main { return window }
+        if let d = discoveries[side.id] { return d }
+        let d = HostDiscovery()
+        discoveries[side.id] = d
+        return d
+    }
+
+    private func id(of side: Side) -> UInt32? { ids.first { $0.value === side }?.key }
+
+    /// The window lays out every side from their sessions: a change of any redraws it.
+    private func relay() {
+        relays = all.map { $0.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() } }
+    }
+
+    // MARK: - what happened
+
+    func resize(_ size: CGSize) {
+        guard let bridge else { return }
+        apply(bridge.step(["event": "size", "w": Int(size.width), "h": Int(size.height)]))
+    }
+
+    /// The player rules moved: the controllers with a number are in use.
+    private func used(_ players: PlayerBoard) {
+        let now = players.controllers.compactMap { $0.number == nil ? nil : $0.pad }.sorted()
+        guard now != inUse, let bridge else { return }
+        inUse = now
+        apply(bridge.step(["event": "in_use", "pads": now]))
+    }
+
+    /// The window's console `console` draws side `side`, or (nil) no longer does.
+    func console(_ console: ConsoleModel?, on side: UUID) {
+        consoles[side] = console
+        guard let console, let bridge, let id = ids.first(where: { $0.value.id == side })?.key
+        else { return }
+        console.bridge.setSides(bridge, side: id)
+    }
+
+    /// Opens the map for `who` inside `side`, or inside the keyboard's side. A side whose console
+    /// shows draws it there; a side that streams draws it over the picture.
+    func openMap(on side: Side? = nil, for who: ConsoleBridge.MapWho) {
+        guard let bridge, let board,
+            let target = side ?? ids[board.keyboard], let id = id(of: target)
+        else { return }
+        if let console = consoles[target.id] {
+            console.bridge.openMap(bridge, for: who)
+            return
+        }
+        guard target.model.connection != nil, let o = overlay ?? MapOverlay(sides: self) else { return }
+        overlay = o
+        o.over?.model.mapNav = nil
+        o.over = target
+        o.bridge.setSides(bridge, side: id)
+        o.bridge.openMap(bridge, for: who)
+        target.model.mapNav = { [weak o] nav in o?.nav(nav) }
+        objectWillChange.send()
+    }
+
+    /// The ring's Split screen, from the controller with wire pad `opener`, or the keyboard.
+    private func openMap(from side: Side, opener: UInt32?) {
+        let card = GamepadManager.shared.board.controllers.first { card in
+            opener != nil && card.number.map { UInt32($0) - 1 } == opener
+        }
+        openMap(on: side, for: card?.pad.map { .pad($0) } ?? .keyboard)
+    }
+
+    /// The board after an event: sides made and gone, the controllers placed, every console told.
+    func apply(_ next: SidesBridge.Board?) {
+        guard let next, bridge != nil else { return }
+        board = next
+        for s in next.sides where ids[s.id] == nil { ids[s.id] = Side() }
+        let listed = Set(next.sides.map(\.id))
+        for (id, side) in ids where !listed.contains(id) {
+            ids[id] = nil
+            discoveries[side.id] = nil
+            players[side.id] = nil
+            consoles[side.id] = nil
+        }
+        let before = all.map(\.id)
+        all = next.sides.compactMap { ids[$0.id] }
+        if !all.contains(where: { $0 === main }), let first = all.first { main = first }
+        if all.map(\.id) != before { relay() }
+        var pads: [Int32: UUID] = [:]
+        for s in next.sides {
+            for pad in s.pads { pads[pad] = ids[s.id]?.id }
+        }
+        GamepadManager.shared.place(
+            window: window,
+            PadSides.Window(
+                sides: all.map(\.id), pads: pads, rest: next.rest.flatMap { ids[$0]?.id }))
+        tellPlays()
+        tellConsoles()
+        if let o = overlay, let over = o.over, !all.contains(where: { $0 === over }) {
+            closeOverlay()
+        }
+        compactFollows(next)
+        offerMap()
+        follow()
+    }
+
+    /// What each side streams, for the map's names; the consoles hear it at their next sides.
+    private func tellPlays() {
+        guard let bridge else { return }
+        for (id, side) in ids {
+            let host = side.model.connection == nil ? nil : side.model.activeHost
+            let key = host.map { "\($0.id)" }
+            guard plays[id] != key else { continue }
+            plays[id] = key
+            bridge.plays(
+                id,
+                host.map {
+                    ["host": $0.displayName, "fp_hex": $0.pinnedSHA256.map(Self.hex) ?? ""]
+                })
+        }
+    }
+
+    private static func hex(_ data: Data) -> String {
+        data.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func tellConsoles() {
+        guard let bridge else { return }
+        for (side, console) in consoles {
+            guard let id = ids.first(where: { $0.value.id == side })?.key else { continue }
+            console.bridge.setSides(bridge, side: id)
+        }
+        if let o = overlay, let over = o.over, let id = id(of: over) {
+            o.bridge.setSides(bridge, side: id)
+        }
+    }
+
+    /// Every side's ring offers the map where a console exists: the main side's while the
+    /// console shows, every other side's always.
+    private func offerMap() {
+        for side in all {
+            let offered = bridge != nil && (side !== main || consoleOnMain)
+            side.model.openMap = offered
+                ? { [weak self, weak side] opener in
+                    guard let self, let side else { return }
+                    self.openMap(from: side, opener: opener)
+                } : nil
+        }
+    }
+
+    // MARK: - the map over the picture
+
+    /// A controller with no side gets the compact map, one at a time. It steers nothing else
+    /// until it picks.
+    private func compactFollows(_ board: SidesBridge.Board) {
+        guard let bridge else { return }
+        if let pad = overlay?.compactPad, !board.sideless.contains(pad) {
+            overlay?.compactPad = nil
+            overlay?.pads.stop()
+            if overlay?.over == nil { overlay = nil }
+        }
+        guard overlay?.compactPad == nil, let pad = board.sideless.first,
+            let o = overlay ?? MapOverlay(sides: self)
+        else { return }
+        overlay = o
+        o.bridge.setSides(bridge, side: board.keyboard)
+        o.bridge.openCompact(bridge, pad: pad)
+        o.compactPad = pad
+        o.pads.only = [pad]
+        o.pads.start()
+        objectWillChange.send()
+    }
+
+    /// Once a frame of the overlay: what its map answered, and whether it is still open.
+    fileprivate func overlayTick() {
+        guard let o = overlay, let bridge else { return }
+        let answer = o.bridge.takeMap(bridge)
+        let who = o.bridge.mapWho
+        if let pad = o.compactPad, who != .pad(pad) {
+            o.compactPad = nil
+            o.pads.stop()
+        }
+        if o.compactPad == nil, who == .none, o.over != nil {
+            o.over?.model.mapNav = nil
+            o.over = nil
+        }
+        if o.compactPad == nil, o.over == nil { overlay = nil }
+        objectWillChange.send()
+        if let answer { apply(answer) } else if let board { compactFollows(board) }
+    }
+
+    private func closeOverlay() {
+        overlay?.over?.model.mapNav = nil
+        overlay?.pads.stop()
+        overlay = nil
+    }
+
+    // MARK: - players over the picture
+
+    /// While split, a few times a second: each streaming side's player tags and its lost
+    /// controller, and what each side streams.
+    private func follow() {
+        guard split else {
+            timer?.invalidate()
+            timer = nil
+            if !players.isEmpty { players = [:] }
+            return
+        }
+        guard timer == nil else { return }
+        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+    }
+
+    private func tick() {
+        guard let bridge, let board else { return }
+        let before = plays
+        tellPlays()
+        if plays != before { tellConsoles() }
+        let cards = GamepadManager.shared.board.controllers
+        var shown: [UUID: SidesBridge.Players] = [:]
+        for s in board.sides {
+            guard let side = ids[s.id], side.model.connection != nil else { continue }
+            let numbers = cards.filter { $0.pad.map(s.pads.contains) == true }
+                .compactMap(\.number).sorted()
+            shown[side.id] = bridge.players(s.id, numbers: numbers)
+        }
+        if shown != players { players = shown }
+    }
+}
+
+/// The map alone over the picture: over a side that streams, or the compact map of a
+/// controller with no side. Its console draws nothing else and lives while the map is open.
+@MainActor
+final class MapOverlay: ConsoleViewDelegate {
+    let bridge: ConsoleBridge
+    let device: MTLDevice
+    let queue: MTLCommandQueue
+    /// Reads the controller the compact map is open for.
+    let pads = GamepadMenuInput(manager: .shared)
+    /// The side whose stream the map is over.
+    var over: Side?
+    /// The controller the compact map is open for.
+    var compactPad: Int32?
+    private weak var sides: WindowSides?
+
+    init?(sides: WindowSides) {
+        guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
+            let bridge = ConsoleBridge(
+                options: ConsoleModel.options(
+                    entry: nil, stream: false, pin: nil, presets: [], hosts: []),
+                device: device, queue: queue)
+        else { return nil }
+        self.device = device
+        self.queue = queue
+        self.bridge = bridge
+        self.sides = sides
+        pads.onMove = { [bridge] direction in
+            let event: ConsoleBridge.Menu =
+                switch direction {
+                case .up: .up
+                case .down: .down
+                case .left: .left
+                case .right: .right
+                }
+            bridge.menu(event, from: .pad)
+        }
+        pads.onConfirm = { [bridge] in bridge.menu(.confirm, from: .pad) }
+        pads.onBack = { [bridge] in bridge.menu(.back, from: .pad) }
+        pads.onSecondary = { [bridge] in bridge.menu(.secondary, from: .pad) }
+        pads.onTertiary = { [bridge] in bridge.menu(.tertiary, from: .pad) }
+    }
+
+    /// A press of the stream's controllers, which the map takes as an open ring takes them.
+    /// The compact map, while up, hears only its own controller.
+    func nav(_ nav: RingNav) {
+        guard compactPad == nil else { return }
+        let event: ConsoleBridge.Menu
+        switch nav {
+        case .up: event = .up
+        case .down: event = .down
+        case .left: event = .left
+        case .right: event = .right
+        case .confirm: event = .confirm
+        case .back: event = .back
+        case .centre, .sector: return
+        }
+        bridge.menu(event, from: .pad)
+    }
+
+    func consoleDidDrawFrame() { sides?.overlayTick() }
+    func consoleDidRequestQuit() {}
+}
+
+extension Side {
+    /// A binding to one of this side's prompts, for a side no view holds as a `@StateObject`.
+    func binding<T>(_ path: ReferenceWritableKeyPath<Side, T>) -> Binding<T> {
+        Binding(get: { self[keyPath: path] }, set: { self[keyPath: path] = $0 })
+    }
+}
+
+/// What a streaming side of a split shows of its players: their numbers for a while after a
+/// change, and a card once its last controller is gone. It takes no clicks.
+struct SidePlayers: View {
+    let shown: SidesBridge.Players
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            HStack(spacing: 6) {
+                ForEach(shown.tags, id: \.self) { number in
+                    Text(String(number))
+                        .font(.geist(15, .semibold))
+                        .foregroundStyle(.white)
+                        .frame(minWidth: 28, minHeight: 28)
+                        .glassBackground(Circle())
+                }
+            }
+            .padding(12)
+            if shown.lost, let words = WindowSides.words {
+                VStack(spacing: 6) {
+                    Text(words.lostTitle).font(.geist(17, .semibold))
+                    Text(words.lostBody).font(.geist(15, .regular)).opacity(0.7)
+                }
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.white)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 14)
+                .glassBackground(RoundedRectangle(cornerRadius: 16))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .allowsHitTesting(false)
+    }
+}

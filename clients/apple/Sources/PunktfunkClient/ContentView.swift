@@ -11,10 +11,11 @@ import PunktfunkKit
 import SwiftUI
 
 struct ContentView: View {
-    /// The window's one side: its session, ring, wake wait and connect prompts.
-    @StateObject private var side = Side()
-    /// This window's id in `PadSides`: the controllers follow the window in front.
-    @State private var padWindow = UUID()
+    /// The window's sides, each with its session, ring, wake wait and connect prompts. Only a
+    /// Mac offers more than one.
+    @StateObject private var sides = WindowSides()
+    /// The side the window's links, fullscreen and menu bar act on.
+    private var side: Side { sides.main }
     private var model: SessionModel { side.model }
     private var ring: RingState { side.ring }
     private var waker: HostWaker { side.waker }
@@ -224,20 +225,89 @@ struct ContentView: View {
         }
     }
 
-    private var driven: some View {
-        SideView(
-            side: side, owner: owner, console: gamepadUIActive, flow: flow, discovery: discovery,
-            entry: $libraryTarget, notice: $deepLinkNotice, linkConfirm: $deepLinkConfirm,
-            runLink: runDeepLinkConfirm, launchTitle: { launch($0, $1, profile: $2) },
-            connectShelf: connectFromShelf
+    /// The window's sides. Off a Mac, or with one side, it is that side alone, at the window's
+    /// size. Split, each side takes its part of the board; a side keyed by its id keeps its
+    /// view, and so its stream, while another opens or closes beside it.
+    @ViewBuilder private var sidesLayer: some View {
+        #if os(macOS)
+        ZStack(alignment: .topLeading) {
+            ForEach(sides.all) { s in
+                let part = sides.rect(of: s)
+                sideView(s)
+                    .frame(width: part?.width, height: part?.height)
+                    .offset(x: part?.minX ?? 0, y: part?.minY ?? 0)
+                    .overlay(alignment: .topLeading) {
+                        if let shown = sides.players[s.id], let part {
+                            SidePlayers(shown: shown)
+                                .frame(width: part.width, height: part.height)
+                                .offset(x: part.minX, y: part.minY)
+                        }
+                    }
+            }
+            if let o = sides.overlay {
+                let part = sides.overlayRect
+                ConsoleView(
+                    bridge: o.bridge, device: o.device, queue: o.queue, delegate: o, mapOnly: true
+                )
+                .frame(width: part?.width, height: part?.height)
+                .offset(x: part?.minX ?? 0, y: part?.minY ?? 0)
+                .ignoresSafeArea()
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { sides.resize($0) }
+        #else
+        sideView(side)
+        #endif
+    }
+
+    /// One side. The main side carries the window's links and its own home; every other side
+    /// opened as a console and stays one.
+    private func sideView(_ s: Side) -> some View {
+        let isMain = s === side
+        let flow = flow(for: s)
+        return SideView(
+            side: s, owner: isMain ? owner : sideOwner(s), console: isMain ? gamepadUIActive : !s.consoleFailed,
+            flow: flow, discovery: sides.discovery(for: s, main: discovery),
+            entry: isMain ? $libraryTarget : .constant(nil),
+            notice: isMain ? $deepLinkNotice : .constant(nil),
+            linkConfirm: isMain ? $deepLinkConfirm : .constant(nil),
+            runLink: runDeepLinkConfirm,
+            launchTitle: { shelf, id, profile in
+                if isMain {
+                    launch(shelf, id, profile: profile)
+                } else {
+                    flow.connect(shelf.host, launchID: id, preset: shelf.preset, profile: profile)
+                }
+            },
+            connectShelf: { shelf in
+                if isMain {
+                    connectFromShelf(shelf)
+                } else {
+                    flow.connect(shelf.host, preset: shelf.preset, fromLibrary: true)
+                }
+            },
+            sides: sides, split: sides.split
         ) {
             shell
         }
         // The side's own identity: another side mounting beside it never rebuilds its stream.
-        .id(side.id)
+        .id(s.id)
+    }
+
+    /// Who draws a side other than the main one, which always shows the console.
+    private func sideOwner(_ s: Side) -> ScreenOwner {
+        ScreenOwner.resolve(
+            console: !s.consoleFailed, phase: s.model.phase, live: s.model.connection != nil,
+            consoleHold: s.model.consoleHold, error: s.model.errorMessage != nil,
+            fullscreen: false, appDrivenFullscreen: false, fullscreenAlways: false)
+    }
+
+    private var driven: some View {
+        sidesLayer
         .onAppear {
             // Every controller is on the window's one side.
-            GamepadManager.shared.place(window: padWindow, .one(side.id))
+            GamepadManager.shared.place(window: sides.window, .one(side.id))
             DemoMode.resume(in: store)
             autoConnectIfAsked()
             // An intent that ran before this window subscribed. Ahead of the start screen,
@@ -250,7 +320,7 @@ struct ContentView: View {
             #endif
         }
         // A closed window's sides go: no controller follows it.
-        .onDisappear { GamepadManager.shared.forget(window: padWindow) }
+        .onDisappear { GamepadManager.shared.forget(window: sides.window) }
         // Deep links (widget quick-launch, Siri/Shortcuts): route into the SAME connect path a card
         // tap uses, so trust policy / WoL / the approval sheet all come along. Never starts a
         // parallel session — this drives the one side this window holds.
@@ -371,7 +441,8 @@ struct ContentView: View {
             toggleMicMute: { model.toggleMicMute() },
             cycleStats: { model.cycleStats() },
             toggleQuickActions: { if model.phase == .streaming { ring.toggleCentred() } },
-            disconnect: { model.disconnect() }))
+            disconnect: { model.disconnect() },
+            splitScreen: sides.bridge == nil ? nil : { [sides] in sides.openMap(for: .keyboard) }))
         #endif
         #if os(macOS)
         // Fullscreen from launch under Always, else only while a session is up (incl. the trust
@@ -407,6 +478,7 @@ struct ContentView: View {
         .onChange(of: controlActiveState) { _, state in
             if state == .key { GamepadManager.shared.bringToFront(side: side.id) }
         }
+        .onChange(of: gamepadUIActive, initial: true) { _, up in sides.consoleOnMain = up }
         #endif
     }
 
@@ -770,13 +842,18 @@ struct ContentView: View {
 
     // MARK: - Connect
 
-    /// The connect, trust and wake flow over this window's model, stores and prompts.
-    private var flow: ConnectFlow {
+    /// The connect, trust and wake flow over the main side's model, stores and prompts.
+    private var flow: ConnectFlow { flow(for: side) }
+
+    /// The connect, trust and wake flow over `s`'s model and prompts.
+    private func flow(for s: Side) -> ConnectFlow {
         ConnectFlow(
-            model: model, store: store, presets: presets, discovery: discovery, waker: waker,
-            life: flowLife, autoWake: $autoWakeEnabled, approvalChoice: $side.approvalChoice,
-            awaitingApproval: $side.awaitingApproval, profileAsk: $side.profileAsk,
-            seatWait: $side.seatWait, unlockAsk: $side.unlockAsk)
+            model: s.model, store: store, presets: presets,
+            discovery: sides.discovery(for: s, main: discovery), waker: s.waker,
+            life: s.flowLife, autoWake: $autoWakeEnabled,
+            approvalChoice: s.binding(\.approvalChoice),
+            awaitingApproval: s.binding(\.awaitingApproval), profileAsk: s.binding(\.profileAsk),
+            seatWait: s.binding(\.seatWait), unlockAsk: s.binding(\.unlockAsk))
     }
 
     /// A title picked on a library shelf: dial its host, booting straight into that title — with

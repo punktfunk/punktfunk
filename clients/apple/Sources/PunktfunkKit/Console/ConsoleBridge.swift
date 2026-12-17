@@ -214,6 +214,56 @@ public final class ConsoleBridge {
         return String(cString: raw)
     }
 
+    // MARK: - the map of the sides
+
+    /// Who the map is open for: nobody, the keyboard, or a controller by its handle.
+    public enum MapWho: Equatable, Sendable {
+        case none, keyboard, pad(Int32)
+    }
+
+    /// The window's sides changed, or this console first hears them; `side` is the one it draws.
+    public func setSides(_ sides: SidesBridge, side: UInt32) {
+        punktfunk_console_set_sides(handle, sides.handle, side)
+    }
+
+    /// Opens the map over this console for `who` (`.none` opens nothing).
+    public func openMap(_ sides: SidesBridge, for who: MapWho) {
+        switch who {
+        case .none: break
+        case .keyboard: punktfunk_console_open_map(handle, sides.handle, true, 0)
+        case .pad(let pad): punktfunk_console_open_map(handle, sides.handle, false, pad)
+        }
+    }
+
+    /// Holds the compact map for controller `pad`: menu events go to it until it answers.
+    public func openCompact(_ sides: SidesBridge, pad: Int32) {
+        punktfunk_console_open_compact(handle, sides.handle, pad)
+    }
+
+    /// Who the open map is for, the compact map first.
+    public var mapWho: MapWho {
+        var pad: Int32 = 0
+        switch punktfunk_console_map_who(handle, &pad) {
+        case 1: return .keyboard
+        case 2: return .pad(pad)
+        default: return .none
+        }
+    }
+
+    /// What the map asked since the last call, carried out on `sides`: the board after it, or
+    /// nil when nothing changed.
+    public func takeMap(_ sides: SidesBridge) -> SidesBridge.Board? {
+        guard let raw = punktfunk_console_take_map(handle, sides.handle) else { return nil }
+        defer { punktfunk_console_string_free(raw) }
+        return SidesBridge.Board.parse(String(cString: raw))
+    }
+
+    /// Draws only the map over a clear `texture`. `false`: present nothing this tick.
+    public func frameMap(texture: MTLTexture, width: Int, height: Int) -> Bool {
+        punktfunk_console_frame_map(
+            handle, Unmanaged.passUnretained(texture).toOpaque(), UInt32(width), UInt32(height))
+    }
+
     /// Words the text Rust writes with no console built (the palette names, the PyroWave
     /// warning) in the OS languages. The app calls it once at start, before any of it is read.
     public nonisolated static func setLanguages() {

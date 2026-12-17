@@ -274,6 +274,12 @@ final class SessionModel: ObservableObject {
     /// phase and the wire pad that fired it, `nil` for a captured Steam Controller.
     var onShortcut: ((Shortcuts.Action, Shortcuts.Phase, UInt32?) -> Void)?
     var onRingNav: ((RingNav) -> Void)?
+    /// The map of the sides over this stream: while set, the pads are its, as they are an open
+    /// ring's, and their presses steer it.
+    @Published var mapNav: ((RingNav) -> Void)?
+    /// Opens the map of the sides from the ring, for the controller on this wire pad or (nil)
+    /// the keyboard. Nil where the ring offers no map.
+    var openMap: ((UInt32?) -> Void)?
     /// A connect the host parked for its operator: the view shows the approval wait.
     var onAwaitingApproval: ((StoredHost) -> Void)?
     /// Runs as `disconnect` ends a session. A backgrounded scene gets no view updates, so the

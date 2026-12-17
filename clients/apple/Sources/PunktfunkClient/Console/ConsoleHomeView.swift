@@ -38,6 +38,8 @@ struct ConsoleHomeView: View {
     var onQuit: () -> Void = {}
     /// The host parked the connect for its operator; the console draws the wait.
     var awaitingApproval = false
+    /// The window's sides, where the device offers more than one.
+    var sides: WindowSides?
 
     @State private var console: ConsoleModel?
 
@@ -48,6 +50,7 @@ struct ConsoleHomeView: View {
             .onDisappear {
                 console?.detach()
                 console = nil
+                sides?.console(nil, on: model.side)
             }
             // The console's host rows read the same sweep as the touch home, and nothing else
             // runs it while the console is up.
@@ -119,6 +122,7 @@ struct ConsoleHomeView: View {
             return
         }
         built.attach()
+        if let sides { built.join(sides, side: model.side) }
         console = built
         // Set while the console was off screen: a session that just ended says why here, since
         // `onChange` never sees a value that was already there at mount.

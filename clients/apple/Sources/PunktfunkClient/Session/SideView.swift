@@ -24,6 +24,10 @@ struct SideView<Shell: View>: View {
     let runLink: (ContentView.DeepLinkConfirm) -> Void
     let launchTitle: (LibraryTarget, String, ConnectFlow.ProfileChoice) -> Void
     let connectShelf: (LibraryTarget) -> Void
+    /// The window's sides, where the device offers more than one.
+    var sides: WindowSides?
+    /// The window shows more than this side.
+    var split = false
     /// The window's own home, shown while the console is not.
     @ViewBuilder let shell: Shell
 
@@ -195,7 +199,9 @@ struct SideView<Shell: View>: View {
                 model.onShortcut = { [weak model, ring] action, phase, pad in
                     model?.runShortcut(action, phase, pad: pad, ring: ring)
                 }
-                model.onRingNav = { [ring] nav in ring.nav(nav) }
+                model.onRingNav = { [weak model, ring] nav in
+                    if let map = model?.mapNav { map(nav) } else { ring.nav(nav) }
+                }
                 // A session actually started — remember it on the card ("Connected … ago"
                 // plus the accent ring on the most recent host).
                 guard let host = model.activeHost else { break }
@@ -328,7 +334,7 @@ struct SideView<Shell: View>: View {
             connectDiscovered: flow.connectDiscovered,
             launchTitle: launchTitle, connectShelf: connectShelf,
             wakeOnly: { flow.wakeOnly($0) }, onQuit: Self.quitApp,
-            awaitingApproval: side.awaitingApproval != nil)
+            awaitingApproval: side.awaitingApproval != nil, sides: sides)
     }
 
     /// The console's exit question was answered yes. Only a Mac asks it: no other Apple app
@@ -405,7 +411,8 @@ struct SideView<Shell: View>: View {
             .animation(.easeOut(duration: 0.2), value: pendingFingerprint != nil)
         }
         #if os(macOS)
-        .frame(minWidth: 640, minHeight: 360)
+        // A side of a split window is as small as the board makes it.
+        .frame(minWidth: split ? nil : 640, minHeight: split ? nil : 360)
         .background(Color.black)
         // Edge-to-edge: FullscreenController hides the title bar for a session, and the panel
         // fullscreen covers the camera housing on purpose (a thin top-centre strip occluded).
