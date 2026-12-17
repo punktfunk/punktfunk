@@ -18,11 +18,13 @@
 mod flatpak;
 #[cfg(target_os = "linux")]
 mod linux;
+mod state;
 #[cfg(windows)]
 mod windows;
 
 #[cfg(target_os = "linux")]
 pub use linux::{apply, restart, ApplyOutcome};
+pub use state::{auto_check, set_auto_check, set_later, startup_notice, Notice};
 
 use pf_update_check::detect::{self, InstallKind, Product};
 use pf_update_check::floor;
@@ -120,6 +122,13 @@ impl Status {
     /// The check finished and found nothing newer. A check that could not tell is not this.
     pub fn up_to_date(&self) -> bool {
         self.error.is_none() && !self.update_available
+    }
+
+    /// Show the banner: a newer build this install can act on, not set aside with Later.
+    pub fn notice(&self) -> bool {
+        self.update_available
+            && self.action != Action::None
+            && state::later().as_deref() != Some(self.latest.as_str())
     }
 
     /// The release page [`Action::Download`] opens.
@@ -413,12 +422,18 @@ pub enum Outcome {
 /// Install the update `status` offers, when its [`Status::action`] is [`Action::Install`].
 /// Blocking: call it off the UI thread. `progress(done, total)` reports the work in any unit
 /// (bytes on Windows, percent for a Flatpak); a package update reports none.
+///
+/// The install is recorded before it starts, so the next start can say how it ended
+/// ([`startup_notice`]) even when this process does not live to see it.
 pub fn install(status: &Status, progress: &dyn Fn(u64, Option<u64>)) -> Outcome {
     let (kind, _) = detect_install(&status.current);
     if action(kind, Caps::probe()) != Action::Install {
         return Outcome::Command(status.command.clone());
     }
-    install_here(kind, status, progress)
+    state::begin(&status.current, &status.latest);
+    let outcome = install_here(kind, status, progress);
+    state::settle(&outcome);
+    outcome
 }
 
 #[cfg(target_os = "linux")]
@@ -442,8 +457,21 @@ fn install_here(_: InstallKind, status: &Status, progress: &dyn Fn(u64, Option<u
         Ok(()) => Outcome::Restart,
         Err(detail) => Outcome::Failed {
             detail,
-            log: Some(windows::log_path(&asset.version)).filter(|p| p.exists()),
+            log: log_path(&asset.version),
         },
+    }
+}
+
+/// The log an install to `version` left, when it left one.
+fn log_path(version: &str) -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        Some(windows::log_path(version)).filter(|p| p.exists())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = version;
+        None
     }
 }
 
