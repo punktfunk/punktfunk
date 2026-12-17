@@ -22,7 +22,7 @@ use pf_presenter::overlay::{
 };
 use skia_safe::gpu::vk as skvk;
 use skia_safe::gpu::{self, DirectContext, SurfaceOrigin};
-use skia_safe::{Color4f, Surface};
+use skia_safe::Surface;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -903,7 +903,7 @@ impl SkiaOverlay {
         let slot = self.slots[next].as_mut().expect("just ensured");
 
         let canvas = slot.surface.canvas();
-        canvas.clear(Color4f::new(0.0, 0.0, 0.0, 0.0));
+        canvas.clear(skia_safe::Color::TRANSPARENT);
         // Size the face per drawer, don't scale the canvas: Skia hints at the
         // requested size. A magnified 14 px bitmap is mush.
         let fonts = self.fonts.as_ref().expect("init ran");
@@ -977,7 +977,7 @@ impl SkiaOverlay {
         let slot = slots[next].as_mut().expect("just ensured");
         let fonts = fonts.as_ref().expect("init ran");
         let canvas = slot.surface.canvas();
-        canvas.clear(Color4f::new(0.0, 0.0, 0.0, 0.0));
+        canvas.clear(skia_safe::Color::TRANSPARENT);
         // One clock tick per window frame, then each side into its part.
         fonts.begin_frame();
         let mut ks = Vec::new();
