@@ -63,6 +63,9 @@ pub struct SessionParams {
     /// Connect without HDR whatever `video_caps` holds: a split screen streams SDR while one
     /// of its sides has no HDR. A running stream turns through [`SessionHandle::ask_hdr`].
     pub sdr: bool,
+    /// The stream's name in the system's mixer: a side of a split names its host and game.
+    /// `None` keeps the one name every stream had before sides.
+    pub audio_name: Option<String>,
     /// The Full chroma switch as set. `video_caps` holds 4:4:4 only when HEVC 4:4:4
     /// decodes here; a PyroWave session asks on this alone, as it decodes 4:4:4 on any GPU.
     pub want_444: bool,
@@ -283,6 +286,7 @@ impl SessionParams {
                 crate::video::multi_slice_decodable(probes.vulkan.as_ref().map(|v| v.vendor_id)),
             ),
             sdr: false,
+            audio_name: None,
             want_444: settings.enable_444,
             display_hdr,
             mic_enabled: settings.mic_enabled,
@@ -957,6 +961,7 @@ struct PlaneSettings {
     clipboard: bool,
     mic_enabled: bool,
     echo_cancel: bool,
+    audio_name: Option<String>,
 }
 
 fn spawn_plane_threads(
@@ -968,7 +973,7 @@ fn spawn_plane_threads(
 ) -> PlaneThreads {
     // Audio is best-effort: a session without it still streams. Gamepads are the
     // app-lifetime service. Audio runs on its own thread (one puller per plane).
-    let audio_thread = spawn_audio(connector.clone(), stop.clone());
+    let audio_thread = spawn_audio(connector.clone(), stop.clone(), settings.audio_name);
     // Own drain thread. The output device opens lazily once frames arrive — a
     // session without a DualSense costs one idle 10 ms poll loop.
     let pad_audio_thread = settings
@@ -1349,6 +1354,7 @@ fn pump(
             clipboard: params.clipboard,
             mic_enabled: params.mic_enabled,
             echo_cancel: params.echo_cancel,
+            audio_name: params.audio_name.clone(),
         },
     );
 
@@ -2213,6 +2219,7 @@ fn codec_fallback_event(
 fn spawn_audio(
     connector: Arc<NativeClient>,
     stop: Arc<AtomicBool>,
+    name: Option<String>,
 ) -> Option<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
         .name("punktfunk-audio-rx".into())
@@ -2223,7 +2230,8 @@ fn spawn_audio(
             crate::audio_rt::boost_and_log("punktfunk-audio-rx");
             let mut fmt = connector.audio_format();
             let mut first = None;
-            while let Some(next) = play_audio(&connector, &stop, fmt, first.take()) {
+            while let Some(next) = play_audio(&connector, &stop, fmt, first.take(), name.as_deref())
+            {
                 fmt = next
                     .new_format
                     .expect("a plane ends only on a marked packet");
@@ -2237,6 +2245,7 @@ fn spawn_audio(
 
 /// One audio format's decoder, player and pull loop, from the host-resolved `fmt`, never the
 /// request. `first` is the packet that opened this format, played before anything is pulled.
+/// `name` is the player's name in the mixer ([`SessionParams::audio_name`]).
 /// `Some` = a packet in another format arrived: the next plane opens with it. `None` = the
 /// session ended, or this format cannot play.
 fn play_audio(
@@ -2244,6 +2253,7 @@ fn play_audio(
     stop: &AtomicBool,
     fmt: punktfunk_core::audio::plane::PlaneFormat,
     first: Option<punktfunk_core::client::AudioPacket>,
+    name: Option<&str>,
 ) -> Option<punktfunk_core::client::AudioPacket> {
     let mut first = first.map(|pkt| punktfunk_core::client::AudioPacket {
         new_format: None,
@@ -2295,6 +2305,7 @@ fn play_audio(
             frame_us,
         },
         playout.jitter(),
+        name,
     )
     .map_err(|e| tracing::warn!(error = %e, "audio disabled"))
     .ok()?;

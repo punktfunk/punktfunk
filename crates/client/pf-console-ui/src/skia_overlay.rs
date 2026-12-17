@@ -850,6 +850,14 @@ impl Overlay for SkiaOverlay {
         }
     }
 
+    fn plays_name(&self, side: SideId) -> Option<String> {
+        let plays = self.side(side)?.shell.as_ref()?.dialed_plays()?;
+        Some(match plays.game {
+            Some(game) => format!("{} · {game}", plays.host),
+            None => plays.host,
+        })
+    }
+
     fn set_sides(&mut self, sides: &Sides) {
         let plays = self.plays();
         for s in &mut self.sides {

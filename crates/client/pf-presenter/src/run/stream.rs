@@ -926,6 +926,9 @@ impl Shell {
     ) -> StreamState {
         let split = self.layout.count() > 1;
         params.sdr |= self.screen == ScreenMode::Sdr;
+        if split {
+            params.audio_name = self.overlay.as_ref().and_then(|o| o.plays_name(side));
+        }
         let lone = match (params.mode.width, params.mode.height) {
             (0, _) | (_, 0) => (self.native.width, self.native.height),
             size => size,

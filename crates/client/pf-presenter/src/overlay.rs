@@ -298,6 +298,11 @@ pub trait Overlay {
         1
     }
 
+    /// What `side`'s console dialed, for the mixer: its host, and its game when it named one.
+    fn plays_name(&self, _side: SideId) -> Option<String> {
+        None
+    }
+
     /// The window's sides changed: every console hears them, and the ring of a side with a
     /// console offers Split screen.
     fn set_sides(&mut self, _sides: &Sides) {}
