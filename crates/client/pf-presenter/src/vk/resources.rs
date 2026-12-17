@@ -82,7 +82,7 @@ impl Presenter {
         if let Some(p) = self.sides[at].cpu_planes.take() {
             p.destroy(&self.device);
         }
-        self.sides[at].cpu_direct = None;
+        self.sides[at].cpu_last = None;
         let (cw, ch) = CpuPlanarFrame::chroma_dims(width, height);
         let dims = [(width, height), (cw, ch), (cw, ch)];
         // Build into the owning value, not loose arrays: three fallible planes,

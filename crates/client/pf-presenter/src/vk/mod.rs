@@ -169,15 +169,16 @@ enum Retired {
     Test(u32),
 }
 
-/// The retired frame and what the direct pass drew from it, which a `Redraw` replays
+/// The retired frame and the planes its CSC pass sampled, which a `Redraw` converts again
 /// while the frame is held.
 struct Held {
     frame: Retired,
-    direct: Option<DirectLast>,
+    planes: Option<DirectLast>,
 }
 
-/// Which planes the direct pass sampled, and how. A `Redraw` replays this: the descriptor
-/// set still points at those planes, and the frame or the CPU planes behind them are held.
+/// Which planes a CSC pass sampled, and how. A `Redraw` converts them again
+/// ([`sides::SideState::replay`]): the descriptor set still points at those planes, and the
+/// frame or the CPU planes behind them are held.
 #[derive(Clone, Copy)]
 struct DirectLast {
     src: DirectSrc,

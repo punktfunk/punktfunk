@@ -359,7 +359,10 @@ impl Presenter {
         unsafe { self.submit(index, &lanes, &plans, &native_waits, &ring_fences)? };
         for (((at, lane), plan), ring) in lanes.into_iter().zip(&plans).zip(&ring_fences) {
             let read = ring.map(|[_, (_, read)]| read);
-            self.park(at, lane, plan.last.filter(|_| plan.direct.is_some()), read);
+            if plan.last.is_some() {
+                self.sides[at].converted(plan.direct.is_some());
+            }
+            self.park(at, lane, plan.last, read);
         }
         // SAFETY: the submit above signals `render_sems[index]`.
         unsafe { self.queue_present(window, index, redraw) }
@@ -675,8 +678,7 @@ impl Presenter {
             _ => None,
         };
         if !redraw {
-            self.sides[at].cpu_direct =
-                last.filter(|l| direct.is_some() && l.src == DirectSrc::Cpu);
+            self.sides[at].cpu_last = last.filter(|l| l.src == DirectSrc::Cpu);
         }
         if let (Some((_, w, h)), Some(p)) = (source, placement) {
             // A D3D11 RGB ring slot is imported TRANSFER_SRC only, so a fractional scale of it
@@ -708,15 +710,13 @@ impl Presenter {
         })
     }
 
-    /// The planes side `at`'s CSC samples for this frame, and how. A `Redraw` replays the
-    /// side's last direct frame: the held frame's own planes, or the CPU planes' while they
-    /// exist. `None`: a D3D11 slot, or nothing to replay.
+    /// The planes side `at`'s CSC samples for this frame, and how. A `Redraw` converts the
+    /// last real frame's planes again while the side's video image lacks its picture
+    /// ([`sides::SideState::replay`]). `None`: a D3D11 slot, or nothing to convert.
     fn sampled_planes(&self, at: usize, lane: &Lane) -> Option<DirectLast> {
         let side = &self.sides[at];
         match lane {
-            Lane::Redraw => (side.held.as_ref())
-                .and_then(|h| h.direct)
-                .or((side.cpu_direct).filter(|_| side.cpu_planes.is_some())),
+            Lane::Redraw => side.replay(),
             // Depth/packing from the picture format (can change mid-stream): 8-bit math
             // over P010 decodes and displays the wrong range. `uv_scale` is picture/coded
             // so a taller decode pool does not show.
@@ -1026,8 +1026,8 @@ impl Presenter {
     /// `Redraw` of the last real frame: the same planes and push constants, no new decode
     /// wait (the last real submit waited it) and no timeline signal (that value is spent).
     /// The native frame returns to its decode layout as on a real frame. Off the direct
-    /// path (a new size or fit) the planes go to the video image first: a direct frame
-    /// never wrote it.
+    /// path (a new size, a fit or a second side) the planes go to the video image, which
+    /// then holds the picture for later replays.
     ///
     /// # Safety
     /// `self.cmd_buf` is recording, and the CSC sets still point at the last real frame's
@@ -1494,12 +1494,12 @@ impl Presenter {
         None
     }
 
-    /// Park side `at`'s submitted hardware frame, with what the direct pass drew from it,
+    /// Park side `at`'s submitted hardware frame, with the `planes` its CSC pass sampled,
     /// until the fence proves its reads done (next present's wait, or Drop). A D3D11 slot
     /// stays in the import cache; a fenced one stays parked in the side for `Redraw` until a
     /// later frame's submit, and goes back at `read`, the value this submit signals for it. A
     /// `Redraw` keeps the parked frame: it read it again. Only after a submit that succeeded.
-    fn park(&mut self, at: usize, lane: Lane, direct: Option<DirectLast>, read: Option<u64>) {
+    fn park(&mut self, at: usize, lane: Lane, planes: Option<DirectLast>, read: Option<u64>) {
         if matches!(lane, Lane::Redraw) {
             return;
         }
@@ -1539,7 +1539,7 @@ impl Presenter {
         };
         #[cfg(not(windows))]
         let _ = read;
-        side.park(frame, direct);
+        side.park(frame, planes);
     }
 
     /// Present image `index` under the next present id, asking for a timing stamp while the

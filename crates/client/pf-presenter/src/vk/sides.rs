@@ -57,11 +57,14 @@ pub(super) struct SideState {
     /// The CSC target before the placed blit or filter; a direct frame skips it.
     pub(super) video: Option<VideoImage>,
     /// In-flight hardware frame; released after the next fence wait. A `Redraw` keeps it:
-    /// the direct path samples it again, so it lives until the next real frame's fence.
+    /// a replay samples it again, so it lives until the next real frame's fence.
     pub(super) held: Option<Held>,
-    /// What the last real frame drew direct from the CPU planes, so a `Redraw` can sample
-    /// them again. `None`: it was another lane's, or went through the video image.
-    pub(super) cpu_direct: Option<DirectLast>,
+    /// What the last real frame's CSC pass sampled from the CPU planes, so a `Redraw` can
+    /// sample them again. `None`: it was another lane's.
+    pub(super) cpu_last: Option<DirectLast>,
+    /// The video image holds the last real frame's picture, converted for the present HDR
+    /// mode. A direct frame never writes the image, and an HDR switch changes the mode.
+    pub(super) video_current: bool,
     /// CPU-rung Y/Cb/Cr R8 images. `None` until the first CPU frame.
     pub(super) cpu_planes: Option<CpuPlanes>,
     pub(super) staging: Option<Staging>,
@@ -94,7 +97,8 @@ impl SideState {
             pq: false,
             video: None,
             held: None,
-            cpu_direct: None,
+            cpu_last: None,
+            video_current: false,
             cpu_planes: None,
             staging: None,
             fit: VideoFit::default(),
@@ -112,9 +116,25 @@ impl SideState {
         self.held = None;
     }
 
-    /// After the submit of a new frame: hold it, with what the direct pass drew from it.
-    pub(super) fn park(&mut self, frame: Option<Retired>, direct: Option<DirectLast>) {
-        self.held = frame.map(|frame| Held { frame, direct });
+    /// After the submit of a new frame: hold it, with the planes its CSC pass sampled.
+    pub(super) fn park(&mut self, frame: Option<Retired>, planes: Option<DirectLast>) {
+        self.held = frame.map(|frame| Held { frame, planes });
+    }
+
+    /// The planes a `Redraw` converts again: the held frame's or the CPU planes', while the
+    /// video image does not hold their picture.
+    pub(super) fn replay(&self) -> Option<DirectLast> {
+        if self.video_current {
+            return None;
+        }
+        (self.held.as_ref().and_then(|h| h.planes))
+            .or(self.cpu_last.filter(|_| self.cpu_planes.is_some()))
+    }
+
+    /// After a CSC pass of this side's planes, into the swapchain image when `direct` and
+    /// otherwise into the video image.
+    pub(super) fn converted(&mut self, direct: bool) {
+        self.video_current = !direct && self.video.is_some();
     }
 
     /// Let go of the picture: the held frame, the imports that pin its decoder's pool, and the
@@ -123,7 +143,8 @@ impl SideState {
     pub(super) fn drop_picture(&mut self, device: &ash::Device) {
         self.held = None;
         self.imports.destroy_all(device);
-        self.cpu_direct = None;
+        self.cpu_last = None;
+        self.video_current = false;
         self.pq = false;
         if let Some(v) = self.video.take() {
             v.destroy(device);
@@ -405,6 +426,62 @@ mod tests {
         let at_c = open(&mut sides, side(2)).unwrap();
         assert_eq!(sides[at_c].set, 0);
         assert!(sides[at_c].held.is_none() && sides[at_c].video.is_none());
+    }
+
+    /// A side converts its held planes again only while its video image lacks the picture:
+    /// after a direct frame, and after an HDR switch, until one pass writes the image.
+    #[test]
+    fn a_redraw_converts_again_only_while_the_image_lacks_the_picture() {
+        enum Step {
+            Frame { direct: bool },
+            Replay { direct: bool },
+            Switch,
+            LetGo,
+        }
+        use Step::*;
+        let planes = DirectLast {
+            src: DirectSrc::Native,
+            uv_scale: [1.0, 1.0],
+            color: pf_client_core::video::ColorDesc {
+                primaries: 2,
+                transfer: 2,
+                matrix: 2,
+                full_range: false,
+            },
+            depth: 8,
+            msb_packed: false,
+        };
+        let rows = [
+            ("a frame into the image", Frame { direct: false }, false),
+            ("an HDR switch", Switch, true),
+            ("the replay after it", Replay { direct: false }, false),
+            ("a direct frame", Frame { direct: true }, true),
+            ("a direct replay", Replay { direct: true }, true),
+            (
+                "a replay for a second side",
+                Replay { direct: false },
+                false,
+            ),
+            ("a direct frame again", Frame { direct: true }, true),
+            ("the frame let go", LetGo, false),
+        ];
+        let mut sides = Vec::new();
+        let at = open(&mut sides, SideId::FIRST).unwrap();
+        let s = &mut sides[at];
+        s.video = Some(image(10));
+        for (n, (name, step, replays)) in rows.into_iter().enumerate() {
+            match step {
+                Frame { direct } => {
+                    s.supersede();
+                    s.converted(direct);
+                    s.park(Some(Retired::Test(n as u32)), Some(planes));
+                }
+                Replay { direct } => s.converted(direct),
+                Switch => s.video_current = false,
+                LetGo => s.held = None,
+            }
+            assert_eq!(s.replay().is_some(), replays, "{name}");
+        }
     }
 
     #[test]
