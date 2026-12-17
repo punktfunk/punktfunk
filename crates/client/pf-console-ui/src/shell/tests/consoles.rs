@@ -1,11 +1,12 @@
-//! Two consoles in one process, one per side of a split screen: each takes its own answers
-//! and shares the hosts.
+//! Two consoles in one process, one per side of a split screen: each takes its own answers,
+//! draws only inside its part of the window, and shares the hosts, the fonts and the covers.
 //! One test per row of the one-console-per-process table (`pf-console-ui-components.md` §4.6 in
 //! the planning repo).
 
 use super::*;
 use crate::console::ConsoleHandles;
 use crate::screens::pair::{Offer, PairScreen};
+use pf_client_core::sides::Rect as Part;
 
 fn console(handles: &ConsoleHandles, stack: Vec<Screen>) -> Shell {
     fake_home();
@@ -196,4 +197,223 @@ fn a_stream_marks_only_its_own_console() {
     let mut a = console(&ha, vec![Screen::Home(HomeScreen::new())]);
     a.session_phase(pf_client_core::console::SessionPhase::Streaming);
     assert!(ha.console.streaming() && !hb.console.streaming());
+}
+
+/// Row: the covers. Two consoles at different scales each keep their covers.
+#[test]
+fn covers_at_two_scales_live_side_by_side() {
+    use crate::art::{share_cover, shared_cover};
+    let img = skia_safe::surfaces::raster_n32_premul((4, 6))
+        .unwrap()
+        .image_snapshot();
+    share_cover("aa11", "steam:1", 1.0, &img, 8);
+    share_cover("aa11", "steam:1", 0.75, &img, 8);
+    share_cover("aa11", "steam:2", 0.75, &img, 8);
+    assert!(
+        shared_cover("aa11", "steam:1", 1.0).is_some(),
+        "the k 1 cover"
+    );
+    assert!(shared_cover("aa11", "steam:1", 0.75).is_some());
+    assert!(
+        shared_cover("aa11", "steam:2", 1.0).is_none(),
+        "never shared at k 1"
+    );
+}
+
+/// Row: the GPU cache. Each console adds its own budget; one console's is today's.
+#[test]
+fn the_gpu_budget_covers_every_console() {
+    use crate::shell::{gpu_cache_budget, DEFAULT_GPU_CACHE_BYTES as BASE};
+    assert_eq!(gpu_cache_budget(BASE, [1.0]), BASE);
+    assert_eq!(gpu_cache_budget(BASE, [1.0, 2.7]), 5 * BASE);
+    assert_eq!(gpu_cache_budget(BASE, [2.7, 1.0]), 5 * BASE);
+}
+
+/// A canvas of `w` × `h`, every pixel the colour a console never paints.
+fn marked(w: i32, h: i32) -> skia_safe::Surface {
+    let mut surface = skia_safe::surfaces::raster_n32_premul((w, h)).unwrap();
+    surface.canvas().clear(skia_safe::Color::MAGENTA);
+    surface
+}
+
+fn pixels(surface: &mut skia_safe::Surface, at: (i32, i32), size: (i32, i32)) -> Vec<u8> {
+    let info = skia_safe::ImageInfo::new_n32_premul(size, None);
+    let mut px = vec![0u8; (size.0 * size.1 * 4) as usize];
+    assert!(surface.read_pixels(&info, &mut px, (size.0 * 4) as usize, at));
+    px
+}
+
+/// One console's part that is the whole window draws exactly what the whole-window draw did.
+#[test]
+fn a_part_that_is_the_window_draws_as_the_window_did() {
+    let fonts = crate::theme::build_fonts().unwrap();
+    let (w, h) = (640, 400);
+    let mut before = console(
+        &ConsoleHandles::new(),
+        vec![Screen::Home(HomeScreen::new())],
+    );
+    let mut after = console(
+        &ConsoleHandles::new(),
+        vec![Screen::Home(HomeScreen::new())],
+    );
+    let (mut s1, mut s2) = (marked(w, h), marked(w, h));
+    let whole = Part {
+        x: 0,
+        y: 0,
+        w: w as u32,
+        h: h as u32,
+    };
+    for _ in 0..3 {
+        let clock = fonts.clock();
+        before.render(s1.canvas(), w as u32, h as u32, &fonts, None, None, &[]);
+        assert_eq!(fonts.clock(), clock + 1, "one tick a frame, as before");
+        fonts.begin_frame();
+        after.render_part(s2.canvas(), whole, &fonts, None, None, &[]);
+    }
+    assert_eq!(after.last_k, before.last_k);
+    assert!(pixels(&mut s1, (0, 0), (w, h)) == pixels(&mut s2, (0, 0), (w, h)));
+}
+
+/// Rows: the backdrop and the trays, the pointer, the scale rule. A console in the right half
+/// paints nothing left of it, draws there what it draws alone on a canvas of its size, takes
+/// pointers in its own pixels, and lays out at its height's `k`.
+#[test]
+fn a_console_in_a_part_stays_inside_it() {
+    let fonts = crate::theme::build_fonts().unwrap();
+    let (w, h) = (1280, 800);
+    let mut alone = console(
+        &ConsoleHandles::new(),
+        vec![Screen::Home(HomeScreen::new())],
+    );
+    let mut right = console(
+        &ConsoleHandles::new(),
+        vec![Screen::Home(HomeScreen::new())],
+    );
+    let (mut s1, mut s2) = (marked(w / 2, h), marked(w, h));
+    let half = Part {
+        x: (w / 2) as u32,
+        y: 0,
+        w: (w / 2) as u32,
+        h: h as u32,
+    };
+    for _ in 0..3 {
+        fonts.begin_frame();
+        alone.render_part(s1.canvas(), half_at_origin(half), &fonts, None, None, &[]);
+        fonts.begin_frame();
+        right.render_part(s2.canvas(), half, &fonts, None, None, &[]);
+    }
+    let magenta = skia_safe::Color::MAGENTA;
+    let left = pixels(&mut s2, (0, 0), (w / 2, h));
+    let untouched = left
+        .chunks(4)
+        .all(|p| p == [magenta.b(), magenta.g(), magenta.r(), magenta.a()]);
+    assert!(untouched, "the right console painted over its neighbour");
+    // A band's blur maps its lines through the device offset: a float's last bit, no more.
+    let (p1, p2) = (
+        pixels(&mut s1, (0, 0), (w / 2, h)),
+        pixels(&mut s2, (w / 2, 0), (w / 2, h)),
+    );
+    let worst = p1.iter().zip(&p2).map(|(a, b)| a.abs_diff(*b)).max();
+    assert!(
+        worst <= Some(1),
+        "the part differs from the console drawn alone: {worst:?}"
+    );
+    assert_eq!(right.last_k, crate::theme::scale_for(f64::from(h)));
+    assert_eq!(
+        right.hint_rects, alone.hint_rects,
+        "hit boxes in its own pixels"
+    );
+    for x in (0..w / 2).step_by(8) {
+        let at = |s: &Shell| s.pill_at(pointer_at(f64::from(x), 50.0));
+        assert_eq!(at(&right), at(&alone), "the strip at x {x}");
+    }
+
+    let mut stacked = console(
+        &ConsoleHandles::new(),
+        vec![Screen::Home(HomeScreen::new())],
+    );
+    let bottom = Part {
+        x: 0,
+        y: (h / 2) as u32,
+        w: w as u32,
+        h: (h / 2) as u32,
+    };
+    fonts.begin_frame();
+    stacked.render_part(s2.canvas(), bottom, &fonts, None, None, &[]);
+    assert_eq!(stacked.last_k, crate::theme::scale_for(f64::from(h / 2)));
+}
+
+fn half_at_origin(part: Part) -> Part {
+    Part { x: 0, y: 0, ..part }
+}
+
+fn pointer_at(x: f64, y: f64) -> crate::pointer::Pointer {
+    crate::pointer::Pointer {
+        x,
+        y,
+        kind: crate::pointer::PointerKind::Press,
+    }
+}
+
+/// Row: the paragraph clock. A window frame of two consoles ticks it once, so neither reaps
+/// the other's paragraphs.
+#[test]
+fn two_consoles_tick_the_paragraph_clock_once_a_frame() {
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = marked(1280, 800);
+    let (ha, hb) = two();
+    let mut a = console(&ha, vec![Screen::Home(HomeScreen::new())]);
+    let mut b = console(&hb, vec![Screen::Home(HomeScreen::new())]);
+    let (left, right) = (
+        Part {
+            x: 0,
+            y: 0,
+            w: 640,
+            h: 800,
+        },
+        Part {
+            x: 640,
+            y: 0,
+            w: 640,
+            h: 800,
+        },
+    );
+    let clock = fonts.clock();
+    fonts.begin_frame();
+    a.render_part(surface.canvas(), left, &fonts, None, None, &[]);
+    b.render_part(surface.canvas(), right, &fonts, None, None, &[]);
+    assert_eq!(fonts.clock(), clock + 1);
+}
+
+/// Row: the language. It is the device's, so two consoles show the same words.
+#[test]
+fn two_consoles_speak_one_language() {
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = marked(1280, 800);
+    let (ha, hb) = two();
+    let (texts_a, texts_b) = pf_l10n::with_language("de", || {
+        let mut a = console(&ha, vec![Screen::Home(HomeScreen::new())]);
+        let mut b = console(&hb, vec![Screen::Home(HomeScreen::new())]);
+        let mut texts = |s: &mut Shell, part| {
+            crate::textprobe::set_bare(true);
+            crate::textprobe::begin();
+            fonts.begin_frame();
+            s.render_part(surface.canvas(), part, &fonts, None, None, &[]);
+            let runs = crate::textprobe::end();
+            crate::textprobe::set_bare(false);
+            runs.into_iter().map(|r| r.text).collect::<Vec<_>>()
+        };
+        let left = Part {
+            x: 0,
+            y: 0,
+            w: 640,
+            h: 800,
+        };
+        let a = texts(&mut a, left);
+        let b = texts(&mut b, Part { x: 640, ..left });
+        (a, b)
+    });
+    let settings = pf_l10n::with_language("de", || Tab::Settings.name());
+    assert!(texts_a.iter().any(|t| t == settings), "{texts_a:?}");
+    assert_eq!(texts_a, texts_b);
 }

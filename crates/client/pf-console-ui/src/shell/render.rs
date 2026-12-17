@@ -13,6 +13,11 @@ use crate::widgets::{
     tag, text_tab, tray, Lead, Look, Mark, Pill, Size, Tag, Toward, Trail, TAG_ON_CARD,
 };
 use pf_client_core::menu_nav::{PadBattery, PadInfo};
+#[cfg(any(
+    test,
+    all(any(target_os = "linux", windows), feature = "vulkan-overlay")
+))]
+use pf_client_core::sides::Rect as Part;
 use pf_client_core::trust;
 use skia_safe::{Canvas, Picture, PictureRecorder, Rect};
 use std::time::Instant;
@@ -62,10 +67,69 @@ impl Shell {
         );
     }
 
-    /// One frame. Backdrop paints the whole surface; chrome and content lay out
-    /// inside the insets by one canvas translate — screens never see insets.
-    /// `k` is `viewport.scale`, else the couch formula on full height.
+    /// One frame of the only console on `canvas`: the paragraph clock ticks, then
+    /// [`Self::draw_in`] draws.
     pub(crate) fn render_in(
+        &mut self,
+        canvas: &Canvas,
+        viewport: &crate::console::Viewport,
+        fonts: &Fonts,
+        pad: Option<&str>,
+        pad_pref: Option<punktfunk_core::config::GamepadPref>,
+        pads: &[PadInfo],
+    ) {
+        fonts.begin_frame();
+        self.draw_in(canvas, viewport, fonts, pad, pad_pref, pads);
+    }
+
+    /// One frame of this console into `part` of the window's one picture, moved and clipped
+    /// to it, at the `k` of its height. Hit boxes and pointers are in the part's own pixels.
+    /// The caller ticks `fonts.begin_frame` once per window frame, before the first console:
+    /// consoles that share the fonts then keep each other's paragraphs. A part that is the
+    /// whole canvas draws exactly as [`Self::render_in`] does.
+    #[allow(clippy::too_many_arguments)]
+    #[cfg(any(
+        test,
+        all(any(target_os = "linux", windows), feature = "vulkan-overlay")
+    ))]
+    pub(crate) fn render_part(
+        &mut self,
+        canvas: &Canvas,
+        part: Part,
+        fonts: &Fonts,
+        pad: Option<&str>,
+        pad_pref: Option<punktfunk_core::config::GamepadPref>,
+        pads: &[PadInfo],
+    ) {
+        let size = canvas.base_layer_size();
+        let whole = (part.x, part.y) == (0, 0)
+            && (part.w, part.h) == (size.width as u32, size.height as u32);
+        if !whole {
+            canvas.save();
+            canvas.clip_rect(
+                skia_safe::Rect::from_xywh(
+                    part.x as f32,
+                    part.y as f32,
+                    part.w as f32,
+                    part.h as f32,
+                ),
+                None,
+                false,
+            );
+            canvas.translate((part.x as f32, part.y as f32));
+        }
+        let viewport = crate::console::Viewport::plain(part.w, part.h);
+        self.draw_in(canvas, &viewport, fonts, pad, pad_pref, pads);
+        if !whole {
+            canvas.restore();
+        }
+    }
+
+    /// One frame on the canvas as the caller placed and clipped it. The backdrop paints the
+    /// viewport's full size; chrome and content lay out inside the insets by one canvas
+    /// translate — screens never see insets. `k` is `viewport.scale`, else [`scale_for`] the
+    /// full height. A band's copy of the surface stays inside the canvas's clip.
+    fn draw_in(
         &mut self,
         canvas: &Canvas,
         viewport: &crate::console::Viewport,
@@ -87,8 +151,6 @@ impl Shell {
             }
             None => dt,
         };
-        // Shaped-paragraph cache clock, before anything draws.
-        fonts.begin_frame();
         self.sync();
         self.tick_touch();
         self.tick_ok();
@@ -102,6 +164,7 @@ impl Shell {
         );
         let side = f64::from(viewport.insets.left);
         self.ui = self.ui.next(self.backdrop.ink, reduce, reduced_ui, side);
+        self.ui.part = canvas.device_clip_bounds();
         // A field that closed takes its text in progress with it.
         if !self.editing() {
             self.preedit.clear();

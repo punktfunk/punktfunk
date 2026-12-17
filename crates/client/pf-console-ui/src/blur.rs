@@ -166,15 +166,16 @@ pub fn backdrop(canvas: &Canvas, ui: &crate::theme::Frame, rect: Rect, band: Ban
     }
     match style() {
         Style::Off => {}
-        Style::Blur => blur(canvas, rect, band),
-        Style::Pixel => pixel(canvas, rect, band, true),
-        Style::PixelFlat => pixel(canvas, rect, band, false),
+        Style::Blur => blur(canvas, ui.part, rect, band),
+        Style::Pixel => pixel(canvas, ui.part, rect, band, true),
+        Style::PixelFlat => pixel(canvas, ui.part, rect, band, false),
     }
 }
 
-/// The band copied out of the canvas's surface: the image (device px), the device rect
-/// it covers, the local rect to draw the treated copy back over, and the device scale.
-fn snap(canvas: &Canvas, rect: Rect) -> Option<(Image, IRect, Rect, f32)> {
+/// The band copied out of the canvas's surface, inside the console's `part` of it: the image
+/// (device px), the device rect it covers, the local rect to draw the treated copy back over,
+/// and the device scale.
+fn snap(canvas: &Canvas, part: Option<IRect>, rect: Rect) -> Option<(Image, IRect, Rect, f32)> {
     let m = canvas.local_to_device_as_3x3();
     // The UI never rotates a tray; a transition only scales about the centre.
     if !m.is_scale_translate() {
@@ -184,6 +185,7 @@ fn snap(canvas: &Canvas, rect: Rect) -> Option<(Image, IRect, Rect, f32)> {
     let dims = canvas.base_layer_size();
     let outer: IRect = skia_safe::RoundOut::round_out(&dev);
     let dev = IRect::intersect(&outer, &IRect::from_size((dims.width, dims.height)))?;
+    let dev = part.map_or(Some(dev), |part| IRect::intersect(&dev, &part))?;
     // SAFETY: the surface handle is used within this frame only, while the canvas —
     // owned by that surface — is borrowed by every caller up the stack.
     let mut surface = unsafe { canvas.surface() }?;
@@ -268,8 +270,8 @@ fn blur_pass(
     Some(s.image_snapshot())
 }
 
-fn blur(canvas: &Canvas, rect: Rect, band: Band) {
-    let Some((image, dev, dst, scale)) = snap(canvas, rect) else {
+fn blur(canvas: &Canvas, part: Option<IRect>, rect: Rect, band: Band) {
+    let Some((image, dev, dst, scale)) = snap(canvas, part, rect) else {
         return;
     };
     let (w, h) = (image.width(), image.height());
@@ -306,8 +308,8 @@ fn blur(canvas: &Canvas, rect: Rect, band: Band) {
 
 /// A pixel style straight onto the canvas: local coordinates map 1:1 onto the copy's
 /// pixels through the shader's matrix, so nothing depends on the backend's spaces.
-fn pixel(canvas: &Canvas, rect: Rect, band: Band, stepped: bool) {
-    let Some((image, dev, dst, scale)) = snap(canvas, rect) else {
+fn pixel(canvas: &Canvas, part: Option<IRect>, rect: Rect, band: Band, stepped: bool) {
+    let Some((image, dev, dst, scale)) = snap(canvas, part, rect) else {
         return;
     };
     let Some(effect) = pixel_effect() else {

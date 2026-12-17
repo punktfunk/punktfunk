@@ -14,6 +14,7 @@ use anyhow::{anyhow, Context as _, Result};
 use ash::vk as avk;
 use ash::vk::Handle as _;
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
+use pf_client_core::sides::Rect;
 use pf_client_core::trust::HudCorner;
 use pf_presenter::overlay::{
     FrameCtx, HudLine, Overlay, OverlayAction, OverlayFrame, PointerInput, RingCommand, RingInput,
@@ -523,16 +524,24 @@ impl Overlay for SkiaOverlay {
             let slot = slots[next].as_mut().expect("just ensured");
             let shell = shell.as_mut().expect("console_visible");
             let fonts = fonts.as_ref().expect("init ran");
-            shell.render_in(
+            // One clock tick per window frame, then each console into its part.
+            fonts.begin_frame();
+            let window = Rect {
+                x: 0,
+                y: 0,
+                w: ctx.width,
+                h: ctx.height,
+            };
+            shell.render_part(
                 slot.surface.canvas(),
-                &crate::console::Viewport::plain(ctx.width, ctx.height),
+                window,
                 fonts,
                 ctx.pad,
                 ctx.pad_pref,
                 ctx.pads,
             );
             slot.rects = None; // opaque, window-wide
-            let budget = crate::shell::gpu_cache_budget(shell.gpu_cache_bytes, shell.last_k);
+            let budget = crate::shell::gpu_cache_budget(shell.gpu_cache_bytes, [shell.last_k]);
             set_cache_limit(&mut gpu.context, budget);
             {
                 // Queue external sync vs FFmpeg's pump-thread submits (same queue).

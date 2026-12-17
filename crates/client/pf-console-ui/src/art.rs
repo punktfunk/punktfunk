@@ -72,41 +72,34 @@ pub fn decode_poster_off_thread(bytes: &[u8], k: f64) -> Option<crate::library::
 }
 
 thread_local! {
-    /// Covers every screen on the drawing thread shares, by host fingerprint and title. One
-    /// decode and one upload serve the Hosts shelf, the Games tab and a collection alike.
+    /// Covers every screen on the drawing thread shares, by host fingerprint, title and
+    /// scale. One decode and one upload serve the Hosts shelf, the Games tab and a collection
+    /// alike, in every console drawn at that scale.
     static SHARED_ART: RefCell<SharedArt> = RefCell::new(SharedArt::default());
 }
 
-/// [`SHARED_ART`]: at most [`ArtBudget::held`] covers, the oldest shared first out, all at one
-/// scale.
+/// A cover's place in [`SHARED_ART`]: host fingerprint, title id, and the bits of its `k`.
+type ArtKey = (String, String, u64);
+
+/// [`SHARED_ART`]: at most [`ArtBudget::held`] covers, the oldest shared first out. A cover at
+/// one scale never replaces one at another: two consoles at different `k` keep both.
 #[derive(Default)]
 struct SharedArt {
-    k: f64,
-    covers: HashMap<(String, String), Image>,
-    order: std::collections::VecDeque<(String, String)>,
+    covers: HashMap<ArtKey, Image>,
+    order: VecDeque<ArtKey>,
 }
 
 /// The cover another screen already holds for `id` on the host `fp`, at scale `k`.
 pub(crate) fn shared_cover(fp: &str, id: &str, k: f64) -> Option<Image> {
-    SHARED_ART.with(|a| {
-        let a = a.borrow();
-        (a.k == k)
-            .then(|| a.covers.get(&(fp.to_string(), id.to_string())).cloned())
-            .flatten()
-    })
+    let key = (fp.to_string(), id.to_string(), k.to_bits());
+    SHARED_ART.with(|a| a.borrow().covers.get(&key).cloned())
 }
 
-/// Offer a cover to every screen, keeping at most `held`. A new scale starts the cache over.
+/// Offer a cover to every screen, keeping at most `held`.
 pub(crate) fn share_cover(fp: &str, id: &str, k: f64, img: &Image, held: usize) {
     SHARED_ART.with(|a| {
         let mut a = a.borrow_mut();
-        if a.k != k {
-            *a = SharedArt {
-                k,
-                ..SharedArt::default()
-            };
-        }
-        let key = (fp.to_string(), id.to_string());
+        let key = (fp.to_string(), id.to_string(), k.to_bits());
         if a.covers.insert(key.clone(), img.clone()).is_none() {
             a.order.push_back(key);
         }
