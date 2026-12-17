@@ -203,7 +203,7 @@
 	"apple_padtest_title": "Title of the debug panel that fires rumble, triggers and lights at the active controller.",
 	"apple_padtest_open": "Button in Settings, Controllers, that opens the debug panel. It is off while no controller is active.",
 	"apple_padtest_none_title": "Headline of the debug panel when no controller is active.",
-	"apple_padtest_none_body": "Body under the no-controller headline. The path names Settings, the Controllers group and its Use controller row as they read there.",
+	"apple_padtest_none_connect": "Body under the no-controller headline of the controller test.",
 	"apple_padtest_input": "Card in the debug panel that shows the live sticks, triggers and buttons.",
 	"apple_padtest_not_extended": "Shown in the Input card when the controller lacks Apple's extended gamepad profile, so there is nothing to read.",
 	"apple_padtest_touchpad": "Label over the touchpad readout of a PlayStation controller.",

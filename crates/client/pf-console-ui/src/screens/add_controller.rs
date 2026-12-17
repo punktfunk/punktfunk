@@ -1,0 +1,231 @@
+//! The board's "Add a controller" card: what it says before a search, while one runs and after
+//! it, and the card each controller the search finds gets. Where the console cannot pair, the
+//! card says where pairing is done instead. Design: `controllers-and-players.md` §3.5 and §6.
+//!
+//! Pure state and text: [`super::players`] draws it and sends its commands.
+
+use crate::model::{BtAdapter, BtStep};
+use crate::platform::Platform;
+use crate::screens::Pairs;
+use pf_client_core::menu_nav::PadInfo;
+
+/// The search report a card waits for before it says the search ended. The heartbeat renews
+/// every 2 s and the session reports within a second of it.
+const FIRST_REPORT: f64 = 5.0;
+
+/// The Add card after OK opened it, until the tab is left.
+#[derive(Default)]
+pub(super) struct Adding {
+    /// The adapter has been seen searching since the card opened.
+    searched: bool,
+    /// Seconds the adapter has been on and quiet before its first search report.
+    waited: f64,
+}
+
+/// What an open Add card says and does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Mode {
+    Searching,
+    /// The adapter is off: OK switches it on.
+    TurnOn,
+    NoAdapter,
+    /// The sandbox withholds Bluetooth.
+    Blocked,
+    /// The search ran out its time: OK searches again.
+    Ended,
+}
+
+impl Adding {
+    /// One frame of `dt` seconds with the adapter in state `adapter`.
+    pub(super) fn tick(&mut self, adapter: BtAdapter, dt: f64) {
+        match adapter {
+            BtAdapter::Searching => {
+                self.searched = true;
+                self.waited = 0.0;
+            }
+            BtAdapter::On if !self.searched => self.waited += dt,
+            _ => self.waited = 0.0,
+        }
+    }
+
+    pub(super) fn mode(&self, adapter: BtAdapter) -> Mode {
+        match adapter {
+            BtAdapter::NoAdapter => Mode::NoAdapter,
+            BtAdapter::Off => Mode::TurnOn,
+            BtAdapter::Blocked => Mode::Blocked,
+            BtAdapter::Searching => Mode::Searching,
+            BtAdapter::On if self.searched || self.waited >= FIRST_REPORT => Mode::Ended,
+            BtAdapter::On => Mode::Searching,
+        }
+    }
+}
+
+/// The Add card's mark, title and line, and whether it lists how to pair each family.
+#[derive(Clone, Copy)]
+pub(super) struct AddCard {
+    pub icon: &'static str,
+    pub title: &'static str,
+    pub line: &'static str,
+    pub howto: bool,
+}
+
+/// `mode` is `None` while the card is closed.
+pub(super) fn add_card(mode: Option<Mode>, pairs: Pairs) -> AddCard {
+    use pf_l10n::console as c;
+    let (icon, title, line) = match (mode, pairs) {
+        (Some(Mode::Searching), _) => (
+            "search",
+            c::console_pad_add_searching(),
+            c::console_pad_add_searching_line(),
+        ),
+        (Some(Mode::TurnOn), _) => (
+            "power",
+            c::console_pad_add_off(),
+            c::console_pad_add_off_line(),
+        ),
+        (Some(Mode::NoAdapter), _) => (
+            "triangle-alert",
+            c::console_pad_add_no_adapter(),
+            c::console_pad_add_no_adapter_line(),
+        ),
+        (Some(Mode::Blocked), _) => (
+            "triangle-alert",
+            c::console_pad_add_blocked(),
+            c::console_pad_add_blocked_line(),
+        ),
+        (Some(Mode::Ended), _) => (
+            "search",
+            c::console_pad_add_ended(),
+            c::console_pad_add_ended_line(),
+        ),
+        (None, Pairs::Here) => (
+            "plus",
+            c::console_pad_add_title(),
+            c::console_pad_add_line(),
+        ),
+        (None, _) => (
+            "plus",
+            c::console_pad_add_title(),
+            c::console_pad_add_line_where(),
+        ),
+    };
+    AddCard {
+        icon,
+        title,
+        line,
+        howto: mode == Some(Mode::Searching),
+    }
+}
+
+/// How to put a controller of each family into pairing mode, as the searching card lists it.
+pub(super) fn howto() -> [&'static str; 4] {
+    use pf_l10n::console as c;
+    [
+        c::console_pad_add_howto(),
+        c::console_pad_add_howto_playstation(),
+        c::console_pad_add_howto_xbox(),
+        c::console_pad_add_howto_nintendo(),
+    ]
+}
+
+/// Where a controller is paired when this console does not pair it.
+pub(super) fn where_text(pairs: Pairs, platform: Platform) -> Option<&'static str> {
+    match pairs {
+        Pairs::Here => None,
+        Pairs::Steam => Some(pf_l10n::console::console_pad_add_where_steam()),
+        Pairs::Elsewhere => Some((platform.facts().pair_where)()),
+    }
+}
+
+/// The line under the Add card.
+pub(super) fn add_foot(
+    mode: Option<Mode>,
+    pairs: Pairs,
+    platform: Platform,
+) -> Option<&'static str> {
+    match mode {
+        Some(Mode::Blocked) => Some(pf_l10n::console::console_pad_add_blocked_detail()),
+        Some(_) => None,
+        None => where_text(pairs, platform),
+    }
+}
+
+/// A pair is under way, for any found controller: the adapter pairs one at a time.
+pub(super) fn busy(pair: Option<&(String, BtStep)>) -> bool {
+    matches!(pair, Some((_, BtStep::Pairing | BtStep::Connecting)))
+}
+
+/// The line on found controller `id`'s card.
+pub(super) fn found_line(id: &str, pair: Option<&(String, BtStep)>) -> &'static str {
+    use pf_l10n::console as c;
+    match pair {
+        Some((on, BtStep::Pairing)) if on == id => c::console_pad_add_pairing(),
+        Some((on, BtStep::Connecting)) if on == id => c::console_pad_add_connecting(),
+        Some((on, BtStep::Done)) if on == id => c::console_pad_add_paired(),
+        _ => c::console_pad_add_found_line(),
+    }
+}
+
+/// The number a controller takes when it comes into use: the lowest no controller holds.
+pub(super) fn next_number(pads: &[PadInfo]) -> u8 {
+    (1..=u8::MAX)
+        .find(|n| pads.iter().all(|p| p.number != Some(*n)))
+        .unwrap_or(u8::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A search that never reports ends the card's wait; one that reported and stopped ends it
+    /// at once; the adapter's other states say themselves.
+    #[test]
+    fn the_mode_follows_the_adapter_and_whether_a_search_ran() {
+        let mut a = Adding::default();
+        assert_eq!(a.mode(BtAdapter::On), Mode::Searching, "just opened");
+        a.tick(BtAdapter::On, 4.0);
+        assert_eq!(a.mode(BtAdapter::On), Mode::Searching, "still waiting");
+        a.tick(BtAdapter::On, 1.0);
+        assert_eq!(a.mode(BtAdapter::On), Mode::Ended, "never reported");
+
+        let mut a = Adding::default();
+        a.tick(BtAdapter::Searching, 0.5);
+        assert_eq!(a.mode(BtAdapter::Searching), Mode::Searching);
+        assert_eq!(a.mode(BtAdapter::On), Mode::Ended, "the search ran out");
+
+        let mut a = Adding::default();
+        a.tick(BtAdapter::On, 4.0);
+        a.tick(BtAdapter::Off, 4.0);
+        a.tick(BtAdapter::On, 2.0);
+        assert_eq!(a.mode(BtAdapter::Off), Mode::TurnOn);
+        assert_eq!(
+            a.mode(BtAdapter::On),
+            Mode::Searching,
+            "switched on a moment ago"
+        );
+        assert_eq!(a.mode(BtAdapter::NoAdapter), Mode::NoAdapter);
+        assert_eq!(a.mode(BtAdapter::Blocked), Mode::Blocked);
+    }
+
+    #[test]
+    fn a_found_card_says_how_far_its_own_pair_got() {
+        let on = |step| Some(("a".to_string(), step));
+        let said = |id, pair: Option<&(String, BtStep)>| found_line(id, pair);
+        let (select, pairing) = (said("a", None), said("a", on(BtStep::Pairing).as_ref()));
+        assert_ne!(select, pairing);
+        assert_eq!(said("b", on(BtStep::Pairing).as_ref()), select, "another's");
+        assert_eq!(said("a", on(BtStep::Failed).as_ref()), select, "a retry");
+        assert!(busy(on(BtStep::Connecting).as_ref()));
+        assert!(!busy(on(BtStep::Done).as_ref()) && !busy(on(BtStep::Failed).as_ref()));
+    }
+
+    #[test]
+    fn the_next_number_is_the_lowest_free() {
+        let pad = |n| PadInfo {
+            number: n,
+            ..Default::default()
+        };
+        assert_eq!(next_number(&[]), 1);
+        assert_eq!(next_number(&[pad(Some(1)), pad(None), pad(Some(3))]), 2);
+    }
+}

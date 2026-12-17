@@ -7,8 +7,8 @@
 // Each HID source (a USB collection or the BLE link) is its own `PadSource` with its own wire
 // slot, so a Puck with four pads claims four. A slot is claimed on the source's first state
 // report (arrival `.steamController2`, `.steamController2Puck` for a Puck slot) and released on
-// link drop, suspend, stop or a Puck disconnect; the index comes from
-// `GamepadManager.reserveExternalPadIndex()`.
+// link drop, suspend, stop or a Puck disconnect; the index is the pad's player number minus one
+// (`GamepadManager.reserveExternalPad`).
 //
 // - Raw plane: every report goes to core (`sendHidReport`), which gates it (`setSc2Gate`).
 // - Typed mirror: buttons, sticks and triggers also go out typed, for a host that degraded the kind.
@@ -57,6 +57,8 @@ public final class Sc2Capture {
     /// All fields are guarded by the capture's `lock`.
     private final class PadSource {
         var padIndex: UInt8?
+        /// The player rules' handle for this pad while it holds `padIndex`.
+        var padHandle: Int32?
         var claimPending = false
         /// What the HOST has been told is held (wire layout) — the typed mirror's diff state,
         /// gated, so it is 0 for anything the ring swallowed.
@@ -430,7 +432,7 @@ public final class Sc2Capture {
             // Lazy slot claim on the source's FIRST parsed state report, BEFORE any input. The
             // claim hops to the main actor; this source's reports drop until it lands —
             // idempotent snapshots at ~66 Hz, nothing is missed. `claimPending` also clears on
-            // a full table (every `GamepadWire.maxPads` index taken), so a later report retries.
+            // a full table (every player number taken), so a later report retries.
             let shouldClaim = isState && !src.claimPending
             if shouldClaim { src.claimPending = true }
             lock.unlock()
@@ -569,7 +571,6 @@ public final class Sc2Capture {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             MainActor.assumeIsolated {
-                let index = self.manager.reserveExternalPadIndex()
                 // Resolve the identity BEFORE the slot goes live. Setting `padIndex` is what
                 // opens the raw plane on this index, so everything between it and the arrival
                 // is a window in which a report can precede the declaration — and both reads
@@ -581,6 +582,9 @@ public final class Sc2Capture {
                 let dongle = self.isDongleSource(source)
                 let kind: PunktfunkConnection.GamepadType = self.isClassicSource(source)
                     ? .steamController : dongle ? .steamController2Puck : .steamController2
+                // The pad takes its player number's index, as a GameController pad does.
+                let reserved = self.manager.reserveExternalPad(key: "sc2:\(kind.rawValue)")
+                let index = reserved.map { UInt8($0.index) }
                 self.lock.lock()
                 guard self.sources[source] === src, src.claimPending else {
                     // The entry that asked was released, and a later report may have made a
@@ -588,26 +592,28 @@ public final class Sc2Capture {
                     // or the fresh one under this read's identity. A live source's next state
                     // report schedules its own claim.
                     self.lock.unlock()
-                    if let index { self.manager.releaseExternalPadIndex(index) }
+                    if let reserved { self.manager.releaseExternalPad(reserved.handle) }
                     return
                 }
                 src.claimPending = false
                 if self.stopped || self.suspended {
                     self.lock.unlock()
-                    if let index { self.manager.releaseExternalPadIndex(index) }
+                    if let reserved { self.manager.releaseExternalPad(reserved.handle) }
                     return
                 }
                 guard let index else {
-                    // Every wire index (`GamepadWire.maxPads`) is taken — drop reports until
-                    // one frees (a later report retries).
+                    // Every player number is taken — drop reports until one frees (a later
+                    // report retries).
                     self.lock.unlock()
                     return
                 }
                 src.padIndex = index
+                src.padHandle = reserved?.handle
                 // Under the lock, like the link queue's own sends: a report must not reach the
                 // host before the arrival that creates its pad, nor the arrival before its identity.
                 if let identity { self.connection.sendPadIdentity(pad: index, identity) }
-                self.connection.send(.gamepadArrival(pref: kind.rawValue, pad: UInt32(index)))
+                self.connection.send(
+                    .gamepadArrival(pref: kind.rawValue, pad: self.manager.arrival(UInt32(index))))
                 self.pushGateLocked(pad: index)
                 self.lock.unlock()
                 // This pad is ours now, so its GameController twin must stop being forwarded.
@@ -622,8 +628,8 @@ public final class Sc2Capture {
     }
 
     /// Free one source's wire slot: `gamepadRemove` (the host tears its virtual pad down — no
-    /// stuck last frame), typed-diff state dropped with the source entry, index handed back to
-    /// the shared allocator. The removal restarts core's gate for that index.
+    /// stuck last frame), typed-diff state dropped with the source entry, its number handed back
+    /// to the player rules. The removal restarts core's gate for that index.
     /// `.released` fires only when no other source still holds a slot, so the badge survives a
     /// single pad of several powering off. `stopRumble` is for a pad that is still there; a
     /// removed one has nothing to write to. Safe from any thread; no-op for an unseen source.
@@ -634,6 +640,7 @@ public final class Sc2Capture {
             return
         }
         let index = src.padIndex
+        let handle = src.padHandle
         let lastClaimed = index != nil && !sources.values.contains { $0.padIndex != nil }
         lock.unlock()
         guard let index else { return }
@@ -642,7 +649,7 @@ public final class Sc2Capture {
         connection.send(.gamepadRemove(pad: UInt32(index)))
         DispatchQueue.main.async { [weak self, manager] in
             MainActor.assumeIsolated {
-                manager.releaseExternalPadIndex(index)
+                if let handle { manager.releaseExternalPad(handle) }
                 // Hand the GameController twin back the moment the last slot goes.
                 self?.syncShadowSuppression()
                 if lastClaimed { self?.onPhaseChange?(.released) }

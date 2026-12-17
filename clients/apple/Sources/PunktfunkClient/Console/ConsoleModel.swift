@@ -130,6 +130,7 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         bridge.push(.settings, ConsoleJSON.string(Self.settings(store.hosts)))
         discovery.start()
         pads.start()
+        GamepadManager.shared.consoleShowing(true)
         for object in [store.objectWillChange, presets.objectWillChange, power.objectWillChange,
                        screens.objectWillChange, nowPlaying.objectWillChange,
                        discovery.objectWillChange] {
@@ -168,6 +169,7 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         watching.removeAll()
         padTest(false)
         pads.stop()
+        GamepadManager.shared.consoleShowing(false)
         haptics.stop()
         fetching?.cancel()
         // The touch UI runs its own browse; two subscribers would keep the radio up between them.
@@ -354,21 +356,35 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
 
     private func pushPresets() { bridge.push(.presets, ConsoleJSON.presets(presets.presets)) }
 
-    /// The connected pads, for the Players tab and the legend's chip.
+    /// The connected pads, for the Players tab and the legend's chip: each with its player number
+    /// and marks, then the held numbers' cards.
     private func pushPads() {
         let m = GamepadManager.shared
         let forwarded = Set(m.forwarded.map(\.id))
         let pad = { (c: GamepadManager.DiscoveredController) in
-            ConsoleJSON.Pad(c, forwarded: forwarded.contains(c.id))
+            var p = ConsoleJSON.Pad(c, forwarded: forwarded.contains(c.id))
+            if let card = m.card(for: c) { Self.number(&p, card) }
+            return p
         }
         var pads = m.controllers.map(pad)
         var active = m.active.map(pad)
+        for card in m.board.controllers where card.pad == nil {
+            var held = ConsoleJSON.Pad(
+                name: card.name, key: "", pref: 0, detail: "", forwarded: true, rumble: false,
+                battery: nil, charging: false)
+            Self.number(&held, card)
+            pads.append(held)
+        }
         // A Bluetooth Steam Controller on iOS or tvOS never reaches GameController: `Sc2MenuPad`
-        // reads it, so its card and, with no other pad, the legend's glyphs come from here.
+        // reads it, so its card and, with no other pad, the legend's glyphs come from here. The
+        // rules do not count it, so it takes the lowest free number.
         if let kind = m.sc2MenuKind {
-            let sc2 = ConsoleJSON.Pad(
+            var sc2 = ConsoleJSON.Pad(
                 name: kind.padName, key: "sc2-ble", pref: kind.rawValue, detail: "Bluetooth",
                 forwarded: true, rumble: false, battery: nil, charging: false)
+            let taken = Set(pads.compactMap(\.number))
+            sc2.id = "sc2-ble"
+            sc2.number = (1...UInt8(GamepadWire.maxPads)).first { !taken.contains($0) }
             pads.append(sc2)
             if active == nil { active = sc2 }
         }
@@ -384,7 +400,16 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         bridge.push(
             .pads,
             ConsoleJSON.pads(
-                pads, active: active, others: others, bluetoothOff: m.bluetoothRefused))
+                pads, active: active, others: others, waitsOn: m.board.waitsOn,
+                bluetoothOff: m.bluetoothRefused))
+    }
+
+    private static func number(_ pad: inout ConsoleJSON.Pad, _ card: PlayerBoard.Card) {
+        pad.id = card.id
+        pad.number = card.number
+        pad.placed = card.placed
+        pad.acting = card.acting
+        pad.held = card.held
     }
 
     /// The console's input test is up (`true`) or gone. While up, the pad's every button and

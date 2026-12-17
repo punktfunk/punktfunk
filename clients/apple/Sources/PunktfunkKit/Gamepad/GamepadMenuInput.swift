@@ -1,6 +1,6 @@
 // Left-stick/dpad menu navigation outside a stream: the console, and the trust card.
 //
-// Polls the active controller at 60 Hz while one is attached, instead of installing
+// Polls every controller at 60 Hz while one is attached, instead of installing
 // `valueChangedHandler`/`pressedChangedHandler` callbacks: handlers installed here outside a
 // stream have not fired on-device, while a poll reads the same controller (as
 // `ControllerTestView`'s "Input" card does). Being read-only, it cannot conflict with the
@@ -11,10 +11,11 @@
 // moves auto-repeat on a held stick/dpad after an initial delay; every button is edge-triggered
 // (fires once per press).
 //
-// A poll reads whichever source has a pad — GameController first, else the Steam Controller 2
+// Every controller steers, merged into one `Snapshot` as the desktop merges them: buttons and
+// dpad OR'd, the stick from whoever is furthest off centre. A controller Change order waits on
+// does not steer: its first press goes to the player rules alone. The Steam Controller 2 that
 // `Sc2MenuPad` reads directly on iOS, visionOS and tvOS, where GameController surfaces no such
-// device. Both arrive as a `Snapshot`, so the dead zone, hysteresis and repeat rules below are
-// written once.
+// device, joins the merge. A poll also tells the rules each controller's press.
 
 import Combine
 import Foundation
@@ -42,6 +43,10 @@ public final class GamepadMenuInput {
         var down = false
         var left = false
         var right = false
+        /// Any button, or a stick past half its travel: a press as the player rules count one.
+        var pressing = false
+
+        init() {}
 
         init(_ gamepad: GCExtendedGamepad) {
             // By place: the bottom button confirms on every pad, a Switch Pro's B included.
@@ -59,6 +64,9 @@ public final class GamepadMenuInput {
             down = gamepad.dpad.down.isPressed
             left = gamepad.dpad.left.isPressed
             right = gamepad.dpad.right.isPressed
+            let sticks = [gamepad.leftThumbstick, gamepad.rightThumbstick, gamepad.dpad]
+            pressing = sticks.contains { abs($0.xAxis.value) > 0.5 || abs($0.yAxis.value) > 0.5 }
+                || gamepad.controller?.physicalInputProfile.buttons.values.contains { $0.isPressed } == true
         }
 
         /// A parsed SC2 state report. The sticks are the device's raw i16, scaled to the same
@@ -77,12 +85,47 @@ public final class GamepadMenuInput {
             down = held(Sc2Device.btnDpadDown)
             left = held(Sc2Device.btnDpadLeft)
             right = held(Sc2Device.btnDpadRight)
+            pressing = state.buttons != 0 || abs(x) > 0.5 || abs(y) > 0.5
         }
+
+        /// Every steering pad as one (pf-client-core's `merge_samples`): buttons and dpad OR'd,
+        /// the stick from whoever is furthest off centre, so two pads pushing at once read as one
+        /// hand instead of cancelling, and one repeat clock steps the list.
+        static func merged(_ pads: [Snapshot]) -> Snapshot {
+            var out = Snapshot()
+            var best: Float = -1
+            for p in pads {
+                out.confirm = out.confirm || p.confirm
+                out.back = out.back || p.back
+                out.secondary = out.secondary || p.secondary
+                out.tertiary = out.tertiary || p.tertiary
+                out.leftShoulder = out.leftShoulder || p.leftShoulder
+                out.rightShoulder = out.rightShoulder || p.rightShoulder
+                out.up = out.up || p.up
+                out.down = out.down || p.down
+                out.left = out.left || p.left
+                out.right = out.right || p.right
+                out.pressing = out.pressing || p.pressing
+                let size = p.x * p.x + p.y * p.y
+                if size > best {
+                    best = size
+                    (out.x, out.y) = (p.x, p.y)
+                }
+            }
+            return out
+        }
+    }
+
+    /// The pads that steer this poll: all of them but those Change order waits on (`awaits`).
+    static func steering(
+        _ pads: [(id: Int32, pad: Snapshot)], awaits: (Int32) -> Bool
+    ) -> [(id: Int32, pad: Snapshot)] {
+        pads.filter { !awaits($0.id) }
     }
 
     private let manager: GamepadManager
     private var pollTimer: Timer?
-    /// Whether a pad the poll can read is attached: the two sources `livePad` reads.
+    /// Whether a pad the poll can read is attached: the two sources `livePads` reads.
     private var padWatch: AnyCancellable?
     private var isActive = false
     /// Seed the pressed-state trackers from the LIVE controller on the first poll after a
@@ -100,6 +143,10 @@ public final class GamepadMenuInput {
     private var wasBackPressed = false
     private var wasLeftShoulderPressed = false
     private var wasRightShoulderPressed = false
+    /// The pads that steered the last poll. When they change, what they hold is adopted.
+    private var steered: [Int32] = []
+    /// The pads pressing at the last poll: the rules hear each press once, on its rising edge.
+    private var pressing: Set<Int32> = []
 
     /// Discrete directional move — already debounced (fires once on a fresh press, then repeats
     /// on a hold after an initial delay, like a standard menu).
@@ -165,6 +212,8 @@ public final class GamepadMenuInput {
         repeatTimer?.invalidate()
         repeatTimer = nil
         currentDirection = nil
+        steered = []
+        pressing = []
         wasConfirmPressed = false
         wasSecondaryPressed = false
         wasTertiaryPressed = false
@@ -183,13 +232,26 @@ public final class GamepadMenuInput {
             updateDirection(nil)
             return
         }
-        guard let pad = livePad() else {
+        let pads = livePads()
+        for p in pads where p.pad.pressing && !pressing.contains(p.id) {
+            manager.pressed(handle: p.id)
+        }
+        pressing = Set(pads.filter(\.pad.pressing).map(\.id))
+        // Asked after the presses: one that lets a pad into Change order changes who steers,
+        // so what it holds is adopted, not fired.
+        let steer = Self.steering(pads, awaits: manager.awaits)
+        if steer.map(\.id) != steered {
+            steered = steer.map(\.id)
+            needsSnapshot = true
+        }
+        guard !steer.isEmpty else {
             // The controller went away mid-press. Returning here would leave a held direction's
             // repeat timer running forever, walking the list to its end and bumping there every
             // repeat interval — visible whenever the console UI stays up without a pad.
             updateDirection(nil)
             return
         }
+        let pad = Snapshot.merged(steer.map(\.pad))
 
         if needsSnapshot {
             // Adopt whatever is held right now without firing (see `needsSnapshot`): a button
@@ -216,13 +278,15 @@ public final class GamepadMenuInput {
         updateDirection(directionFrom(pad))
     }
 
-    /// The pad this tick, or nil when none is attached. A GameController one wins: on macOS an
-    /// SC2 is one of those, and everywhere else the fallback is the pad GameController cannot
-    /// see at all, so the two sources can never be the same device twice.
-    private func livePad() -> Snapshot? {
-        if let gamepad = manager.active?.controller.extendedGamepad { return Snapshot(gamepad) }
-        if let sc2 = manager.sc2MenuState { return Snapshot(sc2: sc2) }
-        return nil
+    /// Every pad this tick, by the player rules' handle. The SC2 reader's pad is one GameController
+    /// cannot see at all, so no device is read twice; the rules do not count it (handle 0).
+    private func livePads() -> [(id: Int32, pad: Snapshot)] {
+        var pads: [(id: Int32, pad: Snapshot)] = manager.forwarded.compactMap { dc in
+            guard let id = manager.handle(for: dc), let g = dc.controller.extendedGamepad else { return nil }
+            return (id, Snapshot(g))
+        }
+        if let sc2 = manager.sc2MenuState { pads.append((0, Snapshot(sc2: sc2))) }
+        return pads
     }
 
     /// Fire `action` on the rising edge of `pressed`, tracking the last state in `was`.

@@ -274,6 +274,14 @@ public enum ConsoleJSON {
         /// 0...1, nil when the pad reports none.
         public var battery: Float?
         public var charging: Bool
+        /// The player rules' card: `PadInfo::id`, the number and its marks. Empty for a pad the
+        /// rules do not count.
+        public var id = ""
+        public var number: UInt8?
+        public var placed = false
+        public var acting = false
+        /// Seconds a held number still waits.
+        public var held: UInt32?
 
         public init(_ c: GamepadManager.DiscoveredController, forwarded: Bool) {
             self.init(
@@ -294,20 +302,30 @@ public enum ConsoleJSON {
 
     /// The pads push: the legend's pad and its glyph family, then every pad, then the inputs
     /// that are not pads (`kind` is `keyboard`, `mouse` or `remote`), and whether this app's
-    /// Bluetooth access is refused.
+    /// Bluetooth access is refused. `waitsOn` is the number Change order waits on, which every
+    /// pad carries.
     public static func pads(
         _ pads: [Pad], active: Pad?, others: [(name: String, kind: String)] = [],
-        bluetoothOff: Bool = false
+        waitsOn: UInt8? = nil, bluetoothOff: Bool = false
     ) -> String {
         var doc: [String: Any] = [
             "pads": pads.map { pad -> [String: Any] in
-                [
+                var row: [String: Any] = [
                     "name": pad.name, "key": pad.key, "pref": pad.pref, "detail": pad.detail,
                     "forwarded": pad.forwarded, "rumble": pad.rumble,
                     "battery": pad.battery.map {
                         ["percent": Int(($0 * 100).rounded()), "charging": pad.charging]
                     } as Any? ?? NSNull(),
                 ]
+                // A key left out is one the console defaults: a pad the rules do not count.
+                guard !pad.id.isEmpty else { return row }
+                row["id"] = pad.id
+                row["number"] = pad.number.map { Int($0) } as Any? ?? NSNull()
+                row["placed"] = pad.placed
+                row["acting"] = pad.acting
+                if let held = pad.held { row["held"] = Int(held) }
+                if let waitsOn { row["waits_on"] = Int(waitsOn) }
+                return row
             }
         ]
         doc["others"] = others.map { ["name": $0.name, "kind": $0.kind] }

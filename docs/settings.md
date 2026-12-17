@@ -115,7 +115,6 @@ today's state and change with the screen.
 | `library_view` | unset reads as grid in the console, as shelf on Apple's own screen |
 | `follow_os_theme` | only the desktop session publishes a theme; Windows has no row, the console offers it everywhere |
 | `gamepad_ui_enabled`, `gamepad_ui_mode` | General on Android, Controllers on Apple, absent from the desktop console |
-| `forward_pad` | only Apple has a row, and keeps its own pad id, a different grammar |
 | `ui_palette` | Apple TV edits it under Controllers |
 | `ui_palette`, `reduce_motion`, `library_view`, `library_sections`, `host_sort`, `host_grouping`, `reduce_ui_resolution` | the console draws them; the Linux and Windows dialogs have none of the first six, Android's screen none of the seven, Apple's none of `library_sections`, `host_sort`, `host_grouping` |
 | `fullscreen_on_stream` | a three-way picker on the Mac and in the Linux dialog's defaults, a switch elsewhere |

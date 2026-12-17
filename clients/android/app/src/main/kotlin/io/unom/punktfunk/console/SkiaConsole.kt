@@ -48,6 +48,7 @@ import io.unom.punktfunk.kit.Gamepad
 import io.unom.punktfunk.kit.HostText
 import io.unom.punktfunk.kit.NativeBridge
 import io.unom.punktfunk.kit.NativeBridge.ConsolePush
+import io.unom.punktfunk.kit.PlayerNumbers
 import io.unom.punktfunk.kit.ProfilePick
 import io.unom.punktfunk.kit.R
 import io.unom.punktfunk.kit.VideoDecoders
@@ -424,7 +425,7 @@ object SkiaConsole {
         onConnected: (ActiveSession) -> Unit,
         onSettingsChange: (Settings) -> Unit,
         onQuit: () -> Unit,
-        onPadAction: (String, String) -> Unit,
+        onPadAction: (JSONObject) -> Unit,
         onPulse: (String) -> Unit,
         onAnnounce: (String) -> Unit,
         onSaveLauncherFile: (String, String) -> Unit,
@@ -596,6 +597,7 @@ object SkiaConsole {
                     app?.let(::deviceBodyVibrator),
                     ConsoleJson.otherInputs(),
                     padAudio = app != null && padAudioOn(app),
+                    board = PlayerNumbers.board,
                 ),
             )
         }
@@ -1063,7 +1065,7 @@ object SkiaConsole {
         "SetClipboard" to ::setClipboard,
         "SetKeepAddress" to ::setKeepAddress,
         "PadTest" to { c -> state.now { padTest = if (c.optBoolean("on")) PadTestReading() else null } },
-        "PadAction" to { c -> state.now { onPadAction }?.invoke(c.optString("action"), c.optString("pad_key")) },
+        "PadAction" to { c -> state.now { onPadAction }?.invoke(c) },
     )
 
     /**

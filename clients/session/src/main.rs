@@ -20,6 +20,8 @@
 
 #[cfg(all(any(target_os = "linux", windows), feature = "ui"))]
 mod console;
+#[cfg(all(any(target_os = "linux", windows), feature = "ui"))]
+mod pairing;
 #[cfg(any(target_os = "linux", windows))]
 mod version;
 

@@ -268,6 +268,14 @@ char *punktfunk_console_drain_cmds(const PunktfunkConsole *c);
 // picker offers for `ui_palette`. Free with `punktfunk_console_string_free`.
 char *punktfunk_console_palettes(void);
 
+// One event into the process's player-number table, as a JSON object; the board back, as
+// JSON (`pf_client_core::players::table` names both). Needs no console. NULL or text that is
+// not UTF-8 is the time passing. Free with `punktfunk_console_string_free`.
+//
+// # Safety
+// `event` is NULL or a NUL-terminated string.
+char *punktfunk_players_step(const char *event);
+
 // Word the Rust side's text in the first of `languages_json` that Punktfunk ships, a JSON
 // array of BCP-47 tags, most preferred first. `punktfunk_console_new` does this from its
 // `languages`; call it first when the palettes or the PyroWave warning are read with no
@@ -277,8 +285,8 @@ char *punktfunk_console_palettes(void);
 // `languages_json` is NULL or a NUL-terminated string.
 void punktfunk_console_set_languages(const char *languages_json);
 
-// Free a string from `punktfunk_console_next_event`, `punktfunk_console_drain_cmds` or
-// `punktfunk_console_palettes`.
+// Free a string from `punktfunk_console_next_event`, `punktfunk_console_drain_cmds`,
+// `punktfunk_console_palettes` or `punktfunk_players_step`.
 //
 // # Safety
 // `s` is NULL or one of those strings, freed once.

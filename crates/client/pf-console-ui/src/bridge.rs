@@ -116,9 +116,10 @@ impl EntryJson {
 
 /// The connected controllers: `{"label": "DualSense", "pref": 1, "pads": [{name, key, pref,
 /// steam_virtual, battery: {percent, charging} | null, detail, forwarded, rumble, audio, id,
-/// number: n | null, placed, link: "usb" | "bluetooth" | "wireless" | "unknown", acting}],
-/// "others": [{name, kind, detail}], "bluetooth_off": bool}`. A shell that keeps no player
-/// numbers sends none of the five player fields.
+/// number: n | null, placed, link: "usb" | "bluetooth" | "wireless" | "unknown", acting,
+/// held: seconds | null, waits_on: n | null}], "others": [{name, kind, detail}],
+/// "bluetooth_off": bool}`. A shell that keeps no player numbers sends none of the seven player
+/// fields.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct PadsJson {
     #[serde(default)]
@@ -166,6 +167,10 @@ struct PadJson {
     link: PadLink,
     #[serde(default)]
     acting: bool,
+    #[serde(default)]
+    held: Option<u32>,
+    #[serde(default)]
+    waits_on: Option<u8>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -204,8 +209,8 @@ impl PadsJson {
                 placed: j.placed,
                 link: j.link,
                 acting: j.acting,
-                held: None,
-                waits_on: None,
+                held: j.held,
+                waits_on: j.waits_on,
             })
             .collect();
         (self.label, self.pref.map(GamepadPref::from_u8), pads)
@@ -747,6 +752,18 @@ pub fn slots_for_test(
 mod tests {
     use super::*;
     use crate::DeviceScreen;
+
+    /// A held card's seconds and Change order's wait reach the board from a native shell.
+    #[test]
+    fn a_held_card_and_the_order_wait_cross_the_bridge() {
+        let json = r#"{"pads": [
+            {"name": "A", "key": "", "pref": 0, "id": "held:2", "number": 2, "held": 240, "waits_on": 1},
+            {"name": "B", "key": "", "pref": 0, "id": "5", "number": 1}
+        ]}"#;
+        let (_, _, pads) = serde_json::from_str::<PadsJson>(json).unwrap().into_pads();
+        assert_eq!((pads[0].held, pads[0].waits_on), (Some(240), Some(1)));
+        assert_eq!((pads[1].held, pads[1].waits_on), (None, None));
+    }
 
     /// A bare create claims nothing, and the browser host can read whether its page is a
     /// Samsung TV app.

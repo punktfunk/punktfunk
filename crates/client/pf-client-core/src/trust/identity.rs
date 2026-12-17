@@ -29,8 +29,8 @@ pub fn load_or_create_pq_identity() -> Result<&'static (String, String)> {
 /// The persistent mTLS identity in `dir`, generated once and presented on every connect.
 ///
 /// The private key is owner-only wherever the directory is: Unix uses mode 0600, unless its
-/// file system has no permission bits. Windows drops inherited ACEs and grants the owner,
-/// including when `PUNKTFUNK_CONFIG_DIR` points outside `%APPDATA%`. `dir` keeps its mode: a
+/// file system has no permission bits. Windows drops inherited ACEs and grants the account this
+/// process runs as, including when `PUNKTFUNK_CONFIG_DIR` points outside `%APPDATA%`. `dir` keeps its mode: a
 /// TV app's data folder is its install folder, which the launcher reads.
 ///
 /// A missing pair, or one no connect can present (a PEM cut short by a crash or a full disk,
@@ -186,11 +186,12 @@ fn identity_in(
         // The client config every connect builds: both PEMs parse, the key is its cert's.
         let verify = punktfunk_core::tls::PinVerify::new(None);
         if punktfunk_core::tls::client_auth_config(verify, (&c, &k)).is_ok() {
-            // Older Unix builds left the key world-readable. Re-lock on load. Best-effort:
-            // a read-only store still returns the key it already has. Windows keys only
-            // ever lived in the per-user `%APPDATA%`, so nothing there needs a re-lock.
+            // Re-lock on load, best-effort: a read-only store still returns its key. Older Unix
+            // builds left the key world-readable; older Windows builds granted only the file's owner.
             #[cfg(unix)]
             lock_identity_perms((folder == Folder::Own).then_some(dir), &kp);
+            #[cfg(windows)]
+            grant_user_once(&kp);
             return Ok((c, k));
         }
         tracing::warn!(cert = %cp.display(), "client identity unusable — generating a new one");
@@ -237,7 +238,7 @@ fn read_pem(path: &std::path::Path) -> Result<Option<String>> {
 ///
 /// Unix creates it mode 0600. Writing first and then chmod would expose the
 /// bytes at the umask default. Windows creates an empty file, locks it to the
-/// owner, then writes the bytes. A failed lock removes the file.
+/// account this process runs as, then writes the bytes. A failed lock removes the file.
 fn write_private_key(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
     #[cfg(unix)]
     {
@@ -259,7 +260,7 @@ fn write_private_key(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
             Err(e) => return Err(e.into()),
         }
         std::fs::write(path, [])?;
-        if let Err(e) = restrict_to_owner(path) {
+        if let Err(e) = restrict_to_user(path) {
             let _ = std::fs::remove_file(path);
             return Err(e);
         }
@@ -289,12 +290,70 @@ fn run_icacls(path: &std::path::Path, args: &[&str]) -> Result<()> {
     anyhow::bail!("restrict client key: {status}");
 }
 
-/// Owner-only ACL on one file. `/reset` runs first because `/inheritance:r`
-/// leaves an explicit grant in place.
+/// A new key file's ACL: [`grant_user`] and nothing else. `/reset` runs first because
+/// `/inheritance:r` leaves an explicit grant in place.
 #[cfg(windows)]
-fn restrict_to_owner(path: &std::path::Path) -> Result<()> {
+fn restrict_to_user(path: &std::path::Path) -> Result<()> {
     run_icacls(path, &["/reset"])?;
-    run_icacls(path, &["/inheritance:r", "/grant:r", "*S-1-3-4:(F)"])
+    grant_user(path)
+}
+
+/// Full control for the account this process runs as, inherited access removed; other
+/// explicit grants stay. Not OWNER RIGHTS: a file an elevated run makes is owned by
+/// Administrators, and the same account's normal runs could not open it.
+#[cfg(windows)]
+fn grant_user(path: &std::path::Path) -> Result<()> {
+    let grant = format!("*{}:(F)", user_sid()?);
+    run_icacls(path, &["/inheritance:r", "/grant:r", &grant])
+}
+
+/// [`grant_user`] on a key that loaded, once a process for each key, off the connect path. A
+/// run that can read a key an older build locked to Administrators opens it to the account.
+#[cfg(windows)]
+fn grant_user_once(key: &std::path::Path) {
+    static DONE: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+    let mut done = DONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if done.iter().any(|k| k == key) {
+        return;
+    }
+    done.push(key.to_owned());
+    let key = key.to_owned();
+    std::thread::spawn(move || {
+        if let Err(e) = grant_user(&key) {
+            tracing::debug!(key = %key.display(), error = %format!("{e:#}"), "key not re-locked");
+        }
+    });
+}
+
+/// The SID of the account this process runs as, from `whoami`. Read once a process.
+#[cfg(windows)]
+fn user_sid() -> Result<&'static str> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    static SID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    if let Some(sid) = SID.get() {
+        return Ok(sid);
+    }
+    let out = std::process::Command::new(crate::paths::system32("whoami.exe"))
+        .args(["/user", "/fo", "csv", "/nh"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .context("read this account's SID")?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let sid = sid_of_whoami(&text).filter(|_| out.status.success());
+    let sid = sid.with_context(|| format!("read this account's SID: {}", text.trim()))?;
+    Ok(SID.get_or_init(|| sid.to_owned()))
+}
+
+/// The SID in `whoami /user /fo csv /nh`'s line, `"name","S-1-…"`. An account name has no comma.
+#[cfg(any(windows, test))]
+fn sid_of_whoami(text: &str) -> Option<&str> {
+    let sid = text.trim().rsplit(',').next()?.trim_matches('"');
+    sid.starts_with("S-1-").then_some(sid)
 }
 
 /// Best-effort key 0600, and dir 0700 when the folder is this client's own, on an existing
@@ -657,8 +716,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The key file is owner-only on create. Unix is mode 0600. Windows is an
-    /// owner ACE with inherited access removed.
+    /// The key file is owner-only on create. Unix is mode 0600. Windows is one ACE for the
+    /// account the test runs as, with inherited access removed.
     #[test]
     fn the_private_key_is_owner_only() {
         let dir = std::env::temp_dir().join(format!("pf-client-key-{}", std::process::id()));
@@ -673,27 +732,70 @@ mod tests {
             let mode = std::fs::metadata(&key).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
-        // `icacls` prints localized account names; `/save` writes SDDL (UTF-16),
-        // which does not follow the display language.
         #[cfg(windows)]
         {
-            let saved = dir.join("key-acl.txt");
-            let out = std::process::Command::new(crate::paths::system32("icacls.exe"))
-                .arg(&key)
-                .arg("/save")
-                .arg(&saved)
-                .output()
-                .expect("save key acl");
-            assert!(out.status.success(), "{out:?}");
-            let raw = std::fs::read(&saved).unwrap();
-            let units: Vec<u16> = raw
-                .chunks_exact(2)
-                .map(|b| u16::from_le_bytes([b[0], b[1]]))
-                .collect();
-            let text = String::from_utf16_lossy(&units);
-            let dacl = text.lines().find(|l| l.starts_with("D:")).unwrap_or("");
-            assert_eq!(dacl.trim(), "D:PAI(A;;FA;;;OW)", "{text}");
+            let dacl = dacl(&key);
+            let trustee = dacl
+                .strip_prefix("D:PAI(A;;FA;;;")
+                .and_then(|t| t.strip_suffix(')'));
+            assert!(trustee.is_some_and(is_user), "{dacl}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A key an older build locked to OWNER RIGHTS gains a grant for the account, which a
+    /// normal run of it needs when an elevated run made the file.
+    #[cfg(windows)]
+    #[test]
+    fn a_key_locked_to_its_owner_is_opened_to_the_account() {
+        let dir = std::env::temp_dir().join(format!("pf-client-relock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = dir.join("client-key.pem");
+        std::fs::write(&key, b"secret").unwrap();
+        run_icacls(&key, &["/reset"]).unwrap();
+        run_icacls(&key, &["/inheritance:r", "/grant:r", "*S-1-3-4:(F)"]).unwrap();
+        grant_user(&key).unwrap();
+        let dacl = dacl(&key);
+        let trustee =
+            (dacl.strip_prefix("D:PAI(A;;FA;;;OW)(A;;FA;;;")).and_then(|t| t.strip_suffix(')'));
+        assert!(trustee.is_some_and(is_user), "{dacl}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `path`'s DACL in SDDL. `icacls` prints localized account names; `/save` writes SDDL
+    /// (UTF-16), which does not follow the display language.
+    #[cfg(windows)]
+    fn dacl(path: &std::path::Path) -> String {
+        let saved = path.with_extension("acl");
+        let out = std::process::Command::new(crate::paths::system32("icacls.exe"))
+            .arg(path)
+            .arg("/save")
+            .arg(&saved)
+            .output()
+            .expect("save key acl");
+        assert!(out.status.success(), "{out:?}");
+        let raw = std::fs::read(&saved).unwrap();
+        let units: Vec<u16> = raw
+            .chunks_exact(2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+            .collect();
+        let text = String::from_utf16_lossy(&units);
+        let dacl = text.lines().find(|l| l.starts_with("D:")).unwrap_or("");
+        dacl.trim().to_owned()
+    }
+
+    /// An SDDL trustee naming the account the test runs as: its SID, or the alias SDDL gives
+    /// well-known ones (`LA` for Administrator, `SY` for SYSTEM). Never OWNER RIGHTS.
+    #[cfg(windows)]
+    fn is_user(trustee: &str) -> bool {
+        trustee == user_sid().unwrap() || (trustee.len() == 2 && trustee != "OW")
+    }
+
+    #[test]
+    fn the_account_sid_is_read_from_whoami() {
+        let line = "\"desktop\\jcs\",\"S-1-5-21-1-2-3-1001\"\r\n";
+        assert_eq!(sid_of_whoami(line), Some("S-1-5-21-1-2-3-1001"));
+        assert_eq!(sid_of_whoami("ERROR: Access is denied.\r\n"), None);
     }
 }

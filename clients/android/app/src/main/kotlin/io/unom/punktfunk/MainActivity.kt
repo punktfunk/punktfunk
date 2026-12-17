@@ -43,6 +43,7 @@ import io.unom.punktfunk.kit.Gamepad
 import io.unom.punktfunk.kit.GamepadRouter
 import io.unom.punktfunk.kit.Keymap
 import io.unom.punktfunk.kit.NativeBridge
+import io.unom.punktfunk.kit.PlayerNumbers
 import io.unom.punktfunk.kit.R
 import io.unom.punktfunk.kit.RingNav
 import io.unom.punktfunk.kit.Sc2BleLink
@@ -519,16 +520,18 @@ class MainActivity : FragmentActivity() {
     }
 
     // Discovery and its Wi-Fi locks follow the app on screen, whichever shell subscribed, and so
-    // does the console's library watch.
+    // do the console's library watch and the controllers' number lights.
     override fun onStart() {
         super.onStart()
         HostDiscovery.shared(this).onAppStart()
         io.unom.punktfunk.console.SkiaConsole.watchWhile(started = true)
+        PlayerNumbers.foreground(true)
     }
 
     override fun onStop() {
         HostDiscovery.shared(this).onAppStop()
         io.unom.punktfunk.console.SkiaConsole.watchWhile(started = false)
+        PlayerNumbers.foreground(false)
         super.onStop()
     }
 

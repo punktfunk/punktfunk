@@ -139,6 +139,9 @@
 
   <Capabilities>
     <rescap:Capability Name="runFullTrust" />
+    <!-- The console pairs controllers in-app (pf-bluetooth) and switches the radio on. -->
+    <DeviceCapability Name="bluetooth" />
+    <DeviceCapability Name="radios" />
   </Capabilities>
 
   <!--

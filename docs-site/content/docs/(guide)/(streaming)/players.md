@@ -12,9 +12,9 @@ graph LR
   P1[Player 1<br/>DualSense] --> P2[Player 2<br/>Xbox controller] --> R[No number<br/>resting on its cable]
 ```
 
-The clients on Linux, Windows and the Steam Deck keep player numbers. On Android, Apple devices,
-TVs and game consoles, the **Controllers** tab numbers the controllers in the order it lists them,
-and the numbers can't be changed there.
+The clients on Linux, Windows, the Steam Deck, Android and Apple devices keep player numbers. On
+LG and Samsung TVs, in the browser and on game consoles, the **Controllers** tab numbers the
+controllers in the order it lists them, and the numbers can't be changed there.
 
 ## How numbers are given
 
@@ -82,7 +82,6 @@ and **Player** and **Change order** aren't offered.
 
 ## Use controller
 
-Linux, Windows and the controller interface have no **Use controller** setting: every controller
-that is pressed plays. A controller picked there in an earlier version moves to the front of the
-remembered order, so it is Player 1 whenever it is in use. Apple devices keep **Use controller**; see
-[Client settings](/docs/client-settings#controllers).
+No client has a **Use controller** setting: every controller that is pressed plays. A controller
+picked there in an earlier version moves to the front of the remembered order, so it is Player 1
+whenever it is in use.

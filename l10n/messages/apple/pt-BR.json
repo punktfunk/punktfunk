@@ -264,7 +264,7 @@
 	"apple_padtest_title": "Testar controle",
 	"apple_padtest_open": "Testar controle…",
 	"apple_padtest_none_title": "Nenhum controle",
-	"apple_padtest_none_body": "Conecte um controle e escolha-o em Configurações → Controles → Usar controle.",
+	"apple_padtest_none_connect": "Conecte um controle para testá-lo.",
 	"apple_padtest_input": "Entrada",
 	"apple_padtest_not_extended": "Não é um gamepad estendido",
 	"apple_padtest_touchpad": "Touchpad",

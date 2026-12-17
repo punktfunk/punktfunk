@@ -264,7 +264,7 @@
 	"apple_padtest_title": "Probar mando",
 	"apple_padtest_open": "Probar mando…",
 	"apple_padtest_none_title": "Sin mando",
-	"apple_padtest_none_body": "Conecta un mando y elígelo en Ajustes → Mandos → Usar mando.",
+	"apple_padtest_none_connect": "Conecta un mando para probarlo.",
 	"apple_padtest_input": "Entrada",
 	"apple_padtest_not_extended": "No es un gamepad extendido",
 	"apple_padtest_touchpad": "Panel táctil",

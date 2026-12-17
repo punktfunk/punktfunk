@@ -3680,6 +3680,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pf-bluetooth"
+version = "0.49.0"
+dependencies = [
+ "tracing",
+ "windows 0.62.2",
+ "windows-collections 0.3.2",
+ "windows-future 0.3.2",
+ "windows-sys 0.61.2",
+ "zbus",
+]
+
+[[package]]
 name = "pf-capture"
 version = "0.49.0"
 dependencies = [
@@ -4618,6 +4630,7 @@ dependencies = [
 name = "punktfunk-client-session"
 version = "0.49.0"
 dependencies = [
+ "pf-bluetooth",
  "pf-client-core",
  "pf-console-ui",
  "pf-l10n",

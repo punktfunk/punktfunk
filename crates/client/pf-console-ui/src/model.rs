@@ -353,6 +353,8 @@ struct ConsoleState {
     pad_test: Option<PadTestState>,
     /// Keyboards, mice and the like: listed on the Controllers tab, never sent as a pad.
     other_devices: Vec<OtherDevice>,
+    /// What the adapter reports while the Add card searches.
+    bluetooth: BluetoothView,
     /// This app's Bluetooth access is refused, so the Steam Controller switch reveals nothing.
     bluetooth_off: bool,
     /// Answers to [`ConsoleCmd::FetchProfiles`] by fingerprint, each taken once.
@@ -517,6 +519,59 @@ pub struct OtherDevice {
     pub detail: String,
 }
 
+/// What the session's Bluetooth reports to the Add card. Only a session that pairs here sets
+/// it ([`crate::screens::Pairs::Here`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct BluetoothView {
+    pub adapter: BtAdapter,
+    /// The controllers the search has seen, in pairing mode.
+    pub found: Vec<FoundPad>,
+    /// The newest pair, and how far it got.
+    pub pair: Option<(String, BtStep)>,
+}
+
+impl Default for BluetoothView {
+    /// Before the adapter has been read: on, and nothing found.
+    fn default() -> BluetoothView {
+        BluetoothView {
+            adapter: BtAdapter::On,
+            found: Vec::new(),
+            pair: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BtAdapter {
+    /// No adapter, or no Bluetooth service on the system.
+    NoAdapter,
+    /// Switched off; `power_on` switches it on.
+    Off,
+    On,
+    /// The sandbox does not let the app reach Bluetooth.
+    Blocked,
+    /// On, and searching for controllers.
+    Searching,
+}
+
+/// A controller in pairing mode. `id` is an opaque token: a command names the controller by it,
+/// and it never carries the controller's address.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FoundPad {
+    pub id: String,
+    pub name: String,
+    /// The kind it draws as, from its pair family.
+    pub pref: punktfunk_core::config::GamepadPref,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BtStep {
+    Pairing,
+    Connecting,
+    Done,
+    Failed,
+}
+
 /// One block of a host's bundled licences: a heading, then its text as the file has it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LicenseSection {
@@ -570,6 +625,14 @@ impl ConsoleShared {
 
     pub(crate) fn other_devices(&self) -> Vec<OtherDevice> {
         self.0.lock().unwrap().other_devices.clone()
+    }
+
+    pub fn set_bluetooth(&self, view: BluetoothView) {
+        self.0.lock().unwrap().bluetooth = view;
+    }
+
+    pub(crate) fn bluetooth(&self) -> BluetoothView {
+        self.0.lock().unwrap().bluetooth.clone()
     }
 
     pub fn set_bluetooth_off(&self, off: bool) {
@@ -987,14 +1050,16 @@ pub enum ConsoleCmd {
         choice: Option<usize>,
     },
     /// Platform-only pad work. `action` is [`crate::screens::players::PadAction::id`], or
-    /// `step`, `identify` or `forget`, which name their controller by `pad`. `pad_key` is the
-    /// `PadInfo::key` of an entry in [`crate::screens::Ctx::pads`], empty when the pad list
-    /// cannot name the device. One command, not one per button: the host's answer is always
-    /// "do it, report as a notice", and a command per grant would span three crates.
+    /// `step`, `identify`, `forget` or `turn_off`, which name their controller by `pad`. `pair`
+    /// names a [`FoundPad`] by `pad`; `scan` (renewed every 2 s), `scan_stop` and `power_on`
+    /// name none. `pad_key` is the `PadInfo::key` of an entry in [`crate::screens::Ctx::pads`],
+    /// empty when the pad list cannot name the device. One command, not one per button: the
+    /// host's answer is always "do it, report as a notice", and a command per grant would span
+    /// three crates.
     PadAction {
         action: String,
         pad_key: String,
-        /// The controller's `PadInfo::id`; empty for a grant.
+        /// The controller's `PadInfo::id`, or a found one's token; empty for a grant.
         #[serde(default)]
         pad: String,
         /// `step`'s player number.

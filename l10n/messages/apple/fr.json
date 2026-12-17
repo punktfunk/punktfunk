@@ -264,7 +264,7 @@
 	"apple_padtest_title": "Tester la manette",
 	"apple_padtest_open": "Tester la manette…",
 	"apple_padtest_none_title": "Aucune manette",
-	"apple_padtest_none_body": "Branchez une manette et choisissez-la sous Paramètres → Manettes → Utiliser la manette.",
+	"apple_padtest_none_connect": "Branchez une manette pour la tester.",
 	"apple_padtest_input": "Entrées",
 	"apple_padtest_not_extended": "Pas une manette étendue",
 	"apple_padtest_touchpad": "Touchpad",

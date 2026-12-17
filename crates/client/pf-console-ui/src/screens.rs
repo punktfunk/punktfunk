@@ -4,6 +4,7 @@
 //! transitions, chrome, and overlays. A screen never draws its own background or
 //! hint bar, so every screen animates and reads the same way.
 
+pub(crate) mod add_controller;
 pub(crate) mod add_host;
 pub(crate) mod bind_preset;
 pub(crate) mod card_menu;
@@ -103,6 +104,9 @@ pub struct Device {
     /// comes out darker than SDR. The HDR row then asks once before it turns on.
     #[serde(default)]
     pub hdr_no_headroom: bool,
+    /// Where a controller is paired. The session says it; the JSON never does.
+    #[serde(skip)]
+    pub pairs: Pairs,
     /// The name the host stores this client under when pairing.
     #[serde(rename = "device_name")]
     pub name: String,
@@ -116,6 +120,19 @@ pub struct Device {
     /// This app's updater. `None` where the platform has none: no update row, tile or screen.
     #[serde(skip)]
     pub update: Option<crate::model::AppUpdate>,
+}
+
+/// Where a controller is paired. The board's Add card searches only for `Here`: elsewhere it
+/// says where to pair, in words that follow the platform ([`crate::platform::PlatformFacts`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Pairs {
+    /// In the system's own settings.
+    #[default]
+    Elsewhere,
+    /// In this console: the session has Bluetooth to do it with.
+    Here,
+    /// In Steam: it owns Bluetooth in Game Mode.
+    Steam,
 }
 
 impl Default for Device {
@@ -134,6 +151,7 @@ impl Default for Device {
             pyrowave_ok: false,
             av1_ok: yes(),
             hdr_no_headroom: false,
+            pairs: Pairs::default(),
             name: String::new(),
             code: None,
             version: kit_version(),

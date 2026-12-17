@@ -10,6 +10,12 @@ public enum GamepadWire {
     /// per-pad event, 0...15.
     public static let maxPads = Int(PUNKTFUNK_MAX_PADS)
 
+    /// The arrival's `flags` word for wire pad `index`. Unplaced it is the index alone, as an
+    /// older host reads it; placed adds `PUNKTFUNK_ARRIVAL_FLAG_PLACED`, which such a host masks.
+    public static func arrival(index: UInt32, placed: Bool) -> UInt32 {
+        index | (placed ? UInt32(PUNKTFUNK_ARRIVAL_FLAG_PLACED) : 0)
+    }
+
     public static let dpadUp = UInt32(PUNKTFUNK_BTN_DPAD_UP)
     public static let dpadDown = UInt32(PUNKTFUNK_BTN_DPAD_DOWN)
     public static let dpadLeft = UInt32(PUNKTFUNK_BTN_DPAD_LEFT)

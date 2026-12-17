@@ -1,0 +1,164 @@
+// Player numbers as the Apple pad stack uses them: the wire index a controller plays on, the
+// held pad a dropped player leaves on the host, the menu input every controller merges into, and
+// the retired "Use controller" pin. The rules are the process's one Rust table, reached through
+// `punktfunk_players_step`; no test opens a directory, so nothing is saved. Each test uses its
+// own handles and keys, and leaves no controller and no stream behind.
+
+import XCTest
+
+@testable import PunktfunkKit
+
+@MainActor
+final class PlayerNumbersTests: XCTestCase {
+    @discardableResult
+    private func send(_ event: [String: Any]) throws -> PlayerBoard {
+        try XCTUnwrap(PlayerBoard.step(event))
+    }
+
+    @discardableResult
+    private func connect(_ pad: Int32, _ key: String) throws -> PlayerBoard {
+        try send(["event": "connected", "pad": pad, "key": key, "name": key])
+    }
+
+    private func leave(_ pads: [Int32]) throws {
+        for pad in pads {
+            try send(["event": "forget", "pad": pad])
+            try send(["event": "gone", "pad": pad])
+        }
+        try send(["event": "playing", "on": false])
+    }
+
+    func testTheArrivalWordCarriesThePlacedMark() {
+        XCTAssertEqual(GamepadWire.arrival(index: 2, placed: false), 2)
+        XCTAssertEqual(GamepadWire.arrival(index: 2, placed: true), 2 | 1 << 10)
+    }
+
+    /// A controller plays on its number minus one, and a step that swaps two numbers swaps
+    /// their indices and places both.
+    func testAControllerPlaysOnItsNumber() throws {
+        try connect(9101, "index|A")
+        let b = try connect(9102, "index|B")
+        XCTAssertEqual(b.index(9101), 0)
+        XCTAssertEqual(b.index(9102), 1)
+        XCTAssertFalse(b.placed(0))
+
+        let stepped = try send(["event": "step", "pad": 9102, "to": 1])
+        XCTAssertEqual(stepped.index(9102), 0)
+        XCTAssertEqual(stepped.index(9101), 1)
+        XCTAssertTrue(stepped.placed(0) && stepped.placed(1))
+        XCTAssertEqual(stepped.card(9102)?.id, "9102")
+        try leave([9101, 9102])
+    }
+
+    /// With two playing, a dropped player's pad stays on the host. A spare takes the number and
+    /// declares the kind the host built there. The stream's end removes the next hold.
+    func testAHeldNumberIsResumedAsTheKindTheHostBuilt() throws {
+        try connect(9201, "hold|A")
+        try connect(9202, "hold|B")
+        try send(["event": "playing", "on": true])
+        try send(["event": "pressed", "pad": 9201])
+        try send(["event": "pressed", "pad": 9202])
+
+        let dropped = try send(["event": "gone", "pad": 9202])
+        XCTAssertTrue(dropped.removed.isEmpty)
+        XCTAssertTrue(dropped.holds(1))
+        XCTAssertEqual(dropped.controllers.first { $0.pad == nil }?.id, "held:2")
+        var held = HeldPads()
+        XCTAssertFalse(held.keep(1, kind: .dualSense, leaves: false, board: dropped),
+                       "a slot closed to reopen is not held")
+        XCTAssertTrue(held.keep(1, kind: .dualSense, leaves: true, board: dropped))
+
+        let spare = try connect(9203, "hold|Spare")
+        XCTAssertEqual(spare.index(9203), 1)
+        XCTAssertEqual(held.ended(spare), [])
+        XCTAssertEqual(held.resume(1, detected: .xbox360), .dualSense)
+        XCTAssertEqual(held.resume(1, detected: .xbox360), .xbox360, "a resume is used once")
+
+        let again = try send(["event": "gone", "pad": 9203])
+        XCTAssertTrue(again.holds(1), "the spare played, so it is held too")
+        XCTAssertTrue(held.keep(1, kind: .dualSense, leaves: true, board: again))
+        let ended = try send(["event": "playing", "on": false])
+        XCTAssertEqual(ended.removed, [2])
+        XCTAssertEqual(held.ended(ended), [1])
+        XCTAssertTrue(held.endAll().isEmpty)
+        try leave([9201])
+    }
+
+    /// A lone player's drop leaves the host at once, so a single-player game pauses.
+    func testALonePlayerIsRemovedAtOnce() throws {
+        try connect(9301, "lone|A")
+        try send(["event": "playing", "on": true])
+        try send(["event": "pressed", "pad": 9301])
+        let gone = try send(["event": "gone", "pad": 9301])
+        XCTAssertEqual(gone.removed, [1])
+        var held = HeldPads()
+        XCTAssertFalse(held.keep(0, kind: .xbox360, leaves: true, board: gone))
+        try leave([])
+    }
+
+    /// A held index another pad took, such as the passthrough, owes neither a remove nor a resume.
+    func testAHeldIndexTakenElsewhereIsLetGo() throws {
+        let holding = try XCTUnwrap(PlayerBoard.parse("""
+            {"controllers": [{"pad": null, "id": "held:1", "name": "A", "number": 1, "placed": false,
+              "held": 300, "acting": false, "awaits": false, "colour": null}],
+             "removed": [], "waits_on": null, "board": true}
+            """))
+        var held = HeldPads()
+        XCTAssertTrue(held.keep(0, kind: .dualShock4, leaves: true, board: holding))
+        held.settle(.empty)
+        XCTAssertTrue(held.kinds.isEmpty)
+    }
+
+    /// Every controller steers: buttons and dpad OR'd, the stick from the pad furthest off
+    /// centre.
+    func testMenuInputMergesEveryController() {
+        var a = Sc2Device.State()
+        a.buttons = Sc2Device.btnA
+        a.lsX = 8000
+        var b = Sc2Device.State()
+        b.buttons = Sc2Device.btnDpadUp
+        b.lsY = -30000
+        let merged = GamepadMenuInput.Snapshot.merged([.init(sc2: a), .init(sc2: b)])
+        XCTAssertTrue(merged.confirm && merged.up && merged.pressing)
+        XCTAssertFalse(merged.back)
+        XCTAssertEqual(merged.x, 0, accuracy: 0.001)
+        XCTAssertEqual(merged.y, -30000 / 32767, accuracy: 0.001)
+        XCTAssertEqual(GamepadMenuInput.Snapshot.merged([]), GamepadMenuInput.Snapshot())
+    }
+
+    /// While Change order waits on a controller it does not steer, and its first press lets it
+    /// in.
+    func testAControllerChangeOrderWaitsOnDoesNotSteer() throws {
+        try connect(9501, "order|A")
+        try connect(9502, "order|B")
+        var board = try send(["event": "order", "ask": "start"])
+        let pads: [(id: Int32, pad: GamepadMenuInput.Snapshot)] = [
+            (9501, .init()), (9502, .init()), (0, .init()),
+        ]
+        var steering = GamepadMenuInput.steering(pads) { board.card($0)?.awaits ?? false }
+        XCTAssertEqual(steering.map(\.id), [0], "only the pad the rules do not count steers")
+
+        board = try send(["event": "pressed", "pad": 9502])
+        steering = GamepadMenuInput.steering(pads) { board.card($0)?.awaits ?? false }
+        XCTAssertEqual(steering.map(\.id), [9502, 0])
+        XCTAssertEqual(board.index(9502), 0, "the first press takes Player 1")
+        try send(["event": "order", "ask": "back"])
+        try leave([9501, 9502])
+    }
+
+    /// The retired pin names its controller by the old fingerprint, and placing it makes it
+    /// Player 1 though it connected second.
+    func testAStoredPinPlacesItsControllerFirst() throws {
+        XCTAssertTrue(GamepadManager.placesPin("DualSense|DualSense#2", id: "DualSense|DualSense#2"))
+        XCTAssertFalse(GamepadManager.placesPin("", id: ""))
+        XCTAssertFalse(GamepadManager.placesPin("DualSense|DualSense", id: "DualSense|DualSense#2"))
+
+        try connect(9601, "pin|A")
+        try connect(9602, "pin|B")
+        let placed = try send(["event": "place", "pad": 9602])
+        XCTAssertEqual(placed.index(9602), 0)
+        XCTAssertEqual(placed.card(9602)?.placed, true)
+        XCTAssertTrue(placed.placed(0))
+        try leave([9601, 9602])
+    }
+}

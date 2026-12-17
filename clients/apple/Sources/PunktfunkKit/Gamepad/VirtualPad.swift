@@ -255,6 +255,8 @@ public func triggerWire(y: Float, h: Float) -> Int32 {
 @MainActor
 public final class VirtualPadWire {
     public let pad: UInt8
+    /// The player rules' handle for this pad.
+    private let handle: Int32
     private let connection: PunktfunkConnection
     private let manager: GamepadManager
     private var buttons: UInt32 = 0
@@ -268,13 +270,16 @@ public final class VirtualPadWire {
         didSet { if masked, !oldValue { flush() } }
     }
 
-    /// Nil when all `GamepadWire.maxPads` indices are taken.
+    /// The pad plays on its player number's index. Nil when every number is taken.
     public init?(connection: PunktfunkConnection, manager: GamepadManager) {
-        guard let index = manager.reserveExternalPadIndex() else { return nil }
-        pad = index
+        guard let reserved = manager.reserveExternalPad(key: "on-screen") else { return nil }
+        let index = reserved.index
+        pad = UInt8(index)
+        handle = reserved.handle
         self.connection = connection
         self.manager = manager
-        connection.send(.gamepadArrival(pref: PunktfunkConnection.GamepadType.xbox360.rawValue, pad: UInt32(index)))
+        connection.send(.gamepadArrival(
+            pref: PunktfunkConnection.GamepadType.xbox360.rawValue, pad: manager.arrival(index)))
         // Wake the host pad: pads are created lazily from the first event.
         connection.send(.gamepadAxis(GamepadWire.axisLSX, value: 0, pad: UInt32(index)))
     }
@@ -307,12 +312,12 @@ public final class VirtualPadWire {
         }
     }
 
-    /// Flush held state, signal the removal, and free the wire index. Idempotent.
+    /// Flush held state, signal the removal, and hand the number back. Idempotent.
     public func close() {
         guard !closed else { return }
         flush()
         closed = true
         connection.send(.gamepadRemove(pad: UInt32(pad)))
-        manager.releaseExternalPadIndex(pad)
+        manager.releaseExternalPad(handle)
     }
 }
