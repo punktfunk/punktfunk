@@ -485,7 +485,7 @@ impl Seats for SessionSeats {
         ))
     }
 
-    fn sent_to(&self, _: &str) -> Vec<String> {
+    fn sent_to(&self, _: &str) -> Vec<crate::seats::sent::Sent> {
         Vec::new()
     }
 

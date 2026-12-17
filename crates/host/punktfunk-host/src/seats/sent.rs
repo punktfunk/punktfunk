@@ -19,6 +19,10 @@ const FILE: &str = "seat-redirects.json";
 pub(crate) struct Sent {
     pub seat: String,
     pub since_unix: i64,
+    /// A newer redirect of the same device came after this one. A call that names no profile
+    /// reaches only a record that is not superseded (`mgmt/owner.rs`, `device_seat`).
+    #[serde(default)]
+    pub superseded: bool,
 }
 
 /// Device fingerprint, lowercase hex → where the door sent that device, oldest first.
@@ -86,6 +90,7 @@ pub(crate) fn record(fp: &str, seat: &str) -> Sent {
     let sent = Sent {
         seat: seat.to_owned(),
         since_unix: crate::clock::unix_secs(),
+        superseded: false,
     };
     let mut records = records();
     add(&mut records, fp, sent.clone());
@@ -93,25 +98,27 @@ pub(crate) fn record(fp: &str, seat: &str) -> Sent {
     sent
 }
 
+/// Adds `sent` as `fp`'s newest record and marks every older one superseded.
 fn add(records: &mut Records, fp: &str, sent: Sent) {
     let device = records.entry(fp.to_ascii_lowercase()).or_default();
     device.retain(|s| s.seat != sent.seat);
+    for older in device.iter_mut() {
+        older.superseded = true;
+    }
     device.push(sent);
 }
 
-/// The seats the door sent `fp` to, oldest first, while each one's hold lasts.
-pub(crate) fn sent_to(fp: &str) -> Vec<String> {
+/// The door's records of `fp`, oldest first, while each one's hold lasts.
+pub(crate) fn sent_to(fp: &str) -> Vec<Sent> {
     let records = records();
-    let device = records.get(&fp.to_ascii_lowercase());
-    device
-        .into_iter()
-        .flatten()
-        .map(|s| s.seat.clone())
-        .collect()
+    records
+        .get(&fp.to_ascii_lowercase())
+        .cloned()
+        .unwrap_or_default()
 }
 
-/// Ends `fp`'s record `sent` while it stands. A newer redirect to the same seat owns a newer one,
-/// and the device's records for other seats stay.
+/// Ends `fp`'s record `sent` while it stands, superseded or not. A newer redirect to the same
+/// seat owns a newer one, and the device's records for other seats stay.
 pub(crate) fn forget(fp: &str, sent: &Sent) {
     let mut records = records();
     if drop_one(&mut records, fp, sent) {
@@ -125,7 +132,7 @@ fn drop_one(records: &mut Records, fp: &str, sent: &Sent) -> bool {
         return false;
     };
     let before = device.len();
-    device.retain(|s| s != sent);
+    device.retain(|s| (&s.seat, s.since_unix) != (&sent.seat, sent.since_unix));
     let dropped = device.len() != before;
     if device.is_empty() {
         records.remove(&key);
@@ -184,7 +191,16 @@ fn at_start(
             return Some(false);
         };
         let since_unix = crate::clock::unix_secs();
-        add(records, fp, Sent { seat, since_unix });
+        let superseded = false;
+        add(
+            records,
+            fp,
+            Sent {
+                seat,
+                since_unix,
+                superseded,
+            },
+        );
         return Some(true);
     }
     let key = fp.to_ascii_lowercase();
@@ -222,6 +238,7 @@ mod tests {
         let sent = Sent {
             seat: SEAT.into(),
             since_unix: 1_700_000_000,
+            superseded: false,
         };
         let records = Records::from([(FP.to_string(), vec![sent])]);
         write(&path, &records).unwrap();
@@ -238,26 +255,33 @@ mod tests {
         let sent = Sent {
             seat: SEAT.into(),
             since_unix: 1_700_000_000,
+            superseded: false,
         };
         assert_eq!(read(&path), Some(Records::from([(FP.into(), vec![sent])])));
     }
 
-    /// A device sent to two seats holds a record on each. A second redirect to one seat replaces
-    /// that seat's record alone, and the end of one record's hold leaves the other.
+    /// A device sent to two seats holds a record on each, and every record but the newest is
+    /// superseded. A second redirect to one seat replaces that seat's record alone, and the end of
+    /// one record's hold, superseded or not, leaves the other.
     #[test]
     fn each_seat_s_record_ends_by_itself() {
         const OTHER: &str = "0123456789abcdef0123456789abcdef";
         let sent = |seat: &str, since_unix| Sent {
             seat: seat.into(),
             since_unix,
+            superseded: false,
+        };
+        let old = |seat: &str, since_unix| Sent {
+            superseded: true,
+            ..sent(seat, since_unix)
         };
         let mut records = Records::new();
         add(&mut records, FP, sent(SEAT, 1));
         add(&mut records, &FP.to_ascii_uppercase(), sent(OTHER, 2));
-        assert_eq!(records[FP], [sent(SEAT, 1), sent(OTHER, 2)]);
+        assert_eq!(records[FP], [old(SEAT, 1), sent(OTHER, 2)]);
 
         add(&mut records, FP, sent(SEAT, 3));
-        assert_eq!(records[FP], [sent(OTHER, 2), sent(SEAT, 3)], "newest last");
+        assert_eq!(records[FP], [old(OTHER, 2), sent(SEAT, 3)], "newest last");
         assert!(
             !drop_one(&mut records, FP, &sent(SEAT, 1)),
             "a replaced record"
@@ -299,6 +323,7 @@ mod tests {
         let sent = |seat: &str| Sent {
             seat: seat.into(),
             since_unix: 1,
+            superseded: false,
         };
         let mut records = Records::from([(FP.to_string(), vec![sent(SEAT)])]);
         let left = |seat: &str| (seat == SEAT).then_some(false);
@@ -316,6 +341,7 @@ mod tests {
         let sent = |seat: &str| Sent {
             seat: seat.into(),
             since_unix: 1,
+            superseded: false,
         };
         let none = || -> Option<String> { panic!("only the recorded seats are asked") };
         let answers = |seat: &str| match seat {

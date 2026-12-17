@@ -31,8 +31,8 @@ struct FakeSeats {
     no_owner: bool,
     /// The host every call reaches instead of `answers`.
     relay: Option<Router>,
-    /// Device fingerprint → the seats the door sent it to, oldest first.
-    sent: BTreeMap<String, Vec<String>>,
+    /// Device fingerprint → the door's records of where it sent that device, oldest first.
+    sent: BTreeMap<String, Vec<crate::seats::sent::Sent>>,
     /// How long each call takes.
     hold: Option<std::time::Duration>,
     /// Calls running now, and the most that ran at once.
@@ -63,13 +63,25 @@ impl FakeSeats {
         self.running.1.load(Ordering::SeqCst)
     }
 
+    /// The door sends `fp` to `seat`: a newer redirect supersedes the device's older records.
     fn sent(mut self: Arc<Self>, fp: &str, seat: &str) -> Arc<Self> {
-        Arc::get_mut(&mut self)
-            .unwrap()
-            .sent
-            .entry(fp.into())
-            .or_default()
-            .push(seat.into());
+        let records = Arc::get_mut(&mut self).unwrap().sent.entry(fp.into());
+        let records = records.or_default();
+        for older in records.iter_mut() {
+            older.superseded = true;
+        }
+        records.push(crate::seats::sent::Sent {
+            seat: seat.into(),
+            since_unix: 1,
+            superseded: false,
+        });
+        self
+    }
+
+    /// The hold of `fp`'s record for `seat` ends.
+    fn ended(mut self: Arc<Self>, fp: &str, seat: &str) -> Arc<Self> {
+        let records = Arc::get_mut(&mut self).unwrap().sent.get_mut(fp).unwrap();
+        records.retain(|s| s.seat != seat);
         self
     }
 
@@ -120,7 +132,7 @@ impl Seats for FakeSeats {
         ))
     }
 
-    fn sent_to(&self, fp: &str) -> Vec<String> {
+    fn sent_to(&self, fp: &str) -> Vec<crate::seats::sent::Sent> {
         self.sent.get(fp).cloned().unwrap_or_default()
     }
 
@@ -1051,4 +1063,51 @@ async fn a_device_on_two_seats_reaches_each_by_naming_its_profile() {
     assert_eq!(to(&[], "").await.1, seat(KID_SEAT));
     assert_eq!(to(&[], &format!("?as={KID}")).await.1, seat(KID_SEAT));
     assert_eq!(to(&[], &format!("?as={BEN}")).await, refused);
+}
+
+/// Sent to Ben's seat, then the owner's, and the owner's hold ended: a call that names no
+/// profile is answered as with no record, never on Ben's older seat, which still answers a
+/// call naming Ben while its record lives.
+#[tokio::test]
+async fn an_older_record_answers_only_a_call_that_names_its_profile() {
+    const KID: &str = "a1b2c3d4e5f6";
+    const BEN: &str = "b1b2c3d4e5f6";
+    const OWNER_P: &str = "0f0f0f0f0f0f";
+    const BEN_SEAT: &str = "00112233445566778899aabbccddeeff";
+    let fp = "d4".repeat(32);
+    let row = |id, seat| {
+        let account = serde_json::json!({"kind": "seat", "seat": seat});
+        serde_json::json!({"id": id, "display_name": id, "os_account": account})
+    };
+    let mut snapshot = box_snapshot(None);
+    snapshot.seats.push(seat(BEN_SEAT, false, 47993));
+    for default in [Some(KID), None] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut profiles = serde_json::json!({"profiles": [
+            row(KID, KID_SEAT), row(BEN, BEN_SEAT), row(OWNER_P, OWNER_SEAT),
+        ]});
+        if let Some(id) = default {
+            profiles["default_profile_id"] = id.into();
+        }
+        let state = super::profile_view::profiles_state(tmp.path(), profiles);
+        let seats = FakeSeats::new(snapshot.clone())
+            .sent(&fp, BEN_SEAT)
+            .sent(&fp, OWNER_SEAT)
+            .ended(&fp, OWNER_SEAT);
+        let app = test_app_door(state, Some(paired(&[fp.as_str()])), seats.clone());
+        for query in [String::new(), format!("?as={BEN}")] {
+            let mut req = get_req(&format!("/api/v1/display/targets{query}"));
+            req.extensions_mut()
+                .insert(PeerCertFingerprint(Some(fp.clone())));
+            app.clone().oneshot(req).await.unwrap();
+        }
+        let to: Vec<_> = seats.calls().into_iter().map(|(to, _)| to).collect();
+        let ben = Target::Seat(BEN_SEAT.into());
+        match default {
+            // The profile the device opens with nothing asked, as with no record.
+            Some(_) => assert_eq!(to, [Target::Seat(KID_SEAT.into()), ben]),
+            // Nothing to fall back on: the door answers the unnamed call itself.
+            None => assert_eq!(to, [ben]),
+        }
+    }
 }

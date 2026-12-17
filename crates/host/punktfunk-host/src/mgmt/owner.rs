@@ -251,8 +251,8 @@ pub(crate) trait Seats: Send + Sync {
         &self,
         command: pf_seats::ipc::Command,
     ) -> Result<pf_seats::ipc::CommandResult, pf_seats::ipc::ApiError>;
-    /// The seats the door sent `fp` to, oldest first, while it holds the device on each.
-    fn sent_to(&self, fp: &str) -> Vec<String>;
+    /// The door's records of where it sent `fp`, oldest first, while it holds the device on each.
+    fn sent_to(&self, fp: &str) -> Vec<crate::seats::sent::Sent>;
 }
 
 /// The live seats, through the supervisor and each seat host's loopback API.
@@ -278,7 +278,7 @@ impl Seats for LiveSeats {
         crate::seats::call(command)
     }
 
-    fn sent_to(&self, fp: &str) -> Vec<String> {
+    fn sent_to(&self, fp: &str) -> Vec<crate::seats::sent::Sent> {
         crate::seats::sent::sent_to(fp)
     }
 
@@ -459,30 +459,31 @@ enum Reach {
     Refused,
 }
 
-/// The seats a device may reach are `sent`, the ones the door sent it to (oldest first), else
-/// its own profile's row in the `ledger` while it opens that profile with nothing asked. A call
-/// that names a profile (`named`, the `as` query) reaches the one of those seats that profile
-/// plays on, and is refused when there is none: a name only picks among the device's own seats.
-/// A call that names none reaches the newest. What a seat host lists never decides it: the player
-/// on a seat controls that host. A device reaches a person's own Linux account only through
-/// `sent`, by unlocking it.
+/// A call that names no profile reaches the seat of the device's newest redirect while that
+/// record lives, else its own profile's row in the `ledger` while it opens that profile with
+/// nothing asked, else the door. A call that names a profile (`named`, the `as` query) reaches
+/// that profile's row when it is that seat or the seat of another of the device's records in
+/// `sent`, and is refused otherwise: a name only picks among the device's own seats. What a seat
+/// host lists never decides it: the player on a seat controls that host. A device reaches a
+/// person's own Linux account only through `sent`, by unlocking it.
 fn device_seat(
     st: &MgmtState,
     ledger: &crate::seats::Snapshot,
-    mut sent: Vec<String>,
+    sent: Vec<crate::seats::sent::Sent>,
     fp: &str,
     named: Option<&str>,
 ) -> Reach {
-    if sent.is_empty() {
-        sent.extend(opened_seat(st, ledger, fp));
-    }
+    let newest = sent.iter().find(|s| !s.superseded).map(|s| s.seat.clone());
+    let unnamed = newest.or_else(|| opened_seat(st, ledger, fp));
     let Some(named) = named else {
-        return sent.pop().map_or(Reach::Door, Reach::Seat);
+        return unnamed.map_or(Reach::Door, Reach::Seat);
     };
     let profile = st.app.profiles.get().and_then(|p| p.get(named));
     let row = profile.and_then(|p| ledger.row_of(&p.os_account).map(str::to_string));
     match row {
-        Some(row) if sent.contains(&row) => Reach::Seat(row),
+        Some(row) if unnamed.as_ref() == Some(&row) || sent.iter().any(|s| s.seat == row) => {
+            Reach::Seat(row)
+        }
         _ => Reach::Refused,
     }
 }
