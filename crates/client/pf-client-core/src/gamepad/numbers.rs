@@ -208,6 +208,12 @@ impl Numbers {
         }
     }
 
+    /// The window shows more than one side, or one again. During a split a held place waits
+    /// for its own controller, and a new controller takes a free number and picks a side.
+    pub(super) fn split(&mut self, on: bool, now: Instant) {
+        self.step(Event::Split(on), now);
+    }
+
     /// The time, at most once a [`TICK`]. True when the rules heard it.
     pub(super) fn tick(&mut self, now: Instant) -> bool {
         if self
@@ -781,13 +787,13 @@ mod tests {
         assert!(n.take_ended().is_empty());
     }
 
-    /// The same controller back takes its held number on the side whose host kept it. A spare
-    /// that takes a held number on the other side leaves that host a remove.
+    /// The same controller back takes its held number on the side whose host kept it.
     #[test]
     fn a_held_number_comes_back_on_its_side() {
         let t = Instant::now();
-        let (left, right) = two_sides();
+        let (_, right) = two_sides();
         let mut n = played(&[1, 2, 3], t);
+        n.split(true, t);
         n.stream(right, true, t);
         assert!(!close_on(&mut n, 3, 2, right, t));
         n.opened(9, None, &info("P3", false), t + Duration::from_secs(30));
@@ -795,21 +801,26 @@ mod tests {
         assert_eq!(n.held_side(9), Some(right), "it comes back on the right");
         assert_eq!(n.resume(2, right), Some(GamepadPref::DualSense));
         assert_eq!(n.held_side(9), None, "it holds nothing now");
+    }
 
+    /// During a split a new controller takes no held place: it takes a free number and has no
+    /// side until it picks one. The held place waits for the controller that left it, which
+    /// takes it back on the side whose host kept it.
+    #[test]
+    fn a_new_controller_during_a_split_takes_no_held_place() {
+        let t = Instant::now();
+        let (left, right) = two_sides();
+        let mut n = played(&[1, 2, 3], t);
+        n.split(true, t);
+        n.stream(right, true, t);
         assert!(!close_on(&mut n, 2, 1, left, t));
         n.opened(8, None, &info("Spare", false), t);
-        assert_eq!(n.due(&[8]), [(8, 1)]);
-        assert_eq!(n.held_side(8), Some(left));
-        assert_eq!(
-            n.resume(1, right),
-            None,
-            "placed on the right, it declares its own kind"
-        );
-        assert_eq!(
-            n.take_ended(),
-            [(1, left)],
-            "the left side's host lets the pad go"
-        );
+        assert_eq!(number(&n, 8), Some(4), "a free number, not the held 2");
+        assert_eq!(n.held_side(8), None, "no side until it picks one");
+        assert_eq!(n.held_pads(t)[0].number, Some(2), "the place still waits");
+        n.opened(9, None, &info("P2", false), t);
+        assert_eq!(n.due(&[9]), [(9, 1)], "its own place");
+        assert_eq!(n.held_side(9), Some(left), "on the side that kept it");
     }
 
     /// A stream that ends on one side drops only the places its host held. The other side plays

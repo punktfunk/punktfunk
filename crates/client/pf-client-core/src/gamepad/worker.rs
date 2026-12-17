@@ -701,9 +701,10 @@ impl Worker {
 
     /// The window's sides changed. A controller that changes sides lets go on the old one
     /// before the new one takes it ([`Self::sync_open`]); a side the window closed with no
-    /// stream on it is forgotten.
+    /// stream on it is forgotten. The rules hear whether the window is split.
     fn on_sides(&mut self, sides: Sides) {
         self.placement = sides;
+        (self.numbers).split(self.placement.count() > 1, Instant::now());
         let (placement, streams) = (&self.placement, &self.streams);
         (self.sides).retain(|s| placement.has(s.id) || streams.iter().any(|(on, _)| *on == s.id));
         self.sync_open();
@@ -803,20 +804,37 @@ impl Worker {
     /// lizard mode.
     ///
     /// The rules hear a pad that is gone before a newcomer opens, so the newcomer can take its
-    /// number, and hear an open pad they count once its serial is readable.
+    /// number, and hear an open pad they count once its serial is readable. A pad they count
+    /// may have a side only then, the held place it takes back, so the controllers open again.
     fn sync_open(&mut self) {
         self.numbers.keep(&self.automatic_ids(), Instant::now());
         let (forwarded, menu) = (self.forwarded_ids(), self.menu_ids());
+        let want = self.wanted(&forwarded, &menu);
+        self.open_wanted(&want, &forwarded, &menu);
+        if self.count_open_pads() {
+            let again = self.wanted(&forwarded, &menu);
+            if again != want {
+                self.open_wanted(&again, &forwarded, &menu);
+            }
+        }
+        self.apply_numbers();
+    }
+
+    /// How each connected controller wants to be open ([`route::open_as`]).
+    fn wanted(&self, forwarded: &[u32], menu: &[u32]) -> Vec<(u32, route::Open)> {
         let streaming: Vec<SideId> = self.streams.iter().map(|(side, _)| *side).collect();
-        let want: Vec<(u32, route::Open)> = (self.order.iter())
+        (self.order.iter())
             .map(|&id| {
                 let (fwd, nav) = (forwarded.contains(&id), menu.contains(&id));
-                (
-                    id,
-                    route::open_as(self.side_of(id), &self.sides, &streaming, fwd, nav),
-                )
+                let side = self.side_of(id);
+                (id, route::open_as(side, &self.sides, &streaming, fwd, nav))
             })
-            .collect();
+            .collect()
+    }
+
+    /// Opens each controller as `want` says, closing what goes before opening what comes.
+    fn open_wanted(&mut self, want: &[(u32, route::Open)], forwarded: &[u32], menu: &[u32]) {
+        let streaming: Vec<SideId> = self.streams.iter().map(|(side, _)| *side).collect();
         let wants = |id: u32| {
             want.iter()
                 .find(|w| w.0 == id)
@@ -831,13 +849,11 @@ impl Worker {
             _ => None,
         };
         let shut = self.close_menu_pads(|id| menu_side(id).is_some());
-        self.reconcile_slots(&forwarded, |id| match wants(id) {
+        self.reconcile_slots(forwarded, |id| match wants(id) {
             route::Open::Slot(side) => Some(side),
             _ => None,
         });
-        self.open_menu_pads(&menu, shut, menu_side);
-        self.count_open_pads();
-        self.apply_numbers();
+        self.open_menu_pads(menu, shut, menu_side);
     }
 
     /// Closes each menu pad `keep` refuses. Answers the sides that lost one.
@@ -886,18 +902,19 @@ impl Worker {
     }
 
     /// Every open pad the rules count and do not know yet, in plug order, with the serial SDL
-    /// reads from it. The serial never reaches a log.
-    fn count_open_pads(&mut self) {
+    /// reads from it. The serial never reaches a log. True when it counted one.
+    fn count_open_pads(&mut self) -> bool {
         let new: Vec<(u32, Option<String>)> = (self.automatic_ids().into_iter())
             .filter(|&id| self.numbers.controller(id).is_none())
             .filter_map(|id| Some((id, self.open_pad(id)?.serial_number())))
             .collect();
         let now = Instant::now();
-        for (id, serial) in new {
-            if let Some(info) = self.pad_info(id) {
-                self.numbers.opened(id, serial.as_deref(), &info, now);
+        for (id, serial) in &new {
+            if let Some(info) = self.pad_info(*id) {
+                self.numbers.opened(*id, serial.as_deref(), &info, now);
             }
         }
+        !new.is_empty()
     }
 
     /// What the rules moved since the last call. Every open pad on a streaming side that now

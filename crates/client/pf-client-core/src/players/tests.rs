@@ -18,6 +18,8 @@ enum E {
     Stop,
     /// The held number gives up its place.
     End(u8),
+    /// The window splits (`true`), or shows one side again.
+    Split(bool),
     To(u32, u8),
     Forget(u32),
     Place(u32),
@@ -87,6 +89,7 @@ fn run(row: &Row) {
             E::Play => Event::Playing(true),
             E::Stop => Event::Playing(false),
             E::End(number) => Event::HoldEnds { number },
+            E::Split(on) => Event::Split(on),
             E::To(pad, to) => Event::Step { pad, to },
             E::Forget(pad) => Event::Forget { pad },
             E::Place(pad) => Event::Place { pad },
@@ -367,6 +370,38 @@ const TABLE: &[Row] = &[
             E::C(3),
         ],
         numbers: &[(1, Some(1)), (3, Some(2))],
+        ..ROW
+    },
+    Row {
+        name: "hold: during a split a newcomer takes a free number",
+        script: &[
+            E::C(1),
+            E::C(2),
+            E::Split(true),
+            E::Play,
+            E::P(1),
+            E::P(2),
+            E::G(2),
+            E::C(3),
+        ],
+        numbers: &[(1, Some(1)), (3, Some(3))],
+        held: &[2],
+        ..ROW
+    },
+    Row {
+        name: "hold: during a split the same controller takes its number back",
+        script: &[
+            E::C(1),
+            E::C(2),
+            E::Split(true),
+            E::Play,
+            E::P(1),
+            E::P(2),
+            E::G(2),
+            E::C(3),
+            E::Again(5, 2),
+        ],
+        numbers: &[(1, Some(1)), (3, Some(3)), (5, Some(2))],
         ..ROW
     },
     Row {
