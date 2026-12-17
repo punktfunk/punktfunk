@@ -678,16 +678,21 @@ impl Worker {
         route::side(&self.sides, side).map_or(self.every, |s| s.gates)
     }
 
-    /// Side `id`, from the shared asks when the client names it for the first time.
-    fn side_mut(&mut self, id: SideId) -> &mut Side {
+    /// Side `id`, from the shared asks when the client names it for the first time. A side the
+    /// window does not hold is `None`, and the call naming it changes nothing.
+    fn side_mut(&mut self, id: SideId) -> Option<&mut Side> {
         if route::side(&self.sides, id).is_none() {
+            if !self.placement.has(id) {
+                tracing::debug!(?id, "gamepad call names a side the window does not hold");
+                return None;
+            }
             self.sides.push(Side {
                 id,
                 gates: self.every,
                 menu: Steer::default(),
             });
         }
-        route::side_mut(&mut self.sides, id).expect("the side was just added")
+        route::side_mut(&mut self.sides, id)
     }
 
     /// The side controller `id` plays or steers on: the window's answer, else the side of its
@@ -1134,7 +1139,9 @@ impl Worker {
             "gamepad forwarding (slot opened)"
         );
         self.slots.push(slot);
-        self.side_mut(side).menu.settle.start(Instant::now());
+        if let Some(s) = self.side_mut(side) {
+            s.menu.settle.start(Instant::now());
+        }
     }
 
     /// Settings prefs for a physical DualSense/Edge (VID:PID, never the declared kind), and
@@ -1274,7 +1281,7 @@ impl Worker {
     /// The ring or a launch hold on `side`. Before its stream attaches it reads the side's
     /// menu pads, so they open even outside menu mode.
     fn set_ring_nav(&mut self, side: SideId, on: bool) {
-        let s = self.side_mut(side);
+        let Some(s) = self.side_mut(side) else { return };
         s.gates.ring_nav = on;
         s.menu.reset();
         if !self.streams_on(side) {
@@ -1796,7 +1803,7 @@ impl Worker {
     /// The stream on `side` ends, and after its slots close the numbers may move again once
     /// no side streams. Every hold of the side ends with it, its pad removed as a slot's is.
     /// The Deck driver goes off with the last stream, before the menu pads reopen, so no slot
-    /// is left to outlive it.
+    /// is left to outlive it. A side the window closed while it streamed is forgotten now.
     fn on_detach(&mut self, side: SideId) {
         let mut i = 0;
         while i < self.slots.len() {
@@ -1817,10 +1824,15 @@ impl Worker {
         if self.streams.is_empty() {
             set_valve_hidapi(false);
         }
+        if !self.placement.has(side) {
+            self.sides.retain(|s| s.id != side);
+        }
         self.sync_open();
         if self.gates(side).menu_mode {
             // Adopt still-held buttons so the exit chord cannot ghost-fire the menu.
-            self.side_mut(side).menu.reset();
+            if let Some(s) = self.side_mut(side) {
+                s.menu.reset();
+            }
         }
     }
 
@@ -1885,7 +1897,8 @@ impl Worker {
         if self.gates(side).masked == on {
             return;
         }
-        self.side_mut(side).gates.masked = on;
+        let Some(s) = self.side_mut(side) else { return };
+        s.gates.masked = on;
         self.push_sc2_gate();
         if on {
             if let Some(c) = self.stream(side) {
@@ -1895,7 +1908,9 @@ impl Worker {
             }
         } else {
             self.readopt_held(side);
-            self.side_mut(side).menu.reset();
+            if let Some(s) = self.side_mut(side) {
+                s.menu.reset();
+            }
         }
         tracing::info!(masked = on, "overlay input mask");
     }
@@ -1918,7 +1933,7 @@ impl Worker {
     }
 
     fn on_menu_mode(&mut self, side: SideId, on: bool) {
-        let s = self.side_mut(side);
+        let Some(s) = self.side_mut(side) else { return };
         s.gates.menu_mode = on;
         if on {
             s.menu.reset();
@@ -3124,6 +3139,43 @@ mod ctl_tests {
                 sdl3::hint::get("SDL_JOYSTICK_HIDAPI_STEAMDECK").as_deref(),
                 Some("0")
             );
+        });
+    }
+
+    /// A side the window closed is forgotten once its stream ends, and a call naming it later
+    /// brings it back neither with its menu mode nor at all.
+    #[test]
+    fn a_closed_side_stays_closed() {
+        with_worker(|w, tx, rx| {
+            let mut window = Sides::new(2);
+            let right = (window.open(crate::sides::Who::Keyboard)).expect("a second side");
+            tx.send(Ctl::Sides(window.clone())).unwrap();
+            tx.send(Ctl::MenuMode(right, true)).unwrap();
+            assert!(w.drain_ctl(&rx));
+            assert!(w.gates(right).menu_mode);
+            window.close(right);
+            tx.send(Ctl::Sides(window)).unwrap();
+            assert!(w.drain_ctl(&rx));
+            // As the worker keeps a closed side while its stream runs.
+            w.sides.push(Side {
+                id: right,
+                gates: Gates {
+                    menu_mode: true,
+                    ..w.every
+                },
+                menu: Steer::default(),
+            });
+            tx.send(Ctl::Detach(right)).unwrap();
+            assert!(w.drain_ctl(&rx));
+            assert!(
+                route::side(&w.sides, right).is_none(),
+                "gone with its stream"
+            );
+            tx.send(Ctl::MenuMode(right, true)).unwrap();
+            tx.send(Ctl::Mask(right, true)).unwrap();
+            assert!(w.drain_ctl(&rx));
+            assert!(route::side(&w.sides, right).is_none(), "named in vain");
+            assert!(!w.gates(right).menu_mode && !w.gates(right).masked);
         });
     }
 }
