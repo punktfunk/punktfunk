@@ -147,6 +147,8 @@ echo "==> configuring"
 #                               system libwayland the game already has, never a bundled copy.
 #   -Dinput_emulation=enabled   gamescope's EIS server, the only way keyboard and mouse reach a
 #                               session the host spawns. `auto` drops it without libeis headers.
+#   -Dwlroots:werror=false      the pinned wlroots turns warnings into errors, so a new enum value in
+#                               a system header (libinput) would stop the build.
 #
 # `force_fallback_for` includes **wlroots** on purpose, and it is load-bearing for a binary we
 # SHIP: gamescope vendors a wlroots submodule, but meson prefers a system one when the build host
@@ -182,6 +184,7 @@ meson setup "$BUILD" "$SRCDIR" \
   "${BUNDLE_OPTS[@]}" \
   -Dpipewire=enabled \
   -Dinput_emulation=enabled \
+  -Dwlroots:werror=false \
   -Denable_tests=false \
   -Denable_openvr_support=false \
   -Denable_gamescope_wsi_layer=false
