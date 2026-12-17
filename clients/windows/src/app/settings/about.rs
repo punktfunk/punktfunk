@@ -22,12 +22,12 @@ pub(super) fn about_section(pal: &Palette, set_screen: &AsyncSetState<Screen>) -
         }
     });
     // App identity + version at the top of the About card (the WinUI Settings convention).
-    // CARGO_PKG_VERSION is the workspace version, baked in at compile time.
+    // The stamped version, so a canary names the build it is.
     let about_identity = vstack((
         text("Punktfunk")
             .font_size(20.0)
             .font_weight(FontWeight::SEMI_BOLD),
-        text(client::about_version_line(env!("CARGO_PKG_VERSION")))
+        text(client::about_version_line(crate::version::get()))
             .font_size(12.0)
             .foreground(pal.get(Token::SecondaryText)),
     ))

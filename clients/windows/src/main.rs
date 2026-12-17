@@ -44,6 +44,9 @@ mod shell_window;
 mod spawn;
 #[cfg(windows)]
 mod trust;
+// The stampable version `pack-msix.ps1` writes.
+#[cfg(windows)]
+mod version;
 
 #[cfg(windows)]
 use pf_client_core::host_text::shown;
