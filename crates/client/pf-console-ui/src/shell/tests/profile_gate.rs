@@ -694,6 +694,27 @@ fn a_host_without_a_second_seat_joins_the_side_that_plays_on_it() {
     assert_eq!(s.take_map_action(), None, "the keyboard stays on the left");
 }
 
+/// The card of a host another side plays on names that side first, where OK joins it: not
+/// with one side, and not once the host's list offers this device a second seat.
+#[test]
+fn a_host_card_names_the_side_that_plays_on_it() {
+    let (mut s, _console, _bus, row) = asking(None);
+    let said = |s: &mut Shell| {
+        draw(s);
+        s.focus_announcement().unwrap_or_default()
+    };
+    let alone = said(&mut s);
+    assert!(
+        alone.starts_with(&format!("{}, Online", row.name)),
+        "{alone}"
+    );
+    split_beside_kid(&mut s);
+    assert_eq!(said(&mut s), alone.replacen(", ", ", Left side \u{b7} ", 1));
+    s.profiles
+        .learn("aa11", &on_seats(&[("kid", "Kid"), ("own", "Ben")]));
+    assert_eq!(said(&mut s), alone, "a door: Who plays asks instead");
+}
+
 /// A door asks who plays even with a pick remembered: the profile the left side plays as is
 /// marked and can't be picked, and the side that streams names its own profile in a call for
 /// its seat while the screen is split, and no profile once it is whole.
