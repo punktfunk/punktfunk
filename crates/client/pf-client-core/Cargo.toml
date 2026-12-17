@@ -137,6 +137,8 @@ sdl3 = { version = "0.23", features = ["hidapi", "build-from-source"], optional 
 windows = { workspace = true, optional = true, features = [
     # Features are header-named: windows-rs generates from the SDK headers directly, one
     # feature per header.
+    # GetCurrentPackageFamilyName, which tells an MSIX install apart (update.rs).
+    "appmodel",
     # Open/Get/SetClipboardData, the sequence number, SystemParametersInfoW.
     "winuser",
     # The GlobalAlloc block the clipboard takes ownership of, its HGLOBAL and HANDLE.
