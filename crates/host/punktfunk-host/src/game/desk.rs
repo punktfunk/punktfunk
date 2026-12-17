@@ -10,7 +10,7 @@
 use crate::events::{Plane, ProfileRef};
 use crate::gamelease::{GameLease, GameRef, GameState};
 use crate::library::{LaunchTarget, SteamEntries, View};
-use crate::session_launch::{LaunchOwner, Pads};
+use crate::session_launch::LaunchOwner;
 use crate::session_status::GameSnapshot;
 use crate::vdisplay::Compositor;
 use pf_paths::seat::{HostRole, SeatRole};
@@ -360,30 +360,15 @@ pub(crate) fn start(
     let Begin::Started(n, cancel) = begin(&target.game) else {
         return Ok((via, true));
     };
-    let owner = launch_owner(profile, Vec::new());
     let title = target.game.title.clone();
     let worker = std::thread::Builder::new()
         .name("pf1-desk".into())
-        .spawn(move || run(n, target, owner, at, &cancel));
+        .spawn(move || run(n, target, profile, at, &cancel));
     if let Err(error) = worker {
         tracing::warn!(%error, "desk launch thread did not start");
         refused(n, not_started(&title));
     }
     Ok((via, false))
-}
-
-/// The desk as a launch's owner: its key, plane `local`, the owner `profile`, `pads` for an
-/// emulator's players.
-fn launch_owner(profile: Option<ProfileRef>, pads: Vec<hermir::PadRef>) -> LaunchOwner {
-    LaunchOwner {
-        client: KEY.into(),
-        fingerprint: Some(KEY.into()),
-        plane: Plane::Local,
-        preset: None,
-        profile,
-        pads: Pads::Desk(pads),
-        screen: None,
-    }
 }
 
 /// Asks the Steam that owns the box's screen to run its entry `appid` for `game`, through the
@@ -503,7 +488,7 @@ fn hand_over(
     };
     let filter = crate::emulators::SdlFilter::parse(ignore, except);
     let pads = filter.map(|f| crate::emulators::desk_pads(&f));
-    let owner = launch_owner(profile, pads.unwrap_or_default());
+    let owner = LaunchOwner::desk(KEY, profile, pads.unwrap_or_default());
     let called_off = || cancel.load(Ordering::Relaxed);
     let crate::session_launch::Prepared {
         claim,
@@ -531,8 +516,7 @@ fn hand_over(
             game: target.game,
         });
     }
-    let (fp, id) = (owner.fingerprint.as_deref(), target.game.id.as_deref());
-    crate::gamelease::end_others_for_new_launch(fp, id);
+    crate::gamelease::end_others_for_new_launch(Some(KEY), target.game.id.as_deref());
     let answer = Handoff::Start {
         token: token.clone(),
         game: target.game.clone(),
@@ -576,7 +560,7 @@ fn lease_for(
         stamp,
         claim,
         crate::session_launch::Spawned::default(),
-        crate::session_launch::LeaseExtras {
+        crate::session_launch::LeaseWatch {
             window: Some(crate::gamelease::WindowSource::Gamescope { seat: None, appid }),
             outcome: Some(tx),
             ..Default::default()
@@ -650,7 +634,7 @@ pub(crate) fn report(token: &str, report: Report) -> Result<(), ReportRefused> {
             }
             let claim = row.claim.as_ref();
             let (lease, said) = lease_for(row.n, &h.target, &h.owner, h.stamp, claim, h.appid);
-            let profile = h.owner.profile.as_ref().map(|p| p.id.clone());
+            let profile = h.owner.profile().map(|p| p.id.clone());
             let credit = claim.and_then(|c| c.credits()).map(str::to_string);
             if row.cancelled() {
                 crate::gamelease::terminate(lease.shared(), "ended from the management API");
@@ -697,10 +681,10 @@ impl Drop for Unsettled {
     }
 }
 
-/// Row `n`'s launch: prepare, start, then the lease in the row until the game is gone. On Linux
-/// the pads at the desk are read just before prepare, for an emulator's players. A launch that
-/// never starts leaves its outcome on the row. Once End sets `cancel`, the download wait stops,
-/// nothing spawns, and the row goes with no outcome.
+/// Row `n`'s launch, credited to `profile`: prepare, start, then the lease in the row until the
+/// game is gone. On Linux the pads at the desk are read just before prepare, for an emulator's
+/// players. A launch that never starts leaves its outcome on the row. Once End sets `cancel`,
+/// the download wait stops, nothing spawns, and the row goes with no outcome.
 #[cfg_attr(
     not(any(windows, target_os = "linux")),
     allow(
@@ -708,18 +692,16 @@ impl Drop for Unsettled {
         reason = "macOS starts on the desktop the host runs in"
     )
 )]
-fn run(n: u64, target: LaunchTarget, owner: LaunchOwner, at: At, cancel: &AtomicBool) {
+fn run(n: u64, target: LaunchTarget, profile: Option<ProfileRef>, at: At, cancel: &AtomicBool) {
     let _unsettled = Unsettled {
         n,
         title: target.game.title.clone(),
     };
     #[cfg(target_os = "linux")]
-    let owner = LaunchOwner {
-        pads: Pads::Desk(crate::emulators::desk_pads(
-            &crate::emulators::SdlFilter::default(),
-        )),
-        ..owner
-    };
+    let pads = crate::emulators::desk_pads(&crate::emulators::SdlFilter::default());
+    #[cfg(not(target_os = "linux"))]
+    let pads = Vec::new();
+    let owner = LaunchOwner::desk(KEY, profile, pads);
     let called_off = || cancel.load(Ordering::Relaxed);
     let crate::session_launch::Prepared {
         claim,
@@ -742,14 +724,7 @@ fn run(n: u64, target: LaunchTarget, owner: LaunchOwner, at: At, cancel: &Atomic
         &owner,
         claim.as_ref(),
         #[cfg(target_os = "linux")]
-        crate::session_launch::SpawnAt {
-            compositor: at,
-            nested_spawn: false,
-            seat: None,
-            place: crate::library::Place::Desk,
-            compositor_pid: None,
-            joined: false,
-        },
+        crate::session_launch::SpawnAt::desk(at),
         #[cfg(windows)]
         &at,
     );
@@ -757,7 +732,7 @@ fn run(n: u64, target: LaunchTarget, owner: LaunchOwner, at: At, cancel: &Atomic
         return refused(n, not_started(&target.game.title));
     }
     #[cfg(target_os = "linux")]
-    let window = crate::native::window_source(
+    let window = crate::session_launch::window_source(
         at,
         None,
         None,
@@ -778,7 +753,7 @@ fn run(n: u64, target: LaunchTarget, owner: LaunchOwner, at: At, cancel: &Atomic
         stamp,
         claim.as_ref(),
         spawned,
-        crate::session_launch::LeaseExtras {
+        crate::session_launch::LeaseWatch {
             window,
             outcome: Some(tx),
             ..Default::default()
@@ -788,12 +763,9 @@ fn run(n: u64, target: LaunchTarget, owner: LaunchOwner, at: At, cancel: &Atomic
     opened(n, claim, lease, said);
 }
 
-/// The refusal for a title the host started nothing for.
+/// The refusal for a title the host started nothing for: a launch's verdict with nothing adopted.
 fn not_started(title: &str) -> LaunchOutcome {
-    use punktfunk_core::quic::LaunchOutcomeKind;
-    let text = format!("Couldn't start {title} — this host had nothing to run for it");
-    LaunchOutcome::new(LaunchOutcomeKind::Refused, &text)
-        .worded("launch_nothing_to_run", &[("title", title)])
+    crate::session_launch::launch_verdict(title, None, false)
 }
 
 #[cfg(test)]
@@ -980,19 +952,11 @@ pub(crate) mod lease_tests {
         }
     }
 
-    fn owner() -> LaunchOwner {
-        LaunchOwner {
-            client: KEY.into(),
-            fingerprint: Some(KEY.into()),
-            plane: Plane::Local,
-            preset: None,
-            profile: Some(ProfileRef {
-                id: "0d0d0d0d0d0d".into(),
-                display_name: "Owner".into(),
-            }),
-            pads: Pads::Desk(Vec::new()),
-            screen: None,
-        }
+    fn profile() -> Option<ProfileRef> {
+        Some(ProfileRef {
+            id: "0d0d0d0d0d0d".into(),
+            display_name: "Owner".into(),
+        })
     }
 
     /// Starts `target` as [`start`] does once it has a row, on a desktop that is not there.
@@ -1000,7 +964,7 @@ pub(crate) mod lease_tests {
         let Begin::Started(n, cancel) = begin(&target.game) else {
             panic!("{} is already running", target.game.title);
         };
-        std::thread::spawn(move || run(n, target, owner(), Compositor::Kwin, &cancel));
+        std::thread::spawn(move || run(n, target, profile(), Compositor::Kwin, &cancel));
         n
     }
 
@@ -1082,7 +1046,7 @@ pub(crate) mod lease_tests {
         assert_eq!(end(id), 1);
         assert_eq!(end(id), 0, "already called off");
         assert_eq!(state(id), None, "the row goes at once");
-        run(n, target, owner(), Compositor::Kwin, &cancel);
+        run(n, target, profile(), Compositor::Kwin, &cancel);
         // A spawn would have left the row holding a lease, a refusal its outcome.
         let left = rows().iter().any(|r| r.n == n);
         assert!(!left, "the worker dropped its row");

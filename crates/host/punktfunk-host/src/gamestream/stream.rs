@@ -203,6 +203,10 @@ pub fn start(
             // The control loop bumps these without a session handle, so they are cleared
             // here rather than made fresh: the summary must not carry the last session's input.
             counters.reset();
+            let controls = crate::session_status::SessionControls {
+                fingerprint: life.fingerprint.clone(),
+                ..crate::session_status::SessionControls::open()
+            };
             let live_session =
                 crate::session_status::register(crate::session_status::Registration {
                     mode: Arc::new(std::sync::atomic::AtomicU64::new(
@@ -225,10 +229,7 @@ pub fn start(
                     game: None,
                     capture_health: live.capture_health.clone(),
                     join: cfg.joined.is_some(),
-                    controls: crate::session_status::SessionControls {
-                        fingerprint: life.fingerprint.clone(),
-                        ..crate::session_status::SessionControls::open()
-                    },
+                    controls: controls.clone(),
                     bit_depth: if cfg.hdr { 10 } else { 8 },
                     chroma: cfg.chroma,
                     counters: counters.clone(),
@@ -255,6 +256,7 @@ pub fn start(
                 &live,
                 &life,
                 &lifecycle,
+                &controls,
             );
             // Clean return is a stop; error is `error`. Compat has no typed close code.
             let reason = match &result {
@@ -306,6 +308,7 @@ fn run(
     live: &LiveTelemetry,
     life: &GameLifetime,
     lifecycle: &crate::lifecycle::Lifecycle,
+    controls: &crate::session_status::SessionControls,
 ) -> Result<()> {
     pf_frame::session_tuning::on_hot_thread();
     // Every source below resolves the compositor, which cancels a pending Game Mode hand-back.
@@ -344,76 +347,20 @@ fn run(
 
     // Not pooled: a reconnect at a different resolution needs a freshly-sized output.
     if pf_host_config::config().video_source.as_deref() == Some("virtual") {
-        let target = resolve_gs_app(app);
-        // RTSP carries no device name; the peer IP is the stats-capture label too.
-        let owner = crate::session_launch::LaunchOwner {
-            client: client_label.clone(),
-            fingerprint: life.fingerprint.clone(),
-            plane: crate::events::Plane::Gamestream,
-            preset: None,
-            profile: None,
-            pads: crate::session_launch::Pads::Session {
-                kind: punktfunk_core::config::GamepadPref::Xbox360,
-                roster: None,
-                device: None,
-            },
-            screen: Some(hermir::Size {
-                width: cfg.width,
-                height: cfg.height,
-            }),
-        };
-        // The entry's own `apps.json` prep, then its library entry's when that entry is what
-        // launches: a hidden title's steps don't run. `PF_APP_TITLE` and the `PF_STREAM_*`
-        // names the native plane's prep env and the marker file use.
-        let mut prep_cmds = app.map(|a| a.prep.clone()).unwrap_or_default();
-        let launched = target.as_ref().and_then(|t| t.game.id.as_deref());
-        if let Some(lib_id) = app
-            .and_then(|a| a.library_id.as_deref())
-            .filter(|id| launched == Some(*id))
-        {
-            prep_cmds.extend(crate::library::prep_for(lib_id));
-        }
-        let mut prep_env = vec![(
-            "PF_APP_TITLE".to_string(),
-            app.map(|a| a.title.clone()).unwrap_or_default(),
-        )];
-        prep_env.extend(crate::hooks::prep_mode_env(
-            cfg.width, cfg.height, cfg.fps, cfg.hdr,
-        ));
-        // Moonlight has no resume, so a relaunch is what reprieves the leftover game.
-        let crate::session_launch::Prepared {
-            claim: launch_claim,
-            stamp: launch_stamp,
-            prep: _prep,
-            declined,
-            waiting: _waiting,
-        } = crate::session_launch::prepare(target.as_ref(), &owner, &prep_cmds, &prep_env, &|| {
-            life.quit.load(Ordering::Relaxed)
-        });
-        // The title's files never arrived: Moonlight has no notice channel, so stream without it.
-        let target = match declined {
-            Some(refusal) => {
-                tracing::warn!(reason = %refusal.message, "streaming without the launched title");
-                None
-            }
-            None => target,
-        };
+        // `_held` outlives the source: prep is undone after the display is gone.
+        let (launch, _held) =
+            prepare_gs_launch(&cfg, app, &client_label, controls, life, lifecycle);
+        // Kept for the rebuild, which re-opens the source after the launch has started.
+        let command = launch.command().map(str::to_owned);
         // Re-runnable: the encode loop calls it again on a mid-stream capture loss.
         let GsSource {
             mut capturer,
             compositor,
             route: gamescope_route,
-            nested_launch_started,
-            #[cfg(target_os = "linux")]
-            seat,
-            #[cfg(target_os = "linux")]
-            compositor_pid,
+            landed,
             #[cfg(target_os = "linux")]
             lease,
-        } = open_gs_virtual_source(&cfg, app, target.as_ref(), life, true, device)?;
-        // Only Linux `launch_is_nested` reads them; gamescope does not exist on Windows.
-        #[cfg(not(target_os = "linux"))]
-        let _ = (&gamescope_route, nested_launch_started);
+        } = open_gs_virtual_source(&cfg, app, command.as_deref(), life, true, device)?;
         // GameStream holds a real display; without this, Windows `admit` budgets cannot see it.
         // `None` identity is the anonymous slot. A joiner's row is the owner's display at the
         // owner's mode. Dropped at the end of `run`.
@@ -447,74 +394,7 @@ fn run(
             h = cfg.height,
             "video source: virtual display (native client resolution)"
         );
-        // Launch now that capture is live, for backends that do not nest via `set_launch_command`.
-        let spawned = crate::session_launch::spawn(
-            target.as_ref(),
-            &owner,
-            launch_claim.as_ref(),
-            #[cfg(target_os = "linux")]
-            crate::session_launch::SpawnAt {
-                compositor,
-                nested_spawn: crate::vdisplay::launch_is_nested(
-                    compositor,
-                    gamescope_route.as_ref(),
-                ) && nested_launch_started,
-                seat: seat.as_deref(),
-                place: crate::library::Place::Stream,
-                compositor_pid,
-                joined: cfg.joined.is_some(),
-            },
-            #[cfg(windows)]
-            &crate::library::View::here(),
-        );
-
-        // Exit ends the session; session end can end the game only if asked, and a drop waits
-        // the reconnect window (`design/session-game-lifetime.md`).
-        let _game_life = target.as_ref().map(|t| {
-            let on_game_exit = life.on_game_exit.clone();
-            let lifecycle = lifecycle.clone();
-            // The box session the game lands in; one in its own gamescope spawn has none.
-            #[cfg(target_os = "linux")]
-            let box_session =
-                (!crate::vdisplay::launch_is_nested(compositor, gamescope_route.as_ref()))
-                    .then(crate::vdisplay::mark_session);
-            #[cfg(not(target_os = "linux"))]
-            let box_session = None;
-            let on_exit = crate::session_launch::end_on_game_exit(box_session, move || {
-                tracing::info!("the launched game exited — ending the session");
-                lifecycle.end(crate::events::SessionEndReason::GameExited);
-                // Skip keep-alive linger so the next `/launch` starts clean.
-                on_game_exit();
-            });
-            let lease = crate::session_launch::lease(
-                t,
-                &owner,
-                launch_stamp,
-                launch_claim.as_ref(),
-                spawned,
-                // No per-session head to watch, no pool generation, no control channel of
-                // ours: a Moonlight launch keeps the `running` stage, never isolates, and its
-                // launch findings stay in the log.
-                crate::session_launch::LeaseExtras {
-                    #[cfg(target_os = "linux")]
-                    nested: crate::vdisplay::launch_is_nested(compositor, gamescope_route.as_ref()),
-                    ..Default::default()
-                },
-                Box::new(on_exit),
-            );
-            // Drops first so the console does not briefly show live and `grace` rows together.
-            let published = crate::session_status::publish_gamestream_game(lease.shared());
-            (
-                published,
-                crate::gamelease::SessionGuard::new(
-                    lease,
-                    life.quit.clone(),
-                    life.fingerprint.clone(),
-                    // Drop opens the reconnect window the next `/launch` of this title matches.
-                    launch_claim,
-                ),
-            )
-        });
+        let _game_life = start_gs_launch(launch, &landed);
         // The output the stream captures now, for a re-attach after a loss that leaves it up.
         #[cfg(target_os = "linux")]
         let attached = std::cell::RefCell::new((compositor, gamescope_route.clone(), lease));
@@ -553,7 +433,7 @@ fn run(
                     anyhow::bail!("no output to re-attach to");
                 }
             }
-            let s = open_gs_virtual_source(&cfg, app, target.as_ref(), life, false, device)?;
+            let s = open_gs_virtual_source(&cfg, app, command.as_deref(), life, false, device)?;
             // A native client joining this display next finds it where it moved.
             crate::vdisplay::admission::publish_display(
                 &life.preempted,
@@ -710,6 +590,85 @@ fn run(
     result
 }
 
+/// A Moonlight session's launch, before its source opens; blocking. What launches is the
+/// `/launch` entry resolved against the host's library, with the entry's own `apps.json` prep,
+/// then its library entry's when that entry is what launches: a hidden title's steps don't run.
+/// RTSP carries no device name, so the peer IP labels it. Moonlight has no resume, so a relaunch
+/// is what reprieves the leftover game.
+fn prepare_gs_launch(
+    cfg: &StreamConfig,
+    app: Option<&super::apps::AppEntry>,
+    client_label: &str,
+    controls: &crate::session_status::SessionControls,
+    life: &GameLifetime,
+    lifecycle: &crate::lifecycle::Lifecycle,
+) -> (
+    crate::session_launch::SessionLaunch,
+    crate::session_launch::Held,
+) {
+    let target = resolve_gs_app(app);
+    let mut prep = app.map(|a| a.prep.clone()).unwrap_or_default();
+    let launched = target.as_ref().and_then(|t| t.game.id.as_deref());
+    if let Some(lib_id) = app
+        .and_then(|a| a.library_id.as_deref())
+        .filter(|id| launched == Some(*id))
+    {
+        prep.extend(crate::library::prep_for(lib_id));
+    }
+    // `PF_APP_TITLE` and the `PF_STREAM_*` names the native plane's prep env and the marker
+    // file use.
+    let mut prep_env = vec![(
+        "PF_APP_TITLE".to_string(),
+        app.map(|a| a.title.clone()).unwrap_or_default(),
+    )];
+    prep_env.extend(crate::hooks::prep_mode_env(
+        cfg.width, cfg.height, cfg.fps, cfg.hdr,
+    ));
+    let ask = crate::session_launch::LaunchAsk {
+        target,
+        client: client_label.to_owned(),
+        plane: crate::events::Plane::Gamestream,
+        pads: crate::session_launch::PadsAsk::Fixed(punktfunk_core::config::GamepadPref::Xbox360),
+        screen: hermir::Size {
+            width: cfg.width,
+            height: cfg.height,
+        },
+        prep,
+        prep_env,
+    };
+    let (launch, held, declined) = crate::session_launch::SessionLaunch::prepare(
+        ask,
+        controls,
+        lifecycle,
+        &|| life.quit.load(Ordering::Relaxed),
+        // Skip keep-alive linger so the next `/launch` starts clean.
+        life.on_game_exit.clone(),
+    );
+    // The title's files never arrived: Moonlight has no notice channel, so stream without it.
+    if let Some(refusal) = declined {
+        tracing::warn!(reason = %refusal.message, "streaming without the launched title");
+    }
+    (launch, held)
+}
+
+/// Once capture is live: [`crate::session_launch::SessionLaunch::start`], with no head of its
+/// own and no control channel, so a Moonlight launch keeps the `running` stage, never isolates,
+/// and its findings stay in the log. Then the game's row is published for the console. The pair
+/// drops in order: the row first, so the console never shows it beside the reconnect row.
+fn start_gs_launch(
+    launch: crate::session_launch::SessionLaunch,
+    at: &crate::session_launch::Landed,
+) -> (
+    Option<impl Sized + use<>>,
+    Option<crate::gamelease::SessionGuard>,
+) {
+    let guard = launch.start(at, crate::session_launch::LeaseExtras::default());
+    let published = guard
+        .as_ref()
+        .map(|g| crate::session_status::publish_gamestream_game(g.shared()));
+    (published, guard)
+}
+
 /// Capturer on the pinned physical monitor for the portal source
 /// (`design/per-monitor-portal-capture.md`). Not [`open_gs_virtual_source`]: a mirror launches
 /// nothing and creates no virtual output. A missing monitor fails the stream rather than
@@ -839,15 +798,7 @@ struct GsSource {
     capturer: Box<dyn Capturer>,
     compositor: crate::vdisplay::Compositor,
     route: Option<crate::vdisplay::GamescopeRoute>,
-    /// This acquire spawned gamescope with the launch as its primary child. A keep-alive reuse
-    /// spawned nothing.
-    nested_launch_started: bool,
-    /// The gamescope seat a launch that did not nest goes to. `None` off a gamescope spawn.
-    #[cfg(target_os = "linux")]
-    seat: Option<String>,
-    /// That gamescope's process. `None` off a gamescope spawn.
-    #[cfg(target_os = "linux")]
-    compositor_pid: Option<u32>,
+    landed: crate::session_launch::Landed,
     /// The output, for a re-attach after a capture loss that leaves it up. `None` for a portal fd.
     #[cfg(target_os = "linux")]
     lease: Option<crate::capture::OutputLease>,
@@ -858,13 +809,14 @@ struct GsSource {
 /// route, at its mode. Else the app's own `compositor` wins; otherwise the native plane's
 /// [`crate::compositor_route::resolve_compositor`] picks, pin included. Only a connect
 /// (`revive`) may revive a session. Re-run on mid-stream capture loss to follow a Desktop↔Game
-/// switch. Does not launch the app — a rebuild must not re-spawn it. The capturer owns the
-/// output keepalive; the factory is dropped here.
+/// switch. Does not launch the app — a rebuild must not re-spawn it — but hands `command` to a
+/// display that starts the launch with itself, and says where a launch lands. The capturer owns
+/// the output keepalive; the factory is dropped here.
 fn open_gs_virtual_source(
     cfg: &StreamConfig,
     app: Option<&super::apps::AppEntry>,
     // Resolved once by the caller so a rebuild cannot re-resolve to something different.
-    launch: Option<&crate::library::LaunchTarget>,
+    command: Option<&str>,
     life: &GameLifetime,
     revive: bool,
     device: Option<[u8; 32]>,
@@ -884,7 +836,7 @@ fn open_gs_virtual_source(
     } else {
         // Gate on a resolved command so an unresolvable entry falls back to auto routing.
         // Host policy only: a Moonlight cert is not a console device, same as admission.
-        let has_launch = launch.and_then(|t| t.command.as_deref()).is_some();
+        let has_launch = command.is_some();
         // No per-session injector on this plane: input always takes the shared backend.
         crate::compositor_route::resolve_compositor(
             punktfunk_core::config::CompositorPref::Auto,
@@ -901,7 +853,7 @@ fn open_gs_virtual_source(
     // for the display as its owner lit it, which may stream SDR.
     vd.set_hdr(joined.as_ref().map_or(cfg.hdr, |(_, d)| d.hdr));
     // Per-session, not a process-global env: concurrent sessions must not stomp launch targets.
-    vd.set_launch_command(launch.and_then(|t| t.command.clone()));
+    vd.set_launch_command(command.map(str::to_owned));
     // Same reason: a process env let either plane retarget the other's `create`.
     vd.set_gamescope_route(gamescope_route.clone());
     vd.set_join_live(cfg.joined.is_some());
@@ -932,13 +884,13 @@ fn open_gs_virtual_source(
         None,
     )
     .context("create virtual output at client resolution")?;
-    let nested_launch_started = vd.nested_launch_started();
-    #[cfg(target_os = "linux")]
-    let seat = vout.seat.clone();
-    #[cfg(target_os = "linux")]
-    let compositor_pid = vout
-        .pool_gen
-        .and_then(crate::vdisplay::registry::compositor_pid_for);
+    let landed = crate::session_launch::Landed::of(
+        &*vd,
+        compositor,
+        gamescope_route.as_ref(),
+        vout.pool_gen,
+        cfg.joined.is_some(),
+    );
     #[cfg(target_os = "linux")]
     let lease = crate::capture::OutputLease::of(&vout);
     let capturer = gs_capture_output(vout, cfg, compositor, gamescope_route.as_ref())?;
@@ -946,11 +898,7 @@ fn open_gs_virtual_source(
         capturer,
         compositor,
         route: gamescope_route,
-        nested_launch_started,
-        #[cfg(target_os = "linux")]
-        seat,
-        #[cfg(target_os = "linux")]
-        compositor_pid,
+        landed,
         #[cfg(target_os = "linux")]
         lease,
     })
@@ -2697,5 +2645,324 @@ mod tests {
         }
         assert_eq!(a.budget_kbps, 4_000, "floor clamps to the cap");
         assert_eq!(a.fec_pct, GsAdapt::FEC_MAX);
+    }
+
+    /// How GameStream starts a game, through the functions `run` calls, row by row from the
+    /// launch table ([`crate::session_launch::launch_rows`]). Each test runs in a child with a
+    /// scratch config dir.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    mod launch {
+        use super::*;
+        use crate::events::SessionEndReason;
+        use crate::gamestream::apps::AppEntry;
+        use crate::session_launch::launch_rows::{self, Setup, Title};
+        use crate::session_launch::seen::{self, Step};
+        use std::sync::atomic::AtomicUsize;
+
+        /// The paired certificate a Moonlight session names.
+        const FP: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+
+        /// One Moonlight session's game-lifetime wiring and controls, as `start` builds them,
+        /// and how often it asked the plane to quit at a game's exit.
+        struct Session {
+            life: GameLifetime,
+            lifecycle: crate::lifecycle::Lifecycle,
+            controls: crate::session_status::SessionControls,
+            quits: Arc<AtomicUsize>,
+        }
+
+        fn session() -> Session {
+            let quit = Arc::new(AtomicBool::new(false));
+            let quits = Arc::new(AtomicUsize::new(0));
+            let counted = quits.clone();
+            Session {
+                lifecycle: crate::lifecycle::Lifecycle::with_quit(quit.clone()),
+                life: GameLifetime {
+                    quit,
+                    preempted: Arc::new(AtomicBool::new(false)),
+                    fingerprint: Some(FP.into()),
+                    owner_ip: launch_rows::PEER.parse().ok(),
+                    av_ping: [0; crate::gamestream::AV_PING_LEN],
+                    on_game_exit: Arc::new(move || {
+                        counted.fetch_add(1, Ordering::SeqCst);
+                    }),
+                },
+                controls: crate::session_status::SessionControls {
+                    fingerprint: Some(FP.into()),
+                    ..crate::session_status::SessionControls::open()
+                },
+                quits,
+            }
+        }
+
+        /// The catalog entry a `/launch` names: `name`, a library title of its own.
+        fn app(setup: &Setup, name: &str, prep: Vec<crate::hooks::PrepCmd>) -> Option<AppEntry> {
+            let missing = match setup.title {
+                Title::None => return None,
+                Title::Runs => false,
+                Title::FilesNeverCome => true,
+            };
+            let id = launch_rows::add_title(name, missing, &launch_rows::command(), &[]);
+            Some(AppEntry {
+                library_id: Some(id),
+                prep,
+                ..entry(name, None)
+            })
+        }
+
+        /// The ANNOUNCE a row's client sent, at the table's screen.
+        fn config(setup: &Setup) -> StreamConfig {
+            let (width, height) = launch_rows::SCREEN;
+            StreamConfig {
+                width,
+                height,
+                mirrored: setup.mirrored,
+                joined: setup
+                    .joined
+                    .then(|| ((width, height, 60), Default::default())),
+                ..cfg(1, false)
+            }
+        }
+
+        /// [`start_gs_launch`] on the source `setup` describes. The display is not pooled, so it
+        /// hands over no seat and no compositor process, as native's registry read finds none.
+        fn start(
+            setup: &Setup,
+            cfg: &StreamConfig,
+            launch: crate::session_launch::SessionLaunch,
+        ) -> (
+            Option<impl Sized + use<>>,
+            Option<crate::gamelease::SessionGuard>,
+        ) {
+            #[cfg(target_os = "linux")]
+            let (compositor, route, spawned_here) = match setup.gamescope {
+                None => (crate::vdisplay::Compositor::Kwin, None, false),
+                Some(here) => (
+                    crate::vdisplay::Compositor::Gamescope,
+                    Some(crate::vdisplay::GamescopeRoute::Spawn),
+                    here,
+                ),
+            };
+            #[cfg(not(target_os = "linux"))]
+            let (compositor, route, spawned_here) = {
+                let _ = setup;
+                (crate::vdisplay::Compositor::Kwin, None, false)
+            };
+            let landed = crate::session_launch::Landed::of(
+                &Shown(spawned_here),
+                compositor,
+                route.as_ref(),
+                None,
+                cfg.joined.is_some(),
+            );
+            start_gs_launch(launch, &landed)
+        }
+
+        /// A display that says only whether its acquire spawned gamescope with the launch.
+        struct Shown(bool);
+
+        impl crate::vdisplay::VirtualDisplay for Shown {
+            fn kind(&self) -> crate::vdisplay::DisplayKind {
+                crate::vdisplay::DisplayKind::Own(crate::vdisplay::Compositor::Kwin)
+            }
+            fn create(
+                &mut self,
+                _screen: &crate::vdisplay::Screen,
+            ) -> anyhow::Result<crate::vdisplay::VirtualOutput> {
+                anyhow::bail!("never shown")
+            }
+            fn nested_launch_started(&self) -> bool {
+                self.0
+            }
+        }
+
+        /// One `/launch` of `app` as `run` makes it, and the steps it took. The launch's prep
+        /// and waiting row drop with it.
+        fn launch(
+            s: &Session,
+            setup: &Setup,
+            app: Option<&AppEntry>,
+        ) -> (
+            (
+                Option<impl Sized + use<>>,
+                Option<crate::gamelease::SessionGuard>,
+            ),
+            Vec<Step>,
+        ) {
+            let cfg = config(setup);
+            seen::take();
+            let (launch, _held) = prepare(s, &cfg, app);
+            let pair = start(setup, &cfg, launch);
+            (pair, seen::take())
+        }
+
+        /// [`prepare_gs_launch`] for `s`, as `run` calls it.
+        fn prepare(
+            s: &Session,
+            cfg: &StreamConfig,
+            app: Option<&AppEntry>,
+        ) -> (
+            crate::session_launch::SessionLaunch,
+            crate::session_launch::Held,
+        ) {
+            let peer = launch_rows::PEER;
+            prepare_gs_launch(cfg, app, peer, &s.controls, &s.life, &s.lifecycle)
+        }
+
+        /// The stamp the launch's lease adopts against.
+        fn lease_stamp(steps: &[Step]) -> Option<f64> {
+            steps.iter().find_map(|s| match s {
+                Step::Lease { stamp, .. } => Some(*stamp),
+                _ => None,
+            })?
+        }
+
+        /// Every row of the launch table, through the functions `run` starts a game with.
+        #[test]
+        fn every_launch_row_runs_through_moonlights_launch() {
+            const TEST: &str = "every_launch_row_runs_through_moonlights_launch";
+            if !launch_rows::in_scratch_child(module_path!(), TEST) {
+                return;
+            }
+            launch_rows::settings(true);
+            for case in launch_rows::cases(FP, FP) {
+                let want = case.gamestream;
+                let name = format!("{:?}", case.row);
+                let app = app(&case.setup, &name, Vec::new());
+                let id = app.as_ref().and_then(|a| a.library_id.clone());
+                if case.setup.running_already {
+                    launch_rows::launched_before(FP, id.as_deref());
+                }
+                let s = session();
+                let ((published, guard), steps) = launch(&s, &case.setup, app.as_ref());
+                drop(published);
+                let guard = guard.is_some_and(|guard| {
+                    drop(guard);
+                    launch_rows::reclaimable(FP, id.as_deref())
+                });
+                let got = launch_rows::answer(steps, guard, Vec::new());
+                assert_eq!(got, want, "row {:?}", case.row);
+            }
+        }
+
+        /// A Moonlight game's exit ends its session as `GameExited` and has the plane quit it,
+        /// unless the host keeps the stream up at a game's exit, or the game went down with a
+        /// switch of the box's session.
+        #[test]
+        fn a_moonlight_game_exit_ends_the_session_unless_the_host_keeps_it() {
+            const TEST: &str = "a_moonlight_game_exit_ends_the_session_unless_the_host_keeps_it";
+            if !launch_rows::in_scratch_child(module_path!(), TEST) {
+                return;
+            }
+            let ends = |name: &str, on_exit: bool, switched: bool| {
+                launch_rows::settings(on_exit);
+                seen::switch_sessions(switched);
+                let setup = launch_rows::plain();
+                let app = app(&setup, name, Vec::new());
+                let s = session();
+                let (_pair, _) = launch(&s, &setup, app.as_ref());
+                seen::fire_exit();
+                seen::switch_sessions(false);
+                (s.lifecycle.reason(), s.quits.load(Ordering::SeqCst))
+            };
+            assert_eq!(
+                ends("Exits", true, false),
+                (Some(SessionEndReason::GameExited), 1)
+            );
+            assert_eq!(ends("Kept", false, false), (None, 0), "the host keeps it");
+            #[cfg(target_os = "linux")]
+            assert_eq!(ends("Switched", true, true), (None, 0), "a session switch");
+        }
+
+        /// A Moonlight session that drops leaves its game a reconnect window, and the next
+        /// `/launch` of the title from the same certificate takes it back instead of starting a
+        /// second copy. A quit opens no window.
+        #[test]
+        fn a_dropped_moonlight_session_leaves_its_game_to_the_next_launch() {
+            const TEST: &str = "a_dropped_moonlight_session_leaves_its_game_to_the_next_launch";
+            if !launch_rows::in_scratch_child(module_path!(), TEST) {
+                return;
+            }
+            launch_rows::settings(true);
+            let setup = launch_rows::plain();
+            let app = app(&setup, "Reconnect", Vec::new());
+            let (first, steps) = launch(&session(), &setup, app.as_ref());
+            let first_stamp = lease_stamp(&steps);
+            assert!(first_stamp.is_some(), "the first launch's lease is stamped");
+            drop(first);
+            let pending = crate::gamelease::pending_snapshot();
+            assert!(
+                pending.iter().any(|(g, _)| g.game.title == "Reconnect"),
+                "the drop opened the reconnect window"
+            );
+
+            let (second, steps) = launch(&session(), &setup, app.as_ref());
+            let spawned = steps.iter().find_map(|s| match s {
+                Step::Spawn { now, .. } => Some(*now),
+                _ => None,
+            });
+            assert_eq!(
+                spawned,
+                Some(false),
+                "the next launch starts no second copy"
+            );
+            assert_eq!(
+                lease_stamp(&steps),
+                first_stamp,
+                "it adopts the first launch"
+            );
+            drop(second);
+
+            let quit_app = super::launch::app(&setup, "Quit", Vec::new());
+            let id = quit_app.as_ref().and_then(|a| a.library_id.clone());
+            let s = session();
+            let (pair, _) = launch(&s, &setup, quit_app.as_ref());
+            s.life.quit.store(true, Ordering::SeqCst);
+            drop(pair);
+            assert!(
+                !launch_rows::reclaimable(FP, id.as_deref()),
+                "a quit opens no window"
+            );
+        }
+
+        /// Prep runs before the source opens. At the end the published row drops first, then
+        /// the guard, then the source, and prep is undone last, in reverse. `run` holds these as
+        /// locals in that order, and so does this test.
+        #[test]
+        fn moonlight_prep_is_undone_last_in_reverse() {
+            const TEST: &str = "moonlight_prep_is_undone_last_in_reverse";
+            if !launch_rows::in_scratch_child(module_path!(), TEST) {
+                return;
+            }
+            launch_rows::settings(true);
+            let log = pf_paths::config_dir().join("prep.log");
+            let setup = launch_rows::plain();
+            let app = app(&setup, "Prep", launch_rows::prep_steps(&log));
+            let s = session();
+            let cfg = config(&setup);
+            let at_source_drop = std::sync::Mutex::new(None);
+            {
+                let (launch, _held) = prepare(&s, &cfg, app.as_ref());
+                assert_eq!(launch_rows::log_lines(&log, 2), ["a", "b"]);
+                let _source = launch_rows::OnDrop(|| {
+                    let seen = (
+                        launch_rows::only_grace_row("Prep"),
+                        launch_rows::log_lines(&log, 0),
+                    );
+                    *at_source_drop.lock().unwrap() = Some(seen);
+                });
+                let _game_life = start(&setup, &cfg, launch);
+            }
+            let (grace_only, lines) = at_source_drop.lock().unwrap().take().unwrap();
+            assert!(
+                grace_only,
+                "the published row and the guard drop before the source"
+            );
+            assert_eq!(lines, ["a", "b"], "prep holds while the source drops");
+            assert_eq!(
+                launch_rows::log_lines(&log, 4),
+                ["a", "b", "undo-b", "undo-a"]
+            );
+        }
     }
 }

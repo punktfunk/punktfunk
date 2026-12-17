@@ -3171,19 +3171,6 @@ fn a_refused_launch_runs_none_of_its_prep() {
         via: crate::profiles::ResolveVia::Asked,
         owner,
     };
-    let owner = crate::session_launch::LaunchOwner {
-        client: "prep-test".into(),
-        fingerprint: None,
-        plane: crate::events::Plane::Native,
-        preset: None,
-        profile: None,
-        pads: crate::session_launch::Pads::Session {
-            kind: punktfunk_core::config::GamepadPref::Xbox360,
-            roster: None,
-            device: None,
-        },
-        screen: None,
-    };
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -3196,13 +3183,12 @@ fn a_refused_launch_runs_none_of_its_prep() {
         let mut hello = plain_hello(None, Default::default()).hello;
         hello.launch = Some(id.clone());
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let stop = std::sync::atomic::AtomicBool::new(false);
-        let (target, _, prepared) = rt
-            .block_on(super::launch::prepare_launch(
-                &hello, false, &profile, &owner, &tx, &stop,
+        let (target, prep, _) = rt
+            .block_on(super::launch::launch_title(
+                &hello, false, &profile, None, &tx,
             ))
             .unwrap();
-        assert!(target.is_none() && prepared.prep.is_none(), "{id}");
+        assert!(target.is_none() && prep.is_empty(), "{id}");
         let refusal = rx.try_recv().expect("a refusal");
         assert_eq!(
             refusal.kind,
