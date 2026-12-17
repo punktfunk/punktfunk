@@ -81,6 +81,7 @@ impl StreamState {
             resize_requested: None,
             own_sdr: false,
             waits_sdr: false,
+            mic_open: false,
             lone_size: (0, 0),
             split_sized: false,
             contain: false,
@@ -534,6 +535,12 @@ pub(super) fn screen_step(mode: ScreenMode, playing: &[Playing], closed: bool) -
         ScreenMode::Sdr if closed && (playing.len() < 2 || !any(|p| p.own_sdr)) => ScreenMode::Hdr,
         mode => mode,
     }
+}
+
+/// Which side keeps the microphone, from each side's (open last pass, open now): the last
+/// side whose microphone opened this pass. `None`: none opened, and every open one stays.
+pub(super) fn mic_taker(open: &[(bool, bool)]) -> Option<usize> {
+    open.iter().rposition(|&(was, now)| now && !was)
 }
 
 /// The ring's session facts for this frame.
@@ -1206,7 +1213,25 @@ impl Shell {
         }
     }
 
-    /// Once a pass while the window is split: only the keyboard's side shares the clipboard
+    /// Once a pass. While the window is split, the microphone stays open on the side that
+    /// opened it last ([`mic_taker`]); every other side's is muted, and the player's saved
+    /// mute is left alone. One side keeps its microphone as before.
+    pub(super) fn mic_tick(&self, sides: &mut [Side]) {
+        let streams: Vec<_> = sides.iter_mut().filter_map(|s| s.stream.as_mut()).collect();
+        let open = |st: &StreamState| st.handle.mic.live() && !st.handle.mic.muted();
+        let seen: Vec<_> = streams.iter().map(|st| (st.mic_open, open(st))).collect();
+        let taker = (self.layout.count() > 1)
+            .then(|| mic_taker(&seen))
+            .flatten();
+        for (i, st) in streams.into_iter().enumerate() {
+            if taker.is_some_and(|t| t != i) && seen[i].1 {
+                st.handle.mic.set_muted(true);
+            }
+            st.mic_open = open(st);
+        }
+    }
+
+    /// Once a pass. While the window is split, only the keyboard's side shares the clipboard
     /// with its host. One side shares it as before.
     pub(super) fn clipboard_tick(&self, sides: &[Side]) {
         let split = self.layout.count() > 1;
@@ -1720,6 +1745,38 @@ mod tests {
         ];
         for (name, was, playing, closed, want) in rows {
             assert_eq!(screen_step(was, playing, closed), want, "{name}");
+        }
+    }
+
+    /// The side whose microphone opened last keeps it; with none opening, nothing changes.
+    #[test]
+    fn the_microphone_goes_to_the_side_that_opened_it_last() {
+        type Row = (&'static str, &'static [(bool, bool)], Option<usize>);
+        let rows: [Row; 5] = [
+            ("nothing opens", &[(true, true), (false, false)], None),
+            (
+                "the second side opens",
+                &[(true, true), (false, true)],
+                Some(1),
+            ),
+            (
+                "the first side opens",
+                &[(false, true), (true, true)],
+                Some(0),
+            ),
+            (
+                "both open at once: the later side",
+                &[(false, true), (false, true)],
+                Some(1),
+            ),
+            (
+                "a side closes its own",
+                &[(true, false), (false, false)],
+                None,
+            ),
+        ];
+        for (name, open, want) in rows {
+            assert_eq!(mic_taker(open), want, "{name}");
         }
     }
 

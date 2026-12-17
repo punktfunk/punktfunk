@@ -542,6 +542,8 @@ struct StreamState {
     own_sdr: bool,
     /// Its first picture is SDR and waits while another side still shows HDR.
     waits_sdr: bool,
+    /// Its microphone was live and unmuted last pass ([`Shell::mic_tick`]).
+    mic_open: bool,
     /// The size this stream asks for alone, which a split gives back once the window is whole.
     lone_size: (u32, u32),
     /// A split asked this stream for its part's size ([`stream::side_ask`]).
@@ -721,6 +723,7 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
             }
             sh.screen_tick(&mut sides);
             sh.clipboard_tick(&sides);
+            sh.mic_tick(&mut sides);
             for side in sides.iter_mut() {
                 sh.ring_tick(side);
             }
