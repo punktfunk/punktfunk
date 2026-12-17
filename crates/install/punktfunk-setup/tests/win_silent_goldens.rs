@@ -162,7 +162,7 @@ fn a_failed_client_update_still_tries_the_relaunch() {
         false,
     );
     let err = outcome.expect_err("the answerless runner cannot start reg");
-    let relaunch = text.find("punktfunk-client.exe isn't there").expect(&text);
+    let relaunch = text.find("no client at").expect(&text);
     assert!(relaunch < text.find(&format!("  xx {err}")).expect(&text));
 }
 

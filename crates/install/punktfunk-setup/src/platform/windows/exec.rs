@@ -128,8 +128,7 @@ impl WinExecutor<'_> {
         if self.dry {
             self.ui.ok(&format!("would start {exe}"));
         } else if !Path::new(&exe).is_file() {
-            self.ui
-                .detail(&format!("{exe} isn't there — nothing to start"));
+            self.ui.detail(&format!("no client at {exe}"));
         } else {
             match self.run.spawn_detached(Path::new(&exe)) {
                 Ok(()) => self.ui.ok(&format!("started {exe}")),
@@ -1086,7 +1085,7 @@ mod tests {
         };
 
         let (said, spawned) = run(false);
-        assert!(said.contains("isn't there"), "{said}");
+        assert!(said.contains("no client at"), "{said}");
         assert!(spawned.is_empty());
 
         std::fs::write(&exe, b"").unwrap();
