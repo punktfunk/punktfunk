@@ -1111,3 +1111,46 @@ async fn an_older_record_answers_only_a_call_that_names_its_profile() {
         }
     }
 }
+
+/// Split screen: one client plays as Kid on one seat and as Ben on another, and each side's
+/// "end game" names its profile as the client sends it (`pf_client_core::library::end_game`,
+/// `sides::seat_profile`). Each ends on its own seat, with the name passed on; a side that
+/// names none reaches the newest seat, as with one side.
+#[tokio::test]
+async fn a_split_client_ends_the_game_on_the_seat_it_names() {
+    const KID: &str = "a1b2c3d4e5f6";
+    const BEN: &str = "b1b2c3d4e5f6";
+    const BEN_SEAT: &str = "00112233445566778899aabbccddeeff";
+    let fp = "e5".repeat(32);
+    let tmp = tempfile::tempdir().unwrap();
+    let row = |id, seat| {
+        let account = serde_json::json!({"kind": "seat", "seat": seat});
+        serde_json::json!({"id": id, "display_name": id, "os_account": account})
+    };
+    let profiles = serde_json::json!({"profiles": [row(KID, KID_SEAT), row(BEN, BEN_SEAT)]});
+    let state = super::profile_view::profiles_state(tmp.path(), profiles);
+    let mut snapshot = box_snapshot(None);
+    snapshot.seats.push(seat(BEN_SEAT, false, 47993));
+    let seats = FakeSeats::new(snapshot)
+        .sent(&fp, KID_SEAT)
+        .sent(&fp, BEN_SEAT);
+    let app = test_app_door(state, Some(paired(&[fp.as_str()])), seats.clone());
+    let body = serde_json::json!({ "app_id": "steam:570", "streaming": true });
+    let lan = "192.168.1.50:40000";
+    for query in [format!("?as={KID}"), format!("?as={BEN}"), String::new()] {
+        let path = format!("/api/v1/game/end{query}");
+        as_device(&app, &path, body.clone(), lan, &fp, &[]).await;
+    }
+    let to: Vec<_> = (seats.calls().into_iter())
+        .map(|(to, call)| (to, call.target))
+        .collect();
+    let at = |seat: &str, target: String| (Target::Seat(seat.into()), target);
+    assert_eq!(
+        to,
+        [
+            at(KID_SEAT, format!("game/end?as={KID}")),
+            at(BEN_SEAT, format!("game/end?as={BEN}")),
+            at(BEN_SEAT, "game/end".into()),
+        ]
+    );
+}
