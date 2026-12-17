@@ -724,5 +724,6 @@ fn decode_facts(device: &ID3D11Device5, desc: &DXGI_ADAPTER_DESC1) -> VulkanDeco
         d3d11_p010: false,
         adapter_luid: Some(luid),
         queue_lock: std::sync::Arc::new(pf_client_core::video::QueueLock::new()),
+        decode_queue_lock: std::sync::Arc::new(pf_client_core::video::QueueLock::new()),
     }
 }

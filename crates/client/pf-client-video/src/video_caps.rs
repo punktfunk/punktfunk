@@ -867,6 +867,7 @@ pub(crate) mod tests {
             d3d11_device: None,
             adapter_luid: None,
             queue_lock: std::sync::Arc::new(QueueLock::new()),
+            decode_queue_lock: std::sync::Arc::new(QueueLock::new()),
         }
     }
 

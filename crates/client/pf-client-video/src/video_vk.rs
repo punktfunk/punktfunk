@@ -221,6 +221,9 @@ pub struct VulkanDecodeDevice {
     pub adapter_luid: Option<[u8; 8]>,
     /// Shared queue lock. Presenter and decode lanes both take it around their submits.
     pub queue_lock: std::sync::Arc<QueueLock>,
+    /// Lock over the decode family's queue where that is not the graphics queue. Every
+    /// native decoder on this device submits there, each from its own stream's thread.
+    pub decode_queue_lock: std::sync::Arc<QueueLock>,
 }
 
 /// The D3D11 backend's device, handed to the decoder on the pump thread. A D3D11 device is

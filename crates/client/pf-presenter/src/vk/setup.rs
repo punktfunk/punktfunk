@@ -1283,7 +1283,8 @@ fn hw_ctx(
     }
 }
 
-/// The selected device's facts and handles for the decode lanes. Every extension listed is
+/// The selected device's facts and handles for the decode lanes, built once per device: its
+/// decode-queue lock is the one every decoder on the device takes. Every extension listed is
 /// enabled at creation: the pyrowave decoder replays the lists into its pinned create-info.
 #[allow(clippy::too_many_arguments)]
 fn decode_export(
@@ -1398,6 +1399,7 @@ fn decode_export(
         d3d11_p010: false,
         adapter_luid: caps.adapter_luid,
         queue_lock,
+        decode_queue_lock: std::sync::Arc::new(pf_client_core::video::QueueLock::new()),
     }
 }
 

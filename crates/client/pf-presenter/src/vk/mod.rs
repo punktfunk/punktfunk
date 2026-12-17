@@ -430,11 +430,15 @@ impl Presenter {
         self.video_export.clone()
     }
 
-    /// Full device idle. Teardown only, and only after the session pump thread has been
-    /// joined (it submits decode work). Mid-session code uses the fence. The queue lock
-    /// is held against a straggling submitter.
+    /// Full device idle. Teardown only, and only after the session pump threads have been
+    /// joined (they submit decode work). Mid-session code uses the fence. Both queue locks
+    /// are held against a straggling submitter: the wait touches every queue.
     pub fn wait_idle(&self) {
         let _q = self.queue_lock.guard();
+        let _d = self
+            .video_export
+            .as_ref()
+            .map(|v| v.decode_queue_lock.guard());
         // SAFETY: per the Vulkan contract above - the Vulkan handles used here are owned by this
         // type and live for the call, and every builder struct is a local that outlives it.
         unsafe { self.device.device_wait_idle() }.ok();
@@ -1465,9 +1469,13 @@ impl Drop for Presenter {
         // type and live for the call, and every builder struct is a local that outlives it.
         unsafe {
             {
-                // Against a straggling submitter. The run loop joins the pump first, so
-                // this is normally uncontended.
+                // Against a straggling submitter on either queue. The run loop joins the
+                // pump first, so this is normally uncontended.
                 let _q = self.queue_lock.guard();
+                let _d = self
+                    .video_export
+                    .as_ref()
+                    .map(|v| v.decode_queue_lock.guard());
                 // A held image's semaphore signal must not outlive the semaphore. The
                 // `queue_lock` held here is `retire_acquire_sem`'s contract.
                 if self.state.acquired.take().is_some() {
