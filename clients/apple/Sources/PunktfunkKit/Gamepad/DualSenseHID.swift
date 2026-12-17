@@ -255,4 +255,9 @@ final class DualSenseHID {
         return ~crc
     }
 }
+
+extension DualSenseHID: ReportRumblePad {
+    var keepaliveSeconds: TimeInterval { RumbleTuning.hidKeepaliveSeconds }
+    var backendNote: String { "DualSense HID · \(transport)" }
+}
 #endif
