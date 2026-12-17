@@ -1,4 +1,4 @@
-//! One protocol frame of the audio plane, from the slot the [`Pacer`](super::Pacer) released:
+//! One protocol frame of the audio plane, from the slot the [`Pacer`](crate::pacer::Pacer) released:
 //! real audio drained from the capture queue, or silence over a capture hole. Digital zero is
 //! a step from the last real sample, so a hole fades out of what the listener heard last and
 //! the first real frame after it fades back in (raised cosine, [`EDGE_FADE_US`] each edge).
@@ -6,7 +6,7 @@
 //! Pure: no clock, no I/O, and the buffers are reused frame to frame. The table in this file's
 //! tests pins it, one row per behaviour.
 
-use super::Slot;
+use crate::pacer::Slot;
 use punktfunk_core::audio::pcm;
 
 /// Fade at each edge of a capture hole, in µs. 1 ms is a slope, not an edge, and too short to
@@ -14,14 +14,14 @@ use punktfunk_core::audio::pcm;
 const EDGE_FADE_US: u64 = 1_000;
 
 /// One frame ready for the wire.
-pub(super) struct Frame<'a> {
+pub struct Frame<'a> {
     pub samples: &'a [f32],
     /// Silence over a hole, the partial it opened on included.
     pub infilled: bool,
 }
 
 /// Builds each frame the pacer releases, and carries the fade state between them.
-pub(super) struct FrameAssembler {
+pub struct FrameAssembler {
     /// Interleaved samples in one protocol frame.
     frame_len: usize,
     channels: usize,
@@ -38,7 +38,7 @@ pub(super) struct FrameAssembler {
 }
 
 impl FrameAssembler {
-    pub(super) fn new(rate_hz: u32, channels: u8, frame_len: usize, gain: f32) -> FrameAssembler {
+    pub fn new(rate_hz: u32, channels: u8, frame_len: usize, gain: f32) -> FrameAssembler {
         let channels = channels as usize;
         FrameAssembler {
             frame_len,
@@ -55,7 +55,7 @@ impl FrameAssembler {
     /// frame drains `frame_len` samples. A hole frame takes the whole partial and pads it with
     /// silence: waiting for post-gap samples to complete it would straddle the hole, and
     /// dropping it would come back as schedule lag.
-    pub(super) fn next(&mut self, slot: Slot, acc: &mut Vec<f32>) -> Option<Frame<'_>> {
+    pub fn next(&mut self, slot: Slot, acc: &mut Vec<f32>) -> Option<Frame<'_>> {
         self.buf.clear();
         let infilled = match slot {
             Slot::Wait => return None,
@@ -106,7 +106,7 @@ impl FrameAssembler {
     }
 
     /// The next real frame fades in: the frame before it never reached the listener.
-    pub(super) fn fade_in_next(&mut self) {
+    pub fn fade_in_next(&mut self) {
         self.resume_fade = true;
     }
 }
