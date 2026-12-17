@@ -616,12 +616,7 @@ fn spawn(state: Arc<AppState>) -> Result<Running> {
                                 let from = p.address().map(|a| a.ip());
                                 if accept_connect(launch, from) {
                                     tracing::info!("control: client connected");
-                                    // A reconnect that replaces a tracked peer: that peer's
-                                    // late Disconnect is ignored below, so release what it held.
-                                    if peer.id.is_some_and(|id| id != p.id()) {
-                                        peer.reset(&inj_tx);
-                                    }
-                                    peer.id = Some(p.id());
+                                    peer.track(p.id(), &inj_tx);
                                 } else {
                                     tracing::warn!(
                                         ?from,
@@ -864,6 +859,15 @@ impl ControlPeer {
                 let _ = inj_tx.send(Queued::of_session(ev, &self.ended));
             }
         }
+    }
+
+    /// Make `id` the session's peer. A reconnect that replaces a tracked peer releases what that
+    /// peer held: its late Disconnect is ignored, so nothing else would.
+    fn track(&mut self, id: PeerID, inj_tx: &InputSender) {
+        if self.id.is_some_and(|old| old != id) {
+            self.reset(inj_tx);
+        }
+        self.id = Some(id);
     }
 
     fn next_seq(&mut self) -> u32 {
