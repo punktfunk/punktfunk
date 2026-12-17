@@ -6,6 +6,7 @@ members = [
     "crates/core/punktfunk-core",
     "crates/core/pf-dmabuf",
     "crates/core/pf-update-check",
+    "crates/core/pf-installer-fetch",
     "crates/core/pf-fluent",
     "crates/core/pf-video-codec",
     "crates/codec/pf-bitstream",

@@ -1,0 +1,39 @@
+# The part of an installer update that is the same for the host and the client: download the
+# installer, check its hash, its disk space and its Authenticode signature. What to do with the
+# file afterwards (staging folder, who runs it, what the log says) stays with each caller.
+#
+# Windows only. Other targets build an empty crate with no dependencies.
+[package]
+name = "pf-installer-fetch"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Download, hash and Authenticode check of a Windows installer, shared by the punktfunk host and client updaters."
+publish = false
+
+[target.'cfg(windows)'.dependencies]
+# Blocking, streams to disk; the same feature set as the host's other downloads.
+ureq = { workspace = true, features = ["gzip"] }
+# SHA-256 of the installer and of the signing leaf, on the workspace's one crypto backend.
+aws-lc-rs = { workspace = true }
+hex = "0.4"
+tracing = "0.1"
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    # WinVerifyTrust + WTHelper*. The WTHelper accessors are gated behind the Catalog+Sip
+    # features in windows-rs, hence the extra two.
+    "Win32_Security_WinTrust",
+    "Win32_Security_Cryptography_Catalog",
+    "Win32_Security_Cryptography_Sip",
+    # CERT_CONTEXT for the signing-leaf fingerprint pin.
+    "Win32_Security_Cryptography",
+    # GetDiskFreeSpaceExW, the disk preflight.
+    "Win32_Storage_FileSystem",
+] }
+
+[lints]
+workspace = true
