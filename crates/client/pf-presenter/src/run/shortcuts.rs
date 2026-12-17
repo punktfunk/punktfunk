@@ -202,8 +202,8 @@ impl Shell {
             self.pad_left_fullscreen = leave;
             self.fullscreen = restore;
             let _ = self.window.set_fullscreen(restore);
-            if let Some(st) = stream.as_mut() {
-                st.forget_refresh_verdict();
+            if stream.is_some() {
+                self.clock.forget_refresh_verdict();
             }
         }
     }

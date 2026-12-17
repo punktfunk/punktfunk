@@ -207,7 +207,8 @@ impl Shell {
                     self.native = m;
                 }
                 if let Some(st) = stream.as_mut() {
-                    st.relearn_grid(&self.window);
+                    st.relearn_pacer();
+                    self.clock.relearn_grid(&self.window);
                 }
             }
             // A monitor came, went or moved: the screens follow the client's monitors.
@@ -234,8 +235,8 @@ impl Shell {
             WindowEvent::FocusLost => {
                 self.scroll_routing.focus_lost();
                 // The compositor may take variable refresh away from an unfocused window.
-                if let Some(st) = stream.as_mut() {
-                    st.forget_refresh_verdict();
+                if stream.is_some() {
+                    self.clock.forget_refresh_verdict();
                 }
                 if let Some(cap) = capture_mut(stream) {
                     if cap.release(false) {
@@ -249,8 +250,8 @@ impl Shell {
                 self.focus_lost = true;
             }
             WindowEvent::FocusGained => {
-                if let Some(st) = stream.as_mut() {
-                    st.forget_refresh_verdict();
+                if stream.is_some() {
+                    self.clock.forget_refresh_verdict();
                 }
                 // Unlike capture, the controller mask has no "the user meant it"
                 // variant — it only mirrors who owns the pad — so regaining focus
@@ -282,8 +283,8 @@ impl Shell {
                     if let Err(e) = self.window.set_fullscreen(false) {
                         tracing::warn!(error = %e, "fullscreen exit failed");
                     }
-                    if let Some(st) = stream.as_mut() {
-                        st.forget_refresh_verdict();
+                    if stream.is_some() {
+                        self.clock.forget_refresh_verdict();
                     }
                     return Ok(());
                 }
@@ -311,7 +312,8 @@ impl Shell {
                     self.native = m;
                 }
                 if let Some(st) = stream.as_mut() {
-                    st.relearn_grid(&self.window);
+                    st.relearn_pacer();
+                    self.clock.relearn_grid(&self.window);
                     // Screen 0 stands for this window's monitor: off the planned one, replan.
                     let moved = self
                         .window
@@ -372,8 +374,8 @@ impl Shell {
     pub(super) fn toggle_fullscreen(&mut self, stream: Option<&mut StreamState>) {
         self.fullscreen = !self.fullscreen;
         tracing::debug!(fullscreen = self.fullscreen, "fullscreen toggle");
-        if let Some(st) = stream {
-            st.forget_refresh_verdict();
+        if stream.is_some() {
+            self.clock.forget_refresh_verdict();
         }
         if let Err(e) = self.window.set_fullscreen(self.fullscreen) {
             tracing::warn!(error = %e, fullscreen = self.fullscreen, "fullscreen toggle failed");

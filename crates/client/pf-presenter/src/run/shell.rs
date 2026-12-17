@@ -207,6 +207,7 @@ impl Shell {
             overlay: None,
             osd_scale_pref,
             pacing_active: !arrival_override,
+            clock: WindowClock::new(native.refresh_hz),
             knobs,
             backend,
             present_priority,

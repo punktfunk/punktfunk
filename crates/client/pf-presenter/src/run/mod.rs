@@ -25,9 +25,7 @@ use crate::overlay::{
     FrameCtx, Overlay, OverlayAction, OverlayFrame, PointerButton, PointerInput, RingCommand,
     RingFacts, RingInput, SessionPhase,
 };
-use crate::present_pace::{
-    off_grid_ns, Cadence, CadenceProbe, FrameStore, LatchClock, PresentGate, SourcePacer,
-};
+use crate::present_pace::{off_grid_ns, Cadence, FrameStore, SourcePacer};
 use crate::touch::{Abs, Act, FingerPhase};
 use crate::vk::{FrameInput, Presented, SidePicture};
 use anyhow::{Context as _, Result};
@@ -59,7 +57,7 @@ mod shell;
 mod shortcuts;
 mod stream;
 
-use pace::{OverlayDamage, PresentHealth, PresentWindow};
+use pace::{OverlayDamage, PresentHealth, PresentWindow, WindowClock};
 use stream::ResizeIndicator;
 
 /// [`SessionOpts::on_connected`]: host fingerprint, then Welcome's management-API
@@ -364,6 +362,9 @@ struct Shell {
     osd_scale_pref: f32,
     /// `false` under `knobs.presenter_arrival`: no glass gate, no presenter window line.
     pacing_active: bool,
+    /// The latch grid, the glass gate, the refresh probe and the slot pick: the panel's, so
+    /// the window's. A stream that starts alone starts it over.
+    clock: WindowClock,
     /// Read once at open; each stream's pacer and each further screen's presenter take theirs.
     knobs: crate::knobs::Knobs,
     /// Chosen once at open; each further screen's presenter is the same backend.
@@ -430,36 +431,16 @@ struct StreamState {
     /// Latest decoder facts from the pump, and the integrity counters as of the last window.
     facts: DecodeFacts,
     health_seen: Option<DecodeHealth>,
-    /// Glass-gate force-opens in the last window. The VRR probe trusts only healthy windows.
-    last_forced: u32,
     /// Newest-wins under latency, smoothing FIFO under smoothness. A smoothing store
     /// holds decoder-pool frames up to `buffer` deep on top of the depth-2 frame
     /// channel — headroom for 1..=3; deeper must revisit pool sizing.
     store: FrameStore<Paced>,
-    /// Panel latch grid (present-wait glass stamps; submit-anchored fallback). Smoothness
-    /// slot clock.
-    clock: LatchClock,
     /// Plays smoothness frames on the source's cadence, not on arrival. Inert under
     /// latency, which never folds a frame into it.
     pacer: SourcePacer,
     /// Source's nominal frame interval: the negotiated stream mode's refresh, never
     /// the panel's. A 120 fps stream on a 60 Hz panel would otherwise license twice the hold.
     source_interval_ns: i64,
-    /// FIFO glass budget (one undisplayed present in flight). Inert off FIFO modes or
-    /// without present timing.
-    gate: PresentGate,
-    /// Variable refresh actually live? Measured from on-glass stamps (no portable query).
-    cadence: CadenceProbe,
-    /// Display mode's refresh period — the vblank grid presents quantize to when VRR is
-    /// off. Not the learned period (see the probe's call site).
-    mode_period_ns: u64,
-    /// Smoothing: one present per latch slot, aimed a measured margin ahead.
-    slots: crate::slot_pick::SlotPick,
-    /// `(pts, aimed latch, sent)` of presents awaiting their glass stamp; an aimed latch of
-    /// 0 = not slot-aimed.
-    aimed: std::collections::VecDeque<(u64, u64, u64)>,
-    /// The pace step's memory: the slot mark and what holds the front frame.
-    pace: pace_step::PaceState,
     last_displayed_ns: u64,
     /// Source stamp of the frame last seen on glass, for the spacing-error ledger.
     last_shown_pts_ns: u64,
@@ -601,7 +582,7 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
             // Smoothness tightens it to the next latch-slot deadline.
             let timeout = stream
                 .as_ref()
-                .map_or(Duration::from_millis(15), |st| st.wake_timeout());
+                .map_or(Duration::from_millis(15), |st| sh.clock.wake_timeout(st));
             let first = wait_event(&mut sh.event_pump, timeout);
             queued.extend(first);
             while let Some(e) = sh.event_pump.poll_event() {

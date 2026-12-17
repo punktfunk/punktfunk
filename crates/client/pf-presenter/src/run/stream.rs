@@ -33,7 +33,6 @@ impl StreamState {
             handle.frames.clone(),
             std::task::Waker::from(Arc::new(FrameWaker(wake))),
         );
-        let clock = LatchClock::new(native_refresh_hz);
         StreamState {
             handle,
             frames,
@@ -65,17 +64,9 @@ impl StreamState {
             last_snap: None,
             facts: DecodeFacts::default(),
             health_seen: None,
-            last_forced: 0,
             store: FrameStore::new(usize::from(priority.fifo_capacity())),
-            mode_period_ns: clock.period_ns(),
-            clock,
             pacer: SourcePacer::new(knobs.pace_tail, knobs.vrr_pace),
             source_interval_ns,
-            gate: PresentGate::default(),
-            cadence: CadenceProbe::new(),
-            slots: Default::default(),
-            aimed: std::collections::VecDeque::with_capacity(16),
-            pace: Default::default(),
             last_displayed_ns: 0,
             last_shown_pts_ns: 0,
             newest_turn: None,
@@ -829,9 +820,10 @@ impl Shell {
 
     /// A new stream on `params`, sized to the window under Match-window, with the size its
     /// picture has on the glass. `asked` is a window size requested just before, which the
-    /// window may not have yet.
+    /// window may not have yet. The stream is the window's only one, so the window's clock
+    /// starts over with it.
     pub(super) fn start_stream(
-        &self,
+        &mut self,
         mut params: SessionParams,
         force_software: Arc<AtomicBool>,
         asked: Option<(u32, u32)>,
@@ -857,6 +849,7 @@ impl Shell {
             &self.knobs,
         );
         st.screens = screens;
+        self.clock = WindowClock::new(self.native.refresh_hz);
         st
     }
 

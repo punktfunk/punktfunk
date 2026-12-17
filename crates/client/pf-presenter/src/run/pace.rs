@@ -1,7 +1,10 @@
 //! Video pacing: frame intake, the latch clock, the glass gate, and the 1 Hz window.
 
-use super::pace_step::{PaceAction, PaceFacts};
+use super::pace_step::{PaceAction, PaceFacts, PaceState};
 use super::*;
+use crate::present_pace::{CadenceProbe, LatchClock, PresentGate};
+use crate::slot_pick::SlotPick;
+use std::collections::VecDeque;
 
 impl Shell {
     /// This pass's video: HDR metadata, the glass fold, intake, the pace step and its
@@ -21,6 +24,7 @@ impl Shell {
         let samples = self.presenter.take_presented_samples();
         if !samples.is_empty() {
             st.fold_glass(
+                &mut self.clock,
                 &samples,
                 self.presenter.vblank_locked(),
                 self.presenter.glass_estimated(),
@@ -33,15 +37,18 @@ impl Shell {
         st.win.ticks += 1;
         if let Some(refresh_ns) = self.presenter.measured_refresh_ns() {
             if self.presenter.vblank_locked() {
-                st.cadence.note_refresh(refresh_ns, st.mode_period_ns);
+                let clock = &mut self.clock;
+                clock.cadence.note_refresh(refresh_ns, clock.mode_period_ns);
             }
         }
         if let Some((cycle_ns, interval_ns)) = self.presenter.engine_refresh() {
-            st.note_engine_refresh(cycle_ns, interval_ns);
+            self.clock.note_engine_refresh(cycle_ns, interval_ns);
         }
         let now_ns = session::now_ns();
-        let facts = st.pace_facts(&self.presenter, self.pacing_active, now_ns);
-        let slot_after = |t: u64| st.clock.next_slot_after(t);
+        let facts = st.pace_facts(&self.clock, &self.presenter, self.pacing_active, now_ns);
+        let clock = &mut self.clock;
+        let latch = &clock.latch;
+        let slot_after = |t: u64| latch.next_slot_after(t);
         // At a latch slot the newest due frame wins; everywhere else the store's own rule.
         let due = move |p: &Paced| p.due_ns <= now_ns as i64;
         let take = || {
@@ -51,9 +58,9 @@ impl Shell {
                 st.store.take(due)
             }
         };
-        let action = st
+        let action = clock
             .pace
-            .step(&mut st.slots, &mut st.gate, &facts, slot_after, take);
+            .step(&mut clock.slots, &mut clock.gate, &facts, slot_after, take);
         let presented = match action {
             PaceAction::Vend { frame, aim_ns } => self.present_vended(st, frame, aim_ns, now_ns)?,
             PaceAction::Park(frame) => {
@@ -64,7 +71,11 @@ impl Shell {
             PaceAction::Wait => false,
         };
         // Nothing taken in is waiting on this pass any more, unless the presenter was busy.
-        if let Some((turn, frame)) = st.newest_turn.as_ref().filter(|_| !st.pace.is_busy()) {
+        if let Some((turn, frame)) = st
+            .newest_turn
+            .as_ref()
+            .filter(|_| !self.clock.pace.is_busy())
+        {
             turn.end(*frame);
         }
         // Close the overlay window once per second.
@@ -98,7 +109,13 @@ impl Shell {
         st.resize_overlay.decoded(fw, fh);
         st.last_video = Some((fw, fh));
         let overlay = self.overlay_frame.as_ref();
-        if !st.present(&mut self.presenter, &self.window, overlay, paced)? {
+        if !st.present(
+            &mut self.clock,
+            &mut self.presenter,
+            &self.window,
+            overlay,
+            paced,
+        )? {
             return Ok(false);
         }
         self.overlay_damage.video_presented(Instant::now());
@@ -116,16 +133,18 @@ impl Shell {
             // Hand the frame's stamps to the present-wait waiter — e2e/display
             // samples arrive via `take_presented_samples` with a true on-glass stamp.
             self.presenter.note_presented(pts_ns, decoded_ns);
-            st.gate.note_present(now_ns);
+            let clock = &mut self.clock;
+            clock.gate.note_present(now_ns);
             st.win.out_max = st.win.out_max.max(self.presenter.presents_outstanding());
             // Latency, aimed at the latch of the present before it: that present is given up.
-            let half = st.clock.period_ns() / 2;
+            let half = clock.latch.period_ns() / 2;
             let same_latch = |&(_, aim, _): &(u64, u64, u64)| aim.abs_diff(aim_ns) < half;
             let takes_over = !st.store.is_smoothing() && aim_ns > 0;
-            st.win.taken_over += u32::from(takes_over && st.aimed.back().is_some_and(same_latch));
-            st.aimed.push_back((pts_ns, aim_ns, now_ns));
-            while st.aimed.len() > 16 {
-                st.aimed.pop_front();
+            st.win.taken_over +=
+                u32::from(takes_over && clock.aimed.back().is_some_and(same_latch));
+            clock.aimed.push_back((pts_ns, aim_ns, now_ns));
+            while clock.aimed.len() > 16 {
+                clock.aimed.pop_front();
             }
         } else {
             st.note_submitted(pts_ns, decoded_ns);
@@ -149,13 +168,13 @@ impl Shell {
         // Drained once per window and shared by the HUD and the log line — a
         // second `take_counters` would read zeros.
         let (replaced, q_drop) = st.store.take_counters();
-        let (gated, forced) = st.gate.take_counters();
+        let (gated, forced) = self.clock.gate.take_counters();
         let cadence_err = hud::Summary::of(&mut st.win.cadence_err_us);
         st.win.cadence_err_us.clear();
         let grid_err = hud::Summary::of(&mut st.win.grid_err_us);
         st.win.grid_err_us.clear();
         let unshown = self.presenter.take_unshown();
-        st.last_forced = forced;
+        self.clock.last_forced = forced;
         // Drained once: the native lane's count where it showed anything, else the
         // compositor's word on the swapchain.
         #[cfg(target_os = "linux")]
@@ -170,7 +189,7 @@ impl Shell {
         let scanout = None;
         let present = PresentCounters {
             mode: self.presenter.present_mode_name(),
-            vrr: st.cadence.verdict(),
+            vrr: self.clock.cadence.verdict(),
             smoothing: st.store.is_smoothing(),
             q_drop,
             gated,
@@ -206,11 +225,17 @@ impl Shell {
         // eighth of a period, misses latches for reasons of its own and would widen the
         // margin to its cap in the first seconds of every session.
         let shown: u64 = st.win.steps.iter().map(|&n| u64::from(n)).sum();
+        let clock = &mut self.clock;
         let settled = shown.saturating_mul(st.source_interval_ns.max(0) as u64) >= 800_000_000
-            && st.pacer.health().jitter_ns < st.clock.period_ns() as i64 / 8;
-        if on_grid && settled && st.slots.note_window(st.win.misses + unaimed, st.win.early) {
+            && st.pacer.health().jitter_ns < clock.latch.period_ns() as i64 / 8;
+        if on_grid
+            && settled
+            && clock
+                .slots
+                .note_window(st.win.misses + unaimed, st.win.early)
+        {
             tracing::info!(
-                margin_us = st.slots.margin_ns() / 1000,
+                margin_us = clock.slots.margin_ns() / 1000,
                 misses = st.win.misses,
                 unshown,
                 "slot margin widened (missed or replaced latches)"
@@ -278,12 +303,12 @@ impl Shell {
                 acquire_us = acquire.p50_us,
                 acquire_max_us = acquire.max_us,
                 present_us = queue_present.p50_us,
-                period_us = st.clock.period_ns() / 1000,
+                period_us = self.clock.latch.period_ns() / 1000,
                 // The output's own vblank spacing where a waiter measures it; 0 elsewhere.
                 refresh_us = self.presenter.measured_refresh_ns().unwrap_or(0) / 1000,
-                margin_us = st.slots.margin_ns() / 1000,
+                margin_us = self.clock.slots.margin_ns() / 1000,
                 // Submit lead ahead of the aimed latch (smoothing on a grid).
-                lead_us = st.slots.lead_ns(st.clock.period_ns()) / 1000,
+                lead_us = self.clock.slots.lead_ns(self.clock.latch.period_ns()) / 1000,
                 // Cadence loop's current hold and the jitter it is sized from,
                 // plus frames whose due time had already passed when they arrived.
                 // Cumulative/instantaneous, not window sums like the counters above.
@@ -299,25 +324,27 @@ impl Shell {
 }
 
 impl StreamState {
-    /// Fold present-wait completions into the latch clock, the VRR probe, and this window's
-    /// misses and steps. `vblank_locked`: the present mode waits for vblank, which the VRR
-    /// probe needs. `estimated`: the stamps are the vblank waiter's estimate, which never
-    /// trains the latch clock — on a variable panel those vblanks follow our own presents.
+    /// Fold present-wait completions into the window's latch clock and VRR probe, and into
+    /// this window's misses and steps. `vblank_locked`: the present mode waits for vblank,
+    /// which the VRR probe needs. `estimated`: the stamps are the vblank waiter's estimate,
+    /// which never trains the latch clock — on a variable panel those vblanks follow our own
+    /// presents.
     pub(super) fn fold_glass(
         &mut self,
+        w: &mut WindowClock,
         samples: &[crate::vk::PresentedSample],
         vblank_locked: bool,
         estimated: bool,
     ) {
         let clock_offset_ns = self.clock_offset_ns();
-        let period = self.clock.period_ns();
+        let period = w.latch.period_ns();
         let mut stamps = Vec::with_capacity(samples.len());
         let mut glass = Vec::with_capacity(samples.len());
         for s in samples {
             self.win.exact += u32::from(s.exact);
-            self.cadence.note_source(s.pts_ns);
+            w.cadence.note_source(s.pts_ns);
             if self.last_displayed_ns != 0 && s.displayed_ns > self.last_displayed_ns {
-                let off = off_grid_ns(s.displayed_ns - self.last_displayed_ns, self.mode_period_ns);
+                let off = off_grid_ns(s.displayed_ns - self.last_displayed_ns, w.mode_period_ns);
                 self.win
                     .grid_err_us
                     .push((off / 1000).min(u64::from(u32::MAX)) as u32);
@@ -337,26 +364,26 @@ impl StreamState {
             // of stamp slack). Smoothing without an aim: past one period plus the margin from
             // submit. Store evictions happen whenever the stream out-runs the panel and say
             // nothing about the latch.
-            let (target_ns, sent_ns) = self
+            let (target_ns, sent_ns) = w
                 .aimed
                 .iter()
                 .position(|&(pts, ..)| pts == s.pts_ns)
-                .and_then(|i| self.aimed.remove(i))
+                .and_then(|i| w.aimed.remove(i))
                 .map_or((0, 0), |(_, target, sent)| (target, sent));
-            self.cadence
-                .note_aimed(s.displayed_ns, target_ns, s.exact, self.mode_period_ns);
+            w.cadence
+                .note_aimed(s.displayed_ns, target_ns, s.exact, w.mode_period_ns);
             if target_ns > 0 || self.store.is_smoothing() {
                 let missed = if target_ns > 0 {
                     s.displayed_ns > target_ns + period / 2
                 } else {
-                    s.displayed_ns.saturating_sub(s.submitted_ns) > period + self.slots.margin_ns()
+                    s.displayed_ns.saturating_sub(s.submitted_ns) > period + w.slots.margin_ns()
                 };
                 self.win.misses += u32::from(missed);
                 // Shown a slot before its aim on at least a step less than the lead: the
                 // lead is long. A frame that had the whole lead says nothing against it.
                 let took =
                     s.displayed_ns.saturating_sub(sent_ns) + crate::slot_pick::MARGIN_STEP_NS;
-                let spare = took <= self.slots.lead_ns(period);
+                let spare = took <= w.slots.lead_ns(period);
                 self.win.early +=
                     u32::from(spare && target_ns > 0 && s.displayed_ns + period / 2 < target_ns);
             }
@@ -394,12 +421,12 @@ impl StreamState {
         }
         if !estimated {
             let own_cadence = self.pacer.own_cadence(self.store.is_smoothing());
-            self.clock.note_batch(&stamps, own_cadence);
+            w.latch.note_batch(&stamps, own_cadence);
         }
         // VRR probe: healthy-window stamps only, against the display mode's period (the
         // learned one adopts a slow stream's cadence as "the grid").
-        let healthy = self.last_forced == 0;
-        self.cadence.note(&glass, self.mode_period_ns, healthy);
+        let healthy = w.last_forced == 0;
+        w.cadence.note(&glass, w.mode_period_ns, healthy);
     }
 
     /// Intake into the intent store. PyroWave collapses smoothness to latency: its
@@ -451,23 +478,29 @@ impl StreamState {
     /// This pass's facts for the pace step. The pacer follows the measured refresh first,
     /// so the step reads this pass's intents. An estimated stamp never builds the latch
     /// grid: on a VRR panel the vblanks it reads follow our own presents.
-    fn pace_facts(&mut self, presenter: &Presenter, pacing: bool, now_ns: u64) -> PaceFacts {
+    fn pace_facts(
+        &mut self,
+        w: &WindowClock,
+        presenter: &Presenter,
+        pacing: bool,
+        now_ns: u64,
+    ) -> PaceFacts {
         let glass = presenter.present_timing_active();
         let estimated = presenter.glass_estimated();
-        let verdict = self.cadence.verdict();
+        let verdict = w.cadence.verdict();
         let smoothing = self.store.is_smoothing();
         self.pacer.follow(verdict, glass && !estimated, smoothing);
         self.store.set_paced(self.pacer.paces_latency());
         PaceFacts {
             now_ns,
-            period_ns: self.clock.period_ns(),
+            period_ns: w.latch.period_ns(),
             front_due_ns: self.front_due_ns(),
             outstanding: presenter.presents_outstanding(),
             pacing,
             fifo: presenter.needs_glass_gate(),
             glass,
             estimated,
-            anchored: self.clock.anchored(),
+            anchored: w.latch.anchored(),
             verdict,
             smoothing,
             paces_latency: self.pacer.paces_latency(),
@@ -483,9 +516,10 @@ impl StreamState {
 
     /// Present one paced frame through its lane. `Ok(true)`: it reached the swapchain, and
     /// entry → return is Moonlight's rendering time. Only a lost device is an error; other
-    /// failures run the lane's [`Rung`] policy.
+    /// failures run the lane's [`Rung`] policy. A busy present holds the frame on `w`'s pace.
     pub(super) fn present(
         &mut self,
+        w: &mut WindowClock,
         presenter: &mut Presenter,
         window: &sdl3::video::Window,
         overlay: Option<&OverlayFrame>,
@@ -612,7 +646,7 @@ impl StreamState {
         };
         match res {
             Ok(Shown::Busy(image, on)) => {
-                self.hold_busy(on, image, (pts_ns, decoded_ns, returned_ns), due_ns);
+                self.hold_busy(w, on, image, (pts_ns, decoded_ns, returned_ns), due_ns);
                 Ok(false)
             }
             Ok(shown) => {
@@ -906,10 +940,11 @@ impl PresentHealth {
 
 impl StreamState {
     /// The presenter found `on` busy for `image`: it goes back, with its `(pts, decoded,
-    /// returned)` stamps, for the next pass and the pace step's busy row holds the loop's
-    /// wake. Newest-wins drops it if a fresher frame lands meanwhile.
+    /// returned)` stamps, for the next pass and the busy row of `w`'s pace step holds the
+    /// loop's wake. Newest-wins drops it if a fresher frame lands meanwhile.
     pub(super) fn hold_busy(
         &mut self,
+        w: &mut WindowClock,
         on: crate::vk::BusyOn,
         image: Option<DecodedImage>,
         (pts_ns, decoded_ns, returned_ns): (u64, u64, u64),
@@ -929,23 +964,63 @@ impl StreamState {
                 due_ns,
             });
         }
-        self.pace.note_busy(&mut self.slots, on, returned);
+        w.pace.note_busy(&mut w.slots, on, returned);
         self.win.busy[on as usize] += 1;
-    }
-
-    /// The run loop's sleep: the pace step's wait over the store as it stands.
-    pub(super) fn wake_timeout(&self) -> Duration {
-        let paced = self.store.is_smoothing() || self.pacer.paces_latency();
-        self.pace
-            .wait(session::now_ns(), self.front_due_ns(), paced)
     }
 }
 
-impl StreamState {
+/// The window's pacing, whichever stream it shows: the panel's latch grid, the glass gate,
+/// the refresh probe, the display mode's period, the slot pick and the pace step's memory.
+/// The stream keeps its frames, its source pacer and its numbers.
+pub(super) struct WindowClock {
+    /// Panel latch grid (present-wait glass stamps; submit-anchored fallback). Smoothness
+    /// slot clock.
+    latch: LatchClock,
+    /// FIFO glass budget (one undisplayed present in flight). Inert off FIFO modes or
+    /// without present timing.
+    gate: PresentGate,
+    /// Variable refresh actually live? Measured from on-glass stamps (no portable query).
+    cadence: CadenceProbe,
+    /// Display mode's refresh period — the vblank grid presents quantize to when VRR is
+    /// off. Not the learned period (see the probe's call site).
+    mode_period_ns: u64,
+    /// Smoothing: one present per latch slot, aimed a measured margin ahead.
+    slots: SlotPick,
+    /// `(pts, aimed latch, sent)` of presents awaiting their glass stamp; an aimed latch of
+    /// 0 = not slot-aimed.
+    aimed: VecDeque<(u64, u64, u64)>,
+    /// The pace step's memory: the slot mark and what holds the front frame.
+    pace: PaceState,
+    /// Glass-gate force-opens in the last window. The VRR probe trusts only healthy windows.
+    last_forced: u32,
+}
+
+impl WindowClock {
+    /// A clock seeded from the display mode's `refresh_hz`; 0 seeds 60.
+    pub(super) fn new(refresh_hz: u32) -> WindowClock {
+        let latch = LatchClock::new(refresh_hz);
+        WindowClock {
+            mode_period_ns: latch.period_ns(),
+            latch,
+            gate: PresentGate::default(),
+            cadence: CadenceProbe::new(),
+            slots: SlotPick::default(),
+            aimed: VecDeque::with_capacity(16),
+            pace: PaceState::default(),
+            last_forced: 0,
+        }
+    }
+
+    /// The run loop's sleep: the pace step's wait over `st`'s store as it stands.
+    pub(super) fn wake_timeout(&self, st: &StreamState) -> Duration {
+        let paced = st.store.is_smoothing() || st.pacer.paces_latency();
+        self.pace.wait(session::now_ns(), st.front_due_ns(), paced)
+    }
+
     /// The engine's own refresh: its cycle is the grid presents quantize to, where the
     /// display mode's rate is a rounded claim, and an unbounded interval is variable
     /// refresh by the engine's word.
-    pub(super) fn note_engine_refresh(&mut self, cycle_ns: u64, interval_ns: u64) {
+    fn note_engine_refresh(&mut self, cycle_ns: u64, interval_ns: u64) {
         // 1 to 100 ms: 1000 Hz down to 10 Hz.
         if (1_000_000..=100_000_000).contains(&cycle_ns) {
             self.mode_period_ns = cycle_ns;
@@ -953,9 +1028,8 @@ impl StreamState {
         self.cadence.note_engine_variable(interval_ns == u64::MAX);
     }
 
-    /// Re-seed the latch grid, VRR verdict and pacer anchor from the window's current
-    /// display mode. Re-anchoring costs one frame; measured jitter survives, because
-    /// that describes the link.
+    /// Re-seed the latch grid and VRR verdict from the window's current display mode, and
+    /// say so. Each stream re-anchors its own pacer ([`StreamState::relearn_pacer`]).
     pub(super) fn relearn_grid(&mut self, window: &sdl3::video::Window) {
         let hz = window
             .get_display()
@@ -963,13 +1037,11 @@ impl StreamState {
             .map(|m| m.refresh_rate.round().max(0.0) as u32)
             .unwrap_or(0);
         if hz > 0 {
-            self.clock = LatchClock::new(hz);
+            self.latch = LatchClock::new(hz);
             self.mode_period_ns = 1_000_000_000 / u64::from(hz);
         }
         self.cadence.reset();
-        self.pacer.reset();
         self.slots.reset_margin();
-        self.win.misses = 0;
         tracing::info!(
             refresh_hz = hz,
             "display changed — relearning the latch grid"
@@ -980,6 +1052,15 @@ impl StreamState {
     /// variable refresh on or off. The panel grid stands; the verdict is re-measured.
     pub(super) fn forget_refresh_verdict(&mut self) {
         self.cadence.reset();
+    }
+}
+
+impl StreamState {
+    /// The display changed under the window: the pacer re-anchors on the next frame, which
+    /// costs one frame. Measured jitter survives, because that describes the link.
+    pub(super) fn relearn_pacer(&mut self) {
+        self.pacer.reset();
+        self.win.misses = 0;
     }
 }
 
