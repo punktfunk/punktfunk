@@ -141,6 +141,7 @@
 	"desktop_about_diagnostics": "Diagnose",
 	"desktop_about_open_logs": "Log-Ordner öffnen",
 	"desktop_about_logs_hint": "Das Log in diesem Ordner enthält Details zu jedem Stream. Häng es an einen Fehlerbericht an.",
+	"desktop_appupdate_check_now": "Jetzt suchen",
 	"desktop_licenses_bundled_components": "Mitgelieferte Komponenten",
 	"desktop_licenses_bundled_body": "SDL 3 (Zlib) und das Windows App SDK (Microsoft) sind gelinkt; ihre Lizenzhinweise liegen im installierten Ordner licenses\\\\. Video dekodiert Windows selbst über DXVA und Vulkan Video, mit OpenH264 und rav1d (beide BSD-2-Clause) als CPU-Ausweichlösung – FFmpeg wird nicht mitgeliefert.",
 	"desktop_licenses_rust_crates": "Rust-Crates",

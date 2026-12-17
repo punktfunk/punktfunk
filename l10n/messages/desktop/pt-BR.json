@@ -134,6 +134,7 @@
 	"desktop_about_diagnostics": "Diagnóstico",
 	"desktop_about_open_logs": "Abrir pasta de logs",
 	"desktop_about_logs_hint": "O log nesta pasta traz detalhes de cada transmissão. Anexe-o a um relatório de bug.",
+	"desktop_appupdate_check_now": "Buscar agora",
 	"desktop_licenses_bundled_components": "Componentes incluídos",
 	"desktop_licenses_bundled_body": "SDL 3 (Zlib) e o Windows App SDK (Microsoft) são vinculados; seus avisos acompanham a instalação na pasta licenses\\\\. A decodificação de vídeo usa o DXVA e o Vulkan Video do próprio Windows, com OpenH264 e rav1d (ambos BSD-2-Clause) como alternativa por CPU — nenhum FFmpeg é incluído.",
 	"desktop_licenses_rust_crates": "Crates do Rust",

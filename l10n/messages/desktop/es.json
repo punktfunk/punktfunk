@@ -134,6 +134,7 @@
 	"desktop_about_diagnostics": "Diagnóstico",
 	"desktop_about_open_logs": "Abrir carpeta de registros",
 	"desktop_about_logs_hint": "El registro de esta carpeta tiene los detalles de cada transmisión. Adjúntalo a un informe de error.",
+	"desktop_appupdate_check_now": "Buscar ahora",
 	"desktop_licenses_bundled_components": "Componentes incluidos",
 	"desktop_licenses_bundled_body": "SDL 3 (Zlib) y el Windows App SDK (Microsoft) se enlazan; sus avisos se incluyen en la carpeta licenses\\\\ de la instalación. La decodificación de vídeo usa DXVA y Vulkan Video del propio Windows, con OpenH264 y rav1d (ambos BSD-2-Clause) como alternativa por CPU — no se incluye FFmpeg.",
 	"desktop_licenses_rust_crates": "Crates de Rust",

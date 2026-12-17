@@ -5,7 +5,7 @@
 use super::host_page::{HostPage, HostPageProps};
 use super::hosts::{self, HostsPage, HostsProps};
 use super::style::*;
-use super::{library, lucide, rules, Dest, Msg, Shell};
+use super::{library, lucide, rules, update, Dest, Msg, Shell};
 use pf_l10n::{client, desktop};
 use windows_reactor::*;
 
@@ -140,8 +140,8 @@ pub(super) fn home(shell: &Shell, cx: &mut ViewContext<Shell>) -> View {
         .on_is_pane_open_changed(cx.callback(Msg::PaneOver))
         .content(
             Grid::new()
-                .children((status, page))
-                .rows([GridLength::Auto, GridLength::STAR]),
+                .children((status, page, update::notice(shell).grid_row(2)))
+                .rows([GridLength::Auto, GridLength::STAR, GridLength::Auto]),
         )
         .into()
 }

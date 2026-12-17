@@ -38,6 +38,9 @@ mod logfile;
 // The delay-load hook that runs the Windows App Runtime bootstrap on Windows 10.
 #[cfg(windows)]
 mod package_dependency;
+// Pure text, so its tests run on any OS.
+#[cfg(any(windows, test))]
+mod release_notes;
 #[cfg(windows)]
 mod shell_window;
 #[cfg(windows)]

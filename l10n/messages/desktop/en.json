@@ -141,6 +141,7 @@
 	"desktop_about_diagnostics": "Diagnostics",
 	"desktop_about_open_logs": "Open log folder",
 	"desktop_about_logs_hint": "The log in this folder has details of each stream. Attach it to a bug report.",
+	"desktop_appupdate_check_now": "Check now",
 	"desktop_licenses_bundled_components": "Bundled components",
 	"desktop_licenses_bundled_body": "SDL 3 (Zlib) and the Windows App SDK (Microsoft) are linked; their notices ship in the installed licenses\\\\ folder. Video decoding uses Windows' own DXVA and Vulkan Video, with OpenH264 and rav1d (both BSD-2-Clause) as the CPU fallback — no FFmpeg is bundled.",
 	"desktop_licenses_rust_crates": "Rust crates",

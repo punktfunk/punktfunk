@@ -620,7 +620,7 @@ pub(crate) fn settings_page(shell: &Shell) -> View {
         "shortcuts" => input::shortcuts_section(&cx),
         "controllers" => controllers::controllers_section(&cx),
         "audio" => audio::audio_section(&cx),
-        "about" => about::about_section(pal, &set_screen),
+        "about" => about::about_section(pal, &set_screen, super::update::about(shell)),
         // "general" and anything unrecognized.
         _ => general::general_section(&cx),
     };
