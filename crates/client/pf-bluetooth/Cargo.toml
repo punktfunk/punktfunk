@@ -17,5 +17,23 @@ tracing = "0.1"
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "5", default-features = false, features = ["tokio", "blocking-api"] }
 
+# WinRT's device search and custom pairing, from crates.io: the workspace's pinned `windows`
+# projects Win32 alone. The radio IOCTL that turns a controller off is Win32.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Devices_Bluetooth",
+    "Devices_Enumeration",
+    "Devices_Radios",
+    "Foundation",
+    "Foundation_Collections",
+] }
+windows-future = "0.3"
+windows-collections = "0.3"
+windows-sys = { workspace = true, features = [
+    "Win32_Devices_Bluetooth",
+    "Win32_Foundation",
+    "Win32_System_IO",
+] }
+
 [lints]
 workspace = true
