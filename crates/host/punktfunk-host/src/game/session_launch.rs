@@ -6,6 +6,10 @@
 
 use crate::events::{Plane, PresetRef};
 use crate::library::LaunchTarget;
+#[cfg(not(all(test, any(target_os = "linux", target_os = "macos"))))]
+use crate::vdisplay::session_left;
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+use seen::session_left;
 
 /// Who launches: the lease, the launch hold and the game events name this client.
 pub(crate) struct LaunchOwner {
@@ -84,6 +88,8 @@ pub(crate) fn prepare(
     prep_env: &[(String, String)],
     gone: &dyn Fn() -> bool,
 ) -> Prepared {
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    seen::prepare(target, owner);
     // Before prep and spawn: a later stamp would reject the process it is meant to find.
     let fresh_stamp = crate::gamelease::launch_clock();
     let fp = owner.fingerprint.as_deref();
@@ -263,6 +269,12 @@ pub(crate) fn spawn(
 ) -> Spawned {
     #[allow(unused_mut)]
     let mut out = Spawned::default();
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    seen::spawn(
+        target,
+        #[cfg(target_os = "linux")]
+        &at,
+    );
     let Some(t) = target else {
         // No lease holds this claim, so nothing puts the head back at the end: the workspace
         // stays the launch's, and a per-session head goes with the session.
@@ -391,6 +403,8 @@ pub(crate) fn spawn(
             c.placed(ws.id());
         }
     }
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    seen::spawned(out.now, out.child.is_some());
     out
 }
 
@@ -416,6 +430,8 @@ pub(crate) fn lease(
     extras: LeaseExtras,
     on_exit: crate::gamelease::OnExit,
 ) -> crate::gamelease::GameLease {
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    let on_exit = seen::lease(&extras, stamp, on_exit);
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let child = spawned.child;
     #[cfg(windows)]
@@ -460,6 +476,8 @@ pub(crate) fn end_on_game_exit<F>(
 where
     F: Fn() + Clone + Send + Sync + 'static,
 {
+    #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+    seen::exit_rule(box_session.is_some());
     move || {
         if !crate::session_settings::get().session_on_game_exit {
             tracing::info!(
@@ -468,7 +486,7 @@ where
             );
             return;
         }
-        if box_session.is_some_and(crate::vdisplay::session_left) {
+        if box_session.is_some_and(session_left) {
             tracing::info!(
                 "the launched game went down with the session it ran in — the stream follows \
                  the switch"
@@ -602,5 +620,762 @@ mod tests {
         drop(second);
         // The registry is process-wide: leave it as it was.
         claim.abandon();
+    }
+}
+
+/// What a plane hands this layer, recorded per thread so a test reads it without a display. A
+/// test also fires the exit rule a plane gave its lease, and can say the box switched sessions.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(test)]
+pub(crate) mod seen {
+    use std::cell::{Cell, RefCell};
+    use std::sync::Arc;
+
+    /// [`super::LaunchOwner`] as [`super::prepare`] received it.
+    #[derive(Clone, Debug, PartialEq)]
+    pub(crate) struct Owner {
+        pub client: String,
+        pub fingerprint: Option<String>,
+        pub plane: crate::events::Plane,
+        pub preset: Option<String>,
+        pub profile: Option<String>,
+        /// `None` for the desk's pads.
+        pub pad_kind: Option<punktfunk_core::config::GamepadPref>,
+        pub roster: bool,
+        pub pad_device: Option<String>,
+        pub screen: Option<(u32, u32)>,
+    }
+
+    /// [`super::SpawnAt`] as [`super::spawn`] received it.
+    #[cfg(target_os = "linux")]
+    #[derive(Clone, Debug, PartialEq)]
+    pub(crate) struct At {
+        pub compositor: crate::vdisplay::Compositor,
+        pub nested_spawn: bool,
+        pub seat: Option<String>,
+        pub place: crate::library::Place,
+        pub compositor_pid: Option<u32>,
+        pub joined: bool,
+    }
+
+    /// One call into the layer, in call order.
+    #[derive(Clone, Debug, PartialEq)]
+    pub(crate) enum Step {
+        Prepare {
+            owner: Owner,
+            title: Option<String>,
+        },
+        /// `now` and `child` are what `spawn` returned.
+        Spawn {
+            title: Option<String>,
+            #[cfg(target_os = "linux")]
+            at: At,
+            now: bool,
+            child: bool,
+        },
+        /// [`super::end_on_game_exit`] built a rule; `box_session` says it took a mark.
+        ExitRule {
+            box_session: bool,
+        },
+        Lease {
+            nested: bool,
+            scope_pid: Option<u32>,
+            window: Option<&'static str>,
+            outcome: bool,
+            stamp: Option<f64>,
+        },
+    }
+
+    type Exit = Arc<dyn Fn() + Send + Sync>;
+
+    thread_local! {
+        static STEPS: RefCell<Vec<Step>> = const { RefCell::new(Vec::new()) };
+        static EXIT: RefCell<Option<Exit>> = const { RefCell::new(None) };
+        static SWITCHED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Every step recorded on this thread since the last call.
+    pub(crate) fn take() -> Vec<Step> {
+        STEPS.with(|s| std::mem::take(&mut *s.borrow_mut()))
+    }
+
+    /// Fires the exit rule the last lease on this thread was given, as its watcher would.
+    pub(crate) fn fire_exit() {
+        let exit = EXIT.with(|e| e.borrow().clone());
+        exit.expect("a lease was opened on this thread")();
+    }
+
+    /// From now on, on this thread, every box-session mark reads as left.
+    pub(crate) fn switch_sessions(on: bool) {
+        SWITCHED.with(|s| s.set(on));
+    }
+
+    pub(super) fn session_left(mark: crate::vdisplay::SessionMark) -> bool {
+        SWITCHED.with(Cell::get) || crate::vdisplay::session_left(mark)
+    }
+
+    fn push(step: Step) {
+        STEPS.with(|s| s.borrow_mut().push(step));
+    }
+
+    pub(super) fn prepare(target: Option<&super::LaunchTarget>, owner: &super::LaunchOwner) {
+        let (pad_kind, roster, pad_device) = match &owner.pads {
+            super::Pads::Session {
+                kind,
+                roster,
+                device,
+            } => (Some(*kind), roster.is_some(), device.clone()),
+            super::Pads::Desk(_) => (None, false, None),
+        };
+        push(Step::Prepare {
+            owner: Owner {
+                client: owner.client.clone(),
+                fingerprint: owner.fingerprint.clone(),
+                plane: owner.plane,
+                preset: owner.preset.as_ref().map(|p| p.id.clone()),
+                profile: owner.profile.as_ref().map(|p| p.id.clone()),
+                pad_kind,
+                roster,
+                pad_device,
+                screen: owner.screen.map(|s| (s.width, s.height)),
+            },
+            title: target.map(|t| t.game.title.clone()),
+        });
+    }
+
+    pub(super) fn spawn(
+        target: Option<&super::LaunchTarget>,
+        #[cfg(target_os = "linux")] at: &super::SpawnAt<'_>,
+    ) {
+        push(Step::Spawn {
+            title: target.map(|t| t.game.title.clone()),
+            #[cfg(target_os = "linux")]
+            at: At {
+                compositor: at.compositor,
+                nested_spawn: at.nested_spawn,
+                seat: at.seat.map(str::to_string),
+                place: at.place,
+                compositor_pid: at.compositor_pid,
+                joined: at.joined,
+            },
+            now: false,
+            child: false,
+        });
+    }
+
+    pub(super) fn spawned(now: bool, child: bool) {
+        STEPS.with(|s| {
+            let mut steps = s.borrow_mut();
+            if let Some(Step::Spawn {
+                now: n, child: c, ..
+            }) = steps
+                .iter_mut()
+                .rev()
+                .find(|s| matches!(s, Step::Spawn { .. }))
+            {
+                (*n, *c) = (now, child);
+            }
+        });
+    }
+
+    pub(super) fn exit_rule(box_session: bool) {
+        push(Step::ExitRule { box_session });
+    }
+
+    /// Records the lease's inputs and keeps its exit rule for [`fire_exit`].
+    pub(super) fn lease(
+        extras: &super::LeaseExtras,
+        stamp: Option<f64>,
+        on_exit: crate::gamelease::OnExit,
+    ) -> crate::gamelease::OnExit {
+        push(Step::Lease {
+            nested: extras.nested,
+            scope_pid: extras.scope_pid,
+            window: extras.window.as_ref().map(window_kind),
+            outcome: extras.outcome.is_some(),
+            stamp,
+        });
+        let exit: Exit = Arc::from(on_exit);
+        EXIT.with(|e| *e.borrow_mut() = Some(exit.clone()));
+        Box::new(move || exit())
+    }
+
+    fn window_kind(w: &crate::gamelease::WindowSource) -> &'static str {
+        match *w {
+            #[cfg(target_os = "linux")]
+            crate::gamelease::WindowSource::Toplevels { .. } => "toplevels",
+            #[cfg(target_os = "linux")]
+            crate::gamelease::WindowSource::Gamescope { .. } => "gamescope",
+        }
+    }
+}
+
+/// How each plane starts a game: one table of rows and the answer each plane gives today, which
+/// each plane's tests run through that plane's own launch code. Both planes reach every row; the
+/// rows that need gamescope or a joined head run on Linux only. The answers include holes; a row
+/// changes only with the behaviour it pins.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[cfg_attr(not(feature = "gamestream"), allow(dead_code))]
+pub(crate) mod launch_rows {
+    use super::seen;
+    use crate::events::Plane;
+    use punktfunk_core::config::GamepadPref;
+    use punktfunk_core::quic::LaunchOutcomeKind as Told;
+
+    /// The peer address a GameStream session labels its launch with.
+    pub(crate) const PEER: &str = "127.0.0.1";
+    /// The stream's picture on both planes.
+    pub(crate) const SCREEN: (u32, u32) = (1280, 720);
+    /// The native session's preset and profile ids.
+    pub(crate) const PRESET: &str = "handheld";
+    pub(crate) const PROFILE: &str = "0f0f0f0f0f0f";
+    /// What a title runs: a copy of `sleep` in the scratch config dir, for 30 s. An absolute
+    /// path lets a lease that adopts find it, and a binary of its own keeps a game's end from
+    /// matching the `sleep` other tests run.
+    pub(crate) fn command() -> String {
+        let game = pf_paths::config_dir().join("row-game");
+        if !game.exists() {
+            std::fs::copy("/bin/sleep", &game).expect("copy sleep as the game");
+        }
+        format!("{} 30", game.display())
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum Row {
+        /// A title, nothing of it running.
+        Spawns,
+        /// The same client's copy of the title still runs.
+        Adopts,
+        /// gamescope was spawned by this session's display, with the title as its child.
+        #[cfg(target_os = "linux")]
+        NestedSpawnedHere,
+        /// A kept gamescope is reused: the title goes into the live session.
+        #[cfg(target_os = "linux")]
+        NestedReused,
+        /// The session shows another device's head, and asks for no title.
+        #[cfg(target_os = "linux")]
+        Joined,
+        /// The display mirrors a physical monitor.
+        Mirrored,
+        NoTitle,
+        /// The title's files are missing and never arrive.
+        FilesNeverCome,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum Title {
+        None,
+        Runs,
+        FilesNeverCome,
+    }
+
+    /// What a row's driver builds.
+    pub(crate) struct Setup {
+        pub title: Title,
+        /// This client's earlier launch of the title is still the host's.
+        pub running_already: bool,
+        /// The display is a bare-spawn gamescope; `Some(true)` when this session spawned it.
+        #[cfg(target_os = "linux")]
+        pub gamescope: Option<bool>,
+        pub joined: bool,
+        pub mirrored: bool,
+    }
+
+    /// What the lease was opened with.
+    #[derive(Clone, Debug, PartialEq)]
+    pub(crate) struct Lease {
+        pub nested: bool,
+        pub scope_pid: Option<u32>,
+        pub window: Option<&'static str>,
+        pub outcome: bool,
+        /// The lease adopts against the earlier launch's stamp.
+        pub stamp_is_original: bool,
+    }
+
+    /// One plane's answer to one row.
+    #[derive(Clone, Debug, PartialEq)]
+    pub(crate) struct Answer {
+        pub owner: seen::Owner,
+        /// `prepare` was handed a title.
+        pub prepared_title: bool,
+        /// `spawn` was handed a title.
+        pub spawn_title: bool,
+        pub started: bool,
+        /// `spawn` started a process of its own.
+        pub child: bool,
+        #[cfg(target_os = "linux")]
+        pub at: seen::At,
+        /// The lease's exit rule took a box-session mark. `None` without a lease: a rule no
+        /// lease holds never runs.
+        pub exit_rule: Option<bool>,
+        pub lease: Option<Lease>,
+        /// A guard holds the lease, and its drop leaves the game for this device to reclaim.
+        pub guard: bool,
+        /// What the client was told on the launch channel, in order.
+        pub told: Vec<Told>,
+    }
+
+    /// One row of the table.
+    pub(crate) struct Case {
+        pub row: Row,
+        pub setup: Setup,
+        pub gamestream: Answer,
+        pub native: Answer,
+    }
+
+    /// The owner each plane names on every row. `fp` is the session's device fingerprint.
+    pub(crate) fn owner(plane: Plane, fp: &str) -> seen::Owner {
+        match plane {
+            Plane::Gamestream => seen::Owner {
+                client: PEER.into(),
+                fingerprint: Some(fp.into()),
+                plane,
+                preset: None,
+                profile: None,
+                pad_kind: Some(GamepadPref::Xbox360),
+                roster: false,
+                pad_device: None,
+                screen: Some(SCREEN),
+            },
+            _ => seen::Owner {
+                client: fp[..12].into(),
+                fingerprint: Some(fp.into()),
+                plane,
+                preset: Some(PRESET.into()),
+                profile: Some(PROFILE.into()),
+                pad_kind: Some(GamepadPref::DualSense),
+                roster: true,
+                pad_device: Some(fp.into()),
+                screen: Some(SCREEN),
+            },
+        }
+    }
+
+    /// Where a launch lands on Linux: the compositor the session's display runs. Both planes
+    /// read the seat and the compositor process off the display pool, which holds no display
+    /// in a test, so the table pins neither.
+    #[cfg(target_os = "linux")]
+    fn at(compositor: crate::vdisplay::Compositor, nested_spawn: bool) -> seen::At {
+        seen::At {
+            compositor,
+            nested_spawn,
+            seat: None,
+            place: crate::library::Place::Stream,
+            compositor_pid: None,
+            joined: false,
+        }
+    }
+
+    /// A title that runs, on a desktop's own display, nothing of it running yet.
+    pub(crate) fn plain() -> Setup {
+        Setup {
+            title: Title::Runs,
+            running_already: false,
+            #[cfg(target_os = "linux")]
+            gamescope: None,
+            joined: false,
+            mirrored: false,
+        }
+    }
+
+    /// The stamp of the launch a row finds still running.
+    pub(crate) const ORIGINAL_STAMP: f64 = 12.5;
+
+    /// This device's earlier launch of `id`, launched and released as a dropped session leaves
+    /// it: the next claim of the same title adopts it.
+    pub(crate) fn launched_before(fp: &str, id: Option<&str>) {
+        let earlier = crate::launchreg::claim(Some(fp), id, false, Some(ORIGINAL_STAMP));
+        earlier.launched();
+    }
+
+    /// The answer the recorded `steps` give. The layer is called in one order: `prepare`,
+    /// `spawn`, at most one exit rule, then at most one lease.
+    pub(crate) fn answer(steps: Vec<seen::Step>, guard: bool, told: Vec<Told>) -> Answer {
+        use seen::Step;
+        let mut steps = steps.into_iter();
+        let Some(Step::Prepare { owner, title }) = steps.next() else {
+            panic!("the plane's first call is not `prepare`");
+        };
+        let Some(Step::Spawn {
+            title: spawn_title,
+            #[cfg(target_os = "linux")]
+            at,
+            now,
+            child,
+        }) = steps.next()
+        else {
+            panic!("the plane's second call is not `spawn`");
+        };
+        let (mut exit_rule, mut lease) = (None, None);
+        for step in steps {
+            match step {
+                Step::ExitRule { box_session } if exit_rule.is_none() && lease.is_none() => {
+                    exit_rule = Some(box_session);
+                }
+                Step::Lease {
+                    nested,
+                    scope_pid,
+                    window,
+                    outcome,
+                    stamp,
+                } if lease.is_none() => {
+                    lease = Some(Lease {
+                        nested,
+                        scope_pid,
+                        window,
+                        outcome,
+                        stamp_is_original: stamp == Some(ORIGINAL_STAMP),
+                    });
+                }
+                other => panic!("a call out of order: {other:?}"),
+            }
+        }
+        Answer {
+            owner,
+            prepared_title: title.is_some(),
+            spawn_title: spawn_title.is_some(),
+            started: now,
+            child,
+            #[cfg(target_os = "linux")]
+            at,
+            exit_rule: lease.as_ref().and(exit_rule),
+            lease,
+            guard,
+            told,
+        }
+    }
+
+    /// Runs its closure when dropped: stands in for a session's display in a drop order.
+    pub(crate) struct OnDrop<F: FnMut()>(pub F);
+
+    impl<F: FnMut()> Drop for OnDrop<F> {
+        fn drop(&mut self) {
+            (self.0)()
+        }
+    }
+
+    /// The console lists `title` only as a game in its reconnect window: the published row is
+    /// gone and the guard has dropped.
+    pub(crate) fn only_grace_row(title: &str) -> bool {
+        let rows: Vec<_> = crate::session_status::games()
+            .into_iter()
+            .filter(|g| g.title == title)
+            .collect();
+        rows.iter().any(|g| g.state == "grace")
+            && rows.iter().all(|g| matches!(g.state, "grace" | "detached"))
+    }
+
+    /// The rows, with each plane's answer. `fp` is each plane's device fingerprint.
+    pub(crate) fn cases(gs_fp: &str, native_fp: &str) -> Vec<Case> {
+        #[cfg(target_os = "linux")]
+        use crate::vdisplay::Compositor::{Gamescope, Kwin};
+        let gs = owner(Plane::Gamestream, gs_fp);
+        let native = owner(Plane::Native, native_fp);
+        // GameStream's lease: no window, no outcome channel, no scope.
+        let gs_lease = |nested, stamp_is_original| Lease {
+            nested,
+            scope_pid: None,
+            window: None,
+            outcome: false,
+            stamp_is_original,
+        };
+        // Native's: the window the compositor lists, the launch channel, and a scope it reads
+        // from the display registry, which holds no display in a test.
+        let native_lease = |nested, window, stamp_is_original| Lease {
+            nested,
+            scope_pid: None,
+            window,
+            outcome: true,
+            stamp_is_original,
+        };
+        #[cfg(target_os = "linux")]
+        let toplevels = Some("toplevels");
+        #[cfg(not(target_os = "linux"))]
+        let toplevels = None;
+        // Off Linux no launch takes a box-session mark.
+        let mark = cfg!(target_os = "linux");
+        let plain = plain();
+        let spawns = |owner: &seen::Owner, lease: Lease, told: Vec<Told>| Answer {
+            owner: owner.clone(),
+            prepared_title: true,
+            spawn_title: true,
+            started: true,
+            child: true,
+            #[cfg(target_os = "linux")]
+            at: at(Kwin, false),
+            exit_rule: Some(mark),
+            lease: Some(lease),
+            guard: true,
+            told,
+        };
+        let nothing = |owner: &seen::Owner, prepared_title, told| Answer {
+            owner: owner.clone(),
+            prepared_title,
+            spawn_title: false,
+            started: false,
+            child: false,
+            #[cfg(target_os = "linux")]
+            at: at(Kwin, false),
+            exit_rule: None,
+            lease: None,
+            guard: false,
+            told,
+        };
+        vec![
+            Case {
+                row: Row::Spawns,
+                setup: Setup { ..plain },
+                gamestream: spawns(&gs, gs_lease(false, false), vec![]),
+                native: spawns(
+                    &native,
+                    native_lease(false, toplevels, false),
+                    vec![Told::Spawned],
+                ),
+            },
+            Case {
+                row: Row::Adopts,
+                setup: Setup {
+                    running_already: true,
+                    ..plain
+                },
+                gamestream: Answer {
+                    started: false,
+                    child: false,
+                    ..spawns(&gs, gs_lease(false, true), vec![])
+                },
+                native: Answer {
+                    started: false,
+                    child: false,
+                    ..spawns(
+                        &native,
+                        native_lease(false, toplevels, true),
+                        vec![Told::AdoptedUnknown],
+                    )
+                },
+            },
+            #[cfg(target_os = "linux")]
+            Case {
+                row: Row::NestedSpawnedHere,
+                setup: Setup {
+                    gamescope: Some(true),
+                    ..plain
+                },
+                gamestream: Answer {
+                    child: false,
+                    at: at(Gamescope, true),
+                    exit_rule: Some(false),
+                    ..spawns(&gs, gs_lease(true, false), vec![])
+                },
+                native: Answer {
+                    child: false,
+                    at: at(Gamescope, true),
+                    exit_rule: Some(false),
+                    ..spawns(
+                        &native,
+                        native_lease(true, None, false),
+                        vec![Told::Spawned],
+                    )
+                },
+            },
+            #[cfg(target_os = "linux")]
+            Case {
+                row: Row::NestedReused,
+                setup: Setup {
+                    gamescope: Some(false),
+                    ..plain
+                },
+                gamestream: Answer {
+                    at: at(Gamescope, false),
+                    exit_rule: Some(false),
+                    ..spawns(&gs, gs_lease(true, false), vec![])
+                },
+                native: Answer {
+                    at: at(Gamescope, false),
+                    exit_rule: Some(false),
+                    ..spawns(
+                        &native,
+                        native_lease(true, None, false),
+                        vec![Told::Spawned],
+                    )
+                },
+            },
+            #[cfg(target_os = "linux")]
+            Case {
+                row: Row::Joined,
+                setup: Setup {
+                    title: Title::None,
+                    joined: true,
+                    ..plain
+                },
+                gamestream: Answer {
+                    at: seen::At {
+                        joined: true,
+                        ..at(Kwin, false)
+                    },
+                    ..nothing(&gs, false, vec![])
+                },
+                native: Answer {
+                    at: seen::At {
+                        joined: true,
+                        ..at(Kwin, false)
+                    },
+                    ..nothing(&native, false, vec![])
+                },
+            },
+            Case {
+                row: Row::Mirrored,
+                setup: Setup {
+                    mirrored: true,
+                    ..plain
+                },
+                gamestream: spawns(&gs, gs_lease(false, false), vec![]),
+                native: spawns(
+                    &native,
+                    native_lease(false, toplevels, false),
+                    vec![Told::Spawned],
+                ),
+            },
+            Case {
+                row: Row::NoTitle,
+                setup: Setup {
+                    title: Title::None,
+                    ..plain
+                },
+                gamestream: nothing(&gs, false, vec![]),
+                native: nothing(&native, false, vec![]),
+            },
+            Case {
+                row: Row::FilesNeverCome,
+                setup: Setup {
+                    title: Title::FilesNeverCome,
+                    ..plain
+                },
+                // GameStream has no channel to tell the player; it only logs.
+                gamestream: nothing(&gs, true, vec![]),
+                native: nothing(&native, true, vec![Told::Refused]),
+            },
+        ]
+    }
+
+    /// A library title of its own for each row, so no row adopts another's launch. `missing`
+    /// makes a plugin's title whose files are not on the box and whose plugin never answers.
+    pub(crate) fn add_title(
+        name: &str,
+        missing: bool,
+        command: &str,
+        prep: &[crate::hooks::PrepCmd],
+    ) -> String {
+        let launch = serde_json::json!({"kind": "command", "value": command});
+        let entry = if missing {
+            let input = serde_json::json!({
+                "external_id": name, "title": name, "launch": launch,
+                "install": {"state": "missing"}, "prep": prep,
+            });
+            let outcome = crate::library::reconcile_provider(
+                "pf-test-store",
+                None,
+                vec![serde_json::from_value(input).expect("a provider entry")],
+            )
+            .expect("the provider's titles are stored");
+            match outcome {
+                crate::library::MutateOutcome::Done(entries) => {
+                    entries.into_iter().next().expect("one title")
+                }
+                _ => panic!("the provider's titles are refused"),
+            }
+        } else {
+            let input = serde_json::json!({"title": name, "launch": launch, "prep": prep});
+            crate::library::add_custom(serde_json::from_value(input).expect("an entry"), false)
+                .expect("the title is stored")
+        };
+        crate::library::GameEntry::from(entry).id
+    }
+
+    /// The prep steps a title runs: each appends its name to `log`, and its undo `undo-<name>`.
+    pub(crate) fn prep_steps(log: &std::path::Path) -> Vec<crate::hooks::PrepCmd> {
+        ["a", "b"]
+            .iter()
+            .map(|step| crate::hooks::PrepCmd {
+                run: format!("echo {step} >> {}", log.display()),
+                undo: Some(format!("echo undo-{step} >> {}", log.display())),
+                elevated: false,
+            })
+            .collect()
+    }
+
+    /// The lines `log` holds once it has `want` of them, or after ten seconds.
+    pub(crate) fn log_lines(log: &std::path::Path, want: usize) -> Vec<String> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let lines: Vec<String> = std::fs::read_to_string(log)
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_string)
+                .collect();
+            if lines.len() >= want || std::time::Instant::now() > deadline {
+                return lines;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// The settings a row runs under: a drop opens a day-long reconnect window, so a guard's
+    /// fingerprint can be read back through [`crate::gamelease::readopt`].
+    pub(crate) fn settings(session_on_game_exit: bool) {
+        use crate::session_settings::{GameOnSessionEnd, SessionSettings};
+        crate::session_settings::store()
+            .set(SessionSettings {
+                game_on_session_end: GameOnSessionEnd::Always,
+                session_on_game_exit,
+                disconnect_grace_seconds: 86_400,
+                ..SessionSettings::default()
+            })
+            .expect("the settings are stored");
+    }
+
+    /// Whether a guard's drop left `id` for `fp` to reclaim: [`settings`] arms a reconnect
+    /// window under the guard's fingerprint.
+    pub(crate) fn reclaimable(fp: &str, id: Option<&str>) -> bool {
+        !crate::gamelease::readopt(Some(fp), id).is_empty()
+    }
+
+    /// Set on the child only.
+    const CHILD: &str = "PF_LAUNCH_ROWS_CHILD";
+
+    /// `true` in a child of this test binary whose config dir is scratch, where the test body
+    /// runs. In the parent it runs that child for `test` of `module` and returns `false`. The
+    /// library, the settings and the launch records are process-wide, and a launch writes play
+    /// time to the config dir.
+    pub(crate) fn in_scratch_child(module: &str, test: &str) -> bool {
+        if std::env::var_os(CHILD).is_some() {
+            return true;
+        }
+        let dir = tempfile::tempdir().expect("scratch config dir");
+        let module = module.split_once("::").expect("crate::module").1;
+        let mut child =
+            std::process::Command::new(std::env::current_exe().expect("this test binary"));
+        child.args(["--exact", &format!("{module}::{test}"), "--nocapture"]);
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("PUNKTFUNK_") {
+                child.env_remove(key);
+            }
+        }
+        // To a file, not a pipe: the games a row starts hold their copy open for 30 s.
+        let log = dir.path().join("child.log");
+        let file = std::fs::File::create(&log).expect("child log");
+        let status = child
+            .env(CHILD, "1")
+            .env("PUNKTFUNK_CONFIG_DIR", dir.path())
+            .stdout(file.try_clone().expect("child log"))
+            .stderr(file)
+            .status()
+            .expect("run the child");
+        let stdout = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(status.success(), "{stdout}");
+        assert!(
+            stdout.contains("1 passed"),
+            "the child ran no test: {stdout}"
+        );
+        false
     }
 }
