@@ -36,6 +36,7 @@ mod pairing;
 #[cfg(all(unix, any(target_os = "linux", windows)))]
 mod ctl_socket {
     use pf_client_core::gamepad::GamepadService;
+    use pf_client_core::sides::SideId;
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::PathBuf;
@@ -96,11 +97,11 @@ mod ctl_socket {
                         }
                         let ok = match line.trim() {
                             "guide" => {
-                                gamepad.tap_guide();
+                                gamepad.tap_guide(SideId::FIRST);
                                 true
                             }
                             "qam" => {
-                                gamepad.tap_qam();
+                                gamepad.tap_qam(SideId::FIRST);
                                 true
                             }
                             _ => false,

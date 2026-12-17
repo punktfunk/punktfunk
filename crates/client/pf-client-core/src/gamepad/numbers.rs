@@ -7,9 +7,10 @@
 //! A controller the rules leave resting stays open but undeclared during a stream; its first
 //! press gives it a number, and the worker declares it before it routes that press.
 //!
-//! A controller that drops out of a game the rules hold keeps its wire pad: the worker sends no
-//! remove, and the pad rests on the host until a controller resumes it ([`Numbers::resume`]) or
-//! the hold ends ([`Numbers::take_ended`]). The rules decide which drop is held.
+//! One table serves every side of the window: the numbers freeze with the first stream on any
+//! side and are ordered again after the last. A controller that drops out of a game the rules
+//! hold keeps its wire pad on the host of its side, at rest and with no remove, until a
+//! controller resumes it ([`Numbers::resume`]) or the hold ends ([`Numbers::take_ended`]).
 //!
 //! A controller no stream holds shows its number: the number's colour on the light bar and the
 //! number on the player lights ([`Lit`]). Identify flashes it ([`flash`]).
@@ -21,6 +22,7 @@
 
 use crate::menu_nav::PadInfo;
 use crate::players::{colour, Ask, Changed, Controller, Event, Placed, Players};
+use crate::sides::SideId;
 use punktfunk_core::config::GamepadPref;
 use punktfunk_core::input::ARRIVAL_FLAG_PLACED;
 use std::time::{Duration, Instant};
@@ -62,10 +64,11 @@ pub(super) fn arrival_flags(index: u8, placed: bool) -> u32 {
     u32::from(index) | if placed { ARRIVAL_FLAG_PLACED } else { 0 }
 }
 
-/// A wire pad the host keeps for a held number: the kind it was declared as, and the key and
-/// kind of the controller that dropped, for its card.
+/// A wire pad the host of `side` keeps for a held number: the kind it was declared as, and the
+/// key and kind of the controller that dropped, for its card.
 struct Held {
     index: u8,
+    side: SideId,
     declared: GamepadPref,
     key: String,
     pref: GamepadPref,
@@ -75,8 +78,10 @@ pub(super) struct Numbers {
     players: Players,
     /// Wire pads kept for held numbers.
     held: Vec<Held>,
-    /// Wire pads whose hold ended since [`Self::take_ended`]: their remove is owed.
-    ended: Vec<u8>,
+    /// Wire pads whose hold ended since [`Self::take_ended`], each with its side: a remove is owed.
+    ended: Vec<(u8, SideId)>,
+    /// The sides a stream is attached on.
+    streaming: Vec<SideId>,
     /// SDL's pads when the worker started: each rests until its first press.
     at_start: Vec<u32>,
     acting: Option<u32>,
@@ -95,6 +100,7 @@ impl Numbers {
             players: Players::new(order),
             held: Vec::new(),
             ended: Vec::new(),
+            streaming: Vec::new(),
             at_start,
             acting: None,
             ticked: None,
@@ -124,7 +130,8 @@ impl Numbers {
         self.changed.board |= self.players.waits_on() != waits_on;
         for &number in &c.removed {
             if let Some(i) = self.held.iter().position(|h| h.index + 1 == number) {
-                self.ended.push(self.held.remove(i).index);
+                let held = self.held.remove(i);
+                self.ended.push((held.index, held.side));
             }
         }
         self.changed.board |= c.board;
@@ -178,9 +185,18 @@ impl Numbers {
         self.step(Event::Pressed { pad }, now);
     }
 
-    /// A session attaches (`true`, once the rules know its open controllers) or detaches.
-    pub(super) fn playing(&mut self, on: bool, now: Instant) {
-        self.step(Event::Playing(on), now);
+    /// A stream attaches on `side` (`true`, once the rules know its open controllers) or
+    /// detaches. The rules hear a game start with the first stream and end after the last.
+    pub(super) fn stream(&mut self, side: SideId, on: bool, now: Instant) {
+        let was = !self.streaming.is_empty();
+        self.streaming.retain(|s| *s != side);
+        if on {
+            self.streaming.push(side);
+        }
+        let playing = !self.streaming.is_empty();
+        if playing != was {
+            self.step(Event::Playing(playing), now);
+        }
     }
 
     /// The time, at most once a [`TICK`]. True when the rules heard it.
@@ -218,11 +234,13 @@ impl Numbers {
         due
     }
 
-    /// The slot on wire pad `index` closes. True when the rules hold its number: the host keeps
-    /// the pad, at rest, and no remove goes out. False: the caller removes it.
+    /// The slot on wire pad `index` of `side` closes. True when the rules hold its number: the
+    /// host of that side keeps the pad, at rest, and no remove goes out. False: the caller
+    /// removes it.
     pub(super) fn hold(
         &mut self,
         index: u8,
+        side: SideId,
         declared: GamepadPref,
         key: &str,
         pref: GamepadPref,
@@ -232,6 +250,7 @@ impl Numbers {
         if held {
             self.held.push(Held {
                 index,
+                side,
                 declared,
                 key: key.to_owned(),
                 pref,
@@ -248,8 +267,8 @@ impl Numbers {
     }
 
     /// Wire pads whose hold ended, after [`HOLD_FOR`](crate::players::HOLD_FOR) or with the
-    /// stream: their remove goes out now.
-    pub(super) fn take_ended(&mut self) -> Vec<u8> {
+    /// stream, each with its side: their remove goes out now, where that side still streams.
+    pub(super) fn take_ended(&mut self) -> Vec<(u8, SideId)> {
         std::mem::take(&mut self.ended)
     }
 
@@ -273,6 +292,7 @@ impl Numbers {
                     placed: c.placed,
                     forwarded: true,
                     held: Some(u32::try_from(left.as_secs()).unwrap_or(u32::MAX)),
+                    side: pad.map(|h| h.side),
                     ..Default::default()
                 })
             })
@@ -385,7 +405,7 @@ mod tests {
     fn a_controller_gets_its_number_as_wire_index() {
         let t = Instant::now();
         let mut alone = Numbers::new(Vec::new(), Vec::new());
-        alone.playing(true, t);
+        alone.stream(SideId::FIRST, true, t);
         alone.opened(7, None, &info("Pad", false), t);
         assert_eq!(alone.due(&[7]), [(7, 0)]);
 
@@ -396,7 +416,7 @@ mod tests {
         let mut n = Numbers::new(vec![b], Vec::new());
         n.opened(1, None, &info("A", false), t);
         n.opened(2, None, &info("B", false), t);
-        n.playing(true, t);
+        n.stream(SideId::FIRST, true, t);
         assert_eq!((number(&n, 1), number(&n, 2)), (Some(2), Some(1)));
         assert_eq!(n.due(&[1, 2]), [(2, 0), (1, 1)]);
         assert!(n.controller(2).unwrap().placed);
@@ -409,7 +429,7 @@ mod tests {
     fn a_live_slot_is_never_renumbered() {
         let t = Instant::now();
         let mut n = Numbers::new(Vec::new(), Vec::new());
-        n.playing(true, t);
+        n.stream(SideId::FIRST, true, t);
         for pad in [1, 2, 3] {
             n.opened(pad, None, &info(&format!("P{pad}"), false), t);
         }
@@ -430,7 +450,7 @@ mod tests {
     fn a_resting_controller_is_declared_on_its_first_press() {
         let t = Instant::now();
         let mut n = Numbers::new(Vec::new(), vec![1, 2]);
-        n.playing(true, t);
+        n.stream(SideId::FIRST, true, t);
         n.opened(1, None, &info("A", false), t);
         n.opened(2, None, &info("B", false), t);
         assert!(n.due(&[1, 2]).is_empty());
@@ -454,7 +474,7 @@ mod tests {
             let mut n = Numbers::new(vec![b.clone()], resting_at_start(console, vec![1, 2]));
             n.opened(1, None, &info("A", false), t);
             n.opened(2, None, &info("B", false), t);
-            n.playing(true, t);
+            n.stream(SideId::FIRST, true, t);
             n.due(&[1, 2])
         };
         assert!(attach(true).is_empty(), "both rest until a press");
@@ -468,7 +488,7 @@ mod tests {
     fn a_first_press_reaches_the_host_behind_its_arrival() {
         let t = Instant::now();
         let mut n = Numbers::new(Vec::new(), vec![5]);
-        n.playing(true, t);
+        n.stream(SideId::FIRST, true, t);
         n.opened(5, None, &info("A", false), t);
         let mut undeclared = vec![5];
         let mut slots: Vec<(u32, u8, PadRoute)> = Vec::new();
@@ -603,7 +623,7 @@ mod tests {
 
         let mut n = Numbers::new(Vec::new(), Vec::new()).retiring(Some(info("B", false).key));
         n.opened(1, None, &info("A", false), t);
-        n.playing(true, t);
+        n.stream(SideId::FIRST, true, t);
         n.opened(2, None, &info("B", false), t);
         assert_eq!(number(&n, 1), Some(1), "a game keeps its numbers");
         assert_eq!(n.order().len(), 1);
@@ -653,7 +673,7 @@ mod tests {
     /// A stream where each of `pads` opened, in order, and pressed: each has played.
     fn played(pads: &[u32], t: Instant) -> Numbers {
         let mut n = Numbers::new(Vec::new(), Vec::new());
-        n.playing(true, t);
+        n.stream(SideId::FIRST, true, t);
         for &pad in pads {
             n.opened(pad, None, &info(&format!("P{pad}"), false), t);
             n.press(pad, t);
@@ -670,6 +690,7 @@ mod tests {
         n.keep(&left, t);
         !n.hold(
             index,
+            SideId::FIRST,
             GamepadPref::DualSense,
             "054c:0ce6:P",
             GamepadPref::DualSense,
@@ -745,7 +766,7 @@ mod tests {
         n.tick(t + HOLD_FOR - Duration::from_secs(1));
         assert!(n.take_ended().is_empty());
         n.tick(t + HOLD_FOR);
-        assert_eq!(n.take_ended(), [1]);
+        assert_eq!(n.take_ended(), [(1, SideId::FIRST)]);
         assert!(n.take_ended().is_empty() && n.held_pads(t + HOLD_FOR).is_empty());
         assert_eq!(n.resume(1), None);
     }
@@ -757,10 +778,10 @@ mod tests {
         let mut n = played(&[1, 2, 3], t);
         assert!(!close(&mut n, 2, 1, t));
         assert!(!close(&mut n, 3, 2, t));
-        n.playing(false, t);
+        n.stream(SideId::FIRST, false, t);
         let mut ended = n.take_ended();
         ended.sort_unstable();
-        assert_eq!(ended, [1, 2]);
+        assert_eq!(ended, [(1, SideId::FIRST), (2, SideId::FIRST)]);
         assert!(!n.any_held() && n.held_pads(t).is_empty());
     }
 
@@ -836,16 +857,16 @@ mod tests {
         let mut n = Numbers::new(Vec::new(), Vec::new());
         n.opened(1, None, &info("A", false), t);
         n.opened(2, None, &info("B", false), t);
-        n.playing(true, t);
+        n.stream(SideId::FIRST, true, t);
         n.change_order(Ask::Start, t);
         assert_eq!(n.waits_on(), None);
         n.press(2, t);
         assert!(!n.awaits(2));
         assert_eq!(number(&n, 2), Some(2));
 
-        n.playing(false, t);
+        n.stream(SideId::FIRST, false, t);
         n.change_order(Ask::Start, t);
-        n.playing(true, t);
+        n.stream(SideId::FIRST, true, t);
         assert_eq!(n.waits_on(), None);
         assert!(!n.awaits(1));
     }

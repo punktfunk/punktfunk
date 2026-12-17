@@ -159,7 +159,7 @@ impl Shell {
         let menu_rx = gamepad.menu_events();
         if browse {
             // Menu mode for the launcher's lifetime (an attached session supersedes translation).
-            gamepad.set_menu_mode(true);
+            gamepad.set_menu_mode(SideId::FIRST, true);
         }
 
         let native = native_mode_of(&window).unwrap_or(Mode {

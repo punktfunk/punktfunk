@@ -31,7 +31,7 @@ use crate::present_pace::{off_grid_ns, Cadence, FrameStore, SourcePacer};
 use crate::touch::{Abs, Act, FingerPhase};
 use crate::vk::{FrameInput, Presented, SidePicture};
 use anyhow::{Context as _, Result};
-use pf_client_core::gamepad::{GamepadPump, GamepadService, MenuEvent, ShortcutFired};
+use pf_client_core::gamepad::{GamepadPump, GamepadService, PadMenuEvent, ShortcutFired};
 use pf_client_core::orchestrate::{emit, SessionLine};
 use pf_client_core::session::{self, DecodeFacts, SessionEvent, SessionHandle, SessionParams};
 use pf_client_core::sides::{Rect, SideId, Sides, Who};
@@ -325,7 +325,7 @@ struct Shell {
     /// fire there. `None` everywhere else, where window focus is the signal.
     #[cfg(target_os = "linux")]
     overlay_focus: Option<pf_client_core::overlay_focus::OverlayFocus>,
-    menu_rx: async_channel::Receiver<MenuEvent>,
+    menu_rx: async_channel::Receiver<PadMenuEvent>,
     /// What the forwarded pads' shortcuts fire.
     shortcut_rx: async_channel::Receiver<ShortcutFired>,
     /// This launch's shortcuts, for the hints; the keyboard's engine over them.

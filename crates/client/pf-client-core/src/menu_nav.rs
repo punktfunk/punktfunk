@@ -277,6 +277,10 @@ pub struct PadInfo {
     /// While Change order runs, the number it waits on: one past the count in use once everyone
     /// has pressed. The same on every controller.
     pub waits_on: Option<u8>,
+    /// The side of the window it plays or steers on: `None` during a split until it picks one,
+    /// and on a client without sides. A held number's card names the side whose host keeps its
+    /// place.
+    pub side: Option<crate::sides::SideId>,
 }
 
 /// How a controller reaches this device.

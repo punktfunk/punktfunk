@@ -3,23 +3,26 @@
 //! drives a [`Worker`] on its own thread; [`GamepadPump`](super::GamepadPump) drives one
 //! from the caller's loop. Player numbers come from [`Numbers`]: a slot opens on its
 //! controller's number minus one, and a resting controller is declared at its first press.
+//!
+//! Each side of the window keeps its own asks and menu navigation ([`Side`]) and its own
+//! stream. A controller is a slot on the stream of its side, or a menu pad of its side's
+//! console.
 
 use super::ds5::Ds5Feedback;
 use super::feedback::{hid_plan, is_dualsense, rumble_verdict, HidPlan, HidTarget, RumbleVerdict};
 use super::numbers::{arrival_flags, counted, flash, resting_at_start, Lit, Numbers};
 use super::route::{
-    ring_on_select_a, route, steer, Action, Gates, MenuReads, MenuSettle, PadInput, PadRoute,
+    self, menu_events, ring_on_select_a, route, Action, Gates, MenuReads, PadInput, PadMenuEvent,
+    PadRoute, Side, Steer,
 };
 use super::{
     is_steam_deck, set_valve_hidapi, Ctl, LinkAction, LinkHook, PadCmd, PadReading, PadsHook,
     ShortcutFired, PAD_TEST,
 };
-use crate::menu_nav::{
-    ring_sector, MenuEvent, MenuNav, MenuPulse, MenuSample, PadBattery, PadInfo, PadLink,
-    MENU_DEADZONE,
-};
+use crate::menu_nav::{MenuPulse, MenuSample, PadBattery, PadInfo, PadLink, MENU_DEADZONE};
 use crate::settings::PAD_SPEAKER_VOLUME_DEFAULT;
 use crate::shortcuts::{pad_events, Binding, Phase};
+use crate::sides::SideId;
 use crate::switch_rumble;
 use punktfunk_core::audio::pad_mix;
 use punktfunk_core::client::{ActuatorQuirks, NativeClient, RumbleCommand};
@@ -287,12 +290,6 @@ fn menu_sample(pad: &sdl3::gamepad::Gamepad) -> MenuSample {
     }
 }
 
-/// This pad is the one in someone's hands right now — a detent buzzes it, not its idle
-/// neighbour. The stick test is the engage deadzone, so resting drift never claims the pulse.
-fn is_acting(s: &MenuSample) -> bool {
-    s.buttons.iter().chain(&s.dpad).any(|&b| b) || ring_sector(s.lx, s.ly, None).is_some()
-}
-
 /// A press for the player numbers: a button going down, or a stick or trigger past
 /// [`MENU_DEADZONE`], half its travel. The menu sample is no help: it reads ten inputs.
 fn is_press(event: &sdl3::event::Event) -> bool {
@@ -462,11 +459,13 @@ fn env_u8(key: &str) -> Option<u8> {
     }
 }
 
-/// One forwarded controller while a session is attached. Opening grabs the hidraw node
-/// (SDL HIDAPI); idle/menu never populates slots.
+/// One forwarded controller while a stream is attached on its side. Opening grabs the hidraw
+/// node (SDL HIDAPI); idle/menu never populates slots.
 struct Slot {
     /// SDL instance id (`ControllerDevice*::which`).
     id: u32,
+    /// The side whose stream it is declared on.
+    side: SideId,
     /// [`PadInfo::key`], the handle a per-pad setting hangs off.
     key: String,
     /// Wire pad index: the controller's player number minus one, fixed for the slot's life.
@@ -517,8 +516,10 @@ struct Slot {
 }
 
 impl Slot {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         id: u32,
+        side: SideId,
         key: String,
         index: u8,
         pref: GamepadPref,
@@ -528,6 +529,7 @@ impl Slot {
     ) -> Slot {
         Slot {
             id,
+            side,
             key,
             index,
             pad,
@@ -587,25 +589,20 @@ pub(super) struct Worker {
     pads_hook: Option<PadsHook>,
     /// Told what the console asks of a Bluetooth controller's link ([`Ctl::LinkHook`]).
     link_hook: Option<LinkHook>,
-    /// Open only while a session is attached; opening grabs hardware.
+    /// Open only while a stream is attached on the pad's side; opening grabs hardware.
     slots: Vec<Slot>,
-    /// Forwarded pads open in a session and not yet declared to the host: a controller that
-    /// rests waits here for its first press. Mutually exclusive with `slots` per pad.
+    /// Forwarded pads open on a streaming side and not yet declared to its host: a controller
+    /// that rests waits here for its first press. Mutually exclusive with `slots` per pad.
     undeclared: Vec<(u32, sdl3::gamepad::Gamepad)>,
-    /// The player numbers.
+    /// The player numbers, one table for every side.
     numbers: Numbers,
-    /// Menu pads while menu mode is on and no session; mutually exclusive with `slots`.
-    /// EVERY connected pad, not the newest one: a second controller is otherwise dead on
-    /// the console, and one left shut keeps the dark lightbar `reset_slot_feedback` gave it.
+    /// Menu pads: each pad whose side shows its console, or a ring before its stream attaches.
+    /// Mutually exclusive with `slots`. EVERY connected pad, not the newest one: a second
+    /// controller is otherwise dead on the console, and one left shut keeps the dark lightbar
+    /// `reset_slot_feedback` gave it.
     menu_open: Vec<(u32, sdl3::gamepad::Gamepad)>,
-    /// Menu pad that last had a button or stick engaged — the one a detent pulse belongs in.
-    menu_last: Option<u32>,
-    /// The pads the last menu poll read ([`steer`]).
-    menu_steering: Vec<u32>,
     /// The input test's last reading, so it only hears changes.
     pad_test_last: Option<PadReading>,
-    /// A forwarded slot or a menu pad just opened: menu navigation adopts until it has reported.
-    menu_settle: MenuSettle,
     /// Each open controller's power. Cached: [`publish`](Self::publish) runs on every hotplug.
     batteries: Batteries,
     /// What the menu pads' lights show, the ones no stream holds.
@@ -616,42 +613,82 @@ pub(super) struct Worker {
     order: Vec<u32>,
     /// Off: [`Self::forwarded_ids`] is empty so a session opens no slot (hidraw stays free).
     forwarding: bool,
-    /// Menu mode, the mask, the ring and the button policy: where input goes ([`route`]).
-    gates: Gates,
+    /// Each side the client named: its menu mode, mask and ring, and its menu navigation.
+    sides: Vec<Side>,
+    /// The asks every side shares, the button policy and the ring chord. A side the client
+    /// names for the first time starts from them.
+    every: Gates,
     /// Applied at open to the kind DECLARED to the host, never to [`Slot::pref`].
     kind_override: GamepadPref,
-    /// Owed synthetic presses and releases `(pad, bit, down, due)`, in send order. A tap's
-    /// first press went out on receipt ([`pad_events`]).
-    synthetic: Vec<(u8, u32, bool, Instant)>,
+    /// Owed synthetic presses and releases `(side, pad, bit, down, due)`, in send order. A
+    /// tap's first press went out on receipt ([`pad_events`]).
+    synthetic: Vec<(SideId, u8, u32, bool, Instant)>,
     /// bit0 = haptics, bit1 = speaker. `0` until declared: tier-A detection then never runs.
     pad_audio_prefs: u8,
     /// Speaker volume in percent by [`PadInfo::key`]; absent = full.
     speaker_volumes: BTreeMap<String, u8>,
     /// Off: wire rumble is drained and dropped.
     rumble: bool,
-    attached: Option<Arc<NativeClient>>,
+    /// The stream attached on each side that has one.
+    streams: Vec<(SideId, Arc<NativeClient>)>,
     /// The pad shortcuts every slot opens with ([`Ctl::Shortcuts`]).
     bindings: Vec<Binding>,
-    menu_nav: MenuNav,
-    menu_tx: async_channel::Sender<MenuEvent>,
+    menu_tx: async_channel::Sender<PadMenuEvent>,
     shortcut_tx: async_channel::Sender<ShortcutFired>,
     /// A menu or shortcut event went out since [`Self::take_posted`].
     posted: Cell<bool>,
 }
 
-/// The attached session and the open slot SDL's `which` names. Takes the two fields,
-/// not `&mut Worker`, so a caller still reads the worker's flags while holding the slot.
-fn attached_slot<'a>(
-    attached: &Option<Arc<NativeClient>>,
+/// The open slot SDL's `which` names, and the stream of its side. Takes the two fields, not
+/// `&mut Worker`, so a caller still reads the worker's flags while holding the slot.
+fn stream_slot<'a>(
+    streams: &[(SideId, Arc<NativeClient>)],
     slots: &'a mut [Slot],
     which: u32,
 ) -> Option<(Arc<NativeClient>, &'a mut Slot)> {
-    let c = attached.clone()?;
     let slot = slots.iter_mut().find(|s| s.id == which)?;
+    let c = streams
+        .iter()
+        .find(|(side, _)| *side == slot.side)?
+        .1
+        .clone();
     Some((c, slot))
 }
 
 impl Worker {
+    /// The stream attached on `side`.
+    fn stream(&self, side: SideId) -> Option<Arc<NativeClient>> {
+        (self.streams.iter())
+            .find(|(on, _)| *on == side)
+            .map(|(_, c)| c.clone())
+    }
+
+    fn streams_on(&self, side: SideId) -> bool {
+        self.streams.iter().any(|(on, _)| *on == side)
+    }
+
+    /// What the client asked of `side`. A side it never named shows nothing.
+    fn gates(&self, side: SideId) -> Gates {
+        route::side(&self.sides, side).map_or(self.every, |s| s.gates)
+    }
+
+    /// Side `id`, from the shared asks when the client names it for the first time.
+    fn side_mut(&mut self, id: SideId) -> &mut Side {
+        if route::side(&self.sides, id).is_none() {
+            self.sides.push(Side {
+                id,
+                gates: self.every,
+                menu: Steer::default(),
+            });
+        }
+        route::side_mut(&mut self.sides, id).expect("the side was just added")
+    }
+
+    /// The side controller `id` plays or steers on. One side for now: every controller is on it.
+    fn side_of(&self, _id: u32) -> Option<SideId> {
+        Some(SideId::FIRST)
+    }
+
     /// The most recently connected pad, but never Steam Input's virtual pad while a real one
     /// exists.
     fn active_id(&self) -> Option<u32> {
@@ -738,55 +775,91 @@ impl Worker {
         menu_pads(self.order.clone(), &self.order, |id| self.pad_info(id))
     }
 
-    /// The one place that opens (= grabs) hardware: forwarded slots in a session, else the
-    /// menu pads while menu mode or the ring wants them. Dropping a handle is
-    /// `SDL_CloseGamepad`; on a Deck the firmware watchdog then restores lizard mode.
+    /// The one place that opens (= grabs) hardware: each controller as its side wants it
+    /// ([`open_as`](route::open_as)), a forwarded slot where its side streams, else a menu pad
+    /// while its side's menu mode or ring wants one. What closes goes before what opens.
+    /// Dropping a handle is `SDL_CloseGamepad`; on a Deck the firmware watchdog then restores
+    /// lizard mode.
     ///
     /// The rules hear a pad that is gone before a newcomer opens, so the newcomer can take its
     /// number, and hear an open pad they count once its serial is readable.
     fn sync_open(&mut self) {
         self.numbers.keep(&self.automatic_ids(), Instant::now());
-        if self.attached.is_some() {
-            self.menu_open.clear();
-            self.menu_last = None;
-            self.reconcile_slots();
-        } else {
-            self.open_menu_pads();
+        let (forwarded, menu) = (self.forwarded_ids(), self.menu_ids());
+        let streaming: Vec<SideId> = self.streams.iter().map(|(side, _)| *side).collect();
+        let want: Vec<(u32, route::Open)> = (self.order.iter())
+            .map(|&id| {
+                let (fwd, nav) = (forwarded.contains(&id), menu.contains(&id));
+                (
+                    id,
+                    route::open_as(self.side_of(id), &self.sides, &streaming, fwd, nav),
+                )
+            })
+            .collect();
+        let wants = |id: u32| {
+            want.iter()
+                .find(|w| w.0 == id)
+                .map_or(route::Open::Shut, |w| w.1)
+        };
+        // A streaming side's console has no pads: its detent buzzes no one.
+        for side in self.sides.iter_mut().filter(|s| streaming.contains(&s.id)) {
+            side.menu.last = None;
         }
+        let shut = self.close_menu_pads(|id| matches!(wants(id), route::Open::Menu(_)));
+        self.reconcile_slots(&forwarded, |id| match wants(id) {
+            route::Open::Slot(side) => Some(side),
+            _ => None,
+        });
+        self.open_menu_pads(&menu, shut, |id| match wants(id) {
+            route::Open::Menu(side) => Some(side),
+            _ => None,
+        });
         self.count_open_pads();
         self.apply_numbers();
     }
 
-    /// Menu pads in, forwarded slots out.
-    fn open_menu_pads(&mut self) {
-        self.close_all_slots();
-        let want = if self.gates.input_route(false).opens_menu_pads() {
-            self.menu_ids()
-        } else {
-            Vec::new()
-        };
-        let before = self.menu_open.len();
-        self.menu_open.retain(|(id, _)| want.contains(id));
-        let changed = self.menu_open.len() != before;
-        let mut opened = false;
-        for id in want {
+    /// Closes each menu pad `keep` refuses. Answers the sides that lost one.
+    fn close_menu_pads(&mut self, keep: impl Fn(u32) -> bool) -> Vec<SideId> {
+        let shut: Vec<u32> = (self.menu_open.iter())
+            .map(|(id, _)| *id)
+            .filter(|&id| !keep(id))
+            .collect();
+        self.menu_open.retain(|(id, _)| !shut.contains(id));
+        shut.into_iter().filter_map(|id| self.side_of(id)).collect()
+    }
+
+    /// Opens each of `menu`, in plug order, that `side` gives a side. `shut`: the sides
+    /// [`Self::close_menu_pads`] took a pad from.
+    fn open_menu_pads(
+        &mut self,
+        menu: &[u32],
+        shut: Vec<SideId>,
+        side: impl Fn(u32) -> Option<SideId>,
+    ) {
+        let mut opened = Vec::new();
+        for &id in menu {
+            let Some(on) = side(id) else { continue };
             if self.menu_open.iter().any(|(open, _)| *open == id) {
                 continue;
             }
             match self.subsystem.open(sdl3::joystick::JoystickId::new(id)) {
                 Ok(pad) => {
                     self.menu_open.push((id, pad));
-                    opened = true;
+                    opened.push(on);
                 }
                 Err(e) => tracing::warn!(id, error = %e, "gamepad open failed"),
             }
         }
         // Hot-plug under the launcher adopts held state instead of firing it. A pad just opened
-        // reads every button up until it reports, so it adopts through the settle. No sensors.
-        if opened {
-            self.menu_settle.start(Instant::now());
-        } else if changed {
-            self.menu_nav.reset();
+        // reads every button up until it reports, so its side adopts through the settle.
+        let now = Instant::now();
+        let streaming: Vec<SideId> = self.streams.iter().map(|(side, _)| *side).collect();
+        for side in &mut self.sides {
+            if opened.contains(&side.id) {
+                side.menu.settle.start(now);
+            } else if shut.contains(&side.id) && !streaming.contains(&side.id) {
+                side.menu.reset();
+            }
         }
     }
 
@@ -805,29 +878,31 @@ impl Worker {
         }
     }
 
-    /// What the rules moved since the last call. In a session every open pad that now has a
-    /// number is declared, in number order, after each pad whose hold ended is removed. A changed
-    /// order is saved, a changed board published, and the menu pads' lights follow their
-    /// numbers. A retired pin's controller, once placed first and saved, takes the stored pin
-    /// with it.
+    /// What the rules moved since the last call. Every open pad on a streaming side that now
+    /// has a number is declared there, in number order, after each pad whose hold ended is
+    /// removed from its side's host. A changed order is saved, a changed board published, and
+    /// the menu pads' lights follow their numbers. A retired pin's controller, once placed
+    /// first and saved, takes the stored pin with it.
     fn apply_numbers(&mut self) {
-        if let Some(c) = self.attached.clone() {
-            // Removes first: a hold that ran out can hand its number to a newcomer in the same
-            // step, and the host must see the remove before that index's next arrival.
-            for index in self.numbers.take_ended() {
+        // Removes first: a hold that ran out can hand its number to a newcomer in the same
+        // step, and the host must see the remove before that index's next arrival.
+        for (index, side) in self.numbers.take_ended() {
+            // A hold that ends where no stream runs owes the next one no remove.
+            if let Some(c) = self.stream(side) {
                 send(&c, InputKind::GamepadRemove, 0, 0, index);
                 tracing::info!(index, "held gamepad removed");
             }
-            let open: Vec<u32> = self.undeclared.iter().map(|(id, _)| *id).collect();
-            for (id, index) in self.numbers.due(&open) {
-                if let Some(i) = self.undeclared.iter().position(|(u, _)| *u == id) {
-                    let (_, pad) = self.undeclared.remove(i);
-                    self.declare(id, pad, index);
-                }
+        }
+        let open: Vec<u32> = self.undeclared.iter().map(|(id, _)| *id).collect();
+        for (id, index) in self.numbers.due(&open) {
+            let Some(side) = self.side_of(id).filter(|&side| self.streams_on(side)) else {
+                continue;
+            };
+            if let Some(i) = self.undeclared.iter().position(|(u, _)| *u == id) {
+                let (_, pad) = self.undeclared.remove(i);
+                self.declare(id, side, pad, index);
             }
         }
-        // A hold that ends outside a session owes the next one no remove.
-        self.numbers.take_ended();
         let changed = self.numbers.take();
         if changed.order {
             if let Err(e) = crate::players::save_order(self.numbers.order()) {
@@ -843,11 +918,11 @@ impl Worker {
         self.light();
     }
 
-    /// A controller-type change. In a session, each forwarded pad whose declared kind moves
-    /// is closed and reopened, a re-plug the host builds the new kind from.
+    /// A controller-type change. On every streaming side, each forwarded pad whose declared
+    /// kind moves is closed and reopened, a re-plug the host builds the new kind from.
     fn set_kind_override(&mut self, pref: GamepadPref) {
         // The same setting again moves nothing: a slot that resumed a hold keeps its kind.
-        if std::mem::replace(&mut self.kind_override, pref) == pref || self.attached.is_none() {
+        if std::mem::replace(&mut self.kind_override, pref) == pref || self.streams.is_empty() {
             return;
         }
         let moved: Vec<u32> = self
@@ -865,21 +940,21 @@ impl Worker {
         self.apply_numbers();
     }
 
-    /// Close unwanted slots (flush first) and open newly-wanted pads undeclared; the caller
-    /// declares each on its number. A disconnect frees only its own index; others keep theirs.
-    fn reconcile_slots(&mut self) {
-        let want = self.forwarded_ids();
+    /// Close each slot whose side `side` no longer names (flush first) and open each newly
+    /// wanted pad of `forwarded` undeclared; the caller declares each on its number. A
+    /// disconnect frees only its own index; others keep theirs.
+    fn reconcile_slots(&mut self, forwarded: &[u32], side: impl Fn(u32) -> Option<SideId>) {
         let mut i = 0;
         while i < self.slots.len() {
-            if want.contains(&self.slots[i].id) {
+            if side(self.slots[i].id) == Some(self.slots[i].side) {
                 i += 1;
             } else {
                 self.close_slot_at(i);
             }
         }
-        self.undeclared.retain(|(id, _)| want.contains(id));
-        for id in want {
-            if self.open_pad(id).is_none() {
+        self.undeclared.retain(|(id, _)| side(*id).is_some());
+        for &id in forwarded {
+            if side(id).is_some() && self.open_pad(id).is_none() {
                 self.open_slot(id);
             }
         }
@@ -893,16 +968,18 @@ impl Worker {
         }
     }
 
-    /// Declare an open pad to the host on wire pad `index`, its arrival marked placed when the
-    /// person placed it, and make it a slot. A pad that resumes a hold declares the kind the
-    /// host built there: the host keeps a built pad's kind, and the game keeps its player.
-    fn declare(&mut self, id: u32, pad: sdl3::gamepad::Gamepad, index: u8) {
+    /// Declare an open pad to the host of `side` on wire pad `index`, its arrival marked placed
+    /// when the person placed it, and make it a slot. A pad that resumes a hold declares the
+    /// kind the host built there: the host keeps a built pad's kind, and the game keeps its
+    /// player.
+    fn declare(&mut self, id: u32, side: SideId, pad: sdl3::gamepad::Gamepad, index: u8) {
         let info = self.pad_info(id);
         let pref = info.as_ref().map_or(GamepadPref::Xbox360, |p| p.pref);
         let key = info.map(|p| p.key).unwrap_or_default();
         let declared =
             (self.numbers.resume(index)).unwrap_or_else(|| declared_kind(self.kind_override, pref));
-        let quick_access = wire::quick_access_presses(self.attached.as_ref().is_some_and(|c| {
+        let stream = self.stream(side);
+        let quick_access = wire::quick_access_presses(stream.as_ref().is_some_and(|c| {
             punktfunk_core::config::pad_has_quick_access(
                 declared,
                 c.requested_gamepad,
@@ -910,7 +987,7 @@ impl Worker {
             )
         }));
         let route = PadRoute::new(&self.bindings, quick_access);
-        let mut slot = Slot::new(id, key, index, pref, declared, pad, route);
+        let mut slot = Slot::new(id, side, key, index, pref, declared, pad, route);
         let raw = crate::sc2_capture::raw_model(pref, declared, slot.pad.product_id().unwrap_or(0));
         // A raw Steam Controller's IMU mode is Steam's to set, through the raw plane.
         if raw.is_none() {
@@ -930,7 +1007,7 @@ impl Worker {
         }
         // Kind before any input so the host builds a matching virtual device. Core
         // re-sends against datagram loss; an older host ignores it.
-        if let Some(c) = &self.attached {
+        if let Some(c) = &stream {
             // Caps first — core ORs them into this arrival (and every re-send). Always
             // set (0 for non-tier-A): wire indices are reused; leftover bits would stick.
             c.set_pad_audio_caps(index, slot.audio_caps);
@@ -957,7 +1034,7 @@ impl Worker {
             // After the arrival, so the host builds the as-is pad before raw reports.
             if let Some(model) = raw {
                 slot.sc2 = slot.pad.path().and_then(|path| {
-                    c.set_sc2_gate(index, self.gates.sc2());
+                    c.set_sc2_gate(index, self.gates(side).sc2());
                     crate::sc2_capture::Sc2Capture::open(
                         &path,
                         c.clone(),
@@ -1018,7 +1095,7 @@ impl Worker {
             "gamepad forwarding (slot opened)"
         );
         self.slots.push(slot);
-        self.menu_settle.start(Instant::now());
+        self.side_mut(side).menu.settle.start(Instant::now());
     }
 
     /// Settings prefs for a physical DualSense/Edge (VID:PID, never the declared kind), and
@@ -1062,7 +1139,9 @@ impl Worker {
     /// The shortcuts let go first: a key combination held down comes up on the client too.
     /// The pad leaves the host unless the rules hold its number; a held pad stays there at rest.
     fn close_slot_at(&mut self, i: usize) {
-        let acts = self.slots[i].route.flush(&self.gates, Instant::now());
+        let side = self.slots[i].side;
+        let gates = self.gates(side);
+        let acts = self.slots[i].route.flush(&gates, Instant::now());
         self.perform(i, acts);
         // Raw reports stop first: one landing after the remove would outlive the slot.
         self.slots[i].sc2 = None;
@@ -1080,11 +1159,11 @@ impl Worker {
         }
         let _ = self.slots[i].pad.set_rumble_triggers(0, 0, 100);
         Self::reset_slot_feedback(&mut self.slots[i]);
-        if let Some(c) = self.attached.clone() {
+        if let Some(c) = self.stream(side) {
             Self::flush_slot(&c, &mut self.slots[i]);
             let s = &self.slots[i];
             // After the flush so seq is past the zeroing snapshots; host seq-gates resurrection.
-            if self.numbers.hold(s.index, s.declared, &s.key, s.pref) {
+            if self.numbers.hold(s.index, side, s.declared, &s.key, s.pref) {
                 // No remove stops the host's pad audio, so the arrival's re-send says none.
                 c.set_pad_audio_caps(s.index, 0);
             } else {
@@ -1132,11 +1211,12 @@ impl Worker {
         self.undeclared.clear();
     }
 
+    /// Each raw Steam Controller's gate, from the asks of its side.
     fn push_sc2_gate(&self) {
-        let Some(c) = &self.attached else { return };
-        let gate = self.gates.sc2();
         for slot in self.slots.iter().filter(|s| s.sc2.is_some()) {
-            c.set_sc2_gate(slot.index, gate);
+            if let Some(c) = self.stream(slot.side) {
+                c.set_sc2_gate(slot.index, self.gates(slot.side).sc2());
+            }
         }
     }
 
@@ -1152,12 +1232,13 @@ impl Worker {
         }
     }
 
-    /// The ring or a launch hold. Before attach it reads the menu pads, so they open even
-    /// outside menu mode.
-    fn set_ring_nav(&mut self, on: bool) {
-        self.gates.ring_nav = on;
-        self.menu_nav.reset();
-        if self.attached.is_none() {
+    /// The ring or a launch hold on `side`. Before its stream attaches it reads the side's
+    /// menu pads, so they open even outside menu mode.
+    fn set_ring_nav(&mut self, side: SideId, on: bool) {
+        let s = self.side_mut(side);
+        s.gates.ring_nav = on;
+        s.menu.reset();
+        if !self.streams_on(side) {
             self.sync_open();
         }
     }
@@ -1230,11 +1311,11 @@ impl Worker {
         }
     }
 
-    /// Overlay mask lifts: every slot takes its pad back.
-    fn readopt_held(&mut self) {
-        let attached = self.attached.clone();
-        for slot in &mut self.slots {
-            Self::readopt_slot(slot, attached.as_deref(), self.gates.system_forward);
+    /// The mask on `side` lifts: each slot there takes its pad back.
+    fn readopt_held(&mut self, side: SideId) {
+        let (c, system_forward) = (self.stream(side), self.gates(side).system_forward);
+        for slot in self.slots.iter_mut().filter(|s| s.side == side) {
+            Self::readopt_slot(slot, c.as_deref(), system_forward);
         }
     }
 
@@ -1266,37 +1347,41 @@ impl Worker {
     }
 
     /// A tap's owed presses and releases, and each slot's shortcut clock: a hold fires, or a
-    /// held-back tap lets go, with no new event. ~10 ms attached jitter at most.
+    /// held-back tap lets go, with no new event. ~10 ms attached jitter at most. What a side
+    /// owes is dropped once its stream is gone.
     pub(super) fn shortcut_poll(&mut self) {
         let now = Instant::now();
-        match self.attached.clone() {
-            Some(c) => self.synthetic.retain(|&(pad, bit, down, due)| {
-                let keep = now < due;
-                if !keep {
-                    send(&c, InputKind::GamepadButton, bit, down as i32, pad);
-                }
-                keep
-            }),
-            None => self.synthetic.clear(),
-        }
+        let streams = &self.streams;
+        self.synthetic.retain(|&(side, pad, bit, down, due)| {
+            let Some((_, c)) = streams.iter().find(|(on, _)| *on == side) else {
+                return false;
+            };
+            let keep = now < due;
+            if !keep {
+                send(c, InputKind::GamepadButton, bit, down as i32, pad);
+            }
+            keep
+        });
         for i in 0..self.slots.len() {
-            let acts = self.slots[i].route.poll(&self.gates, now);
+            let gates = self.gates(self.slots[i].side);
+            let acts = self.slots[i].route.poll(&gates, now);
             self.perform(i, acts);
         }
     }
 
-    /// Slot `i`'s wire transitions, and what its shortcuts fired for the client.
+    /// Slot `i`'s wire transitions on the stream of its side, and what its shortcuts fired for
+    /// the client.
     fn perform(&self, i: usize, acts: Vec<Action>) {
-        let index = self.slots[i].index;
+        let (index, side) = (self.slots[i].index, self.slots[i].side);
         for action in acts {
             match action {
                 Action::Wire { bit, down } => {
-                    if let Some(c) = &self.attached {
-                        send(c, InputKind::GamepadButton, bit, down as i32, index);
+                    if let Some(c) = self.stream(side) {
+                        send(&c, InputKind::GamepadButton, bit, down as i32, index);
                     }
                 }
                 Action::Fire(fired, phase) => {
-                    let _ = self.shortcut_tx.try_send((index, fired, phase));
+                    let _ = self.shortcut_tx.try_send((side, index, fired, phase));
                     self.posted.set(true);
                 }
                 other => tracing::debug!(?other, "pad action outside an input event"),
@@ -1406,6 +1491,7 @@ impl Worker {
             info.acting = self.numbers.acting() == Some(id);
             info.waits_on = self.numbers.waits_on();
             info.link = self.link_of(id);
+            info.side = self.side_of(id);
             Some(info)
         };
         let mut list: Vec<PadInfo> = self
@@ -1525,16 +1611,19 @@ impl Worker {
     /// One control message. A repeat that changes nothing returns early; the drain goes on.
     fn apply_ctl(&mut self, msg: Ctl) {
         match msg {
-            Ctl::Attach(c) => self.on_attach(c),
-            Ctl::Detach => self.on_detach(),
+            Ctl::Attach(side, c) => self.on_attach(side, c),
+            Ctl::Detach(side) => self.on_detach(side),
             Ctl::KindOverride(pref) => self.set_kind_override(pref),
             Ctl::Shortcuts(bindings) => self.on_shortcuts(bindings),
             Ctl::SystemButtons(forward_raw) => {
-                self.gates.system_forward = forward_raw;
+                self.every.system_forward = forward_raw;
+                for side in &mut self.sides {
+                    side.gates.system_forward = forward_raw;
+                }
                 self.push_sc2_gate();
             }
-            Ctl::TapButton(bit) => self.on_tap(bit),
-            Ctl::Mask(on) => self.on_mask(on),
+            Ctl::TapButton(side, bit) => self.on_tap(side, bit),
+            Ctl::Mask(side, on) => self.on_mask(side, on),
             Ctl::Forwarding(on) => self.on_forwarding(on),
             Ctl::PadAudioPrefs(bits) => self.pad_audio_prefs = bits & 0x03,
             Ctl::PadSpeakerVolumes(volumes) => {
@@ -1544,9 +1633,9 @@ impl Worker {
                 }
             }
             Ctl::Rumble(on) => self.rumble = on,
-            Ctl::MenuMode(on) => self.on_menu_mode(on),
-            Ctl::RingNav(on) => self.set_ring_nav(on),
-            Ctl::MenuRumble(pulse) => self.on_menu_rumble(pulse),
+            Ctl::MenuMode(side, on) => self.on_menu_mode(side, on),
+            Ctl::RingNav(side, on) => self.set_ring_nav(side, on),
+            Ctl::MenuRumble(side, pulse) => self.on_menu_rumble(side, pulse),
             Ctl::PadsHook(hook) => {
                 self.pads_hook = hook;
                 let count = (self.pads_out.lock().unwrap().iter())
@@ -1646,69 +1735,89 @@ impl Worker {
         }
     }
 
-    /// A session attaches: its rumble wakes this worker, the slots open, and the numbers
-    /// freeze. The rules hear the open controllers first, so without a console before the
-    /// stream they still number placed ones first. The Deck driver turns on only in-session
-    /// and only with forwarding on; its enumeration kills the trackpad-mouse and grabs
-    /// hardware a passthrough needs.
-    fn on_attach(&mut self, c: Arc<NativeClient>) {
+    /// A stream attaches on `side`: its rumble wakes this worker, the side's slots open, and
+    /// the numbers freeze with the first stream. The rules hear the open controllers first, so
+    /// without a console before the stream they still number placed ones first. The Deck driver
+    /// turns on only while a side streams and only with forwarding on; its enumeration kills
+    /// the trackpad-mouse and grabs hardware a passthrough needs.
+    fn on_attach(&mut self, side: SideId, c: Arc<NativeClient>) {
         c.set_rumble_wake(self.rumble_wake.clone());
-        self.attached = Some(c);
+        self.streams.retain(|(on, _)| *on != side);
+        self.streams.push((side, c));
         if self.forwarding {
             set_valve_hidapi(true);
         }
         self.sync_open();
-        self.numbers.playing(true, Instant::now());
+        self.numbers.stream(side, true, Instant::now());
         self.apply_numbers();
         log_joysticks(&self.subsystem);
     }
 
-    /// The session ends, and after its slots close the numbers may move again. Every hold ends
-    /// with it, its pad removed as a slot's is. The Deck driver goes off before the menu pads
-    /// reopen, so no slot is left to outlive it.
-    fn on_detach(&mut self) {
-        self.close_all_slots();
-        self.numbers.playing(false, Instant::now());
+    /// The stream on `side` ends, and after its slots close the numbers may move again once
+    /// no side streams. Every hold of the side ends with it, its pad removed as a slot's is.
+    /// The Deck driver goes off with the last stream, before the menu pads reopen, so no slot
+    /// is left to outlive it.
+    fn on_detach(&mut self, side: SideId) {
+        let mut i = 0;
+        while i < self.slots.len() {
+            if self.slots[i].side == side {
+                self.close_slot_at(i);
+            } else {
+                i += 1;
+            }
+        }
+        let waiting: Vec<u32> = (self.undeclared.iter())
+            .map(|(id, _)| *id)
+            .filter(|&id| self.side_of(id) == Some(side))
+            .collect();
+        self.undeclared.retain(|(id, _)| !waiting.contains(id));
+        self.numbers.stream(side, false, Instant::now());
         self.apply_numbers();
-        self.attached = None;
-        set_valve_hidapi(false);
+        self.streams.retain(|(on, _)| *on != side);
+        if self.streams.is_empty() {
+            set_valve_hidapi(false);
+        }
         self.sync_open();
-        if self.gates.menu_mode {
+        if self.gates(side).menu_mode {
             // Adopt still-held buttons so the exit chord cannot ghost-fire the menu.
-            self.menu_nav.reset();
+            self.side_mut(side).menu.reset();
         }
     }
 
     /// The pad shortcuts of the next stream. An open slot lets go of what its old ones held.
     fn on_shortcuts(&mut self, bindings: Vec<Binding>) {
-        self.gates.ring_chord = ring_on_select_a(&bindings);
+        let ring_chord = ring_on_select_a(&bindings);
+        self.every.ring_chord = ring_chord;
+        for side in &mut self.sides {
+            side.gates.ring_chord = ring_chord;
+        }
         self.push_sc2_gate();
         let now = Instant::now();
         for i in 0..self.slots.len() {
-            let acts = self.slots[i].route.rebind(&bindings, &self.gates, now);
+            let gates = self.gates(self.slots[i].side);
+            let acts = self.slots[i].route.rebind(&bindings, &gates, now);
             self.perform(i, acts);
         }
         self.bindings = bindings;
     }
 
-    /// A synthetic tap on the first forwarded slot (pad 0 if none). With no slot, a controller
-    /// that waits for a number gets one first, as its press would, so the host builds its kind.
-    /// `MISC1` is Quick Access, pressed as that pad's host device reads it. The first press goes
-    /// out now; the rest are owed to [`Self::shortcut_poll`].
-    fn on_tap(&mut self, bit: u32) {
-        let Some(c) = self.attached.clone() else {
+    /// A synthetic tap on the first forwarded slot of `side` (pad 0 if none). With no slot
+    /// there, a controller of the side that waits for a number gets one first, as its press
+    /// would, so the host builds its kind. `MISC1` is Quick Access, pressed as that pad's host
+    /// device reads it. The first press goes out now; the rest are owed to
+    /// [`Self::shortcut_poll`].
+    fn on_tap(&mut self, side: SideId, bit: u32) {
+        let Some(c) = self.stream(side) else {
             return;
         };
-        if let Some(&(id, _)) = self
-            .slots
-            .is_empty()
-            .then(|| self.undeclared.first())
-            .flatten()
-        {
+        let waiting = (self.undeclared.iter())
+            .map(|(id, _)| *id)
+            .find(|&id| self.side_of(id) == Some(side));
+        if let Some(id) = waiting.filter(|_| !self.slots.iter().any(|s| s.side == side)) {
             self.numbers.press(id, Instant::now());
             self.apply_numbers();
         }
-        let slot = self.slots.first();
+        let slot = self.slots.iter().find(|s| s.side == side);
         let pad = slot.map_or(0, |s| s.index);
         let presses: &[u32] = if bit == wire::BTN_MISC1 {
             wire::quick_access_presses(punktfunk_core::config::pad_has_quick_access(
@@ -1724,29 +1833,29 @@ impl Worker {
             if after.is_zero() {
                 send(&c, InputKind::GamepadButton, bit, down as i32, pad);
             } else {
-                self.synthetic.push((pad, bit, down, now + after));
+                self.synthetic.push((side, pad, bit, down, now + after));
             }
         }
     }
 
-    /// The overlay takes the pads or gives them back. Masking flushes every slot neutral but
-    /// keeps it open, so the host sees no unplug; a shortcut's hold carries on, since the mask
-    /// never reaches the shortcuts. Lifting adopts what is held.
-    fn on_mask(&mut self, on: bool) {
-        if self.gates.masked == on {
+    /// The overlay of `side` takes its pads or gives them back. Masking flushes each slot there
+    /// neutral but keeps it open, so the host sees no unplug; a shortcut's hold carries on,
+    /// since the mask never reaches the shortcuts. Lifting adopts what is held.
+    fn on_mask(&mut self, side: SideId, on: bool) {
+        if self.gates(side).masked == on {
             return;
         }
-        self.gates.masked = on;
+        self.side_mut(side).gates.masked = on;
         self.push_sc2_gate();
         if on {
-            if let Some(c) = self.attached.clone() {
-                for slot in &mut self.slots {
+            if let Some(c) = self.stream(side) {
+                for slot in self.slots.iter_mut().filter(|s| s.side == side) {
                     Self::flush_slot(&c, slot);
                 }
             }
         } else {
-            self.readopt_held();
-            self.menu_nav.reset();
+            self.readopt_held(side);
+            self.side_mut(side).menu.reset();
         }
         tracing::info!(masked = on, "overlay input mask");
     }
@@ -1758,36 +1867,41 @@ impl Worker {
             return;
         }
         self.forwarding = on;
-        let attached = self.attached.is_some();
-        if on && attached {
+        let streaming = !self.streams.is_empty();
+        if on && streaming {
             set_valve_hidapi(true);
         }
         self.sync_open();
-        if !on && attached {
+        if !on && streaming {
             set_valve_hidapi(false);
         }
     }
 
-    fn on_menu_mode(&mut self, on: bool) {
-        self.gates.menu_mode = on;
+    fn on_menu_mode(&mut self, side: SideId, on: bool) {
+        let s = self.side_mut(side);
+        s.gates.menu_mode = on;
         if on {
-            self.menu_nav.reset();
+            s.menu.reset();
         }
         self.sync_open();
     }
 
-    /// A menu detent, dropped while a session is attached. It goes to the pad that last acted,
-    /// not the newest: with two on the console it belongs in the hands that moved the cursor.
-    fn on_menu_rumble(&mut self, pulse: MenuPulse) {
-        if self.attached.is_some() {
+    /// A menu detent on `side`, dropped while a stream is attached there. It goes to the pad of
+    /// that side that last acted, not the newest: with two on the console it belongs in the
+    /// hands that moved the cursor.
+    fn on_menu_rumble(&mut self, side: SideId, pulse: MenuPulse) {
+        if self.streams_on(side) {
             return;
         }
-        let i = self
-            .menu_open
-            .iter()
-            .position(|(id, _)| Some(*id) == self.menu_last)
-            .unwrap_or(0);
-        let Some((_, pad)) = self.menu_open.get_mut(i) else {
+        let last = route::side(&self.sides, side).and_then(|s| s.menu.last);
+        let on_side: Vec<usize> = (0..self.menu_open.len())
+            .filter(|&i| self.side_of(self.menu_open[i].0) == Some(side))
+            .collect();
+        let i = (on_side.iter())
+            .find(|&&i| Some(self.menu_open[i].0) == last)
+            .or(on_side.first())
+            .copied();
+        let Some((_, pad)) = i.and_then(|i| self.menu_open.get_mut(i)) else {
             return;
         };
         let (low, high, ms) = match pulse {
@@ -1842,13 +1956,14 @@ impl Worker {
             self.numbers.press(which, Instant::now());
             self.apply_numbers();
         }
-        let Some((c, slot)) = attached_slot(&self.attached, &mut self.slots, which) else {
+        let Some((c, slot)) = stream_slot(&self.streams, &mut self.slots, which) else {
             return;
         };
         let Some(input) = Self::pad_input(slot, event) else {
             return;
         };
-        for action in route(input, &self.gates, &mut slot.route, Instant::now()) {
+        let gates = route::side(&self.sides, slot.side).map_or(self.every, |s| s.gates);
+        for action in route(input, &gates, &mut slot.route, Instant::now()) {
             match action {
                 Action::Wire { bit, down } => {
                     send(&c, InputKind::GamepadButton, bit, down as i32, slot.index)
@@ -1856,9 +1971,11 @@ impl Worker {
                 Action::Click { surface, down } => Self::forward_click(&c, slot, surface, down),
                 Action::Forward => Self::forward(&c, slot, event),
                 Action::Flush => Self::flush_slot(&c, slot),
-                Action::Readopt => Self::readopt_slot(slot, Some(&*c), self.gates.system_forward),
+                Action::Readopt => Self::readopt_slot(slot, Some(&*c), gates.system_forward),
                 Action::Fire(fired, phase) => {
-                    let _ = self.shortcut_tx.try_send((slot.index, fired, phase));
+                    let _ = self
+                        .shortcut_tx
+                        .try_send((slot.side, slot.index, fired, phase));
                     self.posted.set(true);
                 }
             }
@@ -1996,41 +2113,62 @@ impl Worker {
         }
     }
 
-    /// The ring reads every forwarded pad: it opens from whichever pad pressed Select+A, which
-    /// is not always slot 0. A masked menu reads none, so one stick never scrolls Steam's UI
-    /// and ours. During Change order a pad steers only once it has pressed in it.
+    /// Each side reads its own pads: its ring every forwarded pad of the side, as it opens from
+    /// whichever pad pressed Select+A, which is not always the first slot; its console its menu
+    /// pads. A masked side reads none, so one stick never scrolls Steam's UI and ours. During
+    /// Change order a pad steers only once it has pressed in it.
     pub(super) fn menu_poll(&mut self) {
-        let reads = self.gates.input_route(self.attached.is_some()).menu_reads();
-        let pads: Vec<(u32, &sdl3::gamepad::Gamepad)> = match reads {
-            MenuReads::Slots => self.slots.iter().map(|s| (s.id, &s.pad)).collect(),
-            MenuReads::MenuPads => self.menu_open.iter().map(|(id, p)| (*id, p)).collect(),
-            MenuReads::Nothing => return,
-        };
-        // The input test reads the pads instead; reset adopts what is held when it ends.
-        if reads == MenuReads::MenuPads {
-            if let Some(sink) = PAD_TEST.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-                let reading = pad_reading(&pads);
-                if self.pad_test_last != Some(reading) {
-                    sink(reading);
-                    self.pad_test_last = Some(reading);
-                }
-                self.menu_nav.reset();
-                return;
+        let mut reading = Vec::new();
+        let mut pads: Vec<(u32, SideId, &sdl3::gamepad::Gamepad)> = Vec::new();
+        let mut tested = Vec::new();
+        let test = PAD_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        for side in &self.sides {
+            let reads = (side.gates)
+                .input_route(self.streams.iter().any(|(on, _)| *on == side.id))
+                .menu_reads();
+            match reads {
+                MenuReads::Slots => pads.extend(
+                    (self.slots.iter())
+                        .filter(|s| s.side == side.id)
+                        .map(|s| (s.id, side.id, &s.pad)),
+                ),
+                MenuReads::MenuPads => pads.extend(
+                    (self.menu_open.iter())
+                        .filter(|(id, _)| self.side_of(*id) == Some(side.id))
+                        .map(|(id, p)| (*id, side.id, p)),
+                ),
+                MenuReads::Nothing => continue,
+            }
+            // The input test reads a console's pads instead; reset adopts what is held when it
+            // ends.
+            if reads == MenuReads::MenuPads && test.is_some() {
+                tested.push(side.id);
+            } else {
+                reading.push(side.id);
             }
         }
-        self.pad_test_last = None;
-        let samples: Vec<(u32, MenuSample)> = (pads.iter())
-            .filter(|(id, _)| !self.numbers.awaits(*id))
-            .map(|(id, p)| (*id, menu_sample(p)))
-            .collect();
-        // Latest connected wins a tie, matching the active-pad rule everywhere else.
-        if let Some(i) = samples.iter().rposition(|(_, s)| is_acting(s)) {
-            self.menu_last = Some(samples[i].0);
+        if let Some(sink) = test.as_ref().filter(|_| !tested.is_empty()) {
+            let open: Vec<(u32, &sdl3::gamepad::Gamepad)> = (pads.iter())
+                .filter(|(_, side, _)| tested.contains(side))
+                .map(|&(id, _, p)| (id, p))
+                .collect();
+            let reading = pad_reading(&open);
+            if self.pad_test_last != Some(reading) {
+                sink(reading);
+                self.pad_test_last = Some(reading);
+            }
+        } else if !reading.is_empty() {
+            self.pad_test_last = None;
         }
-        let now = Instant::now();
-        let adopting = self.menu_settle.adopting(now);
-        let (nav, steering) = (&mut self.menu_nav, &mut self.menu_steering);
-        for e in steer(nav, steering, &samples, adopting, now) {
+        drop(test);
+        let samples: Vec<(u32, SideId, MenuSample)> = (pads.iter())
+            .filter(|(id, side, _)| reading.contains(side) && !self.numbers.awaits(*id))
+            .map(|&(id, side, p)| (id, side, menu_sample(p)))
+            .collect();
+        for side in self.sides.iter_mut().filter(|s| tested.contains(&s.id)) {
+            side.menu.reset();
+        }
+        for e in menu_events(&mut self.sides, &samples, &reading, Instant::now()) {
             let _ = self.menu_tx.try_send(e);
             self.posted.set(true);
         }
@@ -2073,22 +2211,22 @@ impl Worker {
     /// level that arrives with the first raw write is dropped, not played. A tier-A pad's coils
     /// go to whichever of wire rumble and haptics audio is arriving. [`feedback`](super::feedback)
     /// decides; this performs.
+    /// Each stream renders onto the slots of its side.
     pub(super) fn render_feedback(&mut self) {
-        let Some(connector) = self.attached.clone() else {
-            return;
-        };
-        for slot in &mut self.slots {
-            Self::rearm_coils(slot);
-        }
-        while let Ok(hid) = connector.next_hidout(Duration::ZERO) {
-            self.render_hidout(hid);
-        }
-        while let Ok(cmd) = connector.next_rumble_command(Duration::ZERO) {
-            self.render_rumble(cmd);
-        }
-        let now = Instant::now();
-        for slot in &mut self.slots {
-            Self::write_hd(slot, now);
+        for (side, connector) in self.streams.clone() {
+            for slot in self.slots.iter_mut().filter(|s| s.side == side) {
+                Self::rearm_coils(slot);
+            }
+            while let Ok(hid) = connector.next_hidout(Duration::ZERO) {
+                self.render_hidout(side, hid);
+            }
+            while let Ok(cmd) = connector.next_rumble_command(Duration::ZERO) {
+                self.render_rumble(side, cmd);
+            }
+            let now = Instant::now();
+            for slot in self.slots.iter_mut().filter(|s| s.side == side) {
+                Self::write_hd(slot, now);
+            }
         }
     }
 
@@ -2124,8 +2262,9 @@ impl Worker {
         }
     }
 
-    fn render_rumble(&mut self, cmd: RumbleCommand) {
-        let Some(slot) = self.slots.iter_mut().find(|s| s.index as u16 == cmd.pad) else {
+    fn render_rumble(&mut self, side: SideId, cmd: RumbleCommand) {
+        let on = |s: &&mut Slot| s.side == side && s.index as u16 == cmd.pad;
+        let Some(slot) = self.slots.iter_mut().find(on) else {
             return;
         };
         let live = crate::pad_audio::haptics_live(slot.index);
@@ -2146,10 +2285,10 @@ impl Worker {
         }
     }
 
-    fn render_hidout(&mut self, hid: HidOutput) {
+    fn render_hidout(&mut self, side: SideId, hid: HidOutput) {
         let idx = hidout_pad(&hid);
         let rumble = self.rumble;
-        let Some(slot) = self.slots.iter_mut().find(|s| s.index == idx) else {
+        let Some(slot) = (self.slots.iter_mut()).find(|s| s.side == side && s.index == idx) else {
             return;
         };
         let target = HidTarget {
@@ -2236,7 +2375,7 @@ impl Worker {
         subsystem: sdl3::GamepadSubsystem,
         pads_out: Arc<Mutex<Vec<PadInfo>>>,
         active_out: Arc<Mutex<Option<PadInfo>>>,
-        menu_tx: async_channel::Sender<MenuEvent>,
+        menu_tx: async_channel::Sender<PadMenuEvent>,
         shortcut_tx: async_channel::Sender<ShortcutFired>,
         console: bool,
     ) -> Worker {
@@ -2260,24 +2399,25 @@ impl Worker {
                     .map(str::to_owned),
             ),
             menu_open: Vec::new(),
-            menu_last: None,
-            menu_steering: Vec::new(),
             pad_test_last: None,
-            menu_settle: MenuSettle::default(),
             batteries: Batteries::default(),
             lit: Lit::default(),
             identifying: None,
             order: Vec::new(),
             forwarding: true,
-            gates: Gates::default(),
+            sides: vec![Side {
+                id: SideId::FIRST,
+                gates: Gates::default(),
+                menu: Steer::default(),
+            }],
+            every: Gates::default(),
             kind_override: GamepadPref::Auto,
             synthetic: Vec::new(),
             pad_audio_prefs: 0,
             speaker_volumes: BTreeMap::new(),
             rumble: true,
-            attached: None,
+            streams: Vec::new(),
             bindings: Vec::new(),
-            menu_nav: MenuNav::new(),
             menu_tx,
             shortcut_tx,
             posted: Cell::new(false),
@@ -2289,7 +2429,7 @@ pub(super) fn run(
     pads_out: Arc<Mutex<Vec<PadInfo>>>,
     active_out: Arc<Mutex<Option<PadInfo>>>,
     ctl: &Receiver<Ctl>,
-    menu_tx: &async_channel::Sender<MenuEvent>,
+    menu_tx: &async_channel::Sender<PadMenuEvent>,
     shortcut_tx: &async_channel::Sender<ShortcutFired>,
 ) -> Result<(), String> {
     // Off-main-thread, no video: keep SDL away from signals; poll pads on this thread. A shell
@@ -2331,8 +2471,8 @@ pub(super) fn run(
         // 10 ms attached/menu bounds a shortcut hold's and haptic jitter (`shortcuts::HOLD` is
         // 1 s); a rumble update ends SDL's wait at once. With no video device SDL waits by
         // pumping every 1 ms, so idle sleeps on the control channel and pumps every 30 ms.
-        let menu = w.gates.input_route(false).opens_menu_pads();
-        let first = if w.attached.is_some() || menu {
+        let menu = (w.sides.iter()).any(|s| s.gates.input_route(false).opens_menu_pads());
+        let first = if !w.streams.is_empty() || menu {
             pump.wait_event_timeout(Duration::from_millis(10))
         } else {
             match ctl.recv_timeout(Duration::from_millis(30)) {
@@ -2385,7 +2525,6 @@ fn the_first_switch_report_waits_only_for_sdl() {
 mod menu_merge_tests {
     use super::super::route::merge_samples;
     use super::*;
-    use crate::menu_nav::MENU_DEADZONE;
 
     fn held(dpad_right: bool, lx: i16) -> MenuSample {
         MenuSample {
@@ -2415,14 +2554,6 @@ mod menu_merge_tests {
         let drifting = held(false, -300);
         assert_eq!(merge_samples(&[drifting, pushed]).lx, 30000);
         assert_eq!(merge_samples(&[pushed, drifting]).lx, 30000);
-    }
-
-    #[test]
-    fn acting_needs_a_press_or_a_stick_past_the_deadzone() {
-        assert!(!is_acting(&MenuSample::default()));
-        assert!(!is_acting(&held(false, MENU_DEADZONE as i16 - 1)));
-        assert!(is_acting(&held(false, MENU_DEADZONE as i16 + 1)));
-        assert!(is_acting(&held(true, 0)));
     }
 }
 
@@ -2870,10 +3001,10 @@ mod ctl_tests {
     fn a_message_that_changes_nothing_does_not_stop_the_drain() {
         with_worker(|w, tx, rx| {
             for msg in [
-                Ctl::Mask(false),
+                Ctl::Mask(SideId::FIRST, false),
                 Ctl::Forwarding(true),
                 Ctl::SystemButtons(true),
-                Ctl::MenuRumble(MenuPulse::Move),
+                Ctl::MenuRumble(SideId::FIRST, MenuPulse::Move),
                 Ctl::Rumble(false),
             ] {
                 tx.send(msg).unwrap();
@@ -2891,15 +3022,15 @@ mod ctl_tests {
             for msg in [
                 Ctl::Shortcuts(shortcuts.bindings.clone()),
                 Ctl::SystemButtons(false),
-                Ctl::MenuMode(true),
-                Ctl::RingNav(true),
+                Ctl::MenuMode(SideId::FIRST, true),
+                Ctl::RingNav(SideId::FIRST, true),
                 Ctl::PadAudioPrefs(0xFF),
                 Ctl::KindOverride(GamepadPref::DualShock4),
             ] {
                 tx.send(msg).unwrap();
             }
             assert!(w.drain_ctl(&rx));
-            let g = w.gates;
+            let g = w.gates(SideId::FIRST);
             assert!(g.ring_chord && g.menu_mode && g.ring_nav);
             assert!(!g.system_forward && !g.masked);
             assert_eq!(w.bindings, shortcuts.bindings);
@@ -2937,9 +3068,9 @@ mod ctl_tests {
     fn detach_turns_the_deck_driver_off() {
         with_worker(|w, tx, rx| {
             sdl3::hint::set("SDL_JOYSTICK_HIDAPI_STEAMDECK", "1");
-            tx.send(Ctl::Detach).unwrap();
+            tx.send(Ctl::Detach(SideId::FIRST)).unwrap();
             assert!(w.drain_ctl(&rx));
-            assert!(w.attached.is_none());
+            assert!(w.streams.is_empty());
             assert_eq!(
                 sdl3::hint::get("SDL_JOYSTICK_HIDAPI_STEAMDECK").as_deref(),
                 Some("0")

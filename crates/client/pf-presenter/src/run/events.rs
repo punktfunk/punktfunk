@@ -855,7 +855,7 @@ impl Shell {
         let kb = at(sides, self.layout.keyboard());
         // The worker reads the pads' shortcuts before the mask: the exit chord still works
         // with input released or the ring up.
-        while let Ok((pad, action, phase)) = self.shortcut_rx.try_recv() {
+        while let Ok((_, pad, action, phase)) = self.shortcut_rx.try_recv() {
             self.fire_action(&mut sides[kb], Some(pad), &action, phase);
         }
         // A pad the console holds open is shared with the game, and a second writer fights it
@@ -867,7 +867,7 @@ impl Shell {
             });
         if let_go != self.let_go {
             self.let_go = let_go;
-            self.gamepad.set_menu_mode(!let_go);
+            self.gamepad.set_menu_mode(SideId::FIRST, !let_go);
         }
         // While the ring is up, or the console holds a launch over the live stream, the
         // pad belongs to the overlay: masked off the wire, polled into menu events. The
@@ -903,11 +903,11 @@ impl Shell {
         }
         let nav = sides.iter().any(|side| side.ring_was_open);
         if nav != nav_was {
-            self.gamepad.set_ring_nav(nav);
+            self.gamepad.set_ring_nav(SideId::FIRST, nav);
         }
         let masked = sides.iter().any(|side| side.mask_applied);
         if masked != masked_was {
-            self.gamepad.set_masked(masked);
+            self.gamepad.set_masked(SideId::FIRST, masked);
         }
         let ring = match sides[kb].ring_was_open {
             true => Some(sides[kb].id),
@@ -919,7 +919,7 @@ impl Shell {
         if let Some(ring) = ring {
             while let Ok(ev) = self.menu_rx.try_recv() {
                 if let Some(o) = self.overlay.as_mut() {
-                    o.handle_menu(ring, ev);
+                    o.handle_menu(ring, ev.event);
                 }
             }
         }

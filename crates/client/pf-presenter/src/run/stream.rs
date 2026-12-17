@@ -773,7 +773,7 @@ impl Shell {
         self.window
             .set_title(&format!("{} · {}", self.opts.window_title, st.mode_line))
             .ok();
-        self.gamepad.attach(c.clone());
+        self.gamepad.attach(SideId::FIRST, c.clone());
         st.clock_offset = Some(c.clock_offset_shared());
         st.video_e2e = Some(c.video_e2e_shared());
         // gamescope's EIS grants only a relative pointer — absolute would be
@@ -932,7 +932,7 @@ impl Shell {
 
     /// Hand back what a connected stream held: the pads, then the capture.
     fn release_stream(&mut self, st: &mut StreamState) {
-        self.gamepad.detach();
+        self.gamepad.detach(SideId::FIRST);
         if let Some(cap) = &mut st.capture {
             cap.release(true);
         }
@@ -969,8 +969,8 @@ impl Shell {
         if menus && stream.as_ref().is_none_or(|s| s.connector.is_none()) {
             while let Ok(ev) = self.menu_rx.try_recv() {
                 if let Some(o) = self.overlay.as_mut() {
-                    if let Some(pulse) = o.handle_menu(id, ev) {
-                        self.gamepad.menu_rumble(pulse);
+                    if let Some(pulse) = o.handle_menu(id, ev.event) {
+                        self.gamepad.menu_rumble(id, pulse);
                     }
                 }
             }
@@ -1146,7 +1146,7 @@ impl Shell {
             }
             // The pad worker owns the wire index and the owed release, so this one is
             // the service's, not `ring_command`'s.
-            RingCommand::TapButton(bit) => self.gamepad.tap_button(bit),
+            RingCommand::TapButton(bit) => self.gamepad.tap_button(SideId::FIRST, bit),
             // This stream only: the next connect reads the saved setting again.
             RingCommand::CyclePadType => {
                 let next =
