@@ -52,9 +52,6 @@ use self::send::{send_loop, AuMeta, ChunkMsg, FrameMsg, SendMsg, SendStats};
 pub(crate) use self::send::reconfig_allowed;
 use self::session_watch::{session_watch_enabled, session_watcher_loop, SessionSwitch};
 pub(super) use self::state::session_client_label;
-// `game/desk.rs` finds a launched game's window the way a stream does.
-#[cfg(target_os = "linux")]
-pub(crate) use self::state::window_source;
 use self::state::StreamState;
 // `geometry.rs`'s `tenure_rows` reads the rebuild plan off the stream's fake.
 #[cfg(test)]
@@ -599,13 +596,8 @@ pub(super) struct SessionContext {
     pub(super) host_knobs: &'static super::HostKnobs,
     pub(super) knobs: super::SessionKnobs,
     pub(super) conn: super::link::SessionLink,
-    pub(super) launch: Option<String>,
-    pub(super) launch_target: Option<crate::library::LaunchTarget>,
-    /// This session's launch record, claimed before prep and the launch hold.
-    pub(super) launch_claim: Option<crate::launchreg::Claim>,
-    /// [`crate::session_launch::Prepared::stamp`].
-    pub(super) launch_stamp: Option<f64>,
-    pub(super) launch_owner: crate::session_launch::LaunchOwner,
+    /// This session's launch, claimed and prepped before its display opens.
+    pub(super) launch: crate::session_launch::SessionLaunch,
     /// Where this session's launch outcome goes; the control task writes it to
     /// the client ([`punktfunk_core::quic::LaunchOutcome`]).
     pub(super) launch_outcome: crate::gamelease::OutcomeTx,
