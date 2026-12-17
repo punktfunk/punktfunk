@@ -106,7 +106,9 @@ shares the games. Seats don't install games twice: their Steam lists the PC's ga
 
 A seat Punktfunk made also sees, in its own Steam, the non-Steam games added to the PC's Steam,
 with their art and launch options. It gets the ones its account can open; a game kept in someone's
-user folder stays theirs. A seat picks up changes the next time it starts.
+user folder stays theirs. **Doctor** names each game a seat doesn't get and why. A seat picks up
+changes, such as a game you added, the next time it starts: **Stop** it under **Profiles**, and
+it starts again when its player connects.
 
 Don't pin `steam.exe` from `C:\Program Files (x86)\Steam` on a seat, or start it from File Explorer:
 that starts the PC's Steam and closes the other one.

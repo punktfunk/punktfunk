@@ -92,9 +92,10 @@ What changes once it is on:
   `/var/lib/punktfunk-seats/games`.
 - **Seats get your non-Steam games**, with their art, launch options and Proton version. A seat
   plays them from your folder, and what a game writes there goes to the seat's own copy. A game
-  inside a Steam library, in a folder directly in your home (such as Downloads), or with your
-  home in its launch options plays on your desktop only. A seat on someone's own account keeps
-  its own games.
+  plays on your desktop only when its folder is inside a Steam library, sits directly in your
+  home (such as Downloads), belongs to another account, can't be opened by you, or has `:`, `"`,
+  `\`, `%` or `$` in its path, and when its launch options name your home. **Doctor** names each
+  game seats don't get and why. A seat on someone's own account keeps its own games.
 - **Seats use the PC's emulators.** ROM Manager games play with the PC's shared emulators and
   each seat's own saves. An emulator installed before you turned this on stays on your desktop
   until you reinstall it under **Library** → **Sources** → **Emulators**; RPCS3, shadPS4, KytyPS5,
@@ -106,8 +107,9 @@ What changes once it is on:
   Mode on that seat, and Steam's **Switch to Desktop** goes back, without ending the stream or
   touching the PC's own session. A seat starts in the mode it was last in.
 
-A seat picks up a library change the next time it starts. Change the library on your own
-**Library** page; another seat's is read only.
+A seat picks up a library change, such as a non-Steam game you added, the next time it starts:
+**Stop** it under **Profiles**, and it starts again when its player connects. Change the library
+on your own **Library** page; another seat's is read only.
 
 Turning it off copies the files back to your home, and your own host serves the PC again. The
 other profiles' seats stay on the PC, stopped, and come back when you turn it on again.
