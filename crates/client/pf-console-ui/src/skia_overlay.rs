@@ -176,7 +176,7 @@ struct Side {
     /// Scale the ring last drew at; its touch slop and drag ticks grow with it.
     ring_k: f64,
     /// The players on this side, as its stream's chrome shows them while the window is split.
-    roster: crate::stream_chrome::Roster,
+    roster: crate::roster::Roster,
     /// What this side's part of the split slot on glass shows, and where. `None` while that
     /// slot holds no part of this side.
     split_drawn: Option<(Rect, PartDrawn)>,
@@ -549,7 +549,7 @@ impl Side {
         // players' tags and the loss card are that stream's too.
         if matches!(phase, SessionPhase::Ended(_)) {
             self.ring.input(RingInput::Cancel);
-            self.roster.shows = crate::stream_chrome::Shows::Nothing;
+            self.roster.shows = crate::roster::Shows::Nothing;
         }
         if let Some(shell) = &mut self.shell {
             shell.session_phase(phase);

@@ -64,6 +64,7 @@ pub(crate) mod pointer;
 // [`Ring`]. Android draws it only as the settings editor. The host-action cache is
 // desktop-gated and is not consulted elsewhere.
 mod ring;
+mod roster;
 mod screens;
 mod shell;
 #[cfg(all(any(target_os = "linux", windows), feature = "vulkan-overlay"))]
@@ -96,6 +97,7 @@ pub use model::{
 };
 pub use platform::Platform;
 pub use ring::Ring;
+pub use roster::Roster;
 pub use screens::map::{Map, MapAction, Plays};
 pub use screens::prompt::Prompt;
 pub use screens::{Device, EditField, Pairs};
