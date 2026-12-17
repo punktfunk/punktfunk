@@ -42,8 +42,10 @@ const POLL: Duration = if cfg!(target_os = "linux") {
 /// 120 ms. Bounds how long `stop` waits; Win32 is polled on [`POLL`], not this.
 const EVENT_WAIT: Duration = Duration::from_millis(120);
 
-/// Safe to spawn unconditionally: no-op without `HOST_CAP_CLIPBOARD`.
-pub fn run(client: Arc<NativeClient>, stop: Arc<AtomicBool>) {
+/// Safe to spawn unconditionally: no-op without `HOST_CAP_CLIPBOARD`. While `here` is false
+/// no local copy is offered and no host copy is placed; a fetch of an earlier offer is
+/// still served.
+pub fn run(client: Arc<NativeClient>, stop: Arc<AtomicBool>, here: Arc<AtomicBool>) {
     if client.host_caps() & HOST_CAP_CLIPBOARD == 0 {
         tracing::info!("host has no clipboard capability — shared clipboard off");
         return;
@@ -67,14 +69,16 @@ pub fn run(client: Arc<NativeClient>, stop: Arc<AtomicBool>) {
 
     while !stop.load(Ordering::SeqCst) {
         // FetchRequest first — the host is blocked on us.
+        let here = here.load(Ordering::Relaxed);
         match client.next_clip(EVENT_WAIT) {
+            Ok(ClipEventCore::RemoteOffer { .. }) if !here => {}
             Ok(ev) => handle_event(&client, &mut state, ev),
             Err(punktfunk_core::error::PunktfunkError::NoFrame) => {}
             Err(_) => break,
         }
         // Check the OS clipboard on [`POLL`]. This wait is short so teardown is not delayed.
         let now = Instant::now();
-        if now >= next_poll {
+        if here && now >= next_poll {
             poll_local(&client, &mut state);
             next_poll = now + POLL;
         }

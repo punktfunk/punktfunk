@@ -720,6 +720,7 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
                 }
             }
             sh.screen_tick(&mut sides);
+            sh.clipboard_tick(&sides);
             for side in sides.iter_mut() {
                 sh.ring_tick(side);
             }

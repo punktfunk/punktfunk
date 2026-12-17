@@ -1206,6 +1206,17 @@ impl Shell {
         }
     }
 
+    /// Once a pass while the window is split: only the keyboard's side shares the clipboard
+    /// with its host. One side shares it as before.
+    pub(super) fn clipboard_tick(&self, sides: &[Side]) {
+        let split = self.layout.count() > 1;
+        for side in sides {
+            if let Some(st) = &side.stream {
+                (st.handle).share_clipboard(!split || side.id == self.layout.keyboard());
+            }
+        }
+    }
+
     /// The size `side`'s stream asks for ([`side_ask`]) once its stamp settles. An ask the
     /// sides made shows the picture whole until the new size arrives.
     fn size_tick(&mut self, side: SideId, st: &mut StreamState) {

@@ -505,6 +505,8 @@ pub struct SessionHandle {
     pub thread: Option<std::thread::JoinHandle<()>>,
     /// The HDR the embedder wants the stream in ([`Self::ask_hdr`]).
     hdr: Arc<AtomicBool>,
+    /// The stream shares the clipboard now ([`Self::share_clipboard`]).
+    clipboard_here: Arc<AtomicBool>,
 }
 
 impl SessionHandle {
@@ -519,6 +521,13 @@ impl SessionHandle {
     /// The HDR asked last, or the connect's: a dial of this stream again connects with it.
     pub fn wants_hdr(&self) -> bool {
         self.hdr.load(Ordering::Relaxed)
+    }
+
+    /// Share the clipboard with this stream's host (`true`, as a stream starts), or hold it
+    /// (`false`): no copy goes out and none comes in. A copy made while held goes out on the
+    /// share's return.
+    pub fn share_clipboard(&self, on: bool) {
+        self.clipboard_here.store(on, Ordering::Relaxed);
     }
 }
 
@@ -536,9 +545,11 @@ pub fn start(params: SessionParams) -> SessionHandle {
     let mic_w = mic.clone();
     let hdr = Arc::new(AtomicBool::new(!params.sdr));
     let hdr_w = hdr.clone();
+    let clipboard_here = Arc::new(AtomicBool::new(true));
+    let clip_w = clipboard_here.clone();
     let thread = std::thread::Builder::new()
         .name("punktfunk-session".into())
-        .spawn(move || pump(params, ev_tx, frame_tx, stop_w, mic_w, hdr_w))
+        .spawn(move || pump(params, ev_tx, frame_tx, stop_w, mic_w, hdr_w, clip_w))
         .expect("spawn session thread");
     SessionHandle {
         events: ev_rx,
@@ -547,6 +558,7 @@ pub fn start(params: SessionParams) -> SessionHandle {
         mic,
         thread: Some(thread),
         hdr,
+        clipboard_here,
     }
 }
 
@@ -962,6 +974,7 @@ struct PlaneSettings {
     mic_enabled: bool,
     echo_cancel: bool,
     audio_name: Option<String>,
+    clipboard_here: Arc<AtomicBool>,
 }
 
 fn spawn_plane_threads(
@@ -995,9 +1008,10 @@ fn spawn_plane_threads(
     .then(|| {
         let c = connector.clone();
         let s = stop.clone();
+        let here = settings.clipboard_here;
         std::thread::Builder::new()
             .name("pf-clipboard".into())
-            .spawn(move || crate::clipboard::run(c, s))
+            .spawn(move || crate::clipboard::run(c, s, here))
             .ok()
     })
     .flatten();
@@ -1281,6 +1295,7 @@ fn pump(
     stop: Arc<AtomicBool>,
     mic: MicControl,
     hdr_wish: Arc<AtomicBool>,
+    clipboard_here: Arc<AtomicBool>,
 ) {
     crate::audio_rt::boost_and_log("decode");
     let plan = connect_plan(&params);
@@ -1355,6 +1370,7 @@ fn pump(
             mic_enabled: params.mic_enabled,
             echo_cancel: params.echo_cancel,
             audio_name: params.audio_name.clone(),
+            clipboard_here,
         },
     );
 
@@ -2906,7 +2922,16 @@ mod tests {
         let (frame_tx, _frames) = async_channel::bounded(2);
         let stop = Arc::new(AtomicBool::new(true));
         let hdr = Arc::new(AtomicBool::new(true));
-        pump(params, ev_tx, frame_tx, stop, MicControl::default(), hdr);
+        let here = Arc::new(AtomicBool::new(true));
+        pump(
+            params,
+            ev_tx,
+            frame_tx,
+            stop,
+            MicControl::default(),
+            hdr,
+            here,
+        );
         assert!(matches!(ev_rx.try_recv(), Ok(SessionEvent::Ended(None))));
         assert!(
             ev_rx.try_recv().is_err(),
