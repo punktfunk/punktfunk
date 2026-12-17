@@ -30,6 +30,9 @@ pub(super) const SINK_NAME_PREFIX: &str = "punktfunk-speaker";
 /// `node.name` of the shared virtual mic, and the prefix of every isolated one.
 pub(super) const MIC_NAME: &str = "punktfunk-mic";
 
+/// A configured default that names no node: WirePlumber elects one, as with no key at all.
+const AUTOMATIC: &str = "{}";
+
 /// One WirePlumber default the host claims. Keys sit on subject 0 of `default` metadata; values
 /// are `{"name":"<node.name>"}` typed `Spa:String:JSON`.
 pub(super) struct DefaultClaim {
@@ -113,6 +116,7 @@ impl Ledger {
     /// for `saved`, the value a crashed host kept from before its own claim.
     fn note_previous(&mut self, prev: Option<String>, ours: &str, saved: Option<String>) {
         self.restore = Some(match prev {
+            Some(v) if v == AUTOMATIC => Restore::Delete,
             Some(v) if !v.contains(ours) => Restore::Value(v),
             Some(_) => saved.map_or(Restore::Delete, Restore::Value),
             None => Restore::Delete,
@@ -131,6 +135,23 @@ impl Ledger {
             Some(_) => None,
         }
     }
+}
+
+/// What a [`Restore::Delete`] writes; `None` deletes the key. SteamVR's `vrserver` crashes when a
+/// key is deleted, so it gets [`AUTOMATIC`]. Only then: WirePlumber 0.4 forgets a claimed mic on
+/// a delete, and would keep electing it after [`AUTOMATIC`].
+fn cleared_value(steamvr_running: bool) -> Option<&'static str> {
+    steamvr_running.then_some(AUTOMATIC)
+}
+
+/// Whether SteamVR's server runs on this machine, for any user.
+fn steamvr_running() -> bool {
+    std::fs::read_dir("/proc").is_ok_and(|dir| {
+        dir.flatten().any(|entry| {
+            std::fs::read_to_string(entry.path().join("comm"))
+                .is_ok_and(|comm| comm.trim_end() == "vrserver")
+        })
+    })
 }
 
 /// The `name` inside WirePlumber's `{"name":"…"}` value.
@@ -233,13 +254,13 @@ impl DefaultClaim {
                 let _ = std::fs::remove_file(self.saved_path());
                 return;
             }
-            Restore::Delete => None,
+            Restore::Delete => cleared_value(steamvr_running()),
         };
         match self.write(value) {
             Ok(_) => {
                 let _ = std::fs::remove_file(self.saved_path());
                 tracing::info!(
-                    restored = value.unwrap_or("<automatic>"),
+                    restored = value.filter(|v| *v != AUTOMATIC).unwrap_or("<automatic>"),
                     key = self.configured_key,
                     "restored the audio default after the stream session"
                 );
@@ -409,6 +430,17 @@ mod tests {
         let mut l = Ledger::new();
         assert!(l.on_claim("a"));
         l.note_previous(None, OURS, None);
+        assert_eq!(l.on_release("a"), Some(Release::Restore(Restore::Delete)));
+    }
+
+    /// The value written while SteamVR runs reads as unset at the next claim.
+    #[test]
+    fn automatic_counts_as_unset() {
+        assert_eq!(cleared_value(true), Some(AUTOMATIC));
+        assert_eq!(cleared_value(false), None);
+        let mut l = Ledger::new();
+        assert!(l.on_claim("a"));
+        l.note_previous(Some(AUTOMATIC.into()), OURS, None);
         assert_eq!(l.on_release("a"), Some(Release::Restore(Restore::Delete)));
     }
 
