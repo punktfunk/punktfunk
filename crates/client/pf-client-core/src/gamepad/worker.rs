@@ -10,7 +10,7 @@
 
 use super::ds5::Ds5Feedback;
 use super::feedback::{hid_plan, is_dualsense, rumble_verdict, HidPlan, HidTarget, RumbleVerdict};
-use super::numbers::{arrival_flags, counted, flash, resting_at_start, Lit, Numbers};
+use super::numbers::{arrival_flags, counted, flash, resting_at_start, Lit, Numbers, Resumed};
 use super::route::{
     self, menu_events, ring_on_select_a, route, Action, Gates, MenuReads, PadInput, PadMenuEvent,
     PadRoute, Side, Steer,
@@ -931,11 +931,7 @@ impl Worker {
         // Removes first: a hold that ran out can hand its number to a newcomer in the same
         // step, and the host must see the remove before that index's next arrival.
         for (index, side) in self.numbers.take_ended() {
-            // A hold that ends where no stream runs owes the next one no remove.
-            if let Some(c) = self.stream(side) {
-                send(&c, InputKind::GamepadRemove, 0, 0, index);
-                tracing::info!(index, "held gamepad removed");
-            }
+            self.remove_held(index, side);
         }
         let open: Vec<u32> = self.undeclared.iter().map(|(id, _)| *id).collect();
         for (id, index) in self.numbers.due(&open) {
@@ -960,6 +956,15 @@ impl Worker {
             self.publish();
         }
         self.light();
+    }
+
+    /// The host of `side` lets go of held wire pad `index`. A side where no stream runs any
+    /// more owes the next stream no remove.
+    fn remove_held(&self, index: u8, side: SideId) {
+        if let Some(c) = self.stream(side) {
+            send(&c, InputKind::GamepadRemove, 0, 0, index);
+            tracing::info!(index, "held gamepad removed");
+        }
     }
 
     /// A controller-type change. On every streaming side, each forwarded pad whose declared
@@ -1013,15 +1018,21 @@ impl Worker {
     }
 
     /// Declare an open pad to the host of `side` on wire pad `index`, its arrival marked placed
-    /// when the person placed it, and make it a slot. A pad that resumes a hold declares the
-    /// kind the host built there: the host keeps a built pad's kind, and the game keeps its
-    /// player.
+    /// when the person placed it, and make it a slot. A pad that resumes a hold of that side
+    /// declares the kind the host built there: the host keeps a built pad's kind, and the game
+    /// keeps its player. A hold of another side is removed there first.
     fn declare(&mut self, id: u32, side: SideId, pad: sdl3::gamepad::Gamepad, index: u8) {
         let info = self.pad_info(id);
         let pref = info.as_ref().map_or(GamepadPref::Xbox360, |p| p.pref);
         let key = info.map(|p| p.key).unwrap_or_default();
-        let declared = (self.numbers.resume(index, side))
-            .unwrap_or_else(|| declared_kind(self.kind_override, pref));
+        let declared = match self.numbers.resume(index, side) {
+            Resumed::Kept(kind) => kind,
+            Resumed::Elsewhere(held) => {
+                self.remove_held(index, held);
+                declared_kind(self.kind_override, pref)
+            }
+            Resumed::Fresh => declared_kind(self.kind_override, pref),
+        };
         let stream = self.stream(side);
         let quick_access = wire::quick_access_presses(stream.as_ref().is_some_and(|c| {
             punktfunk_core::config::pad_has_quick_access(
