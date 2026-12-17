@@ -112,6 +112,11 @@ pub enum Event {
     },
     /// A stream started (`true`) or ended.
     Playing(bool),
+    /// The held `number` gives up its place while the game plays on: the stream that kept it
+    /// ended beside another.
+    HoldEnds {
+        number: u8,
+    },
     /// The Player row: swap with whoever holds number `to`.
     Step {
         pad: u32,
@@ -265,6 +270,13 @@ impl Players {
             Event::Gone { pad } => self.gone(pad, now, &mut removed),
             Event::Pressed { pad } => self.pressed(pad, now),
             Event::Playing(on) => self.set_playing(on, &mut removed),
+            Event::HoldEnds { number } => {
+                let before = self.list.len();
+                (self.list).retain(|c| c.pad.is_some() || c.number != Some(number));
+                if self.list.len() != before {
+                    removed.push(number);
+                }
+            }
             Event::Step { pad, to } => self.step_to(pad, to),
             Event::Forget { pad } => {
                 if let Some(id) = self.controller(pad).map(|c| c.id.clone()) {

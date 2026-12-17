@@ -16,6 +16,8 @@ enum E {
     P(u32),
     Play,
     Stop,
+    /// The held number gives up its place.
+    End(u8),
     To(u32, u8),
     Forget(u32),
     Place(u32),
@@ -84,6 +86,7 @@ fn run(row: &Row) {
             E::P(pad) => Event::Pressed { pad },
             E::Play => Event::Playing(true),
             E::Stop => Event::Playing(false),
+            E::End(number) => Event::HoldEnds { number },
             E::To(pad, to) => Event::Step { pad, to },
             E::Forget(pad) => Event::Forget { pad },
             E::Place(pad) => Event::Place { pad },
@@ -397,6 +400,26 @@ const TABLE: &[Row] = &[
         ],
         numbers: &[(1, Some(1))],
         removed: &[2],
+        ..ROW
+    },
+    Row {
+        name: "hold: a hold given up goes, the game plays on",
+        script: &[
+            E::C(1),
+            E::C(2),
+            E::C(3),
+            E::Play,
+            E::P(1),
+            E::P(2),
+            E::P(3),
+            E::G(3),
+            E::G(2),
+            E::End(3),
+            E::End(1),
+            E::C(4),
+        ],
+        numbers: &[(1, Some(1)), (4, Some(2))],
+        removed: &[3],
         ..ROW
     },
     Row {
