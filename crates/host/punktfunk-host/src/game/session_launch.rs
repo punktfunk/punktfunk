@@ -235,6 +235,70 @@ pub(crate) struct SpawnAt<'a> {
     pub joined: bool,
 }
 
+/// Where a session's display came up, read off that display once it is open.
+#[cfg_attr(
+    not(target_os = "linux"),
+    allow(dead_code, reason = "only Linux nests")
+)]
+pub(crate) struct Landed {
+    /// The compositor the plane resolved for the display, not the display's own kind.
+    compositor: crate::vdisplay::Compositor,
+    /// The launch goes into a gamescope of the session's own, not into the box's session.
+    nests: bool,
+    /// This display's acquire spawned that gamescope with the launch as its child.
+    spawned_here: bool,
+    /// The display's gamescope seat and process, from the display pool. `None` outside it.
+    seat: Option<String>,
+    pid: Option<u32>,
+    /// The session asked to show another device's head. Asked, as some backends keep no record.
+    joined: bool,
+}
+
+impl Landed {
+    /// `vd` as the plane opened it on `compositor` and `route`, in the pool under `pool_gen`.
+    pub(crate) fn of(
+        vd: &dyn crate::vdisplay::VirtualDisplay,
+        compositor: crate::vdisplay::Compositor,
+        route: Option<&crate::vdisplay::GamescopeRoute>,
+        pool_gen: Option<u64>,
+        joined: bool,
+    ) -> Landed {
+        #[cfg(target_os = "linux")]
+        let (nests, seat, pid) = (
+            crate::vdisplay::launch_is_nested(compositor, route),
+            pool_gen.and_then(crate::vdisplay::registry::seat_for),
+            pool_gen.and_then(crate::vdisplay::registry::compositor_pid_for),
+        );
+        #[cfg(not(target_os = "linux"))]
+        let (nests, seat, pid) = {
+            let _ = (route, pool_gen);
+            (false, None, None)
+        };
+        Landed {
+            compositor,
+            nests,
+            spawned_here: vd.nested_launch_started(),
+            seat,
+            pid,
+            joined,
+        }
+    }
+
+    /// A stream's launch lands on this display; it nests only where this display spawned the
+    /// gamescope it goes into.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn spawn_at(&self) -> SpawnAt<'_> {
+        SpawnAt {
+            compositor: self.compositor,
+            nested_spawn: self.nests && self.spawned_here,
+            seat: self.seat.as_deref(),
+            place: crate::library::Place::Stream,
+            compositor_pid: self.pid,
+            joined: self.joined,
+        }
+    }
+}
+
 /// What [`spawn`] started.
 #[derive(Default)]
 pub(crate) struct Spawned {

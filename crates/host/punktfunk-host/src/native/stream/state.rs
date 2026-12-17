@@ -1441,8 +1441,6 @@ fn spawn_launch_and_lease(
 ) {
     let (vd, vd_params, compositor) = (&*display.vd, &display.vd_params, display.compositor);
     let (conn, life) = (&facts.conn, &facts.life);
-    #[cfg(not(target_os = "linux"))]
-    let _ = (vd, compositor, cur_display_gen);
     #[cfg(target_os = "linux")]
     let (launch, gamescope_route) = (vd_params.launch.as_deref(), vd_params.route.as_ref());
     let quit = &vd_params.quit;
@@ -1460,19 +1458,21 @@ fn spawn_launch_and_lease(
     #[cfg(target_os = "linux")]
     let nested_spawn = crate::vdisplay::launch_is_nested(compositor, gamescope_route)
         && vd.nested_launch_started();
+    let landed = crate::session_launch::Landed::of(
+        vd,
+        compositor,
+        vd_params.route.as_ref(),
+        cur_display_gen,
+        vd_params.join_live,
+    );
+    #[cfg(not(target_os = "linux"))]
+    let _ = &landed;
     let spawned = crate::session_launch::spawn(
         launch_target,
         launch_owner,
         launch_claim.as_ref(),
         #[cfg(target_os = "linux")]
-        crate::session_launch::SpawnAt {
-            compositor,
-            nested_spawn,
-            seat: seat.as_deref(),
-            place: crate::library::Place::Stream,
-            compositor_pid: cur_display_gen.and_then(crate::vdisplay::registry::compositor_pid_for),
-            joined: vd_params.join_live,
-        },
+        landed.spawn_at(),
         #[cfg(windows)]
         &crate::library::View::here(),
     );

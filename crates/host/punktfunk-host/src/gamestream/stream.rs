@@ -357,17 +357,10 @@ fn run(
             mut capturer,
             compositor,
             route: gamescope_route,
-            nested_launch_started,
-            #[cfg(target_os = "linux")]
-            seat,
-            #[cfg(target_os = "linux")]
-            compositor_pid,
+            landed,
             #[cfg(target_os = "linux")]
             lease,
         } = open_gs_virtual_source(&cfg, app, target.as_ref(), life, true, device)?;
-        // Only Linux `launch_is_nested` reads them; gamescope does not exist on Windows.
-        #[cfg(not(target_os = "linux"))]
-        let _ = (&gamescope_route, nested_launch_started);
         // GameStream holds a real display; without this, Windows `admit` budgets cannot see it.
         // `None` identity is the anonymous slot. A joiner's row is the owner's display at the
         // owner's mode. Dropped at the end of `run`.
@@ -408,18 +401,11 @@ fn run(
             launch_stamp,
             life,
             lifecycle,
-            #[cfg(target_os = "linux")]
-            &cfg,
+            &landed,
             #[cfg(target_os = "linux")]
             compositor,
             #[cfg(target_os = "linux")]
             gamescope_route.as_ref(),
-            #[cfg(target_os = "linux")]
-            nested_launch_started,
-            #[cfg(target_os = "linux")]
-            seat.as_deref(),
-            #[cfg(target_os = "linux")]
-            compositor_pid,
         );
         // The output the stream captures now, for a re-attach after a loss that leaves it up.
         #[cfg(target_os = "linux")]
@@ -711,12 +697,10 @@ fn start_gs_launch(
     launch_stamp: Option<f64>,
     life: &GameLifetime,
     lifecycle: &crate::lifecycle::Lifecycle,
-    #[cfg(target_os = "linux")] cfg: &StreamConfig,
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+    landed: &crate::session_launch::Landed,
     #[cfg(target_os = "linux")] compositor: crate::vdisplay::Compositor,
     #[cfg(target_os = "linux")] gamescope_route: Option<&crate::vdisplay::GamescopeRoute>,
-    #[cfg(target_os = "linux")] nested_launch_started: bool,
-    #[cfg(target_os = "linux")] seat: Option<&str>,
-    #[cfg(target_os = "linux")] compositor_pid: Option<u32>,
 ) -> Option<(impl Sized + use<>, crate::gamelease::SessionGuard)> {
     // Launch now that capture is live, for backends that do not nest via `set_launch_command`.
     let spawned = crate::session_launch::spawn(
@@ -724,15 +708,7 @@ fn start_gs_launch(
         owner,
         launch_claim.as_ref(),
         #[cfg(target_os = "linux")]
-        crate::session_launch::SpawnAt {
-            compositor,
-            nested_spawn: crate::vdisplay::launch_is_nested(compositor, gamescope_route)
-                && nested_launch_started,
-            seat,
-            place: crate::library::Place::Stream,
-            compositor_pid,
-            joined: cfg.joined.is_some(),
-        },
+        landed.spawn_at(),
         #[cfg(windows)]
         &crate::library::View::here(),
     );
@@ -914,15 +890,7 @@ struct GsSource {
     capturer: Box<dyn Capturer>,
     compositor: crate::vdisplay::Compositor,
     route: Option<crate::vdisplay::GamescopeRoute>,
-    /// This acquire spawned gamescope with the launch as its primary child. A keep-alive reuse
-    /// spawned nothing.
-    nested_launch_started: bool,
-    /// The gamescope seat a launch that did not nest goes to. `None` off a gamescope spawn.
-    #[cfg(target_os = "linux")]
-    seat: Option<String>,
-    /// That gamescope's process. `None` off a gamescope spawn.
-    #[cfg(target_os = "linux")]
-    compositor_pid: Option<u32>,
+    landed: crate::session_launch::Landed,
     /// The output, for a re-attach after a capture loss that leaves it up. `None` for a portal fd.
     #[cfg(target_os = "linux")]
     lease: Option<crate::capture::OutputLease>,
@@ -1007,13 +975,13 @@ fn open_gs_virtual_source(
         None,
     )
     .context("create virtual output at client resolution")?;
-    let nested_launch_started = vd.nested_launch_started();
-    #[cfg(target_os = "linux")]
-    let seat = vout.seat.clone();
-    #[cfg(target_os = "linux")]
-    let compositor_pid = vout
-        .pool_gen
-        .and_then(crate::vdisplay::registry::compositor_pid_for);
+    let landed = crate::session_launch::Landed::of(
+        &*vd,
+        compositor,
+        gamescope_route.as_ref(),
+        vout.pool_gen,
+        cfg.joined.is_some(),
+    );
     #[cfg(target_os = "linux")]
     let lease = crate::capture::OutputLease::of(&vout);
     let capturer = gs_capture_output(vout, cfg, compositor, gamescope_route.as_ref())?;
@@ -1021,11 +989,7 @@ fn open_gs_virtual_source(
         capturer,
         compositor,
         route: gamescope_route,
-        nested_launch_started,
-        #[cfg(target_os = "linux")]
-        seat,
-        #[cfg(target_os = "linux")]
-        compositor_pid,
+        landed,
         #[cfg(target_os = "linux")]
         lease,
     })
@@ -2858,18 +2822,26 @@ mod tests {
             stamp: Option<f64>,
         ) -> Option<(impl Sized + use<>, crate::gamelease::SessionGuard)> {
             #[cfg(target_os = "linux")]
-            let (compositor, route, spawned_here, seat, pid) = match setup.gamescope {
-                None => (crate::vdisplay::Compositor::Kwin, None, false, None, None),
+            let (compositor, route, spawned_here) = match setup.gamescope {
+                None => (crate::vdisplay::Compositor::Kwin, None, false),
                 Some(here) => (
                     crate::vdisplay::Compositor::Gamescope,
                     Some(crate::vdisplay::GamescopeRoute::Spawn),
                     here,
-                    None,
-                    None,
                 ),
             };
             #[cfg(not(target_os = "linux"))]
-            let _ = (setup, cfg);
+            let (compositor, route, spawned_here) = {
+                let _ = setup;
+                (crate::vdisplay::Compositor::Kwin, None, false)
+            };
+            let landed = crate::session_launch::Landed::of(
+                &Shown(spawned_here),
+                compositor,
+                route.as_ref(),
+                None,
+                cfg.joined.is_some(),
+            );
             start_gs_launch(
                 target,
                 owner,
@@ -2877,19 +2849,30 @@ mod tests {
                 stamp,
                 &s.life,
                 &s.lifecycle,
-                #[cfg(target_os = "linux")]
-                cfg,
+                &landed,
                 #[cfg(target_os = "linux")]
                 compositor,
                 #[cfg(target_os = "linux")]
                 route.as_ref(),
-                #[cfg(target_os = "linux")]
-                spawned_here,
-                #[cfg(target_os = "linux")]
-                seat,
-                #[cfg(target_os = "linux")]
-                pid,
             )
+        }
+
+        /// A display that says only whether its acquire spawned gamescope with the launch.
+        struct Shown(bool);
+
+        impl crate::vdisplay::VirtualDisplay for Shown {
+            fn kind(&self) -> crate::vdisplay::DisplayKind {
+                crate::vdisplay::DisplayKind::Own(crate::vdisplay::Compositor::Kwin)
+            }
+            fn create(
+                &mut self,
+                _screen: &crate::vdisplay::Screen,
+            ) -> anyhow::Result<crate::vdisplay::VirtualOutput> {
+                anyhow::bail!("never shown")
+            }
+            fn nested_launch_started(&self) -> bool {
+                self.0
+            }
         }
 
         /// One `/launch` of `app` as `run` makes it, and the steps it took. The launch's prep
