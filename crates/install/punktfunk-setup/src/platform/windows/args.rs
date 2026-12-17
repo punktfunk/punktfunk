@@ -1,7 +1,7 @@
 //! The Inno Setup command-line dialect.
 //!
-//! Winget, `punktfunk-host`'s auto-update (`update/windows.rs`), and rollback spawn this
-//! installer with these flags, and an already-installed box hands the new installer the
+//! Winget, `punktfunk-host`'s auto-update (`update/windows.rs`), the client's own update, and
+//! rollback spawn this installer with these flags, and an already-installed box hands the new installer the
 //! old flags on its first update. This parser is a compatibility floor:
 //! `design/installer-v2-windows.md` D5.
 //!
@@ -46,6 +46,9 @@ pub struct InnoArgs {
     /// `/WEBBIND=ADDR` — where the web console listens. Unvalidated here; `WinChoices::apply`
     /// warns on a value it cannot read rather than failing an unattended install.
     pub web_bind: Option<String>,
+    /// `/RELAUNCH` — a silent client install starts the client again when it ends, failed or
+    /// not. Only the client's installer honours it, and never on uninstall.
+    pub relaunch: bool,
     /// Unknown `/`-flags: one warning line, never an error.
     pub unknown: Vec<String>,
     pub rest: Vec<String>,
@@ -61,6 +64,7 @@ impl InnoArgs {
             tasks: None,
             dir: None,
             web_bind: None,
+            relaunch: false,
             unknown: Vec::new(),
             rest: Vec::new(),
         };
@@ -87,6 +91,7 @@ impl InnoArgs {
                 "/TASKS" => out.tasks = Some(task_list(&value().unwrap_or_default())),
                 "/DIR" => out.dir = value().map(PathBuf::from),
                 "/WEBBIND" => out.web_bind = value(),
+                "/RELAUNCH" => out.relaunch = true,
                 // No-ops we still accept: this installer never restarts, and we show no `/SP-` prompt.
                 "/NORESTART" | "/SP-" => {}
                 _ => out.unknown.push(arg.clone()),
@@ -198,6 +203,14 @@ mod tests {
         let a = parse(&["--dry-run", "/VERYSILENT", "--facts", "box.json"]);
         assert_eq!(a.rest, ["--dry-run", "--facts", "box.json"]);
         assert_eq!(a.silence, Silence::VerySilent);
+    }
+
+    #[test]
+    fn relaunch_is_a_flag_not_an_unknown() {
+        let a = parse(&["/VERYSILENT", "/relaunch"]);
+        assert!(a.relaunch);
+        assert!(a.unknown.is_empty());
+        assert!(!parse(&["/VERYSILENT"]).relaunch);
     }
 
     #[test]

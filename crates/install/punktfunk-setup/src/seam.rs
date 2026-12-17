@@ -2,7 +2,7 @@
 //!
 //! `BasePaths` owns every filesystem root a probe may touch; `CommandRunner` owns every
 //! process spawn. Nothing else in the crate may call `std::process::Command::new` — the
-//! crate-local `clippy.toml` denies it, and `SystemRunner` carries the single `#[allow]`.
+//! crate-local `clippy.toml` denies it, and `SystemRunner` carries the two `#[allow]`s.
 //!
 //! Swap both for the fake pair and the engine cannot reach the host. See
 //! `design/installer-v2.md` D3.
@@ -130,6 +130,11 @@ impl Output {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RunFailed;
 
+/// Set by the self-extractor on the installer it re-runs, and read by that copy to know it has
+/// been extracted. A program the installer leaves running must not carry it: its own next
+/// update would take the stale value for "already extracted".
+pub const SETUP_ROOT_ENV: &str = "PUNKTFUNK_SETUP_ROOT";
+
 pub trait CommandRunner {
     fn run_shell(&self, cmd: &str, stdin: Stdin) -> Result<(), RunFailed>;
 
@@ -143,6 +148,12 @@ pub trait CommandRunner {
     fn probe(&self, program: &str, args: &[&str]) -> Option<Output>;
 
     fn which(&self, program: &str) -> bool;
+
+    /// Start `exe` and leave it running after this process ends. `Ok` once it has started. A
+    /// fake starts nothing.
+    fn spawn_detached(&self, _exe: &Path) -> Result<(), String> {
+        Ok(())
+    }
 
     /// A string value under registry `key`, unexpanded; `None` when absent. This default reads
     /// `reg query` text, all a fake has. [`SystemRunner`] reads the registry on Windows: `reg`
@@ -208,7 +219,7 @@ impl SystemRunner {
         c
     }
 
-    // The single sanctioned `Command::new` in the crate; everything else routes through the
+    // One of the two sanctioned `Command::new`s in the crate; everything else routes through the
     // trait so demo mode and the tests cannot be bypassed by accident.
     #[allow(clippy::disallowed_methods)]
     fn command(&self, program: &str) -> std::process::Command {
@@ -298,6 +309,44 @@ impl CommandRunner for SystemRunner {
         )
         .is_some_and(|o| o.ok())
     }
+
+    /// Standard handles are NUL, [`SETUP_ROOT_ENV`] is unset, and the working directory is the
+    /// exe's own folder. This installer's extract dir is deleted when it ends, and the new
+    /// process must neither hold it open nor go with it. On Windows it also breaks away from a
+    /// job object when the job allows, so a launcher's job does not end it either.
+    // The second sanctioned `Command::new`: `probe` waits for its child, this one must not.
+    #[allow(clippy::disallowed_methods)]
+    fn spawn_detached(&self, exe: &Path) -> Result<(), String> {
+        use std::process::Stdio;
+        let mut c = std::process::Command::new(exe);
+        c.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .env_remove(SETUP_ROOT_ENV);
+        if let Some(dir) = exe.parent() {
+            c.current_dir(dir);
+        }
+        #[cfg(windows)]
+        let started = {
+            use std::os::windows::process::CommandExt;
+            const ACCESS_DENIED: i32 = 5;
+            const DETACHED_PROCESS: u32 = 0x0000_0008;
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+            const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+            let detached = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
+            c.creation_flags(detached | CREATE_BREAKAWAY_FROM_JOB);
+            match c.spawn() {
+                // A job that forbids breakaway refuses the flag, not the process.
+                Err(e) if e.raw_os_error() == Some(ACCESS_DENIED) => {
+                    c.creation_flags(detached).spawn()
+                }
+                other => other,
+            }
+        };
+        #[cfg(not(windows))]
+        let started = c.spawn();
+        started.map(drop).map_err(|e| e.to_string())
+    }
 }
 
 /// Scripted answers, no spawn. Keyed by the whole command line
@@ -368,6 +417,13 @@ impl CommandRunner for FakeRunner {
 
     fn which(&self, program: &str) -> bool {
         self.on_path.iter().any(|p| p == program)
+    }
+
+    fn spawn_detached(&self, exe: &Path) -> Result<(), String> {
+        self.ran
+            .borrow_mut()
+            .push(format!("spawn_detached {}", exe.display()));
+        Ok(())
     }
 }
 

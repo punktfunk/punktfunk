@@ -268,6 +268,14 @@ fn app_dir(choices: &WinChoices, artifact: Artifact) -> String {
         .to_string()
 }
 
+/// The client's exe, with `%LocalAppData%` unsubstituted like every other path in the plan.
+pub fn client_exe(choices: &WinChoices) -> String {
+    format!(
+        "{}\\punktfunk-client.exe",
+        app_dir(choices, Artifact::Client)
+    )
+}
+
 fn host_install(facts: &WinFacts, choices: &WinChoices) -> WinPlan {
     let mut plan = WinPlan::default();
     // Before anything else, and before any file moves: an older Windows takes the whole install
@@ -746,7 +754,7 @@ fn host_uninstall(facts: &WinFacts, choices: &WinChoices) -> WinPlan {
 fn client_install(facts: &WinFacts, choices: &WinChoices) -> WinPlan {
     let mut plan = WinPlan::default();
     let app = app_dir(choices, Artifact::Client);
-    let client_exe = format!("{app}\\punktfunk-client.exe");
+    let client_exe = client_exe(choices);
 
     plan.push(
         t::setup_win_phase_stop_apps(),

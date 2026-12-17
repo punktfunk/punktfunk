@@ -54,6 +54,17 @@ pub fn fresh() -> WinFacts {
     }
 }
 
+/// Windows 11 with the client installed: an update, or an uninstall.
+pub fn client_upgrade() -> WinFacts {
+    WinFacts {
+        client_installed: Some(WinInstall {
+            version: Some("0.35.0".into()),
+            location: Some(r"C:\Users\me\AppData\Local\Programs\Punktfunk".into()),
+        }),
+        ..fresh()
+    }
+}
+
 /// A host the Inno installer put down, its uninstaller still registered.
 pub fn upgrade() -> WinFacts {
     WinFacts {

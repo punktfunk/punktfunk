@@ -74,7 +74,12 @@ pub fn run(
         report::choices_summary(ui, &choices, artifact);
     }
     let plan = plan::build(facts, &choices, artifact, uninstall);
-    if let Err(failed) = exec.execute(&plan) {
+    let ran = exec.execute(&plan);
+    // A failed update has stopped the client without replacing it, so this runs either way.
+    if args.relaunch && artifact == Artifact::Client && !uninstall {
+        exec.start_client(&plan::client_exe(&choices));
+    }
+    if let Err(failed) = ran {
         ui.die(&failed.0);
         return Err(failed);
     }
