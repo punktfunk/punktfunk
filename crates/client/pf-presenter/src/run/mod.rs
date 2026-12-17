@@ -700,6 +700,7 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
                 sh.menu_tick(&sides, false);
             }
             sh.placement_tick(&sides);
+            sh.players_tick(&sides);
             sh.map_tick(&mut sides);
             for i in 0..sides.len() {
                 if let ModeCtl::Browse(on_action) = &mut mode {

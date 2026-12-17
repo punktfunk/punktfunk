@@ -166,6 +166,22 @@ impl Shell {
         }
     }
 
+    /// Once a pass: each side's console hears the player numbers of the connected controllers
+    /// on the side. A number held for a controller that dropped out is not one of them.
+    pub(super) fn players_tick(&mut self, sides: &[Side]) {
+        let Some(o) = self.overlay.as_mut() else {
+            return;
+        };
+        let pads = self.gamepad.pads();
+        for side in sides {
+            let numbers: Vec<u8> = (pads.iter())
+                .filter(|p| p.side == Some(side.id) && p.held.is_none())
+                .filter_map(|p| p.number)
+                .collect();
+            o.side_players(side.id, &numbers);
+        }
+    }
+
     /// The layout changed: the pad worker and every console hear it.
     pub(super) fn sides_changed(&mut self) {
         self.gamepad.set_sides(&self.layout);
