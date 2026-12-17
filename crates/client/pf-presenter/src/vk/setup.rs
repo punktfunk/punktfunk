@@ -972,7 +972,7 @@ impl Presenter {
             overlay_pipe: m.overlay_pipe,
             scale: m.scale,
             direct: m.direct,
-            side: super::sides::SideState::new(),
+            sides: Vec::new(),
             last_import_us: 0,
             last_submit_us: 0,
             last_fence_us: 0,

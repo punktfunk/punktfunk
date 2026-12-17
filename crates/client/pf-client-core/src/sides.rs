@@ -18,6 +18,11 @@ use std::collections::BTreeMap;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SideId(u32);
 
+impl SideId {
+    /// The side every window starts with: the whole window until someone opens another.
+    pub const FIRST: SideId = SideId(0);
+}
+
 /// A part of the window in pixels, from its top-left corner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rect {
@@ -62,12 +67,12 @@ impl Sides {
     /// where the device plays one stream.
     pub fn new(limit: usize) -> Sides {
         Sides {
-            tree: Node::Side(SideId(0)),
+            tree: Node::Side(SideId::FIRST),
             limit: limit.max(1),
             count: 1,
             next: 1,
             pads: BTreeMap::new(),
-            keyboard: SideId(0),
+            keyboard: SideId::FIRST,
         }
     }
 

@@ -287,7 +287,8 @@ impl Shell {
                     }
                     return Ok(());
                 }
-                self.presenter.present(
+                super::present_whole(
+                    &mut self.presenter,
                     &self.window,
                     FrameInput::Redraw,
                     self.overlay_frame.as_ref(),
@@ -322,7 +323,8 @@ impl Shell {
                 }
             }
             WindowEvent::Exposed => {
-                self.presenter.present(
+                super::present_whole(
+                    &mut self.presenter,
                     &self.window,
                     FrameInput::Redraw,
                     self.overlay_frame.as_ref(),

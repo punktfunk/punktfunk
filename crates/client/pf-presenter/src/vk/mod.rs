@@ -11,7 +11,8 @@
 //! One frame in flight: wait the submit fence before recording. `pick_present_mode` resolves
 //! the mode from `PresentPref` (`present_mode_chain`); `knobs.present_mode`
 //! (`fifo|mailbox|immediate|fifo_relaxed`) pins it.
-//! `FrameInput::Redraw` re-presents the retained picture on expose/resize.
+//! `FrameInput::Redraw` re-presents the retained picture on expose/resize. The window shows
+//! one picture per side (`sides.rs`); the native Wayland lane shows a lone side only.
 
 use crate::csc::CscPass;
 #[cfg(target_os = "linux")]
@@ -40,6 +41,7 @@ mod reconfig;
 mod resources;
 mod setup;
 mod sides;
+pub use sides::{SidePicture, MAX_SIDES};
 #[cfg(target_os = "linux")]
 mod sync_timeline;
 mod targets;
@@ -88,13 +90,13 @@ impl FrameInput<'_> {
     }
 }
 
-/// What [`Presenter::present`] did with a frame.
-pub enum Presented<'a> {
+/// What [`Presenter::present`] did with the sides' frames.
+pub enum Presented {
     Shown,
-    /// Swapchain out of date; recreated, frame dropped.
+    /// Swapchain out of date; recreated, every side's frame dropped.
     Stale,
-    /// No swapchain image yet: the frame comes back for a retry, unconsumed.
-    Busy(FrameInput<'a>, BusyOn),
+    /// No swapchain image yet: every side's input stays in its [`SidePicture`], unconsumed.
+    Busy(BusyOn),
 }
 
 /// What a non-blocking present found busy. The ledger counts each per window: the
@@ -162,6 +164,9 @@ enum Retired {
         #[allow(dead_code, reason = "held for its drop")]
         pf_client_core::video_pyrowave::PyroWavePlanarFrame,
     ),
+    /// A stand-in frame for the side bookkeeping's tests.
+    #[cfg(test)]
+    Test(u32),
 }
 
 /// The retired frame and what the direct pass drew from it, which a `Redraw` replays
@@ -268,8 +273,9 @@ pub struct Presenter {
     scale: crate::scale::ScalePass,
     /// CSC straight into the swapchain image; rebuilt with the overlay pipe on an HDR flip.
     direct: crate::csc::DirectPass,
-    /// The picture this window shows and what it keeps between presents.
-    side: sides::SideState,
+    /// The sides this window shows, each with what it keeps between presents, in the order
+    /// they were first named.
+    sides: Vec<sides::SideState>,
     /// Wall time of this present's D3D11 import lookup and of `vkQueueSubmit`, for the
     /// presenter window line. A submit that blocks on a keyed-mutex acquire shows here.
     last_import_us: u32,
@@ -412,15 +418,44 @@ impl Presenter {
         unsafe { self.device.device_wait_idle() }.ok();
     }
 
-    /// Let go of the stream's picture before its pump is joined. The decoder frees its
+    /// Let go of `side`'s picture before its stream's pump is joined. The decoder frees its
     /// pools once the held frame's token is back or its budget runs out, and a `Redraw`
-    /// after that samples freed memory. The console paints opaque over the empty screen.
-    pub(crate) fn drop_video(&mut self) {
+    /// after that samples freed memory. The console paints opaque over the empty side, which
+    /// keeps its fit.
+    pub(crate) fn drop_video(&mut self, side: pf_client_core::sides::SideId) {
         // A lost device reads nothing more, so a failed wait still lets go. The ended
         // decoder's pool goes too: cached imports pin its memory, and only a later hardware
         // frame would retire them.
         self.quiesce_own().ok();
-        self.side.drop_picture(&self.device);
+        if let Some(s) = self.sides.iter_mut().find(|s| s.id == side) {
+            s.drop_picture(&self.device);
+        }
+    }
+
+    /// Forget `side`: its image, its descriptor sets, its held frame and its planes go, and
+    /// the next side to open takes its sets. Only once the side's stream pump is stopped, as
+    /// for [`Self::drop_video`].
+    pub fn close_side(&mut self, side: pf_client_core::sides::SideId) {
+        self.quiesce_own().ok();
+        if let Some(s) = sides::close(&mut self.sides, side) {
+            s.destroy(&self.device);
+        }
+    }
+
+    /// How many sides this presenter draws in one window.
+    pub fn max_sides(&self) -> usize {
+        MAX_SIDES
+    }
+
+    /// The fit of the window's one side, the default before any. `None` while several sides
+    /// share the window: the native lane shows only a picture that has the window alone.
+    #[cfg(target_os = "linux")]
+    fn lone_fit(&self) -> Option<punktfunk_core::video_fit::VideoFit> {
+        match self.sides.as_slice() {
+            [] => Some(Default::default()),
+            [s] => Some(s.fit),
+            _ => None,
+        }
     }
 
     /// True when present-wait, the vblank waiter or the native lane's presentation feedback
@@ -476,6 +511,9 @@ impl Presenter {
         decoded_ns: u64,
     ) -> crate::wl_native::Outcome {
         use crate::wl_native::{Outcome, SlotState};
+        let Some(fit) = self.lone_fit() else {
+            return Outcome::Declined(d);
+        };
         self.poll_native_releases();
         let view = (self.targets.extent.width, self.targets.extent.height);
         let suspended = self.owner.suspended();
@@ -500,7 +538,7 @@ impl Presenter {
             }
             false
         });
-        if !lane.takes(&d, view, self.side.fit) {
+        if !lane.takes(&d, view, fit) {
             return Outcome::Declined(d);
         }
         if !self.native_keys.contains(&d.pool_key) {
@@ -628,7 +666,9 @@ impl Presenter {
             self.surface_i.destroy_surface(self.surface, None);
         }
         self.surface = vk::SurfaceKHR::null();
-        self.side.held = None; // queue drained above: its reads are done
+        for s in &mut self.sides {
+            s.held = None; // queue drained above: its reads are done
+        }
         self.decide(Input::Suspended);
         if let Some(lane) = self.native.as_mut() {
             lane.take_window();
@@ -721,6 +761,9 @@ impl Presenter {
         pts_ns: u64,
         decoded_ns: u64,
     ) -> NativeVkOutcome {
+        let Some(fit) = self.lone_fit() else {
+            return NativeVkOutcome::Declined(f);
+        };
         self.poll_native_releases();
         let view = (self.targets.extent.width, self.targets.extent.height);
         if self.overlay_blocks_native || self.flip_holds_swapchain() {
@@ -739,7 +782,7 @@ impl Presenter {
             && even(f.height)
             && even(f.crop_x)
             && even(f.crop_y)
-            && lane.fits(f.color, (f.width, f.height), view, self.side.fit);
+            && lane.fits(f.color, (f.width, f.height), view, fit);
         if !takes {
             return NativeVkOutcome::Declined(f);
         }
@@ -801,6 +844,9 @@ impl Presenter {
         decoded_ns: u64,
     ) -> NativeVkOutcome<pf_client_core::video_pyrowave::PyroWavePlanarFrame> {
         use ash::vk::Handle as _;
+        let Some(fit) = self.lone_fit() else {
+            return NativeVkOutcome::Declined(f);
+        };
         self.poll_native_releases();
         let view = (self.targets.extent.width, self.targets.extent.height);
         if self.overlay_blocks_native || self.flip_holds_swapchain() {
@@ -813,7 +859,7 @@ impl Presenter {
         let takes = !f.chroma444
             && f.width % 2 == 0
             && f.height % 2 == 0
-            && lane.fits(f.color, (f.width, f.height), view, self.side.fit);
+            && lane.fits(f.color, (f.width, f.height), view, fit);
         if !takes {
             return NativeVkOutcome::Declined(f);
         }
@@ -1435,8 +1481,10 @@ impl Drop for Presenter {
                 }
                 self.device.device_wait_idle().ok();
             }
-            // GPU idle above: the side's reads are done.
-            std::mem::replace(&mut self.side, sides::SideState::new()).destroy(&self.device);
+            // GPU idle above: the sides' reads are done.
+            for s in self.sides.drain(..) {
+                s.destroy(&self.device);
+            }
             #[cfg(target_os = "linux")]
             if let Some(hw) = self.hw.as_mut() {
                 if let Some(s) = hw.sync.take() {

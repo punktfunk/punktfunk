@@ -130,8 +130,9 @@ pub(crate) use presenter::Presenter;
 mod presenter {
     use super::Backend;
     use crate::overlay::{OverlayFrame, SharedDevice};
-    use crate::vk::{FrameInput, NativeVkOutcome, PresentPref, Presented, PresentedSample};
+    use crate::vk::{NativeVkOutcome, PresentPref, Presented, PresentedSample, SidePicture};
     use anyhow::{Context as _, Result};
+    use pf_client_core::sides::SideId;
     use pf_client_core::video::{NativeVkFrame, VulkanDecodeDevice};
     use sdl3::video::Window;
 
@@ -189,13 +190,33 @@ mod presenter {
             Ok(Presenter::Vk(p))
         }
 
+        /// One picture per side, as [`crate::vk::Presenter::present`]; at most
+        /// [`Self::max_sides`] of them.
         pub(crate) fn present<'a>(
             &mut self,
             window: &Window,
-            input: FrameInput<'a>,
+            pics: &mut [SidePicture<'a>],
             overlay: Option<&OverlayFrame>,
-        ) -> Result<Presented<'a>> {
-            each!(self, p => p.present(window, input, overlay))
+        ) -> Result<Presented> {
+            let max = self.max_sides();
+            anyhow::ensure!(
+                pics.len() <= max,
+                "present {} sides in a window of {max}",
+                pics.len()
+            );
+            match self {
+                Presenter::Vk(p) => p.present(window, pics, overlay),
+                #[cfg(windows)]
+                Presenter::D3d(p) => match pics {
+                    [pic] => p.present(window, &mut pic.input, overlay),
+                    _ => anyhow::bail!("present no side on the D3D11 presenter"),
+                },
+            }
+        }
+
+        /// How many sides one window draws. The D3D11 backend has no composite: one.
+        pub(crate) fn max_sides(&self) -> usize {
+            vk_or!(self, p => p.max_sides(), 1)
         }
 
         #[cfg(target_os = "linux")]
@@ -256,8 +277,17 @@ mod presenter {
             vk_or!(self, p => p.sync_native_overlay(overlay, logical), ())
         }
 
-        pub(crate) fn set_video_fit(&mut self, fit: punktfunk_core::video_fit::VideoFit) {
-            each!(self, p => p.set_video_fit(fit))
+        /// The D3D11 backend's one side takes the fit of any `side`.
+        pub(crate) fn set_video_fit(
+            &mut self,
+            side: SideId,
+            fit: punktfunk_core::video_fit::VideoFit,
+        ) {
+            match self {
+                Presenter::Vk(p) => p.set_video_fit(side, fit),
+                #[cfg(windows)]
+                Presenter::D3d(p) => p.set_video_fit(fit),
+            }
         }
 
         #[cfg(target_os = "linux")]
@@ -290,8 +320,13 @@ mod presenter {
             vk_or!(self, p => p.quiesce_queue(), ())
         }
 
-        pub(crate) fn drop_video(&mut self) {
-            each!(self, p => p.drop_video())
+        /// The D3D11 backend's one side lets go of its picture for any `side`.
+        pub(crate) fn drop_video(&mut self, side: SideId) {
+            match self {
+                Presenter::Vk(p) => p.drop_video(side),
+                #[cfg(windows)]
+                Presenter::D3d(p) => p.drop_video(),
+            }
         }
 
         pub(crate) fn hdr_active(&self) -> bool {

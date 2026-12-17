@@ -103,7 +103,7 @@ impl StreamState {
     pub(super) fn shutdown(mut self, presenter: &mut Presenter) {
         self.screens = Default::default();
         self.handle.stop.store(true, Ordering::SeqCst);
-        presenter.drop_video();
+        presenter.drop_video(SideId::FIRST);
         self.store.clear();
         drop_queued(&self.handle.frames);
         if let Some(t) = self.handle.thread.take() {
@@ -906,7 +906,7 @@ impl Shell {
         o.render_scale = p.render_scale;
         o.render_scale_max_dim = p.render_scale_max_dim;
         o.video_fit = p.video_fit;
-        self.presenter.set_video_fit(p.video_fit);
+        self.presenter.set_video_fit(SideId::FIRST, p.video_fit);
         if p.fullscreen && !self.fullscreen {
             self.fullscreen = true;
             if let Err(e) = self.window.set_fullscreen(true) {

@@ -121,9 +121,9 @@ impl Shell {
             },
             &knobs,
         )?;
-        presenter.set_video_fit(opts.video_fit);
+        presenter.set_video_fit(SideId::FIRST, opts.video_fit);
         // A valid black frame immediately — the window is honest while the connect runs.
-        presenter.present(&window, FrameInput::Redraw, None)?;
+        super::present_whole(&mut presenter, &window, FrameInput::Redraw, None)?;
 
         let arrival_override = knobs.presenter_arrival;
         let present_priority = if arrival_override {
@@ -470,7 +470,8 @@ impl Shell {
             if browse_idle {
                 self.presenter.leave_hdr(&self.window)?;
             }
-            self.presenter.present(
+            super::present_whole(
+                &mut self.presenter,
                 &self.window,
                 FrameInput::Redraw,
                 self.overlay_frame.as_ref(),

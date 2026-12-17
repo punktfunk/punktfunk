@@ -514,13 +514,14 @@ impl StreamState {
                 self.hdr_untonemapped = false;
                 // The native lane first: the planes copied into the window's buffer.
                 let res = match presenter.present_native_pyro(f, pts_ns, decoded_ns) {
-                    crate::vk::NativeVkOutcome::Shown => Ok(Presented::Shown),
-                    crate::vk::NativeVkOutcome::Dropped => Ok(Presented::Stale),
+                    crate::vk::NativeVkOutcome::Shown => Ok(Shown::Yes),
+                    crate::vk::NativeVkOutcome::Dropped => Ok(Shown::Stale),
                     crate::vk::NativeVkOutcome::Declined(f) => {
-                        presenter.present(window, FrameInput::PyroWave(f), overlay)
+                        super::present_whole(presenter, window, FrameInput::PyroWave(f), overlay)
+                            .map(Shown::of)
                     }
                 };
-                (Rung::PyroWave, res.map(Shown::of))
+                (Rung::PyroWave, res)
             }
             DecodedImage::Cpu(c) => {
                 self.hdr = c.color.is_pq();
@@ -529,8 +530,7 @@ impl StreamState {
                 self.hdr_untonemapped = false;
                 // The lane borrows its frame, and the borrow ends inside `map`, so a busy
                 // frame goes back whole from here.
-                let res = presenter
-                    .present(window, FrameInput::Cpu(&c), overlay)
+                let res = super::present_whole(presenter, window, FrameInput::Cpu(&c), overlay)
                     .map(Shown::of);
                 let res = res.map(|s| match s {
                     Shown::Busy(_, on) => Shown::Busy(Some(DecodedImage::Cpu(c)), on),
@@ -548,13 +548,14 @@ impl StreamState {
                 self.hdr_untonemapped = false;
                 // The native lane first: the compositor takes the dma-buf itself.
                 let res = match presenter.present_native(d, pts_ns, decoded_ns) {
-                    crate::wl_native::Outcome::Shown => Ok(Presented::Shown),
-                    crate::wl_native::Outcome::Dropped => Ok(Presented::Stale),
+                    crate::wl_native::Outcome::Shown => Ok(Shown::Yes),
+                    crate::wl_native::Outcome::Dropped => Ok(Shown::Stale),
                     crate::wl_native::Outcome::Declined(d) => {
-                        presenter.present(window, FrameInput::Dmabuf(d), overlay)
+                        super::present_whole(presenter, window, FrameInput::Dmabuf(d), overlay)
+                            .map(Shown::of)
                     }
                 };
-                (Rung::Hardware(Lane::Import), res.map(Shown::of))
+                (Rung::Hardware(Lane::Import), res)
             }
             #[cfg(target_os = "linux")]
             DecodedImage::NativeDmabuf(_) => {
@@ -575,7 +576,7 @@ impl StreamState {
             {
                 self.hdr = d.color().is_pq();
                 self.hdr_untonemapped = false;
-                let res = presenter.present(window, FrameInput::D3d11(d), overlay);
+                let res = super::present_whole(presenter, window, FrameInput::D3d11(d), overlay);
                 (Rung::Hardware(Lane::Import), res.map(Shown::of))
             }
             #[cfg(windows)]
@@ -598,13 +599,14 @@ impl StreamState {
                 self.hdr_untonemapped = false;
                 // The native lane first: a copy of the picture as the window's buffer.
                 let res = match presenter.present_native_vk(v, pts_ns, decoded_ns) {
-                    crate::vk::NativeVkOutcome::Shown => Ok(Presented::Shown),
-                    crate::vk::NativeVkOutcome::Dropped => Ok(Presented::Stale),
+                    crate::vk::NativeVkOutcome::Shown => Ok(Shown::Yes),
+                    crate::vk::NativeVkOutcome::Dropped => Ok(Shown::Stale),
                     crate::vk::NativeVkOutcome::Declined(v) => {
-                        presenter.present(window, FrameInput::NativeVk(v), overlay)
+                        super::present_whole(presenter, window, FrameInput::NativeVk(v), overlay)
+                            .map(Shown::of)
                     }
                 };
-                (Rung::Hardware(Lane::Vulkan), res.map(Shown::of))
+                (Rung::Hardware(Lane::Vulkan), res)
             }
             DecodedImage::NativeVk(_) => return Ok(false), // demoted — drain until rebuild
         };
@@ -814,11 +816,11 @@ enum Shown {
 }
 
 impl Shown {
-    fn of(p: Presented<'_>) -> Shown {
+    fn of((p, input): (Presented, FrameInput)) -> Shown {
         match p {
             Presented::Shown => Shown::Yes,
             Presented::Stale => Shown::Stale,
-            Presented::Busy(input, on) => Shown::Busy(input.into_image(), on),
+            Presented::Busy(on) => Shown::Busy(input.into_image(), on),
         }
     }
 }

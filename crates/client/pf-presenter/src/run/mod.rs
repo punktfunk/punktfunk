@@ -29,11 +29,12 @@ use crate::present_pace::{
     off_grid_ns, Cadence, CadenceProbe, FrameStore, LatchClock, PresentGate, SourcePacer,
 };
 use crate::touch::{Abs, Act, FingerPhase};
-use crate::vk::{FrameInput, Presented};
+use crate::vk::{FrameInput, Presented, SidePicture};
 use anyhow::{Context as _, Result};
 use pf_client_core::gamepad::{GamepadPump, GamepadService, MenuEvent, ShortcutFired};
 use pf_client_core::orchestrate::{emit, SessionLine};
 use pf_client_core::session::{self, DecodeFacts, SessionEvent, SessionHandle, SessionParams};
+use pf_client_core::sides::SideId;
 use pf_client_core::trust::{MouseMode, PresentPriority, StatsVerbosity, TouchMode};
 use pf_client_core::video::VulkanDecodeDevice;
 use pf_client_core::video::{DecodeHealth, DecodedFrame, DecodedImage};
@@ -528,6 +529,20 @@ struct StreamState {
     /// The latch grid rides by `Arc` (it is the presenter's). `force_software` does not:
     /// it is a per-session demote latch, and the retry replaces it.
     params: SessionParams,
+}
+
+/// Present `input` as the window's one side, over the whole window. Returns what the present
+/// did and what is left of the input: the frame itself after `Busy`, else `Redraw`.
+fn present_whole<'a>(
+    presenter: &mut Presenter,
+    window: &sdl3::video::Window,
+    input: FrameInput<'a>,
+    overlay: Option<&OverlayFrame>,
+) -> Result<(Presented, FrameInput<'a>)> {
+    let mut pics = [SidePicture::whole(input)];
+    let presented = presenter.present(window, &mut pics, overlay)?;
+    let [pic] = pics;
+    Ok((presented, pic.input))
 }
 
 /// The live stream's capture, once connected.

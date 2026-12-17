@@ -127,11 +127,11 @@ enum Took {
     Busy(Option<DecodedImage>),
 }
 
-fn took(presented: Presented<'_>) -> Took {
+fn took((presented, input): (Presented, FrameInput)) -> Took {
     match presented {
         Presented::Shown => Took::Shown,
         Presented::Stale => Took::Stale,
-        Presented::Busy(input, _) => Took::Busy(match input {
+        Presented::Busy(_) => Took::Busy(match input {
             #[cfg(target_os = "linux")]
             FrameInput::Dmabuf(d) => Some(DecodedImage::NativeDmabuf(d)),
             #[cfg(windows)]
@@ -213,8 +213,8 @@ impl ScreenWindow {
             },
             knobs,
         )?;
-        presenter.set_video_fit(opts.video_fit);
-        presenter.present(&window, FrameInput::Redraw, None)?;
+        presenter.set_video_fit(SideId::FIRST, opts.video_fit);
+        super::present_whole(&mut presenter, &window, FrameInput::Redraw, None)?;
         let decode = session::start_screen(
             connector.clone(),
             index,
@@ -256,18 +256,19 @@ impl ScreenWindow {
             image,
         } = frame;
         let (p, w) = (&mut self.presenter, &self.window);
+        let mut present = |input| super::present_whole(p, w, input, None).map(took);
         let took = match image {
-            DecodedImage::Cpu(c) => match took(p.present(w, FrameInput::Cpu(&c), None)?) {
+            DecodedImage::Cpu(c) => match present(FrameInput::Cpu(&c))? {
                 Took::Busy(_) => Took::Busy(Some(DecodedImage::Cpu(c))),
                 t => t,
             },
             #[cfg(target_os = "linux")]
-            DecodedImage::NativeDmabuf(d) => took(p.present(w, FrameInput::Dmabuf(d), None)?),
+            DecodedImage::NativeDmabuf(d) => present(FrameInput::Dmabuf(d))?,
             #[cfg(windows)]
-            DecodedImage::D3d11(d) => took(p.present(w, FrameInput::D3d11(d), None)?),
+            DecodedImage::D3d11(d) => present(FrameInput::D3d11(d))?,
             #[cfg(all(any(target_os = "linux", windows), feature = "pyrowave"))]
-            DecodedImage::PyroWave(f) => took(p.present(w, FrameInput::PyroWave(f), None)?),
-            DecodedImage::NativeVk(v) => took(p.present(w, FrameInput::NativeVk(v), None)?),
+            DecodedImage::PyroWave(f) => present(FrameInput::PyroWave(f))?,
+            DecodedImage::NativeVk(v) => present(FrameInput::NativeVk(v))?,
         };
         match took {
             // The swapchain had no image for it: it goes again next pass.
@@ -290,12 +291,12 @@ impl ScreenWindow {
         match event {
             WindowEvent::PixelSizeChanged(..) | WindowEvent::Resized(..) => {
                 self.presenter.recreate_swapchain(&self.window)?;
-                self.presenter
-                    .present(&self.window, FrameInput::Redraw, None)?;
+                let (p, w) = (&mut self.presenter, &self.window);
+                super::present_whole(p, w, FrameInput::Redraw, None)?;
             }
             WindowEvent::Exposed => {
-                self.presenter
-                    .present(&self.window, FrameInput::Redraw, None)?;
+                let (p, w) = (&mut self.presenter, &self.window);
+                super::present_whole(p, w, FrameInput::Redraw, None)?;
             }
             _ => {}
         }
@@ -320,7 +321,7 @@ impl Drop for ScreenWindow {
     /// decode, then idle.
     fn drop(&mut self) {
         self.held = None;
-        self.presenter.drop_video();
+        self.presenter.drop_video(SideId::FIRST);
         super::stream::drop_queued(&self.decode.frames);
         self.decode.close();
         self.presenter.wait_idle();

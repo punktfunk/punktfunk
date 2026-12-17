@@ -47,28 +47,22 @@ impl Staging {
 }
 
 impl Presenter {
-    /// Copy `f` into the staging buffer, sizing the plane images and the buffer first.
+    /// Copy `f` into side `at`'s staging buffer, sizing its plane images and the buffer first.
     /// Touches no queue: a failed rebuild must fail before acquire, same rule as the
     /// hardware imports.
-    pub(super) fn stage_frame(&mut self, f: &CpuPlanarFrame) -> Result<[usize; 3]> {
-        if self
-            .side
+    pub(super) fn stage_frame(&mut self, at: usize, f: &CpuPlanarFrame) -> Result<[usize; 3]> {
+        if self.sides[at]
             .cpu_planes
             .as_ref()
             .is_none_or(|p| p.width != f.width || p.height != f.height)
         {
-            self.rebuild_cpu_planes(f.width, f.height)?;
+            self.rebuild_cpu_planes(at, f.width, f.height)?;
         }
         let (offsets, needed) = plane_staging_offsets(f);
-        if self
-            .side
-            .staging
-            .as_ref()
-            .is_none_or(|s| s.capacity < needed)
-        {
-            self.rebuild_staging(needed)?;
+        if (self.sides[at].staging.as_ref()).is_none_or(|s| s.capacity < needed) {
+            self.rebuild_staging(at, needed)?;
         }
-        let s = self.side.staging.as_ref().unwrap();
+        let s = self.sides[at].staging.as_ref().unwrap();
         for (i, off) in offsets.iter().enumerate() {
             let plane = f.plane(i);
             // SAFETY: `s.ptr` maps a HOST_VISIBLE allocation of
@@ -79,16 +73,16 @@ impl Presenter {
         Ok(offsets)
     }
 
-    /// Replace the CPU plane images at `width`×`height`. The redraw replay goes with the
-    /// old views it samples: the planar set names them until the next CPU frame binds, and
-    /// that frame's plan records the replay again.
-    fn rebuild_cpu_planes(&mut self, width: u32, height: u32) -> Result<()> {
+    /// Replace side `at`'s CPU plane images at `width`×`height`. The redraw replay goes with
+    /// the old views it samples: the planar set names them until the next CPU frame binds,
+    /// and that frame's plan records the replay again.
+    fn rebuild_cpu_planes(&mut self, at: usize, width: u32, height: u32) -> Result<()> {
         // Old images are only referenced by our command buffers.
         self.quiesce_own()?;
-        if let Some(p) = self.side.cpu_planes.take() {
+        if let Some(p) = self.sides[at].cpu_planes.take() {
             p.destroy(&self.device);
         }
-        self.side.cpu_direct = None;
+        self.sides[at].cpu_direct = None;
         let (cw, ch) = CpuPlanarFrame::chroma_dims(width, height);
         let dims = [(width, height), (cw, ch), (cw, ch)];
         // Build into the owning value, not loose arrays: three fallible planes,
@@ -108,7 +102,7 @@ impl Presenter {
             }
         }
         tracing::info!(width, height, "software plane images (re)built");
-        self.side.cpu_planes = Some(planes);
+        self.sides[at].cpu_planes = Some(planes);
         Ok(())
     }
 
@@ -141,24 +135,23 @@ impl Presenter {
         Ok(())
     }
 
-    /// Rebuild the video image when the picture size changes. Every lane's CSC target.
-    pub(super) fn ensure_video_image(&mut self, width: u32, height: u32) -> Result<()> {
-        if self
-            .side
+    /// Rebuild side `at`'s video image when its picture size changes. Every lane's CSC target.
+    pub(super) fn ensure_video_image(&mut self, at: usize, width: u32, height: u32) -> Result<()> {
+        if self.sides[at]
             .video
             .as_ref()
             .is_none_or(|v| v.width != width || v.height != height)
         {
-            self.rebuild_video_image(width, height)?;
+            self.rebuild_video_image(at, width, height)?;
             tracing::info!(width, height, "video image (re)built");
         }
         Ok(())
     }
 
-    fn rebuild_video_image(&mut self, width: u32, height: u32) -> Result<()> {
+    fn rebuild_video_image(&mut self, at: usize, width: u32, height: u32) -> Result<()> {
         // Old image is only referenced by our command buffers.
         self.quiesce_own()?;
-        if let Some(v) = self.side.video.take() {
+        if let Some(v) = self.sides[at].video.take() {
             v.destroy(&self.device); // `quiesce_own` above: GPU idle on it
         }
         // COLOR_ATTACHMENT is the CSC render target; SAMPLED feeds the scale pass.
@@ -185,13 +178,13 @@ impl Presenter {
         let render_pass = self.csc.pass.render_pass;
         let video = VideoImage::build(&self.device, &self.mem_props, &info, render_pass)
             .context("video image")?;
-        self.side.video = Some(video);
+        self.sides[at].video = Some(video);
         Ok(())
     }
 
-    fn rebuild_staging(&mut self, capacity: usize) -> Result<()> {
+    fn rebuild_staging(&mut self, at: usize, capacity: usize) -> Result<()> {
         self.quiesce_own()?;
-        if let Some(s) = self.side.staging.take() {
+        if let Some(s) = self.sides[at].staging.take() {
             s.destroy(&self.device); // `quiesce_own` above: GPU idle on it
         }
         // SAFETY: `device` is live; create-info is a local that outlives the call.
@@ -231,7 +224,7 @@ impl Presenter {
         };
         match mapped {
             Ok(ptr) => {
-                self.side.staging = Some(Staging {
+                self.sides[at].staging = Some(Staging {
                     ptr: ptr.cast(),
                     ..staging
                 })

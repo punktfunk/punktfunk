@@ -1,17 +1,19 @@
-//! Per-frame present: `FrameInput` → CSC into the video image → placed scale or blit → present.
-//! The CSC draws straight into the swapchain image instead where `plan` allows.
-//! A D3D11 RGB slot arrives converted: it is the blit source and the `Redraw` picture,
-//! with no video image. A D3D11 planar slot goes through CSC like the native lane.
+//! Per-frame present, per side: `FrameInput` → CSC into the side's video image → placed scale
+//! or blit → present. A lone side's CSC draws straight into the swapchain image instead where
+//! [`super::sides::route`] allows. A D3D11 RGB slot arrives converted: it is the blit source
+//! and the `Redraw` picture, with no video image. A D3D11 planar slot goes through CSC like
+//! the native lane.
 //!
 //! [`Presenter::present`] runs these phases in order: glass gate, HDR follow, import, fence
-//! wait, acquire, retire, bind, plan, record (lane, composite, overlay), submit, park, queue
-//! present. The order is the contract: import before acquire, so a failed import does not
-//! consume the acquire semaphore; the fence wait before any reuse, since one frame is in
-//! flight and its fence covers the command buffer, the staging buffer and the parked
-//! hardware frame; acquire before retiring the picture on screen, so an out-of-date
-//! swapchain still leaves the next `Redraw` its frame.
+//! wait, acquire, retire, bind, plan, record (lanes, composite, overlay), submit, park, queue
+//! present. Each per-frame phase runs for every side before the next phase starts. The order
+//! is the contract: import before acquire, so a failed import does not consume the acquire
+//! semaphore; the fence wait before any reuse, since one submit is in flight and its fence
+//! covers the command buffer, the staging buffers and the parked hardware frames; acquire
+//! before retiring the pictures on screen, so an out-of-date swapchain still leaves the next
+//! `Redraw` its frames.
 //!
-//! HDR follows the frame's PQ flag. No HDR10 surface → CSC shader mode 1
+//! HDR follows the frames' PQ flags. No HDR10 surface → CSC shader mode 1
 //! tonemaps onto SDR at the `tonemap_peak` knob. Windows: a fenced D3D11 slot waits the
 //! ring's `written` fence and signals its `read` fence instead of the keyed mutex;
 //! `d3d11_no_mutex` skips the mutex.
@@ -21,9 +23,8 @@
 use super::gpu::*;
 use super::present_timing::SLICE_NS;
 use super::reconfig::{Applied, Input};
-use super::{
-    BusyOn, DirectLast, DirectSrc, FrameInput, Held, Presented, Presenter, Retired, VideoImage,
-};
+use super::sides::{self, Route, RouteFacts, SidePicture};
+use super::{BusyOn, DirectLast, DirectSrc, FrameInput, Held, Presented, Presenter, Retired};
 use crate::csc::{csc_rows, ycbcr_descriptors, CscPass, CscPipe};
 #[cfg(target_os = "linux")]
 use crate::dmabuf::{self, HwFrame};
@@ -31,10 +32,11 @@ use crate::overlay::OverlayFrame;
 use anyhow::{Context as _, Result};
 use ash::vk;
 use ash::vk::Handle as _;
+use pf_client_core::sides::{Rect, SideId};
 #[cfg(windows)]
 use pf_client_core::video::SlotFormat;
 use pf_client_core::video::{CpuPlanarFrame, NativeVkFrame, NativeVkLayout, RawVkFormat};
-use punktfunk_core::video_fit::Placement;
+use punktfunk_core::video_fit::{Placement, VideoFit};
 use std::ops::ControlFlow;
 
 /// Where a CSC pass draws.
@@ -55,10 +57,9 @@ enum CscTarget {
     },
 }
 
-/// This present's frame after import: what every later phase matches on. At most one
-/// lane runs per present.
+/// A side's frame after import: what every later phase matches on. One lane per side.
 enum Lane<'a> {
-    /// No new frame: show the retained picture again.
+    /// No new frame: show the side's retained picture again.
     Redraw,
     Cpu(&'a CpuPlanarFrame),
     #[cfg(target_os = "linux")]
@@ -114,12 +115,12 @@ impl PresentError {
     }
 }
 
-/// What one present draws, decided after acquire and before recording.
+/// What one side of a present draws, decided after acquire and before recording.
 struct FramePlan {
-    /// The swapchain image this frame draws into.
-    index: u32,
-    /// The composite's source and its picture size: the video image, or on Windows a D3D11
-    /// RGB slot.
+    /// The side's index in `Presenter::sides`.
+    at: usize,
+    /// The composite's source and its picture size: the side's video image, or on Windows a
+    /// D3D11 RGB slot.
     source: Option<(vk::Image, u32, u32)>,
     /// Where `source` lands on the swapchain image; `None` when nothing would show.
     placement: Option<Placement>,
@@ -136,13 +137,13 @@ struct FramePlan {
 
 impl FramePlan {
     /// The direct target, or the video image the composite places afterwards.
-    fn csc_target(&self, v: &VideoImage) -> CscTarget {
+    fn csc_target(&self, v: &super::VideoImage) -> CscTarget {
         self.direct.unwrap_or_else(|| video_target(v))
     }
 }
 
 /// The CSC pass into the whole video image.
-fn video_target(v: &VideoImage) -> CscTarget {
+fn video_target(v: &super::VideoImage) -> CscTarget {
     CscTarget::Video {
         framebuffer: v.framebuffer,
         extent: vk::Extent2D {
@@ -168,37 +169,41 @@ impl DirectSrc {
 }
 
 impl Presenter {
-    /// How a frame of another aspect fills the swapchain. Takes effect on the next present.
-    pub fn set_video_fit(&mut self, fit: punktfunk_core::video_fit::VideoFit) {
-        self.side.fit = fit;
-        self.side.placement_logged = None;
+    /// How a frame of another aspect fills `side`'s part of the window. Opens the side;
+    /// takes effect on its next present.
+    pub fn set_video_fit(&mut self, side: SideId, fit: VideoFit) {
+        if let Some(at) = sides::open(&mut self.sides, side) {
+            self.sides[at].fit = fit;
+            self.sides[at].placement_logged = None;
+        }
     }
 
-    /// Log where a `width`×`height` frame lands and how it is drawn (`path`). A new frame
-    /// size, fit or path logs at info; a window resize alone logs at debug, so a drag does
-    /// not flood the log.
+    /// Log where side `at`'s `width`×`height` frame lands in its `view`-sized part of the
+    /// window and how it is drawn (`path`). A new frame size, fit or path logs at info; a
+    /// resize alone logs at debug, so a drag does not flood the log.
     fn log_placement(
         &mut self,
-        width: u32,
-        height: u32,
-        p: &punktfunk_core::video_fit::Placement,
+        at: usize,
+        view: vk::Extent2D,
+        (width, height): (u32, u32),
+        p: &Placement,
         path: &'static str,
     ) {
-        let key = (self.targets.extent, width, height, path);
-        if self.side.placement_logged == Some(key) {
+        let side = &mut self.sides[at];
+        let key = (view, width, height, path);
+        if side.placement_logged == Some(key) {
             return;
         }
-        let new_frame = self
-            .side
-            .placement_logged
+        let new_frame = (side.placement_logged)
             .is_none_or(|(_, w, h, was)| (w, h, was) != (width, height, path));
-        self.side.placement_logged = Some(key);
+        side.placement_logged = Some(key);
+        let fit = side.fit.name();
         macro_rules! log_placement {
             ($level:ident) => {
                 tracing::$level!(
-                    fit = self.side.fit.name(),
+                    fit,
                     path,
-                    view = ?(self.targets.extent.width, self.targets.extent.height),
+                    view = ?(view.width, view.height),
                     frame = ?(width, height),
                     dst = ?(p.dst_x, p.dst_y, p.dst_w, p.dst_h),
                     src = ?(p.src_x, p.src_y, p.src_w, p.src_h),
@@ -215,87 +220,146 @@ impl Presenter {
         }
     }
 
-    /// Present one frame. `Stale` means the swapchain is out of date — the caller
-    /// recreates it (current window state) and may retry. `Busy` hands the frame back:
-    /// the swapchain has no image yet (FIFO with no glass stamps to gate on), so the
-    /// caller keeps the frame and tries again shortly instead of blocking on the queue.
-    /// The phases run in the module doc's order, which is the contract.
+    /// Present one picture per side, each in its part of the window; a side the window shows
+    /// is named once, and a side left out is not drawn. `Stale` means the swapchain is out of
+    /// date — the caller recreates it (current window state) and may retry. `Busy` leaves
+    /// every input in `pics`: the swapchain has no image yet (FIFO with no glass stamps to
+    /// gate on), so the caller keeps the frames and tries again shortly instead of blocking on
+    /// the queue. Any other outcome, or an error past the glass gate, takes every input and
+    /// leaves `Redraw` in its place. The phases run in the module doc's order, which is the
+    /// contract.
     pub fn present<'a>(
         &mut self,
         window: &sdl3::video::Window,
-        input: FrameInput<'a>,
+        pics: &mut [SidePicture<'a>],
         overlay: Option<&OverlayFrame>,
-    ) -> Result<Presented<'a>> {
+    ) -> Result<Presented> {
+        let redraw = pics.iter().all(|p| matches!(p.input, FrameInput::Redraw));
         // A redraw carrying an overlay the lane cannot show needs the swapchain, or the
         // console never appears after a stream that ended on the lane.
-        let entry = match input {
-            FrameInput::Redraw => Input::Redraw {
+        let entry = if redraw {
+            Input::Redraw {
                 overlay_blocked: overlay.is_some() && self.overlay_blocks_native,
-            },
-            _ => Input::RealFrame,
+            }
+        } else {
+            Input::RealFrame
         };
         // Minimized, or a redraw the lane shows: not Stale (Stale recreates).
         let entered = self.reconfigure(entry, window);
         if entered.context(PresentError::Window)? == Applied::Dropped {
+            drop(take_inputs(pics));
             return Ok(Presented::Shown);
         }
-        let input = match self.glass_gate(window, input)? {
-            ControlFlow::Continue(input) => input,
-            ControlFlow::Break(done) => return Ok(done),
-        };
-        self.follow_hdr(window, &input)?;
-        let redraw = matches!(input, FrameInput::Redraw);
+        match self.glass_gate(window, redraw)? {
+            ControlFlow::Continue(()) => {}
+            ControlFlow::Break(busy @ Presented::Busy(_)) => return Ok(busy),
+            ControlFlow::Break(done) => {
+                drop(take_inputs(pics));
+                return Ok(done);
+            }
+        }
+        let inputs = take_inputs(pics);
+        let mut at = Vec::with_capacity(inputs.len());
+        for pic in pics.iter() {
+            let side = sides::open(&mut self.sides, pic.side).with_context(|| {
+                format!(
+                    "open {:?}: all {} sides are taken",
+                    pic.side,
+                    sides::MAX_SIDES
+                )
+            })?;
+            anyhow::ensure!(
+                !at.contains(&side),
+                "{:?} is named twice in one present",
+                pic.side
+            );
+            at.push(side);
+        }
+        let inputs: Vec<_> = at.iter().copied().zip(inputs).collect();
+        self.follow_hdr(window, &inputs)?;
         // Import before acquire: a rejected import must not consume the acquire semaphore.
-        // An error before `park` drops `lane` unsubmitted, which releases its decoder slot.
-        let lane = self.import(input)?;
+        // An error before `park` drops the lanes unsubmitted, which releases their decoder
+        // slots.
+        let mut ycbcr = None;
+        let mut lanes = Vec::with_capacity(inputs.len());
+        for (at, input) in inputs {
+            // One conversion pass per window: each view must match the conversion it was made
+            // with.
+            if let FrameInput::NativeVk(f) = &input {
+                let format = (f.ycbcr_view != 0).then_some(f.vk_format.0);
+                anyhow::ensure!(
+                    format.is_none() || ycbcr.is_none() || ycbcr == format,
+                    "two sides need different Y'CbCr conversions in one present"
+                );
+                ycbcr = ycbcr.or(format);
+            }
+            lanes.push((at, self.import(at, input)?));
+        }
         // Taken before the fence wait: the waiter's slice in flight ends while the GPU does.
         let _turn = self.glass.turn();
         self.wait_fence()?;
-        // Acquire before `retire`: an out-of-date swapchain drops this frame, and the next
-        // `Redraw` must still replay the last one.
+        // Acquire before `retire`: an out-of-date swapchain drops these frames, and the next
+        // `Redraw` must still replay the last ones.
         let Some(index) = self.acquire()? else {
-            // The GPU never saw the import: its VAAPI surface goes back before the recreate.
+            // The GPU never saw the imports: their VAAPI surfaces go back before the recreate.
             #[cfg(target_os = "linux")]
-            if let Lane::Dmabuf(f) = lane {
-                drop(f);
-            }
+            lanes.retain(|(_, lane)| !matches!(lane, Lane::Dmabuf(_)));
             self.reconfigure(Input::OutOfDate, window)
                 .context(PresentError::Window)?;
             return Ok(Presented::Stale);
         };
-        self.retire(&lane);
-        let cpu_offsets = self.bind(&lane)?;
+        for (at, lane) in &lanes {
+            self.retire(*at, lane);
+        }
+        let mut cpu_offsets = Vec::with_capacity(lanes.len());
+        for (at, lane) in &lanes {
+            cpu_offsets.push(self.bind(*at, lane)?);
+        }
         if let Some(o) = overlay {
             self.bind_overlay(o);
         }
-        let plan = self.plan(&lane, index)?;
+        let mut plans = Vec::with_capacity(lanes.len());
+        for ((at, lane), pic) in lanes.iter().zip(pics.iter()) {
+            plans.push(self.plan(*at, pic.rect, lane, index, lanes.len())?);
+        }
 
         // SAFETY: `cmd_buf` is owned and idle (fence wait above) and records from `begin` to
         // `end` here, which is every record fn's precondition. Recording names images, views
         // and sets this presenter owns (or a live overlay/native frame parked until the next
-        // fence); `bind` and `bind_overlay` pointed the sets at this frame.
-        let native_wait = unsafe {
+        // fence); `bind` and `bind_overlay` pointed each side's sets at its frame.
+        let native_waits = unsafe {
             self.device.begin_command_buffer(
                 self.cmd_buf,
                 &vk::CommandBufferBeginInfo::default()
                     .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
             )?;
-            let native_wait = self.record_lane(&lane, &plan, cpu_offsets);
-            let swap_layout = self.record_composite(&plan);
-            self.record_overlay(overlay, &plan, swap_layout);
+            let mut native_waits = Vec::with_capacity(lanes.len());
+            for (((_, lane), plan), offsets) in lanes.iter().zip(&plans).zip(&cpu_offsets) {
+                native_waits.push(self.record_lane(lane, plan, *offsets));
+            }
+            let swap_layout = self.record_composite(index, &plans);
+            self.record_overlay(overlay, index, swap_layout);
             self.device.end_command_buffer(self.cmd_buf)?;
-            native_wait
+            native_waits
         };
         // Next CPU upload must transition from SHADER_READ_ONLY_OPTIMAL. Set here after
         // record, before submit: a submit failure tears the presenter down rather than
         // re-recording.
-        if let Some(p) = self.side.cpu_planes.as_mut() {
-            p.initialized = true;
+        for (at, _) in &lanes {
+            if let Some(p) = self.sides[*at].cpu_planes.as_mut() {
+                p.initialized = true;
+            }
         }
+        let ring_fences: Vec<_> = (lanes.iter().zip(&plans))
+            .map(|((at, lane), plan)| self.ring_fence(*at, lane, plan))
+            .collect();
         // SAFETY: `cmd_buf` holds the recording ended above, `fence` was reset by
         // `wait_fence`, and `acquire` took image `index` on `acquire_sem`.
-        unsafe { self.submit(&lane, &plan, native_wait)? };
-        self.park(lane, plan.last.filter(|_| plan.direct.is_some()));
+        unsafe { self.submit(index, &lanes, &plans, &native_waits, &ring_fences)? };
+        for (((at, lane), plan), ring) in lanes.into_iter().zip(&plans).zip(&ring_fences) {
+            let read = ring.map(|[_, (_, read)]| read);
+            self.park(at, lane, plan.last.filter(|_| plan.direct.is_some()), read);
+        }
         // SAFETY: the submit above signals `render_sems[index]`.
         unsafe { self.queue_present(window, index, redraw) }
     }
@@ -303,25 +367,23 @@ impl Presenter {
     /// FIFO without present-wait: the queue is policed here rather than by blocking.
     /// Give the previous submit's fence up to 1 ms (it is the frame's real gate, and a
     /// sleep-and-retry either spins or wakes late), then take the image ahead of time;
-    /// either one not ready means a refresh has not passed yet, and the frame breaks out
-    /// as `Busy`, whole. `Stale` breaks out after a recreate.
-    fn glass_gate<'a>(
+    /// either one not ready means a refresh has not passed yet, and the present breaks out
+    /// as `Busy`. `Stale` breaks out after a recreate. A present of only `Redraw`s passes.
+    fn glass_gate(
         &mut self,
         window: &sdl3::video::Window,
-        input: FrameInput<'a>,
-    ) -> Result<ControlFlow<Presented<'a>, FrameInput<'a>>> {
-        let nonblocking = self.needs_glass_gate()
-            && !self.glass.has_waiter()
-            && !matches!(input, FrameInput::Redraw);
+        redraw: bool,
+    ) -> Result<ControlFlow<Presented>> {
+        let nonblocking = self.needs_glass_gate() && !self.glass.has_waiter() && !redraw;
         if !nonblocking {
-            return Ok(ControlFlow::Continue(input));
+            return Ok(ControlFlow::Continue(()));
         }
         if self.state.submitted {
             // SAFETY: `fence` is owned here; a bounded wait is always legal.
             match unsafe { self.device.wait_for_fences(&[self.fence], true, 1_000_000) } {
                 Ok(()) => {}
                 Err(vk::Result::TIMEOUT) => {
-                    return Ok(ControlFlow::Break(Presented::Busy(input, BusyOn::Fence)));
+                    return Ok(ControlFlow::Break(Presented::Busy(BusyOn::Fence)));
                 }
                 Err(e) => return Err(e).context("vkWaitForFences"),
             }
@@ -341,7 +403,7 @@ impl Presenter {
             } {
                 Ok((index, _)) => self.state.acquired = Some(index),
                 Err(vk::Result::NOT_READY) | Err(vk::Result::TIMEOUT) => {
-                    return Ok(ControlFlow::Break(Presented::Busy(input, BusyOn::Acquire)));
+                    return Ok(ControlFlow::Break(Presented::Busy(BusyOn::Acquire)));
                 }
                 Err(vk::Result::ERROR_OUT_OF_DATE_KHR)
                 | Err(vk::Result::ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT) => {
@@ -356,33 +418,48 @@ impl Presenter {
                 }
             }
         }
-        Ok(ControlFlow::Continue(input))
+        Ok(ControlFlow::Continue(()))
     }
 
-    /// HDR follows this frame's PQ flag before any work (the model's `Follow`). No HDR10
-    /// surface → PQ stays on the SDR swapchain; CSC shader mode 1 tonemaps. A `Redraw`
-    /// changes nothing. A failed flip is the window's error, not the frame's.
-    fn follow_hdr(&mut self, window: &sdl3::video::Window, input: &FrameInput) -> Result<()> {
-        let pq = match input {
-            FrameInput::Redraw => return Ok(()),
-            FrameInput::Cpu(f) => f.color.is_pq(),
-            #[cfg(target_os = "linux")]
-            FrameInput::Dmabuf(d) => d.color.is_pq(),
-            #[cfg(windows)]
-            FrameInput::D3d11(d) => d.color().is_pq(),
-            #[cfg(all(any(target_os = "linux", windows), feature = "pyrowave"))]
-            FrameInput::PyroWave(f) => f.color.is_pq(),
-            FrameInput::NativeVk(f) => f.color.is_pq(),
-        };
-        // Once: missing HDR is the surface/compositor, not a host that omitted PQ.
-        if pq && self.hdr10_format.is_none() && !self.hdr_downgrade_warned {
-            self.hdr_downgrade_warned = true;
-            tracing::warn!(
-                "PQ (HDR10) stream tone-mapped to SDR — the surface offers no HDR10 \
-                 colorspace, so no HDR is committed to the compositor. Under gamescope this \
-                 usually means the gamescope Vulkan WSI layer is not visible in the sandbox."
-            );
+    /// HDR follows the sides' PQ flags before any work (the model's `Follow`): the window is
+    /// HDR while the newest picture of every side in the present is PQ, so a lone side's frame
+    /// decides alone. No HDR10 surface → PQ stays on the SDR swapchain; CSC shader mode 1
+    /// tonemaps. A present of only `Redraw`s changes nothing. A failed flip is the window's
+    /// error, not the frame's.
+    fn follow_hdr(
+        &mut self,
+        window: &sdl3::video::Window,
+        inputs: &[(usize, FrameInput)],
+    ) -> Result<()> {
+        let mut real = false;
+        for (at, input) in inputs {
+            let pq = match input {
+                FrameInput::Redraw => continue,
+                FrameInput::Cpu(f) => f.color.is_pq(),
+                #[cfg(target_os = "linux")]
+                FrameInput::Dmabuf(d) => d.color.is_pq(),
+                #[cfg(windows)]
+                FrameInput::D3d11(d) => d.color().is_pq(),
+                #[cfg(all(any(target_os = "linux", windows), feature = "pyrowave"))]
+                FrameInput::PyroWave(f) => f.color.is_pq(),
+                FrameInput::NativeVk(f) => f.color.is_pq(),
+            };
+            self.sides[*at].pq = pq;
+            real = true;
+            // Once: missing HDR is the surface/compositor, not a host that omitted PQ.
+            if pq && self.hdr10_format.is_none() && !self.hdr_downgrade_warned {
+                self.hdr_downgrade_warned = true;
+                tracing::warn!(
+                    "PQ (HDR10) stream tone-mapped to SDR — the surface offers no HDR10 \
+                     colorspace, so no HDR is committed to the compositor. Under gamescope this \
+                     usually means the gamescope Vulkan WSI layer is not visible in the sandbox."
+                );
+            }
         }
+        if !real {
+            return Ok(());
+        }
+        let pq = inputs.iter().all(|(at, _)| self.sides[*at].pq);
         self.reconfigure(Input::Follow { pq }, window)
             .context(PresentError::Window)
             .map(drop)
@@ -457,13 +534,13 @@ impl Presenter {
         Ok(Some(index))
     }
 
-    /// Free what the fence wait left idle and this frame supersedes. A `Redraw` samples
-    /// the retired frame again through the direct pass, so it goes with the next real
-    /// frame, whose fence covers the redraw's reads too.
-    fn retire(&mut self, lane: &Lane) {
-        let side = &mut self.side;
+    /// Free what the fence wait left idle and side `at`'s frame supersedes. A `Redraw`
+    /// samples the retired frame again through the direct pass, so it goes with the side's
+    /// next real frame, whose fence covers the redraw's reads too.
+    fn retire(&mut self, at: usize, lane: &Lane) {
+        let side = &mut self.sides[at];
         if !matches!(lane, Lane::Redraw) {
-            side.held = None;
+            side.supersede();
         }
         // Nothing is in flight past the fence wait: imports of a superseded ring
         // generation can go now.
@@ -508,59 +585,72 @@ impl Presenter {
         unsafe { self.device.update_descriptor_sets(&writes, &[]) };
     }
 
-    /// Where the picture lands on swapchain image `index` and which path draws it. A
-    /// fractional scale goes through the filter ladder (`scale.rs`); whole-number scales
-    /// blit exactly. Both shader paths draw through the overlay's framebuffers, so those
-    /// must exist. Direct CSC into the swapchain image takes the whole picture at an exact
-    /// scale, from a lane that samples on this device; everything else takes the video
-    /// image. A real frame from the CPU planes records what it drew direct for the next
-    /// `Redraw`; a hardware frame carries that into `park`.
-    fn plan(&mut self, lane: &Lane, index: u32) -> Result<FramePlan> {
+    /// Where side `at`'s picture lands in its `rect` of swapchain image `index`, and which
+    /// path draws it ([`sides::route`] over `sides` sides in this present). A fractional scale
+    /// goes through the filter ladder (`scale.rs`); whole-number scales blit exactly. Both
+    /// shader paths draw through the overlay's framebuffers, so those must exist. Direct CSC
+    /// into the swapchain image takes the whole picture at an exact scale, from a lane that
+    /// samples on this device; everything else takes the video image. A real frame from the
+    /// CPU planes records what it drew direct for the next `Redraw`; a hardware frame carries
+    /// that into `park`.
+    fn plan(
+        &mut self,
+        at: usize,
+        rect: Rect,
+        lane: &Lane,
+        index: u32,
+        sides: usize,
+    ) -> Result<FramePlan> {
         let redraw = matches!(lane, Lane::Redraw);
+        let side = &self.sides[at];
         #[cfg(windows)]
         let slot = match lane {
             Lane::D3d11(d, f) if f.planes.is_none() => Some((*f, d.width, d.height)),
-            _ => self.side.retained_slot.filter(|_| redraw),
+            _ => side.retained_slot.filter(|_| redraw),
         };
         #[cfg(windows)]
         let from_slot = slot.is_some();
         #[cfg(not(windows))]
         let from_slot = false;
-        let source = self
-            .side
-            .video
-            .as_ref()
-            .map(|v| (v.image, v.width, v.height));
+        let source = (side.video.as_ref()).map(|v| (v.image, v.width, v.height));
         #[cfg(windows)]
         let source = slot.map(|(f, w, h)| (f.image, w, h)).or(source);
-        let view = (self.targets.extent.width, self.targets.extent.height);
+        let area = sides::area(self.targets.extent, rect);
         let placement = source
-            .map(|(_, w, h)| punktfunk_core::video_fit::place(self.side.fit, view, (w, h)))
-            .filter(|p| !p.is_empty());
+            .map(|(_, w, h)| punktfunk_core::video_fit::place(side.fit, (area.w, area.h), (w, h)))
+            .filter(|p| !p.is_empty())
+            .map(|p| Placement {
+                dst_x: area.x + p.dst_x,
+                dst_y: area.y + p.dst_y,
+                ..p
+            });
         let targets_ready = self.targets.overlay.framebuffers.len() == self.targets.images.len();
-        let filtered = match (placement, &self.side.video) {
-            (Some(p), Some(v)) if !from_slot && targets_ready && crate::scale::needs_filter(&p) => {
+        let last = self.sampled_planes(at, lane);
+        let route = match (source, placement) {
+            (Some((_, w, h)), Some(p)) => sides::route(RouteFacts {
+                sides,
+                direct_knob: self.knobs.direct_present,
+                src: last.map(|l| l.src),
+                from_slot,
+                targets_ready,
+                fractional: crate::scale::needs_filter(&p),
+                whole: p.src_x == 0.0
+                    && p.src_y == 0.0
+                    && p.src_w == f64::from(w)
+                    && p.src_h == f64::from(h),
+            }),
+            _ => Route::Blit,
+        };
+        let filtered = match (route, placement, &self.sides[at].video) {
+            (Route::Filtered, Some(p), Some(v)) => {
                 self.scale
                     .prepare(&self.device, &self.mem_props, v.height, &p, v.view)?;
                 Some(p)
             }
             _ => None,
         };
-        let last = self.sampled_planes(lane);
-        let direct = match (last, source, placement) {
-            // The conversion pipe takes the video image and a blit: `DirectPass` has no
-            // pipeline for its layout.
-            (Some(l), Some((_, w, h)), Some(p))
-                if self.knobs.direct_present
-                    && l.src != DirectSrc::NativeYcbcr
-                    && targets_ready
-                    && !from_slot
-                    && filtered.is_none()
-                    && p.src_x == 0.0
-                    && p.src_y == 0.0
-                    && p.src_w == f64::from(w)
-                    && p.src_h == f64::from(h) =>
-            {
+        let direct = match (route, placement) {
+            (Route::Direct, Some(p)) => {
                 let covered = p.dst_x == 0
                     && p.dst_y == 0
                     && p.dst_w == self.targets.extent.width
@@ -584,7 +674,8 @@ impl Presenter {
             _ => None,
         };
         if !redraw {
-            self.side.cpu_direct = last.filter(|l| direct.is_some() && l.src == DirectSrc::Cpu);
+            self.sides[at].cpu_direct =
+                last.filter(|l| direct.is_some() && l.src == DirectSrc::Cpu);
         }
         if let (Some((_, w, h)), Some(p)) = (source, placement) {
             // A D3D11 RGB ring slot is imported TRANSFER_SRC only, so a fractional scale of it
@@ -598,10 +689,14 @@ impl Presenter {
             } else {
                 "exact blit"
             };
-            self.log_placement(w, h, &p, path);
+            let view = vk::Extent2D {
+                width: area.w,
+                height: area.h,
+            };
+            self.log_placement(at, view, (w, h), &p, path);
         }
         Ok(FramePlan {
-            index,
+            at,
             source,
             placement,
             filtered,
@@ -612,14 +707,15 @@ impl Presenter {
         })
     }
 
-    /// The planes this frame's CSC samples and how. A `Redraw` replays the last direct
-    /// frame's: the held frame's own, or the CPU planes' while they exist. `None`: a D3D11
-    /// slot, or nothing to replay.
-    fn sampled_planes(&self, lane: &Lane) -> Option<DirectLast> {
+    /// The planes side `at`'s CSC samples for this frame, and how. A `Redraw` replays the
+    /// side's last direct frame: the held frame's own planes, or the CPU planes' while they
+    /// exist. `None`: a D3D11 slot, or nothing to replay.
+    fn sampled_planes(&self, at: usize, lane: &Lane) -> Option<DirectLast> {
+        let side = &self.sides[at];
         match lane {
-            Lane::Redraw => (self.side.held.as_ref())
+            Lane::Redraw => (side.held.as_ref())
                 .and_then(|h| h.direct)
-                .or((self.side.cpu_direct).filter(|_| self.side.cpu_planes.is_some())),
+                .or((side.cpu_direct).filter(|_| side.cpu_planes.is_some())),
             // Depth/packing from the picture format (can change mid-stream): 8-bit math
             // over P010 decodes and displays the wrong range. `uv_scale` is picture/coded
             // so a taller decode pool does not show.
@@ -675,11 +771,11 @@ impl Presenter {
         }
     }
 
-    /// Record this frame's CSC pass, into `plan.direct` or the video image. Returns the
+    /// Record a side's CSC pass, into `plan.direct` or the side's video image. Returns the
     /// native lane's decode-complete timeline wait for the submit.
     ///
     /// # Safety
-    /// `self.cmd_buf` is recording, and `bind` pointed the CSC sets at `lane`'s planes.
+    /// `self.cmd_buf` is recording, and `bind` pointed the side's CSC sets at `lane`'s planes.
     unsafe fn record_lane(
         &self,
         lane: &Lane,
@@ -705,7 +801,7 @@ impl Presenter {
                 #[cfg(target_os = "linux")]
                 Lane::Dmabuf(f) => self.record_dmabuf(f, plan),
                 #[cfg(windows)]
-                Lane::D3d11(d, f) => self.record_d3d11(d, f),
+                Lane::D3d11(d, f) => self.record_d3d11(d, f, plan),
                 Lane::Native(f) => native_wait = self.record_native(f, plan),
                 #[cfg(all(any(target_os = "linux", windows), feature = "pyrowave"))]
                 Lane::Pyro(_) => self.record_pyro(plan),
@@ -723,14 +819,14 @@ impl Presenter {
     /// `self.cmd_buf` is recording, and the NV12 CSC set points at `f`'s planes.
     #[cfg(target_os = "linux")]
     unsafe fn record_dmabuf(&self, f: &HwFrame, plan: &FramePlan) {
-        let (Some(v), Some(l)) = (&self.side.video, plan.last) else {
+        let (Some(v), Some(l)) = (&self.sides[plan.at].video, plan.last) else {
             return;
         };
         for view_image in [f.luma_image(), f.chroma_image()] {
             foreign_acquire_barrier(&self.device, self.cmd_buf, view_image, self.qfi);
         }
         // SAFETY: `cmd_buf` is recording and the set points at `f` (`# Safety` above).
-        unsafe { self.record_planes(plan.csc_target(v), l) };
+        unsafe { self.record_planes(plan, plan.csc_target(v), l) };
     }
 
     /// A planar D3D11 slot goes through the CSC pass into the video image; the composite
@@ -743,8 +839,10 @@ impl Presenter {
         &self,
         d: &pf_client_core::video::SharedSlot,
         f: &crate::d3d11::Imported,
+        plan: &FramePlan,
     ) {
-        let (Some(v), true) = (&self.side.video, f.planes.is_some()) else {
+        let side = &self.sides[plan.at];
+        let (Some(v), true) = (&side.video, f.planes.is_some()) else {
             return;
         };
         self.slot_acquire_barrier(
@@ -762,6 +860,7 @@ impl Presenter {
             self.record_csc(
                 CscPipe::Nv12,
                 video_target(v),
+                side.set,
                 [1.0, 1.0],
                 d.color,
                 depth,
@@ -816,7 +915,7 @@ impl Presenter {
         f: &NativeVkFrame,
         plan: &FramePlan,
     ) -> Option<(vk::Semaphore, u64)> {
-        let (Some(v), Some(l)) = (&self.side.video, plan.last) else {
+        let (Some(v), Some(l)) = (&self.sides[plan.at].video, plan.last) else {
             return None;
         };
         let image = vk::Image::from_raw(f.image);
@@ -833,7 +932,7 @@ impl Presenter {
             vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
         );
         // SAFETY: `cmd_buf` is recording and the set points at `f` (`# Safety` above).
-        unsafe { self.record_planes(plan.csc_target(v), l) };
+        unsafe { self.record_planes(plan, plan.csc_target(v), l) };
         native_layer_barrier(
             &self.device,
             self.cmd_buf,
@@ -851,11 +950,11 @@ impl Presenter {
     /// `self.cmd_buf` is recording, and the planar CSC set points at the frame's planes.
     #[cfg(all(any(target_os = "linux", windows), feature = "pyrowave"))]
     unsafe fn record_pyro(&self, plan: &FramePlan) {
-        let (Some(v), Some(l)) = (&self.side.video, plan.last) else {
+        let (Some(v), Some(l)) = (&self.sides[plan.at].video, plan.last) else {
             return;
         };
         // SAFETY: `cmd_buf` is recording and the set points at the frame (`# Safety` above).
-        unsafe { self.record_planes(plan.csc_target(v), l) };
+        unsafe { self.record_planes(plan, plan.csc_target(v), l) };
     }
 
     /// Software planes: upload the staged copy into the three R8 images, then CSC. The
@@ -866,11 +965,12 @@ impl Presenter {
     /// `self.cmd_buf` is recording, `offsets` are this frame's staged planes, and the
     /// planar CSC set points at the plane images.
     unsafe fn record_cpu(&self, f: &CpuPlanarFrame, offsets: Option<[usize; 3]>, plan: &FramePlan) {
+        let side = &self.sides[plan.at];
         let (Some(offsets), Some(v), Some(s), Some(p), Some(l)) = (
             offsets,
-            &self.side.video,
-            &self.side.staging,
-            &self.side.cpu_planes,
+            &side.video,
+            &side.staging,
+            &side.cpu_planes,
             plan.last,
         ) else {
             return;
@@ -919,7 +1019,7 @@ impl Presenter {
             );
         }
         // SAFETY: `cmd_buf` is recording and the set points at the planes (`# Safety` above).
-        unsafe { self.record_planes(plan.csc_target(v), l) };
+        unsafe { self.record_planes(plan, plan.csc_target(v), l) };
     }
 
     /// `Redraw` of the last real frame: the same planes and push constants, no new decode
@@ -932,7 +1032,8 @@ impl Presenter {
     /// `self.cmd_buf` is recording, and the CSC sets still point at the last real frame's
     /// planes.
     unsafe fn record_redraw(&self, plan: &FramePlan) {
-        let (Some(v), Some(l)) = (&self.side.video, plan.last) else {
+        let side = &self.sides[plan.at];
+        let (Some(v), Some(l)) = (&side.video, plan.last) else {
             return;
         };
         let target = plan.csc_target(v);
@@ -944,32 +1045,34 @@ impl Presenter {
                     if let Some(Held {
                         frame: Retired::NativeVk(f),
                         ..
-                    }) = &self.side.held
+                    }) = &side.held
                     {
                         self.record_native(f, plan);
                     }
                 }
                 // Planes stay where the first pass left them, owned by this queue.
                 #[cfg(target_os = "linux")]
-                DirectSrc::Dmabuf => self.record_planes(target, l),
-                DirectSrc::Cpu => self.record_planes(target, l),
+                DirectSrc::Dmabuf => self.record_planes(plan, target, l),
+                DirectSrc::Cpu => self.record_planes(plan, target, l),
                 // Planes stay in GENERAL; the held frame keeps them.
                 #[cfg(all(any(target_os = "linux", windows), feature = "pyrowave"))]
-                DirectSrc::Pyro => self.record_planes(target, l),
+                DirectSrc::Pyro => self.record_planes(plan, target, l),
             }
         }
     }
 
-    /// CSC of `l`'s planes into `target`, through the pipe their layout needs.
+    /// CSC of `l`'s planes into `target`, through the pipe their layout needs and the set of
+    /// `plan`'s side.
     ///
     /// # Safety
-    /// `self.cmd_buf` is recording, and the pipe's set points at `l`'s planes.
-    unsafe fn record_planes(&self, target: CscTarget, l: DirectLast) {
+    /// `self.cmd_buf` is recording, and the side's set of that pipe points at `l`'s planes.
+    unsafe fn record_planes(&self, plan: &FramePlan, target: CscTarget, l: DirectLast) {
         // SAFETY: the caller's contract is `record_csc`'s.
         unsafe {
             self.record_csc(
                 l.src.pipe(),
                 target,
+                self.sides[plan.at].set,
                 l.uv_scale,
                 l.color,
                 l.depth,
@@ -978,18 +1081,25 @@ impl Presenter {
         };
     }
 
-    /// Put the picture on `plan`'s swapchain image where the direct pass did not: the filter
-    /// ladder for a fractional scale, else a clear around a letterbox and a blit. Returns
-    /// the layout the image is left in.
+    /// Put the sides' pictures on swapchain image `index` where the direct pass did not: a lone
+    /// side's filter ladder for a fractional scale, else a clear around the pictures and a
+    /// blit of each. Returns the layout the image is left in.
     ///
     /// # Safety
-    /// `self.cmd_buf` is recording, after this frame's CSC pass.
-    unsafe fn record_composite(&self, plan: &FramePlan) -> vk::ImageLayout {
-        if plan.direct.is_some() {
+    /// `self.cmd_buf` is recording, after every side's CSC pass.
+    unsafe fn record_composite(&self, index: u32, plans: &[FramePlan]) -> vk::ImageLayout {
+        // Only a lone side goes direct or filtered (`sides::route`).
+        let lone = match plans {
+            [plan] => Some(plan),
+            _ => None,
+        };
+        if lone.is_some_and(|plan| plan.direct.is_some()) {
             // The direct pass drew the picture, and the letterbox when there is one.
             return vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
         }
-        if let (Some(p), Some(v)) = (plan.filtered, &self.side.video) {
+        let filtered =
+            lone.and_then(|plan| Some((plan.filtered?, self.sides[plan.at].video.as_ref()?)));
+        if let Some((p, v)) = filtered {
             // The CSC pass leaves the video image in TRANSFER_SRC; the blit path and the
             // next `Redraw` expect it back there.
             barrier(
@@ -1006,7 +1116,7 @@ impl Presenter {
                     self.cmd_buf,
                     (v.width, v.height),
                     &p,
-                    self.targets.overlay.framebuffers[plan.index as usize],
+                    self.targets.overlay.framebuffers[index as usize],
                     self.targets.extent,
                 )
             };
@@ -1019,7 +1129,7 @@ impl Presenter {
             );
             return vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
         }
-        let swap_image = self.targets.images[plan.index as usize];
+        let swap_image = self.targets.images[index as usize];
         barrier(
             &self.device,
             self.cmd_buf,
@@ -1027,16 +1137,18 @@ impl Presenter {
             vk::ImageLayout::UNDEFINED,
             vk::ImageLayout::TRANSFER_DST_OPTIMAL,
         );
-        // A picture that covers the swapchain needs no clear under it: skipping the
+        // A lone picture that covers the swapchain needs no clear under it: skipping the
         // full-screen fill and its barrier is a whole pass saved on an iGPU.
-        let covered = matches!(
-            (plan.source, &plan.placement),
-            (Some(_), Some(p))
-                if p.dst_x == 0
-                    && p.dst_y == 0
-                    && p.dst_w == self.targets.extent.width
-                    && p.dst_h == self.targets.extent.height
-        );
+        let covered = lone.is_some_and(|plan| {
+            matches!(
+                (plan.source, &plan.placement),
+                (Some(_), Some(p))
+                    if p.dst_x == 0
+                        && p.dst_y == 0
+                        && p.dst_w == self.targets.extent.width
+                        && p.dst_h == self.targets.extent.height
+            )
+        });
         if !covered {
             // SAFETY: `cmd_buf` is recording (`# Safety` above); the swapchain image was
             // acquired for this present and is in TRANSFER_DST.
@@ -1062,7 +1174,10 @@ impl Presenter {
                 vk::ImageLayout::TRANSFER_DST_OPTIMAL,
             );
         }
-        if let (Some((image, _, _)), Some(p)) = (plan.source, plan.placement) {
+        for (image, p) in plans
+            .iter()
+            .filter_map(|plan| Some((plan.source?.0, plan.placement?)))
+        {
             let corner = |x: f64, y: f64, z: i32| vk::Offset3D {
                 x: x.round() as i32,
                 y: y.round() as i32,
@@ -1107,7 +1222,7 @@ impl Presenter {
         vk::ImageLayout::TRANSFER_DST_OPTIMAL
     }
 
-    /// Blend `overlay` over `plan`'s swapchain image, which the overlay pass leaves ready to
+    /// Blend `overlay` over swapchain image `index`, which the overlay pass leaves ready to
     /// present; without one, or with nothing drawn, move the image from `swap_layout` to
     /// PRESENT_SRC. The pass loads and stores the bounds of the overlay's drawn rects and
     /// blends each rect alone; outside them the overlay is transparent. An HDR switch swaps
@@ -1122,10 +1237,10 @@ impl Presenter {
     unsafe fn record_overlay(
         &self,
         overlay: Option<&OverlayFrame>,
-        plan: &FramePlan,
+        index: u32,
         swap_layout: vk::ImageLayout,
     ) {
-        let index = plan.index as usize;
+        let index = index as usize;
         let swap_image = self.targets.images[index];
         let drawn = overlay
             .filter(|_| index < self.targets.overlay.framebuffers.len())
@@ -1203,21 +1318,23 @@ impl Presenter {
         }
     }
 
-    /// Submit the recording: wait the acquire, the native lane's decode timeline and the
-    /// VAAPI decode's fences; signal the image's render semaphore, the native timeline's
+    /// Submit the recording: wait the acquire, each native lane's decode timeline and each
+    /// VAAPI decode's fences; signal image `index`'s render semaphore, each native timeline's
     /// next value and, with present timing, `done_sem`. On Windows a D3D11 slot read is
-    /// ordered by its ring's fences, or else by its keyed mutex.
+    /// ordered by its ring's fences (`ring_fences`, one per side), or else by its keyed mutex.
     ///
     /// # Safety
     /// `self.cmd_buf` holds this present's ended recording, `self.fence` is unsignaled,
-    /// and `plan.index` was acquired on `acquire_sem`.
+    /// and `index` was acquired on `acquire_sem`.
     unsafe fn submit(
         &mut self,
-        lane: &Lane,
-        plan: &FramePlan,
-        native_wait: Option<(vk::Semaphore, u64)>,
+        index: u32,
+        lanes: &[(usize, Lane)],
+        plans: &[FramePlan],
+        native_waits: &[Option<(vk::Semaphore, u64)>],
+        ring_fences: &[Option<[(vk::Semaphore, u64); 2]>],
     ) -> Result<()> {
-        let render_sem = self.targets.render_sems[plan.index as usize];
+        let render_sem = self.targets.render_sems[index as usize];
         let cmd_bufs = [self.cmd_buf];
         let mut wait_sems = vec![self.acquire_sem];
         // The swapchain image is written by the blit (transfer) or by the direct,
@@ -1231,7 +1348,7 @@ impl Presenter {
         // Wait decode-complete at FRAGMENT_SHADER (`native_layer_barrier`
         // chain). Signal `value + 1` when reads and layout restore finish
         // (`mark_presented`). Per-image timelines keep value spaces private.
-        if let Some((sem, value)) = &native_wait {
+        for (sem, value) in native_waits.iter().flatten() {
             wait_sems.push(*sem);
             wait_stages.push(vk::PipelineStageFlags::FRAGMENT_SHADER);
             wait_values.push(*value);
@@ -1240,22 +1357,23 @@ impl Presenter {
         }
         // The VAAPI decode's fence, sampled at FRAGMENT_SHADER like the native lane.
         #[cfg(target_os = "linux")]
-        if let Lane::Dmabuf(f) = lane {
-            for sem in &f.sync_sems {
-                wait_sems.push(*sem);
-                wait_stages.push(vk::PipelineStageFlags::FRAGMENT_SHADER);
-                wait_values.push(0);
+        for (_, lane) in lanes {
+            if let Lane::Dmabuf(f) = lane {
+                for sem in &f.sync_sems {
+                    wait_sems.push(*sem);
+                    wait_stages.push(vk::PipelineStageFlags::FRAGMENT_SHADER);
+                    wait_values.push(0);
+                }
             }
         }
         // A fenced D3D11 slot, waited at the stages its `slot_acquire_barrier` starts in.
-        let ring_fence = self.ring_fence(lane, plan);
-        if let Some([(written, value), (read, next)]) = ring_fence {
-            wait_sems.push(written);
+        for [(written, value), (read, next)] in ring_fences.iter().flatten() {
+            wait_sems.push(*written);
             wait_stages
                 .push(vk::PipelineStageFlags::TRANSFER | vk::PipelineStageFlags::FRAGMENT_SHADER);
-            wait_values.push(value);
-            signal_sems.push(read);
-            signal_values.push(next);
+            wait_values.push(*value);
+            signal_sems.push(*read);
+            signal_values.push(*next);
         }
         // With present timing the submit also signals `done_sem` with the id the
         // present below will carry: the waiter splits our GPU time from the compositor's.
@@ -1272,40 +1390,40 @@ impl Presenter {
             .wait_dst_stage_mask(&wait_stages)
             .command_buffers(&cmd_bufs)
             .signal_semaphores(&signal_sems);
-        if native_wait.is_some() || timed || ring_fence.is_some() {
+        let fenced = ring_fences.iter().any(Option::is_some);
+        if native_waits.iter().any(Option::is_some) || timed || fenced {
             submit = submit.push_next(&mut timeline);
         }
         // Keyed mutex, key 0 both ways (decode writes under acquire(0)/release(0)
         // too), on every submit that reads an unfenced slot, `Redraw` included. Acquire
         // orders the read after the decoder's Blt or copy; release unblocks the ring slot.
         #[cfg(windows)]
-        let keyed_mem;
+        let keyed_mem: Vec<vk::DeviceMemory> = (lanes.iter().zip(plans))
+            .filter_map(|((_, lane), plan)| {
+                let import = match lane {
+                    Lane::D3d11(_, f) => Some(*f),
+                    _ => None,
+                };
+                (import.or(plan.slot.map(|(f, _, _)| f)))
+                    .filter(|f| f.fences.is_none())
+                    .map(|f| f.memory)
+            })
+            .collect();
         #[cfg(windows)]
-        let keyed_keys = [0u64];
+        let keyed_keys = vec![0u64; keyed_mem.len()];
         #[cfg(windows)]
-        let keyed_timeouts = [2000u32];
+        let keyed_timeouts = vec![2000u32; keyed_mem.len()];
         #[cfg(windows)]
         let mut keyed_info;
         #[cfg(windows)]
-        let lane_import = match lane {
-            Lane::D3d11(_, f) => Some(*f),
-            _ => None,
-        };
-        #[cfg(windows)]
-        if let Some(f) = lane_import
-            .or(plan.slot.map(|(f, _, _)| f))
-            .filter(|f| f.fences.is_none())
-        {
-            if !self.knobs.d3d11_no_mutex {
-                keyed_mem = [f.memory];
-                keyed_info = vk::Win32KeyedMutexAcquireReleaseInfoKHR::default()
-                    .acquire_syncs(&keyed_mem)
-                    .acquire_keys(&keyed_keys)
-                    .acquire_timeouts(&keyed_timeouts)
-                    .release_syncs(&keyed_mem)
-                    .release_keys(&keyed_keys);
-                submit = submit.push_next(&mut keyed_info);
-            }
+        if !keyed_mem.is_empty() && !self.knobs.d3d11_no_mutex {
+            keyed_info = vk::Win32KeyedMutexAcquireReleaseInfoKHR::default()
+                .acquire_syncs(&keyed_mem)
+                .acquire_keys(&keyed_keys)
+                .acquire_timeouts(&keyed_timeouts)
+                .release_syncs(&keyed_mem)
+                .release_keys(&keyed_keys);
+            submit = submit.push_next(&mut keyed_info);
         }
         let submit_started = std::time::Instant::now();
         let submitted = {
@@ -1318,24 +1436,33 @@ impl Presenter {
         };
         self.last_submit_us = submit_started.elapsed().as_micros() as u32;
         submitted?;
-        // In the queue: the stream's next decode submit may follow.
+        // In the queue: each stream's next decode submit may follow.
         #[cfg(all(any(target_os = "linux", windows), feature = "pyrowave"))]
-        if let Lane::Pyro(f) = lane {
-            f.present.end(f.turn);
+        for (_, lane) in lanes {
+            if let Lane::Pyro(f) = lane {
+                f.present.end(f.turn);
+            }
         }
         self.state.on_submit();
-        // A real frame from any other lane ends the D3D11 picture; `Redraw` keeps it.
+        // A real frame from any other lane ends a side's D3D11 picture; `Redraw` keeps it.
         #[cfg(windows)]
-        {
-            self.side.retained_slot = plan.slot;
+        for plan in plans {
+            self.sides[plan.at].retained_slot = plan.slot;
         }
+        #[cfg(not(windows))]
+        let _ = plans;
         Ok(())
     }
 
-    /// A fenced D3D11 slot's `written` wait and `read` signal, as (semaphore, value), for a
-    /// new frame or a `Redraw` of the parked one ([`crate::d3d11::next_read`]). `None` for
-    /// any other frame.
-    fn ring_fence(&mut self, lane: &Lane, plan: &FramePlan) -> Option<[(vk::Semaphore, u64); 2]> {
+    /// A fenced D3D11 slot's `written` wait and `read` signal, as (semaphore, value), for side
+    /// `at`'s new frame or a `Redraw` of its parked one ([`crate::d3d11::next_read`]). `None`
+    /// for any other frame.
+    fn ring_fence(
+        &mut self,
+        at: usize,
+        lane: &Lane,
+        plan: &FramePlan,
+    ) -> Option<[(vk::Semaphore, u64); 2]> {
         #[cfg(windows)]
         if let Some(hw) = self.hw_win.as_mut() {
             let mut fresh;
@@ -1351,7 +1478,8 @@ impl Presenter {
                     (pair, &mut fresh)
                 }
                 (Lane::Redraw, Some((f, _, _))) => {
-                    let (Some(pair), Some(parked)) = (f.fences, self.side.parked.as_mut()) else {
+                    let (Some(pair), Some(parked)) = (f.fences, self.sides[at].parked.as_mut())
+                    else {
                         return None;
                     };
                     (pair, &mut parked.reads)
@@ -1361,23 +1489,24 @@ impl Presenter {
             let (written, read) = crate::d3d11::next_read(&mut hw.reads, slot);
             return Some([(pair.written, written), (pair.read, read)]);
         }
-        let _ = (lane, plan);
+        let _ = (at, lane, plan);
         None
     }
 
-    /// Park the submitted hardware frame, with what the direct pass drew from it, until
-    /// the fence proves its reads done (next present's wait, or Drop). A D3D11 slot stays
-    /// in the import cache; a fenced one stays parked in the side for `Redraw` until a later
-    /// frame's submit. A `Redraw` keeps the parked frame: it read it again. Only after a
-    /// submit that succeeded.
-    fn park(&mut self, lane: Lane, direct: Option<DirectLast>) {
+    /// Park side `at`'s submitted hardware frame, with what the direct pass drew from it,
+    /// until the fence proves its reads done (next present's wait, or Drop). A D3D11 slot
+    /// stays in the import cache; a fenced one stays parked in the side for `Redraw` until a
+    /// later frame's submit, and goes back at `read`, the value this submit signals for it. A
+    /// `Redraw` keeps the parked frame: it read it again. Only after a submit that succeeded.
+    fn park(&mut self, at: usize, lane: Lane, direct: Option<DirectLast>, read: Option<u64>) {
         if matches!(lane, Lane::Redraw) {
             return;
         }
+        let side = &mut self.sides[at];
         // This submit waited the last one's fence before recording and does not read the
         // parked slot (the ring never hands out a held one): it goes back now.
         #[cfg(windows)]
-        if let Some(parked) = self.side.parked.take() {
+        if let Some(parked) = side.parked.take() {
             parked.release();
         }
         let frame = match lane {
@@ -1392,15 +1521,14 @@ impl Presenter {
             }
             #[cfg(all(any(target_os = "linux", windows), feature = "pyrowave"))]
             Lane::Pyro(f) => Some(Retired::Pyro(f)),
-            // `ring_fence` stamped this submit's `read` as the latest of `reads`.
             #[cfg(windows)]
             Lane::D3d11(d, _) => {
                 if let (Some(fence), Some(hw)) = (d.fence, self.hw_win.as_ref()) {
-                    self.side.parked = Some(crate::d3d11::Parked {
+                    side.parked = Some(crate::d3d11::Parked {
                         guard: fence.guard,
                         reads: crate::d3d11::SlotReads {
                             written: fence.written,
-                            read: hw.reads,
+                            read: read.unwrap_or(hw.reads),
                         },
                     });
                 }
@@ -1408,7 +1536,9 @@ impl Presenter {
             }
             _ => None,
         };
-        self.side.held = frame.map(|frame| Held { frame, direct });
+        #[cfg(not(windows))]
+        let _ = read;
+        side.park(frame, direct);
     }
 
     /// Present image `index` under the next present id, asking for a timing stamp while the
@@ -1422,7 +1552,7 @@ impl Presenter {
         window: &sdl3::video::Window,
         index: u32,
         redraw: bool,
-    ) -> Result<Presented<'static>> {
+    ) -> Result<Presented> {
         let swapchains = [self.targets.swapchain];
         let indices = [index];
         let present_sems = [self.targets.render_sems[index as usize]];
@@ -1491,9 +1621,9 @@ impl Presenter {
         }
     }
 
-    /// Import or view the frame's planes. Runs before acquire, so a rejected import
-    /// fails before this present consumes the acquire semaphore.
-    fn import<'a>(&mut self, input: FrameInput<'a>) -> Result<Lane<'a>> {
+    /// Import or view the planes of side `at`'s frame. Runs before acquire, so a rejected
+    /// import fails before this present consumes the acquire semaphore.
+    fn import<'a>(&mut self, at: usize, input: FrameInput<'a>) -> Result<Lane<'a>> {
         Ok(match input {
             FrameInput::Redraw => Lane::Redraw,
             FrameInput::Cpu(f) => Lane::Cpu(f),
@@ -1509,7 +1639,7 @@ impl Presenter {
                     &self.device,
                     &hw.ext_mem_fd,
                     &mut hw.modifier_cache,
-                    &mut self.side.imports,
+                    &mut self.sides[at].imports,
                     hw.sync.as_mut(),
                     d,
                     self.knobs.hw_fault,
@@ -1523,7 +1653,7 @@ impl Presenter {
                     .context("D3D11 frame without win32 import support")?;
                 let d = crate::d3d11::shared_slot(d)?;
                 let started = std::time::Instant::now();
-                let imported = self.side.imports.get_or_import(
+                let imported = self.sides[at].imports.get_or_import(
                     &self.device,
                     &hw.ext_mem_win32,
                     hw.ext_sem_win32.as_ref(),
@@ -1546,25 +1676,24 @@ impl Presenter {
         })
     }
 
-    /// Size the video image for this frame and point the CSC pass at its planes. Only
-    /// after the fence wait, which leaves the descriptor sets idle. Returns the staged
-    /// software planes' buffer offsets.
-    fn bind(&mut self, lane: &Lane) -> Result<Option<[usize; 3]>> {
+    /// Size side `at`'s video image for this frame and point the side's CSC sets at its
+    /// planes. Only after the fence wait, which leaves the descriptor sets idle. Returns the
+    /// staged software planes' buffer offsets.
+    fn bind(&mut self, at: usize, lane: &Lane) -> Result<Option<[usize; 3]>> {
         if let Some((width, height)) = lane.video_size() {
-            self.ensure_video_image(width, height)?;
+            self.ensure_video_image(at, width, height)?;
         }
+        let set = self.sides[at].set;
         match lane {
             Lane::Redraw => {}
             Lane::Cpu(f) => {
-                let offsets = self.stage_frame(f)?;
-                let views = self
-                    .side
-                    .cpu_planes
-                    .as_ref()
+                let offsets = self.stage_frame(at, f)?;
+                let views = (self.sides[at].cpu_planes.as_ref())
                     .context("software frame without plane images")?
                     .views;
                 self.csc_planar.bind_planes_planar(
                     &self.device,
+                    set,
                     views,
                     vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
                 );
@@ -1573,13 +1702,14 @@ impl Presenter {
             #[cfg(target_os = "linux")]
             Lane::Dmabuf(f) => self
                 .csc
-                .bind_planes(&self.device, f.luma_view, f.chroma_view),
+                .bind_planes(&self.device, set, f.luma_view, f.chroma_view),
             // A planar D3D11 slot goes through the CSC pass into the video image, like the
             // native lane; an RGB slot needs no video image.
             #[cfg(windows)]
             Lane::D3d11(_, imported) => {
                 if let Some(planes) = imported.planes {
-                    self.csc.bind_planes(&self.device, planes[0], planes[1]);
+                    self.csc
+                        .bind_planes(&self.device, set, planes[0], planes[1]);
                 }
             }
             Lane::Native(f) => {
@@ -1598,11 +1728,12 @@ impl Presenter {
                 }
                 // Decoder-owned views.
                 if f.ycbcr_view != 0 {
-                    self.csc_ycbcr
-                        .bind_ycbcr(&self.device, vk::ImageView::from_raw(f.ycbcr_view));
+                    let view = vk::ImageView::from_raw(f.ycbcr_view);
+                    self.csc_ycbcr.bind_ycbcr(&self.device, set, view);
                 } else {
                     self.csc.bind_planes(
                         &self.device,
+                        set,
                         vk::ImageView::from_raw(f.plane_views[0]),
                         vk::ImageView::from_raw(f.plane_views[1]),
                     );
@@ -1612,6 +1743,7 @@ impl Presenter {
             #[cfg(all(any(target_os = "linux", windows), feature = "pyrowave"))]
             Lane::Pyro(f) => self.csc_planar.bind_planes_planar(
                 &self.device,
+                set,
                 f.views.map(vk::ImageView::from_raw),
                 vk::ImageLayout::GENERAL,
             ),
@@ -1620,7 +1752,7 @@ impl Presenter {
     }
 
     /// The conversion pipe for `format`, built on the first picture that needs it and again
-    /// when the stream changes format. `import` calls this: a failure there spends no acquire,
+    /// when the stream changes format. One per window: two sides in one present share it. `import` calls this: a failure there spends no acquire,
     /// and the wait here leaves nothing submitted that references the pipe it replaces.
     fn ensure_csc_ycbcr(&mut self, format: vk::Format) -> Result<()> {
         if self.csc_ycbcr_format == format {
@@ -1640,17 +1772,19 @@ impl Presenter {
     }
 
     /// YCbCr→RGBA CSC: a fullscreen triangle with the CICP push-constant rows, drawn where
-    /// `target` says. `pipe` is the pass that matches the bound views. `uv_scale` is
-    /// picture/surface per axis: `[1.0, 1.0]` unless the bound planes are a decode pool
-    /// larger than the picture (see the shader's `params.zw`).
+    /// `target` says. `pipe` is the pass that matches the bound views, and `set` the side's
+    /// descriptor set of it. `uv_scale` is picture/surface per axis: `[1.0, 1.0]` unless the
+    /// bound planes are a decode pool larger than the picture (see the shader's `params.zw`).
     ///
     /// # Safety
-    /// `self.cmd_buf` must be recording; the pass's descriptor set must point at live
+    /// `self.cmd_buf` must be recording; the pass's descriptor set `set` must point at live
     /// plane views.
+    #[allow(clippy::too_many_arguments)]
     unsafe fn record_csc(
         &self,
         pipe: CscPipe,
         target: CscTarget,
+        set: usize,
         uv_scale: [f32; 2],
         color: pf_client_core::video::ColorDesc,
         depth: u8,
@@ -1734,7 +1868,7 @@ impl Presenter {
                 vk::PipelineBindPoint::GRAPHICS,
                 csc.pass.pipeline_layout,
                 0,
-                &[csc.desc_set],
+                &[csc.sets[set]],
                 &[],
             );
             let rows = csc_rows(color, depth, msb_packed);
@@ -1764,6 +1898,13 @@ impl Presenter {
             self.device.cmd_end_render_pass(self.cmd_buf);
         }
     }
+}
+
+/// Every side's input out of `pics`, with `Redraw` left in its place.
+fn take_inputs<'a>(pics: &mut [SidePicture<'a>]) -> Vec<FrameInput<'a>> {
+    (pics.iter_mut())
+        .map(|p| std::mem::replace(&mut p.input, FrameInput::Redraw))
+        .collect()
 }
 
 /// CSC `(bit depth, MSB-packed)` for a decoded picture's `VkFormat`, or `None`.
