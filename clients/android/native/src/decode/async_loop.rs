@@ -48,8 +48,8 @@ use punktfunk_core::quic::ColorInfo;
 /// One output buffer the codec handed back, ready to release: its codec buffer index + the pts
 /// the codec echoed (from the output callback's `BufferInfo`), used to pair the `decode` HUD
 /// stat, and the hand-back instant, stamped at the callback so the event-channel hop +
-/// coalescing wait in the loop never inflates the decode stage. `received_ns` is the receipt stamp the loop paired,
-/// `None` before then or when nothing measures the stage.
+/// coalescing wait in the loop never inflates the decode stage. `received_ns` is the receipt
+/// stamp the loop paired, `None` before then or when nothing measures the stage.
 pub(super) struct OutputReady {
     pub(super) index: usize,
     pub(super) pts_us: u64,
