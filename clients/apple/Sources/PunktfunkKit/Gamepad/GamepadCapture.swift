@@ -1,9 +1,11 @@
 // Gamepad capture → punktfunk/1 datagrams. Forwards every controller GamepadManager selected,
-// each on its own stable wire pad index (pf-client-core's slot model), for a streaming session.
-// One unpinned controller is pad 0; a pin forwards only that one, also as pad 0.
+// each on its player number minus one (pf-client-core's slot model), for a streaming session. A
+// resting controller has no number: its first press gives it one, then its slot opens.
 //
-// Each forwarded controller gets a `Slot`: its GC handlers plus the wire state for its pad index.
-// A slot opens with GamepadArrival and closes with held state flushed, then GamepadRemove.
+// Each numbered controller gets a `Slot`: its GC handlers plus the wire state for its pad index.
+// A slot opens with GamepadArrival and closes with held state flushed, then GamepadRemove, unless
+// the rules hold the number of a controller that left: then the host keeps the pad at rest until
+// a controller resumes it or the hold ends (`HeldPads`).
 //
 // The wire is incremental (one button/axis transition per event), so each burst of valueChanged
 // calls snapshots the pad once (`BurstFold`) and sends the diff. Sticks are ±32767 with +y up,
@@ -50,8 +52,8 @@ public final class GamepadCapture {
     /// owner, so the main-run-loop timers that fire on it may hold it.
     @MainActor private final class Slot {
         let controller: GCController
-        /// Wire pad index (GamepadManager's stable lowest-free assignment), threaded onto every
-        /// event this controller sends — the low byte of `flags`.
+        /// Wire pad index, the controller's player number minus one, threaded onto every event
+        /// this controller sends — the low byte of `flags`.
         let pad: UInt32
         /// The controller KIND declared to the host (GamepadArrival) when the slot opened — the
         /// user's explicit "Controller type" setting when they picked one, else the detected
@@ -97,6 +99,11 @@ public final class GamepadCapture {
     /// Open forwarded controllers, one Slot per physical pad on its own wire index. Reconciled
     /// against `manager.forwarded` (empty until a session's `start`, cleared by `stop`).
     private var slots: [Slot] = []
+    /// The wire pads this stream keeps on the host for held numbers.
+    private var held = HeldPads()
+    private var boardSub: AnyCancellable?
+    /// Resting controllers whose press this capture listens for, while it owns the pads.
+    private var watched: [ObjectIdentifier: GCController] = [:]
 
     /// The GameController element of each wire bit a shortcut can read: what a NON-forwarding
     /// slot claims from the OS, so its shortcuts still complete. Leave one out and that button's
@@ -284,12 +291,18 @@ public final class GamepadCapture {
 
     public func start() {
         claim()
-        // Session-scoped index assignment: a controller pinned before the session forwards as
-        // pad 0 (pf-client-core assigns indices at slot-open time, not app-launch time).
-        manager.resetForwardingAssignment()
+        manager.streamStarted()
+        // A hold that ends sends its remove before `forwarded` republishes, so before any
+        // arrival takes the index.
+        boardSub = manager.boards.sink { [weak self] board in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                for index in self.held.ended(board) { self.wire?.send(.gamepadRemove(pad: index)) }
+            }
+        }
         // Fires immediately with the current forwarded set, then on every change — a connect,
-        // disconnect, or pin change reconciles the open slots against it (opening/closing devices
-        // and flushing wire state so nothing sticks down).
+        // disconnect, or a number that moves reconciles the open slots against it (opening and
+        // closing slots, flushing wire state so nothing sticks down).
         forwardedSub = manager.$forwarded.sink { [weak self] list in
             MainActor.assumeIsolated { self?.reconcile(list) }
         }
@@ -331,7 +344,11 @@ public final class GamepadCapture {
         deviceGyro?.stop()
         #endif
         closeAllSlots()
+        for index in held.endAll() { wire?.send(.gamepadRemove(pad: index)) }
         forwardedSub = nil
+        boardSub = nil
+        unwatch()
+        manager.streamEnded()
         observers.forEach { NotificationCenter.default.removeObserver($0) }
         observers.removeAll()
         if Self.owner === self { Self.setOwner(nil) }
@@ -349,6 +366,7 @@ public final class GamepadCapture {
             attach(slot)
             if let ext = slot.controller.extendedGamepad { sync(slot, ext) }
         }
+        watchResting(manager.forwarded)
         updateDeviceGyro()
         onOwnershipChange?(true)
     }
@@ -369,6 +387,7 @@ public final class GamepadCapture {
         guard !parked else { return }
         releaseAll()
         for slot in slots { detach(slot) }
+        unwatch()
         parked = true
         updateDeviceGyro()
         onOwnershipChange?(false)
@@ -456,14 +475,14 @@ public final class GamepadCapture {
         updateDeviceGyro()
     }
 
-    /// Bring `slots` in line with the forwarded set: close any slot no longer wanted (flushing its
-    /// held wire state and sending GamepadRemove first) and open any newly-forwarded controller into
-    /// its assigned wire index. A controller that stays forwarded on its index keeps its slot
-    /// untouched, so a second pad connecting never disturbs the first. Mirrors pf-client-core's
-    /// `reconcile_slots`.
+    /// Bring `slots` in line with the forwarded set and its numbers: close any slot no longer
+    /// wanted (flushing its held wire state, then a remove or a hold), and open each numbered
+    /// controller on its number's index. A controller that keeps its number keeps its slot
+    /// untouched, so a second pad connecting never disturbs the first. A resting one is only
+    /// listened to. Mirrors pf-client-core's `reconcile_slots`.
     ///
-    /// A slot whose index moved is closed and opened on the new one. Another window's session
-    /// start renumbers the pads, and the host's rumble and HID output are routed by index.
+    /// A slot whose index moved is closed and opened on the new one: the host's rumble and HID
+    /// output are routed by index.
     private func reconcile(_ forwarded: [GamepadManager.DiscoveredController]) {
         var wanted: [ObjectIdentifier: UInt32] = [:]
         for dc in forwarded {
@@ -471,28 +490,65 @@ public final class GamepadCapture {
                 wanted[ObjectIdentifier(dc.controller)] = UInt32(pad)
             }
         }
+        let present = Set(forwarded.map { ObjectIdentifier($0.controller) })
         for slot in slots where wanted[ObjectIdentifier(slot.controller)] != slot.pad {
-            closeSlot(slot)
+            closeSlot(slot, leaves: !present.contains(ObjectIdentifier(slot.controller)))
         }
         for dc in forwarded where !slots.contains(where: { $0.controller === dc.controller }) {
             openSlot(dc)
         }
+        held.settle(manager.board)
+        watchResting(forwarded)
         // Pad 0 may have changed hands — re-evaluate whether this device's IMU speaks for it.
         updateDeviceGyro()
     }
 
-    /// Open one forwarded controller on its assigned wire index: declare its kind (GamepadArrival
-    /// — before any input), wake the host pad, then attach its handlers and send its initial
-    /// state unless another capture owns the controllers. Skipped when the pad has no wire index
-    /// (every slot taken) or exposes no extended profile.
+    /// Listen for the first press of each forwarded controller with no slot: it rests, and the
+    /// press gives it a number, then a slot. Only the owner of the pads listens.
+    private func watchResting(_ forwarded: [GamepadManager.DiscoveredController]) {
+        let resting = parked ? [] : forwarded.filter { dc in
+            !slots.contains { $0.controller === dc.controller } && dc.controller.extendedGamepad != nil
+        }
+        let keep = Set(resting.map { ObjectIdentifier($0.controller) })
+        for (key, c) in watched where !keep.contains(key) {
+            // A controller that opened a slot has the slot's handler now.
+            if !slots.contains(where: { $0.controller === c }) { c.extendedGamepad?.valueChangedHandler = nil }
+            watched[key] = nil
+        }
+        for dc in resting where watched[ObjectIdentifier(dc.controller)] == nil {
+            let c = dc.controller
+            watched[ObjectIdentifier(c)] = c
+            c.extendedGamepad?.valueChangedHandler = { [weak self, weak c] g, _ in
+                MainActor.assumeIsolated {
+                    guard let self, let c, self.live, GamepadMenuInput.Snapshot(g).pressing else { return }
+                    self.manager.pressed(c)
+                }
+            }
+        }
+    }
+
+    private func unwatch() {
+        for c in watched.values where !slots.contains(where: { $0.controller === c }) {
+            c.extendedGamepad?.valueChangedHandler = nil
+        }
+        watched.removeAll()
+    }
+
+    /// Open one forwarded controller on its number's wire index: declare its kind (GamepadArrival,
+    /// with the placed mark, before any input), wake the host pad, then attach its handlers and
+    /// send its initial state unless another capture owns the controllers. A held index is
+    /// resumed as the kind the host already built there. Skipped when the pad rests (no number)
+    /// or exposes no extended profile.
     private func openSlot(_ dc: GamepadManager.DiscoveredController) {
-        guard let pad = manager.padIndex(for: dc), let ext = dc.controller.extendedGamepad else { return }
-        let slot = Slot(controller: dc.controller, pad: UInt32(pad), pref: manager.declaredKind(for: dc),
+        guard let index = manager.padIndex(for: dc), let ext = dc.controller.extendedGamepad else { return }
+        let pad = UInt32(index)
+        let slot = Slot(controller: dc.controller, pad: pad,
+                        pref: held.resume(pad, detected: manager.declaredKind(for: dc)),
                         engine: Shortcuts.Engine(padBindings, device: .pad))
         slots.append(slot)
         // Declare the pad's KIND before any input: the host builds its virtual device from this,
         // not the handshake default. Then wake the host pad, which exists from its first event.
-        wire?.send(.gamepadArrival(pref: slot.pref.rawValue, pad: slot.pad))
+        wire?.send(.gamepadArrival(pref: slot.pref.rawValue, pad: manager.arrival(slot.pad)))
         wire?.send(.gamepadAxis(GamepadWire.axisLSX, value: 0, pad: slot.pad))
         if forwarding, dc.controller.motion?.hasRotationRate == true,
            !connection.motionReaches(declared: slot.pref) {
@@ -556,16 +612,19 @@ public final class GamepadCapture {
         }
     }
 
-    /// Flush a slot's held wire state (so nothing sticks down host-side), signal the host to tear
-    /// its virtual device down (GamepadRemove), then `detach` unless parked. Wire-only until the
-    /// GC cleanup, so it is safe even when the device already physically unplugged. Mirrors
-    /// pf-client-core's `close_slot_at`.
-    private func closeSlot(_ slot: Slot) {
+    /// Flush a slot's held wire state (so nothing sticks down host-side), then signal the host to
+    /// tear its virtual device down (GamepadRemove), or keep it when the rules hold the number of
+    /// a controller that `leaves`. Then `detach` unless parked. Wire-only until the GC cleanup,
+    /// so it is safe even when the device already physically unplugged. Mirrors pf-client-core's
+    /// `close_slot_at`.
+    private func closeSlot(_ slot: Slot, leaves: Bool = false) {
         resetShortcuts(slot)
         flush(slot)
         // Sent after the flush so the core stamps it with a seq past the zeroing snapshots; the host
         // seq-gates it, so a reordered snapshot can't resurrect the removed pad.
-        wire?.send(.gamepadRemove(pad: slot.pad))
+        if !held.keep(slot.pad, kind: slot.pref, leaves: leaves, board: manager.board) {
+            wire?.send(.gamepadRemove(pad: slot.pad))
+        }
         // A parked slot's handlers are the owner's now.
         if !parked { detach(slot) }
         slots.removeAll { $0 === slot }
@@ -607,6 +666,11 @@ public final class GamepadCapture {
         // The guide (Home/PS) comes from its own handler (`homeChanged`); it stays held here.
         feed(slot, Self.buttonMask(g, named: slot.named) | (slot.physical & GamepadWire.guide))
         let newAxes = Self.axesOf(g)
+        // The rules hold only the number of a controller that played in this stream.
+        if slot.physical != 0 || newAxes.prefix(4).contains(where: { abs($0) > 16_384 })
+            || newAxes.dropFirst(4).contains(where: { $0 > 127 }) {
+            manager.pressed(slot.controller)
+        }
         if ringOpen {
             // Adopt, don't send: the flush at open released everything.
             slot.axes = newAxes

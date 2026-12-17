@@ -998,8 +998,6 @@ extension SettingsView {
         SettingDefault.resetAll()
         // This tier's @AppStorage default was read at launch, from the value just removed.
         statsVerbosityRaw = SettingDefault.statsVerbosity
-        // The pad manager keeps its own copy of the pinned controller, read at launch.
-        gamepads.preferredID = ""
         #if os(iOS) || os(visionOS) || os(macOS)
         clearCustomFlags()
         #endif
@@ -1548,14 +1546,6 @@ extension SettingsView {
         described(L10n.playerGamepadForwardingHint, field: "gamepad_forwarding") {
             Toggle(L10n.playerGamepadForwarding, isOn: scoped(SettingsFields.gamepadForwarding))
         }
-        if !inPresetScope {
-            described(L10n.playerForwardPadHint) {
-                settingPicker(
-                    L10n.playerForwardPad, options: controllerOptions,
-                    selection: $gamepads.preferredID)
-                    .disabled(!effective.gamepadForwarding)
-            }
-        }
         described(L10n.playerSystemButtonsHint, field: "system_buttons") {
             settingPicker(
                 L10n.playerSystemButtons, options: SettingsOptions.systemButtons,
@@ -1614,8 +1604,8 @@ extension SettingsView {
     private var controllersChanged: Int {
         let e = effective, d = EffectiveSettings()
         return [
-            e.gamepadForwarding != d.gamepadForwarding, !gamepads.preferredID.isEmpty,
-            e.systemButtons != d.systemButtons, sc2Capture && !sc2Surfaced,
+            e.gamepadForwarding != d.gamepadForwarding, e.systemButtons != d.systemButtons,
+            sc2Capture && !sc2Surfaced,
         ].filter { $0 }.count
     }
 

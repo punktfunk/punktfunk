@@ -33,10 +33,6 @@ final class SettingsCatalogTests: XCTestCase {
     /// answers it, and the document holds the answer.
     private static let documentOnly: Set<String> = ["reduce_motion"]
 
-    /// Entries naming `apple` that the document does not carry: the app keeps its own id for the
-    /// controller it forwards (`gamepadID`, a different grammar from the desktop's).
-    private static let notInDocument: Set<String> = ["forward_pad"]
-
     /// Rows that sit in another category on this screen than in the catalogue.
     private static let otherCategory: [String: String] = [
         "ui_palette": "controllers",  // an Apple TV reaches it only from the gamepad settings
@@ -131,9 +127,7 @@ final class SettingsCatalogTests: XCTestCase {
             let key = e["key"] as! String
             let name = Self.stored[key] ?? key
             if Self.on(e, "apple") {
-                if !Self.notInDocument.contains(key) {
-                    XCTAssertNotNil(written[name], "\(key) is in the catalogue but not in the document")
-                }
+                XCTAssertNotNil(written[name], "\(key) is in the catalogue but not in the document")
             } else if !Self.documentOnly.contains(key) {
                 XCTAssertNil(written[name], "\(key) is in the document, and the catalogue leaves apple out")
             }
@@ -150,7 +144,6 @@ final class SettingsCatalogTests: XCTestCase {
         for e in try Self.catalogue() where Self.on(e, "apple") {
             guard let want = e["default"] else { continue }
             let key = e["key"] as! String
-            guard !Self.notInDocument.contains(key) else { continue }
             XCTAssertEqual(Self.text(written[Self.stored[key] ?? key]), Self.text(want), "\(key): default")
         }
     }
@@ -275,7 +268,6 @@ final class SettingsCatalogTests: XCTestCase {
         case "host_sort": return HostSort.allCases.map(\.rawValue)
         case "host_grouping": return HostGrouping.allCases.map(\.rawValue)
         case "library_view": return LibraryArrangement.all.map(\.stored)
-        case "forward_pad": return nil
         case "gamepad":
             return try tags("padTypes").map { ConsoleSettings.padTypeName(Int($0)!) }
         case "system_buttons": return try tags("systemButtons")

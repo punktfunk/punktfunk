@@ -13,23 +13,25 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Multi-controller router for one stream session — the Android analogue of the Linux client's
  * gamepad `Worker`/`Slot` model (`pf-client-core/src/gamepad/worker.rs`) over the shared
  * native-plane wire contract (`punktfunk-core/src/input.rs`). Each physical controller (Android
- * `deviceId`) gets a STABLE lowest-free wire pad index (0..15) held for its lifetime and freed
- * only on disconnect, so a pad dropping never renumbers the others (a game must not see its
- * players shuffle). Every forwarded event carries that pad index; a
+ * `deviceId`) plays on its player number minus one ([PlayerNumbers]), a wire pad index (0..15)
+ * that numbers frozen by the stream keep for its lifetime, so a pad dropping never renumbers the
+ * others. Every forwarded event carries that pad index; a
  * [NativeBridge.nativeSendGamepadArrival] declaring the pad's type is sent once BEFORE its first
- * input, a [NativeBridge.nativeSendGamepadRemove] on disconnect. Per-device axis state lives in
- * each slot's [Gamepad.AxisMapper] so a second controller can't clobber the first. Feedback
+ * input. On disconnect a [NativeBridge.nativeSendGamepadRemove] goes out, unless the rules hold
+ * the number: then the pad stays on the host at rest until a controller resumes it or the hold
+ * ends, and every remove goes out before the next arrival on its index. Per-device axis state
+ * lives in each slot's [Gamepad.AxisMapper] so a second controller can't clobber the first. Feedback
  * (rumble / HID) is routed BACK to the originating device by pad index via [deviceForPad].
  *
- * Selection: forward EVERY real controller (the Linux client's single-player pin has no Android UI
- * surface yet — Automatic is the only mode). A device gets its slot on its first pad input
+ * Selection: forward EVERY real controller. A device gets its slot on its first pad input
  * ([opensSlotOnKey], or stick motion), never for being connected: TV remotes and system devices
- * declare gamepad buttons they never press. Released on detach.
+ * declare gamepad buttons they never press. A resting controller opens on its first press.
  *
  * Threading: real controllers' slot mutation + dispatch run on the main thread (Android input
  * dispatch and the InputManager hot-plug callbacks both land there); a capture link opens and
@@ -172,6 +174,19 @@ class GamepadRouter(
 
     /** deviceId → slot. Concurrent: the feedback poll threads read it via [deviceForPad]. */
     private val slots = ConcurrentHashMap<Int, Slot>()
+
+    /** Wire index → the kind declared there, for each index a held number keeps on the host. */
+    private val held = ConcurrentHashMap<Int, Int>()
+
+    /** Synthetic ids handed to [ExternalPad]s so far. */
+    private val externals = AtomicInteger()
+
+    /** A hold that ends sends its index's remove now, before any arrival takes the index. */
+    private val onBoard: (PlayerNumbers.Board) -> Unit = { b ->
+        for (n in b.removed) {
+            if (held.remove(n - 1) != null && forwarding) NativeBridge.nativeSendGamepadRemove(handle, n - 1)
+        }
+    }
 
     /**
      * deviceIds whose own gyro [PadSensors] is currently reading — see [setDeviceHasSensorMotion].
@@ -348,6 +363,9 @@ class GamepadRouter(
 
     init {
         inputManager?.registerInputDeviceListener(listener, mainHandler)
+        PlayerNumbers.start(context, console = false)
+        PlayerNumbers.listen(onBoard)
+        PlayerNumbers.playing(true)
     }
 
     /**
@@ -358,13 +376,15 @@ class GamepadRouter(
      */
     fun onButton(event: KeyEvent, bit: Int): Boolean {
         val dev = event.device ?: return false
+        val down = event.action == KeyEvent.ACTION_DOWN
         val slot = slots[dev.id]
             ?: if (opensSlotOnKey(KeyEvent.isGamepadButton(event.keyCode), Gamepad.hasStick(dev))) {
-                slotFor(dev)
+                slotFor(dev, press = down)
             } else {
                 null
             }
             ?: return false
+        if (down && event.repeatCount == 0) PlayerNumbers.pressed(dev.id)
         when (event.action) {
             // repeatCount guard: don't re-send a held button as auto-repeat.
             KeyEvent.ACTION_DOWN -> slotButton(slot, bit, down = true, send = event.repeatCount == 0)
@@ -386,7 +406,7 @@ class GamepadRouter(
         val dev = event.device ?: return false
         // Asked before [slotFor], so a false answer opens no slot.
         if (!Gamepad.padMap(dev).digitalTriggers) return false
-        val slot = slotFor(dev) ?: return false
+        val slot = slotFor(dev, press = event.action == KeyEvent.ACTION_DOWN) ?: return false
         if (!ringOpen && forwarding) slot.mapper.onTriggerKey(left, event.action == KeyEvent.ACTION_DOWN)
         return true
     }
@@ -499,7 +519,8 @@ class GamepadRouter(
         if (event.actionMasked != MotionEvent.ACTION_MOVE) return false
         val dev = event.device ?: return false
         if (!isForwardable(dev)) return false
-        val slot = slotFor(dev) ?: return false
+        // A resting controller's drift opens nothing; past half its travel it is a press.
+        val slot = slotFor(dev, press = pastHalf(event)) ?: return true
         if (ringOpen) {
             // The left stick AIMS: its sector is the slot, so the ring follows the thumb the way
             // a weapon wheel does. Sent on every sector change, neutral included — the D-pad is
@@ -604,8 +625,8 @@ class GamepadRouter(
      * A synthetic pad occupying a wire slot without an Android [InputDevice] — a capture link's
      * (the as-is Steam Controller 2 passthrough, USB/BLE claimed directly and invisible to the
      * input stack, or a captured Sony pad) or the on-screen pad. Shares the real slots'
-     * lifecycle: a stable lowest-free index, Arrival-before-input, held-state flush + Remove on
-     * [close], and its own shortcuts engine.
+     * lifecycle: its player number's index, Arrival-before-input, held-state flush + Remove or a
+     * hold on [close], and its own shortcuts engine.
      */
     inner class ExternalPad internal constructor(
         private val syntheticId: Int,
@@ -674,9 +695,9 @@ class GamepadRouter(
     }
 
     /**
-     * Open a slot for a synthetic pad, declaring [pref] as its kind; null when all 16 wire
-     * indices are taken. Called from the main thread and from the capture links' own threads
-     * ([Sc2Capture], [DsCapture]).
+     * Open a slot for a synthetic pad on its player number's index, declaring [pref] as its kind;
+     * null when every number is taken. Called from the main thread and from the capture links'
+     * own threads ([Sc2Capture], [DsCapture]).
      *
      * [hasGyro] says whether this link forwards motion on the RICH plane ([ExternalPad.motion]) —
      * true for the Sony pads, whose IMU is a headline feature, and false for the Steam Controller 2,
@@ -689,11 +710,14 @@ class GamepadRouter(
      * the on-screen pad, which the phone's own gyro may then drive.
      */
     fun openExternal(pref: Int, hasGyro: Boolean = false, ownMotion: Boolean = true): ExternalPad? {
-        val index = lowestFreeIndex() ?: return null
         // Synthetic ids live below any real InputDevice id (those are positive), so they can't
         // collide and InputDevice.getDevice(id) resolves them to null for the feedback path.
-        val syntheticId = EXTERNAL_ID_BASE - index
-        if (forwarding) NativeBridge.nativeSendGamepadArrival(handle, pref, index)
+        val syntheticId = EXTERNAL_ID_BASE - externals.getAndIncrement()
+        val card = PlayerNumbers.connectedExternal(syntheticId, "external:$pref").card(syntheticId) ?: return null
+        val index = (card.number ?: return null) - 1
+        // The link declares its own kind, a held index included: its reports are that pad's.
+        held.remove(index)
+        if (forwarding) NativeBridge.nativeSendGamepadArrival(handle, pref, arrivalFlags(index, card.placed))
         // Asked once, here, off the kind this pad just DECLARED — not off the session's resolved
         // backend, which under Automatic answers for whichever pad happened to be active at dial
         // time. Cheap enough to ask unconditionally; the answer holds for the pad's lifetime.
@@ -734,7 +758,7 @@ class GamepadRouter(
         for (id in forwardedDevices()) {
             val dev = InputDevice.getDevice(id) ?: continue
             if (slots[id]?.declared == declaredFor(dev)) continue
-            closeSlot(id)
+            closeSlot(id, leaves = false)
             openSlot(dev)
         }
     }
@@ -744,14 +768,21 @@ class GamepadRouter(
         if (padType == Gamepad.PREF_AUTO) Gamepad.prefFor(dev) else padType
 
     /**
-     * Flush + drop every slot and unregister the hot-plug listener. Call on session teardown, AFTER
-     * the feedback poll threads are joined (they read [deviceForPad]).
+     * Flush + drop every slot, end every hold, and unregister the hot-plug listener. Call on session
+     * teardown, AFTER the feedback poll threads are joined (they read [deviceForPad]).
      */
     fun release() {
         inputManager?.unregisterInputDeviceListener(listener)
         // Snapshot the ids first — closeSlot mutates the map.
-        for (id in slots.keys.toList()) closeSlot(id)
+        val ids = slots.keys.toList()
+        for (id in ids) closeSlot(id, leaves = false)
         mainHandler.removeCallbacks(tick) // no hold fires after teardown
+        // A hold ends with its session.
+        PlayerNumbers.unlisten(onBoard)
+        held.clear()
+        PlayerNumbers.playing(false)
+        // A capture link's pad and the on-screen pad exist only in a stream.
+        ids.filter { it < 0 }.forEach { PlayerNumbers.gone(it) }
     }
 
     // ---- slots ----
@@ -762,28 +793,35 @@ class GamepadRouter(
 
     /**
      * The slot for [dev], opening one (and declaring the pad) if this device is unseen; null when [dev]
-     * isn't a forwardable controller or every wire index is taken. The [isForwardable] gate lives here —
-     * the single lazy-open chokepoint both [onButton] and [onMotion] funnel through — so no entry point
-     * can open a phantom slot for a virtual/non-gamepad source ([setPadType] calls [openSlot]
-     * directly, only for a device that already held a slot).
+     * isn't a forwardable controller, has no number ([press] gives a resting one its number), or
+     * every number is taken. The [isForwardable] gate lives here — the single lazy-open chokepoint
+     * [onButton], [onTriggerKey] and [onMotion] funnel through — so no entry point can open a
+     * phantom slot for a virtual/non-gamepad source ([setPadType] calls [openSlot] directly, only
+     * for a device that already held a slot).
      */
-    private fun slotFor(dev: InputDevice?): Slot? {
+    private fun slotFor(dev: InputDevice?, press: Boolean): Slot? {
         if (dev == null) return null
         slots[dev.id]?.let { return it }
         if (!isForwardable(dev)) return null
+        val card = PlayerNumbers.connected(dev).card(dev.id)
+        val numbered = card?.number != null || (press && PlayerNumbers.pressed(dev.id).card(dev.id)?.number != null)
+        if (!numbered) return null
         return openSlot(dev)
     }
 
     /**
-     * Open a slot for [dev] on the lowest free wire index, declaring its kind ([NativeBridge.nativeSendGamepadArrival])
-     * before any input so the host builds a matching virtual device (mixed types across pads).
-     * Idempotent; null when all 16 wire indices are already forwarded.
+     * Open a slot for [dev] on its number's wire index, declaring its kind ([NativeBridge.nativeSendGamepadArrival])
+     * before any input so the host builds a matching virtual device (mixed types across pads). An
+     * index a held number kept is resumed as the kind the host already built there, so the game
+     * keeps its pad. Idempotent; null when [dev] has no number.
      */
     private fun openSlot(dev: InputDevice): Slot? {
         slots[dev.id]?.let { return it }
-        val index = lowestFreeIndex() ?: return null // 16 pads already forwarded — drop this one
-        val pref = declaredFor(dev)
-        if (forwarding) NativeBridge.nativeSendGamepadArrival(handle, pref, index)
+        val card = PlayerNumbers.board.card(dev.id) ?: return null
+        val index = (card.number ?: return null) - 1
+        if (slots.values.any { it.index == index }) return null
+        val pref = held.remove(index) ?: declaredFor(dev)
+        if (forwarding) NativeBridge.nativeSendGamepadArrival(handle, pref, arrivalFlags(index, card.placed))
         // The bundle names the device behind each wire pad. No native library in a JVM test.
         runCatching {
             NativeBridge.nativeLogCaps(
@@ -814,15 +852,20 @@ class GamepadRouter(
     }
 
     /**
-     * Flush a slot's held wire state (so nothing sticks host-side), signal the removal, and free its
-     * index. Safe against an already-gone device — the flush emits wire events only, no device access.
+     * Flush a slot's held wire state (so nothing sticks host-side), then signal the removal, or keep
+     * the index when the rules hold the number of a controller that [leaves]. Safe against an
+     * already-gone device — the flush emits wire events only, no device access.
      */
-    private fun closeSlot(deviceId: Int) {
+    private fun closeSlot(deviceId: Int, leaves: Boolean = true) {
         val slot = slots.remove(deviceId) ?: return
         // A held Guide or key combination comes up, an owed tap release goes out now.
         apply(slot, slot.engine.flush())
         releaseHeld(slot)
-        if (forwarding) NativeBridge.nativeSendGamepadRemove(handle, slot.index)
+        if (leaves && PlayerNumbers.gone(deviceId).holds(slot.index)) {
+            held[slot.index] = slot.declared
+        } else if (forwarding) {
+            NativeBridge.nativeSendGamepadRemove(handle, slot.index)
+        }
         settle()
         // Release this controller's feedback bindings (close its lights session / cancel rumble).
         onSlotClosed?.invoke(deviceId)
@@ -848,19 +891,28 @@ class GamepadRouter(
         if (forwarding) slot.mapper.reset() // zero sticks/triggers + release the HAT dpad
     }
 
-    /** Lowest wire index 0..[MAX_PADS) not held by a slot, or null when full — stable lowest-free keeps indices from shuffling on hot-plug. */
-    private fun lowestFreeIndex(): Int? {
-        val taken = slots.values.mapTo(HashSet()) { it.index }
-        for (i in 0 until MAX_PADS) if (i !in taken) return i
-        return null
-    }
+    /** A stick or trigger past half its travel: a press, as the rules count one. */
+    private fun pastHalf(event: MotionEvent): Boolean = PRESS_AXES.any { abs(event.getAxisValue(it)) > 0.5f }
 
     // `internal` rather than private: the pure helpers are the only part of this router a JVM
     // unit test can reach; everything else needs an InputManager, a main Looper and live
     // InputDevices. Still invisible to :app, which is what private bought.
     internal companion object {
-        /** Mirror of `punktfunk-core::input::MAX_PADS` — wire pad indices 0..15. */
-        const val MAX_PADS = 16
+        /** Mirror of `punktfunk-core::input::ARRIVAL_FLAG_PLACED`: the person placed this pad. */
+        const val ARRIVAL_FLAG_PLACED = 1 shl 10
+
+        /** The axes whose travel counts as a press. */
+        private val PRESS_AXES = intArrayOf(
+            MotionEvent.AXIS_X, MotionEvent.AXIS_Y, MotionEvent.AXIS_Z, MotionEvent.AXIS_RZ,
+            MotionEvent.AXIS_LTRIGGER, MotionEvent.AXIS_RTRIGGER, MotionEvent.AXIS_HAT_X, MotionEvent.AXIS_HAT_Y,
+        )
+
+        /**
+         * The arrival's `pad` word for wire pad [index]. Unplaced it is the index alone, as an
+         * older host reads it; placed adds [ARRIVAL_FLAG_PLACED], which such a host masks away.
+         */
+        internal fun arrivalFlags(index: Int, placed: Boolean): Int =
+            index or if (placed) ARRIVAL_FLAG_PLACED else 0
 
         /** The C ABI's `PUNKTFUNK_SC2_GATE_*` bits, for [NativeBridge.nativeSetSc2Gate]. */
         const val SC2_GATE_MASKED = 1

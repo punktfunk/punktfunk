@@ -34,9 +34,9 @@ The advanced rows are **Advanced statistics**, **Statistics position**, **Statis
 hint**, **Reduce interface resolution**, **Smoothness buffer**, **Render scale**,
 **Full chroma (4:4:4)**, **10-bit SDR**, **V-Sync**, **Follow variable refresh**, **Host
 compositor**, **Video decoder**, **GPU**, **Low-latency mode**, **Keep screen awake**, **Audio
-quality**, **Play audio on**, **Echo cancellation**, **Forward controllers**, **Use controller**,
-**Guide button**, **Controller haptics**, **Controller speaker**, **Steam Controller 2
-passthrough** and **DualSense over USB**.
+quality**, **Play audio on**, **Echo cancellation**, **Forward controllers**, **Guide button**,
+**Controller haptics**, **Controller speaker**, **Steam Controller 2 passthrough** and
+**DualSense over USB**.
 
 ## Screen
 
@@ -172,7 +172,6 @@ Touch and mouse modes are explained on [Mouse, touch and pen](/docs/input), the 
 | **Forward controllers** | On | When off, this device's controllers aren't sent. Use it when a pad reaches the host another way, such as [USB passthrough](/docs/plugin-setup#recipe-full-controller-passthrough-virtualhere). On Linux and Windows, off also disables the [controller exit chord](/docs/shortcuts#leaving-with-a-controller). | All |
 | **Controller type** | Automatic | The virtual pad the host creates; Automatic matches each controller. An Xbox pad has no gyro: for motion, pick DualSense, DualShock 4 or Steam Deck. See [Controller types](/docs/controller-types). | All. **Steam Controller 2**: Linux, Windows, console. |
 | **Controller rumble** | On | When off, controllers never vibrate, in a stream or in the menus. A DualSense's haptics follow **Controller haptics**; a Steam Controller 2 in passthrough follows Steam on the host. | Linux, Windows, Android, Apple |
-| **Use controller** | Automatic (all controllers) | Forward only the controller you pick. | Apple |
 | **Guide button** | Automatic | Where the guide and quick-access buttons go: **Send to host** or **This device**. Automatic keeps them on the device only in Steam Deck Gaming Mode. See [the guide button](/docs/shortcuts#the-guide-button-xbox--ps--steam-and-quick-access). | All |
 | **Controller haptics** | On | Plays a DualSense's voice-coil haptics, over USB or Bluetooth (Android: USB). See [Controller audio](/docs/controller-audio). | Linux, Windows, Android |
 | **Controller speaker** | On (Android: off) | Plays the game's pad audio on a DualSense's speaker. | Linux, Windows, Android |
@@ -252,8 +251,8 @@ device's touch and remote controls. See [Changing a shortcut](/docs/shortcuts#ch
 These describe the device you hold, so a preset can't change them and they don't show while you edit
 one: **Video decoder**, **GPU**, **Keep screen awake**, the Vision Pro's **Screen curve**, **Spatial
 audio**, the **Speaker** and **Microphone** devices, **Capture pointer for games**, **Controller
-rumble**, **Use controller**, **Controller haptics**, **Controller speaker**, **Steam Controller 2
-passthrough**, **DualSense over USB**, **Rumble on this device**, **Gyro from this device**,
+rumble**, **Controller haptics**, **Controller speaker**, **Steam Controller 2 passthrough**,
+**DualSense over USB**, **Rumble on this device**, **Gyro from this device**,
 **Auto-wake on connect**, **Start in**, **Stream in background**, **Show advanced**, the
 [Overlay](#overlay) rows except **Statistics overlay**, and the [Interface](#interface) rows.
 

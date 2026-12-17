@@ -180,11 +180,6 @@ extension SettingsView {
 
     // MARK: - Controllers
 
-    /// "Use controller" choices for this view's manager (see `SettingsOptions.controllerOptions`).
-    var controllerOptions: [(label: String, tag: String)] {
-        SettingsOptions.controllerOptions(gamepads)
-    }
-
     func controllerRow(_ controller: GamepadManager.DiscoveredController) -> some View {
         HStack(spacing: 10) {
             Image(systemName: controller.hasTouchpadAndMotion ? "playstation.logo" : "gamecontroller.fill")
@@ -218,8 +213,7 @@ extension SettingsView {
                 .foregroundStyle(.secondary)
             }
             Spacer()
-            // Every forwarded controller is surfaced (not just the primary `active`) with its
-            // wire pad index as a player number — a pin forwards only one, Automatic forwards all.
+            // Every controller with a player number shows it; a resting one has none.
             if let pad = gamepads.padIndex(for: controller) {
                 Text(L10n.padPlayerNumber(n: String(pad + 1)))
                     .font(.geist(11, .semibold, relativeTo: .caption2))

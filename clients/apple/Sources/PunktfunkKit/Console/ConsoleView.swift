@@ -404,11 +404,12 @@ public final class ConsoleMetalView: ConsolePlatformView {
         if !unclaimed.isEmpty || presses.isEmpty { super.pressesCancelled(unclaimed, with: event) }
     }
 
-    /// A press from the pad the poller reads. GameController makes a controller current before
-    /// UIKit delivers its press, so this tells the pad's presses from the remote's.
+    /// A press from a pad the poller reads, which is every extended one. GameController makes a
+    /// controller current before UIKit delivers its press, so this tells the pads' presses from
+    /// the remote's.
     private func fromPad(_ press: UIPress) -> Bool {
-        guard press.key == nil, let pad = GamepadManager.shared.active?.controller else { return false }
-        return GCController.current === pad
+        guard press.key == nil, let current = GCController.current else { return false }
+        return GamepadManager.shared.forwarded.contains { $0.controller === current }
     }
 
     /// Hand the press to the console. `false` = not ours, let the system have it. The pad's

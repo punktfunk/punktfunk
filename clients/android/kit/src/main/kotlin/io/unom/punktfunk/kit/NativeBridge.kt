@@ -1084,6 +1084,12 @@ object NativeBridge {
     external fun nativePadMark(pref: Int): String
 
     /**
+     * One event into the process's player-number table, as a JSON object; the board back, as JSON
+     * (`pf_client_core::players::table` names both). [PlayerNumbers] is the one caller.
+     */
+    external fun nativePlayers(event: String): String
+
+    /**
      * One raw HID input report from a client-captured controller (the as-is Steam Controller 2
      * passthrough), forwarded verbatim on the rich-input plane. [buf] is a DIRECT ByteBuffer whose
      * first [len] bytes are the report, id byte first (0x42/0x45/0x47 state, 0x43 battery, …);

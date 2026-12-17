@@ -2,7 +2,6 @@
 // library fetches and host actions ride this bus; what the shell wants SHOWN goes back as a
 // model push or a notice toast.
 
-import CoreHaptics
 import Foundation
 import PunktfunkKit
 import PunktfunkShared
@@ -144,7 +143,9 @@ extension ConsoleModel {
                 fp: a["fp_hex"] as? String ?? "", mgmt: port(a["mgmt"]),
                 pick: ConsoleJSON.screenPick(a), label: a["label"] as? String ?? "")
         case .padAction:
-            padAction(a["action"] as? String ?? "", key: a["pad_key"] as? String ?? "")
+            padAction(
+                a["action"] as? String ?? "", key: a["pad_key"] as? String ?? "",
+                pad: a["pad"] as? String ?? "", to: a["to"] as? Int)
         case .padTest:
             padTest(a["on"] as? Bool ?? false)
         case .promptAnswer:
@@ -251,32 +252,33 @@ extension ConsoleModel {
         bridge.push(.speed, ConsoleJSON.string(["key": key, "phase": phase]))
     }
 
-    /// The Players card's rumble test: one firm pulse on the pad it names. `app_settings` opens
-    /// this app's page in the Settings app, where Bluetooth access is allowed; the console offers
-    /// it on iPhone and iPad alone. The grants are Android's and never reach here.
-    private func padAction(_ action: String, key: String) {
+    /// A controller card's command: the rumble test (by `key`), and the player-number rows,
+    /// which name the controller by `pad`, its `PadInfo::id`. `app_settings` opens this app's
+    /// page in the Settings app, where Bluetooth access is allowed; the console offers it on
+    /// iPhone and iPad alone. The grants are Android's and never reach here.
+    private func padAction(_ action: String, key: String, pad: String, to: Int?) {
         #if os(iOS)
         if action == "app_settings", let url = URL(string: UIApplication.openSettingsURLString) {
             UIApplication.shared.open(url)
             return
         }
         #endif
-        guard action == "rumble",
-            let pad = GamepadManager.shared.controllers.first(where: { $0.id == key }),
-            let engine = pad.controller.haptics?.createEngine(withLocality: .default)
-        else { return }
-        do {
-            try engine.start()
-            let pulse = CHHapticEvent(
-                eventType: .hapticContinuous,
-                parameters: [CHHapticEventParameter(parameterID: .hapticIntensity, value: 1)],
-                relativeTime: 0, duration: 0.35)
-            try engine.makePlayer(with: CHHapticPattern(events: [pulse], parameters: []))
-                .start(atTime: CHHapticTimeImmediate)
-            // The closure holds the engine until the pulse has played.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { engine.stop() }
-        } catch {
-            notice(L10n.applePadRumbleFailed(error: error.localizedDescription))
+        let m = GamepadManager.shared
+        switch action {
+        case "step": if let to { m.step(pad, to: to) }
+        case "forget": m.forget(pad)
+        case "identify": m.identify(pad)
+        case "order_start": m.order("start")
+        case "order_done": m.order("done")
+        case "order_back": m.order("back")
+        case "rumble":
+            guard let c = m.controllers.first(where: { $0.id == key }) else { return }
+            do {
+                try GamepadManager.pulse(c.controller)
+            } catch {
+                notice(L10n.applePadRumbleFailed(error: error.localizedDescription))
+            }
+        default: break
         }
     }
 
