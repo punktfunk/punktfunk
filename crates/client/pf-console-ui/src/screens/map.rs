@@ -362,7 +362,8 @@ impl Map {
         }
     }
 
-    pub(crate) fn who(&self) -> Who {
+    /// Who the map is open for.
+    pub fn who(&self) -> Who {
         self.facts.who
     }
 

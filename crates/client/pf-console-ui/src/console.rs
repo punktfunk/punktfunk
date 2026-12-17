@@ -371,6 +371,21 @@ impl Console {
         self.shell.draw_map(canvas, map, w, h, &self.fonts, pads);
     }
 
+    /// `compact`, else this console's open map, alone in a `w` × `h` canvas over whatever is
+    /// under it: a host whose console is off screen during a stream draws the map this way.
+    /// `false` with no map to draw.
+    pub fn draw_map_alone(
+        &mut self,
+        canvas: &Canvas,
+        compact: Option<&mut crate::Map>,
+        w: u32,
+        h: u32,
+        pads: &[PadInfo],
+    ) -> bool {
+        self.fonts.begin_frame();
+        (self.shell).draw_map_alone(canvas, compact, (w, h), &self.fonts, pads)
+    }
+
     /// A click or a touch on the chip or the hint tray's ☰ asked for the map.
     pub fn map_asked(&mut self) -> bool {
         self.shell.map_asked()

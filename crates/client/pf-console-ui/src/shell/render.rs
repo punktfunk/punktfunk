@@ -147,6 +147,28 @@ impl Shell {
         map.draw(canvas, &self.ui, fonts, area, pads, k, dt);
     }
 
+    /// `compact`, else this console's open map, alone in a `w` × `h` canvas at the scale of its
+    /// height, ticking this console's clock as a frame does. `false` with no map to draw.
+    pub(crate) fn draw_map_alone(
+        &mut self,
+        canvas: &Canvas,
+        compact: Option<&mut crate::Map>,
+        (w, h): (u32, u32),
+        fonts: &Fonts,
+        pads: &[PadInfo],
+    ) -> bool {
+        let now = Instant::now();
+        let dt = (self.last_frame.replace(now))
+            .map_or(0.0, |t| (now - t).as_secs_f64().clamp(0.0, 0.05));
+        let Some(map) = compact.or(self.map.as_mut()) else {
+            return false;
+        };
+        let k = scale_for(f64::from(h));
+        let area = Rect::from_wh(w as f32, h as f32);
+        map.draw(canvas, &self.ui, fonts, area, pads, k, dt);
+        true
+    }
+
     /// This console's open map over its stream, in a `w` × `h` part at the console's scale for
     /// its height.
     /// `false` while no map is open.
