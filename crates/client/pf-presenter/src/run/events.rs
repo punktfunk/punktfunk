@@ -16,22 +16,26 @@ impl Shell {
         sides: &mut [Side],
         event: Event,
     ) -> Result<ControlFlow<Outcome>> {
-        let kb = at(sides, self.layout.keyboard());
+        let kb = keyboard_at(sides, &self.layout);
         if !matches!(event, Event::TextInput { .. }) {
             self.send_typed_key(&mut sides[kb]);
         }
         let i = match self.aim_event(&sides[kb], &event) {
-            aim::Target::Window => kb,
+            aim::Target::Window => Some(kb),
             aim::Target::Side(side) => at(sides, side),
             aim::Target::Click(side) => {
                 let i = at(sides, side);
-                if i != kb {
+                if i.is_some_and(|i| i != kb) {
                     self.leave(&mut sides[kb]);
                     self.layout.click(side);
                     self.gamepad.set_sides(&self.layout);
                 }
                 i
             }
+        };
+        // A side the window closed takes nothing.
+        let Some(i) = i else {
+            return Ok(ControlFlow::Continue(()));
         };
         let side = &mut sides[i];
         let event = self.across_windows(&mut side.stream, event);
@@ -365,7 +369,7 @@ impl Shell {
                 self.focus_lost = false;
                 // An auto-release (Alt-Tab) undoes itself; a chord release stays
                 // until the user opts in. With the ring up the grab waits for its close.
-                let side = &mut sides[at(sides, self.layout.keyboard())];
+                let side = &mut sides[keyboard_at(sides, &self.layout)];
                 let ring_open = side.ring_was_open;
                 if let Some(cap) = side.capture_mut() {
                     if cap.should_reengage() && cap.engage() && !ring_open {
@@ -851,7 +855,7 @@ impl Shell {
     /// `want_mask_ui` is [`Shell::ui_wants_mask`] of the keyboard's side, from before the pump
     /// tick.
     pub(super) fn pad_owner_tick(&mut self, sides: &mut [Side], want_mask_ui: bool) {
-        let kb = at(sides, self.layout.keyboard());
+        let kb = keyboard_at(sides, &self.layout);
         // The worker reads the pads' shortcuts before the mask: the exit chord still works
         // with input released or the ring up. A side the window closed takes none.
         while let Ok((side, pad, action, phase)) = self.shortcut_rx.try_recv() {

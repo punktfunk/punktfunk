@@ -703,8 +703,9 @@ impl Shell {
     }
 
     /// A dial that is not dialled again. A single stream alone ends on it; otherwise the side's
-    /// console gets its typed end, which routes a refusal by its reason. A dial the player
-    /// cancelled ends silent. `others`: another side has a stream.
+    /// console gets its typed end, which routes a refusal by its reason, and the window's grab
+    /// lifts if the side holds the keyboard. A dial the player cancelled ends silent.
+    /// `others`: another side has a stream.
     fn on_failed(
         &mut self,
         side: &mut Side,
@@ -728,7 +729,7 @@ impl Shell {
             (_, _, Some(reason)) => ConnectOutcome::Refused { msg, reason },
             _ => ConnectOutcome::ConnectFailed(msg),
         };
-        self.capture_off();
+        self.capture_off_for(side.id);
         self.end_stream(side, SessionPhase::Ended(end));
         ControlFlow::Continue(())
     }
@@ -930,13 +931,13 @@ impl Shell {
         }
     }
 
-    /// Hand back what the stream of `side` held: that side's pads, then the capture.
+    /// Hand back what the stream of `side` held: that side's pads, then its capture.
     fn release_stream(&mut self, side: SideId, st: &mut StreamState) {
         self.gamepad.detach(side);
         if let Some(cap) = &mut st.capture {
             cap.release(true);
         }
-        self.capture_off();
+        self.capture_off_for(side);
     }
 
     /// Stop the pump of `side`'s stream and show the console `phase`.

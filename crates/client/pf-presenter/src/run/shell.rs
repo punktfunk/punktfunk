@@ -275,6 +275,14 @@ impl Shell {
         apply_capture(&mut self.window, &self.mouse, false, false, inhibit, 0);
     }
 
+    /// [`Self::capture_off`] for the stream of `side`. Only the keyboard's side holds the
+    /// window's grab, so another side's stream leaves it alone.
+    pub(super) fn capture_off_for(&mut self, side: SideId) {
+        if side == self.layout.keyboard() {
+            self.capture_off();
+        }
+    }
+
     /// Resize the window to `picture`, the size the stream is shown at (its view, else its
     /// mode), within the display's usable area, before the stream starts. Returns the pixel
     /// size asked for, which X11 applies later. Match-window and fullscreen keep the size they

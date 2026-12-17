@@ -625,7 +625,7 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
                 queued.push(e);
             }
             // Scroll routing reads the side the keyboard was on as the batch began.
-            let batch = at(&sides, sh.layout.keyboard());
+            let batch = keyboard_at(&sides, &sh.layout);
             sh.scroll_routing.begin(
                 sides[batch]
                     .stream
@@ -638,7 +638,7 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
                     break 'main outcome;
                 }
             }
-            let kb = at(&sides, sh.layout.keyboard());
+            let kb = keyboard_at(&sides, &sh.layout);
             sh.send_typed_key(&mut sides[kb]);
             // Native events forward only when capture owns the entire SDL batch.
             let holds = sh.overlay_holds(sides[batch].id);
@@ -717,9 +717,15 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
     outcome
 }
 
-/// Where `side` is in `sides`; the first side for one that is gone.
-fn at(sides: &[Side], side: SideId) -> usize {
-    sides.iter().position(|s| s.id == side).unwrap_or(0)
+/// Where `side` is in `sides`; `None` for a side the window closed.
+fn at(sides: &[Side], side: SideId) -> Option<usize> {
+    sides.iter().position(|s| s.id == side)
+}
+
+/// Where the keyboard's side is in `sides`. The layout and `sides` open and close a side
+/// together, and a closed side's keyboard moves to the side that takes its room.
+fn keyboard_at(sides: &[Side], layout: &Sides) -> usize {
+    at(sides, layout.keyboard()).expect("the keyboard's side is open")
 }
 
 /// A side other than `sides[i]` has a stream.
@@ -839,6 +845,23 @@ fn in_gamescope() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A side the window closed is nowhere in the list: no lookup lands on another side.
+    #[test]
+    fn a_closed_side_is_not_found() {
+        let mut layout = Sides::new(2);
+        let first = layout.keyboard();
+        let second = layout.open(Who::Keyboard).expect("room for a second side");
+        let sides = [Side::new(first, None), Side::new(second, None)];
+        assert_eq!(at(&sides, second), Some(1));
+        layout.close(second);
+        assert_eq!(at(&sides[..1], second), None);
+        assert_eq!(
+            keyboard_at(&sides[..1], &layout),
+            0,
+            "the keyboard moved to the first"
+        );
+    }
 
     /// KDE fractional scaling advertises points; "Native" must recover the panel pixels.
     #[test]
