@@ -311,7 +311,7 @@ fn listener_state(
             && cfg.policy.va_rounds_linear_pitch,
         // Same predicate `hdr_modifier_offers` used for the NVENC raw lane.
         hdr_tiled_raw,
-        import_policy: plan.import_policy.for_ten_bit_sdr(opts.ten_bit_sdr),
+        import_policy: plan.import_policy,
         import_state: ImportState::default(),
         dbg_log_n: 0,
         pts: crate::pts_provenance::PtsProvenance::new(),
@@ -1548,6 +1548,7 @@ mod tests {
             zerocopy: opts.allow_zerocopy,
             force_shm: false,
             want_hdr: opts.want_hdr,
+            ten_bit_sdr: opts.ten_bit_sdr,
             sdr10_native: opts.sdr10_native,
             want_444: false,
             backend_is_vaapi: policy.backend_is_vaapi,

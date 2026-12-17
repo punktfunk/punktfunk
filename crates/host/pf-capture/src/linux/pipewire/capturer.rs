@@ -404,6 +404,7 @@ fn spawn_pipewire(
         zerocopy,
         force_shm,
         want_hdr,
+        ten_bit_sdr: opts.ten_bit_sdr,
         // SHM is 8-bit, like HDR above.
         sdr10_native: sdr10_native && !force_shm,
         want_444,
