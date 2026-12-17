@@ -141,7 +141,7 @@ pub(crate) fn probe_devices(ctx: &Arc<AppCtx>) {
                 gpus: crate::gpu::adapter_names(),
                 speakers,
                 mics,
-                native: primary_mode(),
+                native: shell_display_mode(),
                 link: punktfunk_core::transport::ifinfo::local_link_facts(None),
             };
             if let Some(set) = ctx.shared.set_devices.lock().unwrap().as_ref() {
@@ -153,19 +153,20 @@ pub(crate) fn probe_devices(ctx: &Arc<AppCtx>) {
     }
 }
 
-/// The primary display's current mode in real pixels: what a Native stream asks for here.
-/// `None` when Windows names none.
-fn primary_mode() -> Option<punktfunk_core::Mode> {
+/// The current mode, in real pixels, of the display the shell window is on: the stream window
+/// opens there (`--window-pos`), so a Native stream asks for this. `None` when Windows names none.
+fn shell_display_mode() -> Option<punktfunk_core::Mode> {
     use windows::Win32::wingdi::DEVMODEW;
     use windows::Win32::winuser::{EnumDisplaySettingsW, ENUM_CURRENT_SETTINGS};
+    let device = shell_display_device()?;
     // SAFETY: DEVMODEW is integers, arrays and unions of integers; all-zero is a valid value.
     let mut dm: DEVMODEW = unsafe { std::mem::zeroed() };
     dm.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
     // SAFETY: `dm` is a local with `dmSize` set, the one field the call reads before filling it;
-    // a null device name is the current display device.
+    // `device` is a NUL-terminated name Windows wrote, alive for the call.
     let ok = unsafe {
         EnumDisplaySettingsW(
-            windows::core::PCWSTR::null(),
+            windows::core::PCWSTR(device.as_ptr()),
             ENUM_CURRENT_SETTINGS,
             &mut dm,
         )
@@ -180,7 +181,7 @@ fn primary_mode() -> Option<punktfunk_core::Mode> {
         60
     };
     // DEVMODEW cuts 59.94 Hz to 59 (Windows 7 and later): the display path states the rate it cut.
-    let mhz = primary_refresh_mhz()
+    let mhz = display_refresh_mhz(&device)
         .filter(|m| m.abs_diff(whole.saturating_mul(1000)) < 1000)
         .unwrap_or(whole.saturating_mul(1000));
     Some(punktfunk_core::Mode::exact(
@@ -190,29 +191,40 @@ fn primary_mode() -> Option<punktfunk_core::Mode> {
     ))
 }
 
-/// The primary display's exact rate in millihertz, off the active display path Windows names
-/// for it. `None` when it names none.
-fn primary_refresh_mhz() -> Option<u32> {
-    use windows::Win32::windef::POINT;
+/// The GDI device name (`\\.\DISPLAY2`) of the monitor the shell window is on, or of the
+/// primary monitor while there is no shell window.
+fn shell_display_device() -> Option<[u16; 32]> {
+    use windows::Win32::windef::{HWND, POINT};
+    use windows::Win32::winuser::{
+        GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITORINFOEXW,
+        MONITOR_DEFAULTTOPRIMARY,
+    };
+    let mut info = MONITORINFOEXW::default();
+    info.base.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    let flags = MONITOR_DEFAULTTOPRIMARY as u32;
+    // SAFETY: the shell handle is live (`raw` checks it) and only read; the monitor handle goes
+    // straight back to Win32. `info` is a local whose `cbSize` names the EX form, which starts
+    // with the MONITORINFO the call is typed for.
+    let named = unsafe {
+        let monitor = match crate::shell_window::raw() {
+            Some(h) => MonitorFromWindow(h as HWND, flags),
+            None => MonitorFromPoint(POINT::default(), flags),
+        };
+        GetMonitorInfoW(monitor, (&raw mut info).cast::<MONITORINFO>())
+    };
+    named.as_bool().then_some(info.szDevice)
+}
+
+/// The exact rate in millihertz of GDI display `device`, off the active display path Windows
+/// names for it. `None` when it names none.
+fn display_refresh_mhz(device: &[u16; 32]) -> Option<u32> {
     use windows::Win32::wingdi::{
         DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_MODE_INFO,
         DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME, QDC_ONLY_ACTIVE_PATHS,
     };
     use windows::Win32::winuser::{
-        DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, GetMonitorInfoW, MonitorFromPoint,
-        QueryDisplayConfig, MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTOPRIMARY,
+        DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QueryDisplayConfig,
     };
-    let mut info = MONITORINFOEXW::default();
-    info.base.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
-    // SAFETY: the primary monitor's handle goes straight back to Win32. `info` is a local
-    // whose `cbSize` names the EX form, which starts with the MONITORINFO the call is typed for.
-    let named = unsafe {
-        let monitor = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY as u32);
-        GetMonitorInfoW(monitor, (&raw mut info).cast::<MONITORINFO>())
-    };
-    if !named.as_bool() {
-        return None;
-    }
     let flags = QDC_ONLY_ACTIVE_PATHS as u32;
     let (mut np, mut nm) = (0u32, 0u32);
     // SAFETY: both counts are live locals the call fills.
@@ -246,7 +258,7 @@ fn primary_refresh_mhz() -> Option<u32> {
         // SAFETY: the header states the packet's own type and size, and `name` outlives the call.
         let found = unsafe { DisplayConfigGetDeviceInfo(&mut name.header) } == 0;
         let rate = p.targetInfo.refreshRate;
-        (found && name.viewGdiDeviceName == info.szDevice && rate.Denominator > 0).then(|| {
+        (found && name.viewGdiDeviceName == *device && rate.Denominator > 0).then(|| {
             let den = u64::from(rate.Denominator);
             ((u64::from(rate.Numerator) * 1000 + den / 2) / den) as u32
         })
