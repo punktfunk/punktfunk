@@ -28,6 +28,7 @@ impl Shell {
                 if i != kb {
                     self.leave(&mut sides[kb]);
                     self.layout.click(side);
+                    self.gamepad.set_sides(&self.layout);
                 }
                 i
             }
@@ -845,39 +846,36 @@ impl Shell {
         }
     }
 
-    /// Who owns the pads: what their shortcuts fire, the ring, the mask, and a title playing
-    /// here, which takes them from the console. The pads are the window's, so each gate is the
-    /// union over the sides: a pad's shortcut fires on the keyboard's side, the ring holds them
-    /// while any side's ring is up, and the menu events go to the keyboard's side's ring first.
+    /// Who owns each side's pads: what their shortcuts fire, the ring, the mask, and a title
+    /// playing here, which takes them from that side's console. Each gate names its side.
     /// `want_mask_ui` is [`Shell::ui_wants_mask`] of the keyboard's side, from before the pump
     /// tick.
     pub(super) fn pad_owner_tick(&mut self, sides: &mut [Side], want_mask_ui: bool) {
         let kb = at(sides, self.layout.keyboard());
         // The worker reads the pads' shortcuts before the mask: the exit chord still works
-        // with input released or the ring up.
-        while let Ok((_, pad, action, phase)) = self.shortcut_rx.try_recv() {
-            self.fire_action(&mut sides[kb], Some(pad), &action, phase);
+        // with input released or the ring up. A side the window closed takes none.
+        while let Ok((side, pad, action, phase)) = self.shortcut_rx.try_recv() {
+            if let Some(i) = sides.iter().position(|s| s.id == side) {
+                self.fire_action(&mut sides[i], Some(pad), &action, phase);
+            }
         }
-        // A pad the console holds open is shared with the game, and a second writer fights it
-        // for rumble and lights: closed while the title plays here.
-        let let_go = self.browse
-            && sides.iter().all(|side| {
-                side.stream.is_none()
-                    && (self.overlay.as_ref()).is_some_and(|o| o.playing_here(side.id))
-            });
-        if let_go != self.let_go {
-            self.let_go = let_go;
-            self.gamepad.set_menu_mode(SideId::FIRST, !let_go);
-        }
-        // While the ring is up, or the console holds a launch over the live stream, the
-        // pad belongs to the overlay: masked off the wire, polled into menu events. The
-        // three gates that keep pad input off client UI flip together.
-        let nav_was = sides.iter().any(|side| side.ring_was_open);
-        let masked_was = sides.iter().any(|side| side.mask_applied);
         for (i, side) in sides.iter_mut().enumerate() {
+            // A pad the console holds open is shared with the game, and a second writer fights
+            // it for rumble and lights: closed while the title plays here.
+            let let_go = self.browse
+                && side.stream.is_none()
+                && (self.overlay.as_ref()).is_some_and(|o| o.playing_here(side.id));
+            if let_go != side.let_go {
+                side.let_go = let_go;
+                self.gamepad.set_menu_mode(side.id, !let_go);
+            }
+            // While the ring is up, or the console holds a launch over the live stream, the
+            // side's pads belong to the overlay: masked off the wire, polled into menu events.
+            // The three gates that keep pad input off client UI flip together.
             let ring_open = side.stream.is_some() && self.overlay_holds(side.id);
             if ring_open != side.ring_was_open {
                 side.ring_was_open = ring_open;
+                self.gamepad.set_ring_nav(side.id, ring_open);
                 if !ring_open {
                     side.ring_opener = None;
                 }
@@ -899,31 +897,74 @@ impl Shell {
                 }
             }
             // One owner for the mask: any gate that wants the pads keeps them masked.
-            side.mask_applied = (want_mask_ui && i == kb) || ring_open;
+            let mask = (want_mask_ui && i == kb) || ring_open;
+            if mask != side.mask_applied {
+                side.mask_applied = mask;
+                self.gamepad.set_masked(side.id, mask);
+            }
         }
-        let nav = sides.iter().any(|side| side.ring_was_open);
-        if nav != nav_was {
-            self.gamepad.set_ring_nav(SideId::FIRST, nav);
+        self.let_go = sides.iter().all(|side| side.let_go);
+        if sides.iter().any(|side| side.ring_was_open) {
+            self.menu_tick(sides, true);
         }
-        let masked = sides.iter().any(|side| side.mask_applied);
-        if masked != masked_was {
-            self.gamepad.set_masked(SideId::FIRST, masked);
-        }
-        let ring = match sides[kb].ring_was_open {
-            true => Some(sides[kb].id),
-            false => sides
-                .iter()
-                .find(|side| side.ring_was_open)
-                .map(|side| side.id),
-        };
-        if let Some(ring) = ring {
-            while let Ok(ev) = self.menu_rx.try_recv() {
-                if let Some(o) = self.overlay.as_mut() {
-                    o.handle_menu(ring, ev.event);
+    }
+
+    /// Each controller's menu events go to its own side: to the ring while it is up, else to
+    /// the console while no stream is engaged there (a connect in flight included, so B can
+    /// cancel the dial), whose detent goes back to that side's pads. `ring_first`: the ring's
+    /// pass, where a side with both hears the ring. A side with neither drops the event.
+    pub(super) fn menu_tick(&mut self, sides: &[Side], ring_first: bool) {
+        while let Ok(ev) = self.menu_rx.try_recv() {
+            let Some(id) = ev.side else {
+                sideless_menu_event(ev);
+                continue;
+            };
+            let Some(side) = sides.iter().find(|s| s.id == id) else {
+                continue;
+            };
+            let console = self.browse && !side.engaged();
+            let Some(o) = self.overlay.as_mut() else {
+                continue;
+            };
+            match menu_taker(side.ring_was_open, console, ring_first) {
+                Some(MenuTaker::Ring) => {
+                    o.handle_menu(id, ev.event);
                 }
+                Some(MenuTaker::Console) => {
+                    if let Some(pulse) = o.handle_menu(id, ev.event) {
+                        self.gamepad.menu_rumble(id, pulse);
+                    }
+                }
+                None => {}
             }
         }
     }
+}
+
+/// Who on a side hears a controller's menu event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MenuTaker {
+    /// The ring, or a launch the console holds over the stream. No detent goes back.
+    Ring,
+    /// The console, whose detent goes back to the side's pads.
+    Console,
+}
+
+/// The side's ring if it is up and this is the ring's pass or the console hears none, else its
+/// console if no stream is engaged there in browse mode (`console`), else nobody.
+fn menu_taker(ring: bool, console: bool, ring_first: bool) -> Option<MenuTaker> {
+    match (ring, console) {
+        (true, false) => Some(MenuTaker::Ring),
+        (true, true) if ring_first => Some(MenuTaker::Ring),
+        (_, true) => Some(MenuTaker::Console),
+        (false, false) => None,
+    }
+}
+
+/// A menu event of a controller that has no side during a split. It steers nothing until it
+/// picks one, and nothing here asks it yet.
+fn sideless_menu_event(ev: PadMenuEvent) {
+    tracing::trace!(pad = ev.pad, event = ?ev.event, "menu event of a controller with no side");
 }
 
 /// Why SDL text input is on.
@@ -1398,6 +1439,31 @@ pub(super) fn cursor_surface_scale(window: &sdl3::video::Window) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The ring's pass hands a side's menu event to its ring, the console's pass to its console
+    /// while nothing is engaged there, and either pass to the only one listening.
+    #[test]
+    fn a_menu_event_goes_to_the_ring_or_the_console_of_its_side() {
+        use MenuTaker::*;
+        // (ring up, console hears, ring's pass) -> taker
+        let rows = [
+            ((true, false, true), Some(Ring)),
+            ((true, false, false), Some(Ring)),
+            ((true, true, true), Some(Ring)),
+            ((true, true, false), Some(Console)),
+            ((false, true, true), Some(Console)),
+            ((false, true, false), Some(Console)),
+            ((false, false, true), None),
+            ((false, false, false), None),
+        ];
+        for ((ring, console, ring_first), want) in rows {
+            assert_eq!(
+                menu_taker(ring, console, ring_first),
+                want,
+                "ring {ring}, console {console}, ring's pass {ring_first}"
+            );
+        }
+    }
 
     /// Only Xwayland's absolute pointer carries warps; its relative and gesture siblings
     /// and every real device keep the capture model's deltas.

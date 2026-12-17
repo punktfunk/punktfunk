@@ -333,8 +333,9 @@ struct Shell {
     keys: shortcuts::Keys,
     /// SDL's screen saver hold as last set. SDL holds it from start, so this begins `true`.
     screen_held: bool,
-    /// A title this device's own host started is up: the console draws nothing, holds no
-    /// pad and no screen saver ([`Overlay::playing_here`]), edge-tracked.
+    /// A title this device's own host started plays on every side: the console draws nothing
+    /// and holds no screen saver ([`Overlay::playing_here`]). Each side lets its pads go on
+    /// its own ([`Side::let_go`]).
     let_go: bool,
     pump: GamepadPump,
     gamepad: GamepadService,
@@ -396,6 +397,9 @@ struct Side {
     ring_was_open: bool,
     /// The pad mask as last pushed, so the mask changes on an edge only.
     mask_applied: bool,
+    /// A title this device's own host started plays on this side: its console holds no pad,
+    /// edge-tracked.
+    let_go: bool,
 }
 
 impl Side {
@@ -412,7 +416,15 @@ impl Side {
             ring_opener: None,
             ring_was_open: false,
             mask_applied: false,
+            let_go: false,
         }
+    }
+
+    /// Its stream has connected: the worker forwards its pads, and its console hears none.
+    fn engaged(&self) -> bool {
+        self.stream
+            .as_ref()
+            .is_some_and(|st| st.connector.is_some())
     }
 
     /// The side's capture, once its stream is connected.
@@ -647,6 +659,9 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
             }
             sh.text_input_tick(sides[kb].id);
             sh.pad_owner_tick(&mut sides, want_mask_ui);
+            if sh.browse && !sides.iter().all(Side::engaged) {
+                sh.menu_tick(&sides, false);
+            }
             for i in 0..sides.len() {
                 if let ModeCtl::Browse(on_action) = &mut mode {
                     let others = others_stream(&sides, i);
@@ -713,11 +728,16 @@ fn others_stream(sides: &[Side], i: usize) -> bool {
 }
 
 impl Shell {
-    /// Opens a side for `who`, cut from the side `who` is on, with its console in front.
-    /// `None` once the presenter draws no more sides.
+    /// Opens a side for `who`, cut from the side `who` is on, with its console in front. The
+    /// pad worker hears the new sides first, so its menu mode names a side it holds. `None`
+    /// once the presenter draws no more sides.
     #[allow(dead_code)] // No caller until players can open a side.
     fn open_side(&mut self, sides: &mut Vec<Side>, who: Who) -> Option<SideId> {
         let id = self.layout.open(who)?;
+        self.gamepad.set_sides(&self.layout);
+        if self.browse {
+            self.gamepad.set_menu_mode(id, true);
+        }
         sides.push(Side::new(id, None));
         if let Some(o) = self.overlay.as_mut() {
             o.open_side(id);
@@ -725,8 +745,9 @@ impl Shell {
         Some(id)
     }
 
-    /// Closes `side`: its stream quits and stops, then its picture and its console go. The
-    /// side that takes its room takes the keyboard if it was there. The last side stays open.
+    /// Closes `side`: its pads let go of its stream, which quits and stops, then its picture
+    /// and its console go. The side that takes its room takes the keyboard if it was there.
+    /// The last side stays open.
     #[allow(dead_code)] // No caller until players can open a side.
     fn close_side(&mut self, sides: &mut Vec<Side>, side: SideId) {
         let Some(i) = sides.iter().position(|s| s.id == side) else {
@@ -735,7 +756,9 @@ impl Shell {
         if self.layout.close(side).is_none() {
             return;
         }
+        self.gamepad.set_sides(&self.layout);
         if let Some(mut st) = sides.remove(i).stream {
+            self.gamepad.detach(side);
             let held = st.capture.as_ref().is_some_and(|cap| cap.captured());
             st.request_quit();
             if held {

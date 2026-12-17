@@ -1679,7 +1679,9 @@ impl Worker {
                 }
                 self.push_sc2_gate();
             }
-            Ctl::TapButton(side, bit) => self.on_tap(side, bit),
+            Ctl::TapButton(side, bit) => {
+                self.on_tap(side.unwrap_or_else(|| self.placement.keyboard()), bit)
+            }
             Ctl::Mask(side, on) => self.on_mask(side, on),
             Ctl::Forwarding(on) => self.on_forwarding(on),
             Ctl::PadAudioPrefs(bits) => self.pad_audio_prefs = bits & 0x03,

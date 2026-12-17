@@ -129,7 +129,8 @@ enum Ctl {
     Forwarding(bool),
     /// Physical Guide and Quick Access reach the host.
     SystemButtons(bool),
-    TapButton(SideId, u32),
+    /// `None`: the side the keyboard is on.
+    TapButton(Option<SideId>, u32),
     /// Pad-audio streams to render: bit0 = haptics, bit1 = speaker. Settings half of
     /// the tier-A capability declared at slot open.
     PadAudioPrefs(u8),
@@ -341,24 +342,25 @@ impl GamepadService {
         let _ = self.ctl.send(Ctl::SystemButtons(forward_raw));
     }
 
-    /// Synthetic host Guide on the stream of `side`: down now, up
-    /// [`TAP_PRESS`](crate::shortcuts::TAP_PRESS) later, on its first forwarded slot (pad 0 if
-    /// none). No-op with no stream there.
-    pub fn tap_guide(&self, side: SideId) {
-        self.tap_button(side, wire::BTN_GUIDE);
+    /// Synthetic host Guide on the stream of the side the keyboard is on, for a caller outside
+    /// the window: down now, up [`TAP_PRESS`](crate::shortcuts::TAP_PRESS) later, on its first
+    /// forwarded slot (pad 0 if none). No-op with no stream there.
+    pub fn tap_guide(&self) {
+        let _ = self.ctl.send(Ctl::TapButton(None, wire::BTN_GUIDE));
     }
 
-    /// [`Self::tap_guide`] for any system button — the quick-action ring's route, which
-    /// carries the bit its slot stands for. `MISC1` stands for Quick Access ([`Self::tap_qam`]).
+    /// A synthetic tap of any system button on the stream of `side` — the quick-action ring's
+    /// route, which carries the bit its slot stands for. `MISC1` stands for Quick Access
+    /// ([`Self::tap_qam`]).
     pub fn tap_button(&self, side: SideId, bit: u32) {
-        let _ = self.ctl.send(Ctl::TapButton(side, bit));
+        let _ = self.ctl.send(Ctl::TapButton(Some(side), bit));
     }
 
-    /// The host's Quick Access: `MISC1` where that pad's host device has the button, else
-    /// Guide and then A, the chord Steam reads on every other pad
-    /// ([`wire::quick_access_presses`]). Synthetic only: a physical press is never rewritten.
-    pub fn tap_qam(&self, side: SideId) {
-        self.tap_button(side, wire::BTN_MISC1);
+    /// The host's Quick Access, as [`Self::tap_guide`] taps Guide: `MISC1` where that pad's
+    /// host device has the button, else Guide and then A, the chord Steam reads on every other
+    /// pad ([`wire::quick_access_presses`]). Synthetic only: a physical press is never rewritten.
+    pub fn tap_qam(&self) {
+        let _ = self.ctl.send(Ctl::TapButton(None, wire::BTN_MISC1));
     }
 
     /// Tier-A capability bits declared at slot open (DualSense/Edge only; others

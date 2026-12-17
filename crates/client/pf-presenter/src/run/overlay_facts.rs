@@ -130,7 +130,7 @@ impl Shell {
                 .mic_muted_at
                 .and_then(|at| punktfunk_core::client::mic_mute_notice(mic_muted, at.elapsed())),
             audio_mute,
-            held: live.map_or_else(Vec::new, |_| self.gamepad.held(SideId::FIRST)),
+            held: live.map_or_else(Vec::new, |_| self.gamepad.held(side.id)),
             resizing: live.is_some_and(|st| st.resize_overlay.active()),
             pad,
             pads: if console_visible {

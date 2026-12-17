@@ -598,7 +598,7 @@ impl Shell {
                     refused,
                 } => return self.on_failed(side, others, msg, trust_rejected, refused),
                 SessionEvent::Ended(reason) | SessionEvent::Lost(reason) => {
-                    self.release_stream(st);
+                    self.release_stream(id, st);
                     if aim::on_end(self.browse, others) == aim::End::Exit {
                         return ControlFlow::Break(Outcome::Ended(reason));
                     }
@@ -612,7 +612,7 @@ impl Shell {
                 }
                 // A restart the model declined: the player cancelled the dial.
                 SessionEvent::HostNotReady(_) | SessionEvent::CodecFallback { .. } => {
-                    self.release_stream(st);
+                    self.release_stream(id, st);
                     self.end_stream(side, SessionPhase::Ended(ConnectOutcome::Cancelled));
                     break;
                 }
@@ -632,7 +632,7 @@ impl Shell {
             return;
         };
         if r.release {
-            self.release_stream(st);
+            self.release_stream(side.id, st);
         }
         let mut params = st.params.clone();
         if r.connector_mode
@@ -773,7 +773,7 @@ impl Shell {
         self.window
             .set_title(&format!("{} · {}", self.opts.window_title, st.mode_line))
             .ok();
-        self.gamepad.attach(SideId::FIRST, c.clone());
+        self.gamepad.attach(side, c.clone());
         st.clock_offset = Some(c.clock_offset_shared());
         st.video_e2e = Some(c.video_e2e_shared());
         // gamescope's EIS grants only a relative pointer — absolute would be
@@ -930,9 +930,9 @@ impl Shell {
         }
     }
 
-    /// Hand back what a connected stream held: the pads, then the capture.
-    fn release_stream(&mut self, st: &mut StreamState) {
-        self.gamepad.detach(SideId::FIRST);
+    /// Hand back what the stream of `side` held: that side's pads, then the capture.
+    fn release_stream(&mut self, side: SideId, st: &mut StreamState) {
+        self.gamepad.detach(side);
         if let Some(cap) = &mut st.capture {
             cap.release(true);
         }
@@ -952,8 +952,8 @@ impl Shell {
 }
 
 impl Shell {
-    /// Browse mode's console on `side`: menu events while no stream is engaged there, and the
-    /// action the console took; a launch refused before its dial ends the console's connect.
+    /// Browse mode's console on `side`: the action the console took; a launch refused before
+    /// its dial ends the console's connect. Its menu events come from [`Shell::menu_tick`].
     /// `others`: another side has a stream. `Break` is the console's Quit.
     pub(super) fn browse_tick(
         &mut self,
@@ -962,19 +962,6 @@ impl Shell {
         on_action: &mut OnAction<'_>,
     ) -> ControlFlow<Outcome> {
         let (id, stream) = (side.id, &mut side.stream);
-        // Menu events flow to the keyboard's side while no stream is engaged there —
-        // including a connect in flight, so B can cancel the dial. Once attached, the worker
-        // forwards raw input instead.
-        let menus = id == self.layout.keyboard();
-        if menus && stream.as_ref().is_none_or(|s| s.connector.is_none()) {
-            while let Ok(ev) = self.menu_rx.try_recv() {
-                if let Some(o) = self.overlay.as_mut() {
-                    if let Some(pulse) = o.handle_menu(id, ev.event) {
-                        self.gamepad.menu_rumble(id, pulse);
-                    }
-                }
-            }
-        }
         if let Some(action) = self.overlay.as_mut().and_then(|o| o.take_action(id)) {
             match action {
                 OverlayAction::CancelConnect => {
@@ -1146,7 +1133,7 @@ impl Shell {
             }
             // The pad worker owns the wire index and the owed release, so this one is
             // the service's, not `ring_command`'s.
-            RingCommand::TapButton(bit) => self.gamepad.tap_button(SideId::FIRST, bit),
+            RingCommand::TapButton(bit) => self.gamepad.tap_button(side.id, bit),
             // This stream only: the next connect reads the saved setting again.
             RingCommand::CyclePadType => {
                 let next =
