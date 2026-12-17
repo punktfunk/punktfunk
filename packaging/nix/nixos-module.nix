@@ -49,9 +49,31 @@ let
   cfg = config.services.punktfunk;
   system = pkgs.stdenv.hostPlatform.system;
 
-  # The host, client and gamescope dlopen Mesa from /run/opengl-driver, which loads only on the
-  # glibc it was built for or newer. Built from this system's nixpkgs, they always match it.
+  # The host, client and gamescope load this system's GPU driver from /run/opengl-driver. A shared
+  # library loads once per process, so the driver gets the binary's copy of each library both use.
+  # The cached build serves when no such copy is older than the system's; else the system builds.
+  sharedLibraries = p: [
+    (lib.versions.majorMinor p.glibc.version) # glibc adds symbol versions per release, not per patch
+    p.stdenv.cc.cc.version # libstdc++
+    p.libdrm.version
+    p.wayland.version
+    (p.libxcb or p.xorg.libxcb).version
+    p.expat.version
+    p.zlib.version
+    p.zstd.version
+  ];
+  pinnedLibraries = sharedLibraries self.lib.pinnedPkgs.${system};
+  systemLibraries = sharedLibraries pkgs;
+  driverLoadsCached = lib.all lib.id (
+    lib.zipListsWith lib.versionAtLeast pinnedLibraries systemLibraries
+  );
+  # Gamescope's WSI layer also loads into the system's games, so its libraries must match exactly.
+  layerLoadsCached = pinnedLibraries == systemLibraries;
+  pick = cachedLoads: name: (if cachedLoads then self.packages.${system} else systemBuilt).${name};
   systemBuilt = self.lib.packagesWith pkgs;
+  defaultText =
+    rule: name:
+    lib.literalMD "`punktfunk.packages.\${system}.${name}` (in the binary cache) when this system's shared libraries are ${rule} the pinned nixpkgs', else `(punktfunk.lib.packagesWith pkgs).${name}`";
 
   # host.env rendering: booleans → 1/0 (what PUNKTFUNK_* knobs expect), everything else verbatim.
   renderVal = v: if lib.isBool v then (if v then "1" else "0") else toString v;
@@ -129,11 +151,11 @@ in
 
       package = mkOption {
         type = types.package;
-        default = systemBuilt.punktfunk-host;
-        defaultText = literalExpression "(punktfunk.lib.packagesWith pkgs).punktfunk-host";
+        default = pick driverLoadsCached "punktfunk-host";
+        defaultText = defaultText "no newer than" "punktfunk-host";
         description = ''
-          The punktfunk-host package (bundles punktfunk-host + punktfunk-tray). Built from this
-          system's nixpkgs so it can load the system's GPU driver.
+          The punktfunk-host package (bundles punktfunk-host + punktfunk-tray). The cached build
+          when it can load this system's GPU driver, else built from this system's nixpkgs.
         '';
       };
 
@@ -287,11 +309,11 @@ in
 
       gamescopePackage = mkOption {
         type = types.package;
-        default = systemBuilt.punktfunk-gamescope;
-        defaultText = literalExpression "(punktfunk.lib.packagesWith pkgs).punktfunk-gamescope";
+        default = pick layerLoadsCached "punktfunk-gamescope";
+        defaultText = defaultText "the same as" "punktfunk-gamescope";
         description = ''
-          The patched gamescope used when `gamescopeHdr = true`. Built from this system's
-          nixpkgs, like the host.
+          The patched gamescope used when `gamescopeHdr = true`. The cached build when its WSI
+          layer can also load into this system's games, else built from this system's nixpkgs.
         '';
       };
     };
@@ -301,11 +323,11 @@ in
 
       package = mkOption {
         type = types.package;
-        default = systemBuilt.punktfunk-client;
-        defaultText = literalExpression "(punktfunk.lib.packagesWith pkgs).punktfunk-client";
+        default = pick driverLoadsCached "punktfunk-client";
+        defaultText = defaultText "no newer than" "punktfunk-client";
         description = ''
-          The punktfunk-client package (bundles punktfunk-client + punktfunk-session). Built from
-          this system's nixpkgs so it can load the system's GPU driver.
+          The punktfunk-client package (bundles punktfunk-client + punktfunk-session). The cached
+          build when it can load this system's GPU driver, else built from this system's nixpkgs.
         '';
       };
 

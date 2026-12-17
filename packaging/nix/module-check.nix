@@ -55,19 +55,34 @@ let
       "punktfunk-gamescope"
     ] (name: fakeDrv "${prefix}${name}");
 
-  # `system-` marks the packages built from the system's nixpkgs.
-  stubSelf = {
-    packages.${system} = stubPackages "";
-    lib.packagesWith = _: stubPackages "system-";
+  # A pinned nixpkgs reduced to the library versions the module compares.
+  libsAt = v: {
+    glibc.version = "${v}-1";
+    stdenv.cc.cc.version = v;
+    libdrm.version = v;
+    wayland.version = v;
+    libxcb.version = v;
+    expat.version = v;
+    zlib.version = v;
+    zstd.version = v;
   };
 
-  # A machine just complete enough for eval-config, plus the scenario under test.
-  evalWith =
-    scenario:
+  # `system-` marks the packages built from the system's nixpkgs.
+  stubSelf = pinned: {
+    packages.${system} = stubPackages "";
+    lib.packagesWith = _: stubPackages "system-";
+    lib.pinnedPkgs.${system} = pinned;
+  };
+
+  # A machine just complete enough for eval-config, plus the scenario under test. The pinned
+  # libraries are older than the system's, so the defaults are the system build.
+  evalWith = evalPinned (libsAt "0");
+  evalPinned =
+    pinned: scenario:
     (import "${nixpkgs}/nixos/lib/eval-config.nix" {
       inherit system;
       modules = [
-        (module stubSelf)
+        (module (stubSelf pinned))
         {
           boot.loader.grub.enable = false;
           fileSystems."/" = {
@@ -138,6 +153,16 @@ let
   };
 
   clientOnly = evalWith { services.punktfunk.client.enable = true; };
+
+  hostAndClient = {
+    services.punktfunk.host.enable = true;
+    services.punktfunk.client.enable = true;
+  };
+  # Pinned libraries newer than the system's: the driver loads into the cached host and client,
+  # but gamescope's layer would not load into the system's games.
+  pinnedNewer = evalPinned (libsAt "999") hostAndClient;
+  # The system runs the pinned nixpkgs: everything comes from the cache.
+  pinnedSame = evalPinned (import "${nixpkgs}" { inherit system; }) hostAndClient;
 
   # The Steam Frame adapter hook rides on NetworkManager, which `desktop` leaves off.
   networkManager = evalWith {
@@ -658,9 +683,9 @@ let
         && !(clientOnly.systemd.services ? punktfunk-restart-user-units);
     }
 
-    # --- GPU-loading packages come from the system's nixpkgs -----------------------------------
+    # --- GPU-loading packages: cached where the system's driver loads into them ----------------
     {
-      name = "host, client and gamescope default to the system build; web and scripting do not";
+      name = "with older pinned libraries, host, client and gamescope default to the system build";
       ok =
         let
           p = desktop.services.punktfunk;
@@ -671,6 +696,26 @@ let
         && p.web.package.name == "punktfunk-web"
         && p.scripting.package.name == "punktfunk-scripting"
         && p.seats.package.name == "punktfunk-seats";
+    }
+    {
+      name = "with newer pinned libraries, host and client come from the cache and gamescope does not";
+      ok =
+        let
+          p = pinnedNewer.services.punktfunk;
+        in
+        p.host.package.name == "punktfunk-host"
+        && p.client.package.name == "punktfunk-client"
+        && p.host.gamescopePackage.name == "system-punktfunk-gamescope";
+    }
+    {
+      name = "with the pinned nixpkgs, host, client and gamescope come from the cache";
+      ok =
+        let
+          p = pinnedSame.services.punktfunk;
+        in
+        p.host.package.name == "punktfunk-host"
+        && p.client.package.name == "punktfunk-client"
+        && p.host.gamescopePackage.name == "punktfunk-gamescope";
     }
   ];
 
