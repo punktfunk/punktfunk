@@ -460,6 +460,7 @@ impl Service {
             .name("punktfunk-console".into())
             .spawn(move || {
                 ServiceState {
+                    updater: update::Updater::start(console.clone(), crate::version::get()),
                     console,
                     library: library_model,
                     bus: bus_w,
@@ -534,6 +535,8 @@ struct ServiceState {
     /// The titles the last hidden list held: a title shown again joins the cached catalog as
     /// that list had it.
     hidden: Arc<Mutex<Vec<library::GameEntry>>>,
+    /// This app's own update.
+    updater: update::Updater,
 }
 
 /// At most one sweep in flight. The flag is set while one runs and cleared when its thread
@@ -673,6 +676,7 @@ impl ServiceState {
             }
 
             let streaming = self.console.streaming();
+            self.updater.tick(streaming);
             let probe_due = !streaming && self.to_probe().is_zero();
             let floor_due = !streaming && last_rows.elapsed() >= ROWS_FLOOR;
             if dirty || probe_due || floor_due {
@@ -799,6 +803,7 @@ impl ServiceState {
             } => {
                 self.launch_local(mgmt, port, fp_hex, app_id);
             }
+            ConsoleCmd::AppUpdate(ask) => self.updater.ask(ask, self.console.streaming()),
             ConsoleCmd::Install {
                 addr,
                 mgmt,
@@ -2125,6 +2130,8 @@ fn load_fake(shared: &LibraryShared, req: &RequestKey, path: &str) {
     }
     shared.set_games(req, to_model(&games));
 }
+
+mod update;
 
 #[cfg(test)]
 mod tests;

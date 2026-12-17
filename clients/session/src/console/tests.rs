@@ -496,6 +496,7 @@ fn service(library: &LibraryShared) -> ServiceState {
         stores: Stores::default(),
         learn_due: false,
         hidden: Arc::default(),
+        updater: super::update::Updater::idle(ConsoleShared::default()),
     }
 }
 
