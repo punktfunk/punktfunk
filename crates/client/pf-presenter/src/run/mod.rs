@@ -582,7 +582,7 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
             // Smoothness tightens it to the next latch-slot deadline.
             let timeout = stream
                 .as_ref()
-                .map_or(Duration::from_millis(15), |st| sh.clock.wake_timeout(st));
+                .map_or(Duration::from_millis(15), |st| sh.clock.wake_timeout(&[st]));
             let first = wait_event(&mut sh.event_pump, timeout);
             queued.extend(first);
             while let Some(e) = sh.event_pump.poll_event() {
