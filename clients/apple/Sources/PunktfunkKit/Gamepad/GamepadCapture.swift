@@ -769,6 +769,7 @@ public final class GamepadCapture {
         GamepadWire.dpadUp: .up, GamepadWire.dpadDown: .down,
         GamepadWire.dpadLeft: .left, GamepadWire.dpadRight: .right,
         GamepadWire.a: .confirm, GamepadWire.b: .back, GamepadWire.y: .centre,
+        GamepadWire.x: .tertiary,
     ]
 
     /// One transition the engine let through: to the host, or to the ring while it owns the pad.

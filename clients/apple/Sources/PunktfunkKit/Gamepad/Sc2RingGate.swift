@@ -102,6 +102,7 @@ final class Sc2RingGate {
             (GamepadWire.dpadUp, .up), (GamepadWire.dpadDown, .down),
             (GamepadWire.dpadLeft, .left), (GamepadWire.dpadRight, .right),
             (GamepadWire.a, .confirm), (GamepadWire.b, .back), (GamepadWire.y, .centre),
+            (GamepadWire.x, .tertiary),
         ]
         var events = map.filter { pressed & $0.0 != 0 }.map { Event.nav($0.1) }
         // The stick AIMS, the D-pad steps: the sector is the slot, so the dial follows the thumb

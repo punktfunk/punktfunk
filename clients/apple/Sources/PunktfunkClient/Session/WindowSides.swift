@@ -147,12 +147,14 @@ final class WindowSides: ObservableObject {
     }
 
     /// The board after an event: sides made and gone, the controllers placed, every console told.
+    /// A side that goes ends its stream, as End stream does; no other side's stream is touched.
     func apply(_ next: SidesBridge.Board?) {
         guard let next, bridge != nil else { return }
         board = next
         for s in next.sides where ids[s.id] == nil { ids[s.id] = Side() }
         let listed = Set(next.sides.map(\.id))
         for (id, side) in ids where !listed.contains(id) {
+            side.model.disconnect()
             ids[id] = nil
             discoveries[side.id] = nil
             players[side.id] = nil
@@ -368,6 +370,8 @@ final class MapOverlay: ConsoleViewDelegate {
         case .right: event = .right
         case .confirm: event = .confirm
         case .back: event = .back
+        // X arms the focused side's close, and the next X closes it, as on the console.
+        case .tertiary: event = .tertiary
         case .centre, .sector: return
         }
         bridge.menu(event, from: .pad)

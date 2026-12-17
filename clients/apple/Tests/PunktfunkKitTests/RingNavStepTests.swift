@@ -115,6 +115,11 @@ final class RingNavStepTests: XCTestCase {
         XCTAssertEqual(back.state, S(highlight: 6, cursor: 2))
         XCTAssertEqual(back.effects, [.haptic(.press)])
         XCTAssertEqual(step(S(sheet: true, cursor: 1), .centre).effects, [])
+        // X is the map's: neither the sheet nor the ring moves for it.
+        let x = step(S(sheet: true, cursor: 1), .tertiary)
+        XCTAssertEqual(x.state, S(sheet: true, cursor: 1))
+        XCTAssertEqual(x.effects, [])
+        XCTAssertEqual(step(S(highlight: 2), .tertiary).state, S(highlight: 2))
     }
 
     /// In the sheet the stick's sectors fold onto the four directions; neutral does nothing.
