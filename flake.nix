@@ -62,6 +62,7 @@
       ];
 
       pkgsFor = system: import nixpkgs { inherit system overlays; };
+      pinnedPkgs = forAllSystems pkgsFor;
 
       # Pin cargo/rustc EXACTLY to rust-toolchain.toml (channel 1.96.0 + rustfmt/clippy) so a Nix
       # build, a dev shell and CI all use the identical toolchain — the repo is deliberate about
@@ -98,12 +99,16 @@
           };
         };
 
-      packagesFor = system: packagesWith (pkgsFor system);
+      packagesFor = system: packagesWith pinnedPkgs.${system};
     in
     {
       # The package set built from the caller's nixpkgs. The NixOS module builds the host, client
-      # and gamescope this way, because they load the system's Mesa into their own process.
+      # and gamescope this way when the system's Mesa cannot load into the cached build.
       lib.packagesWith = pkgs: packagesWith (pkgs.appendOverlays overlays);
+
+      # The nixpkgs `packages` are built from, which the binary cache holds. The NixOS module compares
+      # its libraries with the system's to decide whether the cached build can load the GPU driver.
+      lib.pinnedPkgs = pinnedPkgs;
 
       packages = forAllSystems (
         system:

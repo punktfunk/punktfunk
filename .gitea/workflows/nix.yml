@@ -43,8 +43,8 @@
 #             This is the expensive tier and why the job timeout is 180 rather than 90.
 #
 #             A canary run first bumps nixpkgs to the newest nixos-unstable and pushes that lock to
-#             main once it built. A system whose nixpkgs follows ours then hits the cache for the
-#             host, client and gamescope too, which the NixOS module builds from the system's pkgs.
+#             main once it built. The NixOS module serves the host, client and gamescope from this
+#             build when the system's libraries are no newer than the lock's.
 #
 #             Only OUR paths are published — see the step for why that is both correct and the
 #             difference between ~300 MB and several GB per publish.

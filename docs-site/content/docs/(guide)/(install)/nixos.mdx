@@ -15,10 +15,12 @@ nix.settings = {
 };
 ```
 
-The host, the client and the patched gamescope are built against your system's nixpkgs, so they can
-load its GPU driver. The cache holds them only for the nixpkgs Punktfunk pins. With any other
-nixpkgs, each update compiles them, which can take an hour or more. To get them from the cache, let
-your nixpkgs follow Punktfunk's:
+The host and the client come from the cache when your GPU driver can load into them: when your
+nixpkgs' libraries are no newer than those of the nixpkgs Punktfunk pins. The patched gamescope
+needs them to match exactly, because its layer also loads into your games. Otherwise the module
+builds them against your nixpkgs, which can take an hour or more.
+
+To get all three from the cache every time, let your nixpkgs follow Punktfunk's:
 
 ```nix
 inputs.nixpkgs.follows = "punktfunk/nixpkgs";
