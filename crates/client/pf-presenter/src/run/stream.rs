@@ -78,7 +78,7 @@ impl StreamState {
             pace: Default::default(),
             last_displayed_ns: 0,
             last_shown_pts_ns: 0,
-            newest_turn: 0,
+            newest_turn: None,
             #[cfg(all(any(target_os = "linux", windows), feature = "pyrowave"))]
             pyro_latency_forced: false,
             health: PresentHealth::default(),

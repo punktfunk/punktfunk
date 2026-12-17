@@ -27,7 +27,9 @@ impl Shell {
             );
         }
         st.intake();
-        self.presenter.begin_present_turn(st.newest_turn);
+        if let Some((turn, frame)) = &st.newest_turn {
+            turn.begin(*frame);
+        }
         st.win.ticks += 1;
         if let Some(refresh_ns) = self.presenter.measured_refresh_ns() {
             if self.presenter.vblank_locked() {
@@ -62,8 +64,8 @@ impl Shell {
             PaceAction::Wait => false,
         };
         // Nothing taken in is waiting on this pass any more, unless the presenter was busy.
-        if !st.pace.is_busy() {
-            self.presenter.end_present_turn(st.newest_turn);
+        if let Some((turn, frame)) = st.newest_turn.as_ref().filter(|_| !st.pace.is_busy()) {
+            turn.end(*frame);
         }
         // Close the overlay window once per second.
         if st.win.start.elapsed() >= Duration::from_secs(1) {
@@ -409,7 +411,7 @@ impl StreamState {
             self.win.repeats += u32::from(repeat);
             #[cfg(all(any(target_os = "linux", windows), feature = "pyrowave"))]
             if let DecodedImage::PyroWave(p) = &f.image {
-                self.newest_turn = p.turn;
+                self.newest_turn = Some((p.present.clone(), p.turn));
             }
             #[cfg(all(any(target_os = "linux", windows), feature = "pyrowave"))]
             if self.store.is_smoothing() && matches!(f.image, DecodedImage::PyroWave(_)) {

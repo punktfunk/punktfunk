@@ -462,8 +462,8 @@ struct StreamState {
     last_displayed_ns: u64,
     /// Source stamp of the frame last seen on glass, for the spacing-error ledger.
     last_shown_pts_ns: u64,
-    /// Present turn of the newest wavelet frame taken in.
-    newest_turn: u64,
+    /// The newest wavelet frame taken in: its stream's present turn and its number there.
+    newest_turn: Option<(std::sync::Arc<pf_client_core::video_vk::PresentTurn>, u64)>,
     /// One-shot log latch: smoothness was requested but PyroWave collapsed the store
     /// to latency (plane-ring retirement assumes newest-wins).
     #[cfg(all(any(target_os = "linux", windows), feature = "pyrowave"))]

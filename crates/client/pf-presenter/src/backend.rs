@@ -280,16 +280,6 @@ mod presenter {
             each!(self, p => p.vulkan_decode())
         }
 
-        /// The present turn gates the decode lane's submits on the shared Vulkan queue; the
-        /// D3D11 backend shares no queue.
-        pub(crate) fn begin_present_turn(&self, turn: u64) {
-            vk_or!(self, p => p.begin_present_turn(turn), ())
-        }
-
-        pub(crate) fn end_present_turn(&self, turn: u64) {
-            vk_or!(self, p => p.end_present_turn(turn), ())
-        }
-
         pub(crate) fn wait_idle(&self) {
             each!(self, p => p.wait_idle())
         }
