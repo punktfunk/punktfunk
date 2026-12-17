@@ -206,6 +206,22 @@ pub(crate) fn full_range_for(
     )
 }
 
+/// The samples a session streams, from its bit depth, HDR and chroma: what a capture it shares
+/// must deliver, and what its own hands a joiner.
+pub(crate) fn sample_format(
+    encoder: &crate::encode::Resolved,
+    studio_asked: StudioAsk,
+    codec: crate::encode::Codec,
+    (bit_depth, hdr, chroma): (u8, bool, crate::encode::ChromaFormat),
+) -> crate::vdisplay::admission::SampleFormat {
+    crate::vdisplay::admission::SampleFormat {
+        bit_depth,
+        chroma_444: chroma.is_444(),
+        full_range: full_range_for(encoder, studio_asked, codec, hdr, bit_depth),
+        hdr,
+    }
+}
+
 /// Slices per frame toward a native client that takes multi-slice frames but names no count.
 pub const DEFAULT_SLICES: u32 = 4;
 

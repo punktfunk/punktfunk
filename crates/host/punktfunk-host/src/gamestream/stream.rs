@@ -954,18 +954,8 @@ fn gs_capture_output(
 /// a joiner.
 pub(super) fn sample_format(cfg: &StreamConfig) -> crate::vdisplay::admission::SampleFormat {
     let bit_depth = if cfg.hdr { 10 } else { 8 };
-    crate::vdisplay::admission::SampleFormat {
-        bit_depth,
-        chroma_444: cfg.chroma.is_444(),
-        full_range: crate::session_plan::full_range_for(
-            &cfg.encoder,
-            cfg.studio_asked,
-            cfg.codec,
-            cfg.hdr,
-            bit_depth,
-        ),
-        hdr: cfg.hdr,
-    }
+    let format = (bit_depth, cfg.hdr, cfg.chroma);
+    crate::session_plan::sample_format(&cfg.encoder, cfg.studio_asked, cfg.codec, format)
 }
 
 /// Shared [`SessionPlan`](crate::session_plan::SessionPlan) at this plane's shape: 4:2:0 unless
