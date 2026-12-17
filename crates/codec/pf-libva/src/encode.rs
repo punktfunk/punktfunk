@@ -306,19 +306,11 @@ impl Encoder {
         let supported_rc = probe[1].value;
         let supported_packed = probe[2].value;
         let vendor = crate::node_vendor_id(std::path::Path::new(&display.path));
-        let quality_level = preset(
-            matches!(codec, CodecParams::Hevc { .. }),
-            entrypoint,
-            vendor,
-            probe[6].value,
-        );
-        if let Some(level) = quality_level {
-            tracing::info!(
-                level,
-                "VAAPI: Intel's full HEVC entrypoint runs its fastest preset"
-            );
-        }
         let hevc = matches!(codec, CodecParams::Hevc { .. });
+        let quality_level = preset(hevc, entrypoint, vendor, probe[6].value);
+        if let Some(level) = quality_level {
+            tracing::info!(level, "VAAPI: Intel's encoder runs its fastest preset");
+        }
         let Some(rate_control) = rate_control_mode(hevc, vendor, supported_rc) else {
             bail!("this driver offers no CBR rate control for profile {profile}");
         };
@@ -977,6 +969,7 @@ impl Encoder {
         stripe: Option<Stripe>,
     ) -> Result<()> {
         let is_idr = slice.is_idr;
+        self.render_preset(owned)?;
         let seq = self.params.va_sequence(sps);
         self.render(owned, vah::VA_ENC_SEQUENCE_PARAMETER_BUFFER_TYPE, &seq)?;
         let (rc, hrd, frame_rate) = self.params.rate_control();
@@ -1069,18 +1062,7 @@ impl Encoder {
         stripe: Option<Stripe>,
     ) -> Result<()> {
         let is_idr = slice.is_idr;
-        // Ahead of the sequence, which takes the preset as it is parsed.
-        if let Some(quality_level) = self.quality_level {
-            let preset = vah::VaEncMiscParameterQualityLevel {
-                quality_level,
-                ..Default::default()
-            };
-            self.render_misc(
-                owned,
-                vah::VA_ENC_MISC_PARAMETER_TYPE_QUALITY_LEVEL,
-                &preset,
-            )?;
-        }
+        self.render_preset(owned)?;
         let seq = hevc.va_sequence();
         self.render(owned, vah::VA_ENC_SEQUENCE_PARAMETER_BUFFER_TYPE, &seq)?;
         let (rc, hrd, frame_rate) = self.params.rate_control();
@@ -1199,6 +1181,23 @@ impl Encoder {
             ..Default::default()
         };
         self.render_misc(owned, vah::VA_ENC_MISC_PARAMETER_TYPE_RIR, &rir)
+    }
+
+    /// The session's preset, if it asks for one. Ahead of the sequence, which takes the
+    /// preset as it is parsed.
+    fn render_preset(&self, owned: &mut Vec<VaBufferId>) -> Result<()> {
+        let Some(quality_level) = self.quality_level else {
+            return Ok(());
+        };
+        let preset = vah::VaEncMiscParameterQualityLevel {
+            quality_level,
+            ..Default::default()
+        };
+        self.render_misc(
+            owned,
+            vah::VA_ENC_MISC_PARAMETER_TYPE_QUALITY_LEVEL,
+            &preset,
+        )
     }
 
     /// A misc buffer is a four-byte type tag with the payload inline after it, in
@@ -1401,13 +1400,17 @@ impl Drop for Encoder {
     }
 }
 
-/// Open a display and an encoder on it, for callers with no display of their own.
 /// The preset a session asks for, given the driver's `range`: the fastest, on Intel's full HEVC
-/// entrypoint alone. That one searches motion in render-engine kernels, and its fastest preset
-/// halves them at the same PSNR; elsewhere a faster preset costs picture for little speed.
+/// entrypoint and its low-power H.264 one. Full HEVC searches motion in render-engine kernels,
+/// and its fastest preset halves them at the same PSNR. Low-power H.264 takes a sixth to a fifth
+/// off the encode for about 0.1 dB. Elsewhere a faster preset costs picture for little speed.
 fn preset(hevc: bool, entrypoint: c_int, vendor: Option<u32>, range: u32) -> Option<u32> {
-    (hevc
-        && entrypoint == vah::VA_ENTRYPOINT_ENC_SLICE
+    let fast = if hevc {
+        vah::VA_ENTRYPOINT_ENC_SLICE
+    } else {
+        vah::VA_ENTRYPOINT_ENC_SLICE_LP
+    };
+    (entrypoint == fast
         && vendor == Some(PCI_VENDOR_INTEL)
         && range != vahevc::VA_ATTRIB_NOT_SUPPORTED
         && range > 1)
@@ -1430,6 +1433,7 @@ fn rate_control_mode(hevc: bool, vendor: Option<u32>, supported: u32) -> Option<
     }
 }
 
+/// Open a display and an encoder on it, for callers with no display of their own.
 pub fn open(params: SessionParams, codec: CodecParams) -> Result<Encoder> {
     let va = crate::Libva::load().context("libva")?;
     let display = Display::open(va).context("no VAAPI display")?;
@@ -1506,21 +1510,24 @@ mod direct_ingest_tests {
     use super::*;
 
     #[test]
-    fn only_intels_full_hevc_entrypoint_runs_the_fastest_preset() {
+    fn only_intels_full_hevc_and_low_power_h264_run_the_fastest_preset() {
         let (full, lp) = (
             vah::VA_ENTRYPOINT_ENC_SLICE,
             vah::VA_ENTRYPOINT_ENC_SLICE_LP,
         );
         let intel = Some(PCI_VENDOR_INTEL);
         assert_eq!(preset(true, full, intel, 7), Some(7));
+        assert_eq!(preset(false, lp, intel, 7), Some(7));
         assert_eq!(preset(true, lp, intel, 7), None);
         assert_eq!(preset(false, full, intel, 7), None);
         assert_eq!(preset(true, full, Some(0x1002), 7), None);
+        assert_eq!(preset(false, lp, Some(0x1002), 7), None);
         assert_eq!(preset(true, full, None, 7), None);
         assert_eq!(
             preset(true, full, intel, vahevc::VA_ATTRIB_NOT_SUPPORTED),
             None
         );
+        assert_eq!(preset(false, lp, intel, 1), None);
     }
 
     #[test]
