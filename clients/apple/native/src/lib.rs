@@ -5,3 +5,5 @@ pub use punktfunk_ffi;
 
 #[cfg(target_vendor = "apple")]
 mod console;
+#[cfg(target_vendor = "apple")]
+mod sides;
