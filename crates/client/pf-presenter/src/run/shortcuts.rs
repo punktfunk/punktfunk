@@ -110,62 +110,62 @@ fn key_id(keycode: Option<Keycode>, sc: Scancode, bound: &[u32]) -> Option<u32> 
 impl Shell {
     /// A key completed a keyboard shortcut: the chord's keys still down on the host come up,
     /// then the action runs. The completing key never reaches the host.
-    pub(super) fn on_key_shortcut(&mut self, stream: &mut Option<StreamState>, outs: Vec<Out>) {
+    pub(super) fn on_key_shortcut(&mut self, side: &mut Side, outs: Vec<Out>) {
         for out in outs {
             match out {
                 Out::Lift(ids) => {
                     let held = self.keys.held(&ids);
-                    if let Some(cap) = capture_mut(stream) {
+                    if let Some(cap) = side.capture_mut() {
                         held.into_iter().for_each(|sc| cap.on_key_up(sc));
                     }
                 }
-                Out::Fire(action, phase) => self.fire_action(stream, None, &action, phase),
+                Out::Fire(action, phase) => self.fire_action(side, None, &action, phase),
                 Out::Forward(..) => {}
             }
         }
     }
 
-    /// What a shortcut does: the dial's own command where it has one. `pad` is the wire index
-    /// of the pad that fired it, `None` for the keyboard. With no stream only the window's
-    /// fullscreen acts.
+    /// What a shortcut does on `side`: the dial's own command where it has one. `pad` is the
+    /// wire index of the pad that fired it, `None` for the keyboard. With no stream on the
+    /// side only the window's fullscreen acts.
     pub(super) fn fire_action(
         &mut self,
-        stream: &mut Option<StreamState>,
+        side: &mut Side,
         pad: Option<u8>,
         action: &Action,
         phase: Phase,
     ) {
         tracing::info!(action = %action.id(), ?phase, ?pad, "shortcut");
         let slot = match action {
-            _ if stream.is_none() => {
+            _ if side.stream.is_none() => {
                 if *action == Action::Slot(SlotId::Fullscreen) {
                     self.toggle_fullscreen(None);
                 }
                 return;
             }
-            Action::Ring => return self.toggle_ring(pad),
+            Action::Ring => return self.toggle_ring(side, pad),
             Action::Unknown(_) => return,
             Action::Slot(slot) => slot,
         };
         match slot {
             // A pad's way back in and out.
-            SlotId::ReleaseInput if pad.is_some() => self.pad_escape(stream),
-            SlotId::Shortcut(id) => self.send_key_combination(stream, id, phase, pad),
-            SlotId::Host(_) | SlotId::EndGame => self.arm(stream, slot),
+            SlotId::ReleaseInput if pad.is_some() => self.pad_escape(side),
+            SlotId::Shortcut(id) => self.send_key_combination(side, id, phase, pad),
+            SlotId::Host(_) | SlotId::EndGame => self.arm(side, slot),
             slot => match RingCommand::for_slot(slot) {
-                Some(cmd) => self.run_ring_command(stream, cmd, pad),
+                Some(cmd) => self.run_ring_command(side, cmd, pad),
                 None => tracing::debug!(slot = %slot.id(), "shortcut does nothing on this client"),
             },
         }
     }
 
     /// The dial at the window centre (a locked pointer has no position worth opening at). Its
-    /// highlight starts on the centre, so Select+A then A opens the sheet.
-    fn toggle_ring(&mut self, pad: Option<u8>) {
+    /// highlight starts on the centre, so Select+A then A opens the sheet. `pad` opened it.
+    fn toggle_ring(&mut self, side: &mut Side, pad: Option<u8>) {
         let Some(o) = self.overlay.as_mut() else {
             return;
         };
-        self.ring_opener = pad;
+        side.ring_opener = pad;
         let (pw, ph) = self.window.size_in_pixels();
         o.ring_input(RingInput::Toggle {
             x: pw as f32 / 2.0,
@@ -176,21 +176,23 @@ impl Shell {
     /// A pad's Release input: capture out, or back in, so a pad alone gets back in. A release
     /// leaves fullscreen that the press back in restores. Gamescope has nothing to release
     /// into, nor has a stream under the ring or out of focus.
-    fn pad_escape(&mut self, stream: &mut Option<StreamState>) {
-        if in_gamescope() || self.ring_was_open {
+    fn pad_escape(&mut self, side: &mut Side) {
+        if in_gamescope() || side.ring_was_open {
             return;
         }
-        let back_in = capture_mut(stream).is_some_and(|c| !c.captured() && c.can_capture());
+        let back_in = side
+            .capture_mut()
+            .is_some_and(|c| !c.captured() && c.can_capture());
         if back_in {
             if self.focus_lost {
                 return;
             }
-            if let Some(cap) = capture_mut(stream) {
+            if let Some(cap) = side.capture_mut() {
                 if cap.engage() {
                     self.capture_on(cap);
                 }
             }
-        } else if let Some(cap) = capture_mut(stream) {
+        } else if let Some(cap) = side.capture_mut() {
             if cap.release(true) {
                 self.capture_off();
             }
@@ -202,21 +204,15 @@ impl Shell {
             self.pad_left_fullscreen = leave;
             self.fullscreen = restore;
             let _ = self.window.set_fullscreen(restore);
-            if stream.is_some() {
+            if side.stream.is_some() {
                 self.clock.forget_refresh_verdict();
             }
         }
     }
 
     /// A key combination from the ring's list: tapped, or held down until its `Up`.
-    fn send_key_combination(
-        &mut self,
-        stream: &mut Option<StreamState>,
-        id: &str,
-        phase: Phase,
-        pad: Option<u8>,
-    ) {
-        let Some(st) = stream.as_mut() else {
+    fn send_key_combination(&mut self, side: &mut Side, id: &str, phase: Phase, pad: Option<u8>) {
+        let Some(st) = side.stream.as_mut() else {
             return;
         };
         let cfg = OverlayConfig::parse(&st.params.overlay_actions, RingPlatform::Desktop);
@@ -225,7 +221,7 @@ impl Shell {
             return;
         };
         if matches!(phase, Phase::Once | Phase::Tap) {
-            return self.run_ring_command(stream, RingCommand::Shortcut(keys), pad);
+            return self.run_ring_command(side, RingCommand::Shortcut(keys), pad);
         }
         if let Some(cap) = st.capture.as_mut() {
             cap.send_keys(&keys, phase);
@@ -234,8 +230,8 @@ impl Shell {
 
     /// End game, and a host action the host calls dangerous, fire on a second press within
     /// [`ARM`], as on the dial; the first says what the next one does.
-    fn arm(&mut self, stream: &mut Option<StreamState>, slot: &SlotId) {
-        let Some(st) = stream.as_mut() else {
+    fn arm(&mut self, side: &mut Side, slot: &SlotId) {
+        let Some(st) = side.stream.as_mut() else {
             return;
         };
         let host = match slot {
@@ -258,7 +254,7 @@ impl Shell {
             st.session_notice = Some((c::ring_end_game_unavailable().into(), Instant::now()));
             return;
         }
-        let confirmed = self
+        let confirmed = side
             .armed
             .take()
             .is_some_and(|(armed, at)| armed == *slot && at.elapsed() < ARM);
@@ -279,7 +275,7 @@ impl Shell {
                 .checked_sub(shown)
                 .unwrap_or_else(Instant::now);
             st.session_notice = Some((ask, at));
-            self.armed = Some((slot.clone(), Instant::now()));
+            side.armed = Some((slot.clone(), Instant::now()));
             return;
         }
         match (host, game) {

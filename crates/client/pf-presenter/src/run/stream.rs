@@ -87,14 +87,15 @@ impl StreamState {
     }
 
     /// Stop the pump and join its thread before any device-wide idle: the pump submits
-    /// decode work to the shared device. The presenter lets go of the decoder's frame
-    /// first, so the decoder's teardown gets it back instead of freeing it under a redraw.
+    /// decode work to the shared device. The presenter lets go of the frame it holds for
+    /// `side` first, so the decoder's teardown gets it back instead of freeing it under a
+    /// redraw.
     /// The queued frames go before the join too: the pump's decoder waits for their tokens
     /// while this thread joins it. The pump notices `stop` within one frame-receive timeout.
-    pub(super) fn shutdown(mut self, presenter: &mut Presenter) {
+    pub(super) fn shutdown(mut self, presenter: &mut Presenter, side: SideId) {
         self.screens = Default::default();
         self.handle.stop.store(true, Ordering::SeqCst);
-        presenter.drop_video(SideId::FIRST);
+        presenter.drop_video(side);
         self.store.clear();
         drop_queued(&self.handle.frames);
         if let Some(t) = self.handle.thread.take() {
@@ -536,15 +537,12 @@ pub(super) fn cycle_pad_mouse(c: &NativeClient, ring_opener: Option<u8>) {
 }
 
 impl Shell {
-    /// Drain the pump's session events. A terminal event restarts the stream
-    /// ([`restart_for`]) or ends it; either replaces `stream` mid-drain, so each event
-    /// re-borrows it and a terminal one stops the drain. `Break` is a single-mode stream
-    /// ending the loop.
-    pub(super) fn drain_session_events(
-        &mut self,
-        stream: &mut Option<StreamState>,
-    ) -> ControlFlow<Outcome> {
-        while let Some(st) = stream.as_mut() {
+    /// Drain the pump's session events of `side`'s stream. A terminal event restarts the
+    /// stream ([`restart_for`]) or ends it; either replaces the stream mid-drain, so each
+    /// event re-borrows it and a terminal one stops the drain. `Break` is a single-mode
+    /// stream ending the loop.
+    pub(super) fn drain_session_events(&mut self, side: &mut Side) -> ControlFlow<Outcome> {
+        while let Some(st) = side.stream.as_mut() {
             let Ok(ev) = st.handle.events.try_recv() else {
                 break;
             };
@@ -552,7 +550,7 @@ impl Shell {
                 tracing::info!(host_said = %said, "host not ready to stream");
             }
             if let Some(r) = restart_for(&ev, &RestartFacts::of(st)) {
-                self.restart(stream, r);
+                self.restart(side, r);
                 break;
             }
             match ev {
@@ -585,12 +583,15 @@ impl Shell {
                     }
                     st.session_notice = Some((n, Instant::now()));
                 }
-                SessionEvent::Access { access, notice } => self.on_access(st, access, notice),
+                SessionEvent::Access { access, notice } => {
+                    let ring_open = side.ring_was_open;
+                    self.on_access(st, ring_open, access, notice)
+                }
                 SessionEvent::Failed {
                     msg,
                     trust_rejected,
                     refused,
-                } => return self.on_failed(stream, msg, trust_rejected, refused),
+                } => return self.on_failed(side, msg, trust_rejected, refused),
                 SessionEvent::Ended(reason) | SessionEvent::Lost(reason) => {
                     self.release_stream(st);
                     if !self.browse {
@@ -601,13 +602,13 @@ impl Shell {
                         true => ConnectOutcome::Cancelled,
                         false => ConnectOutcome::Ended(reason),
                     };
-                    self.end_stream(stream, SessionPhase::Ended(end));
+                    self.end_stream(side, SessionPhase::Ended(end));
                     break;
                 }
                 // A restart the model declined: the player cancelled the dial.
                 SessionEvent::HostNotReady(_) | SessionEvent::CodecFallback { .. } => {
                     self.release_stream(st);
-                    self.end_stream(stream, SessionPhase::Ended(ConnectOutcome::Cancelled));
+                    self.end_stream(side, SessionPhase::Ended(ConnectOutcome::Cancelled));
                     break;
                 }
             }
@@ -620,8 +621,8 @@ impl Shell {
     /// port and `launch` ride along verbatim: the resume id is keyed on the host and port,
     /// and pf-vdisplay's reuse keys leave the launch command out, so a kept display is reused.
     /// Every restart keeps the stream's redial budget; only a dial the player starts takes a new one.
-    fn restart(&mut self, stream: &mut Option<StreamState>, r: Restart<'_>) {
-        let Some(st) = stream.as_mut() else {
+    fn restart(&mut self, side: &mut Side, r: Restart<'_>) {
+        let Some(st) = side.stream.as_mut() else {
             return;
         };
         if r.release {
@@ -659,18 +660,20 @@ impl Shell {
         };
         let force_software = Arc::new(AtomicBool::new(false));
         params.force_software = force_software.clone();
-        self.end_stream(stream, SessionPhase::Reconnecting(r.phase));
+        self.end_stream(side, SessionPhase::Reconnecting(r.phase));
         let mut next = self.start_stream(params, force_software, None);
         next.redial = redial;
-        *stream = Some(next);
+        side.stream = Some(next);
     }
 
     /// Welcome's access first, then every mid-session update. Live capture is re-gated: a
     /// removed pointer or keyboard grant releases the lock it backed, and with neither left
-    /// the capture drops (auto-release, so a later re-grant re-engages on click).
+    /// the capture drops (auto-release, so a later re-grant re-engages on click). `ring_open`
+    /// is whether the side's ring is up.
     fn on_access(
         &mut self,
         st: &mut StreamState,
+        ring_open: bool,
         access: pf_client_core::access::SessionAccess,
         notice: Option<String>,
     ) {
@@ -683,7 +686,7 @@ impl Shell {
             cap.set_grants(access.grants);
             if cap.captured() {
                 // With the ring up the pointer stays the ring's; its close re-applies.
-                if cap.can_capture() && !self.ring_was_open {
+                if cap.can_capture() && !ring_open {
                     self.capture_on(cap);
                 } else if !cap.can_capture() {
                     cap.release(false);
@@ -697,7 +700,7 @@ impl Shell {
     /// typed end, which routes a refusal by its reason. A dial the player cancelled ends silent.
     fn on_failed(
         &mut self,
-        stream: &mut Option<StreamState>,
+        side: &mut Side,
         msg: String,
         trust_rejected: bool,
         refused: Option<punktfunk_core::reject::RejectReason>,
@@ -710,7 +713,7 @@ impl Shell {
             });
         }
         tracing::warn!(%msg, "connect failed — back to the console");
-        let canceled = stream.as_ref().is_some_and(|st| st.canceled);
+        let canceled = side.stream.as_ref().is_some_and(|st| st.canceled);
         let end = match (canceled, trust_rejected, refused) {
             (true, ..) => ConnectOutcome::Cancelled,
             (_, true, _) => ConnectOutcome::TrustRejected(msg),
@@ -718,7 +721,7 @@ impl Shell {
             _ => ConnectOutcome::ConnectFailed(msg),
         };
         self.capture_off();
-        self.end_stream(stream, SessionPhase::Ended(end));
+        self.end_stream(side, SessionPhase::Ended(end));
         ControlFlow::Continue(())
     }
 
@@ -924,10 +927,10 @@ impl Shell {
         self.capture_off();
     }
 
-    /// Stop the stream's pump and show the console `phase`.
-    fn end_stream(&mut self, stream: &mut Option<StreamState>, phase: SessionPhase<'_>) {
-        if let Some(st) = stream.take() {
-            st.shutdown(&mut self.presenter);
+    /// Stop the pump of `side`'s stream and show the console `phase`.
+    fn end_stream(&mut self, side: &mut Side, phase: SessionPhase<'_>) {
+        if let Some(st) = side.stream.take() {
+            st.shutdown(&mut self.presenter, side.id);
         }
         self.ring_keyboard = false;
         if let Some(o) = self.overlay.as_mut() {
@@ -942,9 +945,10 @@ impl Shell {
     /// the console's Quit.
     pub(super) fn browse_tick(
         &mut self,
-        stream: &mut Option<StreamState>,
+        side: &mut Side,
         on_action: &mut OnAction<'_>,
     ) -> ControlFlow<Outcome> {
+        let stream = &mut side.stream;
         // Menu events flow while no stream is engaged — including a connect in
         // flight, so B can cancel the dial. Once attached, the worker forwards raw
         // input instead.
@@ -1006,7 +1010,7 @@ impl Shell {
                                     "launch while a session was still attached — \
                                      stopping it first"
                                 );
-                                prev.shutdown(&mut self.presenter);
+                                prev.shutdown(&mut self.presenter, side.id);
                             }
                             self.adopt_launch(&params);
                             *stream = Some(self.start_stream(*params, force_software, None));
@@ -1082,16 +1086,17 @@ impl Shell {
     }
 
     /// The ring's commands this pass ([`Shell::run_ring_command`]).
-    pub(super) fn ring_tick(&mut self, stream: &mut Option<StreamState>) {
+    pub(super) fn ring_tick(&mut self, side: &mut Side) {
         let mut ring_cmds = Vec::new();
-        if let (Some(o), true) = (self.overlay.as_mut(), stream.is_some()) {
+        if let (Some(o), true) = (self.overlay.as_mut(), side.stream.is_some()) {
             while let Some(cmd) = o.take_ring_command() {
                 ring_cmds.push(cmd);
             }
         }
         for cmd in ring_cmds {
             tracing::info!(?cmd, "ring");
-            self.run_ring_command(stream, cmd, self.ring_opener);
+            let opener = side.ring_opener;
+            self.run_ring_command(side, cmd, opener);
         }
     }
 
@@ -1100,10 +1105,11 @@ impl Shell {
     /// [`Shell::ring_command`]. `opener` is the pad the command came from.
     pub(super) fn run_ring_command(
         &mut self,
-        stream: &mut Option<StreamState>,
+        side: &mut Side,
         cmd: RingCommand,
         opener: Option<u8>,
     ) {
+        let stream = &mut side.stream;
         match cmd {
             RingCommand::CycleStats => {
                 bump_stats_tier(&mut self.stats_verbosity, stream);

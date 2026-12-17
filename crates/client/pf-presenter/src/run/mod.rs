@@ -313,10 +313,8 @@ struct Shell {
     event_pump: sdl3::EventPump,
     /// Native display mode — the `0 = native` fallback for the requested stream mode.
     native: Mode,
-    /// Window focus is one input to the pad mask (`ui_wants_mask`); `mask_applied` is what
-    /// was last pushed, so the mask changes on an edge only.
+    /// Window focus is one input to the pad mask (`ui_wants_mask`).
     focus_lost: bool,
-    mask_applied: bool,
     /// Gaming Mode's Steam menu / QAM drive the same physical pad we forward, and
     /// gamescope never takes our X focus away, so SDL's background-input gate cannot
     /// fire there. `None` everywhere else, where window focus is the signal.
@@ -328,28 +326,6 @@ struct Shell {
     /// This launch's shortcuts, for the hints; the keyboard's engine over them.
     shortcuts: std::rc::Rc<pf_client_core::shortcuts::Shortcuts>,
     keys: shortcuts::Keys,
-    /// The capture hint as last built: for a pad or not, over which shortcuts.
-    capture_hint: Option<(
-        bool,
-        std::rc::Rc<pf_client_core::shortcuts::Shortcuts>,
-        std::rc::Rc<str>,
-    )>,
-    /// End game or a dangerous host action fired once, and when: a second fire within
-    /// `shortcuts::ARM` runs it.
-    armed: Option<(pf_client_core::overlay_actions::SlotId, Instant)>,
-    /// Last audio-mute mask drawn and when it changed: a local mute's badge is timed off it.
-    audio_mute_at: Instant,
-    audio_mute_seen: u8,
-    /// The microphone's mute as last drawn, and when it last changed in this stream. `None`
-    /// until it does: a stream that starts live says nothing, and one that starts muted (the
-    /// player's saved mute) says so once its uplink runs.
-    mic_muted_seen: bool,
-    mic_muted_at: Option<Instant>,
-    /// The pad whose shortcut opened the ring; `None` for a keyboard, touch or closed ring.
-    ring_opener: Option<u8>,
-    /// Ring pad ownership, edge-tracked: open masks the pads (a held trigger is released
-    /// on the host) and polls them into menu events; close re-adopts them.
-    ring_was_open: bool,
     /// SDL's screen saver hold as last set. SDL holds it from start, so this begins `true`.
     screen_held: bool,
     /// A title this device's own host started is up: the console draws nothing, holds no
@@ -380,6 +356,60 @@ struct Shell {
     /// Browse mode: the console idles between streams.
     browse: bool,
     pad_absence: PadAbsence,
+}
+
+/// One side of the window: its stream, or none while its console shows, and what the loop
+/// keeps of that side's ring, mask, capture hint, armed action and mute badges.
+struct Side {
+    id: SideId,
+    stream: Option<StreamState>,
+    /// The capture hint as last built: for a pad or not, over which shortcuts.
+    capture_hint: Option<(
+        bool,
+        std::rc::Rc<pf_client_core::shortcuts::Shortcuts>,
+        std::rc::Rc<str>,
+    )>,
+    /// End game or a dangerous host action fired once, and when: a second fire within
+    /// `shortcuts::ARM` runs it.
+    armed: Option<(pf_client_core::overlay_actions::SlotId, Instant)>,
+    /// Last audio-mute mask drawn and when it changed: a local mute's badge is timed off it.
+    audio_mute_at: Instant,
+    audio_mute_seen: u8,
+    /// The microphone's mute as last drawn, and when it last changed in this stream. `None`
+    /// until it does: a stream that starts live says nothing, and one that starts muted (the
+    /// player's saved mute) says so once its uplink runs.
+    mic_muted_seen: bool,
+    mic_muted_at: Option<Instant>,
+    /// The pad whose shortcut opened the ring; `None` for a keyboard, touch or closed ring.
+    ring_opener: Option<u8>,
+    /// Ring pad ownership, edge-tracked: open masks the pads (a held trigger is released
+    /// on the host) and polls them into menu events; close re-adopts them.
+    ring_was_open: bool,
+    /// The pad mask as last pushed, so the mask changes on an edge only.
+    mask_applied: bool,
+}
+
+impl Side {
+    fn new(id: SideId, stream: Option<StreamState>) -> Side {
+        Side {
+            id,
+            stream,
+            capture_hint: None,
+            armed: None,
+            audio_mute_at: Instant::now(),
+            audio_mute_seen: 0,
+            mic_muted_seen: false,
+            mic_muted_at: None,
+            ring_opener: None,
+            ring_was_open: false,
+            mask_applied: false,
+        }
+    }
+
+    /// The side's capture, once its stream is connected.
+    fn capture_mut(&mut self) -> Option<&mut Capture> {
+        self.stream.as_mut().and_then(|s| s.capture.as_mut())
+    }
 }
 
 /// Decoded frame plus when the source cadence says it is due on glass. Due time is
@@ -526,11 +556,6 @@ fn present_whole<'a>(
     Ok((presented, pic.input))
 }
 
-/// The live stream's capture, once connected.
-fn capture_mut(stream: &mut Option<StreamState>) -> Option<&mut Capture> {
-    stream.as_mut().and_then(|s| s.capture.as_mut())
-}
-
 /// One event, waiting up to `timeout` for it.
 ///
 /// The sdl3 crate floors a timeout to whole milliseconds and SDL's Windows wait floors what is
@@ -550,7 +575,7 @@ fn wait_event(pump: &mut sdl3::EventPump, timeout: Duration) -> Option<Event> {
 /// [`Shell::finish_open`] builds the overlay and the pads while the handshake runs.
 fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome> {
     let mut sh = Shell::open(opts, pads, matches!(mode, ModeCtl::Browse(_)))?;
-    let mut stream: Option<StreamState> = match &mut mode {
+    let stream = match &mut mode {
         ModeCtl::Single(build) => {
             let force_software = Arc::new(AtomicBool::new(false));
             let params = build(
@@ -569,6 +594,7 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
         }
         ModeCtl::Browse(_) => None,
     };
+    let mut side = Side::new(SideId::FIRST, stream);
 
     // A closure, so an error exit (the shell's rest, device lost, a failed resize) still
     // reaches the teardown, which stops a dial already running.
@@ -580,7 +606,8 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
             // Block in SDL's wait: input/window events and decoded frames (FrameWake) all
             // land in this queue. The timeout only bounds stop-flag/pump-tick latency.
             // Smoothness tightens it to the next latch-slot deadline.
-            let timeout = stream
+            let timeout = side
+                .stream
                 .as_ref()
                 .map_or(Duration::from_millis(15), |st| sh.clock.wake_timeout(&[st]));
             let first = wait_event(&mut sh.event_pump, timeout);
@@ -589,55 +616,55 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
                 queued.push(e);
             }
             sh.scroll_routing.begin(
-                stream.as_ref().and_then(|s| s.capture.as_ref()),
+                side.stream.as_ref().and_then(|s| s.capture.as_ref()),
                 sh.overlay.as_deref(),
             );
             for event in queued.drain(..) {
-                if let ControlFlow::Break(outcome) = sh.on_event(&mut stream, event)? {
+                if let ControlFlow::Break(outcome) = sh.on_event(&mut side, event)? {
                     break 'main outcome;
                 }
             }
-            sh.send_typed_key(&mut stream);
+            sh.send_typed_key(&mut side);
             // Native events forward only when capture owns the entire SDL batch.
             sh.scroll_routing
-                .finish(capture_mut(&mut stream), sh.overlay.as_deref());
-            let want_mask_ui = sh.ui_wants_mask(&stream);
+                .finish(side.capture_mut(), sh.overlay.as_deref());
+            let want_mask_ui = sh.ui_wants_mask(&side);
             sh.pump.tick();
             // One coalesced MouseMove per iteration — pure motion must reach the host
             // without waiting for a click/key to flush it.
-            if let Some(cap) = capture_mut(&mut stream) {
+            if let Some(cap) = side.capture_mut() {
                 cap.flush_motion();
             }
-            if let Some(st) = stream.as_mut() {
-                sh.cursor_tick(st);
+            if let Some(st) = side.stream.as_mut() {
+                sh.cursor_tick(st, side.ring_was_open);
             }
             sh.text_input_tick();
-            sh.pad_owner_tick(&mut stream, want_mask_ui);
+            sh.pad_owner_tick(&mut side, want_mask_ui);
             if let ModeCtl::Browse(on_action) = &mut mode {
-                if let ControlFlow::Break(outcome) = sh.browse_tick(&mut stream, on_action) {
+                if let ControlFlow::Break(outcome) = sh.browse_tick(&mut side, on_action) {
                     break 'main outcome;
                 }
             }
 
-            if let ControlFlow::Break(outcome) = sh.drain_session_events(&mut stream) {
+            if let ControlFlow::Break(outcome) = sh.drain_session_events(&mut side) {
                 break 'main outcome;
             }
 
-            if let Some(st) = stream.as_mut() {
+            if let Some(st) = side.stream.as_mut() {
                 sh.stream_tick(st);
             }
-            sh.ring_tick(&mut stream);
-            sh.overlay_tick(&mut stream)?;
+            sh.ring_tick(&mut side);
+            sh.overlay_tick(&mut side)?;
 
-            let presented_video = match stream.as_mut() {
+            let presented_video = match side.stream.as_mut() {
                 Some(st) => sh.video_tick(st)?,
                 None => false,
             };
-            if let Some(st) = stream.as_mut() {
+            if let Some(st) = side.stream.as_mut() {
                 sh.screens_tick(st);
             }
 
-            sh.present_overlay_alone(&stream, presented_video)?;
+            sh.present_overlay_alone(&side, presented_video)?;
         })
     })();
 
@@ -648,8 +675,8 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
     sh.pump.shutdown();
     // Join the pump before the device-wide idle: its decode submissions would race
     // vkDeviceWaitIdle otherwise.
-    if let Some(st) = stream.take() {
-        st.shutdown(&mut sh.presenter);
+    if let Some(st) = side.stream.take() {
+        st.shutdown(&mut sh.presenter, side.id);
     }
     // Overlay resources live on the presenter's device: quiesce the queue first, drop
     // the overlay, then the presenter tears down.

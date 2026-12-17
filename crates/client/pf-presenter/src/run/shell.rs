@@ -185,21 +185,12 @@ impl Shell {
             event_pump,
             native,
             focus_lost: false,
-            mask_applied: false,
             #[cfg(target_os = "linux")]
             overlay_focus: None,
             menu_rx,
             shortcut_rx,
             shortcuts,
             keys,
-            capture_hint: None,
-            armed: None,
-            audio_mute_at: Instant::now(),
-            audio_mute_seen: 0,
-            mic_muted_seen: false,
-            mic_muted_at: None,
-            ring_opener: None,
-            ring_was_open: false,
             screen_held: true,
             let_go: false,
             pump,
@@ -349,8 +340,8 @@ impl Shell {
     /// screen saver, gather the console's facts once and render its frame, then tell the
     /// damage tracker what changed. Browse needs the console, so a frame error is fatal there.
     /// While a title plays here the console only ticks: no frame is asked for.
-    pub(super) fn overlay_tick(&mut self, stream: &mut Option<StreamState>) -> Result<()> {
-        if let Some(st) = stream.as_mut() {
+    pub(super) fn overlay_tick(&mut self, side: &mut Side) -> Result<()> {
+        if let Some(st) = side.stream.as_mut() {
             if st
                 .session_notice
                 .as_ref()
@@ -380,7 +371,7 @@ impl Shell {
                 }
             }
         }
-        self.screen_saver_tick(stream.as_ref());
+        self.screen_saver_tick(side.stream.as_ref());
         if self.let_go {
             if let Some(o) = self.overlay.as_mut() {
                 o.tick();
@@ -388,7 +379,7 @@ impl Shell {
             return Ok(());
         }
         if self.overlay.is_some() {
-            let facts = self.overlay_facts(stream.as_ref());
+            let facts = self.overlay_facts(side);
             if let Some(o) = self.overlay.as_mut() {
                 match o.frame(&facts.ctx()) {
                     Ok(f) => self.overlay_frame = f,
@@ -448,9 +439,10 @@ impl Shell {
     /// plays here: its window is in front.
     pub(super) fn present_overlay_alone(
         &mut self,
-        stream: &Option<StreamState>,
+        side: &Side,
         presented_video: bool,
     ) -> Result<()> {
+        let stream = &side.stream;
         if self.let_go {
             return Ok(());
         }

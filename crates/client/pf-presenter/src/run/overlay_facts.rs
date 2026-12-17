@@ -66,11 +66,10 @@ impl OverlayFacts<'_> {
 }
 
 impl Shell {
-    /// The console's facts for this pass, read once; the mute notices' clocks move here.
-    pub(super) fn overlay_facts<'s>(
-        &mut self,
-        stream: Option<&'s StreamState>,
-    ) -> OverlayFacts<'s> {
+    /// The console's facts for `side` this pass, read once; the side's mute notice clocks
+    /// move here.
+    pub(super) fn overlay_facts<'s>(&mut self, side: &'s mut Side) -> OverlayFacts<'s> {
+        let stream = side.stream.as_ref();
         let (width, height) = self.window.size_in_pixels();
         let live = stream.filter(|st| st.connector.is_some());
         let chrome = self.stats_verbosity != StatsVerbosity::Off;
@@ -83,19 +82,19 @@ impl Shell {
         let mic_muted = stream.is_some_and(|st| st.handle.mic.muted());
         // A switch inside a stream starts the notice's clock. A stream ending muted is not
         // the player unmuting, so that edge clears it instead.
-        if mic_muted != self.mic_muted_seen {
-            self.mic_muted_seen = mic_muted;
-            self.mic_muted_at = stream.is_some().then(Instant::now);
+        if mic_muted != side.mic_muted_seen {
+            side.mic_muted_seen = mic_muted;
+            side.mic_muted_at = stream.is_some().then(Instant::now);
         }
         // The badge clears itself once a local mute has been read; the mask's clock lives
         // here because only the frame loop knows when it last moved.
         let audio_mute = live.and_then(|st| st.connector.as_ref()).and_then(|c| {
             let mask = c.audio_mute();
-            if mask != self.audio_mute_seen {
-                self.audio_mute_seen = mask;
-                self.audio_mute_at = Instant::now();
+            if mask != side.audio_mute_seen {
+                side.audio_mute_seen = mask;
+                side.audio_mute_at = Instant::now();
             }
-            punktfunk_core::client::audio_mute_notice(mask, self.audio_mute_at.elapsed())
+            punktfunk_core::client::audio_mute_notice(mask, side.audio_mute_at.elapsed())
         });
         OverlayFacts {
             width,
@@ -114,14 +113,14 @@ impl Shell {
             hint: live
                 .and_then(|st| st.capture.as_ref())
                 .filter(|cap| !cap.captured() && cap.can_capture() && !self.focus_lost)
-                .map(|_| self.cached_capture_hint(pad.is_some())),
+                .map(|_| self.cached_capture_hint(&mut side.capture_hint, pad.is_some())),
             // A pill that never goes away is chrome, so it rides the stats tier. `None` for a
             // full-control permanent session.
             access: live
                 .filter(|_| chrome)
                 .and_then(|st| st.access.chip_text(Instant::now())),
             notice: live.and_then(|st| st.session_notice.as_ref().map(|(n, _)| n.as_str())),
-            mic_notice: self
+            mic_notice: side
                 .mic_muted_at
                 .and_then(|at| punktfunk_core::client::mic_mute_notice(mic_muted, at.elapsed())),
             audio_mute,
@@ -139,7 +138,7 @@ impl Shell {
                     &self.opts,
                     self.stats_verbosity,
                     mic_muted,
-                    self.ring_opener,
+                    side.ring_opener,
                     self.gamepad.kind_override(),
                 )
             }),
@@ -148,10 +147,18 @@ impl Shell {
         }
     }
 
-    /// [`capture_hint`], built again only when the pad's presence or the shortcuts change.
-    /// The language is set once, when the console is built.
-    fn cached_capture_hint(&mut self, pad: bool) -> std::rc::Rc<str> {
-        match &self.capture_hint {
+    /// [`capture_hint`] from `cache`, built again only when the pad's presence or the
+    /// shortcuts change. The language is set once, when the console is built.
+    fn cached_capture_hint(
+        &self,
+        cache: &mut Option<(
+            bool,
+            std::rc::Rc<pf_client_core::shortcuts::Shortcuts>,
+            std::rc::Rc<str>,
+        )>,
+        pad: bool,
+    ) -> std::rc::Rc<str> {
+        match cache {
             Some((was_pad, keys, text))
                 if *was_pad == pad && std::rc::Rc::ptr_eq(keys, &self.shortcuts) =>
             {
@@ -159,7 +166,7 @@ impl Shell {
             }
             _ => {
                 let text: std::rc::Rc<str> = capture_hint(pad, &self.shortcuts).into();
-                self.capture_hint = Some((pad, self.shortcuts.clone(), text.clone()));
+                *cache = Some((pad, self.shortcuts.clone(), text.clone()));
                 text
             }
         }
