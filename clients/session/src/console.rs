@@ -271,6 +271,7 @@ pub fn run(target: Option<&str>) -> u8 {
     };
     let mut opts = ConsoleOptions::desktop(trust::device_name(), is_steam_deck());
     opts.device.code = trust::device_code(&identity);
+    opts.device.version = crate::version::get().into();
     let (overlay, handles) = match SkiaOverlay::console(opts, entry) {
         Ok(v) => v,
         Err(e) => {

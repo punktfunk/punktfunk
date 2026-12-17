@@ -20,6 +20,8 @@
 
 #[cfg(all(any(target_os = "linux", windows), feature = "ui"))]
 mod console;
+#[cfg(any(target_os = "linux", windows))]
+mod version;
 
 /// The session control socket: a line-per-connection unix socket other same-user
 /// processes use to poke the RUNNING stream — two verbs, `guide` and `qam`, which press
@@ -842,6 +844,9 @@ mod session_main {
             std::io::stderr,
             std::io::IsTerminal::is_terminal(&std::io::stderr()),
         );
+        // Also keeps the version slot in every build, the one with no console too: the
+        // packer refuses an exe without it.
+        tracing::info!(version = crate::version::get(), "punktfunk-session");
         // SEH last-resort: a driver AV otherwise leaves only an exit code in the shell's log.
         #[cfg(windows)]
         punktfunk_core::crash::install();
