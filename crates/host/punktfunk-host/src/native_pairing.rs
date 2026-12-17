@@ -101,6 +101,14 @@ pub struct AccessState {
     pub revoked: bool,
 }
 
+impl AccessState {
+    /// Whether a live session under this state has run out at `now_unix`: its record is gone, or
+    /// its deadline's second has come. That second is expired, as `effective` reads it.
+    pub fn run_out(&self, now_unix: i64) -> bool {
+        self.revoked || self.deadline_unix.is_some_and(|d| now_unix >= d)
+    }
+}
+
 /// A name the operator types, cleaned like a device's own.
 pub(crate) use sanitize::clean_name;
 /// Shared by the stream marker's quoting and the plugin-text sanitizers.

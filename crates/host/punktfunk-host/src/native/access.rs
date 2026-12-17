@@ -64,26 +64,30 @@ pub(super) async fn access_lifecycle(
     life: crate::lifecycle::Lifecycle,
 ) {
     let operator = crate::events::SessionEndReason::StoppedByOperator;
-    // The admission deadline, as the per-session routes read it; 0 is none.
-    let mut deadline = Some(controls.deadline_unix.load(Ordering::Relaxed)).filter(|&d| d != 0);
-    let mut warned = spent_warnings(deadline, crate::clock::unix_secs());
+    // The admission's access, its deadline as the per-session routes read it (0 is none).
+    let mut access = crate::native_pairing::AccessState {
+        grants: controls.grants.load(Ordering::Relaxed),
+        deadline_unix: Some(controls.deadline_unix.load(Ordering::Relaxed)).filter(|&d| d != 0),
+        revoked: false,
+    };
+    let mut warned = spent_warnings(access.deadline_unix, crate::clock::unix_secs());
     // `power.*` ending every session: typed close so the client does not see a transport error.
     let mut power_rx = crate::power::closing_rx();
     loop {
+        // Wall clock each lap: `d − now` is recomputed, so an NTP step moves the deadline.
         let now = crate::clock::unix_secs();
-        if let Some(d) = deadline {
-            if now >= d {
-                // Wall clock at fire: `d − now` is recomputed each lap, so an NTP step moves it.
-                tracing::info!(
-                    device = %device.name,
-                    fingerprint = %device.fingerprint,
-                    "temporary access expired — closing this device's session"
-                );
-                crate::events::emit(crate::events::EventKind::AccessExpired { device });
-                life.end(operator);
-                close_rejected(&conn, punktfunk_core::reject::RejectReason::AccessExpired).await;
-                return;
-            }
+        if access.run_out(now) {
+            tracing::info!(
+                device = %device.name,
+                fingerprint = %device.fingerprint,
+                "temporary access expired — closing this device's session"
+            );
+            crate::events::emit(crate::events::EventKind::AccessExpired { device });
+            life.end(operator);
+            close_rejected(&conn, punktfunk_core::reject::RejectReason::AccessExpired).await;
+            return;
+        }
+        if let Some(d) = access.deadline_unix {
             let remaining = d - now;
             for (i, w) in ACCESS_WARN_SECS.iter().enumerate() {
                 if !warned[i] && remaining <= *w {
@@ -95,8 +99,9 @@ pub(super) async fn access_lifecycle(
                 }
             }
         }
+        let wait = access_sleep(access.deadline_unix, &warned, crate::clock::unix_secs());
         tokio::select! {
-            () = tokio::time::sleep(access_sleep(deadline, &warned, crate::clock::unix_secs())) => {}
+            () = tokio::time::sleep(wait) => {}
             changed = watch_rx.changed() => {
                 if changed.is_err() {
                     return; // registry gone — host shutting down
@@ -121,17 +126,17 @@ pub(super) async fn access_lifecycle(
                 if st.grants & GRANT_CLIPBOARD == 0 {
                     clip_enabled.store(false, Ordering::SeqCst);
                 }
-                deadline = st.deadline_unix;
+                access = st;
                 controls
                     .deadline_unix
-                    .store(deadline.unwrap_or(0), Ordering::Relaxed);
+                    .store(st.deadline_unix.unwrap_or(0), Ordering::Relaxed);
                 let now = crate::clock::unix_secs();
-                warned = spent_warnings(deadline, now);
+                warned = spent_warnings(st.deadline_unix, now);
                 // Skip an "expire now" (deadline already past) so we do not advertise a phantom second.
-                if deadline.is_none_or(|d| d > now) {
+                if !st.run_out(now) {
                     let _ = access_tx.send(AccessUpdate {
                         grants: st.grants,
-                        remaining_secs: remaining_secs_wire(deadline, now),
+                        remaining_secs: remaining_secs_wire(st.deadline_unix, now),
                     });
                 }
             }

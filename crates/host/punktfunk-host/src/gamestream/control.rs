@@ -68,8 +68,8 @@ struct Running {
 }
 
 /// Session owner's grants from [`AppState::access`]. The control thread is the only
-/// reader/writer, so a plain `u32` stands in for the native plane's `Arc<AtomicU32>`.
-/// Resolve at session start, fold console edits via the watch (within one 2 ms tick),
+/// reader/writer, so a plain value stands in for the native plane's `Arc<AtomicU32>`.
+/// Resolve at session start, take console edits via the watch (within one 2 ms tick),
 /// one mask test per event; the wall-clock deadline cuts the session.
 struct SessionAccess {
     /// Launch-owner fingerprint (lowercase hex). A different owner re-resolves from scratch.
@@ -77,11 +77,8 @@ struct SessionAccess {
     /// Console edits (`NativePairing::subscribe`), polled per tick. `None` in tests: the
     /// mask stays ungoverned-full.
     rx: Option<tokio::sync::watch::Receiver<crate::native_pairing::AccessState>>,
-    mask: u32,
-    /// Host-wall-clock expiry, unix seconds; `None` = permanent. Checked each tick.
-    deadline: Option<i64>,
-    /// The grants record was deleted while this session was live. Terminal, like expiry.
-    revoked: bool,
+    /// The owner's record as last read: its mask, its deadline, and whether it is gone.
+    state: crate::native_pairing::AccessState,
     /// When the owner's lock was last asked about this device ([`LOCK_EVERY`]).
     lock_asked: Option<std::time::Instant>,
     /// The owner's profile no longer opens for this device. Terminal, like expiry.
@@ -101,9 +98,11 @@ impl SessionAccess {
         let mut access = SessionAccess {
             fp_hex,
             rx: None,
-            mask: GRANT_ALL,
-            deadline: None,
-            revoked: false,
+            state: crate::native_pairing::AccessState {
+                grants: GRANT_ALL,
+                deadline_unix: None,
+                revoked: false,
+            },
             lock_asked: None,
             locked_out: false,
         };
@@ -114,39 +113,23 @@ impl SessionAccess {
             // No record at session start is ungoverned (full control): pairing authority
             // is the GameStream cert list. Only a record that exists governs.
             if !st.revoked {
-                access.fold(st);
+                access.state = st;
             }
         }
         access
     }
 
-    /// Fold one watch state. A record applies its mask and deadline. `revoked` here means
-    /// the record was deleted under a live session: that ends it, as on the native plane.
-    /// Nothing but a console edit may widen a live session (per-client-access §5).
-    fn fold(&mut self, st: crate::native_pairing::AccessState) {
-        self.revoked = st.revoked;
-        self.mask = if st.revoked { 0 } else { st.grants };
-        self.deadline = st.deadline_unix;
-    }
-
-    /// Fold a pending watch edit. Non-blocking: the control thread is not async. Returns the
-    /// grant bits the edit withdrew, so the peer lets go of what they covered.
+    /// Take a pending watch edit. Non-blocking: the control thread is not async. Returns the
+    /// grant bits the edit withdrew, so the peer lets go of what they covered. A record deleted
+    /// under a live session reads as no grants and ends it, as on the native plane.
     fn poll(&mut self) -> u32 {
-        let before = self.mask;
+        let before = self.state.grants;
         if let Some(rx) = self.rx.as_mut() {
             if rx.has_changed().unwrap_or(false) {
-                let st = *rx.borrow_and_update();
-                self.fold(st);
+                self.state = *rx.borrow_and_update();
             }
         }
-        before & !self.mask
-    }
-
-    /// True once `now` is at or past the deadline (that second itself is expired, matching
-    /// the trust store's `effective`), or once the record was deleted while live. An
-    /// "expire now" edit is a past deadline on the watch.
-    fn expired(&self, now_unix: i64) -> bool {
-        self.revoked || self.deadline.is_some_and(|d| now_unix >= d)
+        before & !self.state.grants
     }
 
     /// Asks the owner's lock about this device once per [`LOCK_EVERY`]: a lock or a sign-out
@@ -659,7 +642,7 @@ fn spawn(state: Arc<AppState>) -> Result<Running> {
                                     packet.data(),
                                     &mut peer,
                                     &inj_tx,
-                                    access.as_ref().map(|a| a.mask).unwrap_or(GRANT_ALL),
+                                    access.as_ref().map(|a| a.state.grants).unwrap_or(GRANT_ALL),
                                 );
                             }
                         },
@@ -683,7 +666,7 @@ fn spawn(state: Arc<AppState>) -> Result<Running> {
                     peer.reset(&inj_tx);
                 }
                 peer.pump_outbound(&mut host, &state);
-                peer.pump_repeat(&inj_tx, access.as_ref().map(|a| a.mask).unwrap_or(GRANT_ALL));
+                peer.pump_repeat(&inj_tx, access.as_ref().map(|a| a.state.grants).unwrap_or(GRANT_ALL));
                 // ENet handshake/keepalive/retransmit pacing is the receive pass's idle wait
                 // above. Do not sleep on top of it.
             }
@@ -724,14 +707,14 @@ fn tick_access(
     }
     if let Some(a) = access
         .as_ref()
-        .filter(|a| a.locked_out || a.expired(crate::clock::unix_secs()))
+        .filter(|a| a.locked_out || a.state.run_out(crate::clock::unix_secs()))
     {
         // Expiry ends the session as a decision, not a network drop. `quit_session`
         // clears `launch`; the host-side-ended arm then sends TERMINATION + disconnect
         // (GameStream has no AccessUpdate).
         let why = if a.locked_out {
             "the owner's profile no longer opens for this device"
-        } else if a.revoked {
+        } else if a.state.revoked {
             "gamestream access record removed"
         } else {
             "gamestream access expired"
@@ -1792,13 +1775,13 @@ mod tests {
 
         // No registry wired (an AppState that never went through `serve`): ungoverned forever.
         let a = super::SessionAccess::resolve(None, "ab12".into());
-        assert_eq!(a.mask, GRANT_ALL);
-        assert!(!a.expired(now + 1_000_000));
+        assert_eq!(a.state.grants, GRANT_ALL);
+        assert!(!a.state.run_out(now + 1_000_000));
 
         // Registry wired, no record: ungoverned — a stock Moonlight pairing keeps full control.
         let mut a = super::SessionAccess::resolve(Some(&np), "ab12".into());
-        assert_eq!(a.mask, GRANT_ALL);
-        assert_eq!(a.deadline, None);
+        assert_eq!(a.state.grants, GRANT_ALL);
+        assert_eq!(a.state.deadline_unix, None);
 
         // Console-created record governs within one watch poll.
         np.add_with_access(
@@ -1812,9 +1795,12 @@ mod tests {
         )
         .unwrap();
         a.poll();
-        assert_eq!(a.mask, GRANT_GAMEPAD);
-        assert!(!a.expired(now + 59));
-        assert!(a.expired(now + 60), "the deadline second itself is expired");
+        assert_eq!(a.state.grants, GRANT_GAMEPAD);
+        assert!(!a.state.run_out(now + 59));
+        assert!(
+            a.state.run_out(now + 60),
+            "the deadline second itself is expired"
+        );
 
         // "Expire now" is just a deadline in the past arriving through the same watch.
         np.set_access(
@@ -1827,7 +1813,7 @@ mod tests {
         )
         .unwrap();
         a.poll();
-        assert!(a.expired(now));
+        assert!(a.state.run_out(now));
 
         // Deleting a governing record ends the session; it never widens it to full.
         np.set_access(
@@ -1840,18 +1826,18 @@ mod tests {
         )
         .unwrap();
         a.poll();
-        assert!(!a.expired(now));
+        assert!(!a.state.run_out(now));
         assert!(np.remove("ab12").unwrap());
         a.poll();
-        assert_eq!(a.mask, 0);
-        assert!(a.revoked);
-        assert!(a.expired(now));
+        assert_eq!(a.state.grants, 0);
+        assert!(a.state.revoked);
+        assert!(a.state.run_out(now));
 
         // A session that starts after the deletion is ungoverned again.
         let a = super::SessionAccess::resolve(Some(&np), "ab12".into());
-        assert_eq!(a.mask, GRANT_ALL);
-        assert!(!a.revoked);
-        assert!(!a.expired(now + 1_000_000));
+        assert_eq!(a.state.grants, GRANT_ALL);
+        assert!(!a.state.revoked);
+        assert!(!a.state.run_out(now + 1_000_000));
         let _ = std::fs::remove_file(&p);
     }
 
@@ -2445,7 +2431,7 @@ mod tests {
         let mut peer = super::ControlPeer::new();
         let (tx, rx) = channel();
         super::tick_access(&mut access, &state, &mut peer, &tx);
-        let mask = access.as_ref().expect("resolved").mask;
+        let mask = access.as_ref().expect("resolved").state.grants;
         assert_eq!(mask, GRANT_ALL);
         super::on_receive(
             &state,
