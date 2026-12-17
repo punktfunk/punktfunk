@@ -1627,8 +1627,16 @@ mod tests {
         run_hook_process(&cmd, &json, &env, Duration::from_secs(1), false);
         let pid = std::fs::read_to_string(&pid_file).unwrap();
         let pid = rustix::process::Pid::from_raw(pid.trim().parse().unwrap()).unwrap();
+        // In a container whose init never reaps, a killed orphan stays a zombie, and a zombie
+        // still answers kill(pid, 0).
+        let zombie = || {
+            std::fs::read_to_string(format!("/proc/{}/stat", pid.as_raw_nonzero())).is_ok_and(|s| {
+                s.rsplit_once(") ")
+                    .is_some_and(|(_, st)| st.starts_with('Z'))
+            })
+        };
         let gone = (0..50).any(|_| {
-            let alive = rustix::process::test_kill_process(pid).is_ok();
+            let alive = rustix::process::test_kill_process(pid).is_ok() && !zombie();
             if alive {
                 std::thread::sleep(Duration::from_millis(20));
             }
