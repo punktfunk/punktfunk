@@ -52,4 +52,29 @@ final class Side: ObservableObject, Identifiable {
         let changes = [model.objectWillChange, ring.objectWillChange, waker.objectWillChange]
         relays = changes.map { $0.sink { [weak self] _ in self?.objectWillChange.send() } }
     }
+
+    /// `pairingTarget` for every pair screen: closing one drops a link's waiting connect, so a
+    /// cancelled link never streams after a later pairing of the same host.
+    var pairingBinding: Binding<StoredHost?> {
+        Binding(
+            get: { self.pairingTarget },
+            set: {
+                self.pairingTarget = $0
+                if $0 == nil { self.pairThen = nil }
+            })
+    }
+
+    /// Pairing ceremony succeeded — pin the host in `store`. Only a link's pairing goes on to
+    /// stream; otherwise the next tap does. The guard backstops a stale ceremony surfacing after
+    /// dismissal (PairSheet also self-discards those).
+    func handlePaired(_ host: StoredHost, _ paired: PairedHost, store: HostStore) {
+        guard pairingTarget?.id == host.id else { return }
+        // The record that holds the pin now, which is another when this one folded.
+        let kept = store.pin(host.id, fingerprint: paired.fingerprint, pqPin: paired.pqPin)
+        guard let then = pairThen else { return }
+        pairThen = nil
+        var pinned = host
+        (pinned.pinnedSHA256, pinned.pqPin) = (paired.fingerprint, paired.pqPin)
+        then(kept ?? pinned)
+    }
 }

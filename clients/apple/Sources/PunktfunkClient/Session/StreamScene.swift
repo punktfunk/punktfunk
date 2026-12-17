@@ -1,5 +1,5 @@
 // The live stream and everything drawn over it: the stats HUD, the badges, the touch discs, the
-// virtual controller and the quick-action ring. ContentView mounts one per connection under the
+// virtual controller and the quick-action ring. SideView mounts one per connection under the
 // trust prompt; the ring's slots reach the session through `SessionModel.ringActions`.
 
 #if os(visionOS)
@@ -14,10 +14,10 @@ struct StreamScene: View {
     @ObservedObject var model: SessionModel
     @ObservedObject var ring: RingState
     let captureEnabled: Bool
-    /// The tier the overlay shows, resolved by ContentView.
+    /// The tier the overlay shows, resolved by SideView.
     let statsVerbosity: StatsVerbosity
     /// The stats-OFF tier's touch-exit disc window. The disc must LEAVE the hierarchy so nothing
-    /// composites over the metal layer; ContentView opens the window at each session start.
+    /// composites over the metal layer; SideView opens the window at each session start.
     @Binding var showTouchExit: Bool
     @AppStorage(DefaultsKey.hudPlacement) private var hudPlacement = HUDPlacement.topTrailing.rawValue
     @AppStorage(DefaultsKey.statsScalePct) private var statsScalePct = 100

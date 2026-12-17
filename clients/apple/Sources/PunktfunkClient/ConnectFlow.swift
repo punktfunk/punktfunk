@@ -1,6 +1,6 @@
 // The connect, trust and wake flow behind every host tap, link and shelf. ContentView builds one
-// per use over its model, stores and prompts; the prompts' state and the window's `Life` stay in
-// the view.
+// per use over its side's model, prompts and `Life`, and the window's stores; the prompts' state
+// stays in the `Side`.
 //
 // Ways to establish trust on first contact: the TOFU prompt (host fingerprint over the
 // live-but-blurred stream, compared with the host's log; only for a host advertising pair=optional),
@@ -38,7 +38,7 @@ struct ConnectFlow {
     /// The password prompt of a profile on a person's own account, or a locked one's PIN prompt.
     @Binding var unlockAsk: UnlockAsk?
 
-    /// What this window's flow keeps between taps, since a `ConnectFlow` lives for one use.
+    /// What a side's flow keeps between taps, since a `ConnectFlow` lives for one use.
     @MainActor @Observable
     final class Life {
         /// A tap's profile ask. `late`: unanswered past the grace, so the takeover names its host.
@@ -49,14 +49,14 @@ struct ConnectFlow {
             var late = false
         }
 
-        /// False while the window is gone: work begun before then never dials for its model.
+        /// False while the side is gone: work begun before then never dials for its model.
         private(set) var isOpen = true
         /// A tap's profile ask is running: another tap does nothing until it answers. Cancel
         /// clears it, and its answer then dials nothing.
         var asking: Asking?
 
         func close() { isOpen = false }
-        /// The root view is back with the same state: its taps must work again.
+        /// The side's view is back with the same state: its taps must work again.
         func open() { isOpen = true }
     }
 

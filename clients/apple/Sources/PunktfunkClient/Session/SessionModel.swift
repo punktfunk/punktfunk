@@ -1319,7 +1319,7 @@ final class SessionModel: ObservableObject {
             connection: conn, manager: .shared, forwarding: settings.gamepadForwarding,
             systemForward: settings.systemButtonsForward)
         // End stream (by default L1+R1+Start+Select held 1 s) — on tvOS the only controller way
-        // out of a stream (B/Menu is swallowed during sessions; see ContentView).
+        // out of a stream (B/Menu is swallowed during sessions; see SideView).
         capture.onDisconnectRequest = { [weak self] in self?.disconnect() }
         // A pad with a gyro that this session cannot carry — say so once, briefly, and name the
         // setting that fixes it. Already main-actor (GamepadCapture fires it there).
