@@ -8,9 +8,10 @@
 //   player LEDs   → GCController.playerIndex (the DS bit patterns map to player 1–4),
 //   trigger FX    → DualSenseTriggerEffect.parse → GCDualSenseAdaptiveTrigger.
 //
-// Every forwarded controller gets a per-pad feedback slot (its RumbleRenderer + last light /
-// player-LED / trigger state) keyed on the wire index GamepadCapture streams it on; an update for
-// a pad with no live slot is dropped. The drain waits only on the rumble pull (8 ms with a pad
+// Every forwarded controller on the session's side gets a per-pad feedback slot (its
+// RumbleRenderer + last light / player-LED / trigger state) keyed on the wire index GamepadCapture
+// streams it on; an update for a pad with no live slot is dropped, so one side's host never
+// rumbles another side's controller. The drain waits only on the rumble pull (8 ms with a pad
 // to drive, 50 ms without) and takes HID output without waiting, so it never spins.
 // GameController profile mutation happens on main, CHHapticEngine work on the renderer's serial
 // queue; the drain routes rumble under a lock and hops HID to main. A controller that leaves the
@@ -29,10 +30,13 @@ import PunktfunkShared
 public final class GamepadFeedback {
     private let connection: PunktfunkConnection
     private let manager: GamepadManager
+    /// The session's side (`GamepadCapture.side`): only the controllers placed there are fed.
+    private let side: UUID
     private let flag = StopFlag()
     private let drainDone = DispatchSemaphore(value: 0)
     private var drainStarted = false
     private var forwardedSub: AnyCancellable?
+    private var movedSub: AnyCancellable?
 
     /// One forwarded controller's non-rumble feedback state (main-actor) — the GC target plus the
     /// last applied lightbar / player-LED / trigger, replayed if the controller on this pad swaps.
@@ -75,9 +79,10 @@ public final class GamepadFeedback {
     /// when off or where the device has no haptic actuator.
     private let deviceRumble: RumbleRenderer?
 
-    public init(connection: PunktfunkConnection, manager: GamepadManager) {
+    public init(connection: PunktfunkConnection, manager: GamepadManager, side: UUID) {
         self.connection = connection
         self.manager = manager
+        self.side = side
         #if os(iOS) || os(visionOS)
         if UserDefaults.standard.bool(forKey: DefaultsKey.rumbleOnDevice),
             CHHapticEngine.capabilitiesForHardware().supportsHaptics {
@@ -94,6 +99,11 @@ public final class GamepadFeedback {
             guard let self else { return }
             self.forwardedSub = manager.$forwarded.sink { [weak self] list in
                 MainActor.assumeIsolated { self?.reconcile(list) }
+            }
+            self.movedSub = manager.sidesMoved.sink { [weak self] move in
+                MainActor.assumeIsolated {
+                    if move == .take, let self { self.reconcile(self.manager.forwarded) }
+                }
             }
         }
     }
@@ -119,15 +129,18 @@ public final class GamepadFeedback {
         }
     }
 
-    /// Bring the per-pad feedback slots in line with the forwarded set: drop pads no longer
-    /// forwarded (silence + release their renderer, reset their controller), add a slot +
-    /// renderer for each new pad, and retarget a pad whose controller changed (a re-plug into the
-    /// same freed index) — replaying its cached feedback onto the new device. A no-op after `stop()`.
+    /// Bring the per-pad feedback slots in line with the forwarded controllers on this side:
+    /// drop pads no longer there (silence + release their renderer, reset their controller), add
+    /// a slot + renderer for each new pad, and retarget a pad whose controller changed (a re-plug
+    /// into the same freed index) — replaying its cached feedback onto the new device. A no-op
+    /// after `stop()`.
     @MainActor
     private func reconcile(_ forwarded: [GamepadManager.DiscoveredController]) {
         guard !withRouting({ stopped }) else { return }
+        let sides = manager.sides
         var want: [UInt8: GCController] = [:]
         for dc in forwarded {
+            guard let handle = manager.handle(for: dc), sides.on(handle, side) else { continue }
             if let pad = manager.padIndex(for: dc) { want[pad] = dc.controller }
         }
         for (pad, slot) in slots where want[pad] == nil {
@@ -225,6 +238,7 @@ public final class GamepadFeedback {
         // teardown must not replay this session's triggers/LEDs.
         Task { @MainActor in
             self.forwardedSub = nil
+            self.movedSub = nil
             for slot in self.slots.values { self.reset(slot.controller) }
             self.slots.removeAll()
         }

@@ -11,8 +11,9 @@ import SwiftUI
 /// redraws when any of them does.
 @MainActor
 final class Side: ObservableObject, Identifiable {
-    let id = UUID()
-    let model = SessionModel()
+    /// The side's identity, which its session's controllers are placed under.
+    let id: UUID
+    let model: SessionModel
     /// The quick-action ring (design/touch-client-overlay.md §2), one per session. iOS opens it
     /// with the two-finger twist or the exit disc, tvOS with a short Back on the remote, macOS
     /// with ⌃⌥⇧O or the Stream menu, an iPad keyboard with ⌃⌥⇧O; a pad opens it with `Select+A`
@@ -49,6 +50,9 @@ final class Side: ObservableObject, Identifiable {
     private var relays: [AnyCancellable] = []
 
     init() {
+        let model = SessionModel()
+        self.model = model
+        id = model.side
         let changes = [model.objectWillChange, ring.objectWillChange, waker.objectWillChange]
         relays = changes.map { $0.sink { [weak self] _ in self?.objectWillChange.send() } }
     }

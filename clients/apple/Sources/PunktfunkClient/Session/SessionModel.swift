@@ -260,6 +260,9 @@ final class SessionModel: ObservableObject {
     let clientQueue = LatencyMeter()
     /// Its p50 over the last window, for `hudFacts`.
     private var queueP50Ms: Double?
+    /// The side this session plays on (`Side`): it plays with the controllers the window puts
+    /// there.
+    let side = UUID()
     /// Everything this session started. `disconnect` stops it in reverse start order.
     private let resources = SessionResources()
     private var audio: SessionAudio? { resources.part() }
@@ -954,8 +957,8 @@ final class SessionModel: ObservableObject {
         settings.invertScroll = invert
     }
 
-    /// Take the physical controllers for this session (its window came to the front).
-    func claimControllers() { gamepadCapture?.claim() }
+    /// The controllers follow this side's window now.
+    func claimControllers() { GamepadManager.shared.bringToFront(side: side) }
 
     /// The user confirmed the fingerprint: returns it for pinning and enters streaming.
     func confirmTrust() -> Data? {
@@ -1261,7 +1264,7 @@ final class SessionModel: ObservableObject {
         }
         #endif
         // The host's rumble, lightbar, player LEDs and triggers, back onto the pad each names.
-        let feedback = GamepadFeedback(connection: conn, manager: .shared)
+        let feedback = GamepadFeedback(connection: conn, manager: .shared, side: side)
         feedback.start()
         resources.add(feedback, join: { feedback.stop() })
         // Devices and the mic switch come from the session's resolved settings ("" = system
@@ -1315,10 +1318,10 @@ final class SessionModel: ObservableObject {
             // The sink goes first: no raw replay onto a dying capture.
             resources.add(sc2, stop: { feedback.setHidRawSink(nil); sc2.stop() })
         }
-        // Every controller GamepadManager selected, each on its own wire pad. With forwarding
-        // off the host gets the pads elsewhere: capture still runs the shortcuts.
+        // Every controller on this side, each on its own wire pad. With forwarding off the host
+        // gets the pads elsewhere: capture still runs the shortcuts.
         let capture = GamepadCapture(
-            connection: conn, manager: .shared,
+            connection: conn, manager: .shared, side: side,
             padType: PunktfunkConnection.GamepadType(rawValue: UInt32(clamping: settings.gamepadType)) ?? .auto,
             forwarding: settings.gamepadForwarding, systemForward: settings.systemButtonsForward)
         // End stream (by default L1+R1+Start+Select held 1 s) — on tvOS the only controller way

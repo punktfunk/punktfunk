@@ -13,6 +13,8 @@ import SwiftUI
 struct ContentView: View {
     /// The window's one side: its session, ring, wake wait and connect prompts.
     @StateObject private var side = Side()
+    /// This window's id in `PadSides`: the controllers follow the window in front.
+    @State private var padWindow = UUID()
     private var model: SessionModel { side.model }
     private var ring: RingState { side.ring }
     private var waker: HostWaker { side.waker }
@@ -234,6 +236,8 @@ struct ContentView: View {
         // The side's own identity: another side mounting beside it never rebuilds its stream.
         .id(side.id)
         .onAppear {
+            // Every controller is on the window's one side.
+            GamepadManager.shared.place(window: padWindow, .one(side.id))
             DemoMode.resume(in: store)
             autoConnectIfAsked()
             // An intent that ran before this window subscribed. Ahead of the start screen,
@@ -245,6 +249,8 @@ struct ContentView: View {
             model.onEnded = { [liveActivity] in liveActivity.end() }
             #endif
         }
+        // A closed window's sides go: no controller follows it.
+        .onDisappear { GamepadManager.shared.forget(window: padWindow) }
         // Deep links (widget quick-launch, Siri/Shortcuts): route into the SAME connect path a card
         // tap uses, so trust policy / WoL / the approval sheet all come along. Never starts a
         // parallel session — this drives the one side this window holds.
@@ -399,12 +405,7 @@ struct ContentView: View {
         .onDisappear { hostRouter.mainWindows -= 1 }
         // The controllers follow the front window: its stream takes them, or its menus do.
         .onChange(of: controlActiveState) { _, state in
-            guard state == .key else { return }
-            if model.phase == .streaming {
-                model.claimControllers()
-            } else {
-                GamepadCapture.releaseControllers()
-            }
+            if state == .key { GamepadManager.shared.bringToFront(side: side.id) }
         }
         #endif
     }

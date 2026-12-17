@@ -90,7 +90,11 @@ public final class GamepadManager: ObservableObject {
     /// When each numbered controller last reached the rules with a press.
     var pressedAt: [Int32: Date] = [:]
     /// Streams running in this process. Numbers hold still while any does.
-    var streams = 0
+    var streams: Int { sides.streams.count }
+    /// Every window's sides and the side each controller is on (`PadSides.swift`).
+    public internal(set) var sides = PadSides()
+    /// Each move of `sides`, in two halves (`SidesMove`).
+    let sidesMoved = PassthroughSubject<SidesMove, Never>()
     /// The rules have heard the controllers connected when this manager started. Those rest
     /// until their first press.
     var opened = false
@@ -128,9 +132,6 @@ public final class GamepadManager: ObservableObject {
     /// `gamepadConnected` — `active` alone would leave an iOS SC2 owner on the touch UI with a
     /// controller attached, and `GamepadMenuInput` reads the same two sources.
     public var uiPadConnected: Bool { active != nil || sc2MenuAttached }
-
-    /// A stream's `GamepadCapture` owns the physical controllers, so menus leave the pad alone.
-    public internal(set) var streamOwnsPads = false
 
     private static let lastKindKey = DefaultsKey.lastGamepadKind
     /// Connect order (identity-keyed) — drives both twin de-dup suffixes and auto-pick.
