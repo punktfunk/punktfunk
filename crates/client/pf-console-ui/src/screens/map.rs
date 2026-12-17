@@ -19,6 +19,7 @@ use crate::theme::{card, corner, space, CardState, Fonts, Frame, PanelStroke, To
 use crate::widgets::sheet::{self, Sheet};
 use crate::widgets::{keyboard_tag, tag, Lead, Look, Pill, Size, Tag, TAG_ON_STREAM};
 use pf_client_core::menu_nav::{MenuDir, MenuEvent, PadInfo};
+pub use pf_client_core::sides::MapAction;
 use pf_client_core::sides::{Rect as Part, SideId, Sides, Who};
 use pf_l10n::console as c;
 use skia_safe::{Canvas, Rect};
@@ -102,22 +103,6 @@ pub(crate) fn side_name(part: Part) -> Option<&'static str> {
         (Some(false), Some(true)) => c::console_side_bottom_left(),
         (Some(false), Some(false)) => c::console_side_bottom_right(),
     })
-}
-
-/// What the map does with the press it hears.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MapAction {
-    /// Open a side with `who` on it, cut from `who`'s side (`Sides::open`).
-    Open(Who),
-    /// Put `who` on a side: a controller plays there, the keyboard types there.
-    Move(Who, SideId),
-    /// Close a side; its people land on the side next to it (`Sides::close`). A side that plays
-    /// ends its stream first, as End stream does.
-    Close(SideId),
-    /// Two sides side by side turn stacked, and back (`Sides::stack`). The map stays open.
-    Stack,
-    /// The map closes and nothing changes.
-    Cancel,
 }
 
 /// Where the map's focus is.

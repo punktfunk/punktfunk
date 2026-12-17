@@ -40,6 +40,23 @@ pub enum Who {
     Keyboard,
 }
 
+/// What the map of the sides asks of them: the console's map answers it, and the run loop
+/// carries it out on its `Sides` and the sides' streams.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapAction {
+    /// Open a side with `who` on it, cut from `who`'s side (`Sides::open`).
+    Open(Who),
+    /// Put `who` on a side: a controller plays there, the keyboard types there.
+    Move(Who, SideId),
+    /// Close a side; its people land on the side next to it (`Sides::close`). A side that plays
+    /// ends its stream first, as End stream does.
+    Close(SideId),
+    /// Two sides side by side turn stacked, and back (`Sides::stack`). The map stays open.
+    Stack,
+    /// The map closes and nothing changes.
+    Cancel,
+}
+
 #[derive(Clone, Debug)]
 enum Node {
     Side(SideId),
