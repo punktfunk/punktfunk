@@ -127,17 +127,18 @@ pub(super) fn settle(outcome: &Outcome) {
     }
 }
 
-/// An install that changed nothing forgets its record. One that installed, or failed, keeps it
-/// for the next start to report.
+/// Only an install the next start has to report keeps its record. The app that asked for one
+/// that changed nothing, or failed, has already said so. An app the installer closed never gets
+/// here, so a failure after that is reported at the next start.
 fn settle_pending(s: &mut State, outcome: &Outcome) {
     match outcome {
-        Outcome::NotYetAvailable | Outcome::Command(_) => s.pending = None,
+        Outcome::NotYetAvailable | Outcome::Command(_) | Outcome::Failed { .. } => s.pending = None,
         Outcome::RestartComputer => {
             if let Some(p) = &mut s.pending {
                 p.reboot = true;
             }
         }
-        Outcome::Restart | Outcome::AlreadyInstalled | Outcome::Failed { .. } => {}
+        Outcome::Restart | Outcome::AlreadyInstalled => {}
     }
 }
 
@@ -229,9 +230,9 @@ mod tests {
         );
     }
 
-    /// A failure keeps its record for the next start; nothing installed forgets it.
+    /// The next start speaks of an install, not of an answer the app has already shown.
     #[test]
-    fn only_an_install_that_changed_nothing_is_forgotten() {
+    fn only_an_install_keeps_its_record() {
         for (outcome, kept) in [
             (Outcome::Restart, true),
             (Outcome::AlreadyInstalled, true),
@@ -241,7 +242,7 @@ mod tests {
                     detail: "hash mismatch".into(),
                     log: None,
                 },
-                true,
+                false,
             ),
             (Outcome::NotYetAvailable, false),
             (Outcome::Command("flatpak update".into()), false),
