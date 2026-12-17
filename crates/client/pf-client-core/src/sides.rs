@@ -352,9 +352,48 @@ fn lay(node: &Node, r: Rect, out: &mut Vec<(SideId, Rect)>) {
     }
 }
 
+/// The profile a side's call for its seat names (`as`), when the window has `sides` sides.
+/// `plays` is the side's stream: its host's pin and the profile it dialed as. A call to `host`
+/// names that profile only while the window is split and the side plays on `host`, so a side
+/// never names a profile it does not hold there. The host's door decides whether the name
+/// reaches a seat; with no name it answers as it does for one side.
+pub fn seat_profile<'a>(
+    sides: usize,
+    plays: Option<(&str, Option<&'a str>)>,
+    host: &str,
+) -> Option<&'a str> {
+    match plays {
+        Some((on, profile)) if sides > 1 && on == host => profile,
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sides × the side's stream × the call's host → the name the call carries.
+    #[test]
+    fn a_side_names_its_profile_only_while_split_on_its_own_host() {
+        type Stream<'a> = Option<(&'a str, Option<&'a str>)>;
+        let rows: &[(usize, Stream, &str, Option<&str>)] = &[
+            (1, Some(("aa", Some("kid"))), "aa", None),
+            (1, Some(("aa", None)), "aa", None),
+            (1, None, "aa", None),
+            (2, Some(("aa", Some("kid"))), "aa", Some("kid")),
+            (2, Some(("aa", None)), "aa", None),
+            (2, Some(("aa", Some("kid"))), "bb", None),
+            (2, None, "aa", None),
+            (4, Some(("aa", Some("ben"))), "aa", Some("ben")),
+        ];
+        for &(sides, plays, host, want) in rows {
+            assert_eq!(
+                seat_profile(sides, plays, host),
+                want,
+                "{sides} sides, {plays:?}, {host}"
+            );
+        }
+    }
 
     const K: Who = Who::Keyboard;
     const P1: Who = Who::Pad(1);

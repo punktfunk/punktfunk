@@ -520,8 +520,9 @@ pub fn fetch_targets(
 
 /// `PUT /api/v1/display/clients/{this device's fingerprint}` with a row's [`Pick`], then the
 /// host's rows read back into [`cached`] before this returns, so a shell redraws from them at
-/// once. `fp_hex` is the host's fingerprint: the pin and the cache key. `Err` is a phrase each
-/// shell frames, like [`crate::library::LibraryError`]'s.
+/// once. `fp_hex` is the host's fingerprint: the pin and the cache key. `profile` names a split
+/// side's profile ([`crate::sides::seat_profile`]); the read-back names none, as [`cached`] is
+/// every side's. `Err` is a phrase each shell frames, like [`crate::library::LibraryError`]'s.
 #[cfg(fetch)]
 pub fn set_pick(
     addr: &str,
@@ -530,26 +531,37 @@ pub fn set_pick(
     identity: &(String, String),
     fp_hex: &str,
     pick: &Pick,
+    profile: Option<&str>,
 ) -> Result<(), String> {
     use crate::library::{HostApi, LibraryError};
     let pin = crate::trust::parse_hex32(fp_hex);
-    let write = || -> Result<(), LibraryError> {
+    let write = || -> Result<(), String> {
         let device = punktfunk_core::quic::endpoint::fingerprint_of_pem(&identity.0)
-            .map_err(|e| LibraryError::Unreachable(e.to_string()))?;
+            .map_err(|e| e.to_string())?;
         let path = format!(
             "/api/v1/display/clients/{}",
             punktfunk_core::fp::hex(&device)
         );
+        let path = crate::library::named(&path, profile);
         let body = serde_json::json!(pick).to_string();
-        let https = crate::library::agent(identity, pin)?;
+        let https = crate::library::agent(identity, pin).map_err(|e| e.to_string())?;
         let api = HostApi::new(addr, mgmt_port, stream_port, identity, pin);
         let json = Some(("application/json", body.as_bytes()));
-        match api.call(&https, "PUT", &path, json)?.status {
+        let reply = api
+            .call(&https, "PUT", &path, json)
+            .map_err(|e| e.to_string())?;
+        let refused = || LibraryError::Http(reply.status).to_string();
+        match reply.status {
             200..=299 => Ok(()),
-            code => Err(LibraryError::Http(code)),
+            // The door refused the profile named: the host's own sentence.
+            403 if profile.is_some() => {
+                let said = crate::host_text::api_error(&String::from_utf8_lossy(&reply.body));
+                Err(said.unwrap_or_else(refused))
+            }
+            _ => Err(refused()),
         }
     };
-    let said = write().map_err(|e| e.to_string());
+    let said = write();
     // Whatever the answer, the host's rows may have moved: read them back now. A miss keeps
     // the old rows up.
     if let Some(rows) = fetch_targets(addr, mgmt_port, stream_port, identity, pin) {

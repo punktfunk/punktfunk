@@ -920,9 +920,10 @@ impl ServiceState {
                 screen,
                 topology,
                 label,
+                profile,
             } => {
                 let pick = pf_client_core::display_targets::Pick { screen, topology };
-                self.set_screen(to, addr, mgmt, fp_hex, pick, label)
+                self.set_screen(to, addr, mgmt, (fp_hex, profile), pick, label)
             }
             ConsoleCmd::EndGame {
                 addr,
@@ -930,8 +931,9 @@ impl ServiceState {
                 fp_hex,
                 app_id,
                 title,
+                profile,
             } => {
-                self.end_game(to, addr, mgmt, fp_hex, app_id, title);
+                self.end_game(to, addr, mgmt, (fp_hex, profile), app_id, title);
             }
             ConsoleCmd::LaunchLocal {
                 mgmt,
@@ -1369,13 +1371,14 @@ impl ServiceState {
     }
 
     /// Write a Screen row's pick on a worker, as [`Self::host_action`] does. Only a refusal
-    /// says anything: the pick itself shows on the card once the rows come back.
+    /// says anything: the pick itself shows on the card once the rows come back. `profile`
+    /// names a split side's profile on host `fp_hex`.
     fn set_screen(
         &self,
         to: &ConsoleHandles,
         addr: String,
         mgmt: u16,
-        fp_hex: String,
+        (fp_hex, profile): (String, Option<String>),
         pick: pf_client_core::display_targets::Pick,
         label: String,
     ) {
@@ -1386,7 +1389,13 @@ impl ServiceState {
             .spawn(move || {
                 let port = stream_port(&fp_hex);
                 let set = pf_client_core::display_targets::set_pick(
-                    &addr, mgmt, port, &identity, &fp_hex, &pick,
+                    &addr,
+                    mgmt,
+                    port,
+                    &identity,
+                    &fp_hex,
+                    &pick,
+                    profile.as_deref(),
                 );
                 if let Err(e) = set {
                     tracing::warn!(?pick, error = %e, "screen pick refused");
@@ -1396,12 +1405,14 @@ impl ServiceState {
             .ok();
     }
 
+    /// End `app_id` on host `fp_hex` on a worker, naming a split side's `profile` there; the
+    /// outcome is a notice, then a running refresh.
     fn end_game(
         &self,
         to: &ConsoleHandles,
         addr: String,
         mgmt: u16,
-        fp_hex: String,
+        (fp_hex, profile): (String, Option<String>),
         app_id: String,
         title: String,
     ) -> Worker {
@@ -1418,7 +1429,15 @@ impl ServiceState {
             .name("punktfunk-endgame".into())
             .spawn(move || {
                 let port = stream_port(&fp_hex);
-                let outcome = library::end_game(&addr, mgmt, port, &identity, pin, &app_id);
+                let outcome = library::end_game(
+                    &addr,
+                    mgmt,
+                    port,
+                    &identity,
+                    pin,
+                    &app_id,
+                    profile.as_deref(),
+                );
                 tracing::info!(app = %app_id, ?outcome, "end game");
                 console.set_notice(outcome.notice(&title));
                 let running = library::fetch_running(&addr, mgmt, port, &identity, pin);

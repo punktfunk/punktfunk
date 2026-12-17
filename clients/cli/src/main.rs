@@ -1219,6 +1219,7 @@ from the config directory for a true factory reset."
             &identity,
             Some(pin),
             &game,
+            None,
         );
         if has(args, "--json") {
             let why = match &outcome {
@@ -1389,7 +1390,9 @@ from the config directory for a true factory reset."
                 }
             };
             let fp = &host.fp_hex;
-            if let Err(e) = display_targets::set_pick(addr, mgmt, host.port, &identity, fp, &pick) {
+            if let Err(e) =
+                display_targets::set_pick(addr, mgmt, host.port, &identity, fp, &pick, None)
+            {
                 println!("{} failed — {}", shown(&label), shown(&e.to_string()));
                 return CONNECT_FAILED;
             }

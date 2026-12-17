@@ -486,6 +486,17 @@ impl Shell {
         })
     }
 
+    /// The profile this side's call to host `fp` names (`as`): the one its stream dialed as on
+    /// `fp`, while the screen is split ([`pf_client_core::sides::seat_profile`]).
+    pub(super) fn seat_profile(&self, fp: &str) -> Option<String> {
+        let sides = self.split.as_ref().map_or(1, |s| s.sides.len());
+        let intent = (self.dialed.as_ref())
+            .filter(|_| self.in_stream)
+            .map(|d| &d.intent);
+        let plays = intent.map(|i| (i.fp_hex.as_str(), i.profile.as_deref()));
+        pf_client_core::sides::seat_profile(sides, plays, fp).map(str::to_string)
+    }
+
     /// The stream's first picture is up: the connect card goes. A launch hold stays over the
     /// stream until its game is up.
     pub(crate) fn first_picture(&mut self) {

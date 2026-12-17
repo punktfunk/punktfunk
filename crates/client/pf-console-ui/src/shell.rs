@@ -1476,6 +1476,7 @@ impl Shell {
                     fp_hex: p.hold.host.fp_hex.clone(),
                     app_id: p.hold.host.id.clone(),
                     title: p.hold.title.clone(),
+                    profile: None,
                 };
                 self.bus.send(end);
             }
@@ -1759,8 +1760,18 @@ impl Shell {
     }
 
     /// Send `cmd`, first opening the slot its answer lands in: an answer can come back before
-    /// the next line runs. A `FetchLibrary`, `Wake` or `SpeedTest` must come through here.
-    pub(crate) fn send_cmd(&mut self, cmd: ConsoleCmd) {
+    /// the next line runs. A `FetchLibrary`, `Wake` or `SpeedTest` must come through here. A
+    /// call for a host's seat names this side's profile there while the screen is split.
+    pub(crate) fn send_cmd(&mut self, mut cmd: ConsoleCmd) {
+        if let ConsoleCmd::EndGame {
+            fp_hex, profile, ..
+        }
+        | ConsoleCmd::SetScreen {
+            fp_hex, profile, ..
+        } = &mut cmd
+        {
+            *profile = self.seat_profile(fp_hex);
+        }
         match &cmd {
             ConsoleCmd::FetchLibrary { req, .. } => self.library.begin(req),
             // The card is up in the same press: the first status is ~100 ms–1 s away, and

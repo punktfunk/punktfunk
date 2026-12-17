@@ -628,7 +628,7 @@ fn an_end_game_a_newer_fetch_outlived_writes_nothing() {
             to,
             LOOPBACK.into(),
             port,
-            fp('a'),
+            (fp('a'), None),
             TITLE.into(),
             "One".into(),
         )
