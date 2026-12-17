@@ -1498,6 +1498,78 @@ mod tests {
             "the next tick did not wait out the backoff"
         );
     }
+
+    /// A reset stall is logged with the reset it spent and what tripped it.
+    #[test]
+    fn a_reset_stall_logs_what_tripped_it() {
+        let mut f = super::super::swap::tests::fake();
+        f.st.live.enc = Box::new(Resets);
+        let log = crate::encode_recovery::tests::logged(|| {
+            f.st.check_encode_stall(Some(anyhow::anyhow!("boom")))
+                .expect("one reset of the budget");
+        });
+        assert!(
+            log.contains("encode stall detected — encoder rebuilt in place, forcing an IDR")
+                && log.contains("reset=2 max=5 why=poll failed: boom"),
+            "{log}"
+        );
+    }
+
+    /// Frames owed past what the stall window explains reset the encoder with no poll error,
+    /// and the log names the backlog.
+    #[test]
+    fn a_backlog_past_the_window_resets_the_encoder() {
+        let mut f = super::super::swap::tests::fake();
+        f.st.live.enc = Box::new(Resets);
+        f.st.clock.inflight = (0..1_000).map(|i| (i, i)).collect();
+        let log = crate::encode_recovery::tests::logged(|| {
+            f.st.check_encode_stall(None)
+                .expect("one reset of the budget");
+        });
+        assert!(f.st.clock.inflight.is_empty(), "what it owed is gone");
+        assert!(f.st.clock.last_forced_idr.is_some());
+        assert!(log.contains("with 1000 frame(s) in flight"), "{log}");
+    }
+
+    /// With the reset budget spent the next stall ends the stream with the stall error over
+    /// its cause, and the clock keeps what it owed.
+    #[test]
+    fn a_spent_reset_budget_ends_the_stream() {
+        let mut f = super::super::swap::tests::fake();
+        f.st.live.enc = Box::new(Resets);
+        while f.st.clock.watchdog.resets() < MAX_ENCODER_RESETS {
+            f.st.clock
+                .watchdog
+                .spend(std::time::Duration::from_millis(16));
+        }
+        let owed = f.st.clock.inflight.len();
+        let err =
+            f.st.check_encode_stall(Some(anyhow::anyhow!("boom")))
+                .unwrap_err();
+        assert_eq!(
+            format!("{err:#}"),
+            "encoder stalled — in-place rebuild unavailable or exhausted: boom"
+        );
+        assert_eq!(f.st.clock.inflight.len(), owed);
+        assert!(f.st.clock.last_forced_idr.is_none(), "no reset ran");
+    }
+
+    /// An encoder with no in-place reset ends the stream the same way.
+    #[test]
+    fn an_encoder_with_no_in_place_reset_ends_the_stream() {
+        let mut f = super::super::swap::tests::fake();
+        f.st.live.enc = Box::new(Keys(false));
+        let owed = f.st.clock.inflight.len();
+        let err =
+            f.st.check_encode_stall(Some(anyhow::anyhow!("boom")))
+                .unwrap_err();
+        assert_eq!(
+            format!("{err:#}"),
+            "encoder stalled — in-place rebuild unavailable or exhausted: boom"
+        );
+        assert_eq!(f.st.clock.inflight.len(), owed);
+        assert!(f.st.clock.last_forced_idr.is_none());
+    }
     use super::*;
 
     /// The first degraded line spends the stage one-shot; a flip inside the gap only counts.

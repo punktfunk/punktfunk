@@ -2657,6 +2657,261 @@ mod tests {
         assert_eq!(a.fec_pct, GsAdapt::FEC_MAX);
     }
 
+    /// The stall arm of the encode loop, over a loop with nothing behind it: a source that
+    /// delivers nothing, an encoder that counts what it is asked, and frames owed on the wire.
+    mod stall {
+        use super::*;
+        use crate::encode_recovery::tests::logged;
+        use std::sync::Mutex;
+
+        const STALL_ERROR: &str = "encoder stalled — in-place rebuild unavailable or exhausted";
+
+        /// What the loop asked of the encoder.
+        #[derive(Default)]
+        struct Asked {
+            resets: u32,
+            keyframes: u32,
+        }
+
+        struct Probe {
+            in_place: bool,
+            asked: Arc<Mutex<Asked>>,
+        }
+
+        impl encode::Encoder for Probe {
+            fn submit(&mut self, _frame: &capture::CapturedFrame) -> Result<()> {
+                Ok(())
+            }
+            fn poll(&mut self) -> Result<Option<encode::EncodedFrame>> {
+                Ok(None)
+            }
+            fn flush(&mut self) -> Result<()> {
+                Ok(())
+            }
+            fn reset(&mut self) -> bool {
+                self.asked.lock().unwrap().resets += 1;
+                self.in_place
+            }
+            fn request_keyframe(&mut self) {
+                self.asked.lock().unwrap().keyframes += 1;
+            }
+        }
+
+        /// What a loop borrows from its session.
+        struct Rig {
+            capturer: Box<dyn Capturer>,
+            running: Arc<AtomicBool>,
+            stop: AtomicBool,
+            force_idr: AtomicBool,
+            rfi_range: Mutex<Option<(i64, i64)>>,
+            loss: crate::gamestream::GsLossStats,
+            video_hdr: Mutex<Option<pf_frame::HdrMeta>>,
+            stats: Arc<crate::stats_recorder::StatsRecorder>,
+            on_lost: crate::gamestream::OnSessionLost,
+            live: LiveTelemetry,
+            asked: Arc<Mutex<Asked>>,
+        }
+
+        impl Rig {
+            fn new() -> Rig {
+                Rig {
+                    capturer: Box::new(pf_capture::FakeCapturer::default()),
+                    running: Arc::new(AtomicBool::new(true)),
+                    stop: AtomicBool::new(false),
+                    force_idr: AtomicBool::new(false),
+                    rfi_range: Mutex::new(None),
+                    loss: Default::default(),
+                    video_hdr: Mutex::new(None),
+                    stats: crate::stats_recorder::StatsRecorder::new(
+                        std::env::temp_dir().join(format!("pf-gs-stall-{}", std::process::id())),
+                    ),
+                    on_lost: Arc::new(|| {}),
+                    live: LiveTelemetry {
+                        bitrate_kbps: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+                        capture_health: Arc::new(Mutex::new(None)),
+                        poke: Default::default(),
+                    },
+                    asked: Arc::default(),
+                }
+            }
+
+            /// A loop at 60 fps whose encoder resets in place or not, with `owed` frames on the
+            /// wire.
+            fn gs_loop(&mut self, in_place: bool, owed: u32) -> GsLoop<'_> {
+                let cfg = cfg(1, false);
+                let now = Instant::now();
+                let frame = capture::CapturedFrame {
+                    width: 4,
+                    height: 4,
+                    pts_ns: 0,
+                    format: capture::PixelFormat::Bgrx,
+                    payload: pf_frame::FramePayload::Cpu(vec![0; 64]),
+                    cursor: None,
+                    provenance: Default::default(),
+                };
+                let mut keyframes = KeyframeGate::new(Duration::from_millis(100));
+                keyframes.owe();
+                let (raw_tx, _raw_rx) = std::sync::mpsc::sync_channel(1);
+                GsLoop {
+                    capturer: &mut self.capturer,
+                    rebuild: None,
+                    plan: gs_session_plan(&cfg, false),
+                    cfg,
+                    running: &self.running,
+                    stop: &self.stop,
+                    force_idr: &self.force_idr,
+                    rfi_range: &self.rfi_range,
+                    loss: &self.loss,
+                    video_hdr: &self.video_hdr,
+                    stats: &self.stats,
+                    client_label: "test",
+                    on_lost: &self.on_lost,
+                    live: &self.live,
+                    frame,
+                    video: GsEncoder {
+                        enc: Box::new(Probe {
+                            in_place,
+                            asked: self.asked.clone(),
+                        }),
+                        src: (capture::PixelFormat::Bgrx, 4, 4),
+                        supports_rfi: false,
+                        wire: GsWire {
+                            au_seq: 1,
+                            inflight: owed,
+                            keyframes,
+                        },
+                        watchdog: EncoderWatchdog::new(),
+                    },
+                    frame_interval: Duration::from_secs_f64(1.0 / 60.0),
+                    next_frame: now,
+                    cap_credit: crate::send_pacing::CaptureCredit::new(now),
+                    rebuilds: 0,
+                    published_hdr: None,
+                    asks: SourceAsks::default(),
+                    health_published_at: now,
+                    stream_start: now,
+                    raw_tx,
+                    sent_batches: 0,
+                    dropped_batches: 0,
+                    fec_pct: 20,
+                    enc_bps: 20_000_000,
+                    adapt: GsAdapt::new(20, 20_000),
+                    adapt_lost_seen: 0,
+                    adapt_supported: true,
+                    fec_pct_live: Arc::new(std::sync::atomic::AtomicU8::new(20)),
+                    stream_bps: Arc::new(std::sync::atomic::AtomicU64::new(20_000_000)),
+                    goodput: Arc::default(),
+                    spread_us: Arc::default(),
+                    perf: false,
+                    fps_t: now,
+                    win: GsWindow::default(),
+                    sid: None,
+                    driver: Default::default(),
+                    last_driver_dropped: 0,
+                    last_dropped_batches: 0,
+                }
+            }
+        }
+
+        /// A failed poll rebuilds the encoder in place, drops what it owed, asks it for a
+        /// keyframe, settles the loop's own keyframe ask, waits out the first backoff and skips
+        /// the rest of the tick.
+        #[test]
+        fn a_poll_error_resets_the_encoder_and_skips_the_tick() {
+            let mut rig = Rig::new();
+            let mut lp = rig.gs_loop(true, 40);
+            let t0 = Instant::now();
+            let mut skip = None;
+            let log = logged(|| skip = Some(lp.recover_stall(Some(anyhow::anyhow!("boom")))));
+            assert!(skip.unwrap().unwrap(), "the rest of the tick is skipped");
+            assert!(t0.elapsed() >= Duration::from_millis(100), "the backoff");
+            assert!(lp.next_frame >= t0 + Duration::from_millis(100));
+            assert_eq!(lp.video.wire.inflight, 0, "what the encoder owed is gone");
+            assert!(lp.video.wire.keyframes.last.is_some_and(|t| t >= t0));
+            assert!(
+                !lp.video.wire.keyframes.owed,
+                "the reset's IDR settles the ask"
+            );
+            assert_eq!(lp.video.watchdog.resets(), 1);
+            drop(lp);
+            let asked = rig.asked.lock().unwrap();
+            assert_eq!((asked.resets, asked.keyframes), (1, 1));
+            assert!(
+                log.contains("encode stall detected — encoder rebuilt in place, forcing an IDR")
+                    && log.contains("reset=1 max=5 why=poll failed: boom"),
+                "{log}"
+            );
+        }
+
+        /// A frame backlog the stall window cannot explain resets the encoder with no poll
+        /// error, and the log names what tripped it.
+        #[test]
+        fn a_backlog_past_the_window_resets_the_encoder() {
+            let mut rig = Rig::new();
+            let mut lp = rig.gs_loop(true, 200);
+            let mut skip = None;
+            let log = logged(|| skip = Some(lp.recover_stall(None)));
+            assert!(skip.unwrap().unwrap());
+            assert_eq!(lp.video.wire.inflight, 0);
+            assert!(log.contains("with 200 frame(s) in flight"), "{log}");
+            drop(lp);
+            assert_eq!(rig.asked.lock().unwrap().resets, 1);
+        }
+
+        /// A healthy tick resets nothing and waits for nothing.
+        #[test]
+        fn a_healthy_tick_is_left_alone() {
+            let mut rig = Rig::new();
+            let mut lp = rig.gs_loop(true, 3);
+            let before = lp.next_frame;
+            assert!(!lp.recover_stall(None).unwrap());
+            assert_eq!(lp.next_frame, before);
+            assert_eq!(lp.video.wire.inflight, 3);
+            drop(lp);
+            let asked = rig.asked.lock().unwrap();
+            assert_eq!((asked.resets, asked.keyframes), (0, 0));
+        }
+
+        /// Once the reset budget is spent the next stall ends the stream with the stall error
+        /// over its cause, and neither the encoder nor the wire is touched.
+        #[test]
+        fn a_spent_reset_budget_ends_the_stream() {
+            let mut rig = Rig::new();
+            let mut lp = rig.gs_loop(true, 200);
+            for _ in 0..MAX_ENCODER_RESETS {
+                lp.video.watchdog.spend(lp.frame_interval);
+            }
+            let err = lp.recover_stall(Some(anyhow::anyhow!("boom"))).unwrap_err();
+            assert_eq!(format!("{err:#}"), format!("{STALL_ERROR}: boom"));
+            let err = lp.recover_stall(None).unwrap_err();
+            let err = format!("{err:#}");
+            assert!(
+                err.starts_with(&format!("{STALL_ERROR}: no AU for ")),
+                "{err}"
+            );
+            assert!(err.ends_with("with 200 frame(s) in flight"), "{err}");
+            assert_eq!(lp.video.wire.inflight, 200, "the wire keeps what it owed");
+            assert!(lp.video.wire.keyframes.owed);
+            drop(lp);
+            let asked = rig.asked.lock().unwrap();
+            assert_eq!((asked.resets, asked.keyframes), (0, 0));
+        }
+
+        /// An encoder with no in-place reset ends the stream the same way. The wire keeps what
+        /// it owed, and no keyframe is asked.
+        #[test]
+        fn an_encoder_with_no_in_place_reset_ends_the_stream() {
+            let mut rig = Rig::new();
+            let mut lp = rig.gs_loop(false, 40);
+            let err = lp.recover_stall(Some(anyhow::anyhow!("boom"))).unwrap_err();
+            assert_eq!(format!("{err:#}"), format!("{STALL_ERROR}: boom"));
+            assert_eq!(lp.video.wire.inflight, 40);
+            drop(lp);
+            let asked = rig.asked.lock().unwrap();
+            assert_eq!((asked.resets, asked.keyframes), (1, 0));
+        }
+    }
+
     /// How GameStream starts a game, through the functions `run` calls, row by row from the
     /// launch table ([`crate::session_launch::launch_rows`]). Each test runs in a child with a
     /// scratch config dir.
