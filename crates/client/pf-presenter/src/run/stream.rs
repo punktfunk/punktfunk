@@ -51,6 +51,7 @@ impl StreamState {
             canceled: false,
             redial: Redial::default(),
             ready_announced: false,
+            hdr_meta: None,
             start_said: None,
             mode_line: String::new(),
             fp_hex: String::new(),

@@ -972,7 +972,6 @@ impl Presenter {
             scale: m.scale,
             direct: m.direct,
             sides: Vec::new(),
-            last_import_us: 0,
             last_submit_us: 0,
             last_fence_us: 0,
             last_acquire_us: 0,

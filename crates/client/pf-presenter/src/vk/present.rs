@@ -1661,7 +1661,7 @@ impl Presenter {
                     &d,
                     self.knobs.hw_fault,
                 )?;
-                self.last_import_us = started.elapsed().as_micros() as u32;
+                self.sides[at].import_us = started.elapsed().as_micros() as u32;
                 Lane::D3d11(d, imported)
             }
             #[cfg(all(any(target_os = "linux", windows), feature = "pyrowave"))]

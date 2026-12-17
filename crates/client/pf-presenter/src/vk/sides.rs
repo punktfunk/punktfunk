@@ -69,6 +69,8 @@ pub(super) struct SideState {
     pub(super) cpu_planes: Option<CpuPlanes>,
     pub(super) staging: Option<Staging>,
     pub(super) fit: VideoFit,
+    /// Wall time of this side's last D3D11 import lookup, for its presenter window line.
+    pub(super) import_us: u32,
     /// Extent, frame size and draw path of the last logged placement.
     pub(super) placement_logged: Option<(vk::Extent2D, u32, u32, &'static str)>,
     /// Plane images per decoder surface, imported once per pool generation.
@@ -102,6 +104,7 @@ impl SideState {
             cpu_planes: None,
             staging: None,
             fit: VideoFit::default(),
+            import_us: 0,
             placement_logged: None,
             imports: Default::default(),
             #[cfg(windows)]

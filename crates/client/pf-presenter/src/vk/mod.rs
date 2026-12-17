@@ -275,9 +275,8 @@ pub struct Presenter {
     /// The sides this window shows, each with what it keeps between presents, in the order
     /// they were first named.
     sides: Vec<sides::SideState>,
-    /// Wall time of this present's D3D11 import lookup and of `vkQueueSubmit`, for the
-    /// presenter window line. A submit that blocks on a keyed-mutex acquire shows here.
-    last_import_us: u32,
+    /// Wall time of this present's `vkQueueSubmit`, for the presenter window line. A submit
+    /// that blocks on a keyed-mutex acquire shows here.
     last_submit_us: u32,
     /// Wall time of the in-flight fence wait, `vkAcquireNextImageKHR`, and
     /// `vkQueuePresentKHR`: where a present blocks on the GPU or the swapchain.
@@ -1229,9 +1228,11 @@ impl Presenter {
         self.glass.set_wake(cb);
     }
 
-    /// `(import_us, submit_us)` of the last present: D3D11 import lookup and `vkQueueSubmit`.
-    pub(crate) fn last_timings(&self) -> (u32, u32) {
-        (self.last_import_us, self.last_submit_us)
+    /// `(import_us, submit_us)` of the last present: `side`'s last D3D11 import lookup and
+    /// `vkQueueSubmit`.
+    pub(crate) fn last_timings(&self, side: pf_client_core::sides::SideId) -> (u32, u32) {
+        let side = self.sides.iter().find(|s| s.id == side);
+        (side.map_or(0, |s| s.import_us), self.last_submit_us)
     }
 
     /// `(fence_us, acquire_us, present_us)` of the last present: the in-flight fence

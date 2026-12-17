@@ -403,8 +403,8 @@ mod presenter {
         }
 
         /// D3D11 imports nothing and submits in `Present`: no import or submit time.
-        pub(crate) fn last_timings(&self) -> (u32, u32) {
-            vk_or!(self, p => p.last_timings(), (0, 0))
+        pub(crate) fn last_timings(&self, side: SideId) -> (u32, u32) {
+            vk_or!(self, p => p.last_timings(side), (0, 0))
         }
 
         pub(crate) fn last_waits(&self) -> (u32, u32, u32) {

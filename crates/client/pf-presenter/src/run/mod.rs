@@ -471,8 +471,11 @@ struct StreamState {
     /// The redial budget this stream carries: new for a plain dial, handed on from the stream
     /// it redials. A loss, or a failed redial, asks it for the next wait.
     redial: Redial,
-    /// The first picture is presented: told to the shell, and to the overlay.
+    /// The first picture is presented: told to the overlay, and to the shell unless another
+    /// side's stream showed one first.
     ready_announced: bool,
+    /// The host's newest mastering metadata, until the presenter takes it.
+    hdr_meta: Option<punktfunk_core::quic::HdrMeta>,
     /// The host's last [`StartStatus`](punktfunk_core::quic::StartStatus) passed on, until the
     /// first picture.
     start_said: Option<punktfunk_core::quic::StartStatus>,

@@ -21,12 +21,17 @@ impl Shell {
         }
         self.clock.note_sides(streams.len());
         // Mastering metadata (0xCE) → the presentation engine, ahead of the frame that needs
-        // it.
-        for (_, st) in &streams {
+        // it. One side's metadata does not describe a window of several: each stream keeps
+        // its newest, and sends it once it streams alone.
+        let alone = streams.len() == 1;
+        for (_, st) in streams.iter_mut() {
             if let Some(c) = &st.connector {
                 while let Ok(m) = c.next_hdr_meta(Duration::ZERO) {
-                    self.presenter.set_hdr_metadata(m);
+                    st.hdr_meta = Some(m);
                 }
+            }
+            if let Some(m) = st.hdr_meta.take_if(|_| alone) {
+                self.presenter.set_hdr_metadata(m);
             }
         }
         // Present-wait completions drive the latch clock, the glass gate, and the
@@ -213,12 +218,14 @@ impl Shell {
             return Ok(false);
         };
         self.overlay_damage.video_presented(Instant::now());
+        // The shell hears of the window's first picture, not of each side's.
+        let mut window_ready = streams.iter().any(|(_, st)| st.ready_announced);
         for &i in &shown {
             let (side, st) = (streams[i].0, &mut *streams[i].1);
-            st.win.push(&self.presenter);
+            st.win.push(&self.presenter, side);
             if !st.ready_announced {
                 st.ready_announced = true;
-                if self.opts.json_status {
+                if self.opts.json_status && !std::mem::replace(&mut window_ready, true) {
                     emit(SessionLine::Ready);
                 }
                 if let Some(o) = self.overlay.as_mut() {
@@ -812,9 +819,9 @@ impl PresentWindow {
         }
     }
 
-    /// The last present's wall times, from the presenter.
-    fn push(&mut self, presenter: &Presenter) {
-        let (import_us, submit_us) = presenter.last_timings();
+    /// The last present's wall times for `side`, from the presenter.
+    fn push(&mut self, presenter: &Presenter, side: SideId) {
+        let (import_us, submit_us) = presenter.last_timings(side);
         self.import_us.push(import_us);
         self.submit_us.push(submit_us);
         let (fence_us, acquire_us, present_us) = presenter.last_waits();
