@@ -61,14 +61,17 @@ pub(crate) fn fence_by_default(
 }
 
 /// A fence as one read sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FenceState {
     /// Signalled at this `CLOCK_MONOTONIC` instant.
     Signalled(i64),
     /// Resolved in error: its producer gave the buffer up (a decoder's dropped or flushed
     /// frame), and a consumer that waited on it read unfinished pixels.
     Errored,
-    /// Still pending, invalid, or unreadable.
+    /// Still pending.
     Pending,
+    /// Invalid, unreadable, or signalled without a time.
+    Unreadable,
 }
 
 /// Where one acquired frame's decode ends, as [`decode_end`] reads it.
@@ -83,9 +86,9 @@ pub(crate) enum DecodeEnd {
 }
 
 /// Where a frame's decode ends, from its acquire fence's `state` read at `now_ns` (`None`: no
-/// fence). A frame without a fence ends at its hand-back, a signalled fence at its signal but
-/// never before the hand-back. A fence still pending `patience_ns` after the hand-back ends at
-/// that bound, the least the decode took.
+/// fence). A frame without a fence, or with one that can't be read, ends at its hand-back; a
+/// signalled fence at its signal but never before the hand-back. A fence still pending
+/// `patience_ns` after the hand-back ends at that bound, the least the decode took.
 pub(crate) fn decode_end(
     state: Option<FenceState>,
     handed_back_ns: i64,
@@ -93,7 +96,7 @@ pub(crate) fn decode_end(
     patience_ns: i64,
 ) -> DecodeEnd {
     match state {
-        None => DecodeEnd::At(handed_back_ns),
+        None | Some(FenceState::Unreadable) => DecodeEnd::At(handed_back_ns),
         Some(FenceState::Signalled(at)) => DecodeEnd::At(at.max(handed_back_ns)),
         Some(FenceState::Pending) if now_ns - handed_back_ns <= patience_ns => DecodeEnd::Pending,
         Some(FenceState::Pending) => DecodeEnd::At(handed_back_ns + patience_ns),
@@ -1000,7 +1003,7 @@ mod tests {
 
     #[test]
     fn a_decode_ends_at_its_fence_and_a_stuck_fence_at_the_patience_bound() {
-        use FenceState::{Errored, Pending, Signalled};
+        use FenceState::{Errored, Pending, Signalled, Unreadable};
         const HANDED: i64 = 1_000;
         const PATIENCE: i64 = 200;
         // (name, fence, now, end)
@@ -1026,6 +1029,7 @@ mod tests {
                 DecodeEnd::At(HANDED + PATIENCE),
             ),
             ("errored", Some(Errored), 1_100, DecodeEnd::Lost),
+            ("unreadable", Some(Unreadable), 1_300, DecodeEnd::At(HANDED)),
         ];
         for (name, fence, now, want) in rows {
             assert_eq!(decode_end(fence, HANDED, now, PATIENCE), want, "{name}");

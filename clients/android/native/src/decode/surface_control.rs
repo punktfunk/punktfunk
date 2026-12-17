@@ -638,7 +638,8 @@ pub(super) fn fence_state(fence: BorrowedFd<'_>) -> FenceState {
     match sync_file_read(fence) {
         Some((1, latest)) if latest > 0 => FenceState::Signalled(latest as i64),
         Some((status, _)) if status < 0 => FenceState::Errored,
-        _ => FenceState::Pending,
+        Some((0, _)) => FenceState::Pending,
+        _ => FenceState::Unreadable,
     }
 }
 

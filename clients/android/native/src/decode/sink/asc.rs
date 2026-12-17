@@ -20,7 +20,7 @@ use punktfunk_core::quic::ColorInfo;
 use std::collections::VecDeque;
 use std::os::fd::{AsFd, OwnedFd};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use super::super::async_loop::{Ctx, DecodeEvent, OutputReady};
@@ -64,6 +64,8 @@ struct Acquired {
     image: Option<Image>,
     buffer: HardwareBuffer,
     fence: Option<OwnedFd>,
+    /// One duplicate of the acquire fence, shared by the decode timing and `on_present`.
+    probe: Option<Arc<OwnedFd>>,
     pts_us: u64,
     /// `CLOCK_REALTIME` hand-back stamp (for the skew-corrected end-to-end).
     handed_back_real: i128,
@@ -113,7 +115,7 @@ struct Presented {
     slot: Option<i64>,
     /// A duplicate of the acquire fence `setBuffer` took: it signals when the decoder's pixels
     /// are written, which an early-output decoder reports after the output callback.
-    acquire: Option<OwnedFd>,
+    acquire: Option<Arc<OwnedFd>>,
 }
 
 /// One completed present: what the clock and the display metrics need once its vsync is known.
@@ -124,7 +126,7 @@ struct PresentSample {
     handed_back_real: i128,
     release_real: i128,
     release_mono: i64,
-    acquire: Option<OwnedFd>,
+    acquire: Option<Arc<OwnedFd>>,
 }
 
 /// One rendered output's decode stamps, parked at [`AscSink::on_output`] until its image is
@@ -141,7 +143,7 @@ struct OutputStamps {
 /// fence, which signals when the decoder has written the pixels.
 struct Decoding {
     stamps: OutputStamps,
-    fence: Option<OwnedFd>,
+    fence: Option<Arc<OwnedFd>>,
 }
 
 /// A completed present whose fence has not signalled yet.
@@ -517,9 +519,9 @@ impl AscSink {
             }
             (None, None) => &mut [],
         };
-        // `setBuffer` takes the acquire fence; this duplicate is read once the frame is on glass
+        // `setBuffer` takes the acquire fence; its duplicate is read once the frame is on glass
         // (`on_present`), for the decoder's own finish.
-        let acquire = frame.fence.as_ref().and_then(|f| f.try_clone().ok());
+        let acquire = frame.probe.take();
         let applied = present(
             targets,
             &frame.buffer,
@@ -594,8 +596,9 @@ impl AscSink {
 
     /// Acquire the next image and pair its decode stamps: the image and its monotonic hand-back
     /// instant. A fence still pending here is an early output (the pixels are not written yet),
-    /// counted as `fenced`. While `measuring`, the stamps queue in `decoding` with a duplicate of
-    /// the acquire fence. `None` when the reader is empty or a transient acquire error occurs.
+    /// counted as `fenced`. While `measuring`, the stamps queue in `decoding` with the image's
+    /// duplicate of the acquire fence. `None` when the reader is empty or a transient acquire
+    /// error occurs.
     fn acquire(&mut self) -> Option<(Acquired, i64)> {
         // SAFETY: we never touch the image's pixels. Its acquire fence goes to SurfaceFlinger when
         // presented or back to AImageReader as the release fence when discarded.
@@ -610,7 +613,7 @@ impl AscSink {
         };
         if fence
             .as_ref()
-            .is_some_and(|f| fence_signal_ns(f.as_fd()).is_none())
+            .is_some_and(|f| fence_state(f.as_fd()) == FenceState::Pending)
         {
             self.fenced += 1;
         }
@@ -633,14 +636,19 @@ impl AscSink {
         });
         let (handed_back_real, handed_back_mono) =
             (stamps.handed_back_real, stamps.handed_back_mono);
+        let probe = fence
+            .as_ref()
+            .and_then(|f| f.try_clone().ok())
+            .map(Arc::new);
         if self.measuring {
-            let fence = fence.as_ref().and_then(|f| f.try_clone().ok());
+            let fence = probe.clone();
             self.decoding.push_back(Decoding { stamps, fence });
         }
         let acquired = Acquired {
             image: Some(image),
             buffer,
             fence,
+            probe,
             pts_us,
             handed_back_real,
         };
@@ -727,22 +735,24 @@ impl AscSink {
         let displayed_real = a.release_real + on_glass_ns as i128;
         let latch_use = (on_glass_ns / 1000) as u64;
         self.latch_us.push(latch_use);
-        // On glass means the acquire fence resolved: the decode ended at its signal, never before
-        // the hand-back, and the signal minus the hand-back is the codec time an early output
+        // On glass, the decode ended where `decode_end` says; a fence that never gave an end
+        // leaves the hand-back. A signal after the hand-back is the codec time an early output
         // hides from it. An error means the display showed an unfinished buffer.
-        let mut decoded_real = a.handed_back_real;
-        if let Some(acq) = a.acquire.as_ref() {
-            let handed_back_mono = a.release_mono - (a.release_real - a.handed_back_real) as i64;
-            match fence_state(acq.as_fd()) {
-                FenceState::Signalled(done) => {
-                    let tail_ns = (done - handed_back_mono).max(0);
-                    self.fence_tail_us.push((tail_ns / 1000) as u64);
-                    decoded_real += i128::from(tail_ns);
-                }
-                FenceState::Errored => self.fence_err += 1,
-                FenceState::Pending => {}
-            }
+        let handed_back_mono = a.release_mono - (a.release_real - a.handed_back_real) as i64;
+        let state = a.acquire.as_ref().map(|f| fence_state(f.as_fd()));
+        let decoded_mono = match decode_end(state, handed_back_mono, present_ns, FENCE_PATIENCE_NS)
+        {
+            DecodeEnd::At(at) => at,
+            DecodeEnd::Pending | DecodeEnd::Lost => handed_back_mono,
+        };
+        match state {
+            Some(FenceState::Signalled(_)) => self
+                .fence_tail_us
+                .push(((decoded_mono - handed_back_mono) / 1000) as u64),
+            Some(FenceState::Errored) => self.fence_err += 1,
+            _ => {}
         }
+        let decoded_real = a.handed_back_real + i128::from(decoded_mono - handed_back_mono);
         let pts_ns = a.pts_us.saturating_mul(1000);
         // Published RAW for the audio plane to align against.
         if let Some(us) = crate::stats::publish_e2e(video_e2e, displayed_real, clock_offset, pts_ns)
