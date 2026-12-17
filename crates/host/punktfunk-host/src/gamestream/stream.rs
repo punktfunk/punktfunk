@@ -15,7 +15,7 @@ use crate::capture::{self, Capturer, FastSyntheticCapturer};
 use crate::encode::{self, Codec};
 use crate::encode_recovery::{
     grab_frame, on_submit_error, reset_stalled_encoder, run_parked_stage, EncoderWatchdog,
-    RebuildBudget, SourceAsks, MAX_ENCODER_RESETS,
+    RebuildBudget, SourceAsks,
 };
 use crate::native::pipeline::{
     count_capture_loss, encoder_bps_for_budget, follow_source_mode, open_session_encoder,
@@ -2122,27 +2122,14 @@ impl GsLoop<'_> {
     /// A poll error, or the shared stall rule, rebuilds the encoder in place and backs off:
     /// `true` then skips the rest of the tick.
     fn recover_stall(&mut self, poll_err: Option<anyhow::Error>) -> Result<bool> {
-        let stalled =
-            self.video
-                .watchdog
-                .stalled(self.video.wire.inflight as usize, 1, self.frame_interval);
-        if poll_err.is_none() && stalled.is_none() {
-            return Ok(false);
-        }
-        let why = match &poll_err {
-            Some(e) => format!("poll failed: {e:#}"),
-            None => stalled.unwrap_or_default(),
-        };
-        let Some(backoff) = self.video.watchdog.recover(self.frame_interval, || {
-            reset_stalled_encoder(&mut *self.video.enc, || self.video.wire.after_reset())
-        }) else {
-            return Err(poll_err.unwrap_or_else(|| anyhow::anyhow!("{why}")))
-                .context("encoder stalled — in-place rebuild unavailable or exhausted");
-        };
-        tracing::warn!(reset = self.video.watchdog.resets(), max = MAX_ENCODER_RESETS, %why,
-            "encode stall detected — encoder rebuilt in place, forcing an IDR");
-        self.back_off(backoff);
-        Ok(true)
+        let stalled = self.video.watchdog.on_stall(
+            self.video.wire.inflight as usize,
+            self.frame_interval,
+            poll_err,
+            &mut *self.video.enc,
+            || self.video.wire.after_reset(),
+        )?;
+        Ok(stalled.inspect(|&backoff| self.back_off(backoff)).is_some())
     }
 
     /// The once-a-second window: the streaming line, the recorder's sample, loss adaptation,
@@ -2878,7 +2865,7 @@ mod tests {
         fn a_spent_reset_budget_ends_the_stream() {
             let mut rig = Rig::new();
             let mut lp = rig.gs_loop(true, 200);
-            for _ in 0..MAX_ENCODER_RESETS {
+            for _ in 0..crate::encode_recovery::MAX_ENCODER_RESETS {
                 lp.video.watchdog.spend(lp.frame_interval);
             }
             let err = lp.recover_stall(Some(anyhow::anyhow!("boom"))).unwrap_err();

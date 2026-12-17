@@ -4,7 +4,7 @@
 use super::state::{Flow, StreamState, Tick};
 use super::*;
 use crate::encode_recovery::{
-    grab_frame, on_submit_error, reset_stalled_encoder, run_parked_stage, MAX_ENCODER_RESETS,
+    grab_frame, on_submit_error, reset_stalled_encoder, run_parked_stage,
 };
 use crate::stats_recorder::DriverSample;
 
@@ -787,39 +787,26 @@ impl StreamState {
         self.facts.life.stopping() || self.facts.conn.close_reason().is_some()
     }
 
-    /// A poll failure, or owed frames with no AU for the stall window: rebuild the encoder in
-    /// place, up to [`MAX_ENCODER_RESETS`] times, and wait out each reset's backoff.
+    /// A poll failure, or owed frames with no AU for the stall window: reset the encoder in place
+    /// and wait out the backoff. The clock drops what it owed after the reset has returned.
     fn check_encode_stall(&mut self, poll_err: Option<anyhow::Error>) -> Result<()> {
-        let stalled = self.clock.watchdog.stalled(
-            self.clock.inflight.len(),
-            1,
-            self.live.geometry.interval(),
-        );
-        let why = match (&poll_err, stalled) {
-            (Some(e), _) => format!("poll failed: {e:#}"),
-            (None, Some(why)) => why,
-            (None, None) => return Ok(()),
-        };
         let mut was_reset = false;
-        let recovered = self
-            .clock
-            .watchdog
-            .recover(self.live.geometry.interval(), || {
-                reset_stalled_encoder(&mut *self.live.enc, || was_reset = true)
-            });
+        let stalled = self.clock.watchdog.on_stall(
+            self.clock.inflight.len(),
+            self.live.geometry.interval(),
+            poll_err,
+            &mut *self.live.enc,
+            || was_reset = true,
+        )?;
         if was_reset {
             self.clock.after_reset();
         }
-        let Some(backoff) = recovered else {
-            return Err(poll_err.unwrap_or_else(|| anyhow!("{why}")))
-                .context("encoder stalled — in-place rebuild unavailable or exhausted");
-        };
-        tracing::warn!(reset = self.clock.watchdog.resets(), max = MAX_ENCODER_RESETS, %why,
-            "encode stall detected — encoder rebuilt in place, forcing an IDR");
-        // The reset's backoff, as a failed submit takes it: a poll that fails again at once
-        // must not spend the whole budget in as many ticks.
-        self.next = std::time::Instant::now() + backoff;
-        std::thread::sleep(backoff);
+        if let Some(backoff) = stalled {
+            // The reset's backoff, as a failed submit takes it: a poll that fails again at once
+            // must not spend the whole budget in as many ticks.
+            self.next = std::time::Instant::now() + backoff;
+            std::thread::sleep(backoff);
+        }
         Ok(())
     }
 
@@ -1537,7 +1524,7 @@ mod tests {
     fn a_spent_reset_budget_ends_the_stream() {
         let mut f = super::super::swap::tests::fake();
         f.st.live.enc = Box::new(Resets);
-        while f.st.clock.watchdog.resets() < MAX_ENCODER_RESETS {
+        while f.st.clock.watchdog.resets() < crate::encode_recovery::MAX_ENCODER_RESETS {
             f.st.clock
                 .watchdog
                 .spend(std::time::Duration::from_millis(16));
