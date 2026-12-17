@@ -408,5 +408,7 @@
 	"console_side_bottom_right": "Zona inferior derecha",
 	"console_side_no_controller_title": "Mando desconectado",
 	"console_side_no_controller_body": "Otro jugador puede pasarse aquí desde «Pantalla dividida».",
-	"console_profile_other_side": "Juega en otra zona"
+	"console_profile_other_side": "Juega en otra zona",
+	"console_side_second_stream_title": "No se pudo iniciar una segunda transmisión",
+	"console_side_second_stream_body": "La otra transmisión sigue. Únete a una zona donde ya se está jugando."
 }

@@ -408,5 +408,7 @@
 	"console_side_bottom_right": "Área de baixo à direita",
 	"console_side_no_controller_title": "Controle desconectado",
 	"console_side_no_controller_body": "Outro jogador pode vir para cá pela “Tela dividida”.",
-	"console_profile_other_side": "Joga em outra área"
+	"console_profile_other_side": "Joga em outra área",
+	"console_side_second_stream_title": "Não foi possível iniciar uma segunda transmissão",
+	"console_side_second_stream_body": "A outra transmissão continua. Entre em uma área onde já estão jogando."
 }

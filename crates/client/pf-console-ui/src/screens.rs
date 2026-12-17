@@ -565,6 +565,8 @@ pub(crate) struct Outbox {
     pub shelf: Option<HostRow>,
     /// Leave the console: the exit question's yes.
     pub quit: bool,
+    /// Everyone on this side moves to this side, and this side closes.
+    pub join: Option<pf_client_core::sides::SideId>,
 }
 
 impl Outbox {

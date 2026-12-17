@@ -1920,6 +1920,9 @@ impl Shell {
         if let Some(host) = fx.shelf {
             self.show_shelf(&host);
         }
+        if let Some(side) = fx.join {
+            self.join_and_close(side);
+        }
     }
 
     /// Spring for the next push/pop. Sampled at nav time so a mid-flight

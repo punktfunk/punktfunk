@@ -380,10 +380,12 @@ impl Shell {
     /// `exit_route` sends it for the last dial. An end that is no failure refreshes the shelf
     /// and says the host's reason. A failure says "Couldn't connect" with its sentence, unless
     /// the route reads the profiles again or reopens the unlock prompt. The card's pick goes
-    /// only when the route says so.
+    /// only when the route says so. A stream that failed before its first picture while other
+    /// sides play offers to join one of them ([`Self::offer_playing_sides`]).
     pub(crate) fn session_ended(&mut self, outcome: ConnectOutcome) {
         self.connect.end_dial();
-        self.in_stream = false;
+        let started = std::mem::take(&mut self.in_stream);
+        let failed = matches!(outcome, ConnectOutcome::ConnectFailed(_));
         let (intent, mut attempt, streamed) = match self.dialed.take() {
             Some(d) => (Some(d.intent), d.attempt, d.streamed),
             None => (None, ConnectAttempt::default(), false),
@@ -427,6 +429,35 @@ impl Shell {
             _ => {}
         }
         self.show_toast_kind(line, ToastKind::Error);
+        if failed && !started {
+            self.offer_playing_sides();
+        }
+    }
+
+    /// This side's stream failed to start: where other sides play, a question names each, and
+    /// its row joins that side ([`Self::join_and_close`]). The streams that play are not touched.
+    fn offer_playing_sides(&mut self) {
+        let Some(split) = &self.split else {
+            return;
+        };
+        let playing: Vec<(pf_client_core::sides::SideId, &str)> = (split.sides.iter())
+            .filter(|f| f.side != split.this && f.plays.is_some())
+            .filter_map(|f| Some((f.side, crate::screens::map::side_name(f.part)?)))
+            .collect();
+        if playing.is_empty() {
+            return;
+        }
+        let ask = crate::screens::prompt::PromptScreen::second_stream(&playing);
+        self.apply_nav(Nav::Push(Box::new(Screen::Prompt(ask))));
+    }
+
+    /// Everyone on this side moves to `side`, then this side closes and its room goes back.
+    pub(super) fn join_and_close(&mut self, side: pf_client_core::sides::SideId) {
+        self.join_side(side);
+        if let Some(split) = &self.split {
+            let close = pf_client_core::sides::MapAction::Close(split.this);
+            self.map_actions.push_back(close);
+        }
     }
 
     /// A dial the host refused under the pin this console holds for it: `line` toasts, and
