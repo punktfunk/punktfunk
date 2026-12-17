@@ -491,6 +491,8 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         pads.onShoulder = { [weak self] forward in
             self?.fromPad(forward ? .jumpForward : .jumpBack)
         }
+        // ☰ moves nothing, so it does not claim the next haptic cue for the pad.
+        pads.onMenu = { [weak self] in _ = self?.bridge.menu(.menu, from: .pad) }
     }
 
     @discardableResult

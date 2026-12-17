@@ -594,7 +594,7 @@ impl ScreenView for HomeScreen {
                 None => Some(MenuPulse::Boundary),
             },
             // Sector is the ring; this carousel steps on `Move`.
-            MenuEvent::Sector(_) => None,
+            MenuEvent::Sector(_) | MenuEvent::Menu => None,
             MenuEvent::Tertiary => {
                 fx.tab = Some(crate::shell::Tab::Settings);
                 Some(MenuPulse::Confirm)

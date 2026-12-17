@@ -1,0 +1,419 @@
+//! Two consoles in one process, one per side of a split screen: each takes its own answers,
+//! draws only inside its part of the window, and shares the hosts, the fonts and the covers.
+//! One test per row of the one-console-per-process table (`pf-console-ui-components.md` §4.6 in
+//! the planning repo).
+
+use super::*;
+use crate::console::ConsoleHandles;
+use crate::screens::pair::{Offer, PairScreen};
+use pf_client_core::sides::Rect as Part;
+
+fn console(handles: &ConsoleHandles, stack: Vec<Screen>) -> Shell {
+    fake_home();
+    let (console, library) = (handles.console.clone(), handles.library.clone());
+    let bus = handles.bus.clone();
+    let mut s = Shell::new(console, library, bus, test_options(), stack).unwrap();
+    s.fake_clock = Some((100.0, 1.0 / 60.0));
+    s
+}
+
+/// The handles of two consoles in one process, with the test's hosts listed once.
+fn two() -> (ConsoleHandles, ConsoleHandles) {
+    let a = ConsoleHandles::new();
+    let b = a.another();
+    a.console.set_hosts(hosts());
+    (a, b)
+}
+
+/// The plan's bar: two consoles open two hosts, one pairs and the other wakes, and neither
+/// sees the other's answer, its toast or its command.
+#[test]
+fn two_consoles_pair_one_host_wake_another_and_keep_their_answers() {
+    let (ha, hb) = two();
+    let rows = hosts();
+    let attic = HostRow {
+        key: "cc33".into(),
+        name: "Attic".into(),
+        fp_hex: "cc33".into(),
+        addr: "10.0.0.22".into(),
+        ..rows[1].clone()
+    };
+    let pair = Screen::Pair(PairScreen::new(&attic, "deck", Offer::Any));
+    let mut a = console(&ha, vec![Screen::Home(HomeScreen::new()), pair]);
+    let mut b = console(&hb, vec![Screen::Home(HomeScreen::new())]);
+    a.sync();
+    b.sync();
+    assert_eq!(
+        b.hosts.len(),
+        rows.len(),
+        "the hosts are listed once for both"
+    );
+
+    // A asks the attic's host for access; B wakes Office Tower, the second tile.
+    a.handle_menu(MenuEvent::Confirm);
+    b.handle_menu(MenuEvent::Move(MenuDir::Right));
+    b.handle_menu(MenuEvent::Confirm);
+    let (sent_a, sent_b) = (ha.bus.drain(), hb.bus.drain());
+    let asked = (sent_a.iter())
+        .find_map(|c| match c {
+            ConsoleCmd::RequestAccess { req, .. } => Some(req.clone()),
+            _ => None,
+        })
+        .expect("A asked for access");
+    let woke = (sent_b.iter())
+        .find_map(|c| match c {
+            ConsoleCmd::Wake { req, .. } => Some(req.clone()),
+            _ => None,
+        })
+        .expect("B asked for a wake");
+    assert!(!sent_a.iter().any(|c| matches!(c, ConsoleCmd::Wake { .. })));
+    assert!(!(sent_b.iter()).any(|c| matches!(c, ConsoleCmd::RequestAccess { .. })));
+
+    // The service answers each console on its own handles.
+    ha.console.set_pair(PairStatus {
+        req: asked,
+        phase: PairPhase::Paired {
+            key: attic.key.clone(),
+        },
+    });
+    hb.console.set_wake(Some(WakeStatus {
+        req: woke,
+        key: rows[1].key.clone(),
+        name: rows[1].name.clone(),
+        seconds: 4,
+        timed_out: false,
+        online: true,
+        then_connect: true,
+    }));
+    a.sync();
+    b.sync();
+
+    assert!(
+        !matches!(a.stack.last(), Some(Screen::Pair(_))),
+        "A's pairing closed A's screen"
+    );
+    assert!(a.toast.is_some(), "A says it paired");
+    assert!(b.toast.is_none(), "B shows no word of A's pairing");
+    assert!(
+        a.wake.is_none() && a.take_action().is_none(),
+        "A never woke"
+    );
+    let launches = std::iter::from_fn(|| b.take_action())
+        .filter(|act| matches!(act, OverlayAction::Launch { .. }))
+        .count();
+    assert_eq!(launches, 1, "B's woken host connects, on B");
+    assert!(matches!(b.stack.as_slice(), [Screen::Home(_)]));
+}
+
+/// Row: the take-once slots. Each answer waits for the console it was written to; the hosts
+/// are the process's.
+#[test]
+fn each_console_takes_only_its_own_answers() {
+    use crate::model::{PadTestState, SpeedStatus};
+    use punktfunk_core::quic::v2::msg::ProfileUnlock;
+    let (ha, hb) = two();
+    let (a, b) = (&ha.console, &hb.console);
+    a.set_notice("a".into());
+    a.set_device_code("1234".into());
+    a.set_pad_test(PadTestState::default());
+    a.set_launch_refused("no".into());
+    a.set_speed(Some(SpeedStatus::new(
+        "aa11".into(),
+        "Living Room PC".into(),
+    )));
+    a.put_unlock(Some(ProfileUnlock {
+        kind: punktfunk_core::quic::v2::msg::UNLOCK_PASSWORD,
+        secret: Vec::from(*b"pw").into(),
+        stay_signed_in: false,
+        enroll_alg: 0,
+        enroll_key: Vec::new(),
+    }));
+    a.put_wake(Some(WakeStatus {
+        req: Default::default(),
+        key: "bb22".into(),
+        name: "Office Tower".into(),
+        seconds: 0,
+        timed_out: false,
+        online: false,
+        then_connect: false,
+    }));
+    a.set_pair(PairStatus {
+        req: Default::default(),
+        phase: PairPhase::Busy,
+    });
+    assert_eq!(b.take_notice(), None);
+    assert_eq!(b.take_device_code(), None);
+    assert_eq!(b.take_pad_test(), None);
+    assert_eq!(b.take_launch_refused(), None);
+    assert_eq!(b.speed(), None);
+    assert!(b.take_unlock().is_none());
+    assert_eq!(b.wake(), None);
+    assert_eq!(b.pair().phase, PairPhase::Idle);
+    assert_eq!(a.take_notice().as_deref(), Some("a"));
+    assert_eq!(a.take_device_code().as_deref(), Some("1234"));
+    assert!(a.take_pad_test().is_some() && a.take_launch_refused().is_some());
+    assert!(a.speed().is_some() && a.take_unlock().is_some() && a.wake().is_some());
+    assert_eq!(a.pair().phase, PairPhase::Busy);
+    assert_eq!(b.hosts_snapshot().0, hosts(), "one host list for both");
+}
+
+/// Row: the bus. A command carries the console that sent it: each drains its own, in order,
+/// and a wait on one handle wakes for the other's.
+#[test]
+fn each_console_drains_only_its_own_commands() {
+    let (ha, hb) = two();
+    ha.bus.send(ConsoleCmd::PadTest { on: true });
+    hb.bus.send(ConsoleCmd::CancelWake);
+    ha.bus.send(ConsoleCmd::Probe);
+    let a = ha.bus.wait(std::time::Duration::from_secs(30));
+    assert_eq!(a, [ConsoleCmd::PadTest { on: true }, ConsoleCmd::Probe]);
+    assert_eq!(hb.bus.drain(), [ConsoleCmd::CancelWake]);
+    hb.bus.send(ConsoleCmd::Probe);
+    assert!(ha.bus.wait(std::time::Duration::from_secs(30)).is_empty());
+    assert_eq!(hb.bus.drain(), [ConsoleCmd::Probe]);
+}
+
+/// Row: the catalogue. Each console's list and art scale are its own.
+#[test]
+fn each_console_has_its_own_catalogue() {
+    let (ha, hb) = two();
+    let game = crate::library::LibraryGame {
+        id: "steam:570".into(),
+        title: "Dota 2".into(),
+        store: "steam".into(),
+        ..Default::default()
+    };
+    ha.library.set_games(&ha.library.req(), vec![game]);
+    ha.library.set_art_scale(2.0);
+    assert!(!ha.library.snapshot().games.is_empty());
+    assert!(hb.library.snapshot().games.is_empty());
+    assert_eq!(hb.library.art_scale(), None);
+}
+
+/// Row: a stream puts only its own console's list to sleep.
+#[test]
+fn a_stream_marks_only_its_own_console() {
+    let (ha, hb) = two();
+    let mut a = console(&ha, vec![Screen::Home(HomeScreen::new())]);
+    a.session_phase(pf_client_core::console::SessionPhase::Streaming);
+    assert!(ha.console.streaming() && !hb.console.streaming());
+}
+
+/// Row: the covers. Two consoles at different scales each keep their covers.
+#[test]
+fn covers_at_two_scales_live_side_by_side() {
+    use crate::art::{share_cover, shared_cover};
+    let img = skia_safe::surfaces::raster_n32_premul((4, 6))
+        .unwrap()
+        .image_snapshot();
+    share_cover("aa11", "steam:1", 1.0, &img, 8);
+    share_cover("aa11", "steam:1", 0.75, &img, 8);
+    share_cover("aa11", "steam:2", 0.75, &img, 8);
+    assert!(
+        shared_cover("aa11", "steam:1", 1.0).is_some(),
+        "the k 1 cover"
+    );
+    assert!(shared_cover("aa11", "steam:1", 0.75).is_some());
+    assert!(
+        shared_cover("aa11", "steam:2", 1.0).is_none(),
+        "never shared at k 1"
+    );
+}
+
+/// Row: the GPU cache. Each console adds its own budget; one console's is today's.
+#[test]
+fn the_gpu_budget_covers_every_console() {
+    use crate::shell::{gpu_cache_budget, DEFAULT_GPU_CACHE_BYTES as BASE};
+    assert_eq!(gpu_cache_budget(BASE, [1.0]), BASE);
+    assert_eq!(gpu_cache_budget(BASE, [1.0, 2.7]), 5 * BASE);
+    assert_eq!(gpu_cache_budget(BASE, [2.7, 1.0]), 5 * BASE);
+}
+
+/// A canvas of `w` × `h`, every pixel the colour a console never paints.
+fn marked(w: i32, h: i32) -> skia_safe::Surface {
+    let mut surface = skia_safe::surfaces::raster_n32_premul((w, h)).unwrap();
+    surface.canvas().clear(skia_safe::Color::MAGENTA);
+    surface
+}
+
+fn pixels(surface: &mut skia_safe::Surface, at: (i32, i32), size: (i32, i32)) -> Vec<u8> {
+    let info = skia_safe::ImageInfo::new_n32_premul(size, None);
+    let mut px = vec![0u8; (size.0 * size.1 * 4) as usize];
+    assert!(surface.read_pixels(&info, &mut px, (size.0 * 4) as usize, at));
+    px
+}
+
+/// One console's part that is the whole window draws exactly what the whole-window draw did.
+#[test]
+fn a_part_that_is_the_window_draws_as_the_window_did() {
+    let fonts = crate::theme::build_fonts().unwrap();
+    let (w, h) = (640, 400);
+    let mut before = console(
+        &ConsoleHandles::new(),
+        vec![Screen::Home(HomeScreen::new())],
+    );
+    let mut after = console(
+        &ConsoleHandles::new(),
+        vec![Screen::Home(HomeScreen::new())],
+    );
+    let (mut s1, mut s2) = (marked(w, h), marked(w, h));
+    let whole = Part {
+        x: 0,
+        y: 0,
+        w: w as u32,
+        h: h as u32,
+    };
+    for _ in 0..3 {
+        let clock = fonts.clock();
+        before.render(s1.canvas(), w as u32, h as u32, &fonts, None, None, &[]);
+        assert_eq!(fonts.clock(), clock + 1, "one tick a frame, as before");
+        fonts.begin_frame();
+        after.render_part(s2.canvas(), whole, &fonts, None, None, &[]);
+    }
+    assert_eq!(after.last_k, before.last_k);
+    assert!(pixels(&mut s1, (0, 0), (w, h)) == pixels(&mut s2, (0, 0), (w, h)));
+}
+
+/// Rows: the backdrop and the trays, the pointer, the scale rule. A console in the right half
+/// paints nothing left of it, draws there what it draws alone on a canvas of its size, takes
+/// pointers in its own pixels, and lays out at its height's `k`.
+#[test]
+fn a_console_in_a_part_stays_inside_it() {
+    let fonts = crate::theme::build_fonts().unwrap();
+    let (w, h) = (1280, 800);
+    let mut alone = console(
+        &ConsoleHandles::new(),
+        vec![Screen::Home(HomeScreen::new())],
+    );
+    let mut right = console(
+        &ConsoleHandles::new(),
+        vec![Screen::Home(HomeScreen::new())],
+    );
+    let (mut s1, mut s2) = (marked(w / 2, h), marked(w, h));
+    let half = Part {
+        x: (w / 2) as u32,
+        y: 0,
+        w: (w / 2) as u32,
+        h: h as u32,
+    };
+    for _ in 0..3 {
+        fonts.begin_frame();
+        alone.render_part(s1.canvas(), half_at_origin(half), &fonts, None, None, &[]);
+        fonts.begin_frame();
+        right.render_part(s2.canvas(), half, &fonts, None, None, &[]);
+    }
+    let magenta = skia_safe::Color::MAGENTA;
+    let left = pixels(&mut s2, (0, 0), (w / 2, h));
+    let untouched = left
+        .chunks(4)
+        .all(|p| p == [magenta.b(), magenta.g(), magenta.r(), magenta.a()]);
+    assert!(untouched, "the right console painted over its neighbour");
+    // A band's blur maps its lines through the device offset: a float's last bit, no more.
+    let (p1, p2) = (
+        pixels(&mut s1, (0, 0), (w / 2, h)),
+        pixels(&mut s2, (w / 2, 0), (w / 2, h)),
+    );
+    let worst = p1.iter().zip(&p2).map(|(a, b)| a.abs_diff(*b)).max();
+    assert!(
+        worst <= Some(1),
+        "the part differs from the console drawn alone: {worst:?}"
+    );
+    assert_eq!(right.last_k, crate::theme::scale_for(f64::from(h)));
+    assert_eq!(
+        right.hint_rects, alone.hint_rects,
+        "hit boxes in its own pixels"
+    );
+    for x in (0..w / 2).step_by(8) {
+        let at = |s: &Shell| s.pill_at(pointer_at(f64::from(x), 50.0));
+        assert_eq!(at(&right), at(&alone), "the strip at x {x}");
+    }
+
+    let mut stacked = console(
+        &ConsoleHandles::new(),
+        vec![Screen::Home(HomeScreen::new())],
+    );
+    let bottom = Part {
+        x: 0,
+        y: (h / 2) as u32,
+        w: w as u32,
+        h: (h / 2) as u32,
+    };
+    fonts.begin_frame();
+    stacked.render_part(s2.canvas(), bottom, &fonts, None, None, &[]);
+    assert_eq!(stacked.last_k, crate::theme::scale_for(f64::from(h / 2)));
+}
+
+fn half_at_origin(part: Part) -> Part {
+    Part { x: 0, y: 0, ..part }
+}
+
+fn pointer_at(x: f64, y: f64) -> crate::pointer::Pointer {
+    crate::pointer::Pointer {
+        x,
+        y,
+        kind: crate::pointer::PointerKind::Press,
+    }
+}
+
+/// Row: the paragraph clock. A window frame of two consoles ticks it once, so neither reaps
+/// the other's paragraphs.
+#[test]
+fn two_consoles_tick_the_paragraph_clock_once_a_frame() {
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = marked(1280, 800);
+    let (ha, hb) = two();
+    let mut a = console(&ha, vec![Screen::Home(HomeScreen::new())]);
+    let mut b = console(&hb, vec![Screen::Home(HomeScreen::new())]);
+    let (left, right) = (
+        Part {
+            x: 0,
+            y: 0,
+            w: 640,
+            h: 800,
+        },
+        Part {
+            x: 640,
+            y: 0,
+            w: 640,
+            h: 800,
+        },
+    );
+    let clock = fonts.clock();
+    fonts.begin_frame();
+    a.render_part(surface.canvas(), left, &fonts, None, None, &[]);
+    b.render_part(surface.canvas(), right, &fonts, None, None, &[]);
+    assert_eq!(fonts.clock(), clock + 1);
+}
+
+/// Row: the language. It is the device's, so two consoles show the same words.
+#[test]
+fn two_consoles_speak_one_language() {
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = marked(1280, 800);
+    let (ha, hb) = two();
+    let (texts_a, texts_b) = pf_l10n::with_language("de", || {
+        let mut a = console(&ha, vec![Screen::Home(HomeScreen::new())]);
+        let mut b = console(&hb, vec![Screen::Home(HomeScreen::new())]);
+        let mut texts = |s: &mut Shell, part| {
+            crate::textprobe::set_bare(true);
+            crate::textprobe::begin();
+            fonts.begin_frame();
+            s.render_part(surface.canvas(), part, &fonts, None, None, &[]);
+            let runs = crate::textprobe::end();
+            crate::textprobe::set_bare(false);
+            runs.into_iter().map(|r| r.text).collect::<Vec<_>>()
+        };
+        let left = Part {
+            x: 0,
+            y: 0,
+            w: 640,
+            h: 800,
+        };
+        let a = texts(&mut a, left);
+        let b = texts(&mut b, Part { x: 640, ..left });
+        (a, b)
+    });
+    let settings = pf_l10n::with_language("de", || Tab::Settings.name());
+    assert!(texts_a.iter().any(|t| t == settings), "{texts_a:?}");
+    assert_eq!(texts_a, texts_b);
+}

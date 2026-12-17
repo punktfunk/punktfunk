@@ -54,6 +54,9 @@ mod gamepad {
 // Player numbers on controllers: the rules every pad stack shares, and the remembered order.
 #[cfg(portable)]
 pub mod players;
+// Sides of a split screen: who owns which part of the window, and who steers which side.
+#[cfg(portable)]
+pub mod sides;
 // Menu-event synthesizer and pad descriptors. Desktop `gamepad` re-exports them; Android feeds the same synthesizer from Kotlin samples (`design/android-skia-console-port.md`).
 #[cfg(portable)]
 pub mod menu_nav;

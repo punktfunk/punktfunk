@@ -327,6 +327,7 @@ impl PyroDevice {
             d3d11_hdr10: false,
             adapter_luid: None,
             queue_lock: std::sync::Arc::new(QueueLock::new()),
+            decode_queue_lock: std::sync::Arc::new(QueueLock::new()),
         };
         Ok(PyroDevice {
             device,

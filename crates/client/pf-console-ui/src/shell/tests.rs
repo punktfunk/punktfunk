@@ -32,6 +32,7 @@ use punktfunk_core::config::GamepadPref;
 mod shots;
 
 mod board;
+mod consoles;
 mod dial_end;
 mod launch_hold;
 mod legend;

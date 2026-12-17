@@ -331,10 +331,24 @@ pub struct FindingRow {
     pub numbers: [u32; 3],
 }
 
+/// What every console of the process reads: written once, by whichever console's handle.
 #[derive(Default)]
-struct ConsoleState {
+struct Common {
     hosts: Vec<HostRow>,
     hosts_gen: u64,
+    /// What the host bundles, for the Licences screen. Kept once sent.
+    licenses: Option<Arc<Vec<LicenseSection>>>,
+    /// Keyboards, mice and the like: listed on the Controllers tab, never sent as a pad.
+    other_devices: Vec<OtherDevice>,
+    /// What the adapter reports while the Add card searches.
+    bluetooth: BluetoothView,
+    /// This app's Bluetooth access is refused, so the Steam Controller switch reveals nothing.
+    bluetooth_off: bool,
+}
+
+/// One console's answers, each taken by that console alone.
+#[derive(Default)]
+struct ConsoleState {
     pair: PairStatus,
     wake: Option<WakeStatus>,
     speed: Option<SpeedStatus>,
@@ -347,16 +361,8 @@ struct ConsoleState {
     local_launch: Option<pf_client_core::library::LocalLaunch>,
     /// This device's code, from a host whose identity loads after the console is built.
     device_code: Option<String>,
-    /// What the host bundles, for the Licences screen. Kept once sent.
-    licenses: Option<Arc<Vec<LicenseSection>>>,
     /// The latest controller reading while the input test is on.
     pad_test: Option<PadTestState>,
-    /// Keyboards, mice and the like: listed on the Controllers tab, never sent as a pad.
-    other_devices: Vec<OtherDevice>,
-    /// What the adapter reports while the Add card searches.
-    bluetooth: BluetoothView,
-    /// This app's Bluetooth access is refused, so the Steam Controller switch reveals nothing.
-    bluetooth_off: bool,
     /// Answers to [`ConsoleCmd::FetchProfiles`] by fingerprint, each taken once.
     profiles: BTreeMap<String, ProfilesAnswer>,
     /// The last [`ConsoleCmd::WakeProfile`] that did not start its seat: host, profile, why.
@@ -369,7 +375,7 @@ struct ConsoleState {
     hidden: Vec<(String, String, HiddenAnswer)>,
     /// Answers to [`ConsoleCmd::SetHidden`], in order.
     hide_answers: Vec<HideAnswer>,
-    /// A session streams from this console's process: the host list is off screen.
+    /// This console's session streams: its host list is off screen.
     streaming: bool,
     /// This app's updater, as it last changed, taken on the next sync.
     update: Option<AppUpdate>,
@@ -579,23 +585,38 @@ pub struct LicenseSection {
     pub text: String,
 }
 
-/// Service threads write; the shell polls per frame. Cheap locks; no GPU data.
+/// One console's model. Service threads write; the shell polls per frame. Cheap locks; no GPU
+/// data. The hosts, the licences and what the input devices and the Bluetooth adapter report
+/// are the process's, shared with every console from [`Self::another`]. Every answer to a
+/// command (a pairing, a wake, a speed test, a notice, an unlock) is this console's alone.
 #[derive(Clone, Default)]
-pub struct ConsoleShared(Arc<Mutex<ConsoleState>>);
+pub struct ConsoleShared {
+    own: Arc<Mutex<ConsoleState>>,
+    common: Arc<Mutex<Common>>,
+}
 
 impl ConsoleShared {
-    /// A session streams, from its first frame until it ends or fails. The service leaves
-    /// the hosts alone meanwhile: one of them is streaming.
+    /// Another console in this process: the same hosts, devices and licences, none of this
+    /// console's answers.
+    pub(crate) fn another(&self) -> ConsoleShared {
+        ConsoleShared {
+            own: Arc::default(),
+            common: self.common.clone(),
+        }
+    }
+
+    /// This console's session streams, from its first frame until it ends or fails. A
+    /// service leaves the hosts alone while every console streams: each list is off screen.
     pub fn streaming(&self) -> bool {
-        self.0.lock().unwrap().streaming
+        self.own.lock().unwrap().streaming
     }
 
     pub(crate) fn set_streaming(&self, on: bool) {
-        self.0.lock().unwrap().streaming = on;
+        self.own.lock().unwrap().streaming = on;
     }
 
     pub fn set_hosts(&self, hosts: Vec<HostRow>) {
-        let mut s = self.0.lock().unwrap();
+        let mut s = self.common.lock().unwrap();
         if s.hosts != hosts {
             s.hosts = hosts;
             s.hosts_gen += 1;
@@ -603,65 +624,67 @@ impl ConsoleShared {
     }
 
     pub(crate) fn hosts_gen(&self) -> u64 {
-        self.0.lock().unwrap().hosts_gen
+        self.common.lock().unwrap().hosts_gen
     }
 
     pub(crate) fn hosts_snapshot(&self) -> (Vec<HostRow>, u64) {
-        let s = self.0.lock().unwrap();
+        let s = self.common.lock().unwrap();
         (s.hosts.clone(), s.hosts_gen)
     }
 
     pub fn set_pad_test(&self, state: PadTestState) {
-        self.0.lock().unwrap().pad_test = Some(state);
+        self.own.lock().unwrap().pad_test = Some(state);
     }
 
-    pub(crate) fn take_pad_test(&self) -> Option<PadTestState> {
-        self.0.lock().unwrap().pad_test.take()
+    /// The reading the input test has not drawn yet, taken.
+    pub fn take_pad_test(&self) -> Option<PadTestState> {
+        self.own.lock().unwrap().pad_test.take()
     }
 
     pub fn set_other_devices(&self, devices: Vec<OtherDevice>) {
-        self.0.lock().unwrap().other_devices = devices;
+        self.common.lock().unwrap().other_devices = devices;
     }
 
     pub(crate) fn other_devices(&self) -> Vec<OtherDevice> {
-        self.0.lock().unwrap().other_devices.clone()
+        self.common.lock().unwrap().other_devices.clone()
     }
 
     pub fn set_bluetooth(&self, view: BluetoothView) {
-        self.0.lock().unwrap().bluetooth = view;
+        self.common.lock().unwrap().bluetooth = view;
     }
 
     pub(crate) fn bluetooth(&self) -> BluetoothView {
-        self.0.lock().unwrap().bluetooth.clone()
+        self.common.lock().unwrap().bluetooth.clone()
     }
 
     pub fn set_bluetooth_off(&self, off: bool) {
-        self.0.lock().unwrap().bluetooth_off = off;
+        self.common.lock().unwrap().bluetooth_off = off;
     }
 
     pub(crate) fn bluetooth_off(&self) -> bool {
-        self.0.lock().unwrap().bluetooth_off
+        self.common.lock().unwrap().bluetooth_off
     }
 
     pub fn set_licenses(&self, sections: Vec<LicenseSection>) {
-        self.0.lock().unwrap().licenses = Some(Arc::new(sections));
+        self.common.lock().unwrap().licenses = Some(Arc::new(sections));
     }
 
     pub(crate) fn licenses(&self) -> Option<Arc<Vec<LicenseSection>>> {
-        self.0.lock().unwrap().licenses.clone()
+        self.common.lock().unwrap().licenses.clone()
     }
 
     pub fn set_pair(&self, status: PairStatus) {
-        self.0.lock().unwrap().pair = status;
+        self.own.lock().unwrap().pair = status;
     }
 
-    pub(crate) fn pair(&self) -> PairStatus {
-        self.0.lock().unwrap().pair.clone()
+    /// This console's pairing phase and the request it answers.
+    pub fn pair(&self) -> PairStatus {
+        self.own.lock().unwrap().pair.clone()
     }
 
     /// The shell has shown `req`'s answer. A newer ceremony's phase stays.
     pub(crate) fn settle_pair(&self, req: &RequestKey) {
-        let mut s = self.0.lock().unwrap();
+        let mut s = self.own.lock().unwrap();
         if s.pair.req == *req {
             s.pair.phase = PairPhase::Idle;
         }
@@ -671,7 +694,7 @@ impl ConsoleShared {
     /// request's card, or with no card up only at epoch 0, so a cancelled wake's late tick
     /// cannot reopen a card the player closed.
     pub fn set_wake(&self, wake: Option<WakeStatus>) {
-        let mut s = self.0.lock().unwrap();
+        let mut s = self.own.lock().unwrap();
         let lands = match (&s.wake, &wake) {
             (_, None) => true,
             (Some(card), Some(w)) => card.req == w.req,
@@ -684,18 +707,19 @@ impl ConsoleShared {
 
     /// The shell's own card: raised as it sends a `Wake`, dropped on Back or once online.
     pub(crate) fn put_wake(&self, card: Option<WakeStatus>) {
-        self.0.lock().unwrap().wake = card;
+        self.own.lock().unwrap().wake = card;
     }
 
-    pub(crate) fn wake(&self) -> Option<WakeStatus> {
-        self.0.lock().unwrap().wake.clone()
+    /// This console's wake card, while one is up.
+    pub fn wake(&self) -> Option<WakeStatus> {
+        self.own.lock().unwrap().wake.clone()
     }
 
     /// `None` closes the takeover. The shell also clears it when the player dismisses, so
     /// a service thread that reports a late phase must not resurrect a closed test — see
     /// [`Self::advance_speed`].
     pub fn set_speed(&self, speed: Option<SpeedStatus>) {
-        self.0.lock().unwrap().speed = speed;
+        self.own.lock().unwrap().speed = speed;
     }
 
     /// Report a new phase for the test on `key`. A no-op once the shell has cleared the slot,
@@ -703,7 +727,7 @@ impl ConsoleShared {
     /// neither reopen the takeover nor land under the name of a test started since. A
     /// `Progress` after the answer is a straggler and changes nothing.
     pub fn advance_speed(&self, key: &str, phase: SpeedPhase) {
-        let mut s = self.0.lock().unwrap();
+        let mut s = self.own.lock().unwrap();
         let Some(sp) = s.speed.as_mut().filter(|sp| sp.key == key) else {
             return;
         };
@@ -726,117 +750,117 @@ impl ConsoleShared {
     }
 
     pub(crate) fn speed(&self) -> Option<SpeedStatus> {
-        self.0.lock().unwrap().speed.clone()
+        self.own.lock().unwrap().speed.clone()
     }
 
     /// The answer for the host pinned as `fp_hex`. A newer one replaces an untaken older one.
     pub fn set_profiles(&self, fp_hex: &str, answer: ProfilesAnswer) {
-        let mut s = self.0.lock().unwrap();
+        let mut s = self.own.lock().unwrap();
         s.profiles.insert(fp_hex.to_string(), answer);
     }
 
     pub(crate) fn take_profiles(&self, fp_hex: &str) -> Option<ProfilesAnswer> {
-        self.0.lock().unwrap().profiles.remove(fp_hex)
+        self.own.lock().unwrap().profiles.remove(fp_hex)
     }
 
     /// The wake of profile `id`'s seat on the host pinned as `fp_hex` did not start it. A
     /// started seat sends nothing: the shell's poll sees it come up.
     pub fn set_seat_wake(&self, fp_hex: &str, id: &str, answer: SeatWake) {
-        self.0.lock().unwrap().seat_wake = Some((fp_hex.into(), id.into(), answer));
+        self.own.lock().unwrap().seat_wake = Some((fp_hex.into(), id.into(), answer));
     }
 
     pub(crate) fn take_seat_wake(&self) -> Option<(String, String, SeatWake)> {
-        self.0.lock().unwrap().seat_wake.take()
+        self.own.lock().unwrap().seat_wake.take()
     }
 
     /// What `profile` hides on the host pinned as `fp_hex`. A newer one replaces an untaken one.
     pub fn set_hidden_list(&self, fp_hex: &str, profile: &str, answer: HiddenAnswer) {
-        let mut s = self.0.lock().unwrap();
+        let mut s = self.own.lock().unwrap();
         s.hidden
             .retain(|(f, p, _)| (f.as_str(), p.as_str()) != (fp_hex, profile));
         s.hidden.push((fp_hex.into(), profile.into(), answer));
     }
 
     pub(crate) fn take_hidden_list(&self, fp_hex: &str, profile: &str) -> Option<HiddenAnswer> {
-        let mut s = self.0.lock().unwrap();
+        let mut s = self.own.lock().unwrap();
         let at = (s.hidden.iter()).position(|(f, p, _)| f == fp_hex && p == profile)?;
         Some(s.hidden.remove(at).2)
     }
 
     pub fn set_hide_answer(&self, answer: HideAnswer) {
-        self.0.lock().unwrap().hide_answers.push(answer);
+        self.own.lock().unwrap().hide_answers.push(answer);
     }
 
     pub(crate) fn take_hide_answers(&self) -> Vec<HideAnswer> {
-        std::mem::take(&mut self.0.lock().unwrap().hide_answers)
+        std::mem::take(&mut self.own.lock().unwrap().hide_answers)
     }
 
     /// The encoded picture at `url`, as [`ConsoleCmd::FetchAvatar`] named it.
     pub fn set_avatar(&self, url: &str, bytes: Vec<u8>) {
-        let mut s = self.0.lock().unwrap();
+        let mut s = self.own.lock().unwrap();
         s.avatars.push((url.to_string(), bytes.into()));
     }
 
     pub(crate) fn take_avatars(&self) -> Vec<(String, Arc<[u8]>)> {
-        std::mem::take(&mut self.0.lock().unwrap().avatars)
+        std::mem::take(&mut self.own.lock().unwrap().avatars)
     }
 
     /// One-shot toast. A newer notice replaces an unshown older one.
     pub fn set_notice(&self, text: String) {
-        self.0.lock().unwrap().notice = Some(text);
+        self.own.lock().unwrap().notice = Some(text);
     }
 
     pub(crate) fn take_notice(&self) -> Option<String> {
-        self.0.lock().unwrap().notice.take()
+        self.own.lock().unwrap().notice.take()
     }
 
     /// The host did not start the held launch and said why: the hold says this and stops
     /// waiting. With no hold up it is dropped.
     pub fn set_launch_refused(&self, text: String) {
-        self.0.lock().unwrap().launch_refused = Some(text);
+        self.own.lock().unwrap().launch_refused = Some(text);
     }
 
     pub(crate) fn take_launch_refused(&self) -> Option<String> {
-        self.0.lock().unwrap().launch_refused.take()
+        self.own.lock().unwrap().launch_refused.take()
     }
 
     /// What the host said to [`ConsoleCmd::LaunchLocal`]. With no hold up, a refusal is a toast.
     pub fn set_local_launch(&self, answer: pf_client_core::library::LocalLaunch) {
-        self.0.lock().unwrap().local_launch = Some(answer);
+        self.own.lock().unwrap().local_launch = Some(answer);
     }
 
     pub(crate) fn take_local_launch(&self) -> Option<pf_client_core::library::LocalLaunch> {
-        self.0.lock().unwrap().local_launch.take()
+        self.own.lock().unwrap().local_launch.take()
     }
 
     /// This device's code ([`crate::Device::code`]), for a host that
     /// learns it after the console is built.
     pub fn set_device_code(&self, code: String) {
-        self.0.lock().unwrap().device_code = Some(code);
+        self.own.lock().unwrap().device_code = Some(code);
     }
 
     pub(crate) fn take_device_code(&self) -> Option<String> {
-        self.0.lock().unwrap().device_code.take()
+        self.own.lock().unwrap().device_code.take()
     }
 
     /// This app's updater as it stands now ([`crate::Device::update`]).
     pub fn set_update(&self, update: AppUpdate) {
-        self.0.lock().unwrap().update = Some(update);
+        self.own.lock().unwrap().update = Some(update);
     }
 
     pub(crate) fn take_update(&self) -> Option<AppUpdate> {
-        self.0.lock().unwrap().update.take()
+        self.own.lock().unwrap().update.take()
     }
 
     /// The unlock the `Launch` just taken carries, for its dial. Only an embedder whose console
     /// prompts ([`crate::shell::ConsoleOptions::prompts_unlock`]) gets one.
     pub fn take_unlock(&self) -> Option<ProfileUnlock> {
-        self.0.lock().unwrap().unlock.take()
+        self.own.lock().unwrap().unlock.take()
     }
 
     /// The next `Launch`'s unlock, replacing (and wiping) any left untaken.
     pub(crate) fn put_unlock(&self, unlock: Option<ProfileUnlock>) {
-        self.0.lock().unwrap().unlock = unlock;
+        self.own.lock().unwrap().unlock = unlock;
     }
 }
 
@@ -1173,48 +1197,78 @@ impl ConsoleCmd {
     }
 }
 
-/// Overlay→binary command queue. Same locking as the shared models. Drain cadence
-/// is not latency-critical: every effect arrives via a model snapshot. A binary that waits
-/// for work blocks in [`Self::wait`].
+/// Overlay→binary command queue, one handle per console. The consoles of a process share one
+/// queue, and each command carries the console that sent it: [`Self::drain`] takes only this
+/// handle's. Same locking as the shared models. Drain cadence is not latency-critical: every
+/// effect arrives via a model snapshot. A binary that waits for work blocks in [`Self::wait`].
 #[derive(Clone, Default)]
-pub struct ConsoleBus(Arc<Bus>);
+pub struct ConsoleBus {
+    bus: Arc<Bus>,
+    /// The console this handle sends for and drains.
+    console: u32,
+}
 
 #[derive(Default)]
 struct Bus {
-    /// The commands not yet drained, and whether a [`ConsoleBus::nudge`] came since the last
-    /// wait.
-    queued: Mutex<(VecDeque<ConsoleCmd>, bool)>,
+    /// The commands not yet drained, each with its console, and whether a
+    /// [`ConsoleBus::nudge`] came since the last wait.
+    queued: Mutex<(VecDeque<(u32, ConsoleCmd)>, bool)>,
     arrived: std::sync::Condvar,
+    /// The last console handed out; the first is 0.
+    consoles: std::sync::atomic::AtomicU32,
 }
 
 impl ConsoleBus {
-    /// Queue a command. The binary may seed one too (direct-entry library fetch) —
-    /// same lane, same handler.
-    pub fn send(&self, cmd: ConsoleCmd) {
-        self.0.queued.lock().unwrap().0.push_back(cmd);
-        self.0.arrived.notify_all();
+    /// Another console's handle on this queue.
+    pub(crate) fn another(&self) -> ConsoleBus {
+        ConsoleBus {
+            bus: self.bus.clone(),
+            console: self.bus.consoles.fetch_add(1, Ordering::Relaxed) + 1,
+        }
     }
 
+    /// Queue a command from this console. The binary may seed one too (direct-entry library
+    /// fetch) — same lane, same handler.
+    pub fn send(&self, cmd: ConsoleCmd) {
+        self.bus
+            .queued
+            .lock()
+            .unwrap()
+            .0
+            .push_back((self.console, cmd));
+        self.bus.arrived.notify_all();
+    }
+
+    /// This console's commands, in order.
     pub fn drain(&self) -> Vec<ConsoleCmd> {
-        self.0.queued.lock().unwrap().0.drain(..).collect()
+        take_own(&mut self.bus.queued.lock().unwrap().0, self.console)
     }
 
     /// End a [`Self::wait`] with no command: something the binary reads changed.
     pub fn nudge(&self) {
-        self.0.queued.lock().unwrap().1 = true;
-        self.0.arrived.notify_all();
+        self.bus.queued.lock().unwrap().1 = true;
+        self.bus.arrived.notify_all();
     }
 
-    /// [`Self::drain`] once a command or a nudge comes, or `timeout` passes.
+    /// [`Self::drain`] once any console's command or a nudge comes, or `timeout` passes. A
+    /// binary that serves several consoles drains the others' handles after it.
     pub fn wait(&self, timeout: std::time::Duration) -> Vec<ConsoleCmd> {
-        let queued = self.0.queued.lock().unwrap();
-        let idle = |q: &mut (VecDeque<ConsoleCmd>, bool)| q.0.is_empty() && !q.1;
-        let (mut queued, _) = (self.0.arrived)
+        let queued = self.bus.queued.lock().unwrap();
+        let idle = |q: &mut (VecDeque<(u32, ConsoleCmd)>, bool)| q.0.is_empty() && !q.1;
+        let (mut queued, _) = (self.bus.arrived)
             .wait_timeout_while(queued, timeout, idle)
             .unwrap();
         queued.1 = false;
-        queued.0.drain(..).collect()
+        take_own(&mut queued.0, self.console)
     }
+}
+
+/// The commands `console` sent, out of `queue` in order; the others' stay.
+fn take_own(queue: &mut VecDeque<(u32, ConsoleCmd)>, console: u32) -> Vec<ConsoleCmd> {
+    let (own, rest): (VecDeque<_>, VecDeque<_>) =
+        (std::mem::take(queue).into_iter()).partition(|(from, _)| *from == console);
+    *queue = rest;
+    own.into_iter().map(|(_, cmd)| cmd).collect()
 }
 
 #[cfg(test)]

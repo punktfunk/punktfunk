@@ -504,8 +504,8 @@ pub unsafe extern "C" fn punktfunk_console_wants_frame(
 
 /// A discrete menu event: 0..3 move up/down/left/right, 4 confirm, 5 back, 6 secondary (Y),
 /// 7 tertiary (X), 8 jump back (L1), 9 jump forward (R1), 10/11 a remote's OK down/up (acts
-/// on release, held it is the card's menu). `source` 1 = a pad (its glyphs), 0 = a remote or
-/// keyboard. `false` = Back at the root: the press is the system's.
+/// on release, held it is the card's menu), 12 ☰. `source` 1 = a pad (its glyphs), 0 = a
+/// remote or keyboard. `false` = Back at the root: the press is the system's.
 ///
 /// # Safety
 /// `c` is live.

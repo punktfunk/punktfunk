@@ -4,7 +4,8 @@
 //! The presenter composites at most one sampled premultiplied RGBA quad per
 //! frame. The overlay (pf-console-ui, Skia) fills offscreen images on its own
 //! damage-driven schedule. No Skia type crosses this crate. `frame()` returning
-//! `None` records no quad.
+//! `None` records no quad. Each side of the window has its own console and chrome:
+//! every call names its side, and one quad holds every side's part.
 //!
 //! Pin: `Option<Box<dyn Overlay>>` from the session binary; `None` is the
 //! Skia-free build.
@@ -13,6 +14,7 @@ use ash::vk;
 use pf_client_core::gamepad::{MenuEvent, MenuPulse};
 use pf_client_core::overlay_actions::SlotId;
 use pf_client_core::shortcuts::{Action, Client, Device, Shortcuts};
+use pf_client_core::sides::{Rect, SideId};
 use punktfunk_core::config::GamepadPref;
 
 /// Presenter's Vulkan handles. Overlay allocations use this device and queue.
@@ -37,8 +39,11 @@ pub struct SharedDevice {
     pub av1_decode: bool,
 }
 
-/// Per-frame overlay scene. The run loop fills this from session state.
+/// One side's per-frame overlay scene. The run loop fills this from session state.
 pub struct FrameCtx<'a> {
+    /// The side this scene is, and its part of the swapchain in pixels.
+    pub side: SideId,
+    pub part: Rect,
     /// Swapchain size in pixels. Overlay renders 1:1.
     pub width: u32,
     pub height: u32,
@@ -174,102 +179,110 @@ pub fn leave_line(shortcuts: &Shortcuts, device: Device) -> Option<String> {
 }
 
 /// Console-UI side. The session binary passes `Option<Box<dyn Overlay>>`;
-/// `None` is the Skia-free build.
+/// `None` is the Skia-free build. Each side of the window has a console and a ring of its
+/// own, so every call names its side; a window starts with [`SideId::FIRST`].
 pub trait Overlay {
     fn init(&mut self, shared: &SharedDevice) -> anyhow::Result<()>;
 
-    /// Before capture. `true` consumes the event; do not forward.
-    fn handle_event(&mut self, event: &sdl3::event::Event) -> bool;
+    /// A side opened: its console starts at home.
+    fn open_side(&mut self, _side: SideId) {}
+
+    /// A side closed: its console and its ring go.
+    fn close_side(&mut self, _side: SideId) {}
+
+    /// Before capture. `true` consumes the event; do not forward. Window focus reaches every
+    /// side; keys and text reach `side`, the one the keyboard is on.
+    fn handle_event(&mut self, side: SideId, event: &sdl3::event::Event) -> bool;
 
     /// Browse-mode gamepad menu nav. The run loop drains the service channel.
-    fn handle_menu(&mut self, _event: MenuEvent) -> Option<MenuPulse> {
+    fn handle_menu(&mut self, _side: SideId, _event: MenuEvent) -> Option<MenuPulse> {
         None
     }
 
-    /// Pointer in swapchain pixels, before capture. `true` consumes; do not
-    /// forward. Separate from [`Self::handle_event`]: window→pixel belongs to
-    /// the run loop (it holds the window); the overlay never sees display scale.
-    fn handle_pointer(&mut self, _input: PointerInput) -> bool {
+    /// Pointer in the pixels of `side`'s part, before capture. `true` consumes; do not
+    /// forward. Separate from [`Self::handle_event`]: window→pixel belongs to the run loop
+    /// (it holds the window); the overlay never sees display scale.
+    fn handle_pointer(&mut self, _side: SideId, _input: PointerInput) -> bool {
         false
     }
 
-    /// Drain one action raised by handled input. Once per loop iteration.
-    fn take_action(&mut self) -> Option<OverlayAction> {
+    /// Drain one action raised by handled input on `side`. Once per loop iteration.
+    fn take_action(&mut self, _side: SideId) -> Option<OverlayAction> {
         None
     }
 
-    /// Browse-mode session lifecycle. OSD/HUD ignore this.
-    fn session_phase(&mut self, _phase: SessionPhase) {}
+    /// Browse-mode session lifecycle of `side`'s stream. OSD/HUD ignore this.
+    fn session_phase(&mut self, _side: SideId, _phase: SessionPhase) {}
 
     /// What the host waits on before the stream's first picture, latest first. Browse mode
     /// shows it on the connect card.
-    fn start_status(&mut self, _status: punktfunk_core::quic::StartStatus) {}
+    fn start_status(&mut self, _side: SideId, _status: punktfunk_core::quic::StartStatus) {}
 
     /// The stream presented its first picture. Browse mode drops its connect card here, not
     /// at [`SessionPhase::Streaming`], which comes when the host answers.
-    fn first_picture(&mut self) {}
+    fn first_picture(&mut self, _side: SideId) {}
 
     /// A text field is being edited. The run loop starts and stops SDL text
     /// input (IME / `Event::TextInput`) from this.
-    fn text_input_active(&self) -> bool {
+    fn text_input_active(&self, _side: SideId) -> bool {
         false
     }
 
     /// The field being edited is a password: the run loop starts SDL text input as a hidden
     /// password, or none where SDL would hand it to a keyboard that can't hide it.
-    fn text_input_secure(&self) -> bool {
+    fn text_input_secure(&self, _side: SideId) -> bool {
         false
     }
 
-    /// The field being edited in swapchain pixels, and its caret's offset from the field's
-    /// left. The run loop opens the input method's candidate window under it.
-    fn text_input_area(&self) -> Option<(sdl3::rect::Rect, i32)> {
+    /// The field being edited in the pixels of `side`'s part, and its caret's offset from the
+    /// field's left. The run loop opens the input method's candidate window under it.
+    fn text_input_area(&self, _side: SideId) -> Option<(sdl3::rect::Rect, i32)> {
         None
     }
 
-    /// Once per presenter iteration. Re-render (flush + `SHADER_READ_ONLY`) only
-    /// on content or size change. The returned image stays untouched until the
-    /// next `frame()` — one frame in flight; a ring of two is enough.
-    fn frame(&mut self, ctx: &FrameCtx) -> anyhow::Result<Option<OverlayFrame>>;
+    /// Once per presenter iteration, with one scene per side. Re-render (flush +
+    /// `SHADER_READ_ONLY`) only on content or size change. The returned image stays
+    /// untouched until the next `frame()` — one frame in flight; a ring of two is enough.
+    fn frame(&mut self, sides: &[FrameCtx]) -> anyhow::Result<Option<OverlayFrame>>;
 
-    fn ring_input(&mut self, _input: RingInput) {}
+    fn ring_input(&mut self, _side: SideId, _input: RingInput) {}
 
     /// Ring is up: pointer and keys belong to it; touch fingers stop feeding
     /// the gesture engine.
-    fn ring_open(&self) -> bool {
+    fn ring_open(&self, _side: SideId) -> bool {
         false
     }
 
     /// The ring is on screen, open or still closing. [`Self::frame`] reads
     /// [`FrameCtx::ring`] only then, so the run loop gathers it only then.
-    fn ring_visible(&self) -> bool {
+    fn ring_visible(&self, _side: SideId) -> bool {
         false
     }
 
-    /// The console covers the window. [`Self::frame`] reads [`FrameCtx::pads`] only then,
+    /// The console covers the side. [`Self::frame`] reads [`FrameCtx::pads`] only then,
     /// so the run loop gathers them only then.
-    fn console_visible(&self) -> bool {
+    fn console_visible(&self, _side: SideId) -> bool {
         false
     }
 
     /// The console is drawn over a live stream (a launch hold) and takes the pad
     /// as menu events, exactly as the ring does.
-    fn holds_stream(&self) -> bool {
+    fn holds_stream(&self, _side: SideId) -> bool {
         false
     }
 
     /// A title this device's own host started is up and the console has let go: the loop
     /// asks for no frame, presents nothing, closes the pads and lets the screen saver run.
-    fn playing_here(&self) -> bool {
+    fn playing_here(&self, _side: SideId) -> bool {
         false
     }
 
-    /// Once per pass in place of [`Self::frame`] while [`Self::playing_here`]: the console
-    /// keeps up with the host and draws nothing.
+    /// Once per pass in place of [`Self::frame`] while every side is
+    /// [`Self::playing_here`]: the consoles keep up with the host and draw nothing.
     fn tick(&mut self) {}
 
-    /// Drain one ring command. Each iteration while streaming.
-    fn take_ring_command(&mut self) -> Option<RingCommand> {
+    /// Drain one ring command of `side`. Each iteration while streaming.
+    fn take_ring_command(&mut self, _side: SideId) -> Option<RingCommand> {
         None
     }
 }

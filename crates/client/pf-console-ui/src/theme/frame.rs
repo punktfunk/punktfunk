@@ -39,6 +39,9 @@ pub struct Frame {
     /// The field being typed into as this frame drew it, device px, and its caret's offset
     /// from the field's left. The input method's candidate window opens there.
     pub(crate) caret: Cell<Option<(Rect, f32)>>,
+    /// The part of the surface this console draws in, device px, as the host clipped the
+    /// canvas. A band's copy of the surface stays inside it. `None` is the whole surface.
+    pub(crate) part: Option<skia_safe::IRect>,
 }
 
 impl Default for Frame {
@@ -61,6 +64,7 @@ impl Frame {
             el: crate::el::Ledger::default(),
             preedit: String::new(),
             caret: Cell::new(None),
+            part: None,
         }
     }
 

@@ -437,8 +437,9 @@ impl Presenter {
         tracing::debug!(from_host = self.hdr_meta.is_some(), "HDR metadata pushed");
     }
     /// `Flip`: SDR↔HDR10. The passes come first, then `Flipped` lands the format and the
-    /// swapchain follows. The video intermediate ([`super::VIDEO_FORMAT`]) keeps its format;
-    /// only its content, mapped for the old mode, is dropped. A driver that refuses the HDR10
+    /// swapchain follows. Each side keeps its video image ([`super::VIDEO_FORMAT`]); its next
+    /// present converts the held planes again for the new mode, and a side with none to
+    /// convert shows its old picture until its next frame. A driver that refuses the HDR10
     /// swapchain it advertised feeds `HdrRefused`: back to SDR for good, where PQ tone-maps.
     fn set_hdr_mode(&mut self, window: &sdl3::video::Window, on: bool) -> Result<Applied> {
         let target = if on {
@@ -449,9 +450,6 @@ impl Presenter {
         };
         tracing::info!(hdr = on, format = ?target, "switching presentation mode");
         self.quiesce_own()?;
-        if let Some(v) = self.video.take() {
-            v.destroy(&self.device); // `quiesce_own` above: GPU idle on it
-        }
         // The overlay, scale and direct passes render into the swapchain format. Build all
         // three first, then swap: a failed create leaves the old set whole, on one format.
         // The overlay targets fit only the old pass, so they go with it until the rebuild
@@ -481,9 +479,8 @@ impl Presenter {
         std::mem::replace(&mut self.overlay_pipe, new_pipe).destroy(&self.device);
         std::mem::replace(&mut self.scale, new_scale).destroy(&self.device);
         std::mem::replace(&mut self.direct, new_direct).destroy(&self.device);
-        self.cpu_direct = None;
-        if let Some(h) = self.retired_hw.as_mut() {
-            h.direct = None;
+        for s in &mut self.sides {
+            s.video_current = false;
         }
         let flipped = Input::Flipped { on, format: target };
         match self.reconfigure(flipped, window) {

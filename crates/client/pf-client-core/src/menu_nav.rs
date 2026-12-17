@@ -42,6 +42,8 @@ pub enum MenuEvent {
     Tertiary,
     JumpBack,
     JumpForward,
+    /// ☰, the Menu or Start button.
+    Menu,
 }
 
 /// Menu haptic pulse. Never during a stream.
@@ -52,10 +54,21 @@ pub enum MenuPulse {
     Boundary,
 }
 
+/// The event each of [`MenuSample::buttons`] makes when pressed, in the same order.
+pub const BUTTON_EVENTS: [MenuEvent; 7] = [
+    MenuEvent::Confirm,
+    MenuEvent::Back,
+    MenuEvent::Tertiary,
+    MenuEvent::Secondary,
+    MenuEvent::JumpBack,
+    MenuEvent::JumpForward,
+    MenuEvent::Menu,
+];
+
 #[derive(Clone, Copy, Default)]
 pub struct MenuSample {
-    /// a, b, x, y, l1, r1 — the order [`MenuNav::poll`] maps to events.
-    pub buttons: [bool; 6],
+    /// a, b, x, y, l1, r1, ☰ — the order [`MenuNav::poll`] maps to events.
+    pub buttons: [bool; 7],
     /// Left stick, SDL convention (+y = down).
     pub lx: i16,
     pub ly: i16,
@@ -68,7 +81,7 @@ pub struct MenuSample {
 pub struct MenuNav {
     /// Next poll adopts held state without firing (mode entry, stream detach, pad change).
     snapshot_pending: bool,
-    was: [bool; 6],
+    was: [bool; 7],
     dir: Option<MenuDir>,
     /// Instant `dir` engaged; start of [`MENU_REPEAT_DELAY`].
     dir_since: Instant,
@@ -120,7 +133,7 @@ impl MenuNav {
     pub fn new() -> MenuNav {
         MenuNav {
             snapshot_pending: true,
-            was: [false; 6],
+            was: [false; 7],
             dir: None,
             dir_since: Instant::now(),
             last_repeat: Instant::now(),
@@ -169,7 +182,7 @@ impl MenuNav {
 
     /// True while this stick axis is still past [`MENU_RELEASE`]. Holds the
     /// engaged direction so dominant-axis cannot flip mid-gesture.
-    fn stick_holds(s: &MenuSample, d: MenuDir) -> bool {
+    pub(crate) fn stick_holds(s: &MenuSample, d: MenuDir) -> bool {
         match d {
             MenuDir::Left => s.lx < -(MENU_RELEASE as i16),
             MenuDir::Right => s.lx > MENU_RELEASE as i16,
@@ -207,15 +220,7 @@ impl MenuNav {
             }
             self.sector_announced = sector.is_some();
         }
-        const EVENTS: [MenuEvent; 6] = [
-            MenuEvent::Confirm,
-            MenuEvent::Back,
-            MenuEvent::Tertiary,
-            MenuEvent::Secondary,
-            MenuEvent::JumpBack,
-            MenuEvent::JumpForward,
-        ];
-        for (i, ev) in EVENTS.iter().enumerate() {
+        for (i, ev) in BUTTON_EVENTS.iter().enumerate() {
             if s.buttons[i] && !self.was[i] {
                 out.push(*ev);
             }
@@ -277,6 +282,10 @@ pub struct PadInfo {
     /// While Change order runs, the number it waits on: one past the count in use once everyone
     /// has pressed. The same on every controller.
     pub waits_on: Option<u8>,
+    /// The side of the window it plays or steers on: `None` during a split until it picks one,
+    /// and on a client without sides. A held number's card names the side whose host keeps its
+    /// place.
+    pub side: Option<crate::sides::SideId>,
 }
 
 /// How a controller reaches this device.
@@ -629,7 +638,7 @@ mod menu_nav_tests {
         let t = Instant::now();
         events(&mut nav, &sample(), t);
         let mut s = sample();
-        s.buttons = [false, false, true, true, true, true]; // x, y, l1, r1
+        s.buttons = [false, false, true, true, true, true, true]; // x, y, l1, r1, ☰
         assert_eq!(
             events(&mut nav, &s, t + Duration::from_millis(10)),
             vec![
@@ -637,6 +646,7 @@ mod menu_nav_tests {
                 MenuEvent::Secondary,
                 MenuEvent::JumpBack,
                 MenuEvent::JumpForward,
+                MenuEvent::Menu,
             ]
         );
     }

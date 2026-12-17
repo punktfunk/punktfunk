@@ -1,12 +1,18 @@
-//! The paced drain's step: per pass, vend the store's front frame at its aim, park it
-//! behind the glass gate, or wait. Pure over the slot pick and the gate; the run loop
-//! samples [`PaceFacts`], calls [`PaceState::step`] and performs the [`PaceAction`].
+//! The paced drain's step: per pass, the window presents at its aim, parks the present
+//! behind the glass gate, or waits. Pure over the slot pick and the gate; the run loop
+//! samples the window's [`PaceFacts`] and each side's [`SideFacts`], calls
+//! [`PaceState::step`] and performs the [`PaceAction`].
+//!
+//! A lone side keeps its own departure: smoothness a lead ahead of its aim, latency as early
+//! as the present before it allows. With several sides the window presents once per latch
+//! slot, a lead ahead of it, and every side whose frame is due by then puts it in; the
+//! others show their last picture. No side's frame waits for another side's.
 //!
 //! [`PaceState::wait`] is how long the loop sleeps after any pass, read as its wake: the
 //! wake and the present decision share one rule, so neither can oversleep a frame past the
 //! instant it goes out.
 //!
-//! Pinned by the table test below.
+//! Pinned by the table tests below.
 
 use crate::present_pace::{Cadence, PresentGate};
 use crate::slot_pick::{Departure, Pick, SlotPick};
@@ -18,17 +24,13 @@ const TICK: Duration = Duration::from_millis(15);
 /// Short waits sleep in slices (`wait_event`), so this is what a due time may slip by.
 const FLOOR: Duration = Duration::from_micros(200);
 
-/// What one pass knows when it decides.
+/// What one pass knows of the window when it decides.
 pub(crate) struct PaceFacts {
     pub(crate) now_ns: u64,
     /// The latch clock's period.
     pub(crate) period_ns: u64,
-    /// When the store's front frame is due; `None`: the store is empty.
-    pub(crate) front_due_ns: Option<u64>,
     /// Presents in flight that the glass has not shown yet.
     pub(crate) outstanding: usize,
-    /// The stream's frame interval; 0 when unknown.
-    pub(crate) source_period_ns: u64,
     /// The session paces at all; the arrival presenter does not.
     pub(crate) pacing: bool,
     /// The present mode queues (the FIFO family).
@@ -39,31 +41,49 @@ pub(crate) struct PaceFacts {
     pub(crate) estimated: bool,
     /// A stamp has anchored the latch clock: its slots are real latches.
     pub(crate) anchored: bool,
+    /// The refresh verdict pacing follows.
     pub(crate) verdict: Cadence,
-    /// The intents as the pacer resolved them this pass.
+}
+
+/// What one pass knows of a side.
+pub(crate) struct SideFacts {
+    /// When the side's front frame is due; `None`: its store is empty.
+    pub(crate) front_due_ns: Option<u64>,
+    /// The side's stream's frame interval; 0 when unknown.
+    pub(crate) source_period_ns: u64,
+    /// The intents as the side's pacer resolved them this pass.
     pub(crate) smoothing: bool,
     pub(crate) paces_latency: bool,
     pub(crate) free_running: bool,
 }
 
-impl PaceFacts {
-    /// A paced intent on an anchored grid: frames are aimed at latch slots.
-    pub(crate) fn on_grid(&self) -> bool {
-        (self.smoothing || self.paces_latency) && !self.free_running && self.anchored
+impl SideFacts {
+    /// A paced intent on an anchored grid: the side's frames are aimed at latch slots.
+    pub(crate) fn on_grid(&self, anchored: bool) -> bool {
+        (self.smoothing || self.paces_latency) && !self.free_running && anchored
     }
 }
 
-/// What a pass does with the store's front frame.
-pub(crate) enum PaceAction<T> {
-    /// Present it now. `aim_ns` is the latch it is aimed at; 0 off the grid.
-    Vend { frame: T, aim_ns: u64 },
-    /// The glass gate holds it: back to the store, its aim kept.
-    Park(T),
+/// One side in a pass. The caller hands it in with no frame.
+pub(crate) struct SideStep<'a, T> {
+    pub(crate) facts: SideFacts,
+    /// Pops the side's store by its own due rule.
+    pub(crate) take: &'a mut dyn FnMut() -> Option<T>,
+    /// The frame the pass took for the present; `None`: the side shows its last picture.
+    pub(crate) frame: Option<T>,
+}
+
+/// What a pass does with the window's present. Its frames are in the sides.
+pub(crate) enum PaceAction {
+    /// Present now. `aim_ns` is the latch it is aimed at; 0 off the grid.
+    Vend { aim_ns: u64 },
+    /// The glass gate holds it: each frame back to its side's store, its aim kept.
+    Park,
     /// Nothing goes out this pass; [`PaceState::wait`] says for how long.
     Wait,
 }
 
-/// What holds the front frame between two passes.
+/// What holds the present between two passes.
 #[derive(Default)]
 enum Hold {
     #[default]
@@ -83,64 +103,83 @@ pub(crate) struct PaceState {
 }
 
 impl PaceState {
-    /// This pass's decision. A paced intent on an anchored grid aims the frame at a latch
-    /// slot, one frame per slot: smoothness sends it a lead ahead of the slot, latency as
-    /// early as the present before it allows. Anything else vends whatever the store
-    /// releases. `slot_after` is the latch clock's next slot; `take` pops the store by
-    /// its own due rule.
+    /// This pass's decision, one present for every side. A lone side with a paced intent on
+    /// an anchored grid aims its frame at a latch slot, one frame per slot: smoothness sends
+    /// it a lead ahead of the slot, latency as early as the present before it allows. With
+    /// several sides an anchored window aims a present at a slot a lead ahead of it, planned
+    /// from the earliest front frame; an older front plans for the next latch it can still
+    /// make. Off the grid the present takes whatever the stores release. Each side's `take`
+    /// runs once the present goes; `slot_after` is the latch clock's next slot.
     pub(crate) fn step<T>(
         &mut self,
         slots: &mut SlotPick,
         gate: &mut PresentGate,
         f: &PaceFacts,
+        sides: &mut [SideStep<'_, T>],
         slot_after: impl Fn(u64) -> u64,
-        take: impl FnOnce() -> Option<T>,
-    ) -> PaceAction<T> {
+    ) -> PaceAction {
         self.hold = Hold::Free;
         self.present_ns = 0;
         self.mark = slots.last_target_ns();
-        let on_grid = f.on_grid();
+        let (on_grid, departure, front_due_ns) = match &*sides {
+            [s] => {
+                let departure = if s.facts.smoothing {
+                    Departure::AtLead
+                } else {
+                    Departure::Early {
+                        in_flight: f.outstanding,
+                        source_period_ns: s.facts.source_period_ns,
+                    }
+                };
+                (s.facts.on_grid(f.anchored), departure, s.facts.front_due_ns)
+            }
+            _ => {
+                let floor = f.now_ns.saturating_sub(slots.lead_ns(f.period_ns));
+                let front = sides.iter().filter_map(|s| s.facts.front_due_ns).min();
+                (f.anchored, Departure::AtLead, front.map(|d| d.max(floor)))
+            }
+        };
+        let mut take = || {
+            let mut any = false;
+            for s in sides.iter_mut() {
+                s.frame = (s.take)();
+                any |= s.frame.is_some();
+            }
+            any.then_some(())
+        };
         let taken = if on_grid {
-            let departure = if f.smoothing {
-                Departure::AtLead
-            } else {
-                Departure::Early {
-                    in_flight: f.outstanding,
-                    source_period_ns: f.source_period_ns,
-                }
-            };
             match slots.pick(
                 f.now_ns,
                 f.period_ns,
-                f.front_due_ns,
+                front_due_ns,
                 departure,
                 slot_after,
                 take,
             ) {
-                Pick::Vend(frame) => Some(frame),
+                Pick::Vend(()) => true,
                 Pick::At(present_ns) => {
                     self.present_ns = present_ns;
-                    None
+                    false
                 }
-                Pick::Empty => None,
+                Pick::Empty => false,
             }
         } else {
-            take()
+            take().is_some()
         };
-        let Some(frame) = taken else {
+        if !taken {
             return PaceAction::Wait;
-        };
+        }
         if gated(f) && !gate.open(f.outstanding, f.now_ns) {
             slots.rewind(self.mark);
             self.hold = Hold::Parked;
-            return PaceAction::Park(frame);
+            return PaceAction::Park;
         }
         let aim_ns = if on_grid { slots.last_target_ns() } else { 0 };
-        PaceAction::Vend { frame, aim_ns }
+        PaceAction::Vend { aim_ns }
     }
 
-    /// The presenter found `on` busy for the vended frame. `returned`: the frame went back
-    /// to the store, so its slot is free again.
+    /// The presenter found `on` busy for the present. `returned`: a frame went back to its
+    /// store, so the slot is free again.
     pub(crate) fn note_busy(&mut self, slots: &mut SlotPick, on: BusyOn, returned: bool) {
         if returned {
             slots.rewind(self.mark);
@@ -148,33 +187,29 @@ impl PaceState {
         self.hold = Hold::Busy(on);
     }
 
-    /// The presenter holds this pass's frame for a retry.
+    /// The presenter holds this pass's present for a retry.
     pub(crate) fn is_busy(&self) -> bool {
         matches!(self.hold, Hold::Busy(_))
     }
 
     /// The loop's sleep. The presenter's fence wait is the pace, so a busy fence turns
-    /// straight around; a full swapchain needs a refresh to pass. A parked frame sleeps to
-    /// the tick: the waiter's wake reopens the gate, the stale force-open the tick. A paced
-    /// front frame sleeps to the instant its pick named, else its due time, at least the
-    /// floor; anything else, the tick.
+    /// straight around; a full swapchain needs a refresh to pass. A parked present sleeps to
+    /// the tick: the waiter's wake reopens the gate, the stale force-open the tick. A present
+    /// whose pick named an instant sleeps to it, a paced front frame to its due time, at
+    /// least the floor; anything else, the tick. `front_due_ns` is the earliest front frame
+    /// of a paced side, `paced` whether any side paces.
     pub(crate) fn wait(&self, now_ns: u64, front_due_ns: Option<u64>, paced: bool) -> Duration {
-        match self.hold {
-            Hold::Busy(BusyOn::Fence) => Duration::ZERO,
-            Hold::Busy(BusyOn::Acquire) => Duration::from_millis(1),
-            Hold::Parked => TICK,
+        let at = match self.hold {
+            Hold::Busy(BusyOn::Fence) => return Duration::ZERO,
+            Hold::Busy(BusyOn::Acquire) => return Duration::from_millis(1),
+            Hold::Parked => return TICK,
+            Hold::Free if self.present_ns > 0 => self.present_ns,
             Hold::Free => match front_due_ns {
-                Some(due) if paced => {
-                    let at = if self.present_ns > 0 {
-                        self.present_ns
-                    } else {
-                        due
-                    };
-                    Duration::from_nanos(at.saturating_sub(now_ns)).clamp(FLOOR, TICK)
-                }
-                _ => TICK,
+                Some(due) if paced => due,
+                _ => return TICK,
             },
-        }
+        };
+        Duration::from_nanos(at.saturating_sub(now_ns)).clamp(FLOOR, TICK)
     }
 }
 
@@ -270,7 +305,25 @@ mod tests {
         passes: Vec<Pass>,
     }
 
-    /// Drive the step through a row's passes and perform each action as the run loop does.
+    /// The run loop's take: at a slot under latency the newest due frame wins, else the
+    /// store's own rule.
+    fn taker(
+        store: &mut FrameStore<Frame>,
+        newest: bool,
+        now: u64,
+    ) -> impl FnMut() -> Option<Frame> + '_ {
+        let due = move |f: &Frame| f.1 <= now as i64;
+        move || {
+            if newest {
+                store.take_newest_due(due)
+            } else {
+                store.take(due)
+            }
+        }
+    }
+
+    /// Drive the step through a row's passes, as the one side of the window, and perform
+    /// each action as the run loop does.
     fn run(row: Row) {
         let smoothing = !matches!(
             row.intent,
@@ -304,30 +357,35 @@ mod tests {
             let facts = PaceFacts {
                 now_ns: now,
                 period_ns: PERIOD,
-                front_due_ns: front_due(&store),
                 outstanding: p.outstanding,
-                source_period_ns: row.source_us * US,
                 pacing: row.gate.0,
                 fifo: row.gate.1,
                 glass,
                 estimated,
                 anchored,
                 verdict,
+            };
+            let side = SideFacts {
+                front_due_ns: front_due(&store),
+                source_period_ns: row.source_us * US,
                 smoothing,
                 paces_latency: pacer.paces_latency(),
                 free_running: pacer.free_running(),
             };
-            // The run loop's rule: at a slot the newest due frame wins.
-            let due = move |f: &Frame| f.1 <= now as i64;
-            let take = || {
-                if facts.on_grid() && !facts.smoothing {
-                    store.take_newest_due(due)
-                } else {
-                    store.take(due)
-                }
+            let newest = side.on_grid(anchored) && !smoothing;
+            let (action, frame) = {
+                let mut take = taker(&mut store, newest, now);
+                let mut sides = [SideStep {
+                    facts: side,
+                    take: &mut take,
+                    frame: None,
+                }];
+                let action = pace.step(&mut slots, &mut gate, &facts, &mut sides, slot_after);
+                let [SideStep { frame, .. }] = sides;
+                (action, frame)
             };
-            let got = match pace.step(&mut slots, &mut gate, &facts, slot_after, take) {
-                PaceAction::Vend { frame, aim_ns } => {
+            let got = match (action, frame) {
+                (PaceAction::Vend { aim_ns }, Some(frame)) => {
                     if let Some(on) = p.busy {
                         store.put_back(frame);
                         pace.note_busy(&mut slots, on, true);
@@ -336,11 +394,12 @@ mod tests {
                     }
                     Want::Vend(frame.0, aim_ns / US)
                 }
-                PaceAction::Park(frame) => {
+                (PaceAction::Park, Some(frame)) => {
                     store.put_back(frame);
                     Want::Park
                 }
-                PaceAction::Wait => Want::Wait,
+                (PaceAction::Wait, None) => Want::Wait,
+                _ => panic!("{}: pass {i}: a present without its frame", row.name),
             };
             assert_eq!(got, p.want, "{}: pass {i}", row.name);
             assert_eq!(pace.is_busy(), p.busy.is_some(), "{}: pass {i}", row.name);
@@ -622,6 +681,184 @@ mod tests {
         ];
         for row in rows {
             run(row);
+        }
+    }
+
+    /// With several sides, a front frame overdue past a lead is aimed at the next latch it
+    /// can still make, not at one already gone.
+    #[test]
+    fn an_overdue_side_aims_at_a_latch_still_ahead() {
+        let facts = PaceFacts {
+            now_ns: 95_000 * US,
+            period_ns: PERIOD,
+            outstanding: 0,
+            pacing: true,
+            fifo: true,
+            glass: true,
+            estimated: false,
+            anchored: true,
+            verdict: Cadence::Fixed,
+        };
+        let side = |front_due_ns| SideFacts {
+            front_due_ns,
+            source_period_ns: 0,
+            smoothing: true,
+            paces_latency: false,
+            free_running: false,
+        };
+        let (mut a, mut b) = (|| Some((0, 0)), || None);
+        let mut sides = [
+            SideStep {
+                facts: side(Some(0)),
+                take: &mut a,
+                frame: None,
+            },
+            SideStep {
+                facts: side(None),
+                take: &mut b,
+                frame: None,
+            },
+        ];
+        let (mut pace, mut slots) = (PaceState::default(), SlotPick::default());
+        let mut gate = PresentGate::default();
+        match pace.step(&mut slots, &mut gate, &facts, &mut sides, slot_after) {
+            PaceAction::Vend { aim_ns } => assert_eq!(aim_ns, 100_000 * US),
+            _ => panic!("the overdue frame goes out"),
+        }
+        assert_eq!(sides.map(|s| s.frame), [Some((0, 0)), None]);
+    }
+
+    /// Two sides at 60 and 40 fps on a fixed 60 Hz grid, under either intent. Every refresh
+    /// takes one present; the 60 fps side shows each frame on the refresh after it is due;
+    /// the 40 fps side shows each frame for one or two refreshes. Every frame goes out at
+    /// the latch it takes alone, so neither side's frame waits for the other side's.
+    #[test]
+    fn two_sides_share_one_present_per_refresh() {
+        const P60: u64 = 16_666_667;
+        // A frame lands this long before it is due: the cushion its pacer holds it for.
+        const EARLY: u64 = 6_000 * US;
+        let slot_after = |t: u64| (t / P60 + 1) * P60;
+        // Each side's frames as `(id, due ns)`.
+        let streams: [Vec<Frame>; 2] = [
+            (0..60u32)
+                .map(|k| (k, (u64::from(k) * P60 + 2_000 * US) as i64))
+                .collect(),
+            (0..40u32)
+                .map(|j| (100 + j, (u64::from(j) * 25_000 * US + 3_000 * US) as i64))
+                .collect(),
+        ];
+        for smoothing in [true, false] {
+            let mut pacer = SourcePacer::new(false, true);
+            pacer.follow(Cadence::Fixed, true, smoothing);
+            let mut stores = [(); 2].map(|_| {
+                let mut s: FrameStore<Frame> = FrameStore::new(if smoothing { 2 } else { 0 });
+                s.set_paced(pacer.paces_latency());
+                s
+            });
+            let (mut pace, mut slots) = (PaceState::default(), SlotPick::default());
+            let mut gate = PresentGate::default();
+            let lead = slots.lead_ns(P60);
+            let mut landed = [0usize; 2];
+            // Each present's aim and the frame it carried of each side.
+            let mut presents: Vec<(u64, [Option<u32>; 2])> = Vec::new();
+            let mut now = 0;
+            while now < 61 * P60 {
+                for (store, (frames, next)) in
+                    stores.iter_mut().zip(streams.iter().zip(&mut landed))
+                {
+                    while let Some(&f) = frames.get(*next).filter(|f| f.1 as u64 <= now + EARLY) {
+                        store.submit(f);
+                        *next += 1;
+                    }
+                }
+                let facts = PaceFacts {
+                    now_ns: now,
+                    period_ns: P60,
+                    // An ideal panel: a present is on glass at its aim.
+                    outstanding: presents.iter().filter(|p| p.0 > now).count(),
+                    pacing: true,
+                    fifo: true,
+                    glass: true,
+                    estimated: false,
+                    anchored: true,
+                    verdict: Cadence::Fixed,
+                };
+                let [fa, fb] = stores.each_ref().map(|s| SideFacts {
+                    front_due_ns: s.front().map(|f| f.1 as u64),
+                    source_period_ns: 0,
+                    smoothing,
+                    paces_latency: pacer.paces_latency(),
+                    free_running: pacer.free_running(),
+                });
+                let newest = fa.on_grid(true) && !smoothing;
+                let (action, carried) = {
+                    let [sa, sb] = &mut stores;
+                    let (mut ta, mut tb) = (taker(sa, newest, now), taker(sb, newest, now));
+                    let mut sides = [
+                        SideStep {
+                            facts: fa,
+                            take: &mut ta,
+                            frame: None,
+                        },
+                        SideStep {
+                            facts: fb,
+                            take: &mut tb,
+                            frame: None,
+                        },
+                    ];
+                    let action = pace.step(&mut slots, &mut gate, &facts, &mut sides, slot_after);
+                    (action, sides.map(|s| s.frame))
+                };
+                match action {
+                    PaceAction::Vend { aim_ns } => {
+                        gate.note_present(now);
+                        for f in carried.iter().flatten() {
+                            let alone = slot_after(f.1 as u64 + lead - 1);
+                            assert_eq!(aim_ns, alone, "smoothing {smoothing}: frame {}", f.0);
+                        }
+                        presents.push((aim_ns, carried.map(|f| f.map(|f| f.0))));
+                    }
+                    PaceAction::Park => panic!("smoothing {smoothing}: parked at {now} ns"),
+                    PaceAction::Wait => assert!(carried.iter().all(Option::is_none)),
+                }
+                let front = stores
+                    .iter()
+                    .filter_map(|s| s.front())
+                    .map(|f| f.1 as u64)
+                    .min();
+                let wake = pace.wait(now, front, true).as_nanos() as u64;
+                let lands = streams
+                    .iter()
+                    .zip(landed)
+                    .filter_map(|(frames, next)| frames.get(next))
+                    .map(|f| f.1 as u64 - EARLY)
+                    .min()
+                    .unwrap_or(u64::MAX);
+                now = (now + wake).min(lands.max(now + 1));
+            }
+            let aims: Vec<u64> = presents.iter().map(|p| p.0).collect();
+            let refreshes: Vec<u64> = (1..=60).map(|k| k * P60).collect();
+            assert_eq!(
+                aims, refreshes,
+                "smoothing {smoothing}: one present per refresh"
+            );
+            let fast: Vec<Option<u32>> = presents.iter().map(|p| p.1[0]).collect();
+            let every: Vec<Option<u32>> = (0..60).map(Some).collect();
+            assert_eq!(fast, every, "smoothing {smoothing}: the 60 fps side");
+            let slow: Vec<(u64, u32)> = presents
+                .iter()
+                .filter_map(|p| p.1[1].map(|id| (p.0, id)))
+                .collect();
+            let ids: Vec<u32> = slow.iter().map(|s| s.1).collect();
+            assert_eq!(ids, (100..140).collect::<Vec<_>>(), "smoothing {smoothing}");
+            for pair in slow.windows(2) {
+                let held = (pair[1].0 - pair[0].0) / P60;
+                assert!(
+                    held == 1 || held == 2,
+                    "smoothing {smoothing}: frame {} held {held} refreshes",
+                    pair[0].1
+                );
+            }
         }
     }
 }

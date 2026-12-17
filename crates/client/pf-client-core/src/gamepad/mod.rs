@@ -1,14 +1,18 @@
 //! App-lifetime SDL3 gamepad service: Settings pad list, a forwarded slot per connected
-//! pad (a user pin narrows it to one), and in-session buttons/axes, DualSense touchpad +
-//! motion (`0xCC`), rumble, lightbar, DualSense raw effects, and Steam Controller 2 raw
-//! passthrough ([`crate::sc2_capture`]). Held state is zeroed on slot close or detach.
+//! pad, and in-session buttons/axes, DualSense touchpad + motion (`0xCC`), rumble, lightbar,
+//! DualSense raw effects, and Steam Controller 2 raw passthrough ([`crate::sc2_capture`]).
+//! Held state is zeroed on slot close or detach.
+//!
+//! Every ask that concerns a stream or a console names its side of the window
+//! ([`SideId`]); with one side every call names [`SideId::FIRST`]. A side with a stream
+//! attached forwards its controllers; a side without one steers its console with them.
 //!
 //! Idle never opens a device and keeps the Deck's HIDAPI driver off ([`set_valve_hidapi`]):
 //! it kills lizard mode (trackpad-mouse) at *enumeration*. Settings uses ID-based metadata
-//! getters. Menu mode ([`GamepadService::set_menu_mode`]) is the exception: every pad stays
-//! open for [`MenuEvent`]s, folded into one sample so any of them navigates; the Deck
-//! driver stays off; an attached session supersedes. This thread is the single
-//! rumble/HID-output consumer. Menu types live in `menu_nav`.
+//! getters. Menu mode ([`GamepadService::set_menu_mode`]) is the exception: a side's pads stay
+//! open for [`PadMenuEvent`]s, folded into one sample so any of them navigates; the Deck
+//! driver stays off while no side streams. This thread is the single rumble/HID-output
+//! consumer. Menu types live in `menu_nav`.
 //!
 //! `worker` owns SDL and the forwarded slots; `numbers` keeps the player numbers, and a slot's
 //! wire index is its number minus one; `route` decides where pad input goes, through each
@@ -23,17 +27,19 @@ mod worker;
 
 pub use crate::menu_nav::{MenuDir, MenuEvent, MenuPulse, PadBattery, PadInfo};
 use crate::shortcuts::{Action, Binding, Phase};
+use crate::sides::{SideId, Sides};
 use punktfunk_core::client::NativeClient;
 use punktfunk_core::config::GamepadPref;
 use punktfunk_core::input::gamepad as wire;
+pub use route::PadMenuEvent;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use worker::{run, Worker};
 
-/// A shortcut a forwarded pad fired: the pad's wire index, the action and its phase.
-pub type ShortcutFired = (u8, Action, Phase);
+/// A shortcut a forwarded pad fired: the pad's side and wire index, the action and its phase.
+pub type ShortcutFired = (SideId, u8, Action, Phase);
 
 /// The menu pads while the console's input test runs: wire bits held on any of them, and the
 /// axes of the one pushed furthest. On a two-trackpad pad `BTN_TOUCHPAD` is the right pad.
@@ -117,13 +123,14 @@ pub fn is_steam_deck() -> bool {
 }
 
 enum Ctl {
-    Attach(Arc<NativeClient>),
-    Detach,
+    Attach(SideId, Arc<NativeClient>),
+    Detach(SideId),
     KindOverride(GamepadPref),
     Forwarding(bool),
     /// Physical Guide and Quick Access reach the host.
     SystemButtons(bool),
-    TapButton(u32),
+    /// `None`: the side the keyboard is on.
+    TapButton(Option<SideId>, u32),
     /// Pad-audio streams to render: bit0 = haptics, bit1 = speaker. Settings half of
     /// the tier-A capability declared at slot open.
     PadAudioPrefs(u8),
@@ -131,13 +138,15 @@ enum Ctl {
     PadSpeakerVolumes(std::collections::BTreeMap<String, u8>),
     /// Off drops the host's rumble ([`GamepadService::set_rumble`]).
     Rumble(bool),
-    MenuMode(bool),
-    MenuRumble(MenuPulse),
-    Mask(bool),
-    /// The ring or a console launch hold is up: forwarded pads → [`MenuEvent`]s, or the menu
-    /// pads before a session attaches. It does not mask: without [`Ctl::Mask`] the same
-    /// presses also reach the host.
-    RingNav(bool),
+    MenuMode(SideId, bool),
+    /// The window's sides, and who is on each.
+    Sides(Sides),
+    MenuRumble(SideId, MenuPulse),
+    Mask(SideId, bool),
+    /// The ring or a console launch hold is up on a side: its forwarded pads → menu events, or
+    /// its menu pads before a stream attaches. It does not mask: without [`Ctl::Mask`] the
+    /// same presses also reach the host.
+    RingNav(SideId, bool),
     /// The pad shortcuts every forwarded slot runs ([`GamepadService::set_shortcuts`]).
     Shortcuts(Vec<Binding>),
     /// [`GamepadService::on_pads_changed`].
@@ -170,7 +179,7 @@ pub struct GamepadService {
     /// The last [`Self::set_kind_override`], as [`GamepadPref::to_u8`].
     kind: Arc<AtomicU8>,
     ctl: Sender<Ctl>,
-    menu_rx: async_channel::Receiver<MenuEvent>,
+    menu_rx: async_channel::Receiver<PadMenuEvent>,
     shortcut_rx: async_channel::Receiver<ShortcutFired>,
 }
 
@@ -240,8 +249,9 @@ impl GamepadService {
         )
     }
 
-    /// Clone of the shared mpmc channel; flowing only while menu mode is on and idle.
-    pub fn menu_events(&self) -> async_channel::Receiver<MenuEvent> {
+    /// Clone of the shared mpmc channel. A side's events flow while its menu mode or its ring
+    /// reads pads; each carries its side and the controller that sent it.
+    pub fn menu_events(&self) -> async_channel::Receiver<PadMenuEvent> {
         self.menu_rx.clone()
     }
 
@@ -258,31 +268,32 @@ impl GamepadService {
         let _ = self.ctl.send(Ctl::Shortcuts(bindings));
     }
 
-    /// Forwarded pads drive the ring, or every pad does before a session attaches (a launch
-    /// hold). Without [`Self::set_masked`] the same presses also reach the host.
-    pub fn set_ring_nav(&self, on: bool) {
-        let _ = self.ctl.send(Ctl::RingNav(on));
+    /// The forwarded pads of `side` drive its ring, or its menu pads do before a stream attaches
+    /// there (a launch hold). Without [`Self::set_masked`] the same presses also reach the host.
+    pub fn set_ring_nav(&self, side: SideId, on: bool) {
+        let _ = self.ctl.send(Ctl::RingNav(side, on));
     }
 
-    /// While on and idle, hold the active pad open for [`MenuEvent`]s. An attached
-    /// session supersedes translation.
-    pub fn set_menu_mode(&self, on: bool) {
-        let _ = self.ctl.send(Ctl::MenuMode(on));
+    /// While on and no stream is attached on `side`, its pads stay open for menu events.
+    pub fn set_menu_mode(&self, side: SideId, on: bool) {
+        let _ = self.ctl.send(Ctl::MenuMode(side, on));
     }
 
-    /// No-op while a session is attached or no pad is open.
-    pub fn menu_rumble(&self, pulse: MenuPulse) {
-        let _ = self.ctl.send(Ctl::MenuRumble(pulse));
+    /// A detent on the pad of `side` that acted last. No-op while a stream is attached there or
+    /// no pad of that side is open.
+    pub fn menu_rumble(&self, side: SideId, pulse: MenuPulse) {
+        let _ = self.ctl.send(Ctl::MenuRumble(side, pulse));
     }
 
     pub fn pads(&self) -> Vec<PadInfo> {
         self.pads.lock().unwrap().clone()
     }
 
-    /// Each held number with the seconds its place still waits, read without a copy of the
-    /// list: the stream's chrome asks every frame.
-    pub fn held(&self) -> Vec<(u8, u32)> {
+    /// Each number held on `side` with the seconds its place still waits, read without a copy
+    /// of the list: the stream's chrome asks every frame. A hold no side keeps shows on each.
+    pub fn held(&self, side: SideId) -> Vec<(u8, u32)> {
         (self.pads.lock().unwrap().iter())
+            .filter(|p| p.side.is_none_or(|on| on == side))
             .filter_map(|p| Some((p.number?, p.held?)))
             .collect()
     }
@@ -312,7 +323,7 @@ impl GamepadService {
         let _ = self.ctl.send(Ctl::Forwarding(on));
     }
 
-    /// Overlay owns the controller: hold every forwarded pad NEUTRAL. Not
+    /// Overlay owns the controllers of `side`: hold each of its forwarded pads NEUTRAL. Not
     /// [`set_forwarding`](Self::set_forwarding) — that sends
     /// [`GamepadRemove`](punktfunk_core::input::InputKind::GamepadRemove) (the game sees an
     /// unplug). Masking keeps slots open, flushes held state so a
@@ -320,8 +331,8 @@ impl GamepadService {
     ///
     /// SDL's own unfocused-window gate cannot fire on a Deck in Gaming Mode:
     /// gamescope keeps this client focused in its own Xwayland ctx.
-    pub fn set_masked(&self, on: bool) {
-        let _ = self.ctl.send(Ctl::Mask(on));
+    pub fn set_masked(&self, side: SideId, on: bool) {
+        let _ = self.ctl.send(Ctl::Mask(side, on));
     }
 
     /// `forward_raw` gates physical Guide/QAM onto the wire (off = local shell; on a
@@ -331,23 +342,25 @@ impl GamepadService {
         let _ = self.ctl.send(Ctl::SystemButtons(forward_raw));
     }
 
-    /// Synthetic host Guide: down now, up [`TAP_PRESS`](crate::shortcuts::TAP_PRESS) later, on
-    /// the first forwarded slot (pad 0 if none). No-op with no session.
+    /// Synthetic host Guide on the stream of the side the keyboard is on, for a caller outside
+    /// the window: down now, up [`TAP_PRESS`](crate::shortcuts::TAP_PRESS) later, on its first
+    /// forwarded slot (pad 0 if none). No-op with no stream there.
     pub fn tap_guide(&self) {
-        self.tap_button(wire::BTN_GUIDE);
+        let _ = self.ctl.send(Ctl::TapButton(None, wire::BTN_GUIDE));
     }
 
-    /// [`Self::tap_guide`] for any system button — the quick-action ring's route, which
-    /// carries the bit its slot stands for. `MISC1` stands for Quick Access ([`Self::tap_qam`]).
-    pub fn tap_button(&self, bit: u32) {
-        let _ = self.ctl.send(Ctl::TapButton(bit));
+    /// A synthetic tap of any system button on the stream of `side` — the quick-action ring's
+    /// route, which carries the bit its slot stands for. `MISC1` stands for Quick Access
+    /// ([`Self::tap_qam`]).
+    pub fn tap_button(&self, side: SideId, bit: u32) {
+        let _ = self.ctl.send(Ctl::TapButton(Some(side), bit));
     }
 
-    /// The host's Quick Access: `MISC1` where that pad's host device has the button, else
-    /// Guide and then A, the chord Steam reads on every other pad
-    /// ([`wire::quick_access_presses`]). Synthetic only: a physical press is never rewritten.
+    /// The host's Quick Access, as [`Self::tap_guide`] taps Guide: `MISC1` where that pad's
+    /// host device has the button, else Guide and then A, the chord Steam reads on every other
+    /// pad ([`wire::quick_access_presses`]). Synthetic only: a physical press is never rewritten.
     pub fn tap_qam(&self) {
-        self.tap_button(wire::BTN_MISC1);
+        let _ = self.ctl.send(Ctl::TapButton(None, wire::BTN_MISC1));
     }
 
     /// Tier-A capability bits declared at slot open (DualSense/Edge only; others
@@ -412,12 +425,21 @@ impl GamepadService {
         let _ = self.ctl.send(Ctl::Pad(pad, cmd));
     }
 
-    pub fn attach(&self, connector: Arc<NativeClient>) {
-        let _ = self.ctl.send(Ctl::Attach(connector));
+    /// The window's sides changed: which are open and which controller is on each. Call after
+    /// every change to the window's [`Sides`]. A controller that changes sides lets go on the old
+    /// one first; until the first call every controller is on [`SideId::FIRST`].
+    pub fn set_sides(&self, sides: &Sides) {
+        let _ = self.ctl.send(Ctl::Sides(sides.clone()));
     }
 
-    pub fn detach(&self) {
-        let _ = self.ctl.send(Ctl::Detach);
+    /// A stream on `side`: its controllers become slots on `connector`.
+    pub fn attach(&self, side: SideId, connector: Arc<NativeClient>) {
+        let _ = self.ctl.send(Ctl::Attach(side, connector));
+    }
+
+    /// The stream on `side` ends. Its slots and held places go; another side's stream plays on.
+    pub fn detach(&self, side: SideId) {
+        let _ = self.ctl.send(Ctl::Detach(side));
     }
 
     /// The active pad's kind, or the host default if none. Read *before* attach, when a

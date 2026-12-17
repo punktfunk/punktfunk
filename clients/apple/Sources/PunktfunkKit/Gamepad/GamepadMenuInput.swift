@@ -7,9 +7,9 @@
 // handlers `GamepadCapture` installs once a stream starts.
 //
 // The button set mirrors a console launcher: A confirms, B backs out, Y is a screen's secondary
-// action, X a tertiary one, and the shoulders (L1/R1) are optional fast "jump" steps. Directional
-// moves auto-repeat on a held stick/dpad after an initial delay; every button is edge-triggered
-// (fires once per press).
+// action, X a tertiary one, the shoulders (L1/R1) are optional fast "jump" steps, and ☰ is its
+// own event. Directional moves auto-repeat on a held stick/dpad after an initial delay; every
+// button is edge-triggered (fires once per press).
 //
 // Every controller steers, merged into one `Snapshot` as the desktop merges them: buttons and
 // dpad OR'd, the stick from whoever is furthest off centre. A controller Change order waits on
@@ -28,7 +28,7 @@ public final class GamepadMenuInput {
     }
 
     /// One poll's worth of pad, from either source. Only what a menu navigates with: the left
-    /// stick, the dpad, and the six buttons the screens bind.
+    /// stick, the dpad, and the seven buttons the screens bind.
     struct Snapshot: Equatable {
         var confirm = false // A
         var back = false // B
@@ -36,6 +36,7 @@ public final class GamepadMenuInput {
         var tertiary = false // X
         var leftShoulder = false
         var rightShoulder = false
+        var menu = false // ☰
         /// Left stick, −1…1, +y up (GameController's convention, and the SC2's).
         var x: Float = 0
         var y: Float = 0
@@ -56,6 +57,7 @@ public final class GamepadMenuInput {
             tertiary = gamepad.button(at: .x).isPressed
             leftShoulder = gamepad.leftShoulder.isPressed
             rightShoulder = gamepad.rightShoulder.isPressed
+            menu = gamepad.buttonMenu.isPressed
             x = gamepad.leftThumbstick.xAxis.value
             y = gamepad.leftThumbstick.yAxis.value
             // Discrete `.isPressed`, not the dpad's combined axis: only the former is confirmed
@@ -79,6 +81,7 @@ public final class GamepadMenuInput {
             tertiary = held(Sc2Device.btnX)
             leftShoulder = held(Sc2Device.btnLB)
             rightShoulder = held(Sc2Device.btnRB)
+            menu = held(Sc2Device.btnMenu)
             x = Float(state.lsX) / 32767
             y = Float(state.lsY) / 32767
             up = held(Sc2Device.btnDpadUp)
@@ -101,6 +104,7 @@ public final class GamepadMenuInput {
                 out.tertiary = out.tertiary || p.tertiary
                 out.leftShoulder = out.leftShoulder || p.leftShoulder
                 out.rightShoulder = out.rightShoulder || p.rightShoulder
+                out.menu = out.menu || p.menu
                 out.up = out.up || p.up
                 out.down = out.down || p.down
                 out.left = out.left || p.left
@@ -143,6 +147,7 @@ public final class GamepadMenuInput {
     private var wasBackPressed = false
     private var wasLeftShoulderPressed = false
     private var wasRightShoulderPressed = false
+    private var wasMenuPressed = false
     /// The pads that steered the last poll. When they change, what they hold is adopted.
     private var steered: [Int32] = []
     /// The pads pressing at the last poll: the rules hear each press once, on its rising edge.
@@ -162,6 +167,8 @@ public final class GamepadMenuInput {
     /// Shoulder buttons (L1 `false` / R1 `true`) — edge-triggered fast-jump steps, optional per
     /// screen. Unset ⇒ the shoulders do nothing.
     public var onShoulder: ((Bool) -> Void)?
+    /// ☰, the Menu or Start button — edge-triggered. Unset ⇒ it does nothing.
+    public var onMenu: (() -> Void)?
 
     /// Dead zone, per stick axis: an axis at or below this in size reads as neutral.
     private let deadzone: Float = 0.5
@@ -220,6 +227,7 @@ public final class GamepadMenuInput {
         wasBackPressed = false
         wasLeftShoulderPressed = false
         wasRightShoulderPressed = false
+        wasMenuPressed = false
     }
 
     /// Reads the live pad fresh every tick (no persistent binding to a specific controller
@@ -264,6 +272,7 @@ public final class GamepadMenuInput {
             wasBackPressed = pad.back
             wasLeftShoulderPressed = pad.leftShoulder
             wasRightShoulderPressed = pad.rightShoulder
+            wasMenuPressed = pad.menu
             currentDirection = directionFrom(pad)
             return
         }
@@ -274,6 +283,7 @@ public final class GamepadMenuInput {
         edge(pad.back, &wasBackPressed) { onBack?() }
         edge(pad.leftShoulder, &wasLeftShoulderPressed) { onShoulder?(false) }
         edge(pad.rightShoulder, &wasRightShoulderPressed) { onShoulder?(true) }
+        edge(pad.menu, &wasMenuPressed) { onMenu?() }
 
         updateDirection(directionFrom(pad))
     }

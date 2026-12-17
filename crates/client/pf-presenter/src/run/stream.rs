@@ -19,6 +19,7 @@ impl StreamState {
         priority: PresentPriority,
         native_refresh_hz: u32,
         knobs: &crate::knobs::Knobs,
+        chosen: Chosen,
     ) -> StreamState {
         let preset = params.hud_preset();
         // Rate we asked for, until Welcome resolves it. No frames flow before that,
@@ -33,7 +34,6 @@ impl StreamState {
             handle.frames.clone(),
             std::task::Waker::from(Arc::new(FrameWaker(wake))),
         );
-        let clock = LatchClock::new(native_refresh_hz);
         StreamState {
             handle,
             frames,
@@ -51,6 +51,7 @@ impl StreamState {
             canceled: false,
             redial: Redial::default(),
             ready_announced: false,
+            hdr_meta: None,
             start_said: None,
             mode_line: String::new(),
             fp_hex: String::new(),
@@ -65,20 +66,12 @@ impl StreamState {
             last_snap: None,
             facts: DecodeFacts::default(),
             health_seen: None,
-            last_forced: 0,
             store: FrameStore::new(usize::from(priority.fifo_capacity())),
-            mode_period_ns: clock.period_ns(),
-            clock,
             pacer: SourcePacer::new(knobs.pace_tail, knobs.vrr_pace),
             source_interval_ns,
-            gate: PresentGate::default(),
-            cadence: CadenceProbe::new(),
-            slots: Default::default(),
-            aimed: std::collections::VecDeque::with_capacity(16),
-            pace: Default::default(),
             last_displayed_ns: 0,
             last_shown_pts_ns: 0,
-            newest_turn: 0,
+            newest_turn: None,
             #[cfg(all(any(target_os = "linux", windows), feature = "pyrowave"))]
             pyro_latency_forced: false,
             health: PresentHealth::default(),
@@ -91,19 +84,21 @@ impl StreamState {
             resize_overlay: ResizeIndicator::default(),
             last_video: None,
             screens: Default::default(),
+            chosen,
             params: retry_params,
         }
     }
 
     /// Stop the pump and join its thread before any device-wide idle: the pump submits
-    /// decode work to the shared device. The presenter lets go of the decoder's frame
-    /// first, so the decoder's teardown gets it back instead of freeing it under a redraw.
+    /// decode work to the shared device. The presenter lets go of the frame it holds for
+    /// `side` first, so the decoder's teardown gets it back instead of freeing it under a
+    /// redraw.
     /// The queued frames go before the join too: the pump's decoder waits for their tokens
     /// while this thread joins it. The pump notices `stop` within one frame-receive timeout.
-    pub(super) fn shutdown(mut self, presenter: &mut Presenter) {
+    pub(super) fn shutdown(mut self, presenter: &mut Presenter, side: SideId) {
         self.screens = Default::default();
         self.handle.stop.store(true, Ordering::SeqCst);
-        presenter.drop_video();
+        presenter.drop_video(side);
         self.store.clear();
         drop_queued(&self.handle.frames);
         if let Some(t) = self.handle.thread.take() {
@@ -479,7 +474,6 @@ impl ResizeIndicator {
 pub(super) fn ring_facts(
     st: &StreamState,
     opts: &SessionOpts,
-    stats: StatsVerbosity,
     mic_muted: bool,
     ring_opener: Option<u8>,
     pad_type: punktfunk_core::config::GamepadPref,
@@ -497,7 +491,7 @@ pub(super) fn ring_facts(
             .into(),
         invert_scroll: c.invert_scroll(),
         host_accepts_touch: c.host_caps2() & punktfunk_core::quic::HOST_CAP2_TOUCH != 0,
-        stats_tier: stats.label().into(),
+        stats_tier: st.chosen.stats.label().into(),
         // The mic control answers `toggle` with `None` when no uplink runs; a session
         // with a mic is one whose settings asked for it.
         mic_available: st.params.mic_enabled,
@@ -545,15 +539,17 @@ pub(super) fn cycle_pad_mouse(c: &NativeClient, ring_opener: Option<u8>) {
 }
 
 impl Shell {
-    /// Drain the pump's session events. A terminal event restarts the stream
-    /// ([`restart_for`]) or ends it; either replaces `stream` mid-drain, so each event
-    /// re-borrows it and a terminal one stops the drain. `Break` is a single-mode stream
-    /// ending the loop.
+    /// Drain the pump's session events of `side`'s stream. A terminal event restarts the
+    /// stream ([`restart_for`]) or ends it; either replaces the stream mid-drain, so each
+    /// event re-borrows it and a terminal one stops the drain. `others`: another side has a
+    /// stream. `Break` is a single-mode stream ending the loop ([`aim::on_end`]).
     pub(super) fn drain_session_events(
         &mut self,
-        stream: &mut Option<StreamState>,
+        side: &mut Side,
+        others: bool,
     ) -> ControlFlow<Outcome> {
-        while let Some(st) = stream.as_mut() {
+        let id = side.id;
+        while let Some(st) = side.stream.as_mut() {
             let Ok(ev) = st.handle.events.try_recv() else {
                 break;
             };
@@ -561,7 +557,7 @@ impl Shell {
                 tracing::info!(host_said = %said, "host not ready to stream");
             }
             if let Some(r) = restart_for(&ev, &RestartFacts::of(st)) {
-                self.restart(stream, r);
+                self.restart(side, r, !others);
                 break;
             }
             match ev {
@@ -570,7 +566,7 @@ impl Shell {
                 SessionEvent::AwaitingApproval => {
                     emit(SessionLine::AwaitingApproval);
                     if let Some(o) = self.overlay.as_mut() {
-                        o.session_phase(SessionPhase::AwaitingApproval);
+                        o.session_phase(id, SessionPhase::AwaitingApproval);
                     }
                 }
                 SessionEvent::Connected {
@@ -579,7 +575,7 @@ impl Shell {
                     fingerprint,
                 } => {
                     st.redial.streamed(Instant::now());
-                    self.on_connected(st, connector, mode, fingerprint)
+                    self.on_connected(id, st, connector, mode, fingerprint)
                 }
                 SessionEvent::DecodeFacts(f) => st.facts = f,
                 SessionEvent::Notice(n) => {
@@ -589,20 +585,23 @@ impl Shell {
                         st.launch_told = verdict;
                         let line = st.launch_told.as_ref().and_then(launch_refusal);
                         if let (Some(line), Some(o)) = (line, self.overlay.as_mut()) {
-                            o.session_phase(SessionPhase::LaunchRefused(&line));
+                            o.session_phase(id, SessionPhase::LaunchRefused(&line));
                         }
                     }
                     st.session_notice = Some((n, Instant::now()));
                 }
-                SessionEvent::Access { access, notice } => self.on_access(st, access, notice),
+                SessionEvent::Access { access, notice } => {
+                    let ring_open = side.ring_was_open;
+                    self.on_access(st, ring_open, access, notice)
+                }
                 SessionEvent::Failed {
                     msg,
                     trust_rejected,
                     refused,
-                } => return self.on_failed(stream, msg, trust_rejected, refused),
+                } => return self.on_failed(side, others, msg, trust_rejected, refused),
                 SessionEvent::Ended(reason) | SessionEvent::Lost(reason) => {
-                    self.release_stream(st);
-                    if !self.browse {
+                    self.release_stream(id, st);
+                    if aim::on_end(self.browse, others) == aim::End::Exit {
                         return ControlFlow::Break(Outcome::Ended(reason));
                     }
                     self.window.set_title(&self.opts.window_title).ok();
@@ -610,13 +609,13 @@ impl Shell {
                         true => ConnectOutcome::Cancelled,
                         false => ConnectOutcome::Ended(reason),
                     };
-                    self.end_stream(stream, SessionPhase::Ended(end));
+                    self.end_stream(side, SessionPhase::Ended(end));
                     break;
                 }
                 // A restart the model declined: the player cancelled the dial.
                 SessionEvent::HostNotReady(_) | SessionEvent::CodecFallback { .. } => {
-                    self.release_stream(st);
-                    self.end_stream(stream, SessionPhase::Ended(ConnectOutcome::Cancelled));
+                    self.release_stream(id, st);
+                    self.end_stream(side, SessionPhase::Ended(ConnectOutcome::Cancelled));
                     break;
                 }
             }
@@ -629,12 +628,13 @@ impl Shell {
     /// port and `launch` ride along verbatim: the resume id is keyed on the host and port,
     /// and pf-vdisplay's reuse keys leave the launch command out, so a kept display is reused.
     /// Every restart keeps the stream's redial budget; only a dial the player starts takes a new one.
-    fn restart(&mut self, stream: &mut Option<StreamState>, r: Restart<'_>) {
-        let Some(st) = stream.as_mut() else {
+    /// `alone`: no other side has a stream.
+    fn restart(&mut self, side: &mut Side, r: Restart<'_>, alone: bool) {
+        let Some(st) = side.stream.as_mut() else {
             return;
         };
         if r.release {
-            self.release_stream(st);
+            self.release_stream(side.id, st);
         }
         let mut params = st.params.clone();
         if r.connector_mode
@@ -668,18 +668,22 @@ impl Shell {
         };
         let force_software = Arc::new(AtomicBool::new(false));
         params.force_software = force_software.clone();
-        self.end_stream(stream, SessionPhase::Reconnecting(r.phase));
-        let mut next = self.start_stream(params, force_software, None);
+        let chosen = st.chosen;
+        self.end_stream(side, SessionPhase::Reconnecting(r.phase));
+        let mut next = self.start_stream(params, force_software, None, alone);
         next.redial = redial;
-        *stream = Some(next);
+        next.chosen = chosen;
+        side.stream = Some(next);
     }
 
     /// Welcome's access first, then every mid-session update. Live capture is re-gated: a
     /// removed pointer or keyboard grant releases the lock it backed, and with neither left
-    /// the capture drops (auto-release, so a later re-grant re-engages on click).
+    /// the capture drops (auto-release, so a later re-grant re-engages on click). `ring_open`
+    /// is whether the side's ring is up.
     fn on_access(
         &mut self,
         st: &mut StreamState,
+        ring_open: bool,
         access: pf_client_core::access::SessionAccess,
         notice: Option<String>,
     ) {
@@ -692,7 +696,7 @@ impl Shell {
             cap.set_grants(access.grants);
             if cap.captured() {
                 // With the ring up the pointer stays the ring's; its close re-applies.
-                if cap.can_capture() && !self.ring_was_open {
+                if cap.can_capture() && !ring_open {
                     self.capture_on(cap);
                 } else if !cap.can_capture() {
                     cap.release(false);
@@ -702,16 +706,19 @@ impl Shell {
         }
     }
 
-    /// A dial that is not dialled again. Single mode ends on it; browse hands the console its
-    /// typed end, which routes a refusal by its reason. A dial the player cancelled ends silent.
+    /// A dial that is not dialled again. A single stream alone ends on it; otherwise the side's
+    /// console gets its typed end, which routes a refusal by its reason, and the window's grab
+    /// lifts if the side holds the keyboard. A dial the player cancelled ends silent.
+    /// `others`: another side has a stream.
     fn on_failed(
         &mut self,
-        stream: &mut Option<StreamState>,
+        side: &mut Side,
+        others: bool,
         msg: String,
         trust_rejected: bool,
         refused: Option<punktfunk_core::reject::RejectReason>,
     ) -> ControlFlow<Outcome> {
-        if !self.browse {
+        if aim::on_end(self.browse, others) == aim::End::Exit {
             return ControlFlow::Break(Outcome::ConnectFailed {
                 msg,
                 trust_rejected,
@@ -719,22 +726,23 @@ impl Shell {
             });
         }
         tracing::warn!(%msg, "connect failed — back to the console");
-        let canceled = stream.as_ref().is_some_and(|st| st.canceled);
+        let canceled = side.stream.as_ref().is_some_and(|st| st.canceled);
         let end = match (canceled, trust_rejected, refused) {
             (true, ..) => ConnectOutcome::Cancelled,
             (_, true, _) => ConnectOutcome::TrustRejected(msg),
             (_, _, Some(reason)) => ConnectOutcome::Refused { msg, reason },
             _ => ConnectOutcome::ConnectFailed(msg),
         };
-        self.capture_off();
-        self.end_stream(stream, SessionPhase::Ended(end));
+        self.capture_off_for(side.id);
+        self.end_stream(side, SessionPhase::Ended(end));
         ControlFlow::Continue(())
     }
 
-    /// The dial landed: title, pads, capture and the cursor channel come up for `c`. A
-    /// connect canceled from the console quit-closes the host instead.
+    /// The dial of `side`'s stream landed: title, pads, capture and the cursor channel come
+    /// up for `c`. A connect canceled from the console quit-closes the host instead.
     fn on_connected(
         &mut self,
+        side: SideId,
         st: &mut StreamState,
         c: Arc<NativeClient>,
         m: Mode,
@@ -770,14 +778,14 @@ impl Shell {
         self.window
             .set_title(&format!("{} · {}", self.opts.window_title, st.mode_line))
             .ok();
-        self.gamepad.attach(c.clone());
+        self.gamepad.attach(side, c.clone());
         st.clock_offset = Some(c.clock_offset_shared());
         st.video_e2e = Some(c.video_e2e_shared());
         // gamescope's EIS grants only a relative pointer — absolute would be
         // dropped, so desktop mode is pinned off. Auto (a host that never
         // said) stays allowed.
         let abs_ok = c.resolved_compositor != CompositorPref::Gamescope;
-        if self.opts.mouse_mode == MouseMode::Desktop && !abs_ok {
+        if st.chosen.mouse_mode == MouseMode::Desktop && !abs_ok {
             tracing::info!(
                 "desktop mouse mode unavailable on a gamescope host \
                  (relative-only input) — using capture"
@@ -789,7 +797,7 @@ impl Shell {
         // Passthrough needs a host that injects touch. Without the bit every
         // contact would vanish with no error, so the session runs the trackpad
         // model and the notice says so.
-        let touch_mode = if self.opts.touch_mode == TouchMode::Touch
+        let touch_mode = if st.chosen.touch_mode == TouchMode::Touch
             && c.host_caps2() & punktfunk_core::quic::HOST_CAP2_TOUCH == 0
         {
             st.session_notice = Some((
@@ -798,13 +806,13 @@ impl Shell {
             ));
             TouchMode::Trackpad
         } else {
-            self.opts.touch_mode
+            st.chosen.touch_mode
         };
         let mut cap = Capture::new(
             c.clone(),
             touch_mode,
-            self.opts.invert_scroll,
-            self.opts.mouse_mode,
+            st.chosen.invert_scroll,
+            st.chosen.mouse_mode,
             abs_ok,
             st.access.grants,
         );
@@ -823,18 +831,20 @@ impl Shell {
             f(fingerprint, mgmt_port);
         }
         if let Some(o) = self.overlay.as_mut() {
-            o.session_phase(SessionPhase::Streaming);
+            o.session_phase(side, SessionPhase::Streaming);
         }
     }
 
     /// A new stream on `params`, sized to the window under Match-window, with the size its
     /// picture has on the glass. `asked` is a window size requested just before, which the
-    /// window may not have yet.
+    /// window may not have yet. `alone`: no other side has a stream, so the window's clock
+    /// starts over with this one.
     pub(super) fn start_stream(
-        &self,
+        &mut self,
         mut params: SessionParams,
         force_software: Arc<AtomicBool>,
         asked: Option<(u32, u32)>,
+        alone: bool,
     ) -> StreamState {
         if self.opts.match_window {
             apply_match_window(
@@ -855,8 +865,12 @@ impl Shell {
             self.present_priority,
             self.native.refresh_hz,
             &self.knobs,
+            self.chosen(),
         );
         st.screens = screens;
+        if alone {
+            self.clock = WindowClock::new(self.native.refresh_hz);
+        }
         st
     }
 
@@ -885,10 +899,25 @@ impl Shell {
         on
     }
 
-    /// Take the settings this console launch resolved: the console outlives every stream, and
-    /// the player may change them between two. Not in `start_stream`: a retry rebuilds from a
-    /// clone of these params and would undo a stats chord the player just made.
-    fn adopt_launch(&mut self, p: &SessionParams) {
+    /// What a stream started now chooses: this launch's settings, as [`Shell::adopt_launch`]
+    /// took them.
+    fn chosen(&self) -> Chosen {
+        let o = &self.opts;
+        Chosen {
+            video_fit: o.video_fit,
+            stats: self.stats_verbosity,
+            touch_mode: o.touch_mode,
+            mouse_mode: o.mouse_mode,
+            invert_scroll: o.invert_scroll,
+        }
+    }
+
+    /// Take the settings a console launch on `side` resolved: the console outlives every
+    /// stream, and the player may change them between two. Not in `start_stream`: a retry
+    /// rebuilds from a clone of these params and would undo a stats chord the player just made.
+    /// The present mode is the window's: only a launch with no other side streaming
+    /// (`alone`) sets it.
+    fn adopt_launch(&mut self, side: SideId, p: &SessionParams, alone: bool) {
         self.stats_verbosity = p.stats_verbosity;
         if self.pacing_active {
             self.present_priority = p.present_priority;
@@ -900,13 +929,15 @@ impl Shell {
         o.mouse_mode = p.mouse_mode;
         o.invert_scroll = p.invert_scroll;
         o.inhibit_shortcuts = p.inhibit_shortcuts;
-        o.vsync = p.vsync;
-        o.allow_vrr = p.allow_vrr;
+        if alone {
+            o.vsync = p.vsync;
+            o.allow_vrr = p.allow_vrr;
+        }
         o.match_window = p.match_window;
         o.render_scale = p.render_scale;
         o.render_scale_max_dim = p.render_scale_max_dim;
         o.video_fit = p.video_fit;
-        self.presenter.set_video_fit(p.video_fit);
+        self.presenter.set_video_fit(side, p.video_fit);
         if p.fullscreen && !self.fullscreen {
             self.fullscreen = true;
             if let Err(e) = self.window.set_fullscreen(true) {
@@ -914,57 +945,48 @@ impl Shell {
             }
         }
         let fullscreen = self.fullscreen;
-        if let Err(e) =
-            self.presenter
-                .set_present_pref(&self.window, p.vsync, p.allow_vrr, fullscreen)
-        {
+        let (vsync, vrr) = (self.opts.vsync, self.opts.allow_vrr);
+        if let (true, Err(e)) = (
+            alone,
+            (self.presenter).set_present_pref(&self.window, vsync, vrr, fullscreen),
+        ) {
             tracing::warn!(error = %format!("{e:#}"), "present mode did not change");
         }
     }
 
-    /// Hand back what a connected stream held: the pads, then the capture.
-    fn release_stream(&mut self, st: &mut StreamState) {
-        self.gamepad.detach();
+    /// Hand back what the stream of `side` held: that side's pads, then its capture.
+    fn release_stream(&mut self, side: SideId, st: &mut StreamState) {
+        self.gamepad.detach(side);
         if let Some(cap) = &mut st.capture {
             cap.release(true);
         }
-        self.capture_off();
+        self.capture_off_for(side);
     }
 
-    /// Stop the stream's pump and show the console `phase`.
-    fn end_stream(&mut self, stream: &mut Option<StreamState>, phase: SessionPhase<'_>) {
-        if let Some(st) = stream.take() {
-            st.shutdown(&mut self.presenter);
+    /// Stop the pump of `side`'s stream and show the console `phase`.
+    fn end_stream(&mut self, side: &mut Side, phase: SessionPhase<'_>) {
+        if let Some(st) = side.stream.take() {
+            st.shutdown(&mut self.presenter, side.id);
         }
         self.ring_keyboard = false;
         if let Some(o) = self.overlay.as_mut() {
-            o.session_phase(phase);
+            o.session_phase(side.id, phase);
         }
     }
 }
 
 impl Shell {
-    /// Browse mode's console: menu events while no stream is engaged, and the action the
-    /// console took; a launch refused before its dial ends the console's connect. `Break` is
-    /// the console's Quit.
+    /// Browse mode's console on `side`: the action the console took; a launch refused before
+    /// its dial ends the console's connect. Its menu events come from [`Shell::menu_tick`].
+    /// `others`: another side has a stream. `Break` is the console's Quit.
     pub(super) fn browse_tick(
         &mut self,
-        stream: &mut Option<StreamState>,
+        side: &mut Side,
+        others: bool,
         on_action: &mut OnAction<'_>,
     ) -> ControlFlow<Outcome> {
-        // Menu events flow while no stream is engaged — including a connect in
-        // flight, so B can cancel the dial. Once attached, the worker forwards raw
-        // input instead.
-        if stream.as_ref().is_none_or(|s| s.connector.is_none()) {
-            while let Ok(ev) = self.menu_rx.try_recv() {
-                if let Some(o) = self.overlay.as_mut() {
-                    if let Some(pulse) = o.handle_menu(ev) {
-                        self.gamepad.menu_rumble(pulse);
-                    }
-                }
-            }
-        }
-        if let Some(action) = self.overlay.as_mut().and_then(|o| o.take_action()) {
+        let (id, stream) = (side.id, &mut side.stream);
+        if let Some(action) = self.overlay.as_mut().and_then(|o| o.take_action(id)) {
             match action {
                 OverlayAction::CancelConnect => {
                     if let Some(st) = stream {
@@ -990,6 +1012,7 @@ impl Shell {
                 action => {
                     let force_software = Arc::new(AtomicBool::new(false));
                     match on_action(
+                        id,
                         action,
                         &self.gamepad,
                         self.native,
@@ -1000,7 +1023,8 @@ impl Shell {
                         ActionOutcome::Handled => {}
                         ActionOutcome::Refused => {
                             if let Some(o) = self.overlay.as_mut() {
-                                o.session_phase(SessionPhase::Ended(ConnectOutcome::Ended(None)));
+                                let ended = SessionPhase::Ended(ConnectOutcome::Ended(None));
+                                o.session_phase(id, ended);
                             }
                         }
                         ActionOutcome::Start(params) => {
@@ -1013,12 +1037,13 @@ impl Shell {
                                     "launch while a session was still attached — \
                                      stopping it first"
                                 );
-                                prev.shutdown(&mut self.presenter);
+                                prev.shutdown(&mut self.presenter, id);
                             }
-                            self.adopt_launch(&params);
-                            *stream = Some(self.start_stream(*params, force_software, None));
+                            self.adopt_launch(id, &params, !others);
+                            let st = self.start_stream(*params, force_software, None, !others);
+                            *stream = Some(st);
                             if let Some(o) = self.overlay.as_mut() {
-                                o.session_phase(SessionPhase::Connecting);
+                                o.session_phase(id, SessionPhase::Connecting);
                             }
                         }
                         ActionOutcome::Quit => return ControlFlow::Break(Outcome::Ended(None)),
@@ -1027,7 +1052,8 @@ impl Shell {
             }
         }
         if self.opts.until_no_pads {
-            let pads = stream.is_none().then(|| self.gamepad.pads().len());
+            let idle = stream.is_none() && !others;
+            let pads = idle.then(|| self.gamepad.pads().len());
             if self.pad_absence.tick(pads, Instant::now()) {
                 tracing::info!("no controller left — returning to the desktop");
                 return ControlFlow::Break(Outcome::Ended(None));
@@ -1038,9 +1064,9 @@ impl Shell {
 }
 
 impl Shell {
-    /// Per-pass stream upkeep: the HUD/title mode, the Match-window request, the resize
-    /// scrim's timeout and the touch long-press clock.
-    pub(super) fn stream_tick(&mut self, st: &mut StreamState) {
+    /// Per-pass upkeep of `side`'s stream: the HUD/title mode, the Match-window request, the
+    /// resize scrim's timeout and the touch long-press clock.
+    pub(super) fn stream_tick(&mut self, side: SideId, st: &mut StreamState) {
         // HUD/title follow the live mode slot on any accepted switch — also when the
         // match-window follower is off (another trigger, or a host-side rollback).
         hud_mode_tick(st, &mut self.window, &self.opts.window_title);
@@ -1060,7 +1086,7 @@ impl Shell {
             st.resize_overlay.refusals(c.mode_refusals());
         }
         st.resize_overlay.tick(Instant::now());
-        self.start_tick(st);
+        self.start_tick(side, st);
         // Touch long-press: a still finger raises no SDL event, so the gesture engine
         // needs the clock — SDL ticks, the millisecond base the finger timestamps use.
         if let Some(cap) = st.capture.as_mut() {
@@ -1070,7 +1096,7 @@ impl Shell {
 
     /// Pass on what the host waits on before the first picture: to the shell on stdout and to
     /// the overlay's connect card. Each change once.
-    fn start_tick(&mut self, st: &mut StreamState) {
+    fn start_tick(&mut self, side: SideId, st: &mut StreamState) {
         if st.ready_announced {
             return;
         }
@@ -1084,21 +1110,22 @@ impl Shell {
             emit(SessionLine::Start(status));
         }
         if let Some(o) = self.overlay.as_mut() {
-            o.start_status(status);
+            o.start_status(side, status);
         }
     }
 
     /// The ring's commands this pass ([`Shell::run_ring_command`]).
-    pub(super) fn ring_tick(&mut self, stream: &mut Option<StreamState>) {
+    pub(super) fn ring_tick(&mut self, side: &mut Side) {
         let mut ring_cmds = Vec::new();
-        if let (Some(o), true) = (self.overlay.as_mut(), stream.is_some()) {
-            while let Some(cmd) = o.take_ring_command() {
+        if let (Some(o), true) = (self.overlay.as_mut(), side.stream.is_some()) {
+            while let Some(cmd) = o.take_ring_command(side.id) {
                 ring_cmds.push(cmd);
             }
         }
         for cmd in ring_cmds {
             tracing::info!(?cmd, "ring");
-            self.run_ring_command(stream, cmd, self.ring_opener);
+            let opener = side.ring_opener;
+            self.run_ring_command(side, cmd, opener);
         }
     }
 
@@ -1107,13 +1134,14 @@ impl Shell {
     /// [`Shell::ring_command`]. `opener` is the pad the command came from.
     pub(super) fn run_ring_command(
         &mut self,
-        stream: &mut Option<StreamState>,
+        side: &mut Side,
         cmd: RingCommand,
         opener: Option<u8>,
     ) {
+        let stream = &mut side.stream;
         match cmd {
             RingCommand::CycleStats => {
-                bump_stats_tier(&mut self.stats_verbosity, stream);
+                bump_stats_tier(stream);
             }
             RingCommand::Keyboard => self.ring_keyboard = !self.ring_keyboard,
             RingCommand::CyclePadMouse => {
@@ -1129,7 +1157,7 @@ impl Shell {
             }
             // The pad worker owns the wire index and the owed release, so this one is
             // the service's, not `ring_command`'s.
-            RingCommand::TapButton(bit) => self.gamepad.tap_button(bit),
+            RingCommand::TapButton(bit) => self.gamepad.tap_button(side.id, bit),
             // This stream only: the next connect reads the saved setting again.
             RingCommand::CyclePadType => {
                 let next =

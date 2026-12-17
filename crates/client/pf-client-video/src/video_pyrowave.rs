@@ -26,7 +26,7 @@ pub mod features;
 mod payload;
 
 use crate::video_color::ColorDesc;
-use crate::video_vk::{QueueLock, VulkanDecodeDevice};
+use crate::video_vk::{PresentTurn, QueueLock, VulkanDecodeDevice};
 use anyhow::{bail, Context as _, Result};
 use ash::vk;
 use ash::vk::Handle as _;
@@ -259,9 +259,12 @@ pub struct PyroWavePlanarFrame {
     pub ten_bit: bool,
     /// Independently decodable — always a clean re-anchor.
     pub keyframe: bool,
-    /// This frame's present turn ([`QueueLock::offer_present_turn`]); the presenter ends it.
-    /// Also the [`DecodeTimeline`] value its decode signals.
+    /// This frame's number in [`Self::present`]; the presenter ends that turn with it. Also
+    /// the [`DecodeTimeline`] value its decode signals.
     pub turn: u64,
+    /// The stream's present turn ([`QueueLock::offer_present_turn`]), one per decoder, so
+    /// another stream on the device never ends or overwrites it.
+    pub present: Arc<PresentTurn>,
 }
 
 /// When each decode is done: every decode submit signals its frame's `turn`, in order.
@@ -702,6 +705,8 @@ pub struct PyroWaveDecoder {
     split: DecodeSplit,
     /// Frames handed out: the present-turn number of the next one.
     turn: u64,
+    /// This stream's present turn, handed out with every frame.
+    present: Arc<PresentTurn>,
     /// Where the reassembler writes AUs for this decoder to read in place
     /// ([`Self::enable_in_place`]); `None` = pyrowave copies each packet.
     payload: Option<Arc<payload::PayloadRing>>,
@@ -950,6 +955,7 @@ impl PyroWaveDecoder {
             wire_window: shard_payload.max(64),
             split: DecodeSplit::default(),
             turn: 0,
+            present: Arc::default(),
             payload: None,
             memory: None,
             inflight: Default::default(),
@@ -1406,7 +1412,7 @@ impl PyroWaveDecoder {
 
         let (w, h) = (self.width, self.height);
         self.turn = turn;
-        self.queue_lock.offer_present_turn(self.turn);
+        self.queue_lock.offer_present_turn(&self.present, self.turn);
         let set = &self.ring.sets[slot];
         Ok(Some(PyroWavePlanarFrame {
             hold: self.ring.clone(),
@@ -1419,6 +1425,7 @@ impl PyroWaveDecoder {
             ten_bit: self.hdr16,
             keyframe: true,
             turn: self.turn,
+            present: self.present.clone(),
         }))
     }
 
@@ -1588,7 +1595,7 @@ impl PyroWaveDecoder {
         }
         self.split.record_us = record_started.elapsed().as_micros() as u32;
         // The frame before this one goes to the screen first.
-        self.queue_lock.yield_to_present();
+        self.present.yield_to_present();
         // pyrowave keeps one payload buffer and one coefficient set per decoder: wait for the
         // decode before, and only that, not the present after it.
         let sync = self.timeline.arm(slot, turn)?;

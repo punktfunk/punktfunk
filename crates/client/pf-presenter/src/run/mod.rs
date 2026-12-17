@@ -13,8 +13,10 @@
 //!
 //! Each pass runs the same phases in order: SDL events and the input ticks (`events.rs`),
 //! browse actions and the session drain (`stream.rs`), the overlay (`shell.rs`), then the
-//! video present and its 1 Hz window (`pace.rs`). [`Shell`] holds what setup built,
-//! [`StreamState`] one stream's life.
+//! video present and its 1 Hz window (`pace.rs`). [`Shell`] holds what setup built, [`Side`]
+//! one side of the window and [`StreamState`] one stream's life. The window starts with one
+//! side; each phase runs over every side, and `aim.rs` says which side an event acts on. One
+//! present a pass shows every side.
 //!
 //! In-stream shortcuts are the launch's bindings (`shortcuts.rs`): the keyboard's engine runs
 //! here, each forwarded pad's in the gamepad worker.
@@ -25,15 +27,14 @@ use crate::overlay::{
     FrameCtx, Overlay, OverlayAction, OverlayFrame, PointerButton, PointerInput, RingCommand,
     RingFacts, RingInput, SessionPhase,
 };
-use crate::present_pace::{
-    off_grid_ns, Cadence, CadenceProbe, FrameStore, LatchClock, PresentGate, SourcePacer,
-};
+use crate::present_pace::{off_grid_ns, Cadence, FrameStore, SourcePacer};
 use crate::touch::{Abs, Act, FingerPhase};
-use crate::vk::{FrameInput, Presented};
+use crate::vk::{FrameInput, Presented, SidePicture};
 use anyhow::{Context as _, Result};
-use pf_client_core::gamepad::{GamepadPump, GamepadService, MenuEvent, ShortcutFired};
+use pf_client_core::gamepad::{GamepadPump, GamepadService, PadMenuEvent, ShortcutFired};
 use pf_client_core::orchestrate::{emit, SessionLine};
 use pf_client_core::session::{self, DecodeFacts, SessionEvent, SessionHandle, SessionParams};
+use pf_client_core::sides::{Rect, SideId, Sides, Who};
 use pf_client_core::trust::{MouseMode, PresentPriority, StatsVerbosity, TouchMode};
 use pf_client_core::video::VulkanDecodeDevice;
 use pf_client_core::video::{DecodeHealth, DecodedFrame, DecodedImage};
@@ -48,6 +49,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod aim;
 mod events;
 mod overlay_facts;
 mod pace;
@@ -58,7 +60,7 @@ mod shell;
 mod shortcuts;
 mod stream;
 
-use pace::{OverlayDamage, PresentHealth, PresentWindow};
+use pace::{OverlayDamage, PresentHealth, PresentWindow, WindowClock};
 use stream::ResizeIndicator;
 
 /// [`SessionOpts::on_connected`]: host fingerprint, then Welcome's management-API
@@ -235,13 +237,14 @@ where
     )
 }
 
-/// Console library idles between streams. `on_action` gets every overlay action plus what
-/// a launch needs: gamepad service, native display mode, the window display's HDR volume
-/// ([`window_display_hdr`]), a fresh `force_software` flag, the presenter's Vulkan decode
-/// device.
+/// Console library idles between streams. `on_action` gets every overlay action with the side
+/// whose console raised it, plus what a launch needs: gamepad service, native display mode,
+/// the window display's HDR volume ([`window_display_hdr`]), a fresh `force_software` flag,
+/// the presenter's Vulkan decode device.
 pub fn run_browse<F>(opts: SessionOpts, pads: Pads, on_action: F) -> Result<()>
 where
     F: FnMut(
+        SideId,
         OverlayAction,
         &GamepadService,
         Mode,
@@ -271,6 +274,7 @@ type BuildParams<'a> = Box<
 >;
 type OnAction<'a> = Box<
     dyn FnMut(
+            SideId,
             OverlayAction,
             &GamepadService,
             Mode,
@@ -306,6 +310,8 @@ struct Shell {
     /// start/stop are not free on Wayland.
     text_input_on: Option<events::TextWant>,
     overlay_frame: Option<OverlayFrame>,
+    /// The stats tier the next stream starts with: the last launch's. Each stream then keeps
+    /// its own ([`Chosen`]).
     stats_verbosity: StatsVerbosity,
     fullscreen: bool,
     /// A pad's Release input left fullscreen; its press back in restores it.
@@ -314,21 +320,61 @@ struct Shell {
     event_pump: sdl3::EventPump,
     /// Native display mode — the `0 = native` fallback for the requested stream mode.
     native: Mode,
-    /// Window focus is one input to the pad mask (`ui_wants_mask`); `mask_applied` is what
-    /// was last pushed, so the mask changes on an edge only.
+    /// Window focus is one input to the pad mask (`ui_wants_mask`).
     focus_lost: bool,
-    mask_applied: bool,
     /// Gaming Mode's Steam menu / QAM drive the same physical pad we forward, and
     /// gamescope never takes our X focus away, so SDL's background-input gate cannot
     /// fire there. `None` everywhere else, where window focus is the signal.
     #[cfg(target_os = "linux")]
     overlay_focus: Option<pf_client_core::overlay_focus::OverlayFocus>,
-    menu_rx: async_channel::Receiver<MenuEvent>,
+    menu_rx: async_channel::Receiver<PadMenuEvent>,
     /// What the forwarded pads' shortcuts fire.
     shortcut_rx: async_channel::Receiver<ShortcutFired>,
     /// This launch's shortcuts, for the hints; the keyboard's engine over them.
     shortcuts: std::rc::Rc<pf_client_core::shortcuts::Shortcuts>,
     keys: shortcuts::Keys,
+    /// SDL's screen saver hold as last set. SDL holds it from start, so this begins `true`.
+    screen_held: bool,
+    /// A title this device's own host started plays on every side: the console draws nothing
+    /// and holds no screen saver ([`Overlay::playing_here`]). Each side lets its pads go on
+    /// its own ([`Side::let_go`]).
+    let_go: bool,
+    pump: GamepadPump,
+    gamepad: GamepadService,
+    overlay: Option<Box<dyn Overlay>>,
+    /// `knobs.osd_scale` on top of the display DPI: a preference, read once.
+    osd_scale_pref: f32,
+    /// `false` under `knobs.presenter_arrival`: no glass gate, no presenter window line.
+    pacing_active: bool,
+    /// The latch grid, the glass gate, the refresh probe and the slot pick: the panel's, so
+    /// the window's. A stream that starts alone starts it over.
+    clock: WindowClock,
+    /// Read once at open; each stream's pacer and each further screen's presenter take theirs.
+    knobs: crate::knobs::Knobs,
+    /// Chosen once at open; each further screen's presenter is the same backend.
+    backend: crate::backend::Backend,
+    present_priority: PresentPriority,
+    presenter: Presenter,
+    scroll_routing: crate::scroll_routing::ScrollRouting,
+    window: sdl3::video::Window,
+    sdl_events: sdl3::EventSubsystem,
+    sdl_video: sdl3::VideoSubsystem,
+    sdl: sdl3::Sdl,
+    opts: SessionOpts,
+    /// Browse mode: the console idles between streams.
+    browse: bool,
+    pad_absence: PadAbsence,
+    /// The window's sides: each one's part of it, and the side the keyboard is on.
+    layout: Sides,
+    /// The sides a held mouse button and each finger act on.
+    aim: aim::Aim,
+}
+
+/// One side of the window: its stream, or none while its console shows, and what the loop
+/// keeps of that side's ring, mask, capture hint, armed action and mute badges.
+struct Side {
+    id: SideId,
+    stream: Option<StreamState>,
     /// The capture hint as last built: for a pad or not, over which shortcuts.
     capture_hint: Option<(
         bool,
@@ -351,33 +397,53 @@ struct Shell {
     /// Ring pad ownership, edge-tracked: open masks the pads (a held trigger is released
     /// on the host) and polls them into menu events; close re-adopts them.
     ring_was_open: bool,
-    /// SDL's screen saver hold as last set. SDL holds it from start, so this begins `true`.
-    screen_held: bool,
-    /// A title this device's own host started is up: the console draws nothing, holds no
-    /// pad and no screen saver ([`Overlay::playing_here`]), edge-tracked.
+    /// The pad mask as last pushed, so the mask changes on an edge only.
+    mask_applied: bool,
+    /// A title this device's own host started plays on this side: its console holds no pad,
+    /// edge-tracked.
     let_go: bool,
-    pump: GamepadPump,
-    gamepad: GamepadService,
-    overlay: Option<Box<dyn Overlay>>,
-    /// `knobs.osd_scale` on top of the display DPI: a preference, read once.
-    osd_scale_pref: f32,
-    /// `false` under `knobs.presenter_arrival`: no glass gate, no presenter window line.
-    pacing_active: bool,
-    /// Read once at open; each stream's pacer and each further screen's presenter take theirs.
-    knobs: crate::knobs::Knobs,
-    /// Chosen once at open; each further screen's presenter is the same backend.
-    backend: crate::backend::Backend,
-    present_priority: PresentPriority,
-    presenter: Presenter,
-    scroll_routing: crate::scroll_routing::ScrollRouting,
-    window: sdl3::video::Window,
-    sdl_events: sdl3::EventSubsystem,
-    sdl_video: sdl3::VideoSubsystem,
-    sdl: sdl3::Sdl,
-    opts: SessionOpts,
-    /// Browse mode: the console idles between streams.
-    browse: bool,
-    pad_absence: PadAbsence,
+}
+
+impl Side {
+    fn new(id: SideId, stream: Option<StreamState>) -> Side {
+        Side {
+            id,
+            stream,
+            capture_hint: None,
+            armed: None,
+            audio_mute_at: Instant::now(),
+            audio_mute_seen: 0,
+            mic_muted_seen: false,
+            mic_muted_at: None,
+            ring_opener: None,
+            ring_was_open: false,
+            mask_applied: false,
+            let_go: false,
+        }
+    }
+
+    /// Its stream has connected: the worker forwards its pads, and its console hears none.
+    fn engaged(&self) -> bool {
+        self.stream
+            .as_ref()
+            .is_some_and(|st| st.connector.is_some())
+    }
+
+    /// The side's capture, once its stream is connected.
+    fn capture_mut(&mut self) -> Option<&mut Capture> {
+        self.stream.as_mut().and_then(|s| s.capture.as_mut())
+    }
+}
+
+/// What a launch chose for its own stream: how the picture fills its side, the stats tier and
+/// the input models. Each side's stream keeps its own, and a retry carries it over.
+#[derive(Clone, Copy)]
+struct Chosen {
+    video_fit: VideoFit,
+    stats: StatsVerbosity,
+    touch_mode: TouchMode,
+    mouse_mode: MouseMode,
+    invert_scroll: bool,
 }
 
 /// Decoded frame plus when the source cadence says it is due on glass. Due time is
@@ -405,8 +471,11 @@ struct StreamState {
     /// The redial budget this stream carries: new for a plain dial, handed on from the stream
     /// it redials. A loss, or a failed redial, asks it for the next wait.
     redial: Redial,
-    /// The first picture is presented: told to the shell, and to the overlay.
+    /// The first picture is presented: told to the overlay, and to the shell unless another
+    /// side's stream showed one first.
     ready_announced: bool,
+    /// The host's newest mastering metadata, until the presenter takes it.
+    hdr_meta: Option<punktfunk_core::quic::HdrMeta>,
     /// The host's last [`StartStatus`](punktfunk_core::quic::StartStatus) passed on, until the
     /// first picture.
     start_said: Option<punktfunk_core::quic::StartStatus>,
@@ -429,41 +498,21 @@ struct StreamState {
     /// Latest decoder facts from the pump, and the integrity counters as of the last window.
     facts: DecodeFacts,
     health_seen: Option<DecodeHealth>,
-    /// Glass-gate force-opens in the last window. The VRR probe trusts only healthy windows.
-    last_forced: u32,
     /// Newest-wins under latency, smoothing FIFO under smoothness. A smoothing store
     /// holds decoder-pool frames up to `buffer` deep on top of the depth-2 frame
     /// channel — headroom for 1..=3; deeper must revisit pool sizing.
     store: FrameStore<Paced>,
-    /// Panel latch grid (present-wait glass stamps; submit-anchored fallback). Smoothness
-    /// slot clock.
-    clock: LatchClock,
     /// Plays smoothness frames on the source's cadence, not on arrival. Inert under
     /// latency, which never folds a frame into it.
     pacer: SourcePacer,
     /// Source's nominal frame interval: the negotiated stream mode's refresh, never
     /// the panel's. A 120 fps stream on a 60 Hz panel would otherwise license twice the hold.
     source_interval_ns: i64,
-    /// FIFO glass budget (one undisplayed present in flight). Inert off FIFO modes or
-    /// without present timing.
-    gate: PresentGate,
-    /// Variable refresh actually live? Measured from on-glass stamps (no portable query).
-    cadence: CadenceProbe,
-    /// Display mode's refresh period — the vblank grid presents quantize to when VRR is
-    /// off. Not the learned period (see the probe's call site).
-    mode_period_ns: u64,
-    /// Smoothing: one present per latch slot, aimed a measured margin ahead.
-    slots: crate::slot_pick::SlotPick,
-    /// `(pts, aimed latch, sent)` of presents awaiting their glass stamp; an aimed latch of
-    /// 0 = not slot-aimed.
-    aimed: std::collections::VecDeque<(u64, u64, u64)>,
-    /// The pace step's memory: the slot mark and what holds the front frame.
-    pace: pace_step::PaceState,
     last_displayed_ns: u64,
     /// Source stamp of the frame last seen on glass, for the spacing-error ledger.
     last_shown_pts_ns: u64,
-    /// Present turn of the newest wavelet frame taken in.
-    newest_turn: u64,
+    /// The newest wavelet frame taken in: its stream's present turn and its number there.
+    newest_turn: Option<(std::sync::Arc<pf_client_core::video_vk::PresentTurn>, u64)>,
     /// One-shot log latch: smoothness was requested but PyroWave collapsed the store
     /// to latency (plane-ring retirement assumes newest-wins).
     #[cfg(all(any(target_os = "linux", windows), feature = "pyrowave"))]
@@ -522,17 +571,13 @@ struct StreamState {
     native_mhz: u32,
     /// The further screens' windows, empty unless the stream asked for screens.
     screens: screens::ScreenWindows,
+    chosen: Chosen,
     /// Launch params, kept for codec-fallback re-dial. Clone is at start, so a mid-session
     /// accepted mode switch is not in here — the retry re-reads it from the connector. The
     /// view of the last mode request is written back here.
     /// The latch grid rides by `Arc` (it is the presenter's). `force_software` does not:
     /// it is a per-session demote latch, and the retry replaces it.
     params: SessionParams,
-}
-
-/// The live stream's capture, once connected.
-fn capture_mut(stream: &mut Option<StreamState>) -> Option<&mut Capture> {
-    stream.as_mut().and_then(|s| s.capture.as_mut())
 }
 
 /// One event, waiting up to `timeout` for it.
@@ -550,11 +595,11 @@ fn wait_event(pump: &mut sdl3::EventPump, timeout: Duration) -> Option<Event> {
     pump.wait_event_timeout(timeout)
 }
 
-/// One process's loop. A single stream dials as soon as the presenter is up, and
-/// [`Shell::finish_open`] builds the overlay and the pads while the handshake runs.
+/// One process's loop over the window's sides. A single stream dials as soon as the presenter
+/// is up, and [`Shell::finish_open`] builds the overlay and the pads while the handshake runs.
 fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome> {
     let mut sh = Shell::open(opts, pads, matches!(mode, ModeCtl::Browse(_)))?;
-    let mut stream: Option<StreamState> = match &mut mode {
+    let stream = match &mut mode {
         ModeCtl::Single(build) => {
             let force_software = Arc::new(AtomicBool::new(false));
             let params = build(
@@ -569,10 +614,11 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
                     .view
                     .unwrap_or((params.mode.width, params.mode.height)),
             );
-            Some(sh.start_stream(params, force_software, asked))
+            Some(sh.start_stream(params, force_software, asked, true))
         }
         ModeCtl::Browse(_) => None,
     };
+    let mut sides = vec![Side::new(SideId::FIRST, stream)];
 
     // A closure, so an error exit (the shell's rest, device lost, a failed resize) still
     // reaches the teardown, which stops a dial already running.
@@ -584,64 +630,88 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
             // Block in SDL's wait: input/window events and decoded frames (FrameWake) all
             // land in this queue. The timeout only bounds stop-flag/pump-tick latency.
             // Smoothness tightens it to the next latch-slot deadline.
-            let timeout = stream
-                .as_ref()
-                .map_or(Duration::from_millis(15), |st| st.wake_timeout());
+            let streams: Vec<&StreamState> =
+                sides.iter().filter_map(|s| s.stream.as_ref()).collect();
+            let timeout = match streams.is_empty() {
+                true => Duration::from_millis(15),
+                false => sh.clock.wake_timeout(&streams),
+            };
             let first = wait_event(&mut sh.event_pump, timeout);
             queued.extend(first);
             while let Some(e) = sh.event_pump.poll_event() {
                 queued.push(e);
             }
+            // Scroll routing reads the side the keyboard was on as the batch began.
+            let batch = keyboard_at(&sides, &sh.layout);
             sh.scroll_routing.begin(
-                stream.as_ref().and_then(|s| s.capture.as_ref()),
-                sh.overlay.as_deref(),
+                sides[batch]
+                    .stream
+                    .as_ref()
+                    .and_then(|s| s.capture.as_ref()),
+                sh.overlay_holds(sides[batch].id),
             );
             for event in queued.drain(..) {
-                if let ControlFlow::Break(outcome) = sh.on_event(&mut stream, event)? {
+                if let ControlFlow::Break(outcome) = sh.on_event(&mut sides, event)? {
                     break 'main outcome;
                 }
             }
-            sh.send_typed_key(&mut stream);
+            let kb = keyboard_at(&sides, &sh.layout);
+            sh.send_typed_key(&mut sides[kb]);
             // Native events forward only when capture owns the entire SDL batch.
-            sh.scroll_routing
-                .finish(capture_mut(&mut stream), sh.overlay.as_deref());
-            let want_mask_ui = sh.ui_wants_mask(&stream);
+            let holds = sh.overlay_holds(sides[batch].id);
+            sh.scroll_routing.finish(sides[batch].capture_mut(), holds);
+            let want_mask_ui = sh.ui_wants_mask(&sides[kb]);
             sh.pump.tick();
             // One coalesced MouseMove per iteration — pure motion must reach the host
             // without waiting for a click/key to flush it.
-            if let Some(cap) = capture_mut(&mut stream) {
-                cap.flush_motion();
+            for side in sides.iter_mut() {
+                if let Some(cap) = side.capture_mut() {
+                    cap.flush_motion();
+                }
             }
-            if let Some(st) = stream.as_mut() {
-                sh.cursor_tick(st);
+            // The window has one local pointer: the keyboard's side drives it.
+            let side = &mut sides[kb];
+            if let Some(st) = side.stream.as_mut() {
+                sh.cursor_tick(st, side.id, side.ring_was_open);
             }
-            sh.text_input_tick();
-            sh.pad_owner_tick(&mut stream, want_mask_ui);
-            if let ModeCtl::Browse(on_action) = &mut mode {
-                if let ControlFlow::Break(outcome) = sh.browse_tick(&mut stream, on_action) {
+            sh.text_input_tick(sides[kb].id);
+            sh.pad_owner_tick(&mut sides, want_mask_ui);
+            if sh.browse && !sides.iter().all(Side::engaged) {
+                sh.menu_tick(&sides, false);
+            }
+            for i in 0..sides.len() {
+                if let ModeCtl::Browse(on_action) = &mut mode {
+                    let others = others_stream(&sides, i);
+                    let side = &mut sides[i];
+                    if let ControlFlow::Break(outcome) = sh.browse_tick(side, others, on_action) {
+                        break 'main outcome;
+                    }
+                }
+                let others = others_stream(&sides, i);
+                if let ControlFlow::Break(outcome) = sh.drain_session_events(&mut sides[i], others)
+                {
                     break 'main outcome;
                 }
             }
 
-            if let ControlFlow::Break(outcome) = sh.drain_session_events(&mut stream) {
-                break 'main outcome;
+            for side in sides.iter_mut() {
+                if let Some(st) = side.stream.as_mut() {
+                    sh.stream_tick(side.id, st);
+                }
+            }
+            for side in sides.iter_mut() {
+                sh.ring_tick(side);
+            }
+            sh.overlay_tick(&mut sides)?;
+
+            let presented_video = sh.video_tick(&mut sides)?;
+            for side in sides.iter_mut() {
+                if let Some(st) = side.stream.as_mut() {
+                    sh.screens_tick(st);
+                }
             }
 
-            if let Some(st) = stream.as_mut() {
-                sh.stream_tick(st);
-            }
-            sh.ring_tick(&mut stream);
-            sh.overlay_tick(&mut stream)?;
-
-            let presented_video = match stream.as_mut() {
-                Some(st) => sh.video_tick(st)?,
-                None => false,
-            };
-            if let Some(st) = stream.as_mut() {
-                sh.screens_tick(st);
-            }
-
-            sh.present_overlay_alone(&stream, presented_video)?;
+            sh.present_overlay_alone(&sides, presented_video)?;
         })
     })();
 
@@ -650,16 +720,81 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
     // GamepadRemove, rumble stop); `GamepadService::detach` only queues a close that waits
     // for the next pump tick.
     sh.pump.shutdown();
-    // Join the pump before the device-wide idle: its decode submissions would race
+    // Join the pumps before the device-wide idle: their decode submissions would race
     // vkDeviceWaitIdle otherwise.
-    if let Some(st) = stream.take() {
-        st.shutdown(&mut sh.presenter);
+    for side in sides.iter_mut() {
+        if let Some(st) = side.stream.take() {
+            st.shutdown(&mut sh.presenter, side.id);
+        }
     }
     // Overlay resources live on the presenter's device: quiesce the queue first, drop
     // the overlay, then the presenter tears down.
     sh.presenter.wait_idle();
     drop(sh.overlay.take());
     outcome
+}
+
+/// Where `side` is in `sides`; `None` for a side the window closed.
+fn at(sides: &[Side], side: SideId) -> Option<usize> {
+    sides.iter().position(|s| s.id == side)
+}
+
+/// Where the keyboard's side is in `sides`. The layout and `sides` open and close a side
+/// together, and a closed side's keyboard moves to the side that takes its room.
+fn keyboard_at(sides: &[Side], layout: &Sides) -> usize {
+    at(sides, layout.keyboard()).expect("the keyboard's side is open")
+}
+
+/// A side other than `sides[i]` has a stream.
+fn others_stream(sides: &[Side], i: usize) -> bool {
+    (sides.iter().enumerate()).any(|(j, s)| j != i && s.stream.is_some())
+}
+
+impl Shell {
+    /// Opens a side for `who`, cut from the side `who` is on, with its console in front. The
+    /// pad worker hears the new sides first, so its menu mode names a side it holds. `None`
+    /// once the presenter draws no more sides.
+    #[allow(dead_code)] // No caller until players can open a side.
+    fn open_side(&mut self, sides: &mut Vec<Side>, who: Who) -> Option<SideId> {
+        let id = self.layout.open(who)?;
+        self.gamepad.set_sides(&self.layout);
+        if self.browse {
+            self.gamepad.set_menu_mode(id, true);
+        }
+        sides.push(Side::new(id, None));
+        if let Some(o) = self.overlay.as_mut() {
+            o.open_side(id);
+        }
+        Some(id)
+    }
+
+    /// Closes `side`: its pads let go of its stream, which quits and stops, then its picture
+    /// and its console go. The side that takes its room takes the keyboard if it was there.
+    /// The last side stays open.
+    #[allow(dead_code)] // No caller until players can open a side.
+    fn close_side(&mut self, sides: &mut Vec<Side>, side: SideId) {
+        let Some(i) = sides.iter().position(|s| s.id == side) else {
+            return;
+        };
+        if self.layout.close(side).is_none() {
+            return;
+        }
+        self.gamepad.set_sides(&self.layout);
+        if let Some(mut st) = sides.remove(i).stream {
+            self.gamepad.detach(side);
+            let held = st.capture.as_ref().is_some_and(|cap| cap.captured());
+            st.request_quit();
+            if held {
+                self.capture_off();
+            }
+            st.shutdown(&mut self.presenter, side);
+        }
+        self.presenter.close_side(side);
+        if let Some(o) = self.overlay.as_mut() {
+            o.close_side(side);
+        }
+        self.aim.forget(side);
+    }
 }
 
 /// An `SDL_DisplayMode` as the panel's real pixels — the `0 = native` stream mode.
@@ -727,6 +862,23 @@ fn in_gamescope() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A side the window closed is nowhere in the list: no lookup lands on another side.
+    #[test]
+    fn a_closed_side_is_not_found() {
+        let mut layout = Sides::new(2);
+        let first = layout.keyboard();
+        let second = layout.open(Who::Keyboard).expect("room for a second side");
+        let sides = [Side::new(first, None), Side::new(second, None)];
+        assert_eq!(at(&sides, second), Some(1));
+        layout.close(second);
+        assert_eq!(at(&sides[..1], second), None);
+        assert_eq!(
+            keyboard_at(&sides[..1], &layout),
+            0,
+            "the keyboard moved to the first"
+        );
+    }
 
     /// KDE fractional scaling advertises points; "Native" must recover the panel pixels.
     #[test]

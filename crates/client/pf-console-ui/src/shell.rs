@@ -282,16 +282,19 @@ pub const DEFAULT_GPU_CACHE_BYTES: usize = 160 << 20;
 /// It is a ceiling, not an allocation.
 pub const MIN_GPU_CACHE_BYTES: usize = 96 << 20;
 
-/// The desktop overlay's budget for a surface drawn at `k`: `base` through 1080p (`k` 1.35),
-/// then growing with the surface's area, as covers and offscreens do, to 4× at 4K (`k` 2.7).
-/// A taller surface gets no more.
+/// The desktop overlay's budget for consoles drawn at `ks`, one `k` each. One console gets
+/// `base` through 1080p (`k` 1.35), then more with the surface's area, as covers and
+/// offscreens grow, to 4× at 4K (`k` 2.7); a taller surface gets no more. Consoles that share
+/// the window add their budgets: each keeps its own screen of covers.
 #[cfg(any(
     test,
     all(any(target_os = "linux", windows), feature = "vulkan-overlay")
 ))]
-pub(crate) fn gpu_cache_budget(base: usize, k: f64) -> usize {
-    let grow = (k / 1.35).powi(2).clamp(1.0, 4.0);
-    (base as f64 * grow) as usize
+pub(crate) fn gpu_cache_budget(base: usize, ks: impl IntoIterator<Item = f64>) -> usize {
+    let grow = |k: f64| (k / 1.35).powi(2).clamp(1.0, 4.0);
+    ks.into_iter()
+        .map(|k| (base as f64 * grow(k)) as usize)
+        .sum()
 }
 
 /// The full-screen card that owns input: the connect's phase, else the wake card, else the

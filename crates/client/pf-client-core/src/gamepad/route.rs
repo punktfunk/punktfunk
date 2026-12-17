@@ -1,17 +1,21 @@
-//! Where pad input goes, over plain values. [`Gates`] holds what the client asked for, one
-//! field per `Ctl`; [`Gates::input_route`] reads them as one [`InputRoute`]. [`route`] turns one
-//! transition on a forwarded pad into the [`Action`]s the worker performs, in order.
+//! Where pad input goes, over plain values. Each [`Side`] of the window keeps its own [`Gates`],
+//! what the client asked of that side, one field per `Ctl`; [`Gates::input_route`] reads them
+//! as one [`InputRoute`]. [`route`] turns one transition on a forwarded pad into the [`Action`]s
+//! the worker performs, in order, under the gates of the pad's own side.
 //!
 //! Each pad's shortcut [`Engine`] reads its buttons before the mask: only what the engine
 //! forwards obeys the mask and a local Guide's hold; a fired shortcut and its lift do not.
 //! A Guide or Quick Access the local shell keeps never reaches the engine.
 //!
+//! [`menu_events`] steers each side's console or ring with the controllers on that side only.
+//!
 //! No SDL type: the worker maps SDL events to [`PadInput`] and re-reads the pad when an action
-//! asks it to. The table test below pins every route.
+//! asks it to. The table tests below pin every route, alone and beside another side.
 
-use crate::menu_nav::{MenuEvent, MenuNav, MenuSample};
+use crate::menu_nav::{ring_sector, MenuEvent, MenuNav, MenuSample, BUTTON_EVENTS};
 use crate::overlay_actions::SlotId;
 use crate::shortcuts::{self, pad_events, Binding, Device, Engine, Event, Out, Phase};
+use crate::sides::SideId;
 use punktfunk_core::client::Sc2Gate;
 use punktfunk_core::input::gamepad as wire;
 use std::time::{Duration, Instant};
@@ -200,6 +204,180 @@ pub(super) fn steer(
     if !pads.is_empty() {
         let samples: Vec<MenuSample> = pads.iter().map(|p| p.1).collect();
         nav.poll(&merge_samples(&samples), now, &mut out);
+    }
+    out
+}
+
+/// The menu navigation of one side's console or ring: one [`MenuNav`] over the merged sample of
+/// the pads it reads, the settle after one of them opens, and the pad that steered last.
+#[derive(Default)]
+pub(super) struct Steer {
+    nav: MenuNav,
+    /// The pads the last poll read ([`steer`]).
+    steering: Vec<u32>,
+    /// Each pad's sample at the last poll, to tell which pad changed.
+    was: Vec<(u32, MenuSample)>,
+    /// A slot or a menu pad just opened: navigation adopts until it has reported.
+    pub(super) settle: MenuSettle,
+    /// The pad whose input made the last event other than ☰: a detent pulse belongs in its
+    /// hands, and ☰ moves no detent.
+    pub(super) last: Option<u32>,
+}
+
+impl Steer {
+    /// The next poll adopts what is held instead of firing it.
+    pub(super) fn reset(&mut self) {
+        self.nav.reset();
+    }
+
+    /// One poll over `pads`, each event with the pad whose input made it ([`Self::sender`]).
+    fn poll(&mut self, pads: &[(u32, MenuSample)], now: Instant) -> Vec<(u32, MenuEvent)> {
+        let adopting = self.settle.adopting(now);
+        let events = steer(&mut self.nav, &mut self.steering, pads, adopting, now);
+        let out: Vec<(u32, MenuEvent)> = (events.into_iter())
+            .filter_map(|e| Some((self.sender(pads, e)?, e)))
+            .collect();
+        if let Some(&(pad, _)) = out.iter().rev().find(|(_, e)| *e != MenuEvent::Menu) {
+            self.last = Some(pad);
+        }
+        self.was = pads.to_vec();
+        out
+    }
+
+    /// The pad whose input made `event`: one that pressed its button, or turned its stick or
+    /// D-pad that way, since the last poll; else one that still holds it; else one that just
+    /// let it go, as a stick back in the centre ends a sector; else the first.
+    fn sender(&self, pads: &[(u32, MenuSample)], event: MenuEvent) -> Option<u32> {
+        let makes = |s: &MenuSample| match event {
+            MenuEvent::Move(dir) => {
+                MenuNav::resolve_dir(s) == Some(dir) || MenuNav::stick_holds(s, dir)
+            }
+            MenuEvent::Sector(_) => ring_sector(s.lx, s.ly, None).is_some(),
+            _ => (BUTTON_EVENTS.iter().zip(s.buttons)).any(|(e, down)| *e == event && down),
+        };
+        let made = |id: u32| (self.was.iter()).any(|(pad, s)| *pad == id && makes(s));
+        (pads.iter().find(|(id, s)| makes(s) && !made(*id)))
+            .or_else(|| pads.iter().find(|(_, s)| makes(s)))
+            .or_else(|| pads.iter().find(|(id, _)| made(*id)))
+            .or(pads.first())
+            .map(|(id, _)| *id)
+    }
+}
+
+/// One side of the window as its controllers see it: what the client asked of it, and the
+/// navigation of its console or ring.
+pub(super) struct Side {
+    pub(super) id: SideId,
+    pub(super) gates: Gates,
+    pub(super) menu: Steer,
+}
+
+/// How one connected controller is open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Open {
+    Shut,
+    /// A slot on the stream of this side.
+    Slot(SideId),
+    /// A menu pad of this side's console, or of its ring before the stream attaches. `None`:
+    /// a controller with no side during a split, which steers only the side picker.
+    Menu(Option<SideId>),
+}
+
+/// How a controller on `side` is open. `forwarded`: it is among the pads a stream forwards.
+/// `menu`: among the pads a console reads. A controller with no side opens for the side picker
+/// while any side reads pads or streams.
+pub(super) fn open_as(
+    side: Option<SideId>,
+    sides: &[Side],
+    streaming: &[SideId],
+    forwarded: bool,
+    menu: bool,
+) -> Open {
+    let reads = |side: &Side| side.gates.input_route(false).opens_menu_pads();
+    let Some(side) = side else {
+        let busy = !streaming.is_empty() || sides.iter().any(reads);
+        return if menu && busy {
+            Open::Menu(None)
+        } else {
+            Open::Shut
+        };
+    };
+    if streaming.contains(&side) {
+        return if forwarded {
+            Open::Slot(side)
+        } else {
+            Open::Shut
+        };
+    }
+    if menu && self::side(sides, side).is_some_and(reads) {
+        Open::Menu(Some(side))
+    } else {
+        Open::Shut
+    }
+}
+
+/// Side `id`, once the client has named it.
+pub(super) fn side(sides: &[Side], id: SideId) -> Option<&Side> {
+    sides.iter().find(|s| s.id == id)
+}
+
+pub(super) fn side_mut(sides: &mut [Side], id: SideId) -> Option<&mut Side> {
+    sides.iter_mut().find(|s| s.id == id)
+}
+
+/// A menu event from the controllers, with the side it steers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PadMenuEvent {
+    /// `None`: a controller with no side during a split. Only the side picker hears it.
+    pub side: Option<SideId>,
+    /// The controller it came from, as [`PadInfo::id`](crate::menu_nav::PadInfo::id) names it:
+    /// the handle [`Sides`](crate::sides::Sides) takes.
+    pub pad: u32,
+    pub event: MenuEvent,
+}
+
+/// One menu poll of every side in `reading`, the sides whose route reads pads now, and of each
+/// controller with no side. `pads` are the open pads they read, each with its side. A side hears
+/// only its own pads; a controller with no side steers alone, in `alone`.
+pub(super) fn menu_events(
+    sides: &mut [Side],
+    alone: &mut Vec<(u32, Steer)>,
+    pads: &[(u32, Option<SideId>, MenuSample)],
+    reading: &[SideId],
+    now: Instant,
+) -> Vec<PadMenuEvent> {
+    let mut out = Vec::new();
+    let mut tag = |side, events: Vec<(u32, MenuEvent)>| {
+        out.extend(
+            events
+                .into_iter()
+                .map(|(pad, event)| PadMenuEvent { side, pad, event }),
+        );
+    };
+    for side in sides.iter_mut().filter(|s| reading.contains(&s.id)) {
+        let own: Vec<(u32, MenuSample)> = (pads.iter())
+            .filter(|(_, on, _)| *on == Some(side.id))
+            .map(|&(id, _, s)| (id, s))
+            .collect();
+        tag(Some(side.id), side.menu.poll(&own, now));
+    }
+    let sideless: Vec<(u32, MenuSample)> = (pads.iter())
+        .filter(|(_, on, _)| on.is_none())
+        .map(|&(id, _, s)| (id, s))
+        .collect();
+    alone.retain(|(id, _)| sideless.iter().any(|(pad, _)| pad == id));
+    for (id, sample) in sideless {
+        let i = match alone.iter().position(|(pad, _)| *pad == id) {
+            Some(i) => i,
+            None => {
+                let mut steer = Steer::default();
+                // It just opened: it reads every button up until it reports.
+                steer.settle.start(now);
+                alone.push((id, steer));
+                alone.len() - 1
+            }
+        };
+        tag(None, alone[i].1.poll(&[(id, sample)], now));
     }
     out
 }
@@ -520,27 +698,93 @@ mod tests {
     }
     use Step::{Adopt, In, Release, Set, Wait};
 
+    /// What else the window holds beside the side under test.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Beside {
+        /// It is the only side.
+        Nothing,
+        /// Another side shows its console.
+        Console,
+        /// Another side streams, its ring up under the mask.
+        Streaming,
+    }
+    const BESIDE: [Beside; 3] = [Beside::Nothing, Beside::Console, Beside::Streaming];
+
+    impl Beside {
+        /// The window's sides, the other one first: the side under test is never `sides[0]`.
+        fn sides(self) -> (Vec<Side>, SideId) {
+            let mut window = crate::sides::Sides::new(2);
+            let other = window
+                .open(crate::sides::Who::Keyboard)
+                .expect("a second side");
+            let side = |id, gates| Side {
+                id,
+                gates,
+                menu: Steer::default(),
+            };
+            let this = side(SideId::FIRST, host());
+            match self {
+                Beside::Nothing => (vec![this], SideId::FIRST),
+                Beside::Console => {
+                    let console = Gates {
+                        menu_mode: true,
+                        ..host()
+                    };
+                    (vec![side(other, console), this], SideId::FIRST)
+                }
+                Beside::Streaming => (vec![side(other, ring()), this], SideId::FIRST),
+            }
+        }
+
+        /// The other side still reads as it did: nothing done on this side reached it.
+        fn check(self, sides: &[Side], at: &str) {
+            let other = sides.iter().find(|s| s.id != SideId::FIRST);
+            let route = other.map(|s| s.gates.input_route(self == Beside::Streaming));
+            let want = match self {
+                Beside::Nothing => None,
+                Beside::Console => Some(InputRoute::Menu),
+                Beside::Streaming => Some(InputRoute::Ring),
+            };
+            assert_eq!(route, want, "{at}: the other side moved");
+        }
+    }
+
+    fn ring() -> Gates {
+        Gates {
+            masked: true,
+            ring_nav: true,
+            ..host()
+        }
+    }
+
+    /// Runs the steps on one forwarded pad, alone and beside each other side: the side under test
+    /// reads only its own gates, so every answer is the same.
     fn walk(name: &str, bindings: Vec<Binding>, steps: Vec<Step>) {
-        let mut now = Instant::now();
-        let mut gates = host();
-        let mut pad = PadRoute::new(&bindings, wire::quick_access_presses(false));
-        for (i, step) in steps.into_iter().enumerate() {
-            match step {
-                Set(g) => gates = g,
-                In(input, want) => {
-                    let got = route(input, &gates, &mut pad, now);
-                    assert_eq!(got, want, "{name}, step {i}: {input:?}");
+        for beside in BESIDE {
+            let mut now = Instant::now();
+            let (mut sides, this) = beside.sides();
+            let mut pad = PadRoute::new(&bindings, wire::quick_access_presses(false));
+            for (i, step) in steps.iter().enumerate() {
+                let at = format!("{name} ({beside:?}), step {i}");
+                let gates = &mut side_mut(&mut sides, this).expect("the side").gates;
+                match step {
+                    Set(g) => *gates = *g,
+                    In(input, want) => {
+                        let got = route(*input, gates, &mut pad, now);
+                        assert_eq!(&got, want, "{at}: {input:?}");
+                    }
+                    Release(want) => assert_eq!(&pad.release(), want, "{at}: flush"),
+                    Adopt(down, guide, want) => {
+                        let got = pad.adopt(down.clone(), *guide, gates.system_forward);
+                        assert_eq!(&got, want, "{at}: adopt");
+                    }
+                    Wait(d, want) => {
+                        now += *d;
+                        let got = pad.poll(gates, now);
+                        assert_eq!(&got, want, "{at}: poll");
+                    }
                 }
-                Release(want) => assert_eq!(pad.release(), want, "{name}, step {i}: flush"),
-                Adopt(down, guide, want) => {
-                    let got = pad.adopt(down, guide, gates.system_forward);
-                    assert_eq!(got, want, "{name}, step {i}: adopt");
-                }
-                Wait(d, want) => {
-                    now += d;
-                    let got = pad.poll(&gates, now);
-                    assert_eq!(got, want, "{name}, step {i}: poll");
-                }
+                beside.check(&sides, &at);
             }
         }
     }
@@ -1008,22 +1252,27 @@ mod tests {
             ((true, false, false, true), HostAndRing, Slots),
             ((true, true, false, true), HostAndRing, Slots),
         ];
-        for ((session, menu_mode, masked, ring_nav), want, reads) in rows {
-            let gates = Gates {
-                menu_mode,
-                masked,
-                ring_nav,
-                ..host()
-            };
-            let at = (session, menu_mode, masked, ring_nav);
-            assert_eq!(gates.input_route(session), want, "{at:?}");
-            assert_eq!(want.menu_reads(), reads, "{at:?}");
-            let opens = !session && (menu_mode || ring_nav);
-            assert_eq!(want.opens_menu_pads(), opens, "{at:?}");
-            if session {
-                let pad = &mut PadRoute::new(&desktop(), &[]);
-                let sent = route(down(A), &gates, pad, Instant::now()).contains(&on(A));
-                assert_eq!(sent, matches!(want, Host | HostAndRing), "{at:?}");
+        for beside in BESIDE {
+            for ((session, menu_mode, masked, ring_nav), want, reads) in rows {
+                let (mut sides, this) = beside.sides();
+                side_mut(&mut sides, this).expect("the side").gates = Gates {
+                    menu_mode,
+                    masked,
+                    ring_nav,
+                    ..host()
+                };
+                let gates = side(&sides, this).expect("the side").gates;
+                let at = format!("{:?} ({beside:?})", (session, menu_mode, masked, ring_nav));
+                assert_eq!(gates.input_route(session), want, "{at}");
+                assert_eq!(want.menu_reads(), reads, "{at}");
+                let opens = !session && (menu_mode || ring_nav);
+                assert_eq!(want.opens_menu_pads(), opens, "{at}");
+                if session {
+                    let pad = &mut PadRoute::new(&desktop(), &[]);
+                    let sent = route(down(A), &gates, pad, Instant::now()).contains(&on(A));
+                    assert_eq!(sent, matches!(want, Host | HostAndRing), "{at}");
+                }
+                beside.check(&sides, &at);
             }
         }
     }
@@ -1034,7 +1283,7 @@ mod tests {
     fn a_button_held_across_attach_is_adopted() {
         use crate::menu_nav::{MenuEvent, MenuNav, MenuSample};
         let b = |down| MenuSample {
-            buttons: [false, down, false, false, false, false],
+            buttons: [false, down, false, false, false, false, false],
             ..MenuSample::default()
         };
         // What `menu_poll` does with one merged sample.
@@ -1115,5 +1364,300 @@ mod tests {
         );
         assert!(ring_on_select_a(&desktop()));
         assert!(!ring_on_select_a(&no_ring()));
+    }
+    fn a_down(down: bool) -> MenuSample {
+        MenuSample {
+            buttons: [down, false, false, false, false, false, false],
+            ..MenuSample::default()
+        }
+    }
+
+    /// One side named by the client, with `gates`.
+    fn one_side(gates: Gates) -> Vec<Side> {
+        vec![Side {
+            id: SideId::FIRST,
+            gates,
+            menu: Steer::default(),
+        }]
+    }
+
+    /// With one side, its console hears every pad as one merged sample, as [`steer`] makes it.
+    /// An event names the pad whose press made it, and a reset or a settle adopts what is held.
+    #[test]
+    fn one_side_steers_as_one_console() {
+        let first = SideId::FIRST;
+        let mut sides = one_side(host());
+        let t = Instant::now();
+        let ms = |n| t + Duration::from_millis(n);
+        let on = Some(first);
+        let pads = |one, two| [(4, on, a_down(one)), (9, on, a_down(two))];
+        let poll = |sides: &mut [Side], pads: &[(u32, Option<SideId>, MenuSample)], at| {
+            menu_events(sides, &mut Vec::new(), pads, &[first], at)
+        };
+        assert!(poll(&mut sides, &pads(false, false), ms(0)).is_empty());
+        let confirm = |pad| PadMenuEvent {
+            side: on,
+            pad,
+            event: MenuEvent::Confirm,
+        };
+        assert_eq!(poll(&mut sides, &pads(false, true), ms(10)), [confirm(9)]);
+        assert_eq!(sides[0].menu.last, Some(9));
+        assert!(poll(&mut sides, &pads(false, false), ms(20)).is_empty());
+        assert_eq!(poll(&mut sides, &pads(true, false), ms(30)), [confirm(4)]);
+        // A side that reads nothing hears nothing.
+        let none = menu_events(&mut sides, &mut Vec::new(), &pads(false, true), &[], ms(40));
+        assert!(none.is_empty());
+        sides[0].menu.reset();
+        assert!(poll(&mut sides, &pads(true, false), ms(50)).is_empty());
+        assert!(poll(&mut sides, &pads(false, false), ms(60)).is_empty());
+        sides[0].menu.settle.start(ms(70));
+        assert!(poll(&mut sides, &pads(true, false), ms(80)).is_empty());
+    }
+
+    /// Two pads on one side: an event names the pad whose press made it, not the one holding
+    /// another button. ☰ moves no detent: the pad that steered last keeps it.
+    #[test]
+    fn an_event_names_the_controller_whose_press_made_it() {
+        let first = SideId::FIRST;
+        let mut sides = one_side(host());
+        let t = Instant::now();
+        let ms = |n| t + Duration::from_millis(n);
+        let held = |a, b, menu| MenuSample {
+            buttons: [a, b, false, false, false, false, menu],
+            ..MenuSample::default()
+        };
+        let poll = |sides: &mut [Side], four, nine, at| {
+            let pads = [(4, Some(first), four), (9, Some(first), nine)];
+            let events = menu_events(sides, &mut Vec::new(), &pads, &[first], at);
+            events.iter().map(|e| (e.pad, e.event)).collect::<Vec<_>>()
+        };
+        let idle = held(false, false, false);
+        assert!(poll(&mut sides, idle, idle, ms(0)).is_empty());
+        let nine_a = held(true, false, false);
+        assert_eq!(
+            poll(&mut sides, idle, nine_a, ms(10)),
+            [(9, MenuEvent::Confirm)]
+        );
+        let four_b = held(false, true, false);
+        assert_eq!(
+            poll(&mut sides, four_b, nine_a, ms(20)),
+            [(4, MenuEvent::Back)]
+        );
+        assert_eq!(sides[0].menu.last, Some(4));
+        let nine_menu = held(true, false, true);
+        assert_eq!(
+            poll(&mut sides, four_b, nine_menu, ms(30)),
+            [(9, MenuEvent::Menu)]
+        );
+        assert_eq!(sides[0].menu.last, Some(4), "☰ moves no detent");
+    }
+
+    /// How a controller is open follows what its side shows: a slot where the side streams, a
+    /// menu pad where its console or a ring before attach reads pads, else shut.
+    #[test]
+    fn a_controller_opens_as_its_side_asks() {
+        use Open::{Menu, Shut, Slot};
+        let first = SideId::FIRST;
+        let console = Gates {
+            menu_mode: true,
+            ..host()
+        };
+        let hold = Gates {
+            ring_nav: true,
+            ..host()
+        };
+        // (gates, streaming, forwarded, menu) → how it is open.
+        let rows = [
+            ((host(), false, true, true), Shut),
+            ((console, false, true, true), Menu(Some(first))),
+            ((console, false, true, false), Shut),
+            ((hold, false, true, true), Menu(Some(first))),
+            ((host(), true, true, true), Slot(first)),
+            ((console, true, true, true), Slot(first)),
+            ((ring(), true, true, true), Slot(first)),
+            ((host(), true, false, true), Shut),
+        ];
+        for ((gates, streaming, forwarded, menu), want) in rows {
+            let sides = one_side(gates);
+            let streams: &[SideId] = if streaming { &[first] } else { &[] };
+            let got = open_as(Some(first), &sides, streams, forwarded, menu);
+            assert_eq!(
+                got, want,
+                "{gates:?}, streaming {streaming}, forwarded {forwarded}"
+            );
+        }
+    }
+
+    /// The first side and a second one, as a window opens them.
+    fn two_sides() -> (SideId, SideId) {
+        let mut window = crate::sides::Sides::new(2);
+        let right = window
+            .open(crate::sides::Who::Keyboard)
+            .expect("a second side");
+        (SideId::FIRST, right)
+    }
+
+    fn named(id: SideId, gates: Gates) -> Side {
+        Side {
+            id,
+            gates,
+            menu: Steer::default(),
+        }
+    }
+
+    fn console() -> Gates {
+        Gates {
+            menu_mode: true,
+            ..host()
+        }
+    }
+
+    /// Two consoles side by side: a press steers only the console of its controller's side, and
+    /// each side keeps its own navigation. Beside a stream, a controller on the console side
+    /// stays a menu pad.
+    #[test]
+    fn a_press_never_reaches_the_other_sides_console() {
+        let (left, right) = two_sides();
+        let mut sides = vec![named(left, console()), named(right, console())];
+        let t = Instant::now();
+        let ms = |n| t + Duration::from_millis(n);
+        let pads = |l, r| [(4, Some(left), a_down(l)), (9, Some(right), a_down(r))];
+        let mut poll =
+            |l, r, at| menu_events(&mut sides, &mut Vec::new(), &pads(l, r), &[left, right], at);
+        let confirm = |side, pad| PadMenuEvent {
+            side: Some(side),
+            pad,
+            event: MenuEvent::Confirm,
+        };
+        assert!(poll(false, false, ms(0)).is_empty());
+        assert_eq!(poll(true, false, ms(10)), [confirm(left, 4)]);
+        assert_eq!(poll(true, true, ms(20)), [confirm(right, 9)]);
+        assert!(poll(true, true, ms(30)).is_empty(), "held, neither repeats");
+        assert_eq!(poll(false, true, ms(40)), [], "a release on the left");
+        assert_eq!(poll(true, true, ms(50)), [confirm(left, 4)]);
+
+        let beside = [named(left, host()), named(right, console())];
+        assert_eq!(
+            open_as(Some(right), &beside, &[left], true, true),
+            Open::Menu(Some(right))
+        );
+        assert_eq!(
+            open_as(Some(left), &beside, &[left], true, true),
+            Open::Slot(left)
+        );
+    }
+
+    /// During a split a controller with no side opens only for the side picker, never as a slot.
+    /// Its presses come out with no side, and no side hears them.
+    #[test]
+    fn a_controller_without_a_side_steers_nothing() {
+        let (left, right) = two_sides();
+        let sides = [named(left, console()), named(right, host())];
+        assert_eq!(
+            open_as(None, &sides, &[right], true, true),
+            Open::Menu(None)
+        );
+        assert_eq!(
+            open_as(None, &sides[1..], &[], true, true),
+            Open::Shut,
+            "nothing reads pads"
+        );
+
+        let mut sides = vec![named(left, console()), named(right, host())];
+        let mut alone = Vec::new();
+        let t = Instant::now();
+        let ms = |n| t + Duration::from_millis(n);
+        let pads = |down| [(4, Some(left), a_down(false)), (7, None, a_down(down))];
+        let mut poll = |down, at| menu_events(&mut sides, &mut alone, &pads(down), &[left], at);
+        assert!(
+            poll(true, ms(0)).is_empty(),
+            "it just opened: what it holds is adopted"
+        );
+        assert!(poll(false, ms(60)).is_empty());
+        let picked = PadMenuEvent {
+            side: None,
+            pad: 7,
+            event: MenuEvent::Confirm,
+        };
+        assert_eq!(
+            poll(true, ms(70)),
+            [picked],
+            "only the side picker hears it"
+        );
+        let left_only = [(4, Some(left), a_down(false))];
+        assert!(menu_events(&mut sides, &mut alone, &left_only, &[left], ms(80)).is_empty());
+        assert!(
+            alone.is_empty(),
+            "a controller that takes a side steers alone no more"
+        );
+    }
+
+    /// A controller that changes sides lets go on the side it leaves before the new side hears
+    /// it. Forwarded, the old slot releases what it held, and the new slot never sees that
+    /// press. On a console, the new side adopts what is held.
+    #[test]
+    fn a_side_change_lets_go_first() {
+        let t = Instant::now();
+        let mut on_left = PadRoute::new(&desktop(), &[]);
+        assert_eq!(route(down(A), &host(), &mut on_left, t), [on(A)]);
+        assert_eq!(
+            on_left.flush(&host(), t),
+            [off(A)],
+            "the left side's host lets go"
+        );
+        assert_eq!(on_left.release(), [], "nothing is left held there");
+        let mut on_right = PadRoute::new(&desktop(), &[]);
+        assert_eq!(route(up(A), &host(), &mut on_right, t), [off(A)]);
+        assert_eq!(on_right.release(), [], "the right side's host never held A");
+
+        let (left, right) = two_sides();
+        let mut sides = vec![named(left, console()), named(right, console())];
+        let ms = |n| t + Duration::from_millis(n);
+        let mut poll = |side, down, at| {
+            let pads = [(7, Some(side), a_down(down))];
+            menu_events(&mut sides, &mut Vec::new(), &pads, &[left, right], at)
+        };
+        assert!(poll(left, false, ms(0)).is_empty());
+        assert_eq!(poll(left, true, ms(10)).len(), 1, "a Confirm on the left");
+        assert!(
+            poll(right, true, ms(20)).is_empty(),
+            "the right adopts the held A"
+        );
+        assert!(poll(right, false, ms(30)).is_empty());
+        let fired = poll(right, true, ms(40));
+        assert_eq!(
+            fired.iter().map(|e| e.side).collect::<Vec<_>>(),
+            [Some(right)]
+        );
+    }
+
+    /// ☰ on a console side is [`MenuEvent::Menu`] from its controller. On a streaming side it
+    /// stays the game's Start, forwarded both ways.
+    #[test]
+    fn the_menu_button_is_a_menu_event_on_the_console_and_the_games_in_a_stream() {
+        let first = SideId::FIRST;
+        let t = Instant::now();
+        let mut sides = one_side(console());
+        let menu = |held| MenuSample {
+            buttons: [false, false, false, false, false, false, held],
+            ..MenuSample::default()
+        };
+        let mut poll = |held, at| {
+            let pads = [(3, Some(first), menu(held))];
+            menu_events(&mut sides, &mut Vec::new(), &pads, &[first], at)
+        };
+        assert!(poll(false, t).is_empty());
+        let fired = poll(true, t + Duration::from_millis(10));
+        assert_eq!(
+            fired
+                .iter()
+                .map(|e| (e.side, e.pad, e.event))
+                .collect::<Vec<_>>(),
+            [(Some(first), 3, MenuEvent::Menu)]
+        );
+
+        let mut pad = PadRoute::new(&desktop(), &[]);
+        assert_eq!(route(down(START), &host(), &mut pad, t), [on(START)]);
+        assert_eq!(route(up(START), &host(), &mut pad, t), [off(START)]);
     }
 }

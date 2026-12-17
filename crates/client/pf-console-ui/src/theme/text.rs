@@ -472,9 +472,14 @@ impl Fonts {
     }
 
     /// Bump the paragraph-cache clock. Entries not drawn this frame or the last
-    /// are eviction candidates. The shell calls this once per `render_in`.
+    /// are eviction candidates. Called once per window frame, however many consoles it draws.
     pub fn begin_frame(&self) {
         self.frame.set(self.frame.get().wrapping_add(1));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn clock(&self) -> u64 {
+        self.frame.get()
     }
 
     /// Draw a cached paragraph and return its laid-out height. `at` is top-left and

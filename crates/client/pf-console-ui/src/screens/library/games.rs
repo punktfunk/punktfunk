@@ -463,7 +463,8 @@ impl LibraryScreen {
             MenuEvent::Tertiary
             | MenuEvent::JumpBack
             | MenuEvent::JumpForward
-            | MenuEvent::Sector(_) => Some(None),
+            | MenuEvent::Sector(_)
+            | MenuEvent::Menu => Some(None),
         }
     }
 

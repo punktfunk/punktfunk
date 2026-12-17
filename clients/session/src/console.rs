@@ -23,6 +23,7 @@ use pf_client_core::connect::{CardKey, HostTarget};
 use pf_client_core::gamepad::{is_steam_deck, GamepadService, PadReading};
 use pf_client_core::library::ShelfStep;
 use pf_client_core::orchestrate::{self, emit, exit, SessionLine, WakeOutcome};
+use pf_client_core::sides::SideId;
 use pf_client_core::{discovery, hide, host_list, library, profiles, start, trust};
 use pf_console_ui::{
     ConsoleCmd, ConsoleEntry, ConsoleHandles, ConsoleOptions, ConsoleShared, HiddenAnswer,
@@ -106,24 +107,31 @@ fn note_connected(fingerprint: [u8; 32], mgmt_port: u16) {
     trust::learn_mgmt_port_by_fp(&fp_hex, mgmt_port);
 }
 
-/// What the launch handler holds across actions: the console's identity for the session,
-/// `--all-screens`, and the console's model, which holds a launch's profile unlock.
+/// What the launch handler holds across actions: the client identity for the session,
+/// `--all-screens`, and the model of the console that raises the actions, which holds a
+/// launch's profile unlock.
 struct Launcher {
     identity: (String, String),
     all_screens: bool,
-    console: ConsoleShared,
+    /// Each side's console, the first side's first. The overlay adds and removes a side's.
+    consoles: SideConsoles,
 }
 
+/// Each side's console model, shared by the launcher and the overlay's console hook.
+type SideConsoles = std::rc::Rc<std::cell::RefCell<Vec<(SideId, ConsoleShared)>>>;
+
 impl Launcher {
-    /// One overlay action. A launch becomes the session's params, re-resolved from the
+    /// One overlay action from `side`'s console. A launch becomes the session's params, re-resolved from the
     /// settings and the host's preset binding each time, with the unlock the console's password
     /// prompt left for it. A launch to this device's own host is refused: there is nothing to
     /// stream, and a host this process never asked is asked first, blocking for at most
     /// [`trust::local::LOOK_TIMEOUT`]. The run-loop-side and Android-only actions are handled
     /// there, listed so adding an action to the enum keeps failing loudly here instead of
     /// falling into a wildcard that silently drops it.
+    #[allow(clippy::too_many_arguments)]
     fn act(
         &self,
+        side: SideId,
         action: OverlayAction,
         gamepad: &pf_client_core::gamepad::GamepadService,
         native: punktfunk_core::config::Mode,
@@ -141,8 +149,14 @@ impl Launcher {
                 preset,
                 profile,
             } => {
+                let consoles = self.consoles.borrow();
+                let console = (consoles.iter())
+                    .find(|(s, _)| *s == side)
+                    .or(consoles.first())
+                    .map(|(_, c)| c)
+                    .expect("the first side's console");
                 // Taken first, so a refused launch drops and wipes it.
-                let unlock = self.console.take_unlock();
+                let unlock = console.take_unlock();
                 let Some(pin) = trust::parse_hex32(&fp_hex) else {
                     // A connect pins the host's advertised fingerprint; a pinless launch is a
                     // logic slip, never a silent TOFU.
@@ -154,7 +168,7 @@ impl Launcher {
                 if trust::local::is_this_device(&fp_hex) {
                     tracing::info!(%addr, "stream to this device's own host refused");
                     let line = pf_l10n::client::error_local_nothing_to_stream();
-                    self.console.set_notice(line.into());
+                    console.set_notice(line.into());
                     return ActionOutcome::Refused;
                 }
                 tracing::info!(%addr, %title,
@@ -274,18 +288,13 @@ pub fn run(target: Option<&str>) -> u8 {
     opts.device.version = crate::version::get().into();
     let pairs = crate::pairing::pairs();
     opts.device.pairs = pairs;
-    let (overlay, handles) = match SkiaOverlay::console(opts, entry) {
+    let (mut overlay, handles) = match SkiaOverlay::console(opts, entry) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("console UI: {e:#}");
             return exit::RENDERER_FAILED;
         }
     };
-    let ConsoleHandles {
-        console,
-        library: library_model,
-        bus,
-    } = handles;
 
     // The pads' service: the presenter drives it, and the service loop sends it the console's
     // commands on a controller.
@@ -298,14 +307,36 @@ pub fn run(target: Option<&str>) -> u8 {
     }
     // The service loop: discovery, probes, wake, pairing, persistence, fetches.
     let service = Service::start(
-        console.clone(),
-        library_model.clone(),
-        bus.clone(),
+        vec![handles.clone()],
         identity.clone(),
         seed,
         pads.0.clone(),
         pairing,
     );
+    // A side opened later gets a console of its own, which the service and the launcher
+    // answer from then on.
+    let consoles: SideConsoles = std::rc::Rc::new(std::cell::RefCell::new(vec![(
+        SideId::FIRST,
+        handles.console.clone(),
+    )]));
+    let code = trust::device_code(&identity);
+    let options = move || {
+        let mut opts = ConsoleOptions::desktop(trust::device_name(), is_steam_deck());
+        opts.device.code = code.clone();
+        opts.device.pairs = pairs;
+        opts
+    };
+    let (joins, bus, side_consoles) =
+        (service.joins.clone(), handles.bus.clone(), consoles.clone());
+    overlay.more_consoles(&handles, options, move |side, handles| {
+        let mut consoles = side_consoles.borrow_mut();
+        consoles.retain(|(s, _)| *s != side);
+        if let Some(h) = &handles {
+            consoles.push((side, h.console.clone()));
+        }
+        joins.lock().unwrap().push((side, handles));
+        bus.nudge();
+    });
 
     // `--json-status`: a shell parent is reading stdout (the WinUI shell hides itself on
     // `{"ready":true}` and restores on exit) — plain CLI/gamescope runs stay silent.
@@ -348,13 +379,13 @@ pub fn run(target: Option<&str>) -> u8 {
     let launcher = Launcher {
         identity,
         all_screens: arg_flag("--all-screens"),
-        console: console.clone(),
+        consoles,
     };
     let result = pf_presenter::run_browse(
         opts,
         pads,
-        |action, gamepad, native, hdr, force_software, vulkan| {
-            launcher.act(action, gamepad, native, hdr, force_software, vulkan)
+        |side, action, gamepad, native, hdr, force_software, vulkan| {
+            launcher.act(side, action, gamepad, native, hdr, force_software, vulkan)
         },
     );
 
@@ -445,19 +476,24 @@ fn fake_host_row() -> HostRow {
     }
 }
 
-/// The background service: owns discovery, probing, waking, pairing and persistence.
+/// The background service: owns discovery, probing, waking, pairing and persistence, for
+/// every console of the process on one thread.
 struct Service {
     stop: Arc<AtomicBool>,
     /// Woken on `stop`, so the loop ends at once.
     bus: pf_console_ui::ConsoleBus,
+    /// Consoles that came (`Some`) or went (`None`) with a side; the loop takes them in at
+    /// its next pass.
+    joins: Joins,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
+/// Side consoles on their way to the service loop.
+type Joins = Arc<Mutex<Vec<(SideId, Option<ConsoleHandles>)>>>;
+
 impl Service {
     fn start(
-        console: ConsoleShared,
-        library_model: LibraryShared,
-        bus: pf_console_ui::ConsoleBus,
+        consoles: Vec<ConsoleHandles>,
         identity: (String, String),
         seed: Option<HostRow>,
         gamepad: GamepadService,
@@ -465,15 +501,22 @@ impl Service {
     ) -> Service {
         let stop = Arc::new(AtomicBool::new(false));
         let stop_w = stop.clone();
-        let bus_w = bus.clone();
+        let bus = consoles[0].bus.clone();
+        let joins = Joins::default();
+        let joins_w = joins.clone();
         let thread = std::thread::Builder::new()
             .name("punktfunk-console".into())
             .spawn(move || {
                 ServiceState {
-                    updater: update::Updater::start(console.clone(), crate::version::get()),
-                    console,
-                    library: library_model,
-                    bus: bus_w,
+                    updater: update::Updater::start(
+                        consoles[0].console.clone(),
+                        crate::version::get(),
+                    ),
+                    consoles: (consoles.into_iter())
+                        .map(|h| Console::new(SideId::FIRST, h))
+                        .collect(),
+                    joins: joins_w,
+                    bt_asker: 0,
                     identity,
                     seed,
                     gamepad,
@@ -483,10 +526,6 @@ impl Service {
                     probe_inflight: Arc::new(AtomicBool::new(false)),
                     last_probe: None,
                     resweep: Arc::default(),
-                    wake_cancel: None,
-                    woken: WokenSlot::default(),
-                    pair_gen: Arc::new(AtomicU64::new(0)),
-                    pair_cancel: None,
                     rescan: None,
                     stores: Stores::default(),
                     learn_due: true,
@@ -495,7 +534,12 @@ impl Service {
                 .run(stop_w)
             })
             .ok();
-        Service { stop, bus, thread }
+        Service {
+            stop,
+            bus,
+            joins,
+            thread,
+        }
     }
 
     fn stop(mut self) {
@@ -510,10 +554,45 @@ impl Service {
 /// A worker thread a command started. The service never joins one; a test waits on it.
 type Worker = Option<std::thread::JoinHandle<()>>;
 
+/// One console the service answers. A command's answer goes back on the handles of the
+/// console that sent it, and each console has its own wake and its own pairing.
+struct Console {
+    /// The side of the window this console shows in.
+    side: SideId,
+    handles: ConsoleHandles,
+    /// Cancels this console's wake thread (it owns the console's wake status).
+    wake_cancel: Option<Arc<AtomicBool>>,
+    woken: WokenSlot,
+    /// Bumped per pairing. A ceremony the player left still persists, but only the
+    /// newest one writes the console's phase.
+    pair_gen: Arc<AtomicU64>,
+    /// The newest pairing's request and the flag that withdraws it.
+    pair_cancel: Option<(RequestKey, Arc<AtomicBool>)>,
+    /// The input test is on: controller readings go to this console.
+    pad_test: bool,
+}
+
+impl Console {
+    fn new(side: SideId, handles: ConsoleHandles) -> Console {
+        Console {
+            side,
+            handles,
+            wake_cancel: None,
+            woken: WokenSlot::default(),
+            pair_gen: Arc::new(AtomicU64::new(0)),
+            pair_cancel: None,
+            pad_test: false,
+        }
+    }
+}
+
 struct ServiceState {
-    console: ConsoleShared,
-    library: LibraryShared,
-    bus: pf_console_ui::ConsoleBus,
+    /// Every console of the process; the first one's bus wakes the loop.
+    consoles: Vec<Console>,
+    /// Consoles that came or went with a side since the last pass.
+    joins: Joins,
+    /// The console that last spoke to Bluetooth: a failed pair's notice goes there.
+    bt_asker: usize,
     identity: (String, String),
     /// A `--browse` target that isn't in the store yet — kept on the list until the
     /// store or discovery covers it.
@@ -532,14 +611,6 @@ struct ServiceState {
     last_probe: Option<Instant>,
     /// Set by a worker that changed the saved hosts: the loop reads them again and sweeps.
     resweep: Arc<AtomicBool>,
-    /// Cancels the active wake thread (it owns the model's wake status).
-    wake_cancel: Option<Arc<AtomicBool>>,
-    woken: WokenSlot,
-    /// Bumped per pairing. A ceremony the player left still persists, but only the
-    /// newest one writes the shared phase.
-    pair_gen: Arc<AtomicU64>,
-    /// The newest pairing's request and the flag that withdraws it.
-    pair_cancel: Option<(RequestKey, Arc<AtomicBool>)>,
     /// Forces the mDNS browse to re-query. Installed by `run`; `None` before it starts.
     rescan: Option<discovery::Rescan>,
     stores: Stores,
@@ -647,18 +718,25 @@ const ROWS_FLOOR: Duration = Duration::from_millis(500);
 impl ServiceState {
     /// The service loop. It sleeps until a command, an advert or a nudge comes, the rows' floor
     /// or the next sweep is due, and passes again 100 ms after a woken host's rows, which its
-    /// status follows. While a stream plays it leaves the hosts alone: the list is off screen and one
-    /// of them is streaming. The stores under the rows are read again only when a file changed.
+    /// status follows. While every console streams it leaves the hosts alone: no list is on
+    /// screen, and a host may be streaming. The stores under the rows are read again only when
+    /// a file changed.
     fn run(mut self, stop: Arc<AtomicBool>) {
-        let bus = self.bus.clone();
+        let bus = self.consoles[0].handles.bus.clone();
         let (discovery_rx, rescan) = discovery::browse_with(move || bus.nudge());
         self.rescan = Some(rescan);
         let mut dirty = true;
         let mut last_rows = Instant::now();
         let mut wait = Duration::ZERO;
         while !stop.load(Ordering::SeqCst) {
-            // Shell commands (plus the binary's own seeded initial fetch).
-            let cmds = self.bus.wait(wait);
+            // Before the wait, so every command below names a console still here.
+            self.take_joins();
+            // Shell commands (plus the binary's own seeded initial fetch), each with its console.
+            let first = self.consoles[0].handles.bus.wait(wait);
+            let mut cmds: Vec<(usize, ConsoleCmd)> = first.into_iter().map(|c| (0, c)).collect();
+            for (at, c) in self.consoles.iter().enumerate().skip(1) {
+                cmds.extend(c.handles.bus.drain().into_iter().map(|cmd| (at, cmd)));
+            }
             if stop.load(Ordering::SeqCst) {
                 break;
             }
@@ -669,21 +747,23 @@ impl ServiceState {
                 self.on_discovery(ev);
             }
 
-            for cmd in cmds {
+            for (at, cmd) in cmds {
                 dirty = true;
-                self.handle(cmd);
+                self.handle(at, cmd);
                 self.stores.forget();
             }
 
             // A wake that ended online: its rows go out first, its status a pass later. A
             // cancelled wake's status goes nowhere.
-            let (online, fresh) = self.woken.pass();
-            if let Some(w) = online.filter(|_| self.wake_cancel.is_some()) {
-                self.console.set_wake(Some(w));
-            }
-            if fresh {
-                self.stores.forget();
-                dirty = true;
+            for c in &mut self.consoles {
+                let (online, fresh) = c.woken.pass();
+                if let Some(w) = online.filter(|_| c.wake_cancel.is_some()) {
+                    c.handles.console.set_wake(Some(w));
+                }
+                if fresh {
+                    self.stores.forget();
+                    dirty = true;
+                }
             }
             if self.resweep.swap(false, Ordering::SeqCst) {
                 self.stores.forget();
@@ -691,11 +771,12 @@ impl ServiceState {
                 dirty = true;
             }
 
-            if let Some(said) = self.pairing.as_mut().and_then(|p| p.publish(&self.console)) {
-                self.console.set_notice(said);
+            let asker = &self.consoles[self.bt_asker].handles.console;
+            if let Some(said) = self.pairing.as_mut().and_then(|p| p.publish(asker)) {
+                asker.set_notice(said);
             }
-            let streaming = self.console.streaming();
-            self.updater.tick(streaming);
+            let streaming = self.hosts_asleep();
+            self.updater.tick(self.any_streams());
             let probe_due = !streaming && self.to_probe().is_zero();
             let floor_due = !streaming && last_rows.elapsed() >= ROWS_FLOOR;
             if dirty || probe_due || floor_due {
@@ -704,7 +785,9 @@ impl ServiceState {
                 dirty = false;
             }
             wait = match () {
-                _ if self.woken.held.is_some() => Duration::from_millis(100),
+                _ if self.consoles.iter().any(|c| c.woken.held.is_some()) => {
+                    Duration::from_millis(100)
+                }
                 // A search or a pair shows its progress: the adapter reports on its own clock.
                 _ if self.pairing.as_ref().is_some_and(|p| p.active()) => SEARCH_REPORT,
                 // Discovery still lands now and then; the stream's end nudges.
@@ -712,9 +795,53 @@ impl ServiceState {
                 _ => (ROWS_FLOOR.saturating_sub(last_rows.elapsed())).min(self.to_probe()),
             };
         }
-        if let Some(c) = &self.wake_cancel {
+        for c in self.consoles.iter().filter_map(|c| c.wake_cancel.as_ref()) {
             c.store(true, Ordering::SeqCst);
         }
+    }
+
+    /// Take in the consoles that came or went with a side. A gone console's wake and pairing
+    /// are withdrawn and its unread commands dropped. The last console stays.
+    fn take_joins(&mut self) {
+        let joins = std::mem::take(&mut *self.joins.lock().unwrap());
+        for (side, handles) in joins {
+            if let Some(handles) = handles {
+                self.consoles.push(Console::new(side, handles));
+                continue;
+            }
+            let at = self.consoles.iter().position(|c| c.side == side);
+            let Some(at) = at.filter(|_| self.consoles.len() > 1) else {
+                continue;
+            };
+            let gone = self.consoles.remove(at);
+            if let Some(flag) = &gone.wake_cancel {
+                flag.store(true, Ordering::SeqCst);
+            }
+            if let Some((_, flag)) = &gone.pair_cancel {
+                flag.store(true, Ordering::SeqCst);
+            }
+            gone.handles.bus.drain();
+            if gone.pad_test {
+                let testing = (self.consoles.iter()).filter(|c| c.pad_test);
+                let testing = testing.map(|c| c.handles.console.clone()).collect();
+                pf_client_core::gamepad::set_pad_test(pad_test_sink(testing));
+            }
+            self.bt_asker = match self.bt_asker {
+                a if a == at => 0,
+                a if a > at => a - 1,
+                a => a,
+            };
+        }
+    }
+
+    /// Every console streams, so no host list is on screen: the hosts are left alone.
+    fn hosts_asleep(&self) -> bool {
+        self.consoles.iter().all(|c| c.handles.console.streaming())
+    }
+
+    /// A console streams: an update waits until none does.
+    fn any_streams(&self) -> bool {
+        self.consoles.iter().any(|c| c.handles.console.streaming())
     }
 
     /// Time until the next reachability sweep; zero when one is due.
@@ -742,10 +869,13 @@ impl ServiceState {
             self.sweep(&rows);
             self.refresh_host_state(&rows);
         }
-        self.console.set_hosts(rows);
+        // The hosts are the process's: any console's handle lists them for all.
+        self.consoles[0].handles.console.set_hosts(rows);
     }
 
-    fn handle(&mut self, cmd: ConsoleCmd) {
+    /// One command from console `at`. Its answer goes back on that console's handles.
+    fn handle(&mut self, at: usize, cmd: ConsoleCmd) {
+        let to = &self.consoles[at].handles.clone();
         match cmd {
             ConsoleCmd::FetchLibrary {
                 addr,
@@ -753,41 +883,41 @@ impl ServiceState {
                 mgmt,
                 fp_hex,
                 req,
-            } => self.fetch_library(addr, port, mgmt, fp_hex, req),
+            } => self.fetch_library(to, addr, port, mgmt, fp_hex, req),
             ConsoleCmd::RefreshRunning { addr, mgmt, fp_hex } => {
-                self.refresh_running(addr, mgmt, fp_hex);
+                self.refresh_running(to, addr, mgmt, fp_hex);
             }
             ConsoleCmd::FetchProfiles { addr, mgmt, fp_hex } => {
-                self.fetch_profiles(addr, mgmt, fp_hex)
+                self.fetch_profiles(to, addr, mgmt, fp_hex)
             }
             ConsoleCmd::FetchAvatar {
                 addr,
                 mgmt,
                 fp_hex,
                 url,
-            } => self.fetch_avatar(addr, mgmt, fp_hex, url),
+            } => self.fetch_avatar(to, addr, mgmt, fp_hex, url),
             ConsoleCmd::WakeProfile {
                 addr,
                 mgmt,
                 fp_hex,
                 id,
-            } => self.wake_profile(addr, mgmt, fp_hex, id),
+            } => self.wake_profile(to, addr, mgmt, fp_hex, id),
             ConsoleCmd::SetProfile { key, profile } => {
-                self.set_profile(CardKey::parse(&key), profile)
+                self.set_profile(to, CardKey::parse(&key), profile)
             }
             ConsoleCmd::SendLogs {
                 addr,
                 mgmt,
                 fp_hex,
                 host_name,
-            } => self.send_logs(addr, mgmt, fp_hex, host_name),
+            } => self.send_logs(to, addr, mgmt, fp_hex, host_name),
             ConsoleCmd::SpeedTest {
                 key,
                 addr,
                 port,
                 fp_hex,
                 host_name,
-            } => self.speed_test(key, addr, port, fp_hex, host_name),
+            } => self.speed_test(to, key, addr, port, fp_hex, host_name),
             ConsoleCmd::HostAction {
                 addr,
                 mgmt,
@@ -795,7 +925,7 @@ impl ServiceState {
                 host_name,
                 action_id,
                 label,
-            } => self.host_action(addr, mgmt, fp_hex, host_name, action_id, label),
+            } => self.host_action(to, addr, mgmt, fp_hex, host_name, action_id, label),
             ConsoleCmd::SetScreen {
                 addr,
                 mgmt,
@@ -805,7 +935,7 @@ impl ServiceState {
                 label,
             } => {
                 let pick = pf_client_core::display_targets::Pick { screen, topology };
-                self.set_screen(addr, mgmt, fp_hex, pick, label)
+                self.set_screen(to, addr, mgmt, fp_hex, pick, label)
             }
             ConsoleCmd::EndGame {
                 addr,
@@ -814,7 +944,7 @@ impl ServiceState {
                 app_id,
                 title,
             } => {
-                self.end_game(addr, mgmt, fp_hex, app_id, title);
+                self.end_game(to, addr, mgmt, fp_hex, app_id, title);
             }
             ConsoleCmd::LaunchLocal {
                 mgmt,
@@ -822,9 +952,9 @@ impl ServiceState {
                 fp_hex,
                 app_id,
             } => {
-                self.launch_local(mgmt, port, fp_hex, app_id);
+                self.launch_local(to, mgmt, port, fp_hex, app_id);
             }
-            ConsoleCmd::AppUpdate(ask) => self.updater.ask(ask, self.console.streaming()),
+            ConsoleCmd::AppUpdate(ask) => self.updater.ask(ask, self.any_streams()),
             ConsoleCmd::Install {
                 addr,
                 mgmt,
@@ -833,15 +963,15 @@ impl ServiceState {
                 title,
                 action,
             } => {
-                self.change_install(addr, mgmt, fp_hex, app_id, title, action);
+                self.change_install(to, addr, mgmt, fp_hex, app_id, title, action);
             }
-            cmd @ ConsoleCmd::SetHidden { .. } => self.set_hidden(cmd),
+            cmd @ ConsoleCmd::SetHidden { .. } => self.set_hidden(to, cmd),
             ConsoleCmd::FetchHidden {
                 addr,
                 mgmt,
                 fp_hex,
                 profile,
-            } => self.fetch_hidden(addr, mgmt, fp_hex, profile),
+            } => self.fetch_hidden(to, addr, mgmt, fp_hex, profile),
             ConsoleCmd::Pair {
                 addr,
                 port,
@@ -849,9 +979,9 @@ impl ServiceState {
                 device_name,
                 req,
             } => {
-                let at = self.listed_at(&addr, port);
-                self.run_pairing(req, trust::pair_error_message, move |id, _| {
-                    trust::pair_and_save(&at, id, &pin, &device_name)
+                let listed = self.listed_at(&addr, port);
+                self.run_pairing(at, req, trust::pair_error_message, move |id, _| {
+                    trust::pair_and_save(&listed, id, &pin, &device_name)
                 })
             }
             ConsoleCmd::RequestAccess {
@@ -862,49 +992,50 @@ impl ServiceState {
                 req,
             } => {
                 // A request pins `fp_hex`, so the host that answers is named before it goes out.
-                let at = self.listed_at(&addr, port);
-                let Some(host) = trust::answered_as(&at, &fp_hex).map(|h| h.dialing(&fp_hex))
+                let listed = self.listed_at(&addr, port);
+                let Some(host) = trust::answered_as(&listed, &fp_hex).map(|h| h.dialing(&fp_hex))
                 else {
                     return;
                 };
-                self.run_pairing(req, trust::access_error_message, move |id, cancel| {
+                self.run_pairing(at, req, trust::access_error_message, move |id, cancel| {
                     trust::request_access_and_save(&host, id, &device_name, Some(cancel))
                 })
             }
             // The Pair screen closed as it sent this, so the failure the withdrawal ends in
             // lands on no screen.
             ConsoleCmd::CancelPair { req } => {
-                if let Some((_, cancel)) = self.pair_cancel.take_if(|(r, _)| *r == req) {
+                let pairing = &mut self.consoles[at].pair_cancel;
+                if let Some((_, cancel)) = pairing.take_if(|(r, _)| *r == req) {
                     cancel.store(true, Ordering::SeqCst);
                 }
             }
-            ConsoleCmd::SaveHost { name, addr, port } => self.save_host(name, addr, port),
+            ConsoleCmd::SaveHost { name, addr, port } => self.save_host(to, name, addr, port),
             ConsoleCmd::UpdateHost {
                 key,
                 name,
                 addr,
                 port,
-            } => self.update_host(CardKey::parse(&key), name, addr, port),
+            } => self.update_host(to, CardKey::parse(&key), name, addr, port),
             ConsoleCmd::AddHostAddress { key, addr, port } => {
-                self.edit_addresses(&key, |h| h.give_addr(&addr, port))
+                self.edit_addresses(to, &key, |h| h.give_addr(&addr, port))
             }
             ConsoleCmd::RemoveHostAddress { key, addr, port } => {
-                self.edit_addresses(&key, |h| h.remove_addr(&addr, port))
+                self.edit_addresses(to, &key, |h| h.remove_addr(&addr, port))
             }
             ConsoleCmd::UseHostAddress { key, addr, port } => {
-                self.edit_addresses(&key, |h| h.move_to(&addr, port))
+                self.edit_addresses(to, &key, |h| h.move_to(&addr, port))
             }
-            ConsoleCmd::ForgetHost { key } => self.forget_host(CardKey::parse(&key)),
-            ConsoleCmd::UnpairHost { key } => self.unpair_host(CardKey::parse(&key)),
+            ConsoleCmd::ForgetHost { key } => self.forget_host(to, CardKey::parse(&key)),
+            ConsoleCmd::UnpairHost { key } => self.unpair_host(to, CardKey::parse(&key)),
             ConsoleCmd::Wake {
                 key,
                 then_connect,
                 req,
-            } => self.wake(CardKey::parse(&key), then_connect, req),
+            } => self.wake(at, CardKey::parse(&key), then_connect, req),
             // The shell closed the card as it sent this; a `Wake` behind it in the same drain
             // has already raised the next one.
             ConsoleCmd::CancelWake => {
-                if let Some(c) = self.wake_cancel.take() {
+                if let Some(c) = self.consoles[at].wake_cancel.take() {
                     c.store(true, Ordering::SeqCst);
                 }
             }
@@ -923,16 +1054,19 @@ impl ServiceState {
                 action, pad, to, ..
             } => {
                 let is_bluetooth = (self.pairing.as_mut()).is_some_and(|p| p.handle(&action, &pad));
-                if !is_bluetooth {
+                if is_bluetooth {
+                    self.bt_asker = at;
+                } else {
                     self.gamepad.pad_action(&action, &pad, to);
                 }
             }
             // While on, the menu pads feed the test instead of moving the menu.
             ConsoleCmd::PadTest { on } => {
-                let console = self.console.clone();
-                pf_client_core::gamepad::set_pad_test(on.then(|| {
-                    Box::new(move |r: PadReading| console.set_pad_test(pad_test_state(r))) as _
-                }));
+                self.consoles[at].pad_test = on;
+                let testing = (self.consoles.iter())
+                    .filter(|c| c.pad_test)
+                    .map(|c| c.handles.console.clone());
+                pf_client_core::gamepad::set_pad_test(pad_test_sink(testing.collect()));
             }
             // Only a host that raised a prompt hears its answer; the desktop raises none.
             ConsoleCmd::PromptAnswer { .. } => {}
@@ -956,30 +1090,39 @@ impl ServiceState {
                 const NOTICES: &str = include_str!("../../windows/THIRD-PARTY-NOTICES.txt");
                 #[cfg(not(windows))]
                 const NOTICES: &str = include_str!("../../linux/THIRD-PARTY-NOTICES.txt");
-                self.console
-                    .set_licenses(vec![pf_console_ui::LicenseSection {
-                        heading: pf_l10n::client::about_third_party_heading().into(),
-                        text: NOTICES.into(),
-                    }]);
+                to.console.set_licenses(vec![pf_console_ui::LicenseSection {
+                    heading: pf_l10n::client::about_third_party_heading().into(),
+                    text: NOTICES.into(),
+                }]);
             }
             ConsoleCmd::SetPin {
                 key,
                 preset_id,
                 pin,
-            } => self.set_pin(CardKey::parse(&key), preset_id, pin),
+            } => self.set_pin(to, CardKey::parse(&key), preset_id, pin),
             ConsoleCmd::BindPreset {
                 key,
                 game,
                 preset_id,
-            } => self.bind_preset(CardKey::parse(&key), game, preset_id),
-            ConsoleCmd::SetClipboard { key, on } => self.set_clipboard(CardKey::parse(&key), on),
+            } => self.bind_preset(to, CardKey::parse(&key), game, preset_id),
+            ConsoleCmd::SetClipboard { key, on } => {
+                self.set_clipboard(to, CardKey::parse(&key), on)
+            }
             ConsoleCmd::SetKeepAddress { key, on } => {
-                self.set_keep_address(CardKey::parse(&key), on)
+                self.set_keep_address(to, CardKey::parse(&key), on)
             }
         }
     }
 
-    fn fetch_library(&self, addr: String, port: u16, mgmt: u16, fp_hex: String, req: RequestKey) {
+    fn fetch_library(
+        &self,
+        to: &ConsoleHandles,
+        addr: String,
+        port: u16,
+        mgmt: u16,
+        fp_hex: String,
+        req: RequestKey,
+    ) {
         // Opening a library is the earliest signal that somebody intends to play, so the box
         // is woken HERE, not at connect time, with the MACs of the record the pin names, else
         // of the placeholder at `addr:port`. Empty with auto-wake off or no MAC on record: the
@@ -996,7 +1139,7 @@ impl ServiceState {
             .filter(|p| p.remember)
             .map(|p| p.id.clone());
         spawn_fetch(
-            self.library.clone(),
+            to.library.clone(),
             addr,
             (port, mgmt),
             self.identity.clone(),
@@ -1006,14 +1149,20 @@ impl ServiceState {
         );
     }
 
-    fn refresh_running(&self, addr: String, mgmt: u16, fp_hex: String) -> Worker {
+    fn refresh_running(
+        &self,
+        to: &ConsoleHandles,
+        addr: String,
+        mgmt: u16,
+        fp_hex: String,
+    ) -> Worker {
         // The carousel behind the shelf reads a different cache for the same fact;
         // dropping it here is what stops a tile advertising the game just quit.
         library::invalidate_running(&fp_hex);
         // Blocking network on a worker, like every other command here: the service
         // loop's own host refresh must keep running while a just-ended stream's host
         // is asked what it still has up.
-        let shared = self.library.clone();
+        let shared = to.library.clone();
         let identity = self.identity.clone();
         let pin = trust::parse_hex32(&fp_hex);
         // A newer fetch owns the model by the time a slow host answers: its titles are not
@@ -1033,8 +1182,8 @@ impl ServiceState {
     }
 
     /// The box's profiles for the picker, off the service thread like every fetch here.
-    fn fetch_profiles(&self, addr: String, mgmt: u16, fp_hex: String) {
-        let console = self.console.clone();
+    fn fetch_profiles(&self, to: &ConsoleHandles, addr: String, mgmt: u16, fp_hex: String) {
+        let console = to.console.clone();
         let identity = self.identity.clone();
         let pin = trust::parse_hex32(&fp_hex);
         std::thread::Builder::new()
@@ -1055,8 +1204,15 @@ impl ServiceState {
     }
 
     /// A profile's picture for the faces the shell draws.
-    fn fetch_avatar(&self, addr: String, mgmt: u16, fp_hex: String, url: String) {
-        let console = self.console.clone();
+    fn fetch_avatar(
+        &self,
+        to: &ConsoleHandles,
+        addr: String,
+        mgmt: u16,
+        fp_hex: String,
+        url: String,
+    ) {
+        let console = to.console.clone();
         let identity = self.identity.clone();
         let pin = trust::parse_hex32(&fp_hex);
         std::thread::Builder::new()
@@ -1073,8 +1229,15 @@ impl ServiceState {
 
     /// Starts a profile's stopped seat. The shell polls the list for `ready` itself; a seat
     /// that does not start ends its wait, with why.
-    fn wake_profile(&self, addr: String, mgmt: u16, fp_hex: String, id: String) {
-        let (identity, console) = (self.identity.clone(), self.console.clone());
+    fn wake_profile(
+        &self,
+        to: &ConsoleHandles,
+        addr: String,
+        mgmt: u16,
+        fp_hex: String,
+        id: String,
+    ) {
+        let (identity, console) = (self.identity.clone(), to.console.clone());
         let pin = trust::parse_hex32(&fp_hex);
         std::thread::Builder::new()
             .name("punktfunk-wake-seat".into())
@@ -1092,12 +1255,19 @@ impl ServiceState {
             .ok();
     }
 
-    fn send_logs(&self, addr: String, mgmt: u16, fp_hex: String, host_name: String) {
+    fn send_logs(
+        &self,
+        to: &ConsoleHandles,
+        addr: String,
+        mgmt: u16,
+        fp_hex: String,
+        host_name: String,
+    ) {
         // Blocking network on the library agent's timeouts — a worker thread keeps the
         // service loop's host refresh alive meanwhile. The result lands as a shared-model
         // notice; the shell toasts it on its next sync.
         let identity = self.identity.clone();
-        let console = self.console.clone();
+        let console = to.console.clone();
         std::thread::Builder::new()
             .name("punktfunk-sendlogs".into())
             .spawn(move || {
@@ -1116,12 +1286,20 @@ impl ServiceState {
             .ok();
     }
 
-    fn speed_test(&self, key: String, addr: String, port: u16, fp_hex: String, host_name: String) {
+    fn speed_test(
+        &self,
+        to: &ConsoleHandles,
+        key: String,
+        addr: String,
+        port: u16,
+        fp_hex: String,
+        host_name: String,
+    ) {
         // A worker like every other command here, but a long one: the check opens its
         // own session and runs several probe rounds. The shell already raised the
         // takeover, so this only advances the phase and feeds its graph.
         let identity = self.identity.clone();
-        let console = self.console.clone();
+        let console = to.console.clone();
         std::thread::Builder::new()
             .name("punktfunk-speedtest".into())
             .spawn(move || {
@@ -1175,8 +1353,10 @@ impl ServiceState {
             .ok();
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn host_action(
         &self,
+        to: &ConsoleHandles,
         addr: String,
         mgmt: u16,
         fp_hex: String,
@@ -1187,7 +1367,7 @@ impl ServiceState {
         // Same lane and budgets as SendLogs above, and the same worker-thread reason.
         // The tile goes dark on its own once the host acts.
         let identity = self.identity.clone();
-        let console = self.console.clone();
+        let console = to.console.clone();
         std::thread::Builder::new()
             .name("punktfunk-hostaction".into())
             .spawn(move || {
@@ -1206,6 +1386,7 @@ impl ServiceState {
     /// says anything: the pick itself shows on the card once the rows come back.
     fn set_screen(
         &self,
+        to: &ConsoleHandles,
         addr: String,
         mgmt: u16,
         fp_hex: String,
@@ -1213,7 +1394,7 @@ impl ServiceState {
         label: String,
     ) {
         let identity = self.identity.clone();
-        let console = self.console.clone();
+        let console = to.console.clone();
         std::thread::Builder::new()
             .name("punktfunk-screen".into())
             .spawn(move || {
@@ -1231,6 +1412,7 @@ impl ServiceState {
 
     fn end_game(
         &self,
+        to: &ConsoleHandles,
         addr: String,
         mgmt: u16,
         fp_hex: String,
@@ -1240,10 +1422,10 @@ impl ServiceState {
         // Same worker-thread reason as `refresh_running`; the re-read after it is what
         // takes the Resume badge off the poster.
         library::invalidate_running(&fp_hex);
-        let shared = self.library.clone();
+        let shared = to.library.clone();
         let identity = self.identity.clone();
         let pin = trust::parse_hex32(&fp_hex);
-        let console = self.console.clone();
+        let console = to.console.clone();
         // As in `refresh_running`: the player may be on another host's shelf by the answer.
         let epoch = shared.fetch_epoch();
         std::thread::Builder::new()
@@ -1264,9 +1446,16 @@ impl ServiceState {
     /// Ask this device's own host to start a title on its own screen, on a worker as
     /// `end_game` is; the answer goes to the shell's hold. A record with no pin is refused here:
     /// loopback is never dialed unpinned.
-    fn launch_local(&self, mgmt: u16, port: u16, fp_hex: String, app_id: String) -> Worker {
+    fn launch_local(
+        &self,
+        to: &ConsoleHandles,
+        mgmt: u16,
+        port: u16,
+        fp_hex: String,
+        app_id: String,
+    ) -> Worker {
         let identity = self.identity.clone();
-        let console = self.console.clone();
+        let console = to.console.clone();
         std::thread::Builder::new()
             .name("punktfunk-local-launch".into())
             .spawn(move || {
@@ -1282,8 +1471,10 @@ impl ServiceState {
             .ok()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn change_install(
         &self,
+        to: &ConsoleHandles,
         addr: String,
         mgmt: u16,
         fp_hex: String,
@@ -1291,10 +1482,10 @@ impl ServiceState {
         title: String,
         action: library::InstallAction,
     ) -> Worker {
-        let shared = self.library.clone();
+        let shared = to.library.clone();
         let identity = self.identity.clone();
         let pin = trust::parse_hex32(&fp_hex);
-        let console = self.console.clone();
+        let console = to.console.clone();
         let epoch = shared.fetch_epoch();
         std::thread::Builder::new()
             .name("punktfunk-install".into())
@@ -1321,7 +1512,7 @@ impl ServiceState {
     /// Hide or show a title for the profile this device is the person of, off the service
     /// thread. What the host took, the cached catalog follows at once: a shown title as the
     /// last hidden list had it. The shell moves the title and shows the line.
-    fn set_hidden(&self, cmd: ConsoleCmd) {
+    fn set_hidden(&self, to: &ConsoleHandles, cmd: ConsoleCmd) {
         let ConsoleCmd::SetHidden {
             addr,
             mgmt,
@@ -1336,7 +1527,7 @@ impl ServiceState {
             return;
         };
         let (console, identity, seen) = (
-            self.console.clone(),
+            to.console.clone(),
             self.identity.clone(),
             self.hidden.clone(),
         );
@@ -1372,13 +1563,20 @@ impl ServiceState {
     }
 
     /// What a profile hides, for the shell's hidden shelf, then their posters as a shelf's come.
-    fn fetch_hidden(&self, addr: String, mgmt: u16, fp_hex: String, profile: String) {
+    fn fetch_hidden(
+        &self,
+        to: &ConsoleHandles,
+        addr: String,
+        mgmt: u16,
+        fp_hex: String,
+        profile: String,
+    ) {
         let (console, identity, seen) = (
-            self.console.clone(),
+            to.console.clone(),
             self.identity.clone(),
             self.hidden.clone(),
         );
-        let shared = self.library.clone();
+        let shared = to.library.clone();
         let pin = trust::parse_hex32(&fp_hex);
         std::thread::Builder::new()
             .name("punktfunk-hidden".into())
@@ -1441,6 +1639,7 @@ impl ServiceState {
     /// pairing makes this answer stale. `ask` gets the flag a `CancelPair` under `req` sets.
     fn run_pairing(
         &mut self,
+        at: usize,
         req: RequestKey,
         wording: fn(&punktfunk_core::PunktfunkError) -> String,
         ask: impl FnOnce(
@@ -1451,8 +1650,10 @@ impl ServiceState {
             + 'static,
     ) {
         let cancel = Arc::new(AtomicBool::new(false));
-        self.pair_cancel = Some((req.clone(), cancel.clone()));
-        let console = self.console.clone();
+        let asker = &mut self.consoles[at];
+        asker.pair_cancel = Some((req.clone(), cancel.clone()));
+        let console = asker.handles.console.clone();
+        let pair_gen = asker.pair_gen.clone();
         let say = move |phase| {
             console.set_pair(PairStatus {
                 req: req.clone(),
@@ -1461,8 +1662,7 @@ impl ServiceState {
         };
         say(PairPhase::Busy);
         let identity = self.identity.clone();
-        let generation = self.pair_gen.fetch_add(1, Ordering::SeqCst) + 1;
-        let pair_gen = self.pair_gen.clone();
+        let generation = pair_gen.fetch_add(1, Ordering::SeqCst) + 1;
         std::thread::Builder::new()
             .name("punktfunk-pair".into())
             .spawn(move || {
@@ -1495,8 +1695,8 @@ impl ServiceState {
     /// A manual entry has no pin. A worker asks who answers at its address
     /// ([`trust::add_typed`]): a saved host's address joins that host's card, said in a notice.
     /// Anything else edits the placeholder at the address or files one. Then the loop sweeps.
-    fn save_host(&mut self, name: String, addr: String, port: u16) {
-        let (console, bus) = (self.console.clone(), self.bus.clone());
+    fn save_host(&mut self, to: &ConsoleHandles, name: String, addr: String, port: u16) {
+        let (console, bus) = (to.console.clone(), to.bus.clone());
         let resweep = self.resweep.clone();
         let thread = std::thread::Builder::new().name("punktfunk-addhost".into());
         let _ = thread.spawn(move || {
@@ -1517,9 +1717,16 @@ impl ServiceState {
 
     /// Edited in place, never removed and re-added: the pin, the learned MACs, the pinned
     /// cards and the preset binding hang off this record. A blank name is no edit.
-    fn update_host(&mut self, key: CardKey, name: String, addr: String, port: u16) {
+    fn update_host(
+        &mut self,
+        to: &ConsoleHandles,
+        key: CardKey,
+        name: String,
+        addr: String,
+        port: u16,
+    ) {
         let edit = trust::HostEdit::typed(name, addr, port);
-        let found = self.edit_host(&key, "edit", |h| {
+        let found = self.edit_host(to, &key, "edit", |h| {
             h.apply_edit(&edit);
             true
         });
@@ -1530,9 +1737,14 @@ impl ServiceState {
 
     /// One edit of a saved host's Addresses list, by `f`, which says whether it changed the
     /// record. A change probes the hosts again: the host may answer at another address now.
-    fn edit_addresses(&mut self, key: &str, f: impl FnOnce(&mut trust::KnownHost) -> bool) {
+    fn edit_addresses(
+        &mut self,
+        to: &ConsoleHandles,
+        key: &str,
+        f: impl FnOnce(&mut trust::KnownHost) -> bool,
+    ) {
         let mut changed = false;
-        self.edit_host(&CardKey::parse(key), "address edit", |h| {
+        self.edit_host(to, &CardKey::parse(key), "address edit", |h| {
             changed = f(h);
             changed
         });
@@ -1541,7 +1753,7 @@ impl ServiceState {
         }
     }
 
-    fn forget_host(&mut self, key: CardKey) {
+    fn forget_host(&mut self, to: &ConsoleHandles, key: CardKey) {
         match orchestrate::forget_host(|known| known.index_of_key(&key)) {
             Ok(Some(gone)) => {
                 tracing::info!(name = %gone.name, addr = %gone.addr, "host forgotten")
@@ -1550,23 +1762,23 @@ impl ServiceState {
                 tracing::warn!(key = key.as_str(), "forget for an unknown host — ignoring");
                 return;
             }
-            Err(e) => self.save_failed(&e),
+            Err(e) => self.save_failed(to, &e),
         }
         // It may still be advertising, in which case it comes straight back as a
         // DISCOVERED row — unsaved and unpaired, which is the honest state.
         self.last_probe = None;
     }
 
-    fn unpair_host(&self, key: CardKey) {
+    fn unpair_host(&self, to: &ConsoleHandles, key: CardKey) {
         match orchestrate::unpair_host(|known| known.index_of_key(&key)) {
             Ok(Some(host)) => tracing::info!(name = %host.name, "host unpaired"),
             Ok(None) => tracing::warn!(key = key.as_str(), "unpair for an unknown host — ignoring"),
-            Err(e) => self.save_failed(&e),
+            Err(e) => self.save_failed(to, &e),
         }
     }
 
-    fn wake(&mut self, key: CardKey, then_connect: bool, req: RequestKey) {
-        if let Some(c) = self.wake_cancel.take() {
+    fn wake(&mut self, at: usize, key: CardKey, then_connect: bool, req: RequestKey) {
+        if let Some(c) = self.consoles[at].wake_cancel.take() {
             c.store(true, Ordering::SeqCst);
         }
         let Some(row) = self.rows().into_iter().find(|r| r.key == key.as_str()) else {
@@ -1577,7 +1789,7 @@ impl ServiceState {
             (known.index_of_key(&key)).map(|i| orchestrate::HostTarget::from(&known.hosts[i]));
         let Some(host) = host.filter(|h| !h.mac.is_empty()) else {
             // Nothing to send: end the takeover the shell opened for this wake.
-            self.console.set_wake(Some(WakeStatus {
+            self.consoles[at].handles.console.set_wake(Some(WakeStatus {
                 req,
                 key: row.key,
                 name: row.name,
@@ -1589,14 +1801,15 @@ impl ServiceState {
             return;
         };
         let cancel = Arc::new(AtomicBool::new(false));
-        self.wake_cancel = Some(cancel.clone());
-        let (slot, bus) = (self.woken.from_wake.clone(), self.bus.clone());
+        let asker = &mut self.consoles[at];
+        asker.wake_cancel = Some(cancel.clone());
+        let (slot, bus) = (asker.woken.from_wake.clone(), asker.handles.bus.clone());
         let woken = move |status| {
             *slot.lock().unwrap() = Some(status);
             bus.nudge();
         };
         spawn_wake(
-            self.console.clone(),
+            asker.handles.console.clone(),
             woken,
             row,
             host,
@@ -1606,11 +1819,11 @@ impl ServiceState {
         );
     }
 
-    fn set_pin(&self, key: CardKey, preset_id: String, pin: bool) {
+    fn set_pin(&self, to: &ConsoleHandles, key: CardKey, preset_id: String, pin: bool) {
         // Presentation only (client-settings-profiles.md §5.2a): order = card order,
         // appended at the end; never touches `preset_id` (the default binding).
         // Idempotent, so a repeated press inside one refresh window can't double-pin.
-        self.edit_host(&key, "pin toggle", |h| {
+        self.edit_host(to, &key, "pin toggle", |h| {
             if pin && !h.pinned_presets.contains(&preset_id) {
                 h.pinned_presets.push(preset_id);
             } else if !pin {
@@ -1622,12 +1835,18 @@ impl ServiceState {
         // the pin screen reflect the new card within the same service pass.
     }
 
-    fn bind_preset(&self, key: CardKey, game: Option<String>, preset_id: Option<String>) {
+    fn bind_preset(
+        &self,
+        to: &ConsoleHandles,
+        key: CardKey,
+        game: Option<String>,
+        preset_id: Option<String>,
+    ) {
         // The BINDING half of the preset pair — `KnownHost::preset_id` for the
         // host, `game_presets` for one title. `SetPin` above is the presentation
         // half and never touches either; this never touches the pins. Same store
         // discipline, same refresh-after-drain.
-        self.edit_host(&key, "preset bind", |h| match &game {
+        self.edit_host(to, &key, "preset bind", |h| match &game {
             Some(id) => {
                 let moved = h.preset_for_game(id) != preset_id.as_deref();
                 h.bind_game_preset(id, preset_id.as_deref());
@@ -1643,18 +1862,23 @@ impl ServiceState {
 
     /// The profile this device plays as on a saved host (`KnownHost::profile`). Same store
     /// discipline as `set_pin`; the next rows carry it to the card.
-    fn set_profile(&self, key: CardKey, profile: Option<profiles::ProfilePick>) {
-        self.edit_host(&key, "profile pick", |h| {
+    fn set_profile(
+        &self,
+        to: &ConsoleHandles,
+        key: CardKey,
+        profile: Option<profiles::ProfilePick>,
+    ) {
+        self.edit_host(to, &key, "profile pick", |h| {
             let changed = h.profile != profile;
             h.profile = profile;
             changed
         });
     }
 
-    fn set_clipboard(&self, key: CardKey, on: bool) {
+    fn set_clipboard(&self, to: &ConsoleHandles, key: CardKey, on: bool) {
         // Per-host clipboard trust (`KnownHost::clipboard_sync`) — the host
         // menu's toggle. Same store discipline as `set_pin`.
-        self.edit_host(&key, "clipboard toggle", |h| {
+        self.edit_host(to, &key, "clipboard toggle", |h| {
             let changed = h.clipboard_sync != on;
             h.clipboard_sync = on;
             changed
@@ -1662,8 +1886,8 @@ impl ServiceState {
     }
 
     /// The host menu's Keep this address (`KnownHost::keep_addr`).
-    fn set_keep_address(&self, key: CardKey, on: bool) {
-        self.edit_host(&key, "keep-address toggle", |h| {
+    fn set_keep_address(&self, to: &ConsoleHandles, key: CardKey, on: bool) {
+        self.edit_host(to, &key, "keep-address toggle", |h| {
             let changed = h.keep_addr != on;
             h.keep_addr = on;
             changed
@@ -1689,6 +1913,7 @@ impl ServiceState {
     /// record. `true` when it matched one.
     fn edit_host(
         &self,
+        to: &ConsoleHandles,
         key: &CardKey,
         what: &str,
         f: impl FnOnce(&mut trust::KnownHost) -> bool,
@@ -1703,7 +1928,7 @@ impl ServiceState {
             f(h).then_some(())
         });
         if let Err(e) = saved {
-            self.save_failed(&e);
+            self.save_failed(to, &e);
         }
         found
     }
@@ -1711,9 +1936,9 @@ impl ServiceState {
     /// SAY so when a host-store write fails. The console is the only surface the user has
     /// here — a warning in the log reaches nobody on a TV — and a dropped write means the
     /// change they just made is not on disk.
-    fn save_failed(&self, e: &impl std::fmt::Display) {
+    fn save_failed(&self, to: &ConsoleHandles, e: &impl std::fmt::Display) {
         tracing::warn!(error = %format!("{e:#}"), "saving known hosts");
-        self.console
+        to.console
             .set_notice(pf_l10n::client::error_save_failed(format!("{e:#}")));
     }
 
@@ -2085,6 +2310,20 @@ fn to_model(games: &[library::GameEntry]) -> Vec<LibraryGame> {
 
 /// The input test's names for a pad reading: Xbox positions, the drawn pads' paddle and
 /// trackpad names, a trigger past half travel as held, and a finger as its pad's axes.
+/// What the input test hears: each reading goes to every console whose test is on. `None`, the
+/// test off, with no console testing.
+fn pad_test_sink(testing: Vec<ConsoleShared>) -> Option<pf_client_core::gamepad::PadTestSink> {
+    if testing.is_empty() {
+        return None;
+    }
+    Some(Box::new(move |r: PadReading| {
+        let state = pad_test_state(r);
+        for console in &testing {
+            console.set_pad_test(state.clone());
+        }
+    }))
+}
+
 fn pad_test_state(r: PadReading) -> PadTestState {
     const NAMES: [(u32, &str); 21] = [
         (wire::BTN_A, "A"),

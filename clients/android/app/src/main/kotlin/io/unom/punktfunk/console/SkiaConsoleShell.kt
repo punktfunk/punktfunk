@@ -258,11 +258,14 @@ fun SkiaConsoleShell(
                     KeyEvent.KEYCODE_BUTTON_Y -> 3
                     KeyEvent.KEYCODE_BUTTON_L1 -> 4
                     KeyEvent.KEYCODE_BUTTON_R1 -> 5
+                    KeyEvent.KEYCODE_BUTTON_START -> 6
                     else -> -1
                 }
                 if (bit >= 0) {
                     padState.button(bit, down)
                     padState.push(handle)
+                    // ☰ rides the sample and changes nothing else; the system still gets it.
+                    if (code == KeyEvent.KEYCODE_BUTTON_START) return@probe false
                     // MainActivity already noted the driving pad (lastPadDeviceId) before this
                     // probe ran; refresh the chip when the pad behind the buttons changes.
                     if (padState.deviceId != ev.deviceId) {

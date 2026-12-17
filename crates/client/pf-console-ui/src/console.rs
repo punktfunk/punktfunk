@@ -60,6 +60,17 @@ impl ConsoleHandles {
     pub fn new() -> ConsoleHandles {
         ConsoleHandles::default()
     }
+
+    /// The handles of another console in this process, one per side of a split screen. It
+    /// reads the same hosts and sends on the same bus. Its catalogue, its answers and its
+    /// commands are its own.
+    pub fn another(&self) -> ConsoleHandles {
+        ConsoleHandles {
+            console: self.console.another(),
+            library: crate::library::LibraryShared::default(),
+            bus: self.bus.another(),
+        }
+    }
 }
 
 /// Safe-area insets in device pixels. Chrome stays inside; the backdrop still paints
@@ -228,7 +239,11 @@ impl Console {
             .warm_up(canvas, viewport, &self.fonts, &mut frame_done);
     }
 
+    /// One menu event from `source`. ☰ moves nothing, not even the glyph legend.
     pub fn menu(&mut self, event: MenuEvent, source: InputSource) -> Option<MenuPulse> {
+        if event == MenuEvent::Menu {
+            return None;
+        }
         self.shell.note_input_source(source);
         self.shell.handle_menu(event)
     }

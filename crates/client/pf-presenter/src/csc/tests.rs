@@ -496,7 +496,7 @@ impl Gpu {
                     vk::PipelineBindPoint::GRAPHICS,
                     pass.pass.pipeline_layout,
                     0,
-                    &[pass.desc_set],
+                    &[pass.sets[0]],
                     &[],
                 );
                 self.device.cmd_push_constants(
@@ -582,7 +582,7 @@ impl Gpu {
         let luma = self.view(image, formats[0], vk::ImageAspectFlags::PLANE_0, none)?;
         let chroma = self.view(image, formats[1], vk::ImageAspectFlags::PLANE_1, none)?;
         let mut pass = CscPass::new(&self.device, TARGET)?;
-        pass.bind_planes(&self.device, luma, chroma);
+        pass.bind_planes(&self.device, 0, luma, chroma);
         let pixels = self.draw(&pass, format, format == P010, shape);
         pass.destroy(&self.device);
         // SAFETY: test harness: `draw` waited its submit, so nothing uses these.
@@ -609,7 +609,7 @@ impl Gpu {
         let view = self.view(image, format, vk::ImageAspectFlags::COLOR, conversion)?;
         let descriptors = ycbcr_descriptors(&self.instance, self.pdev, format)?;
         let mut pass = CscPass::new_ycbcr(&self.device, TARGET, info, descriptors)?;
-        pass.bind_ycbcr(&self.device, view);
+        pass.bind_ycbcr(&self.device, 0, view);
         let pixels = self.draw(&pass, format, false, shape);
         pass.destroy(&self.device);
         // SAFETY: test harness: `draw` waited its submit, so nothing uses these.

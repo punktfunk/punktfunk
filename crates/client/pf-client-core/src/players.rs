@@ -112,6 +112,14 @@ pub enum Event {
     },
     /// A stream started (`true`) or ended.
     Playing(bool),
+    /// The held `number` gives up its place while the game plays on: the stream that kept it
+    /// ended beside another.
+    HoldEnds {
+        number: u8,
+    },
+    /// The window shows more than one side (`true`), or one again. During a split a held
+    /// place waits for the controller that left it: a new controller picks a side first.
+    Split(bool),
     /// The Player row: swap with whoever holds number `to`.
     Step {
         pad: u32,
@@ -191,6 +199,8 @@ pub struct Players {
     list: Vec<Controller>,
     order: Vec<Placed>,
     playing: bool,
+    /// The window shows more than one side ([`Event::Split`]).
+    split: bool,
     ask: Option<OrderAsk>,
     events: u64,
     order_moved: bool,
@@ -265,6 +275,13 @@ impl Players {
             Event::Gone { pad } => self.gone(pad, now, &mut removed),
             Event::Pressed { pad } => self.pressed(pad, now),
             Event::Playing(on) => self.set_playing(on, &mut removed),
+            Event::HoldEnds { number } => {
+                let before = self.list.len();
+                (self.list).retain(|c| c.pad.is_some() || c.number != Some(number));
+                if self.list.len() != before {
+                    removed.push(number);
+                }
+            }
             Event::Step { pad, to } => self.step_to(pad, to),
             Event::Forget { pad } => {
                 if let Some(id) = self.controller(pad).map(|c| c.id.clone()) {
@@ -278,6 +295,7 @@ impl Players {
                 }
             }
             Event::Order(ask) => self.order_ask(ask),
+            Event::Split(on) => self.split = on,
             Event::Tick => {}
         }
         self.settle(now, &mut removed);
@@ -539,7 +557,8 @@ impl Players {
     }
 
     /// R3: in a game a controller that comes into use takes its own held number, else the
-    /// lowest held one, else the lowest free one.
+    /// lowest held one, else the lowest free one. During a split it takes no held number but
+    /// its own.
     fn seat_newcomers(&mut self) {
         let mut fresh: Vec<usize> = (0..self.list.len())
             .filter(|&i| {
@@ -558,7 +577,8 @@ impl Players {
             let own = holds()
                 .find(|(_, c)| c.id == self.list[i].id)
                 .map(|(j, _)| j);
-            let hold = own.or_else(|| holds().min_by_key(|(_, c)| c.number).map(|(j, _)| j));
+            let spare = || holds().min_by_key(|(_, c)| c.number).map(|(j, _)| j);
+            let hold = own.or_else(|| (!self.split).then(spare).flatten());
             let number = match hold {
                 Some(j) => {
                     self.list[j].held = None;

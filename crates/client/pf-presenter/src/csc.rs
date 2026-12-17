@@ -8,6 +8,7 @@
 //! `pf_client_core::video::csc_rows` (shared with D3D11 and the Apple port).
 
 use crate::vk::gpu::Pass;
+use crate::vk::MAX_SIDES;
 use anyhow::{Context as _, Result};
 use ash::vk;
 
@@ -18,7 +19,9 @@ pub use pf_client_core::video::csc_rows;
 #[derive(Default)]
 pub struct CscPass {
     pub pass: Pass,
-    pub desc_set: vk::DescriptorSet,
+    /// One descriptor set per side of the window, by the side's `set` index: two sides convert
+    /// in one command buffer, each from its own planes.
+    pub sets: [vk::DescriptorSet; MAX_SIDES],
     /// The immutable sampler's conversion, on the [`Self::new_ycbcr`] pipe only.
     ycbcr: vk::SamplerYcbcrConversion,
 }
@@ -194,26 +197,29 @@ impl CscPass {
             )
         }?;
 
+        let per_set = plane_bindings * ycbcr.map_or(1, |(_, descriptors)| descriptors);
         let pool_sizes = [vk::DescriptorPoolSize::default()
             .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-            .descriptor_count(plane_bindings * ycbcr.map_or(1, |(_, descriptors)| descriptors))];
+            .descriptor_count(per_set * MAX_SIDES as u32)];
         // SAFETY: handles owned by this type live for the call; builder structs are locals that outlive it.
         self.pass.desc_pool = unsafe {
             device.create_descriptor_pool(
                 &vk::DescriptorPoolCreateInfo::default()
-                    .max_sets(1)
+                    .max_sets(MAX_SIDES as u32)
                     .pool_sizes(&pool_sizes),
                 None,
             )
         }?;
+        let layouts = [self.pass.set_layout; MAX_SIDES];
         // SAFETY: handles owned by this type live for the call; builder structs are locals that outlive it.
-        self.desc_set = unsafe {
+        let sets = unsafe {
             device.allocate_descriptor_sets(
                 &vk::DescriptorSetAllocateInfo::default()
                     .descriptor_pool(self.pass.desc_pool)
-                    .set_layouts(&set_layouts),
+                    .set_layouts(&layouts),
             )
-        }?[0];
+        }?;
+        self.sets.copy_from_slice(&sets);
 
         // A conversion's chroma stops at its last visible sample (`ycbcr_csc.frag`).
         let inset = ycbcr.map(|(info, _)| pf_vkdecode::caps::chroma_inset(info));
@@ -240,9 +246,15 @@ impl CscPass {
         Ok(())
     }
 
-    /// Only while no submitted command buffer references the set — the
-    /// presenter's in-flight fence is waited before every record.
-    pub fn bind_planes(&self, device: &ash::Device, luma: vk::ImageView, chroma: vk::ImageView) {
+    /// Point set `set` at two plane views. Only while no submitted command buffer references
+    /// the set — the presenter's in-flight fence is waited before every record.
+    pub fn bind_planes(
+        &self,
+        device: &ash::Device,
+        set: usize,
+        luma: vk::ImageView,
+        chroma: vk::ImageView,
+    ) {
         let infos = [luma, chroma].map(|view| {
             [vk::DescriptorImageInfo::default()
                 .image_view(view)
@@ -250,12 +262,12 @@ impl CscPass {
         });
         let writes = [
             vk::WriteDescriptorSet::default()
-                .dst_set(self.desc_set)
+                .dst_set(self.sets[set])
                 .dst_binding(0)
                 .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
                 .image_info(&infos[0]),
             vk::WriteDescriptorSet::default()
-                .dst_set(self.desc_set)
+                .dst_set(self.sets[set])
                 .dst_binding(1)
                 .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
                 .image_info(&infos[1]),
@@ -265,14 +277,14 @@ impl CscPass {
         unsafe { device.update_descriptor_sets(&writes, &[]) };
     }
 
-    /// One view made with the conversion this pass was built on. Same fence-wait contract
-    /// as [`bind_planes`](Self::bind_planes).
-    pub fn bind_ycbcr(&self, device: &ash::Device, view: vk::ImageView) {
+    /// Point set `set` at one view made with the conversion this pass was built on. Same
+    /// fence-wait contract as [`bind_planes`](Self::bind_planes).
+    pub fn bind_ycbcr(&self, device: &ash::Device, set: usize, view: vk::ImageView) {
         let info = [vk::DescriptorImageInfo::default()
             .image_view(view)
             .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)];
         let write = vk::WriteDescriptorSet::default()
-            .dst_set(self.desc_set)
+            .dst_set(self.sets[set])
             .dst_binding(0)
             .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
             .image_info(&info);
@@ -281,12 +293,13 @@ impl CscPass {
         unsafe { device.update_descriptor_sets(&[write], &[]) };
     }
 
-    /// Three single-component plane views in the producer's layout: GENERAL for
-    /// pyrowave decode, `SHADER_READ_ONLY_OPTIMAL` for the software upload. Same
+    /// Point set `set` at three single-component plane views in the producer's layout:
+    /// GENERAL for pyrowave decode, `SHADER_READ_ONLY_OPTIMAL` for the software upload. Same
     /// fence-wait contract as [`bind_planes`](Self::bind_planes).
     pub fn bind_planes_planar(
         &self,
         device: &ash::Device,
+        set: usize,
         planes: [vk::ImageView; 3],
         layout: vk::ImageLayout,
     ) {
@@ -297,7 +310,7 @@ impl CscPass {
         });
         let writes = [0u32, 1, 2].map(|b| {
             vk::WriteDescriptorSet::default()
-                .dst_set(self.desc_set)
+                .dst_set(self.sets[set])
                 .dst_binding(b)
                 .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
                 .image_info(&infos[b as usize])

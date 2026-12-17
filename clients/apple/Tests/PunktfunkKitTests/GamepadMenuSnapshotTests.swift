@@ -23,9 +23,11 @@ final class GamepadMenuSnapshotTests: XCTestCase {
         XCTAssertTrue(snapshot(buttons: Sc2Device.btnX).tertiary)
         XCTAssertTrue(snapshot(buttons: Sc2Device.btnLB).leftShoulder)
         XCTAssertTrue(snapshot(buttons: Sc2Device.btnRB).rightShoulder)
+        XCTAssertTrue(snapshot(buttons: Sc2Device.btnMenu).menu)
         // Each bit drives ITS OWN field: an A press must not read as a confirm AND a back.
         let a = snapshot(buttons: Sc2Device.btnA)
-        XCTAssertFalse(a.back || a.secondary || a.tertiary || a.leftShoulder || a.rightShoulder)
+        XCTAssertFalse(
+            a.back || a.secondary || a.tertiary || a.leftShoulder || a.rightShoulder || a.menu)
     }
 
     func testDpadBitsMapToTheirDirections() {

@@ -474,12 +474,24 @@ fn the_shared_host_row_vectors_agree() {
 
 const LOOPBACK: &str = "127.0.0.1";
 
-/// A service over `library`, with an identity of its own, so its workers dial for real.
+/// A service over `library`, one console's, with an identity of its own, so its workers dial
+/// for real.
 fn service(library: &LibraryShared) -> ServiceState {
-    ServiceState {
-        console: ConsoleShared::default(),
+    let handles = ConsoleHandles {
         library: library.clone(),
-        bus: pf_console_ui::ConsoleBus::default(),
+        ..ConsoleHandles::new()
+    };
+    service_of(vec![handles])
+}
+
+/// A service over these consoles' handles.
+fn service_of(consoles: Vec<ConsoleHandles>) -> ServiceState {
+    ServiceState {
+        consoles: (consoles.into_iter())
+            .map(|h| Console::new(SideId::FIRST, h))
+            .collect(),
+        joins: Joins::default(),
+        bt_asker: 0,
         identity: punktfunk_core::quic::endpoint::generate_identity().expect("identity"),
         seed: None,
         gamepad: GamepadService::pumped(true).0,
@@ -489,10 +501,6 @@ fn service(library: &LibraryShared) -> ServiceState {
         probe_inflight: Arc::default(),
         last_probe: Some(Instant::now()),
         resweep: Arc::default(),
-        wake_cancel: None,
-        woken: WokenSlot::default(),
-        pair_gen: Arc::default(),
-        pair_cancel: None,
         rescan: None,
         stores: Stores::default(),
         learn_due: false,
@@ -562,7 +570,7 @@ fn hang_up(host: TcpListener, worker: Worker) {
 }
 
 /// Starts one worker against host A: the service, A's management port, A's fetch.
-type Start = fn(&ServiceState, u16, &RequestKey) -> Worker;
+type Start = fn(&ServiceState, &ConsoleHandles, u16, &RequestKey) -> Worker;
 
 /// Whether the worker `start` spawns writes the shelf once host A fails to answer. The player
 /// is on A's shelf when it starts; with `moved` they open B's, the same title up, before A
@@ -578,7 +586,8 @@ fn writes_shelf(moved: bool, start: Start) -> bool {
     // Listening, so the worker connects and waits for a handshake until `hang_up`.
     let host = TcpListener::bind((LOOPBACK, 0)).unwrap();
     let port = host.local_addr().unwrap().port();
-    let worker = start(&svc, port, &a);
+    let to = svc.consoles[0].handles.clone();
+    let worker = start(&svc, &to, port, &a);
     if moved {
         let b = RequestKey {
             host: fp('b'),
@@ -607,22 +616,32 @@ fn lands_only_on_its_own_shelf(start: Start) {
 /// player has opened another host's.
 #[test]
 fn a_running_refresh_a_newer_fetch_outlived_writes_nothing() {
-    lands_only_on_its_own_shelf(|svc, port, _| svc.refresh_running(LOOPBACK.into(), port, fp('a')));
+    lands_only_on_its_own_shelf(|svc, to, port, _| {
+        svc.refresh_running(to, LOOPBACK.into(), port, fp('a'))
+    });
 }
 
 /// The re-read after ending a game, likewise.
 #[test]
 fn an_end_game_a_newer_fetch_outlived_writes_nothing() {
-    lands_only_on_its_own_shelf(|svc, port, _| {
-        svc.end_game(LOOPBACK.into(), port, fp('a'), TITLE.into(), "One".into())
+    lands_only_on_its_own_shelf(|svc, to, port, _| {
+        svc.end_game(
+            to,
+            LOOPBACK.into(),
+            port,
+            fp('a'),
+            TITLE.into(),
+            "One".into(),
+        )
     });
 }
 
 /// The re-read after an install change, likewise.
 #[test]
 fn an_install_change_a_newer_fetch_outlived_writes_nothing() {
-    lands_only_on_its_own_shelf(|svc, port, _| {
+    lands_only_on_its_own_shelf(|svc, to, port, _| {
         svc.change_install(
+            to,
             LOOPBACK.into(),
             port,
             fp('a'),
@@ -637,9 +656,9 @@ fn an_install_change_a_newer_fetch_outlived_writes_nothing() {
 /// alone.
 #[test]
 fn a_library_fetch_a_newer_fetch_outlived_writes_nothing() {
-    lands_only_on_its_own_shelf(|svc, port, a| {
+    lands_only_on_its_own_shelf(|svc, to, port, a| {
         spawn_fetch(
-            svc.library.clone(),
+            to.library.clone(),
             LOOPBACK.into(),
             (0, port),
             svc.identity.clone(),
@@ -660,20 +679,20 @@ fn a_cancel_withdraws_only_its_own_pairing() {
         epoch,
     };
     let (withdrawn, heard) = std::sync::mpsc::channel();
-    svc.run_pairing(at(1), trust::access_error_message, move |_, cancel| {
+    svc.run_pairing(0, at(1), trust::access_error_message, move |_, cancel| {
         while !cancel.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(5));
         }
         withdrawn.send(()).unwrap();
         Err(punktfunk_core::PunktfunkError::Timeout)
     });
-    svc.handle(ConsoleCmd::CancelPair { req: at(2) });
+    svc.handle(0, ConsoleCmd::CancelPair { req: at(2) });
     let wait = Duration::from_millis(200);
     assert!(
         heard.recv_timeout(wait).is_err(),
         "another request's cancel"
     );
-    svc.handle(ConsoleCmd::CancelPair { req: at(1) });
+    svc.handle(0, ConsoleCmd::CancelPair { req: at(1) });
     let wait = Duration::from_secs(10);
     heard
         .recv_timeout(wait)
@@ -808,4 +827,132 @@ fn a_two_pad_reading_names_both_trackpads() {
         s.axes[6..],
         [("LPadX".to_string(), -0.5), ("LPadY".to_string(), 0.25)]
     );
+}
+
+/// A seed row the service lists without a store: a host typed in, with no MAC to wake it by.
+fn typed_seed() -> HostRow {
+    seed_row(None, "10.0.0.9", 9777)
+}
+
+/// Two consoles in one process: a wake and a pairing answer the console that asked, a cancel
+/// reaches only its own console's, and neither console sees the other's.
+#[test]
+fn each_console_gets_its_own_wake_and_pairing() {
+    let a = ConsoleHandles::new();
+    let b = a.another();
+    let mut svc = service_of(vec![a.clone(), b.clone()]);
+    svc.seed = Some(typed_seed());
+
+    // B wakes the typed host, which has no MAC: the service ends B's card at once.
+    // No shell raised a card here: epoch 0 is a wake that lands without one.
+    let key = typed_seed().key;
+    let woke = RequestKey {
+        host: key.clone(),
+        epoch: 0,
+    };
+    let wake = ConsoleCmd::Wake {
+        key,
+        then_connect: false,
+        req: woke,
+    };
+    svc.handle(1, wake);
+    assert!(
+        b.console.wake().is_some_and(|w| w.timed_out),
+        "B's card ends"
+    );
+    assert_eq!(a.console.wake(), None, "A never woke");
+
+    // A pairs: B's phase stays idle while A's ceremony runs and fails.
+    let req = RequestKey {
+        host: "10.0.0.9:9777".into(),
+        epoch: 7,
+    };
+    svc.run_pairing(0, req.clone(), trust::pair_error_message, |_, _| {
+        Err(punktfunk_core::PunktfunkError::Timeout)
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !matches!(a.console.pair().phase, PairPhase::Failed(_)) {
+        assert!(Instant::now() < deadline, "A's pairing never ended");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(a.console.pair().req, req);
+    assert_eq!(b.console.pair(), PairStatus::default(), "B never paired");
+
+    // A cancel names its console's own pairing and wake, never the other's.
+    let flag = Arc::new(AtomicBool::new(false));
+    svc.consoles[0].pair_cancel = Some((req.clone(), flag.clone()));
+    svc.handle(1, ConsoleCmd::CancelPair { req: req.clone() });
+    assert!(
+        !flag.load(Ordering::SeqCst),
+        "B's cancel withdrew A's pairing"
+    );
+    svc.handle(0, ConsoleCmd::CancelPair { req });
+    assert!(flag.load(Ordering::SeqCst));
+    let flag = Arc::new(AtomicBool::new(false));
+    svc.consoles[1].wake_cancel = Some(flag.clone());
+    svc.handle(0, ConsoleCmd::CancelWake);
+    assert!(!flag.load(Ordering::SeqCst), "A's cancel ended B's wake");
+    svc.handle(1, ConsoleCmd::CancelWake);
+    assert!(flag.load(Ordering::SeqCst));
+}
+
+/// A side's console joins the service and leaves with its side: its wake ends with it, and
+/// the index of the console Bluetooth answers stays on a console that is still there.
+#[test]
+fn a_side_console_joins_and_leaves() {
+    use pf_client_core::sides::{Sides, Who};
+    let a = ConsoleHandles::new();
+    let mut svc = service_of(vec![a.clone()]);
+    let side = Sides::new(2).open(Who::Keyboard).expect("a second side");
+    svc.joins.lock().unwrap().push((side, Some(a.another())));
+    svc.take_joins();
+    assert_eq!(svc.consoles.len(), 2);
+    let flag = Arc::new(AtomicBool::new(false));
+    svc.consoles[1].wake_cancel = Some(flag.clone());
+    svc.bt_asker = 1;
+    svc.joins.lock().unwrap().push((side, None));
+    svc.take_joins();
+    assert_eq!(svc.consoles.len(), 1);
+    assert!(
+        flag.load(Ordering::SeqCst),
+        "the wake ends with its console"
+    );
+    assert_eq!(svc.bt_asker, 0);
+    svc.joins.lock().unwrap().push((SideId::FIRST, None));
+    svc.take_joins();
+    assert_eq!(svc.consoles.len(), 1, "the last console stays");
+}
+
+/// The input test's readings go to each console that runs it, and to no other.
+#[test]
+fn the_input_test_reads_to_the_consoles_that_run_it() {
+    let a = ConsoleHandles::new();
+    let b = a.another();
+    assert!(pad_test_sink(Vec::new()).is_none(), "no console tests: off");
+    let sink = pad_test_sink(vec![a.console.clone()]).expect("A tests");
+    sink(PadReading::default());
+    assert!(a.console.take_pad_test().is_some());
+    assert_eq!(b.console.take_pad_test(), None);
+}
+
+/// The host list sleeps only while every console streams: a console still on its list keeps
+/// it alive.
+#[test]
+fn the_hosts_sleep_only_while_every_console_streams() {
+    use pf_client_core::console::SessionPhase;
+    let a = ConsoleHandles::new();
+    let b = a.another();
+    let svc = service_of(vec![a.clone(), b.clone()]);
+    let console = |handles: &ConsoleHandles| {
+        let mut opts = ConsoleOptions::desktop("deck".into(), false);
+        let store = pf_console_ui::SnapshotStore::new(trust::Settings::default(), Vec::new());
+        opts.store = Some(Arc::new(store));
+        pf_console_ui::Console::new(opts, ConsoleEntry::Home, handles).expect("console")
+    };
+    let (mut on_a, mut on_b) = (console(&a), console(&b));
+    assert!(!svc.hosts_asleep());
+    on_a.session_phase(SessionPhase::Streaming);
+    assert!(!svc.hosts_asleep(), "B's list is on screen");
+    on_b.session_phase(SessionPhase::Streaming);
+    assert!(svc.hosts_asleep());
 }

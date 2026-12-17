@@ -231,19 +231,20 @@ impl Presenter {
         })
     }
 
-    /// Present one frame. `Busy` hands the frame back unconsumed while the frame-latency
-    /// object is unsignalled, so the run loop retries instead of blocking in `Present`. A
-    /// new frame first sets the swapchain format its stream takes; a `Redraw` keeps it. A
-    /// pool slice is drawn after a GPU wait on its `written` fence and before a signal of its
-    /// `read` fence; it stays held for `Redraw` until the next frame.
-    pub(crate) fn present<'a>(
+    /// Present the window's one side. `Busy` leaves the frame in `input` while the
+    /// frame-latency object is unsignalled, so the run loop retries instead of blocking in
+    /// `Present`; `Shown` takes it, leaving `Redraw`. A new frame first sets the swapchain
+    /// format its stream takes; a `Redraw` keeps it. A pool slice is drawn after a GPU wait on
+    /// its `written` fence and before a signal of its `read` fence; it stays held for `Redraw`
+    /// until the next frame.
+    pub(crate) fn present(
         &mut self,
         window: &sdl3::video::Window,
-        input: FrameInput<'a>,
+        input: &mut FrameInput<'_>,
         _overlay: Option<&OverlayFrame>,
-    ) -> Result<Presented<'a>> {
+    ) -> Result<Presented> {
         // (pq, ten_bit); the CPU lane is 8-bit by contract.
-        let stream = match &input {
+        let stream = match &*input {
             FrameInput::Redraw => None,
             FrameInput::Cpu(f) => Some((f.color.is_pq(), false)),
             FrameInput::D3d11(D3d11Frame::Slice(s)) => {
@@ -256,6 +257,7 @@ impl Presenter {
         };
         let extent = window.size_in_pixels();
         if extent.0 == 0 || extent.1 == 0 {
+            *input = FrameInput::Redraw;
             return Ok(Presented::Shown); // minimized: nothing would show
         }
         if extent != self.swapchain.extent() {
@@ -265,9 +267,9 @@ impl Presenter {
             self.follow_format(window, pq, ten_bit)?;
         }
         if !self.swapchain.ready() {
-            return Ok(Presented::Busy(input, BusyOn::Acquire));
+            return Ok(Presented::Busy(BusyOn::Acquire));
         }
-        match input {
+        match std::mem::replace(input, FrameInput::Redraw) {
             FrameInput::Cpu(f) => {
                 frames::CpuPlanes::upload(&mut self.planes, &self.device, &self.context, f)?;
                 self.shown = Some(f.color);
@@ -724,5 +726,6 @@ fn decode_facts(device: &ID3D11Device5, desc: &DXGI_ADAPTER_DESC1) -> VulkanDeco
         d3d11_p010: false,
         adapter_luid: Some(luid),
         queue_lock: std::sync::Arc::new(pf_client_core::video::QueueLock::new()),
+        decode_queue_lock: std::sync::Arc::new(pf_client_core::video::QueueLock::new()),
     }
 }

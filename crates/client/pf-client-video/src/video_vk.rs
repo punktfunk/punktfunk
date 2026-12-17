@@ -1,6 +1,6 @@
 //! The Vulkan handoff types a decode lane shares with whatever owns the device: the
-//! `VkDevice` as plain integers, plus the lock that serializes the one queue both sides
-//! submit to.
+//! `VkDevice` as plain integers, the locks that serialize the queues both sides submit to,
+//! and a stream's present turn.
 //!
 //! Split out of [`crate::video`] — which re-exports them, so desktop call sites are
 //! unchanged — because Android reaches the PyroWave decoder without the `desktop` half of
@@ -8,7 +8,7 @@
 //! session presenter. std only; ash stays on the callers' side of the seam.
 
 /// Mutex serializing `vkQueueSubmit` / `vkQueuePresentKHR` / `vkQueueWaitIdle`
-/// on the queue the presenter shares with the decode lane.
+/// on one `VkQueue` that several threads submit to.
 ///
 /// The presenter has one graphics-family queue; the pump submits decode/CSC
 /// to it from another thread. `vkQueueSubmit` needs the queue externally synchronized; a
@@ -17,10 +17,6 @@
 pub struct QueueLock {
     locked: std::sync::Mutex<bool>,
     cv: std::sync::Condvar,
-    /// The open present turn: the frame it is for, when it lapses, and whether the
-    /// presenter has taken it up.
-    turn: std::sync::Mutex<Option<(u64, std::time::Instant, bool)>>,
-    turn_cv: std::sync::Condvar,
     /// A presenter on another thread ends turns ([`QueueLock::take_turns`]).
     takes_turns: std::sync::atomic::AtomicBool,
 }
@@ -30,14 +26,59 @@ pub struct QueueLock {
 /// stuck, not slow.
 const PRESENT_TURN: std::time::Duration = std::time::Duration::from_millis(4);
 
+/// One stream's present turn: its decode lane's next submit waits for the present of the
+/// frame before. Each decoder owns one, so two streams on one device never share a turn.
+#[derive(Default)]
+pub struct PresentTurn {
+    /// The open turn: the frame it is for, when it lapses, and whether the presenter has
+    /// taken it up.
+    open: std::sync::Mutex<Option<(u64, std::time::Instant, bool)>>,
+    cv: std::sync::Condvar,
+}
+
+impl PresentTurn {
+    /// Presenter: it has frame `frame` in hand and is deciding what to do with it.
+    pub fn begin(&self, frame: u64) {
+        if let Some((open, _, begun)) = self.open.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+        {
+            *begun |= *open <= frame;
+        }
+    }
+
+    /// Presenter: every frame up to `frame` is submitted, dropped, or held for later.
+    pub fn end(&self, frame: u64) {
+        let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+        if open.is_some_and(|(turn, ..)| turn <= frame) {
+            *open = None;
+            self.cv.notify_all();
+        }
+    }
+
+    /// Decode lane, before its submit: wait out a present turn the presenter has taken
+    /// up. One it has not reached yet is forfeit: a slow presenter must not stall decode.
+    pub fn yield_to_present(&self) {
+        let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+        while let Some((_, until, begun)) = *open {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            if !begun || left.is_zero() {
+                *open = None;
+                break;
+            }
+            open = self
+                .cv
+                .wait_timeout(open, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+}
+
 impl QueueLock {
     #[allow(clippy::new_without_default)]
     pub fn new() -> QueueLock {
         QueueLock {
             locked: std::sync::Mutex::new(false),
             cv: std::sync::Condvar::new(),
-            turn: std::sync::Mutex::new(None),
-            turn_cv: std::sync::Condvar::new(),
             takes_turns: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -50,46 +91,11 @@ impl QueueLock {
     }
 
     /// Decode lane: frame `frame` is on its way to the presenter. Its present goes ahead
-    /// of the next decode on the shared queue, or it waits a whole decode behind it.
-    pub fn offer_present_turn(&self, frame: u64) {
+    /// of the stream's next decode on this queue, or it waits a whole decode behind it.
+    pub fn offer_present_turn(&self, turn: &PresentTurn, frame: u64) {
         if self.takes_turns.load(std::sync::atomic::Ordering::Relaxed) {
-            *self.turn.lock().unwrap_or_else(|e| e.into_inner()) =
+            *turn.open.lock().unwrap_or_else(|e| e.into_inner()) =
                 Some((frame, std::time::Instant::now() + PRESENT_TURN, false));
-        }
-    }
-
-    /// Presenter: it has frame `frame` in hand and is deciding what to do with it.
-    pub fn begin_present_turn(&self, frame: u64) {
-        if let Some((open, _, begun)) = self.turn.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
-        {
-            *begun |= *open <= frame;
-        }
-    }
-
-    /// Presenter: every frame up to `frame` is submitted, dropped, or held for later.
-    pub fn end_present_turn(&self, frame: u64) {
-        let mut turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
-        if turn.is_some_and(|(open, ..)| open <= frame) {
-            *turn = None;
-            self.turn_cv.notify_all();
-        }
-    }
-
-    /// Decode lane, before its submit: wait out a present turn the presenter has taken
-    /// up. One it has not reached yet is forfeit: a slow presenter must not stall decode.
-    pub fn yield_to_present(&self) {
-        let mut turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
-        while let Some((_, until, begun)) = *turn {
-            let left = until.saturating_duration_since(std::time::Instant::now());
-            if !begun || left.is_zero() {
-                *turn = None;
-                break;
-            }
-            turn = self
-                .turn_cv
-                .wait_timeout(turn, left)
-                .unwrap_or_else(|e| e.into_inner())
-                .0;
         }
     }
 
@@ -221,6 +227,9 @@ pub struct VulkanDecodeDevice {
     pub adapter_luid: Option<[u8; 8]>,
     /// Shared queue lock. Presenter and decode lanes both take it around their submits.
     pub queue_lock: std::sync::Arc<QueueLock>,
+    /// Lock over the decode family's queue where that is not the graphics queue. Every
+    /// native decoder on this device submits there, each from its own stream's thread.
+    pub decode_queue_lock: std::sync::Arc<QueueLock>,
 }
 
 /// The D3D11 backend's device, handed to the decoder on the pump thread. A D3D11 device is
@@ -268,7 +277,7 @@ impl VulkanDecodeDevice {
 
 #[cfg(test)]
 mod tests {
-    use super::QueueLock;
+    use super::{PresentTurn, QueueLock};
     use std::time::{Duration, Instant};
 
     /// A decode submit waits for a present the presenter has taken up, and only for
@@ -278,53 +287,87 @@ mod tests {
     #[test]
     fn a_present_turn_holds_the_decode_submit_until_it_ends() {
         let lock = QueueLock::new();
-        lock.offer_present_turn(1);
-        lock.begin_present_turn(1);
+        let turn = PresentTurn::default();
+        lock.offer_present_turn(&turn, 1);
+        turn.begin(1);
         let t = Instant::now();
-        lock.yield_to_present();
+        turn.yield_to_present();
         assert!(
             t.elapsed() < Duration::from_millis(2),
             "no presenter takes turns"
         );
 
         lock.take_turns();
-        lock.offer_present_turn(1);
+        lock.offer_present_turn(&turn, 1);
         let t = Instant::now();
-        lock.yield_to_present();
+        turn.yield_to_present();
         assert!(
             t.elapsed() < Duration::from_millis(2),
             "the presenter never took it up"
         );
 
-        lock.offer_present_turn(2);
-        lock.begin_present_turn(2);
-        lock.end_present_turn(1);
+        lock.offer_present_turn(&turn, 2);
+        turn.begin(2);
+        turn.end(1);
         assert!(
-            lock.turn.lock().unwrap().is_some(),
+            turn.open.lock().unwrap().is_some(),
             "frame 1's end released frame 2"
         );
-        lock.end_present_turn(2);
+        turn.end(2);
         assert!(
-            lock.turn.lock().unwrap().is_none(),
+            turn.open.lock().unwrap().is_none(),
             "frame 2's end did not release it"
         );
         let t = Instant::now();
-        lock.yield_to_present();
+        turn.yield_to_present();
         assert!(
             t.elapsed() < Duration::from_millis(2),
             "nothing left to wait for"
         );
 
-        lock.offer_present_turn(3);
-        lock.begin_present_turn(3);
+        lock.offer_present_turn(&turn, 3);
+        turn.begin(3);
         let t = Instant::now();
-        lock.yield_to_present();
+        turn.yield_to_present();
         assert!(
             t.elapsed() >= super::PRESENT_TURN,
             "a stuck presenter costs one turn"
         );
         let t = Instant::now();
-        lock.yield_to_present();
+        turn.yield_to_present();
         assert!(t.elapsed() < Duration::from_millis(2), "and only one");
+    }
+
+    /// Two streams on one device keep their own turns: an offer does not overwrite the
+    /// other stream's, and one stream's decode never waits for the other's present.
+    #[test]
+    fn two_streams_keep_their_own_present_turns() {
+        let lock = QueueLock::new();
+        lock.take_turns();
+        let (a, b) = (PresentTurn::default(), PresentTurn::default());
+        lock.offer_present_turn(&a, 7);
+        a.begin(7);
+        lock.offer_present_turn(&b, 1);
+        assert!(
+            a.open
+                .lock()
+                .unwrap()
+                .is_some_and(|(f, _, begun)| f == 7 && begun),
+            "stream b's offer overwrote stream a's turn"
+        );
+        b.begin(1);
+        b.end(1);
+        assert!(
+            a.open.lock().unwrap().is_some(),
+            "stream b's end ended a's turn"
+        );
+        let t = Instant::now();
+        b.yield_to_present();
+        assert!(
+            t.elapsed() < Duration::from_millis(2),
+            "stream b waited for stream a's present"
+        );
+        a.end(7);
+        assert!(a.open.lock().unwrap().is_none());
     }
 }

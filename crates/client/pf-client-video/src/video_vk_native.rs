@@ -4,8 +4,8 @@
 //!
 //! Admission and stream shape are [`crate::video_caps::native_vulkan_gate`] and
 //! [`NativeVulkanDecoder::new`]; a refusal falls through the ladder in [`crate::video`].
-//! The backend is `Send` and not `Sync`. [`queue_lock_for`] picks the shared queue lock
-//! when [`submit_queues_collide`]: decode and graphics share one queue family and queue.
+//! The backend is `Send` and not `Sync`. [`queue_lock_for`] picks the presenter's queue lock
+//! when [`submit_queues_collide`], else the decode-queue lock every decoder on the device shares.
 //!
 //! A delivered [`NativeVkFrame`] pins its pool slot until [`NativeReleaseGuard`] drops
 //! after present retires. [`NativeVulkanDecoder::settle_statuses`] calls
@@ -50,13 +50,16 @@ fn submit_queues_collide(graphics_qf: u32, decode_qf: u32) -> bool {
     graphics_qf == decode_qf
 }
 
+/// The lock around every submit on the decode queue: the presenter's where decode shares
+/// its queue, else the device's decode-queue lock, which every stream's decoder takes.
 /// Shared with [`hevc_shape_supported`] so the probe and the session pick the same lock.
-fn queue_lock_for(vk: &VulkanDecodeDevice) -> Box<dyn pf_vkdecode::QueueLock> {
-    if submit_queues_collide(vk.graphics_qf, vk.decode_qf) {
-        Box::new(NativeQueueLock::Shared(vk.queue_lock.clone()))
+fn queue_lock_for(vk: &VulkanDecodeDevice) -> Box<NativeQueueLock> {
+    let lock = if submit_queues_collide(vk.graphics_qf, vk.decode_qf) {
+        &vk.queue_lock
     } else {
-        Box::new(NativeQueueLock::Uncontended)
-    }
+        &vk.decode_queue_lock
+    };
+    Box::new(NativeQueueLock(lock.clone()))
 }
 
 /// Presenter's live handles. The probe must ask about the device the session would use.
@@ -104,23 +107,15 @@ pub(crate) fn hevc_shape_supported(
     }
 }
 
-/// [`pf_vkdecode::QueueLock`] over the shared [`crate::video::QueueLock`], or nothing
-/// when the decode queue has no other submitter.
-enum NativeQueueLock {
-    Shared(std::sync::Arc<crate::video::QueueLock>),
-    Uncontended,
-}
+/// [`pf_vkdecode::QueueLock`] over the [`crate::video::QueueLock`] [`queue_lock_for`] picks.
+struct NativeQueueLock(std::sync::Arc<crate::video::QueueLock>);
 
 impl pf_vkdecode::QueueLock for NativeQueueLock {
     fn lock(&self) {
-        if let NativeQueueLock::Shared(l) = self {
-            l.lock();
-        }
+        self.0.lock();
     }
     fn unlock(&self) {
-        if let NativeQueueLock::Shared(l) = self {
-            l.unlock();
-        }
+        self.0.unlock();
     }
 }
 
@@ -1918,13 +1913,18 @@ mod tests {
         assert_eq!((h.failed, h.run), (1, 1));
     }
 
+    /// Every decoder on one device takes one lock: the presenter's where decode shares the
+    /// graphics queue, else the device's decode-queue lock, never none.
     #[test]
-    fn the_queue_lock_is_shared_only_when_the_families_collide() {
-        // Same family ⇒ same VkQueue (both use index 0) ⇒ shared lock.
-        assert!(submit_queues_collide(0, 0));
-        assert!(submit_queues_collide(2, 2));
-        // A separate decode family has exactly one submitter — no lock.
-        assert!(!submit_queues_collide(0, 3));
+    fn decoders_on_one_device_share_one_queue_lock() {
+        use std::sync::Arc;
+        let mut vk = crate::video_caps::tests::decode_device(crate::video_vk::VENDOR_NVIDIA, "");
+        vk.decode_qf = 3;
+        let (a, b) = (queue_lock_for(&vk), queue_lock_for(&vk.clone()));
+        assert!(Arc::ptr_eq(&a.0, &b.0), "two decoders, two locks");
+        assert!(Arc::ptr_eq(&a.0, &vk.decode_queue_lock));
+        vk.decode_qf = vk.graphics_qf;
+        assert!(Arc::ptr_eq(&queue_lock_for(&vk).0, &vk.queue_lock));
     }
 
     /// The AU's outcome from the decoder's answer, its own concealment and the prior frames'
