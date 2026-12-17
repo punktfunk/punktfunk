@@ -9,6 +9,11 @@
 //! window — is the fallback for API < 29, ChromeOS, an ASC init failure, or the
 //! `present_backend=surfaceview` sysprop.
 //!
+//! The **hand-back** is the instant the codec returns a decoded output buffer, its output
+//! callback. Most decoders hand back written pixels. A Qualcomm decoder given its output-fence
+//! keys hands back once it has taken the input, with an acquire fence that signals when the
+//! pixels are written; the decode stage then ends at that fence.
+//!
 //! One-in/one-out: the host opens every stream with an IDR carrying its parameter sets (HEVC:
 //! VPS/SPS/PPS) **in-band**, so the decoder needs no out-of-band codec-specific data — we
 //! configure with mime + the negotiated WxH (from [`NativeClient::mode`]) and feed each access

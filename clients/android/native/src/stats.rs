@@ -233,6 +233,15 @@ impl VideoStats {
         self.hud.note_moonlight_decode_us(us);
     }
 
+    /// One shown frame's hand-back and present submit: the Standard overlay's `display`, which
+    /// starts at the hand-back as Moonlight's does.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn note_handed_on(&self, handed_back_ns: i128, released_ns: i128) {
+        let released = ns(released_ns);
+        self.hud
+            .note_moonlight_render(ns(handed_back_ns), released, released);
+    }
+
     /// One frame on glass. `released_ns` is the presenter's submit (`0` = none paired): the core
     /// splits `display` into pace and latch from it, and latch is this platform's OS floor.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]

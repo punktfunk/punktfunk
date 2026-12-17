@@ -45,15 +45,14 @@ use punktfunk_core::quic::ColorInfo;
 
 /// One decoded output buffer ready to release: its codec buffer index + the pts the codec echoed
 /// (from the output callback's `BufferInfo`), used to pair the `decode` HUD stat, and the
-/// wall-clock instant the output callback fired — the hand-back, stamped at the callback so the
-/// event-channel hop + coalescing wait in the loop never inflates the decode stage. A fenced
-/// output's pixels are written later, at its fence. `received_ns` is the receipt stamp the loop
-/// paired, `None` before then or when nothing measures the stage.
+/// hand-back instant, stamped at the callback so the event-channel hop + coalescing wait in the
+/// loop never inflates the decode stage. `received_ns` is the receipt stamp the loop paired,
+/// `None` before then or when nothing measures the stage.
 pub(super) struct OutputReady {
     pub(super) index: usize,
     pub(super) pts_us: u64,
-    pub(super) decoded_ns: i128,
-    pub(super) decoded_mono_ns: i64,
+    pub(super) handed_back_ns: i128,
+    pub(super) handed_back_mono_ns: i64,
     pub(super) received_ns: Option<i128>,
 }
 
@@ -72,12 +71,12 @@ pub(crate) enum DecodeEvent {
     },
     /// An input buffer slot freed (index) — we can queue an AU into it.
     InputAvailable(usize),
-    /// A decoded frame is ready (buffer index + echoed pts + the callback-time `decoded` stamps).
+    /// A decoded frame is ready (buffer index + echoed pts + the hand-back stamps).
     OutputAvailable {
         index: usize,
         pts_us: u64,
-        decoded_ns: i128,
-        decoded_mono_ns: i64,
+        handed_back_ns: i128,
+        handed_back_mono_ns: i64,
     },
     /// The output format changed — re-check the stream's colour signalling (HDR DataSpace).
     FormatChanged,
@@ -134,16 +133,16 @@ fn install_async_callbacks(codec: &mut MediaCodec, ev_tx: &mpsc::Sender<DecodeEv
             let _ = out_tx.send(DecodeEvent::OutputAvailable {
                 index: idx,
                 pts_us: info.presentation_time_us().max(0) as u64,
-                // The `decoded` HUD point: stamp HERE, on the codec's looper thread, so the
-                // decode stage ends when the frame actually became available — not after the
-                // channel hop + whatever work the loop coalesces in front of presenting it.
-                decoded_ns: now_realtime_ns(),
+                // The hand-back: stamp HERE, on the codec's looper thread, so it is when the
+                // frame actually became available — not after the channel hop + whatever work
+                // the loop coalesces in front of presenting it.
+                handed_back_ns: now_realtime_ns(),
                 // Its monotonic twin, from the same instant. The stats are REALTIME (they
                 // fold the host's clock offset in), while the cadence loop and
                 // `releaseOutputBufferAtTime` are both CLOCK_MONOTONIC — and the loop is fed
                 // and read in one domain, never converted (`punktfunk_core::phase`: a
                 // constant offset between domains is what its offset estimator absorbs).
-                decoded_mono_ns: now_monotonic_ns(),
+                handed_back_mono_ns: now_monotonic_ns(),
             });
         })),
         on_format_changed: Some(Box::new(move |_fmt| {
@@ -819,7 +818,10 @@ struct Started {
 /// time; [`RungFloor`] raises `floor` for that. The rungs shed, most-suspect first:
 ///
 ///   1. The ASC reader's `COMPOSER_OVERLAY` usage — overlay + GPU-sampled + vendor-vdec in one
-///      allocation is what an old OMX-era gralloc refuses (see [`AscSink::create`]).
+///      allocation is what an old OMX-era gralloc refuses (see [`AscSink::create`]) — and
+///      Qualcomm's output-fence keys, which only the overlay rung sets
+///      ([`crate::codec_format::fence_by_default`]).
+///      A hang on a fenced rung steps down here, not past every reader.
 ///   2. The `AImageReader` entirely — an app-side BufferQueue consumer at all is the residual
 ///      suspect (a vendor OMX component keying on queues-to-composer).
 ///   3. The aggressive low-latency key set.
@@ -936,14 +938,14 @@ fn bring_up(
             })
         });
         // After the sink: only the ASC reader reads the acquire fence `qti-fence` returns.
-        let format = low_latency_format(
+        let (format, fenced) = low_latency_format(
             mime,
             &mode,
             &codec_name,
             keys,
             hdr_static.as_ref(),
             low_delay,
-            asc.is_some(),
+            asc.is_some() && backend == Some(true),
         );
         // The decoder's output surface: the reader's window when ASC is active, else the SurfaceView.
         let configure_window: &NativeWindow = asc.as_ref().map_or(window, |a| a.reader_window());
@@ -976,7 +978,9 @@ fn bring_up(
             }
         }
         let backends: Vec<Option<bool>> = rungs.iter().map(|r| r.0).collect();
-        let lower_rung = rung_after_failure(&backends, rung, asc.is_some());
+        // A hang on a fenced rung blames the fence keys first: the next rung, a reader too,
+        // has none.
+        let lower_rung = rung_after_failure(&backends, rung, asc.is_some() && !fenced);
         return Some(Started {
             codec,
             asc,
@@ -1060,6 +1064,11 @@ pub(super) struct Ctx {
 impl Ctx {
     pub(super) fn offset(&self) -> i64 {
         self.clock_offset.load(Ordering::Relaxed)
+    }
+
+    /// The overlay or automatic bitrate reads the decode stage.
+    pub(super) fn measures_decode(&self) -> bool {
+        self.stats.enabled() || self.measure_decode
     }
 
     /// [`note_decode_done`] with this session's client, ABR switch and overlay.
@@ -1437,14 +1446,14 @@ impl State {
             DecodeEvent::OutputAvailable {
                 index,
                 pts_us,
-                decoded_ns,
-                decoded_mono_ns,
+                handed_back_ns,
+                handed_back_mono_ns,
             } => {
                 self.ready.push(OutputReady {
                     index,
                     pts_us,
-                    decoded_ns,
-                    decoded_mono_ns,
+                    handed_back_ns,
+                    handed_back_mono_ns,
                     received_ns: None,
                 });
                 self.tally.out += 1;
@@ -1763,12 +1772,12 @@ impl State {
     }
 
     /// Pair each ready output's decode stage: the ABR decode signal + the HUD histogram consume
-    /// the receipt map; the split's codec-pure half needs only the queued stamp, so it records
-    /// even with both off (that keeps the 1 Hz pf.present line HUD-off readable). Every sink's
-    /// line drains the split from `ctx.meter`. The ASC sink times the decode itself, to the
-    /// acquire fence; the SurfaceView sink's decode ends here, at the hand-back.
+    /// the receipt map; the split's queued → hand-back half needs only the queued stamp, so it
+    /// records even with both off (that keeps the 1 Hz pf.present line HUD-off readable). Every
+    /// sink's line drains the split from `ctx.meter`. The ASC sink ends the decode stage itself,
+    /// at the acquire fence; the SurfaceView sink's ends here, at the hand-back.
     fn note_decode_stage(&mut self, ctx: &Ctx) {
-        let want_stage = ctx.stats.enabled() || ctx.measure_decode;
+        let want_stage = ctx.measures_decode();
         let done_here = !self.sink.is_asc();
         let clock_offset = ctx.offset();
         let mut g = ctx
@@ -1777,20 +1786,20 @@ impl State {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for o in &mut self.ready {
             let received_ns = if want_stage {
-                note_handed_back(&ctx.stats, &mut g, o.pts_us, o.decoded_ns)
+                note_handed_back(&ctx.stats, &mut g, o.pts_us, o.handed_back_ns)
             } else {
                 None
             };
             o.received_ns = received_ns;
             if want_stage && done_here {
-                ctx.note_decode_done(o.pts_us, received_ns, o.decoded_ns);
+                ctx.note_decode_done(o.pts_us, received_ns, o.handed_back_ns);
             }
             let queued = take_by_pts(&mut self.queued_stamps, o.pts_us);
             // Held: the AU after this picture's was already in the codec when it came out.
             let next = self.queued_stamps.front().map(|&(_, q)| q);
-            let held = next.is_some_and(|q| q <= o.decoded_ns);
+            let held = next.is_some_and(|q| q <= o.handed_back_ns);
             self.tally.held += u64::from(held);
-            let codec_us = queued.map(|q| ((o.decoded_ns - q).max(0) / 1000) as u64);
+            let codec_us = queued.map(|q| ((o.handed_back_ns - q).max(0) / 1000) as u64);
             let gap_us = match (queued, std::mem::replace(&mut self.last_queued, queued)) {
                 (Some(q), Some(last)) => Some(((q - last).max(0) / 1000) as u64),
                 _ => None,
@@ -1816,8 +1825,9 @@ impl State {
                 (Some(q), Some(r)) => Some(((q - r).max(0) / 1000) as u64),
                 _ => None,
             };
-            // Same formula + clamp as the HUD's capture→decoded headline in `note_decode_done`.
-            let e2e_ns = o.decoded_ns + clock_offset as i128 - o.pts_us as i128 * 1000;
+            // Ends at the hand-back, like `codecMs`; the HUD's capture→decoded ends where
+            // `note_decode_done` says, at the fence on ASC.
+            let e2e_ns = o.handed_back_ns + clock_offset as i128 - o.pts_us as i128 * 1000;
             ctx.meter
                 .note_decode(feed_us, codec_us, crate::stats::sane_us(e2e_ns));
         }

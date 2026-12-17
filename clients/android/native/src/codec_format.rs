@@ -47,11 +47,64 @@ pub(crate) fn qti_fence_eligible(codec_name: &str, sdk: u32) -> bool {
     codec_name.to_ascii_lowercase().starts_with("c2.qti") && sdk >= 33
 }
 
+/// Whether a decoder gets `qti-fence` without a forced profile: it is [`qti_fence_eligible`], the
+/// low-latency keys are aggressive, and it renders into the ASC overlay reader. Only the ASC sink
+/// reads the acquire fence, and only the ladder's first rung sets the keys, so the next rung
+/// sheds them and keeps ASC.
+pub(crate) fn fence_by_default(
+    overlay_reader: bool,
+    aggressive: bool,
+    codec_name: &str,
+    sdk: u32,
+) -> bool {
+    overlay_reader && aggressive && qti_fence_eligible(codec_name, sdk)
+}
+
+/// A fence as one read sees it.
+pub(crate) enum FenceState {
+    /// Signalled at this `CLOCK_MONOTONIC` instant.
+    Signalled(i64),
+    /// Resolved in error: its producer gave the buffer up (a decoder's dropped or flushed
+    /// frame), and a consumer that waited on it read unfinished pixels.
+    Errored,
+    /// Still pending, invalid, or unreadable.
+    Pending,
+}
+
+/// Where one acquired frame's decode ends, as [`decode_end`] reads it.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DecodeEnd {
+    /// At this `CLOCK_MONOTONIC` instant.
+    At(i64),
+    /// Not yet: the fence is pending.
+    Pending,
+    /// Never: the fence errored, so the decoder gave the frame up.
+    Lost,
+}
+
+/// Where a frame's decode ends, from its acquire fence's `state` read at `now_ns` (`None`: no
+/// fence). A frame without a fence ends at its hand-back, a signalled fence at its signal but
+/// never before the hand-back. A fence still pending `patience_ns` after the hand-back ends at
+/// that bound, the least the decode took.
+pub(crate) fn decode_end(
+    state: Option<FenceState>,
+    handed_back_ns: i64,
+    now_ns: i64,
+    patience_ns: i64,
+) -> DecodeEnd {
+    match state {
+        None => DecodeEnd::At(handed_back_ns),
+        Some(FenceState::Signalled(at)) => DecodeEnd::At(at.max(handed_back_ns)),
+        Some(FenceState::Pending) if now_ns - handed_back_ns <= patience_ns => DecodeEnd::Pending,
+        Some(FenceState::Pending) => DecodeEnd::At(handed_back_ns + patience_ns),
+        Some(FenceState::Errored) => DecodeEnd::Lost,
+    }
+}
+
 /// The low-latency profile to apply: `forced` when it names one (`standard`, `off`, `mtk-tv`,
-/// `mtk-boost`, `qti-fence`, `rtk-lowdelay`), else `qti-fence` when `fence` (the caller reads
-/// the acquire fence and the decoder is [`qti_fence_eligible`]), else `mtk-tv` for a `c2.mtk`
-/// decoder when `half_rate_tv` says the platform is one, else `standard`. `half_rate_tv` runs
-/// only for a `c2.mtk` decoder.
+/// `mtk-boost`, `qti-fence`, `rtk-lowdelay`), else `qti-fence` when `fence`
+/// ([`fence_by_default`]), else `mtk-tv` for a `c2.mtk` decoder when `half_rate_tv` says the
+/// platform is one, else `standard`. `half_rate_tv` runs only for a `c2.mtk` decoder.
 pub(crate) fn low_latency_profile<'a>(
     forced: Option<&'a str>,
     codec_name: &str,
@@ -887,6 +940,95 @@ mod tests {
                 tv
             });
             assert_eq!((got, ran.get()), (want, asked), "{name}");
+        }
+    }
+
+    #[test]
+    fn only_the_overlay_reader_with_aggressive_keys_takes_the_fence_by_default() {
+        // (name, overlay reader, aggressive, decoder, sdk, fence)
+        let rows = [
+            (
+                "all four",
+                true,
+                true,
+                "c2.qti.hevc.decoder.low_latency",
+                33,
+                true,
+            ),
+            (
+                "no overlay reader",
+                false,
+                true,
+                "c2.qti.hevc.decoder",
+                35,
+                false,
+            ),
+            (
+                "Low-latency mode off",
+                true,
+                false,
+                "c2.qti.hevc.decoder",
+                35,
+                false,
+            ),
+            ("Android 12", true, true, "c2.qti.hevc.decoder", 32, false),
+            (
+                "OMX Qualcomm",
+                true,
+                true,
+                "omx.qcom.video.decoder.hevc",
+                35,
+                false,
+            ),
+            (
+                "another vendor",
+                true,
+                true,
+                "c2.mtk.hevc.decoder",
+                35,
+                false,
+            ),
+        ];
+        for (name, overlay, aggressive, decoder, sdk, want) in rows {
+            assert_eq!(
+                fence_by_default(overlay, aggressive, decoder, sdk),
+                want,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_decode_ends_at_its_fence_and_a_stuck_fence_at_the_patience_bound() {
+        use FenceState::{Errored, Pending, Signalled};
+        const HANDED: i64 = 1_000;
+        const PATIENCE: i64 = 200;
+        // (name, fence, now, end)
+        let rows = [
+            ("no fence", None, 1_000, DecodeEnd::At(HANDED)),
+            (
+                "signalled after",
+                Some(Signalled(1_150)),
+                1_300,
+                DecodeEnd::At(1_150),
+            ),
+            (
+                "signalled before",
+                Some(Signalled(900)),
+                1_300,
+                DecodeEnd::At(HANDED),
+            ),
+            ("pending", Some(Pending), 1_200, DecodeEnd::Pending),
+            (
+                "pending too long",
+                Some(Pending),
+                1_201,
+                DecodeEnd::At(HANDED + PATIENCE),
+            ),
+            ("errored", Some(Errored), 1_100, DecodeEnd::Lost),
+        ];
+        for (name, fence, now, want) in rows {
+            assert_eq!(decode_end(fence, HANDED, now, PATIENCE), want, "{name}");
         }
     }
 

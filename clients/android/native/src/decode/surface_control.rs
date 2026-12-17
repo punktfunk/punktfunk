@@ -631,16 +631,7 @@ fn sync_file_read(fence: BorrowedFd<'_>) -> Option<(i32, u64)> {
     }
 }
 
-/// A fence as one read sees it.
-pub(super) enum FenceState {
-    /// Signalled at this `CLOCK_MONOTONIC` instant.
-    Signalled(i64),
-    /// Resolved in error: its producer gave the buffer up (a decoder's dropped or flushed
-    /// frame), and a consumer that waited on it read unfinished pixels.
-    Errored,
-    /// Still pending, invalid, or unreadable.
-    Pending,
-}
+pub(super) use crate::codec_format::FenceState;
 
 /// `fence`'s state from one sync_file read.
 pub(super) fn fence_state(fence: BorrowedFd<'_>) -> FenceState {
