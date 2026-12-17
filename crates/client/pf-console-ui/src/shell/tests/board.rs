@@ -505,6 +505,7 @@ fn the_board_groups_by_side() {
             host: "Battlestation".into(),
             game: Some("Aurora Drift".into()),
             profile: Some("Anna".into()),
+            ..Plays::default()
         })
     };
     let (mut split, _c, _l) = fresh();

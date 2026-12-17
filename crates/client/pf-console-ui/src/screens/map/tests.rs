@@ -15,6 +15,7 @@ fn game() -> Plays {
         host: "Battlestation".into(),
         game: Some("Aurora Drift".into()),
         profile: Some("Anna".into()),
+        ..Plays::default()
     }
 }
 

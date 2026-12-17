@@ -41,6 +41,10 @@ pub struct Plays {
     pub host: String,
     pub game: Option<String>,
     pub profile: Option<String>,
+    /// The host's pin, and the id of the profile the side dialed as: what a side on the same
+    /// host is told of it.
+    pub fp_hex: String,
+    pub profile_id: Option<String>,
 }
 
 /// One side as the consoles see it.
@@ -85,6 +89,20 @@ impl Split {
     /// More than one side: the board groups and the map moves people.
     pub(crate) fn split(&self) -> bool {
         self.sides.len() > 1
+    }
+
+    /// The other sides that stream from the host pinned `fp`, each with the profile id it
+    /// dialed as.
+    pub(crate) fn others_on<'a>(
+        &'a self,
+        fp: &'a str,
+    ) -> impl Iterator<Item = (SideId, Option<&'a str>)> + 'a {
+        (self.sides.iter())
+            .filter(|f| f.side != self.this)
+            .filter_map(move |f| {
+                let plays = f.plays.as_ref().filter(|p| p.fp_hex == fp)?;
+                Some((f.side, plays.profile_id.as_deref()))
+            })
     }
 }
 

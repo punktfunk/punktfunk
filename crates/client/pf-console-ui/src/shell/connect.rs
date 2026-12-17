@@ -483,7 +483,33 @@ impl Shell {
             host: listed.map_or_else(|| intent.title.clone(), |h| h.name.clone()),
             game: intent.launch.as_ref().map(|_| intent.title.clone()),
             profile: (intent.seat.as_ref()).map(|s| s.row.display_name.clone()),
+            fp_hex: intent.fp_hex.clone(),
+            profile_id: intent.profile.clone(),
         })
+    }
+
+    /// The first other side that streams from `intent`'s host. A launch on this device's own
+    /// host dials nothing, so it has none.
+    fn side_on(&self, intent: &ConnectIntent) -> Option<pf_client_core::sides::SideId> {
+        let mut on = self.split.as_ref()?.others_on(&intent.fp_hex);
+        on.next().map(|(side, _)| side).filter(|_| !intent.local)
+    }
+
+    /// Instead of dialing a host another side plays on, everyone on this side moves to `side`:
+    /// the run loop carries each move out as the map's.
+    fn join_side(&mut self, side: pf_client_core::sides::SideId) {
+        use pf_client_core::sides::{MapAction, Who};
+        self.connect = Connect::Idle;
+        let Some(split) = &self.split else {
+            return;
+        };
+        let here = split.sides.iter().find(|f| f.side == split.this);
+        let Some(here) = here else {
+            return;
+        };
+        let pads = here.pads.iter().map(|&pad| Who::Pad(pad));
+        let who: Vec<Who> = pads.chain(here.keyboard.then_some(Who::Keyboard)).collect();
+        (self.map_actions).extend(who.into_iter().map(|who| MapAction::Move(who, side)));
     }
 
     /// The profile this side's call to host `fp` names (`as`): the one its stream dialed as on
@@ -907,11 +933,16 @@ impl Shell {
     }
 
     /// Every connect starts here. One that asks first waits for the box's profile list
-    /// ([`Self::tick_asking`]), under any connect card already up; the rest dial now. After
-    /// another takeover the ask's card is up at once. An ask starts a connect whose dial is no
-    /// retry, unless [`Self::ask_again`] says so.
+    /// ([`Self::tick_asking`]), under any connect card already up. One that can't ask, to a
+    /// host another side plays on, joins that side; the rest dial now. After another takeover
+    /// the ask's card is up at once. An ask starts a connect whose dial is no retry, unless
+    /// [`Self::ask_again`] says so.
     pub(crate) fn start_connect(&mut self, mut intent: ConnectIntent) {
         let Some(ask) = intent.ask.take().filter(|_| self.profiles.asks()) else {
+            // A host whose profiles this console can't read offers no second seat.
+            if let Some(side) = self.side_on(&intent).filter(|_| intent.seat.is_none()) {
+                return self.join_side(side);
+            }
             return self.dial_when_seated(intent);
         };
         self.retry = false;
@@ -940,9 +971,11 @@ impl Shell {
     }
 
     /// The asking connect, once its list lands or [`PROFILES_WAIT`] passes. A refused pick being
-    /// retried is read against the list first ([`profiles::relist`]). Then who plays is core's
-    /// [`profiles::ask`] over the card's remembered pick: a late or failed list dials as that
-    /// pick, and the picker opens where the list leaves the choice open.
+    /// retried is read against the list first ([`profiles::relist`]). A host another side plays
+    /// on is joined unless the list offers a second seat ([`profiles::second_seat`]), and then
+    /// the picker opens with no pick applied. Otherwise who plays is core's [`profiles::ask`]
+    /// over the card's remembered pick: a late or failed list dials as that pick, and the picker
+    /// opens where the list leaves the choice open.
     pub(super) fn tick_asking(&mut self) {
         let t = self.t();
         let Connect::Asking { ask: a, card } = &self.connect else {
@@ -995,6 +1028,25 @@ impl Shell {
                     return self.show_toast_kind(line, ToastKind::Error);
                 }
             }
+        }
+        // Another side plays on this host: join it, or ask who plays with no pick applied.
+        if let Some(side) = self.side_on(&intent) {
+            let split = self.split.as_ref();
+            let in_use: Vec<Option<&str>> = (split.into_iter())
+                .flat_map(|s| s.others_on(&intent.fp_hex).map(|(_, p)| p))
+                .collect();
+            let listed = fetched.flatten();
+            if !profiles::second_seat(listed.as_deref(), &in_use) {
+                return self.join_side(side);
+            }
+            let listed = listed.unwrap_or_default();
+            let lead = (listed.iter())
+                .find(|p| !in_use.contains(&Some(p.id.as_str())))
+                .map(|p| p.id.clone());
+            let ask = ProfileAsk { saved: None, ..ask };
+            let screen =
+                crate::screens::profiles::ProfilesScreen::before(intent, ask, listed, None, lead);
+            return self.apply_nav(Nav::Push(Box::new(Screen::Profiles(screen))));
         }
         // The row as it stands now: a shelf's copy predates a pick made since it opened.
         let saved = self

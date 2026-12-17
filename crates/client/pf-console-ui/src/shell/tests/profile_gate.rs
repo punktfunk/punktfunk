@@ -636,3 +636,44 @@ fn a_covered_connect_keeps_its_card_through_the_ask() {
     assert_eq!(launched_as(&mut s), Some(Some("kid".into())));
     assert_eq!(s.connect.card().map(|c| c.appear), Some(1.0));
 }
+
+/// A split screen whose left side plays on host `aa11` as Kid; the shell is the right side's
+/// console, with controller 2 on it.
+fn split_beside_kid(s: &mut Shell) -> pf_client_core::sides::SideId {
+    use crate::screens::map::Plays;
+    use pf_client_core::sides::{Sides, Who};
+    let mut sides = Sides::new(4);
+    sides.came_into_use(1);
+    sides.came_into_use(2);
+    let left = sides.keyboard();
+    let right = sides.open(Who::Pad(2)).unwrap();
+    let plays = |side| {
+        (side == left).then(|| Plays {
+            host: "Battlestation".into(),
+            fp_hex: "aa11".into(),
+            profile_id: Some("kid".into()),
+            ..Plays::default()
+        })
+    };
+    s.set_sides(&sides, right, plays);
+    left
+}
+
+/// A host whose profiles all play on its own desktop has no second seat: the right side's
+/// controller moves to the left side, which plays there, and nothing dials.
+#[test]
+fn a_host_without_a_second_seat_joins_the_side_that_plays_on_it() {
+    use pf_client_core::sides::{MapAction, Who};
+    let (mut s, console, _bus, row) = asking(pick("own", "Ben"));
+    let left = split_beside_kid(&mut s);
+    s.start_connect(ConnectIntent::to_host(&row, None));
+    console.set_profiles("aa11", listed(&[("kid", "Kid"), ("own", "Ben")]));
+    s.sync();
+    assert_eq!(launched_as(&mut s), None, "nothing dials");
+    assert!(!matches!(s.stack.last(), Some(Screen::Profiles(_))));
+    assert_eq!(
+        s.take_map_action(),
+        Some(MapAction::Move(Who::Pad(2), left))
+    );
+    assert_eq!(s.take_map_action(), None, "the keyboard stays on the left");
+}
