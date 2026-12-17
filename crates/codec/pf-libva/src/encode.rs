@@ -318,9 +318,14 @@ impl Encoder {
                 "VAAPI: Intel's full HEVC entrypoint runs its fastest preset"
             );
         }
-        if supported_rc & vah::VA_RC_CBR == 0 {
+        let hevc = matches!(codec, CodecParams::Hevc { .. });
+        let Some(rate_control) = rate_control_mode(hevc, vendor, supported_rc) else {
             bail!("this driver offers no CBR rate control for profile {profile}");
-        }
+        };
+        tracing::info!(
+            vbr = rate_control == vah::VA_RC_VBR,
+            "VAAPI rate control (VBR peaked at the target on Intel H.264, CBR elsewhere)"
+        );
         // The driver dictates HEVC's block sizes and which tools it has; the SPS is
         // written from its word, as ffmpeg does, and a silent driver gets ffmpeg's
         // guess.
@@ -367,7 +372,7 @@ impl Encoder {
             },
             VaConfigAttrib {
                 kind: VA_CONFIG_ATTRIB_RATE_CONTROL,
-                value: vah::VA_RC_CBR,
+                value: rate_control,
             },
             VaConfigAttrib {
                 kind: VA_CONFIG_ATTRIB_ENC_PACKED_HEADERS,
@@ -1409,6 +1414,22 @@ fn preset(hevc: bool, entrypoint: c_int, vendor: Option<u32>, range: u32) -> Opt
         .then_some(range)
 }
 
+/// The rate control a session asks for, from what the driver `supported`: VBR peaked at the
+/// target for Intel H.264, CBR everywhere else, `None` when the driver offers neither.
+///
+/// iHD's CBR pads every picture to the one-frame buffer whatever `disable_bit_stuffing` says,
+/// and its bitrate control then starves the picture: about a tenth of the rate is picture, at a
+/// quantizer near 48. Its VBR holds the same buffer with no padding. radeonsi is the other way
+/// round: its VBR overshoots the buffer, and its CBR holds it.
+fn rate_control_mode(hevc: bool, vendor: Option<u32>, supported: u32) -> Option<u32> {
+    let vbr = !hevc && vendor == Some(PCI_VENDOR_INTEL) && supported & vah::VA_RC_VBR != 0;
+    if vbr {
+        Some(vah::VA_RC_VBR)
+    } else {
+        (supported & vah::VA_RC_CBR != 0).then_some(vah::VA_RC_CBR)
+    }
+}
+
 pub fn open(params: SessionParams, codec: CodecParams) -> Result<Encoder> {
     let va = crate::Libva::load().context("libva")?;
     let display = Display::open(va).context("no VAAPI display")?;
@@ -1500,6 +1521,23 @@ mod direct_ingest_tests {
             preset(true, full, intel, vahevc::VA_ATTRIB_NOT_SUPPORTED),
             None
         );
+    }
+
+    #[test]
+    fn only_intel_h264_runs_vbr() {
+        let (cbr, vbr, both) = (
+            vah::VA_RC_CBR,
+            vah::VA_RC_VBR,
+            vah::VA_RC_CBR | vah::VA_RC_VBR,
+        );
+        let (intel, amd) = (Some(PCI_VENDOR_INTEL), Some(0x1002));
+        assert_eq!(rate_control_mode(false, intel, both), Some(vbr));
+        assert_eq!(rate_control_mode(false, intel, vbr), Some(vbr));
+        assert_eq!(rate_control_mode(false, intel, cbr), Some(cbr));
+        assert_eq!(rate_control_mode(true, intel, both), Some(cbr));
+        assert_eq!(rate_control_mode(false, amd, both), Some(cbr));
+        assert_eq!(rate_control_mode(false, None, both), Some(cbr));
+        assert_eq!(rate_control_mode(false, amd, vbr), None);
     }
 
     #[test]
