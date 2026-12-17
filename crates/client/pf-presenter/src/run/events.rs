@@ -98,7 +98,15 @@ impl Shell {
             Event::KeyDown { .. } | Event::KeyUp { .. } | Event::TextInput { .. } => {
                 aim::Input::Keys
             }
-            Event::MouseMotion { .. } | Event::MouseWheel { .. } => aim::Input::Pointer,
+            Event::MouseMotion { x, y, .. }
+            | Event::MouseWheel {
+                mouse_x: x,
+                mouse_y: y,
+                ..
+            } => {
+                let (x, y) = px(x, y);
+                aim::Input::Pointer { x, y }
+            }
             Event::MouseButtonDown { x, y, .. } => {
                 let (x, y) = px(x, y);
                 aim::Input::Press { x, y }

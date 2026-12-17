@@ -1,8 +1,9 @@
-//! Which side of the window an input event acts on, as windows do it. Keys, text, motion and
-//! the wheel go to the side the keyboard is on. A press or a touch goes to the side under it
-//! and clicks that side, so the keyboard is there from then on. A press while a button is held
-//! stays on the side the button went down on, and a capture that locks the pointer keeps every
-//! pointer event on the keyboard's side. A finger stays with the side it touched until it lifts.
+//! Which side of the window an input event acts on, as windows do it. Keys and text go to the
+//! side the keyboard is on; motion and the wheel to the side under the pointer. A press or a
+//! touch goes to the side under it and clicks that side, so the keyboard is there from then on.
+//! While a button is held, the pointer stays on the side the button went down on, and a capture
+//! that locks the pointer keeps every pointer event on the keyboard's side. A finger stays with
+//! the side it touched until it lifts.
 //!
 //! When a click moves the keyboard, the side it leaves lets go of what it holds ([`leave`]),
 //! so no key or button stays down there. A stream's end leaves its side open ([`on_end`]).
@@ -17,8 +18,8 @@ use pf_client_core::sides::{SideId, Sides};
 pub(super) enum Input {
     /// A key or text.
     Keys,
-    /// Motion or the wheel.
-    Pointer,
+    /// Motion or the wheel, with the pointer at `x`, `y`.
+    Pointer { x: u32, y: u32 },
     /// A mouse button goes down.
     Press { x: u32, y: u32 },
     /// A mouse button comes up.
@@ -72,7 +73,10 @@ impl Aim {
         match input {
             Input::Window => Target::Window,
             Input::Keys => Target::Side(keyboard),
-            Input::Pointer => Target::Side(held.unwrap_or(keyboard)),
+            Input::Pointer { x, y } => {
+                let under = || f.layout.side_at(w, h, x, y).unwrap_or(keyboard);
+                Target::Side(held.unwrap_or_else(under))
+            }
             Input::Press { x, y } => {
                 let under = || f.layout.side_at(w, h, x, y).unwrap_or(keyboard);
                 let side = held.unwrap_or_else(under);
@@ -183,15 +187,18 @@ mod tests {
         let (mut layout, a, b) = two();
         let (left, right) = ((100, 10), (1500, 10));
         let press = |(x, y)| Press { x, y };
+        let pointer = |(x, y)| Pointer { x, y };
         let touch = |finger, (x, y)| Touch { finger, x, y };
         let rows: &[(Input, SideId, bool, Target)] = &[
-            // Keys, text, motion and the wheel go to the keyboard's side.
+            // Keys and text go to the keyboard's side.
             (Keys, a, false, Target::Side(a)),
             (Keys, b, false, Target::Side(b)),
-            (Pointer, a, false, Target::Side(a)),
+            (pointer(left), a, false, Target::Side(a)),
+            // Unheld, the pointer moves and scrolls on the side under it.
+            (pointer(right), a, false, Target::Side(b)),
             // A press clicks the side under it; the drag stays there until the last lift.
             (press(right), a, false, Target::Click(b)),
-            (Pointer, b, false, Target::Side(b)),
+            (pointer(left), b, false, Target::Side(b)),
             (press(left), b, false, Target::Click(b)),
             (Lift, b, false, Target::Side(b)),
             (Lift, b, false, Target::Side(b)),
@@ -199,7 +206,7 @@ mod tests {
             (Lift, a, false, Target::Side(a)),
             // A locked pointer stays on the keyboard's side, a press included.
             (press(right), a, true, Target::Side(a)),
-            (Pointer, a, true, Target::Side(a)),
+            (pointer(right), a, true, Target::Side(a)),
             (Lift, a, true, Target::Side(a)),
             (press(right), a, false, Target::Click(b)),
             (Lift, b, false, Target::Side(b)),
@@ -304,7 +311,8 @@ mod tests {
             gone: false,
         };
         assert_eq!(aim.step(finger, &facts), Target::Side(a));
-        assert_eq!(aim.step(Input::Pointer, &facts), Target::Side(a));
+        let pointer = Input::Pointer { x: 100, y: 0 };
+        assert_eq!(aim.step(pointer, &facts), Target::Side(a));
     }
 
     /// What the side the keyboard leaves lets go of.
