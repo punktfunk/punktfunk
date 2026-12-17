@@ -8,7 +8,9 @@
 // slot, so a Puck with four pads claims four. A slot is claimed on the source's first state
 // report (arrival `.steamController2`, `.steamController2Puck` for a Puck slot) and released on
 // link drop, suspend, stop or a Puck disconnect; the index is the pad's player number minus one
-// (`GamepadManager.reserveExternalPad`).
+// (`GamepadManager.reserveExternalPad`). The capture plays on its session's side: a pad claims
+// only while a new controller lands there (`PadSides.newcomersLand`), and one its window moves to
+// another side is released here, on this side's host.
 //
 // - Raw plane: every report goes to core (`sendHidReport`), which gates it (`setSc2Gate`).
 // - Typed mirror: buttons, sticks and triggers also go out typed, for a host that degraded the kind.
@@ -24,6 +26,7 @@ import AppKit
 #else
 import UIKit
 #endif
+import Combine
 import Foundation
 
 private let log = ClientLog(category: "gamepad")
@@ -31,6 +34,9 @@ private let log = ClientLog(category: "gamepad")
 public final class Sc2Capture {
     private let connection: PunktfunkConnection
     private let manager: GamepadManager
+    /// The session's side (`GamepadCapture.side`).
+    private let side: UUID
+    private var movedSub: AnyCancellable?
     /// The link delegate/report queue — USER_INTERACTIVE (SDL's warning: BLE packets are
     /// silently dropped if the consumer stalls).
     private let queue = DispatchQueue(
@@ -60,6 +66,8 @@ public final class Sc2Capture {
         /// The player rules' handle for this pad while it holds `padIndex`.
         var padHandle: Int32?
         var claimPending = false
+        /// Its claim waits for a side (`PadSides.newcomersLand`), with `claimPending` still set.
+        var waiting = false
         /// What the HOST has been told is held (wire layout) — the typed mirror's diff state,
         /// gated, so it is 0 for anything the ring swallowed.
         var wireButtons: UInt32 = 0
@@ -151,9 +159,10 @@ public final class Sc2Capture {
     /// The bindings a pad engine runs; the dial only while the session opens it.
     private var padBindings: [Shortcuts.Binding] { shortcuts.runnable(dial: onShortcut != nil) }
 
-    public init(connection: PunktfunkConnection, manager: GamepadManager) {
+    public init(connection: PunktfunkConnection, manager: GamepadManager, side: UUID) {
         self.connection = connection
         self.manager = manager
+        self.side = side
         shortcuts = connection.settings.resolvedShortcuts
         link = Sc2BleLink(
             queue: queue,
@@ -243,6 +252,9 @@ public final class Sc2Capture {
         lock.unlock()
         // Take the hardware off the menu-nav reader (iOS): one peripheral, one central.
         manager.holdSc2Hardware(true)
+        movedSub = manager.sidesMoved.sink { [weak self] move in
+            MainActor.assumeIsolated { self?.sidesMoved(move) }
+        }
         // The observers run on main, where `start` put this object; the weak reference crosses
         // no thread.
         nonisolated(unsafe) weak let weakSelf = self
@@ -333,12 +345,29 @@ public final class Sc2Capture {
         lock.unlock()
         guard !wasStopped else { return }
         if Self.running === self { Self.running = nil }
+        movedSub = nil
         manager.steamController2Claims = 0
         manager.holdSc2Hardware(false)
         observers.forEach { NotificationCenter.default.removeObserver($0) }
         observers.removeAll()
         releaseAll(reason: "stop")
         stopTransport()
+    }
+
+    /// The sides moved. A claimed pad its window put on another side lets go of this side's host;
+    /// a pad that waited for a side tries again with its next report.
+    @MainActor
+    private func sidesMoved(_ move: GamepadManager.SidesMove) {
+        lock.lock()
+        let claimed = sources.compactMap { key, src in src.padHandle.map { (key, $0) } }
+        if move == .take {
+            for src in sources.values where src.waiting { (src.waiting, src.claimPending) = (false, false) }
+        }
+        lock.unlock()
+        guard move == .letGo else { return }
+        for (key, handle) in claimed where !manager.sides.on(handle, side) {
+            releaseSource(key, reason: "moved to another side", stopRumble: true)
+        }
     }
 
     /// Replay one host raw write on the physical pad that claimed `pad` — wire this to
@@ -582,6 +611,14 @@ public final class Sc2Capture {
                 let dongle = self.isDongleSource(source)
                 let kind: PunktfunkConnection.GamepadType = self.isClassicSource(source)
                     ? .steamController : dongle ? .steamController2Puck : .steamController2
+                // A pad waits for a side while its window places new controllers elsewhere:
+                // `claimPending` holds its reports back until the sides move.
+                guard self.manager.sides.newcomersLand(on: self.side) else {
+                    self.lock.lock()
+                    src.waiting = true
+                    self.lock.unlock()
+                    return
+                }
                 // The pad takes its player number's index, as a GameController pad does.
                 let reserved = self.manager.reserveExternalPad(key: "sc2:\(kind.rawValue)")
                 let index = reserved.map { UInt8($0.index) }

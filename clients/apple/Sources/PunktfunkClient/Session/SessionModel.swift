@@ -1305,7 +1305,7 @@ final class SessionModel: ObservableObject {
         // feedback's hidRaw sink. The wire slot is claimed on the first state report.
         if settings.sc2Capture, settings.gamepadForwarding, conn.canSendGamepad {
             Sc2Capture.holdTwins(manager: .shared) // before GamepadCapture forwards a twin
-            let sc2 = Sc2Capture(connection: conn, manager: .shared)
+            let sc2 = Sc2Capture(connection: conn, manager: .shared, side: side)
             // A captured SC2's raw feed bypasses GC, so it brings its own escape chord.
             sc2.onDisconnectRequest = { [weak self] in self?.disconnect() }
             // The shortcuts and the ring's pad path, the same hooks GamepadCapture gets below.
