@@ -244,10 +244,14 @@ pub(crate) fn reconcile(
     })
 }
 
-/// Whether a stored result still describes this install, now running `current`. A staged
-/// update is over once the box runs anything else; any other result, once neither version runs.
+/// Whether a stored result still describes this install, now running `current`. A success
+/// lasts while its new version runs. A failure or a staged update lasts while the old one runs.
 pub(crate) fn result_still_current(result: &ResultRecord, current: &str) -> bool {
-    result.from == current || (!result.staged && result.to == current)
+    if result.ok && !result.staged {
+        result.to == current
+    } else {
+        result.from == current
+    }
 }
 
 #[cfg(test)]
@@ -257,17 +261,24 @@ mod tests {
     /// A reboot into a staged update, or an update made by hand, retires the stored result.
     #[test]
     fn a_result_lasts_while_it_names_the_running_version() {
-        let result = |from: &str, to: &str, staged| ResultRecord {
-            from: from.into(),
-            to: to.into(),
+        let result = |ok, staged| ResultRecord {
+            ok,
+            from: "1".into(),
+            to: "2".into(),
             staged,
             ..Default::default()
         };
-        assert!(result_still_current(&result("1", "2", true), "1"));
-        assert!(!result_still_current(&result("1", "2", true), "2"));
-        assert!(result_still_current(&result("1", "2", false), "2"));
-        assert!(result_still_current(&result("1", "2", false), "1"));
-        assert!(!result_still_current(&result("1", "2", false), "3"));
+        for (ok, staged, runs_1, runs_2) in [
+            (true, true, true, false),
+            (true, false, false, true),
+            // A failed update to 2, then 2 installed by hand: the failure is over.
+            (false, false, true, false),
+        ] {
+            let r = result(ok, staged);
+            assert_eq!(result_still_current(&r, "1"), runs_1, "{r:?}");
+            assert_eq!(result_still_current(&r, "2"), runs_2, "{r:?}");
+            assert!(!result_still_current(&r, "3"), "{r:?}");
+        }
     }
 
     /// Every stage the installer leg fails in names a message; the stage itself stays as detail.
