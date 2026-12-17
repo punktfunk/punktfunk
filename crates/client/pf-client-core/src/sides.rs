@@ -40,7 +40,7 @@ pub enum Who {
     Keyboard,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum Node {
     Side(SideId),
     /// `stacked`: `first` is above `second`. Otherwise `first` is left of `second`.
@@ -52,7 +52,7 @@ enum Node {
 }
 
 /// The sides of one window, and who is on each.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Sides {
     tree: Node,
     limit: usize,
@@ -221,7 +221,8 @@ impl Sides {
         }
     }
 
-    fn has(&self, side: SideId) -> bool {
+    /// `side` is open.
+    pub fn has(&self, side: SideId) -> bool {
         self.leaves().iter().any(|(s, _)| *s == side)
     }
 

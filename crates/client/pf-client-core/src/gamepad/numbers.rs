@@ -186,7 +186,8 @@ impl Numbers {
     }
 
     /// A stream attaches on `side` (`true`, once the rules know its open controllers) or
-    /// detaches. The rules hear a game start with the first stream and end after the last.
+    /// detaches. The rules hear a game start with the first stream and end after the last. A
+    /// stream that ends beside another gives up the places its host held.
     pub(super) fn stream(&mut self, side: SideId, on: bool, now: Instant) {
         let was = !self.streaming.is_empty();
         self.streaming.retain(|s| *s != side);
@@ -196,6 +197,14 @@ impl Numbers {
         let playing = !self.streaming.is_empty();
         if playing != was {
             self.step(Event::Playing(playing), now);
+        } else if !on {
+            let ends: Vec<u8> = (self.held.iter())
+                .filter(|h| h.side == side)
+                .map(|h| h.index + 1)
+                .collect();
+            for number in ends {
+                self.step(Event::HoldEnds { number }, now);
+            }
         }
     }
 
@@ -259,11 +268,26 @@ impl Numbers {
         held
     }
 
-    /// A controller is declared on wire pad `index`: the kind the host built there when the
-    /// controller resumes a hold, so the game keeps its pad.
-    pub(super) fn resume(&mut self, index: u8) -> Option<GamepadPref> {
+    /// A controller is declared on wire pad `index` of `side`: the kind the host built there
+    /// when it resumes a hold of that side, so the game keeps its pad. A hold of another side is
+    /// owed a remove there, and the controller declares a kind of its own.
+    pub(super) fn resume(&mut self, index: u8, side: SideId) -> Option<GamepadPref> {
         let i = self.held.iter().position(|h| h.index == index)?;
-        Some(self.held.remove(i).declared)
+        let held = self.held.remove(i);
+        if held.side == side {
+            return Some(held.declared);
+        }
+        self.ended.push((held.index, held.side));
+        None
+    }
+
+    /// The side whose host holds the number controller `pad` takes, while it holds it.
+    pub(super) fn held_side(&self, pad: u32) -> Option<SideId> {
+        let number = self.controller(pad)?.number?;
+        self.held
+            .iter()
+            .find(|h| h.index + 1 == number)
+            .map(|h| h.side)
     }
 
     /// Wire pads whose hold ended, after [`HOLD_FOR`](crate::players::HOLD_FOR) or with the
@@ -683,6 +707,11 @@ mod tests {
 
     /// The worker's close of the slot `pad` held on wire pad `index`: true when a remove goes out.
     fn close(n: &mut Numbers, pad: u32, index: u8, t: Instant) -> bool {
+        close_on(n, pad, index, SideId::FIRST, t)
+    }
+
+    /// [`close`] for a slot on `side`, as its controller disconnects.
+    fn close_on(n: &mut Numbers, pad: u32, index: u8, side: SideId, t: Instant) -> bool {
         let left: Vec<u32> = (n.players.controllers().iter())
             .filter_map(|c| c.pad)
             .filter(|&p| p != pad)
@@ -690,11 +719,120 @@ mod tests {
         n.keep(&left, t);
         !n.hold(
             index,
-            SideId::FIRST,
+            side,
             GamepadPref::DualSense,
             "054c:0ce6:P",
             GamepadPref::DualSense,
         )
+    }
+
+    /// The first side and a second one, as a window opens them.
+    fn two_sides() -> (SideId, SideId) {
+        let mut window = crate::sides::Sides::new(2);
+        let right = window
+            .open(crate::sides::Who::Keyboard)
+            .expect("a second side");
+        (SideId::FIRST, right)
+    }
+
+    /// The numbers freeze with the first stream on either side and are ordered again only after
+    /// the last one ends. A step on the Player row is refused while they are frozen.
+    #[test]
+    fn numbers_freeze_with_the_first_stream_and_thaw_after_the_last() {
+        let t = Instant::now();
+        let (left, right) = two_sides();
+        let mut n = Numbers::new(Vec::new(), Vec::new());
+        n.opened(1, None, &info("A", false), t);
+        n.opened(2, None, &info("B", false), t);
+        let step = |n: &mut Numbers| {
+            n.step_to(2, 1, t);
+            number(n, 2)
+        };
+        n.stream(left, true, t);
+        assert_eq!(step(&mut n), Some(2), "the first stream freezes them");
+        n.stream(right, true, t);
+        n.stream(left, false, t);
+        assert_eq!(step(&mut n), Some(2), "a stream still plays");
+        n.stream(right, false, t);
+        assert_eq!(step(&mut n), Some(1), "the last stream ended");
+    }
+
+    /// A controller that moves to the other side leaves its slot there with a remove, not a
+    /// hold, and is declared on the new side on the same wire index: its number minus one.
+    #[test]
+    fn a_controller_keeps_its_wire_index_across_sides() {
+        let t = Instant::now();
+        let (left, right) = two_sides();
+        let mut n = played(&[1, 2], t);
+        n.stream(right, true, t);
+        let held = n.hold(
+            1,
+            left,
+            GamepadPref::DualSense,
+            "054c:0ce6:P",
+            GamepadPref::DualSense,
+        );
+        assert!(
+            !held,
+            "a connected controller is removed from the side it left"
+        );
+        assert_eq!(n.due(&[2]), [(2, 1)], "the same wire index on the right");
+        assert_eq!(n.resume(1, right), None, "nothing held to resume");
+        assert!(n.take_ended().is_empty());
+    }
+
+    /// The same controller back takes its held number on the side whose host kept it. A spare
+    /// that takes a held number on the other side leaves that host a remove.
+    #[test]
+    fn a_held_number_comes_back_on_its_side() {
+        let t = Instant::now();
+        let (left, right) = two_sides();
+        let mut n = played(&[1, 2, 3], t);
+        n.stream(right, true, t);
+        assert!(!close_on(&mut n, 3, 2, right, t));
+        n.opened(9, None, &info("P3", false), t + Duration::from_secs(30));
+        assert_eq!(n.due(&[9]), [(9, 2)]);
+        assert_eq!(n.held_side(9), Some(right), "it comes back on the right");
+        assert_eq!(n.resume(2, right), Some(GamepadPref::DualSense));
+        assert_eq!(n.held_side(9), None, "it holds nothing now");
+
+        assert!(!close_on(&mut n, 2, 1, left, t));
+        n.opened(8, None, &info("Spare", false), t);
+        assert_eq!(n.due(&[8]), [(8, 1)]);
+        assert_eq!(n.held_side(8), Some(left));
+        assert_eq!(
+            n.resume(1, right),
+            None,
+            "placed on the right, it declares its own kind"
+        );
+        assert_eq!(
+            n.take_ended(),
+            [(1, left)],
+            "the left side's host lets the pad go"
+        );
+    }
+
+    /// A stream that ends on one side drops only the places its host held. The other side plays
+    /// on, its holds kept and its numbers frozen.
+    #[test]
+    fn a_detach_on_one_side_leaves_the_other_streaming() {
+        let t = Instant::now();
+        let (left, right) = two_sides();
+        let mut n = played(&[1, 2, 3, 4], t);
+        n.stream(right, true, t);
+        assert!(!close_on(&mut n, 2, 1, left, t));
+        assert!(!close_on(&mut n, 4, 3, right, t));
+        n.stream(left, false, t);
+        assert_eq!(
+            n.take_ended(),
+            [(1, left)],
+            "only the left side's hold ends"
+        );
+        let held: Vec<Option<u8>> = n.held_pads(t).iter().map(|p| p.number).collect();
+        assert_eq!(held, [Some(4)]);
+        assert_eq!(n.held_pads(t)[0].side, Some(right));
+        n.step_to(3, 1, t);
+        assert_eq!(number(&n, 3), Some(3), "the right side still plays");
     }
 
     /// One player alone: a drop removes the pad at once, so a single-player game pauses.
@@ -717,7 +855,7 @@ mod tests {
         assert_eq!(n.held_pads(t)[0].number, Some(2));
         n.opened(7, None, &info("P2", false), t + Duration::from_secs(30));
         assert_eq!(n.due(&[7]), [(7, 1)]);
-        assert_eq!(n.resume(1), Some(GamepadPref::DualSense));
+        assert_eq!(n.resume(1, SideId::FIRST), Some(GamepadPref::DualSense));
         assert!(n.held_pads(t).is_empty());
         n.tick(t + HOLD_FOR);
         assert!(
@@ -736,14 +874,14 @@ mod tests {
         assert!(!close(&mut n, 2, 1, t));
         n.opened(8, None, &info("Spare", false), t);
         assert_eq!(n.due(&[8]), [(8, 1)], "the lower held number");
-        assert_eq!(n.resume(1), Some(GamepadPref::DualSense));
+        assert_eq!(n.resume(1, SideId::FIRST), Some(GamepadPref::DualSense));
 
         n.at_start.push(9);
         n.opened(9, None, &info("Resting", false), t);
         assert!(n.due(&[9]).is_empty(), "a resting spare waits for a press");
         n.press(9, t);
         assert_eq!(n.due(&[9]), [(9, 2)]);
-        assert_eq!(n.resume(2), Some(GamepadPref::DualSense));
+        assert_eq!(n.resume(2, SideId::FIRST), Some(GamepadPref::DualSense));
     }
 
     /// A controller that never sent input in this stream is removed at once, though others play.
@@ -768,7 +906,7 @@ mod tests {
         n.tick(t + HOLD_FOR);
         assert_eq!(n.take_ended(), [(1, SideId::FIRST)]);
         assert!(n.take_ended().is_empty() && n.held_pads(t + HOLD_FOR).is_empty());
-        assert_eq!(n.resume(1), None);
+        assert_eq!(n.resume(1, SideId::FIRST), None);
     }
 
     /// The stream's end drops every hold, each with its remove.

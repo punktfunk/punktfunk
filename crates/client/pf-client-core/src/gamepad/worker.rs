@@ -22,7 +22,7 @@ use super::{
 use crate::menu_nav::{MenuPulse, MenuSample, PadBattery, PadInfo, PadLink, MENU_DEADZONE};
 use crate::settings::PAD_SPEAKER_VOLUME_DEFAULT;
 use crate::shortcuts::{pad_events, Binding, Phase};
-use crate::sides::SideId;
+use crate::sides::{SideId, Sides};
 use crate::switch_rumble;
 use punktfunk_core::audio::pad_mix;
 use punktfunk_core::client::{ActuatorQuirks, NativeClient, RumbleCommand};
@@ -615,6 +615,11 @@ pub(super) struct Worker {
     forwarding: bool,
     /// Each side the client named: its menu mode, mask and ring, and its menu navigation.
     sides: Vec<Side>,
+    /// The window's sides and who is on each ([`Ctl::Sides`]).
+    placement: Sides,
+    /// The menu navigation of each controller with no side during a split: it steers only the
+    /// side picker.
+    alone: Vec<(u32, Steer)>,
     /// The asks every side shares, the button policy and the ring chord. A side the client
     /// names for the first time starts from them.
     every: Gates,
@@ -684,9 +689,24 @@ impl Worker {
         route::side_mut(&mut self.sides, id).expect("the side was just added")
     }
 
-    /// The side controller `id` plays or steers on. One side for now: every controller is on it.
-    fn side_of(&self, _id: u32) -> Option<SideId> {
-        Some(SideId::FIRST)
+    /// The side controller `id` plays or steers on: the window's answer, else the side of its
+    /// slot, else the side whose host holds the number it takes. `None` during a split until
+    /// it picks a side.
+    fn side_of(&self, id: u32) -> Option<SideId> {
+        (self.placement.side_of(id))
+            .or_else(|| self.slots.iter().find(|s| s.id == id).map(|s| s.side))
+            .or_else(|| self.numbers.held_side(id))
+    }
+
+    /// The window's sides changed. A controller that changes sides lets go on the old one
+    /// before the new one takes it ([`Self::sync_open`]); a side the window closed with no
+    /// stream on it is forgotten.
+    fn on_sides(&mut self, sides: Sides) {
+        self.placement = sides;
+        let (placement, streams) = (&self.placement, &self.streams);
+        (self.sides).retain(|s| placement.has(s.id) || streams.iter().any(|(on, _)| *on == s.id));
+        self.sync_open();
+        self.publish();
     }
 
     /// The most recently connected pad, but never Steam Input's virtual pad while a real one
@@ -805,15 +825,16 @@ impl Worker {
         for side in self.sides.iter_mut().filter(|s| streaming.contains(&s.id)) {
             side.menu.last = None;
         }
-        let shut = self.close_menu_pads(|id| matches!(wants(id), route::Open::Menu(_)));
+        let menu_side = |id| match wants(id) {
+            route::Open::Menu(side) => Some(side),
+            _ => None,
+        };
+        let shut = self.close_menu_pads(|id| menu_side(id).is_some());
         self.reconcile_slots(&forwarded, |id| match wants(id) {
             route::Open::Slot(side) => Some(side),
             _ => None,
         });
-        self.open_menu_pads(&menu, shut, |id| match wants(id) {
-            route::Open::Menu(side) => Some(side),
-            _ => None,
-        });
+        self.open_menu_pads(&menu, shut, menu_side);
         self.count_open_pads();
         self.apply_numbers();
     }
@@ -828,13 +849,13 @@ impl Worker {
         shut.into_iter().filter_map(|id| self.side_of(id)).collect()
     }
 
-    /// Opens each of `menu`, in plug order, that `side` gives a side. `shut`: the sides
-    /// [`Self::close_menu_pads`] took a pad from.
+    /// Opens each of `menu`, in plug order, that `side` opens, on a side or on none. `shut`:
+    /// the sides [`Self::close_menu_pads`] took a pad from.
     fn open_menu_pads(
         &mut self,
         menu: &[u32],
         shut: Vec<SideId>,
-        side: impl Fn(u32) -> Option<SideId>,
+        side: impl Fn(u32) -> Option<Option<SideId>>,
     ) {
         let mut opened = Vec::new();
         for &id in menu {
@@ -855,7 +876,7 @@ impl Worker {
         let now = Instant::now();
         let streaming: Vec<SideId> = self.streams.iter().map(|(side, _)| *side).collect();
         for side in &mut self.sides {
-            if opened.contains(&side.id) {
+            if opened.contains(&Some(side.id)) {
                 side.menu.settle.start(now);
             } else if shut.contains(&side.id) && !streaming.contains(&side.id) {
                 side.menu.reset();
@@ -976,8 +997,8 @@ impl Worker {
         let info = self.pad_info(id);
         let pref = info.as_ref().map_or(GamepadPref::Xbox360, |p| p.pref);
         let key = info.map(|p| p.key).unwrap_or_default();
-        let declared =
-            (self.numbers.resume(index)).unwrap_or_else(|| declared_kind(self.kind_override, pref));
+        let declared = (self.numbers.resume(index, side))
+            .unwrap_or_else(|| declared_kind(self.kind_override, pref));
         let stream = self.stream(side);
         let quick_access = wire::quick_access_presses(stream.as_ref().is_some_and(|c| {
             punktfunk_core::config::pad_has_quick_access(
@@ -1649,6 +1670,7 @@ impl Worker {
                 self.numbers.change_order(ask, Instant::now());
                 self.apply_numbers();
             }
+            Ctl::Sides(sides) => self.on_sides(sides),
         }
     }
 
@@ -2115,11 +2137,16 @@ impl Worker {
 
     /// Each side reads its own pads: its ring every forwarded pad of the side, as it opens from
     /// whichever pad pressed Select+A, which is not always the first slot; its console its menu
-    /// pads. A masked side reads none, so one stick never scrolls Steam's UI and ours. During
-    /// Change order a pad steers only once it has pressed in it.
+    /// pads. A masked side reads none, so one stick never scrolls Steam's UI and ours. A menu
+    /// pad with no side steers the side picker alone. During Change order a pad steers only
+    /// once it has pressed in it.
     pub(super) fn menu_poll(&mut self) {
         let mut reading = Vec::new();
-        let mut pads: Vec<(u32, SideId, &sdl3::gamepad::Gamepad)> = Vec::new();
+        let mut pads: Vec<(u32, Option<SideId>, &sdl3::gamepad::Gamepad)> = (self.menu_open)
+            .iter()
+            .filter(|(id, _)| self.side_of(*id).is_none())
+            .map(|(id, p)| (*id, None, p))
+            .collect();
         let mut tested = Vec::new();
         let test = PAD_TEST.lock().unwrap_or_else(|e| e.into_inner());
         for side in &self.sides {
@@ -2130,12 +2157,12 @@ impl Worker {
                 MenuReads::Slots => pads.extend(
                     (self.slots.iter())
                         .filter(|s| s.side == side.id)
-                        .map(|s| (s.id, side.id, &s.pad)),
+                        .map(|s| (s.id, Some(side.id), &s.pad)),
                 ),
                 MenuReads::MenuPads => pads.extend(
                     (self.menu_open.iter())
                         .filter(|(id, _)| self.side_of(*id) == Some(side.id))
-                        .map(|(id, p)| (*id, side.id, p)),
+                        .map(|(id, p)| (*id, Some(side.id), p)),
                 ),
                 MenuReads::Nothing => continue,
             }
@@ -2149,7 +2176,7 @@ impl Worker {
         }
         if let Some(sink) = test.as_ref().filter(|_| !tested.is_empty()) {
             let open: Vec<(u32, &sdl3::gamepad::Gamepad)> = (pads.iter())
-                .filter(|(_, side, _)| tested.contains(side))
+                .filter(|(_, side, _)| side.is_some_and(|side| tested.contains(&side)))
                 .map(|&(id, _, p)| (id, p))
                 .collect();
             let reading = pad_reading(&open);
@@ -2161,14 +2188,16 @@ impl Worker {
             self.pad_test_last = None;
         }
         drop(test);
-        let samples: Vec<(u32, SideId, MenuSample)> = (pads.iter())
-            .filter(|(id, side, _)| reading.contains(side) && !self.numbers.awaits(*id))
+        let samples: Vec<(u32, Option<SideId>, MenuSample)> = (pads.iter())
+            .filter(|(_, side, _)| side.is_none_or(|side| reading.contains(&side)))
+            .filter(|(id, _, _)| !self.numbers.awaits(*id))
             .map(|&(id, side, p)| (id, side, menu_sample(p)))
             .collect();
         for side in self.sides.iter_mut().filter(|s| tested.contains(&s.id)) {
             side.menu.reset();
         }
-        for e in menu_events(&mut self.sides, &samples, &reading, Instant::now()) {
+        let (sides, alone) = (&mut self.sides, &mut self.alone);
+        for e in menu_events(sides, alone, &samples, &reading, Instant::now()) {
             let _ = self.menu_tx.try_send(e);
             self.posted.set(true);
         }
@@ -2400,6 +2429,8 @@ impl Worker {
             ),
             menu_open: Vec::new(),
             pad_test_last: None,
+            placement: Sides::new(1),
+            alone: Vec::new(),
             batteries: Batteries::default(),
             lit: Lit::default(),
             identifying: None,

@@ -27,7 +27,7 @@ mod worker;
 
 pub use crate::menu_nav::{MenuDir, MenuEvent, MenuPulse, PadBattery, PadInfo};
 use crate::shortcuts::{Action, Binding, Phase};
-use crate::sides::SideId;
+use crate::sides::{SideId, Sides};
 use punktfunk_core::client::NativeClient;
 use punktfunk_core::config::GamepadPref;
 use punktfunk_core::input::gamepad as wire;
@@ -138,6 +138,8 @@ enum Ctl {
     /// Off drops the host's rumble ([`GamepadService::set_rumble`]).
     Rumble(bool),
     MenuMode(SideId, bool),
+    /// The window's sides, and who is on each.
+    Sides(Sides),
     MenuRumble(SideId, MenuPulse),
     Mask(SideId, bool),
     /// The ring or a console launch hold is up on a side: its forwarded pads → menu events, or
@@ -419,6 +421,13 @@ impl GamepadService {
             _ => return,
         };
         let _ = self.ctl.send(Ctl::Pad(pad, cmd));
+    }
+
+    /// The window's sides changed: which are open and which controller is on each. Call after
+    /// every change to the window's [`Sides`]. A controller that changes sides lets go on the old
+    /// one first; until the first call every controller is on [`SideId::FIRST`].
+    pub fn set_sides(&self, sides: &Sides) {
+        let _ = self.ctl.send(Ctl::Sides(sides.clone()));
     }
 
     /// A stream on `side`: its controllers become slots on `connector`.
