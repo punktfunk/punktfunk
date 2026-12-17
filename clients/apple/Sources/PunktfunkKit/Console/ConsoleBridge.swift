@@ -219,6 +219,14 @@ public final class ConsoleBridge {
     /// Who the map is open for: nobody, the keyboard, or a controller by its handle.
     public enum MapWho: Equatable, Sendable {
         case none, keyboard, pad(Int32)
+
+        /// Whether a press from wire pad `press` steers a map open for this: only the controller
+        /// it was opened for, playing on wire pad `index`. A map open for the keyboard, or for
+        /// nobody, hears no controller.
+        public func hears(press: UInt32?, index: UInt32?) -> Bool {
+            guard case .pad = self, let press, let index else { return false }
+            return press == index
+        }
     }
 
     /// The window's sides changed, or this console first hears them; `side` is the one it draws.

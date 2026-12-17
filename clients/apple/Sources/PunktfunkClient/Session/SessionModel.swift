@@ -273,10 +273,11 @@ final class SessionModel: ObservableObject {
     /// A pad or Steam Controller shortcut the session runs (`Shortcuts`): the action, its
     /// phase and the wire pad that fired it, `nil` for a captured Steam Controller.
     var onShortcut: ((Shortcuts.Action, Shortcuts.Phase, UInt32?) -> Void)?
-    var onRingNav: ((RingNav) -> Void)?
+    /// A press while the ring owns the pads, with the wire pad it came from (nil: the remote).
+    var onRingNav: ((RingNav, UInt32?) -> Void)?
     /// The map of the sides over this stream: while set, the pads are its, as they are an open
-    /// ring's, and their presses steer it.
-    @Published var mapNav: ((RingNav) -> Void)?
+    /// ring's, and their presses go to it with their wire pad.
+    @Published var mapNav: ((RingNav, UInt32?) -> Void)?
     /// Opens the map of the sides from the ring, for the controller on this wire pad or (nil)
     /// the keyboard. Nil where the ring offers no map.
     var openMap: ((UInt32?) -> Void)?
@@ -1302,7 +1303,7 @@ final class SessionModel: ObservableObject {
         // The remote's short Back is the ring's opener on tvOS — the same hook the pad chord
         // uses, so the view wires one closure for both.
         pointer.onShortBack = { [weak self] in self?.onRingChord?(nil) }
-        pointer.onRingNav = { [weak self] nav in self?.onRingNav?(nav) }
+        pointer.onRingNav = { [weak self] nav in self?.onRingNav?(nav, nil) }
         pointer.start()
         resources.add(pointer, stop: pointer.stop)
         #endif
@@ -1316,7 +1317,7 @@ final class SessionModel: ObservableObject {
             sc2.onDisconnectRequest = { [weak self] in self?.disconnect() }
             // The shortcuts and the ring's pad path, the same hooks GamepadCapture gets below.
             sc2.onShortcut = { [weak self] action, phase in self?.onShortcut?(action, phase, nil) }
-            sc2.onRingNav = { [weak self] nav in self?.onRingNav?(nav) }
+            sc2.onRingNav = { [weak self] nav, pad in self?.onRingNav?(nav, pad) }
             // Claim/release → the bottom-stack badge (the capture's only UI surface).
             sc2.onPhaseChange = { [weak self] phase in self?.noteSc2Phase(phase) }
             feedback.setHidRawSink(sc2.onHidRaw)
@@ -1337,7 +1338,7 @@ final class SessionModel: ObservableObject {
         // setting that fixes it. Already main-actor (GamepadCapture fires it there).
         capture.onMotionUnreachable = { [weak self] kind in self?.flash(\.motionUnreachable, kind) }
         capture.onShortcut = { [weak self] action, phase, pad in self?.onShortcut?(action, phase, pad) }
-        capture.onRingNav = { [weak self] nav in self?.onRingNav?(nav) }
+        capture.onRingNav = { [weak self] nav, pad in self?.onRingNav?(nav, pad) }
         capture.start()
         capture.onOwnershipChange = { [weak feedback] owned in feedback?.setSilenced(!owned) }
         resources.add(capture, stop: capture.stop)

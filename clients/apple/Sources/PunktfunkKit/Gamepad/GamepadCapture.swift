@@ -221,8 +221,8 @@ public final class GamepadCapture {
     /// A shortcut this capture does not run itself fired on the pad with this wire index:
     /// opening the dial, a key combination, a host action, anything the dial does. Main actor.
     public var onShortcut: ((Shortcuts.Action, Shortcuts.Phase, UInt32) -> Void)?
-    /// A pad press while the ring owns the pad (`ringOpen`).
-    public var onRingNav: ((RingNav) -> Void)?
+    /// A pad press while the ring owns the pad (`ringOpen`), with the pad's wire index.
+    public var onRingNav: ((RingNav, UInt32) -> Void)?
     /// The ring is up: everything held is released on the host NOW (a held sprint must not
     /// survive a menu), and until it closes the hardware state is adopted silently while its
     /// edges drive the ring. Touchpad fingers and motion stay off the wire as well, the phone's
@@ -714,7 +714,7 @@ public final class GamepadCapture {
             let sector = Self.ringSector(lx, ly, stickSector)
             if sector != stickSector {
                 stickSector = sector
-                onRingNav?(.sector(sector))
+                onRingNav?(.sector(sector), slot.pad)
             }
             return
         }
@@ -781,7 +781,7 @@ public final class GamepadCapture {
         if ringOpen {
             // Adopted, not sent: a press inside the ring must not fire in the game the instant
             // it closes, and on close nothing is replayed.
-            if down, let nav = Self.ringNav[bit] { onRingNav?(nav) }
+            if down, let nav = Self.ringNav[bit] { onRingNav?(nav, slot.pad) }
             return
         }
         wire?.send(.gamepadButton(bit, down: down, pad: slot.pad))

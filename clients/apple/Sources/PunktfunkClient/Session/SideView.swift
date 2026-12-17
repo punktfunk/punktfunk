@@ -199,8 +199,8 @@ struct SideView<Shell: View>: View {
                 model.onShortcut = { [weak model, ring] action, phase, pad in
                     model?.runShortcut(action, phase, pad: pad, ring: ring)
                 }
-                model.onRingNav = { [weak model, ring] nav in
-                    if let map = model?.mapNav { map(nav) } else { ring.nav(nav) }
+                model.onRingNav = { [weak model, ring] nav, pad in
+                    if let map = model?.mapNav { map(nav, pad) } else { ring.nav(nav) }
                 }
                 // A session actually started — remember it on the card ("Connected … ago"
                 // plus the accent ring on the most recent host).

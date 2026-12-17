@@ -134,7 +134,7 @@ final class WindowSides: ObservableObject {
         o.over = target
         o.bridge.setSides(bridge, side: id)
         o.bridge.openMap(bridge, for: who)
-        target.model.mapNav = { [weak o] nav in o?.nav(nav) }
+        target.model.mapNav = { [weak o] nav, pad in o?.nav(nav, pad: pad) }
         objectWillChange.send()
     }
 
@@ -349,10 +349,17 @@ final class MapOverlay: ConsoleViewDelegate {
         pads.onTertiary = { [bridge] in bridge.menu(.tertiary, from: .pad) }
     }
 
-    /// A press of the stream's controllers, which the map takes as an open ring takes them.
-    /// The compact map, while up, hears only its own controller.
-    func nav(_ nav: RingNav) {
-        guard compactPad == nil else { return }
+    /// A press of the stream's controller on wire pad `pad`, which the map takes as an open ring
+    /// takes it. The side's controllers are the map's while it is open; it hears only the one
+    /// it was opened for, and the compact map, while up, only its own.
+    func nav(_ nav: RingNav, pad: UInt32?) {
+        let who = bridge.mapWho
+        let index: UInt32? = if case .pad(let handle) = who {
+            GamepadManager.shared.board.index(handle)
+        } else {
+            nil
+        }
+        guard compactPad == nil, who.hears(press: pad, index: index) else { return }
         let event: ConsoleBridge.Menu
         switch nav {
         case .up: event = .up

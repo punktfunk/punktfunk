@@ -172,6 +172,22 @@ final class ConsoleABITests: XCTestCase {
         XCTAssertNotNil(SidesBridge.words?.title)
     }
 
+    /// A map over a stream hears only the controller it was opened for, by its wire pad; a
+    /// map for the keyboard, or one whose controller rests, hears none.
+    func testAMapHearsOnlyTheControllerItWasOpenedFor() {
+        let rows: [(ConsoleBridge.MapWho, UInt32?, UInt32?, Bool)] = [
+            (.pad(7), 1, 1, true),
+            (.pad(7), 0, 1, false),
+            (.pad(7), nil, 1, false),
+            (.pad(7), 1, nil, false),
+            (.keyboard, 1, 1, false),
+            (.none, 0, 0, false),
+        ]
+        for (who, press, index, hears) in rows {
+            XCTAssertEqual(who.hears(press: press, index: index), hears, "\(who) \(String(describing: press))")
+        }
+    }
+
     /// With nothing typed into its prompt, the console hands over nothing and writes nothing;
     /// a NULL buffer is refused, not written through.
     @MainActor
