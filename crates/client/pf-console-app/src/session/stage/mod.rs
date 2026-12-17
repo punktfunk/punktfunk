@@ -85,12 +85,18 @@ pub struct SinkConfig {
     pub report_decode_latency: bool,
 }
 
-/// What a decoder needs fed ahead of the AU that resumes it after a hold, beside that AU. A
-/// decoder that derives each picture's order from the picture fed before it can need the skipped
-/// stretch walked; the client whose decoder does supplies one ([`VideoStage::with_bridge`]).
-/// The stage is built on the thread that feeds it, so a bridge never crosses threads.
+/// What a decoder needs changed in the stream after a hold. A decoder that derives each picture's
+/// order from the picture fed before it can need the skipped stretch walked, and one that binds
+/// references strictly needs the skipped pictures out of every later reference set. The client
+/// whose decoder does supplies one ([`VideoStage::with_bridge`]). The stage is built on the thread
+/// that feeds it, so a bridge never crosses threads.
 pub trait ResumeBridge {
-    /// Every whole AU the decoder took, in feed order.
+    /// The bytes to feed in place of `au`, which the decoder is about to get. Called on every
+    /// whole AU, ahead of [`Self::bridges`]. `None` feeds it as it came.
+    fn recode(&mut self, _au: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
+    /// Every whole AU the decoder took, as fed, in feed order.
     fn note_fed(&mut self, au: &[u8], index: u32);
     /// The AUs to feed ahead of `au`, oldest first. Empty when it needs none.
     fn bridges(&mut self, au: &[u8], index: u32) -> Vec<Vec<u8>>;
@@ -142,7 +148,7 @@ pub struct VideoStage {
     /// Completed access units fed this session. A plain counter, mirrored into the overlay's cell
     /// by the pump — nothing else writes it.
     frames: u64,
-    /// What the decoder needs fed ahead of a resuming AU — see [`ResumeBridge`].
+    /// What the decoder needs changed in the stream — see [`ResumeBridge`].
     bridge: Option<Box<dyn ResumeBridge>>,
 }
 
@@ -188,7 +194,8 @@ impl VideoStage {
         }
     }
 
-    /// Feed what `bridge` asks ahead of each AU that resumes the decoder after a hold.
+    /// Feed each AU as `bridge` recodes it, and what it asks ahead of one that resumes the decoder
+    /// after a hold.
     pub fn with_bridge(mut self, bridge: Box<dyn ResumeBridge>) -> Self {
         self.bridge = Some(bridge);
         self
@@ -395,17 +402,24 @@ impl VideoStage {
         if self.sink.is_dead() {
             return SinkResult::Dead;
         }
-        let bridges = match self.recovery.gate(&flags, self.caps) {
-            HoldGate::Feed => Vec::new(),
+        let resumes = match self.recovery.gate(&flags, self.caps) {
+            HoldGate::Feed => false,
             // The real timeline just jumped over the lost frames — nothing about the accumulator
             // from before them is worth continuing.
             HoldGate::Resume => {
                 self.reset_timeline();
-                self.bridge
-                    .as_mut()
-                    .map_or_else(Vec::new, |bridge| bridge.bridges(au, flags.index))
+                true
             }
             HoldGate::Skip(result) => return result,
+        };
+        let recoded = match &mut self.bridge {
+            Some(bridge) if !flags.partial => bridge.recode(au),
+            _ => None,
+        };
+        let au = recoded.as_deref().unwrap_or(au);
+        let bridges = match &mut self.bridge {
+            Some(bridge) if resumes => bridge.bridges(au, flags.index),
+            _ => Vec::new(),
         };
 
         let base_ns = self.au_stamp_ns(pts_ns, flags.partial);
@@ -746,6 +760,37 @@ mod tests {
         let fed = h.fed.lock().expect("fed");
         assert_eq!(fed.len(), 2, "one bridge, then the anchor");
         assert!(fed[0] < fed[1]);
+    }
+
+    /// The bridge recodes what the decoder is about to get and nothing a hold keeps back, and is
+    /// told of the bytes that went in.
+    #[test]
+    fn only_a_fed_au_is_recoded() {
+        type Calls = Vec<(&'static str, Vec<u8>)>;
+        struct Recoder(Arc<Mutex<Calls>>);
+        impl ResumeBridge for Recoder {
+            fn recode(&mut self, au: &[u8]) -> Option<Vec<u8>> {
+                self.0.lock().expect("calls").push(("recode", au.to_vec()));
+                Some(vec![7])
+            }
+            fn note_fed(&mut self, au: &[u8], _index: u32) {
+                self.0.lock().expect("calls").push(("fed", au.to_vec()));
+            }
+            fn bridges(&mut self, au: &[u8], _index: u32) -> Vec<Vec<u8>> {
+                self.0.lock().expect("calls").push(("bridges", au.to_vec()));
+                Vec::new()
+            }
+        }
+        let mut h = harness();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        h.stage = h.stage.with_bridge(Box::new(Recoder(Arc::clone(&calls))));
+        assert_eq!(h.stage.submit(&frame(112, None, false, true)), Held);
+        assert!(calls.lock().expect("calls").is_empty());
+        assert_eq!(h.stage.submit(&frame(120, None, true, false)), PRESENTED);
+        let calls = calls.lock().expect("calls").clone();
+        let order: Vec<_> = calls.iter().map(|(call, _)| *call).collect();
+        assert_eq!(order, ["recode", "bridges", "fed"]);
+        assert!(calls[1..].iter().all(|(_, au)| *au == [7]));
     }
 
     /// A closed stage answers `Dead`; the sink that replaces it takes the next frame, mapped
