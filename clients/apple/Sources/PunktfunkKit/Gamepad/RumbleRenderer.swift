@@ -68,9 +68,22 @@ enum RumbleTuning {
     }
 }
 
-/// Rumble → the active physical controller (CoreHaptics; a DualSense on macOS goes over raw HID
-/// instead, see `DualSenseHID`, and a Switch Pro on macOS plays the host's Switch rumble reports
-/// once they arrive, see `SwitchProHID`). Rumble is idempotent state on a lossy channel, and the
+/// A pad whose motors take this app's own reports instead of CoreHaptics: a DualSense on macOS
+/// (`DualSenseHID`), a GameSir G8+ MFi on iOS (`GameSirRumble`).
+protocol ReportRumblePad: AnyObject {
+    /// How often an unchanged nonzero level is written again.
+    var keepaliveSeconds: TimeInterval { get }
+    /// The backend's name in the debug test panel.
+    var backendNote: String { get }
+    /// Drive the motors, each 0...255; (0, 0) stops. Returns whether the write reached the pad.
+    func rumble(low: UInt8, high: UInt8) -> Bool
+    /// Stop the motors and release the pad.
+    func close()
+}
+
+/// Rumble → the active physical controller (CoreHaptics; a `ReportRumblePad` takes its own
+/// reports instead, and a Switch Pro on macOS plays the host's Switch rumble reports once they
+/// arrive, see `SwitchProHID`). Rumble is idempotent state on a lossy channel, and the
 /// actuator's divergence from that state is bounded:
 ///  1. **No infinite events.** A motor plays finite `segmentSeconds` segments; while the level
 ///     holds, the successor is scheduled on the engine timeline to start exactly when the
@@ -179,13 +192,12 @@ final class RumbleRenderer: @unchecked Sendable {
     private var healthSink: ((String?) -> Void)?
     private var lastHealth: String?
 
-    #if os(macOS)
-    /// Set when the active pad is a DualSense: its motors are driven over raw HID (CoreHaptics
-    /// does not reach them on macOS — adaptive triggers/lightbar work, rumble is silent). nil for
-    /// every other controller, which keeps the CoreHaptics path.
-    private var dualSenseHID: DualSenseHID?
-    private var lastHidWrite: (levels: (UInt8, UInt8), at: DispatchTime) =
+    /// Set when the active pad takes its own reports (see `ReportRumblePad`); CoreHaptics does
+    /// not reach its motors. nil for every other controller, which keeps the CoreHaptics path.
+    private var reportPad: ReportRumblePad?
+    private var lastReport: (levels: (UInt8, UInt8), at: DispatchTime) =
         ((0, 0), DispatchTime(uptimeNanoseconds: 0))
+    #if os(macOS)
     /// Set from the host's first Switch rumble report for a Switch Pro. While set, those reports
     /// own the motors: `target` still records each level command, and `render` plays none.
     private var switchHID: SwitchProHID?
@@ -210,7 +222,7 @@ final class RumbleRenderer: @unchecked Sendable {
     ) {
         queue.async {
             self.teardown()
-            self.closeHID()
+            self.closeReportPad()
             self.closeSwitch()
             // A RELEASE clears the level; a swap keeps it (see `render` below). `updateTicker`
             // keys off `target`, so a non-zero one left behind here spins a 50 ms timer against
@@ -224,7 +236,7 @@ final class RumbleRenderer: @unchecked Sendable {
             if let onHealth { self.healthSink = onHealth }
             self.lastHealth = nil
             self.healthSink?(nil)
-            self.openHIDIfDualSense(c)
+            self.openReportPad(c)
             onBackend?(self.backendNote(for: c))
             // The target survives a SWAP: render replays the current level onto the new pad right
             // away, so a mid-rumble controller change keeps rumbling.
@@ -267,7 +279,7 @@ final class RumbleRenderer: @unchecked Sendable {
             self.target = (0, 0, 0, 0)
             self.wasActive = false
             self.teardown()
-            self.closeHID()
+            self.closeReportPad()
             self.closeSwitch()
         }
     }
@@ -282,7 +294,7 @@ final class RumbleRenderer: @unchecked Sendable {
         if switchPacer != nil { return }
         #endif
         defer { updateTicker() }
-        if renderHID() { return }
+        if renderReports() { return }
         guard !broken else { return }
         let audible = target != (0, 0, 0, 0)
         if audible, low == nil, high == nil, DispatchTime.now() >= retryAfter {
@@ -435,14 +447,10 @@ final class RumbleRenderer: @unchecked Sendable {
     }
 
     /// The ticker runs only while something needs tending — any nonzero target (throttle
-    /// catch-up, HID keepalive, post-reset engine rebuild) or segments still alive.
+    /// catch-up, report keepalive, post-reset engine rebuild) or segments still alive.
     /// A pad with nothing to drive has nothing to tend, whatever the target.
     private func updateTicker() {
-        #if os(macOS)
-        let inert = broken && dualSenseHID == nil
-        #else
-        let inert = broken
-        #endif
+        let inert = broken && reportPad == nil
         let audible = target != (0, 0, 0, 0)
             || low?.current != nil || low?.retiring != nil
             || high?.current != nil || high?.retiring != nil
@@ -626,20 +634,21 @@ final class RumbleRenderer: @unchecked Sendable {
         TimeInterval(DispatchTime.now().uptimeNanoseconds - t.uptimeNanoseconds) / 1_000_000_000
     }
 
-    // MARK: - DualSense raw-HID rumble (macOS)
+    // MARK: - Pads that take their own reports
     //
-    // On macOS the DualSense's motors aren't reachable through CHHapticEngine, so for a DualSense
-    // we drive them over raw HID (see `DualSenseHID`); every other pad keeps the CoreHaptics path.
+    // CHHapticEngine does not reach a DualSense's motors on macOS or a GameSir G8+ MFi's on iOS,
+    // so those take reports from a `ReportRumblePad`; every other pad keeps the CoreHaptics path.
     // Runs on the serial `queue`, like the rest of the renderer state.
 
     /// Set a DualSense's mic-mute LED over raw HID (macOS); a no-op for any other pad.
     func setMicLED(_ mode: UInt8) {
         #if os(macOS)
-        queue.async { self.dualSenseHID?.micLED(mode: mode) }
+        queue.async { (self.reportPad as? DualSenseHID)?.micLED(mode: mode) }
         #endif
     }
 
-    private func openHIDIfDualSense(_ c: GCController?) {
+    private func openReportPad(_ c: GCController?) {
+        guard actuator == .controller else { return }
         #if os(macOS)
         guard let c, c.extendedGamepad is GCDualSenseGamepad else { return }
         let hid = DualSenseHID()
@@ -649,7 +658,9 @@ final class RumbleRenderer: @unchecked Sendable {
             $0.extendedGamepad is GCDualSenseGamepad
         }
         guard hid.open(preferringLocationID: id) else { return }
-        dualSenseHID = hid
+        reportPad = hid
+        #elseif os(iOS)
+        reportPad = GameSirRumble.open(for: c)
         #endif
     }
 
@@ -673,53 +684,39 @@ final class RumbleRenderer: @unchecked Sendable {
     }
     #endif
 
-    /// Write the target to the DualSense over HID if that's the active backend; false → not a
-    /// HID pad, so the caller renders via CoreHaptics. Deduped on the pad's 0...255 resolution,
-    /// with a periodic keepalive re-write while nonzero (the ticker calls back in here).
+    /// Write the target to the `reportPad` if there is one; false → none, so the caller renders
+    /// via CoreHaptics. Deduped on the pad's 0...255 resolution, with a keepalive re-write every
+    /// `keepaliveSeconds` while nonzero (the ticker calls back in here).
     ///
-    /// **The impulse-trigger levels are deliberately dropped here, and there is no mapping to
-    /// invent.** A DualSense has *adaptive* triggers — force resistance on a trigger you press,
-    /// driven by the separate 0xCD `HidOutput.Trigger` plane — and no trigger *motors*. The two
-    /// features are unrelated hardware that only share a word: an Xbox Series pad has trigger
-    /// motors and no adaptive triggers, a DualSense has the reverse. Routing wire trigger rumble
-    /// into either the DS5 rumble bytes (which are the two handles) or the adaptive-trigger
-    /// parameter block would fabricate feedback the game never asked for. This path returning
-    /// `true` also means a macOS DualSense never reaches the CoreHaptics trigger localities above,
-    /// which is correct for the same reason.
-    private func renderHID() -> Bool {
-        #if os(macOS)
-        guard let hid = dualSenseHID else { return false }
+    /// **The impulse-trigger levels are dropped here.** Neither pad has trigger motors. A
+    /// DualSense's *adaptive* triggers are unrelated hardware, driven by the separate 0xCD
+    /// `HidOutput.Trigger` plane: routing trigger rumble into its handle bytes or its trigger
+    /// parameter block would fabricate feedback the game never asked for.
+    private func renderReports() -> Bool {
+        guard let pad = reportPad else { return false }
         let levels = (RumbleTuning.hidByte(target.low), RumbleTuning.hidByte(target.high))
         let keepalive = levels != (0, 0)
-            && seconds(since: lastHidWrite.at) > RumbleTuning.hidKeepaliveSeconds
-        if levels != lastHidWrite.levels || keepalive {
-            if hid.rumble(low: levels.0, high: levels.1) {
-                lastHidWrite = (levels, .now())
+            && seconds(since: lastReport.at) > pad.keepaliveSeconds
+        if levels != lastReport.levels || keepalive {
+            if pad.rumble(low: levels.0, high: levels.1) {
+                lastReport = (levels, .now())
             } else {
-                // The write did not reach the device. Do NOT stamp the clock — that would claim a
-                // render that never happened, and for a stop there is nothing behind it: the
-                // keepalive only re-writes non-zero levels and the ticker is cancelled once the
-                // target is (0, 0), so the motors would keep running with nothing scheduled.
-                // Drop the handle instead: the pad reverts to CoreHaptics, and a reconnect
-                // rebuilds it. Health is reported so the state is visible rather than silent.
-                log.error("rumble: HID write failed — dropping the handle, falling back")
-                closeHID()
+                // Do not stamp the clock: a stop that never landed has no keepalive behind it,
+                // and the motors would keep running. Drop the pad back to CoreHaptics (a
+                // reconnect rebuilds it) and report the health so the state is visible.
+                log.error("rumble: report write failed — dropping the pad, falling back")
+                closeReportPad()
                 reportHealth(String(localized: L10n.applePadtestHealthHidLost))
                 return false
             }
         }
         return true
-        #else
-        return false
-        #endif
     }
 
-    private func closeHID() {
-        #if os(macOS)
-        dualSenseHID?.close() // writes (0,0) before releasing
-        dualSenseHID = nil
-        lastHidWrite = ((0, 0), DispatchTime(uptimeNanoseconds: 0))
-        #endif
+    private func closeReportPad() {
+        reportPad?.close() // writes (0,0) before releasing
+        reportPad = nil
+        lastReport = ((0, 0), DispatchTime(uptimeNanoseconds: 0))
     }
 
     // MARK: - Switch Pro rumble reports (macOS)
@@ -817,9 +814,7 @@ final class RumbleRenderer: @unchecked Sendable {
     }
 
     private func backendNote(for c: GCController?) -> String {
-        #if os(macOS)
-        if let hid = dualSenseHID { return "DualSense HID · \(hid.transport)" }
-        #endif
+        if let pad = reportPad { return pad.backendNote }
         return c == nil ? "—" : "CoreHaptics"
     }
 }

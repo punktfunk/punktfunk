@@ -14,6 +14,17 @@ final class RumbleTuningTests: XCTestCase {
         XCTAssertLessThan(RumbleTuning.amplitude(0x1000), RumbleTuning.amplitude(0x2000))
     }
 
+    func testGameSirG8NeedsItsNameAndADeclaringBuild() {
+        let declared = [GameSirG8.accessoryProtocol]
+        XCTAssertTrue(GameSirG8.matches(vendorName: "GameSir-G8+ MFi", declared: declared))
+        // The App Store build does not declare the protocol: the pad stays on CoreHaptics.
+        XCTAssertFalse(GameSirG8.matches(vendorName: "GameSir-G8+ MFi", declared: []))
+        XCTAssertFalse(GameSirG8.matches(vendorName: "GameSir X2s", declared: declared))
+        XCTAssertFalse(GameSirG8.matches(vendorName: nil, declared: declared))
+        XCTAssertEqual(
+            GameSirG8.report(low: 0x80, high: 0xFF), [0x04, 0x80, 0x01, 0xFF, 0x01, 0, 0, 0, 0])
+    }
+
     func testHidByteMapsWireRangeToPadRange() {
         XCTAssertEqual(RumbleTuning.hidByte(0), 0)
         XCTAssertEqual(RumbleTuning.hidByte(0xFFFF), 255)
