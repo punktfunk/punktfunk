@@ -51,6 +51,7 @@ use std::time::{Duration, Instant};
 
 mod aim;
 mod events;
+mod map;
 mod overlay_facts;
 mod pace;
 mod pace_step;
@@ -368,6 +369,8 @@ struct Shell {
     layout: Sides,
     /// The sides a held mouse button and each finger act on.
     aim: aim::Aim,
+    /// Each side and whether its stream is engaged, as the consoles last heard them.
+    streams_told: Vec<(SideId, bool)>,
 }
 
 /// One side of the window: its stream, or none while its console shows, and what the loop
@@ -676,9 +679,11 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
             }
             sh.text_input_tick(sides[kb].id);
             sh.pad_owner_tick(&mut sides, want_mask_ui);
-            if sh.browse && !sides.iter().all(Side::engaged) {
+            if sh.browse && (!sides.iter().all(Side::engaged) || sh.layout.count() > 1) {
                 sh.menu_tick(&sides, false);
             }
+            sh.placement_tick(&sides);
+            sh.map_tick(&mut sides);
             for i in 0..sides.len() {
                 if let ModeCtl::Browse(on_action) = &mut mode {
                     let others = others_stream(&sides, i);
@@ -752,10 +757,13 @@ fn others_stream(sides: &[Side], i: usize) -> bool {
 
 impl Shell {
     /// Opens a side for `who`, cut from the side `who` is on, with its console in front. The
-    /// pad worker hears the new sides first, so its menu mode names a side it holds. `None`
-    /// once the presenter draws no more sides.
-    #[allow(dead_code)] // No caller until players can open a side.
+    /// first split keeps every controller in use on the side it plays on. The pad worker hears
+    /// the new sides first, so its menu mode names a side it holds; every console hears them
+    /// once the new one is built. `None` once the window offers no more sides.
     fn open_side(&mut self, sides: &mut Vec<Side>, who: Who) -> Option<SideId> {
+        if self.layout.count() == 1 {
+            self.place_in_use();
+        }
         let id = self.layout.open(who)?;
         self.gamepad.set_sides(&self.layout);
         if self.browse {
@@ -765,13 +773,13 @@ impl Shell {
         if let Some(o) = self.overlay.as_mut() {
             o.open_side(id);
         }
+        self.sides_changed();
         Some(id)
     }
 
     /// Closes `side`: its pads let go of its stream, which quits and stops, then its picture
-    /// and its console go. The side that takes its room takes the keyboard if it was there.
-    /// The last side stays open.
-    #[allow(dead_code)] // No caller until players can open a side.
+    /// and its console go, and every other console hears the sides. The side that takes its
+    /// room takes the keyboard if it was there. The last side stays open.
     fn close_side(&mut self, sides: &mut Vec<Side>, side: SideId) {
         let Some(i) = sides.iter().position(|s| s.id == side) else {
             return;
@@ -794,6 +802,7 @@ impl Shell {
             o.close_side(side);
         }
         self.aim.forget(side);
+        self.sides_changed();
     }
 }
 

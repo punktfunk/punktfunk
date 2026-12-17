@@ -144,7 +144,7 @@ impl Shell {
     }
 
     /// The keyboard leaves `side`: what it holds there lifts first ([`aim::leave`]).
-    fn leave(&mut self, side: &mut Side) {
+    pub(super) fn leave(&mut self, side: &mut Side) {
         let captured = (side.stream.as_ref())
             .and_then(|st| st.capture.as_ref())
             .map(|cap| cap.captured());
@@ -197,9 +197,11 @@ impl Shell {
                     .is_some_and(|input| o.handle_pointer(side, in_part(input, part))))
     }
 
-    /// The console holds `side`'s stream: its ring is up, or a launch holds over it.
+    /// The console holds `side`'s stream: its ring or its map is up, or a launch holds over it.
     pub(super) fn overlay_holds(&self, side: SideId) -> bool {
-        (self.overlay.as_ref()).is_some_and(|o| o.ring_open(side) || o.holds_stream(side))
+        (self.overlay.as_ref()).is_some_and(|o| {
+            o.ring_open(side) || o.holds_stream(side) || o.map_open(side).is_some()
+        })
     }
 
     /// A further screen's window event or pointer move; its close button gives that
@@ -917,20 +919,25 @@ impl Shell {
         }
     }
 
-    /// Each controller's menu events go to its own side: to the ring while it is up, else to
-    /// the console while no stream is engaged there (a connect in flight included, so B can
+    /// Each controller's menu events go to its own side: an open map hears only its opener,
+    /// and ☰ on a console opens it ([`Shell::map_menu`]). Then to the ring while it is up, else
+    /// to the console while no stream is engaged there (a connect in flight included, so B can
     /// cancel the dial), whose detent goes back to that side's pads. `ring_first`: the ring's
-    /// pass, where a side with both hears the ring. A side with neither drops the event.
+    /// pass, where a side with both hears the ring. A side with neither drops the event. A
+    /// controller with no side picks one in the compact map.
     pub(super) fn menu_tick(&mut self, sides: &[Side], ring_first: bool) {
         while let Ok(ev) = self.menu_rx.try_recv() {
             let Some(id) = ev.side else {
-                sideless_menu_event(ev);
+                self.sideless_menu_event(ev);
                 continue;
             };
             let Some(side) = sides.iter().find(|s| s.id == id) else {
                 continue;
             };
             let console = self.browse && !side.engaged();
+            if self.map_menu(id, console, &ev) {
+                continue;
+            }
             let Some(o) = self.overlay.as_mut() else {
                 continue;
             };
@@ -967,12 +974,6 @@ fn menu_taker(ring: bool, console: bool, ring_first: bool) -> Option<MenuTaker> 
         (_, true) => Some(MenuTaker::Console),
         (false, false) => None,
     }
-}
-
-/// A menu event of a controller that has no side during a split. It steers nothing until it
-/// picks one, and nothing here asks it yet.
-fn sideless_menu_event(ev: PadMenuEvent) {
-    tracing::trace!(pad = ev.pad, event = ?ev.event, "menu event of a controller with no side");
 }
 
 /// Why SDL text input is on.

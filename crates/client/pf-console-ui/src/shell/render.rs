@@ -147,6 +147,29 @@ impl Shell {
         map.draw(canvas, &self.ui, fonts, area, pads, k, dt);
     }
 
+    /// This console's open map over its stream, in a `w` × `h` part at the scale of its height.
+    /// `false` while no map is open.
+    #[cfg(all(any(target_os = "linux", windows), feature = "vulkan-overlay"))]
+    pub(crate) fn draw_own_map(
+        &mut self,
+        canvas: &Canvas,
+        w: u32,
+        h: u32,
+        fonts: &Fonts,
+        pads: &[PadInfo],
+    ) -> bool {
+        let Some(map) = &mut self.map else {
+            return false;
+        };
+        let k = scale_for(f64::from(h));
+        let area = Rect::from_wh(w as f32, h as f32);
+        let dt = self
+            .last_frame
+            .map_or(0.0, |t| t.elapsed().as_secs_f64().min(0.1));
+        map.draw(canvas, &self.ui, fonts, area, pads, k, dt);
+        true
+    }
+
     /// One frame on the canvas as the caller placed and clipped it. The backdrop paints the
     /// viewport's full size; chrome and content lay out inside the insets by one canvas
     /// translate — screens never see insets. `k` is `viewport.scale`, else [`scale_for`] the

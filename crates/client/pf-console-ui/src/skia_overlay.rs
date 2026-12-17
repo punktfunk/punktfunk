@@ -14,7 +14,7 @@ use anyhow::{anyhow, Context as _, Result};
 use ash::vk as avk;
 use ash::vk::Handle as _;
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
-use pf_client_core::sides::{Rect, SideId};
+use pf_client_core::sides::{MapAction, Rect, SideId, Sides, Who};
 use pf_client_core::trust::HudCorner;
 use pf_presenter::overlay::{
     FrameCtx, HudLine, Overlay, OverlayAction, OverlayFrame, PointerInput, RingCommand, RingInput,
@@ -234,6 +234,8 @@ pub struct SkiaOverlay {
     /// Last console render, for the idle rate. `None` once stream chrome took the slots.
     console_at: Option<Instant>,
     console_cost: FrameCost,
+    /// The compact map across the window, and the controller it is open for.
+    compact: Option<(u32, crate::Map)>,
 }
 
 /// What builds the console of a side opened later: the first console's handles, which give
@@ -274,6 +276,7 @@ impl SkiaOverlay {
             more: None,
             console_at: None,
             console_cost: FrameCost::default(),
+            compact: None,
         }
     }
 
@@ -316,6 +319,23 @@ impl SkiaOverlay {
     fn side_mut(&mut self, side: SideId) -> Option<&mut Side> {
         self.sides.iter_mut().find(|s| s.side == side)
     }
+
+    /// `side`'s console, when it has one.
+    fn shell_mut(&mut self, side: SideId) -> Option<&mut Shell> {
+        self.side_mut(side)?.shell.as_mut()
+    }
+
+    /// What each side streams, as its console dialed it.
+    fn plays(&self) -> Vec<(SideId, Option<crate::Plays>)> {
+        (self.sides.iter())
+            .map(|s| (s.side, s.shell.as_ref().and_then(Shell::plays)))
+            .collect()
+    }
+}
+
+/// What side `side` streams, out of [`SkiaOverlay::plays`].
+fn plays_of(plays: &[(SideId, Option<crate::Plays>)], side: SideId) -> Option<crate::Plays> {
+    (plays.iter().find(|(s, _)| *s == side)).and_then(|(_, p)| p.clone())
 }
 
 impl MoreConsoles {
@@ -350,6 +370,8 @@ impl MoreConsoles {
 
 /// What a side's stream chrome shows this frame, read before the damage gate.
 struct Chrome {
+    /// The console's map is open over the stream: the part redraws every frame.
+    map: bool,
     banner_alpha: f64,
     banner_step: u8,
     resize_phase: Option<f64>,
@@ -382,7 +404,7 @@ impl Side {
     }
 
     /// Console keys and text only while visible. Chord-modified keys stay the run loop's.
-    /// During a stream, only the open ring consumes keys.
+    /// During a stream, only the open map, else the open ring, consumes keys.
     fn handle_event(&mut self, event: &sdl3::event::Event) -> bool {
         if !self.console_visible() {
             if let sdl3::event::Event::KeyDown {
@@ -393,10 +415,14 @@ impl Side {
             } = event
             {
                 use sdl3::keyboard::Mod;
-                if self.ring.open()
-                    && !keymod
-                        .intersects(Mod::LCTRLMOD | Mod::RCTRLMOD | Mod::LALTMOD | Mod::RALTMOD)
-                {
+                let chord =
+                    keymod.intersects(Mod::LCTRLMOD | Mod::RCTRLMOD | Mod::LALTMOD | Mod::RALTMOD);
+                let map = self.shell.as_mut().filter(|s| s.map_open().is_some());
+                if let (Some(shell), Some(key), false) = (map, key_of(*sc), chord) {
+                    let shift = keymod.intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD);
+                    return shell.key(key, shift, *repeat);
+                }
+                if self.ring.open() && !chord {
                     if let Some(key) = key_of(*sc) {
                         return self.ring.key(key, *repeat);
                     }
@@ -436,10 +462,15 @@ impl Side {
         }
     }
 
+    /// An open map takes the event first, over the console or the stream; then the open ring
+    /// over a stream, else the visible console.
     fn handle_menu(&mut self, event: MenuEvent) -> Option<MenuPulse> {
         // ☰ moves nothing, not even the glyph legend or the ring's idle clock.
         if event == MenuEvent::Menu {
             return None;
+        }
+        if let Some(shell) = (self.shell.as_mut()).filter(|s| s.map_open().is_some()) {
+            return shell.handle_menu(event);
         }
         if !self.console_visible() && self.ring.open() {
             let pulse = self.ring.menu(event);
@@ -459,12 +490,17 @@ impl Side {
         }
     }
 
-    /// The console takes the pointer while visible, the open ring otherwise. The one that
-    /// skips an event drops its finger, so no gesture outlives a switch.
+    /// The console takes the pointer while visible or while its map is open over the stream,
+    /// the open ring otherwise. The one that skips an event drops its finger, so no gesture
+    /// outlives a switch.
     fn handle_pointer(&mut self, input: PointerInput) -> bool {
         if self.console_visible() {
             self.ring_touch.reset();
             return self.shell.as_mut().is_some_and(|s| s.pointer_input(input));
+        }
+        if let Some(shell) = (self.shell.as_mut()).filter(|s| s.map_open().is_some()) {
+            self.ring_touch.reset();
+            return shell.pointer_input(input);
         }
         if let Some(shell) = &mut self.shell {
             shell.touch.reset();
@@ -519,6 +555,7 @@ impl Side {
             }
         }
         Chrome {
+            map: self.shell.as_ref().is_some_and(|s| s.map_open().is_some()),
             banner_alpha,
             banner_step: (banner_alpha * 32.0).round() as u8,
             resize_phase,
@@ -577,7 +614,9 @@ impl Side {
                 .render(canvas, ui, size.0, size.1, scale, fonts, dt);
             self.ring_k = f64::from(scale);
         }
-        let hud_only = c.resize_phase.is_none() && !banner && c.ring_key == 0;
+        let map = (self.shell.as_mut())
+            .is_some_and(|s| s.draw_own_map(canvas, size.0, size.1, fonts, ctx.pads));
+        let hud_only = c.resize_phase.is_none() && !banner && c.ring_key == 0 && !map;
         (hud_rects, hud_only)
     }
 }
@@ -803,6 +842,67 @@ impl Overlay for SkiaOverlay {
         }
     }
 
+    fn sides(&self, playable: usize) -> usize {
+        let console = self.sides.iter().find_map(|s| s.shell.as_ref());
+        match (&self.more, console) {
+            (Some(_), Some(shell)) => shell.device.platform.sides(playable),
+            _ => 1,
+        }
+    }
+
+    fn set_sides(&mut self, sides: &Sides) {
+        let plays = self.plays();
+        for s in &mut self.sides {
+            s.ring.offer_split(s.shell.is_some());
+            if let Some(shell) = &mut s.shell {
+                shell.set_sides(sides, s.side, |side| plays_of(&plays, side));
+            }
+        }
+        if let Some((_, map)) = &mut self.compact {
+            map.refresh(sides, |side| plays_of(&plays, side));
+        }
+    }
+
+    fn open_map(&mut self, side: SideId, sides: &Sides, who: Who) {
+        if let Some(shell) = self.shell_mut(side) {
+            shell.open_map(sides, who);
+        }
+    }
+
+    fn map_open(&self, side: SideId) -> Option<Who> {
+        self.side(side)?.shell.as_ref()?.map_open()
+    }
+
+    fn take_map_action(&mut self, side: SideId) -> Option<MapAction> {
+        self.shell_mut(side)?.take_map_action()
+    }
+
+    fn map_asked(&mut self, side: SideId) -> bool {
+        self.shell_mut(side).is_some_and(Shell::map_asked)
+    }
+
+    fn ring_asked_map(&mut self, side: SideId) -> bool {
+        self.side_mut(side).is_some_and(|s| s.ring.take_map())
+    }
+
+    fn open_compact(&mut self, sides: &Sides, pad: u32) {
+        let plays = self.plays();
+        let map = crate::Map::compact(sides, pad, |side| plays_of(&plays, side));
+        self.compact = Some((pad, map));
+    }
+
+    fn compact_for(&self) -> Option<u32> {
+        self.compact.as_ref().map(|(pad, _)| *pad)
+    }
+
+    fn compact_menu(&mut self, event: MenuEvent) -> Option<MapAction> {
+        let action = self.compact.as_mut()?.1.menu(event);
+        if action.is_some() {
+            self.compact = None;
+        }
+        action
+    }
+
     fn frame(&mut self, sides: &[FrameCtx]) -> Result<Option<OverlayFrame>> {
         match sides {
             [] => Ok(None),
@@ -913,13 +1013,14 @@ impl SkiaOverlay {
             && c.banner_step == 0
             && c.resize_step == 0
             && c.ring_key == 0
+            && !c.map
         {
             self.drawn = Drawn::default(); // forget content so re-show re-renders
             return Ok(None);
         }
         let scale = ctx.scale.clamp(0.5, 4.0);
         let key = DrawnKey::of(ctx, &c, ctx.width, ctx.height);
-        if (self.drawn).shows(key, ctx, self.sides[at].banner_text.as_deref()) {
+        if !c.map && (self.drawn).shows(key, ctx, self.sides[at].banner_text.as_deref()) {
             return Ok(self.slots[self.current].as_ref().map(Slot::frame));
         }
 
@@ -976,7 +1077,9 @@ impl SkiaOverlay {
         let on_glass = self.slots[self.current]
             .as_ref()
             .filter(|s| (s.width, s.height, s.ten_bit) == (width, height, ten_bit));
+        let maps = self.compact.is_some() || chromes.iter().flatten().any(|c| c.map);
         let unchanged = on_glass.is_some()
+            && !maps
             && ctxs.iter().zip(&chromes).all(|(ctx, chrome)| {
                 let Some(side) = self.sides.iter().find(|s| s.side == ctx.side) else {
                     return true;
@@ -1003,6 +1106,7 @@ impl SkiaOverlay {
             slots,
             sides,
             fonts,
+            compact,
             ..
         } = self;
         let gpu = gpu.as_mut().expect("init ran");
@@ -1035,6 +1139,12 @@ impl SkiaOverlay {
             let key = DrawnKey::of(ctx, c, r.w, r.h);
             let drawn = Drawn::of(key, ctx, side.banner_text.as_deref());
             side.split_drawn = Some((r, PartDrawn::Chrome(drawn)));
+        }
+        // The compact map across every side, drawn by any console in the window's look.
+        let console = sides.iter_mut().find_map(|s| s.shell.as_mut());
+        if let (Some((_, map)), Some(shell)) = (compact.as_mut(), console) {
+            let pads = ctxs.iter().map(|c| c.pads).find(|p| !p.is_empty());
+            shell.draw_map(canvas, map, width, height, fonts, pads.unwrap_or_default());
         }
         let budget = match ks.is_empty() {
             true => base,

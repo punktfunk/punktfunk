@@ -122,7 +122,6 @@ impl Shell {
             &knobs,
         )?;
         presenter.set_video_fit(SideId::FIRST, opts.video_fit);
-        let max_sides = presenter.max_sides();
         // A valid black frame immediately — the window is honest while the connect runs.
         presenter.present(&window, &mut [SidePicture::whole(FrameInput::Redraw)], None)?;
 
@@ -212,8 +211,9 @@ impl Shell {
             opts,
             browse,
             pad_absence: PadAbsence::default(),
-            layout: Sides::new(max_sides),
+            layout: Sides::new(1),
             aim: aim::Aim::default(),
+            streams_told: Vec::new(),
         })
     }
 
@@ -229,7 +229,15 @@ impl Shell {
                 )),
             };
             match init {
-                Ok(()) => self.overlay = Some(o),
+                Ok(()) => {
+                    // Desktop platforms offer four sides; the presenter may draw fewer.
+                    let playable = self.presenter.max_sides().min(4);
+                    self.layout = Sides::new(o.sides(playable));
+                    if self.browse {
+                        o.set_sides(&self.layout);
+                    }
+                    self.overlay = Some(o);
+                }
                 Err(e) if self.browse => {
                     return Err(e).context("console UI init (required for --browse)");
                 }
