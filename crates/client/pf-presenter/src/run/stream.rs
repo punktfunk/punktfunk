@@ -543,6 +543,14 @@ pub(super) fn mic_taker(open: &[(bool, bool)]) -> Option<usize> {
     open.iter().rposition(|&(was, now)| now && !was)
 }
 
+/// How far a side's sound leans toward its half of a `width`-pixel window: the centre of
+/// `part` from `-1.0` (the left edge) to `1.0` (the right). A side across the whole width,
+/// as one side always is, leans none.
+pub(super) fn side_lean(part: Rect, width: u32) -> f32 {
+    let centre = part.x as f32 + part.w as f32 / 2.0;
+    (centre * 2.0 / width.max(1) as f32 - 1.0).clamp(-1.0, 1.0)
+}
+
 /// The ring's session facts for this frame.
 pub(super) fn ring_facts(
     st: &StreamState,
@@ -1231,6 +1239,17 @@ impl Shell {
         }
     }
 
+    /// Once a pass: each side's sound leans toward the side's half of the window
+    /// ([`side_lean`]).
+    pub(super) fn lean_tick(&self, sides: &[Side]) {
+        let width = self.window.size_in_pixels().0;
+        for side in sides {
+            if let Some(st) = &side.stream {
+                st.handle.lean(side_lean(self.part(side.id), width));
+            }
+        }
+    }
+
     /// Once a pass. While the window is split, only the keyboard's side shares the clipboard
     /// with its host. One side shares it as before.
     pub(super) fn clipboard_tick(&self, sides: &[Side]) {
@@ -1746,6 +1765,21 @@ mod tests {
         for (name, was, playing, closed, want) in rows {
             assert_eq!(screen_step(was, playing, closed), want, "{name}");
         }
+    }
+
+    /// A side leans by where its centre sits; a side across the whole width (one side, or a
+    /// top or bottom half) leans none.
+    #[test]
+    fn a_side_leans_toward_its_half() {
+        let at = |x, w| Rect {
+            x,
+            y: 0,
+            w,
+            h: 1080,
+        };
+        assert_eq!(side_lean(at(0, 1920), 1920), 0.0, "one side");
+        assert_eq!(side_lean(at(0, 960), 1920), -0.5, "left half");
+        assert_eq!(side_lean(at(960, 960), 1920), 0.5, "right half");
     }
 
     /// The side whose microphone opened last keeps it; with none opening, nothing changes.

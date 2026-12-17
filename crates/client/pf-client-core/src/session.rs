@@ -18,7 +18,7 @@ use punktfunk_core::config::{CompositorPref, GamepadPref, Mode};
 pub use punktfunk_core::reject::WAKE_SETTLE;
 use punktfunk_core::session::Frame;
 use punktfunk_core::PunktfunkError;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -507,6 +507,8 @@ pub struct SessionHandle {
     hdr: Arc<AtomicBool>,
     /// The stream shares the clipboard now ([`Self::share_clipboard`]).
     clipboard_here: Arc<AtomicBool>,
+    /// The f32 bits of the stream's lean ([`Self::lean`]).
+    lean: Arc<AtomicU32>,
 }
 
 impl SessionHandle {
@@ -529,6 +531,14 @@ impl SessionHandle {
     pub fn share_clipboard(&self, on: bool) {
         self.clipboard_here.store(on, Ordering::Relaxed);
     }
+
+    /// Lean the stream's stereo sound toward its side of the window: `-1.0` is all left,
+    /// `1.0` all right, `0.0` (as a stream starts) both channels whole. The far channel
+    /// plays at `1 - |lean|`.
+    pub fn lean(&self, lean: f32) {
+        self.lean
+            .store(lean.clamp(-1.0, 1.0).to_bits(), Ordering::Relaxed);
+    }
 }
 
 pub fn start(params: SessionParams) -> SessionHandle {
@@ -547,9 +557,15 @@ pub fn start(params: SessionParams) -> SessionHandle {
     let hdr_w = hdr.clone();
     let clipboard_here = Arc::new(AtomicBool::new(true));
     let clip_w = clipboard_here.clone();
+    let lean = Arc::new(AtomicU32::new(0f32.to_bits()));
+    let lean_w = lean.clone();
     let thread = std::thread::Builder::new()
         .name("punktfunk-session".into())
-        .spawn(move || pump(params, ev_tx, frame_tx, stop_w, mic_w, hdr_w, clip_w))
+        .spawn(move || {
+            pump(
+                params, ev_tx, frame_tx, stop_w, mic_w, hdr_w, clip_w, lean_w,
+            )
+        })
         .expect("spawn session thread");
     SessionHandle {
         events: ev_rx,
@@ -559,6 +575,7 @@ pub fn start(params: SessionParams) -> SessionHandle {
         thread: Some(thread),
         hdr,
         clipboard_here,
+        lean,
     }
 }
 
@@ -975,6 +992,7 @@ struct PlaneSettings {
     echo_cancel: bool,
     audio_name: Option<String>,
     clipboard_here: Arc<AtomicBool>,
+    lean: Arc<AtomicU32>,
 }
 
 fn spawn_plane_threads(
@@ -986,7 +1004,12 @@ fn spawn_plane_threads(
 ) -> PlaneThreads {
     // Audio is best-effort: a session without it still streams. Gamepads are the
     // app-lifetime service. Audio runs on its own thread (one puller per plane).
-    let audio_thread = spawn_audio(connector.clone(), stop.clone(), settings.audio_name);
+    let audio_thread = spawn_audio(
+        connector.clone(),
+        stop.clone(),
+        settings.audio_name,
+        settings.lean,
+    );
     // Own drain thread. The output device opens lazily once frames arrive — a
     // session without a DualSense costs one idle 10 ms poll loop.
     let pad_audio_thread = settings
@@ -1288,6 +1311,7 @@ fn screen_pump(
 /// The session thread: dial, open the decoder and the plane threads, run [`Pump`] until
 /// the session ends, then send exactly one terminal event. A stop raised during the redial
 /// pause ends the session without dialing.
+#[allow(clippy::too_many_arguments)] // `start` and one test call it
 fn pump(
     params: SessionParams,
     ev_tx: async_channel::Sender<SessionEvent>,
@@ -1296,6 +1320,7 @@ fn pump(
     mic: MicControl,
     hdr_wish: Arc<AtomicBool>,
     clipboard_here: Arc<AtomicBool>,
+    lean: Arc<AtomicU32>,
 ) {
     crate::audio_rt::boost_and_log("decode");
     let plan = connect_plan(&params);
@@ -1371,6 +1396,7 @@ fn pump(
             echo_cancel: params.echo_cancel,
             audio_name: params.audio_name.clone(),
             clipboard_here,
+            lean,
         },
     );
 
@@ -2236,6 +2262,7 @@ fn spawn_audio(
     connector: Arc<NativeClient>,
     stop: Arc<AtomicBool>,
     name: Option<String>,
+    lean: Arc<AtomicU32>,
 ) -> Option<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
         .name("punktfunk-audio-rx".into())
@@ -2246,8 +2273,8 @@ fn spawn_audio(
             crate::audio_rt::boost_and_log("punktfunk-audio-rx");
             let mut fmt = connector.audio_format();
             let mut first = None;
-            while let Some(next) = play_audio(&connector, &stop, fmt, first.take(), name.as_deref())
-            {
+            let name = name.as_deref();
+            while let Some(next) = play_audio(&connector, &stop, fmt, first.take(), name, &lean) {
                 fmt = next
                     .new_format
                     .expect("a plane ends only on a marked packet");
@@ -2259,9 +2286,23 @@ fn spawn_audio(
         .ok()
 }
 
+/// Turn down the channel away from `lean` ([`SessionHandle::lean`]) in interleaved stereo.
+/// Any other layout, and a lean of zero, play untouched.
+fn lean_stereo(pcm: &mut [f32], channels: usize, lean: f32) {
+    if channels != 2 || lean == 0.0 {
+        return;
+    }
+    let gains = [(1.0 - lean).min(1.0), (1.0 + lean).min(1.0)];
+    for frame in pcm.chunks_exact_mut(2) {
+        frame[0] *= gains[0];
+        frame[1] *= gains[1];
+    }
+}
+
 /// One audio format's decoder, player and pull loop, from the host-resolved `fmt`, never the
 /// request. `first` is the packet that opened this format, played before anything is pulled.
-/// `name` is the player's name in the mixer ([`SessionParams::audio_name`]).
+/// `name` is the player's name in the mixer ([`SessionParams::audio_name`]); `lean` the
+/// stereo lean ([`SessionHandle::lean`]).
 /// `Some` = a packet in another format arrived: the next plane opens with it. `None` = the
 /// session ended, or this format cannot play.
 fn play_audio(
@@ -2270,6 +2311,7 @@ fn play_audio(
     fmt: punktfunk_core::audio::plane::PlaneFormat,
     first: Option<punktfunk_core::client::AudioPacket>,
     name: Option<&str>,
+    lean: &AtomicU32,
 ) -> Option<punktfunk_core::client::AudioPacket> {
     let mut first = first.map(|pkt| punktfunk_core::client::AudioPacket {
         new_format: None,
@@ -2351,6 +2393,7 @@ fn play_audio(
             buf.resize(pcm.len(), 0.0);
         } else {
             buf.extend_from_slice(pcm);
+            lean_stereo(&mut buf, ch, f32::from_bits(lean.load(Ordering::Relaxed)));
         }
         player.push(buf);
     };
@@ -2499,6 +2542,20 @@ fn parse_debug_reconfigure(s: &str) -> Option<(Mode, Duration)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A lean turns down only the far channel, and only in stereo.
+    #[test]
+    fn a_lean_turns_down_the_far_channel() {
+        let mut pcm = [1.0f32, 1.0, 0.5, 0.5];
+        lean_stereo(&mut pcm, 2, -0.5);
+        assert_eq!(pcm, [1.0, 0.5, 0.5, 0.25], "leaning left");
+        let mut pcm = [1.0f32, 1.0];
+        lean_stereo(&mut pcm, 2, 1.0);
+        assert_eq!(pcm, [0.0, 1.0], "all right");
+        let mut pcm = [1.0f32; 6];
+        lean_stereo(&mut pcm, 6, -1.0);
+        assert_eq!(pcm, [1.0; 6], "surround plays untouched");
+    }
 
     fn hdr_facts(wish: bool, asks: bool, answer: Option<bool>, now: Instant) -> HdrFacts {
         HdrFacts {
@@ -2931,6 +2988,7 @@ mod tests {
             MicControl::default(),
             hdr,
             here,
+            Arc::new(AtomicU32::new(0)),
         );
         assert!(matches!(ev_rx.try_recv(), Ok(SessionEvent::Ended(None))));
         assert!(
