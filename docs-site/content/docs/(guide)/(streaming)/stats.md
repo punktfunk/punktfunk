@@ -133,7 +133,8 @@ everything.
   - `host`: capture to sent. Against a host that doesn't report its share, `host+network` stands
     in for both.
   - `network`: sent to received, including reassembly on your device.
-  - `decode`: received to decoded.
+  - `decode`: received to decoded, the picture fully written. A Qualcomm decoder on Android hands
+    the picture back before that, and `display` starts at the hand-back, so the two overlap.
   - `display`: decoded to on screen, split into `pace` (getting the frame to the screen) and
     `latch` (the screen taking it) where on-glass timing exists. A large `latch` is the refresh.
     On Linux and Windows, `latch` is the client's own GPU work and a third term, `os floor`, is

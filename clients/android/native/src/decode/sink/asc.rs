@@ -53,7 +53,8 @@ const READER_MAX_IMAGES: i32 = PRESENTED_CAP as i32 + 4;
 /// Completed presents whose fence is still pending; older entries are occluded frames and drop.
 const AWAITING_CAP: usize = 8;
 
-/// A present fence pending longer than this never signals (surface occluded / mode switch).
+/// A fence pending longer than this is read as never signalling: a present fence on an occluded
+/// surface or across a mode switch, an acquire fence a decoder never resolves.
 const FENCE_PATIENCE_NS: i64 = 200_000_000;
 
 /// One image acquired from the reader, held until it is presented (or dropped as a newest-wins
@@ -126,6 +127,20 @@ struct PresentSample {
     acquire: Option<OwnedFd>,
 }
 
+/// One output's stamps, parked until its image is acquired: `(decoded_real_ns, decoded_mono_ns,
+/// received_ns)`.
+type OutputStamps = (i128, i64, Option<i128>);
+
+/// One acquired frame whose decode is not reported yet: its stamps and a duplicate of its acquire
+/// fence, which signals when the decoder has written the pixels.
+struct Decoding {
+    pts_us: u64,
+    received_ns: Option<i128>,
+    decoded_real: i128,
+    decoded_mono: i64,
+    fence: Option<OwnedFd>,
+}
+
 /// A completed present whose fence has not signalled yet.
 struct Awaiting {
     sample: PresentSample,
@@ -183,9 +198,10 @@ pub(crate) struct AscSink {
 
     // -- bookkeeping --
     next_seq: u64,
-    /// Decode stamps parked at `on_output`, keyed by the pts the codec echoes onto the buffer:
-    /// `(pts_us, (decoded_real_ns, decoded_mono_ns))`.
-    stamps: VecDeque<(u64, (i128, i64))>,
+    /// Decode stamps parked at `on_output`, keyed by the pts the codec echoes onto the buffer.
+    stamps: VecDeque<(u64, OutputStamps)>,
+    /// Acquired frames, oldest first, until [`Self::poll_decoding`] reports their decode.
+    decoding: VecDeque<Decoding>,
 
     // -- 1 Hz pf.present window --
     counters: Counters,
@@ -199,7 +215,7 @@ pub(crate) struct AscSink {
     e2e_us: Vec<u64>,
     phase_err_us: Vec<u64>,
     /// Frames acquired with a pending fence (an early output), fences that resolved in error, and
-    /// the fence's signal minus the output callback: the codec time the HUD `decode` misses.
+    /// the fence's signal minus the output callback: the codec time the hand-back misses.
     fenced: u64,
     fence_err: u64,
     fence_tail_us: Vec<u64>,
@@ -337,6 +353,7 @@ impl AscSink {
             src_h: src_h.max(1),
             next_seq: 0,
             stamps: VecDeque::new(),
+            decoding: VecDeque::new(),
             counters: Counters::default(),
             outputs: 0,
             skipped: 0,
@@ -361,6 +378,7 @@ impl AscSink {
     /// Route one decoded output buffer: render it into the reader when `present` (the re-anchor
     /// gate approved it), else drop it off-glass. Parks the decode stamps for the pts the codec
     /// echoes onto the buffer so the pump can pair the latency metrics after acquire.
+    #[allow(clippy::too_many_arguments)]
     fn on_output(
         &mut self,
         codec: &MediaCodec,
@@ -368,11 +386,12 @@ impl AscSink {
         pts_us: u64,
         decoded_real: i128,
         decoded_mono: i64,
+        received_ns: Option<i128>,
         present: bool,
     ) {
         if present {
             self.stamps
-                .push_back((pts_us, (decoded_real, decoded_mono)));
+                .push_back((pts_us, (decoded_real, decoded_mono, received_ns)));
             if self.stamps.len() > 128 {
                 self.stamps.pop_front();
             }
@@ -593,8 +612,15 @@ impl AscSink {
         // The buffer timestamp is the pts the codec echoed (ns); pair the parked decode stamps.
         let pts_ns = image.timestamp().unwrap_or(0).max(0);
         let pts_us = (pts_ns / 1000) as u64;
-        let (decoded_real, decoded_mono) = take_by_pts(&mut self.stamps, pts_us)
-            .unwrap_or((now_realtime_ns(), now_monotonic_ns()));
+        let (decoded_real, decoded_mono, received_ns) = take_by_pts(&mut self.stamps, pts_us)
+            .unwrap_or((now_realtime_ns(), now_monotonic_ns(), None));
+        self.decoding.push_back(Decoding {
+            pts_us,
+            received_ns,
+            decoded_real,
+            decoded_mono,
+            fence: fence.as_ref().and_then(|f| f.try_clone().ok()),
+        });
         let acquired = Acquired {
             image: Some(image),
             buffer,
@@ -603,6 +629,24 @@ impl AscSink {
             decoded_real,
         };
         Some((acquired, decoded_mono))
+    }
+
+    /// Report each acquired frame's decode once its pixels are written: at its acquire fence's
+    /// signal, or at the output callback when the fence signalled first or there is none. A
+    /// fence that errors or outlives [`FENCE_PATIENCE_NS`] reports the output callback.
+    fn poll_decoding(&mut self, ctx: &Ctx) {
+        let now = now_monotonic_ns();
+        while let Some(d) = self.decoding.front() {
+            let done_mono = match d.fence.as_ref().map(|f| fence_state(f.as_fd())) {
+                Some(FenceState::Signalled(at)) => at.max(d.decoded_mono),
+                Some(FenceState::Pending) if now - d.decoded_mono <= FENCE_PATIENCE_NS => break,
+                _ => d.decoded_mono,
+            };
+            let d = self.decoding.pop_front().expect("front was Some");
+            // The same instant on the realtime clock the receipt stamp is on.
+            let done_real = d.decoded_real + i128::from(done_mono - d.decoded_mono);
+            ctx.note_decode_done(d.pts_us, d.received_ns, done_real);
+        }
     }
 
     /// Read every present fence that has signalled, oldest first; a pending one stops the scan
@@ -667,8 +711,8 @@ impl AscSink {
         let latch_use = (on_glass_ns / 1000) as u64;
         self.latch_us.push(latch_use);
         // On glass means the acquire fence resolved: its signal minus the output callback is the
-        // codec time an early output hides from `decode`; an error means the display showed an
-        // unfinished buffer.
+        // codec time an early output hides from the hand-back; an error means the display showed
+        // an unfinished buffer.
         if let Some(acq) = a.acquire.as_ref() {
             let decoded_mono = a.release_mono - (a.release_real - a.decoded_real) as i64;
             match fence_state(acq.as_fd()) {
@@ -694,6 +738,7 @@ impl AscSink {
         self.store.drain().for_each(drop);
         self.presented = Retire::default();
         self.awaiting.clear();
+        self.decoding.clear();
     }
 
     /// Tear down everything but the picture window's layer, which keeps showing its last frame. A
@@ -768,12 +813,17 @@ impl Sink for AscSink {
         for o in ready.drain(..) {
             let present = shows(o.pts_us);
             r.skipped += u64::from(!present);
+            if !present {
+                // Released unrendered, so no fence: its decode ends at the hand-back.
+                ctx.note_decode_done(o.pts_us, o.received_ns, o.decoded_ns);
+            }
             self.on_output(
                 &ctx.codec,
                 o.index,
                 o.pts_us,
                 o.decoded_ns,
                 o.decoded_mono_ns,
+                o.received_ns,
                 present,
             );
         }
@@ -790,7 +840,9 @@ impl Sink for AscSink {
         let sf_lead = clock
             .filter(|_| self.sf_lead)
             .map_or(0, VsyncShared::sf_lead_ns);
-        self.present_due(now_monotonic_ns(), panel, sf_lead, tx)
+        let applied = self.present_due(now_monotonic_ns(), panel, sf_lead, tx);
+        self.poll_decoding(ctx);
+        applied
     }
 
     /// Publish the store's drops to the HUD every pass and emit the 1 Hz `pf.present` line,

@@ -126,15 +126,16 @@ pub(super) fn hdr_static(client: &NativeClient) -> Option<punktfunk_core::quic::
     }
 }
 
-/// Overrides the low-latency profile: `standard` (the default), `off` (no standard `low-latency`
-/// key), `mtk-tv` (no standard key; the TV decoder's game keys and `operating-rate` = fps instead),
-/// `mtk-boost` (standard plus MediaTek's `vendor.mtk.vdec.cpu.boost.mode.value`: the codec asks
-/// PowerHAL for a CPU minimum-clock lock for its life, which the MediaTek library reads at init).
+/// Overrides the low-latency profile: `standard` (the default; forcing it also keeps `qti-fence`
+/// off), `off` (no standard `low-latency` key), `mtk-tv` (no standard key; the TV decoder's game
+/// keys and `operating-rate` = fps instead), `mtk-boost` (standard plus MediaTek's
+/// `vendor.mtk.vdec.cpu.boost.mode.value`: the codec asks PowerHAL for a CPU minimum-clock lock
+/// for its life, which the MediaTek library reads at init).
 /// `mtk-boost` stays opt-in because it spends power; a decoder without the key ignores it.
 /// `qti-fence` (standard plus Qualcomm's output-fence keys, [`qti_fence_eligible`]): the codec
 /// returns each output when the input is consumed, with a fence that signals when the pixels are
-/// written. Opt-in until the glass gain is measured; the `pf.present` line's `fenceTailMs` is
-/// the codec time the HUD `decode` then no longer sees.
+/// written. The default when the decoder renders into the ASC reader with the aggressive keys,
+/// because that sink reads the fence and times the decode to its signal.
 /// `rtk-lowdelay` (standard plus `video-lowdelay-mode` whatever [`super::realtek`] read): the
 /// key a Realtek decoder gets on its own once the framework is found to read it.
 /// `adb shell setprop debug.punktfunk.low_latency_key mtk-boost`.
@@ -177,8 +178,10 @@ pub(super) fn keyless_box(codec: punktfunk_core::quic::Codec) -> bool {
 /// never truncated, the HDR static info, and the low-latency keys for `codec_name`.
 /// `keys` is `Some(aggressive)` for [`low_latency_keys`]' profile, `None` for no low-latency key
 /// at all. A `c2.mtk` decoder on a [`HALF_RATE_TVS`] platform swaps the `Some` profile for
-/// `mtk-tv`; [`LOW_LATENCY_KEY_PROP`] overrides either way. `low_delay` adds Realtek's key
-/// ([`super::realtek::low_delay`]) to the standard profile.
+/// `mtk-tv`, and an eligible Qualcomm decoder gets `qti-fence` when `fence_read` (it renders into
+/// the ASC reader, which reads the fence) and the keys are aggressive; [`LOW_LATENCY_KEY_PROP`]
+/// overrides either way. `low_delay` adds Realtek's key ([`super::realtek::low_delay`]) to the
+/// standard profile.
 /// ACodec ignores a refused `max-input-size`, so that key stays.
 pub(super) fn low_latency_format(
     mime: &str,
@@ -187,6 +190,7 @@ pub(super) fn low_latency_format(
     keys: Option<bool>,
     hdr_static: Option<&punktfunk_core::quic::HdrMeta>,
     low_delay: bool,
+    fence_read: bool,
 ) -> MediaFormat {
     let mut format = MediaFormat::new();
     format.set_str("mime", mime);
@@ -201,11 +205,12 @@ pub(super) fn low_latency_format(
     );
     if let Some(aggressive) = keys {
         let forced = sysprop(LOW_LATENCY_KEY_PROP);
-        let profile = low_latency_profile(forced.as_deref(), codec_name, half_rate_tv);
+        let sdk = crate::sys::sdk_int();
+        let fence = fence_read && aggressive && qti_fence_eligible(codec_name, sdk);
+        let profile = low_latency_profile(forced.as_deref(), codec_name, fence, half_rate_tv);
         if profile != "standard" {
             log::info!("decode: low-latency profile {profile}");
         }
-        let sdk = crate::sys::sdk_int();
         for (key, value) in low_latency_keys(profile, codec_name, aggressive, mode.refresh_hz, sdk)
         {
             format.set_i32(key, value);

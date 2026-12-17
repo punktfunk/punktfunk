@@ -18,7 +18,7 @@ use std::{fs, io};
 use super::display::{
     install_render_callback, layer_dataspace, release_render_callback, DisplayTracker,
 };
-use super::latency::{note_decoded_pts, note_received_frame, now_realtime_ns};
+use super::latency::{note_decode_done, note_handed_back, note_received_frame, now_realtime_ns};
 use super::realtek;
 use super::setup::{
     boost_hot_threads, boost_thread_priority, create_codec, hdr_static, keyless_box,
@@ -45,14 +45,16 @@ use punktfunk_core::quic::ColorInfo;
 
 /// One decoded output buffer ready to release: its codec buffer index + the pts the codec echoed
 /// (from the output callback's `BufferInfo`), used to pair the `decode` HUD stat, and the
-/// wall-clock instant the output callback fired — the spec's `decoded` point ("decoder output
-/// frame available"), stamped at the callback so the event-channel hop + coalescing wait in the
-/// loop never inflates the decode stage.
+/// wall-clock instant the output callback fired — the hand-back, stamped at the callback so the
+/// event-channel hop + coalescing wait in the loop never inflates the decode stage. A fenced
+/// output's pixels are written later, at its fence. `received_ns` is the receipt stamp the loop
+/// paired, `None` before then or when nothing measures the stage.
 pub(super) struct OutputReady {
     pub(super) index: usize,
     pub(super) pts_us: u64,
     pub(super) decoded_ns: i128,
     pub(super) decoded_mono_ns: i64,
+    pub(super) received_ns: Option<i128>,
 }
 
 /// Events the async decode loop reacts to. The codec's async-notify callbacks (which run on its
@@ -905,14 +907,6 @@ fn bring_up(
                 rung += 1;
             }
         };
-        let format = low_latency_format(
-            mime,
-            &mode,
-            &codec_name,
-            keys,
-            hdr_static.as_ref(),
-            low_delay,
-        );
         // The present backend. ASurfaceControl (default) drives its own `AImageReader` output
         // surface + compositor layer, scheduling against the panel's real present clock; the
         // SurfaceView presenter covers API < 29, ChromeOS, an ASC init failure, the sysprop, or a
@@ -941,6 +935,16 @@ fn bring_up(
                 a
             })
         });
+        // After the sink: only the ASC reader reads the acquire fence `qti-fence` returns.
+        let format = low_latency_format(
+            mime,
+            &mode,
+            &codec_name,
+            keys,
+            hdr_static.as_ref(),
+            low_delay,
+            asc.is_some(),
+        );
         // The decoder's output surface: the reader's window when ASC is active, else the SurfaceView.
         let configure_window: &NativeWindow = asc.as_ref().map_or(window, |a| a.reader_window());
         if let Err(e) = codec.configure(
@@ -1056,6 +1060,18 @@ pub(super) struct Ctx {
 impl Ctx {
     pub(super) fn offset(&self) -> i64 {
         self.clock_offset.load(Ordering::Relaxed)
+    }
+
+    /// [`note_decode_done`] with this session's client, ABR switch and overlay.
+    pub(super) fn note_decode_done(&self, pts_us: u64, received_ns: Option<i128>, done_ns: i128) {
+        note_decode_done(
+            &self.client,
+            self.measure_decode,
+            &self.stats,
+            pts_us,
+            received_ns,
+            done_ns,
+        );
     }
 }
 
@@ -1429,6 +1445,7 @@ impl State {
                     pts_us,
                     decoded_ns,
                     decoded_mono_ns,
+                    received_ns: None,
                 });
                 self.tally.out += 1;
             }
@@ -1748,27 +1765,26 @@ impl State {
     /// Pair each ready output's decode stage: the ABR decode signal + the HUD histogram consume
     /// the receipt map; the split's codec-pure half needs only the queued stamp, so it records
     /// even with both off (that keeps the 1 Hz pf.present line HUD-off readable). Every sink's
-    /// line drains the split from `ctx.meter`.
+    /// line drains the split from `ctx.meter`. The ASC sink times the decode itself, to the
+    /// acquire fence; the SurfaceView sink's decode ends here, at the hand-back.
     fn note_decode_stage(&mut self, ctx: &Ctx) {
         let want_stage = ctx.stats.enabled() || ctx.measure_decode;
+        let done_here = !self.sink.is_asc();
         let clock_offset = ctx.offset();
         let mut g = ctx
             .in_flight
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for o in &self.ready {
+        for o in &mut self.ready {
             let received_ns = if want_stage {
-                note_decoded_pts(
-                    &ctx.client,
-                    ctx.measure_decode,
-                    &ctx.stats,
-                    &mut g,
-                    o.pts_us,
-                    o.decoded_ns,
-                )
+                note_handed_back(&ctx.stats, &mut g, o.pts_us, o.decoded_ns)
             } else {
                 None
             };
+            o.received_ns = received_ns;
+            if want_stage && done_here {
+                ctx.note_decode_done(o.pts_us, received_ns, o.decoded_ns);
+            }
             let queued = take_by_pts(&mut self.queued_stamps, o.pts_us);
             // Held: the AU after this picture's was already in the codec when it came out.
             let next = self.queued_stamps.front().map(|&(_, q)| q);
@@ -1800,7 +1816,7 @@ impl State {
                 (Some(q), Some(r)) => Some(((q - r).max(0) / 1000) as u64),
                 _ => None,
             };
-            // Same formula + clamp as the HUD's capture→decoded headline in `note_decoded_pts`.
+            // Same formula + clamp as the HUD's capture→decoded headline in `note_decode_done`.
             let e2e_ns = o.decoded_ns + clock_offset as i128 - o.pts_us as i128 * 1000;
             ctx.meter
                 .note_decode(feed_us, codec_us, crate::stats::sane_us(e2e_ns));

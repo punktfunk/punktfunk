@@ -48,16 +48,19 @@ pub(crate) fn qti_fence_eligible(codec_name: &str, sdk: u32) -> bool {
 }
 
 /// The low-latency profile to apply: `forced` when it names one (`standard`, `off`, `mtk-tv`,
-/// `mtk-boost`, `qti-fence`, `rtk-lowdelay`), else `mtk-tv` for a `c2.mtk` decoder when
-/// `half_rate_tv` says the platform is one, else `standard`. `half_rate_tv` runs only for a
-/// `c2.mtk` decoder.
+/// `mtk-boost`, `qti-fence`, `rtk-lowdelay`), else `qti-fence` when `fence` (the caller reads
+/// the acquire fence and the decoder is [`qti_fence_eligible`]), else `mtk-tv` for a `c2.mtk`
+/// decoder when `half_rate_tv` says the platform is one, else `standard`. `half_rate_tv` runs
+/// only for a `c2.mtk` decoder.
 pub(crate) fn low_latency_profile<'a>(
     forced: Option<&'a str>,
     codec_name: &str,
+    fence: bool,
     half_rate_tv: impl FnOnce() -> bool,
 ) -> &'a str {
     match forced {
         Some(p @ ("standard" | "off" | "mtk-tv" | "mtk-boost" | "qti-fence" | "rtk-lowdelay")) => p,
+        _ if fence => "qti-fence",
         _ if codec_name.to_ascii_lowercase().starts_with("c2.mtk") && half_rate_tv() => "mtk-tv",
         _ => "standard",
     }
@@ -879,12 +882,23 @@ mod tests {
         ];
         for (name, forced, decoder, tv, want, asked) in rows {
             let ran = std::cell::Cell::new(false);
-            let got = low_latency_profile(forced, decoder, || {
+            let got = low_latency_profile(forced, decoder, false, || {
                 ran.set(true);
                 tv
             });
             assert_eq!((got, ran.get()), (want, asked), "{name}");
         }
+    }
+
+    #[test]
+    fn a_readable_fence_makes_qti_fence_the_default_and_a_forced_profile_still_wins() {
+        let qti = "c2.qti.hevc.decoder.low_latency";
+        assert_eq!(low_latency_profile(None, qti, true, || false), "qti-fence");
+        assert_eq!(low_latency_profile(None, qti, false, || false), "standard");
+        assert_eq!(
+            low_latency_profile(Some("standard"), qti, true, || false),
+            "standard"
+        );
     }
 
     const PICTURE_ORDER: (&str, i32) = ("vendor.qti-ext-dec-picture-order.enable", 1);
