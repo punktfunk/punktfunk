@@ -157,21 +157,28 @@ pub(crate) fn open(opts: DisplayCaptureOpts) -> Result<Box<dyn Capturer>> {
     }))
 }
 
-/// The stream's configuration: the session's size and rate, a short queue, no audio, the
-/// requested buffer and the colour that matches what the encoder signals.
+/// Half a wire frame period. An interval of a whole period misses refreshes (macOS 27.2.1).
+fn minimum_frame_interval(stream_hz: u32) -> CMTime {
+    let hz = stream_hz.clamp(1, (i32::MAX / 2) as u32) as i32;
+    // SAFETY: the timescale is positive and fits in i32.
+    unsafe { CMTime::new(1, 2 * hz) }
+}
+
+/// The stream's configuration: the session's size, half a frame period as the minimum
+/// interval, a short queue, no audio, the requested buffer and the colour that matches what
+/// the encoder signals.
 fn configure(
     opts: &DisplayCaptureOpts,
     request: &plan::Request,
     shows_cursor: bool,
 ) -> Retained<SCStreamConfiguration> {
-    let hz = opts.stream_hz.clamp(1, i32::MAX as u32) as i32;
     // SAFETY: setters on a configuration this function owns. The colour names are static
     // strings, so they outlive it as the unretained setters require.
     unsafe {
         let config = SCStreamConfiguration::new();
         config.setWidth(opts.width as usize);
         config.setHeight(opts.height as usize);
-        config.setMinimumFrameInterval(CMTime::new(1, hz));
+        config.setMinimumFrameInterval(minimum_frame_interval(opts.stream_hz));
         config.setQueueDepth(QUEUE_DEPTH);
         config.setPixelFormat(request.fourcc);
         config.setPreservesAspectRatio(true);
@@ -758,6 +765,28 @@ impl Drop for ScCapturer {
 mod tests {
     use super::*;
     use pf_frame::PixelFormat;
+
+    #[test]
+    fn config_sets_half_the_wire_frame_period() {
+        let output = pf_frame::OutputFormat::resolve(false, true);
+        let request = plan::request(&output).unwrap();
+        for (stream_hz, timescale) in [(0, 2), (60, 120), (120, 240), (u32::MAX, i32::MAX - 1)] {
+            let opts = DisplayCaptureOpts {
+                display_id: 0,
+                width: 1920,
+                height: 1080,
+                stream_hz,
+                output,
+                metadata_cursor: false,
+                keepalive: Box::new(()),
+            };
+            // SAFETY: this reads the configuration we just built.
+            let interval = unsafe { configure(&opts, &request, false).minimumFrameInterval() };
+            let value = interval.value;
+            assert_eq!(value, 1, "{stream_hz} Hz");
+            assert_eq!(interval.timescale, timescale, "{stream_hz} Hz");
+        }
+    }
 
     fn put_frame(shared: &Shared) {
         shared.update(|st| {

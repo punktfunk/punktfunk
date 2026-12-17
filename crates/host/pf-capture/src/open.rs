@@ -21,7 +21,9 @@ pub struct DisplayCaptureOpts {
     /// other size scales the whole display into it, with bars where the shape differs.
     pub width: u32,
     pub height: u32,
-    /// The wire rate. The capture delivers no faster.
+    /// The wire rate. On a faster display ScreenCaptureKit delivers up to twice it
+    /// (`macos::minimum_frame_interval`). The capture keeps only the newest frame, and an HDR
+    /// stream lifts every frame that arrives.
     pub stream_hz: u32,
     /// The session's negotiated format: `hdr`, `ten_bit_sdr`, `chroma_444`, `full_range`.
     pub output: pf_frame::OutputFormat,
