@@ -18,6 +18,7 @@ the command that fixes each one.
 - [The game library is empty and the plugin runner has stopped](/docs/plugins#plugins-cant-be-sandboxed-here)
 - [Windows: the host or the web console won't start](/docs/troubleshooting-startup#windows-the-host-or-the-web-console-wont-start)
 - [Windows: the status icon is missing after an update](/docs/troubleshooting-startup#windows-the-status-icon-is-missing-after-an-update)
+- [Windows: the app's own update didn't finish](/docs/install-client#the-update-didnt-finish-windows)
 
 ### The Linux host service won't start
 

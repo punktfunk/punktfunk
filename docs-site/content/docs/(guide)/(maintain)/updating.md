@@ -134,5 +134,6 @@ Checks work, but nothing new arrived. Usually there was no release. If the
 card, a proxy or DNS server between the host and `git.unom.io` serves old data. The releases page
 lists stable releases only, so this comparison doesn't work on a canary host.
 
-Anything else: [Troubleshooting](/docs/troubleshooting). Clients update on their own —
+Anything else: [Troubleshooting](/docs/troubleshooting). The Linux and Windows apps offer their
+own updates, with a [switch of their own](/docs/install-client#turn-the-check-off):
 [Install a Client → Keeping a client up to date](/docs/install-client#keeping-a-client-up-to-date).
