@@ -89,9 +89,10 @@ pub use library::{
     DecodedPoster, DownloadsPush, LibraryGame, LibraryPhase, LibraryShared, Stale, TitleFiles,
 };
 pub use model::{
-    ConsoleBus, ConsoleCmd, ConsoleShared, HiddenAnswer, HideAnswer, HostAction, HostRow,
-    LicenseSection, OtherDevice, PadTestState, PairPhase, PairStatus, PresetChip, ProfilesAnswer,
-    RequestKey, SeatWake, SpeedPhase, SpeedStatus, WakeStatus,
+    AppUpdate, ConsoleBus, ConsoleCmd, ConsoleShared, HiddenAnswer, HideAnswer, HostAction,
+    HostRow, LicenseSection, OtherDevice, PadTestState, PairPhase, PairStatus, PresetChip,
+    ProfilesAnswer, RequestKey, SeatWake, SpeedPhase, SpeedStatus, UpdateAsk, UpdateEnd, UpdateHow,
+    UpdateOffer, UpdatePhase, WakeStatus,
 };
 pub use platform::Platform;
 pub use ring::Ring;
@@ -102,5 +103,5 @@ pub use shell::{ConsoleOptions, DeviceScreen, DEFAULT_GPU_CACHE_BYTES, MIN_GPU_C
 pub use skia_overlay::SkiaOverlay;
 pub use store::{PresetEntry, SettingsStore, SnapshotStore};
 
-/// This kit's release: the About row's default and the licences' title.
+/// This kit's release: what [`Device::version`] shows when the host names no build of its own.
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");

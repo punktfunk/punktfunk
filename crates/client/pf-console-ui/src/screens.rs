@@ -28,6 +28,7 @@ pub(crate) mod search;
 pub(crate) mod settings;
 pub(crate) mod shortcuts;
 pub(crate) mod unlock;
+pub(crate) mod update;
 
 use crate::glyphs::Hint;
 use crate::library::LibraryShared;
@@ -52,8 +53,9 @@ pub(crate) enum Bg {
 /// This device, as its host describes it. The bridge's create JSON carries it flattened, each
 /// field under its own key ([`crate::bridge::CreateOptions`]); a key left out reads as its
 /// field's default. Fixed for the shell's life but for `av1_ok` (the overlay corrects it
-/// before the first frame), `native_mode` (each frame) and `code`
-/// ([`crate::ConsoleShared::set_device_code`]).
+/// before the first frame), `native_mode` (each frame), `code`
+/// ([`crate::ConsoleShared::set_device_code`]) and `update`
+/// ([`crate::ConsoleShared::set_update`]).
 #[derive(Clone, Debug, serde::Deserialize)]
 pub struct Device {
     /// Which settings rows exist. The host's constructor names it; the JSON never does.
@@ -111,6 +113,9 @@ pub struct Device {
     /// The About row's version, verbatim. The default is this kit's own.
     #[serde(skip, default = "kit_version")]
     pub version: String,
+    /// This app's updater. `None` where the platform has none: no update row, tile or screen.
+    #[serde(skip)]
+    pub update: Option<crate::model::AppUpdate>,
 }
 
 impl Default for Device {
@@ -132,6 +137,7 @@ impl Default for Device {
             name: String::new(),
             code: None,
             version: kit_version(),
+            update: None,
         }
     }
 }
@@ -615,6 +621,8 @@ pub(crate) enum Screen {
     ShortcutRow(Box<shortcuts::ShortcutRowScreen>),
     /// Open-source licences. Raised by the About section.
     Licenses(licenses::LicensesScreen),
+    /// This app's update on offer. Raised by the About section's Update row and the home tile.
+    Update(update::UpdateScreen),
     /// A title search over one host's shelf. Raised by the shelf's Search pill.
     Search(search::SearchScreen),
     /// A preset's menu: edit, rename, pin, delete. Raised by its Presets row.
@@ -758,6 +766,7 @@ impl Screen {
             Screen::Shortcuts(s) => s,
             Screen::ShortcutRow(s) => &**s,
             Screen::Licenses(s) => s,
+            Screen::Update(s) => s,
             Screen::Search(s) => s,
             Screen::PresetMenu(s) => s,
             Screen::PresetStarter(s) => s,
@@ -791,6 +800,7 @@ impl Screen {
             Screen::Shortcuts(s) => s,
             Screen::ShortcutRow(s) => &mut **s,
             Screen::Licenses(s) => s,
+            Screen::Update(s) => s,
             Screen::Search(s) => s,
             Screen::PresetMenu(s) => s,
             Screen::PresetStarter(s) => s,

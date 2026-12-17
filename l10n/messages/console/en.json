@@ -173,6 +173,11 @@
 	"console_prefs_controllers_hint": "See the controllers connected to this device and test them.",
 	"console_about_version_hint": "This app's build.",
 	"console_about_loading_notices": "Loading third-party notices…",
+	"console_about_update_check_now": "Check now",
+	"console_about_update_hint": "Checks for a new version of Punktfunk and shows what it found.",
+	"console_about_update_check_hint": "Asks the update server about new versions when Punktfunk starts and every six hours.",
+	"console_about_update_check_off_hint": "Update checks are off on this device.",
+	"console_update_download_page": "Download the new version from this page:",
 	"console_preset_not_pinned": "Not pinned",
 	"console_preset_pinned": [
 		{

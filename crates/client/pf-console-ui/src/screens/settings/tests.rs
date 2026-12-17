@@ -1695,6 +1695,9 @@ fn platform_row_split_hides_only_the_other_platforms_concepts() {
             RowId::FullscreenMode,
             // The host app owns the store, and its own Settings resets it.
             RowId::ResetSettings,
+            // Only the desktop session has an updater.
+            RowId::Update,
+            RowId::UpdateCheck,
         ]
     );
     // Every row reaches at least one platform: a row listed in a tab and offered nowhere
@@ -2010,7 +2013,7 @@ fn every_row_has_exactly_one_tab() {
             seen.push(*id);
         }
     }
-    assert_eq!(seen.len(), 74, "{seen:?}");
+    assert_eq!(seen.len(), 76, "{seen:?}");
     assert!(
         !seen.contains(&RowId::AdvancedChanged),
         "built per tab, never listed"
@@ -2236,7 +2239,15 @@ fn input_opens_the_shortcuts_page_on_every_platform() {
     };
     assert!(matches!(*b, Screen::Shortcuts(ref p) if p.title() == "Shortcuts"));
     let about = &TABS[TABS.len() - 1].1;
-    assert_eq!(*about, [RowId::Version, RowId::Licenses]);
+    assert_eq!(
+        *about,
+        [
+            RowId::Version,
+            RowId::Update,
+            RowId::UpdateCheck,
+            RowId::Licenses
+        ]
+    );
 
     for platform in crate::platform::Platform::ALL {
         let mut settings = Settings::default();
@@ -2695,4 +2706,71 @@ fn a_wrapped_hint_grows_its_band() {
         "{last_line} runs past {}",
         rect.bottom
     );
+}
+
+/// The update rows show only where the host has an updater, and never over a stream. The switch
+/// asks the updater to flip; the Update row opens what a check found.
+#[test]
+fn the_update_rows_need_an_updater() {
+    use crate::model::{AppUpdate, ConsoleCmd, UpdateAsk, UpdateHow, UpdateOffer};
+    let library = crate::library::LibraryShared::default();
+    let about = TABS
+        .iter()
+        .position(|(s, _)| *s == Section::About)
+        .expect("the About section");
+    let mut s = SettingsScreen::with_presets(Vec::new());
+    s.tab = about;
+    let mut settings = Settings::default();
+    let ctx = Ctx::test(&mut settings, &library);
+    assert_eq!(s.row_ids(&ctx), [RowId::Version, RowId::Licenses]);
+
+    let update = AppUpdate {
+        auto_check: true,
+        offer: Some(UpdateOffer {
+            version: "1.2.0".into(),
+            notes: Vec::new(),
+            how: UpdateHow::Install,
+            restarts_host: false,
+        }),
+        ..AppUpdate::default()
+    };
+    let device = crate::screens::Device {
+        update: Some(update),
+        ..crate::screens::Device::test()
+    };
+    let mut settings = Settings::default();
+    let mut ctx = Ctx {
+        device: &device,
+        ..Ctx::test(&mut settings, &library)
+    };
+    let ids = s.row_ids(&ctx);
+    assert_eq!(
+        ids,
+        [
+            RowId::Version,
+            RowId::Update,
+            RowId::UpdateCheck,
+            RowId::Licenses
+        ]
+    );
+    s.list.cursor = 2;
+    let mut fx = Outbox::default();
+    s.apply_row(ListMsg::Activate, None, &ids, &mut ctx, &mut fx);
+    assert_eq!(
+        fx.cmds,
+        vec![ConsoleCmd::AppUpdate(UpdateAsk::AutoCheck(false))]
+    );
+    s.list.cursor = 1;
+    let mut fx = Outbox::default();
+    s.apply_row(ListMsg::Activate, None, &ids, &mut ctx, &mut fx);
+    assert!(matches!(fx.nav, Some(crate::screens::Nav::Push(ref b))
+        if matches!(**b, Screen::Update(_))));
+
+    let mut settings = Settings::default();
+    let ctx = Ctx {
+        device: &device,
+        streaming: true,
+        ..Ctx::test(&mut settings, &library)
+    };
+    assert_eq!(s.row_ids(&ctx), [RowId::Version, RowId::Licenses]);
 }
