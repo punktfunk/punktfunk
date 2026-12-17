@@ -136,6 +136,15 @@ controller has no number until its next press.
 5 minutes for that controller, or the next one that comes into use, and the host keeps its
 virtual pad.
 
+## Sides
+
+**Side**: one part of a client's window, holding the Console UI or one stream. The controllers on
+it steer it; the keyboard, mouse and touch act on the side last clicked or touched. Not a seat: a
+seat is a desktop on the box.
+
+**The map**: the panel where a person opens, joins and closes sides, drawn as the window in
+small, one cell per side.
+
 ## Console UI
 
 The controller interface that the clients draw (`pf-console-ui`). Not the web console.
