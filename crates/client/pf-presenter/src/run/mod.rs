@@ -371,6 +371,10 @@ struct Shell {
     aim: aim::Aim,
     /// Each side and whether its stream is engaged, as the consoles last heard them.
     streams_told: Vec<(SideId, bool)>,
+    /// HDR or SDR for every stream on the screen ([`stream::screen_step`]).
+    screen: stream::ScreenMode,
+    /// A side closed since the last [`Shell::screen_tick`]: the one moment SDR turns back.
+    side_closed: bool,
 }
 
 /// One side of the window: its stream, or none while its console shows, and what the loop
@@ -534,6 +538,10 @@ struct StreamState {
     /// Last size and view actually requested. Each distinct ask at most once: a rejected
     /// one is not re-asked until it changes, and a host-side rollback cannot loop forever.
     resize_requested: Option<stream::SizeAsk>,
+    /// It showed SDR while the screen was HDR, so the screen is SDR for it.
+    own_sdr: bool,
+    /// Its first picture is SDR and waits while another side still shows HDR.
+    waits_sdr: bool,
     /// The size this stream asks for alone, which a split gives back once the window is whole.
     lone_size: (u32, u32),
     /// A split asked this stream for its part's size ([`stream::side_ask`]).
@@ -711,6 +719,7 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
                     sh.stream_tick(side.id, st);
                 }
             }
+            sh.screen_tick(&mut sides);
             for side in sides.iter_mut() {
                 sh.ring_tick(side);
             }
@@ -810,6 +819,7 @@ impl Shell {
             o.close_side(side);
         }
         self.aim.forget(side);
+        self.side_closed = true;
         self.sides_changed();
         map::ask_sizes(sides);
     }

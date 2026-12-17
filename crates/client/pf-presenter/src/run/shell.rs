@@ -214,6 +214,8 @@ impl Shell {
             layout: Sides::new(1),
             aim: aim::Aim::default(),
             streams_told: Vec::new(),
+            screen: Default::default(),
+            side_closed: false,
         })
     }
 

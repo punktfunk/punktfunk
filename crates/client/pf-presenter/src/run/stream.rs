@@ -79,6 +79,8 @@ impl StreamState {
             resize_pending: None,
             resize_sent_at: None,
             resize_requested: None,
+            own_sdr: false,
+            waits_sdr: false,
             lone_size: (0, 0),
             split_sized: false,
             contain: false,
@@ -501,6 +503,39 @@ impl ResizeIndicator {
     }
 }
 
+/// What the window's screen shows while streams play side by side. The client never
+/// tone-maps for a split: one side without HDR means SDR for all, sent by the hosts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum ScreenMode {
+    /// Every stream in the HDR its connect asked for.
+    #[default]
+    Hdr,
+    /// Every stream asked for SDR, and a stream that starts connects without HDR.
+    Sdr,
+}
+
+/// One playing side, as [`screen_step`] reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Playing {
+    /// Its picture is SDR, or its first picture waits as SDR.
+    pub sdr: bool,
+    /// It was SDR while the screen was HDR: SDR of its own, not because it was asked.
+    pub own_sdr: bool,
+}
+
+/// The screen's next mode. HDR turns SDR once two sides or more play and one of them is SDR.
+/// SDR turns back only when a side closes (`closed`), and only when fewer than two sides play
+/// or none left is SDR of its own: the new sizes and the new mode then come together, and
+/// the screen changes mode once.
+pub(super) fn screen_step(mode: ScreenMode, playing: &[Playing], closed: bool) -> ScreenMode {
+    let any = |f: fn(&Playing) -> bool| playing.iter().any(f);
+    match mode {
+        ScreenMode::Hdr if playing.len() > 1 && any(|p| p.sdr) => ScreenMode::Sdr,
+        ScreenMode::Sdr if closed && (playing.len() < 2 || !any(|p| p.own_sdr)) => ScreenMode::Hdr,
+        mode => mode,
+    }
+}
+
 /// The ring's session facts for this frame.
 pub(super) fn ring_facts(
     st: &StreamState,
@@ -890,6 +925,7 @@ impl Shell {
         alone: bool,
     ) -> StreamState {
         let split = self.layout.count() > 1;
+        params.sdr |= self.screen == ScreenMode::Sdr;
         let lone = match (params.mode.width, params.mode.height) {
             (0, _) | (_, 0) => (self.native.width, self.native.height),
             size => size,
@@ -1132,6 +1168,38 @@ impl Shell {
         // needs the clock — SDL ticks, the millisecond base the finger timestamps use.
         if let Some(cap) = st.capture.as_mut() {
             cap.tick(sdl3::timer::ticks() as f64);
+        }
+    }
+
+    /// Once a pass: the screen's mode over the playing sides ([`screen_step`]), then each
+    /// stream that can show HDR is asked for the mode. A way back to HDR waits for the stream's
+    /// size ask to go out first, so the host turns both at once.
+    pub(super) fn screen_tick(&mut self, sides: &mut [Side]) {
+        let was = self.screen;
+        let mut playing = Vec::new();
+        for st in sides.iter_mut().filter_map(|s| s.stream.as_mut()) {
+            if st.connector.is_none() {
+                continue;
+            }
+            let sdr = (st.ready_announced && !st.hdr) || st.waits_sdr;
+            st.own_sdr |= sdr && was == ScreenMode::Hdr;
+            playing.push(Playing {
+                sdr,
+                own_sdr: st.own_sdr,
+            });
+        }
+        let closed = std::mem::take(&mut self.side_closed);
+        self.screen = screen_step(was, &playing, closed);
+        if self.screen != was {
+            tracing::info!(mode = ?self.screen, sides = playing.len(), "screen mode");
+        }
+        let hdr = self.screen == ScreenMode::Hdr;
+        for st in sides.iter_mut().filter_map(|s| s.stream.as_mut()) {
+            let can = st.params.video_caps & punktfunk_core::quic::VIDEO_CAP_HDR != 0;
+            let now = !hdr || st.resize_pending.is_none();
+            if can && now && st.handle.wants_hdr() != hdr {
+                st.handle.ask_hdr(hdr);
+            }
         }
     }
 
@@ -1586,6 +1654,59 @@ mod tests {
         assert_eq!(window_mode(1600, 900, 0.5, 8192), ((800, 450), None));
         // The codec wall leaves the mode no larger than the window: nothing to shrink.
         assert_eq!(window_mode(4096, 2304, 2.0, 4096), ((4096, 2304), None));
+    }
+
+    /// HDR while every playing stream is; one SDR side turns the screen SDR; the way back is
+    /// taken only when a side closes, and only with no SDR of its own left beside another.
+    #[test]
+    fn the_screen_is_hdr_only_while_every_side_is() {
+        use ScreenMode::{Hdr, Sdr};
+        let hdr = Playing {
+            sdr: false,
+            own_sdr: false,
+        };
+        let asked = Playing {
+            sdr: true,
+            own_sdr: false,
+        };
+        let own = Playing {
+            sdr: true,
+            own_sdr: true,
+        };
+        let rows: [(&str, ScreenMode, &[Playing], bool, ScreenMode); 11] = [
+            ("one side in SDR asks nothing", Hdr, &[own], false, Hdr),
+            ("two in HDR", Hdr, &[hdr, hdr], false, Hdr),
+            ("an SDR side joins", Hdr, &[hdr, own], false, Sdr),
+            (
+                "a first picture waits as SDR",
+                Hdr,
+                &[hdr, asked],
+                false,
+                Sdr,
+            ),
+            ("SDR holds while both play", Sdr, &[asked, own], false, Sdr),
+            ("a game ends: no side closed", Sdr, &[asked], false, Sdr),
+            ("the SDR side closes", Sdr, &[asked], true, Hdr),
+            (
+                "another side closes, SDR stays",
+                Sdr,
+                &[asked, own],
+                true,
+                Sdr,
+            ),
+            (
+                "a side closes, none SDR of its own",
+                Sdr,
+                &[asked, asked],
+                true,
+                Hdr,
+            ),
+            ("the last stream closes", Sdr, &[], true, Hdr),
+            ("nothing plays", Hdr, &[], false, Hdr),
+        ];
+        for (name, was, playing, closed, want) in rows {
+            assert_eq!(screen_step(was, playing, closed), want, "{name}");
+        }
     }
 
     /// A side's stream asks for its part while the window is split, and for the size it
