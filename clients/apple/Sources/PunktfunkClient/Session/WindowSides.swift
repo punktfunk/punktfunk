@@ -421,3 +421,25 @@ struct SidePlayers: View {
         .allowsHitTesting(false)
     }
 }
+
+/// The host list of a side other than the window's main one, shown when its console couldn't be
+/// built: the home the main side falls back to, without the window's links, library or settings.
+struct SideHome: View {
+    @ObservedObject var side: Side
+    let flow: ConnectFlow
+    let discovery: HostDiscovery
+    @State private var showAddHost = false
+    @State private var speedTestTarget: StoredHost?
+
+    var body: some View {
+        HomeView(
+            store: .shared, model: side.model, discovery: discovery, showAddHost: $showAddHost,
+            pairingTarget: side.pairingBinding, speedTestTarget: $speedTestTarget,
+            libraryTarget: .constant(nil), connect: { flow.connect($0, preset: $1) },
+            connectDiscovered: flow.connectDiscovered,
+            onPaired: { side.handlePaired($0, $1, store: .shared) },
+            onLaunchTitle: { flow.connect($0.host, launchID: $1, preset: $0.preset, profile: .ask()) },
+            onConnectShelf: { flow.connect($0.host, preset: $0.preset, fromLibrary: true) },
+            wake: { flow.wakeOnly($0) })
+    }
+}

@@ -289,10 +289,24 @@ struct ContentView: View {
             },
             sides: sides, split: sides.split
         ) {
-            shell
+            home(of: s, flow: flow)
         }
         // The side's own identity: another side mounting beside it never rebuilds its stream.
         .id(s.id)
+    }
+
+    /// What a side shows when its console is down. Only the main side shows the window's home and
+    /// takes its links; any other side shows its own host list.
+    @ViewBuilder private func home(of s: Side, flow: ConnectFlow) -> some View {
+        #if os(macOS)
+        if s === side {
+            shell
+        } else {
+            SideHome(side: s, flow: flow, discovery: sides.discovery(for: s, main: discovery))
+        }
+        #else
+        shell
+        #endif
     }
 
     /// Who draws a side other than the main one, which always shows the console.
