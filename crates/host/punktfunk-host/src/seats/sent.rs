@@ -1,7 +1,8 @@
-//! Redirect records: the seat the door sent each device to, and when. Only that seat's answer
-//! keeps the device's hold (`native.rs`, `hold_while_on_seat`), and the device's own management
-//! calls go to that seat alone (`mgmt/owner.rs`, `device_seat`). A record ends with its hold.
-//! [`FILE`] in the door's config dir keeps the records across a restart.
+//! Redirect records: each seat the door sent a device to, and when. A device holds at most one
+//! record per seat, so one device plays on two seats of a box at once. Only a record's own seat
+//! keeps that record's hold (`native.rs`, `hold_while_on_seat`), and the device's own management
+//! calls go to its recorded seats alone (`mgmt/owner.rs`, `device_seat`). A record ends with its
+//! hold. [`FILE`] in the door's config dir keeps the records across a restart.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -20,8 +21,16 @@ pub(crate) struct Sent {
     pub since_unix: i64,
 }
 
-/// Device fingerprint, lowercase hex → where the door sent that device.
-type Records = BTreeMap<String, Sent>;
+/// Device fingerprint, lowercase hex → where the door sent that device, oldest first.
+type Records = BTreeMap<String, Vec<Sent>>;
+
+/// One device's entry in [`FILE`]. A door before several seats per device wrote one record.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Entry {
+    Several(Vec<Sent>),
+    One(Sent),
+}
 
 static RECORDS: Mutex<Records> = Mutex::new(BTreeMap::new());
 
@@ -39,8 +48,14 @@ fn read(path: &Path) -> Option<Records> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         read => Some(
             read.ok()
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-                .unwrap_or_default(),
+                .and_then(|bytes| serde_json::from_slice::<BTreeMap<String, Entry>>(&bytes).ok())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(fp, entry)| match entry {
+                    Entry::Several(sent) => (fp, sent),
+                    Entry::One(sent) => (fp, vec![sent]),
+                })
+                .collect(),
         ),
     }
 }
@@ -65,36 +80,66 @@ pub(crate) fn save() {
     save_records(&records());
 }
 
-/// Records that the door sent `fp` to the seat `seat` now.
+/// Records that the door sent `fp` to the seat `seat` now, in place of an older record for that
+/// seat. The device's records for other seats stay.
 pub(crate) fn record(fp: &str, seat: &str) -> Sent {
     let sent = Sent {
         seat: seat.to_owned(),
         since_unix: crate::clock::unix_secs(),
     };
     let mut records = records();
-    records.insert(fp.to_ascii_lowercase(), sent.clone());
+    add(&mut records, fp, sent.clone());
     save_records(&records);
     sent
 }
 
-/// Where the door sent `fp`, while that device's hold lasts.
-pub(crate) fn sent_to(fp: &str) -> Option<Sent> {
-    records().get(&fp.to_ascii_lowercase()).cloned()
+fn add(records: &mut Records, fp: &str, sent: Sent) {
+    let device = records.entry(fp.to_ascii_lowercase()).or_default();
+    device.retain(|s| s.seat != sent.seat);
+    device.push(sent);
 }
 
-/// Ends `fp`'s record while it is still `sent`. A newer redirect of the device owns a newer one.
+/// The seats the door sent `fp` to, oldest first, while each one's hold lasts.
+pub(crate) fn sent_to(fp: &str) -> Vec<String> {
+    let records = records();
+    let device = records.get(&fp.to_ascii_lowercase());
+    device
+        .into_iter()
+        .flatten()
+        .map(|s| s.seat.clone())
+        .collect()
+}
+
+/// Ends `fp`'s record `sent` while it stands. A newer redirect to the same seat owns a newer one,
+/// and the device's records for other seats stay.
 pub(crate) fn forget(fp: &str, sent: &Sent) {
     let mut records = records();
-    let key = fp.to_ascii_lowercase();
-    if records.get(&key) == Some(sent) {
-        records.remove(&key);
+    if drop_one(&mut records, fp, sent) {
         save_records(&records);
     }
 }
 
-/// Every record, for the holds a starting door resumes.
-pub(crate) fn all() -> Records {
-    records().clone()
+fn drop_one(records: &mut Records, fp: &str, sent: &Sent) -> bool {
+    let key = fp.to_ascii_lowercase();
+    let Some(device) = records.get_mut(&key) else {
+        return false;
+    };
+    let before = device.len();
+    device.retain(|s| s != sent);
+    let dropped = device.len() != before;
+    if device.is_empty() {
+        records.remove(&key);
+    }
+    dropped
+}
+
+/// Every record with its device, for the holds a starting door resumes.
+pub(crate) fn all() -> Vec<(String, Sent)> {
+    let records = records();
+    let each = records
+        .iter()
+        .flat_map(|(fp, sent)| sent.iter().map(|s| (fp.clone(), s.clone())));
+    each.collect()
 }
 
 /// The startup sweep's question for each "this session" device: [`at_start`] on the records
@@ -112,9 +157,9 @@ pub(crate) fn on_seat_at_start(deadline: Instant) -> impl Fn(&str) -> Option<boo
         if !play {
             return Some(false);
         }
-        let (one, every) = (fp.to_owned(), fp.to_owned());
+        let every = fp.to_owned();
         let plays_on = |seat: &str| {
-            let seat = seat.to_owned();
+            let (seat, one) = (seat.to_owned(), fp.to_owned());
             super::by(deadline, move || super::plays_on(&seat, &one))
         };
         let listing = || super::by(deadline, move || super::listing_seat(&every));
@@ -124,33 +169,42 @@ pub(crate) fn on_seat_at_start(deadline: Instant) -> impl Fn(&str) -> Option<boo
 
 /// The startup sweep's answer for `fp` from `records`. With `fallback`, the first start after an
 /// update when the door had no record file at all, every seat is asked (`listing`) and the seat
-/// that lists the device becomes its record. Otherwise only the recorded seat is asked
-/// (`plays_on`), a device with no record is on no seat, and one found off its seat loses its
-/// record.
+/// that lists the device becomes its record. Otherwise each recorded seat is asked (`plays_on`)
+/// and no other, a record whose seat says the device is off it ends, and the answer is `true`
+/// when one seat has the device, `None` when one can't say, else `false`.
 fn at_start(
     records: &mut Records,
     fallback: bool,
     fp: &str,
-    plays_on: impl FnOnce(&str) -> Option<bool>,
+    plays_on: impl Fn(&str) -> Option<bool>,
     listing: impl FnOnce() -> Option<String>,
 ) -> Option<bool> {
-    let key = fp.to_ascii_lowercase();
     if fallback {
         let Some(seat) = listing() else {
             return Some(false);
         };
         let since_unix = crate::clock::unix_secs();
-        records.insert(key, Sent { seat, since_unix });
+        add(records, fp, Sent { seat, since_unix });
         return Some(true);
     }
-    let Some(sent) = records.get(&key) else {
+    let key = fp.to_ascii_lowercase();
+    let Some(device) = records.get_mut(&key) else {
         return Some(false);
     };
-    let here = plays_on(&sent.seat);
-    if here == Some(false) {
+    let mut answer = Some(false);
+    device.retain(|sent| {
+        let here = plays_on(&sent.seat);
+        answer = match (answer, here) {
+            (Some(true), _) | (_, Some(true)) => Some(true),
+            (None, _) | (_, None) => None,
+            _ => Some(false),
+        };
+        here != Some(false)
+    });
+    if device.is_empty() {
         records.remove(&key);
     }
-    here
+    answer
 }
 
 #[cfg(test)]
@@ -169,9 +223,55 @@ mod tests {
             seat: SEAT.into(),
             since_unix: 1_700_000_000,
         };
-        let records = Records::from([(FP.to_string(), sent)]);
+        let records = Records::from([(FP.to_string(), vec![sent])]);
         write(&path, &records).unwrap();
         assert_eq!(read(&path), Some(records));
+    }
+
+    /// A door that kept one record per device wrote each as a bare object. That file still reads,
+    /// each record as the device's only one.
+    #[test]
+    fn a_file_with_one_seat_per_device_still_reads() {
+        let path = crate::test_support::scratch().join(FILE);
+        let old = serde_json::json!({ FP: { "seat": SEAT, "since_unix": 1_700_000_000 } });
+        std::fs::write(&path, old.to_string()).unwrap();
+        let sent = Sent {
+            seat: SEAT.into(),
+            since_unix: 1_700_000_000,
+        };
+        assert_eq!(read(&path), Some(Records::from([(FP.into(), vec![sent])])));
+    }
+
+    /// A device sent to two seats holds a record on each. A second redirect to one seat replaces
+    /// that seat's record alone, and the end of one record's hold leaves the other.
+    #[test]
+    fn each_seat_s_record_ends_by_itself() {
+        const OTHER: &str = "0123456789abcdef0123456789abcdef";
+        let sent = |seat: &str, since_unix| Sent {
+            seat: seat.into(),
+            since_unix,
+        };
+        let mut records = Records::new();
+        add(&mut records, FP, sent(SEAT, 1));
+        add(&mut records, &FP.to_ascii_uppercase(), sent(OTHER, 2));
+        assert_eq!(records[FP], [sent(SEAT, 1), sent(OTHER, 2)]);
+
+        add(&mut records, FP, sent(SEAT, 3));
+        assert_eq!(records[FP], [sent(OTHER, 2), sent(SEAT, 3)], "newest last");
+        assert!(
+            !drop_one(&mut records, FP, &sent(SEAT, 1)),
+            "a replaced record"
+        );
+        assert_eq!(records[FP].len(), 2);
+
+        assert!(drop_one(&mut records, FP, &sent(OTHER, 2)));
+        assert_eq!(
+            records[FP],
+            [sent(SEAT, 3)],
+            "the other seat's record stays"
+        );
+        assert!(drop_one(&mut records, FP, &sent(SEAT, 3)));
+        assert!(records.is_empty());
     }
 
     /// With no file, the first start after an update, every seat is asked and the seat that lists
@@ -187,7 +287,7 @@ mod tests {
         let every = || Some(SEAT.to_string());
         let answer = at_start(&mut records, file.is_none(), FP, unasked, every);
         assert_eq!(answer, Some(true), "no file: a seat lists it");
-        assert_eq!(records[FP].seat, SEAT, "and that seat is its record");
+        assert_eq!(records[FP][0].seat, SEAT, "and that seat is its record");
 
         write(&path, &Records::new()).unwrap();
         let file = read(&path);
@@ -196,16 +296,45 @@ mod tests {
         let answer = at_start(&mut records, file.is_none(), FP, unasked, every);
         assert_eq!(answer, Some(false), "an empty file: on no seat");
 
-        let mut records = Records::from([(
-            FP.to_string(),
-            Sent {
-                seat: SEAT.into(),
-                since_unix: 1,
-            },
-        )]);
+        let sent = |seat: &str| Sent {
+            seat: seat.into(),
+            since_unix: 1,
+        };
+        let mut records = Records::from([(FP.to_string(), vec![sent(SEAT)])]);
         let left = |seat: &str| (seat == SEAT).then_some(false);
         let none = || -> Option<String> { panic!("only the recorded seat is asked") };
         assert_eq!(at_start(&mut records, false, FP, left, none), Some(false));
         assert!(records.is_empty(), "a device off its seat loses its record");
+    }
+
+    /// Each recorded seat of a device is asked. The one that lost it ends its record alone; the
+    /// one that has it, or can't say, keeps its record.
+    #[test]
+    fn the_start_asks_each_recorded_seat() {
+        const ON: &str = "0123456789abcdef0123456789abcdef";
+        const SILENT: &str = "00112233445566778899aabbccddeeff";
+        let sent = |seat: &str| Sent {
+            seat: seat.into(),
+            since_unix: 1,
+        };
+        let none = || -> Option<String> { panic!("only the recorded seats are asked") };
+        let answers = |seat: &str| match seat {
+            ON => Some(true),
+            SEAT => Some(false),
+            SILENT => None,
+            _ => panic!("a seat with no record was asked"),
+        };
+
+        let mut records = Records::from([(FP.into(), vec![sent(SEAT), sent(ON), sent(SILENT)])]);
+        assert_eq!(at_start(&mut records, false, FP, answers, none), Some(true));
+        assert_eq!(records[FP], [sent(ON), sent(SILENT)]);
+
+        let mut records = Records::from([(FP.into(), vec![sent(SEAT), sent(SILENT)])]);
+        assert_eq!(at_start(&mut records, false, FP, answers, none), None);
+        assert_eq!(
+            records[FP],
+            [sent(SILENT)],
+            "a silent seat keeps its record"
+        );
     }
 }

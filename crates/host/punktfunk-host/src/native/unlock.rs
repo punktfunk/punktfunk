@@ -459,8 +459,8 @@ pub(crate) mod fake {
             answer
         }
 
-        fn sent_to(&self, _: &str) -> Option<String> {
-            None
+        fn sent_to(&self, _: &str) -> Vec<String> {
+            Vec::new()
         }
     }
 

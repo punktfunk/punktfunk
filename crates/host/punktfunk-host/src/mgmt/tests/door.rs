@@ -31,8 +31,8 @@ struct FakeSeats {
     no_owner: bool,
     /// The host every call reaches instead of `answers`.
     relay: Option<Router>,
-    /// Device fingerprint → the seat the door sent it to.
-    sent: BTreeMap<String, String>,
+    /// Device fingerprint → the seats the door sent it to, oldest first.
+    sent: BTreeMap<String, Vec<String>>,
     /// How long each call takes.
     hold: Option<std::time::Duration>,
     /// Calls running now, and the most that ran at once.
@@ -67,7 +67,9 @@ impl FakeSeats {
         Arc::get_mut(&mut self)
             .unwrap()
             .sent
-            .insert(fp.into(), seat.into());
+            .entry(fp.into())
+            .or_default()
+            .push(seat.into());
         self
     }
 
@@ -118,8 +120,8 @@ impl Seats for FakeSeats {
         ))
     }
 
-    fn sent_to(&self, fp: &str) -> Option<String> {
-        self.sent.get(fp).cloned()
+    fn sent_to(&self, fp: &str) -> Vec<String> {
+        self.sent.get(fp).cloned().unwrap_or_default()
     }
 
     fn call(&self, target: &Target, call: Forwarded, _: &crate::seats::Turn) -> Answer {
@@ -994,4 +996,59 @@ async fn a_person_s_call_reaches_the_owner_s_host_as_that_device() {
         );
         assert_eq!(call.person.as_deref(), Some(KID));
     }
+}
+
+/// A device the door sent to two seats reaches each by naming its profile (`as`), and with no
+/// name the newest, as with one. A name never reaches past the device's own seats: a profile on
+/// a seat it has no record for, an unknown one, and one whose record ended are refused on the
+/// door. With no record, a name reaches only the seat of the profile it opens with nothing asked.
+#[tokio::test]
+async fn a_device_on_two_seats_reaches_each_by_naming_its_profile() {
+    const KID: &str = "a1b2c3d4e5f6";
+    const BEN: &str = "b1b2c3d4e5f6";
+    const OWNER_P: &str = "0f0f0f0f0f0f";
+    const BEN_SEAT: &str = "00112233445566778899aabbccddeeff";
+    let fp = "c3".repeat(32);
+    let tmp = tempfile::tempdir().unwrap();
+    let row = |id, seat| {
+        let account = serde_json::json!({"kind": "seat", "seat": seat});
+        serde_json::json!({"id": id, "display_name": id, "os_account": account})
+    };
+    let profiles = serde_json::json!({"default_profile_id": KID, "profiles": [
+        row(KID, KID_SEAT), row(BEN, BEN_SEAT), row(OWNER_P, OWNER_SEAT),
+    ]});
+    let state = super::profile_view::profiles_state(tmp.path(), profiles);
+    let mut snapshot = box_snapshot(None);
+    snapshot.seats.push(seat(BEN_SEAT, false, 47993));
+    let to = |sent: &[&str], query: &str| {
+        let mut seats = FakeSeats::new(snapshot.clone());
+        for seat in sent {
+            seats = seats.sent(&fp, seat);
+        }
+        let app = test_app_door(state.clone(), Some(paired(&[fp.as_str()])), seats.clone());
+        let mut req = get_req(&format!("/api/v1/display/targets{query}"));
+        req.extensions_mut()
+            .insert(PeerCertFingerprint(Some(fp.clone())));
+        async move {
+            let status = app.oneshot(req).await.unwrap().status();
+            let to: Vec<_> = seats.calls().into_iter().map(|(to, _)| to).collect();
+            (status, to)
+        }
+    };
+    let seat = |id: &str| vec![Target::Seat(id.into())];
+    let both = [KID_SEAT, BEN_SEAT];
+    assert_eq!(to(&both, "").await.1, seat(BEN_SEAT), "no name: the newest");
+    assert_eq!(to(&both, &format!("?as={KID}")).await.1, seat(KID_SEAT));
+    assert_eq!(to(&both, &format!("?as={BEN}")).await.1, seat(BEN_SEAT));
+    let refused = (StatusCode::FORBIDDEN, Vec::new());
+    for name in [OWNER_P, "0123456789ab"] {
+        let query = format!("?as={name}");
+        assert_eq!(to(&both, &query).await, refused, "{name}: no record");
+    }
+    // Ben's hold ended: his name is stale.
+    assert_eq!(to(&[KID_SEAT], &format!("?as={BEN}")).await, refused);
+    // No record: the profile the device opens with nothing asked, and that one alone.
+    assert_eq!(to(&[], "").await.1, seat(KID_SEAT));
+    assert_eq!(to(&[], &format!("?as={KID}")).await.1, seat(KID_SEAT));
+    assert_eq!(to(&[], &format!("?as={BEN}")).await, refused);
 }

@@ -251,8 +251,8 @@ pub(crate) trait Seats: Send + Sync {
         &self,
         command: pf_seats::ipc::Command,
     ) -> Result<pf_seats::ipc::CommandResult, pf_seats::ipc::ApiError>;
-    /// The seat the door sent `fp` to, while it holds the device there.
-    fn sent_to(&self, fp: &str) -> Option<String>;
+    /// The seats the door sent `fp` to, oldest first, while it holds the device on each.
+    fn sent_to(&self, fp: &str) -> Vec<String>;
 }
 
 /// The live seats, through the supervisor and each seat host's loopback API.
@@ -278,8 +278,8 @@ impl Seats for LiveSeats {
         crate::seats::call(command)
     }
 
-    fn sent_to(&self, fp: &str) -> Option<String> {
-        crate::seats::sent::sent_to(fp).map(|sent| sent.seat)
+    fn sent_to(&self, fp: &str) -> Vec<String> {
+        crate::seats::sent::sent_to(fp)
     }
 
     fn call(&self, target: &Target, call: Forwarded, turn: &Turn) -> Answer {
@@ -449,19 +449,47 @@ impl Answer {
 /// axum's default request limit: a policy, a hook list, a PIN, a plugin page's form.
 const BODY_LIMIT: usize = 2 * 1024 * 1024;
 
-/// The seat a device plays on: `sent`, the one the door sent it to, else its own profile's row
-/// in the `ledger` while it opens that profile with nothing asked. What a seat host lists never
-/// decides it: the player on a seat controls that host. A person's own Linux account is only
-/// ever the first: a device reaches it by unlocking.
+/// Where a device's own call goes.
+#[derive(Debug, PartialEq, Eq)]
+enum Reach {
+    Seat(String),
+    /// No seat: the door answers itself.
+    Door,
+    /// The call names a profile that plays on none of the device's seats.
+    Refused,
+}
+
+/// The seats a device may reach are `sent`, the ones the door sent it to (oldest first), else
+/// its own profile's row in the `ledger` while it opens that profile with nothing asked. A call
+/// that names a profile (`named`, the `as` query) reaches the one of those seats that profile
+/// plays on, and is refused when there is none: a name only picks among the device's own seats.
+/// A call that names none reaches the newest. What a seat host lists never decides it: the player
+/// on a seat controls that host. A device reaches a person's own Linux account only through
+/// `sent`, by unlocking it.
 fn device_seat(
     st: &MgmtState,
     ledger: &crate::seats::Snapshot,
-    sent: Option<String>,
+    mut sent: Vec<String>,
     fp: &str,
-) -> Option<String> {
-    if sent.is_some() {
-        return sent;
+    named: Option<&str>,
+) -> Reach {
+    if sent.is_empty() {
+        sent.extend(opened_seat(st, ledger, fp));
     }
+    let Some(named) = named else {
+        return sent.pop().map_or(Reach::Door, Reach::Seat);
+    };
+    let profile = st.app.profiles.get().and_then(|p| p.get(named));
+    let row = profile.and_then(|p| ledger.row_of(&p.os_account).map(str::to_string));
+    match row {
+        Some(row) if sent.contains(&row) => Reach::Seat(row),
+        _ => Reach::Refused,
+    }
+}
+
+/// The row of the profile `fp` opens with nothing asked, unless that row is a person's own
+/// account.
+fn opened_seat(st: &MgmtState, ledger: &crate::seats::Snapshot, fp: &str) -> Option<String> {
     let profiles = st.app.profiles.get()?;
     let profile = profiles.resolve(Some(fp), None).ok()?;
     if ledger.person_row(&profile.os_account).is_some()
@@ -474,7 +502,8 @@ fn device_seat(
 
 /// On a door: an admin call the door does not answer itself goes to the owner's host, and a
 /// device's call about its own play to the host [`device_route`] names, carrying the device and
-/// whether it called from this machine, so that host answers as it would the device. A person's
+/// whether it called from this machine, so that host answers as it would the device. A call for
+/// the device's seat goes to the seat [`device_seat`] picks by the profile it names. A person's
 /// call carries the profile the door found the device is the person of, and any other is
 /// refused here. A person session goes to the owner's host as its profile, with no device,
 /// where the admin call would. A device's or a person session's read wakes no seat. Each call
@@ -516,8 +545,8 @@ pub(crate) async fn pass_on(
                 return next.run(req).await;
             };
             let method = req.method().as_str();
+            let named = super::person::named(req.uri());
             if super::person::person_route(method, req.uri().path()) {
-                let named = super::person::named(req.uri());
                 match super::person::check(&st, named.as_deref(), &fp, None).await {
                     Ok(id) => person = Some(id),
                     Err(refused) => return refused,
@@ -532,9 +561,10 @@ pub(crate) async fn pass_on(
                         .await
                         .unwrap_or_default()
                 };
-                match device_seat(&st, &ledger, sent, &fp) {
-                    Some(id) => Target::Seat(id),
-                    None => return next.run(req).await,
+                match device_seat(&st, &ledger, sent, &fp, named.as_deref()) {
+                    Reach::Seat(id) => Target::Seat(id),
+                    Reach::Door => return next.run(req).await,
+                    Reach::Refused => return super::person::refused(),
                 }
             }
         }
