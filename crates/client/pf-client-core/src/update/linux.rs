@@ -266,16 +266,30 @@ fn package_outcome(
 }
 
 /// Start the newest installed copy of this app in this process's place. Returns only on
-/// failure. The plain app starts: the arguments this run began with (a connect, a deep link)
-/// are not replayed.
+/// failure. The desktop app starts plain: the arguments this run began with (a connect, a deep
+/// link) are not replayed. The console starts with its own, so it comes back as the console.
 pub fn restart() -> std::io::Error {
+    let exe = match std::env::current_exe() {
+        Ok(exe) => live_path(&exe),
+        Err(e) => return e,
+    };
+    let args = std::env::args_os().skip(1);
+    let args = console_args(&exe, args.map(|a| a.to_string_lossy().into_owned()));
     if Path::new("/.flatpak-info").exists() {
-        return super::flatpak::restart();
+        // The portal starts the app's own command for an empty first word.
+        let argv = match args {
+            Some(args) => [vec![exe.to_string_lossy().into_owned()], args].concat(),
+            None => vec![String::new()],
+        };
+        return super::flatpak::restart(&argv);
     }
-    match std::env::current_exe() {
-        Ok(exe) => Command::new(live_path(&exe)).exec(),
-        Err(e) => e,
-    }
+    Command::new(exe).args(args.unwrap_or_default()).exec()
+}
+
+/// The arguments a restart of `exe` passes on: the console's (`punktfunk-session --browse`)
+/// all of them, the desktop app's none.
+fn console_args(exe: &Path, args: impl Iterator<Item = String>) -> Option<Vec<String>> {
+    (exe.file_name()? == std::ffi::OsStr::new("punktfunk-session")).then(|| args.collect())
 }
 
 /// A package update replaces the binary, and the kernel then names the running one
@@ -299,6 +313,19 @@ mod tests {
         assert_eq!(
             live_path(Path::new("/usr/bin/punktfunk-client")),
             Path::new("/usr/bin/punktfunk-client")
+        );
+    }
+
+    #[test]
+    fn only_the_console_restarts_with_its_arguments() {
+        let args = || ["--browse".to_string(), "--fullscreen".to_string()].into_iter();
+        assert_eq!(
+            console_args(Path::new("/usr/bin/punktfunk-session"), args()),
+            Some(vec!["--browse".to_string(), "--fullscreen".to_string()])
+        );
+        assert_eq!(
+            console_args(Path::new("/app/bin/punktfunk-client"), args()),
+            None
         );
     }
 

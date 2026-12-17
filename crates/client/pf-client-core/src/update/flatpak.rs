@@ -238,10 +238,11 @@ fn spawn(conn: &Connection, argv: &[&str], stdout: Option<&UnixStream>) -> zbus:
     Ok(())
 }
 
-/// Start the newest installed commit of this app, then end this process so the new one owns
-/// the app's bus name. Returns only on failure.
-pub(super) fn restart() -> std::io::Error {
-    match Connection::session().and_then(|conn| spawn(&conn, &[""], None)) {
+/// Start `argv` from the newest installed commit of this app, then end this process so the new
+/// one owns the app's bus name. Returns only on failure.
+pub(super) fn restart(argv: &[String]) -> std::io::Error {
+    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    match Connection::session().and_then(|conn| spawn(&conn, &argv, None)) {
         Ok(()) => std::process::exit(0),
         Err(e) => std::io::Error::other(e),
     }
