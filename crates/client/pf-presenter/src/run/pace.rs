@@ -274,6 +274,8 @@ impl Shell {
     /// counters and adaptive slot margin. The margin moves after the first side's HUD
     /// window and before any presenter line, which prints it.
     fn close_present_window(&mut self, sides: &mut [&mut StreamState]) {
+        #[cfg(windows)]
+        crate::win32::note_exclusive_ownership();
         let (gated, forced) = self.clock.gate.take_counters();
         let unshown = self.presenter.take_unshown();
         self.clock.last_forced = forced;
