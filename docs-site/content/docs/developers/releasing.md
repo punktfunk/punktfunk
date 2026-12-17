@@ -25,7 +25,14 @@ graph TD
 | Published to | Each platform's canary channel | Each stable channel, plus one [Gitea release](https://git.unom.io/unom/punktfunk/releases) with every artifact |
 | Android | Play open testing (`beta`) and closed testing (`alpha`) | Play production at 100% |
 | Apple | TestFlight | TestFlight; the App Store after you submit it |
-| Host update check | Canary manifest, after each Windows host canary | Stable manifest, published by `announce` |
+| Update manifest | Canary manifest, after each Windows host canary | Stable manifest, published by `announce` |
+
+The update manifest carries more than the host's installer: the Windows client's installers
+(`windows_client`, `windows_client_arm64`), each with the client's own version, and `notes`, the
+lead of the release notes from `scripts/ci/release-lead.py`, which the apps show in their update
+dialog. `announce` checks each client installer's signature and leaves the field out when the
+release has none. On canary, the job in `windows-host.yml` takes the newest published client
+build, because the client builds in a workflow of its own.
 
 `scripts/ci/pf-version.sh` (and its PowerShell twin `pf-version.ps1`) derives every version, so
 nothing is bumped by hand to move canary: cutting `v0.40.0` moves the next canary to `0.41.0`.
@@ -74,10 +81,10 @@ reports; the Windows packer stamps it into the finished binary.
 5. **Announce.** Dispatch the `announce` workflow from `main`, so a notes fix made after the tag is
    the one it posts, with `tag` and `authenticode_sha256`. Copy the hash from the Windows host tag
    run, step **Report stable Authenticode identity** (`AUTHENTICODE LEAF SHA-256 FOR ANNOUNCE`).
-   `announce` publishes the signed stable update manifest, which is when hosts learn about the
-   release. It then moves the `stable` branch that SteamOS installs build from to the tag,
-   posts the notes to Discord, and attaches `punktfunk-X.Y.Z-checks.json` to the release: the
-   result of every check on the release commit.
+   `announce` publishes the signed stable update manifest, which is when hosts and the Linux and
+   Windows apps learn about the release. It then moves the `stable` branch that SteamOS installs
+   build from to the tag, posts the notes to Discord, and attaches `punktfunk-X.Y.Z-checks.json` to
+   the release: the result of every check on the release commit.
 6. **Promote the stores.** Android reaches Play production by itself. To ramp, halt or roll back,
    use the Play Console or `android-promote.yml` (a dry run unless you turn `dry_run` off). Apple:
    submit the TestFlight build for review in App Store Connect.
@@ -100,7 +107,7 @@ It reads `git log` since the previous tag. Voice and shape:
 
 | File | Reader | Rule |
 |---|---|---|
-| `docs/releases/vX.Y.Z.md` | People who stream | Becomes the Gitea release body. Everything before the first `##` is the Discord post: 3–8 highlights. |
+| `docs/releases/vX.Y.Z.md` | People who stream | Becomes the Gitea release body. Everything before the first `##` is the Discord post and the update dialog's notes: 3–8 highlights. |
 | `docs/releases/whatsnew/vX.Y.Z.txt` | Play Store | 500 characters at most. The Android tag build fails without it, or with a copy of another release's file. |
 | `CHANGELOG.md` card | Embedders, packagers | Version table, Breaking, Knobs. Links to it use the tag, not `main`. |
 
