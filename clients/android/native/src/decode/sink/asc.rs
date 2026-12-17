@@ -749,11 +749,12 @@ impl AscSink {
         {
             self.e2e_us.push(us);
         }
-        // SurfaceFlinger can take the buffer only once it is both applied and written, so the
-        // Advanced stages tile: decode to `decoded_real`, then pace, then latch.
+        // Display starts where the decode ends, and the submit at the later of the apply and the
+        // decode end, so the Advanced stages tile: decode, then pace, then latch. Standard's
+        // display stays Moonlight's: hand-back to apply.
         let submit_real = a.release_real.max(decoded_real);
         stats.note_displayed(pts_ns, decoded_real, submit_real, displayed_real);
-        stats.note_handed_on(a.handed_back_real, a.release_real);
+        stats.note_moonlight_queue(a.handed_back_real, a.release_real);
     }
 
     /// Return every held image before the reader and codec go away. Unpresented images retain

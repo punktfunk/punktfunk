@@ -233,13 +233,12 @@ impl VideoStats {
         self.hud.note_moonlight_decode_us(us);
     }
 
-    /// One shown frame's hand-back and present submit: the Standard overlay's `display`, which
-    /// starts at the hand-back as Moonlight's does.
+    /// One shown frame's hand-back and present submit: Moonlight's frame queue delay, the
+    /// Standard overlay's `display`.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
-    pub fn note_handed_on(&self, handed_back_ns: i128, released_ns: i128) {
-        let released = ns(released_ns);
+    pub fn note_moonlight_queue(&self, handed_back_ns: i128, released_ns: i128) {
         self.hud
-            .note_moonlight_render(ns(handed_back_ns), released, released);
+            .note_moonlight_queue(ns(handed_back_ns), ns(released_ns));
     }
 
     /// One frame on glass. `released_ns` is the presenter's submit (`0` = none paired): the core
