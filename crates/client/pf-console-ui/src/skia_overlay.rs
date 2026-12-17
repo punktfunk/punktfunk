@@ -80,6 +80,8 @@ struct DrawnKey {
     /// The players' tags shown, one bit per number, and bit 0 while the side lost its last
     /// controller.
     players: u32,
+    /// The tags' alpha, quantized as the banner's.
+    tags_step: u8,
 }
 
 impl DrawnKey {
@@ -105,6 +107,7 @@ impl DrawnKey {
                 .tags
                 .iter()
                 .fold(u32::from(c.lost), |m, &n| m | 1 << n.min(31)),
+            tags_step: (c.tags_alpha * 32.0).round() as u8,
         }
     }
 }
@@ -377,8 +380,10 @@ struct Chrome {
     resize_phase: Option<f64>,
     resize_step: u16,
     ring_key: u64,
-    /// The players' tags and the loss of the last one: shown only while the window is split.
+    /// The players' tags at their alpha, and the loss of the last one: shown only while the
+    /// window is split.
     tags: Vec<u8>,
+    tags_alpha: f32,
     lost: bool,
     /// The person's interface size: the console's live setting, else the stream's.
     ui: f32,
@@ -575,6 +580,7 @@ impl Side {
             resize_step: resize_phase.map_or(0, |p| (p * 120.0) as u16 + 1),
             ring_key: self.ring.damage(),
             tags: Vec::new(),
+            tags_alpha: 0.0,
             lost: false,
             ui: self.shell.as_ref().map_or(ctx.ui_scale, Shell::person_ui),
         }
@@ -611,6 +617,7 @@ impl Side {
             pill: ctx.notice.or(ctx.hint),
             held: ctx.held,
             tags: &c.tags,
+            tags_alpha: c.tags_alpha,
             pad: ctx.pad_pref.unwrap_or_default(),
             lost: c.lost,
         };
@@ -1088,8 +1095,8 @@ impl SkiaOverlay {
                 }
                 (!side.console_visible()).then(|| {
                     let mut c = side.chrome(ctx);
-                    let (tags, lost) = side.roster.shown(Instant::now());
-                    (c.tags, c.lost) = (tags.to_vec(), lost);
+                    let (tags, alpha, lost) = side.roster.shown(Instant::now());
+                    (c.tags, c.tags_alpha, c.lost) = (tags.to_vec(), alpha, lost);
                     c
                 })
             });
