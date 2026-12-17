@@ -1,0 +1,21 @@
+[package]
+name = "pf-bluetooth"
+description = "Finds, Bluetooth-pairs, turns off and forgets game controllers for the console's board."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+tracing = "0.1"
+
+# BlueZ over the system bus. The same zbus, features and backend as pf-client-core's: the worker
+# is a plain thread, so `blocking-api`; `tokio` because the session already links it.
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "5", default-features = false, features = ["tokio", "blocking-api"] }
+
+[lints]
+workspace = true

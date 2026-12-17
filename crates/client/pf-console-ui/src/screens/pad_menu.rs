@@ -2,17 +2,19 @@
 //! player's tag. Player steps its number and Identify flashes it, where the platform keeps
 //! player numbers. Test runs the live input test where the host can, Rumble pulses its motor
 //! where the host holds the device, and Speaker volume sets what this client plays through it.
-//! Change order lets every controller press in turn. Forget takes it out of the remembered
-//! order. One row each; Back leaves. Design: `controllers-and-players.md` §3.3.
+//! Change order lets every controller press in turn. Turn off disconnects a Bluetooth
+//! controller where the console pairs. Forget takes it out of the remembered order, and drops a
+//! Bluetooth pairing there too. One row each; Back leaves. Design: `controllers-and-players.md`
+//! §3.3.
 
 use crate::glyphs::{button_name, GlyphStyle, Hint, HintKey};
 use crate::model::ConsoleCmd;
 use crate::pointer::Pointer;
 use crate::screens::players::{can_rumble, can_test, face, steam_in_front, Face, PadAction};
-use crate::screens::{Ctx, Outbox, Screen, ScreenView};
+use crate::screens::{Ctx, Outbox, Pairs, Screen, ScreenView};
 use crate::theme::Fonts;
 use crate::widgets::{ListMsg, MenuList, RowSpec, Tag};
-use pf_client_core::menu_nav::{MenuEvent, MenuPulse, PadInfo};
+use pf_client_core::menu_nav::{MenuEvent, MenuPulse, PadInfo, PadLink};
 use skia_safe::{Canvas, Rect};
 
 /// One Left or Right on the volume row, percent; a pointer seek lands on a multiple of it.
@@ -30,19 +32,21 @@ pub(crate) enum Row {
     Rumble,
     SpeakerVolume,
     ChangeOrder,
+    TurnOff,
     Forget,
 }
 
 impl Row {
     /// Every row, as the shell's screen tests open a menu that offers them all.
     #[cfg(test)]
-    pub(crate) const ALL: [Row; 7] = [
+    pub(crate) const ALL: [Row; 8] = [
         Row::Player,
         Row::Identify,
         Row::Test,
         Row::Rumble,
         Row::SpeakerVolume,
         Row::ChangeOrder,
+        Row::TurnOff,
         Row::Forget,
     ];
 
@@ -55,6 +59,7 @@ impl Row {
             Row::Rumble => c::console_pad_rumble(),
             Row::SpeakerVolume => pf_l10n::client::player_pad_speaker_volume(),
             Row::ChangeOrder => c::console_pad_row_change_order(),
+            Row::TurnOff => c::console_pad_row_turn_off(),
             Row::Forget => c::console_pad_row_forget(),
         }
     }
@@ -65,12 +70,13 @@ impl Row {
             Row::Test | Row::ChangeOrder => pf_l10n::common::common_open(),
             Row::Rumble => pf_l10n::console::console_pad_test(),
             Row::Player | Row::SpeakerVolume => pf_l10n::common::common_adjust(),
-            Row::Identify | Row::Forget => pf_l10n::common::common_choose(),
+            Row::Identify | Row::TurnOff | Row::Forget => pf_l10n::common::common_choose(),
         }
     }
 
     /// What the row does. The test ends on a held back button, named in the pad's `style`.
-    fn detail(self, style: GlyphStyle) -> String {
+    /// Forget also unpairs when `unpairs`.
+    fn detail(self, style: GlyphStyle, unpairs: bool) -> String {
         use pf_l10n::console as c;
         match self {
             Row::Player => c::console_pad_player_detail().into(),
@@ -83,6 +89,8 @@ impl Row {
             Row::Rumble => c::console_pad_rumble_detail().into(),
             Row::SpeakerVolume => pf_l10n::client::player_pad_speaker_volume_hint().into(),
             Row::ChangeOrder => c::console_pad_change_order_detail().into(),
+            Row::TurnOff => c::console_pad_turn_off_detail().into(),
+            Row::Forget if unpairs => c::console_pad_forget_paired_detail().into(),
             Row::Forget => c::console_pad_forget_detail().into(),
         }
     }
@@ -93,7 +101,8 @@ impl Row {
 /// Player needs a number to step: not while a session streams (numbers hold still), not on a
 /// resting or held controller, and not while Steam sets the order. Change order needs two
 /// controllers in use, no stream and no Steam order. Identify and Forget are the player rules'
-/// own. Test, Rumble and Speaker volume are the host's and this client's.
+/// own. Test, Rumble and Speaker volume are the host's and this client's. Turn off is for a
+/// Bluetooth controller where the console pairs.
 pub(crate) fn rows_for(pad: &PadInfo, ctx: &Ctx) -> Vec<Row> {
     let platform = ctx.device.platform;
     let rules = platform.facts().player_rules;
@@ -117,11 +126,17 @@ pub(crate) fn rows_for(pad: &PadInfo, ctx: &Ctx) -> Vec<Row> {
             Row::ChangeOrder,
             rules && !ctx.streaming && !steam && in_use >= 2,
         ),
+        (Row::TurnOff, rules && unpairs(pad.link, ctx)),
         (Row::Forget, rules),
     ]
     .into_iter()
     .filter_map(|(row, offered)| offered.then_some(row))
     .collect()
+}
+
+/// A controller on Bluetooth that this console can disconnect and unpair.
+fn unpairs(link: PadLink, ctx: &Ctx) -> bool {
+    link == PadLink::Bluetooth && ctx.device.pairs == Pairs::Here
 }
 
 pub(crate) struct PadMenuScreen {
@@ -132,6 +147,7 @@ pub(crate) struct PadMenuScreen {
     id: String,
     /// The pad's own letters, whatever drives the menu.
     style: GlyphStyle,
+    link: PadLink,
     rows: Vec<Row>,
     list: MenuList,
     /// Forget was pressed once on its row and fires on the next press.
@@ -145,6 +161,7 @@ impl PadMenuScreen {
             key: pad.key.clone(),
             id: pad.id.clone(),
             style: GlyphStyle::from_pref(Some(pad.pref)),
+            link: pad.link,
             rows,
             list: MenuList::new(),
             armed: false,
@@ -232,9 +249,10 @@ impl PadMenuScreen {
                     fx.replace(Screen::ChangeOrder(order));
                     Some(MenuPulse::Confirm)
                 }
-                Row::Rumble | Row::Identify => {
+                Row::Rumble | Row::Identify | Row::TurnOff => {
                     let action = match self.row() {
                         Row::Rumble => PadAction::Rumble,
+                        Row::TurnOff => PadAction::TurnOff,
                         _ => PadAction::Identify,
                     };
                     fx.cmds.push(self.command(action, None));
@@ -302,7 +320,7 @@ impl ScreenView for PadMenuScreen {
         let what = match row {
             Row::SpeakerVolume => Some(percent(ctx.settings.pad_speaker_volume(&self.key))),
             Row::Player => self.number(ctx).map(|n| n.to_string()),
-            Row::Identify | Row::Forget => None,
+            Row::Identify | Row::TurnOff | Row::Forget => None,
             Row::Test | Row::Rumble | Row::ChangeOrder => Some(row.verb().into()),
         };
         let label = self.label(row);
@@ -347,7 +365,7 @@ impl ScreenView for PadMenuScreen {
                     let v = ctx.settings.pad_speaker_volume(&self.key);
                     RowSpec::slider(r.label(), percent(v), f32::from(v) / 100.0)
                 }
-                Row::Identify | Row::ChangeOrder => RowSpec {
+                Row::Identify | Row::ChangeOrder | Row::TurnOff => RowSpec {
                     label: r.label().into(),
                     ..RowSpec::default()
                 },
@@ -368,8 +386,12 @@ impl ScreenView for PadMenuScreen {
     }
 
     /// What the focused row does.
-    fn foot(&self, _ctx: &Ctx) -> Option<std::borrow::Cow<'static, str>> {
-        Some(self.row().detail(self.style).into())
+    fn foot(&self, ctx: &Ctx) -> Option<std::borrow::Cow<'static, str>> {
+        Some(
+            self.row()
+                .detail(self.style, unpairs(self.link, ctx))
+                .into(),
+        )
     }
 
     fn title(&self) -> String {
@@ -596,6 +618,94 @@ mod tests {
                 pad
             };
             assert_eq!(rows_for(pad, &ctx), want, "{name}");
+        }
+    }
+
+    /// Turn off is offered for a Bluetooth controller on a device whose session pairs, and nowhere
+    /// else; Forget says it unpairs in the same place. OK on it names the controller by id.
+    #[test]
+    fn turn_off_is_for_a_bluetooth_controller_where_the_console_pairs() {
+        use crate::platform::Platform;
+        use crate::screens::Pairs;
+        let on = |link| PadInfo {
+            link,
+            ..player("9", 2)
+        };
+        let cases = [
+            (
+                "Bluetooth, pairs here",
+                Platform::Desktop,
+                Pairs::Here,
+                PadLink::Bluetooth,
+                true,
+            ),
+            (
+                "USB, pairs here",
+                Platform::Desktop,
+                Pairs::Here,
+                PadLink::Usb,
+                false,
+            ),
+            (
+                "Bluetooth, Windows today",
+                Platform::Desktop,
+                Pairs::Elsewhere,
+                PadLink::Bluetooth,
+                false,
+            ),
+            (
+                "Bluetooth, Steam's",
+                Platform::Desktop,
+                Pairs::Steam,
+                PadLink::Bluetooth,
+                false,
+            ),
+        ];
+        for (name, platform, pairs, link, want) in cases {
+            let mut settings = Settings::default();
+            let library = crate::library::LibraryShared::default();
+            let device = crate::screens::Device {
+                platform,
+                pairs,
+                ..desktop()
+            };
+            let pads = [on(link)];
+            let ctx = Ctx {
+                pads: &pads,
+                device: &device,
+                ..Ctx::test(&mut settings, &library)
+            };
+            assert_eq!(
+                rows_for(&pads[0], &ctx).contains(&Row::TurnOff),
+                want,
+                "{name}"
+            );
+            let mut menu = PadMenuScreen::new(&pads[0], vec![Row::TurnOff, Row::Forget]);
+            assert_eq!(
+                menu.foot(&ctx).as_deref(),
+                Some(pf_l10n::console::console_pad_turn_off_detail())
+            );
+            let mut fx = Outbox::default();
+            let mut ctx = ctx;
+            menu.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
+            assert_eq!(
+                fx.cmds,
+                vec![ConsoleCmd::PadAction {
+                    action: "turn_off".into(),
+                    pad_key: "054c:0ce6:DualSense".into(),
+                    pad: "9".into(),
+                    to: None,
+                }],
+                "{name}"
+            );
+            menu.menu(
+                MenuEvent::Move(MenuDir::Down),
+                &mut ctx,
+                &mut Outbox::default(),
+            );
+            let forget = menu.foot(&ctx).unwrap();
+            let paired = pf_l10n::console::console_pad_forget_paired_detail();
+            assert_eq!(forget == paired, want, "{name}");
         }
     }
 

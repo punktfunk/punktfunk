@@ -202,9 +202,14 @@ fn detail(action: PadAction) -> &'static str {
         | PadAction::Step
         | PadAction::Identify
         | PadAction::Forget
+        | PadAction::TurnOff
         | PadAction::OrderStart
         | PadAction::OrderDone
-        | PadAction::OrderBack => "",
+        | PadAction::OrderBack
+        | PadAction::Scan
+        | PadAction::ScanStop
+        | PadAction::Pair
+        | PadAction::PowerOn => "",
     }
 }
 

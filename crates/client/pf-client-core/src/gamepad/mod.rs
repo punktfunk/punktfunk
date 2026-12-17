@@ -53,6 +53,20 @@ pub type PadTestSink = Box<dyn Fn(PadReading) + Send>;
 /// Told the connected-pad count, on the gamepad thread ([`GamepadService::on_pads_changed`]).
 pub type PadsHook = Box<dyn Fn(usize) + Send>;
 
+/// What the console asks of a controller's Bluetooth link.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkAction {
+    /// Disconnect it, which turns it off.
+    TurnOff,
+    /// Remove its pairing from the system.
+    Forget,
+}
+
+/// Told, on the gamepad thread, what the console asks of the link of a controller on Bluetooth,
+/// with the serial it reports ([`GamepadService::on_link_action`]). The serial is a Bluetooth
+/// address for a PlayStation or Switch controller and never reaches a log.
+pub type LinkHook = Box<dyn Fn(LinkAction, &str) + Send>;
+
 /// Wakes the loop that pumps a [`GamepadPump`], from the pad thread ([`GamepadPump::bind`]).
 pub type PadWake = Box<dyn Fn() + Send>;
 
@@ -128,6 +142,8 @@ enum Ctl {
     Shortcuts(Vec<Binding>),
     /// [`GamepadService::on_pads_changed`].
     PadsHook(Option<PadsHook>),
+    /// [`GamepadService::on_link_action`].
+    LinkHook(Option<LinkHook>),
     /// [`GamepadService::pad_action`], on the controller with this SDL instance id.
     Pad(u32, PadCmd),
     /// Change order, on every controller.
@@ -141,8 +157,10 @@ enum PadCmd {
     Step(u8),
     /// Rumble, and flash the light where no stream holds the controller.
     Identify,
-    /// Leave the remembered order.
+    /// Leave the remembered order, and the system's pairing where the link is Bluetooth.
     Forget,
+    /// Disconnect a controller on Bluetooth.
+    TurnOff,
 }
 
 #[derive(Clone)]
@@ -359,10 +377,16 @@ impl GamepadService {
         let _ = self.ctl.send(Ctl::PadsHook(hook));
     }
 
+    /// `hook` hears what the console asks of the link of a controller on Bluetooth (`turn_off`
+    /// and `forget`), on the gamepad thread. The worker owns it, as it owns the pads hook.
+    pub fn on_link_action(&self, hook: Option<LinkHook>) {
+        let _ = self.ctl.send(Ctl::LinkHook(hook));
+    }
+
     /// The console's `action` on controller `pad` ([`PadInfo::id`]): `step` to player `to`,
-    /// `identify` or `forget`. `order_start`, `order_done` and `order_back` run Change order on
-    /// every controller, whatever `pad` names. Another action, or a `pad` that names no
-    /// controller, does nothing.
+    /// `identify`, `forget` or `turn_off`. `order_start`, `order_done` and `order_back` run
+    /// Change order on every controller, whatever `pad` names. Another action, or a `pad` that
+    /// names no controller, does nothing.
     pub fn pad_action(&self, action: &str, pad: &str, to: Option<u8>) {
         use crate::players::Ask;
         let ask = match action {
@@ -382,6 +406,7 @@ impl GamepadService {
             ("step", Some(to)) => PadCmd::Step(to),
             ("identify", _) => PadCmd::Identify,
             ("forget", _) => PadCmd::Forget,
+            ("turn_off", _) => PadCmd::TurnOff,
             _ => return,
         };
         let _ = self.ctl.send(Ctl::Pad(pad, cmd));
@@ -606,8 +631,8 @@ mod tests {
         ));
     }
 
-    /// The console's step, identify and forget reach the worker for the controller its id
-    /// names. Rumble is Android's, and a step names its number. Change order names no
+    /// The console's step, identify, forget and turn off reach the worker for the controller its
+    /// id names. Rumble is Android's, and a step names its number. Change order names no
     /// controller.
     #[test]
     fn the_consoles_commands_name_a_controller_by_its_id() {
@@ -615,6 +640,7 @@ mod tests {
         service.pad_action("step", "7", Some(2));
         service.pad_action("identify", "7", None);
         service.pad_action("forget", "12", None);
+        service.pad_action("turn_off", "9", None);
         service.pad_action("rumble", "7", None);
         service.pad_action("step", "7", None);
         service.pad_action("identify", "054c:0ce6:DualSense", None);
@@ -629,6 +655,7 @@ mod tests {
                 Ctl::Pad(7, PadCmd::Step(2)),
                 Ctl::Pad(7, PadCmd::Identify),
                 Ctl::Pad(12, PadCmd::Forget),
+                Ctl::Pad(9, PadCmd::TurnOff),
                 Ctl::Order(Ask::Start),
                 Ctl::Order(Ask::Done),
                 Ctl::Order(Ask::Back)
