@@ -916,5 +916,6 @@
 	"appupdate_not_yet": "The package repository or Flatpak remote lags behind the release. version: the new version, like 1.1.0.",
 	"appupdate_updated": "Shown once when the app starts after an update. version: the new version, like 1.1.0.",
 	"appupdate_unfinished": "Shown once when the app starts after an update that failed. version: the new version, like 1.1.0.",
-	"appupdate_waits_for_stream": "Progress line while a stream that started after Update now holds the update."
+	"appupdate_waits_for_stream": "Progress line while a stream that started after Update now holds the update.",
+	"appupdate_check_now": "Button or row in About: checks for a new version at once."
 }

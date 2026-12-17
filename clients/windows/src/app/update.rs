@@ -516,7 +516,7 @@ pub(super) fn about(shell: &Shell) -> Vec<View> {
     let busy = u.asked == Some(Asked::Checking) || u.installing();
     let check = {
         let set = set.clone();
-        button(desktop::desktop_appupdate_check_now())
+        button(client::appupdate_check_now())
             .is_enabled(!off && !busy)
             .on_click(move || check_now(&set))
     };

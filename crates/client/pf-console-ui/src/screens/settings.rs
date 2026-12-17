@@ -713,7 +713,7 @@ impl ScreenView for SettingsScreen {
                     _ => match super::update::row_press(u) {
                         super::update::RowPress::Open => Some(common::common_open()),
                         super::update::RowPress::Check => {
-                            Some(console::console_about_update_check_now())
+                            Some(pf_l10n::client::appupdate_check_now())
                         }
                         super::update::RowPress::Wait => None,
                     },

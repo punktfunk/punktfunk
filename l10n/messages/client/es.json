@@ -1304,5 +1304,6 @@
 	"appupdate_open_log": "Abrir registro",
 	"appupdate_updated": "Actualizado a Punktfunk {version}",
 	"appupdate_unfinished": "La actualización a {version} no terminó.",
-	"appupdate_waits_for_stream": "La actualización se instala cuando termine la transmisión."
+	"appupdate_waits_for_stream": "La actualización se instala cuando termine la transmisión.",
+	"appupdate_check_now": "Buscar ahora"
 }

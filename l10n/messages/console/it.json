@@ -173,7 +173,6 @@
 	"console_prefs_controllers_hint": "Visualizza e prova i controller collegati a questo dispositivo.",
 	"console_about_version_hint": "La build di questa app.",
 	"console_about_loading_notices": "Caricamento degli avvisi di terze parti…",
-	"console_about_update_check_now": "Controlla ora",
 	"console_about_update_hint": "Cerca una nuova versione di Punktfunk e mostra cosa ha trovato.",
 	"console_about_update_check_hint": "Chiede al server degli aggiornamenti se ci sono nuove versioni all’avvio di Punktfunk e ogni sei ore.",
 	"console_about_update_check_off_hint": "La ricerca degli aggiornamenti è disattivata su questo dispositivo.",

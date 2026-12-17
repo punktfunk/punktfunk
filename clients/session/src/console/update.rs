@@ -183,6 +183,11 @@ impl Updater {
                 };
                 let progress = |done: u64, total: Option<u64>| {
                     show(UpdatePhase::Installing(percent(done, total)));
+                    // The Windows installer, which ends this app and its stream, runs once the
+                    // last report returns.
+                    if cfg!(windows) && total.is_some_and(|t| done >= t) {
+                        wait_for_stream(&console);
+                    }
                 };
                 let outcome = update::install(&status, &progress);
                 tracing::info!(?outcome, "update install ended");
@@ -199,12 +204,16 @@ impl Updater {
     }
 }
 
-/// Restarts into the installed version, after any stream ends. Returns when it could not.
-#[cfg(target_os = "linux")]
-fn restart(console: &ConsoleShared) -> UpdatePhase {
+fn wait_for_stream(console: &ConsoleShared) {
     while console.streaming() {
         std::thread::sleep(Duration::from_secs(1));
     }
+}
+
+/// Restarts into the installed version, after any stream ends. Returns when it could not.
+#[cfg(target_os = "linux")]
+fn restart(console: &ConsoleShared) -> UpdatePhase {
+    wait_for_stream(console);
     let e = update::restart();
     tracing::warn!(error = %e, "console did not restart into the update");
     UpdatePhase::Ended(UpdateEnd::Installed)

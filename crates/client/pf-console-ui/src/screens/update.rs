@@ -78,7 +78,7 @@ pub(crate) fn row_text(u: &AppUpdate) -> (String, Option<String>) {
         (UpdatePhase::CheckFailed(why), _) => {
             return (m::appupdate_check_failed().into(), Some(why.clone()))
         }
-        _ => console::console_about_update_check_now().into(),
+        _ => m::appupdate_check_now().into(),
     };
     (label, None)
 }

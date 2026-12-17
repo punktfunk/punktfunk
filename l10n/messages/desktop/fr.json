@@ -134,7 +134,6 @@
 	"desktop_about_diagnostics": "Diagnostic",
 	"desktop_about_open_logs": "Ouvrir le dossier des journaux",
 	"desktop_about_logs_hint": "Le journal de ce dossier détaille chaque session de streaming. Joignez-le à un rapport de bug.",
-	"desktop_appupdate_check_now": "Rechercher maintenant",
 	"desktop_licenses_bundled_components": "Composants intégrés",
 	"desktop_licenses_bundled_body": "SDL 3 (Zlib) et le Windows App SDK (Microsoft) sont liés ; leurs mentions sont livrées dans le dossier licenses\\\\ installé. Le décodage vidéo utilise DXVA et Vulkan Video de Windows, avec OpenH264 et rav1d (tous deux sous BSD-2-Clause) en repli sur le CPU — aucun FFmpeg n’est embarqué.",
 	"desktop_licenses_rust_crates": "Crates Rust",

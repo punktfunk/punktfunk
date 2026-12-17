@@ -161,7 +161,6 @@
 	"console_player_overlay_actions_hint": "Explainer under Quick actions in the controller interface. keys is the controller chord that opens quick actions, e.g. Select+A.",
 	"console_prefs_controllers": "Row in the Controllers tab that jumps to the Controllers screen of the controller interface.",
 	"console_about_version_hint": "Explainer under Version in the controller interface's About tab.",
-	"console_about_update_check_now": "Row in the controller interface's About tab, and its hint-bar button: checks for a newer version of the app at once.",
 	"console_about_update_hint": "Explainer under the update row in the controller interface's About tab.",
 	"console_about_update_check_hint": "Explainer under the Check for updates switch in the controller interface's About tab.",
 	"console_about_update_check_off_hint": "Explainer under that switch when an administrator turned update checks off; the switch is greyed.",

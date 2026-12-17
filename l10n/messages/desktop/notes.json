@@ -83,7 +83,6 @@
 	"desktop_preset_auto_name": "Name a new preset gets before it is renamed; it is stored as the preset's name. n is the first free number.",
 	"desktop_preset_auto_name_bare": "Fallback name for a new preset when no numbered name is free; stored as the name.",
 	"desktop_about_logs_hint": "Under the button that opens the log folder, in About.",
-	"desktop_appupdate_check_now": "Button under the Check for updates switch in About. Checks for a new version at once.",
 	"desktop_licenses_bundled_body": "Windows licenses page. licenses\\\\ is a folder name: keep it.",
 	"desktop_licenses_section_bundled": "Section heading on the Windows licenses page.",
 	"desktop_licenses_section_open_source": "Section heading on the Windows licenses page.",
