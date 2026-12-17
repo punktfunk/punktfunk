@@ -47,6 +47,7 @@ mod stream;
 mod style;
 /// The password prompt for a profile on a person's own account, and Windows Hello beside it.
 mod unlock;
+mod update;
 
 use crate::trust::{KnownHosts, Presence, Settings};
 use hosts::HostRef;
@@ -335,6 +336,8 @@ pub(crate) enum Msg {
     Tick(Anim),
     /// The window exists; [`crate::shell_window`] has its handle.
     Window,
+    /// An edit of the update state, from its workers and buttons.
+    Update(update::UpdateEdit),
 }
 
 /// Which tween a [`Msg::Tick`] advances.
@@ -431,6 +434,7 @@ pub(crate) struct Shell {
     unlock: Option<unlock::UnlockAsk>,
     /// A link that named its host by something guessable, awaiting "Open this link?".
     link_confirm: Option<Box<LinkStep>>,
+    update: update::UpdateUi,
     pads: usize,
     enter: Tween,
     page_enter: Tween,
@@ -520,6 +524,7 @@ impl Component for Shell {
             seat: None,
             unlock: None,
             link_confirm: None,
+            update: update::UpdateUi::new(),
             pads: 0,
             enter: Tween::start(0.0, 1.0, ENTER_FRAMES, Msg::Tick(Anim::Screen), cx),
             page_enter: Tween::settled(1.0),
@@ -553,6 +558,7 @@ impl Component for Shell {
             shell.set(Msg::Probed),
             shell.set(|()| Msg::HostsBump),
         );
+        update::watch(shell.set(Msg::Update));
         let _ = cx.run_window(|w| {
             crate::shell_window::adopt(w.as_raw());
             Msg::Window
@@ -778,6 +784,7 @@ impl Component for Shell {
                 Anim::Rows => self.rows_enter.tick(Msg::Tick(anim), cx),
             },
             Msg::Window => {}
+            Msg::Update(edit) => edit(&mut self.update),
         }
         // A sheet that opens rises in. One that closes unmounts at once.
         if !sheet && self.sheet_open() {
@@ -876,12 +883,26 @@ impl Component for Shell {
                     .rows([GridLength::Auto, GridLength::STAR])
                     .children((
                         caption,
-                        Grid::new().grid_row(1).children((
-                            entrance(body, &self.screen, self.enter.eased()),
-                            profiles::picker_slot(pal, &self.picker, &self.set(Msg::Picker), sheet),
-                            profiles::seat_slot(pal, &self.seat, &self.set(Msg::Seat), sheet),
-                            unlock::unlock_slot(pal, &self.unlock, &self.set(Msg::Unlock), sheet),
-                        )),
+                        Grid::new()
+                            .grid_row(1)
+                            .children((
+                                entrance(body, &self.screen, self.enter.eased()),
+                                profiles::picker_slot(
+                                    pal,
+                                    &self.picker,
+                                    &self.set(Msg::Picker),
+                                    sheet,
+                                ),
+                                profiles::seat_slot(pal, &self.seat, &self.set(Msg::Seat), sheet),
+                                unlock::unlock_slot(
+                                    pal,
+                                    &self.unlock,
+                                    &self.set(Msg::Unlock),
+                                    sheet,
+                                ),
+                            ))
+                            // One dialog per view: the link's rides the root.
+                            .content_dialog(update::dialog(self)),
                     )),
             )
             // Escape tunnels through here from any focused element, so it closes a sheet

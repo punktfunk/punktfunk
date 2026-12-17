@@ -170,8 +170,7 @@ hmac = "0.13"
 rusty_enet = { version = "=0.4.1", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# SHA-256 over the downloaded installer and its signing-leaf DER (update/windows.rs), P-256
-# signature checks (mgmt/device_auth.rs, webtransport/session.rs) and random bytes
+# P-256 signature checks (mgmt/device_auth.rs, webtransport/session.rs) and random bytes
 # (profiles/locks.rs). The plugin store's ed25519 check is pf-update-check's. Already in the tree
 # via rustls.
 aws-lc-rs = { workspace = true }
@@ -247,17 +246,12 @@ pf-portal = { path = "../pf-portal" }
 pf-l10n = { path = "../../../l10n", features = ["tools", "os"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
+# The update apply's download, hash and Authenticode checks (update/windows.rs), shared with the
+# Windows client.
+pf-installer-fetch = { path = "../../core/pf-installer-fetch" }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Security",
-    # WinVerifyTrust + WTHelper* — Authenticode verification of a downloaded host installer
-    # before the update apply spawns it (update/windows.rs). The WTHelper accessors are gated
-    # behind the Catalog+Sip features in windows-rs, hence the extra two.
-    "Win32_Security_WinTrust",
-    "Win32_Security_Cryptography_Catalog",
-    "Win32_Security_Cryptography_Sip",
-    # CERT_CONTEXT for the signing-leaf fingerprint pin (same file).
-    "Win32_Security_Cryptography",
     # ACLs and SID strings (windows/folder_ace.rs, registry_ace.rs, app_container.rs,
     # person_pipe.rs, theme.rs).
     "Win32_Security_Authorization",

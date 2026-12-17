@@ -371,6 +371,85 @@ struct ConsoleState {
     hide_answers: Vec<HideAnswer>,
     /// A session streams from this console's process: the host list is off screen.
     streaming: bool,
+    /// This app's updater, as it last changed, taken on the next sync.
+    update: Option<AppUpdate>,
+}
+
+/// This app's own update, for the About rows, the home tile and the update screen. Only a
+/// host with an updater sends one ([`ConsoleShared::set_update`]); without it none of them
+/// shows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AppUpdate {
+    /// The "Check for updates" switch.
+    pub auto_check: bool,
+    /// An administrator turned checks off: the switch is greyed.
+    pub check_locked: bool,
+    pub phase: UpdatePhase,
+    /// The newer version a check found.
+    pub offer: Option<UpdateOffer>,
+    /// The home tile shows the offer: not set aside with Later.
+    pub notice: bool,
+}
+
+/// Where a check or an install stands.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum UpdatePhase {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate,
+    /// A check by hand that could not tell; the phrase says why.
+    CheckFailed(String),
+    /// Percent downloaded, while the installer reports it.
+    Installing(Option<u8>),
+    Ended(UpdateEnd),
+}
+
+/// How an install ended without restarting the app.
+#[derive(Clone, Debug, PartialEq)]
+pub enum UpdateEnd {
+    /// Installed; the app did not restart onto it.
+    Installed,
+    RestartComputer,
+    NotYetAvailable,
+    /// This device can't install it here: the person runs this command.
+    Command(String),
+    /// The phrase says why.
+    Failed(String),
+}
+
+/// A newer version, and how this device gets it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UpdateOffer {
+    pub version: String,
+    /// What changed, as plain lines.
+    pub notes: Vec<String>,
+    pub how: UpdateHow,
+    /// Installing also restarts this computer's host.
+    pub restarts_host: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum UpdateHow {
+    /// The app installs it.
+    Install,
+    /// The person runs this command.
+    Command(String),
+    /// The person downloads it from this page.
+    Download(String),
+    /// Whoever installed the app updates it.
+    Elsewhere,
+}
+
+/// What the person asked of the updater ([`ConsoleCmd::AppUpdate`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdateAsk {
+    Check,
+    Install,
+    /// Hide the home tile for the version on offer.
+    Later,
+    /// The "Check for updates" switch.
+    AutoCheck(bool),
 }
 
 /// What a host answered [`ConsoleCmd::FetchHidden`] with.
@@ -740,6 +819,15 @@ impl ConsoleShared {
         self.0.lock().unwrap().device_code.take()
     }
 
+    /// This app's updater as it stands now ([`crate::Device::update`]).
+    pub fn set_update(&self, update: AppUpdate) {
+        self.0.lock().unwrap().update = Some(update);
+    }
+
+    pub(crate) fn take_update(&self) -> Option<AppUpdate> {
+        self.0.lock().unwrap().update.take()
+    }
+
     /// The unlock the `Launch` just taken carries, for its dial. Only an embedder whose console
     /// prompts ([`crate::shell::ConsoleOptions::prompts_unlock`]) gets one.
     pub fn take_unlock(&self) -> Option<ProfileUnlock> {
@@ -1023,6 +1111,11 @@ pub enum ConsoleCmd {
         fp_hex: String,
         app_id: String,
     },
+    /// A check, an install, Later or the switch, for this app's updater; what it did arrives
+    /// as [`ConsoleShared::set_update`]. Never crosses a bridge: only the desktop session
+    /// sends a [`crate::Device::update`].
+    #[serde(skip)]
+    AppUpdate(UpdateAsk),
     /// Start, resume, pause or remove a title's download (`/api/v1/library/install/{id}`).
     /// The outcome is a notice ([`pf_client_core::library::InstallOutcome::notice`]), then a
     /// running refresh.

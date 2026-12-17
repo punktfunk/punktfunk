@@ -16,7 +16,7 @@ use punktfunk_setup::platform::windows::sys;
 
 use crate::{overlay, payload};
 
-pub const ROOT_ENV: &str = "PUNKTFUNK_SETUP_ROOT";
+pub use punktfunk_setup::seam::SETUP_ROOT_ENV as ROOT_ENV;
 
 /// `Some(exit)` when this process was the packed outer exe and has run the extracted copy.
 /// A plain wizard build (no footer) or the extracted child itself gets `None`.

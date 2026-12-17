@@ -47,6 +47,7 @@ CI if a crate breaks these rules.
 | `crates/core/punktfunk-core` | Wire format, FEC, crypto, pacing and the QUIC control plane (`quic` feature) |
 | `crates/core/pf-dmabuf` | dmabuf fence wait and read-only mapping (Linux) |
 | `crates/core/pf-update-check` | The signed update manifest |
+| `crates/core/pf-installer-fetch` | Installer download, hash and Authenticode check for the Windows update (Windows only) |
 | `crates/core/pf-fluent` | WinUI theme colors and motion for the Windows client and installer |
 | `crates/core/pf-video-codec` | The video codec type: each codec's wire bit, name, label and size limit |
 | `crates/core/vendor`, `crates/host/vendor` | Patched copies of `mdns-sd` and `rusty_enet` |

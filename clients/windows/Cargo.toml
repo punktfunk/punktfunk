@@ -68,16 +68,20 @@ windows = { workspace = true, features = [
     "combaseapi",
     "consoleapi",
     "dxgi",
+    # The process snapshot that finds a running stream before an update ends it (app/update.rs).
+    "handleapi",
     "libloaderapi",
     "objbase",
     "objidl",
     # IWICBitmapFrameEncode::Initialize's property bag (app/picture.rs).
     "ocidl",
+    "processthreadsapi",
     # SetCurrentProcessExplicitAppUserModelID + ShellLink/IShellLinkW.
     "shobjidl_core",
     # SHGetKnownFolderPath: the Desktop the "Create shortcut" writer saves to.
     "shlobj_core",
     "synchapi",
+    "tlhelp32",
     "winerror",
     # WIC: profile pictures scaled to the pixels their disc covers (app/picture.rs).
     "wincodec",

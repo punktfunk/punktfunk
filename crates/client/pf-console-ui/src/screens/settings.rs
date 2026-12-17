@@ -392,6 +392,7 @@ impl SettingsScreen {
         if let Some(action) = focused.action() {
             return match (msg, action) {
                 (ListMsg::None, _) => pulse,
+                (msg, RowAction::Update) => update_row(focused, msg, ctx, fx),
                 (ListMsg::Adjust(_), _) | (ListMsg::Activate, RowAction::Info) => {
                     Some(MenuPulse::Boundary)
                 }
@@ -504,6 +505,41 @@ impl SettingsScreen {
             mark: self.mark,
             ..Default::default()
         }
+    }
+}
+
+/// A press on an About update row. The switch asks the updater to flip; the Update row
+/// checks, or opens what a check found. The updater stores both, so nothing here writes.
+fn update_row(id: RowId, msg: ListMsg, ctx: &Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
+    use super::update::{open, row_press, RowPress};
+    use crate::model::{ConsoleCmd, UpdateAsk};
+    let u = ctx.device.update.as_ref()?;
+    match (id, &msg) {
+        (RowId::UpdateCheck, ListMsg::Activate | ListMsg::Adjust(_)) if !u.check_locked => {
+            let (delta, wrap) = match msg {
+                ListMsg::Adjust(delta) => (delta, false),
+                _ => (1, true),
+            };
+            let mut on = u.auto_check;
+            if toggle(&mut on, delta, wrap).is_none() {
+                return Some(MenuPulse::Boundary);
+            }
+            fx.cmds
+                .push(ConsoleCmd::AppUpdate(UpdateAsk::AutoCheck(on)));
+            Some(MenuPulse::Move)
+        }
+        (RowId::Update, ListMsg::Activate) => match row_press(u) {
+            RowPress::Open => {
+                fx.push(open(u)?);
+                Some(MenuPulse::Confirm)
+            }
+            RowPress::Check => {
+                fx.cmds.push(ConsoleCmd::AppUpdate(UpdateAsk::Check));
+                Some(MenuPulse::Confirm)
+            }
+            RowPress::Wait => Some(MenuPulse::Boundary),
+        },
+        _ => Some(MenuPulse::Boundary),
     }
 }
 
@@ -669,6 +705,22 @@ impl ScreenView for SettingsScreen {
                 Hint::new(HintKey::Confirm, console::console_resolution_type_action()),
                 done(),
             ],
+            (Some(id @ (RowId::Update | RowId::UpdateCheck)), _) => {
+                let u = super::update::view(ctx.device);
+                let ok = match id {
+                    RowId::UpdateCheck if u.check_locked => None,
+                    RowId::UpdateCheck => Some(common::common_change()),
+                    _ => match super::update::row_press(u) {
+                        super::update::RowPress::Open => Some(common::common_open()),
+                        super::update::RowPress::Check => {
+                            Some(pf_l10n::client::appupdate_check_now())
+                        }
+                        super::update::RowPress::Wait => None,
+                    },
+                };
+                let ok = ok.map(|word| Hint::new(HintKey::Confirm, word));
+                ok.into_iter().chain([done()]).collect()
+            }
             (None, _) | (_, Some(RowAction::Info)) => vec![done()],
             // Every other action row opens what it names.
             (_, Some(_)) => vec![Hint::new(HintKey::Confirm, common::common_open()), done()],

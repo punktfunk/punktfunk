@@ -6,7 +6,7 @@ mod common;
 
 use std::path::Path;
 
-use common::{fresh, golden, public_network, upgrade_without_inno};
+use common::{client_upgrade, fresh, golden, public_network, upgrade_without_inno};
 use punktfunk_setup::platform::windows::args::InnoArgs;
 use punktfunk_setup::platform::windows::exec::{FakePayload, Subst, WinExecutor};
 use punktfunk_setup::platform::windows::plan::Artifact;
@@ -125,6 +125,74 @@ fn golden_silent_uninstall() {
     golden("win-silent-uninstall", &text);
     assert!(text.contains("service uninstall"));
     assert!(text.contains("punktfunk was removed"));
+}
+
+fn starts_the_client(transcript: &str) -> bool {
+    transcript
+        .contains(r"would start C:\Users\me\AppData\Local\Programs\Punktfunk\punktfunk-client.exe")
+}
+
+// The client's own update: the installer it downloaded, `/RELAUNCH` appended. Dry, so the line
+// that would start the client is in the transcript and nothing started.
+#[test]
+fn golden_silent_client_update_relaunches() {
+    let mut list = UPDATER_ARGS.to_vec();
+    list.push("/RELAUNCH");
+    let (outcome, text) = transcript(
+        &client_upgrade(),
+        Artifact::Client,
+        false,
+        &args(&list),
+        true,
+    );
+    assert_eq!(outcome, Ok(()));
+    golden("win-silent-client-update", &text);
+    assert!(starts_the_client(&text), "{text}");
+}
+
+// The console's own update: `/RELAUNCH=CONSOLE` brings the console back, not the desktop app.
+#[test]
+fn golden_silent_console_update_relaunches_the_console() {
+    let mut list = UPDATER_ARGS.to_vec();
+    list.push("/RELAUNCH=CONSOLE");
+    let (outcome, text) = transcript(
+        &client_upgrade(),
+        Artifact::Client,
+        false,
+        &args(&list),
+        true,
+    );
+    assert_eq!(outcome, Ok(()));
+    golden("win-silent-console-update", &text);
+    assert!(!starts_the_client(&text), "{text}");
+    let console = r"would start C:\Users\me\AppData\Local\Programs\Punktfunk\punktfunk-console.exe";
+    assert!(text.contains(console), "{text}");
+}
+
+// A failed update has stopped the client and not replaced it: the relaunch is tried, and the
+// log still ends on the failure.
+#[test]
+fn a_failed_client_update_still_tries_the_relaunch() {
+    let (outcome, text) = transcript(
+        &client_upgrade(),
+        Artifact::Client,
+        false,
+        &args(&["/VERYSILENT", "/RELAUNCH"]),
+        false,
+    );
+    let err = outcome.expect_err("the answerless runner cannot start reg");
+    let relaunch = text.find("no client at").expect(&text);
+    assert!(relaunch < text.find(&format!("  xx {err}")).expect(&text));
+}
+
+// `/RELAUNCH` is the client installer's: the host's, and an uninstall's, never start it.
+#[test]
+fn relaunch_is_ignored_for_the_host_and_for_an_uninstall() {
+    let relaunch = args(&["/VERYSILENT", "/RELAUNCH"]);
+    let (_, host) = transcript(&client_upgrade(), Artifact::Host, false, &relaunch, true);
+    let (_, removal) = transcript(&client_upgrade(), Artifact::Client, true, &relaunch, true);
+    assert!(!starts_the_client(&host), "{host}");
+    assert!(!starts_the_client(&removal), "{removal}");
 }
 
 // D5's tolerance rule end to end: a flag a future updater might pass warns and the run

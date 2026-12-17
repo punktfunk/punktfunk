@@ -1,4 +1,4 @@
-//! About: identity and version, the log folder, licenses.
+//! About: identity and version, updates, the log folder, licenses.
 
 use super::{described_labeled, group};
 use crate::app::style::*;
@@ -7,7 +7,11 @@ use pf_fluent::{Palette, Token};
 use pf_l10n::{client, desktop};
 use windows_reactor::*;
 
-pub(super) fn about_section(pal: &Palette, set_screen: &AsyncSetState<Screen>) -> Vec<View> {
+pub(super) fn about_section(
+    pal: &Palette,
+    set_screen: &AsyncSetState<Screen>,
+    updates: Vec<View>,
+) -> Vec<View> {
     let licenses_button = {
         let ss = set_screen.clone();
         button(client::about_licenses()).on_click(move || ss.call(Screen::Licenses))
@@ -22,30 +26,27 @@ pub(super) fn about_section(pal: &Palette, set_screen: &AsyncSetState<Screen>) -
         }
     });
     // App identity + version at the top of the About card (the WinUI Settings convention).
-    // CARGO_PKG_VERSION is the workspace version, baked in at compile time.
+    // The stamped version, so a canary names the build it is.
     let about_identity = vstack((
         text("Punktfunk")
             .font_size(20.0)
             .font_weight(FontWeight::SEMI_BOLD),
-        text(client::about_version_line(env!("CARGO_PKG_VERSION")))
+        text(client::about_version_line(crate::version::get()))
             .font_size(12.0)
             .foreground(pal.get(Token::SecondaryText)),
     ))
     .spacing(2.0);
 
-    group(
-        pal,
-        None,
-        vec![
-            about_identity.into(),
-            described_labeled(
-                pal,
-                desktop::desktop_about_diagnostics(),
-                logs_button,
-                desktop::desktop_about_logs_hint(),
-            ),
-            licenses_button.into(),
-        ],
-        None,
-    )
+    let mut rows: Vec<View> = vec![about_identity.into()];
+    rows.extend(updates);
+    rows.extend([
+        described_labeled(
+            pal,
+            desktop::desktop_about_diagnostics(),
+            logs_button,
+            desktop::desktop_about_logs_hint(),
+        ),
+        licenses_button.into(),
+    ]);
+    group(pal, None, rows, None)
 }

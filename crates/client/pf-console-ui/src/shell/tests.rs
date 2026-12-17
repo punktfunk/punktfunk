@@ -2604,6 +2604,7 @@ fn variant(s: &Screen) -> &'static str {
         Screen::Shortcuts(_) => "Shortcuts",
         Screen::ShortcutRow(_) => "ShortcutRow",
         Screen::Licenses(_) => "Licenses",
+        Screen::Update(_) => "Update",
         Screen::Search(_) => "Search",
         Screen::PresetMenu(_) => "PresetMenu",
         Screen::PresetStarter(_) => "PresetStarter",
@@ -2628,6 +2629,10 @@ fn every_screen_speaks_its_focus() {
         ),
         (
             "Licenses",
+            "one page of text that scrolls, with nothing to step through",
+        ),
+        (
+            "Update",
             "one page of text that scrolls, with nothing to step through",
         ),
     ];
@@ -2706,6 +2711,7 @@ fn every_screen_speaks_its_focus() {
             0,
         ))),
         Screen::Licenses(sc::licenses::LicensesScreen::new(&mut fx)),
+        Screen::Update(sc::update::UpdateScreen::new("1.2.0")),
         Screen::Search(sc::search::SearchScreen::new(&host, &Default::default())),
         Screen::PresetMenu(sc::preset::PresetMenu::new("p1".into(), "Couch".into())),
         Screen::PresetStarter(sc::preset::PresetStarter::new()),
@@ -2730,7 +2736,7 @@ fn every_screen_speaks_its_focus() {
         )),
     ];
     let names: std::collections::BTreeSet<_> = screens.iter().map(variant).collect();
-    assert_eq!(names.len(), 28, "one of each variant");
+    assert_eq!(names.len(), 29, "one of each variant");
     let fonts = crate::theme::build_fonts().unwrap();
     let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
     for screen in screens {

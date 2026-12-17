@@ -83,7 +83,7 @@ fn ok(hosts: &[HostRow], cursor: i32) -> (Does, String) {
         ..Ctx::test(&mut settings, &library)
     };
     let mut s = HomeScreen::new();
-    s.reconcile(hosts);
+    s.reconcile(hosts, false);
     s.cursor = cursor;
     let word = (s.hints(&ctx).into_iter())
         .find(|h| h.key == HintKey::Confirm)

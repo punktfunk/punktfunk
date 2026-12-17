@@ -184,9 +184,9 @@ pub mod host_status;
 pub mod library_layout;
 #[cfg(portable)]
 pub mod library_rows;
-// Client half of the signed-manifest update check (`design/host-update-from-web-console.md`).
-// Linux only: Windows ships inside the host installer, macOS through `clients/apple`.
-#[cfg(all(desktop, target_os = "linux"))]
+// The client's own update check and install, on Linux and Windows. The Mac client updates
+// through `clients/apple`.
+#[cfg(desktop)]
 pub mod update;
 // OS clipboard bridge for the session client (`design/clipboard-and-file-transfer.md`): Win32 or SDL3.
 #[cfg(desktop)]
