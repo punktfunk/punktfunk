@@ -1391,5 +1391,6 @@
 	"appupdate_failed": "Punktfunk wurde nicht aktualisiert",
 	"appupdate_open_log": "Log öffnen",
 	"appupdate_updated": "Auf Punktfunk {version} aktualisiert",
-	"appupdate_unfinished": "Das Update auf {version} wurde nicht abgeschlossen."
+	"appupdate_unfinished": "Das Update auf {version} wurde nicht abgeschlossen.",
+	"appupdate_waits_for_stream": "Das Update wird installiert, sobald der Stream endet."
 }

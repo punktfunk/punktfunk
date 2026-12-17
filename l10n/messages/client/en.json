@@ -1398,5 +1398,6 @@
 	"appupdate_failed": "Couldn't update Punktfunk",
 	"appupdate_open_log": "Open log",
 	"appupdate_updated": "Updated to Punktfunk {version}",
-	"appupdate_unfinished": "The update to {version} didn't finish."
+	"appupdate_unfinished": "The update to {version} didn't finish.",
+	"appupdate_waits_for_stream": "The update installs when the stream ends."
 }

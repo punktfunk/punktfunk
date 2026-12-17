@@ -18,8 +18,8 @@ use windows_reactor::*;
 
 const FIRST_CHECK: Duration = Duration::from_secs(5);
 const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
-/// How often a due check looks again whether the stream has ended.
-const STREAM_POLL: Duration = Duration::from_secs(60);
+/// How often a check or an install that waits looks again whether the stream has ended.
+const STREAM_POLL: Duration = Duration::from_secs(10);
 /// The installer ends every one of these.
 const SESSION_EXE: &str = "punktfunk-session.exe";
 
@@ -76,6 +76,8 @@ enum Asked {
 
 #[derive(Clone, Debug, PartialEq)]
 enum Step {
+    /// A stream started that the dialog did not speak of. The update goes on when it ends.
+    Waiting,
     /// The download's percent.
     Downloading(u8),
     /// Checking the download and running the installer, which closes this app.
@@ -157,6 +159,7 @@ fn step(done: u64, total: Option<u64>) -> Step {
 fn step_line(version: &str, step: &Step) -> Line {
     let ended = |l: Line| Line { closes: true, ..l };
     match step {
+        Step::Waiting => line(client::appupdate_waits_for_stream()),
         Step::Downloading(p) => Line {
             progress: Some(Some(*p)),
             ..line(client::appupdate_downloading(p))
@@ -251,9 +254,7 @@ pub(super) fn watch(set: AsyncSetState<UpdateEdit>) {
             std::thread::sleep(FIRST_CHECK);
             loop {
                 if update::auto_check() {
-                    while stream_running() {
-                        std::thread::sleep(STREAM_POLL);
-                    }
+                    wait_for_stream();
                     let status = update::check(version);
                     if let Some(e) = &status.error {
                         tracing::info!(error = %e, "automatic update check did not complete");
@@ -272,7 +273,13 @@ pub(super) fn watch(set: AsyncSetState<UpdateEdit>) {
 
 /// The check in About. It always answers: found, up to date, or couldn't check.
 fn check_now(set: &AsyncSetState<UpdateEdit>) {
-    set.call(Box::new(|u| u.asked = Some(Asked::Checking)));
+    set.call(Box::new(|u| {
+        u.asked = Some(Asked::Checking);
+        // A failure still on screen would stand where this check's answer goes.
+        if !u.installing() {
+            u.install = None;
+        }
+    }));
     let set = set.clone();
     let _ = std::thread::Builder::new()
         .name("pf-update-check".into())
@@ -294,16 +301,12 @@ fn check_now(set: &AsyncSetState<UpdateEdit>) {
         });
 }
 
-/// Update now. A stream that started after the dialog opened brings the dialog back with the
-/// stream's words; an install under way is never started again.
+/// Update now. The installer ends a stream only when the dialog said so (`stream_said`): one that
+/// started since holds the update, before the download and again before the installer runs. An
+/// install under way is never started again.
 fn install(set: &AsyncSetState<UpdateEdit>, status: Arc<Status>, stream_said: bool) {
-    let stream = stream_running();
     let worker = set.clone();
     set.call(Box::new(move |u| {
-        if stream && !stream_said {
-            u.dialog = Some(true);
-            return;
-        }
         if u.installing() {
             return;
         }
@@ -311,9 +314,8 @@ fn install(set: &AsyncSetState<UpdateEdit>, status: Arc<Status>, stream_said: bo
         let _ = std::thread::Builder::new()
             .name("pf-update-install".into())
             .spawn(move || {
-                let last = std::cell::Cell::new(Step::Downloading(0));
-                let outcome = update::install(&status, &|done, total| {
-                    let now = step(done, total);
+                let last = std::cell::RefCell::new(Step::Downloading(0));
+                let show = |now: Step| {
                     if last.replace(now.clone()) != now {
                         worker.call(Box::new(move |u| {
                             if let Some((_, s)) = &mut u.install {
@@ -321,15 +323,31 @@ fn install(set: &AsyncSetState<UpdateEdit>, status: Arc<Status>, stream_said: bo
                             }
                         }));
                     }
+                };
+                let hold = || {
+                    if !stream_said && stream_running() {
+                        show(Step::Waiting);
+                        wait_for_stream();
+                    }
+                };
+                hold();
+                let outcome = update::install(&status, &|done, total| {
+                    // The engine runs the installer once this last report returns.
+                    if total.is_some_and(|t| done >= t) {
+                        hold();
+                    }
+                    show(step(done, total));
                 });
                 tracing::info!(?outcome, "client update ended");
-                worker.call(Box::new(move |u| {
-                    if let Some((_, s)) = &mut u.install {
-                        *s = Step::Ended(outcome);
-                    }
-                }));
+                show(Step::Ended(outcome));
             });
     }));
+}
+
+fn wait_for_stream() {
+    while stream_running() {
+        std::thread::sleep(STREAM_POLL);
+    }
 }
 
 /// Whether a `punktfunk-session.exe` runs in this Windows session, whoever started it: the
@@ -627,6 +645,9 @@ mod tests {
         assert_eq!(step(101, Some(200)), Step::Downloading(50));
         assert_eq!(step(200, Some(200)), Step::Installing);
         assert_eq!(step(5, None), Step::Installing);
+        let waiting = step_line("1.1.0", &Step::Waiting);
+        assert_eq!(waiting.text, client::appupdate_waits_for_stream());
+        assert!(!waiting.closes);
     }
 
     /// Every outcome has its own end. A healthy Windows install never returns: what it leaves on
