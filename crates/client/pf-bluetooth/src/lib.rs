@@ -9,8 +9,8 @@
 //!   ends 5 s after the last renewal, and always after 60 s.
 //! - A controller is named by a [`DeviceId`], never by its address. The address is private: it
 //!   never reaches a log line, the console or an error.
-//! - Linux speaks to BlueZ. Every other target reports [`Adapter::Unsupported`], so callers need
-//!   no `cfg`.
+//! - Linux speaks to BlueZ and Windows to WinRT. Every other target reports
+//!   [`Adapter::Unsupported`], so callers need no `cfg`.
 //!
 //! The pure rules (the controller filter, the heartbeat, the adapter state) live in `filter` and
 //! `state` and test on any OS.
@@ -20,6 +20,8 @@ mod state;
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(windows)]
+mod windows;
 
 use std::hash::BuildHasher;
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -118,7 +120,7 @@ pub struct Snapshot {
 }
 
 // Only a backend reads a command; the stub drops its receiver.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 enum Cmd {
     Scan(bool),
     Pair(DeviceId),
@@ -214,10 +216,12 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+#[cfg(windows)]
+use self::windows as backend;
 #[cfg(target_os = "linux")]
 use linux as backend;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 mod backend {
     use super::{Adapter, Cmd, Shared};
     use std::sync::{mpsc, Arc, Mutex};

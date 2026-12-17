@@ -15,10 +15,10 @@ use std::time::{Duration, Instant};
 /// after the last one.
 const SEARCH_LINGERS: Duration = Duration::from_secs(5);
 
-/// Where this session pairs a controller. Steam owns Bluetooth in Game Mode, and Windows pairs
-/// in its own settings until it has a backend.
+/// Where this session pairs a controller: here on Linux and Windows, except in Game Mode, where
+/// Steam owns Bluetooth.
 pub(crate) fn pairs() -> Pairs {
-    if !cfg!(target_os = "linux") {
+    if !cfg!(any(target_os = "linux", windows)) {
         Pairs::Elsewhere
     } else if pf_client_core::gamescope::under_gamescope() {
         Pairs::Steam
