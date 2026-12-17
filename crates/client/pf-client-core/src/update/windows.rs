@@ -16,15 +16,7 @@ const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const ERROR_ACCESS_DENIED: i32 = 5;
 
-/// Must match `/RELAUNCH` in `punktfunk-setup`'s `args.rs`: it starts the client again when the
-/// install ends.
-const INSTALLER_ARGS: [&str; 5] = [
-    "/VERYSILENT",
-    "/SUPPRESSMSGBOXES",
-    "/NORESTART",
-    "/SP-",
-    "/RELAUNCH",
-];
+const INSTALLER_ARGS: [&str; 4] = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-"];
 
 const INSTALLER_PREFIX: &str = "punktfunk-client-setup-";
 
@@ -99,8 +91,10 @@ pub(super) fn install(
         let _ = std::fs::create_dir_all(parent);
     }
     let mut installer = std::process::Command::new(&final_path);
+    let exe = std::env::current_exe().unwrap_or_default();
     installer
         .args(INSTALLER_ARGS)
+        .arg(relaunch(&exe))
         .arg(format!("/LOG={}", log.display()))
         .current_dir(&dir)
         .stdin(Stdio::null())
@@ -128,9 +122,30 @@ pub(super) fn install(
     ))
 }
 
+/// What starts again when the install ends: the console when it asked, else the app. Must match
+/// `/RELAUNCH` in `punktfunk-setup`'s `args.rs`.
+fn relaunch(exe: &std::path::Path) -> &'static str {
+    let stem = exe.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+    if stem.eq_ignore_ascii_case("punktfunk-session") {
+        "/RELAUNCH=CONSOLE"
+    } else {
+        "/RELAUNCH"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_console_asks_for_the_console_back() {
+        let at = |p: &str| relaunch(std::path::Path::new(p));
+        assert_eq!(
+            at(r"C:\Punktfunk\punktfunk-session.exe"),
+            "/RELAUNCH=CONSOLE"
+        );
+        assert_eq!(at(r"C:\Punktfunk\punktfunk-client.exe"), "/RELAUNCH");
+    }
 
     #[test]
     fn a_version_that_could_leave_the_folder_is_refused() {

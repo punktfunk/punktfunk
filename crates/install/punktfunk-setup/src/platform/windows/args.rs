@@ -24,6 +24,14 @@ impl Silence {
     }
 }
 
+/// What `/RELAUNCH` starts. `/RELAUNCH=CONSOLE` is the console; a bare flag, or a value this
+/// installer does not know, is the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Relaunch {
+    App,
+    Console,
+}
+
 /// `!name` deselects. Names match case-insensitively, as Inno does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskFlag {
@@ -48,7 +56,7 @@ pub struct InnoArgs {
     pub web_bind: Option<String>,
     /// `/RELAUNCH` — a silent client install starts the client again when it ends, failed or
     /// not. Only the client's installer honours it, and never on uninstall.
-    pub relaunch: bool,
+    pub relaunch: Option<Relaunch>,
     /// Unknown `/`-flags: one warning line, never an error.
     pub unknown: Vec<String>,
     pub rest: Vec<String>,
@@ -64,7 +72,7 @@ impl InnoArgs {
             tasks: None,
             dir: None,
             web_bind: None,
-            relaunch: false,
+            relaunch: None,
             unknown: Vec::new(),
             rest: Vec::new(),
         };
@@ -91,7 +99,14 @@ impl InnoArgs {
                 "/TASKS" => out.tasks = Some(task_list(&value().unwrap_or_default())),
                 "/DIR" => out.dir = value().map(PathBuf::from),
                 "/WEBBIND" => out.web_bind = value(),
-                "/RELAUNCH" => out.relaunch = true,
+                "/RELAUNCH" => {
+                    let console = value().is_some_and(|v| v.eq_ignore_ascii_case("CONSOLE"));
+                    out.relaunch = Some(if console {
+                        Relaunch::Console
+                    } else {
+                        Relaunch::App
+                    });
+                }
                 // No-ops we still accept: this installer never restarts, and we show no `/SP-` prompt.
                 "/NORESTART" | "/SP-" => {}
                 _ => out.unknown.push(arg.clone()),
@@ -208,9 +223,18 @@ mod tests {
     #[test]
     fn relaunch_is_a_flag_not_an_unknown() {
         let a = parse(&["/VERYSILENT", "/relaunch"]);
-        assert!(a.relaunch);
+        assert_eq!(a.relaunch, Some(Relaunch::App));
         assert!(a.unknown.is_empty());
-        assert!(!parse(&["/VERYSILENT"]).relaunch);
+        assert_eq!(parse(&["/VERYSILENT"]).relaunch, None);
+    }
+
+    #[test]
+    fn relaunch_console_starts_the_console_and_any_other_value_the_app() {
+        let at = |flag| parse(&["/VERYSILENT", flag]).relaunch;
+        assert_eq!(at("/RELAUNCH=CONSOLE"), Some(Relaunch::Console));
+        assert_eq!(at("/relaunch=console"), Some(Relaunch::Console));
+        assert_eq!(at("/RELAUNCH=TV"), Some(Relaunch::App));
+        assert_eq!(at("/RELAUNCH="), Some(Relaunch::App));
     }
 
     #[test]

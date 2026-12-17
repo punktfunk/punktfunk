@@ -150,6 +150,25 @@ fn golden_silent_client_update_relaunches() {
     assert!(starts_the_client(&text), "{text}");
 }
 
+// The console's own update: `/RELAUNCH=CONSOLE` brings the console back, not the desktop app.
+#[test]
+fn golden_silent_console_update_relaunches_the_console() {
+    let mut list = UPDATER_ARGS.to_vec();
+    list.push("/RELAUNCH=CONSOLE");
+    let (outcome, text) = transcript(
+        &client_upgrade(),
+        Artifact::Client,
+        false,
+        &args(&list),
+        true,
+    );
+    assert_eq!(outcome, Ok(()));
+    golden("win-silent-console-update", &text);
+    assert!(!starts_the_client(&text), "{text}");
+    let console = r"would start C:\Users\me\AppData\Local\Programs\Punktfunk\punktfunk-console.exe";
+    assert!(text.contains(console), "{text}");
+}
+
 // A failed update has stopped the client and not replaced it: the relaunch is tried, and the
 // log still ends on the failure.
 #[test]

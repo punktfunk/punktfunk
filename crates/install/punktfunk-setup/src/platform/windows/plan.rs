@@ -276,6 +276,14 @@ pub fn client_exe(choices: &WinChoices) -> String {
     )
 }
 
+/// The console's exe, beside the client's.
+pub fn console_exe(choices: &WinChoices) -> String {
+    format!(
+        "{}\\punktfunk-console.exe",
+        app_dir(choices, Artifact::Client)
+    )
+}
+
 fn host_install(facts: &WinFacts, choices: &WinChoices) -> WinPlan {
     let mut plan = WinPlan::default();
     // Before anything else, and before any file moves: an older Windows takes the whole install
@@ -839,7 +847,7 @@ fn client_install(facts: &WinFacts, choices: &WinChoices) -> WinPlan {
     if facts.arch != "arm64" {
         shortcuts.push(WinAction::Shortcut {
             link: console.into(),
-            target: format!("{app}\\punktfunk-console.exe"),
+            target: console_exe(choices),
             args: String::new(),
         });
     }
