@@ -754,6 +754,9 @@ impl Shell {
         if let Some(code) = self.console.take_device_code() {
             self.device.code = Some(code);
         }
+        if let Some(update) = self.console.take_update() {
+            self.device.update = Some(update);
+        }
         self.feed_top();
         self.apply_hides();
         self.sync_pair();

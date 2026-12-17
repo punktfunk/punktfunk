@@ -4,7 +4,7 @@
 
 use adw::prelude::*;
 use gtk::gio;
-use pf_l10n::desktop;
+use pf_l10n::{client, desktop};
 
 /// A destination's header and bottom bar, both switching `views`. `narrow` swaps the header's
 /// switcher for the bar.
@@ -42,6 +42,7 @@ pub fn primary_menu() -> gtk::MenuButton {
         Some(desktop::desktop_menu_shortcuts()),
         Some("win.shortcuts"),
     );
+    menu.append(Some(client::appupdate_check()), Some("win.check-updates"));
     menu.append(Some(desktop::desktop_menu_about()), Some("win.about"));
     gtk::MenuButton::builder()
         .child(&crate::widgets::lucide::row_icon("menu"))

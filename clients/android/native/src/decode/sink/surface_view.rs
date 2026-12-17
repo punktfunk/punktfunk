@@ -1,6 +1,7 @@
 //! The SurfaceView sink: decoded buffers go straight to the SurfaceView's window through
 //! `releaseOutputBuffer[AtTime]`, and `OnFrameRendered` (`display.rs`) confirms what reached
-//! glass.
+//! glass. The bring-up ladder never sets Qualcomm's output-fence keys on this sink, so a
+//! frame's decode ends at its hand-back.
 //!
 //! The timeline presenter, the Android port of the Apple client's stage-4 deadline discipline
 //! (`Stage2Pipeline.swift`, `.deadline` pacing), holds frames in a [`Store`] and releases them
@@ -67,11 +68,12 @@ struct PresentMeterInner {
     /// The `decode` stage's feed split, received→queued µs (hand-off + input-slot wait).
     /// Empty when no receipt stamp matched (HUD off and ABR not measuring decode).
     feed_us: Vec<u64>,
-    /// The codec-pure half, queued→decoded µs, measured from the AU's LAST piece — always on,
-    /// so a HUD-off logcat still reads the decoder's own time.
+    /// The codec half, queued → hand-back µs, measured from the AU's LAST piece — always on, so
+    /// a HUD-off logcat still reads the decoder's own time. A fenced output's pixel write comes
+    /// after it, in the ASC line's `fenceTailMs`.
     codec_us: Vec<u64>,
-    /// Capture→decoded end-to-end µs (skew-corrected, clamped) — always on for the same reason:
-    /// the headline without having to reach the on-screen HUD.
+    /// Capture → hand-back end-to-end µs (skew-corrected, clamped) — always on for the same
+    /// reason: the headline without having to reach the on-screen HUD.
     e2e_us: Vec<u64>,
 }
 
@@ -491,7 +493,7 @@ fn arrival(ctx: &Ctx, ready: &mut Vec<OutputReady>, shows: &mut dyn FnMut(u64) -
             Ok(()) if render => {
                 r.rendered += 1;
                 ctx.tracker
-                    .note_rendered(o.pts_us, o.decoded_ns, now_realtime_ns());
+                    .note_rendered(o.pts_us, o.handed_back_ns, now_realtime_ns());
             }
             Ok(()) => {
                 r.discarded += 1;
@@ -585,7 +587,13 @@ impl Sink for SurfaceViewSink {
         t.outputs += ready.len() as u64;
         for o in ready.drain(..) {
             if shows(o.pts_us) {
-                let dropped = t.submit(codec, o.index, o.pts_us, o.decoded_ns, o.decoded_mono_ns);
+                let dropped = t.submit(
+                    codec,
+                    o.index,
+                    o.pts_us,
+                    o.handed_back_ns,
+                    o.handed_back_mono_ns,
+                );
                 r.skipped += dropped;
                 r.discarded += dropped;
             } else {

@@ -58,7 +58,7 @@ pub(super) fn maybe_boot_loop_rollback(restarts: u32, attempted: &mut bool) {
             return;
         }
     }
-    if let Err(e) = crate::update::windows::verify_authenticode(&previous, &[], None) {
+    if let Err(e) = pf_installer_fetch::verify_authenticode(&previous, &[], None) {
         tracing::error!(
             installer = %previous.display(),
             error = %e,

@@ -97,8 +97,9 @@ impl LicensesScreen {
         self.flick.goal()
     }
 
-    /// Every logical line, wrapped to `width`: the console's own texts, then the host's.
-    fn layout(&mut self, fonts: &Fonts, width: f32, k: f64) {
+    /// Every logical line, wrapped to `width`: the console's own texts under this build's
+    /// `version`, then the host's.
+    fn layout(&mut self, fonts: &Fonts, width: f32, k: f64, version: &str) {
         let mut source: Vec<Line> = Vec::new();
         let mut push = |style: Style, text: &str| {
             if text.is_empty() {
@@ -114,7 +115,7 @@ impl LicensesScreen {
                 });
             }
         };
-        push(Style::Title, &format!("Punktfunk {}", crate::VERSION));
+        push(Style::Title, &format!("Punktfunk {version}"));
         push(Style::Body, pf_l10n::client::about_license_statement());
         push(Style::Body, "");
         push(Style::Heading, "MIT License");
@@ -212,7 +213,7 @@ impl ScreenView for LicensesScreen {
         let width = (right - left) as f32;
         let key = (width, k, self.host.is_some());
         if self.laid != Some(key) {
-            self.layout(fonts, width, k);
+            self.layout(fonts, width, k, &ctx.device.version);
             self.laid = Some(key);
         }
         self.flick.view_h = f64::from(rect.height());

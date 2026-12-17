@@ -1,4 +1,4 @@
-//! Install-kind and channel detection for the host and the Linux client.
+//! Install-kind and channel detection for the host and the client.
 //!
 //! The apply path (and the command hint when there is none) hangs off the
 //! install kind. The ladder reads facts the request side cannot influence:
@@ -63,6 +63,12 @@ pub const OSTREE_BOOTED: &str = "/run/ostree-booted";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallKind {
     WindowsInstaller,
+    /// Client only: the MSIX package downloaded from the release page.
+    Msix,
+    /// Client only: the Microsoft Store's package. The Store updates it.
+    MsStore,
+    /// Client only: the zip, unpacked wherever its owner chose.
+    WindowsPortable,
     /// The macOS app bundle from the disk image. It updates by hand.
     MacApp,
     /// Client only — the sandboxed GTK app (`io.unom.punktfunk`).
@@ -79,9 +85,31 @@ pub enum InstallKind {
 }
 
 impl InstallKind {
+    /// Every kind, for tests that must cover each one.
+    pub const ALL: [InstallKind; 15] = [
+        InstallKind::WindowsInstaller,
+        InstallKind::Msix,
+        InstallKind::MsStore,
+        InstallKind::WindowsPortable,
+        InstallKind::MacApp,
+        InstallKind::Flatpak,
+        InstallKind::Sysext,
+        InstallKind::RpmOstree,
+        InstallKind::Apt,
+        InstallKind::Dnf,
+        InstallKind::Zypper,
+        InstallKind::Pacman,
+        InstallKind::SteamosSource,
+        InstallKind::Nix,
+        InstallKind::Source,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             InstallKind::WindowsInstaller => "windows-installer",
+            InstallKind::Msix => "msix",
+            InstallKind::MsStore => "ms-store",
+            InstallKind::WindowsPortable => "windows-portable",
             InstallKind::MacApp => "mac-app",
             InstallKind::Flatpak => "flatpak",
             InstallKind::Sysext => "sysext",
@@ -105,6 +133,11 @@ pub struct Probe {
     pub exe: PathBuf,
     pub home: Option<PathBuf>,
     pub flatpak: bool,
+    /// The installer's `unins000.exe` sits beside the exe.
+    pub uninstaller: bool,
+    /// This process's MSIX package family name. [`gather`] leaves it `None`: asking Windows
+    /// takes `unsafe`, which this crate forbids, so the caller fills it in.
+    pub package: Option<String>,
     pub marker: Option<String>,
     pub sysext: bool,
     pub sysext_conf: Option<String>,
@@ -160,11 +193,13 @@ pub fn gather(product: Product, version: &str) -> Probe {
         source_head: head
             .filter(|_| product == Product::Host)
             .and_then(|h| std::fs::read_to_string(h).ok()),
+        uninstaller: cfg!(windows) && exe.with_file_name("unins000.exe").exists(),
         exe,
         home,
         // FLATPAK_ID can be missing after a portal spawn; `/.flatpak-info` still exists.
         flatpak: product == Product::Client
             && (std::env::var_os("FLATPAK_ID").is_some() || Path::new("/.flatpak-info").exists()),
+        package: None,
         marker: std::fs::read_to_string(product.marker_path()).ok(),
         sysext: Path::new(product.sysext_marker()).exists(),
         sysext_conf: std::fs::read_to_string(SYSEXT_CONF).ok(),
@@ -178,22 +213,7 @@ pub fn gather(product: Product, version: &str) -> Probe {
 /// copy > user-owned Deck build > package marker (rpm-ostree when ostree-booted) > `source`.
 pub fn classify(p: &Probe, product: Product) -> (InstallKind, Channel) {
     if p.windows {
-        // Only the installer is a Windows delivery. A cargo build is not under
-        // Program Files. Canary installers put the CI run in the third version
-        // component (`M.m.<run>`).
-        let installed = p
-            .exe
-            .to_string_lossy()
-            .to_ascii_lowercase()
-            .contains("\\program files\\punktfunk");
-        return if installed {
-            (
-                InstallKind::WindowsInstaller,
-                windows_channel_of(&p.version),
-            )
-        } else {
-            (InstallKind::Source, Channel::Stable)
-        };
+        return windows_kind(p, product);
     }
 
     // An app bundle wherever it was dragged, `/Applications` or `~/Applications`, but not one
@@ -212,8 +232,13 @@ pub fn classify(p: &Probe, product: Product) -> (InstallKind, Channel) {
     }
 
     // Sandbox `/usr` is the runtime; file rungs below would read the wrong box. Stay first.
+    // A canary Flatpak's version carries its CI run.
     if p.flatpak {
-        return (InstallKind::Flatpak, Channel::Stable);
+        let channel = match canary_run(&p.version) {
+            Some(_) => Channel::Canary,
+            None => Channel::Stable,
+        };
+        return (InstallKind::Flatpak, channel);
     }
 
     if p.sysext {
@@ -262,6 +287,34 @@ pub fn classify(p: &Probe, product: Product) -> (InstallKind, Channel) {
         .unwrap_or((InstallKind::Source, Channel::Stable))
 }
 
+/// The host has one Windows delivery, its installer under Program Files. The client has four:
+/// an MSIX package (ours or the Store's), its per-user installer, which leaves `unins000.exe`
+/// beside the exe, or the zip. A cargo tree is source. Canary builds carry the CI run in the
+/// third version component (`M.m.<run>`).
+fn windows_kind(p: &Probe, product: Product) -> (InstallKind, Channel) {
+    let exe = p.exe.to_string_lossy().to_ascii_lowercase();
+    let kind = match product {
+        Product::Host if exe.contains("\\program files\\punktfunk") => {
+            InstallKind::WindowsInstaller
+        }
+        Product::Host => InstallKind::Source,
+        Product::Client if exe.contains("\\target\\") => InstallKind::Source,
+        Product::Client => match p.package.as_deref() {
+            Some(family) if family.split('_').next() == Some(MSIX_NAME) => InstallKind::Msix,
+            Some(_) => InstallKind::MsStore,
+            None if p.uninstaller => InstallKind::WindowsInstaller,
+            None => InstallKind::WindowsPortable,
+        },
+    };
+    match kind {
+        InstallKind::Source => (kind, Channel::Stable),
+        _ => (kind, windows_channel_of(&p.version)),
+    }
+}
+
+/// The package name of the MSIX the release page carries. Any other package is the Store's.
+pub const MSIX_NAME: &str = "io.unom.punktfunk";
+
 /// A [`Product::marker_path`] file: kind, then an optional channel. `None` for a kind no
 /// package manager delivers. The root helper reads the kind through this too.
 pub fn parse_marker(text: &str, ostree_booted: bool) -> Option<(InstallKind, Channel)> {
@@ -282,6 +335,9 @@ pub fn parse_marker(text: &str, ostree_booted: bool) -> Option<(InstallKind, Cha
     Some((kind, channel))
 }
 
+/// Where every release's downloads are listed.
+pub const RELEASES_URL: &str = "https://git.unom.io/unom/punktfunk/releases";
+
 /// One-line "how to update" hint that runs as pasted. A note rides behind `#`, which both bash
 /// and PowerShell ignore. A sysext's hint reads the box: [`sysext_command`].
 ///
@@ -291,11 +347,17 @@ pub fn parse_marker(text: &str, ostree_booted: bool) -> Option<(InstallKind, Cha
 pub fn update_command(kind: InstallKind, product: Product) -> String {
     let bin = product.binary();
     match (kind, product) {
-        (InstallKind::WindowsInstaller, _) => {
+        (InstallKind::WindowsInstaller, Product::Host) => {
             "winget upgrade unom.PunktfunkHost   # or run the newer installer".into()
         }
+        (InstallKind::WindowsInstaller, Product::Client) => {
+            "winget upgrade unom.PunktfunkClient   # or run the newer installer".into()
+        }
+        (InstallKind::MsStore, _) => "ms-windows-store://downloadsandupdates".into(),
         // The host shows the manifest's disk image instead when it knows one.
-        (InstallKind::MacApp, _) => "https://git.unom.io/unom/punktfunk/releases".into(),
+        (InstallKind::MacApp | InstallKind::Msix | InstallKind::WindowsPortable, _) => {
+            RELEASES_URL.into()
+        }
         (InstallKind::Flatpak, _) => "flatpak update --user io.unom.punktfunk".into(),
         (InstallKind::Sysext, _) => sysext_command(product, Path::new(SYSEXT_UPDATER).exists()),
         (InstallKind::RpmOstree, Product::Host) => {
@@ -368,24 +430,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn every_hint_parses_as_a_shell_line() {
-        use InstallKind as K;
-        let kinds = [
-            K::WindowsInstaller,
-            K::MacApp,
-            K::Flatpak,
-            K::Sysext,
-            K::RpmOstree,
-            K::Apt,
-            K::Dnf,
-            K::Zypper,
-            K::Pacman,
-            K::SteamosSource,
-            K::Nix,
-            K::Source,
-        ];
         let mut hints: Vec<String> = [Product::Host, Product::Client]
             .iter()
-            .flat_map(|&p| kinds.map(|k| update_command(k, p)))
+            .flat_map(|&p| InstallKind::ALL.map(|k| update_command(k, p)))
             .collect();
         hints.extend([true, false].map(|u| sysext_command(Product::Host, u)));
         for hint in hints {
@@ -554,9 +601,22 @@ mod tests {
         p.flatpak = true;
         p.sysext = true;
         p.marker = Some("pacman canary".into());
+        p.version = "0.49.0".into();
         assert_eq!(
             classify(&p, Product::Client),
             (InstallKind::Flatpak, Channel::Stable)
+        );
+    }
+
+    /// The canary branch stamps its CI run into the version, as `flatpak.yml` builds it.
+    #[test]
+    fn a_canary_flatpak_checks_the_canary_feed() {
+        let mut p = probe("/app/bin/punktfunk-client");
+        p.flatpak = true;
+        p.version = "0.50.0-ci55570.g0123abcd".into();
+        assert_eq!(
+            classify(&p, Product::Client),
+            (InstallKind::Flatpak, Channel::Canary)
         );
     }
 
@@ -574,6 +634,82 @@ mod tests {
         );
         p.exe = PathBuf::from("C:\\src\\punktfunk\\target\\release\\punktfunk-host.exe");
         assert_eq!(classify(&p, Product::Host).0, InstallKind::Source);
+    }
+
+    /// The client's installer is per user, so the uninstaller beside the exe is its mark, not
+    /// the folder. Package identity is MSIX, ours by name; neither mark is the zip.
+    #[test]
+    fn each_windows_client_delivery_is_its_own_kind() {
+        let installed = r"C:\Users\me\AppData\Local\Programs\Punktfunk\punktfunk-client.exe";
+        let packaged =
+            r"C:\Program Files\WindowsApps\io.unom.punktfunk_1.1.0.0_x64__abc\punktfunk-client.exe";
+        let built = r"C:\src\punktfunk\target\release\punktfunk-client.exe";
+        for (exe, uninstaller, package, want) in [
+            (installed, true, None, InstallKind::WindowsInstaller),
+            (installed, false, None, InstallKind::WindowsPortable),
+            (
+                r"D:\Tools\Punktfunk\punktfunk-client.exe",
+                false,
+                None,
+                InstallKind::WindowsPortable,
+            ),
+            (
+                packaged,
+                false,
+                Some("io.unom.punktfunk_8wekyb3d8bbwe"),
+                InstallKind::Msix,
+            ),
+            (
+                packaged,
+                false,
+                Some("unom.Punktfunk_8wekyb3d8bbwe"),
+                InstallKind::MsStore,
+            ),
+            (built, false, None, InstallKind::Source),
+            (
+                built,
+                true,
+                Some("io.unom.punktfunk_8wekyb3d8bbwe"),
+                InstallKind::Source,
+            ),
+        ] {
+            let p = Probe {
+                windows: true,
+                exe: PathBuf::from(exe),
+                uninstaller,
+                package: package.map(str::to_string),
+                version: "0.50.55570".into(),
+                ..Default::default()
+            };
+            let want_channel = match want {
+                InstallKind::Source => Channel::Stable,
+                _ => Channel::Canary,
+            };
+            assert_eq!(classify(&p, Product::Client), (want, want_channel), "{exe}");
+        }
+    }
+
+    /// The host keeps its one delivery: the uninstaller or a package identity changes nothing.
+    #[test]
+    fn the_windows_host_reads_only_its_install_folder() {
+        let p = Probe {
+            windows: true,
+            exe: PathBuf::from(r"C:\Users\me\Tools\punktfunk-host.exe"),
+            uninstaller: true,
+            package: Some("io.unom.punktfunk_8wekyb3d8bbwe".into()),
+            ..Default::default()
+        };
+        assert_eq!(classify(&p, Product::Host).0, InstallKind::Source);
+    }
+
+    #[test]
+    fn the_windows_hint_names_the_product() {
+        assert!(
+            update_command(InstallKind::WindowsInstaller, Product::Client)
+                .starts_with("winget upgrade unom.PunktfunkClient ")
+        );
+        assert!(update_command(InstallKind::WindowsInstaller, Product::Host)
+            .starts_with("winget upgrade unom.PunktfunkHost "));
     }
 
     /// A bundle anywhere a person drags it is the Mac app; a loose binary or a bundle built in a

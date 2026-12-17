@@ -61,7 +61,7 @@ not shown as zero.
 | `presented N` | Frames that reached the screen | Rendering frame rate |
 | `Mb/s` | The video you received, without error-correction overhead | (none) |
 | `host X ms` | Capture to the encoded frame reaching the host's sender, before error correction and sending, as Sunshine measures it. A repeated picture is left out, as in Sunshine | Host processing latency (average) |
-| `decode X ms` | Received to the decoder handing the picture back, on your device. A picture the GPU is still decoding counts toward `display` from there, as in Moonlight | Average decoding time |
+| `decode X ms` | Received to the decoder handing the picture back, on your device. A picture the decoder is still writing counts toward `display` from there, as in Moonlight | Average decoding time |
 | `display X ms` | The decoder handing the picture back to the client's present call returning: the wait for its turn, and drawing it, a vsync wait included. The system compositor and the refresh after it are left out, as Moonlight leaves them out | Average frame queue delay + average rendering time |
 | `lost N%` | Frames the network lost beyond what error correction could rebuild | Frames dropped by your network connection |
 | `skipped N%` | Frames your device chose not to show because a newer one had arrived | Frames dropped due to network jitter |
@@ -133,7 +133,9 @@ everything.
   - `host`: capture to sent. Against a host that doesn't report its share, `host+network` stands
     in for both.
   - `network`: sent to received, including reassembly on your device.
-  - `decode`: received to decoded.
+  - `decode`: received to decoded, the picture fully written. On Android 13 and later with
+    **Low-latency mode** on, a Qualcomm decoder can hand the picture back before that; `decode`
+    still runs until it is written.
   - `display`: decoded to on screen, split into `pace` (getting the frame to the screen) and
     `latch` (the screen taking it) where on-glass timing exists. A large `latch` is the refresh.
     On Linux and Windows, `latch` is the client's own GPU work and a third term, `os floor`, is

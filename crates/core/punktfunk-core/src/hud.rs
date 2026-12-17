@@ -1012,6 +1012,17 @@ impl Stats {
         }
     }
 
+    /// Moonlight's frame queue delay alone, for a platform whose present call has no rendering
+    /// span to time: the decoder returned → the present call.
+    pub fn note_moonlight_queue(&self, returned_ns: u64, presented_ns: u64) {
+        if !self.live() || returned_ns == 0 {
+            return;
+        }
+        if let Some(q) = local(presented_ns, returned_ns) {
+            self.lock().moonlight.queue.push(q);
+        }
+    }
+
     /// One frame reached the screen. `submitted_ns` is `0` when the platform cannot tell a
     /// present submit from the displayed instant.
     pub fn note_displayed(
@@ -1594,7 +1605,8 @@ fn standard_lines(s: &StatsSnapshot, tier: StatsVerbosity) -> Vec<HudLine> {
     let host = measured(&ml.host, &s.host);
     let decode = measured(&ml.decode, &s.decode);
     let decode = decode.is_measured().then_some(decode.mean_us);
-    // Without a render stamp: decoded → present submit, else decoded → shown without the OS floor.
+    // Without a render stamp: the queue delay alone, else decoded → present submit, else
+    // decoded → shown without the OS floor.
     let floor = if s.os_floor.is_measured() {
         s.os_floor.mean_us
     } else {
@@ -1602,6 +1614,8 @@ fn standard_lines(s: &StatsSnapshot, tier: StatsVerbosity) -> Vec<HudLine> {
     };
     let display = if ml.render.is_measured() {
         Some(ml.queue.mean_us + ml.render.mean_us)
+    } else if ml.queue.is_measured() {
+        Some(ml.queue.mean_us)
     } else if s.pace.is_measured() {
         Some(s.pace.mean_us)
     } else {
@@ -2235,6 +2249,12 @@ mod tests {
         s.os_floor = sum(119, 300, 400);
         let n = texts(&s, StatsVerbosity::Normal, false);
         assert_eq!(n[2], "host 1.2 ms · decode 1.8 ms · display 0.8 ms (avg)");
+        // A queue delay without a render span is the whole `display`, and no split line.
+        s.pace = sum(119, 400, 500);
+        s.moonlight.queue = sum(119, 600, 700);
+        let n = texts(&s, StatsVerbosity::Normal, false);
+        assert_eq!(n[2], "host 1.2 ms · decode 1.8 ms · display 0.6 ms (avg)");
+        assert!(!all(&s, StatsVerbosity::Detailed, false).contains("display queue"));
     }
 
     /// D2: the switch exists to hold end-to-end back, at every tier.
