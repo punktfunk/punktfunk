@@ -92,7 +92,6 @@ rows! {
     GAMEPAD: "gamepad", pf_l10n::client::player_gamepad(), "controllers", false;
     PAD_RUMBLE: "pad_rumble", pf_l10n::client::player_pad_rumble(), "controllers", false;
     FORWARDING: "gamepad_forwarding", pf_l10n::client::player_gamepad_forwarding(), "controllers", true;
-    FORWARD_PAD: "forward_pad", pf_l10n::client::player_forward_pad(), "controllers", true;
     SYSTEM_BUTTONS: "system_buttons", pf_l10n::client::player_system_buttons(), "controllers", true;
     PAD_HAPTICS: "pad_haptics", pf_l10n::client::player_pad_haptics(), "controllers", true;
     PAD_SPEAKER: "pad_speaker", pf_l10n::client::player_pad_speaker(), "controllers", true;

@@ -6,8 +6,12 @@ use crate::icons::Icon;
 use crate::library::LibraryShared;
 use crate::model::HostRow;
 use crate::screens::{Bg, Ctx, Screen};
-use crate::theme::{fade, scale_for, space, Fonts, Frame, Styled, Tone, Type, EDGE_INSET, W};
-use crate::widgets::{text_tab, tray, Lead, Look, Mark, Pill, Size, Toward, Trail};
+use crate::theme::{
+    fade, scale_for, space, Fonts, Frame, Styled, Tone, Type, EDGE_INSET, HALF_CAP, W,
+};
+use crate::widgets::{
+    tag, text_tab, tray, Lead, Look, Mark, Pill, Size, Tag, Toward, Trail, TAG_ON_CARD,
+};
 use pf_client_core::menu_nav::{PadBattery, PadInfo};
 use pf_client_core::trust;
 use skia_safe::{Canvas, Picture, PictureRecorder, Rect};
@@ -104,6 +108,12 @@ impl Shell {
         }
         self.ui.preedit.clone_from(&self.preedit);
         self.pads = pads.to_vec();
+        if !self.device.platform.facts().player_rules {
+            crate::screens::players::number_in_list_order(&mut self.pads);
+        }
+        if let Some((text, number)) = self.pad_watch.step(&self.pads) {
+            self.show_pad_toast(text, number);
+        }
         self.glyphs = glyph_style(self.input_source, pad_pref, self.device.platform);
         self.ui.glyphs = self.glyphs;
         if let Some(Screen::InputTest(test)) = self.stack.last_mut() {
@@ -174,15 +184,23 @@ impl Shell {
         // reaching past it gives way to its mark.
         let (edge, gap) = (self.ui.edge(k), space::CONTROL_GAP * k);
         let tabs_end = edge + tabs_run(fonts, k) + gap;
-        let chip = (self.chip.as_deref()).map(|name| {
-            let whole = chip_pill(name, mark, battery);
-            let squeezed = tabs_end > w - edge - whole.measure(fonts, k);
-            if squeezed {
-                chip_pill("", mark, battery)
-            } else {
-                whole
-            }
-        });
+        let tags = player_tags(&self.pads);
+        let chip = match tags.len() {
+            0 | 1 => (self.chip.as_deref()).map(|name| {
+                let whole = chip_pill(name, mark, battery);
+                let squeezed = tabs_end > w - edge - whole.measure(fonts, k);
+                if squeezed {
+                    chip_pill("", mark, battery)
+                } else {
+                    whole
+                }
+            }),
+            _ => Some(
+                Pill::new(Size::Chip, Look::Float, "")
+                    .lead(Lead::Mark(Mark::Pad(mark)))
+                    .trail(Trail::Tags(&tags)),
+            ),
+        };
         let chip_w = chip.map(|c| c.measure(fonts, k));
         let chip_left = chip_w.map(|cw| w - edge - cw);
         // Heading budget left of the controller chip; the 0.35 w floor stops a long chip
@@ -211,6 +229,7 @@ impl Shell {
             settings: &mut self.settings,
             store: &*self.store,
             pads: &self.pads,
+            streaming: self.console.streaming(),
             device: &self.device,
             t,
             profiles: &self.profiles,
@@ -330,6 +349,22 @@ impl Shell {
     }
 }
 
+/// One tag per controller in use, by number, each marked when its battery is low. Two or more
+/// put them in the chip in place of a name.
+pub(super) fn player_tags(pads: &[PadInfo]) -> Vec<Tag> {
+    let mut tags: Vec<Tag> = (pads.iter().filter(|p| p.held.is_none()))
+        .filter_map(|p| {
+            let low = crate::screens::players::battery_low(p);
+            p.number.map(|n| Tag {
+                low,
+                ..Tag::player(n)
+            })
+        })
+        .collect();
+    tags.sort_by_key(|t| t.number);
+    tags
+}
+
 /// The controller chip: the pad's mark, its name, and its charge where it reports one.
 fn chip_pill(name: &str, mark: Icon, battery: Option<PadBattery>) -> Pill<'_> {
     let pill = Pill::new(Size::Chip, Look::Float, name).lead(Lead::Mark(Mark::Pad(mark)));
@@ -368,6 +403,8 @@ struct Chrome {
     alpha: f64,
     band: Band,
     title: Option<String>,
+    /// A player's tag before the title.
+    tag: Option<Tag>,
     hints: Vec<Hint>,
     /// How far into the content the top and bottom trays reach for this screen, and the
     /// screen's own chrome to draw over them, recorded while the layer painted.
@@ -451,6 +488,7 @@ struct LayerEnv<'a> {
     settings: &'a mut trust::Settings,
     store: &'a dyn crate::store::SettingsStore,
     pads: &'a [PadInfo],
+    streaming: bool,
     device: &'a crate::screens::Device,
     t: f64,
     profiles: &'a crate::screens::profiles::ProfileBook,
@@ -525,6 +563,7 @@ impl LayerEnv<'_> {
             settings: self.settings,
             store: self.store,
             pads: self.pads,
+            streaming: self.streaming,
             device: self.device,
             t: self.t,
             profiles: self.profiles,
@@ -559,6 +598,9 @@ impl LayerEnv<'_> {
             self.root_targets = Some(targets);
         }
         let title = (band == Band::Title).then(|| screen.view().title());
+        let tag = (band == Band::Title)
+            .then(|| screen.view().title_tag(&ctx))
+            .flatten();
         let hints = if self.show_hints {
             shortcuts(
                 screen.view().hints(&ctx),
@@ -575,6 +617,7 @@ impl LayerEnv<'_> {
             alpha,
             band,
             title,
+            tag,
             hints,
             pinned,
             pinned_pic,
@@ -622,10 +665,25 @@ impl LayerEnv<'_> {
             };
             if open_at(canvas, c.alpha) {
                 let k = self.k;
-                let (x, top) = (self.ui.edge(k), 18.0 * k);
+                let (mut x, top) = (self.ui.edge(k), 18.0 * k);
                 let (weight, size) = (Type::TITLE.weight, Type::TITLE.size * k);
                 let ink = self.ui.ink(Tone::FULL);
-                let max_w = self.title_max_w;
+                let mut max_w = self.title_max_w;
+                // The tag's middle on the title's capitals: the first baseline is its ascent down.
+                if let Some(t) = c.tag {
+                    let side = TAG_ON_CARD * k;
+                    let ascent = -f64::from(self.fonts.font(weight, size).metrics().1.ascent);
+                    let cy = top + ascent - size * HALF_CAP;
+                    let at = Rect::from_xywh(
+                        x as f32,
+                        (cy - side / 2.0) as f32,
+                        side as f32,
+                        side as f32,
+                    );
+                    tag(canvas, self.ui, self.fonts, t, at);
+                    let step = side + space::CONTROL_GAP * k;
+                    (x, max_w) = (x + step, max_w - step);
+                }
                 self.fonts
                     .heading(canvas, title, weight, size, ink, x, top, max_w);
                 canvas.restore();
@@ -814,6 +872,7 @@ mod tray_tests {
             alpha,
             band: Band::Strip,
             title: None,
+            tag: None,
             hints: Vec::new(),
             pinned: (0.0, bottom),
             pinned_pic: None,

@@ -110,4 +110,4 @@ mod wl_side;
 #[cfg(any(target_os = "linux", windows))]
 pub use backend::probe_backend;
 #[cfg(any(target_os = "linux", windows))]
-pub use run::{run_browse, run_session, ActionOutcome, Outcome, SessionOpts};
+pub use run::{run_browse, run_session, ActionOutcome, Outcome, Pads, SessionOpts};

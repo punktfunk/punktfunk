@@ -11,7 +11,6 @@
     "host_screen": "second",
     "gamepad": "dualsense",
     "gamepad_forwarding": false,
-    "forward_pad": "054c:0ce6:DualSense Wireless Controller",
     "system_buttons": "forward",
     "guide_gesture": "off",
     "compositor": "hyprland",

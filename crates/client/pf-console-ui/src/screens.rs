@@ -7,6 +7,7 @@
 pub(crate) mod add_host;
 pub(crate) mod bind_preset;
 pub(crate) mod card_menu;
+pub(crate) mod change_order;
 pub(crate) mod grants;
 pub(crate) mod home;
 pub(crate) mod input_test;
@@ -176,6 +177,8 @@ pub struct Ctx<'a> {
     /// [`Ctx::write`].
     pub store: &'a dyn crate::store::SettingsStore,
     pub pads: &'a [PadInfo],
+    /// A session streams from this process. Player numbers hold still until it ends.
+    pub streaming: bool,
     pub device: &'a Device,
     /// Shell clock in seconds (spinners, pulses).
     pub t: f64,
@@ -230,6 +233,7 @@ impl<'a> Ctx<'a> {
             settings,
             store: crate::store::file_store(),
             pads: &[],
+            streaming: false,
             device: &DESKTOP,
             t: 0.0,
             profiles: &profiles::NO_PROFILES,
@@ -623,6 +627,8 @@ pub(crate) enum Screen {
     PresetEdit(preset::PresetEdit),
     /// The live controller test. Raised from a pad's menu on the Controllers tab.
     InputTest(input_test::InputTestScreen),
+    /// Every controller presses in turn to take the next number. Raised from a pad's menu.
+    ChangeOrder(change_order::ChangeOrderScreen),
     /// Who plays on a host. Raised by Switch profile, and by a connect that needs a pick.
     Profiles(profiles::ProfilesScreen),
     /// A locked profile's password. Raised by a connect to one, and by the host's refusal.
@@ -653,6 +659,11 @@ pub(crate) trait ScreenView {
     );
 
     fn title(&self) -> String;
+
+    /// A player's tag before the title, where the screen is one controller's.
+    fn title_tag(&self, _ctx: &Ctx) -> Option<crate::widgets::Tag> {
+        None
+    }
 
     /// The menu list this screen steps through now, when it has one.
     fn list(&self) -> Option<&MenuList> {
@@ -753,6 +764,7 @@ impl Screen {
             Screen::PresetName(s) => s,
             Screen::PresetEdit(s) => s,
             Screen::InputTest(s) => s,
+            Screen::ChangeOrder(s) => s,
             Screen::Profiles(s) => s,
             Screen::Unlock(s) => s,
         }
@@ -785,6 +797,7 @@ impl Screen {
             Screen::PresetName(s) => s,
             Screen::PresetEdit(s) => s,
             Screen::InputTest(s) => s,
+            Screen::ChangeOrder(s) => s,
             Screen::Profiles(s) => s,
             Screen::Unlock(s) => s,
         }

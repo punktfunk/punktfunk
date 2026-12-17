@@ -1,15 +1,17 @@
-//! A pad's menu, raised by OK or a hold on its Controllers card: the live input test where
-//! the host can run it ([`super::input_test`]), a rumble pulse where the host holds the
-//! device, and the speaker volume where this client plays the pad's audio. One row each;
-//! Back leaves. The seats board grows its rows here (`htpc-experience.md` §3.5).
+//! A controller's menu, raised by OK or a hold on its Controllers card, its title led by the
+//! player's tag. Player steps its number and Identify flashes it, where the platform keeps
+//! player numbers. Test runs the live input test where the host can, Rumble pulses its motor
+//! where the host holds the device, and Speaker volume sets what this client plays through it.
+//! Change order lets every controller press in turn. Forget takes it out of the remembered
+//! order. One row each; Back leaves. Design: `controllers-and-players.md` §3.3.
 
 use crate::glyphs::{button_name, GlyphStyle, Hint, HintKey};
 use crate::model::ConsoleCmd;
 use crate::pointer::Pointer;
-use crate::screens::players::PadAction;
+use crate::screens::players::{can_rumble, can_test, face, steam_in_front, Face, PadAction};
 use crate::screens::{Ctx, Outbox, Screen, ScreenView};
 use crate::theme::Fonts;
-use crate::widgets::{ListMsg, MenuList, RowSpec};
+use crate::widgets::{ListMsg, MenuList, RowSpec, Tag};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse, PadInfo};
 use skia_safe::{Canvas, Rect};
 
@@ -21,26 +23,49 @@ fn percent(v: u8) -> String {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Row {
+pub(crate) enum Row {
+    Player,
+    Identify,
     Test,
     Rumble,
     SpeakerVolume,
+    ChangeOrder,
+    Forget,
 }
 
 impl Row {
+    /// Every row, as the shell's screen tests open a menu that offers them all.
+    #[cfg(test)]
+    pub(crate) const ALL: [Row; 7] = [
+        Row::Player,
+        Row::Identify,
+        Row::Test,
+        Row::Rumble,
+        Row::SpeakerVolume,
+        Row::ChangeOrder,
+        Row::Forget,
+    ];
+
     fn label(self) -> &'static str {
+        use pf_l10n::console as c;
         match self {
-            Row::Test => pf_l10n::console::console_pad_test_controller(),
-            Row::Rumble => pf_l10n::console::console_pad_rumble(),
+            Row::Player => c::console_pad_row_player(),
+            Row::Identify => c::console_pad_row_identify(),
+            Row::Test => c::console_pad_test_controller(),
+            Row::Rumble => c::console_pad_rumble(),
             Row::SpeakerVolume => pf_l10n::client::player_pad_speaker_volume(),
+            Row::ChangeOrder => c::console_pad_row_change_order(),
+            Row::Forget => c::console_pad_row_forget(),
         }
     }
 
+    /// What OK does on the row, as the hint bar names it.
     fn verb(self) -> &'static str {
         match self {
-            Row::Test => pf_l10n::common::common_open(),
+            Row::Test | Row::ChangeOrder => pf_l10n::common::common_open(),
             Row::Rumble => pf_l10n::console::console_pad_test(),
-            Row::SpeakerVolume => pf_l10n::common::common_adjust(),
+            Row::Player | Row::SpeakerVolume => pf_l10n::common::common_adjust(),
+            Row::Identify | Row::Forget => pf_l10n::common::common_choose(),
         }
     }
 
@@ -48,6 +73,8 @@ impl Row {
     fn detail(self, style: GlyphStyle) -> String {
         use pf_l10n::console as c;
         match self {
+            Row::Player => c::console_pad_player_detail().into(),
+            Row::Identify => c::console_pad_identify_detail().into(),
             Row::Test => format!(
                 "{} {}",
                 c::console_pad_test_controller_detail(),
@@ -55,44 +82,112 @@ impl Row {
             ),
             Row::Rumble => c::console_pad_rumble_detail().into(),
             Row::SpeakerVolume => pf_l10n::client::player_pad_speaker_volume_hint().into(),
+            Row::ChangeOrder => c::console_pad_change_order_detail().into(),
+            Row::Forget => c::console_pad_forget_detail().into(),
         }
     }
+}
+
+/// The rows a controller's menu offers here, in order. None: the card has no menu.
+///
+/// Player needs a number to step: not while a session streams (numbers hold still), not on a
+/// resting or held controller, and not while Steam sets the order. Change order needs two
+/// controllers in use, no stream and no Steam order. Identify and Forget are the player rules'
+/// own. Test, Rumble and Speaker volume are the host's and this client's.
+pub(crate) fn rows_for(pad: &PadInfo, ctx: &Ctx) -> Vec<Row> {
+    let platform = ctx.device.platform;
+    let rules = platform.facts().player_rules;
+    let steam = steam_in_front(ctx.pads);
+    let live = face(pad, steam) == Face::Live;
+    let in_use = (ctx.pads.iter())
+        .filter(|p| p.number.is_some() && p.held.is_none())
+        .count();
+    // The volume matters only while the setting plays the pad's speaker (`"pad"`).
+    let speaker = pad.audio && ctx.settings.pad_speaker == "pad";
+    [
+        (
+            Row::Player,
+            rules && !ctx.streaming && live && pad.number.is_some(),
+        ),
+        (Row::Identify, rules),
+        (Row::Test, can_test(platform)),
+        (Row::Rumble, can_rumble(pad, platform)),
+        (Row::SpeakerVolume, speaker),
+        (
+            Row::ChangeOrder,
+            rules && !ctx.streaming && !steam && in_use >= 2,
+        ),
+        (Row::Forget, rules),
+    ]
+    .into_iter()
+    .filter_map(|(row, offered)| offered.then_some(row))
+    .collect()
 }
 
 pub(crate) struct PadMenuScreen {
     name: String,
     key: String,
+    /// The controller's `PadInfo::id`: commands and the Player row name it by this, never by
+    /// `key`, which two controllers of one model share.
+    id: String,
     /// The pad's own letters, whatever drives the menu.
     style: GlyphStyle,
     rows: Vec<Row>,
     list: MenuList,
+    /// Forget was pressed once on its row and fires on the next press.
+    armed: bool,
 }
 
 impl PadMenuScreen {
-    /// `test`: the host sends this pad's readings; `rumble`: it holds the device; `speaker`:
-    /// this client plays the pad's audio. The card opens the menu only when one is true.
-    pub(crate) fn new(pad: &PadInfo, test: bool, rumble: bool, speaker: bool) -> PadMenuScreen {
-        let mut rows = Vec::new();
-        if test {
-            rows.push(Row::Test);
-        }
-        if rumble {
-            rows.push(Row::Rumble);
-        }
-        if speaker {
-            rows.push(Row::SpeakerVolume);
-        }
+    pub(crate) fn new(pad: &PadInfo, rows: Vec<Row>) -> PadMenuScreen {
         PadMenuScreen {
             name: pad.name.clone(),
             key: pad.key.clone(),
+            id: pad.id.clone(),
             style: GlyphStyle::from_pref(Some(pad.pref)),
             rows,
             list: MenuList::new(),
+            armed: false,
         }
     }
 
     fn row(&self) -> Row {
         self.rows[self.list.cursor.min(self.rows.len() - 1)]
+    }
+
+    fn label(&self, row: Row) -> &'static str {
+        match row {
+            Row::Forget if self.armed => pf_l10n::console::console_pad_forget_armed(),
+            _ => row.label(),
+        }
+    }
+
+    fn command(&self, action: PadAction, to: Option<u8>) -> ConsoleCmd {
+        ConsoleCmd::PadAction {
+            action: action.id().to_string(),
+            pad_key: self.key.clone(),
+            pad: self.id.clone(),
+            to,
+        }
+    }
+
+    /// This controller's number in the pad list the frame was built from.
+    fn number(&self, ctx: &Ctx) -> Option<u8> {
+        ctx.pads.iter().find(|p| p.id == self.id)?.number
+    }
+
+    /// One Left or Right on the Player row: ask for the number beside this one. The rules swap
+    /// it with whoever holds it, and the row shows the new number from the next pad list.
+    fn step(&self, dir: i32, ctx: &Ctx, fx: &mut Outbox) -> Option<MenuPulse> {
+        let top = ctx.pads.iter().filter(|p| p.number.is_some()).count() as i32;
+        let to = (self.number(ctx))
+            .map(|n| i32::from(n) + dir)
+            .filter(|n| (1..=top).contains(n));
+        let Some(to) = to else {
+            return Some(MenuPulse::Boundary);
+        };
+        fx.cmds.push(self.command(PadAction::Step, Some(to as u8)));
+        Some(MenuPulse::Move)
     }
 
     /// Saves this pad's speaker volume as `f` maps the stored one, rebased on the store like
@@ -111,8 +206,8 @@ impl PadMenuScreen {
         moved
     }
 
-    /// Shared by pad and pointer. Adjust moves the volume row and is a boundary elsewhere:
-    /// a row runs or it does not.
+    /// Shared by pad and pointer. Adjust moves the volume and Player rows and is a boundary
+    /// elsewhere: a row runs or it does not.
     fn run(
         &mut self,
         msg: ListMsg,
@@ -120,30 +215,55 @@ impl PadMenuScreen {
         ctx: &mut Ctx,
         fx: &mut Outbox,
     ) -> Option<MenuPulse> {
+        // Armed for the row it was pressed on only.
+        if self.row() != Row::Forget {
+            self.armed = false;
+        }
         match msg {
-            ListMsg::Activate => {
-                match self.row() {
-                    // In place of this menu, so Back from the test returns to the cards.
-                    Row::Test => {
-                        fx.replace(Screen::InputTest(super::input_test::InputTestScreen::new()))
-                    }
-                    Row::Rumble => fx.cmds.push(ConsoleCmd::PadAction {
-                        action: PadAction::Rumble.id().to_string(),
-                        pad_key: self.key.clone(),
-                    }),
-                    Row::SpeakerVolume => return Some(MenuPulse::Boundary),
+            ListMsg::Activate => match self.row() {
+                // In place of this menu, so Back from the test returns to the cards.
+                Row::Test => {
+                    fx.replace(Screen::InputTest(super::input_test::InputTestScreen::new()));
+                    Some(MenuPulse::Confirm)
                 }
-                Some(MenuPulse::Confirm)
-            }
-            ListMsg::Adjust(dir) if self.row() == Row::SpeakerVolume => {
-                let moved = self.set_volume(ctx, |v| v + dir * VOLUME_STEP);
-                Some(if moved {
-                    MenuPulse::Move
-                } else {
-                    MenuPulse::Boundary
-                })
-            }
-            ListMsg::Adjust(_) => Some(MenuPulse::Boundary),
+                // In place of this menu too: the numbers it showed move.
+                Row::ChangeOrder => {
+                    let order = super::change_order::ChangeOrderScreen::new();
+                    fx.replace(Screen::ChangeOrder(order));
+                    Some(MenuPulse::Confirm)
+                }
+                Row::Rumble | Row::Identify => {
+                    let action = match self.row() {
+                        Row::Rumble => PadAction::Rumble,
+                        _ => PadAction::Identify,
+                    };
+                    fx.cmds.push(self.command(action, None));
+                    Some(MenuPulse::Confirm)
+                }
+                // A loss: the first press arms, the second forgets and leaves.
+                Row::Forget if !self.armed => {
+                    self.armed = true;
+                    Some(MenuPulse::Confirm)
+                }
+                Row::Forget => {
+                    fx.cmds.push(self.command(PadAction::Forget, None));
+                    fx.pop();
+                    Some(MenuPulse::Confirm)
+                }
+                Row::Player | Row::SpeakerVolume => Some(MenuPulse::Boundary),
+            },
+            ListMsg::Adjust(dir) => match self.row() {
+                Row::Player => self.step(dir, ctx, fx),
+                Row::SpeakerVolume => {
+                    let moved = self.set_volume(ctx, |v| v + dir * VOLUME_STEP);
+                    Some(if moved {
+                        MenuPulse::Move
+                    } else {
+                        MenuPulse::Boundary
+                    })
+                }
+                _ => Some(MenuPulse::Boundary),
+            },
             ListMsg::None => pulse,
         }
     }
@@ -180,15 +300,21 @@ impl ScreenView for PadMenuScreen {
     fn announcement(&self, ctx: &Ctx) -> Option<String> {
         let row = self.row();
         let what = match row {
-            Row::SpeakerVolume => percent(ctx.settings.pad_speaker_volume(&self.key)),
-            _ => row.verb().into(),
+            Row::SpeakerVolume => Some(percent(ctx.settings.pad_speaker_volume(&self.key))),
+            Row::Player => self.number(ctx).map(|n| n.to_string()),
+            Row::Identify | Row::Forget => None,
+            Row::Test | Row::Rumble | Row::ChangeOrder => Some(row.verb().into()),
         };
-        Some(format!("{}, {what}", row.label()))
+        let label = self.label(row);
+        Some(match what {
+            Some(what) => format!("{label}, {what}"),
+            None => label.into(),
+        })
     }
 
     fn hints(&self, _ctx: &Ctx) -> Vec<Hint> {
         let key = match self.row() {
-            Row::SpeakerVolume => HintKey::Adjust,
+            Row::SpeakerVolume | Row::Player => HintKey::Adjust,
             _ => HintKey::Confirm,
         };
         vec![
@@ -210,12 +336,27 @@ impl ScreenView for PadMenuScreen {
         let rows: Vec<RowSpec> = self
             .rows
             .iter()
-            .map(|r| match r {
+            .map(|&r| match r {
+                Row::Player => RowSpec {
+                    label: r.label().into(),
+                    value: Some(self.number(ctx).map(|n| n.to_string()).unwrap_or_default()),
+                    adjustable: true,
+                    ..RowSpec::default()
+                },
                 Row::SpeakerVolume => {
                     let v = ctx.settings.pad_speaker_volume(&self.key);
                     RowSpec::slider(r.label(), percent(v), f32::from(v) / 100.0)
                 }
-                _ => RowSpec {
+                Row::Identify | Row::ChangeOrder => RowSpec {
+                    label: r.label().into(),
+                    ..RowSpec::default()
+                },
+                Row::Forget => RowSpec {
+                    label: self.label(r).into(),
+                    danger: true,
+                    ..RowSpec::default()
+                },
+                Row::Test | Row::Rumble => RowSpec {
                     label: r.label().into(),
                     value: Some(r.verb().into()),
                     ..RowSpec::default()
@@ -235,6 +376,16 @@ impl ScreenView for PadMenuScreen {
         self.name.clone()
     }
 
+    /// The player's tag, dimmed while held. A resting controller has none.
+    fn title_tag(&self, ctx: &Ctx) -> Option<Tag> {
+        let pad = ctx.pads.iter().find(|p| p.id == self.id)?;
+        let tag = Tag::player(pad.number?);
+        Some(Tag {
+            held: pad.held.is_some(),
+            ..tag
+        })
+    }
+
     fn list(&self) -> Option<&MenuList> {
         Some(&self.list)
     }
@@ -252,13 +403,33 @@ mod tests {
             name: "DualSense".into(),
             key: "054c:0ce6:DualSense".into(),
             pref: GamepadPref::DualSense,
-            steam_virtual: false,
-            battery: None,
-            detail: String::new(),
             forwarded: true,
             rumble: true,
-            audio: false,
+            ..Default::default()
         }
+    }
+
+    /// One state of the rows test: its name, the device, whether a stream runs, the pad list and
+    /// the rows wanted.
+    type Case<'a> = (
+        &'a str,
+        crate::platform::Platform,
+        bool,
+        &'a [PadInfo],
+        &'a [Row],
+    );
+
+    /// A numbered controller of one model: twins share the key and differ by id.
+    fn player(id: &str, number: u8) -> PadInfo {
+        PadInfo {
+            id: id.into(),
+            number: Some(number),
+            ..pad()
+        }
+    }
+
+    fn desktop() -> crate::screens::Device {
+        crate::screens::Device::test()
     }
 
     /// Test replaces the menu with the input test; Rumble asks the host for a pulse and
@@ -268,7 +439,7 @@ mod tests {
         let mut settings = Settings::default();
         let library = crate::library::LibraryShared::default();
         let mut ctx = Ctx::test(&mut settings, &library);
-        let mut s = PadMenuScreen::new(&pad(), true, true, false);
+        let mut s = PadMenuScreen::new(&pad(), vec![Row::Test, Row::Rumble]);
         let mut fx = Outbox::default();
         s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
         assert!(matches!(
@@ -283,6 +454,8 @@ mod tests {
             vec![ConsoleCmd::PadAction {
                 action: "rumble".into(),
                 pad_key: "054c:0ce6:DualSense".into(),
+                pad: String::new(),
+                to: None,
             }]
         );
         assert!(fx.nav.is_none(), "rumble keeps the menu up");
@@ -290,13 +463,264 @@ mod tests {
         let mut fx = Outbox::default();
         s.menu(MenuEvent::Back, &mut ctx, &mut fx);
         assert!(matches!(fx.nav, Some(crate::screens::Nav::Pop)));
-        // A host without the device offers the test alone.
-        let s = PadMenuScreen::new(&pad(), true, false, false);
-        assert_eq!(s.rows, vec![Row::Test]);
-        // Nothing to offer, no rows: the card does not open the menu.
-        assert!(PadMenuScreen::new(&pad(), false, false, false)
-            .rows
-            .is_empty());
+    }
+
+    /// The rows each state of a controller and a device offers, in order. A platform with no
+    /// player rules offers none of Player, Identify, Change order and Forget. Change order
+    /// needs two controllers in use and no stream.
+    #[test]
+    fn the_rows_follow_the_controller_and_the_device() {
+        use crate::platform::Platform;
+        let live = [player("7", 1), player("9", 2)];
+        let resting = PadInfo {
+            number: None,
+            ..player("9", 2)
+        };
+        let held = PadInfo {
+            held: Some(120),
+            ..player("9", 2)
+        };
+        let unnumbered = PadInfo {
+            forwarded: false,
+            number: None,
+            ..player("9", 2)
+        };
+        let speaker = PadInfo {
+            audio: true,
+            ..player("7", 1)
+        };
+        let steam = [PadInfo {
+            steam_virtual: true,
+            ..player("7", 1)
+        }];
+        let alone = [player("7", 1)];
+        let resting_beside_two = [player("7", 1), player("9", 2), resting.clone()];
+        use Row::{ChangeOrder, Forget, Identify, Player, SpeakerVolume, Test};
+        let cases: [Case; 12] = [
+            (
+                "live",
+                Platform::Desktop,
+                false,
+                &live,
+                &[Player, Identify, Test, ChangeOrder, Forget],
+            ),
+            (
+                "one controller in use",
+                Platform::Desktop,
+                false,
+                &alone,
+                &[Player, Identify, Test, Forget],
+            ),
+            (
+                "resting beside two in use",
+                Platform::Desktop,
+                false,
+                &resting_beside_two,
+                &[Identify, Test, ChangeOrder, Forget],
+            ),
+            (
+                "a stream runs",
+                Platform::Desktop,
+                true,
+                &live,
+                &[Identify, Test, Forget],
+            ),
+            (
+                "resting",
+                Platform::Desktop,
+                false,
+                &[resting],
+                &[Identify, Test, Forget],
+            ),
+            (
+                "held",
+                Platform::Desktop,
+                false,
+                &[held],
+                &[Identify, Test, Forget],
+            ),
+            (
+                "not forwarded",
+                Platform::Desktop,
+                false,
+                &[unnumbered],
+                &[Identify, Test, Forget],
+            ),
+            (
+                "Steam in front",
+                Platform::Desktop,
+                false,
+                &steam,
+                &[Identify, Test, Forget],
+            ),
+            (
+                "this client plays its speaker",
+                Platform::Desktop,
+                false,
+                &[speaker],
+                &[Player, Identify, Test, SpeakerVolume, Forget],
+            ),
+            (
+                "no player rules",
+                Platform::Android,
+                false,
+                &live,
+                &[Test, Row::Rumble],
+            ),
+            ("nothing to offer", Platform::Web, false, &live, &[]),
+            (
+                "a console",
+                Platform::Apple,
+                false,
+                &live,
+                &[Test, Row::Rumble],
+            ),
+        ];
+        for (name, platform, streaming, pads, want) in cases {
+            let mut settings = Settings::default();
+            let library = crate::library::LibraryShared::default();
+            let device = crate::screens::Device {
+                platform,
+                ..desktop()
+            };
+            let ctx = Ctx {
+                pads,
+                device: &device,
+                streaming,
+                ..Ctx::test(&mut settings, &library)
+            };
+            let pad = pads.last().unwrap();
+            let pad = if name == "this client plays its speaker" {
+                &pads[0]
+            } else {
+                pad
+            };
+            assert_eq!(rows_for(pad, &ctx), want, "{name}");
+        }
+    }
+
+    /// Left and Right on Player ask for the number beside this controller, naming it by id: its
+    /// twin shares the key. The ends are boundaries, and the row shows the number of the next
+    /// pad list.
+    #[test]
+    fn player_steps_by_id_and_follows_the_pad_list() {
+        let mut settings = Settings::default();
+        let library = crate::library::LibraryShared::default();
+        let twins = [player("7", 1), player("9", 2), player("11", 3)];
+        let mut ctx = Ctx {
+            pads: &twins,
+            ..Ctx::test(&mut settings, &library)
+        };
+        let mut s = PadMenuScreen::new(&twins[1], vec![Row::Player, Row::Identify]);
+        let step = |dir, s: &mut PadMenuScreen, ctx: &mut Ctx| {
+            let mut fx = Outbox::default();
+            let pulse = s.menu(MenuEvent::Move(dir), ctx, &mut fx);
+            (fx.cmds, pulse)
+        };
+        let (cmds, pulse) = step(MenuDir::Left, &mut s, &mut ctx);
+        assert_eq!(
+            cmds,
+            vec![ConsoleCmd::PadAction {
+                action: "step".into(),
+                pad_key: "054c:0ce6:DualSense".into(),
+                pad: "9".into(),
+                to: Some(1),
+            }]
+        );
+        assert!(matches!(pulse, Some(MenuPulse::Move)));
+        let (cmds, _) = step(MenuDir::Right, &mut s, &mut ctx);
+        assert!(matches!(
+            &cmds[..],
+            [ConsoleCmd::PadAction { to: Some(3), .. }]
+        ));
+        assert_eq!(s.announcement(&ctx).as_deref(), Some("Player, 2"));
+
+        // The worker swapped the two: the row reads the new number.
+        let swapped = [player("7", 2), player("9", 1), player("11", 3)];
+        let ctx = Ctx {
+            pads: &swapped,
+            ..Ctx::test(&mut settings, &library)
+        };
+        assert_eq!(s.announcement(&ctx).as_deref(), Some("Player, 1"));
+
+        // At Player 1 Left is a boundary, and at the last number Right is.
+        let mut ctx = ctx;
+        let (cmds, pulse) = step(MenuDir::Left, &mut s, &mut ctx);
+        assert!(cmds.is_empty() && matches!(pulse, Some(MenuPulse::Boundary)));
+        let mut last = PadMenuScreen::new(&twins[2], vec![Row::Player]);
+        let (cmds, pulse) = step(MenuDir::Right, &mut last, &mut ctx);
+        assert!(cmds.is_empty() && matches!(pulse, Some(MenuPulse::Boundary)));
+        // OK does not step: a row runs or it does not.
+        let mut fx = Outbox::default();
+        let ok = s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
+        assert!(fx.cmds.is_empty() && matches!(ok, Some(MenuPulse::Boundary)));
+    }
+
+    /// Identify sends its command with the id and keeps the menu up.
+    #[test]
+    fn identify_names_its_controller_and_stays() {
+        let mut settings = Settings::default();
+        let library = crate::library::LibraryShared::default();
+        let mut ctx = Ctx::test(&mut settings, &library);
+        let mut s = PadMenuScreen::new(&player("9", 2), vec![Row::Identify]);
+        let mut fx = Outbox::default();
+        s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
+        assert_eq!(
+            fx.cmds,
+            vec![ConsoleCmd::PadAction {
+                action: "identify".into(),
+                pad_key: "054c:0ce6:DualSense".into(),
+                pad: "9".into(),
+                to: None,
+            }]
+        );
+        assert!(fx.nav.is_none());
+    }
+
+    /// Forget arms on the first press and says so; moving to another row disarms it, and the
+    /// second press on the row sends the command with the id and leaves.
+    #[test]
+    fn forget_arms_on_the_first_press_and_fires_on_the_second() {
+        let mut settings = Settings::default();
+        let library = crate::library::LibraryShared::default();
+        let mut ctx = Ctx::test(&mut settings, &library);
+        let mut s = PadMenuScreen::new(&player("9", 2), vec![Row::Identify, Row::Forget]);
+        let mut fx = Outbox::default();
+        s.menu(MenuEvent::Move(MenuDir::Down), &mut ctx, &mut fx);
+        assert_eq!(
+            s.announcement(&ctx).as_deref(),
+            Some(pf_l10n::console::console_pad_row_forget())
+        );
+        s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
+        assert!(
+            fx.cmds.is_empty() && fx.nav.is_none(),
+            "the first press only arms"
+        );
+        assert_eq!(
+            s.announcement(&ctx).as_deref(),
+            Some(pf_l10n::console::console_pad_forget_armed())
+        );
+
+        // Away and back: disarmed.
+        s.menu(MenuEvent::Move(MenuDir::Up), &mut ctx, &mut fx);
+        s.menu(MenuEvent::Move(MenuDir::Down), &mut ctx, &mut fx);
+        s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
+        assert!(
+            fx.cmds.is_empty(),
+            "the press after leaving the row arms again"
+        );
+
+        s.menu(MenuEvent::Confirm, &mut ctx, &mut fx);
+        assert_eq!(
+            fx.cmds,
+            vec![ConsoleCmd::PadAction {
+                action: "forget".into(),
+                pad_key: "054c:0ce6:DualSense".into(),
+                pad: "9".into(),
+                to: None,
+            }]
+        );
+        assert!(matches!(fx.nav, Some(crate::screens::Nav::Pop)));
     }
 
     /// The row is the catalogue's `pad_speaker_volume`, labelled by its message. Right at
@@ -318,7 +742,7 @@ mod tests {
         let mut settings = Settings::default();
         let library = crate::library::LibraryShared::default();
         let mut ctx = Ctx::test(&mut settings, &library);
-        let mut s = PadMenuScreen::new(&pad(), false, false, true);
+        let mut s = PadMenuScreen::new(&pad(), vec![Row::SpeakerVolume]);
         assert_eq!(s.rows, vec![Row::SpeakerVolume]);
         let label = pf_l10n::get("player_pad_speaker_volume").unwrap().text();
         assert_eq!(s.rows[0].label(), label);
@@ -356,7 +780,7 @@ mod tests {
         let mut settings = Settings::default();
         let library = crate::library::LibraryShared::default();
         let mut ctx = Ctx::test(&mut settings, &library);
-        let mut s = PadMenuScreen::new(&pad(), false, false, true);
+        let mut s = PadMenuScreen::new(&pad(), vec![Row::SpeakerVolume]);
         let fonts = crate::theme::build_fonts().unwrap();
         let mut surface = skia_safe::surfaces::raster_n32_premul((900, 300)).unwrap();
         let rect = Rect::from_xywh(0.0, 0.0, 900.0, 300.0);

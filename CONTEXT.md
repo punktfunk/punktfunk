@@ -120,6 +120,22 @@ fills it again.
 after a stream. At the first key press or pointer move there, the host wakes them. Only a
 compositor that leaves a monitor dark after a client powered it off needs one.
 
+## Controllers
+
+**Player number**: Player 1 to 16 on one client device, held by a controller somebody is using.
+Those controllers are numbered 1, 2, 3 with no gap, and a controller's wire index is its number
+minus one. While a game runs, no number changes.
+
+**Placed**: in the remembered order, because a person stepped the controller's number or used
+Change order. Placed controllers take the first numbers, in that order.
+
+**Resting**: connected, but untouched for 10 minutes or since the app started. A resting
+controller has no number until its next press.
+
+**Held**: the number of a controller that dropped out of a game two or more people play. It waits
+5 minutes for that controller, or the next one that comes into use, and the host keeps its
+virtual pad.
+
 ## Console UI
 
 The controller interface that the clients draw (`pf-console-ui`). Not the web console.

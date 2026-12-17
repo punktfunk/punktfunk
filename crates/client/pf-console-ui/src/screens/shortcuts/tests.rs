@@ -364,12 +364,8 @@ fn a_row_names_the_buttons_of_the_pad_in_hand() {
         name: "Pad".into(),
         key: "pad".into(),
         pref,
-        steam_virtual: false,
-        battery: None,
-        detail: String::new(),
         forwarded: true,
-        rumble: false,
-        audio: false,
+        ..Default::default()
     };
     let pads = [pad(GamepadPref::DualSense), pad(GamepadPref::SwitchPro)];
     for (glyphs, names) in [

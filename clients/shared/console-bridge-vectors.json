@@ -33,7 +33,7 @@
     {"PadTest": {"on": true}},
     "LoadLicenses",
     {"PromptAnswer": {"id": "q1", "choice": 1}},
-    {"PadAction": {"action": "rumble", "pad_key": "1118:2834:Xbox"}},
+    {"PadAction": {"action": "step", "pad_key": "1118:2834:Xbox", "pad": "7", "to": 2}},
     {"HostAction": {"addr": "10.0.0.2", "mgmt": 47990, "fp_hex": "ab12", "host_name": "Desk", "action_id": "power.sleep", "label": "Sleep"}},
     {"SetScreen": {"addr": "10.0.0.2", "mgmt": 47990, "fp_hex": "ab12", "screen": "own", "topology": "extend", "label": "Second screen"}},
     {"EndGame": {"addr": "10.0.0.2", "mgmt": 47990, "fp_hex": "ab12", "app_id": "steam:570", "title": "Dota 2"}},
@@ -106,7 +106,11 @@
       {"label": "DualSense", "pref": 2, "pads": [
         {"name": "DualSense", "key": "054C:0CE6:DualSense", "pref": 2, "steam_virtual": false, "detail": "054C:0CE6 · gamepad", "forwarded": true, "rumble": true, "audio": true, "battery": {"percent": 42, "charging": false}}
       ], "others": [{"name": "Keyboard", "kind": "keyboard", "detail": "USB"}]},
-      {"pads": [], "others": [], "bluetooth_off": true}
+      {"pads": [], "others": [], "bluetooth_off": true},
+      {"label": "DualSense", "pref": 2, "pads": [
+        {"name": "DualSense", "key": "054C:0CE6:DualSense", "pref": 2, "steam_virtual": false, "detail": "054C:0CE6 · gamepad", "forwarded": true, "rumble": true, "battery": null, "id": "7", "number": 2, "placed": true, "link": "bluetooth", "acting": true},
+        {"name": "Xbox Wireless Controller", "key": "045E:0B13:Xbox Wireless Controller", "pref": 1, "steam_virtual": false, "detail": "045E:0B13 · gamepad", "forwarded": true, "rumble": true, "battery": null, "id": "9", "number": null, "placed": false, "link": "usb", "acting": false}
+      ], "others": []}
     ],
     "Settings": [{"bitrate_kbps": 20000, "gamepad_ui_enabled": false, "android.low_latency": false}],
     "HostRow": [

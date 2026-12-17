@@ -255,27 +255,27 @@ fn outlines(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
 }
 
 /// The pill family, a row each: its sizes, its looks, its leads and its trails, the heights a
-/// caller owns, a label cut to its rectangle, the tag at its three sides and the switch.
+/// caller owns, a label cut to its rectangle, the tag at its three sides, low and held, and the
+/// switch.
 fn pills(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
     use crate::icons::{self, Icon};
     use crate::widgets::{
-        switch, tag, Lead, Look, Mark, Pill, Size, Tag, Trail, SWITCH_W, TAG_IN_TEXT, TAG_ON_CARD,
-        TAG_ON_STREAM,
+        open_tag, switch, tag, Lead, Look, Mark, Pill, Size, Tag, Trail, SWITCH_W, TAG_IN_TEXT,
+        TAG_ON_CARD, TAG_ON_STREAM,
     };
     use pf_client_core::lucide;
     use pf_client_core::menu_nav::PadBattery;
     const NAME_W: f64 = 150.0;
     const GAP: f64 = 16.0;
     const PITCH: f64 = 72.0;
-    let player = |number, (r, g, b)| Tag {
-        number,
-        colour: Color4f::new(r, g, b, 1.0),
-    };
-    let players = [
-        player(1, (0.42, 0.65, 1.0)),
-        player(2, (1.0, 0.48, 0.42)),
-        player(3, (0.29, 0.87, 0.58)),
-        player(4, (0.96, 0.55, 0.87)),
+    let players = [1, 2, 3, 4].map(Tag::player);
+    let couch = [
+        players[0],
+        players[1],
+        Tag {
+            low: true,
+            ..players[2]
+        },
     ];
     let face = |c: &Canvas, cx: f64, cy: f64, r: f64| {
         let at = (cx as f32, cy as f32);
@@ -388,6 +388,12 @@ fn pills(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
                     true,
                 ),
                 (
+                    new(Size::Chip, Look::Float, "")
+                        .lead(Lead::Mark(Mark::Pad(icons::PAD_XBOX_ONE)))
+                        .trail(Trail::Tags(&couch)),
+                    true,
+                ),
+                (
                     new(Size::Chip, Look::Video, "60 fps")
                         .lead(Lead::Mark(Mark::Dot(crate::theme::ERROR)))
                         .trail(Trail::Tags(&players[..2])),
@@ -451,19 +457,31 @@ fn pills(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
         right = right.max(x);
         y += PITCH;
     }
-    // The tag at its three sides, in the four players' colours.
+    // The tag at its three sides, in the four players' colours, then low and open.
     let cy = (y + PITCH / 2.0) * k;
     label(c, ui, fonts, "Tag 16, 20, 26", 0.0, cy, k);
     let mut x = NAME_W * k;
+    let square = |x: f64, side: f64| {
+        let s = side * k;
+        Rect::from_xywh(x as f32, (cy - s / 2.0) as f32, s as f32, s as f32)
+    };
     for side in [TAG_IN_TEXT, TAG_ON_STREAM, TAG_ON_CARD] {
         for t in players {
-            let s = side * k;
-            let r = Rect::from_xywh(x as f32, (cy - s / 2.0) as f32, s as f32, s as f32);
-            tag(c, ui, fonts, t, r);
-            x += s + 8.0 * k;
+            tag(c, ui, fonts, t, square(x, side));
+            x += (side + 8.0) * k;
         }
         x += GAP * k;
     }
+    tag(c, ui, fonts, couch[2], square(x, TAG_ON_STREAM));
+    x += (TAG_ON_STREAM + GAP) * k;
+    let held = Tag {
+        held: true,
+        ..players[1]
+    };
+    tag(c, ui, fonts, held, square(x, TAG_ON_STREAM));
+    x += (TAG_ON_STREAM + GAP) * k;
+    open_tag(c, ui, square(x, TAG_ON_CARD), k);
+    x += (TAG_ON_CARD + GAP) * k;
     right = right.max(x);
     y += PITCH;
     // The switch off, gliding, on, and one that cannot be used.
@@ -572,6 +590,10 @@ fn over(c: &Canvas, ui: &Frame, fonts: &Fonts, k: f64) -> (f64, f64) {
     y += 220.0 + GAP;
     let states = [
         ("Live", CardState::Live),
+        (
+            "Acting",
+            CardState::Acting(crate::widgets::Tag::player(1).colour),
+        ),
         ("Held", CardState::Held),
         ("Resting", CardState::Resting),
         ("Offered", CardState::Offered),

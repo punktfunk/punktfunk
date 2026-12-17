@@ -9,6 +9,7 @@
 //! No SDL type: the worker maps SDL events to [`PadInput`] and re-reads the pad when an action
 //! asks it to. The table test below pins every route.
 
+use crate::menu_nav::{MenuEvent, MenuNav, MenuSample};
 use crate::overlay_actions::SlotId;
 use crate::shortcuts::{self, pad_events, Binding, Device, Engine, Event, Out, Phase};
 use punktfunk_core::client::Sc2Gate;
@@ -154,6 +155,53 @@ impl MenuSettle {
         }
         adopting
     }
+}
+
+/// Fold every open pad into the one sample [`MenuNav`] steps: buttons and dpad OR'd, stick
+/// from whoever is furthest off centre. Two pads pushing at once read as one hand instead of
+/// cancelling, and one `MenuNav` keeps one repeat clock — per-pad ones race on the same list.
+pub(super) fn merge_samples(samples: &[MenuSample]) -> MenuSample {
+    let mut out = MenuSample::default();
+    let mut best = -1i64;
+    for s in samples {
+        for i in 0..out.buttons.len() {
+            out.buttons[i] |= s.buttons[i];
+        }
+        for i in 0..out.dpad.len() {
+            out.dpad[i] |= s.dpad[i];
+        }
+        // i64: two i16::MIN squares sum past i32::MAX.
+        let mag = i64::from(s.lx).pow(2) + i64::from(s.ly).pow(2);
+        if mag > best {
+            best = mag;
+            out.lx = s.lx;
+            out.ly = s.ly;
+        }
+    }
+    out
+}
+
+/// One menu poll over the pads that steer the console, `(id, sample)`. When which pads steer
+/// changes, or `adopting`, what they hold is adopted, not fired: the press that lets a pad in
+/// during Change order never reaches the console.
+pub(super) fn steer(
+    nav: &mut MenuNav,
+    steering: &mut Vec<u32>,
+    pads: &[(u32, MenuSample)],
+    adopting: bool,
+    now: Instant,
+) -> Vec<MenuEvent> {
+    let ids: Vec<u32> = pads.iter().map(|p| p.0).collect();
+    if adopting || *steering != ids {
+        nav.reset();
+        *steering = ids;
+    }
+    let mut out = Vec::new();
+    if !pads.is_empty() {
+        let samples: Vec<MenuSample> = pads.iter().map(|p| p.1).collect();
+        nav.poll(&merge_samples(&samples), now, &mut out);
+    }
+    out
 }
 
 /// One transition on a forwarded pad, with SDL's button already a wire bit.

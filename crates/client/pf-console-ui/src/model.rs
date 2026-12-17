@@ -898,14 +898,20 @@ pub enum ConsoleCmd {
         id: String,
         choice: Option<usize>,
     },
-    /// Platform-only pad work. `action` is [`crate::screens::players::PadAction::id`];
-    /// `pad_key` is the `PadInfo::key` of an entry in [`crate::screens::Ctx::pads`], empty
-    /// when the pad list cannot name the device. One command, not one per button: the host's
-    /// answer is always "do it, report as a notice", and a command per grant would span three
-    /// crates.
+    /// Platform-only pad work. `action` is [`crate::screens::players::PadAction::id`], or
+    /// `step`, `identify` or `forget`, which name their controller by `pad`. `pad_key` is the
+    /// `PadInfo::key` of an entry in [`crate::screens::Ctx::pads`], empty when the pad list
+    /// cannot name the device. One command, not one per button: the host's answer is always
+    /// "do it, report as a notice", and a command per grant would span three crates.
     PadAction {
         action: String,
         pad_key: String,
+        /// The controller's `PadInfo::id`; empty for a grant.
+        #[serde(default)]
+        pad: String,
+        /// `step`'s player number.
+        #[serde(default)]
+        to: Option<u8>,
     },
     /// Invoke a host action (`design/host-actions.md`). Same lane as [`Self::SendLogs`].
     /// Parameterised by `action_id` like [`Self::PadAction`]: a command per verb would

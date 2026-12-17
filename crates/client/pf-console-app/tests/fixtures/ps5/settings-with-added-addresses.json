@@ -10,7 +10,6 @@
     "screens": "this",
     "gamepad": "dualsense",
     "gamepad_forwarding": false,
-    "forward_pad": "",
     "system_buttons": "auto",
     "guide_gesture": "auto",
     "compositor": "auto",

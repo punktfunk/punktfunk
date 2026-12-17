@@ -31,6 +31,7 @@ use punktfunk_core::config::GamepadPref;
 /// The `#[ignore]` screenshot harnesses and their art.
 mod shots;
 
+mod board;
 mod dial_end;
 mod launch_hold;
 mod legend;
@@ -2547,6 +2548,7 @@ fn variant(s: &Screen) -> &'static str {
         Screen::PresetName(_) => "PresetName",
         Screen::PresetEdit(_) => "PresetEdit",
         Screen::InputTest(_) => "InputTest",
+        Screen::ChangeOrder(_) => "ChangeOrder",
         Screen::Profiles(_) => "Profiles",
         Screen::Unlock(_) => "Unlock",
     }
@@ -2576,12 +2578,9 @@ fn every_screen_speaks_its_focus() {
         name: "Xbox Wireless Controller".into(),
         key: "045e:0b13:xbox".into(),
         pref: GamepadPref::XboxOne,
-        steam_virtual: false,
-        battery: None,
-        detail: String::new(),
         forwarded: true,
         rumble: true,
-        audio: false,
+        ..Default::default()
     };
     let game = crate::library::LibraryGame {
         id: "steam:570".into(),
@@ -2629,7 +2628,10 @@ fn every_screen_speaks_its_focus() {
         Screen::Customize(sc::library::CustomizeScreen::new()),
         Screen::Palette(sc::palette::PaletteScreen::new("violet")),
         Screen::Grants(sc::grants::GrantsScreen::new()),
-        Screen::PadMenu(sc::pad_menu::PadMenuScreen::new(&pad, true, true, true)),
+        Screen::PadMenu(sc::pad_menu::PadMenuScreen::new(
+            &pad,
+            sc::pad_menu::Row::ALL.to_vec(),
+        )),
         Screen::Prompt(sc::prompt::PromptScreen::new(prompt)),
         Screen::Shortcuts(sc::shortcuts::ShortcutsScreen::new(
             &ctx,
@@ -2652,6 +2654,7 @@ fn every_screen_speaks_its_focus() {
             Default::default(),
         )),
         Screen::InputTest(sc::input_test::InputTestScreen::new()),
+        Screen::ChangeOrder(sc::change_order::ChangeOrderScreen::new()),
         Screen::Profiles(sc::profiles::ProfilesScreen::games(
             &host,
             &hosts(),
@@ -2665,7 +2668,7 @@ fn every_screen_speaks_its_focus() {
         )),
     ];
     let names: std::collections::BTreeSet<_> = screens.iter().map(variant).collect();
-    assert_eq!(names.len(), 27, "one of each variant");
+    assert_eq!(names.len(), 28, "one of each variant");
     let fonts = crate::theme::build_fonts().unwrap();
     let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
     for screen in screens {
@@ -2955,12 +2958,10 @@ fn dump_device_marks() {
         name: name.into(),
         key: format!("{}:{name}", id.to_lowercase()),
         pref,
-        steam_virtual: false,
-        battery: None,
         detail: format!("{id} · gamepad · dpad"),
         forwarded: true,
         rumble: true,
-        audio: false,
+        ..Default::default()
     };
     let pads = vec![
         pad(

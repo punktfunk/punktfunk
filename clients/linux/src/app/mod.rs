@@ -305,14 +305,6 @@ impl SimpleComponent for AppModel {
                 }
             });
         }
-        // Re-apply the persisted forwarded-controller pin (stable key; the service
-        // matches it whenever such a pad connects).
-        {
-            let forward = store.settings().forward_pad.clone();
-            if !forward.is_empty() {
-                init.gamepad.set_pinned(Some(forward));
-            }
-        }
 
         let nav = adw::NavigationView::new();
         let views = adw::ViewStack::new();

@@ -1,13 +1,11 @@
 //! Controllers: the pads on this device, the virtual pad on the host, and what gets forwarded.
 
 use super::{Build, PageB};
-use crate::settings::choice::set_row_subtitle;
 use crate::settings::field::Field;
 use crate::settings::spec::{self, Page};
 use crate::settings::tables::*;
 use adw::prelude::*;
 use pf_l10n::{client, desktop};
-use std::rc::Rc;
 
 pub fn controllers(b: &mut Build) {
     let mut p = b.page(Page::Controllers, "input-gaming-symbolic");
@@ -50,9 +48,6 @@ pub fn controllers(b: &mut Build) {
         |s, v| s.gamepad_forwarding = v,
     );
     b.put(&mut p, None, field);
-    let pin = pin_field(b, &pads);
-    follows.push(pin.row.clone().upcast());
-    b.put(&mut p, None, pin);
     // Guide and quick-access presses. Desktop rarely needs them off Automatic; they are here
     // because presets are authored on the desktop and applied everywhere.
     let row = b.choice(&spec::SYSTEM_BUTTONS, &texts(SYSTEM_BUTTON_LABELS));
@@ -116,49 +111,4 @@ fn inventory(p: &PageB, g: &adw::PreferencesGroup, pads: &[crate::gamepad::PadIn
         row.add_prefix(&crate::widgets::lucide::row_icon("gamepad-2"));
         p.row(g, &row);
     }
-}
-
-/// Automatic forwards every real controller as its own pad; pinning one forces single-player.
-/// The pin is kept by stable key, so an offline pinned pad keeps its entry. The service takes
-/// the pin at once.
-fn pin_field(b: &Build, pads: &[crate::gamepad::PadInfo]) -> Field {
-    let saved = b.seed.forward_pad.clone();
-    let mut names = vec![client::player_forward_pad_auto().to_string()];
-    let mut keys = vec![String::new()];
-    for pad in pads {
-        let kind = pad.kind_label();
-        names.push(if kind.is_empty() {
-            pad.name.clone()
-        } else {
-            format!("{} \u{b7} {kind}", pad.name)
-        });
-        keys.push(pad.key.clone());
-    }
-    if !saved.is_empty() && !keys.contains(&saved) {
-        let name = saved
-            .splitn(3, ':')
-            .nth(2)
-            .unwrap_or(desktop::desktop_player_forward_pad_saved_name());
-        names.push(desktop::desktop_player_forward_pad_missing(name));
-        keys.push(saved.clone());
-    }
-    let row = b.choice(
-        &spec::FORWARD_PAD,
-        &names.iter().map(String::as_str).collect::<Vec<_>>(),
-    );
-    if pads.is_empty() {
-        set_row_subtitle(row.widget(), client::pad_none_detected());
-    }
-    let keys = Rc::new(keys);
-    let (k, svc) = (keys.clone(), b.gamepads.clone());
-    Field::choice(
-        &spec::FORWARD_PAD,
-        &row,
-        move |s| k.iter().position(|k| *k == s.forward_pad).unwrap_or(0) as u32,
-        move |s, i| {
-            let key = at(&keys, i).clone();
-            svc.set_pinned((!key.is_empty()).then(|| key.clone()));
-            s.forward_pad = key;
-        },
-    )
 }

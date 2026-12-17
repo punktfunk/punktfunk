@@ -3,6 +3,7 @@
   "pages": [
     "shortcuts",
     "input",
+    "players",
     "controller-audio",
     "clipboard",
     "hdr",

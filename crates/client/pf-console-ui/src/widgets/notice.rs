@@ -2,8 +2,9 @@
 //! lead (a spinner or a mark), a title, a line and up to two buttons, stacked by measured
 //! height, so a title or a line that wraps moves what follows it down.
 //!
-//! [`draw`] paints one and returns its buttons' rectangles, for a pointer. [`el`] is the same
-//! notice as a leaf of an element tree, its buttons focusable. A [`Stand`] sets the spacing.
+//! [`draw`] paints one and returns its buttons' rectangles, for a pointer; [`height`] measures
+//! it. [`el`] is the same notice as a leaf of an element tree, its buttons focusable. A
+//! [`Stand`] sets the spacing.
 
 use crate::el::{El, Id};
 use crate::icons::{draw_icon, Icon};
@@ -16,8 +17,8 @@ const TITLE: Type = Type {
     size: 23.0,
     weight: W::SemiBold,
 };
-/// Air between the line's band and the buttons, dp.
-const BUTTON_AIR: f64 = 18.0;
+/// Air over a row of buttons, dp: under a notice's line, and under Change order's names.
+pub(crate) const BUTTON_AIR: f64 = 18.0;
 /// On a screen, a lead pushes the title this far under the centre line, dp, so the block
 /// reads centred.
 const LIFT: f64 = 14.0;
@@ -220,6 +221,12 @@ fn buttons(fonts: &Fonts, n: &Notice, cx: f64, top: f64, k: f64) -> [Option<Rect
         x += w + gap;
     }
     out
+}
+
+/// The height `n` takes at `stand` in a region `width` wide, px: what [`draw`] stacks, for a
+/// caller that places something under it.
+pub fn height(fonts: &Fonts, ui: &Frame, n: &Notice, stand: Stand, width: f64, k: f64) -> f64 {
+    lay(fonts, ui, n, stand.spacing(), width, k).height
 }
 
 /// Paints `n` in `area` at `stand` and returns its buttons' rectangles, px. `t` is the shell's

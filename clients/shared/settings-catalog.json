@@ -68,7 +68,7 @@
     { "key": "rumble_on_phone", "category": "controllers", "advanced": false, "default": false, "preset": false, "on": ["android", "apple"] },
     { "key": "gyro_on_phone", "category": "controllers", "advanced": false, "default": false, "preset": false, "on": ["android", "apple"] },
     { "key": "gamepad_forwarding", "category": "controllers", "advanced": true, "default": true, "preset": true, "on": ["desktop", "android", "apple", "web", "tizen"] },
-    { "key": "forward_pad", "category": "controllers", "advanced": true, "preset": false, "on": ["desktop", "apple"] },
+    { "key": "forward_pad", "category": "controllers", "advanced": true, "preset": false, "on": ["apple"] },
     { "key": "system_buttons", "category": "controllers", "advanced": true, "options": ["auto", "forward", "local"], "default": "auto", "preset": true, "on": ["desktop", "android", "apple", "web", "tizen"] },
     { "key": "pad_haptics", "category": "controllers", "advanced": true, "default": true, "preset": false, "on": ["desktop", "android", "webos"] },
     { "key": "pad_speaker", "category": "controllers", "advanced": true, "preset": false, "on": ["desktop", "android", "webos"] },

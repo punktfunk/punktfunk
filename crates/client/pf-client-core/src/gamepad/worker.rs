@@ -1,16 +1,21 @@
 //! The SDL side of [`GamepadService`](super::GamepadService): the pad list, forwarded
 //! slots, input forwarding, menu navigation, and the rumble/HID-output render. [`run`]
 //! drives a [`Worker`] on its own thread; [`GamepadPump`](super::GamepadPump) drives one
-//! from the caller's loop.
+//! from the caller's loop. Player numbers come from [`Numbers`]: a slot opens on its
+//! controller's number minus one, and a resting controller is declared at its first press.
 
 use super::ds5::Ds5Feedback;
 use super::feedback::{hid_plan, is_dualsense, rumble_verdict, HidPlan, HidTarget, RumbleVerdict};
+use super::numbers::{arrival_flags, counted, flash, resting_at_start, Lit, Numbers};
 use super::route::{
-    ring_on_select_a, route, Action, Gates, MenuReads, MenuSettle, PadInput, PadRoute,
+    ring_on_select_a, route, steer, Action, Gates, MenuReads, MenuSettle, PadInput, PadRoute,
 };
-use super::{is_steam_deck, set_valve_hidapi, Ctl, PadReading, PadsHook, ShortcutFired, PAD_TEST};
+use super::{
+    is_steam_deck, set_valve_hidapi, Ctl, PadCmd, PadReading, PadsHook, ShortcutFired, PAD_TEST,
+};
 use crate::menu_nav::{
-    ring_sector, MenuEvent, MenuNav, MenuPulse, MenuSample, PadBattery, PadInfo,
+    ring_sector, MenuEvent, MenuNav, MenuPulse, MenuSample, PadBattery, PadInfo, PadLink,
+    MENU_DEADZONE,
 };
 use crate::settings::PAD_SPEAKER_VOLUME_DEFAULT;
 use crate::shortcuts::{pad_events, Binding, Phase};
@@ -72,6 +77,46 @@ fn battery_of(pad: &sdl3::gamepad::Gamepad) -> Option<PadBattery> {
         charging,
     })
 }
+
+/// Every open controller's power, read on one clock: each [`BATTERY_POLL`], and at once when a
+/// controller opens or closes.
+#[derive(Default)]
+struct Batteries {
+    read: Vec<(u32, Option<PadBattery>)>,
+    at: Option<Instant>,
+}
+
+impl Batteries {
+    /// The open controllers are `open`: true when they are due a read.
+    fn due(&self, open: &[u32], now: Instant) -> bool {
+        let same =
+            self.read.len() == open.len() && (self.read.iter()).all(|(id, _)| open.contains(id));
+        !same
+            || self
+                .at
+                .is_none_or(|t| now.saturating_duration_since(t) >= BATTERY_POLL)
+    }
+
+    /// The levels read at `now`. True when the board shows something new.
+    fn set(&mut self, read: Vec<(u32, Option<PadBattery>)>, now: Instant) -> bool {
+        self.at = Some(now);
+        let moved = read != self.read;
+        self.read = read;
+        moved
+    }
+
+    fn of(&self, id: u32) -> Option<PadBattery> {
+        self.read
+            .iter()
+            .find(|(r, _)| *r == id)
+            .and_then(|(_, b)| *b)
+    }
+}
+
+/// Identify's rumble: both motors at half, a little under half a second.
+const IDENTIFY_RUMBLE: (u16, u16, u32) = (0x8000, 0x8000, 400);
+/// Identify's light while it is on.
+const IDENTIFY_WHITE: [u8; 3] = [255, 255, 255];
 
 /// Log every joystick SDL sees, gamepad or not. A controller SDL has no mapping
 /// for never becomes a pad, so this line is the only place it shows up.
@@ -173,12 +218,6 @@ fn menu_pads(ids: Vec<u32>, order: &[u32], info: impl Fn(u32) -> Option<PadInfo>
     out
 }
 
-/// Lowest free wire index, or `None` when every slot is taken. Lowest-free keeps indices
-/// stable: a disconnect frees only its own index, so a game never sees players shuffle.
-fn lowest_free_index(taken: &[u8]) -> Option<u8> {
-    (0..punktfunk_core::input::MAX_PADS as u8).find(|i| !taken.contains(i))
-}
-
 /// One per-transition event tagged with wire pad index (`flags`). Core folds these into
 /// seq'd [`GamepadState`](punktfunk_core::input::InputKind::GamepadState) keyed on that index.
 fn send(connector: &NativeClient, kind: InputKind, code: u32, x: i32, pad: u8) {
@@ -247,34 +286,37 @@ fn menu_sample(pad: &sdl3::gamepad::Gamepad) -> MenuSample {
     }
 }
 
-/// Fold every open pad into the one sample [`MenuNav`] steps: buttons and dpad OR'd, stick
-/// from whoever is furthest off centre. Two pads pushing at once read as one hand instead of
-/// cancelling, and one `MenuNav` keeps one repeat clock — per-pad ones race on the same list.
-fn merge_samples(samples: &[MenuSample]) -> MenuSample {
-    let mut out = MenuSample::default();
-    let mut best = -1i64;
-    for s in samples {
-        for i in 0..out.buttons.len() {
-            out.buttons[i] |= s.buttons[i];
-        }
-        for i in 0..out.dpad.len() {
-            out.dpad[i] |= s.dpad[i];
-        }
-        // i64: two i16::MIN squares sum past i32::MAX.
-        let mag = i64::from(s.lx).pow(2) + i64::from(s.ly).pow(2);
-        if mag > best {
-            best = mag;
-            out.lx = s.lx;
-            out.ly = s.ly;
-        }
-    }
-    out
-}
-
 /// This pad is the one in someone's hands right now — a detent buzzes it, not its idle
 /// neighbour. The stick test is the engage deadzone, so resting drift never claims the pulse.
 fn is_acting(s: &MenuSample) -> bool {
     s.buttons.iter().chain(&s.dpad).any(|&b| b) || ring_sector(s.lx, s.ly, None).is_some()
+}
+
+/// A press for the player numbers: a button going down, or a stick or trigger past
+/// [`MENU_DEADZONE`], half its travel. The menu sample is no help: it reads ten inputs.
+fn is_press(event: &sdl3::event::Event) -> bool {
+    use sdl3::event::Event;
+    match *event {
+        Event::GamepadButtonDown { .. } => true,
+        Event::GamepadAxisMotion { value, .. } => {
+            i32::from(value).unsigned_abs() > u32::from(MENU_DEADZONE)
+        }
+        _ => false,
+    }
+}
+
+/// SDL's bus number for Bluetooth, the first two bytes of a joystick GUID.
+const BUS_BLUETOOTH: u16 = 0x05;
+
+/// The link from a pad's GUID bus and, for an open pad, SDL's connection state.
+fn pad_link(bus: u16, state: Option<sdl3::joystick::ConnectionState>) -> PadLink {
+    use sdl3::joystick::ConnectionState;
+    match (bus, state) {
+        (BUS_BLUETOOTH, _) => PadLink::Bluetooth,
+        (_, Some(ConnectionState::Wired)) => PadLink::Usb,
+        (_, Some(ConnectionState::Wireless)) => PadLink::Wireless,
+        _ => PadLink::Unknown,
+    }
 }
 
 /// The pad an input transition came from. `None` for hotplug and everything else.
@@ -426,7 +468,7 @@ struct Slot {
     id: u32,
     /// [`PadInfo::key`], the handle a per-pad setting hangs off.
     key: String,
-    /// Wire pad index — lowest-free at open, stable for the slot's life.
+    /// Wire pad index: the controller's player number minus one, fixed for the slot's life.
     index: u8,
     pad: sdl3::gamepad::Gamepad,
     /// Physical kind, captured at open so feedback paths need no `&mut` SDL re-query.
@@ -544,23 +586,31 @@ pub(super) struct Worker {
     pads_hook: Option<PadsHook>,
     /// Open only while a session is attached; opening grabs hardware.
     slots: Vec<Slot>,
+    /// Forwarded pads open in a session and not yet declared to the host: a controller that
+    /// rests waits here for its first press. Mutually exclusive with `slots` per pad.
+    undeclared: Vec<(u32, sdl3::gamepad::Gamepad)>,
+    /// The player numbers.
+    numbers: Numbers,
     /// Menu pads while menu mode is on and no session; mutually exclusive with `slots`.
     /// EVERY connected pad, not the newest one: a second controller is otherwise dead on
     /// the console, and one left shut keeps the dark lightbar `reset_slot_feedback` gave it.
     menu_open: Vec<(u32, sdl3::gamepad::Gamepad)>,
     /// Menu pad that last had a button or stick engaged — the one a detent pulse belongs in.
     menu_last: Option<u32>,
+    /// The pads the last menu poll read ([`steer`]).
+    menu_steering: Vec<u32>,
     /// The input test's last reading, so it only hears changes.
     pad_test_last: Option<PadReading>,
     /// A forwarded slot or a menu pad just opened: menu navigation adopts until it has reported.
     menu_settle: MenuSettle,
-    /// Menu pad power, `(id, level)`. Cached: [`publish`](Self::publish) runs on every hotplug.
-    battery: Option<(u32, PadBattery)>,
-    battery_at: Option<Instant>,
+    /// Each open controller's power. Cached: [`publish`](Self::publish) runs on every hotplug.
+    batteries: Batteries,
+    /// What the menu pads' lights show, the ones no stream holds.
+    lit: Lit,
+    /// The menu pad Identify flashes, when it began, and whether its light is on now.
+    identifying: Option<(u32, Instant, Option<bool>)>,
     /// Connected ids in connection order (metadata only, no open).
     order: Vec<u32>,
-    /// Stable key; unmatched pin is kept (survives disconnect) and falls through to automatic.
-    pinned: Option<String>,
     /// Off: [`Self::forwarded_ids`] is empty so a session opens no slot (hidraw stays free).
     forwarding: bool,
     /// Menu mode, the mask, the ring and the button policy: where input goes ([`route`]).
@@ -599,28 +649,15 @@ fn attached_slot<'a>(
 }
 
 impl Worker {
-    /// The pinned pad, matched by stable key (most recent wins if two share one). An
-    /// unmatched pin is `None` here and falls through to automatic without being cleared.
-    fn pinned_id(&self) -> Option<u32> {
-        let key = self.pinned.as_ref()?;
+    /// The most recently connected pad, but never Steam Input's virtual pad while a real one
+    /// exists.
+    fn active_id(&self) -> Option<u32> {
         self.order
             .iter()
             .rev()
             .copied()
-            .find(|&id| self.pad_info(id).is_some_and(|p| &p.key == key))
-    }
-
-    /// The pin, else the most recently connected pad, but never Steam Input's virtual pad
-    /// while a real one exists.
-    fn active_id(&self) -> Option<u32> {
-        self.pinned_id().or_else(|| {
-            self.order
-                .iter()
-                .rev()
-                .copied()
-                .find(|&id| self.pad_info(id).is_some_and(|p| !p.steam_virtual))
-                .or_else(|| self.order.last().copied())
-        })
+            .find(|&id| self.pad_info(id).is_some_and(|p| !p.steam_virtual))
+            .or_else(|| self.order.last().copied())
     }
 
     /// ID-based metadata — no device open (an open would grab the hardware).
@@ -654,6 +691,7 @@ impl Worker {
             name
         };
         Some(PadInfo {
+            id: id.to_string(),
             key,
             steam_virtual,
             name,
@@ -665,55 +703,59 @@ impl Worker {
             forwarded: true,
             rumble: false,
             audio: crate::pad_audio::is_tier_a_ds5(vid, pid),
+            ..Default::default()
         })
     }
 
-    /// Pin: only that pad. Automatic: every real pad, or every virtual one when that is all
-    /// Steam Input exposes (Deck game-mode — else gyro/paddles have nowhere to land).
-    fn forwarded_ids(&self) -> Vec<u32> {
-        if !self.forwarding {
-            return Vec::new();
-        }
-        if let Some(id) = self.pinned_id() {
-            return vec![id];
-        }
-        let real: Vec<u32> = self
-            .order
-            .iter()
-            .copied()
-            .filter(|&id| self.pad_info(id).is_some_and(|p| !p.steam_virtual))
+    /// Every real pad, or every virtual one when that is all Steam Input exposes (Deck
+    /// game-mode — else gyro/paddles have nowhere to land), in plug order ([`counted`]). These
+    /// are the pads the player numbers count and a session forwards.
+    fn automatic_ids(&self) -> Vec<u32> {
+        let pads: Vec<(u32, bool)> = (self.order.iter())
+            .filter_map(|&id| Some((id, self.pad_info(id)?.steam_virtual)))
             .collect();
-        if !real.is_empty() {
-            return real;
-        }
-        // Every pad is virtual: Steam Input is wrapping all of them, so none is a shadow of
-        // another and forwarding the lot double-counts nothing. Taking only the newest would
-        // leave a Deck with two controllers seeing just one.
-        self.order.clone()
+        counted(&pads)
     }
 
-    /// What menu mode holds open: the pin, else every pad, Steam Input's virtual ones too.
-    /// Navigation folds them into one sample, so a shadow beside its real pad costs nothing,
-    /// and idle a Deck's built-in controls exist only as a virtual pad. Console navigation is
-    /// local, so a user who turned wire forwarding off still drives the launcher. Steam's pad
-    /// stands in for the raw Deck controller while both are listed ([`menu_pads`]).
+    /// What a session forwards: [`Self::automatic_ids`], none with forwarding off.
+    fn forwarded_ids(&self) -> Vec<u32> {
+        if self.forwarding {
+            self.automatic_ids()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// What menu mode holds open: every pad, Steam Input's virtual ones too. Navigation folds
+    /// them into one sample, so a shadow beside its real pad costs nothing, and idle a Deck's
+    /// built-in controls exist only as a virtual pad. Console navigation is local, so a user
+    /// who turned wire forwarding off still drives the launcher. Steam's pad stands in for the
+    /// raw Deck controller while both are listed ([`menu_pads`]).
     fn menu_ids(&self) -> Vec<u32> {
-        let ids = self
-            .pinned_id()
-            .map_or_else(|| self.order.clone(), |id| vec![id]);
-        menu_pads(ids, &self.order, |id| self.pad_info(id))
+        menu_pads(self.order.clone(), &self.order, |id| self.pad_info(id))
     }
 
     /// The one place that opens (= grabs) hardware: forwarded slots in a session, else the
     /// menu pads while menu mode or the ring wants them. Dropping a handle is
     /// `SDL_CloseGamepad`; on a Deck the firmware watchdog then restores lizard mode.
+    ///
+    /// The rules hear a pad that is gone before a newcomer opens, so the newcomer can take its
+    /// number, and hear an open pad they count once its serial is readable.
     fn sync_open(&mut self) {
+        self.numbers.keep(&self.automatic_ids(), Instant::now());
         if self.attached.is_some() {
             self.menu_open.clear();
             self.menu_last = None;
             self.reconcile_slots();
-            return;
+        } else {
+            self.open_menu_pads();
         }
+        self.count_open_pads();
+        self.apply_numbers();
+    }
+
+    /// Menu pads in, forwarded slots out.
+    fn open_menu_pads(&mut self) {
         self.close_all_slots();
         let want = if self.gates.input_route(false).opens_menu_pads() {
             self.menu_ids()
@@ -745,11 +787,64 @@ impl Worker {
         }
     }
 
+    /// Every open pad the rules count and do not know yet, in plug order, with the serial SDL
+    /// reads from it. The serial never reaches a log.
+    fn count_open_pads(&mut self) {
+        let new: Vec<(u32, Option<String>)> = (self.automatic_ids().into_iter())
+            .filter(|&id| self.numbers.controller(id).is_none())
+            .filter_map(|id| Some((id, self.open_pad(id)?.serial_number())))
+            .collect();
+        let now = Instant::now();
+        for (id, serial) in new {
+            if let Some(info) = self.pad_info(id) {
+                self.numbers.opened(id, serial.as_deref(), &info, now);
+            }
+        }
+    }
+
+    /// What the rules moved since the last call. In a session every open pad that now has a
+    /// number is declared, in number order, after each pad whose hold ended is removed. A changed
+    /// order is saved, a changed board published, and the menu pads' lights follow their
+    /// numbers. A retired pin's controller, once placed first and saved, takes the stored pin
+    /// with it.
+    fn apply_numbers(&mut self) {
+        if let Some(c) = self.attached.clone() {
+            // Removes first: a hold that ran out can hand its number to a newcomer in the same
+            // step, and the host must see the remove before that index's next arrival.
+            for index in self.numbers.take_ended() {
+                send(&c, InputKind::GamepadRemove, 0, 0, index);
+                tracing::info!(index, "held gamepad removed");
+            }
+            let open: Vec<u32> = self.undeclared.iter().map(|(id, _)| *id).collect();
+            for (id, index) in self.numbers.due(&open) {
+                if let Some(i) = self.undeclared.iter().position(|(u, _)| *u == id) {
+                    let (_, pad) = self.undeclared.remove(i);
+                    self.declare(id, pad, index);
+                }
+            }
+        }
+        // A hold that ends outside a session owes the next one no remove.
+        self.numbers.take_ended();
+        let changed = self.numbers.take();
+        if changed.order {
+            if let Err(e) = crate::players::save_order(self.numbers.order()) {
+                tracing::warn!(error = %e, "player order not saved");
+            }
+        }
+        if self.numbers.take_placed_pin() {
+            crate::trust::Settings::clear_retired_pin();
+        }
+        if changed.board {
+            self.publish();
+        }
+        self.light();
+    }
+
     /// A controller-type change. In a session, each forwarded pad whose declared kind moves
     /// is closed and reopened, a re-plug the host builds the new kind from.
     fn set_kind_override(&mut self, pref: GamepadPref) {
-        self.kind_override = pref;
-        if self.attached.is_none() {
+        // The same setting again moves nothing: a slot that resumed a hold keeps its kind.
+        if std::mem::replace(&mut self.kind_override, pref) == pref || self.attached.is_none() {
             return;
         }
         let moved: Vec<u32> = self
@@ -764,10 +859,11 @@ impl Worker {
                 self.open_slot(id);
             }
         }
+        self.apply_numbers();
     }
 
-    /// Close unwanted slots (flush first) and open newly-wanted pads into the lowest free
-    /// index. A disconnect frees only its own index; others keep theirs.
+    /// Close unwanted slots (flush first) and open newly-wanted pads undeclared; the caller
+    /// declares each on its number. A disconnect frees only its own index; others keep theirs.
     fn reconcile_slots(&mut self) {
         let want = self.forwarded_ids();
         let mut i = 0;
@@ -778,28 +874,31 @@ impl Worker {
                 self.close_slot_at(i);
             }
         }
+        self.undeclared.retain(|(id, _)| want.contains(id));
         for id in want {
-            if self.slots.iter().any(|s| s.id == id) {
-                continue;
+            if self.open_pad(id).is_none() {
+                self.open_slot(id);
             }
-            self.open_slot(id);
         }
     }
 
+    /// Open a forwarded pad. It waits undeclared until the rules give it a number.
     fn open_slot(&mut self, id: u32) {
-        let taken: Vec<u8> = self.slots.iter().map(|s| s.index).collect();
-        let Some(index) = lowest_free_index(&taken) else {
-            tracing::warn!(
-                id,
-                max = punktfunk_core::input::MAX_PADS,
-                "gamepad slots full — controller not forwarded"
-            );
-            return;
-        };
+        match self.subsystem.open(sdl3::joystick::JoystickId::new(id)) {
+            Ok(pad) => self.undeclared.push((id, pad)),
+            Err(e) => tracing::warn!(id, error = %e, "gamepad open failed"),
+        }
+    }
+
+    /// Declare an open pad to the host on wire pad `index`, its arrival marked placed when the
+    /// person placed it, and make it a slot. A pad that resumes a hold declares the kind the
+    /// host built there: the host keeps a built pad's kind, and the game keeps its player.
+    fn declare(&mut self, id: u32, pad: sdl3::gamepad::Gamepad, index: u8) {
         let info = self.pad_info(id);
         let pref = info.as_ref().map_or(GamepadPref::Xbox360, |p| p.pref);
         let key = info.map(|p| p.key).unwrap_or_default();
-        let declared = declared_kind(self.kind_override, pref);
+        let declared =
+            (self.numbers.resume(index)).unwrap_or_else(|| declared_kind(self.kind_override, pref));
         let quick_access = wire::quick_access_presses(self.attached.as_ref().is_some_and(|c| {
             punktfunk_core::config::pad_has_quick_access(
                 declared,
@@ -807,123 +906,116 @@ impl Worker {
                 c.resolved_gamepad,
             )
         }));
-        match self.subsystem.open(sdl3::joystick::JoystickId::new(id)) {
-            Ok(pad) => {
-                let route = PadRoute::new(&self.bindings, quick_access);
-                let mut slot = Slot::new(id, key, index, pref, declared, pad, route);
-                let raw = crate::sc2_capture::raw_model(
-                    pref,
-                    declared,
-                    slot.pad.product_id().unwrap_or(0),
-                );
-                // A raw Steam Controller's IMU mode is Steam's to set, through the raw plane.
-                if raw.is_none() {
-                    Self::set_slot_sensors(&mut slot, true);
+        let route = PadRoute::new(&self.bindings, quick_access);
+        let mut slot = Slot::new(id, key, index, pref, declared, pad, route);
+        let raw = crate::sc2_capture::raw_model(pref, declared, slot.pad.product_id().unwrap_or(0));
+        // A raw Steam Controller's IMU mode is Steam's to set, through the raw plane.
+        if raw.is_none() {
+            Self::set_slot_sensors(&mut slot, true);
+        }
+        // A stop written now tells whether this pad's SDL takes Switch rumble reports,
+        // before a rumble depends on it.
+        if pref == GamepadPref::SwitchPro {
+            slot.hd_refused = slot.pad.send_effect(&switch_rumble::NEUTRAL).is_err();
+        }
+        let (audio_caps, bluetooth) = self.pad_audio_caps_for(id, &slot.pad);
+        slot.audio_caps = audio_caps;
+        self.apply_speaker_volume(&slot);
+        if let Some(path) = slot.pad.path() {
+            let (vid, pid) = (slot.pad.vendor_id(), slot.pad.product_id());
+            crate::sc2_capture::log_descriptor(&path, vid.unwrap_or(0), pid.unwrap_or(0));
+        }
+        // Kind before any input so the host builds a matching virtual device. Core
+        // re-sends against datagram loss; an older host ignores it.
+        if let Some(c) = &self.attached {
+            // Caps first — core ORs them into this arrival (and every re-send). Always
+            // set (0 for non-tier-A): wire indices are reused; leftover bits would stick.
+            c.set_pad_audio_caps(index, slot.audio_caps);
+            let placed = self.numbers.controller(id).is_some_and(|p| p.placed);
+            let _ = c.send_input(&InputEvent {
+                kind: InputKind::GamepadArrival,
+                _pad: [0; 3],
+                code: declared.to_u8() as u32,
+                x: 0,
+                y: 0,
+                flags: arrival_flags(index, placed),
+            });
+            // Always set (defaults for a well-behaved pad): wire indices are reused.
+            let quirks = if pref == GamepadPref::SteamDeck {
+                ActuatorQuirks {
+                    keepalive_ms: DECK_RUMBLE_KEEPALIVE_MS,
+                    min_pulse_ms: 0,
+                    dedup_jitter: true,
                 }
-                // A stop written now tells whether this pad's SDL takes Switch rumble reports,
-                // before a rumble depends on it.
-                if pref == GamepadPref::SwitchPro {
-                    slot.hd_refused = slot.pad.send_effect(&switch_rumble::NEUTRAL).is_err();
-                }
-                let (audio_caps, bluetooth) = self.pad_audio_caps_for(id, &slot.pad);
-                slot.audio_caps = audio_caps;
-                self.apply_speaker_volume(&slot);
-                if let Some(path) = slot.pad.path() {
-                    let (vid, pid) = (slot.pad.vendor_id(), slot.pad.product_id());
-                    crate::sc2_capture::log_descriptor(&path, vid.unwrap_or(0), pid.unwrap_or(0));
-                }
-                // Kind before any input so the host builds a matching virtual device. Core
-                // re-sends against datagram loss; an older host ignores it.
-                if let Some(c) = &self.attached {
-                    // Caps first — core ORs them into this arrival (and every re-send). Always
-                    // set (0 for non-tier-A): wire indices are reused; leftover bits would stick.
-                    c.set_pad_audio_caps(index, slot.audio_caps);
-                    send(
-                        c,
-                        InputKind::GamepadArrival,
-                        declared.to_u8() as u32,
-                        0,
+            } else {
+                ActuatorQuirks::default()
+            };
+            c.set_rumble_quirks(index as u16, quirks);
+            // After the arrival, so the host builds the as-is pad before raw reports.
+            if let Some(model) = raw {
+                slot.sc2 = slot.pad.path().and_then(|path| {
+                    c.set_sc2_gate(index, self.gates.sc2());
+                    crate::sc2_capture::Sc2Capture::open(
+                        &path,
+                        c.clone(),
                         index,
-                    );
-                    // Always set (defaults for a well-behaved pad): wire indices are reused.
-                    let quirks = if pref == GamepadPref::SteamDeck {
-                        ActuatorQuirks {
-                            keepalive_ms: DECK_RUMBLE_KEEPALIVE_MS,
-                            min_pulse_ms: 0,
-                            dedup_jitter: true,
-                        }
-                    } else {
-                        ActuatorQuirks::default()
-                    };
-                    c.set_rumble_quirks(index as u16, quirks);
-                    // After the arrival, so the host builds the as-is pad before raw reports.
-                    if let Some(model) = raw {
-                        slot.sc2 = slot.pad.path().and_then(|path| {
-                            c.set_sc2_gate(index, self.gates.sc2());
-                            crate::sc2_capture::Sc2Capture::open(
-                                &path,
-                                c.clone(),
-                                index,
-                                slot.pad.serial_number(),
-                                model,
-                            )
-                        });
-                    }
-                }
-                if slot.audio_caps != 0 {
-                    if slot.audio_caps & 0x01 != 0 {
-                        // SDL rumble sets ucEnableBits1 0x01|0x02, muting the 0xD1 coils.
-                        // Clear those bits at open; render_feedback clears them again when
-                        // haptics resume after a rumble. Fails if hid-playstation owns the HID
-                        // link — that driver asserts the same bit on every FF update.
-                        if let Err(e) = slot.pad.send_effect(&Ds5Feedback::audio_haptics_packet()) {
-                            tracing::info!(
-                                index,
-                                error = %e,
-                                "could not re-arm the DualSense's audio-haptics bit (SDL does \
-                                 not own this pad's HID link) — haptics still work unless \
-                                 something else has rumbled the pad this plug-in"
-                            );
-                        }
-                    }
-                    if slot.audio_caps & 0x02 != 0 {
-                        // Channel 1 powers up on the headphone jack; see `speaker_enable_packet`.
-                        let path = env_u8("PUNKTFUNK_PAD_SPEAKER_PATH").unwrap_or(0x20);
-                        let volume = env_u8("PUNKTFUNK_PAD_SPEAKER_VOLUME").unwrap_or(0x64);
-                        if let Err(e) = slot
-                            .pad
-                            .send_effect(&Ds5Feedback::speaker_enable_packet(volume, path))
-                        {
-                            tracing::info!(
-                                index,
-                                error = %e,
-                                "could not point the DualSense at its own speaker (SDL does \
-                                 not own this pad's HID link) — the pad's speaker may stay \
-                                 silent even though the stream reaches it"
-                            );
-                        }
-                    }
-                    crate::pad_audio::register_tier_a(index, slot.pad.path(), bluetooth);
+                        slot.pad.serial_number(),
+                        model,
+                    )
+                });
+            }
+        }
+        if slot.audio_caps != 0 {
+            if slot.audio_caps & 0x01 != 0 {
+                // SDL rumble sets ucEnableBits1 0x01|0x02, muting the 0xD1 coils.
+                // Clear those bits at open; render_feedback clears them again when
+                // haptics resume after a rumble. Fails if hid-playstation owns the HID
+                // link — that driver asserts the same bit on every FF update.
+                if let Err(e) = slot.pad.send_effect(&Ds5Feedback::audio_haptics_packet()) {
                     tracing::info!(
                         index,
-                        caps = slot.audio_caps,
-                        bluetooth,
-                        "tier-A DualSense: pad-audio render caps declared"
+                        error = %e,
+                        "could not re-arm the DualSense's audio-haptics bit (SDL does \
+                         not own this pad's HID link) — haptics still work unless \
+                         something else has rumbled the pad this plug-in"
                     );
                 }
-                tracing::info!(
-                    id,
-                    index,
-                    pref = ?pref,
-                    declared = ?declared,
-                    raw = slot.sc2.is_some(),
-                    "gamepad forwarding (slot opened)"
-                );
-                self.slots.push(slot);
-                self.menu_settle.start(Instant::now());
             }
-            Err(e) => tracing::warn!(id, error = %e, "gamepad open failed"),
+            if slot.audio_caps & 0x02 != 0 {
+                // Channel 1 powers up on the headphone jack; see `speaker_enable_packet`.
+                let path = env_u8("PUNKTFUNK_PAD_SPEAKER_PATH").unwrap_or(0x20);
+                let volume = env_u8("PUNKTFUNK_PAD_SPEAKER_VOLUME").unwrap_or(0x64);
+                if let Err(e) = slot
+                    .pad
+                    .send_effect(&Ds5Feedback::speaker_enable_packet(volume, path))
+                {
+                    tracing::info!(
+                        index,
+                        error = %e,
+                        "could not point the DualSense at its own speaker (SDL does \
+                         not own this pad's HID link) — the pad's speaker may stay \
+                         silent even though the stream reaches it"
+                    );
+                }
+            }
+            crate::pad_audio::register_tier_a(index, slot.pad.path(), bluetooth);
+            tracing::info!(
+                index,
+                caps = slot.audio_caps,
+                bluetooth,
+                "tier-A DualSense: pad-audio render caps declared"
+            );
         }
+        tracing::info!(
+            id,
+            index,
+            pref = ?pref,
+            declared = ?declared,
+            raw = slot.sc2.is_some(),
+            "gamepad forwarding (slot opened)"
+        );
+        self.slots.push(slot);
+        self.menu_settle.start(Instant::now());
     }
 
     /// Settings prefs for a physical DualSense/Edge (VID:PID, never the declared kind), and
@@ -965,6 +1057,7 @@ impl Worker {
 
     /// Flush held wire state and drop the SDL handle. Flush is wire-only, so unplug is safe.
     /// The shortcuts let go first: a key combination held down comes up on the client too.
+    /// The pad leaves the host unless the rules hold its number; a held pad stays there at rest.
     fn close_slot_at(&mut self, i: usize) {
         let acts = self.slots[i].route.flush(&self.gates, Instant::now());
         self.perform(i, acts);
@@ -986,8 +1079,14 @@ impl Worker {
         Self::reset_slot_feedback(&mut self.slots[i]);
         if let Some(c) = self.attached.clone() {
             Self::flush_slot(&c, &mut self.slots[i]);
+            let s = &self.slots[i];
             // After the flush so seq is past the zeroing snapshots; host seq-gates resurrection.
-            send(&c, InputKind::GamepadRemove, 0, 0, self.slots[i].index);
+            if self.numbers.hold(s.index, s.declared, &s.key, s.pref) {
+                // No remove stops the host's pad audio, so the arrival's re-send says none.
+                c.set_pad_audio_caps(s.index, 0);
+            } else {
+                send(&c, InputKind::GamepadRemove, 0, 0, s.index);
+            }
         }
         let slot = self.slots.remove(i);
         // Wire indices are reused: the next pad on this index starts at full.
@@ -1022,10 +1121,12 @@ impl Worker {
         }
     }
 
+    /// Every slot closes, and every pad still undeclared, which the host never saw, drops.
     pub(super) fn close_all_slots(&mut self) {
         while !self.slots.is_empty() {
             self.close_slot_at(0);
         }
+        self.undeclared.clear();
     }
 
     fn push_sc2_gate(&self) {
@@ -1058,7 +1159,7 @@ impl Worker {
         }
     }
 
-    /// After hotplug or pin change.
+    /// After hotplug or pin change. [`Self::sync_open`] may publish too; a hotplug always does.
     fn refresh_active(&mut self) {
         self.sync_open();
         self.publish();
@@ -1287,17 +1388,21 @@ impl Worker {
         });
     }
 
-    /// The pad list and the active pad, for the app side; the pads hook hears a new count.
+    /// The pad list and the active pad, for the app side; the pads hook hears a new count of
+    /// connected pads. Each held number follows the connected pads with the seconds it waits.
     fn publish(&self) {
-        // `pad_info` is open-free; SDL reports power only for an OPEN device. Other pads
-        // stay `None` — we cannot know without grabbing hardware that is not ours.
+        // `pad_info` is open-free; SDL reports power and the connection state only for an OPEN
+        // device. Other pads stay without — we cannot know without grabbing hardware that is
+        // not ours.
         let with_battery = |id: u32| -> Option<PadInfo> {
             let mut info = self.pad_info(id)?;
-            if let Some((bid, b)) = self.battery {
-                if bid == id {
-                    info.battery = Some(b);
-                }
+            info.battery = self.batteries.of(id);
+            if let Some(c) = self.numbers.controller(id) {
+                (info.number, info.placed) = (c.number, c.placed);
             }
+            info.acting = self.numbers.acting() == Some(id);
+            info.waits_on = self.numbers.waits_on();
+            info.link = self.link_of(id);
             Some(info)
         };
         let mut list: Vec<PadInfo> = self
@@ -1311,11 +1416,48 @@ impl Worker {
         }
         list.reverse();
         let count = list.len();
-        let was = std::mem::replace(&mut *self.pads_out.lock().unwrap(), list).len();
+        list.extend(self.numbers.held_pads(Instant::now()));
+        let was = (std::mem::replace(&mut *self.pads_out.lock().unwrap(), list).iter())
+            .filter(|p| p.held.is_none())
+            .count();
         *self.active_out.lock().unwrap() = self.active_id().and_then(with_battery);
         if count != was {
             self.tell_pads(count);
         }
+    }
+
+    /// The link of pad `id`: the GUID's bus, and SDL's connection state where the pad is open.
+    fn link_of(&self, id: u32) -> PadLink {
+        let guid = self
+            .subsystem
+            .guid_for_id(sdl3::joystick::JoystickId::new(id));
+        let bus = u16::from_le_bytes([guid.raw.data[0], guid.raw.data[1]]);
+        let state = self
+            .open_pad(id)
+            .and_then(|pad| pad.connection_state().ok());
+        pad_link(bus, state)
+    }
+
+    /// Every open handle: the menu pads', the undeclared pads' and the slots'.
+    fn open_pads(&self) -> impl Iterator<Item = (u32, &sdl3::gamepad::Gamepad)> {
+        (self.menu_open.iter().chain(&self.undeclared))
+            .map(|(id, pad)| (*id, pad))
+            .chain(self.slots.iter().map(|s| (s.id, &s.pad)))
+    }
+
+    /// Pad `id`'s open handle.
+    fn open_pad(&self, id: u32) -> Option<&sdl3::gamepad::Gamepad> {
+        self.open_pads()
+            .find(|(open, _)| *open == id)
+            .map(|(_, pad)| pad)
+    }
+
+    /// Pad `id`'s open handle, to write to.
+    fn open_pad_mut(&mut self, id: u32) -> Option<&mut sdl3::gamepad::Gamepad> {
+        (self.menu_open.iter_mut().chain(&mut self.undeclared))
+            .find(|(open, _)| *open == id)
+            .map(|(_, pad)| pad)
+            .or_else(|| (self.slots.iter_mut().find(|s| s.id == id)).map(|s| &mut s.pad))
     }
 
     /// The pads hook hears `count`, outside every lock.
@@ -1325,9 +1467,22 @@ impl Worker {
         }
     }
 
-    /// A forwarded slot or a menu pad holds a device open.
+    /// A forwarded slot, an undeclared pad or a menu pad holds a device open.
     pub(super) fn has_open_pad(&self) -> bool {
-        !self.slots.is_empty() || !self.menu_open.is_empty()
+        !self.slots.is_empty() || !self.undeclared.is_empty() || !self.menu_open.is_empty()
+    }
+
+    /// About once a second the rules hear the time: controllers rest, holds run out, and a held
+    /// place's countdown is published. Identify's flashes run on every pass.
+    pub(super) fn players_poll(&mut self) {
+        let now = Instant::now();
+        self.identify_poll(now);
+        if self.numbers.tick(now) {
+            self.apply_numbers();
+            if self.numbers.any_held() {
+                self.publish();
+            }
+        }
     }
 
     /// Menu or shortcut events went out since the last call: a caller that polls for them
@@ -1336,39 +1491,18 @@ impl Worker {
         self.posted.replace(false)
     }
 
-    /// Polled: nothing reports a battery changing. Menu pads only (the ones the console holds).
-    /// Every loop pass calls this, so the cheap exits come first: finding the active pad asks
-    /// SDL about every pad.
+    /// Polled: nothing reports a battery changing. Every open controller is read on one clock.
+    /// Every loop pass calls this, so the cheap exit comes first.
     pub(super) fn battery_poll(&mut self) {
-        if self.menu_open.is_empty() {
-            if self.battery.take().is_some() {
-                self.publish();
-            }
-            self.battery_at = None;
-            return;
-        }
         let now = Instant::now();
-        if self
-            .battery_at
-            .is_some_and(|t| now.duration_since(t) < BATTERY_POLL)
-        {
+        let open: Vec<u32> = self.open_pads().map(|(id, _)| id).collect();
+        if !self.batteries.due(&open, now) {
             return;
         }
-        self.battery_at = Some(now);
-        // The UI shows one level, for the pad it calls active; with several open that is the
-        // only one worth a poll (`publish` matches it back by id).
-        let active = self.active_id();
-        let Some((id, pad)) = self
-            .menu_open
-            .iter()
-            .find(|(id, _)| Some(*id) == active)
-            .or_else(|| self.menu_open.first())
-        else {
-            return;
-        };
-        let fresh = battery_of(pad).map(|b| (*id, b));
-        if fresh != self.battery {
-            self.battery = fresh;
+        let read = (self.open_pads())
+            .map(|(id, pad)| (id, battery_of(pad)))
+            .collect();
+        if self.batteries.set(read, now) {
             self.publish();
         }
     }
@@ -1390,10 +1524,6 @@ impl Worker {
         match msg {
             Ctl::Attach(c) => self.on_attach(c),
             Ctl::Detach => self.on_detach(),
-            Ctl::Pin(key) => {
-                self.pinned = key;
-                self.refresh_active();
-            }
             Ctl::KindOverride(pref) => self.set_kind_override(pref),
             Ctl::Shortcuts(bindings) => self.on_shortcuts(bindings),
             Ctl::SystemButtons(forward_raw) => {
@@ -1416,15 +1546,89 @@ impl Worker {
             Ctl::MenuRumble(pulse) => self.on_menu_rumble(pulse),
             Ctl::PadsHook(hook) => {
                 self.pads_hook = hook;
-                let count = self.pads_out.lock().unwrap().len();
+                let count = (self.pads_out.lock().unwrap().iter())
+                    .filter(|p| p.held.is_none())
+                    .count();
                 self.tell_pads(count);
+            }
+            Ctl::Pad(pad, cmd) => self.on_pad(pad, cmd),
+            Ctl::Order(ask) => {
+                self.numbers.change_order(ask, Instant::now());
+                self.apply_numbers();
             }
         }
     }
 
-    /// A session attaches: its rumble wakes this worker and the slots open. The Deck driver
-    /// turns on only in-session and only with forwarding on; its enumeration kills the
-    /// trackpad-mouse and grabs hardware a passthrough needs.
+    /// A console command on controller `pad`: the Player row and Forget go to the rules,
+    /// Identify to the controller.
+    fn on_pad(&mut self, pad: u32, cmd: PadCmd) {
+        let now = Instant::now();
+        match cmd {
+            PadCmd::Step(to) => self.numbers.step_to(pad, to, now),
+            PadCmd::Forget => self.numbers.forget(pad, now),
+            PadCmd::Identify => self.identify(pad, now),
+        }
+        self.apply_numbers();
+    }
+
+    /// Rumble `pad`, and flash its light where no stream holds it. In a stream the host's
+    /// lights stay.
+    fn identify(&mut self, pad: u32, now: Instant) {
+        let Some(handle) = self.open_pad_mut(pad) else {
+            return;
+        };
+        let (low, high, ms) = IDENTIFY_RUMBLE;
+        let _ = handle.set_rumble(low, high, ms);
+        if self.menu_open.iter().any(|(id, _)| *id == pad) {
+            self.identifying = Some((pad, now, None));
+        }
+    }
+
+    /// Identify's light at `now`; when it is over, the number's light comes back.
+    fn identify_poll(&mut self, now: Instant) {
+        let Some((pad, since, shown)) = self.identifying else {
+            return;
+        };
+        let Some(on) = flash(now.saturating_duration_since(since)) else {
+            self.identifying = None;
+            self.lit.forget(pad);
+            self.light();
+            return;
+        };
+        if shown == Some(on) {
+            return;
+        }
+        self.identifying = Some((pad, since, Some(on)));
+        let [r, g, b] = if on { IDENTIFY_WHITE } else { [0; 3] };
+        if let Some((_, handle)) = self.menu_open.iter_mut().find(|(id, _)| *id == pad) {
+            let _ = handle.set_led(r, g, b);
+        }
+    }
+
+    /// Each menu pad's lights show its number: the colour on the light bar, the number on
+    /// the player lights. A slot's lights are the host's.
+    fn light(&mut self) {
+        let open: Vec<(u32, Option<u8>)> = (self.menu_open.iter())
+            .map(|(id, _)| (*id, self.numbers.controller(*id).and_then(|c| c.number)))
+            .collect();
+        for (id, light) in self.lit.plan(&open) {
+            let Some((_, pad)) = self.menu_open.iter_mut().find(|(open, _)| *open == id) else {
+                continue;
+            };
+            let [r, g, b] = light.colour;
+            let _ = pad.set_led(r, g, b);
+            let _ = match light.player {
+                Some(index) => pad.set_player_index(index),
+                None => pad.unset_player_index(),
+            };
+        }
+    }
+
+    /// A session attaches: its rumble wakes this worker, the slots open, and the numbers
+    /// freeze. The rules hear the open controllers first, so without a console before the
+    /// stream they still number placed ones first. The Deck driver turns on only in-session
+    /// and only with forwarding on; its enumeration kills the trackpad-mouse and grabs
+    /// hardware a passthrough needs.
     fn on_attach(&mut self, c: Arc<NativeClient>) {
         c.set_rumble_wake(self.rumble_wake.clone());
         self.attached = Some(c);
@@ -1432,13 +1636,18 @@ impl Worker {
             set_valve_hidapi(true);
         }
         self.sync_open();
+        self.numbers.playing(true, Instant::now());
+        self.apply_numbers();
         log_joysticks(&self.subsystem);
     }
 
-    /// The session ends. The Deck driver goes off before the menu pads reopen, so no slot is
-    /// left to outlive it.
+    /// The session ends, and after its slots close the numbers may move again. Every hold ends
+    /// with it, its pad removed as a slot's is. The Deck driver goes off before the menu pads
+    /// reopen, so no slot is left to outlive it.
     fn on_detach(&mut self) {
         self.close_all_slots();
+        self.numbers.playing(false, Instant::now());
+        self.apply_numbers();
         self.attached = None;
         set_valve_hidapi(false);
         self.sync_open();
@@ -1460,13 +1669,23 @@ impl Worker {
         self.bindings = bindings;
     }
 
-    /// A synthetic tap on the first forwarded slot (pad 0 if none). `MISC1` is Quick Access,
-    /// pressed as that pad's host device reads it. The first press goes out now; the rest
-    /// are owed to [`Self::shortcut_poll`].
+    /// A synthetic tap on the first forwarded slot (pad 0 if none). With no slot, a controller
+    /// that waits for a number gets one first, as its press would, so the host builds its kind.
+    /// `MISC1` is Quick Access, pressed as that pad's host device reads it. The first press goes
+    /// out now; the rest are owed to [`Self::shortcut_poll`].
     fn on_tap(&mut self, bit: u32) {
         let Some(c) = self.attached.clone() else {
             return;
         };
+        if let Some(&(id, _)) = self
+            .slots
+            .is_empty()
+            .then(|| self.undeclared.first())
+            .flatten()
+        {
+            self.numbers.press(id, Instant::now());
+            self.apply_numbers();
+        }
         let slot = self.slots.first();
         let pad = slot.map_or(0, |s| s.index);
         let presses: &[u32] = if bit == wire::BTN_MISC1 {
@@ -1590,11 +1809,17 @@ impl Worker {
         }
     }
 
-    /// One transition on a forwarded pad: [`route`] decides, this performs.
+    /// One transition on an open pad. A press reaches the rules first: a resting controller's
+    /// first one declares it, so the press goes out behind its arrival. On a forwarded slot
+    /// [`route`] decides, this performs.
     fn on_input(&mut self, event: &sdl3::event::Event) {
         let Some(which) = input_pad(event) else {
             return;
         };
+        if is_press(event) {
+            self.numbers.press(which, Instant::now());
+            self.apply_numbers();
+        }
         let Some((c, slot)) = attached_slot(&self.attached, &mut self.slots, which) else {
             return;
         };
@@ -1751,7 +1976,7 @@ impl Worker {
 
     /// The ring reads every forwarded pad: it opens from whichever pad pressed Select+A, which
     /// is not always slot 0. A masked menu reads none, so one stick never scrolls Steam's UI
-    /// and ours.
+    /// and ours. During Change order a pad steers only once it has pressed in it.
     pub(super) fn menu_poll(&mut self) {
         let reads = self.gates.input_route(self.attached.is_some()).menu_reads();
         let pads: Vec<(u32, &sdl3::gamepad::Gamepad)> = match reads {
@@ -1772,22 +1997,18 @@ impl Worker {
             }
         }
         self.pad_test_last = None;
-        if pads.is_empty() {
-            return;
-        }
-        let samples: Vec<MenuSample> = pads.iter().map(|(_, p)| menu_sample(p)).collect();
+        let samples: Vec<(u32, MenuSample)> = (pads.iter())
+            .filter(|(id, _)| !self.numbers.awaits(*id))
+            .map(|(id, p)| (*id, menu_sample(p)))
+            .collect();
         // Latest connected wins a tie, matching the active-pad rule everywhere else.
-        if let Some(i) = samples.iter().rposition(is_acting) {
-            self.menu_last = Some(pads[i].0);
+        if let Some(i) = samples.iter().rposition(|(_, s)| is_acting(s)) {
+            self.menu_last = Some(samples[i].0);
         }
-        let merged = merge_samples(&samples);
         let now = Instant::now();
-        if self.menu_settle.adopting(now) {
-            self.menu_nav.reset();
-        }
-        let mut out = Vec::new();
-        self.menu_nav.poll(&merged, now, &mut out);
-        for e in out {
+        let adopting = self.menu_settle.adopting(now);
+        let (nav, steering) = (&mut self.menu_nav, &mut self.menu_steering);
+        for e in steer(nav, steering, &samples, adopting, now) {
             let _ = self.menu_tx.try_send(e);
             self.posted.set(true);
         }
@@ -1995,7 +2216,12 @@ impl Worker {
         active_out: Arc<Mutex<Option<PadInfo>>>,
         menu_tx: async_channel::Sender<MenuEvent>,
         shortcut_tx: async_channel::Sender<ShortcutFired>,
+        console: bool,
     ) -> Worker {
+        let connected = (subsystem.gamepads().unwrap_or_default().into_iter())
+            .map(|id| id.raw())
+            .collect();
+        let at_start = resting_at_start(console, connected);
         Worker {
             subsystem,
             // A caller-pumped worker keeps this: its owner's loop drains rumble at its tick.
@@ -2004,14 +2230,21 @@ impl Worker {
             active_out,
             pads_hook: None,
             slots: Vec::new(),
+            undeclared: Vec::new(),
+            numbers: Numbers::new(crate::players::load_order(), at_start).retiring(
+                crate::trust::Settings::load()
+                    .retired_pin()
+                    .map(str::to_owned),
+            ),
             menu_open: Vec::new(),
             menu_last: None,
+            menu_steering: Vec::new(),
             pad_test_last: None,
             menu_settle: MenuSettle::default(),
-            battery: None,
-            battery_at: None,
+            batteries: Batteries::default(),
+            lit: Lit::default(),
+            identifying: None,
             order: Vec::new(),
-            pinned: None,
             forwarding: true,
             gates: Gates::default(),
             kind_override: GamepadPref::Auto,
@@ -2060,6 +2293,8 @@ pub(super) fn run(
         active_out,
         menu_tx.clone(),
         shortcut_tx.clone(),
+        // A desktop app's own start is one the person saw.
+        true,
     );
     w.rumble_wake = Arc::new(move || {
         let _ = sender.push_custom_event(RumbleWake);
@@ -2094,6 +2329,7 @@ pub(super) fn run(
         w.shortcut_poll();
         w.menu_poll();
         w.battery_poll();
+        w.players_poll();
         w.render_feedback();
     }
 }
@@ -2124,6 +2360,7 @@ fn the_first_switch_report_waits_only_for_sdl() {
 
 #[cfg(test)]
 mod menu_merge_tests {
+    use super::super::route::merge_samples;
     use super::*;
     use crate::menu_nav::MENU_DEADZONE;
 
@@ -2215,19 +2452,49 @@ mod slot_tests {
         assert_eq!(button_bit(Button::Misc3), None);
     }
 
+    /// A button down, or a stick or trigger past half its travel, is a press; a release and a
+    /// small push are not.
     #[test]
-    fn lowest_free_index_fills_gaps_and_bounds() {
-        assert_eq!(lowest_free_index(&[]), Some(0));
-        assert_eq!(lowest_free_index(&[0]), Some(1));
-        assert_eq!(lowest_free_index(&[0, 1, 2]), Some(3));
-        // A freed middle index is reused before growing — pad 0 and pad 2 stay put.
-        assert_eq!(lowest_free_index(&[0, 2]), Some(1));
-        assert_eq!(lowest_free_index(&[2, 0]), Some(1));
-        let all: Vec<u8> = (0..punktfunk_core::input::MAX_PADS as u8).collect();
-        assert_eq!(lowest_free_index(&all), None);
-        let mut but_seven = all.clone();
-        but_seven.retain(|&i| i != 7);
-        assert_eq!(lowest_free_index(&but_seven), Some(7));
+    fn a_press_is_a_button_or_half_a_stick() {
+        use sdl3::event::Event;
+        use sdl3::gamepad::{Axis, Button};
+        let which = sdl3::joystick::JoystickId::new(1);
+        let axis = |axis, value| Event::GamepadAxisMotion {
+            timestamp: 0,
+            which,
+            axis,
+            value,
+        };
+        let (timestamp, button) = (0, Button::Start);
+        let down = Event::GamepadButtonDown {
+            timestamp,
+            which,
+            button,
+        };
+        let up = Event::GamepadButtonUp {
+            timestamp,
+            which,
+            button,
+        };
+        let half = MENU_DEADZONE as i16;
+        assert!(is_press(&down));
+        assert!(!is_press(&up));
+        assert!(is_press(&axis(Axis::LeftX, -half - 1)));
+        assert!(!is_press(&axis(Axis::LeftX, half)));
+        assert!(is_press(&axis(Axis::TriggerRight, half + 1)));
+        assert!(!is_press(&axis(Axis::TriggerRight, 1000)));
+    }
+
+    /// Bluetooth from the bus, whatever SDL says; else SDL's state of an open pad.
+    #[test]
+    fn a_link_reads_the_bus_then_the_connection() {
+        use sdl3::joystick::ConnectionState::{Wired, Wireless};
+        const USB: u16 = 0x03;
+        assert_eq!(pad_link(BUS_BLUETOOTH, Some(Wireless)), PadLink::Bluetooth);
+        assert_eq!(pad_link(BUS_BLUETOOTH, None), PadLink::Bluetooth);
+        assert_eq!(pad_link(USB, Some(Wired)), PadLink::Usb);
+        assert_eq!(pad_link(USB, Some(Wireless)), PadLink::Wireless);
+        assert_eq!(pad_link(USB, None), PadLink::Unknown);
     }
 
     #[test]
@@ -2247,11 +2514,8 @@ mod slot_tests {
             key: name.into(),
             pref,
             steam_virtual,
-            battery: None,
-            detail: String::new(),
             forwarded: true,
-            rumble: false,
-            audio: false,
+            ..Default::default()
         };
         let names = |mut list: Vec<PadInfo>| {
             fold_deck_shadows(&mut list);
@@ -2396,11 +2660,8 @@ mod menu_pad_tests {
             key: String::new(),
             pref,
             steam_virtual,
-            battery: None,
-            detail: String::new(),
             forwarded: true,
-            rumble: false,
-            audio: false,
+            ..Default::default()
         }
     }
 
@@ -2477,6 +2738,40 @@ mod player_led_tests {
 }
 
 #[cfg(test)]
+mod battery_tests {
+    use super::*;
+
+    fn level(percent: u8) -> Option<PadBattery> {
+        Some(PadBattery {
+            percent,
+            charging: false,
+        })
+    }
+
+    /// Two controllers keep a battery each, read together on one clock. One that opens is read
+    /// at once, and one that closes takes its battery with it.
+    #[test]
+    fn each_open_controller_has_its_own_battery_on_one_clock() {
+        let t = Instant::now();
+        let mut b = Batteries::default();
+        assert!(b.due(&[1, 2], t), "never read");
+        assert!(b.set(vec![(1, level(80)), (2, level(30))], t));
+        assert_eq!((b.of(1), b.of(2)), (level(80), level(30)));
+        assert!(
+            !b.due(&[1, 2], t + Duration::from_secs(5)),
+            "one clock for both"
+        );
+        assert!(b.due(&[1, 2], t + BATTERY_POLL));
+        assert!(!b.set(vec![(1, level(80)), (2, level(30))], t + BATTERY_POLL));
+        let later = t + BATTERY_POLL + Duration::from_secs(1);
+        assert!(b.due(&[1, 2, 3], later), "a third opens");
+        assert!(b.due(&[2], later), "the first closes");
+        assert!(b.set(vec![(2, level(29))], later));
+        assert_eq!((b.of(1), b.of(2)), (None, level(29)));
+    }
+}
+
+#[cfg(test)]
 mod ctl_tests {
     use super::*;
     use std::sync::mpsc::{channel, Sender};
@@ -2498,6 +2793,7 @@ mod ctl_tests {
             Arc::default(),
             menu_tx,
             shortcut_tx,
+            true,
         );
         let (tx, rx) = channel();
         test(&mut w, tx, rx);
@@ -2534,13 +2830,9 @@ mod ctl_tests {
             w.pads_out.lock().unwrap().push(PadInfo {
                 name: "Pad".into(),
                 key: "045e:0b12:pad".into(),
-                pref: GamepadPref::Auto,
-                steam_virtual: false,
-                battery: None,
-                detail: String::new(),
                 forwarded: true,
                 rumble: true,
-                audio: false,
+                ..Default::default()
             });
             w.publish();
             assert_eq!(*heard.lock().unwrap(), [0, 0], "the pad that went");
@@ -2580,7 +2872,6 @@ mod ctl_tests {
                 Ctl::RingNav(true),
                 Ctl::PadAudioPrefs(0xFF),
                 Ctl::KindOverride(GamepadPref::DualShock4),
-                Ctl::Pin(Some("054c:0ce6:pad".into())),
             ] {
                 tx.send(msg).unwrap();
             }
@@ -2591,10 +2882,19 @@ mod ctl_tests {
             assert_eq!(w.bindings, shortcuts.bindings);
             assert_eq!(w.pad_audio_prefs, 0x03, "only haptics and speaker survive");
             assert_eq!(w.kind_override, GamepadPref::DualShock4);
-            assert_eq!(w.pinned.as_deref(), Some("054c:0ce6:pad"));
-            tx.send(Ctl::Pin(None)).unwrap();
+        });
+    }
+
+    /// A console command on a controller that is not there changes nothing and stops nothing.
+    #[test]
+    fn a_command_on_a_missing_controller_does_nothing() {
+        with_worker(|w, tx, rx| {
+            for cmd in [PadCmd::Step(2), PadCmd::Identify, PadCmd::Forget] {
+                tx.send(Ctl::Pad(7, cmd)).unwrap();
+            }
+            tx.send(Ctl::Rumble(false)).unwrap();
             assert!(w.drain_ctl(&rx));
-            assert_eq!(w.pinned, None);
+            assert!(w.identifying.is_none() && !w.rumble);
         });
     }
 

@@ -928,14 +928,6 @@ pub fn run(
         shared: Arc::new(Shared::default()),
         probes: Mutex::default(),
     });
-    // Re-apply the persisted forwarded-controller pin (stable key; the service matches it
-    // whenever such a pad connects) — GTK-shell parity.
-    {
-        let forward = ctx.settings.lock().unwrap().forward_pad.clone();
-        if !forward.is_empty() {
-            ctx.gamepad.set_pinned(Some(forward));
-        }
-    }
     App::run_component_with_policy::<Shell>(
         ShellInput(ctx),
         WindowPolicy::new()

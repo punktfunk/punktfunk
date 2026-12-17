@@ -239,12 +239,12 @@ impl MenuNav {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct PadInfo {
     pub name: String,
     /// Stable across runs, not per physical pad: desktop keys `vid:pid:name` (hex ids), so two
     /// pads of one model and name share a key. SDL instance ids are per-run;
-    /// [`Settings::forward_pad`](crate::trust::Settings) and `Settings::pads` persist this.
+    /// `Settings::pads` persists this.
     pub key: String,
     /// What "Automatic" resolves this physical pad to. Fallback is Xbox 360.
     pub pref: GamepadPref,
@@ -261,6 +261,36 @@ pub struct PadInfo {
     /// This client plays the host's pad audio on this pad (a DualSense with a lane open), so
     /// its card offers the per-controller audio rows.
     pub audio: bool,
+    /// Names this controller while it stays connected, and only in this run: the desktop's SDL
+    /// instance id. Never a serial number. A command names a controller by it, never by `key`.
+    pub id: String,
+    /// Its player number, 1 to 16; `None` while it rests or the rules do not count it.
+    pub number: Option<u8>,
+    /// The person put it in the remembered order.
+    pub placed: bool,
+    pub link: PadLink,
+    /// The controller that pressed something last. It moves only when another one presses.
+    pub acting: bool,
+    /// Seconds its number still waits for it after it dropped out of a running game; `None`
+    /// while it is connected.
+    pub held: Option<u32>,
+    /// While Change order runs, the number it waits on: one past the count in use once everyone
+    /// has pressed. The same on every controller.
+    pub waits_on: Option<u8>,
+}
+
+/// How a controller reaches this device.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PadLink {
+    Usb,
+    Bluetooth,
+    /// Its own radio, such as a dongle.
+    Wireless,
+    /// Not known yet: the desktop learns the link only from an open controller.
+    #[default]
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

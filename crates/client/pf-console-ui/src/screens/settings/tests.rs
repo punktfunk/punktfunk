@@ -274,7 +274,6 @@ const NO_ONE_VALUE: &[&str] = &[
     "library_sections",
     "overlay_actions",
     "shortcuts",
-    "forward_pad",
     "reduce_ui_resolution",
     "library_view",
 ];
@@ -2011,7 +2010,7 @@ fn every_row_has_exactly_one_tab() {
             seen.push(*id);
         }
     }
-    assert_eq!(seen.len(), 75, "{seen:?}");
+    assert_eq!(seen.len(), 74, "{seen:?}");
     assert!(
         !seen.contains(&RowId::AdvancedChanged),
         "built per tab, never listed"

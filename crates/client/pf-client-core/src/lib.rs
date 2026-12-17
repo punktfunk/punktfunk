@@ -48,8 +48,12 @@ pub mod host_list;
 mod gamepad {
     mod ds5;
     mod feedback;
+    mod numbers;
     mod route;
 }
+// Player numbers on controllers: the rules every pad stack shares, and the remembered order.
+#[cfg(portable)]
+pub mod players;
 // Menu-event synthesizer and pad descriptors. Desktop `gamepad` re-exports them; Android feeds the same synthesizer from Kotlin samples (`design/android-skia-console-port.md`).
 #[cfg(portable)]
 pub mod menu_nav;

@@ -93,6 +93,8 @@ struct Drawn {
     audio_mute: String,
     /// The exit hint's words, which change when a pad comes or goes.
     banner: Option<String>,
+    /// The held places and their seconds left.
+    held: Vec<(u8, u32)>,
 }
 
 impl Drawn {
@@ -105,6 +107,7 @@ impl Drawn {
             && self.notice.as_deref() == ctx.notice
             && self.audio_mute == ctx.audio_mute.unwrap_or_default()
             && self.banner.as_deref() == banner
+            && self.held == ctx.held
     }
 
     fn of(key: DrawnKey, ctx: &FrameCtx, banner: Option<&str>) -> Drawn {
@@ -116,6 +119,7 @@ impl Drawn {
             notice: ctx.notice.map(str::to_owned),
             audio_mute: ctx.audio_mute.unwrap_or_default().to_owned(),
             banner: banner.map(str::to_owned),
+            held: ctx.held.to_vec(),
         }
     }
 }
@@ -592,6 +596,7 @@ impl Overlay for SkiaOverlay {
             && ctx.notice.is_none()
             && ctx.mic_notice.is_none()
             && ctx.audio_mute.is_none()
+            && ctx.held.is_empty()
             && banner_step == 0
             && resize_step == 0
             && ring_key == 0
@@ -648,6 +653,7 @@ impl Overlay for SkiaOverlay {
             access: ctx.access,
             // Access toast outranks the capture hint for its few seconds.
             pill: ctx.notice.or(ctx.hint),
+            held: ctx.held,
         };
         let hud_rects = draw_hud(canvas, ui, fonts, &hud, (ctx.width, ctx.height), scale);
         // The exit hint, fading out, where no other pill stands.
@@ -899,6 +905,7 @@ mod tests {
             notice: None,
             mic_notice: None,
             audio_mute: None,
+            held: &[],
             resizing: false,
             pad: None,
             pad_pref: None,

@@ -63,6 +63,8 @@ impl GrantsScreen {
             fx.cmds.push(ConsoleCmd::PadAction {
                 action: action.id().to_string(),
                 pad_key: String::new(),
+                pad: String::new(),
+                to: None,
             });
             Some(MenuPulse::Confirm)
         };
@@ -193,8 +195,16 @@ fn detail(action: PadAction) -> &'static str {
         PadAction::Sc2Usb => c::console_pad_sc2_usb_detail(),
         PadAction::DsUsb => c::console_pad_ds_usb_detail(),
         PadAction::DsHaptics => c::console_pad_ds_haptics_detail(),
-        // Not grant rows: pads carry rumble, and the Settings app's row has its own line.
-        PadAction::Rumble | PadAction::AppSettings => "",
+        // Not rows here: pads carry rumble and their own menu the player actions; the Settings
+        // app's row has its own line.
+        PadAction::Rumble
+        | PadAction::AppSettings
+        | PadAction::Step
+        | PadAction::Identify
+        | PadAction::Forget
+        | PadAction::OrderStart
+        | PadAction::OrderDone
+        | PadAction::OrderBack => "",
     }
 }
 
@@ -225,6 +235,8 @@ mod tests {
             vec![ConsoleCmd::PadAction {
                 action: "sc2_usb".into(),
                 pad_key: String::new(),
+                pad: String::new(),
+                to: None,
             }]
         );
         assert_eq!(
@@ -312,6 +324,8 @@ mod tests {
             vec![ConsoleCmd::PadAction {
                 action: "app_settings".into(),
                 pad_key: String::new(),
+                pad: String::new(),
+                to: None,
             }]
         );
 

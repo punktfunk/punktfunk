@@ -7,7 +7,7 @@ use pf_client_core::shortcuts::{Action, Device, Shortcuts};
 impl Shell {
     /// SDL, the window and its presenter, the pads' service and the shortcuts: what a stream
     /// needs to dial. [`Self::finish_open`] builds the rest while the dial runs.
-    pub(super) fn open(opts: SessionOpts, browse: bool) -> Result<Shell> {
+    pub(super) fn open(opts: SessionOpts, pads: Pads, browse: bool) -> Result<Shell> {
         // Before any window exists: unpackaged runs adopt the shell's AppUserModelID so
         // shell⇄session windows group as one taskbar app (MSIX identity wins).
         #[cfg(windows)]
@@ -150,7 +150,7 @@ impl Shell {
 
         // The service before its SDL subsystem: a dial's params read it, and Auto reads no pad
         // until the loop pumps the first event either way.
-        let (gamepad, pump) = GamepadService::pumped();
+        let (gamepad, pump) = pads;
         let shortcut_rx = gamepad.shortcut_events();
         // With the ring the overlay will carry; `finish_open` adopts again if it does not.
         let (shortcuts, keys) =

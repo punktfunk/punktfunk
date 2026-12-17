@@ -403,11 +403,8 @@ mod session_main {
         vulkan: Option<pf_client_core::video::VulkanDecodeDevice>,
     ) -> SessionParams {
         let settings = &spec.settings;
-        // Unconditional on every launch. Browse mode reuses one service, so a
-        // cleared pin or a stream with forwarding off must undo the previous
-        // choice before attach.
-        gamepad
-            .set_pinned((!settings.forward_pad.is_empty()).then(|| settings.forward_pad.clone()));
+        // Unconditional on every launch. Browse mode reuses one service, so a stream with
+        // forwarding off must undo the previous choice before attach.
         gamepad.set_forwarding(settings.gamepad_forwarding);
         gamepad.set_system_buttons(settings.system_buttons_forward(gaming_mode()));
         // First build binds it, for --connect and for console launches.
@@ -1154,8 +1151,12 @@ mod session_main {
                 }
             },
         };
-        let outcome =
-            pf_presenter::run_session(opts, move |gamepad, native, hdr, force_software, vulkan| {
+        // Straight into a stream: no console start for controllers to rest from.
+        let pads = pf_client_core::gamepad::GamepadService::pumped(false);
+        let outcome = pf_presenter::run_session(
+            opts,
+            pads,
+            move |gamepad, native, hdr, force_software, vulkan| {
                 let mut params = match resolved {
                     Some(spec) => params_from_spec(
                         spec,
@@ -1192,7 +1193,8 @@ mod session_main {
                 params.prompts_unlock = prompts_unlock;
                 params.unlock = Arc::new(std::sync::Mutex::new(unlock));
                 params
-            });
+            },
+        );
 
         match outcome {
             Ok(pf_presenter::Outcome::Ended(None)) => 0,

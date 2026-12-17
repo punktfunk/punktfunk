@@ -4,7 +4,7 @@
 //! tests prove that reach on a raster and dump each piece.
 
 use crate::theme::{fill, spinner, Fonts, Frame, ERROR, W};
-use crate::widgets::{Lead, Look, Mark, Pill, Size};
+use crate::widgets::{Lead, Look, Mark, Pill, Size, Tag};
 use punktfunk_core::hud::{HudCorner, HudLine, Role};
 use skia_safe::{Canvas, Color4f, IRect, RRect, Rect, RoundOut};
 
@@ -35,6 +35,8 @@ pub(crate) struct Hud<'a> {
     pub access: Option<&'a str>,
     /// The bottom pill: the access toast, else the capture hint.
     pub pill: Option<&'a str>,
+    /// Each held number with the seconds its place still waits.
+    pub held: &'a [(u8, u32)],
 }
 
 /// Draw `hud` on a `width`×`height` canvas at display `scale`, its pills at `ui`'s opacity.
@@ -61,30 +63,52 @@ pub(crate) fn draw_hud(
     // top right: never under the panel or the bottom pill, even at stats Off. A host
     // mute stands; the player's own switches say so for a moment and go.
     let left = hud.stats.is_some() && hud.stats_corner == HudCorner::TopRight;
-    let mut pill = |text: &str, dot: bool, row: usize| {
+    let mut pill = |text: &str, lead: Lead, row: usize| {
         drawn.push(corner_pill(
             canvas,
             ui,
             fonts,
             text,
-            dot,
+            lead,
             (width, row, left),
             scale,
         ));
     };
+    let dot = |on: bool| match on {
+        true => Lead::Mark(Mark::Dot(ERROR)),
+        false => Lead::None,
+    };
     let mut row = 0;
     if let Some(muted) = hud.mic_notice {
-        pill(punktfunk_core::audio::mic_mute_label(muted), muted, row);
+        pill(
+            punktfunk_core::audio::mic_mute_label(muted),
+            dot(muted),
+            row,
+        );
         row += 1;
     }
     if !hud.audio_mute.is_empty() {
-        pill(hud.audio_mute, true, row);
+        pill(hud.audio_mute, dot(true), row);
         row += 1;
     }
     // The access chip (preset label + countdown) stacks under them. A full-control
     // permanent session has none.
     if let Some(access) = hud.access {
-        pill(access, false, row);
+        pill(access, Lead::None, row);
+        row += 1;
+    }
+    // Each held place: the player's tag, dimmed, and the time it still waits.
+    for &(number, left) in hud.held {
+        let tag = Tag {
+            held: true,
+            ..Tag::player(number)
+        };
+        pill(
+            &crate::screens::players::held_line(left),
+            Lead::Tag(tag),
+            row,
+        );
+        row += 1;
     }
     if let Some(text) = hud.pill {
         let at = draw_hint_pill(canvas, ui, fonts, text, (width, height), scale);
@@ -189,26 +213,21 @@ fn role_color(role: Role) -> Color4f {
     }
 }
 
-/// A standing pill in a top corner, `row` pills down: words, led by an error-colour dot when
-/// `dot`. `at` is the window width, the row and whether it sits top-left. Drawn from state,
-/// not from the stats text, so it survives stats Off. Words, not a mute glyph Geist lacks.
-/// Every pill is one line tall, so rows stack on one pitch. Returns the pill's [`reach`].
+/// A standing pill in a top corner, `row` pills down: words after `lead`, an error-colour dot
+/// or a player's tag. `at` is the window width, the row and whether it sits top-left. Drawn
+/// from state, not from the stats text, so it survives stats Off. Words, not a mute glyph Geist
+/// lacks. Every pill is one line tall, so rows stack on one pitch. Returns the pill's [`reach`].
 fn corner_pill(
     canvas: &Canvas,
     ui: &Frame,
     fonts: &Fonts,
     text: &str,
-    dot: bool,
+    lead: Lead,
     (width, row, left): (u32, usize, bool),
     scale: f32,
 ) -> IRect {
     // Short; it fits any stream window, so take the display scale as-is.
     let k = f64::from(scale);
-    let lead = if dot {
-        Lead::Mark(Mark::Dot(ERROR))
-    } else {
-        Lead::None
-    };
     let pill = Pill::new(Size::Chip, Look::Video, text).lead(lead);
     let (w, h) = (pill.measure(fonts, k) as f32, pill.height(k) as f32);
     let margin = base::OSD_MARGIN * scale;
@@ -425,6 +444,7 @@ mod tests {
                                 audio_mute: "",
                                 access: None,
                                 pill: None,
+                                held: &[],
                             };
                             let what = format!("{tier:?} {corner:?} {size:?} ×{scale}");
                             assert_covered(&fonts, &hud, size, scale, &what);
@@ -435,8 +455,8 @@ mod tests {
         });
     }
 
-    /// The pills alone, with a dot and without, and beside a panel that pushes them left
-    /// or shares the bottom edge with the hint.
+    /// The pills alone, with a dot and without, with held places, and beside a panel that
+    /// pushes them left or shares the bottom edge with the hint.
     #[test]
     fn the_pills_report_every_pixel_they_draw() {
         let fonts = test_fonts(&[TEST_FALLBACK]);
@@ -461,6 +481,12 @@ mod tests {
                             audio_mute: c::notice_audio_muted_host_and_device(),
                             access: Some(c::grant_ends_soon()),
                             pill: Some(&hint),
+                            // Five rows at 200 % run past a 270 px window's foot.
+                            held: if size == SIZES[0] {
+                                &[(2, 272), (3, 9)]
+                            } else {
+                                &[]
+                            },
                         };
                         let what = format!("pills {muted} {panel:?} {size:?} ×{scale}");
                         assert_covered(&fonts, &hud, size, scale, &what);
@@ -468,6 +494,51 @@ mod tests {
                 }
             }
         });
+    }
+
+    /// A held place stacks under the other corner pills, one row each, with the place's tag
+    /// and its time left; nothing held draws nothing.
+    #[test]
+    fn a_held_place_stacks_under_the_corner_pills() {
+        let fonts = test_fonts(&[TEST_FALLBACK]);
+        let draw = |held: &[(u8, u32)]| {
+            let hud = Hud {
+                stats: None,
+                stats_corner: HudCorner::TopLeft,
+                stats_scale: 1.0,
+                mic_notice: Some(true),
+                audio_mute: "",
+                access: None,
+                pill: None,
+                held,
+            };
+            let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 720)).unwrap();
+            draw_hud(
+                surface.canvas(),
+                &Frame::default(),
+                &fonts,
+                &hud,
+                (1280, 720),
+                1.0,
+            )
+        };
+        assert_eq!(draw(&[]).len(), 1);
+        let rects = draw(&[(2, 272), (3, 9)]);
+        assert_eq!(rects.len(), 3);
+        let pitch = rects[1].top - rects[0].top;
+        assert!(
+            pitch > 0 && rects[2].top - rects[1].top == pitch,
+            "{rects:?}"
+        );
+        assert!(
+            rects[1..].iter().all(|r| r.right == rects[0].right),
+            "right-aligned"
+        );
+        let wider = |r: &IRect| r.width() > rects[0].width();
+        assert!(
+            rects[1..].iter().all(wider),
+            "a tag and a sentence: {rects:?}"
+        );
     }
 
     /// The resize spinner reads light over the scrim: it takes no palette, a pale one
@@ -539,6 +610,7 @@ mod tests {
             audio_mute: c::notice_audio_muted_host_and_device(),
             access: Some(c::grant_ends_soon()),
             pill: Some(&hint),
+            held: &[(2, 272)],
         };
         video(surface.canvas(), size);
         draw_hud(
@@ -550,6 +622,27 @@ mod tests {
             scale,
         );
         d.save(&mut surface, "stream-pills");
+        // One held place alone: Player 2's tag and the 4:32 its number still waits.
+        let held = Hud {
+            stats: None,
+            stats_corner: HudCorner::TopRight,
+            stats_scale: 1.0,
+            mic_notice: None,
+            audio_mute: "",
+            access: None,
+            pill: None,
+            held: &[(2, 272)],
+        };
+        video(surface.canvas(), size);
+        draw_hud(
+            surface.canvas(),
+            &Frame::default(),
+            &fonts,
+            &held,
+            size,
+            scale,
+        );
+        d.save(&mut surface, "pn-stream-held");
         for (name, alpha) in [("stream-exit-hint", 1.0), ("stream-exit-hint-fading", 0.5)] {
             video(surface.canvas(), size);
             let ui = Frame::default().dim(alpha);

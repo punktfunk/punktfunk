@@ -10,12 +10,14 @@
 //! driver stays off; an attached session supersedes. This thread is the single
 //! rumble/HID-output consumer. Menu types live in `menu_nav`.
 //!
-//! `worker` owns SDL and the forwarded slots; `route` decides where pad input goes, through
-//! each slot's [`crate::shortcuts::Engine`]; `feedback` decides what rumble and HID output a
-//! pad is told; `ds5` builds the DualSense effects packets.
+//! `worker` owns SDL and the forwarded slots; `numbers` keeps the player numbers, and a slot's
+//! wire index is its number minus one; `route` decides where pad input goes, through each
+//! slot's [`crate::shortcuts::Engine`]; `feedback` decides what rumble and HID output a pad is
+//! told; `ds5` builds the DualSense effects packets.
 
 mod ds5;
 mod feedback;
+mod numbers;
 mod route;
 mod worker;
 
@@ -103,7 +105,6 @@ pub fn is_steam_deck() -> bool {
 enum Ctl {
     Attach(Arc<NativeClient>),
     Detach,
-    Pin(Option<String>),
     KindOverride(GamepadPref),
     Forwarding(bool),
     /// Physical Guide and Quick Access reach the host.
@@ -127,6 +128,21 @@ enum Ctl {
     Shortcuts(Vec<Binding>),
     /// [`GamepadService::on_pads_changed`].
     PadsHook(Option<PadsHook>),
+    /// [`GamepadService::pad_action`], on the controller with this SDL instance id.
+    Pad(u32, PadCmd),
+    /// Change order, on every controller.
+    Order(crate::players::Ask),
+}
+
+/// What the console asks of one controller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PadCmd {
+    /// The Player row: take this number, swapping with whoever holds it.
+    Step(u8),
+    /// Rumble, and flash the light where no stream holds the controller.
+    Identify,
+    /// Leave the remembered order.
+    Forget,
 }
 
 #[derive(Clone)]
@@ -175,7 +191,11 @@ impl GamepadService {
     ///
     /// The pump idles until [`GamepadPump::bind`] hands it the subsystem. What the service
     /// is told before then waits for the first tick after it.
-    pub fn pumped() -> (GamepadService, GamepadPump) {
+    ///
+    /// `console`: this process opens on the console. Controllers connected at its start then
+    /// rest until their first press; a process that starts straight into a stream has every
+    /// controller in use, placed ones first.
+    pub fn pumped(console: bool) -> (GamepadService, GamepadPump) {
         let pads = Arc::new(Mutex::new(Vec::new()));
         let active = Arc::new(Mutex::new(None));
         let (ctl, ctl_rx) = std::sync::mpsc::channel();
@@ -183,7 +203,7 @@ impl GamepadService {
         let (shortcut_tx, shortcut_rx) = async_channel::unbounded();
         let (p, a) = (pads.clone(), active.clone());
         let seed: Box<dyn FnOnce(sdl3::GamepadSubsystem) -> Worker> =
-            Box::new(move |subsystem| Worker::new(subsystem, p, a, menu_tx, shortcut_tx));
+            Box::new(move |subsystem| Worker::new(subsystem, p, a, menu_tx, shortcut_tx, console));
         (
             GamepadService {
                 pads,
@@ -241,14 +261,16 @@ impl GamepadService {
         self.pads.lock().unwrap().clone()
     }
 
-    pub fn active(&self) -> Option<PadInfo> {
-        self.active.lock().unwrap().clone()
+    /// Each held number with the seconds its place still waits, read without a copy of the
+    /// list: the stream's chrome asks every frame.
+    pub fn held(&self) -> Vec<(u8, u32)> {
+        (self.pads.lock().unwrap().iter())
+            .filter_map(|p| Some((p.number?, p.held?)))
+            .collect()
     }
 
-    /// Pin by `PadInfo::key` — `None` = automatic. Survives disconnect; re-applies when
-    /// a matching controller returns.
-    pub fn set_pinned(&self, key: Option<String>) {
-        let _ = self.ctl.send(Ctl::Pin(key));
+    pub fn active(&self) -> Option<PadInfo> {
+        self.active.lock().unwrap().clone()
     }
 
     /// Explicit controller-type (`Auto` = per pad). The host builds a pad from its
@@ -335,6 +357,34 @@ impl GamepadService {
     /// last handle goes and the worker ends.
     pub fn on_pads_changed(&self, hook: Option<PadsHook>) {
         let _ = self.ctl.send(Ctl::PadsHook(hook));
+    }
+
+    /// The console's `action` on controller `pad` ([`PadInfo::id`]): `step` to player `to`,
+    /// `identify` or `forget`. `order_start`, `order_done` and `order_back` run Change order on
+    /// every controller, whatever `pad` names. Another action, or a `pad` that names no
+    /// controller, does nothing.
+    pub fn pad_action(&self, action: &str, pad: &str, to: Option<u8>) {
+        use crate::players::Ask;
+        let ask = match action {
+            "order_start" => Some(Ask::Start),
+            "order_done" => Some(Ask::Done),
+            "order_back" => Some(Ask::Back),
+            _ => None,
+        };
+        if let Some(ask) = ask {
+            let _ = self.ctl.send(Ctl::Order(ask));
+            return;
+        }
+        let Ok(pad) = pad.parse::<u32>() else {
+            return;
+        };
+        let cmd = match (action, to) {
+            ("step", Some(to)) => PadCmd::Step(to),
+            ("identify", _) => PadCmd::Identify,
+            ("forget", _) => PadCmd::Forget,
+            _ => return,
+        };
+        let _ = self.ctl.send(Ctl::Pad(pad, cmd));
     }
 
     pub fn attach(&self, connector: Arc<NativeClient>) {
@@ -429,6 +479,7 @@ impl PadThread {
             w.shortcut_poll();
             w.menu_poll();
             w.battery_poll();
+            w.players_poll();
             w.render_feedback();
             if w.take_posted() {
                 wake();
@@ -488,7 +539,8 @@ impl GamepadPump {
         }
     }
 
-    /// Per-wakeup work: ctl drain, shortcut holds, menu repeat, rumble/HID. ≲30 ms keeps
+    /// Per-wakeup work: ctl drain, shortcut holds, menu repeat, the player numbers' clock,
+    /// rumble/HID. ≲30 ms keeps
     /// shortcut holds and haptics inside the threaded worker's tolerances. Nothing while
     /// the pad thread holds the worker: it does this work itself.
     pub fn tick(&mut self) {
@@ -499,6 +551,7 @@ impl GamepadPump {
         w.shortcut_poll();
         w.menu_poll();
         w.battery_poll();
+        w.players_poll();
         w.render_feedback();
     }
 
@@ -534,7 +587,7 @@ mod tests {
     /// reads no pad, as it did when the pump was built bound.
     #[test]
     fn an_unbound_pump_keeps_what_the_service_is_told() {
-        let (service, mut pump) = GamepadService::pumped();
+        let (service, mut pump) = GamepadService::pumped(true);
         service.set_kind_override(GamepadPref::Auto);
         service.set_forwarding(false);
         pump.tick();
@@ -550,6 +603,36 @@ mod tests {
         assert!(matches!(
             queued[..],
             [Ctl::KindOverride(GamepadPref::Auto), Ctl::Forwarding(false)]
+        ));
+    }
+
+    /// The console's step, identify and forget reach the worker for the controller its id
+    /// names. Rumble is Android's, and a step names its number. Change order names no
+    /// controller.
+    #[test]
+    fn the_consoles_commands_name_a_controller_by_its_id() {
+        let (service, pump) = GamepadService::pumped(true);
+        service.pad_action("step", "7", Some(2));
+        service.pad_action("identify", "7", None);
+        service.pad_action("forget", "12", None);
+        service.pad_action("rumble", "7", None);
+        service.pad_action("step", "7", None);
+        service.pad_action("identify", "054c:0ce6:DualSense", None);
+        service.pad_action("order_start", "", None);
+        service.pad_action("order_done", "7", None);
+        service.pad_action("order_back", "", None);
+        let queued: Vec<Ctl> = pump.ctl_rx.iter().flat_map(|rx| rx.try_iter()).collect();
+        use crate::players::Ask;
+        assert!(matches!(
+            queued[..],
+            [
+                Ctl::Pad(7, PadCmd::Step(2)),
+                Ctl::Pad(7, PadCmd::Identify),
+                Ctl::Pad(12, PadCmd::Forget),
+                Ctl::Order(Ask::Start),
+                Ctl::Order(Ask::Done),
+                Ctl::Order(Ask::Back)
+            ]
         ));
     }
 }
