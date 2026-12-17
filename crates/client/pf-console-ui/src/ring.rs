@@ -2278,6 +2278,45 @@ mod tests {
         assert!(label_foot <= 800.0, "the label ends at {label_foot}");
     }
 
+    /// Opened where the run loop opens it, at a side's centre, the ring stands there at a
+    /// side's sizes, and its slots and its sheet lie inside the side.
+    #[test]
+    fn the_ring_stands_on_a_sides_centre() {
+        let fonts = crate::theme::build_fonts().unwrap();
+        let ui = crate::theme::Frame::default();
+        for (w, h, scale) in [(710u32, 800u32, 1.0f32), (1066, 600, 1.0), (960, 540, 0.9)] {
+            let mut surface = skia_safe::surfaces::raster_n32_premul((w as i32, h as i32)).unwrap();
+            let mut r = Ring::new();
+            r.set_facts(&facts());
+            let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+            r.input(RingInput::Toggle { x: cx, y: cy });
+            let part = Rect::from_wh(w as f32, h as f32);
+            let inside = |q: Rect| {
+                q.left >= part.left
+                    && q.top >= part.top
+                    && q.right <= part.right
+                    && q.bottom <= part.bottom
+            };
+            for sheet in [false, true] {
+                if sheet {
+                    r.menu(MenuEvent::Confirm);
+                }
+                for _ in 0..120 {
+                    r.render(surface.canvas(), &ui, w, h, scale, &fonts, 1.0 / 60.0);
+                }
+                let centre = r.geom[6];
+                let at = (centre.center_x(), centre.center_y());
+                assert!(
+                    (at.0 - cx).abs() < 0.5 && (at.1 - cy).abs() < 0.5,
+                    "{w}×{h}: {at:?}"
+                );
+                assert!(r.geom.iter().all(|g| inside(*g)), "{w}×{h}: {:?}", r.geom);
+                assert_eq!(!r.sheet_rect.is_empty(), sheet);
+                assert!(inside(r.sheet_rect), "{w}×{h}: {:?}", r.sheet_rect);
+            }
+        }
+    }
+
     /// The band the editor keeps for the label is the stream pill's height.
     #[test]
     fn the_label_band_is_the_pills_height() {

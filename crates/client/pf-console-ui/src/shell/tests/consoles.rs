@@ -340,7 +340,65 @@ fn a_console_in_a_part_stays_inside_it() {
     };
     fonts.begin_frame();
     stacked.render_part(s2.canvas(), bottom, &fonts, None, None, &[]);
-    assert_eq!(stacked.last_k, crate::theme::scale_for(f64::from(h / 2)));
+    assert_eq!(
+        stacked.last_k,
+        crate::theme::SIDE_FLOOR,
+        "under the floor of a side"
+    );
+}
+
+/// A side's console at a side's sizes: a part shorter than its window draws at the side
+/// floor, a part as tall as the window at its height's `k`, and a whole window of a quarter's
+/// size at the scale rule's own floor, as before. The on-screen keyboard and a toast lie inside
+/// the part.
+#[test]
+fn a_sides_keyboard_and_toast_stay_inside_its_part() {
+    let fonts = crate::theme::build_fonts().unwrap();
+    let side = |x, y, w, h| Part { x, y, w, h };
+    let rows = [
+        ((1420, 800), side(710, 0, 710, 800), 1.0),
+        (
+            (1066, 1200),
+            side(0, 600, 1066, 600),
+            crate::theme::SIDE_FLOOR,
+        ),
+        (
+            (1920, 1080),
+            side(960, 540, 960, 540),
+            crate::theme::SIDE_FLOOR,
+        ),
+        ((960, 540), side(0, 0, 960, 540), 0.75),
+    ];
+    let toast = "Dota 2 is hidden for Kid";
+    for ((ww, wh), part, k) in rows {
+        let add = crate::screens::add_host::AddHostScreen::new();
+        let mut s = console(&ConsoleHandles::new(), vec![Screen::AddHost(add)]);
+        let mut surface = marked(ww, wh);
+        let mut frame = |s: &mut Shell| {
+            fonts.begin_frame();
+            s.render_part(surface.canvas(), part, &fonts, None, None, &[]);
+        };
+        frame(&mut s);
+        s.handle_menu(MenuEvent::Confirm);
+        s.show_toast(toast.into());
+        for _ in 0..60 {
+            frame(&mut s);
+        }
+        assert!(s.editing(), "{part:?}: the keyboard is up");
+        assert_eq!(s.last_k, k, "{part:?}");
+        crate::textprobe::begin();
+        frame(&mut s);
+        let runs = crate::textprobe::end();
+        assert!(
+            runs.iter().any(|r| r.text == toast),
+            "{part:?}: the toast shows"
+        );
+        let (w, h) = (part.w as f32 + 0.5, part.h as f32 + 0.5);
+        for r in &runs {
+            let inside = r.x0 >= -0.5 && r.x1 <= w && r.y0 >= -0.5 && r.y1 <= h;
+            assert!(inside, "{part:?}: {r:?} leaves the part");
+        }
+    }
 }
 
 fn half_at_origin(part: Part) -> Part {

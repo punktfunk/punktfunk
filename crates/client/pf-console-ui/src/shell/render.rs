@@ -83,10 +83,11 @@ impl Shell {
     }
 
     /// One frame of this console into `part` of the window's one picture, moved and clipped
-    /// to it, at the `k` of its height. Hit boxes and pointers are in the part's own pixels.
-    /// The caller ticks `fonts.begin_frame` once per window frame, before the first console:
-    /// consoles that share the fonts then keep each other's paragraphs. A part that is the
-    /// whole canvas draws exactly as [`Self::render_in`] does.
+    /// to it, at the `k` of its height: at least [`crate::theme::SIDE_FLOOR`] where the part is
+    /// shorter than the window. Hit boxes and pointers are in the part's own pixels. The caller
+    /// ticks `fonts.begin_frame` once per window frame, before the first console: consoles that
+    /// share the fonts then keep each other's paragraphs. A part that is the whole canvas draws
+    /// exactly as [`Self::render_in`] does.
     #[allow(clippy::too_many_arguments)]
     #[cfg(any(
         test,
@@ -118,7 +119,10 @@ impl Shell {
             );
             canvas.translate((part.x as f32, part.y as f32));
         }
-        let viewport = crate::console::Viewport::plain(part.w, part.h);
+        let mut viewport = crate::console::Viewport::plain(part.w, part.h);
+        if (part.h as i32) < size.height {
+            viewport.scale = Some(scale_for(f64::from(part.h)).max(crate::theme::SIDE_FLOOR));
+        }
         self.draw_in(canvas, &viewport, fonts, pad, pad_pref, pads);
         if !whole {
             canvas.restore();
