@@ -226,6 +226,21 @@ impl VideoStats {
         }
     }
 
+    /// One frame's received → hand-back span: the overlay's Standard `decode`, which stops where
+    /// Moonlight's does even while the decoder still writes the pixels.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn note_handed_back_us(&self, us: u64) {
+        self.hud.note_moonlight_decode_us(us);
+    }
+
+    /// One shown frame's hand-back and present submit: Moonlight's frame queue delay, the
+    /// Standard overlay's `display`.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub fn note_moonlight_queue(&self, handed_back_ns: i128, released_ns: i128) {
+        self.hud
+            .note_moonlight_queue(ns(handed_back_ns), ns(released_ns));
+    }
+
     /// One frame on glass. `released_ns` is the presenter's submit (`0` = none paired): the core
     /// splits `display` into pace and latch from it, and latch is this platform's OS floor.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]

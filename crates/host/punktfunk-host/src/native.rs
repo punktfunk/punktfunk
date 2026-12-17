@@ -85,8 +85,6 @@ use stream::{
     SessionContext, StreamCommon, SynthAbrContext,
 };
 mod wiring;
-#[cfg(target_os = "linux")]
-pub(crate) use stream::window_source;
 pub use stream::{Content, KeyframeAnswer, SynthAbrShape, DEFAULT_IDR_PCT};
 use wiring::SessionWiring;
 /// Every `PUNKTFUNK_*` read of the plane.
@@ -99,7 +97,7 @@ use scope::SessionScope;
 mod planes;
 use planes::PlaneEnds;
 mod launch;
-use launch::Launch;
+use crate::session_launch::SessionLaunch;
 /// A locked profile: its list, or its PIN, before anything places or plays it.
 mod lock;
 /// A person's own Linux account: the supervisor's unlock before placement, `Left` after.
@@ -1507,8 +1505,7 @@ pub(crate) async fn run_admitted(
         .await;
         planes::spawn_planes(&mut scope, host, &who, &agreed, &wired, ends)?;
         let outcome = &wired.launch_outcome_tx;
-        let launch =
-            launch::launch_session(&mut scope, &who, &agreed, &wired.controls, outcome).await?;
+        let launch = launch::launch_session(&mut scope, &agreed, &wired.controls, outcome).await?;
         stream_session(&mut scope, host, who, agreed, wired, launch, data_plane).await
     }
     .await;
@@ -2136,7 +2133,7 @@ async fn stream_session(
     who: Admitted,
     agreed: Agreed,
     wired: Wired,
-    launch: Launch,
+    launch: SessionLaunch,
     data_plane: DataPlane,
 ) -> Result<()> {
     let (conn, codec) = (scope.conn().clone(), agreed.codec);
@@ -2183,7 +2180,7 @@ async fn stream_session(
         // Client reassembles probe filler in its own index window. Clear → decline probes.
         probe_seq: hello.video_caps & punktfunk_core::quic::VIDEO_CAP_PROBE_SEQ != 0,
         stats: host.stats.clone(),
-        client_label: launch.client_label.clone(),
+        client_label: launch.client().to_owned(),
         bringup: who.bringup,
         wire_sock,
         codec,
@@ -2299,7 +2296,7 @@ fn display_half(
     n: handshake::Negotiated,
     screens: Option<Vec<v2msg::Screen>>,
     lanes: DisplayLanes,
-    launch: Launch,
+    launch: SessionLaunch,
 ) -> impl FnOnce(StreamCommon) -> SessionContext + use<> {
     let conn = scope.conn().clone();
     // Re-points input across compositor switches and hands identity to backends.
@@ -2343,11 +2340,7 @@ fn display_half(
         host_knobs,
         knobs,
         conn,
-        launch: launch.command,
-        launch_target: launch.target,
-        launch_claim: launch.claim,
-        launch_stamp: launch.stamp,
-        launch_owner: launch.owner,
+        launch,
         launch_outcome: lanes.launch_outcome,
         frame_map: lanes.frame_map,
         #[cfg(target_os = "linux")]
