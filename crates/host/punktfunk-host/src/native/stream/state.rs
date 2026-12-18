@@ -147,6 +147,10 @@ pub(super) struct Pipelining {
     /// is none measured. Only an encoder that rings the loop is measured, as any other hands
     /// its access unit over a tick late.
     pub(super) collect_ns: u64,
+    /// Ticks that ended with two or more frames still in the encoder, net of those that did
+    /// not, capped like `behind_score`. A queue that stands adds a frame interval of latency
+    /// per frame in it while cadence holds, and refuses ABR climbs.
+    pub(super) queue_score: u32,
 }
 
 /// A run of ticks in one state, with its fastest whole second. A hiccup slows a second, and
@@ -179,6 +183,7 @@ impl Pipelining {
             verdict_fps: None,
             no_gain: None,
             collect_ns: 0,
+            queue_score: 0,
         }
     }
 }
