@@ -61,7 +61,7 @@ pub(crate) async fn proxy_profile_seat(
         start_seat(&seat);
         return api_error_coded(StatusCode::SERVICE_UNAVAILABLE, "owner_session_starting");
     }
-    let call = super::owner::Forwarded {
+    let call = crate::seats::hosts::Forwarded {
         method: method.as_str().to_string(),
         target: seat_target(&rest, uri.query()),
         content_type: headers
@@ -76,9 +76,9 @@ pub(crate) async fn proxy_profile_seat(
         start: false,
     };
     let host = if row.kind.is_owner() {
-        super::owner::Target::Owner
+        crate::seats::hosts::Target::Owner
     } else {
-        super::owner::Target::Seat(seat)
+        crate::seats::hosts::Target::Seat(seat)
     };
     let Some(turn) = crate::seats::turn(host, caller_of(&method, &rest, &id)).await else {
         return seat_no_answer();
@@ -93,13 +93,13 @@ pub(crate) async fn proxy_profile_seat(
         Err(resp) => return resp,
     };
     match answer {
-        super::owner::Answer::Reply(status, content_type, bytes) => seat_answer(
+        crate::seats::hosts::Answer::Reply(status, content_type, bytes) => seat_answer(
             StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
             content_type.as_deref(),
             bytes,
         ),
         // A tail is the seat host's own event frames: text, never a page.
-        super::owner::Answer::Stream(status, _, body) => {
+        crate::seats::hosts::Answer::Stream(status, _, body) => {
             let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
             let mut resp = (status, body).into_response();
             resp.headers_mut().insert(

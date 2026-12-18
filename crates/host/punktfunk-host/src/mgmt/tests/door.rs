@@ -2,7 +2,7 @@
 //! what a device's call reaches as that device. The seats are a fake that records every call.
 
 use super::*;
-use crate::mgmt::owner::{Answer, Forwarded, Seats, Target};
+use crate::seats::hosts::{Answer, Forwarded, Seats, Target};
 use crate::seats::Snapshot;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};

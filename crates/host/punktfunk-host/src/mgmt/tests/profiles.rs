@@ -1463,7 +1463,7 @@ mod person {
         assert_ne!(status, StatusCode::BAD_GATEWAY, "answered on the door");
         let (status, _) = as_device(&app, end_game(), &listed).await;
         assert_eq!(status, StatusCode::BAD_GATEWAY, "sent to its seat");
-        let seat = crate::mgmt::owner::Target::Seat(WINDOWS_SEAT.into());
+        let seat = crate::seats::hosts::Target::Seat(WINDOWS_SEAT.into());
         assert_eq!(sup.called(), [seat.clone(), seat]);
     }
 }

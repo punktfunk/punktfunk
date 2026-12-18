@@ -10,12 +10,12 @@
 //! nothing here starts it.
 
 use super::auth::{AuthLane, PairedDevice};
-use super::owner::{LiveSeats, Seats};
 use super::shared::*;
 use crate::profiles::take_turns::{self, LocalAccount};
 use crate::profiles::{
     EditError, Home, Opens, OsAccount, Profile, ProfileCreate, ProfileUpdate, Profiles,
 };
+use crate::seats::hosts::{LiveSeats, Seats};
 use crate::seats::wake::{may_wake, start_seat};
 use crate::seats::Snapshot;
 use axum::http::header;

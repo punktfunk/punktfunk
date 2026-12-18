@@ -17,6 +17,7 @@
 use crate::host::AppState;
 use crate::https::serve_https_with_plain;
 use crate::plugin_host::PluginTokens;
+use crate::seats::hosts::{LiveSeats, Seats};
 use anyhow::{Context, Result};
 use axum::extract::Request;
 use axum::http::StatusCode;
@@ -233,7 +234,7 @@ pub(crate) struct MgmtState {
     /// which case the device lane refuses rather than binding to nothing.
     identity_fingerprint: Option<[u8; 32]>,
     /// On a door, the seats it passes calls to ([`owner::pass_on`]). `None` on every other host.
-    door: Option<Arc<dyn owner::Seats>>,
+    door: Option<Arc<dyn Seats>>,
     /// A seat host's person token and the sessions it opened. `None` on every other host.
     person: Option<person_session::PersonAuth>,
 }
@@ -308,7 +309,7 @@ pub async fn run(
         pf_paths::seat::box_library_dir().is_some(),
         pf_paths::seat::role()
             .is_door()
-            .then(|| Arc::new(owner::LiveSeats) as Arc<dyn owner::Seats>),
+            .then(|| Arc::new(LiveSeats) as Arc<dyn Seats>),
         opts.person_token.map(|token| {
             person_session::PersonAuth::new(token, || {
                 crate::library::View::here().layer().map(str::to_string)
@@ -386,7 +387,7 @@ fn app(
     box_library: bool,
     // The seats a door passes calls to; `None` on any other host. Passed in so a test can be
     // a door with seats of its choosing.
-    door: Option<Arc<dyn owner::Seats>>,
+    door: Option<Arc<dyn Seats>>,
     // A seat host's person sessions; `None` on any other host.
     person: Option<person_session::PersonAuth>,
 ) -> Router {

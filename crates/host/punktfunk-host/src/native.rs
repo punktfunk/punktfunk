@@ -2518,7 +2518,7 @@ const SEAT_START_WAIT: std::time::Duration = std::time::Duration::from_secs(180)
 async fn start_for_dial(
     conn: &link::SessionLink,
     send: &mut link::CtlSend,
-    seats: &Arc<dyn crate::mgmt::owner::Seats>,
+    seats: &Arc<dyn crate::seats::hosts::Seats>,
     snap: crate::seats::Snapshot,
     account: &crate::profiles::OsAccount,
     pq: bool,

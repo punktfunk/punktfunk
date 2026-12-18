@@ -7,6 +7,7 @@
 //! and no connect is placed.
 
 pub(crate) mod events;
+pub(crate) mod hosts;
 #[cfg(any(windows, target_os = "linux"))]
 pub(crate) mod lifecycle;
 pub(crate) mod placement;
@@ -16,6 +17,7 @@ pub(crate) mod session_switch;
 pub(crate) mod wake;
 
 use crate::profiles::OsAccount;
+use hosts::{Answer, Forwarded, Target};
 use pf_seats::ipc::{ApiError, Command, CommandResult, ErrorCode};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -554,28 +556,24 @@ pub(crate) enum Caller {
 }
 
 /// Each (host, caller)'s turns, kept while one is held or awaited.
-type Gates = BTreeMap<(crate::mgmt::owner::Target, Caller), Arc<tokio::sync::Semaphore>>;
+type Gates = BTreeMap<(Target, Caller), Arc<tokio::sync::Semaphore>>;
 static GATES: Mutex<Gates> = Mutex::new(BTreeMap::new());
 
 /// One caller's place in one seat host's [`TURNS`]. The blocking closure that makes the call
 /// owns it, so a request that ends early frees no turn while its call still runs.
 pub(crate) struct Turn {
-    host: crate::mgmt::owner::Target,
+    host: Target,
     _permit: tokio::sync::OwnedSemaphorePermit,
 }
 
 /// A turn for `caller` on `host`, after the calls ahead of it. `None` when every turn stays
 /// taken for [`PROXY_TIMEOUT`]: that host isn't answering. A call may wait that long for its
 /// turn, then as long again for its answer.
-pub(crate) async fn turn(host: crate::mgmt::owner::Target, caller: Caller) -> Option<Turn> {
+pub(crate) async fn turn(host: Target, caller: Caller) -> Option<Turn> {
     turn_within(host, caller, PROXY_TIMEOUT).await
 }
 
-async fn turn_within(
-    host: crate::mgmt::owner::Target,
-    caller: Caller,
-    wait: Duration,
-) -> Option<Turn> {
+async fn turn_within(host: Target, caller: Caller, wait: Duration) -> Option<Turn> {
     let gate = {
         let mut gates = GATES.lock().unwrap_or_else(|e| e.into_inner());
         // A gate only the map holds has no turn taken and no caller waiting.
@@ -599,13 +597,13 @@ async fn turn_within(
 /// console's calls. `None` when the seat host doesn't answer, or `seat` isn't `turn`'s host.
 pub(crate) fn forward_in(
     seat: &pf_seats::Seat,
-    call: crate::mgmt::owner::Forwarded,
+    call: Forwarded,
     turn: &Turn,
     limit: u64,
-) -> Option<crate::mgmt::owner::Answer> {
+) -> Option<Answer> {
     let holds = match &turn.host {
-        crate::mgmt::owner::Target::Owner => seat.kind.is_owner(),
-        crate::mgmt::owner::Target::Seat(id) => seat.id.as_str() == id,
+        Target::Owner => seat.kind.is_owner(),
+        Target::Seat(id) => seat.id.as_str() == id,
     };
     if !holds {
         return None;
@@ -615,19 +613,12 @@ pub(crate) fn forward_in(
 
 /// [`forward_in`] with no turn, answered within `timeout`: for this module's own threads, one
 /// call at a time each, and for a placement's short question.
-fn forward_within(
-    seat: &pf_seats::Seat,
-    call: crate::mgmt::owner::Forwarded,
-    timeout: Duration,
-) -> Option<crate::mgmt::owner::Answer> {
+fn forward_within(seat: &pf_seats::Seat, call: Forwarded, timeout: Duration) -> Option<Answer> {
     send_to(seat, call, timeout, crate::ctl::client::RAW_BODY_LIMIT)
 }
 
 /// [`forward_within`], answered within [`PROXY_TIMEOUT`].
-fn forward(
-    seat: &pf_seats::Seat,
-    call: crate::mgmt::owner::Forwarded,
-) -> Option<crate::mgmt::owner::Answer> {
+fn forward(seat: &pf_seats::Seat, call: Forwarded) -> Option<Answer> {
     forward_within(seat, call, PROXY_TIMEOUT)
 }
 
@@ -635,11 +626,10 @@ fn forward(
 /// then has none: it ends when the caller lets go.
 fn send_to(
     seat: &pf_seats::Seat,
-    call: crate::mgmt::owner::Forwarded,
+    call: Forwarded,
     timeout: Duration,
     limit: u64,
-) -> Option<crate::mgmt::owner::Answer> {
-    use crate::mgmt::owner::Answer;
+) -> Option<Answer> {
     let stream = call.stream;
     let timeout = (!stream).then_some(timeout);
     let client =
@@ -659,9 +649,7 @@ pub(crate) fn tail(seat: &pf_seats::Seat, path: &str) -> Option<Box<dyn std::io:
     let client =
         crate::ctl::client::Client::seat(seat_pin(seat)?, &host_dir(seat), seat.mgmt_port, None)
             .ok()?;
-    let (status, _, body) = client
-        .send(crate::mgmt::owner::Forwarded::get(path.to_string()))
-        .ok()?;
+    let (status, _, body) = client.send(Forwarded::get(path.to_string())).ok()?;
     (status == 200).then_some(body)
 }
 
@@ -730,8 +718,7 @@ mod tests {
     /// handed back is free again.
     #[tokio::test]
     async fn a_caller_s_calls_past_its_turns_wait_and_are_refused() {
-        use super::{turn_within, Caller, TURNS};
-        use crate::mgmt::owner::Target;
+        use super::{turn_within, Caller, Target, TURNS};
         let host = || Target::Seat("c0ffee0c0ffee0c0ffee0c0ffee0c0ff".into());
         let me = || Caller::Device("c0ffee".into());
         let wait = std::time::Duration::from_millis(20);

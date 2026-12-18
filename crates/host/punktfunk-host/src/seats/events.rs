@@ -235,7 +235,7 @@ fn moved(last: &Mutex<Option<crate::library::Stamps>>, now: crate::library::Stam
 /// Windows, else the owner's host while it runs. A seat or a writer that doesn't answer leaves
 /// the stored titles as they were; the writer logs an answer it refuses.
 fn publish_own_titles(seat: &pf_seats::Seat, profile: &str) {
-    use crate::mgmt::owner::{Answer, Forwarded};
+    use super::hosts::{Answer, Forwarded};
     let asked = super::forward(seat, Forwarded::get("library/own".into()));
     let Some(body) = asked.and_then(Answer::ok_body) else {
         tracing::debug!(seat = %seat.name, "seat's own titles not fetched");
@@ -323,7 +323,7 @@ fn hand_on(seat: &pf_seats::Seat, ev: &HostEvent) {
     let Some(token) = hold else {
         return;
     };
-    let call = crate::mgmt::owner::Forwarded {
+    let call = super::hosts::Forwarded {
         method: "POST".into(),
         target: format!("game/holds/{token}/release"),
         content_type: None,
@@ -372,7 +372,7 @@ fn post_relay(owner: &pf_seats::Seat, ev: &HostEvent, timeout: Duration) -> bool
     let Ok(body) = serde_json::to_vec(&serde_json::json!({ "event": ev })) else {
         return false;
     };
-    let call = crate::mgmt::owner::Forwarded {
+    let call = super::hosts::Forwarded {
         method: "POST".into(),
         target: "events/relay".into(),
         content_type: Some("application/json".into()),

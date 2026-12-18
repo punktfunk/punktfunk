@@ -166,7 +166,7 @@ fn unstamped_app(state: Arc<AppState>, token: Option<&str>, box_library: bool) -
 fn test_app_door(
     state: Arc<AppState>,
     np: Option<Arc<crate::native_pairing::NativePairing>>,
-    seats: Arc<dyn crate::mgmt::owner::Seats>,
+    seats: Arc<dyn crate::seats::hosts::Seats>,
 ) -> Router {
     let stats = test_stats();
     from_loopback(app(
