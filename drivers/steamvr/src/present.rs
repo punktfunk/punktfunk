@@ -6,9 +6,9 @@
 //! no GPU wait: nothing unbounded is ever queued. A completion thread waits for the copy's fence,
 //! then tells the host the buffer is ready, unless a texture got a new write submitted meanwhile.
 //! `PostPresent` holds until that fence too, bounded, because SteamVR may write the next frame
-//! once it returns; then it sleeps to the next virtual vsync and reports it. When the compositor's
-//! next `Present` was already waiting, it skips that sleep once, so the compositor falls back into
-//! step. Every Vulkan object a submitted copy reads is held by its job until the fence signals, so
+//! once it returns; then it sleeps to the next vsync of the driver's own timer and reports it.
+//! When the compositor's `Present` was already waiting three times in a row, it skips that sleep
+//! once, so the compositor falls back into step. Every Vulkan object a submitted copy reads is held by its job until the fence signals, so
 //! a destroyed texture set or a replaced pool goes away only after the GPU is done with it. A copy
 //! whose fence never signals keeps them, and its slot, for good.
 
@@ -54,6 +54,8 @@ const FALLBACK_HZ: f64 = 90.0;
 const QUEUED: Duration = Duration::from_micros(100);
 /// At most one skipped sleep per second, so a compositor that always presents at once stays paced.
 const RESYNC_EVERY: Duration = Duration::from_secs(1);
+/// Queued presents in a row before a skip: one alone is a late frame, not a compositor ahead.
+const RESYNC_RUN: u32 = 3;
 /// Looks for a texture's semaphore before it goes without one: a second of frames at 90 Hz.
 /// SteamVR associates one with the game's first write into the texture.
 const RESOLVE_TRIES: u32 = 90;
@@ -141,6 +143,8 @@ impl<S: Clone> Wait<S> {
 enum Status<S> {
     Wait(S),
     NoWait,
+    /// A semaphore whose value runs past its counter: not waited for, as a missing one.
+    Ahead,
     /// Not looked up yet; `true` when this frame asked for the lookup.
     Pending(bool),
 }
@@ -151,7 +155,7 @@ fn gather<S>(statuses: impl IntoIterator<Item = Status<S>>) -> Option<Vec<S>> {
     for status in statuses {
         match status {
             Status::Wait(w) => waits.push(w),
-            Status::NoWait => {}
+            Status::NoWait | Status::Ahead => {}
             Status::Pending(_) => return None,
         }
     }
@@ -175,7 +179,10 @@ struct Targets {
     buffers: Vec<(vk::Image, vk::DeviceMemory, vk::ImageView)>,
 }
 
+/// A copy's objects. Only the thread that owns the slot touches its command pool: `render` while
+/// the slot is idle, `free` before it marks the slot idle again.
 struct Slot {
+    pool: vk::CommandPool,
     cmd: vk::CommandBuffer,
     fence: vk::Fence,
     set: vk::DescriptorSet,
@@ -214,8 +221,10 @@ struct Job {
     range: u32,
     /// Each semaphore and the value that ends SteamVR's write, for the submit thread's wait.
     waits: Vec<(vk::Semaphore, u64)>,
-    /// The same, held, when every texture had one; `None` when a texture had none.
-    waited: Option<Vec<(Arc<Semaphore>, u64)>>,
+    /// The same, held, to see a newer write when the copy ends.
+    waited: Vec<(Arc<Semaphore>, u64)>,
+    /// A texture had no semaphore: nothing orders the copy after its write.
+    missing: bool,
     /// The submit thread submitted the copy: its fence will signal.
     submitted: bool,
     _held: (Arc<Targets>, Vec<Arc<Texture>>),
@@ -223,24 +232,17 @@ struct Job {
 
 impl Job {
     fn clean(&self) -> bool {
-        let now =
-            |w: &Vec<(Arc<Semaphore>, u64)>| w.iter().map(|(s, v)| (s.state.value(), *v)).collect();
-        clean(
-            self.waited.as_ref().map(now),
-            self.slot.suspect.load(Ordering::Relaxed),
-        )
+        let now = self.waited.iter().map(|(s, v)| (s.state.value(), *v));
+        clean(now, self.missing, self.slot.suspect.load(Ordering::Relaxed))
     }
 }
 
-/// Whether a finished copy read whole frames. `waited`: per texture, its semaphore's value now
-/// beside the value the copy waited for; a write submitted since may have run during the copy.
-/// `None` when a texture had no semaphore: then nothing orders the copy after the game's write,
-/// and only a copy `PostPresent` gave up on is known to be bad.
-fn clean(waited: Option<Vec<(u64, u64)>>, suspect: bool) -> bool {
-    match waited {
-        Some(w) => w.iter().all(|(now, v)| now == v),
-        None => !suspect,
-    }
+/// Whether a finished copy read whole frames. `waited`: per texture with a semaphore, its value
+/// now beside the value the copy waited for; a write submitted since may have run during the copy.
+/// `missing`: a texture had none, so nothing orders the copy after its write, and a copy
+/// `PostPresent` gave up on (`suspect`) is known to be bad.
+fn clean(mut waited: impl Iterator<Item = (u64, u64)>, missing: bool, suspect: bool) -> bool {
+    waited.all(|(now, v)| now == v) && !(missing && suspect)
 }
 
 /// What a copy's end does with its buffer.
@@ -272,7 +274,6 @@ struct Submitted {
 }
 
 struct Ring {
-    pool: vk::CommandPool,
     descriptors: vk::DescriptorPool,
     slots: Vec<Arc<Slot>>,
     next: usize,
@@ -294,14 +295,20 @@ struct Counts {
     resynced: AtomicU64,
 }
 
-/// `PostPresent`'s pacing: the virtual vsync, when it last returned, whether the `Present` since
-/// then was already waiting, and the last skipped sleep.
+/// `PostPresent`'s pacing: the virtual vsync, when it last returned, how many presents in a row
+/// were already waiting, and the last skipped sleep.
 #[derive(Default)]
 struct Pace {
     vsync: Option<Instant>,
     posted: Option<Instant>,
-    queued: bool,
+    run: u32,
     resynced: Option<Instant>,
+    /// The last `PostPresent` skipped its sleep.
+    skipped: bool,
+    stays_logged: bool,
+    /// The thread of the first `Present`, until `PostPresent` logs both.
+    present_thread: Option<std::thread::ThreadId>,
+    threads_logged: bool,
 }
 
 /// Whether a `Present` arriving at `now` was queued behind the `PostPresent` that returned at
@@ -332,6 +339,7 @@ pub struct Frames {
     frame: AtomicU64,
     counts: Arc<Counts>,
     missing_logged: AtomicBool,
+    ahead_logged: AtomicBool,
     /// Recorded copies, to the submit thread, which hands each on to the completion thread.
     jobs: Mutex<Option<SyncSender<Job>>>,
     asks: Mutex<Option<Sender<Arc<Texture>>>>,
@@ -344,8 +352,8 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Frames {
     pub fn new(gpu: Arc<Gpu>, shared: Arc<Shared>) -> Result<Arc<Frames>, String> {
-        // SAFETY: every object is made on the live device and destroyed in `Drop`, after the
-        // completion thread ends and the device is idle.
+        // SAFETY: every object is made on the live device. `Drop` destroys them after the
+        // threads end, unless a copy still runs: then they stay for good.
         let (blend, ring) = unsafe { build(&gpu)? };
         let counts = Arc::new(Counts::default());
         let (tx, submits) = sync_channel(SLOTS);
@@ -382,6 +390,7 @@ impl Frames {
             frame: AtomicU64::new(0),
             counts,
             missing_logged: AtomicBool::new(false),
+            ahead_logged: AtomicBool::new(false),
             jobs: Mutex::new(Some(tx)),
             asks: Mutex::new(Some(ask)),
             threads: Mutex::new(threads),
@@ -508,7 +517,14 @@ impl Frames {
         let start = Instant::now();
         {
             let mut pace = lock(&self.pace);
-            pace.queued = queued(pace.posted.take(), start);
+            let q = queued(pace.posted.take(), start);
+            pace.run = if q { pace.run + 1 } else { 0 };
+            if std::mem::take(&mut pace.skipped) && q && !pace.stays_logged {
+                pace.stays_logged = true;
+                ffi::log("the compositor stays a frame ahead after a skipped vsync sleep");
+            }
+            pace.present_thread
+                .get_or_insert_with(|| std::thread::current().id());
         }
         let frame = std::mem::take(&mut *lock(&self.submitted));
         let mut marks = [start; 3];
@@ -557,12 +573,21 @@ impl Frames {
         let interval = Duration::from_secs_f64(1.0 / hz);
         let now = Instant::now();
         let mut pace = lock(&self.pace);
-        // The compositor's next frame is already under way: waiting for the vsync would keep it
-        // a frame ahead, writing into textures a copy still reads.
+        if let Some(present) = pace.present_thread.filter(|_| !pace.threads_logged) {
+            pace.threads_logged = true;
+            let post = std::thread::current().id();
+            ffi::log(&format!(
+                "present on thread {present:?}, post-present on {post:?}"
+            ));
+        }
+        // The compositor's next frames were already under way: waiting for the vsync would keep
+        // it a frame ahead, writing into textures a copy still reads. No vsync happens now, so
+        // none is reported.
         let spaced = pace.resynced.is_none_or(|t| now - t >= RESYNC_EVERY);
-        if std::mem::take(&mut pace.queued) && spaced {
+        if pace.run >= RESYNC_RUN && spaced {
             self.counts.resynced.fetch_add(1, Ordering::Relaxed);
-            pace.resynced = Some(now);
+            (pace.resynced, pace.posted) = (Some(now), Some(now));
+            (pace.run, pace.skipped) = (0, true);
             return;
         }
         let mut next = pace.vsync.map_or(now, |v| v + interval);
@@ -599,6 +624,7 @@ impl Frames {
         let textures = unique(&layers);
         // Every texture is looked at, so each one not looked up yet is asked for this frame.
         let statuses: Vec<_> = textures.iter().map(|t| self.wait_of(t)).collect();
+        let none = statuses.iter().any(|s| matches!(s, Status::NoWait));
         let Some(waits) = gather(statuses) else {
             self.drop_frame();
             return;
@@ -633,25 +659,17 @@ impl Frames {
             semaphore::MISSING
         };
         self.shared.stats.semaphore.store(code, Ordering::Relaxed);
-        if !found && !self.missing_logged.swap(true, Ordering::Relaxed) {
+        if none && !self.missing_logged.swap(true, Ordering::Relaxed) {
             ffi::log("a swap texture has no semaphore: its frames are copied unsynchronised");
         }
         let pq = targets.fourcc == pf_vr_proto::XB30;
         marks[1] = Instant::now();
-        // SAFETY: the slot is idle (its job finished and `free` reset its buffer), and every
-        // handle below is live and held by the job until the fence signals.
+        // SAFETY: the slot is idle, so this thread alone uses its command pool, which `free`
+        // reset; every handle below is live and held by the job until the fence signals.
         let recorded = unsafe { self.record(&slot, &targets, index, &layers, pq) };
         if let Err(e) = recorded {
             ffi::log(&format!("frame copy: {e}"));
-            // SAFETY: the buffer never reached the GPU.
-            let _ = unsafe {
-                self.gpu
-                    .dev
-                    .reset_command_buffer(slot.cmd, Default::default())
-            };
-            if let Some(link) = self.shared.link().as_mut() {
-                link.untake(generation, index);
-            }
+            self.abandon(&slot, generation, index);
             return;
         }
         marks[2] = Instant::now();
@@ -668,12 +686,27 @@ impl Frames {
             range: if pq { range::PQ } else { range::SDR },
             waits: waits.iter().map(|w| (w.0, w.1)).collect(),
             submitted: false,
-            waited: found.then(|| waits.into_iter().map(|w| (w.2, w.1)).collect()),
+            waited: waits.into_iter().map(|w| (w.2, w.1)).collect(),
+            missing: !found,
             _held: (targets, textures),
         };
-        if let Some(tx) = lock(&self.jobs).as_ref() {
-            let _ = tx.send(job);
+        let sent = match lock(&self.jobs).as_ref() {
+            Some(tx) => tx.send(job).map_err(|e| e.0),
+            None => Err(job),
+        };
+        if let Err(job) = sent {
+            lock(&self.held).take();
+            self.abandon(&job.slot, job.generation, job.index);
         }
+    }
+
+    /// Undoes a copy that never reached the submit thread: its buffer goes back and its slot is
+    /// reset and freed.
+    fn abandon(&self, slot: &Slot, generation: u32, index: u32) {
+        if let Some(link) = self.shared.link().as_mut() {
+            link.untake(generation, index);
+        }
+        free(&self.gpu, slot);
     }
 
     /// The layers whose textures are known and whose bounds are sane; none without the scene.
@@ -719,6 +752,7 @@ impl Frames {
         let s = match sight {
             Status::Wait(s) => s,
             Status::NoWait => return Status::NoWait,
+            Status::Ahead => return Status::Ahead,
             Status::Pending(ask) => {
                 if let Some(tx) = lock(&self.asks).as_ref().filter(|_| ask) {
                     let _ = tx.send(t.clone());
@@ -731,7 +765,15 @@ impl Frames {
         let reached = unsafe { self.gpu.dev.get_semaphore_counter_value(s.raw) };
         match reached {
             Ok(r) if value <= r.saturating_add(MAX_AHEAD) => Status::Wait((s.raw, value, s)),
-            _ => Status::NoWait,
+            _ => {
+                if !self.ahead_logged.swap(true, Ordering::Relaxed) {
+                    ffi::log(&format!(
+                        "a swap texture's semaphore value {value} runs past its counter \
+                         {reached:?}: the frame is copied unsynchronised"
+                    ));
+                }
+                Status::Ahead
+            }
         }
     }
 
@@ -824,7 +866,7 @@ impl Frames {
             .map_or(pipelines[0].1, |p| p.1);
         let eye_width = targets.width / 2;
 
-        // SAFETY: per the contract; the slot's command buffer and set are idle.
+        // SAFETY: per the contract: the slot is idle and this thread owns its pool and set.
         unsafe {
             dev.update_descriptor_sets(&writes, &[]);
             let begin = vk::CommandBufferBeginInfo::default()
@@ -980,8 +1022,8 @@ impl Drop for Frames {
             let dev = &self.gpu.dev;
             for s in &ring.slots {
                 dev.destroy_fence(s.fence, None);
+                dev.destroy_command_pool(s.pool, None);
             }
-            dev.destroy_command_pool(ring.pool, None);
             dev.destroy_descriptor_pool(ring.descriptors, None);
             let b = &self.blend;
             for (_, p) in b.pipelines {
@@ -1089,7 +1131,12 @@ fn submit(gpu: &Gpu, counts: &Counts, jobs: Receiver<Job>, completion: SyncSende
         } else {
             counts.unreached.fetch_add(1, Ordering::Relaxed);
         }
-        let _ = completion.send(job);
+        if let Err(e) = completion.send(job) {
+            // Unload ended the completion thread: a running copy keeps what it reads.
+            if e.0.submitted {
+                std::mem::forget(e.0);
+            }
+        }
     }
 }
 
@@ -1101,16 +1148,33 @@ fn complete(gpu: &Gpu, shared: &Shared, counts: &Counts, jobs: Receiver<Job>) {
     use std::sync::mpsc::RecvTimeoutError;
     let mut report_at = Instant::now() + REPORT_EVERY;
     let mut stuck: Vec<Job> = Vec::new();
+    let (mut fence_logged, mut all_logged) = (false, false);
+    let mut fence_error = |e: vk::Result| {
+        if !std::mem::replace(&mut fence_logged, true) {
+            ffi::log(&format!(
+                "frame copy fence: {e}: its slot and buffer stay out"
+            ));
+        }
+    };
     loop {
         let next = jobs.recv_timeout(STUCK_POLL);
-        let signalled = |job: &Job| {
+        for job in std::mem::take(&mut stuck) {
             // SAFETY: a fence of the live device; the job holds its slot.
-            unsafe { gpu.dev.get_fence_status(job.slot.fence) }.unwrap_or(false)
-        };
-        let (done, still): (Vec<_>, Vec<_>) = stuck.drain(..).partition(signalled);
-        stuck = still;
-        for job in done {
-            give_back(gpu, shared, job);
+            match unsafe { gpu.dev.get_fence_status(job.slot.fence) } {
+                Ok(true) => give_back(gpu, shared, job),
+                Ok(false) => stuck.push(job),
+                Err(e) => {
+                    fence_error(e);
+                    stuck.push(job);
+                }
+            }
+        }
+        if stuck.len() == SLOTS && !std::mem::replace(&mut all_logged, true) {
+            ffi::log("every frame copy is stuck: no frame reaches the host");
+        }
+        if Instant::now() >= report_at {
+            report_at = Instant::now() + REPORT_EVERY;
+            report(shared, counts);
         }
         let job = match next {
             Ok(job) => job,
@@ -1123,6 +1187,10 @@ fn complete(gpu: &Gpu, shared: &Shared, counts: &Counts, jobs: Receiver<Job>) {
                 gpu.dev
                     .wait_for_fences(&[job.slot.fence], true, COPY_WAIT.as_nanos() as u64)
             };
+            match waited {
+                Err(vk::Result::TIMEOUT) | Ok(()) => {}
+                Err(e) => fence_error(e),
+            }
             waited.is_ok()
         };
         let clean = done && job.clean();
@@ -1138,24 +1206,6 @@ fn complete(gpu: &Gpu, shared: &Shared, counts: &Counts, jobs: Receiver<Job>) {
                 }
                 stuck.push(job);
             }
-        }
-        if Instant::now() >= report_at {
-            report_at = Instant::now() + REPORT_EVERY;
-            ffi::log(&format!(
-                "frames: {} presents, worst {} us, {} over 5 ms, {} dropped, {} held out, \
-                 {} overwritten, {} unreached, {} stuck, {} resynced, semaphore waits {} of {}",
-                counts.presents.swap(0, Ordering::Relaxed),
-                counts.worst_ns.swap(0, Ordering::Relaxed) / 1000,
-                shared.stats.presents_late.load(Ordering::Relaxed),
-                shared.stats.frames_dropped.load(Ordering::Relaxed),
-                counts.held_out.load(Ordering::Relaxed),
-                counts.overwritten.load(Ordering::Relaxed),
-                counts.unreached.load(Ordering::Relaxed),
-                counts.stuck.load(Ordering::Relaxed),
-                counts.resynced.load(Ordering::Relaxed),
-                counts.waited.load(Ordering::Relaxed),
-                counts.waited.load(Ordering::Relaxed) + counts.unwaited.load(Ordering::Relaxed),
-            ));
         }
     }
     // Unload: one bounded wait. A copy still running then keeps everything it holds, for good.
@@ -1175,6 +1225,25 @@ fn complete(gpu: &Gpu, shared: &Shared, counts: &Counts, jobs: Receiver<Job>) {
             std::mem::forget(job);
         }
     }
+}
+
+/// The frame counts, every [`REPORT_EVERY`].
+fn report(shared: &Shared, counts: &Counts) {
+    ffi::log(&format!(
+        "frames: {} presents, worst {} us, {} over 5 ms, {} dropped, {} held out, \
+         {} overwritten, {} unreached, {} stuck, {} resynced, semaphore waits {} of {}",
+        counts.presents.swap(0, Ordering::Relaxed),
+        counts.worst_ns.swap(0, Ordering::Relaxed) / 1000,
+        shared.stats.presents_late.load(Ordering::Relaxed),
+        shared.stats.frames_dropped.load(Ordering::Relaxed),
+        counts.held_out.load(Ordering::Relaxed),
+        counts.overwritten.load(Ordering::Relaxed),
+        counts.unreached.load(Ordering::Relaxed),
+        counts.stuck.load(Ordering::Relaxed),
+        counts.resynced.load(Ordering::Relaxed),
+        counts.waited.load(Ordering::Relaxed),
+        counts.waited.load(Ordering::Relaxed) + counts.unwaited.load(Ordering::Relaxed),
+    ));
 }
 
 /// Hands a finished copy's buffer to the host and frees its slot.
@@ -1205,11 +1274,12 @@ fn give_back(gpu: &Gpu, shared: &Shared, job: Job) {
     free(gpu, &job.slot);
 }
 
-/// Resets the slot's command buffer, then frees the slot. A reset can take 3 ms on NVIDIA, so
-/// it runs here and not in `Present`.
+/// Resets the slot's command pool, then frees the slot. A reset can take 3 ms on NVIDIA, so it
+/// runs off `Present` where it can.
 fn free(gpu: &Gpu, slot: &Slot) {
-    // SAFETY: the copy's fence signalled or the copy was never submitted: the buffer is idle.
-    let _ = unsafe { gpu.dev.reset_command_buffer(slot.cmd, Default::default()) };
+    // SAFETY: the copy's fence signalled or the copy was never submitted, so the buffer is not
+    // pending; the caller owns the slot, so no other thread uses its pool until `busy` clears.
+    let _ = unsafe { gpu.dev.reset_command_pool(slot.pool, Default::default()) };
     slot.busy.store(false, Ordering::Release);
 }
 
@@ -1312,7 +1382,9 @@ unsafe fn import_pool(gpu: &Arc<Gpu>, pool: &Pool, fds: Vec<OwnedFd>) -> Result<
         .iter()
         .map(|fd| rustix::fs::seek(fd, rustix::fs::SeekFrom::End(0)).unwrap_or(0))
         .collect();
-    let format = pool_format(pool, &gpu.caps, &sizes)?;
+    // SAFETY: a plain query on the live instance.
+    let limits = unsafe { gpu.instance.get_physical_device_properties(gpu.pdev) }.limits;
+    let format = pool_format(pool, &gpu.caps, &sizes, limits.max_image_dimension2_d)?;
     let mut targets = Targets {
         gpu: gpu.clone(),
         generation: pool.generation,
@@ -1347,8 +1419,9 @@ unsafe fn import_pool(gpu: &Arc<Gpu>, pool: &Pool, fds: Vec<OwnedFd>) -> Result<
             .usage(vk::ImageUsageFlags::COLOR_ATTACHMENT)
             .push_next(&mut external)
             .push_next(&mut explicit);
+        let lent = Some((&gpu.memory_fd, sizes[i]));
         // SAFETY: per the contract.
-        let made = unsafe { bind_import(gpu, &info, fd, dmabuf, format, Some(&gpu.memory_fd)) };
+        let made = unsafe { bind_import(gpu, &info, fd, dmabuf, format, lent) };
         targets
             .buffers
             .push(made.map_err(|e| format!("buffer {i}: {e}"))?);
@@ -1357,9 +1430,15 @@ unsafe fn import_pool(gpu: &Arc<Gpu>, pool: &Pool, fds: Vec<OwnedFd>) -> Result<
 }
 
 /// The Vulkan format of a pool the host lent: one this device listed in its caps, two eyes wide,
-/// with a buffer per descriptor that holds every row. `sizes`: each buffer's length in bytes. The
-/// host is a peer here, so nothing of the pool is trusted.
-fn pool_format(pool: &Pool, caps: &[FormatModifier], sizes: &[u64]) -> Result<vk::Format, String> {
+/// no side over `max_dim`, with a buffer per descriptor whose rows hold a row of pixels and fit
+/// in it. `sizes`: each buffer's length in bytes. The host is a peer here, so nothing of the pool
+/// is trusted; `bind_import` also checks the size the device needs, which a tiled layout sets.
+fn pool_format(
+    pool: &Pool,
+    caps: &[FormatModifier],
+    sizes: &[u64],
+    max_dim: u32,
+) -> Result<vk::Format, String> {
     let listed = caps
         .iter()
         .any(|c| c.fourcc == pool.fourcc && c.modifier == pool.modifier);
@@ -1376,6 +1455,8 @@ fn pool_format(pool: &Pool, caps: &[FormatModifier], sizes: &[u64]) -> Result<vk
     if pool.width < 2
         || pool.width % 2 != 0
         || pool.height == 0
+        || pool.width > max_dim
+        || pool.height > max_dim
         || sizes.len() != pool.count as usize
     {
         return Err(format!(
@@ -1385,8 +1466,10 @@ fn pool_format(pool: &Pool, caps: &[FormatModifier], sizes: &[u64]) -> Result<vk
     }
     for (i, &size) in sizes.iter().enumerate() {
         let (stride, offset) = (pool.strides.get(i), pool.offsets.get(i));
+        // Both pool formats take four bytes a pixel.
         let need = stride
             .zip(offset)
+            .filter(|(s, _)| u64::from(**s) >= u64::from(pool.width) * 4)
             .map(|(&s, &o)| u64::from(o) + u64::from(s) * u64::from(pool.height));
         if need.is_none_or(|n| n > size) {
             return Err(format!("pool buffer {i} holds {size} bytes"));
@@ -1395,8 +1478,9 @@ fn pool_format(pool: &Pool, caps: &[FormatModifier], sizes: &[u64]) -> Result<vk
     Ok(format)
 }
 
-/// Creates the image, imports `fd` as its dedicated memory, binds it and makes a view. On an
-/// error nothing is left behind; `fd` is consumed either way.
+/// Creates the image, imports `fd` as its dedicated memory, binds it and makes a view. `dmabuf`:
+/// for a lent buffer, the extension and the buffer's length, which must hold what the image
+/// needs. On an error nothing is left behind; `fd` is consumed either way.
 ///
 /// # Safety
 /// The device is live; the caller owns what comes back.
@@ -1406,15 +1490,20 @@ unsafe fn bind_import(
     fd: OwnedFd,
     handle_type: vk::ExternalMemoryHandleTypeFlags,
     format: vk::Format,
-    dmabuf: Option<&ash::khr::external_memory_fd::Device>,
+    dmabuf: Option<(&ash::khr::external_memory_fd::Device, u64)>,
 ) -> Result<(vk::Image, vk::DeviceMemory, vk::ImageView), vk::Result> {
     use std::os::fd::AsRawFd;
     let dev = &gpu.dev;
     // SAFETY: per the contract; each object made is destroyed on the error paths below.
     unsafe {
         let image = dev.create_image(info, None)?;
-        let mut bits = dev.get_image_memory_requirements(image).memory_type_bits;
-        if let Some(m) = dmabuf {
+        let needs = dev.get_image_memory_requirements(image);
+        let (mut bits, size) = (needs.memory_type_bits, needs.size);
+        if let Some((m, length)) = dmabuf {
+            if size > length {
+                dev.destroy_image(image, None);
+                return Err(vk::Result::ERROR_INVALID_EXTERNAL_HANDLE);
+            }
             let mut props = vk::MemoryFdPropertiesKHR::default();
             if m.get_memory_fd_properties(handle_type, fd.as_raw_fd(), &mut props)
                 .is_ok()
@@ -1422,7 +1511,6 @@ unsafe fn bind_import(
                 bits &= props.memory_type_bits;
             }
         }
-        let size = dev.get_image_memory_requirements(image).size;
         let Some(type_index) = memory_type(bits) else {
             dev.destroy_image(image, None);
             return Err(vk::Result::ERROR_FORMAT_NOT_SUPPORTED);
@@ -1624,22 +1712,6 @@ unsafe fn build(gpu: &Gpu) -> Result<(Blend, Ring), String> {
         if let Some(e) = failed {
             return Err(format!("blend pipeline: {e}"));
         }
-        let pool = dev
-            .create_command_pool(
-                &vk::CommandPoolCreateInfo::default()
-                    .queue_family_index(gpu.family)
-                    .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER),
-                None,
-            )
-            .map_err(err("command pool"))?;
-        let cmds = dev
-            .allocate_command_buffers(
-                &vk::CommandBufferAllocateInfo::default()
-                    .command_pool(pool)
-                    .level(vk::CommandBufferLevel::PRIMARY)
-                    .command_buffer_count(SLOTS as u32),
-            )
-            .map_err(err("command buffers"))?;
         let sizes = [vk::DescriptorPoolSize::default()
             .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
             .descriptor_count(count * SLOTS as u32)];
@@ -1660,11 +1732,26 @@ unsafe fn build(gpu: &Gpu) -> Result<(Blend, Ring), String> {
             )
             .map_err(err("descriptor sets"))?;
         let mut slots = Vec::new();
-        for (cmd, set) in cmds.into_iter().zip(sets) {
+        for set in sets {
+            let pool = dev
+                .create_command_pool(
+                    &vk::CommandPoolCreateInfo::default().queue_family_index(gpu.family),
+                    None,
+                )
+                .map_err(err("command pool"))?;
+            let cmd = dev
+                .allocate_command_buffers(
+                    &vk::CommandBufferAllocateInfo::default()
+                        .command_pool(pool)
+                        .level(vk::CommandBufferLevel::PRIMARY)
+                        .command_buffer_count(1),
+                )
+                .map_err(err("command buffer"))?[0];
             let fence = dev
                 .create_fence(&vk::FenceCreateInfo::default(), None)
                 .map_err(err("fence"))?;
             slots.push(Arc::new(Slot {
+                pool,
                 cmd,
                 fence,
                 set,
@@ -1673,7 +1760,6 @@ unsafe fn build(gpu: &Gpu) -> Result<(Blend, Ring), String> {
             }));
         }
         let ring = Ring {
-            pool,
             descriptors,
             slots,
             next: 0,
@@ -1746,6 +1832,7 @@ mod tests {
 
     fn slot() -> Slot {
         Slot {
+            pool: vk::CommandPool::null(),
             cmd: vk::CommandBuffer::null(),
             fence: vk::Fence::null(),
             set: vk::DescriptorSet::null(),
@@ -1809,10 +1896,17 @@ mod tests {
     /// `PostPresent` did not give up on it.
     #[test]
     fn a_newer_write_spoils_a_copy() {
-        assert!(clean(Some(vec![(5, 5), (9, 9)]), true));
-        assert!(!clean(Some(vec![(5, 5), (10, 9)]), false));
-        assert!(clean(None, false));
-        assert!(!clean(None, true));
+        fn pairs(p: &[(u64, u64)]) -> impl Iterator<Item = (u64, u64)> + '_ {
+            p.iter().copied()
+        }
+        assert!(clean(pairs(&[(5, 5), (9, 9)]), false, true));
+        assert!(!clean(pairs(&[(5, 5), (10, 9)]), false, false));
+        assert!(clean(pairs(&[]), true, false));
+        assert!(!clean(pairs(&[]), true, true));
+        // A texture without a semaphore leaves the others' guard in place.
+        assert!(!clean(pairs(&[(10, 9)]), true, false));
+        assert!(clean(pairs(&[(9, 9)]), true, false));
+        assert!(!clean(pairs(&[(9, 9)]), true, true));
     }
 
     #[test]
@@ -1851,19 +1945,29 @@ mod tests {
         };
         let whole = 512 * 64;
         assert_eq!(
-            pool_format(&pool, &caps, &[whole, whole]),
+            pool_format(&pool, &caps, &[whole, whole], 4096),
             Ok(vk::Format::R8G8B8A8_UNORM)
         );
-        assert!(pool_format(&pool, &caps, &[whole, whole - 1]).is_err());
-        assert!(pool_format(&pool, &caps, &[whole]).is_err());
+        assert!(pool_format(&pool, &caps, &[whole, whole - 1], 4096).is_err());
+        assert!(pool_format(&pool, &caps, &[whole], 4096).is_err());
         pool.offsets[1] = 1;
-        assert!(pool_format(&pool, &caps, &[whole, whole]).is_err());
+        assert!(pool_format(&pool, &caps, &[whole, whole], 4096).is_err());
         pool.offsets[1] = 0;
         pool.modifier = 8;
-        assert!(pool_format(&pool, &caps, &[whole, whole]).is_err());
+        assert!(pool_format(&pool, &caps, &[whole, whole], 4096).is_err());
         pool.modifier = 7;
+        assert!(
+            pool_format(&pool, &caps, &[whole, whole], 127).is_err(),
+            "too wide"
+        );
+        pool.strides[1] = 511;
+        assert!(
+            pool_format(&pool, &caps, &[whole, whole], 4096).is_err(),
+            "short rows"
+        );
+        pool.strides[1] = 512;
         pool.fourcc = XB30;
-        assert!(pool_format(&pool, &caps, &[whole, whole]).is_err());
+        assert!(pool_format(&pool, &caps, &[whole, whole], 4096).is_err());
     }
 
     /// The frame path on a real GPU without SteamVR: the host lends GBM buffers on the render
@@ -2169,8 +2273,15 @@ mod tests {
         // SAFETY: per the contract; everything made here is destroyed before the return.
         unsafe {
             let fd = d.fd.try_clone().unwrap();
-            let (image, memory, view) =
-                bind_import(gpu, &info, fd, dmabuf, format, Some(&gpu.memory_fd)).unwrap();
+            let (image, memory, view) = bind_import(
+                gpu,
+                &info,
+                fd,
+                dmabuf,
+                format,
+                Some((&gpu.memory_fd, u64::MAX)),
+            )
+            .unwrap();
             let buffer_info = vk::BufferCreateInfo::default()
                 .size(8)
                 .usage(vk::BufferUsageFlags::TRANSFER_DST);
