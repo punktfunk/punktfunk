@@ -42,7 +42,7 @@ pub(super) struct NoDisplay;
 
 impl VirtualDisplay for NoDisplay {
     fn kind(&self) -> DisplayKind {
-        DisplayKind::Own(STAND_IN)
+        STAND_IN.into()
     }
 
     fn create(&mut self, _screen: &crate::vdisplay::Screen) -> anyhow::Result<VirtualOutput> {
