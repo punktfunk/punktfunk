@@ -341,6 +341,8 @@ pub(crate) async fn serve(
     // Host-lifetime injector shared by every session: a portal session per stream session can
     // stall EIS setup on rapid KWin reconnects. Gamepads stay per-session.
     let injector = (!door).then(crate::inject::InjectorService::start);
+    // The VR driver socket, for as long as the host serves. A door hands every stream on.
+    let vr = stream::vr::VrHost::start(HostKnobs::get().vr && !door);
     let inj_sender = || {
         injector
             .as_ref()
@@ -426,6 +428,7 @@ pub(crate) async fn serve(
         knobs: HostKnobs::get(),
         host_fp: fingerprint,
         host_pq: pq_fingerprint,
+        vr: vr.clone(),
     };
     // Secondary tier: a port it cannot bind must not take the streaming host down. Loud, though.
     if let Some(plane) = web {
@@ -623,6 +626,7 @@ async fn serve_connection(
         stats,
         host_fp,
         host_pq,
+        vr,
         ..
     } = host;
     // `serve_session` takes the slot once the peer has spoken: released while a knock is parked,
@@ -638,6 +642,7 @@ async fn serve_connection(
         &profiles,
         &at.pairing_clocks,
         stats,
+        vr,
         at.sem.clone(),
     )
     .await
@@ -1100,6 +1105,7 @@ async fn serve_session(
     profiles: &Arc<crate::profiles::Profiles>,
     pairing_clocks: &PairingClocks,
     stats: Arc<StatsRecorder>,
+    vr: Option<Arc<stream::vr::VrHost>>,
     // The session slots. An unpaired knock releases its slot while parked, re-acquires on approval.
     sem: Arc<tokio::sync::Semaphore>,
 ) -> Result<Served> {
@@ -1256,6 +1262,7 @@ async fn serve_session(
         knobs: HostKnobs::get(),
         host_fp,
         host_pq,
+        vr,
     };
     let data_plane = DataPlane::Shared(
         conn.v2()
@@ -1400,6 +1407,8 @@ pub(crate) struct SessionHost {
     pub(crate) host_fp: [u8; 32],
     /// SHA-256 of this host's ML-DSA-87 certificate: the pin a client holds once it rolled over.
     pub(crate) host_pq: [u8; 32],
+    /// The VR driver socket while `PUNKTFUNK_VR=1`; `None` on every other host.
+    pub(crate) vr: Option<Arc<stream::vr::VrHost>>,
 }
 
 impl SessionHost {
@@ -1435,6 +1444,7 @@ impl SessionHost {
             knobs: HostKnobs::get(),
             host_fp: [0; 32],
             host_pq: [0; 32],
+            vr: None,
         }
     }
 }
@@ -1676,6 +1686,7 @@ async fn negotiate_session(
         resolved,
         knobs: who.knobs,
         rollover: who.rollover,
+        vr: host.vr.as_ref(),
     };
     let n = tokio::time::timeout(
         HANDSHAKE_TIMEOUT,
@@ -1709,6 +1720,11 @@ async fn negotiate_session(
     };
     let exact_rate_ok = handshake::runs_exact_rate(n.terms.compositor, tenure.mirrors());
     let format_change_ok = tenure.may_change_format();
+    // A VR session's size and format are the driver's pool: every ask to change them is refused.
+    let (live_reconfig_ok, format_change_ok) = match n.vr {
+        Some(_) => (false, false),
+        None => (live_reconfig_ok, format_change_ok),
+    };
     let codec = n.terms.codec;
     tracing::info!(
         peer = %scope.conn().remote_address(),
@@ -2199,12 +2215,12 @@ async fn stream_session(
     };
     // Explicit-rate PyroWave: the client's ramp closes with one lower pin.
     let fit_pin = hello.bitrate_kbps != 0 && codec == crate::encode::Codec::PyroWave;
-    let (source, frames, probe_only, prep) = (
-        host.opts.source,
-        host.opts.frames,
-        n.probe_only,
-        n.prep.take(),
-    );
+    // A VR session streams the driver's frames, whatever the host's own source.
+    let source = match n.vr {
+        Some(_) => Punktfunk1Source::Virtual,
+        None => host.opts.source,
+    };
+    let (frames, probe_only, prep) = (host.opts.frames, n.probe_only, n.prep.take());
     let display = display_half(
         scope,
         host,
@@ -2314,6 +2330,7 @@ fn display_half(
         terms,
         welcome,
         features,
+        vr,
         ..
     } = n;
     // Read back from what the ServerHello agreed.
@@ -2359,6 +2376,7 @@ fn display_half(
         #[cfg(target_os = "linux")]
         follows_seat,
         screens,
+        vr,
     }
 }
 

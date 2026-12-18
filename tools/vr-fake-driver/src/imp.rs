@@ -20,6 +20,8 @@ pub struct Options {
     pub stop: Arc<AtomicBool>,
     /// A haptic pulse every this many frames; 0 sends none.
     pub haptic_every: u64,
+    /// Frames are numbered from one past this, so the frames of two runs tell apart.
+    pub frame_base: u64,
 }
 
 impl Options {
@@ -32,6 +34,7 @@ impl Options {
             frames: None,
             stop: Arc::default(),
             haptic_every: 0,
+            frame_base: 0,
         }
     }
 }
@@ -44,6 +47,8 @@ pub struct Report {
     /// Frames dropped: no free buffer, or a full socket.
     pub dropped: u64,
     pub sessions: u32,
+    /// Sessions the host ended.
+    pub ends: u32,
     /// The generation of every pool lent, in order.
     pub generations: Vec<u32>,
     /// The newest head pose read from the pose plane, if the host wrote one.
@@ -75,14 +80,16 @@ pub fn run(opts: &Options) -> Result<Report, Box<(LinkError, Report)>> {
 }
 
 fn ticks(opts: &Options, link: &mut DriverLink, report: &mut Report) -> Result<(), LinkError> {
-    let mut frame = 0u64;
+    let mut frame = opts.frame_base;
     let poses = link.pose_reader();
-    while !opts.stop.load(Ordering::Relaxed) && opts.frames.is_none_or(|n| frame < n) {
+    while !opts.stop.load(Ordering::Relaxed)
+        && opts.frames.is_none_or(|n| frame - opts.frame_base < n)
+    {
         for event in link.poll()? {
             match event {
                 Event::SessionStart(_) => report.sessions += 1,
                 Event::Pool(pool) => report.generations.push(pool.generation),
-                Event::SessionEnd => {}
+                Event::SessionEnd => report.ends += 1,
             }
         }
         report.head = poses.read().map(|s| s.head).or(report.head);

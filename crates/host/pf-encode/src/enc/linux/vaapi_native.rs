@@ -74,7 +74,6 @@ pub struct NativeVaapiEncoder {
     /// The host's index for the picture being submitted, until `submit` has a session to
     /// measure [`Self::wire_offset`] against: a reopened session counts from zero.
     wire_index: Option<u32>,
-    frames: u64,
     /// One [`PendingMeta`] per picture the session holds, in encode order —
     /// `poll` pairs a collected picture back with its meta.
     meta: VecDeque<PendingMeta>,
@@ -166,7 +165,6 @@ impl NativeVaapiEncoder {
             recovery: Recovery::default(),
             wire_offset: 0,
             wire_index: None,
-            frames: 0,
             meta: VecDeque::new(),
             pipelined: false,
             ingest: CpuIngest::default(),
@@ -1017,10 +1015,8 @@ impl Encoder for NativeVaapiEncoder {
                 held.contains(&w)
             });
         session.keep([self.kept.pin, self.kept.candidate].map(|w| w.map(|w| w - offset)));
-        let pts_ns = self.frames * 1_000_000_000 / u64::from(self.params.fps_num.max(1));
-        self.frames += 1;
         self.meta.push_back(PendingMeta {
-            pts_ns,
+            pts_ns: frame.pts_ns,
             mark: plan.mark,
             source_hold,
         });

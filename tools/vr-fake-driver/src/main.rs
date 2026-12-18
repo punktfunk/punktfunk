@@ -3,8 +3,11 @@
 
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {
-    let dir = std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_else(|| "/tmp".into());
-    let mut opts = vr_fake_driver::Options::new(pf_vr_proto::socket_path(dir.as_ref()));
+    let Some(path) = pf_vr_proto::default_socket() else {
+        eprintln!("vr-fake-driver needs HOME");
+        return std::process::ExitCode::FAILURE;
+    };
+    let mut opts = vr_fake_driver::Options::new(path);
     opts.frames = std::env::args().nth(1).and_then(|n| n.parse().ok());
     opts.haptic_every = 90;
     match vr_fake_driver::run(&opts) {

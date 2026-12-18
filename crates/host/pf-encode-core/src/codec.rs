@@ -45,6 +45,8 @@ pub fn ten_bit_input(format: pf_frame::PixelFormat, negotiated_depth: u8) -> boo
 /// so each keyframe carries VPS/SPS/PPS.
 pub struct EncodedFrame {
     pub data: Vec<u8>,
+    /// Every Linux backend echoes the stamp of the frame it encodes, as submitted: a VR
+    /// session finds the frame's render pose by it.
     pub pts_ns: u64,
     /// IDR; sets the SOF/keyframe wire flags.
     pub keyframe: bool,

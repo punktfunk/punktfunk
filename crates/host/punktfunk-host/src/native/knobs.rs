@@ -48,6 +48,8 @@ pub(crate) struct HostKnobs {
     /// `PUNKTFUNK_IDD_ADAPTIVE`, on by default. Off skips the cadence adaptation: no cadence
     /// verdict for the ABR climb gate, and the encoder never escalates to pipelined retrieve.
     pub(crate) idd_adaptive: bool,
+    /// `PUNKTFUNK_VR=1`, exactly: the host listens for the VR driver and answers a headset.
+    pub(crate) vr: bool,
     /// `PUNKTFUNK_XBOX_BACKEND` as set (`hid` / `xusb`), for `gamepad::windows_xbox_hid`.
     #[cfg(target_os = "windows")]
     pub(crate) xbox_backend: Option<String>,
@@ -80,6 +82,7 @@ impl HostKnobs {
                 _ => None,
             },
             idd_adaptive: pf_host_config::env_on("PUNKTFUNK_IDD_ADAPTIVE").unwrap_or(true),
+            vr: std::env::var("PUNKTFUNK_VR").as_deref() == Ok("1"),
             #[cfg(target_os = "windows")]
             xbox_backend: std::env::var("PUNKTFUNK_XBOX_BACKEND").ok(),
         })

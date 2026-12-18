@@ -113,11 +113,11 @@ impl SessionPlanes {
 }
 
 /// The input thread, and the datagram reader that feeds it client input, mic frames and the
-/// client's feedback. Grants, pad slots and the pad feed come from the session's `controls`;
-/// the pointer route, seat devices and mic from the scope's planes; the rumble lease and the
-/// Steam pad fold from its `knobs`. The touchpad and pen it builds are the ones offered:
-/// `touchpad_on` is the session's `FEATURE_TOUCHPAD`, the pen the Welcome's `HOST_CAP_PEN`.
-/// The scope joins the thread.
+/// client's feedback, and that writes a VR session's `poses` to the pose plane. Grants, pad slots
+/// and the pad feed come from the session's `controls`; the pointer route, seat devices and mic
+/// from the scope's planes; the rumble lease and the Steam pad fold from its `knobs`. The
+/// touchpad and pen it builds are the ones offered: `touchpad_on` is the session's
+/// `FEATURE_TOUCHPAD`, the pen the Welcome's `HOST_CAP_PEN`. The scope joins the thread.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_input_plane(
     scope: &mut SessionScope,
@@ -135,6 +135,7 @@ pub(super) fn spawn_input_plane(
     touchpad_on: bool,
     feedback_tx: tokio::sync::mpsc::Sender<punktfunk_core::quic::v2::dgram::Feedback>,
     knobs: SessionKnobs,
+    poses: Option<super::stream::vr::VrPoses>,
 ) -> Result<()> {
     let conn = scope.conn().clone();
     let mic_tx = scope.planes().mic_tx.clone();
@@ -184,6 +185,7 @@ pub(super) fn spawn_input_plane(
         mic_tx,
         input_tx,
         feedback_tx,
+        poses,
     );
     Ok(())
 }
@@ -321,6 +323,7 @@ pub(super) fn spawn_planes(
             .has(punktfunk_core::quic::v2::registry::FEATURE_TOUCHPAD),
         feedback_tx,
         who.knobs,
+        n.vr.as_ref().map(super::stream::vr::VrSession::poses),
     )?;
     // Handshake complete: CONNECTED. A client rejected earlier never emits either.
     emit_connected(

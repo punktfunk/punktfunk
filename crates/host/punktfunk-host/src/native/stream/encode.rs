@@ -323,6 +323,10 @@ impl StreamState {
         // reset: regens over one stashed texture would make a dead path look healthy.
         let source = f.provenance.origin == pf_frame::FrameOrigin::Source;
         self.live.frame = f;
+        // Under the driver's own stamp: a restamp moves the frame off the key its pose has.
+        if source && let Some(vr) = self.vr.as_mut() {
+            vr.on_frame(self.live.frame.pts_ns);
+        }
         #[cfg(target_os = "linux")]
         if source && let Some(s) = self.live.restamp.as_mut() {
             self.live.frame.pts_ns = s.apply(self.live.frame.pts_ns);
@@ -519,6 +523,9 @@ impl StreamState {
         for _ in 0..owed.unwrap_or(1) {
             self.clock.inflight.push_back((capture_ns, submit_ns));
         }
+        if let Some(vr) = self.vr.as_mut() {
+            vr.submitted(self.live.frame.pts_ns, &self.facts.conn);
+        }
         let stamps = Stamps {
             queue_us,
             cap_us,
@@ -687,7 +694,11 @@ impl StreamState {
             let meta = self.au_meta(st, inflight, c.pts_ns, flags, wait_us);
             let encode_us = meta.encode_us;
             let msg = ChunkMsg {
-                data: c.data,
+                data: if last {
+                    self.au_tail(c.data, c.pts_ns)
+                } else {
+                    c.data
+                },
                 first: c.first,
                 last,
                 meta,
@@ -755,7 +766,7 @@ impl StreamState {
         self.send_hdr_meta(au.keyframe);
         let msg = FrameMsg {
             meta: self.au_meta(st, inflight, au.pts_ns, flags, wait_us),
-            data: au.data,
+            data: self.au_tail(au.data, au.pts_ns),
         };
         self.facts.bringup.mark("first_au");
         if !self.send.send(SendMsg::Frame(msg), || self.leaving()) {
@@ -764,6 +775,16 @@ impl StreamState {
         self.clock.au_seq = self.clock.au_seq.wrapping_add(1);
         self.sent += 1;
         Polled::Au
+    }
+
+    /// The last bytes of an AU on stream 0, whose encoder echoed `pts_ns`: in a VR session they
+    /// end in the frame's trailer ([`super::vr::VrSession::seal`]). Every AU of stream 0 that
+    /// leaves, whole or as its last chunk, goes through here.
+    fn au_tail(&mut self, mut data: Vec<u8>, pts_ns: u64) -> Vec<u8> {
+        if let Some(vr) = self.vr.as_mut() {
+            vr.seal(&mut data, pts_ns);
+        }
+        data
     }
 
     /// HDR metadata rides a datagram on every keyframe, and on the first AU after it changes.
@@ -1166,7 +1187,7 @@ impl StreamState {
             };
             let encode_us = (now_ns().saturating_sub(sub_ns) / 1000) as u32;
             let msg = FrameMsg {
-                data: au.data,
+                data: self.au_tail(au.data, au.pts_ns),
                 meta: AuMeta {
                     capture_ns: cap_ns,
                     epoch: self.live.epoch,

@@ -31,6 +31,7 @@ mod session_watch;
 mod state;
 mod swap;
 mod synth_abr;
+pub(super) mod vr;
 pub(super) use self::pipeline::{spawn_display_prep, DisplayPrep, PrepHandle, PreparedDisplay};
 // `geometry.rs` derives the rate a build runs at.
 pub(super) use self::pipeline::{frame_interval, stream_mhz, whole_hz};
@@ -626,6 +627,8 @@ pub(super) struct SessionContext {
     pub(super) follows_seat: bool,
     /// The client's screens when the session negotiated them, screen 0 first; `None` without.
     pub(super) screens: Option<Vec<punktfunk_core::quic::v2::msg::Screen>>,
+    /// The VR session the handshake opened: its stream is the driver's frames, on no display.
+    pub(super) vr: Option<vr::VrSession>,
 }
 
 /// The virtual-display session: bring up, then tick until the client leaves.

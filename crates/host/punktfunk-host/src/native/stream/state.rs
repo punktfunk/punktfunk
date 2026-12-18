@@ -368,6 +368,10 @@ pub(super) struct StreamState {
     pub(super) game_life: Option<crate::gamelease::SessionGuard>,
     pub(super) live: Live,
     pub(super) display: DisplayRequest,
+    /// The VR session this stream sends: the trailers of its frames. `None` on every other.
+    /// Declared after `live`, so the source drops first and the driver's slot is free before
+    /// the session's holder record clears.
+    pub(super) vr: Option<super::vr::VrSession>,
 
     // ---- for the session ----
     /// What the session encodes: a codec change re-resolves both, a compositor change the
@@ -612,12 +616,16 @@ impl StreamState {
     /// assembled state. A phase's result is a local until the struct is assembled, so one that
     /// fails drops what the phases before it started: the lease, the pipeline, the display, the
     /// ramp.
-    pub(super) fn new(ctx: SessionContext, prepared: Option<PreparedDisplay>) -> Result<Self> {
-        let compositor = ctx
-            .terms
-            .compositor
-            .expect("the Virtual source resolves a compositor during the handshake");
-        let mut plan = session_plan(&ctx, compositor);
+    pub(super) fn new(mut ctx: SessionContext, prepared: Option<PreparedDisplay>) -> Result<Self> {
+        let mut vr = ctx.vr.take();
+        let compositor = match vr {
+            Some(_) => super::vr::STAND_IN,
+            None => ctx
+                .terms
+                .compositor
+                .expect("the Virtual source resolves a compositor during the handshake"),
+        };
+        let mut plan = session_plan(&ctx, compositor, vr.is_some());
         let (cursor, mut vd_params) = display_request(&ctx, &plan, compositor);
         let (streamed_wire, slice_wire) = wire_request(&ctx);
         let (intent, bitrate_kbps, adopted) = settle_mode(&ctx, &plan, prepared.is_some());
@@ -643,10 +651,28 @@ impl StreamState {
             !facts.terms.bitrate_auto() && c.codec == crate::encode::Codec::PyroWave,
         );
         let tenure = ctx.terms.tenure;
-        let (mut display, pipe) = open_display(prepared, compositor, tenure, vd_params, cursor)?;
-        let pipe = match pipe {
-            Some(pipe) => pipe,
-            None => build_first(
+        let (mut display, pipe) = match vr {
+            Some(_) => {
+                let vd = Box::new(super::vr::NoDisplay);
+                (display(vd, compositor, tenure, vd_params, cursor), None)
+            }
+            None => open_display(prepared, compositor, tenure, vd_params, cursor)?,
+        };
+        let pipe = match (pipe, vr.as_mut()) {
+            (Some(pipe), _) => pipe,
+            (None, Some(vr)) => {
+                let req = first_request(
+                    &display,
+                    &facts,
+                    intent,
+                    plan,
+                    c.bit_depth,
+                    bitrate_kbps,
+                    &fec,
+                );
+                vr.start(&req, || facts.life.stopping())?
+            }
+            (None, None) => build_first(
                 &mut display,
                 &facts,
                 intent,
@@ -664,12 +690,16 @@ impl StreamState {
             bitrate_kbps,
             &c.ends.retarget_tx,
         );
-        let (game_shared, game_life) = start_launch(
-            ctx.launch,
-            &display,
-            live.cur_display_gen,
-            &ctx.launch_outcome,
-        );
+        // A VR session launches nothing: its handshake dropped the client's launch.
+        let (game_shared, game_life) = match vr {
+            Some(_) => (None, None),
+            None => start_launch(
+                ctx.launch,
+                &display,
+                live.cur_display_gen,
+                &ctx.launch_outcome,
+            ),
+        };
         let (send, frame_tx) = start_send(
             ramp,
             &facts,
@@ -759,12 +789,13 @@ impl StreamState {
             live_session,
             _watcher: None,
             #[cfg(target_os = "linux")]
-            seat_join: ctx.follows_seat.then_some(tenure.join_live()),
+            seat_join: (ctx.follows_seat && vr.is_none()).then_some(tenure.join_live()),
             #[cfg(target_os = "linux")]
             following: None,
             #[cfg(target_os = "linux")]
             content: None,
             game_life,
+            vr,
         };
         st.tell_connect(adopted);
         let (rx, tell) = (c.ends.screens_rx, c.ends.screen_tell_tx);
@@ -829,9 +860,12 @@ impl StreamState {
         // the id `/status` reports. Sync body, so the guard never straddles an await.
         let _session_span = tracing::info_span!("session", id = self.live_session.id).entered();
         self.facts.life.enter(crate::lifecycle::Phase::Streaming);
-        self.spawn_session_watcher();
+        // A VR session's source is the driver: no desktop switch or content change moves it.
+        if self.vr.is_none() {
+            self.spawn_session_watcher();
+        }
         #[cfg(target_os = "linux")]
-        if self.facts.format_facts.follows {
+        if self.facts.format_facts.follows && self.vr.is_none() {
             let stop = self.facts.life.stop_flag().clone();
             self.content = Some(super::session_watch::ContentFollow::spawn(stop));
         }
@@ -936,12 +970,19 @@ pub(super) fn adopt_built_bitrate(
     let _ = retarget.send((built, AckReason::Granted));
 }
 
-/// Bring-up's first phase: what the session encodes, as the handshake settled it.
+/// Bring-up's first phase: what the session encodes, as the handshake settled it. A VR session
+/// (`vr`) plans off any display.
 fn session_plan(
     ctx: &SessionContext,
     compositor: crate::vdisplay::Compositor,
+    vr: bool,
 ) -> crate::session_plan::SessionPlan {
-    let plan = resolve_plan(&ctx.terms, compositor, ctx.terms.gamescope_route.as_ref());
+    let t = &ctx.terms;
+    // The driver's frames carry no pointer, and no compositor is asked.
+    let plan = match vr {
+        true => super::pipeline::plan_off_display(t, t.codec, &t.verdict, &t.tenure, false),
+        false => resolve_plan(t, compositor, t.gamescope_route.as_ref()),
+    };
     tracing::info!(?plan, "resolved session plan");
     plan
 }
@@ -1168,7 +1209,19 @@ fn open_display(
             (vd, None)
         }
     };
-    let display = DisplayRequest {
+    let cursor = (cursor_fwd, gamescope_composite, metadata_composite);
+    Ok((display(vd, compositor, tenure, vd_params, cursor), pipe))
+}
+
+/// The display request around `vd`, its park schedule not yet armed.
+fn display(
+    vd: Box<dyn crate::vdisplay::VirtualDisplay>,
+    compositor: crate::vdisplay::Compositor,
+    tenure: crate::native::geometry::Tenure,
+    vd_params: crate::vdisplay::SessionParams,
+    (cursor_fwd, gamescope_composite, metadata_composite): CursorPlan,
+) -> DisplayRequest {
+    DisplayRequest {
         vd,
         compositor,
         tenure,
@@ -1188,8 +1241,7 @@ fn open_display(
         next_park_at: std::time::Instant::now(),
         #[cfg(target_os = "linux")]
         moves_at_arm: 0,
-    };
-    Ok((display, pipe))
+    }
 }
 
 /// Build the first pipeline on the session's display at `intent` and `bitrate_kbps`, over
@@ -1213,7 +1265,31 @@ fn build_first(
         (mode.width, mode.height),
         facts.life.stop_flag(),
     )?;
-    let req = BuildRequest {
+    let req = first_request(display, facts, intent, plan, bit_depth, bitrate_kbps, fec);
+    build_pipeline_with_retry(
+        &mut display.vd,
+        &req,
+        facts.life.quit_flag(),
+        facts.life.stop_flag(),
+        None,
+        1..=8,
+        Some(facts.bringup.as_ref()),
+    )
+}
+
+/// What the session's first pipeline is built to: screen 0 at `intent`, its rate derived at
+/// the FEC share now.
+fn first_request(
+    display: &DisplayRequest,
+    facts: &SessionFacts,
+    intent: crate::native::geometry::Intent,
+    plan: crate::session_plan::SessionPlan,
+    bit_depth: u8,
+    bitrate_kbps: u32,
+    fec: &FecState,
+) -> BuildRequest {
+    let mode = intent.mode();
+    BuildRequest {
         terms: facts.terms.clone(),
         intent,
         bitrate_kbps,
@@ -1230,16 +1306,7 @@ fn build_first(
         screen: 0,
         who: display.vd_params.client_fp,
         glass: display.vd_params.glass(),
-    };
-    build_pipeline_with_retry(
-        &mut display.vd,
-        &req,
-        facts.life.quit_flag(),
-        facts.life.stop_flag(),
-        None,
-        1..=8,
-        Some(facts.bringup.as_ref()),
-    )
+    }
 }
 
 /// The first pipeline as the loop's live one. The input thread's framing, the clipboard's
@@ -1776,6 +1843,7 @@ mod tests {
             #[cfg(target_os = "linux")]
             follows_seat: false,
             screens: None,
+            vr: None,
         }
     }
 
@@ -1791,7 +1859,7 @@ mod tests {
     fn settled(w: Welcomed, queued: &[ModeAsk], prepared: bool) -> Settled {
         let f = super::super::swap::tests::fake();
         let ctx = context(&f, w, queued);
-        let plan = session_plan(&ctx, crate::vdisplay::Compositor::Mutter);
+        let plan = session_plan(&ctx, crate::vdisplay::Compositor::Mutter, false);
         let (intent, kbps, adopted) = settle_mode(&ctx, &plan, prepared);
         let mode = intent.mode();
         let left = ctx.common.ends.reconfig.try_iter().last();
@@ -1876,7 +1944,7 @@ mod tests {
             view: None,
         };
         let ctx = context(&f, w, &[(asked, Some((32, 16)))]);
-        let plan = session_plan(&ctx, crate::vdisplay::Compositor::Mutter);
+        let plan = session_plan(&ctx, crate::vdisplay::Compositor::Mutter, false);
         let (settled, kbps, adopted) = settle_mode(&ctx, &plan, false);
         assert!(adopted);
         assert_eq!(settled.mode(), asked);
@@ -2105,7 +2173,7 @@ mod tests {
             let terms = Arc::get_mut(&mut ctx.terms).expect("the context's own terms");
             (terms.compositor, terms.gamescope_route) = (Some(compositor), route.clone());
             terms.tenure = tenure;
-            let plan = session_plan(&ctx, compositor);
+            let plan = session_plan(&ctx, compositor, false);
             let (_, params) = display_request(&ctx, &plan, compositor);
             let opens = (params.route, params.join_live);
             let want = (route, tenure.join_live());
@@ -2383,6 +2451,7 @@ mod tests {
                         owner: true,
                     },
                     launch_dropped: false,
+                    vr: None,
                 },
                 codec: crate::encode::Codec::H265,
                 live_reconfig_ok: false,
