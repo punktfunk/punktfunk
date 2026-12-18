@@ -248,7 +248,8 @@ void pf_shim_display(uint32_t id, const PfDisplay *d) {
     host->SetRecommendedRenderTargetSize(id, d->eye_width, d->eye_height);
 }
 
-// The virtual panel's vsync, now: vrserver times its frames and predictions from it.
+// A vsync of the driver's own timer, now: there is no panel. vrserver times its frames and
+// predictions from it.
 void pf_shim_vsync() {
     if (!live()) return;
     if (IVRServerDriverHost *host = VRServerDriverHost()) host->VsyncEvent(0.0);

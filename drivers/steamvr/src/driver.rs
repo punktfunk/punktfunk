@@ -43,6 +43,7 @@ mod prop {
     pub const CURRENT_UNIVERSE_ID: u32 = 2004;
     pub const IS_ON_DESKTOP: u32 = 2007;
     pub const USER_HEAD_TO_EYE_DEPTH_METERS: u32 = 2026;
+    pub const DRIVER_DIRECT_MODE_SENDS_VSYNC_EVENTS: u32 = 2043;
     pub const GRAPHICS_ADAPTER_LUID: u32 = 2045;
     pub const HAS_DISPLAY_COMPONENT: u32 = 6002;
 }
@@ -238,6 +239,8 @@ pub fn activate(id: u32, container: u64) {
     ffi::pf_shim_prop_f32(container, prop::USER_HEAD_TO_EYE_DEPTH_METERS, 0.0);
     ffi::pf_shim_prop_bool(container, prop::IS_ON_DESKTOP, false);
     ffi::pf_shim_prop_bool(container, prop::HAS_DISPLAY_COMPONENT, true);
+    // `PostPresent` reports each vsync of the driver's timer.
+    ffi::pf_shim_prop_bool(container, prop::DRIVER_DIRECT_MODE_SENDS_VSYNC_EVENTS, true);
     ffi::pf_shim_worn(container);
     let (link, session) = {
         let state = d.shared.state();
