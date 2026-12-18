@@ -8,7 +8,8 @@
 use super::*;
 use crate::native::stream::vr::{
     driver_connected, fake_steamvr, listening, opened, started_host, SteamvrSetup, AU_LEN,
-    KEEP_FOR, QUIT_WITHIN, RETURN_WITHIN, START_WITHIN, TERM_WITHIN,
+    END_WITHIN, KEEP_FOR, KILL_WITHIN, LEFT_WITHIN, QUIT_WITHIN, RETURN_WITHIN, START_WITHIN,
+    TERM_WITHIN,
 };
 use punktfunk_core::client::{ConnectParams, NativeClient};
 use punktfunk_core::quic::v2::hello::ServerHello;
@@ -1337,7 +1338,7 @@ fn a_compositor_inside_the_window_is_the_hosts() {
     let deadline = quit + QUIT_WITHIN + MARGIN;
     assert!(by(deadline, || !fake.running()), "steamvr still runs");
     host.join().unwrap().unwrap();
-    assert!(fake.state.lock().unwrap().signalled.contains(&compositor));
+    assert!(!fake.signals_to(compositor).is_empty());
 }
 
 /// A SteamVR process that starts after the launch's window, below no process of the run, is not
@@ -1364,7 +1365,7 @@ fn a_process_after_the_window_is_not_the_hosts() {
     let termed = by(quit + QUIT_WITHIN + MARGIN, || seen(&fake).1 == 1);
     assert!(termed, "the run was not signalled");
     host.join().unwrap().unwrap();
-    assert!(!fake.state.lock().unwrap().signalled.contains(&late));
+    assert!(fake.signals_to(late).is_empty());
     assert!(fake.up(), "the late process ended");
 }
 
@@ -1547,4 +1548,204 @@ fn the_owners_steamvr_started_at_the_ask_stays_the_owners() {
     host.join().unwrap().unwrap();
     assert_eq!(seen(&fake).0, 0, "steamvr was started");
     assert!(fake.owners_runs(), "the owner's steamvr was stopped");
+}
+
+/// SteamVR the host started quits at the user's stop while its room setup hangs: the launch
+/// client below Steam's reaper waits for room setup, outside the reaper's tree, and keeps the
+/// reaper up. Once no SteamVR process is left, the stop hands the launch client `SIGTERM`, which
+/// it passes on to room setup, and `SIGKILL` a beat later, without waiting out room setup's core
+/// dump. Neither the reaper nor room setup is signalled, and a session that waited for the stop
+/// starts SteamVR again.
+#[test]
+fn what_steamvr_leaves_below_its_reaper_is_ended() {
+    if child("what_steamvr_leaves_below_its_reaper_is_ended", true).is_some() {
+        return;
+    }
+    let fake = fake_steamvr(SteamvrSetup::default());
+    let host = host(19940, 2);
+    let client = dial(19940, Some(headset()));
+    trailed(&client, |n| n >= 10);
+    let (launch_client, _) = fake.room_setup_starts(None);
+    let quit = Instant::now();
+    client.disconnect_quit();
+    drop(client);
+    // SteamVR quits at the stop's ask: the stop runs, and the next start waits for it.
+    assert!(wait_for(|| !fake.up()), "steamvr did not quit");
+    let again = dial(19940, Some(headset()));
+    let bound = quit + LEFT_WITHIN + KILL_WITHIN + MARGIN;
+    let started = by(bound, || seen(&fake).0 == 2);
+    assert!(started, "steamvr was not started again");
+    trailed(&again, |n| n >= 10);
+    again.disconnect_quit();
+    drop(again);
+    host.join().unwrap().unwrap();
+    assert!(wait_for(|| !fake.running()), "steamvr still runs");
+    let st = fake.state.lock().unwrap();
+    assert_eq!((st.terms, st.kills), (1, 1));
+    drop(st);
+    let sent = fake.signals_to(launch_client);
+    assert_eq!(sent, [false, true], "the launch client's signals");
+    assert!(
+        !fake.wrongly_signalled(),
+        "a reaper or room setup was signalled"
+    );
+    assert!(!fake.room_setup_runs(), "room setup got no SIGTERM");
+}
+
+/// What SteamVR leaves below its reaper is ended by the user's stop itself, with no session
+/// after it: the launch client gets `SIGTERM`, which it hands room setup, then `SIGKILL`. The
+/// host's exit waits for that stop.
+#[test]
+fn the_stop_ends_what_steamvr_leaves_with_no_session_after() {
+    if child(
+        "the_stop_ends_what_steamvr_leaves_with_no_session_after",
+        true,
+    )
+    .is_some()
+    {
+        return;
+    }
+    let fake = fake_steamvr(SteamvrSetup::default());
+    let host = host(19948, 1);
+    let client = dial(19948, Some(headset()));
+    trailed(&client, |n| n >= 10);
+    let (launch_client, _) = fake.room_setup_starts(None);
+    client.disconnect_quit();
+    drop(client);
+    host.join().unwrap().unwrap();
+    crate::native::stream::vr::stop_on_exit();
+    let sent = fake.signals_to(launch_client);
+    assert_eq!(sent, [false, true], "the launch client's signals");
+    // Room setup ends once its core dump is written, after the SIGTERM it was handed.
+    assert!(wait_for(|| !fake.running()), "room setup got no SIGTERM");
+    assert_eq!(seen(&fake).0, 1, "steamvr was started again");
+    let wrong = fake.wrongly_signalled();
+    assert!(!wrong, "a reaper or room setup was signalled");
+}
+
+/// SteamVR does not quit at the user's stop, and its room setup, started meanwhile, hangs and
+/// starts SteamVR's monitor again outside the reaper's tree once the stop's `SIGTERM` has ended
+/// the server. That monitor is the run's by the launch's window: the stop looks again before
+/// each signal, ends it, then what is left below the reaper, and the next session starts
+/// SteamVR again.
+#[test]
+fn a_monitor_started_during_the_stop_is_ended_too() {
+    if child("a_monitor_started_during_the_stop_is_ended_too", true).is_some() {
+        return;
+    }
+    let fake = fake_steamvr(SteamvrSetup {
+        deaf: true,
+        monitor_restarts: true,
+        ..Default::default()
+    });
+    let host = host(19941, 2);
+    let client = dial(19941, Some(headset()));
+    trailed(&client, |n| n >= 10);
+    fake.room_setup_starts(None);
+    let quit = Instant::now();
+    client.disconnect_quit();
+    drop(client);
+    let again = dial(19941, Some(headset()));
+    let bound = quit + QUIT_WITHIN + LEFT_WITHIN + KILL_WITHIN + MARGIN;
+    let started = by(bound, || seen(&fake).0 == 2);
+    assert!(started, "steamvr was not started again");
+    trailed(&again, |n| n >= 10);
+    again.disconnect_quit();
+    drop(again);
+    host.join().unwrap().unwrap();
+    assert!(wait_for(|| !fake.running()), "steamvr still runs");
+    assert!(
+        !fake.wrongly_signalled(),
+        "a reaper or room setup was signalled"
+    );
+}
+
+/// SteamVR the owner ran has ended but for a room setup that never ends: its launch client keeps
+/// Steam's reaper of the app up, and Steam starts no SteamVR while it does. A VR ask starts
+/// nothing, and once its wait is over it is told that SteamVR did not start the driver. Nothing
+/// of the owner's is signalled.
+#[test]
+fn an_ask_onto_the_owners_lone_reaper_says_so() {
+    if child("an_ask_onto_the_owners_lone_reaper_says_so", true).is_some() {
+        return;
+    }
+    let fake = fake_steamvr(SteamvrSetup::default());
+    fake.owners_reaper_is_stuck();
+    let host = host(19942, 1);
+    let client = dial(19942, Some(headset()));
+    assert_eq!(ended_with(&client), "close_vr_driver_silent");
+    drop(client);
+    host.join().unwrap().unwrap();
+    assert_eq!(seen(&fake).0, 0, "steamvr was started");
+    assert_eq!(signalled(&fake), 0, "a process was signalled");
+    assert!(fake.owners_runs(), "the owner's reaper ended");
+}
+
+/// A SteamVR process of the host's run outlives `SIGKILL`, as one stuck in the kernel does. The
+/// reaper is not alone, so the stop leaves what runs below it, the launch client among them.
+#[test]
+fn a_steamvr_process_that_outlives_sigkill_keeps_the_rest_below_the_reaper() {
+    if child(
+        "a_steamvr_process_that_outlives_sigkill_keeps_the_rest_below_the_reaper",
+        true,
+    )
+    .is_some()
+    {
+        return;
+    }
+    let fake = fake_steamvr(SteamvrSetup {
+        deaf: true,
+        unkillable: true,
+        ..Default::default()
+    });
+    let host = host(19943, 1);
+    let client = dial(19943, Some(headset()));
+    trailed(&client, |n| n >= 10);
+    let (launch_client, _) = fake.room_setup_starts(Some(HANG));
+    client.disconnect_quit();
+    drop(client);
+    host.join().unwrap().unwrap();
+    // The stop started with the session's end, before the host's run returned.
+    let stopped = Instant::now();
+    let killed = || fake.state.lock().unwrap().kills > 0;
+    let bound = stopped + QUIT_WITHIN + TERM_WITHIN + KILL_WITHIN + MARGIN;
+    assert!(by(bound, killed), "no SIGKILL");
+    // A margin past the stop's bound.
+    until(stopped + QUIT_WITHIN + END_WITHIN + MARGIN);
+    assert_eq!(fake.state.lock().unwrap().terms, 1);
+    let wrong = fake.wrongly_signalled();
+    assert!(!wrong, "a reaper or room setup was signalled");
+    let named = !fake.signals_to(launch_client).is_empty();
+    assert!(!named, "the launch client was signalled");
+}
+
+/// The user quits while a launch's reaper runs before any SteamVR process. The stop waits for
+/// SteamVR to come up and has its driver quit it: nothing is signalled. SteamVR comes up only
+/// once the stop has looked at the run.
+#[test]
+fn a_quit_while_only_the_reaper_runs_waits_for_steamvr() {
+    if child("a_quit_while_only_the_reaper_runs_waits_for_steamvr", true).is_some() {
+        return;
+    }
+    let fake = fake_steamvr(SteamvrSetup {
+        slow: HANG,
+        reaper_first: true,
+        server_waits: true,
+        ..Default::default()
+    });
+    let host = host(19947, 1);
+    let client = dial(19947, Some(headset()));
+    assert!(wait_for(|| seen(&fake).0 == 1), "steamvr was not started");
+    client.disconnect_quit();
+    drop(client);
+    host.join().unwrap().unwrap();
+    // No session is left: the next look is the stop's.
+    let looks = || fake.looks.load(Ordering::Relaxed);
+    let before = looks();
+    assert!(wait_for(|| looks() > before), "the stop did not look");
+    assert!(!fake.up(), "steamvr came up before the stop looked");
+    fake.server_starts();
+    assert!(wait_for(|| !fake.running()), "steamvr still runs");
+    assert_eq!(seen(&fake), (1, 0, vec![true]));
+    assert_eq!(signalled(&fake), 0, "a process was signalled");
 }
