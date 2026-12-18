@@ -1,8 +1,9 @@
 //! The link to the host, on a thread of its own so that no SteamVR call ever waits on it.
 //!
 //! The thread connects, drains the host's messages as they come, and sends the driver's health
-//! once a second and whether SteamVR has another driver's headset, after the caps and on each
-//! change. It calls nothing of vrserver's: the host's quit waits in [`Shared`] for `RunFrame`. When the host is gone or refuses the driver, the thread drops the link, the
+//! once a second. Whether SteamVR has another driver's headset goes out on each change and again
+//! with each health. It calls nothing of vrserver's: the host's quit waits in [`Shared`] for
+//! `RunFrame`. When the host is gone or refuses the driver, the thread drops the link, the
 //! headset reads as gone, and it tries again after a pause that doubles up to [`BACKOFF_MAX`].
 //! It logs one line per change of state, never one per attempt.
 
@@ -209,6 +210,8 @@ fn serve(shared: &Shared, events: &mut impl Events) -> Option<LinkError> {
             if health_at.elapsed() >= HEALTH_EVERY {
                 health_at = Instant::now();
                 link.health(shared.health())?;
+                // A full socket drops a report, so each health tick sends it again.
+                told = None;
             }
             let other = shared.other_headset();
             if let Some(active) = other.filter(|_| other != told) {
