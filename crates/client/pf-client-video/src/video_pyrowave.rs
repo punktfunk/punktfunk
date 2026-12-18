@@ -142,6 +142,12 @@ fn device_api(vkd: &VulkanDecodeDevice) -> u32 {
     vkd.api_version.min(vk::API_VERSION_1_3)
 }
 
+/// Whether pyrowave may hear of queue family `fam` of the presenter's device: every family but
+/// the decode family, unless decoding shares the graphics family.
+fn handed_family(fam: u32, graphics_qf: u32, decode_qf: u32) -> bool {
+    fam == graphics_qf || fam != decode_qf
+}
+
 /// Content-equivalent reconstruction of the presenter device's create-infos, pinned for
 /// the `pyrowave_device` lifetime. Heap boxes: moving `Hold` moves only pointers.
 struct Hold {
@@ -176,9 +182,13 @@ impl Hold {
         };
 
         let queue_prio = Box::new([1.0f32]);
+        // Never the decode family: pyrowave picks its transfer queue among these, and the
+        // decode queue is a Vulkan Video decoder's, under `decode_queue_lock`. Without it,
+        // pyrowave's transfer work shares the queue it is handed, under `queue_lock`.
         let mut queue_cis: Vec<vk::DeviceQueueCreateInfo<'static>> = vkd
             .queue_families
             .iter()
+            .filter(|&&fam| handed_family(fam, vkd.graphics_qf, vkd.decode_qf))
             .map(|&fam| {
                 let mut ci = vk::DeviceQueueCreateInfo::default().queue_family_index(fam);
                 ci.queue_count = 1;
@@ -1707,7 +1717,27 @@ impl Drop for PyroWaveDecoder {
 
 #[cfg(test)]
 mod tests {
-    use super::{au_dims, check_open, check_resize, push_in_place, seq_header_dims, MAX_RETIRED};
+    use super::{
+        au_dims, check_open, check_resize, handed_family, push_in_place, seq_header_dims,
+        MAX_RETIRED,
+    };
+
+    /// pyrowave never hears of the decode family, except where decoding shares the graphics
+    /// family: a card's decode family can report transfer, and pyrowave would submit there.
+    #[test]
+    fn the_decode_family_is_not_handed_to_pyrowave() {
+        let handed = |families: &[u32], graphics, decode| -> Vec<u32> {
+            let keep = |f: &&u32| handed_family(**f, graphics, decode);
+            families.iter().filter(keep).copied().collect()
+        };
+        assert_eq!(
+            handed(&[0, 3], 0, 3),
+            [0],
+            "the presenter with Vulkan Video"
+        );
+        assert_eq!(handed(&[0], 0, 0), [0], "decoding on the graphics family");
+        assert_eq!(handed(&[0, 2], 0, 0), [0, 2], "a compute family stays");
+    }
 
     /// LE encoding of `BitstreamSequenceHeader` (pyrowave_common.hpp): word 0 =
     /// width_minus_1:14 | height_minus_1:14 | sequence:3 | extended:1; word 1 =
