@@ -21,6 +21,8 @@ VENDORED THIRD-PARTY SOURCE (inside first-party crates)
   Halliday (copied source, crates/client/pf-psvr2) — https://github.com/ThiagoTelho/halliday
   Monado psvr2 driver (through Halliday, crates/client/pf-psvr2) — https://gitlab.freedesktop.org/monado/monado
   GAV PSVR2 Player (through Halliday, crates/client/pf-psvr2) — https://github.com/GAVProject/gav-psvr2-player-mac
+  Halliday lens model (Swift port, clients/apple/Sources/PunktfunkKit/VR/vendor) — https://github.com/ThiagoTelho/halliday
+  Monado psvr2 lens model (through Halliday, clients/apple/Sources/PunktfunkKit/VR/vendor) — https://gitlab.freedesktop.org/monado/monado
   Font Awesome Free brand icons (vendored, assets/os-icons) — https://fontawesome.com
   Simple Icons (vendored, assets/os-icons) — https://simpleicons.org
   Bazzite logo (vendored, assets/os-icons) — https://github.com/ublue-os/bazzite
@@ -9883,7 +9885,7 @@ SOFTWARE.
 
 
 ----------------------------------------------------------------------------
-The following license (LICENSE) applies to: Halliday (copied source, crates/client/pf-psvr2)
+The following license (LICENSE) applies to: Halliday (copied source, crates/client/pf-psvr2), Halliday lens model (Swift port, clients/apple/Sources/PunktfunkKit/VR/vendor)
 ----------------------------------------------------------------------------
 MIT License
 
@@ -13094,7 +13096,7 @@ THE SOFTWARE.
 
 
 ----------------------------------------------------------------------------
-The following license (LICENSE-MONADO) applies to: Monado psvr2 driver (through Halliday, crates/client/pf-psvr2)
+The following license (LICENSE-MONADO) applies to: Monado psvr2 driver (through Halliday, crates/client/pf-psvr2), Monado psvr2 lens model (through Halliday, clients/apple/Sources/PunktfunkKit/VR/vendor)
 ----------------------------------------------------------------------------
 Copyright 2023, Jan Schmidt
 Copyright 2024, Joel Valenciano
