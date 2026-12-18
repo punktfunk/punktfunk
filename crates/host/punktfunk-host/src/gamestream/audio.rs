@@ -18,7 +18,7 @@
 use crate::audio::SAMPLE_RATE;
 use {
     super::AUDIO_PORT,
-    crate::audio::{self, AudioCapSlot, Ready},
+    crate::audio::{self, frame::FrameAssembler, pacer::Pacer, AudioCapSlot, Ready},
     anyhow::{Context, Result},
     cbc::cipher::{block_padding::Pkcs7, BlockModeEncrypt, KeyIvInit},
     std::net::UdpSocket,
@@ -321,7 +321,6 @@ fn run(
         running,
         on_lost,
         Instant::now,
-        std::thread::sleep,
     );
     // Releases the routing claim and parks a live capturer; a dead one is already gone.
     lease.park(audio_cap);
@@ -358,57 +357,6 @@ fn pcm_s16le(frame: &[f32], out: &mut [u8]) -> usize {
     frame.len() * 2
 }
 
-/// Longest capture wait per loop turn: how late a stop is seen.
-const STOP_POLL: Duration = Duration::from_millis(100);
-/// How far behind the pacer may fall before it re-anchors instead of catching up.
-const PACE_REANCHOR: Duration = Duration::from_millis(100);
-
-/// When each frame leaves: one per `frame` of the wall clock from the loop's start. Behind by
-/// more than [`PACE_REANCHOR`], the schedule restarts at now: chasing a quiet stretch would send
-/// every later chunk as a burst. A send that leaves one capture chunk plus one frame queued
-/// earns a second frame in the same slot, never twice in a row, so a capture clock faster than
-/// the host's drains instead of growing the delay.
-struct SendClock {
-    due: Instant,
-    frame: Duration,
-    /// Recent capture chunk in samples: the bonus threshold with one frame on top.
-    max_chunk: audio::capture_policy::RecentMax<usize>,
-    bonus_taken: bool,
-}
-
-impl SendClock {
-    fn new(frame: Duration, now: Instant) -> SendClock {
-        SendClock {
-            due: now,
-            frame,
-            max_chunk: Default::default(),
-            bonus_taken: false,
-        }
-    }
-
-    fn chunk(&mut self, len: usize, now: Instant) {
-        self.max_chunk.note(len, now);
-    }
-
-    /// A frame of `frame_len` samples left at `now` with `left` still queued: how long to sleep
-    /// before the next. Zero sends it now.
-    fn sent(&mut self, now: Instant, left: usize, frame_len: usize) -> Duration {
-        let bonus = !self.bonus_taken && left >= self.max_chunk.get() + frame_len;
-        self.bonus_taken = bonus;
-        if bonus {
-            return Duration::ZERO;
-        }
-        self.due += self.frame;
-        if self.due > now {
-            return (self.due - now).min(Duration::from_millis(20));
-        }
-        if now.duration_since(self.due) > PACE_REANCHOR {
-            self.due = now;
-        }
-        Duration::ZERO
-    }
-}
-
 /// One audio send's result as the loop reads it: `Err` means the client is gone. A packet a full
 /// send buffer refuses is counted in `lost` and the loop goes on as if the network had lost it.
 fn send_outcome(sent: std::io::Result<usize>, lost: &mut u64) -> std::io::Result<()> {
@@ -434,7 +382,6 @@ fn audio_body(
     on_lost: &super::OnSessionLost,
     // The wall clock, passed in so a test runs the loop on simulated time.
     now: impl Fn() -> Instant,
-    sleep: impl Fn(Duration),
 ) -> Result<()> {
     let layout = layout_for(&params);
     // Hard CBR: FEC shards must be equal length, and the client asserts a constant
@@ -456,7 +403,10 @@ fn audio_body(
     } as usize;
     let samples_per_channel = SAMPLE_RATE as usize * frame_ms / 1000;
     let frame_len = samples_per_channel * layout.channels as usize;
-    let mut acc: Vec<f32> = Vec::with_capacity(frame_len * 4);
+    // Capture opens at the asked channel count; 7.1.4's four heights are padded per frame.
+    let cap_ch = layout.channels.min(MAX_CAPTURE_CHANNELS);
+    let frame_in = samples_per_channel * cap_ch as usize;
+    let mut acc: Vec<f32> = Vec::with_capacity(frame_in * 4);
     let mut out = vec![0u8; (frame_len * 2).max(1400)];
     let mut seq: u16 = 0;
     let mut timestamp: u32 = 0;
@@ -468,12 +418,15 @@ fn audio_body(
     let mut fec_block: Vec<Vec<u8>> = Vec::with_capacity(FEC_DATA_SHARDS);
     let (mut fec_base_seq, mut fec_base_ts) = (0u16, 0u32);
     let mut fec_skipped = false;
-    // Pace to packet duration. PipeWire hands ~1024-frame chunks; bursting them
-    // glitches the client's low-latency jitter buffer.
-    let mut clock = SendClock::new(Duration::from_millis(frame_ms as u64), now());
-    // Soft-limited capture gain (`PUNKTFUNK_AUDIO_GAIN`); do not clamp — see
-    // `crate::audio::capture_gain`.
-    let gain = crate::audio::capture_gain();
+    // One frame per slot of the capture clock, and silence over a capture hole, so the client's
+    // low-latency jitter buffer neither bursts nor runs dry. A hole fades at both edges.
+    let mut pacer = Pacer::new(
+        frame_ms as u32 * 1_000,
+        frame_in,
+        Duration::from_millis(frame_ms as u64),
+        now(),
+    );
+    let mut asm = FrameAssembler::new(SAMPLE_RATE, cap_ch, frame_in, audio::capture_gain());
     tracing::info!(
         channels = layout.channels,
         streams = layout.streams,
@@ -490,31 +443,43 @@ fn audio_body(
         match lease.ready(stopped) {
             Ready::Live => {}
             Ready::Down => continue,
-            // The partial frame and the open FEC block straddle the gap. The next block starts
-            // at `seq % 4 == 0`, so parity stays aligned.
+            // The partial frame and the open FEC block straddle the gap, and the new capture
+            // starts mid-waveform. The next block starts at `seq % 4 == 0`, so parity stays
+            // aligned.
             Ready::Reopened => {
                 acc.clear();
                 fec_block.clear();
+                asm.fade_in_next();
             }
         }
-        // Bounded so a stop is seen well inside `/resume`'s wait for this thread; a quiet
-        // host would otherwise hold port 48000 for the backend's whole 5 s timeout.
-        let Some(chunk) = lease.next_chunk(Some(STOP_POLL)) else {
+        // Wakes on a chunk or the next owed slot. With nothing owed the wait is the pacer's stop
+        // poll, so a stop is seen well inside `/resume`'s wait for this thread.
+        let Some(chunk) = lease.next_chunk(Some(pacer.wake_budget(now(), acc.len()))) else {
             continue;
         };
-        // Fewer capture channels than the layout (7.1.4) are padded with silence per frame.
-        let cap_ch = lease.live().channels() as usize;
-        let frame_in = samples_per_channel * cap_ch;
-        clock.chunk(chunk.len(), now());
-        acc.extend_from_slice(&chunk);
+        if !chunk.is_empty() {
+            let quantum = Duration::from_nanos(
+                chunk.len() as u64 * 1_000_000_000 / (u64::from(cap_ch) * u64::from(SAMPLE_RATE)),
+            );
+            // The wire went quiet across the hole this chunk ends: the partial is from before it.
+            if pacer.on_chunk(now(), chunk.len(), quantum) {
+                acc.clear();
+            }
+            acc.extend_from_slice(&chunk);
+        }
         // Back to the capturer, which refills it on its realtime callback instead of allocating.
         lease.recycle(chunk);
-        // The stop is read per frame: with a standing backlog this loop need never empty `acc`.
-        while acc.len() >= frame_in && !stopped() {
-            let mut frame = pad_channels(acc.drain(..frame_in), cap_ch, layout.channels.into());
-            if gain != 1.0 {
-                punktfunk_core::audio::apply_gain(&mut frame, gain);
-            }
+        pacer.wake();
+        loop {
+            let slot = pacer.release(now(), acc.len()).slot;
+            let Some(frame) = asm.next(slot, &mut acc) else {
+                break;
+            };
+            let frame = pad_channels(
+                frame.samples.iter().copied(),
+                cap_ch.into(),
+                layout.channels.into(),
+            );
             let n = match enc.as_mut() {
                 Some(enc) => enc.encode_float(&frame, &mut out).context("opus encode")?,
                 None => pcm_s16le(&frame, &mut out),
@@ -571,25 +536,7 @@ fn audio_body(
             if sent % 400 == 0 {
                 tracing::debug!(sent, lost, "audio: streaming");
             }
-
-            // What the capture already holds joins `acc`, so the clock judges the whole backlog.
-            let at = now();
-            while let Some(c) = lease
-                .next_chunk(Some(Duration::ZERO))
-                .filter(|c| !c.is_empty())
-            {
-                clock.chunk(c.len(), at);
-                acc.extend_from_slice(&c);
-                lease.recycle(c);
-            }
-            if !lease.is_live() {
-                break;
-            }
-            // Sleep only when ahead; a capture burst must not queue sleeps.
-            let wait = clock.sent(at, acc.len(), frame_in);
-            if !wait.is_zero() {
-                sleep(wait);
-            }
+            pacer.sent();
         }
     }
     if lost > 0 {
@@ -668,62 +615,6 @@ mod tests {
         assert_eq!(SAMPLE_RATE as usize * 10 / 1000, 480);
     }
 
-    /// The audio loop on simulated time: 48 kHz stereo in `chunk`-sample chunks from a capture
-    /// clock `ppm` off the host's, sent as 5 ms frames for `secs`. Each send's time from the
-    /// start, and the most audio queued after one. `bonus: false` never sends a second frame in
-    /// a slot.
-    fn pace_replay(chunk: usize, ppm: i64, secs: u64, bonus: bool) -> (Vec<Duration>, usize) {
-        let frame = 480;
-        let t0 = Instant::now();
-        let arrival = |k: u64| {
-            let ns = k as u128 * chunk as u128 * 1_000_000_000_000_000
-                / (96_000 * (1_000_000 + ppm) as u128);
-            t0 + Duration::from_nanos(ns as u64)
-        };
-        let mut clock = SendClock::new(Duration::from_millis(5), t0);
-        let (mut now, mut next, mut acc) = (t0, 0u64, 0usize);
-        let (mut sends, mut most) = (Vec::new(), 0usize);
-        let end = t0 + Duration::from_secs(secs);
-        while now < end {
-            now = now.max(arrival(next));
-            next += 1;
-            clock.chunk(chunk, now);
-            acc += chunk;
-            // The loop's stop check: a standing backlog never empties `acc`.
-            while acc >= frame && now < end {
-                sends.push(now - t0);
-                acc -= frame;
-                while arrival(next) <= now {
-                    clock.chunk(chunk, now);
-                    acc += chunk;
-                    next += 1;
-                }
-                most = most.max(acc);
-                clock.bonus_taken |= !bonus;
-                now += clock.sent(now, acc, frame);
-            }
-        }
-        (sends, most)
-    }
-
-    /// A capture clock 50 ppm fast, at a 5 ms and a 21 ms chunk: the backlog stays bounded,
-    /// where one frame a slot grows it by 50 µs every second. On time no slot sends twice, so
-    /// every frame leaves when one frame a slot sends it.
-    #[test]
-    fn a_fast_capture_clock_cannot_grow_the_backlog() {
-        for chunk in [480, 2048] {
-            let (_, most) = pace_replay(chunk, 50, 1200, true);
-            let (_, grown) = pace_replay(chunk, 50, 1200, false);
-            assert!(most < 2 * chunk + 480, "{chunk}: {most} samples queued");
-            // 1200 s at 50 ppm is 60 ms: 5 760 samples of 48 kHz stereo.
-            assert!(grown > most + 3_000, "{chunk}: {grown} against {most}");
-            assert!(
-                pace_replay(chunk, 0, 1200, true) == pace_replay(chunk, 0, 1200, false),
-                "{chunk}: on time, a frame left off one frame a slot's schedule"
-            );
-        }
-    }
-
     /// Capture on simulated time: 48 kHz stereo in `chunk`-sample chunks at [`LEVEL`] from a
     /// clock `ppm` off the host's. A chunk due inside `hole` is never captured. Past `end` it
     /// clears `running`. `t` is the simulated time in ns since the start; a wait moves it on.
@@ -747,7 +638,7 @@ mod tests {
 
     impl audio::AudioCapturer for Scripted {
         fn next_chunk(&mut self) -> Result<Vec<f32>> {
-            self.next_chunk_within(STOP_POLL)
+            self.next_chunk_within(MS(100))
         }
 
         fn next_chunk_within(&mut self, budget: Duration) -> Result<Vec<f32>> {
@@ -820,9 +711,6 @@ mod tests {
             &running,
             &on_lost,
             || t0 + at(),
-            |d| {
-                t.fetch_add(d.as_nanos() as u64, Ordering::SeqCst);
-            },
         )
         .unwrap();
         sent
@@ -868,17 +756,18 @@ mod tests {
         (total / n.max(1), most)
     }
 
-    /// A 200 ms capture hole in 5 ms chunks: no packet leaves inside it, so the client's buffer
-    /// runs dry after a full-level sample, and the first packet after it starts at full level.
+    /// A 200 ms capture hole in 5 ms chunks is covered with 40 frames of silence, one per slot
+    /// it left empty, once it outlasts two frames. The silence fades out of the last level heard
+    /// over 1 ms, and the audio after the hole fades back in.
     #[test]
-    fn a_capture_hole_sends_nothing_then_resumes_at_full_level() {
+    fn a_capture_hole_is_covered_with_faded_silence() {
         let hole = MS(400)..MS(600);
         let sent = pcm_packets(&replay(480, 0, 1, hole.clone(), None));
-        let inside = sent.iter().filter(|(at, _)| hole.contains(at)).count();
-        let before = &sent.iter().rfind(|(at, _)| *at < hole.start).unwrap().1;
+        let inside: Vec<_> = sent.iter().filter(|(at, _)| hole.contains(at)).collect();
         let after = &sent.iter().find(|(at, _)| *at >= hole.end).unwrap().1;
-        let edges = (inside, before[before.len() - 1], after[0]);
-        assert_eq!(edges, (0, 16383, 16383));
+        let first = &inside[0].1;
+        let edges = (inside.len(), first[0], first[96], after[0]);
+        assert_eq!(edges, (40, 16382, 0, 1));
     }
 
     /// Every data packet, across a capture hole too, moves `seq` by one and `timestamp` by
@@ -909,18 +798,18 @@ mod tests {
     }
 
     /// Audio held in the host at a 5 ms and a 21 ms chunk. A capture clock 100 ppm fast holds
-    /// more than an on-time one: the fixed grid lets the backlog creep up to the second-frame
-    /// threshold. At 1 % fast the second frame keeps it bounded.
+    /// no more than an on-time one plus 1 ms: the schedule follows the capture clock. At 1 %
+    /// fast the second frame per slot keeps it bounded.
     #[test]
-    fn a_fast_capture_clock_holds_more_audio() {
+    fn a_fast_capture_clock_holds_no_more_audio() {
         for chunk in [480, 2048] {
             let on_time = standing_queue(chunk, 0, 70);
             let drift = standing_queue(chunk, 100, 240);
+            let fast = standing_queue(chunk, 10_000, 70);
             assert!(
-                drift.0 > on_time.0 + 200,
+                drift.0 <= on_time.0 + 96,
                 "{chunk}: {drift:?}, on time {on_time:?}"
             );
-            let fast = standing_queue(chunk, 10_000, 70);
             assert!(fast.1 < 2 * chunk + 480, "{chunk}: {fast:?}");
         }
     }
