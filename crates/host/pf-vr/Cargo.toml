@@ -1,0 +1,29 @@
+# The VR source: the host's end of the SteamVR driver socket, the buffer pools it lends the
+# driver, and VrCapturer, which hands the driver's finished frames to the stream loop. Linux-only;
+# on other targets this crate is an empty lib so a dependent can take a plain dependency.
+[package]
+name = "pf-vr"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT OR Apache-2.0"
+description = "punktfunk host VR source: the SteamVR driver socket, lent buffer pools and VrCapturer."
+publish = false
+
+[target.'cfg(target_os = "linux")'.dependencies]
+pf-vr-proto = { path = "../pf-vr-proto" }
+pf-capture = { path = "../pf-capture" }
+pf-frame = { path = "../pf-frame" }
+# GBM pool allocation, the DRM fourccs and the per-source zero-copy health.
+pf-zerocopy = { path = "../pf-zerocopy" }
+anyhow = "1"
+tracing = "0.1"
+# The listening socket, its accept wake-up pipe, the peer's credentials, the buffer memfds.
+rustix = { version = "1", features = ["event", "fs", "net", "pipe", "process"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The driver the integration tests run against the real socket.
+vr-fake-driver = { path = "../../../tools/vr-fake-driver" }
+
+[lints]
+workspace = true
