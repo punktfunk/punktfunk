@@ -460,7 +460,7 @@
 	"close_unlock_update_app": "This profile needs its account password, and this version of Punktfunk can't send it. Update Punktfunk on this device.",
 	"close_vr_driver_missing": "SteamVR on the host doesn't have the Punktfunk driver. Reinstall Punktfunk on the host, then connect again.",
 	"close_vr_driver_silent": "SteamVR on the host didn't start the Punktfunk driver. Restart SteamVR on the host, then connect again.",
-	"close_vr_headset_in_use": "SteamVR on the host is using another headset. Connect again once that headset is no longer in use.",
+	"close_vr_headset_in_use": "SteamVR on the host is using another headset. Quit SteamVR on the host and disconnect that headset, then connect again.",
 	"close_vr_not_installed": "SteamVR isn't installed on the host. Install it from Steam on the host, then connect again.",
 	"close_vr_steam_not_running": "Steam didn't start on the host. Start Steam on the host, then connect again.",
 	"close_vr_stopped": "SteamVR stopped on the host. Connect again to start it.",
