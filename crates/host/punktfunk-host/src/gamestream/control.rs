@@ -2360,6 +2360,57 @@ mod tests {
         assert_eq!(life.reason(), operator);
     }
 
+    /// A Moonlight session's row shows the mask its input filter reads: the owner's gamepad-only
+    /// record, then a console edit of it, each within a tick.
+    #[test]
+    fn the_session_row_shows_the_mask_the_input_filter_reads() {
+        use crate::native_pairing::{Access, NativePairing};
+        let _registry = crate::session_status::tests::registry_lock();
+        let owner = [0x5a; 32];
+        let fp_hex = hex::encode(owner);
+        let p = crate::test_support::scratch().join("pf-gs-row-mask.json");
+        let np =
+            std::sync::Arc::new(NativePairing::load_with(Some(p.clone()), None, false).unwrap());
+        let only = |grants| Access {
+            grants,
+            expires_unix: None,
+            until_disconnect: false,
+        };
+        np.add_with_access("Deck", &fp_hex, Some(only(GRANT_GAMEPAD)))
+            .unwrap();
+        let state = launched_state();
+        *state.launch.lock().unwrap() = launched(None).map(|l| super::LaunchSession {
+            gcm_key: KEY,
+            owner_fp: Some(owner),
+            ..l
+        });
+        let _ = state.access.set(np.clone());
+        state.streaming.store(true, Ordering::SeqCst);
+        let _row = crate::session_status::register(crate::session_status::Registration {
+            plane: crate::events::Plane::Gamestream,
+            ..crate::session_status::Registration::fake(&fp_hex[..12])
+        });
+        let row_mask = || {
+            crate::session_status::snapshot()
+                .iter()
+                .find(|s| s.client == fp_hex[..12])
+                .map(|s| s.grants)
+        };
+        let mut access = None;
+        let mut peer = super::ControlPeer::new();
+        let (tx, _rx) = channel();
+        let (mut filter, mut rows) = (Vec::new(), Vec::new());
+        for grants in [GRANT_GAMEPAD, GRANT_GAMEPAD | GRANT_KEYBOARD] {
+            assert!(np.set_access(&fp_hex, only(grants)).unwrap());
+            super::tick_access(&mut access, &state, &mut peer, &tx);
+            filter.push(super::filter_mask(&access));
+            rows.push(row_mask());
+        }
+        assert_eq!(filter, [GRANT_GAMEPAD, GRANT_GAMEPAD | GRANT_KEYBOARD]);
+        assert_eq!(rows, [Some(GRANT_ALL); 2]);
+        let _ = std::fs::remove_file(&p);
+    }
+
     /// A grant withdrawn mid-press lets go of what it covered: the key-up the client can no
     /// longer send goes out from here, the pads rest, and what the other grants hold stays.
     #[test]
