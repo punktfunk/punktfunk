@@ -177,6 +177,11 @@ pub const HOST_CAP2_DELIVERY: u8 = 0x20;
 /// before it. Motion, scroll and pads stay datagrams. Without the bit every event is a datagram.
 pub const HOST_CAP2_INPUT_EDGES: u8 = 0x40;
 
+/// [`Welcome::host_caps2`](crate::quic::Welcome::host_caps2): the host serves VR, started with
+/// `PUNKTFUNK_VR=1` and with SteamVR installed. A client offers a headset only to a host that
+/// set it at its last connect. The last free `host_caps2` bit.
+pub const HOST_CAP2_VR: u8 = 0x80;
+
 pub use pf_video_codec::Codec;
 
 /// [`Hello::video_codecs`]: H.264 / AVC. The software encode path emits H.264, so a client
@@ -521,6 +526,7 @@ mod tests {
                 ("HOST_CAP2_RAMP", HOST_CAP2_RAMP),
                 ("HOST_CAP2_DELIVERY", HOST_CAP2_DELIVERY),
                 ("HOST_CAP2_INPUT_EDGES", HOST_CAP2_INPUT_EDGES),
+                ("HOST_CAP2_VR", HOST_CAP2_VR),
             ],
         ),
         (

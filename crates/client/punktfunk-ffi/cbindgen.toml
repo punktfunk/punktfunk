@@ -45,6 +45,8 @@ exclude = [
     # In C the trigger effect's length is `PUNKTFUNK_HID_EFFECT_MAX`, the size of
     # `PunktfunkHidOutput::effect`; the FFI ties it to this constant.
     "TRIGGER_EFFECT_MAX",
+    # The VR bit enters the C header with the Mac client's VR slice: a new define bumps the ABI.
+    "HOST_CAP2_VR",
 ]
 # Reached by no exported SIGNATURE, so cbindgen's sweep misses it — but a C embedder needs the
 # vocabulary: `punktfunk_connection_end_reason` and `punktfunk_end_class` each write one as a bare
