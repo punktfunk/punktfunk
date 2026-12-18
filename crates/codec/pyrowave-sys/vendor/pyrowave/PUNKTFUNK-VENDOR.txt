@@ -87,6 +87,10 @@ number is never reused.
     PyroWave and Granite log to the caller. create_device_by_compat logs the
     step behind each NO_VULKAN, and Granite the VkResult of a failed instance
     or device creation.
+  0021-borrowed-device-waits-own-queue.patch — on a device Granite borrowed,
+    wait_idle_nolock waits for its own queues under the queue lock, and
+    Context::destroy_device does not idle the device. An owned device waits
+    as before.
 
 Retired (upstream carries the fix):
   0003 devel-encode-16bit-read — pyrowave a62f374 (2026-10-03) sizes the devel
