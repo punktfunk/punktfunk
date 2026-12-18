@@ -1,7 +1,8 @@
 //! The link to the host, on a thread of its own so that no SteamVR call ever waits on it.
 //!
 //! The thread connects, drains the host's messages as they come, and sends the driver's health
-//! once a second. When the host is gone or refuses the driver, the thread drops the link, the
+//! once a second and whether SteamVR has another driver's headset, after the caps and on each
+//! change. It calls nothing of vrserver's: the host's quit waits in [`Shared`] for `RunFrame`. When the host is gone or refuses the driver, the thread drops the link, the
 //! headset reads as gone, and it tries again after a pause that doubles up to [`BACKOFF_MAX`].
 //! It logs one line per change of state, never one per attempt.
 
@@ -11,7 +12,7 @@ use pf_vr_proto::msg::{FormatModifier, Health, Pool, SessionStart};
 use pf_vr_proto::shm::PoseReader;
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -55,6 +56,10 @@ pub struct Shared {
     /// A link is up, or the thread is connecting: a session may still come.
     trying: AtomicBool,
     wake: Condvar,
+    /// The host asked to quit SteamVR, and `RunFrame` has not raised the event yet.
+    quit: AtomicBool,
+    /// Whether SteamVR has another driver's headset: 0 before the first look, 1 no, 2 yes.
+    other_headset: AtomicU8,
 }
 
 impl Shared {
@@ -79,6 +84,24 @@ impl Shared {
 
     pub fn trying(&self) -> bool {
         self.trying.load(Ordering::Relaxed)
+    }
+
+    /// Takes the host's quit, once.
+    pub fn take_quit(&self) -> bool {
+        self.quit.swap(false, Ordering::Relaxed)
+    }
+
+    /// What the last look at SteamVR's devices found; `true` when it changed.
+    pub fn set_other_headset(&self, active: bool) -> bool {
+        let v = 1 + u8::from(active);
+        self.other_headset.swap(v, Ordering::Relaxed) != v
+    }
+
+    fn other_headset(&self) -> Option<bool> {
+        match self.other_headset.load(Ordering::Relaxed) {
+            0 => None,
+            v => Some(v == 2),
+        }
     }
 
     fn health(&self) -> Health {
@@ -165,6 +188,7 @@ fn run(shared: &Shared, path: &std::path::Path, caps: &[FormatModifier], mut eve
 /// Serve the live link until it fails, which is its end, or a stop (`None`).
 fn serve(shared: &Shared, events: &mut impl Events) -> Option<LinkError> {
     let mut health_at = Instant::now();
+    let mut told = None;
     // A copy of the socket, so the wait holds no lock the frame path takes.
     let sock = match shared
         .link()
@@ -185,6 +209,11 @@ fn serve(shared: &Shared, events: &mut impl Events) -> Option<LinkError> {
             if health_at.elapsed() >= HEALTH_EVERY {
                 health_at = Instant::now();
                 link.health(shared.health())?;
+            }
+            let other = shared.other_headset();
+            if let Some(active) = other.filter(|_| other != told) {
+                link.other_headset(active)?;
+                told = other;
             }
             Ok(got)
         });
@@ -217,6 +246,10 @@ fn serve(shared: &Shared, events: &mut impl Events) -> Option<LinkError> {
                     log("vr session ended");
                     events.gone();
                     shared.state().session = None;
+                }
+                Event::Quit => {
+                    log("vr host asks SteamVR to quit");
+                    shared.quit.store(true, Ordering::Relaxed);
                 }
             }
         }
@@ -341,6 +374,32 @@ mod tests {
             shared.state().session.is_some()
         });
         assert!(server.driver_connected());
+
+        shared.stop();
+        thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The host's quit waits for `RunFrame` and leaves the link up; the host hears each change
+    /// of the other headset.
+    #[test]
+    fn quit_waits_for_run_frame_and_the_other_headset_reaches_the_host() {
+        let dir = std::env::temp_dir().join(format!("pf-vr-driver-quit-{}", std::process::id()));
+        let path = dir.join("vr.sock");
+        let server = VrServer::bind(&path).unwrap();
+        let shared = Arc::new(Shared::default());
+        let thread = spawn(shared.clone(), path, Vec::new(), ()).unwrap();
+        until("the driver", || server.driver_connected());
+        assert!(server.quit_steamvr());
+        until("the quit", || shared.take_quit());
+        assert!(!shared.take_quit(), "one quit, taken once");
+        assert!(server.driver_connected());
+
+        assert!(shared.set_other_headset(true));
+        until("another headset", || server.other_headset());
+        assert!(!shared.set_other_headset(true));
+        assert!(shared.set_other_headset(false));
+        until("the other headset's end", || !server.other_headset());
 
         shared.stop();
         thread.join().unwrap();

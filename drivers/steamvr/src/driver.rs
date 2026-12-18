@@ -4,6 +4,11 @@
 //! added, so the driver adds the headset at the first session it sees, and between sessions
 //! reports it disconnected, with no valid pose. Before the first session it adds nothing, and a
 //! headset another driver adds keeps SteamVR to itself.
+//!
+//! The driver looks for such a headset once a second in `RunFrame`, which vrserver first calls
+//! once every driver's `Init` has added its devices, and the link thread tells the host. The
+//! host's quit is raised from `RunFrame` too: only vrserver's own calls into the driver call
+//! back into vrserver.
 
 use crate::ffi::{self, PfDisplay, PfPose};
 use crate::gpu::Gpu;
@@ -29,6 +34,11 @@ pub const FALLBACK_DISPLAY: PfDisplay = PfDisplay {
 };
 
 const NO_DEVICE: u32 = u32::MAX;
+/// OpenVR's `TrackedDeviceClass_HMD`, and its `k_unMaxTrackedDeviceCount`.
+const CLASS_HMD: i32 = 1;
+const MAX_DEVICES: u32 = 64;
+/// How often `RunFrame` looks for another driver's headset.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
 
 /// OpenVR's `ETrackedDeviceProperty` values the driver sets.
 mod prop {
@@ -67,6 +77,8 @@ struct Device {
     container: Option<u64>,
     /// The link and session whose display facts SteamVR holds.
     shown: Option<(u64, u32)>,
+    /// When `RunFrame` last looked for another driver's headset.
+    looked: Option<Instant>,
 }
 
 /// What [`Driver::follow`] tells vrserver.
@@ -96,6 +108,25 @@ impl Device {
             }
             _ => Step::Nothing,
         }
+    }
+}
+
+/// Whether SteamVR's devices, each `(class, serial)`, hold another driver's headset. Ours, by
+/// its serial, never counts.
+fn other_headset(devices: impl IntoIterator<Item = (i32, String)>) -> bool {
+    devices
+        .into_iter()
+        .any(|(class, serial)| class == CLASS_HMD && serial != SERIAL)
+}
+
+/// Looks at vrserver's devices, which it numbers from 0 without gaps, and tells the link thread.
+fn look(shared: &Shared) {
+    let devices = (0..MAX_DEVICES)
+        .map(ffi::device)
+        .take_while(|(class, _)| *class != 0);
+    let active = other_headset(devices);
+    if shared.set_other_headset(active) {
+        ffi::log(&format!("another driver's headset active: {active}"));
     }
 }
 
@@ -216,6 +247,26 @@ pub fn run_frame() {
     let Some(d) = driver() else { return };
     d.follow();
     let id = d.id.load(Ordering::Relaxed);
+    if d.shared.take_quit() {
+        if id == NO_DEVICE {
+            ffi::log("the host's quit needs this driver's headset, and none was added");
+        } else {
+            ffi::log("asks SteamVR to quit for the host");
+            ffi::pf_shim_quit(id);
+        }
+    }
+    let now = Instant::now();
+    let due = {
+        let mut dev = d.device();
+        let due = dev.looked.is_none_or(|t| now - t >= LOOK_EVERY);
+        if due {
+            dev.looked = Some(now);
+        }
+        due
+    };
+    if due {
+        look(&d.shared);
+    }
     if id != NO_DEVICE {
         ffi::pose_updated(id, &d.pose());
     }
@@ -311,6 +362,20 @@ mod tests {
             ipd_m: 0.063,
             projection: [[-1.0, 1.0, -1.0, 1.0]; 2],
         }
+    }
+
+    /// A headset counts by its class, and ours by its serial never does.
+    #[test]
+    fn only_another_drivers_headset_counts() {
+        let dev = |class, serial: &str| (class, serial.to_string());
+        assert!(!other_headset([]));
+        assert!(!other_headset([dev(CLASS_HMD, SERIAL)]));
+        assert!(!other_headset([
+            dev(2, "a controller"),
+            dev(4, "a base station")
+        ]));
+        assert!(other_headset([dev(CLASS_HMD, "Null Serial Number")]));
+        assert!(other_headset([dev(CLASS_HMD, SERIAL), dev(CLASS_HMD, "")]));
     }
 
     /// The headset is added once, at the first session; each later session shows its display
