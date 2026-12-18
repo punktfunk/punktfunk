@@ -162,6 +162,12 @@ const TABLE: &[Row] = &[
         ..ROW
     },
     Row {
+        name: "R1 an open split keeps every controller in use",
+        script: &[E::C(1), E::C(2), E::Split(true), E::Wait(3600)],
+        numbers: &[(1, Some(1)), (2, Some(2))],
+        ..ROW
+    },
+    Row {
         name: "R2 placed first, in the remembered order, then the order of coming into use",
         order: &[3, 1],
         script: &[E::C(1), E::C(2), E::C(3), E::C(4)],

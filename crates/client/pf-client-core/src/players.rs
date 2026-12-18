@@ -511,10 +511,10 @@ impl Players {
         ranked
     }
 
-    /// The one place that keeps controllers from resting: a running game. An open split
-    /// (design §8.4) belongs here too.
+    /// The one place that keeps controllers from resting: a running game or an open split
+    /// (design §8.4).
     fn never_rests(&self) -> bool {
-        self.playing
+        self.playing || self.split
     }
 
     /// The rules that run on time and on every event: holds run out, controllers rest, then
