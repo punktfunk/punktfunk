@@ -223,6 +223,10 @@ impl Shell {
         self.sync();
         self.tick_touch();
         self.tick_ok();
+        // A save by another console over the same store shows from this frame on.
+        if let Some(fresh) = self.store.load_if_changed(&mut self.settings_seen) {
+            self.settings = fresh;
+        }
         // Everything this frame draws reads the frame built here. A local too: `LayerEnv`
         // mut-borrows `settings`, so the transition arms cannot read the field.
         let reduce = self.reduce_motion();

@@ -39,6 +39,12 @@ pub trait SettingsStore: Send + Sync {
     /// Called at construction and immediately before every mutation. A whole-file store
     /// re-reads here; a snapshot store returns its copy.
     fn load(&self) -> Settings;
+    /// The settings when a save landed since `seen` last looked, else `None`. Cheap enough
+    /// for every frame: the file store takes the file's stamp, the snapshot its generation.
+    /// A store with one reader keeps the default, which never reports a change.
+    fn load_if_changed(&self, _seen: &mut Seen) -> Option<Settings> {
+        None
+    }
     /// Failures are the store's to log. The shell has already applied the change
     /// in memory and shows it as done.
     fn save(&self, settings: &Settings);
@@ -48,6 +54,14 @@ pub trait SettingsStore: Send + Sync {
     /// The store behind the carousel: copy-link reads a record's id from it, and the
     /// start-screen policy needs `paired` on every record, not only the drawn ones.
     fn known_hosts(&self) -> Arc<KnownHosts>;
+}
+
+/// What one reader last saw of the settings, for [`SettingsStore::load_if_changed`].
+#[derive(Default)]
+pub struct Seen {
+    #[cfg(any(target_os = "linux", windows))]
+    file: pf_client_core::trust::FileStamp,
+    saved_gen: Option<u64>,
 }
 
 /// Desktop JSON via `pf_client_core::trust`. The rows read the catalog and the saved hosts
@@ -98,6 +112,10 @@ impl FileSettingsStore {
 impl SettingsStore for FileSettingsStore {
     fn load(&self) -> Settings {
         Settings::load()
+    }
+
+    fn load_if_changed(&self, seen: &mut Seen) -> Option<Settings> {
+        Settings::load_if_changed(&mut seen.file)
     }
 
     fn save(&self, settings: &Settings) {
@@ -187,6 +205,12 @@ impl SnapshotStore {
 impl SettingsStore for SnapshotStore {
     fn load(&self) -> Settings {
         self.inner.lock().unwrap().settings.clone()
+    }
+
+    fn load_if_changed(&self, seen: &mut Seen) -> Option<Settings> {
+        let g = self.inner.lock().unwrap();
+        let moved = seen.saved_gen.replace(g.saved_gen) != Some(g.saved_gen);
+        moved.then(|| g.settings.clone())
     }
 
     fn save(&self, settings: &Settings) {

@@ -475,3 +475,34 @@ fn two_consoles_speak_one_language() {
     assert!(texts_a.iter().any(|t| t == settings), "{texts_a:?}");
     assert_eq!(texts_a, texts_b);
 }
+
+/// Two consoles over one store: a setting one side saves shows on the other by its next frame.
+#[test]
+fn a_setting_saved_on_one_side_shows_on_the_other() {
+    let (ha, hb) = two();
+    let store = std::sync::Arc::new(crate::store::SnapshotStore::new(
+        pf_client_core::trust::Settings::default(),
+        Vec::new(),
+    ));
+    let console = |h: &ConsoleHandles| {
+        let mut opts = test_options();
+        opts.store = Some(store.clone());
+        let stack = vec![Screen::Home(HomeScreen::new())];
+        let (console, library, bus) = (h.console.clone(), h.library.clone(), h.bus.clone());
+        let mut s = Shell::new(console, library, bus, opts, stack).unwrap();
+        s.fake_clock = Some((100.0, 1.0 / 60.0));
+        s
+    };
+    let (mut left, mut right) = (console(&ha), console(&hb));
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = skia_safe::surfaces::raster_n32_premul((640, 400)).unwrap();
+    right.render(surface.canvas(), 640, 400, &fonts, None, None, &[]);
+    assert_eq!(right.settings.ui_palette, "violet");
+    let (mut ctx, _) = left.ctx_and_top();
+    ctx.write(|c| {
+        c.settings.ui_palette = "graphite".into();
+        true
+    });
+    right.render(surface.canvas(), 640, 400, &fonts, None, None, &[]);
+    assert_eq!(right.settings.ui_palette, "graphite");
+}
