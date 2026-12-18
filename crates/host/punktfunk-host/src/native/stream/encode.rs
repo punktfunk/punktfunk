@@ -160,6 +160,15 @@ fn encode_chain_pressure(
     }
 }
 
+/// Whether sync retrieve would have had a fifth of the frame interval to spare on an access
+/// unit that took `collect_ns` from its submit to the loop. Above that line sync retrieve
+/// escalates again at the next heavier scene, and each switch of the retrieve can rebuild the
+/// encoder. The line is the interval's, not the budget's: a slow source stretches the budget,
+/// and the session still owes its own rate. Zero is no measurement, and holds.
+fn sync_has_headroom(interval: std::time::Duration, collect_ns: u64) -> bool {
+    u128::from(collect_ns).saturating_mul(5) < interval.as_nanos().saturating_mul(4)
+}
+
 impl super::state::Pipelining {
     /// Whether a behind score at the escalation line may escalate now. After a queue that
     /// bought no frames, none does while encode stays behind, nor for a backoff step after.
@@ -772,6 +781,10 @@ impl StreamState {
         };
         self.clock.watchdog.on_au();
         let inflight = self.clock.inflight.pop_front().expect("inflight non-empty");
+        if self.au_rings && !st.owed {
+            let p = &mut self.pipelining;
+            p.collect_ns = p.collect_ns.max(now_ns().saturating_sub(inflight.1));
+        }
         let caps = self.live.enc.caps();
         let flags = au_flags(
             &caps,
@@ -858,7 +871,8 @@ impl StreamState {
     /// Pipelined-retrieve escalation on a sustained behind-cadence score, wound back after a
     /// clean run with a growing backoff; pipelined retrieve is judged on a full-budget chain
     /// (see [`encode_chain_pressure`]). `t_cap` is this tick's grab: a tick still inside the
-    /// frame interval is not behind. A tick a full encoder skipped is behind.
+    /// frame interval is not behind. A tick a full encoder skipped is behind. A clean run is
+    /// also one sync retrieve would have held with room ([`sync_has_headroom`]).
     ///
     /// A pipelined retrieve whose submits stay `queued` for [`QUEUED_RUN`] is held to one frame
     /// in flight, as sync retrieve is, with no session change. The queue costs latency on
@@ -969,7 +983,8 @@ impl StreamState {
             p.behind_score = 0;
             p.ahead_run = 0;
         } else if escalated {
-            p.ahead_run = if behind { 0 } else { p.ahead_run + 1 };
+            let roomy = sync_has_headroom(interval, std::mem::take(&mut p.collect_ns));
+            p.ahead_run = if behind || !roomy { 0 } else { p.ahead_run + 1 };
             self.judge_retrieve(now);
             let p = &mut self.pipelining;
             if p.ahead_run >= DEESCALATE_CLEAN_FRAMES
@@ -1383,6 +1398,32 @@ mod tests {
             f.st.pipelining.pipelined_active,
             "wound back inside the hold"
         );
+    }
+
+    /// An escalated session winds back only after a clean run in which every access unit
+    /// reached the loop with a fifth of the interval to spare.
+    #[test]
+    fn a_wind_back_needs_headroom_for_sync_retrieve() {
+        for (collect, winds_back) in [(0.85, false), (0.5, true)] {
+            let mut f = super::super::swap::tests::fake();
+            f.st.live.enc = Box::new(Pipelines);
+            let st = &mut f.st;
+            let p = &mut st.pipelining;
+            (p.pipeline_asked, p.pipelined_active, p.deescalating) = (true, true, false);
+            p.deescalate_not_before = None;
+            let interval = st.live.geometry.interval();
+            for _ in 0..60 + super::DEESCALATE_CLEAN_FRAMES + 1 {
+                let now = std::time::Instant::now();
+                st.next = now + interval;
+                st.encode_chain_ns = interval.mul_f32(0.1).as_nanos() as u64;
+                st.pipelining.collect_ns = interval.mul_f32(collect).as_nanos() as u64;
+                st.adapt_to_cadence(now);
+            }
+            assert_eq!(
+                st.pipelining.pipelined_active, !winds_back,
+                "access units at {collect} of the interval"
+            );
+        }
     }
 
     /// A pipelined retrieve with a standing queue is held to one frame in flight. The queue

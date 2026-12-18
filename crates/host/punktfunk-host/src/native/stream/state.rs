@@ -142,6 +142,11 @@ pub(super) struct Pipelining {
     /// The last queue bought no frames: the backoff step without another escalation, and when
     /// encode was last behind since.
     pub(super) no_gain: Option<(std::time::Duration, std::time::Instant)>,
+    /// The longest time from a submit to its access unit in the loop's hands since the last
+    /// cadence tick, in nanoseconds: the chain sync retrieve would have had, or longer. Zero
+    /// is none measured. Only an encoder that rings the loop is measured, as any other hands
+    /// its access unit over a tick late.
+    pub(super) collect_ns: u64,
 }
 
 /// A run of ticks in one state, with its fastest whole second. A hiccup slows a second, and
@@ -173,6 +178,7 @@ impl Pipelining {
             queued_fps: None,
             verdict_fps: None,
             no_gain: None,
+            collect_ns: 0,
         }
     }
 }
