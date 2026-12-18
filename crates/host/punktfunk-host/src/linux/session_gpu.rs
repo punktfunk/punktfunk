@@ -90,12 +90,7 @@ pub(crate) fn cpu_copy_reason(
             .and_then(|dev| pf_gpu::session::gpu_of_device(&pf_gpu::enumerate(), dev))
             .and_then(|g| g.handle.render_node),
     };
-    let reason = match &producer {
-        _ if resolved.encodes_off_node() => Some(CpuCopy::OtherGpu),
-        Some(node) if node == encoder => None,
-        Some(_) => Some(CpuCopy::OtherGpu),
-        None => Some(CpuCopy::Unknown),
-    };
+    let reason = copy_verdict(resolved.encodes_off_node(), producer.as_deref(), encoder);
     if let Some(why) = reason {
         tracing::warn!(
             ?why,
@@ -107,4 +102,49 @@ pub(crate) fn cpu_copy_reason(
     }
     pf_gpu::session::note_cpu_copy(reason);
     reason
+}
+
+/// Why a producer on `producer` (`None`: it did not say) must be copied for an encoder on
+/// `encoder`. `off_node` is an encoder that opens elsewhere than `encoder` (NVENC on CUDA device
+/// 0 for another card).
+fn copy_verdict(off_node: bool, producer: Option<&Path>, encoder: &Path) -> Option<CpuCopy> {
+    match producer {
+        _ if off_node => Some(CpuCopy::OtherGpu),
+        Some(node) if node == encoder => None,
+        Some(_) => Some(CpuCopy::OtherGpu),
+        None => Some(CpuCopy::Unknown),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vdisplay::{Compositor, GamescopeRoute};
+
+    /// Frames read in place only when the producer names the encoder's GPU.
+    #[test]
+    fn a_producer_off_the_encoder_s_gpu_is_copied() {
+        let (a, b) = (
+            Path::new("/dev/dri/renderD128"),
+            Path::new("/dev/dri/renderD129"),
+        );
+        assert_eq!(copy_verdict(false, Some(a), a), None);
+        assert_eq!(copy_verdict(false, Some(b), a), Some(CpuCopy::OtherGpu));
+        assert_eq!(copy_verdict(false, None, a), Some(CpuCopy::Unknown));
+        assert_eq!(copy_verdict(true, Some(a), a), Some(CpuCopy::OtherGpu));
+    }
+
+    /// The named GPU places only a gamescope the host starts; a route-less gamescope is one.
+    #[test]
+    fn only_a_spawn_starts_a_gamescope() {
+        let gs = Some(Compositor::Gamescope);
+        assert!(starts_gamescope(gs, Some(&GamescopeRoute::Spawn)));
+        assert!(starts_gamescope(gs, None));
+        let attach = GamescopeRoute::Attach {
+            node: "auto".into(),
+        };
+        assert!(!starts_gamescope(gs, Some(&attach)));
+        assert!(!starts_gamescope(Some(Compositor::Kwin), None));
+        assert!(!starts_gamescope(None, None));
+    }
 }
