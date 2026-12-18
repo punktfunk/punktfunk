@@ -40,10 +40,18 @@ public final class SidesBridge {
         }
     }
 
-    /// What a side's stream shows of its players: their numbers for a while after a change,
-    /// and whether it lost its last controller.
+    /// A player's tag as the console draws it: the number's colour, and whether the number on
+    /// it is in dark ink.
+    public struct Tag: Decodable, Equatable, Sendable {
+        public let number: UInt8
+        public let rgb: [UInt8]
+        public let dark: Bool
+    }
+
+    /// What a side's stream shows of its players: their tags for a while after a change, and
+    /// whether it lost its last controller.
     public struct Players: Equatable, Sendable {
-        public var tags: [UInt8] = []
+        public var tags: [Tag] = []
         public var lost = false
         public init() {}
     }
@@ -96,7 +104,7 @@ public final class SidesBridge {
         guard let raw = punktfunk_sides_players(handle, side, text) else { return Players() }
         defer { punktfunk_console_string_free(raw) }
         struct Shown: Decodable {
-            let tags: [UInt8]
+            let tags: [Tag]
             let lost: Bool
         }
         guard let shown = try? JSONDecoder().decode(Shown.self, from: Data(String(cString: raw).utf8))

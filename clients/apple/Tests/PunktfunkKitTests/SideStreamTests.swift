@@ -63,6 +63,18 @@ final class SideStreamTests: XCTestCase {
         XCTAssertNil(sides.seatProfile(1, host: "aa"))
     }
 
+    /// A split side's tags arrive with the number's colour and ink from Rust.
+    @MainActor
+    func testASideTagCarriesItsColour() throws {
+        let sides = SidesBridge(mac: true)
+        sides.step(["event": "open"])
+        let shown = sides.players(1, numbers: [2])
+        let tag = try XCTUnwrap(shown.tags.first)
+        XCTAssertEqual(tag.number, 2)
+        XCTAssertEqual(tag.rgb.count, 3)
+        XCTAssertNotEqual(tag.rgb, sides.players(0, numbers: [1]).tags.first?.rgb)
+    }
+
     func testTheMicrophoneGoesToTheSideThatOpenedItLast() {
         let rows: [(String, [Bool], [Bool], Int?)] = [
             ("nothing opens", [true, false], [true, false], nil),

@@ -402,8 +402,8 @@ void punktfunk_sides_plays(const PunktfunkSides *s, uint32_t side, const char *p
 char *punktfunk_sides_seat_profile(const PunktfunkSides *s, uint32_t side, const char *fp_hex);
 
 // The player numbers on `side`'s stream now, as a JSON array (NULL: as before), and what its
-// chrome shows of them: `{"tags": [n], "lost": bool}`. With one side it shows nothing. Free with
-// `punktfunk_console_string_free`.
+// chrome shows of them: `{"tags": [tag], "lost": bool}`, each tag as [`tag`] writes it. With one
+// side it shows nothing. Free with `punktfunk_console_string_free`.
 //
 // # Safety
 // `s` is live; `numbers` is NULL or a NUL-terminated string.

@@ -547,21 +547,38 @@ extension Side {
     }
 }
 
-/// What a streaming side of a split shows of its players: their numbers for a while after a
+/// A player number over a stream: a rounded square in the number's colour, the number bold in
+/// the ink Rust picks for that colour. Round is a profile's face, never a player's.
+struct PlayerTag: View {
+    let tag: SidesBridge.Tag
+    /// The console's tag on a stream: its side in points, its corner and its number's size as
+    /// shares of the side (`pf-console-ui`'s `widgets::pill`).
+    static let side: CGFloat = 20
+    static let corner: CGFloat = 0.28
+    static let type: CGFloat = 0.6
+
+    var body: some View {
+        let colour = tag.rgb.count == 3
+            ? Color(red: Double(tag.rgb[0]) / 255, green: Double(tag.rgb[1]) / 255,
+                    blue: Double(tag.rgb[2]) / 255)
+            : .white
+        Text(String(tag.number))
+            .font(.geistFixed(Self.side * Self.type, .bold))
+            .foregroundStyle(tag.dark ? Color.black : .white)
+            .frame(width: Self.side, height: Self.side)
+            .background(colour, in: RoundedRectangle(cornerRadius: Self.side * Self.corner))
+    }
+}
+
+/// What a streaming side of a split shows of its players: their tags for a while after a
 /// change, and a card once its last controller is gone. It takes no clicks.
 struct SidePlayers: View {
     let shown: SidesBridge.Players
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            HStack(spacing: 6) {
-                ForEach(shown.tags, id: \.self) { number in
-                    Text(String(number))
-                        .font(.geist(15, .semibold))
-                        .foregroundStyle(.white)
-                        .frame(minWidth: 28, minHeight: 28)
-                        .glassBackground(Circle())
-                }
+            HStack(spacing: 4) {
+                ForEach(shown.tags, id: \.number) { PlayerTag(tag: $0) }
             }
             .padding(12)
             if shown.lost, let words = WindowSides.words {

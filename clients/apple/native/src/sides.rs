@@ -165,8 +165,8 @@ pub unsafe extern "C" fn punktfunk_sides_seat_profile(
 }
 
 /// The player numbers on `side`'s stream now, as a JSON array (NULL: as before), and what its
-/// chrome shows of them: `{"tags": [n], "lost": bool}`. With one side it shows nothing. Free with
-/// `punktfunk_console_string_free`.
+/// chrome shows of them: `{"tags": [tag], "lost": bool}`, each tag as [`tag`] writes it. With one
+/// side it shows nothing. Free with `punktfunk_console_string_free`.
 ///
 /// # Safety
 /// `s` is live; `numbers` is NULL or a NUL-terminated string.
@@ -189,12 +189,19 @@ pub unsafe extern "C" fn punktfunk_sides_players(
             roster.set(&numbers, now);
         }
         let (tags, _, lost) = roster.shown(now);
-        let shown = serde_json::json!({
-            "tags": if split { tags } else { &[] },
-            "lost": split && lost,
-        });
+        let tags: Vec<_> = tags.iter().filter(|_| split).map(|&n| tag(n)).collect();
+        let shown = serde_json::json!({"tags": tags, "lost": split && lost});
         out_string(shown.to_string())
     })
+}
+
+/// Player `number`'s tag as the console draws it: `{"number", "rgb", "dark"}`, the number's
+/// colour and whether the number on it is in dark ink.
+fn tag(number: u8) -> serde_json::Value {
+    let fill = pf_console_ui::widgets::Tag::player(number).colour;
+    let dark = pf_console_ui::theme::Frame::default().on(fill).r < 0.5;
+    let rgb = pf_client_core::players::colour(number);
+    serde_json::json!({"number": number, "rgb": rgb, "dark": dark})
 }
 
 /// The map's words that Swift shows itself, in the console's language:
@@ -442,7 +449,9 @@ mod tests {
             take(punktfunk_sides_step(s, c"{\"event\":\"open\"}".as_ptr()));
             take(punktfunk_sides_players(s, 1, c"[2]".as_ptr()));
             let shown = take(punktfunk_sides_players(s, 1, std::ptr::null()));
-            assert_eq!(shown["tags"], serde_json::json!([2]));
+            let red = pf_client_core::players::colour(2);
+            let two = serde_json::json!([{"number": 2, "rgb": red, "dark": true}]);
+            assert_eq!(shown["tags"], two);
             let lost = take(punktfunk_sides_players(s, 1, c"[]".as_ptr()));
             assert_eq!(lost, serde_json::json!({"tags": [], "lost": true}));
             punktfunk_sides_free(s);
@@ -480,6 +489,21 @@ mod tests {
             punktfunk_sides_mic_taker(0b01, 0b01, 2),
             -1,
             "nothing opens"
+        );
+    }
+
+    /// A tag carries its number's colour, and dark ink only on a light colour.
+    #[test]
+    fn a_tag_carries_its_colour_and_ink() {
+        let inks: Vec<bool> = (1..=8).map(|n| tag(n)["dark"].as_bool().unwrap()).collect();
+        let light = |n: u8| {
+            let [r, g, b] = pf_client_core::players::colour(n).map(|v| f32::from(v) / 255.0);
+            0.2126 * r + 0.7152 * g + 0.0722 * b > 0.55
+        };
+        assert_eq!(inks, (1..=8).map(light).collect::<Vec<_>>());
+        assert_eq!(
+            tag(3)["rgb"],
+            serde_json::json!(pf_client_core::players::colour(3))
         );
     }
 
