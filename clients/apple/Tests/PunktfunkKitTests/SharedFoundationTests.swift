@@ -99,12 +99,30 @@ final class SharedFoundationTests: XCTestCase {
     }
 
     /// The last answer wins: a connect or advert without VR forgets an earlier yes.
-    func testAHostsLastWordOnVrIsKept() {
+    func testAConnectsAnswerOnVrCountsEitherWay() {
         var host = StoredHost(name: "Tower", address: "10.0.0.5")
-        host.heardVrOffer(true)
+        XCTAssertTrue(host.heardVrOffer(atConnect: true))
         XCTAssertEqual(host.offersVr, true)
-        host.heardVrOffer(false)
+        XCTAssertFalse(host.heardVrOffer(atConnect: true), "an unchanged answer writes nothing")
+        XCTAssertFalse(host.heardVrOffer(atConnect: nil))
+        XCTAssertEqual(host.offersVr, true, "no answer leaves the stored one")
+        XCTAssertTrue(host.heardVrOffer(atConnect: false))
         XCTAssertNil(host.offersVr)
+        XCTAssertFalse(host.heardVrOffer(atConnect: nil))
+        XCTAssertNil(host.offersVr)
+    }
+
+    /// The host builds its advert once at its start: an advert's yes counts, its silence doesn't.
+    func testAnAdvertOnlySaysYesToVr() {
+        var host = StoredHost(name: "Tower", address: "10.0.0.5")
+        host.heardVrOffer(atConnect: true)
+        XCTAssertFalse(host.heardVrOffer(inAdvert: false), "an advert without vr=1 changes nothing")
+        XCTAssertEqual(host.offersVr, true)
+        XCTAssertFalse(host.heardVrOffer(inAdvert: true), "an unchanged yes writes nothing")
+
+        host.heardVrOffer(atConnect: false)
+        XCTAssertTrue(host.heardVrOffer(inAdvert: true))
+        XCTAssertEqual(host.offersVr, true)
     }
 
     /// A host with no ML-DSA-87 pin writes the bytes an older build wrote, so the widget and an

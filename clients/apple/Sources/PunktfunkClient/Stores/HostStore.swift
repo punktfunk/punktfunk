@@ -178,7 +178,7 @@ final class HostStore: ObservableObject {
         var host = hosts[i]
         host.lastConnected = Date()
         if let mgmtPort, mgmtPort > 0 { host.mgmtPort = mgmtPort }
-        if let offersVr { host.heardVrOffer(offersVr) }
+        host.heardVrOffer(atConnect: offersVr)
         if let fingerprint { host.pinnedSHA256 = fingerprint }
         if let pqPin, host.pinnedSHA256 != nil { host.pqPin = pqPin }
         hosts[i] = host
@@ -394,12 +394,11 @@ final class HostStore: ObservableObject {
         hosts[i].osChain = chain
     }
 
-    /// Whether this host offers VR, as its live advert says. No write when unchanged.
+    /// A live advert's VR offer (`StoredHost.heardVrOffer(inAdvert:)`). No write when unchanged.
     func updateOffersVr(_ hostID: UUID, advertised: Bool) {
         guard let i = hosts.firstIndex(where: { $0.id == hostID }) else { return }
         var host = hosts[i]
-        host.heardVrOffer(advertised)
-        if host != hosts[i] { hosts[i] = host }
+        if host.heardVrOffer(inAdvert: advertised) { hosts[i] = host }
     }
 
     /// Follow the name this host advertises (`StoredHost.followAdvertName`) — same contract as

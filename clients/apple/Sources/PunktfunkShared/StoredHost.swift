@@ -88,12 +88,29 @@ public struct StoredHost: Identifiable, Codable, Hashable, Sendable {
     /// Addresses the player gave this host, oldest first, each with its own port. The sweep
     /// asks them beside `previousAddresses`, and only the player removes one. nil when none.
     public var addedAddresses: [HostEndpoint]?
-    /// The host last said it offers VR: in its advert, or at a connect. nil = it did not, which
-    /// keeps the key out of the JSON.
+    /// The host offers VR, as its advert or a connect last said (`heardVrOffer`). nil = it never
+    /// said so, or a connect said no; nil keeps the key out of the JSON.
     public var offersVr: Bool?
 
-    /// Keeps what the host just said about VR, at a connect or in its advert.
-    public mutating func heardVrOffer(_ offers: Bool) { offersVr = offers ? true : nil }
+    /// Keeps a connect's answer about VR, yes or no; nil (no answer) changes nothing. Returns
+    /// whether the stored value changed.
+    @discardableResult
+    public mutating func heardVrOffer(atConnect said: Bool?) -> Bool {
+        guard let said else { return false }
+        return setOffersVr(said)
+    }
+
+    /// Keeps an advert's yes. An advert without `vr=1` changes nothing: the host builds its
+    /// advert once at its start, so a later connect knows better. Returns whether it changed.
+    @discardableResult
+    public mutating func heardVrOffer(inAdvert vr: Bool) -> Bool { vr && setOffersVr(true) }
+
+    private mutating func setOffersVr(_ offers: Bool) -> Bool {
+        let value: Bool? = offers ? true : nil
+        guard offersVr != value else { return false }
+        offersVr = value
+        return true
+    }
 
     /// How many left-behind addresses a host keeps.
     public static let maxPreviousAddresses = 3
