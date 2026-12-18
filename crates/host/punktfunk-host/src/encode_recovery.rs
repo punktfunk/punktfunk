@@ -16,9 +16,14 @@ const ENCODE_STALL_WINDOW: Duration = Duration::from_secs(2);
 /// explain past the pipeline `depth`. The window stretches to eight intervals so a low frame
 /// rate cannot false-trip.
 fn encode_stalled(inflight: usize, since_au: Duration, depth: usize, interval: Duration) -> bool {
-    let window = ENCODE_STALL_WINDOW.max(interval * 8);
+    let window = stall_window(interval);
     let backlog = depth + (window.as_secs_f64() / interval.as_secs_f64().max(1e-6)).ceil() as usize;
     inflight > 0 && (since_au >= window || inflight > backlog)
+}
+
+/// How long owed frames may go without an AU before the encoder is reset.
+fn stall_window(interval: Duration) -> Duration {
+    ENCODE_STALL_WINDOW.max(interval * 8)
 }
 
 /// One encode loop's stall watch and in-place reset budget. Poll returning `None` forever
@@ -47,7 +52,8 @@ impl EncoderWatchdog {
         self.last_au_at = Instant::now();
     }
 
-    /// Why the loop should reset its encoder, or `None` while AUs keep coming.
+    /// Why the loop should reset its encoder, or `None` while AUs keep coming: no AU for the
+    /// stall window, or a backlog that window can't explain while AUs still come.
     pub(crate) fn stalled(
         &self,
         inflight: usize,
@@ -56,10 +62,15 @@ impl EncoderWatchdog {
     ) -> Option<String> {
         let since = self.last_au_at.elapsed();
         encode_stalled(inflight, since, depth, interval).then(|| {
-            format!(
-                "no AU for {} ms with {inflight} frame(s) in flight",
-                since.as_millis()
-            )
+            let arm = if since >= stall_window(interval) {
+                format!("no AU for {} ms", since.as_millis())
+            } else {
+                format!(
+                    "a backlog past the stall window, last AU {} ms ago,",
+                    since.as_millis()
+                )
+            };
+            format!("{arm} with {inflight} frame(s) in flight")
         })
     }
 
@@ -358,6 +369,27 @@ pub(crate) mod tests {
         // 2 fps: the window is eight intervals (4 s), not 2 s.
         assert!(!encode_stalled(1, ms(3_000), 1, ms(500)));
         assert!(encode_stalled(1, ms(4_000), 1, ms(500)));
+    }
+
+    /// A stall's reason names the arm that tripped: silence for the window, or a backlog while
+    /// AUs still come.
+    #[test]
+    fn a_stall_names_what_tripped_it() {
+        let ms = Duration::from_millis;
+        let mut w = EncoderWatchdog::new();
+        let backlog = w.stalled(200, 1, ms(16)).expect("a backlog trips");
+        assert!(
+            backlog.starts_with("a backlog past the stall window"),
+            "{backlog}"
+        );
+        assert!(
+            backlog.ends_with("with 200 frame(s) in flight"),
+            "{backlog}"
+        );
+        w.last_au_at = Instant::now() - ms(2_500);
+        let silence = w.stalled(3, 1, ms(16)).expect("silence trips");
+        assert!(silence.starts_with("no AU for "), "{silence}");
+        assert!(silence.ends_with("with 3 frame(s) in flight"), "{silence}");
     }
 
     /// Five resets back off 100 ms → 1.6 s (floored at one frame), the sixth ends the
