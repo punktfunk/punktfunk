@@ -1,6 +1,6 @@
 //! Files the host writes for the box's systemd user units: the SteamOS headless shim and
-//! drop-in, the `gamescope-session-plus@` bind drop-in, and the idle drop-in that parks
-//! Game Mode during a takeover.
+//! drop-in, the `gamescope-session-plus@` bind drop-in, and the idle drop-ins that park Game Mode,
+//! or SteamOS's Game Mode Steam, during a takeover.
 
 use super::*;
 
@@ -178,6 +178,14 @@ pub(super) fn idle_dropin_path() -> std::path::PathBuf {
         .join("systemd/user/gamescope-session-plus@.service.d/zz-punktfunk-idle.conf")
 }
 
+/// [`idle_dropin_path`] for SteamOS, where only [`STEAMOS_STEAM_UNIT`] idles.
+fn steamos_idle_dropin_path() -> std::path::PathBuf {
+    let base = crate::session::runtime_dir();
+    std::path::Path::new(&base).join(format!(
+        "systemd/user/{STEAMOS_STEAM_UNIT}.d/zz-punktfunk-idle.conf"
+    ))
+}
+
 /// Idle `ExecStart` must actually execute: a unit that dies on start is the relogin storm.
 fn sleep_binary() -> &'static str {
     ["/usr/bin/sleep", "/bin/sleep"]
@@ -190,13 +198,23 @@ fn sleep_binary() -> &'static str {
 /// the autologin still succeeds (so the DM does not storm), and a user session-switch can still
 /// be serviced — a stopped DM cannot.
 pub(super) fn install_idle_dropin() -> Result<()> {
-    let path = idle_dropin_path();
+    write_idle_dropin(&idle_dropin_path(), &idle_dropin_body(sleep_binary()))
+}
+
+/// [`install_idle_dropin`] for SteamOS's Steam unit: Game Mode's compositor keeps the panel.
+pub(super) fn install_steamos_idle_dropin() -> Result<()> {
+    write_idle_dropin(
+        &steamos_idle_dropin_path(),
+        &steamos_idle_dropin_body(sleep_binary()),
+    )
+}
+
+fn write_idle_dropin(path: &std::path::Path, body: &str) -> Result<()> {
     let dir = path
         .parent()
         .context("the idle drop-in path has no parent directory")?;
     std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
-    std::fs::write(&path, idle_dropin_body(sleep_binary()))
-        .with_context(|| format!("write {}", path.display()))?;
+    std::fs::write(path, body).with_context(|| format!("write {}", path.display()))?;
     systemctl_user(&["daemon-reload"]);
     takeover().idle_dropin_armed = true;
     Ok(())
@@ -209,9 +227,23 @@ fn idle_dropin_body(sleep_bin: &str) -> String {
     format!("[Service]\nKillSignal=SIGKILL\nExecStart=\nExecStart={sleep_bin} infinity\n")
 }
 
+/// [`idle_dropin_body`] without the unit's start and stop hooks: they are SteamOS's
+/// `steam-short-session-tracker`, which counts every Steam exit under 60 s and moves `~/.steam`
+/// aside at three. Steam quitting for the stream is not Steam failing.
+fn steamos_idle_dropin_body(sleep_bin: &str) -> String {
+    format!(
+        "{}ExecStartPre=\nExecStopPost=\n",
+        idle_dropin_body(sleep_bin)
+    )
+}
+
 /// Not gated on the armed flag: a drop-in that outlived a dead host still has to be swept.
 pub(super) fn remove_idle_dropin() -> bool {
-    let removed = std::fs::remove_file(idle_dropin_path()).is_ok();
+    // Both paths every time: a host that died idling one layout leaves its file behind.
+    let mut removed = false;
+    for path in [idle_dropin_path(), steamos_idle_dropin_path()] {
+        removed |= std::fs::remove_file(path).is_ok();
+    }
     takeover().idle_dropin_armed = false;
     if removed {
         systemctl_user(&["daemon-reload"]);
@@ -294,6 +326,24 @@ mod tests {
         // bare `sleep` would depend on the unit's PATH, and an ExecStart that fails to execute is
         // the failing unit the display manager relogin-loops against.
         assert!(idle_dropin_body("/bin/sleep").contains("ExecStart=/bin/sleep infinity"));
+    }
+
+    #[test]
+    fn steamos_idle_dropin_clears_the_short_session_hooks() {
+        let body = steamos_idle_dropin_body("/usr/bin/sleep");
+        assert!(
+            body.starts_with(&idle_dropin_body("/usr/bin/sleep")),
+            "{body}"
+        );
+        let lines: Vec<&str> = body.lines().collect();
+        assert!(lines.contains(&"ExecStartPre="), "{body}");
+        assert!(lines.contains(&"ExecStopPost="), "{body}");
+        assert!(
+            steamos_idle_dropin_path()
+                .ends_with("systemd/user/steam-launcher.service.d/zz-punktfunk-idle.conf"),
+            "{}",
+            steamos_idle_dropin_path().display()
+        );
     }
 
     /// Runs the shim over a stand-in gamescope at `<tmp>/<sub>/gamescope`, with a session `-R`

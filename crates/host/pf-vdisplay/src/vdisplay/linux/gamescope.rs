@@ -162,6 +162,9 @@ const STEAMOS_SESSION_BIN: &str = "/usr/lib/steamos/gamescope-session";
 const STEAMOS_SESSION_TARGET: &str = "gamescope-session.target";
 /// The unit under [`STEAMOS_SESSION_TARGET`] whose cgroup holds SteamOS's gamescope.
 const STEAMOS_SESSION_UNIT: &str = "gamescope-session.service";
+/// The unit under [`STEAMOS_SESSION_TARGET`] that runs SteamOS's Steam. The target upholds it:
+/// stopped or exited, systemd starts it again at once.
+const STEAMOS_STEAM_UNIT: &str = "steam-launcher.service";
 
 impl GamescopeDisplay {
     pub fn new() -> Result<Self> {
@@ -381,6 +384,8 @@ impl GamescopeDisplay {
             // No attach degrade here: a box without takeover privilege fails with the actionable error.
             stop_autologin_sessions(None)
                 .context("dedicated Steam launch needs the box's gaming session freed")?;
+            idle_steamos_steam(None)
+                .context("dedicated Steam launch needs SteamOS's Game Mode Steam freed")?;
             // Desktop Steam holds the instance too; autologin stop cannot see it.
             freed_desktop_steam = free_desktop_steam()?;
         } else if free_box_session_for_exclusive(steam, exclusive) {
@@ -1195,6 +1200,14 @@ fn idle_unit(unit: &str) {
     }
     quit_steam_in(unit, STEAM_SHUTDOWN_WAIT);
     host_session_verb("try-restart", unit);
+}
+
+/// [`idle_unit`] for [`STEAMOS_STEAM_UNIT`], under its loaded idle drop-in. Nothing is paused:
+/// the unit's main process is the log reader Steam writes to while it quits. Once Steam quits,
+/// the target starts the unit again onto `sleep`; the restart covers a Steam that did not quit.
+fn idle_steamos_steam_unit() {
+    quit_steam_in(STEAMOS_STEAM_UNIT, STEAM_SHUTDOWN_WAIT);
+    host_session_verb("try-restart", STEAMOS_STEAM_UNIT);
 }
 
 /// Pause `unit`'s session script: `SIGSTOP` to the main process. Left running, it reacts to

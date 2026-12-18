@@ -512,19 +512,29 @@ fn adopt_legacy_record() {
 }
 
 /// Restart autologin units left `active` under a swept idle drop-in. Gated on a dark box
-/// ([`box_session_live`]): bouncing a live game mode or desktop is the bug. Active under the
-/// drop-in means "running the sleep". They leave the takeover before the watch starts: a second
-/// restart would kill a Steam still booting, and an owed unit reads to the watch as a new takeover.
+/// ([`box_session_live`]): bouncing a live game mode or desktop is the bug. SteamOS idles only
+/// its Steam unit while the compositor draws, so there the unit must still run the placeholder.
+/// They leave the takeover before the watch starts: a second restart would kill a Steam still
+/// booting, and an owed unit reads to the watch as a new takeover.
 fn hand_back_idled_units_after_crash() {
-    if box_session_live() {
-        return; // already drawing — the drop-in was inert
-    }
-    let units: Vec<String> = listed_autologin_units()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|(_, active)| active == "active")
-        .map(|(unit, _)| unit)
-        .collect();
+    let units: Vec<String> = if super::steamos_session_present() {
+        // Only Steam idles on SteamOS: the compositor draws throughout, so look at the unit.
+        [STEAMOS_STEAM_UNIT]
+            .into_iter()
+            .filter(|u| unit_state(u).as_deref() == Some("active") && runs_idle_placeholder(u))
+            .map(String::from)
+            .collect()
+    } else {
+        if box_session_live() {
+            return; // already drawing — the drop-in was inert
+        }
+        listed_autologin_units()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(_, active)| active == "active")
+            .map(|(unit, _)| unit)
+            .collect()
+    };
     if units.is_empty() {
         return;
     }
@@ -1350,6 +1360,39 @@ pub(super) fn stop_autologin_sessions(report: Option<&crate::StartReport>) -> Re
         );
     }
     watch_for_relogin_storm(logins_before);
+    Ok(())
+}
+
+/// Free Steam on SteamOS, where [`stop_autologin_sessions`] finds no unit: idle
+/// [`STEAMOS_STEAM_UNIT`] inside the Game Mode login. Stopped or killed, the target starts that
+/// unit again at once and its Steam races ours for the one instance. Idled, it runs `sleep`
+/// until the hand-back restarts it. Game Mode's compositor keeps the panel. No-op elsewhere.
+pub(super) fn idle_steamos_steam(report: Option<&crate::StartReport>) -> Result<()> {
+    if !super::steamos_session_present() || takeover().idle_dropin_armed {
+        return Ok(());
+    }
+    // Unanswered or stopped: no Game Mode Steam here; the desktop Steam check comes next.
+    if !unit_state(STEAMOS_STEAM_UNIT)
+        .is_some_and(|s| matches!(s.as_str(), "active" | "activating"))
+    {
+        return Ok(());
+    }
+    install_steamos_idle_dropin().context("idling SteamOS's Steam for the stream")?;
+    super::say(report, punktfunk_core::quic::StartStage::ClosingSteam);
+    {
+        let mut t = takeover();
+        let mut units = t.units();
+        if !units.iter().any(|u| u == STEAMOS_STEAM_UNIT) {
+            units.push(STEAMOS_STEAM_UNIT.to_string());
+        }
+        t.owe_units(units);
+    }
+    idle_steamos_steam_unit();
+    tracing::info!(
+        unit = STEAMOS_STEAM_UNIT,
+        "freed Steam: SteamOS's Game Mode Steam is idled for this stream (its compositor and \
+         login stay up)"
+    );
     Ok(())
 }
 
