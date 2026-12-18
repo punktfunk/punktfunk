@@ -113,6 +113,18 @@ fn ten_bit_rgb_maps_to_the_matching_nvenc_format_and_blend_mode() {
     assert_eq!(slot_fmt_of(F::NV_ENC_BUFFER_FORMAT_ARGB), SlotFormat::Argb);
 }
 
+/// Lane facts of a session at `depth`, HDR or SDR; the rest are the raw lane's defaults.
+fn session_facts(depth: u8, hdr: bool) -> crate::nvenc_lane::Facts {
+    crate::nvenc_lane::Facts {
+        hdr_asked: hdr,
+        depth_asked: depth,
+        raw_wanted: true,
+        direct_wanted: true,
+        blend_wanted: false,
+        stream_ordered_allowed: false,
+    }
+}
+
 #[test]
 fn a_ten_bit_session_keeps_packed_rgb_at_444() {
     use nv::NV_ENC_BUFFER_FORMAT as F;
@@ -122,7 +134,10 @@ fn a_ten_bit_session_keeps_packed_rgb_at_444() {
         (PixelFormat::X2Rgb10, F::NV_ENC_BUFFER_FORMAT_ARGB10),
         (PixelFormat::X2Bgr10, F::NV_ENC_BUFFER_FORMAT_ABGR10),
     ] {
-        assert_eq!(raw_copy_format(fmt, true, true, false), want);
+        assert_eq!(
+            raw_copy_format(fmt, true, &session_facts(10, true), false),
+            want
+        );
         assert!(full_chroma_input(want), "{fmt:?} must keep 4:4:4");
     }
     let (argb, yuv444) = (F::NV_ENC_BUFFER_FORMAT_ARGB, F::NV_ENC_BUFFER_FORMAT_YUV444);
@@ -130,21 +145,23 @@ fn a_ten_bit_session_keeps_packed_rgb_at_444() {
         F::NV_ENC_BUFFER_FORMAT_NV12,
         F::NV_ENC_BUFFER_FORMAT_YUV420_10BIT,
     );
-    // (format, 4:4:4, 10-bit session, PUNKTFUNK_NV12) → slot
-    for (fmt, chroma_444, ten_bit, nv12_knob, want) in [
-        (PixelFormat::Bgra, true, true, true, argb),
-        (PixelFormat::Bgrx, true, true, false, argb),
-        (PixelFormat::Bgra, true, false, true, yuv444),
-        (PixelFormat::Nv12, true, true, false, yuv444),
-        (PixelFormat::Bgra, false, true, true, argb),
-        (PixelFormat::Bgra, false, false, true, nv12),
-        (PixelFormat::Bgra, false, false, false, argb),
-        (PixelFormat::P010, false, true, true, p010),
+    // (format, 4:4:4, session depth, HDR, PUNKTFUNK_NV12) → slot
+    for (fmt, chroma_444, depth, hdr, nv12_knob, want) in [
+        (PixelFormat::Bgra, true, 10, false, true, argb),
+        (PixelFormat::Bgrx, true, 10, false, false, argb),
+        (PixelFormat::Bgra, true, 10, true, false, yuv444),
+        (PixelFormat::Bgra, true, 8, false, true, yuv444),
+        (PixelFormat::Nv12, true, 10, false, false, yuv444),
+        (PixelFormat::Bgra, false, 10, false, true, argb),
+        (PixelFormat::Bgra, false, 10, true, true, argb),
+        (PixelFormat::Bgra, false, 8, false, true, nv12),
+        (PixelFormat::Bgra, false, 8, false, false, argb),
+        (PixelFormat::P010, false, 10, false, true, p010),
     ] {
         assert_eq!(
-            raw_copy_format(fmt, chroma_444, ten_bit, nv12_knob),
+            raw_copy_format(fmt, chroma_444, &session_facts(depth, hdr), nv12_knob),
             want,
-            "{fmt:?} 444={chroma_444} ten_bit={ten_bit} nv12={nv12_knob}"
+            "{fmt:?} 444={chroma_444} depth={depth} hdr={hdr} nv12={nv12_knob}"
         );
     }
     assert!(full_chroma_input(argb));
@@ -2696,16 +2713,10 @@ fn nvenc_cuda_pipelined_retrieve_rings_the_au_wake() {
 fn nvenc_cuda_subframe_slice_probe() {
     const W: u32 = 1920;
     const H: u32 = 1080;
-    struct EnvGuard;
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            remove_env("PUNKTFUNK_NVENC_SLICES");
-            remove_env("PUNKTFUNK_NVENC_SUBFRAME");
-        }
-    }
-    set_env("PUNKTFUNK_NVENC_SLICES", "4");
-    set_env("PUNKTFUNK_NVENC_SUBFRAME", "1");
-    let _guard = EnvGuard;
+    let _guard = env_guard(&[
+        ("PUNKTFUNK_NVENC_SLICES", "4"),
+        ("PUNKTFUNK_NVENC_SUBFRAME", "1"),
+    ]);
 
     pf_zerocopy::cuda::make_current().expect("shared CUDA context current");
     let mut enc = NvencCudaEncoder::open(
@@ -2929,14 +2940,7 @@ fn nvenc_cuda_single_slice_client_ceiling() {
 fn nvenc_cuda_chunked_poll_fallback_whole_au() {
     const W: u32 = 1280;
     const H: u32 = 720;
-    struct EnvGuard;
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            remove_env("PUNKTFUNK_NVENC_SLICES");
-            remove_env("PUNKTFUNK_NVENC_SUBFRAME");
-        }
-    }
-    let _guard = EnvGuard;
+    let _guard = EnvGuard(vec!["PUNKTFUNK_NVENC_SLICES", "PUNKTFUNK_NVENC_SUBFRAME"]);
     pf_zerocopy::cuda::make_current().expect("shared CUDA context current");
 
     // Explicit single slice — no boundaries.
