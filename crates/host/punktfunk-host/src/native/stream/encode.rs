@@ -323,6 +323,10 @@ impl StreamState {
         // reset: regens over one stashed texture would make a dead path look healthy.
         let source = f.provenance.origin == pf_frame::FrameOrigin::Source;
         self.live.frame = f;
+        // Under the driver's own stamp: a restamp moves the frame off the key its pose has.
+        if source && let Some(vr) = self.vr.as_mut() {
+            vr.on_frame(self.live.frame.pts_ns);
+        }
         #[cfg(target_os = "linux")]
         if source && let Some(s) = self.live.restamp.as_mut() {
             self.live.frame.pts_ns = s.apply(self.live.frame.pts_ns);
@@ -519,6 +523,9 @@ impl StreamState {
         for _ in 0..owed.unwrap_or(1) {
             self.clock.inflight.push_back((capture_ns, submit_ns));
         }
+        if let Some(vr) = self.vr.as_mut() {
+            vr.submitted(capture_ns);
+        }
         let stamps = Stamps {
             queue_us,
             cap_us,
@@ -686,8 +693,12 @@ impl StreamState {
             let wait_us = if st.measure { wait_total_us } else { 0 };
             let meta = self.au_meta(st, inflight, c.pts_ns, flags, wait_us);
             let encode_us = meta.encode_us;
+            let mut data = c.data;
+            if let Some(vr) = self.vr.as_mut().filter(|_| last) {
+                vr.seal(&mut data, meta.capture_ns);
+            }
             let msg = ChunkMsg {
-                data: c.data,
+                data,
                 first: c.first,
                 last,
                 meta,
@@ -753,10 +764,12 @@ impl StreamState {
             self.clock.keyframe_out();
         }
         self.send_hdr_meta(au.keyframe);
-        let msg = FrameMsg {
-            meta: self.au_meta(st, inflight, au.pts_ns, flags, wait_us),
-            data: au.data,
-        };
+        let meta = self.au_meta(st, inflight, au.pts_ns, flags, wait_us);
+        let mut data = au.data;
+        if let Some(vr) = self.vr.as_mut() {
+            vr.seal(&mut data, meta.capture_ns);
+        }
+        let msg = FrameMsg { meta, data };
         self.facts.bringup.mark("first_au");
         if !self.send.send(SendMsg::Frame(msg), || self.leaving()) {
             return Polled::SendGone;

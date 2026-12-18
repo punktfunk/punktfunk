@@ -1453,7 +1453,7 @@ fn open_vr(
     super::stream::vr::VrSession,
 )> {
     let host = n.vr.filter(|_| !n.conn.is_web())?;
-    let opened = host.open(n.first, hello.mode)?;
+    let opened = host.open(n.first, hello.mode, &n.conn.v2_session().clock)?;
     hello.mode.width = opened.0.eye_render().0 * 2;
     hello.video_caps &= !punktfunk_core::quic::VIDEO_CAP_HDR;
     hello.launch = None;
