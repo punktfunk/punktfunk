@@ -553,12 +553,12 @@ impl Service {
 }
 
 /// Change order's owner after `action` from the console on `side`, and whether the action
-/// goes on to the controllers. Only the owner's OK or leaving ends Change order, and another
-/// console's start waits until it does.
+/// goes on to the controllers. Change order acts on everyone: any console's OK or Back ends a
+/// running one. Another console's start waits until it ends.
 fn order_owner(owner: Option<SideId>, side: SideId, action: &str) -> (Option<SideId>, bool) {
     match action {
         "order_start" if owner.is_none_or(|o| o == side) => (Some(side), true),
-        "order_done" | "order_back" if owner == Some(side) => (None, true),
+        "order_done" | "order_back" if owner.is_some() => (None, true),
         "order_start" | "order_done" | "order_back" => (owner, false),
         _ => (owner, true),
     }
@@ -816,7 +816,8 @@ impl ServiceState {
     }
 
     /// Take in the consoles that came or went with a side. A gone console's wake, pairing and
-    /// Change order are withdrawn and its unread commands dropped. The last console stays.
+    /// the Change order it started are withdrawn and its unread commands dropped. The last
+    /// console stays.
     fn take_joins(&mut self) {
         let joins = std::mem::take(&mut *self.joins.lock().unwrap());
         for (side, handles) in joins {
@@ -841,9 +842,8 @@ impl ServiceState {
                 let testing = testing.map(|c| c.handles.console.clone()).collect();
                 pf_client_core::gamepad::set_pad_test(pad_test_sink(testing));
             }
-            let passes;
-            (self.order_owner, passes) = order_owner(self.order_owner, gone.side, "order_back");
-            if passes {
+            if self.order_owner == Some(gone.side) {
+                self.order_owner = None;
                 self.gamepad.pad_action("order_back", "", None);
             }
             self.bt_asker = match self.bt_asker {

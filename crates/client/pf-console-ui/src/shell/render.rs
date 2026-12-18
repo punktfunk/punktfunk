@@ -247,6 +247,7 @@ impl Shell {
         if !self.device.platform.facts().player_rules {
             crate::screens::players::number_in_list_order(&mut self.pads);
         }
+        self.follow_change_order();
         // While the window is split, a controller on another side speaks there, not here.
         let this = (self.split.as_ref()).filter(|s| s.split()).map(|s| s.this);
         let here = |p: &PadInfo| this.is_none() || p.side.is_none() || p.side == this;

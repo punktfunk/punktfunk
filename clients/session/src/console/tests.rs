@@ -958,17 +958,17 @@ fn the_hosts_sleep_only_while_every_console_streams() {
     assert!(svc.hosts_asleep());
 }
 
-/// Change order belongs to the console whose start went on: only its OK or its leaving ends
-/// it, and another console's start waits until it does.
+/// Change order acts on everyone: any console's OK or Back ends a running one, another
+/// console's start waits until it ends, and an OK or Back with none running goes nowhere.
 #[test]
-fn change_order_belongs_to_the_console_that_started_it() {
+fn change_order_ends_from_any_console() {
     use pf_client_core::sides::{Sides, Who};
     let (a, b) = (SideId::FIRST, Sides::new(2).open(Who::Keyboard).unwrap());
     let rows = [
         (None, a, "order_start", Some(a), true),
         (Some(a), b, "order_start", Some(a), false),
-        (Some(a), b, "order_back", Some(a), false),
-        (Some(a), b, "order_done", Some(a), false),
+        (Some(a), b, "order_back", None, true),
+        (Some(a), b, "order_done", None, true),
         (Some(a), a, "order_done", None, true),
         (Some(a), a, "order_back", None, true),
         (None, b, "order_back", None, false),
@@ -983,15 +983,18 @@ fn change_order_belongs_to_the_console_that_started_it() {
     }
 }
 
-/// A side that closes while its console runs Change order ends it; another side's leaving
-/// screen does not.
+/// A side that closes while the Change order it started runs ends it; another side that
+/// closes does not.
 #[test]
 fn a_closed_side_ends_the_change_order_it_started() {
     use pf_client_core::sides::{Sides, Who};
     let a = ConsoleHandles::new();
     let mut svc = service_of(vec![a.clone()]);
-    let side = Sides::new(2).open(Who::Keyboard).expect("a second side");
-    svc.joins.lock().unwrap().push((side, Some(a.another())));
+    let mut sides = Sides::new(3);
+    let (b, c) = (sides.open(Who::Keyboard), sides.open(Who::Keyboard));
+    let (b, c) = (b.expect("a second side"), c.expect("a third side"));
+    svc.joins.lock().unwrap().push((b, Some(a.another())));
+    svc.joins.lock().unwrap().push((c, Some(a.another())));
     svc.take_joins();
     let order = |action: &str| ConsoleCmd::PadAction {
         action: action.into(),
@@ -1000,10 +1003,11 @@ fn a_closed_side_ends_the_change_order_it_started() {
         to: None,
     };
     svc.handle(1, order("order_start"));
-    assert_eq!(svc.order_owner, Some(side));
-    svc.handle(0, order("order_back"));
-    assert_eq!(svc.order_owner, Some(side), "A's screen ended B's order");
-    svc.joins.lock().unwrap().push((side, None));
+    assert_eq!(svc.order_owner, Some(b));
+    svc.joins.lock().unwrap().push((c, None));
+    svc.take_joins();
+    assert_eq!(svc.order_owner, Some(b), "C's close ended B's order");
+    svc.joins.lock().unwrap().push((b, None));
     svc.take_joins();
     assert_eq!(
         svc.order_owner, None,

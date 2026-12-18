@@ -506,3 +506,83 @@ fn a_setting_saved_on_one_side_shows_on_the_other() {
     right.render(surface.canvas(), 640, 400, &fonts, None, None, &[]);
     assert_eq!(right.settings.ui_palette, "graphite");
 }
+
+/// Change order acts on everyone: while it runs, a console that did not start it shows its
+/// screen too, sends no start of its own, and its Back ends the ask. The ask's end closes the
+/// screen on both, and a console over a stream opens none.
+#[test]
+fn change_order_shows_on_every_console_side() {
+    use crate::screens::change_order::ChangeOrderScreen;
+    let (ha, hb) = two();
+    let order = || Screen::ChangeOrder(ChangeOrderScreen::new());
+    let mut a = console(&ha, vec![Screen::Home(HomeScreen::new()), order()]);
+    let mut b = console(&hb, vec![Screen::Home(HomeScreen::new())]);
+    let mut c = console(
+        &ConsoleHandles::new(),
+        vec![Screen::Home(HomeScreen::new())],
+    );
+    c.in_stream = true;
+    let pad = |waits_on| PadInfo {
+        name: "Xbox".into(),
+        id: "1".into(),
+        number: Some(1),
+        forwarded: true,
+        waits_on,
+        ..Default::default()
+    };
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = marked(640, 400);
+    let mut frame = |s: &mut Shell, waits: Option<u8>| {
+        s.render(
+            surface.canvas(),
+            640,
+            400,
+            &fonts,
+            None,
+            None,
+            &[pad(waits)],
+        );
+    };
+    let asks = |h: &ConsoleHandles| -> Vec<String> {
+        (h.bus.drain().into_iter())
+            .filter_map(|c| match c {
+                ConsoleCmd::PadAction { action, .. } => Some(action),
+                _ => None,
+            })
+            .collect()
+    };
+    let shows = |s: &Shell| matches!(s.stack.last(), Some(Screen::ChangeOrder(_)));
+    for s in [&mut a, &mut b, &mut c] {
+        frame(s, None);
+    }
+    assert_eq!(asks(&ha), ["order_start"]);
+    for s in [&mut a, &mut b, &mut c] {
+        frame(s, Some(1));
+        frame(s, Some(1));
+    }
+    assert!(shows(&b), "B shows the ask A started");
+    assert!(!shows(&c), "a console over a stream shows nothing");
+    assert!(asks(&hb).is_empty(), "B starts nothing of its own");
+
+    finish_motion(&mut b);
+    b.handle_menu(MenuEvent::Back);
+    frame(&mut b, Some(1));
+    assert!(!shows(&b));
+    assert_eq!(asks(&hb), ["order_back"], "B's Back ends it for everyone");
+    for _ in 0..3 {
+        frame(&mut a, None);
+        frame(&mut b, None);
+    }
+    assert!(!shows(&a), "the ask's end closes A's screen");
+    assert_eq!(asks(&ha), ["order_back"]);
+
+    // The next ask opens B again, and its end closes it with no press.
+    for s in [&mut a, &mut b] {
+        frame(s, Some(1));
+        frame(s, Some(1));
+    }
+    assert!(shows(&b));
+    frame(&mut b, None);
+    frame(&mut b, None);
+    assert!(!shows(&b));
+}

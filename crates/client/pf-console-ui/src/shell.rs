@@ -349,8 +349,10 @@ pub(crate) struct Shell {
     hosts_gen: u64,
     /// The host was last told the input test is on.
     pad_testing: bool,
-    /// The pad worker was last told to run Change order.
+    /// Change order's screen was last seen on top: its leaving tells the pad worker.
     ordering: bool,
+    /// The last pad list said Change order runs.
+    order_asks: bool,
     /// When the host was last told to keep searching for controllers, while the Add card
     /// wants it.
     scan_beat: Option<f64>,
@@ -502,6 +504,7 @@ impl Shell {
             hosts_order: (None, None),
             pad_testing: false,
             ordering: false,
+            order_asks: false,
             scan_beat: None,
             in_stream: false,
             pictures: false,
@@ -856,6 +859,21 @@ impl Shell {
         } else if self.scan_beat.is_none_or(|last| t - last >= SCAN_BEAT) {
             self.scan_beat = Some(t);
             self.bus.send(PadAction::Scan.command(""));
+        }
+    }
+
+    /// Change order acts on everyone, so a console that did not start it opens its screen when
+    /// the pad list says an ask began. That console sends no start of its own; its leaving
+    /// sends the Back, as the starter's does. A console over a stream shows nothing.
+    fn follow_change_order(&mut self) {
+        let asks = self.pads.iter().any(|p| p.waits_on.is_some());
+        let began = asks && !self.order_asks;
+        self.order_asks = asks;
+        let shown = matches!(self.stack.last(), Some(Screen::ChangeOrder(_)));
+        if began && !shown && !self.in_stream {
+            self.ordering = true;
+            let order = crate::screens::change_order::ChangeOrderScreen::new();
+            self.push_screen(Screen::ChangeOrder(order));
         }
     }
 
