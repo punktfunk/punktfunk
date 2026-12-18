@@ -215,12 +215,13 @@ mod imp {
         }
     }
 
-    /// GBM buffers on the encoder's render node. A test has no GPU: its driver renders into
-    /// memfds.
+    /// GBM buffers on the GPU a session on the box's compositor encodes on. A test has no GPU:
+    /// its driver renders into memfds.
     #[cfg(not(test))]
     fn pool_kind() -> PoolKind {
+        let gpu = pf_gpu::session::session_gpu(false);
         PoolKind::Gbm {
-            node: pf_gpu::linux_render_node(),
+            node: gpu.map_or_else(|| "/dev/dri/renderD128".into(), |g| g.node().to_path_buf()),
         }
     }
 
