@@ -71,6 +71,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
@@ -82,6 +83,7 @@ import androidx.core.content.ContextCompat
 import io.unom.punktfunk.kit.Gamepad
 import io.unom.punktfunk.kit.GamepadRouter
 import io.unom.punktfunk.kit.NativeBridge
+import io.unom.punktfunk.kit.PlayerNumbers
 import io.unom.punktfunk.kit.R
 import io.unom.punktfunk.kit.Shortcuts
 import io.unom.punktfunk.kit.SlotId
@@ -196,6 +198,13 @@ fun StreamScreen(
     // The quick-action ring (design/touch-client-overlay.md §2), declared ahead of the pad
     // router that opens and drives it.
     val ring = remember(handle) { RingState() }
+    // The held numbers the corner stack names; the board moves each second while one is held.
+    var heldCards by remember { mutableStateOf(PlayerNumbers.board.held) }
+    DisposableEffect(Unit) {
+        val heard: (PlayerNumbers.Board) -> Unit = { heldCards = it.held }
+        PlayerNumbers.listen(heard)
+        onDispose { PlayerNumbers.unlisten(heard) }
+    }
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
     // The live session mode: `nativeVideoSize` follows an accepted mode switch, but its ack lands
     // off the composition, so a request writes the asked-for mode here at once and re-reads the
@@ -800,10 +809,10 @@ fun StreamScreen(
                             }
                         else -> accessLevel
                     }
-                    // Same corner, stacked: the mute sentence stands whatever the stats tier, because
-                    // a player who cannot hear is owed the reason even with chrome off. Top left while
-                    // the stats panel holds the top right.
-                    if (accessChip != null || ui.audioMuteLabel != null) {
+                    // Same corner, stacked: the mute sentence and each held place stand whatever the
+                    // stats tier, because a player who cannot hear, or whose controller dropped, is
+                    // owed the reason. Top left while the stats panel holds the top right.
+                    if (accessChip != null || ui.audioMuteLabel != null || heldCards.isNotEmpty()) {
                         val left = statsShown && statsCorner == Alignment.TopEnd
                         OsdScaled {
                             Column(
@@ -813,6 +822,7 @@ fun StreamScreen(
                             ) {
                                 ui.audioMuteLabel?.let { AccessChip(stringResource(it)) }
                                 accessChip?.let { AccessChip(it) }
+                                heldCards.forEach { HeldNote(it) }
                             }
                         }
                     }
@@ -1163,6 +1173,53 @@ private fun AccessChip(text: String, modifier: Modifier = Modifier) {
         color = Color.White,
         fontSize = 12.sp,
     )
+}
+
+/**
+ * A held place in the corner stack: the player's tag, dimmed as a held card's is, and the line the
+ * rules word with the time the place still waits. It goes when the controller is back or the hold
+ * ends.
+ */
+@Composable
+private fun HeldNote(card: PlayerNumbers.Card) {
+    Row(
+        Modifier
+            .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        PlayerTag(card.number ?: 0, card.colour ?: android.graphics.Color.BLACK, Modifier.alpha(HELD_SHARE))
+        Text(card.heldLine.orEmpty(), Modifier.padding(start = 6.dp), color = Color.White, fontSize = 12.sp)
+    }
+}
+
+/** The share of its ink a held tag keeps, as the console's held card. */
+private const val HELD_SHARE = 0.45f
+
+/**
+ * A player number as the console kit's `tag()` draws it: a square of the player's colour, its
+ * corner 0.28 of the side, the number bold at 0.6 of it in black or white ([tagInkIsBlack]).
+ */
+@Composable
+private fun PlayerTag(number: Int, argb: Int, modifier: Modifier = Modifier) {
+    val side = 16.dp
+    Box(
+        modifier.size(side).background(Color(argb), RoundedCornerShape(side * 0.28f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            "$number",
+            color = if (tagInkIsBlack(argb)) Color.Black else Color.White,
+            fontSize = with(LocalDensity.current) { (side * 0.6f).toSp() },
+            fontWeight = FontWeight.Bold,
+        )
+    }
+}
+
+/** Black ink on a light square, white on a dark one: the console's `Frame::on` rule. */
+internal fun tagInkIsBlack(argb: Int): Boolean {
+    val luma = 0.2126f * ((argb shr 16) and 0xFF) + 0.7152f * ((argb shr 8) and 0xFF) + 0.0722f * (argb and 0xFF)
+    return luma / 255f > 0.55f
 }
 
 /**

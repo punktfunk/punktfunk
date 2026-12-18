@@ -21,7 +21,7 @@ use crate::menu_nav::PadLink;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[derive(Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
@@ -96,6 +96,9 @@ pub struct Card {
     pub placed: bool,
     /// Seconds a held number still waits.
     pub held: Option<u32>,
+    /// A held number's line, with its time left: the note over the stream says it.
+    #[serde(default)]
+    pub held_line: Option<String>,
     /// It pressed something last.
     pub acting: bool,
     /// Change order runs and this controller has not pressed in it yet: its next press belongs
@@ -246,6 +249,7 @@ impl Table {
                 number: c.number,
                 placed: c.placed,
                 held: (c.hold_left(now)).map(|d| u32::try_from(d.as_secs()).unwrap_or(u32::MAX)),
+                held_line: c.hold_left(now).map(held_line),
                 acting: c.pad.is_some() && c.pad == self.acting,
                 awaits: c.pad.is_some_and(|p| self.players.awaits(p)),
                 colour: c.number.map(colour),
@@ -260,6 +264,12 @@ impl Table {
             board,
         }
     }
+}
+
+/// A held place's line, with the time it still waits as minutes and seconds.
+fn held_line(left: Duration) -> String {
+    let left = left.as_secs();
+    pf_l10n::console::console_pad_held(format!("{}:{:02}", left / 60, left % 60))
 }
 
 /// The process's one table.
@@ -278,7 +288,6 @@ mod tests {
     use super::*;
     use crate::players::{HOLD_FOR, REST_AFTER};
     use serde_json::json;
-    use std::time::Duration;
 
     /// Not shaped like an address, and found by a plain search.
     const SERIAL: &str = "SERIAL-NOT-REAL-1";
@@ -363,8 +372,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A player who drops out of a game with two playing is held, the held card counts down, a
-    /// spare resumes the number, and a hold that runs out is removed.
+    /// A player who drops out of a game with two playing is held, the held card counts down in
+    /// its line, a spare resumes the number, and a hold that runs out is removed.
     #[test]
     fn a_held_number_is_resumed() {
         let t0 = Instant::now();
@@ -375,7 +384,8 @@ mod tests {
         send(&mut t, json!({"event": "pressed", "pad": 1}), t0);
         send(&mut t, json!({"event": "pressed", "pad": 2}), t0);
 
-        let b = send(&mut t, json!({"event": "gone", "pad": 2}), t0);
+        let en = |t: &mut Table, ev, now| pf_l10n::with_language("en", || send(t, ev, now));
+        let b = en(&mut t, json!({"event": "gone", "pad": 2}), t0);
         assert!(b.removed.is_empty(), "held, not removed");
         let held = &b.controllers[1];
         assert_eq!(
@@ -383,11 +393,18 @@ mod tests {
             (None, Some(2), "held:2")
         );
         assert_eq!(held.held, Some(HOLD_FOR.as_secs() as u32));
+        let line = |b: &Board| b.controllers[1].held_line.clone();
+        assert_eq!(line(&b).as_deref(), Some("Reconnecting · place held 5:00"));
+        assert_eq!(
+            b.controllers[0].held_line, None,
+            "a connected card has no line"
+        );
 
-        let later = t0 + Duration::from_secs(60);
-        let b = send(&mut t, json!({"event": "tick"}), later);
+        let later = t0 + Duration::from_secs(88);
+        let b = en(&mut t, json!({"event": "tick"}), later);
         assert!(b.board, "a held card's seconds move");
-        assert_eq!(b.controllers[1].held, Some(HOLD_FOR.as_secs() as u32 - 60));
+        assert_eq!(b.controllers[1].held, Some(HOLD_FOR.as_secs() as u32 - 88));
+        assert_eq!(line(&b).as_deref(), Some("Reconnecting · place held 3:32"));
 
         let b = send(&mut t, connect(3, "Spare", None), later);
         assert_eq!(numbers(&b), [(Some(1), Some(1)), (Some(3), Some(2))]);
@@ -446,6 +463,26 @@ mod tests {
         let b = send(&mut t, json!({"event": "gone", "pad": 5}), t0);
         assert_eq!(b.removed, [1]);
         assert!(b.controllers.is_empty());
+    }
+
+    /// A pad a capture link claims leaves the rules before its capture joins, so the only
+    /// controller stays Player 1. Without the `gone` the capture would be Player 2.
+    #[test]
+    fn a_claimed_pad_hands_its_number_to_the_capture() {
+        let t0 = Instant::now();
+        for leaves in [true, false] {
+            let mut t = Table::default();
+            send(&mut t, connect(9, "DualSense", None), t0);
+            send(&mut t, json!({"event": "pressed", "pad": 9}), t0);
+            send(&mut t, json!({"event": "playing", "on": true}), t0);
+            if leaves {
+                send(&mut t, json!({"event": "gone", "pad": 9}), t0);
+            }
+            let ev = json!({"event": "connected", "pad": -1000, "key": "external:5", "name": ""});
+            let b = send(&mut t, ev, t0);
+            let capture = b.controllers.iter().find(|c| c.pad == Some(-1000)).unwrap();
+            assert_eq!(capture.number, Some(if leaves { 1 } else { 2 }));
+        }
     }
 
     /// A controller there at the start rests until its first press.

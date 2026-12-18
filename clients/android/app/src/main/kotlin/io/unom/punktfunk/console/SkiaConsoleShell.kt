@@ -243,7 +243,11 @@ fun SkiaConsoleShell(
                 if (down && ev.repeatCount == 0) {
                     // Change order takes a controller's first press in it; the menu never hears it.
                     val board = PlayerNumbers.board
-                    val awaits = board.waitsOn != null && board.card(ev.deviceId)?.awaits != false
+                    val awaits = Gamepad.waitsForOrder(
+                        ordering = board.waitsOn != null,
+                        awaits = board.card(ev.deviceId)?.awaits,
+                        looksLikeController = Gamepad.looksLikeController(ev.device),
+                    )
                     PlayerNumbers.pressed(ev.deviceId)
                     if (awaits) return@probe true
                 }

@@ -2,6 +2,7 @@ package io.unom.punktfunk
 
 import io.unom.punktfunk.console.ConsoleJson
 import io.unom.punktfunk.kit.Gamepad
+import io.unom.punktfunk.kit.PlayerNumbers
 import io.unom.punktfunk.kit.Sc2Device
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -77,6 +78,22 @@ class ConsolePadsTest {
         assertEquals(100, ConsoleJson.padSpeakerVolume(null, "54C:CE6:Wireless Controller"))
         val wild = JSONObject("""{"pads": {"k": {"speaker_volume": 400}}}""")
         assertEquals(100, ConsoleJson.padSpeakerVolume(wild, "k"))
+    }
+
+    /** A card the rules leave out of a game says so on its pad row, as its acting mark does. */
+    @Test
+    fun `a left out card marks its pad row`() {
+        val board = PlayerNumbers.Board.parse(
+            """{"controllers": [
+              {"pad": 4, "id": "4", "name": "A", "number": 1, "acting": true},
+              {"pad": 9, "id": "9", "name": "Extra", "number": null, "left_out": true}
+            ], "removed": [], "board": true}""",
+        )
+        val row = { pad: Int -> ConsoleJson.numbered(JSONObject(), board, board.card(pad), "$pad") }
+        assertTrue(row(9).getBoolean("left_out"))
+        assertFalse(row(4).getBoolean("left_out"))
+        assertTrue(row(4).getBoolean("acting"))
+        assertFalse(ConsoleJson.numbered(JSONObject(), board, null, "7").getBoolean("left_out"))
     }
 
     @Test

@@ -297,7 +297,7 @@ internal class StreamPeripherals(
                 // missing) rather than being restated here — the grant itself is asked for where
                 // a user can act on it, in the console UI and the Controllers screen.
                 sc2.pairedBleAddress()?.let { addr ->
-                    Log.i("punktfunk", "SC2: no USB pad — using the paired BLE controller $addr")
+                    Log.i("punktfunk", "SC2: no USB pad — using the paired BLE controller")
                     sc2.startBle(addr)
                 }
             }

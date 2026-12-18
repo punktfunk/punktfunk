@@ -626,7 +626,7 @@ internal object ConsoleJson {
     }
 
     /** [entry] with [card]'s number and marks, named [id] for the console's commands. */
-    private fun numbered(
+    internal fun numbered(
         entry: JSONObject,
         board: PlayerNumbers.Board,
         card: PlayerNumbers.Card?,
@@ -635,6 +635,7 @@ internal object ConsoleJson {
             .put("number", card?.number ?: JSONObject.NULL)
             .put("placed", card?.placed == true)
             .put("acting", card?.acting == true)
+            .put("left_out", card?.leftOut == true)
             .put("waits_on", board.waitsOn ?: JSONObject.NULL)
 
     /** A DualSense or Edge: the Sony pads with a speaker (the DualShock 4 has none). */

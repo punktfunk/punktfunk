@@ -739,14 +739,15 @@ class GamepadRouter(
     }
 
     /**
-     * Close the slot (if any) for a physical controller a capture link just claimed. The claim
-     * detaches the kernel driver, so the system's own removal callback would close it moments
-     * later anyway — doing it at claim time makes the freed wire index deterministic for the
-     * link's [ExternalPad] instead of racing the link's first report against that callback. Safe
-     * to over-match (a same-VID/PID sibling that still exists as an InputDevice lazily reopens a
-     * slot on its next input event). Main thread, like the hot-plug callbacks.
+     * Take a physical controller a capture link just claimed out of the slots and the player
+     * numbers, slot or not, before the link's [ExternalPad] opens: its number goes to the capture
+     * rather than to the system's later removal callback. Safe to over-match: a same-VID/PID
+     * sibling that still exists as an InputDevice rejoins the numbers and reopens a slot on its
+     * next input event. Main thread, like the hot-plug callbacks.
      */
-    fun releaseDevice(deviceId: Int) = closeSlot(deviceId)
+    fun releaseDevice(deviceId: Int) {
+        if (slots.containsKey(deviceId)) closeSlot(deviceId) else PlayerNumbers.gone(deviceId)
+    }
 
     /**
      * Emulate [pref] for the rest of this stream. The host builds a pad from its Arrival and never
