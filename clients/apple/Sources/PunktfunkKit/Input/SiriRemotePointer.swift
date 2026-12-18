@@ -2,7 +2,7 @@
 // surface drives the HOST cursor (relative deltas, like a laptop trackpad), a surface press
 // clicks (left button), and Play/Pause right-clicks. Back/Menu held ≥ `disconnectHold` ends
 // the session; a short press opens the quick-action ring (`onShortBack`). Neither reaches the
-// host, and ContentView's session branch swallows the UIKit menu press Back also generates.
+// host, and SideView's session branch swallows the UIKit menu press Back also generates.
 //
 // The remote is read through GameController as a GCMicroGamepad with
 // `reportsAbsoluteDpadValues = true`: the dpad axes then report the finger's ABSOLUTE position
@@ -354,7 +354,7 @@ public final class SiriRemotePointer {
         } else {
             // A short press opens the quick-action ring. It is never forwarded as a host key —
             // that would make trackpad fumbles type — and the accompanying UIKit menu press is
-            // swallowed in ContentView.
+            // swallowed in SideView.
             onShortBack?()
         }
     }

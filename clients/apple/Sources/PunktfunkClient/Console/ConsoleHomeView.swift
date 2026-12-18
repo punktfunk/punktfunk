@@ -34,7 +34,7 @@ struct ConsoleHomeView: View {
     let connectShelf: (LibraryTarget) -> Void
     let wakeOnly: (StoredHost) -> Void
     /// The console asked to quit: a Mac's exit question answered yes, or a Back the console
-    /// did not take. Only a Mac acts on it (`ContentView.quitApp`).
+    /// did not take. Only a Mac acts on it (`SideView.quitApp`).
     var onQuit: () -> Void = {}
     /// The host parked the connect for its operator; the console draws the wait.
     var awaitingApproval = false

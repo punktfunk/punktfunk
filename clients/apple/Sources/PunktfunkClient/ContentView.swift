@@ -1,7 +1,8 @@
-// Hosts grid ⇄ trust prompt ⇄ live stream. ContentView owns the session model, host store and
-// LAN discovery, and switches between the home grid (HomeView) and the live session. The connect,
-// trust and wake flow (ConnectFlow), the grid + cards (HomeView/HostCards), the trust prompt
-// (TrustCardView) and the live stream with its overlays (StreamScene) live in their own files.
+// The window: fullscreen, the start screen, deep links, the menu bar's session commands, host
+// window requests and this app's own home (HomeView in the Mac shell or the touch tabs). Its side
+// (`Side`, drawn by `SideView`) holds the session, the console, the ring and the connect prompts.
+// The connect, trust and wake flow (ConnectFlow) and the live stream (StreamScene) live in their
+// own files.
 
 #if os(macOS)
 import AppKit
@@ -10,7 +11,14 @@ import PunktfunkKit
 import SwiftUI
 
 struct ContentView: View {
-    @StateObject private var model = SessionModel()
+    /// The window's one side: its session, ring, wake wait and connect prompts.
+    @StateObject private var side = Side()
+    /// This window's id in `PadSides`: the controllers follow the window in front.
+    @State private var padWindow = UUID()
+    private var model: SessionModel { side.model }
+    private var ring: RingState { side.ring }
+    private var waker: HostWaker { side.waker }
+    private var flowLife: ConnectFlow.Life { side.flowLife }
     @ObservedObject private var store = HostStore.shared
     /// The settings-preset catalog (design/client-settings-profiles.md §4.2) — read at every
     /// connect to resolve the session's `EffectiveSettings`, and edited by the settings surface.
@@ -25,17 +33,6 @@ struct ContentView: View {
     @AppStorage(DefaultsKey.fullscreenWhileStreaming) private var fullscreenWhileStreaming =
         SettingDefault.fullscreenWhileStreaming
     @AppStorage(DefaultsKey.fullscreenAlways) private var fullscreenAlways = SettingDefault.fullscreenAlways
-    // The raw string is what @AppStorage observes (so cycles from any surface re-render this
-    // view); the absent-key default runs the legacy-hudEnabled migration once per init.
-    @AppStorage(DefaultsKey.statsVerbosity) private var statsVerbosityRaw
-        = StatsVerbosity.current.rawValue
-    /// The tier the overlay actually shows: the live session's (its preset's, then whatever the
-    /// ⌃⌥⇧S/three-finger cycle moved it to) while streaming, the persisted global otherwise.
-    private var statsVerbosity: StatsVerbosity {
-        model.connection != nil
-            ? model.statsVerbosity
-            : (StatsVerbosity(rawValue: statsVerbosityRaw) ?? .normal)
-    }
     /// Fullscreen-while-streaming is presetable (a Game preset goes fullscreen, a Work one
     /// doesn't), so a live session obeys ITS value and the host list obeys the global.
     private var fullscreenForSession: Bool {
@@ -77,31 +74,11 @@ struct ContentView: View {
         }
     }
     @State private var deepLinkConfirm: DeepLinkConfirm?
-    /// The console could not be built on this device (`ConsoleHomeView.onFailed`).
-    @State private var consoleFailed = false
     #if os(iOS)
     /// Owns the Live Activity for the running session (Lock Screen / Dynamic Island). Driven from
     /// the session model's published state below; iPhone/iPad only.
     @State private var liveActivity = SessionActivityController()
     #endif
-    @State private var pairingTarget: StoredHost?
-    /// A link's connect, waiting on the PIN pairing it detoured through (`pairingBinding`
-    /// drops it when the pair screen closes).
-    @State private var pairThen: (@MainActor (StoredHost) -> Void)?
-    /// A fresh `pair=required`/unknown host the user tapped: drives the choice between no-PIN
-    /// delegated approval ("Request Access") and the SPAKE2 PIN ceremony.
-    @State private var approvalChoice: ApprovalRequest?
-    /// A delegated-approval connect is in flight (host parks it until the operator approves):
-    /// drives the cancelable "Waiting for approval" prompt and the pin-as-paired on success.
-    @State private var awaitingApproval: ApprovalRequest?
-    /// The profile picker a connect waits on.
-    @State private var profileAsk: ProfileAsk?
-    /// The wait for a profile's seat to come up, before the dial.
-    @State private var seatWait: SeatWait?
-    /// The password prompt of a profile on a person's own account, before the dial.
-    @State private var unlockAsk: UnlockAsk?
-    /// What this window's connect flow keeps between taps.
-    @State private var flowLife = ConnectFlow.Life()
     @State private var speedTestTarget: StoredHost?
     @State private var libraryTarget: LibraryTarget?
     /// The start screen's stream, once the touch or Mac UI took it. A pad arriving while that
@@ -125,9 +102,6 @@ struct ContentView: View {
     /// `.key` while this window is the one in front.
     @Environment(\.controlActiveState) private var controlActiveState
     #endif
-    /// Wakes a sleeping host and waits for it to come back online before connecting (drives the
-    /// "Waking…" phase of the connect overlay). Available on every platform (`WakePolicy`).
-    @StateObject private var waker = HostWaker()
     #if os(macOS)
     /// Whether the hosting window is native-fullscreen right now (reported by
     /// FullscreenController). Holds the error alert back while a fullscreen we drove leaves.
@@ -135,14 +109,6 @@ struct ContentView: View {
     /// The fullscreen edge and ownership, outliving the controller views SwiftUI rebuilds.
     @State private var fullscreenEdge = FullscreenController.Edge()
     #endif
-    /// The stats-OFF tier's touch-exit disc window (`StreamScene`), opened at each session start.
-    /// Read on iOS and visionOS only.
-    @State private var showTouchExit = false
-    /// The quick-action ring (design/touch-client-overlay.md §2), one per session. iOS opens it
-    /// with the two-finger twist or the exit disc, tvOS with a short Back on the remote, macOS
-    /// with ⌃⌥⇧O or the Stream menu, an iPad keyboard with ⌃⌥⇧O; a pad opens it with `Select+A`
-    /// on all three (§2.5, §2.6).
-    @StateObject private var ring = RingState()
 
     // A connected controller (+ the Settings toggle) swaps the whole home screen for the console
     // (ConsoleHomeView) instead of retrofitting HomeView's touch/desktop UI — see `home` below.
@@ -193,85 +159,23 @@ struct ContentView: View {
             fullscreenAlways: fullscreenAlways)
     }
 
-    /// This device's code as a paragraph under the approval wait's message. The identity is
-    /// loaded by the time a request waits, so this reads the store's cached copy.
-    private var deviceCodeLine: String {
-        guard let code = (try? ClientIdentityStore.shared.load())?.identity.deviceCode else {
-            return ""
-        }
-        return "\n\n" + L10n.pairDeviceCode(code: code)
-    }
-
     /// A console that could not be built hands the screen back to this app's own UI.
     private var gamepadUIActive: Bool {
-        !consoleFailed
+        !side.consoleFailed
             && GamepadUIEnvironment.isActive(
                 gamepadConnected: gamepadManager.uiPadConnected, enabledSetting: gamepadUIEnabled,
                 mode: gamepadUIMode)
     }
 
-    // The body is split in two — `driven` (the screen plus its lifecycle drivers and sheets) and
-    // the prompt chain below. Not a style choice: as ONE expression this blew Swift's
-    // type-checker budget on the iOS slice ("unable to type-check in reasonable time"), which
-    // macOS builds never reveal. Keep new modifiers on whichever half is shorter.
+    // The body is split in two, `driven` and the link prompts below: as ONE expression it blew
+    // Swift's type-checker budget on the iOS slice, which macOS builds never reveal. Keep new
+    // modifiers on whichever half is shorter.
     var body: some View {
         driven
             #if os(iOS) || os(visionOS)
             // Full Keyboard Access is noticed here, before any stream (`FullKeyboardAccessProbe`).
             .background { FullKeyboardAccessProbe() }
             #endif
-            // Fresh pair=required / unknown host: the two ways in. An alert, since iOS 26 draws a
-            // confirmation dialog as a narrow popover that squeezes this message. "Request Access"
-            // is the no-PIN approval path, "Pair with PIN…" the SPAKE2 ceremony. The follow-on
-            // presentation waits a tick so this alert is fully dismissed first.
-            .alert(
-                L10n.pairRequiredTitle,
-                isPresented: approvalChoicePresented,
-                presenting: approvalChoice
-            ) { req in
-                // A request names the fingerprint the host must show. A typed host has none.
-                if req.advertisedFingerprint != nil {
-                    Button(L10n.pairRequestAccess) {
-                        DispatchQueue.main.async { flow.requestAccess(req) }
-                    }
-                }
-                Button(L10n.pairUsePin) {
-                    DispatchQueue.main.async {
-                        pairThen = req.thenConnect
-                        pairingTarget = req.host
-                    }
-                }
-                Button(L10n.commonCancel, role: .cancel) {}
-            } message: { req in
-                Text(
-                    L10n.pairRequiredBody(host: req.host.displayName) + "\n\n"
-                        + String(
-                            localized: req.advertisedFingerprint == nil
-                                ? L10n.pairIntroPinOnly : L10n.pairIntro))
-            }
-            // One "Connection failed" surface for every home screen (touch grid, gamepad launcher)
-            // and platform — SessionModel funnels all connect/session errors into `errorMessage`.
-            .alert(L10n.appleDialFailedTitle, isPresented: connectionErrorPresented) {
-                Button(L10n.commonOk, role: .cancel) {}
-            } message: {
-                Text(model.errorMessage ?? "")
-            }
-            // The delegated-approval wait: the host holds the request until the operator approves
-            // it. Cancel returns the UI at once and ends a dial the host parked (`cancelApproval`).
-            .alert(
-                L10n.pairWaitingForApproval,
-                isPresented: awaitingApprovalPresented,
-                presenting: awaitingApproval
-            ) { req in
-                Button(L10n.commonCancel, role: .cancel) { flow.cancelApproval(req) }
-            } message: { req in
-                Text(L10n.dialApproveNoPin(host: req.host.displayName) + deviceCodeLine)
-            }
-            // Who is playing: shown by a connect when its host lists several profiles.
-            .sheet(item: $profileAsk) { ProfilePickerView(ask: $0) }
-            // The seat of the picked profile is starting; the dial follows once it is up.
-            .sheet(item: $seatWait) { SeatWaitView(wait: $0) }
-            .sheet(item: $unlockAsk) { UnlockPromptView(ask: $0) }
             // Informational deep-link outcome (unknown host, a refused preset, already
             // streaming). Not an error.
             .alert(L10n.linkRefusedTitle, isPresented: deepLinkNoticePresented) {
@@ -321,50 +225,19 @@ struct ContentView: View {
     }
 
     private var driven: some View {
-        ZStack {
-            // The stream view's structural identity MUST be stable across the
-            // awaiting-trust → streaming transition: recreating it restarts the pump,
-            // which has then already missed the opening IDR (infinite GOP — no other
-            // keyframe ever comes) and decodes nothing. So: one branch per connection,
-            // trust prompt as an overlay.
-            if model.connection != nil {
-                sessionView
-            }
-            // The console stays mounted over the stream while its launch hold is up.
-            if owner.showsHome {
-                home
-            }
+        SideView(
+            side: side, owner: owner, console: gamepadUIActive, flow: flow, discovery: discovery,
+            entry: $libraryTarget, notice: $deepLinkNotice, linkConfirm: $deepLinkConfirm,
+            runLink: runDeepLinkConfirm, launchTitle: { launch($0, $1, profile: $2) },
+            connectShelf: connectFromShelf
+        ) {
+            shell
         }
-        // The launch hold rides OVER this switch, because it starts before it: the cover leaves
-        // its shelf tile at the tap, while `home` is still up, and the swap to `sessionView`
-        // happens behind it. Mounting is instant (the view fades its own backdrop in over the
-        // shelf — that fade IS the transition); only the reveal fades out.
-        .overlay {
-            if let hold = model.launchHold {
-                LaunchHoldView(
-                    entry: hold.entry, host: model.activeHost,
-                    connecting: model.connection == nil, windowWait: model.launchWindowWait,
-                    start: model.startStage?.line, download: model.launchDownload,
-                    sourceRect: hold.sourceRect,
-                    onShow: { model.revealStream() })
-                    .overFlatPicture()
-                    // Its own view per launch — a reused one keeps the last flight's state.
-                    .id(hold.seq)
-                    .transition(.asymmetric(insertion: .identity, removal: .opacity))
-            }
-        }
-        .animation(.easeInOut(duration: 0.3), value: model.launchHold)
+        // The side's own identity: another side mounting beside it never rebuilds its stream.
+        .id(side.id)
         .onAppear {
-            flowLife.open()
-            // A plain connect the host parked for its operator gets the request-access wait.
-            let approval = $awaitingApproval
-            model.onAwaitingApproval = { host in
-                if approval.wrappedValue == nil {
-                    approval.wrappedValue = ApprovalRequest(
-                        host: host, advertisedFingerprint: nil, viaDial: true)
-                }
-            }
-            model.currentRecord = { [store] id in store.hosts.first { $0.id == id } }
+            // Every controller is on the window's one side.
+            GamepadManager.shared.place(window: padWindow, .one(side.id))
             DemoMode.resume(in: store)
             autoConnectIfAsked()
             // An intent that ran before this window subscribed. Ahead of the start screen,
@@ -376,21 +249,12 @@ struct ContentView: View {
             model.onEnded = { [liveActivity] in liveActivity.end() }
             #endif
         }
+        // A closed window's sides go: no controller follows it.
+        .onDisappear { GamepadManager.shared.forget(window: padWindow) }
         // Deep links (widget quick-launch, Siri/Shortcuts): route into the SAME connect path a card
         // tap uses, so trust policy / WoL / the approval sheet all come along. Never starts a
-        // parallel session — this drives the one `model` ContentView owns.
+        // parallel session — this drives the one side this window holds.
         .onOpenURL { handleDeepLink($0) }
-        // A Settings change to the stored tier moves a live session too.
-        .onChange(of: statsVerbosityRaw) { _, raw in
-            model.setStatsVerbosity(StatsVerbosity(rawValue: raw) ?? .normal)
-        }
-        // The in-stream cycle (⌃⌥⇧S, the three-finger tap, a pad chord) moves only the session
-        // it names, never the stored tier.
-        .onReceive(NotificationCenter.default.publisher(for: .punktfunkStatsCycled)) { note in
-            guard let conn = model.connection, note.object == nil || note.object as AnyObject === conn
-            else { return }
-            model.cycleStats()
-        }
         #if os(iOS) || os(visionOS) || os(tvOS)
         // Coming back to the app re-arms the LAN browse: `onAppear` does not fire across
         // background/foreground, and a browse the system suspended does not resume on its own.
@@ -479,58 +343,17 @@ struct ContentView: View {
             case .leave: break
             }
         }
-        .onChange(of: flowLife.asking == nil && profileAsk == nil) { _, idle in
+        .onChange(of: flowLife.asking == nil && side.profileAsk == nil) { _, idle in
             // The start screen's stream stopped asking who plays (the player cancelled): a pad
             // arriving later must not hand a later connect to the console.
             if idle { startStream = nil }
         }
         .onChange(of: model.phase) { _, phase in
-            // A parked dial that streamed, failed or was cancelled has nothing left to wait for.
-            if awaitingApproval?.viaDial == true, phase != .connecting { awaitingApproval = nil }
             // The start screen's stream dialed: no pad can take it over now.
             if phase != .idle { startStream = nil }
-            switch phase {
-            case .streaming:
-                #if os(iOS) || os(visionOS)
-                showTouchExit = true // the off-tier exit disc's 8 s window, per session start
-                #endif
-                ring.close()
-                ring.native = model.connection.map { // the sheet's Native: this session's Welcome
-                    RingNav.Mode(width: $0.width, height: $0.height, hz: $0.refreshHz)
-                }
-                // Host-action slots are pre-fetched here, never when the ring opens (§3.1).
-                if let host = model.activeHost { HostPowerStore.shared.refresh(host) }
-                // The remote's short Back opens the ring in the middle of the stage; a pad's
-                // Quick actions shortcut does the same through `onShortcut`. While it is up the
-                // pad belongs to it.
-                model.onRingChord = { [ring] pad in ring.chordToggle(pad: pad) }
-                model.onShortcut = { [weak model, ring] action, phase, pad in
-                    model?.runShortcut(action, phase, pad: pad, ring: ring)
-                }
-                model.onRingNav = { [ring] nav in ring.nav(nav) }
-                // A session actually started — remember it on the card ("Connected … ago"
-                // plus the accent ring on the most recent host).
-                guard let host = model.activeHost else { break }
-                // The session's Welcome names the library's port without an mDNS advert, so a
-                // host reached by address over a VPN has one too. 0 is not advertised.
-                let liveMgmtPort = model.connection?.hostMgmtPort
-                // The host's ML-DSA-87 pin this connect learned, kept on the record.
-                let learnedPQ = model.connection?.pqPin
-                let store = store
-                // On the next run-loop turn: a store write inside `.onChange` publishes from
-                // within a view update.
-                DispatchQueue.main.async {
-                    store.markConnected(host.id, mgmtPort: liveMgmtPort, pqPin: learnedPQ)
-                }
-            default:
-                break
-            }
         }
-        .onDisappear { // window closed mid-session or mid-wake (Cmd+N spawns more)
-            waker.cancel() // its onOnline would dial for a window that is gone
-            flowLife.close() // and so would the connect flow's deferred work
-            model.disconnect()
-        }
+        // A pad took the screen: the start screen's stream may go to the console.
+        .onChange(of: gamepadUIActive) { _, up in if up { handStartToConsole() } }
         // Expose the session to the Scene-level Stream menu (Disconnect ⌃⌥⇧D works even when
         // the HUD is hidden). tvOS has no such menu.
         #if !os(tvOS)
@@ -562,10 +385,10 @@ struct ContentView: View {
             isFullscreen: $isFullscreen, appDriven: $appDrivenFullscreen, edge: fullscreenEdge))
         #endif
         // A game launched from the library just exited, so the session ended on purpose: put the
-        // player back in that host's library rather than on host selection. Set on the outer Group
-        // (like the sheets below) so it survives the streaming → home transition the disconnect
-        // drives, and consumed here — the model hands the host over once and we clear it, so a
-        // later manual dismiss of the library can't be undone by a stale value.
+        // player back in that host's library rather than on host selection. Set on the window so
+        // it survives the streaming → home transition the disconnect drives, and consumed here:
+        // the model hands the host over once and this clears it, so a later manual dismiss of the
+        // library can't be undone by a stale value.
         .onChange(of: model.returnToLibrary) { _, shelf in
             guard let shelf else { return }
             model.returnToLibrary = nil
@@ -582,21 +405,7 @@ struct ContentView: View {
         .onDisappear { hostRouter.mainWindows -= 1 }
         // The controllers follow the front window: its stream takes them, or its menus do.
         .onChange(of: controlActiveState) { _, state in
-            guard state == .key else { return }
-            if model.phase == .streaming {
-                model.claimControllers()
-            } else {
-                GamepadCapture.releaseControllers()
-            }
-        }
-        #endif
-        // On the outer Group so the sheet survives the trust-prompt → home transition
-        // (the trust card's "Pair with PIN…" disconnects first).
-        #if !os(tvOS)
-        // The touch UI's pairing sheet. The console pairs on its own screen, so the sheet hides
-        // while the console owns the screen (see `touchPairingTarget`).
-        .sheet(item: touchPairingTarget) { host in
-            PairSheet(host: host) { paired in handlePaired(host, paired) }
+            if state == .key { GamepadManager.shared.bringToFront(side: side.id) }
         }
         #endif
     }
@@ -662,10 +471,11 @@ struct ContentView: View {
     private func handStartToConsole() {
         guard let shelf = startStream else { return }
         startStream = nil
-        let waiting = flowLife.asking?.hostID == shelf.host.id || profileAsk?.host.id == shelf.host.id
+        let waiting =
+            flowLife.asking?.hostID == shelf.host.id || side.profileAsk?.host.id == shelf.host.id
         guard waiting, model.phase == .idle else { return }
         flowLife.asking = nil
-        profileAsk = nil
+        side.profileAsk = nil
         libraryTarget = shelf
     }
 
@@ -698,55 +508,10 @@ struct ContentView: View {
         case .wake(let id):
             if let host = saved(id) { flow.wakeOnly(host) }
         case .pair(let id):
-            if let host = saved(id) { pairingTarget = host }
+            if let host = saved(id) { side.pairingTarget = host }
         }
     }
     #endif
-
-    /// The pairing sheet's item. On iOS it hides while the gamepad shell presents the pair screen
-    /// in place — the same proxy the library uses, and for the same reason: every writer keeps
-    /// writing `pairingTarget`, and whichever presentation the current mode owns picks it up.
-    /// macOS has no shell, so the sheet stays and switches its CONTENT by mode instead.
-    private var touchPairingTarget: Binding<StoredHost?> {
-        #if os(macOS)
-        Binding(
-            get: { owner.consoleOwnsScreen ? nil : pairingTarget },
-            set: { pairingBinding.wrappedValue = $0 })
-        #else
-        Binding(
-            get: { gamepadUIActive ? nil : pairingTarget },
-            set: { pairingBinding.wrappedValue = $0 })
-        #endif
-    }
-
-    /// `pairingTarget` for every pair screen: closing one drops a link's waiting connect, so a
-    /// cancelled link never streams after a later pairing of the same host.
-    private var pairingBinding: Binding<StoredHost?> {
-        Binding(
-            get: { pairingTarget },
-            set: {
-                pairingTarget = $0
-                if $0 == nil { pairThen = nil }
-            })
-    }
-
-    private var approvalChoicePresented: Binding<Bool> {
-        Binding(
-            get: { approvalChoice != nil && !owner.consoleOwnsScreen },
-            set: { if !$0 { approvalChoice = nil } })
-    }
-
-    private var awaitingApprovalPresented: Binding<Bool> {
-        Binding(
-            get: { awaitingApproval != nil && !owner.consoleOwnsScreen },
-            set: { if !$0 { awaitingApproval = nil } })
-    }
-
-    private var connectionErrorPresented: Binding<Bool> {
-        Binding(
-            get: { owner.showsError },
-            set: { if !$0 { model.errorMessage = nil } })
-    }
 
     #if os(iOS) || os(visionOS)
     /// The Live Activity mode line, e.g. "2560×1440 @120 · HEVC · HDR", from the live connection:
@@ -893,108 +658,33 @@ struct ContentView: View {
         }
     }
 
-    private var home: some View {
-        // The full-screen connect takeover rides over BOTH home UIs (and the pre-connect window is
-        // still `home`, so it covers the whole dial → wake → online → connect sequence): instant
-        // "Connecting…" feedback on any dial, flowing seamlessly into the "Waking…" wait if the host
-        // turns out to be asleep.
-        homeBase
-            #if os(tvOS)
-            // The focus engine only enters the takeover once nothing under it can hold focus;
-            // then Menu reaches the overlay's `.onExitCommand` instead of the launcher — or the app.
-            // Never while the console owns the screen: disabling its view would stop the very
-            // input it draws the connect card for.
-            .disabled(
-                !owner.consoleOwnsScreen
-                    && (connectingOverlayName != nil || waker.waking != nil
-                        || model.launchHold != nil))
-            #endif
-            .overlay {
-                // The console draws its own dial, wake wait and launch hold.
-                if !owner.consoleOwnsScreen {
-                    ConnectOverlay(
-                        connectingHostName: connectingOverlayName,
-                        waker: waker,
-                        onCancelConnect: { flow.cancelConnect() })
-                        // The overlay's own fade needs a driver to run on.
-                        .animation(
-                            .easeOut(duration: 0.2),
-                            value: connectingOverlayName != nil || waker.waking != nil)
-                }
-            }
-            .onChange(of: gamepadUIActive) { _, up in if up { handStartToConsole() } }
-    }
-
-    /// The host label for the connect takeover's "Connecting…" phase (`ConnectPlan.takeover`).
-    private var connectingOverlayName: String? {
-        ConnectPlan.takeover(
-            phase: model.phase, dialing: model.activeHost?.displayName,
-            asking: flowLife.asking.flatMap { $0.late ? $0.hostName : nil },
-            redialing: model.redial?.host.displayName,
-            approvalWait: awaitingApproval != nil, launchHold: model.launchHold != nil)
-    }
-
-    @ViewBuilder private var homeBase: some View {
+    /// This app's own home, which the side shows while the console does not: the Mac's source
+    /// list, or the touch and TV tabs.
+    @ViewBuilder private var shell: some View {
         #if os(macOS)
-        Group {
-            if gamepadUIActive {
-                console
-            } else {
-                MacShellView(
-                    store: store, selection: $macDestination,
-                    hosts: HomeView(
-                        store: store, model: model, discovery: discovery,
-                        showAddHost: $showAddHost, pairingTarget: pairingBinding,
-                        speedTestTarget: $speedTestTarget, libraryTarget: $libraryTarget,
-                        connect: { flow.connect($0, preset: $1) },
-                        connectDiscovered: flow.connectDiscovered,
-                        onPaired: handlePaired, onLaunchTitle: launchTitle,
-                        onConnectShelf: connectFromShelf, wake: { flow.wakeOnly($0) }),
-                    onLaunch: launchTitle, onConnectShelf: connectFromShelf,
-                    onConnectHost: { flow.connect($0, preset: .inherit, fromLibrary: true) },
-                    wake: { flow.wakeOnly($0, onOnline: $1) })
-                // On appear too: `returnToLibrary` writes the shelf while the stream is still up.
-                .onAppear(perform: showShelfInSidebar)
-                .onChange(of: libraryTarget) { _, _ in showShelfInSidebar() }
-                .modifier(HomePresence(store: store, discovery: discovery))
-            }
-        }
+        MacShellView(
+            store: store, selection: $macDestination,
+            hosts: HomeView(
+                store: store, model: model, discovery: discovery,
+                showAddHost: $showAddHost, pairingTarget: side.pairingBinding,
+                speedTestTarget: $speedTestTarget, libraryTarget: $libraryTarget,
+                connect: { flow.connect($0, preset: $1) },
+                connectDiscovered: flow.connectDiscovered,
+                onPaired: handlePaired, onLaunchTitle: launchTitle,
+                onConnectShelf: connectFromShelf, wake: { flow.wakeOnly($0) }),
+            onLaunch: launchTitle, onConnectShelf: connectFromShelf,
+            onConnectHost: { flow.connect($0, preset: .inherit, fromLibrary: true) },
+            wake: { flow.wakeOnly($0, onOnline: $1) })
+        // On appear too: `returnToLibrary` writes the shelf while the stream is still up.
+        .onAppear(perform: showShelfInSidebar)
+        .onChange(of: libraryTarget) { _, _ in showShelfInSidebar() }
+        .modifier(HomePresence(store: store, discovery: discovery))
         #else
-        Group {
-            if gamepadUIActive {
-                console
-            } else {
-                touchTabs
-                    // On appear too: `returnToLibrary` writes the shelf while the stream is still up.
-                    .onAppear(perform: showShelfInTab)
-                    .onChange(of: libraryTarget) { _, _ in showShelfInTab() }
-                    .modifier(HomePresence(store: store, discovery: discovery))
-            }
-        }
-        #endif
-    }
-
-    /// The shared console (`pf-console-ui`): home, library, settings,
-    /// pairing and the host menu are all drawn by it, so this branch mounts nothing else. A
-    /// shelf written while it is up is a navigation inside it, not a presentation over it.
-    private var console: some View {
-        ConsoleHomeView(
-            store: store, model: model, discovery: discovery, waker: waker,
-            entry: $libraryTarget, notice: $deepLinkNotice, pairing: pairingBinding,
-            linkConfirm: $deepLinkConfirm, runLink: runDeepLinkConfirm,
-            onFailed: { consoleFailed = true }, onPaired: handlePaired,
-            connect: { flow.connect($0, preset: $1, profile: $2) },
-            connectDiscovered: flow.connectDiscovered,
-            launchTitle: { launch($0, $1, profile: $2) }, connectShelf: connectFromShelf,
-            wakeOnly: { flow.wakeOnly($0) }, onQuit: quitApp,
-            awaitingApproval: awaitingApproval != nil)
-    }
-
-    /// The console's exit question was answered yes. Only a Mac asks it: no other Apple app
-    /// may close itself.
-    private func quitApp() {
-        #if os(macOS)
-        NSApplication.shared.terminate(nil)
+        touchTabs
+            // On appear too: `returnToLibrary` writes the shelf while the stream is still up.
+            .onAppear(perform: showShelfInTab)
+            .onChange(of: libraryTarget) { _, _ in showShelfInTab() }
+            .modifier(HomePresence(store: store, discovery: discovery))
         #endif
     }
 
@@ -1003,7 +693,7 @@ struct ContentView: View {
     private var touchHome: some View {
         HomeView(
             store: store, model: model, discovery: discovery,
-            showAddHost: $showAddHost, pairingTarget: pairingBinding,
+            showAddHost: $showAddHost, pairingTarget: side.pairingBinding,
             speedTestTarget: $speedTestTarget, libraryTarget: $libraryTarget,
             connect: { flow.connect($0, preset: $1) }, connectDiscovered: flow.connectDiscovered,
             onPaired: handlePaired, onLaunchTitle: launchTitle,
@@ -1078,104 +768,15 @@ struct ContentView: View {
     }
     #endif
 
-    // MARK: - Session
-
-    private var sessionView: some View {
-        let pendingFingerprint: Data? = {
-            if case .awaitingTrust(let fp) = model.phase { return fp }
-            return nil
-        }()
-        return ZStack {
-            StreamScene(
-                model: model, ring: ring,
-                captureEnabled: owner.streamTakesInput,
-                statsVerbosity: statsVerbosity, showTouchExit: $showTouchExit)
-                // Blur the live stream during the trust prompt (heavy) and during a resize (lighter
-                // — the deliberate "hold on" while the host rebuilds its pipeline and the decoder
-                // re-inits on the new-mode IDR). Only the resize blur animates; the trust blur snaps
-                // (its own overlay handles the transition).
-                .blur(radius: pendingFingerprint != nil ? 32 : (model.resizing ? 16 : 0))
-                .animation(.easeInOut(duration: 0.22), value: model.resizing)
-                .overlay {
-                    if pendingFingerprint != nil {
-                        Color.black.opacity(0.45).overFlatPicture()
-                    }
-                }
-                // The resize spinner rides over the blurred stream, never under the trust prompt,
-                // and never hit-tests, so window-drag resizes keep steering. Mounted ONLY while a
-                // resize is live, so no view stays above the CAMetalLayer. Its fade rides the
-                // call-site transition, not `if active`.
-                .overlay {
-                    if pendingFingerprint == nil, model.resizing {
-                        ResizeIndicatorView(active: true)
-                            .overFlatPicture()
-                            .transition(.opacity.combined(with: .scale(scale: 0.92)))
-                    }
-                }
-                .animation(.easeInOut(duration: 0.22), value: model.resizing)
-                // Before the first picture: what the host waits on, over the black stream.
-                .overlay {
-                    if pendingFingerprint == nil, !model.resizing, let stage = model.startStage {
-                        ResizeIndicatorView(active: true, caption: Text(stage.line))
-                            .overFlatPicture()
-                            .transition(.opacity)
-                    }
-                }
-                .animation(.easeInOut(duration: 0.22), value: model.startStage)
-            // Its own animation scope: the blur above must not animate.
-            Group {
-                if let fp = pendingFingerprint {
-                    TrustCardView(
-                        fingerprint: fp,
-                        onCancel: { model.rejectTrust() },
-                        onTrust: {
-                            if let fp = model.confirmTrust(), let host = model.activeHost {
-                                store.pin(host.id, fingerprint: fp)
-                            }
-                        },
-                        onPairInstead: {
-                            let host = model.activeHost
-                            model.rejectTrust()
-                            pairingTarget = host
-                        })
-                        .overFlatPicture()
-                }
-            }
-            .animation(.easeOut(duration: 0.2), value: pendingFingerprint != nil)
-        }
-        #if os(macOS)
-        .frame(minWidth: 640, minHeight: 360)
-        .background(Color.black)
-        // Edge-to-edge: FullscreenController hides the title bar for a session, and the panel
-        // fullscreen covers the camera housing on purpose (a thin top-centre strip occluded).
-        .ignoresSafeArea()
-        #elseif os(iOS) || os(visionOS)
-        // Streaming is immersive: edge-to-edge under the status bar and home
-        // indicator, both hidden for the session (they return with the hosts grid).
-        .background(Color.black)
-        .ignoresSafeArea()
-        .statusBarHidden(true)
-        .persistentSystemOverlays(.hidden)
-        #else
-        .background(Color.black)
-        .ignoresSafeArea()
-        // Swallow Menu/B during a session: a pad's B is also this UIKit menu press, and unhandled
-        // it bubbles out and suspends the app. B still reaches the host via GamepadCapture. The
-        // exits are deliberate holds of 1 s: the remote's Back (SiriRemotePointer) and the pad's
-        // L1+R1+Start+Select (GamepadCapture), both named by the start-of-stream banner.
-        .onExitCommand {}
-        #endif
-    }
-
     // MARK: - Connect
 
     /// The connect, trust and wake flow over this window's model, stores and prompts.
     private var flow: ConnectFlow {
         ConnectFlow(
             model: model, store: store, presets: presets, discovery: discovery, waker: waker,
-            life: flowLife, autoWake: $autoWakeEnabled, approvalChoice: $approvalChoice,
-            awaitingApproval: $awaitingApproval, profileAsk: $profileAsk, seatWait: $seatWait,
-            unlockAsk: $unlockAsk)
+            life: flowLife, autoWake: $autoWakeEnabled, approvalChoice: $side.approvalChoice,
+            awaitingApproval: $side.awaitingApproval, profileAsk: $side.profileAsk,
+            seatWait: $side.seatWait, unlockAsk: $side.unlockAsk)
     }
 
     /// A title picked on a library shelf: dial its host, booting straight into that title — with
@@ -1202,18 +803,9 @@ struct ContentView: View {
         flow.connect(shelf.host, preset: shelf.preset, fromLibrary: true)
     }
 
-    /// Pairing ceremony succeeded — pin the host. Only a link's pairing goes on to stream;
-    /// otherwise the next tap does. The guard backstops a stale ceremony surfacing after
-    /// dismissal (PairSheet also self-discards those).
+    /// A pairing the window's home finished, handed to the side that asked for it.
     private func handlePaired(_ host: StoredHost, _ paired: PairedHost) {
-        guard pairingTarget?.id == host.id else { return }
-        // The record that holds the pin now, which is another when this one folded.
-        let kept = store.pin(host.id, fingerprint: paired.fingerprint, pqPin: paired.pqPin)
-        guard let then = pairThen else { return }
-        pairThen = nil
-        var pinned = host
-        (pinned.pinnedSHA256, pinned.pqPin) = (paired.fingerprint, paired.pqPin)
-        then(kept ?? pinned)
+        side.handlePaired(host, paired, store: store)
     }
 
     // MARK: - First-run + dev hooks
@@ -1277,15 +869,15 @@ struct ContentView: View {
            let c = PunktfunkConnection.Compositor(name: name) {
             effective.compositor = Int(c.rawValue)
         }
-        var pad = GamepadManager.shared.resolveType(
-            setting: PunktfunkConnection.GamepadType(
-                rawValue: UInt32(clamping: effective.gamepadType)) ?? .auto)
         if let name = ProcessInfo.processInfo.environment["PUNKTFUNK_REMOTE_GAMEPAD"],
            let g = PunktfunkConnection.GamepadType(name: name) {
-            // Back through resolveType so the lever is adopted as the session's setting: the
-            // per-pad arrivals declare it too, which is what the host actually builds from.
-            pad = GamepadManager.shared.resolveType(setting: g)
+            // The session's setting, so the per-pad arrivals declare it too: the host builds
+            // from those.
+            effective.gamepadType = Int(g.rawValue)
         }
+        let pad = GamepadManager.shared.resolveType(
+            setting: PunktfunkConnection.GamepadType(
+                rawValue: UInt32(clamping: effective.gamepadType)) ?? .auto)
         if let kbps = ProcessInfo.processInfo.environment["PUNKTFUNK_BITRATE_KBPS"],
            let v = Int(kbps) {
             effective.bitrateKbps = v

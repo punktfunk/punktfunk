@@ -767,7 +767,7 @@ public final class PunktfunkConnection: @unchecked Sendable {
     public private(set) var requestedGamepad: GamepadType = .auto
 
     /// Whether motion sent for ONE pad can reach the game, given the kind that pad DECLARED in its
-    /// `gamepadArrival` (`GamepadManager.declaredKind(for:)`) — this session's two halves of
+    /// `gamepadArrival` (`GamepadCapture.declaredKind(for:)`) — this session's two halves of
     /// `GamepadType.motionReaches(declared:asked:resolved:)`, which carries the reasoning.
     public func motionReaches(declared: GamepadType) -> Bool {
         GamepadType.motionReaches(

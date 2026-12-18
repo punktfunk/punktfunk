@@ -286,20 +286,29 @@ extension GamepadManager {
         if feed(["event": "order", "ask": ask]).board { publishNumbers() }
     }
 
-    /// A stream starts. Numbers hold still until the last one ends, and its lights are the
-    /// host's: what this manager wrote is let go without a restore.
-    func streamStarted() {
-        streams += 1
-        guard streams == 1 else { return }
+    /// A stream starts on `side`, and its window comes to the front. Numbers hold still until
+    /// the last stream ends, and the lights are the host's: what this manager wrote is let go
+    /// without a restore.
+    func streamStarted(side: UUID) {
+        let first = streams == 0
+        moveSides { $0.streamStarts(side) }
+        guard first else { return }
         lights.removeAll()
         if feed(["event": "playing", "on": true]).board { publishNumbers() }
     }
 
-    /// A stream ends. With none left every hold ends, and the numbers' lights come back once the
+    /// The stream on `side` ends. Beside another stream on its split window, the numbers its
+    /// host `held` (wire indices) give up their places; a stream in another window keeps them
+    /// held. With none left every hold ends, and the numbers' lights come back once the
     /// stream's feedback has put its own out.
-    func streamEnded() {
-        streams = max(streams - 1, 0)
-        guard streams == 0 else { return }
+    func streamEnded(side: UUID, held: [UInt32]) {
+        moveSides { $0.streamEnds(side) }
+        guard streams == 0 else {
+            guard sides.holdsOwn(side) else { return }
+            for index in held { feed(["event": "hold_ends", "number": index + 1]) }
+            if !held.isEmpty { publishNumbers() }
+            return
+        }
         feed(["event": "playing", "on": false])
         publishNumbers()
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
