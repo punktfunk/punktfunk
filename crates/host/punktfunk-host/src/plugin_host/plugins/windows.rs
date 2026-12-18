@@ -115,17 +115,12 @@ pub(super) fn enable() -> Result<()> {
         return seat::enable();
     }
     // Converge the principal before start: an older task may still be SYSTEM.
-    // Idempotent; `-LogonType ServiceAccount` needs no stored password.
-    powershell(&format!(
-        "$p = New-ScheduledTaskPrincipal -UserId 'LocalService' -LogonType ServiceAccount; \
-         Set-ScheduledTask -TaskName {TASK} -Principal $p -ErrorAction Stop | Out-Null"
-    ))?;
+    crate::windows::sched_task::run_as_local_service(TASK)
+        .context(format!("run {TASK} as LocalService"))?;
     grant_runner_secret_reads();
     let _ = std::fs::write(pf_paths::config_dir().join(RUNNER_ACL_MARKER), b"");
-    powershell(&format!(
-        "Enable-ScheduledTask -TaskName {TASK} -ErrorAction Stop | Out-Null; \
-         Start-ScheduledTask -TaskName {TASK} -ErrorAction Stop"
-    ))?;
+    crate::windows::sched_task::set_enabled(TASK, true).context(format!("enable {TASK}"))?;
+    crate::windows::sched_task::start(TASK).context(format!("start {TASK}"))?;
     println!("Plugin runner enabled and started ({TASK}, runs as LocalService).");
     Ok(())
 }
@@ -134,10 +129,8 @@ pub(super) fn disable() -> Result<()> {
     if seat_runner() {
         return seat::disable();
     }
-    powershell(&format!(
-        "Stop-ScheduledTask -TaskName {TASK} -ErrorAction SilentlyContinue; \
-         Disable-ScheduledTask -TaskName {TASK} -ErrorAction Stop | Out-Null"
-    ))?;
+    let _ = crate::windows::sched_task::stop(TASK);
+    crate::windows::sched_task::set_enabled(TASK, false).context(format!("disable {TASK}"))?;
     revoke_runner_secret_reads();
     println!("Plugin runner stopped and disabled ({TASK}).");
     Ok(())
@@ -373,7 +366,8 @@ fn revoke_runner_secret_reads() {
     }
 }
 
-/// System32 `icacls`, not PATH — same planted-binary rule as [`powershell_path`].
+/// System32 `icacls`, not PATH: CreateProcess searches the launching EXE's directory first, so a
+/// planted `icacls.exe` beside the host would run with these privileges.
 pub(super) fn icacls_path() -> String {
     crate::install::sys32("icacls.exe")
 }
@@ -384,27 +378,6 @@ fn icacls(path: &std::path::Path, args: &[&str]) -> bool {
     let mut all = vec![path.as_ref()];
     all.extend_from_slice(args);
     crate::install::run_quiet("icacls", &all)
-}
-
-/// System32 powershell, not PATH. CreateProcess searches the launching EXE's
-/// directory first, so a planted `powershell.exe` beside the host would run
-/// with these privileges.
-fn powershell_path() -> String {
-    crate::install::sys32(pf_paths::POWERSHELL)
-}
-
-pub(super) fn powershell(command: &str) -> Result<()> {
-    let status = Command::new(powershell_path())
-        .args(["-NoProfile", "-NonInteractive", "-Command", command])
-        .status()
-        .context("run powershell")?;
-    if !status.success() {
-        bail!(
-            "the {TASK} scheduled task couldn't be changed — is the plugin runner installed, and \
-             is this prompt elevated?"
-        );
-    }
-    Ok(())
 }
 
 // ---- elevation --------------------------------------------------------------------------------
@@ -1671,15 +1644,12 @@ fn user_sids() -> Vec<String> {
         .collect()
 }
 
-/// Stop then start: there is no `Restart-ScheduledTask` (Windows 11 26200), and Start on a
-/// running task is a no-op.
-/// A seat's runner restarts as [`seat::restart`] does.
+/// Stop then start: Task Scheduler has no restart, and a start on a running task keeps its one
+/// instance. A seat's runner restarts as [`seat::restart`] does.
 pub(super) fn restart_runtime() -> Result<()> {
     if seat_runner() {
         return seat::restart();
     }
-    powershell(&format!(
-        "Stop-ScheduledTask -TaskName {TASK} -ErrorAction SilentlyContinue; \
-         Start-ScheduledTask -TaskName {TASK} -ErrorAction Stop"
-    ))
+    let _ = crate::windows::sched_task::stop(TASK);
+    crate::windows::sched_task::start(TASK).context(format!("restart {TASK}"))
 }
