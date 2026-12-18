@@ -12,7 +12,8 @@
 //!
 //! `--poses mixed` writes fresh, 600 ms old and 300 ms ahead poses in turn, three seconds each;
 //! each kind must see frames. A stale pose is lost tracking, so SteamVR shows its own frames then:
-//! they count as lost, not broken.
+//! they count as lost, not broken. Just after tracking returns SteamVR may show an older game
+//! frame again: such a step back counts as regained, not out of order.
 //!
 //! usage: vr-probe-host [--seconds N] [--cycles K --on S --off S] [--xb24] [--eye WxH] [--hz N]
 //!        [--node PATH] [--report S] [--poses fresh|mixed]

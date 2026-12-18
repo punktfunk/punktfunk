@@ -18,6 +18,9 @@ const PHASE_S: f32 = 3.0;
 /// counting from zero; SteamVR's fade-in hides a new game's first frames.
 const RESTART_BELOW: u16 = 512;
 const RESTART_BACK: u16 = 16;
+/// Frames after tracking returns in which SteamVR may show an older game frame again: 200 ms at
+/// 90 Hz. On the box such frames came at most 6 frames after the return.
+const RETURN_WINDOW: u64 = 18;
 
 /// The poses the probe writes.
 #[derive(Clone, Copy, PartialEq)]
@@ -187,6 +190,13 @@ struct Count {
     pending_stale: bool,
     /// Compositor frames between game frames while tracking was lost: SteamVR's own.
     lost: u64,
+    /// Frames since tracking returned, while the leading poses that follow the stale ones last.
+    since_return: Option<u64>,
+    /// Game frames that step back within [`RETURN_WINDOW`] of the return: SteamVR's choice of
+    /// frame, as the driver's order and semaphore waits show.
+    regained: u64,
+    /// The most frames after the return at which a regained frame arrived.
+    regained_last: u64,
     pq: u64,
     sdr: u64,
     /// Sum and worst of target time minus arrival, in ms.
@@ -227,10 +237,16 @@ impl Count {
                         0 => self.repeated += 1,
                         d if d < 0x8000 => self.skipped += u64::from(d - 1),
                         _ if restart => {}
-                        _ => {
-                            self.out_of_order += 1;
-                            self.out_of_order_in[self.phase] += 1;
-                        }
+                        _ => match self.since_return.filter(|&k| k < RETURN_WINDOW) {
+                            Some(k) => {
+                                self.regained += 1;
+                                self.regained_last = self.regained_last.max(k);
+                            }
+                            None => {
+                                self.out_of_order += 1;
+                                self.out_of_order_in[self.phase] += 1;
+                            }
+                        },
                     }
                 }
                 self.other += std::mem::take(&mut self.pending_other);
@@ -307,6 +323,8 @@ fn session(
         c.frames += 1;
         c.phase = phase(begin.elapsed().as_secs_f32());
         c.stale = o.poses == Poses::Mixed && c.phase == 1;
+        c.since_return =
+            (o.poses == Poses::Mixed && c.phase == 2).then(|| c.since_return.map_or(0, |k| k + 1));
         c.phases[c.phase] += 1;
         if let Some(m) = meta {
             c.unordered += u64::from(c.last_sent.is_some_and(|l| m.frame <= l));
@@ -357,7 +375,7 @@ fn print_count(c: &Count, server: &VrServer, cap: &pf_vr::VrCapturer) {
     };
     println!(
         "frames {} unordered {} mixed {} early {} repeated {} skipped {} out-of-order {} {:?} unread {} \
-         broken {} lost {} \
+         broken {} lost {} regained {} (last {} frames after the return) \
          compositor {} pq {} sdr {} phases {:?} lead avg {lead:.1} ms min {:.1} ms pool {:?} \
          health {:?}",
         c.frames,
@@ -371,6 +389,8 @@ fn print_count(c: &Count, server: &VrServer, cap: &pf_vr::VrCapturer) {
         c.unread,
         c.broken,
         c.lost,
+        c.regained,
+        c.regained_last,
         c.other + c.pending_other,
         c.pq,
         c.sdr,
@@ -529,6 +549,22 @@ mod tests {
         c.add(Some(Marker::Other));
         c.add(Some(Marker::Frame(3)));
         assert_eq!((c.lost, c.broken), (2, 1));
+    }
+
+    /// Only just after tracking returns may a game frame step back without failing the run.
+    #[test]
+    fn a_step_back_just_after_tracking_returns_is_not_out_of_order() {
+        let step_back = |since_return| {
+            let mut c = Count::default();
+            c.add(Some(Marker::Frame(1000)));
+            c.since_return = since_return;
+            c.add(Some(Marker::Frame(998)));
+            (c.regained, c.out_of_order)
+        };
+        assert_eq!(step_back(Some(0)), (1, 0));
+        assert_eq!(step_back(Some(RETURN_WINDOW - 1)), (1, 0));
+        assert_eq!(step_back(Some(RETURN_WINDOW)), (0, 1));
+        assert_eq!(step_back(None), (0, 1));
     }
 
     #[test]
