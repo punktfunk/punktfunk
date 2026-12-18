@@ -160,7 +160,7 @@ jobs:
       # under `sh -e`, and dash has no process substitution — it rejects the script at PARSE time,
       # taking the whole `rust` job with it. A gate that cannot run looks exactly like one that
       # passes, which is the failure it exists to prevent.
-      - name: Shader SPIR-V drift gate (pf-zerocopy, pf-encode)
+      - name: Shader SPIR-V drift gate (pf-zerocopy, pf-encode, SteamVR driver)
         run: |
           apt-get install -y --no-install-recommends glslang-tools spirv-tools
           for p in crates/host/pf-zerocopy/src/imp/rgb2nv12_buf \
@@ -178,6 +178,15 @@ jobs:
             spirv-dis --no-header "/tmp/$s.spv" | grep -v OpSourceExtension > "/tmp/$s.rebuilt"
             diff "/tmp/$s.committed" "/tmp/$s.rebuilt" \
               || { echo "::error::$p.spv is stale — rebuild it from $s.comp"; exit 1; }
+          done
+          # The driver names each stage in its source: blend.vert builds blend.vert.spv.
+          for src in drivers/steamvr/shaders/blend.vert drivers/steamvr/shaders/blend.frag; do
+            s=${src##*/}
+            glslangValidator -V "$src" -o "/tmp/$s.spv" >/dev/null
+            spirv-dis --no-header "$src.spv"    | grep -v OpSourceExtension > "/tmp/$s.committed"
+            spirv-dis --no-header "/tmp/$s.spv" | grep -v OpSourceExtension > "/tmp/$s.rebuilt"
+            diff "/tmp/$s.committed" "/tmp/$s.rebuilt" \
+              || { echo "::error::$src.spv is stale — rebuild it from $s"; exit 1; }
           done
 
       # Best-effort caches (act_runner's built-in cache server). Keyed on Cargo.lock:
