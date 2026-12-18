@@ -255,9 +255,10 @@ struct StreamScene: View {
             #if os(macOS) || os(iOS)
             // The Mac's pointer is grabbed while streaming and an iPad's mouse is locked,
             // so the stream layer hands it back for as long as the ring is up (nothing
-            // else can click a button above the video) and takes it again on close.
+            // else can click a button above the video) and takes it again on close. Only this
+            // side's stream acts.
             NotificationCenter.default.post(
-                name: .punktfunkRingOpen, object: NSNumber(value: open))
+                name: .punktfunkRingOpen, object: model.connection, userInfo: ["open": open])
             #endif
         }
         #if os(visionOS)

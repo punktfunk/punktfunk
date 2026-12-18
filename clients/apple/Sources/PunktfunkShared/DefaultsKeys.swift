@@ -486,8 +486,8 @@ extension Notification.Name {
     /// Posted by `StatsVerbosity.requestCycle`. The stored default does not move.
     public static let punktfunkStatsCycled = Notification.Name("io.unom.punktfunk.stats-cycled")
 
-    /// Posted by the session view when the quick-action ring opens or closes (`object` is a Bool
-    /// `NSNumber`). The ring's buttons are SwiftUI above the video, and a grabbed pointer can
+    /// Posted by the session view when the quick-action ring opens or closes: `object` is the
+    /// session's connection, `userInfo["open"]` a Bool. The ring's buttons are SwiftUI above the video, and a grabbed pointer can
     /// never reach one. So the Mac's stream layer releases a captured mouse for as long as the
     /// ring is up, and the iPad's drops its pointer lock; both take it back on close. macOS and
     /// iOS only: a finger reaches the ring either way.

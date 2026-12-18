@@ -450,8 +450,10 @@ public final class StreamLayerView: NSView {
         appObservers.append(NotificationCenter.default.addObserver(
             forName: .punktfunkRingOpen, object: nil, queue: .main
         ) { [weak self] note in
-            guard let self else { return }
-            let open = (note.object as? NSNumber)?.boolValue == true
+            // A ring names its side's connection: another side's ring leaves this pointer alone.
+            guard let self, note.object == nil || note.object as AnyObject === self.connection
+            else { return }
+            let open = note.userInfo?["open"] as? Bool == true
             self.ringOpen = open
             guard self.window?.isKeyWindow == true else { return }
             if open {
