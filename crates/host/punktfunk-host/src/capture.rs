@@ -296,9 +296,7 @@ impl VirtualCaptureRequest {
 #[cfg(target_os = "linux")]
 fn producer_of(kind: pf_vdisplay::DisplayKind) -> pf_capture::Producer {
     match pf_capture::Producer::of(kind.compositor()) {
-        pf_capture::Producer::Gamescope if matches!(kind, pf_vdisplay::DisplayKind::Mirror(_)) => {
-            pf_capture::Producer::Other
-        }
+        pf_capture::Producer::Gamescope if kind.mirrors() => pf_capture::Producer::Other,
         producer => producer,
     }
 }

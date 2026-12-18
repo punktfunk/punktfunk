@@ -702,7 +702,7 @@ fn open_gs_mirror_source(
         .context("start mirroring the pinned monitor")?;
     let plan = gs_session_plan(cfg, metadata_cursor);
     // The capture takes the head as its compositor's own producer.
-    let shown = crate::vdisplay::DisplayKind::Own(compositor);
+    let shown = compositor.into();
     let request = crate::capture::VirtualCaptureRequest::for_session(
         &plan,
         &cfg.encoder,
@@ -939,7 +939,7 @@ fn gs_capture_output(
     let mut plan = gs_session_plan(cfg, gs_cursor_blend(compositor, route, cfg));
     plan.gamescope_cursor =
         crate::session_plan::gamescope_cursor_for(compositor.pointer().has_own_seat(), route);
-    let shown = crate::vdisplay::DisplayKind::Own(compositor);
+    let shown = compositor.into();
     let request =
         capture::VirtualCaptureRequest::for_session(&plan, &cfg.encoder, shown, cfg.fps, 0, None);
     let mut capturer =
