@@ -1697,7 +1697,7 @@ mod tests {
             sdr: true,
             own_sdr: true,
         };
-        let rows: [(&str, ScreenMode, &[Playing], bool, ScreenMode); 11] = [
+        let rows: [(&str, ScreenMode, &[Playing], bool, ScreenMode); 12] = [
             ("one side in SDR asks nothing", Hdr, &[own], false, Hdr),
             ("two in HDR", Hdr, &[hdr, hdr], false, Hdr),
             ("an SDR side joins", Hdr, &[hdr, own], false, Sdr),
@@ -1711,6 +1711,7 @@ mod tests {
             ("SDR holds while both play", Sdr, &[asked, own], false, Sdr),
             ("a game ends: no side closed", Sdr, &[asked], false, Sdr),
             ("the SDR side closes", Sdr, &[asked], true, Hdr),
+            ("one side left, SDR of its own", Sdr, &[own], true, Hdr),
             (
                 "another side closes, SDR stays",
                 Sdr,
