@@ -122,7 +122,7 @@ struct LiveTelemetry {
     bitrate_kbps: Arc<std::sync::atomic::AtomicU32>,
     capture_health: Arc<std::sync::Mutex<Option<pf_capture::CaptureHealth>>>,
     /// [`super::GsState::video_poke`], set from every source the loop runs.
-    poke: super::VideoPoke,
+    poke: crate::capture::PokeSlot,
 }
 
 /// Spawn the video stream thread (idempotent via `running`). Stops when `running` clears.
@@ -139,7 +139,7 @@ pub fn start(
     rfi_range: RfiSlot,
     loss: Arc<super::GsLossStats>,
     video_hdr: super::VideoHdr,
-    video_poke: super::VideoPoke,
+    video_poke: crate::capture::PokeSlot,
     // Session rikey, only when `cfg.encrypt_video`. Not a `StreamConfig` field: that
     // struct is `Debug`-logged at stream start.
     gcm_key: Option<[u8; 16]>,

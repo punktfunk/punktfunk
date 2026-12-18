@@ -20,16 +20,25 @@ pub use pf_capture::{capturer_supports_444, Capturer, SyntheticCapturer};
 #[cfg(target_os = "windows")]
 pub use pf_capture::{gpu_pref, synthetic_nv12};
 
+/// Where a session keeps its running capturer's poke, shared by its stream and control threads.
+pub type PokeSlot =
+    std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>>;
+
 /// Hand a control thread `capturer`'s poke: its feed's, or its remote encoder's, which reaches
 /// every proxy the capturer opens. `None` from a source with neither: an ask then waits for the
 /// next tick. A poke kept from before a swap only pokes a capturer that is gone.
-pub(crate) fn publish_poke(
-    capturer: &mut dyn Capturer,
-    slot: &std::sync::Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
-) {
+pub(crate) fn publish_poke(capturer: &mut dyn Capturer, slot: &PokeSlot) {
     let poke = (capturer.feed().and_then(|f| f.arrival_poke()))
         .or_else(|| capturer.remote_encoder().and_then(|r| r.arrival_poke()));
     *slot.lock().unwrap_or_else(|e| e.into_inner()) = poke;
+}
+
+/// Fire the running capturer's poke, so an ask stored first ends the stream tick's wait.
+pub(crate) fn fire_poke(slot: &PokeSlot) {
+    let poke = slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(poke) = poke {
+        poke();
+    }
 }
 
 /// What the session's encoder proved it can import, per capture fourcc. SDR

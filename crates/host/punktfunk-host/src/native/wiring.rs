@@ -130,7 +130,7 @@ pub(crate) struct SessionShared {
     pub(crate) cursor_client_draws: Arc<AtomicBool>,
     /// The capturer's arrival poke ([`pf_capture::Feed::arrival_poke`]), set by the
     /// stream loop for each capturer it runs; the control task fires it with a recovery ask.
-    pub(crate) arrival_poke: ArrivalPoke,
+    pub(crate) arrival_poke: crate::capture::PokeSlot,
     /// UDP send offload for the media sender. The control task's loss guard clears it once
     /// for the session; a cleared switch sends every packet on its own.
     pub(crate) offload_switch: Arc<AtomicBool>,
@@ -150,9 +150,6 @@ pub(crate) const SHARD_ACK_DEPTH: usize = 4;
 
 /// [`SessionShared::resend`].
 pub(crate) type ResendFn = Box<dyn Fn(u32, Vec<u16>) -> bool + Send>;
-
-/// [`SessionShared::arrival_poke`]: the running capturer's poke, `None` without one.
-pub(crate) type ArrivalPoke = Arc<std::sync::Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>;
 
 /// What a mode ask says of the size its picture has on the client's glass and of the whole
 /// monitor it is on, each in millimetres. `None` keeps the size the session holds;

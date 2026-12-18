@@ -1063,14 +1063,14 @@ fn note_loss_recovery(state: &AppState, msg: ControlMsg) {
                 None => (first, last),
             });
             drop(slot);
-            poke_video(state);
+            crate::capture::fire_poke(&state.gs.video_poke);
             tracing::debug!(first, last, "control: RFI request → invalidate ref frames");
         }
         ControlMsg::Keyframe(ty) => {
             state
                 .force_idr
                 .store(true, std::sync::atomic::Ordering::SeqCst);
-            poke_video(state);
+            crate::capture::fire_poke(&state.gs.video_poke);
             tracing::debug!(ty = %format_args!("{ty:#06x}"), "control: keyframe request");
         }
         ControlMsg::LossStats {
@@ -1104,19 +1104,6 @@ fn note_loss_recovery(state: &AppState, msg: ControlMsg) {
             }
         }
         ControlMsg::Ignored | ControlMsg::Input => {}
-    }
-}
-
-/// Fire the running source's poke ([`super::GsState::video_poke`]), after the ask is stored.
-fn poke_video(state: &AppState) {
-    let poke = state
-        .gs
-        .video_poke
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    if let Some(poke) = poke {
-        poke();
     }
 }
 

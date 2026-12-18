@@ -38,7 +38,7 @@ pub(super) struct Shared {
     pub(super) no_wave: Arc<AtomicBool>,
     /// [`crate::native::wiring::SessionShared::arrival_poke`]: the running capturer's, for
     /// the control task.
-    pub(super) arrival_poke: crate::native::wiring::ArrivalPoke,
+    pub(super) arrival_poke: crate::capture::PokeSlot,
     /// The Windows driver's pool drops, handed to the send thread's recorder sample.
     pub(super) driver_dropped: Arc<AtomicU64>,
     pub(super) screen_wire: Arc<crate::native::wiring::ScreenWire>,
