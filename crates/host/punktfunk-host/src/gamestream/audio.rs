@@ -313,7 +313,15 @@ fn run(
     let mut lease = audio::CaptureLease::new(want, SAMPLE_RATE, route);
     lease.open(audio_cap, || !running.load(Ordering::SeqCst));
     let result = audio_body(
-        &mut lease, &sock, aes_key, rikeyid, params, running, on_lost,
+        &mut lease,
+        |p| sock.send(p),
+        aes_key,
+        rikeyid,
+        params,
+        running,
+        on_lost,
+        Instant::now,
+        std::thread::sleep,
     );
     // Releases the routing claim and parks a live capturer; a dead one is already gone.
     lease.park(audio_cap);
@@ -416,7 +424,7 @@ fn send_outcome(sent: std::io::Result<usize>, lost: &mut u64) -> std::io::Result
 #[allow(clippy::too_many_arguments)]
 fn audio_body(
     lease: &mut audio::CaptureLease,
-    sock: &UdpSocket,
+    mut send: impl FnMut(&[u8]) -> std::io::Result<usize>,
     aes_key: Option<&[u8; 16]>,
     rikeyid: i32,
     params: AudioParams,
@@ -424,6 +432,9 @@ fn audio_body(
     // Tears the whole session down when a send says the client is gone; otherwise video keeps
     // streaming at the dead endpoint (`AppState::end_session`).
     on_lost: &super::OnSessionLost,
+    // The wall clock, passed in so a test runs the loop on simulated time.
+    now: impl Fn() -> Instant,
+    sleep: impl Fn(Duration),
 ) -> Result<()> {
     let layout = layout_for(&params);
     // Hard CBR: FEC shards must be equal length, and the client asserts a constant
@@ -459,7 +470,7 @@ fn audio_body(
     let mut fec_skipped = false;
     // Pace to packet duration. PipeWire hands ~1024-frame chunks; bursting them
     // glitches the client's low-latency jitter buffer.
-    let mut clock = SendClock::new(Duration::from_millis(frame_ms as u64), Instant::now());
+    let mut clock = SendClock::new(Duration::from_millis(frame_ms as u64), now());
     // Soft-limited capture gain (`PUNKTFUNK_AUDIO_GAIN`); do not clamp — see
     // `crate::audio::capture_gain`.
     let gain = crate::audio::capture_gain();
@@ -494,7 +505,7 @@ fn audio_body(
         // Fewer capture channels than the layout (7.1.4) are padded with silence per frame.
         let cap_ch = lease.live().channels() as usize;
         let frame_in = samples_per_channel * cap_ch;
-        clock.chunk(chunk.len(), Instant::now());
+        clock.chunk(chunk.len(), now());
         acc.extend_from_slice(&chunk);
         // Back to the capturer, which refills it on its realtime callback instead of allocating.
         lease.recycle(chunk);
@@ -511,7 +522,7 @@ fn audio_body(
             let iv_seq = (rikeyid as u32).wrapping_add(seq as u32);
             let payload = audio_payload(&out[..n], aes_key, iv_seq);
             let pkt = build_rtp(seq, timestamp, &payload);
-            if send_outcome(sock.send(&pkt), &mut lost).is_err() {
+            if send_outcome(send(&pkt), &mut lost).is_err() {
                 tracing::info!(sent, lost, "audio: client unreachable — ending session");
                 on_lost();
                 return Ok(());
@@ -533,7 +544,7 @@ fn audio_body(
                                     fec_base_seq.wrapping_add((FEC_DATA_SHARDS + x) as u16);
                                 let fp =
                                     build_fec_rtp(rtp_seq, x as u8, fec_base_seq, fec_base_ts, par);
-                                if send_outcome(sock.send(&fp), &mut lost).is_err() {
+                                if send_outcome(send(&fp), &mut lost).is_err() {
                                     tracing::info!(
                                         sent,
                                         lost,
@@ -562,12 +573,12 @@ fn audio_body(
             }
 
             // What the capture already holds joins `acc`, so the clock judges the whole backlog.
-            let now = Instant::now();
+            let at = now();
             while let Some(c) = lease
                 .next_chunk(Some(Duration::ZERO))
                 .filter(|c| !c.is_empty())
             {
-                clock.chunk(c.len(), now);
+                clock.chunk(c.len(), at);
                 acc.extend_from_slice(&c);
                 lease.recycle(c);
             }
@@ -575,9 +586,9 @@ fn audio_body(
                 break;
             }
             // Sleep only when ahead; a capture burst must not queue sleeps.
-            let wait = clock.sent(now, acc.len(), frame_in);
+            let wait = clock.sent(at, acc.len(), frame_in);
             if !wait.is_zero() {
-                std::thread::sleep(wait);
+                sleep(wait);
             }
         }
     }
@@ -590,6 +601,9 @@ fn audio_body(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicU64;
+
+    const MS: fn(u64) -> Duration = Duration::from_millis;
 
     #[test]
     fn a_full_buffer_loses_the_packet_but_a_refused_send_ends_the_session() {
@@ -707,6 +721,207 @@ mod tests {
                 pace_replay(chunk, 0, 1200, true) == pace_replay(chunk, 0, 1200, false),
                 "{chunk}: on time, a frame left off one frame a slot's schedule"
             );
+        }
+    }
+
+    /// Capture on simulated time: 48 kHz stereo in `chunk`-sample chunks at [`LEVEL`] from a
+    /// clock `ppm` off the host's. A chunk due inside `hole` is never captured. Past `end` it
+    /// clears `running`. `t` is the simulated time in ns since the start; a wait moves it on.
+    struct Scripted {
+        t: Arc<AtomicU64>,
+        chunk: usize,
+        ppm: i64,
+        next: u64,
+        hole: std::ops::Range<Duration>,
+        end: Duration,
+        running: Arc<AtomicBool>,
+    }
+
+    const LEVEL: f32 = 0.5;
+
+    fn arrival(chunk: usize, ppm: i64, k: u64) -> Duration {
+        let ns = k as u128 * chunk as u128 * 1_000_000_000_000_000
+            / (96_000 * (1_000_000 + ppm) as u128);
+        Duration::from_nanos(ns as u64)
+    }
+
+    impl audio::AudioCapturer for Scripted {
+        fn next_chunk(&mut self) -> Result<Vec<f32>> {
+            self.next_chunk_within(STOP_POLL)
+        }
+
+        fn next_chunk_within(&mut self, budget: Duration) -> Result<Vec<f32>> {
+            while self
+                .hole
+                .contains(&arrival(self.chunk, self.ppm, self.next))
+            {
+                self.next += 1;
+            }
+            let now = Duration::from_nanos(self.t.load(Ordering::SeqCst));
+            let at = arrival(self.chunk, self.ppm, self.next);
+            if at > self.end {
+                self.running.store(false, Ordering::SeqCst);
+                return Ok(Vec::new());
+            }
+            let woke = if at <= now + budget {
+                now.max(at)
+            } else {
+                now + budget
+            };
+            self.t.store(woke.as_nanos() as u64, Ordering::SeqCst);
+            if at > woke {
+                return Ok(Vec::new());
+            }
+            self.next += 1;
+            Ok(vec![LEVEL; self.chunk])
+        }
+    }
+
+    /// `audio_body` on [`Scripted`] capture for `secs`, 5 ms stereo frames, PCM unless `key`
+    /// asks for sealed Opus: every packet and when it left, from the start.
+    fn replay(
+        chunk: usize,
+        ppm: i64,
+        secs: u64,
+        hole: std::ops::Range<Duration>,
+        key: Option<[u8; 16]>,
+    ) -> Vec<(Duration, Vec<u8>)> {
+        let t = Arc::new(AtomicU64::new(0));
+        let running = Arc::new(AtomicBool::new(true));
+        let slot: audio::AudioCapSlot = Default::default();
+        *slot.lock().unwrap() = Some(Box::new(Scripted {
+            t: t.clone(),
+            chunk,
+            ppm,
+            next: 0,
+            hole,
+            end: Duration::from_secs(secs),
+            running: running.clone(),
+        }));
+        let mut lease = audio::CaptureLease::new(2, SAMPLE_RATE, Default::default());
+        lease.open(&slot, || false);
+        let at = || Duration::from_nanos(t.load(Ordering::SeqCst));
+        let t0 = Instant::now();
+        let params = AudioParams {
+            pcm: key.is_none(),
+            ..AudioParams::default()
+        };
+        let on_lost: super::super::OnSessionLost = Arc::new(|| {});
+        let mut sent = Vec::new();
+        audio_body(
+            &mut lease,
+            |p| {
+                sent.push((at(), p.to_vec()));
+                Ok(p.len())
+            },
+            key.as_ref(),
+            0,
+            params,
+            &running,
+            &on_lost,
+            || t0 + at(),
+            |d| {
+                t.fetch_add(d.as_nanos() as u64, Ordering::SeqCst);
+            },
+        )
+        .unwrap();
+        sent
+    }
+
+    /// Data packets only, with their 16-bit PCM samples.
+    fn pcm_packets(sent: &[(Duration, Vec<u8>)]) -> Vec<(Duration, Vec<i16>)> {
+        sent.iter()
+            .filter(|(_, p)| p[1] == AUDIO_PACKET_TYPE)
+            .map(|(at, p)| {
+                let s = p[12..]
+                    .chunks_exact(2)
+                    .map(|b| i16::from_le_bytes([b[0], b[1]]))
+                    .collect();
+                (*at, s)
+            })
+            .collect()
+    }
+
+    /// Audio the host holds after each send over the run's last minute, in samples: the mean
+    /// and the most.
+    fn standing_queue(chunk: usize, ppm: i64, secs: u64) -> (usize, usize) {
+        let sent = pcm_packets(&replay(
+            chunk,
+            ppm,
+            secs,
+            Duration::ZERO..Duration::ZERO,
+            None,
+        ));
+        let from = Duration::from_secs(secs - 60);
+        let (mut arrived, mut total, mut n, mut most) = (0u64, 0usize, 0usize, 0usize);
+        for (i, (at, _)) in sent.iter().enumerate() {
+            while arrival(chunk, ppm, arrived) <= *at {
+                arrived += 1;
+            }
+            if *at >= from {
+                let held = arrived as usize * chunk - (i + 1) * 480;
+                total += held;
+                most = most.max(held);
+                n += 1;
+            }
+        }
+        (total / n.max(1), most)
+    }
+
+    /// A 200 ms capture hole in 5 ms chunks: no packet leaves inside it, so the client's buffer
+    /// runs dry after a full-level sample, and the first packet after it starts at full level.
+    #[test]
+    fn a_capture_hole_sends_nothing_then_resumes_at_full_level() {
+        let hole = MS(400)..MS(600);
+        let sent = pcm_packets(&replay(480, 0, 1, hole.clone(), None));
+        let inside = sent.iter().filter(|(at, _)| hole.contains(at)).count();
+        let before = &sent.iter().rfind(|(at, _)| *at < hole.start).unwrap().1;
+        let after = &sent.iter().find(|(at, _)| *at >= hole.end).unwrap().1;
+        let edges = (inside, before[before.len() - 1], after[0]);
+        assert_eq!(edges, (0, 16383, 16383));
+    }
+
+    /// Every data packet, across a capture hole too, moves `seq` by one and `timestamp` by
+    /// 5 ms and keeps one sealed size. Two parity packets follow each block of four, based at
+    /// `seq % 4 == 0`.
+    #[test]
+    fn the_wire_stays_continuous_across_a_capture_hole() {
+        let sent = replay(480, 0, 1, MS(400)..MS(600), Some([7; 16]));
+        let (mut data, mut parity, mut size) = (0u16, 0, None);
+        for (_, p) in &sent {
+            let seq = u16::from_be_bytes([p[2], p[3]]);
+            let ts = u32::from_be_bytes([p[4], p[5], p[6], p[7]]);
+            if p[1] == AUDIO_FEC_PACKET_TYPE {
+                let base = u16::from_be_bytes([p[14], p[15]]);
+                let base_ts = u32::from_be_bytes([p[16], p[17], p[18], p[19]]);
+                assert_eq!(
+                    (data % 4, base, base_ts),
+                    (0, data - 4, u32::from(base) * 5)
+                );
+                parity += 1;
+                continue;
+            }
+            assert_eq!((seq, ts), (data, u32::from(data) * 5));
+            assert_eq!(*size.get_or_insert(p.len()), p.len(), "seq {seq}");
+            data += 1;
+        }
+        assert_eq!(parity, 2 * (data / 4));
+    }
+
+    /// Audio held in the host at a 5 ms and a 21 ms chunk. A capture clock 100 ppm fast holds
+    /// more than an on-time one: the fixed grid lets the backlog creep up to the second-frame
+    /// threshold. At 1 % fast the second frame keeps it bounded.
+    #[test]
+    fn a_fast_capture_clock_holds_more_audio() {
+        for chunk in [480, 2048] {
+            let on_time = standing_queue(chunk, 0, 70);
+            let drift = standing_queue(chunk, 100, 240);
+            assert!(
+                drift.0 > on_time.0 + 200,
+                "{chunk}: {drift:?}, on time {on_time:?}"
+            );
+            let fast = standing_queue(chunk, 10_000, 70);
+            assert!(fast.1 < 2 * chunk + 480, "{chunk}: {fast:?}");
         }
     }
 
