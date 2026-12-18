@@ -2265,6 +2265,10 @@ fn access_edit_pushes_updates_and_expire_now_closes() {
             raw_session(19783, (cert.as_str(), key.as_str())).await;
         assert_eq!(welcome.grants, GRANT_ALL);
         assert_eq!(welcome.expires_in_secs, 0, "permanent access advertises 0");
+        assert_eq!(
+            welcome.mgmt_port, 0,
+            "a host with no management API names no port"
+        );
         // The control task opens with the session's first config.
         let (ty, body) = tokio::time::timeout(HANG, recv.read_frame())
             .await
