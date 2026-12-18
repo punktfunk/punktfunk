@@ -103,7 +103,6 @@ public final class GamepadManager: ObservableObject {
     var pin: String
     /// The lights `syncLights` wrote, by controller identity.
     var lights: [ObjectIdentifier: ShownLight] = [:]
-    var consoleUp = false
     var consoles = ShownConsoles()
     var appActive = true
 

@@ -131,7 +131,13 @@ struct HeldPads {
 /// The consoles on screen. Change order belongs to the console that started it last, until a
 /// Done or Back from any console.
 struct ShownConsoles {
+    private var count = 0
     private var ordering: ObjectIdentifier?
+
+    /// Some console shows: the numbers go on the lights.
+    var up: Bool { count > 0 }
+
+    mutating func shows() { count += 1 }
 
     /// `console` asks `ask` of Change order: `start`, `done` or `back`.
     mutating func order(_ ask: String, by console: AnyObject) {
@@ -140,6 +146,7 @@ struct ShownConsoles {
 
     /// `console` leaves the screen. True when its Change order still runs: it owes the Back.
     mutating func leaves(_ console: AnyObject) -> Bool {
+        count = max(0, count - 1)
         guard ordering == ObjectIdentifier(console) else { return false }
         ordering = nil
         return true
@@ -342,15 +349,18 @@ extension GamepadManager {
     /// `console` is on screen (`true`) or gone: its numbers show on the lights meanwhile. A
     /// console that goes with its Change order running sends the Back.
     public func consoleShowing(_ on: Bool, by console: AnyObject) {
-        if !on, consoles.leaves(console) { order("back", by: console) }
-        consoleUp = on
+        if on {
+            consoles.shows()
+        } else if consoles.leaves(console) {
+            order("back", by: console)
+        }
         syncLights()
     }
 
-    /// Each numbered controller shows its number while the console is up, no stream runs and the
+    /// Each numbered controller shows its number while a console is up, no stream runs and the
     /// app is in front. Otherwise a light this manager wrote goes back to what it found.
     func syncLights() {
-        let show = consoleUp && streams == 0 && appActive
+        let show = consoles.up && streams == 0 && appActive
         for dc in controllers {
             let key = ObjectIdentifier(dc.controller)
             let c = dc.controller

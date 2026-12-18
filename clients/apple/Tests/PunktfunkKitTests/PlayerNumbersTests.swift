@@ -168,6 +168,21 @@ final class PlayerNumbersTests: XCTestCase {
         try leave([9701, 9702])
     }
 
+    /// The numbers show while any console does: one of two leaving keeps them up.
+    func testTheNumbersShowWhileAnyConsoleDoes() {
+        let (a, b) = (NSObject(), NSObject())
+        var consoles = ShownConsoles()
+        consoles.shows()
+        consoles.shows()
+        _ = consoles.leaves(a)
+        XCTAssertTrue(consoles.up, "one console still shows")
+        _ = consoles.leaves(b)
+        XCTAssertFalse(consoles.up)
+        _ = consoles.leaves(a)
+        consoles.shows()
+        XCTAssertTrue(consoles.up, "a leave too many never goes below none")
+    }
+
     /// The retired pin names its controller by the old fingerprint, and placing it makes it
     /// Player 1 though it connected second.
     func testAStoredPinPlacesItsControllerFirst() throws {
