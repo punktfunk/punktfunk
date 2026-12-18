@@ -62,7 +62,7 @@ Devices and Library; **More** holds the rest, and a row's buttons fold into its 
 address is its place in the sidebar:
 **Devices** is `/devices`, **Diagnostics → Performance** is `/diagnostics/performance`.
 
-![Live status during a stream: video and audio streaming, the running game, the session's codec, resolution, frame rate and bitrate](/img/console-live-status.png)
+![Home during a stream: the game, the device that plays it, and the stream's resolution, codec and bitrate](/img/console-home.png)
 
 | Page | What you do there |
 |---|---|
