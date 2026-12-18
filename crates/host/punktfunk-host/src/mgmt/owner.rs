@@ -288,11 +288,11 @@ impl Seats for LiveSeats {
             Ok(row) => row,
             Err(answer) => return answer,
         };
-        if super::profiles::needs_start(&row.runtime.state) {
+        if crate::seats::wake::needs_start(&row.runtime.state) {
             if !call.start {
                 return Answer::Down;
             }
-            super::profiles::start_seat(row.id.as_str());
+            crate::seats::wake::start_seat(row.id.as_str());
             return Answer::Starting;
         }
         let limit = crate::ctl::client::RAW_BODY_LIMIT;

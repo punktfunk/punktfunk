@@ -16,6 +16,7 @@ use crate::profiles::take_turns::{self, LocalAccount};
 use crate::profiles::{
     EditError, Home, Opens, OsAccount, Profile, ProfileCreate, ProfileUpdate, Profiles,
 };
+use crate::seats::wake::{may_wake, start_seat};
 use crate::seats::Snapshot;
 use axum::http::header;
 use axum::Extension;
@@ -865,71 +866,6 @@ fn drop_seat(sup: &dyn Seats, id: &str) -> Result<(), Refusal> {
     }
 }
 
-/// Seats with a wake thread running: a second wake for one has nothing to add.
-static WAKING: std::sync::Mutex<std::collections::BTreeSet<String>> =
-    std::sync::Mutex::new(std::collections::BTreeSet::new());
-
-/// A seat's place in [`WAKING`], held until the wake ends or its thread is gone.
-struct Waking(String);
-
-impl Waking {
-    fn claim(id: &str) -> Option<Self> {
-        let mut waking = WAKING.lock().unwrap_or_else(|e| e.into_inner());
-        waking.insert(id.to_string()).then(|| Self(id.to_string()))
-    }
-}
-
-impl Drop for Waking {
-    fn drop(&mut self) {
-        WAKING
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&self.0);
-    }
-}
-
-/// Whether a seat in `state` wants a start. A `Stopping` seat does: the supervisor runs the
-/// start after the stop.
-pub(super) fn needs_start(state: &RuntimeState) -> bool {
-    !matches!(state, RuntimeState::Running | RuntimeState::Starting)
-}
-
-/// Whether the door may start `seat`: one that is down, and never a person's own Linux account,
-/// which starts only for its person's unlock.
-fn may_start(seat: &pf_seats::Seat) -> bool {
-    needs_start(&seat.runtime.state) && !seat.kind.starts_on_proof()
-}
-
-/// Starts a stopped seat in the background when [`may_start`] lets it, as the ledger has its row
-/// now: a first logon takes tens of seconds, and the caller answers with the seat as it is now,
-/// `starting`. No seat host is asked who plays there.
-pub(crate) fn start_seat(id: &str) {
-    let Ok(id) = pf_seats::SeatId::parse(id) else {
-        return;
-    };
-    let Some(waking) = Waking::claim(id.as_str()) else {
-        return;
-    };
-    let spawned = std::thread::Builder::new()
-        .name("seat-wake".into())
-        .spawn(move || {
-            let _waking = waking;
-            let seats = crate::seats::ledger();
-            let idle = seats.seat(id.as_str()).is_some_and(|(s, _)| may_start(s));
-            if !idle || !seats.on {
-                return;
-            }
-            crate::seats::invalidate();
-            if let Err(e) = crate::seats::call(Command::Start { id }) {
-                tracing::warn!(code = ?e.code, "seat did not start: {}", e.message);
-            }
-            crate::seats::invalidate();
-        });
-    if let Err(e) = spawned {
-        tracing::warn!(error = %e, "seat wake thread did not start");
-    }
-}
-
 /// A profile as the operator reads it: why its seat failed, and its seat host's management port.
 fn admin(st: &MgmtState, profiles: &Profiles, p: &Profile, seats: &Snapshot) -> ProfileAdmin {
     let owner = profiles.owner_id();
@@ -1174,28 +1110,6 @@ pub(crate) async fn wake_profile(
         }
     }
     Json(row).into_response()
-}
-
-/// A paired device wakes only a profile it opens with nothing asked ([`Profiles::opens`]): the
-/// one it lands in when it names none, one that can't play yet included, and another only while
-/// its live mask (expiry-aware) in `native` carries the launch grant. A dial's seat start keeps
-/// the same rule.
-pub(crate) fn may_wake(
-    native: Option<&crate::native_pairing::NativePairing>,
-    profiles: &Profiles,
-    id: &str,
-    fp: Option<&str>,
-) -> bool {
-    let Some(fp) = fp else {
-        return false;
-    };
-    if profiles.opens(id, Some(fp)) != Opens::Yes {
-        return false;
-    }
-    let own = profiles.pick(Some(fp), None).is_ok_and(|r| r.id == id);
-    own || native
-        .and_then(|n| n.effective(fp, crate::clock::unix_secs()))
-        .is_some_and(|mask| mask & punktfunk_core::quic::GRANT_LAUNCH != 0)
 }
 
 /// List the profiles with what the console manages
@@ -2028,7 +1942,6 @@ async fn sign_out(st: &MgmtState, id: &str, fingerprint: Option<String>) -> Resp
 mod tests {
     use super::*;
     use crate::seats::Occupant;
-    use pf_seats::model::RowKind;
     use pf_seats::BackendError;
 
     const ID: &str = "0123456789abcdef0123456789abcdef";
@@ -2090,40 +2003,6 @@ mod tests {
             assert_eq!(refusal.0, StatusCode::BAD_REQUEST, "{bad:?}");
         }
         assert!(sup.asked().is_empty(), "{:?}", sup.asked());
-    }
-
-    #[test]
-    fn a_seat_wakes_once_at_a_time_and_a_stopping_one_wakes_too() {
-        let first = Waking::claim("wake-test-seat").expect("nothing is waking it");
-        assert!(Waking::claim("wake-test-seat").is_none());
-        assert!(Waking::claim("wake-test-other").is_some());
-        drop(first);
-        assert!(Waking::claim("wake-test-seat").is_some());
-
-        for state in [
-            RuntimeState::Stopped,
-            RuntimeState::Stopping,
-            RuntimeState::Failed,
-            RuntimeState::Unknown,
-        ] {
-            assert!(needs_start(&state), "{state:?}");
-        }
-        assert!(!needs_start(&RuntimeState::Running));
-        assert!(!needs_start(&RuntimeState::Starting));
-    }
-
-    /// The door starts a stopped seat, a Windows one on an existing account too, and never a
-    /// person's own Linux account, whatever asks.
-    #[test]
-    fn the_door_never_starts_a_person_s_own_account() {
-        let mut seat = snap(true, RuntimeState::Stopped, false).seats.remove(0);
-        assert!(may_start(&seat));
-        seat.kind = RowKind::windows_person("S-1-5-21-1-2-3-1001".into());
-        assert!(may_start(&seat));
-        seat.kind = RowKind::linux_person(1500);
-        assert!(!may_start(&seat));
-        seat.runtime.state = RuntimeState::Running;
-        assert!(!may_start(&seat));
     }
 
     /// A backend refusal reaches the console as its sentence, under a status the person can act

@@ -1,9 +1,10 @@
 //! `ANY /profiles/{id}/proxy/{*rest}`: the console reaching a seat profile's own host, and the
 //! path and answer rules that keep the box's own routes and origin out of a seat's reach.
 
-use super::profiles::{needs_start, refused, seat_of, seats_now, start_seat};
+use super::profiles::{refused, seat_of, seats_now};
 use super::scope::{scope_of, Scope};
 use super::shared::*;
+use crate::seats::wake::{needs_start, start_seat};
 use axum::http::{header, Method};
 use punktfunk_core::mgmt_routes::path_matches;
 

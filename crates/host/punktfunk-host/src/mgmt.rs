@@ -77,7 +77,6 @@ mod webtransport;
 // The Windows uninstall path names the made accounts as the console does.
 #[cfg(windows)]
 pub(crate) use profiles::seat_account;
-pub(crate) use profiles::{may_wake, start_seat};
 
 /// Default management port — next to the GameStream block (47984…48010).
 ///

@@ -13,6 +13,7 @@ pub(crate) mod placement;
 pub(crate) mod sent;
 #[cfg(target_os = "linux")]
 pub(crate) mod session_switch;
+pub(crate) mod wake;
 
 use crate::profiles::OsAccount;
 use pf_seats::ipc::{ApiError, Command, CommandResult, ErrorCode};

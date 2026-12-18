@@ -2403,7 +2403,7 @@ fn display_half(
 /// own Linux account goes there only once the supervisor unlocked it for this device, and the
 /// device's claim on it goes to [`unlock::watch_left`]. A made seat starts for a dial that
 /// announced an unlock ([`start_for_dial`]) when `unlocked` (that unlock opened the profile's
-/// lock) or when the wake route would start it for this device ([`crate::mgmt::may_wake`]).
+/// lock) or when a wake would start it for this device ([`crate::seats::wake::may_wake`]).
 /// `Some` when the session ended in a redirect, with the redirect record made once the redirect
 /// left (none for a device with no fingerprint); `None` when it plays here.
 async fn place_profile(
@@ -2449,7 +2449,12 @@ async fn place_profile(
     if claim.is_none()
         && first.unlock_follows()
         && (unlocked
-            || crate::mgmt::may_wake(Some(&host.np), &host.profiles, &resolved.id, fp.as_deref()))
+            || crate::seats::wake::may_wake(
+                Some(&host.np),
+                &host.profiles,
+                &resolved.id,
+                fp.as_deref(),
+            ))
     {
         snap = start_for_dial(conn, send, &seats, snap, &resolved.os_account, pq).await?;
     }
@@ -2527,7 +2532,7 @@ async fn start_for_dial(
         _ => return Ok(snap),
     }
     tracing::info!(seat = %id, "starting the seat for a dial");
-    crate::mgmt::start_seat(&id);
+    crate::seats::wake::start_seat(&id);
     let deadline = tokio::time::Instant::now() + SEAT_START_WAIT;
     let mut pending = tokio::time::interval(PENDING_EVERY);
     let mut poll = tokio::time::interval(std::time::Duration::from_secs(1));
