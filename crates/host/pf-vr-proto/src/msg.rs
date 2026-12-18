@@ -265,9 +265,10 @@ pub struct Haptic {
 /// [`Health::semaphore`].
 pub mod semaphore {
     pub const UNKNOWN: u32 = 0;
-    /// The driver waits on SteamVR's own per-texture semaphore on the GPU.
+    /// The driver waits for SteamVR's own per-texture semaphore before each copy.
     pub const FOUND: u32 = 1;
-    /// The driver waits for its own copy instead: frames may be late, never mixed.
+    /// A texture has no semaphore: its frames are copied unsynchronised and may show a
+    /// part-written frame.
     pub const MISSING: u32 = 2;
 }
 

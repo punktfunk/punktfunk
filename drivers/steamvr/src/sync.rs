@@ -104,8 +104,8 @@ impl Drop for State {
 mod tests {
     use super::*;
 
-    /// An image's and its semaphore's states as vrserver (pid 519453, uid 1000) held them while
-    /// `hdr-app` ran, copied from `/dev/shm` on the RTX 5070 Ti box.
+    /// An image's state and its semaphore's state, byte for byte as vrserver writes them: the
+    /// image's state names semaphore 0x3d0007ed67, and the semaphore's state holds value 0x15d.
     const IMAGE: &str = "d007f80761000000feffffff0100000001000000010000000000000000000000\
                          000000000000000000000000170000000000f40101000000010100005d010000\
                          67ed07003d000000";

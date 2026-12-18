@@ -242,10 +242,9 @@ impl Gpu {
 
 impl Drop for Gpu {
     fn drop(&mut self) {
-        // SAFETY: every object made on the device holds an `Arc<Gpu>`, so none is left; the
-        // wait lets submitted work end before the device goes.
+        // SAFETY: every object made on the device holds an `Arc<Gpu>`, so none is left. The
+        // frame path keeps the `Gpu` for good while a copy may still run, so no work is left.
         unsafe {
-            let _ = self.dev.device_wait_idle();
             self.dev.destroy_device(None);
             self.instance.destroy_instance(None);
         }

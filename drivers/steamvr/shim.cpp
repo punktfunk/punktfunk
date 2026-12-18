@@ -1,5 +1,5 @@
 // The OpenVR side of the Punktfunk SteamVR driver: the C++ classes vrserver calls, each method
-// forwarding to a `pf_*` function in Rust, and the `pf_shim_*` calls Rust makes into vrserver.
+// forwarding to a function in Rust's `PfCalls`, and the `pf_shim_*` calls Rust makes into vrserver.
 // Built freestanding (no exceptions, no RTTI, no C++ runtime), so the library needs no
 // libstdc++ in Steam's runtime container. Each `pf_shim_*` call does nothing without a driver
 // context: the Rust tests link this file with no vrserver around it.
@@ -30,24 +30,29 @@ struct PfDisplay {
     float projection[2][4]; // per eye: left, right, top, bottom
 };
 
-extern "C" {
-// Rust, called from here.
-bool pf_init();
-void pf_cleanup();
-void pf_run_frame();
-void pf_activate(uint32_t id, uint64_t container);
-void pf_deactivate();
-void pf_pose(PfPose *out);
-void pf_display(PfDisplay *out);
-void pf_create_swap_set(uint32_t pid, const IVRDriverDirectModeComponent::SwapTextureSetDesc_t *desc,
-    IVRDriverDirectModeComponent::SwapTextureSet_t *out);
-void pf_destroy_swap_set(SharedTextureHandle_t handle);
-void pf_destroy_swap_sets(uint32_t pid);
-void pf_next_swap_index(const SharedTextureHandle_t *handles, uint32_t (*indices)[2]);
-void pf_submit_layer(const IVRDriverDirectModeComponent::SubmitLayerPerEye_t *eyes);
-void pf_present();
-void pf_post_present();
-}
+// Rust's entry points, handed over at the factory call rather than linked by name, so the
+// library exports `HmdDriverFactory` alone. Mirrored by `Calls` in `ffi.rs`.
+struct PfCalls {
+    bool (*init)();
+    void (*cleanup)();
+    void (*run_frame)();
+    void (*activate)(uint32_t id, uint64_t container);
+    void (*deactivate)();
+    void (*pose)(PfPose *out);
+    void (*display)(PfDisplay *out);
+    void (*create_swap_set)(uint32_t pid, const IVRDriverDirectModeComponent::SwapTextureSetDesc_t *desc,
+        IVRDriverDirectModeComponent::SwapTextureSet_t *out);
+    void (*destroy_swap_set)(SharedTextureHandle_t handle);
+    void (*destroy_swap_sets)(uint32_t pid);
+    void (*next_swap_index)(const SharedTextureHandle_t *handles, uint32_t (*indices)[2]);
+    void (*submit_layer)(const IVRDriverDirectModeComponent::SubmitLayerPerEye_t *eyes);
+    void (*present)();
+    void (*post_present)();
+    void (*wrong_adapter)(uint32_t pid);
+};
+
+// Set by the factory call, before vrserver can call anything else.
+static const PfCalls *pf;
 
 // The layouts Rust mirrors in `ffi.rs`.
 static_assert(sizeof(PfPose) == 120, "PfPose layout");
@@ -56,6 +61,7 @@ static_assert(sizeof(IVRDriverDirectModeComponent::SwapTextureSetDesc_t) == 16, 
 static_assert(sizeof(IVRDriverDirectModeComponent::SwapTextureSet_t) == 32, "set layout");
 static_assert(sizeof(IVRDriverDirectModeComponent::SubmitLayerPerEye_t) == 152, "layer layout");
 static_assert(offsetof(IVRDriverDirectModeComponent::SubmitLayerPerEye_t, mHmdPose) == 96, "pose offset");
+static_assert(sizeof(PfCalls) == 15 * sizeof(void *), "calls layout");
 
 // A pure virtual call can only come from a broken vtable; the C++ runtime is not linked.
 extern "C" void __cxa_pure_virtual() { abort(); }
@@ -85,10 +91,10 @@ class Hmd final : public ITrackedDeviceServerDriver, public IVRDisplayComponent,
 public:
     EVRInitError Activate(uint32_t id) override {
         CVRPropertyHelpers *props = VRProperties();
-        pf_activate(id, props ? props->TrackedDeviceToPropertyContainer(id) : 0);
+        pf->activate(id, props ? props->TrackedDeviceToPropertyContainer(id) : 0);
         return VRInitError_None;
     }
-    void Deactivate() override { pf_deactivate(); }
+    void Deactivate() override { pf->deactivate(); }
     void EnterStandby() override {}
     void *GetComponent(const char *name) override {
         if (strcmp(name, IVRDisplayComponent_Version) == 0) return static_cast<IVRDisplayComponent *>(this);
@@ -100,13 +106,13 @@ public:
     }
     DriverPose_t GetPose() override {
         PfPose p;
-        pf_pose(&p);
+        pf->pose(&p);
         return driver_pose(p);
     }
 
     void GetWindowBounds(int32_t *x, int32_t *y, uint32_t *width, uint32_t *height) override {
         PfDisplay d;
-        pf_display(&d);
+        pf->display(&d);
         *x = 0;
         *y = 0;
         *width = d.eye_width * 2;
@@ -116,13 +122,13 @@ public:
     bool IsDisplayRealDisplay() override { return false; }
     void GetRecommendedRenderTargetSize(uint32_t *width, uint32_t *height) override {
         PfDisplay d;
-        pf_display(&d);
+        pf->display(&d);
         *width = d.eye_width;
         *height = d.eye_height;
     }
     void GetEyeOutputViewport(EVREye eye, uint32_t *x, uint32_t *y, uint32_t *width, uint32_t *height) override {
         PfDisplay d;
-        pf_display(&d);
+        pf->display(&d);
         *x = eye == Eye_Left ? 0 : d.eye_width;
         *y = 0;
         *width = d.eye_width;
@@ -130,7 +136,7 @@ public:
     }
     void GetProjectionRaw(EVREye eye, float *left, float *right, float *top, float *bottom) override {
         PfDisplay d;
-        pf_display(&d);
+        pf->display(&d);
         const float *p = d.projection[eye == Eye_Left ? 0 : 1];
         *left = p[0];
         *right = p[1];
@@ -151,16 +157,16 @@ public:
     }
 
     void CreateSwapTextureSet(uint32_t pid, const SwapTextureSetDesc_t *desc, SwapTextureSet_t *out) override {
-        pf_create_swap_set(pid, desc, out);
+        pf->create_swap_set(pid, desc, out);
     }
-    void DestroySwapTextureSet(SharedTextureHandle_t handle) override { pf_destroy_swap_set(handle); }
-    void DestroyAllSwapTextureSets(uint32_t pid) override { pf_destroy_swap_sets(pid); }
+    void DestroySwapTextureSet(SharedTextureHandle_t handle) override { pf->destroy_swap_set(handle); }
+    void DestroyAllSwapTextureSets(uint32_t pid) override { pf->destroy_swap_sets(pid); }
     void GetNextSwapTextureSetIndex(SharedTextureHandle_t handles[2], uint32_t (*indices)[2]) override {
-        pf_next_swap_index(handles, indices);
+        pf->next_swap_index(handles, indices);
     }
-    void SubmitLayer(const SubmitLayerPerEye_t (&eyes)[2]) override { pf_submit_layer(eyes); }
-    void Present(SharedTextureHandle_t) override { pf_present(); }
-    void PostPresent(const Throttling_t *) override { pf_post_present(); }
+    void SubmitLayer(const SubmitLayerPerEye_t (&eyes)[2]) override { pf->submit_layer(eyes); }
+    void Present(SharedTextureHandle_t) override { pf->present(); }
+    void PostPresent(const Throttling_t *) override { pf->post_present(); }
     void GetFrameTiming(DriverDirectMode_FrameTiming *timing) override {
         if (timing->m_nSize >= sizeof(DriverDirectMode_FrameTiming)) {
             timing->m_nNumFramePresents = 1;
@@ -176,10 +182,10 @@ class Provider final : public IServerTrackedDeviceProvider {
 public:
     EVRInitError Init(IVRDriverContext *context) override {
         VR_INIT_SERVER_DRIVER_CONTEXT(context);
-        return pf_init() ? VRInitError_None : VRInitError_Driver_Failed;
+        return pf->init() ? VRInitError_None : VRInitError_Driver_Failed;
     }
     void Cleanup() override {
-        pf_cleanup();
+        pf->cleanup();
         VR_CLEANUP_SERVER_DRIVER_CONTEXT();
     }
     const char *const *GetInterfaceVersions() override { return k_InterfaceVersions; }
@@ -187,8 +193,9 @@ public:
         IVRServerDriverHost *host = VRServerDriverHost();
         VREvent_t event;
         while (host && host->PollNextEvent(&event, sizeof event)) {
+            if (event.eventType == VREvent_SceneApplicationUsingWrongGraphicsAdapter) pf->wrong_adapter(event.data.process.pid);
         }
-        pf_run_frame();
+        pf->run_frame();
     }
     bool ShouldBlockStandbyMode() override { return false; }
     void EnterStandby() override {}
@@ -203,7 +210,8 @@ static bool live() { return VRDriverContext() != nullptr; }
 
 extern "C" {
 
-void *pf_shim_factory(const char *name, int *code) {
+void *pf_shim_factory(const char *name, int *code, const PfCalls *calls) {
+    pf = calls;
     if (strcmp(name, IServerTrackedDeviceProvider_Version) == 0) return static_cast<IServerTrackedDeviceProvider *>(&g_provider);
     if (code) *code = VRInitError_Init_InterfaceNotFound;
     return nullptr;
@@ -238,6 +246,12 @@ void pf_shim_display(uint32_t id, const PfDisplay *d) {
     }
     host->SetDisplayProjectionRaw(id, eyes[0], eyes[1]);
     host->SetRecommendedRenderTargetSize(id, d->eye_width, d->eye_height);
+}
+
+// The virtual panel's vsync, now: vrserver times its frames and predictions from it.
+void pf_shim_vsync() {
+    if (!live()) return;
+    if (IVRServerDriverHost *host = VRServerDriverHost()) host->VsyncEvent(0.0);
 }
 
 void pf_shim_prop_f32(uint64_t c, uint32_t prop, float v) {

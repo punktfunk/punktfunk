@@ -1,6 +1,8 @@
 //! The boundary with `shim.cpp`: the records both sides read, the `pf_shim_*` calls into
-//! vrserver, and the `pf_*` entry points the shim forwards OpenVR's calls to. An entry point
-//! never unwinds into vrserver: a panic inside one is caught and the call does nothing.
+//! vrserver, and the `pf_*` entry points the shim forwards OpenVR's calls to. The entry points
+//! reach the shim as a table of pointers at the factory call, so the library exports
+//! `HmdDriverFactory` alone. An entry point never unwinds into vrserver: a panic inside one is
+//! caught and the call does nothing.
 
 use crate::driver;
 use std::ffi::{c_char, c_int, c_void, CString};
@@ -74,7 +76,7 @@ const _: () = assert!(size_of::<LayerEye>() == 152 && std::mem::offset_of!(Layer
 // The definitions in shim.cpp, with the same parameter types. Each one does nothing without a
 // driver context, so every call is sound with or without vrserver around.
 unsafe extern "C" {
-    fn pf_shim_factory(name: *const c_char, code: *mut c_int) -> *mut c_void;
+    fn pf_shim_factory(name: *const c_char, code: *mut c_int, calls: *const Calls) -> *mut c_void;
     fn pf_shim_log(line: *const c_char);
     fn pf_shim_add_hmd(serial: *const c_char) -> bool;
     fn pf_shim_pose(id: u32, pose: *const PfPose);
@@ -84,11 +86,61 @@ unsafe extern "C" {
     pub safe fn pf_shim_prop_u64(container: u64, prop: u32, value: u64);
     fn pf_shim_prop_str(container: u64, prop: u32, value: *const c_char);
     pub safe fn pf_shim_worn(container: u64);
+    pub safe fn pf_shim_vsync();
     fn pf_shim_new_image(format: u32, width: u32, height: u32, usage: u32, out: *mut u64) -> bool;
     /// A new descriptor the caller owns, or -1. Takes a reference on `handle`.
-    pub safe fn pf_shim_fd(handle: u64) -> c_int;
-    pub safe fn pf_shim_unref(handle: u64);
+    ///
+    /// # Safety
+    /// A descriptor that comes back carries a reference: the caller drops it once, with
+    /// `pf_shim_unref`, when it no longer uses the resource.
+    pub fn pf_shim_fd(handle: u64) -> c_int;
+    /// Drops one reference on `handle`; vrserver frees the resource with its last one.
+    ///
+    /// # Safety
+    /// The caller holds a reference on `handle` (from its creation or `pf_shim_fd`) and gives it
+    /// up: nothing of this driver reads the resource through that reference afterwards.
+    pub fn pf_shim_unref(handle: u64);
 }
+
+/// `PfCalls` in `shim.cpp`, field for field.
+#[repr(C)]
+pub struct Calls {
+    init: extern "C" fn() -> bool,
+    cleanup: extern "C" fn(),
+    run_frame: extern "C" fn(),
+    activate: extern "C" fn(u32, u64),
+    deactivate: extern "C" fn(),
+    pose: unsafe extern "C" fn(*mut PfPose),
+    display: unsafe extern "C" fn(*mut PfDisplay),
+    create_swap_set: unsafe extern "C" fn(u32, *const SwapDesc, *mut SwapSet),
+    destroy_swap_set: extern "C" fn(u64),
+    destroy_swap_sets: extern "C" fn(u32),
+    next_swap_index: unsafe extern "C" fn(*const [u64; 2], *mut [u32; 2]),
+    submit_layer: unsafe extern "C" fn(*const [LayerEye; 2]),
+    present: extern "C" fn(),
+    post_present: extern "C" fn(),
+    wrong_adapter: extern "C" fn(u32),
+}
+
+const _: () = assert!(size_of::<Calls>() == 15 * size_of::<usize>());
+
+static CALLS: Calls = Calls {
+    init: pf_init,
+    cleanup: pf_cleanup,
+    run_frame: pf_run_frame,
+    activate: pf_activate,
+    deactivate: pf_deactivate,
+    pose: pf_pose,
+    display: pf_display,
+    create_swap_set: pf_create_swap_set,
+    destroy_swap_set: pf_destroy_swap_set,
+    destroy_swap_sets: pf_destroy_swap_sets,
+    next_swap_index: pf_next_swap_index,
+    submit_layer: pf_submit_layer,
+    present: pf_present,
+    post_present: pf_post_present,
+    wrong_adapter: pf_wrong_adapter,
+};
 
 /// A new shared image from vrserver, with the one reference its creation holds.
 pub fn new_image(format: u32, width: u32, height: u32, usage: u32) -> Option<u64> {
@@ -131,7 +183,7 @@ pub fn prop_str(container: u64, prop: u32, value: &str) {
 /// Runs an entry point's body; a panic becomes `fallback`, logged once per call.
 fn guard<T>(fallback: T, body: impl FnOnce() -> T) -> T {
     catch_unwind(AssertUnwindSafe(body)).unwrap_or_else(|_| {
-        log("punktfunk: a driver call panicked and did nothing");
+        log("a driver call panicked and did nothing");
         fallback
     })
 }
@@ -142,40 +194,34 @@ fn guard<T>(fallback: T, body: impl FnOnce() -> T) -> T {
 /// `name` is a NUL-terminated string and `code` is null or points to an `int`, as OpenVR passes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn HmdDriverFactory(name: *const c_char, code: *mut c_int) -> *mut c_void {
-    // SAFETY: the caller's contract above is the shim's.
+    // SAFETY: the caller's contract above is the shim's; `CALLS` lives for the whole program.
     guard(std::ptr::null_mut(), || unsafe {
-        pf_shim_factory(name, code)
+        pf_shim_factory(name, code, &CALLS)
     })
 }
 
-#[unsafe(no_mangle)]
 extern "C" fn pf_init() -> bool {
     guard(false, driver::init)
 }
 
-#[unsafe(no_mangle)]
 extern "C" fn pf_cleanup() {
     guard((), driver::cleanup);
 }
 
-#[unsafe(no_mangle)]
 extern "C" fn pf_run_frame() {
     guard((), driver::run_frame);
 }
 
-#[unsafe(no_mangle)]
 extern "C" fn pf_activate(id: u32, container: u64) {
     guard((), || driver::activate(id, container));
 }
 
-#[unsafe(no_mangle)]
 extern "C" fn pf_deactivate() {
     guard((), driver::deactivate);
 }
 
 /// # Safety
 /// `out` points to a writable `PfPose`.
-#[unsafe(no_mangle)]
 unsafe extern "C" fn pf_pose(out: *mut PfPose) {
     let pose = guard(crate::pose::disconnected(), driver::pose);
     // SAFETY: the caller hands a writable `PfPose`.
@@ -184,7 +230,6 @@ unsafe extern "C" fn pf_pose(out: *mut PfPose) {
 
 /// # Safety
 /// `out` points to a writable `PfDisplay`.
-#[unsafe(no_mangle)]
 unsafe extern "C" fn pf_display(out: *mut PfDisplay) {
     let display = guard(driver::FALLBACK_DISPLAY, driver::display);
     // SAFETY: the caller hands a writable `PfDisplay`.
@@ -197,7 +242,6 @@ fn frames() -> Option<std::sync::Arc<crate::present::Frames>> {
 
 /// # Safety
 /// `desc` points to a whole `SwapDesc` and `out` to a writable `SwapSet`.
-#[unsafe(no_mangle)]
 unsafe extern "C" fn pf_create_swap_set(pid: u32, desc: *const SwapDesc, out: *mut SwapSet) {
     // SAFETY: the caller hands a whole `SwapDesc`.
     let desc = unsafe { *desc };
@@ -208,19 +252,16 @@ unsafe extern "C" fn pf_create_swap_set(pid: u32, desc: *const SwapDesc, out: *m
     unsafe { out.write(set) };
 }
 
-#[unsafe(no_mangle)]
 extern "C" fn pf_destroy_swap_set(handle: u64) {
     guard((), || frames().map_or((), |f| f.destroy_set(handle)));
 }
 
-#[unsafe(no_mangle)]
 extern "C" fn pf_destroy_swap_sets(pid: u32) {
     guard((), || frames().map_or((), |f| f.destroy_sets(pid)));
 }
 
 /// # Safety
 /// `handles` points to two handles and `indices` to two writable indices.
-#[unsafe(no_mangle)]
 unsafe extern "C" fn pf_next_swap_index(handles: *const [u64; 2], indices: *mut [u32; 2]) {
     // SAFETY: the caller hands two handles.
     let handles = unsafe { *handles };
@@ -233,19 +274,22 @@ unsafe extern "C" fn pf_next_swap_index(handles: *const [u64; 2], indices: *mut 
 
 /// # Safety
 /// `eyes` points to two whole `LayerEye`s.
-#[unsafe(no_mangle)]
 unsafe extern "C" fn pf_submit_layer(eyes: *const [LayerEye; 2]) {
     // SAFETY: the caller hands two whole layers.
     let eyes = unsafe { *eyes };
     guard((), || frames().map_or((), |f| f.submit_layer(&eyes)));
 }
 
-#[unsafe(no_mangle)]
 extern "C" fn pf_present() {
     guard((), || frames().map_or((), |f| f.present()));
 }
 
-#[unsafe(no_mangle)]
 extern "C" fn pf_post_present() {
     guard((), || frames().map_or((), |f| f.post_present()));
+}
+
+/// vrserver's `VREvent_SceneApplicationUsingWrongGraphicsAdapter`: game `pid` renders on another
+/// GPU than the one the headset names.
+extern "C" fn pf_wrong_adapter(pid: u32) {
+    guard((), || driver::wrong_adapter(pid));
 }
