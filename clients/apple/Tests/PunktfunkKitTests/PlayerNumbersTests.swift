@@ -160,22 +160,28 @@ final class PlayerNumbersTests: XCTestCase {
     }
 
     /// While Change order waits on a controller it does not steer, and its first press lets it
-    /// in.
+    /// in. A pad the rules do not count waits until Change order ends.
     func testAControllerChangeOrderWaitsOnDoesNotSteer() throws {
         try connect(9501, "order|A")
         try connect(9502, "order|B")
-        var board = try send(["event": "order", "ask": "start"])
         let pads: [(id: Int32, pad: GamepadMenuInput.Snapshot)] = [
             (9501, .init()), (9502, .init()), (0, .init()),
         ]
-        var steering = GamepadMenuInput.steering(pads) { board.card($0)?.awaits ?? false }
-        XCTAssertEqual(steering.map(\.id), [0], "only the pad the rules do not count steers")
+        var board = try send(["event": "tick"])
+        var steering = GamepadMenuInput.steering(pads, awaits: board.awaits)
+        XCTAssertEqual(steering.map(\.id), [9501, 9502, 0], "no Change order: every pad steers")
+
+        board = try send(["event": "order", "ask": "start"])
+        steering = GamepadMenuInput.steering(pads, awaits: board.awaits)
+        XCTAssertEqual(steering.map(\.id), [], "every pad waits")
 
         board = try send(["event": "pressed", "pad": 9502])
-        steering = GamepadMenuInput.steering(pads) { board.card($0)?.awaits ?? false }
-        XCTAssertEqual(steering.map(\.id), [9502, 0])
+        steering = GamepadMenuInput.steering(pads, awaits: board.awaits)
+        XCTAssertEqual(steering.map(\.id), [9502])
         XCTAssertEqual(board.index(9502), 0, "the first press takes Player 1")
-        try send(["event": "order", "ask": "back"])
+        board = try send(["event": "order", "ask": "back"])
+        steering = GamepadMenuInput.steering(pads, awaits: board.awaits)
+        XCTAssertEqual(steering.map(\.id), [9501, 9502, 0], "Back lets every pad steer again")
         try leave([9501, 9502])
     }
 

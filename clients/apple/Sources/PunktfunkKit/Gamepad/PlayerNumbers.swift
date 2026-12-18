@@ -63,6 +63,12 @@ public struct PlayerBoard: Decodable, Equatable, Sendable {
         controllers.contains { $0.pad == nil && $0.number.map(UInt32.init) == index + 1 }
     }
 
+    /// Change order runs and `pad` has not pressed in it: its next press belongs to Change
+    /// order, not to a menu. A controller the rules do not count waits as well.
+    public func awaits(_ pad: Int32) -> Bool {
+        waitsOn != nil && (card(pad)?.awaits ?? true)
+    }
+
     /// The number of wire pad `index` is in the remembered order.
     public func placed(_ index: UInt32) -> Bool {
         controllers.contains { $0.number.map(UInt32.init) == index + 1 && $0.placed }
@@ -292,9 +298,7 @@ extension GamepadManager {
     }
 
     /// Change order waits for `pad`'s first press: until then it steers no menu.
-    func awaits(_ pad: Int32) -> Bool {
-        board.card(pad)?.awaits ?? false
-    }
+    func awaits(_ pad: Int32) -> Bool { board.awaits(pad) }
 
     /// A button, or a stick past half its travel, on a controller. A numbered controller that
     /// pressed within the last second tells the rules nothing new, so it is not sent. During a
