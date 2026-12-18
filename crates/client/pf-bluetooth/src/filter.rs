@@ -36,11 +36,26 @@ const VALVE: u16 = 0x28DE;
 const HID_UUIDS: [&str; 2] = ["00001124-", "00001812-"];
 
 /// The name and family of a controller the board can offer: heard by this search, not paired,
-/// named, and a game controller.
+/// named, and a game controller. The name loses control characters and direction marks, then
+/// its outer spaces; a name with nothing left is no name.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn offer(p: &DeviceProps) -> Option<(String, Family)> {
-    let name = p.name.as_deref().map(str::trim).filter(|n| !n.is_empty())?;
+    let name: String = p
+        .name
+        .as_deref()?
+        .chars()
+        .filter(|c| !c.is_control() && !is_direction_mark(*c))
+        .collect();
+    let name = Some(name.trim()).filter(|n| !n.is_empty())?;
     (p.heard && !p.paired && is_controller(p)).then(|| (name.to_owned(), family(p, name)))
+}
+
+/// A direction mark, embedding or isolate: in a name it could reorder the text around it.
+fn is_direction_mark(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
 }
 
 /// Whether the device is a game controller. Forget and turn off act on nothing else, because a
@@ -249,5 +264,24 @@ mod tests {
             }),
             None
         );
+    }
+
+    #[test]
+    fn an_offered_name_carries_no_control_or_direction_mark() {
+        let (pad, _) = controllers().remove(0);
+        let named = |name: &str| {
+            offer(&DeviceProps {
+                name: Some(name.into()),
+                ..pad.clone()
+            })
+            .map(|(name, _)| name)
+        };
+        assert_eq!(
+            named("Pad\u{202E}txet lufmrah\nSecond line").as_deref(),
+            Some("Padtxet lufmrahSecond line")
+        );
+        let plain = "Manette Élan 手柄 🎮 Pro";
+        assert_eq!(named(plain).as_deref(), Some(plain));
+        assert_eq!(named("\u{200E}\u{2069}\n\t\u{202A}\u{7}"), None);
     }
 }
