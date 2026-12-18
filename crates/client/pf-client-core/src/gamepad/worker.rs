@@ -847,11 +847,12 @@ impl Worker {
         self.apply_numbers();
     }
 
-    /// Each link that stopped carrying its controller closes its slot, and the host keeps the
-    /// wire pad for the link that carries the controller now: that link resumes it on the same
-    /// index and side, so the game keeps its player and sees no remove.
+    /// Each link that stopped carrying its controller hands its side to the link that carries
+    /// it now and closes its slot. The host keeps the wire pad for that link, which resumes it
+    /// on the same index and side: the game keeps its player and sees no remove.
     fn hand_over(&mut self) {
         for (from, to) in self.numbers.take_handed() {
+            self.placement.hand(from, to);
             let Some(i) = self.slots.iter().position(|s| s.id == from) else {
                 continue;
             };
@@ -1602,7 +1603,7 @@ impl Worker {
             let mut info = self.pad_info(id)?;
             info.battery = self.batteries.of(id);
             if let Some(c) = self.numbers.controller(id) {
-                (info.number, info.placed) = (c.number, c.placed);
+                (info.number, info.placed, info.was) = (c.number, c.placed, c.was);
             }
             info.left_out = self.numbers.left_out(id);
             info.acting = self.numbers.acting() == Some(id);

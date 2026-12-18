@@ -186,6 +186,9 @@ pub struct Controller {
     link: PadLink,
     /// Its other link while it is on a cable and on a radio at once. The rules do not count it.
     spare: Option<(u32, PadLink)>,
+    /// The link that carried it before the one that does now, for a window that still knows
+    /// it by that handle.
+    pub was: Option<u32>,
 }
 
 impl Controller {
@@ -396,6 +399,7 @@ impl Players {
         if link == PadLink::Usb {
             let was = c.pad.replace(pad).unwrap_or(pad);
             c.spare = Some((was, std::mem::replace(&mut c.link, link)));
+            c.was = Some(was);
             self.handed.push((was, pad));
         } else {
             c.spare = Some((pad, link));
@@ -437,6 +441,7 @@ impl Players {
             played: false,
             link,
             spare: None,
+            was: None,
         });
     }
 
@@ -450,6 +455,7 @@ impl Players {
         let Some(i) = self.at(pad) else { return };
         if let Some((other, link)) = self.list[i].spare.take() {
             (self.list[i].pad, self.list[i].link) = (Some(other), link);
+            self.list[i].was = Some(pad);
             self.handed.push((pad, other));
             return;
         }

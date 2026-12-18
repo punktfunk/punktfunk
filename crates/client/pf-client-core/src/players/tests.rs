@@ -825,6 +825,8 @@ fn a_serial_names_one_controller_on_two_links() {
     assert!(c.board, "its card names the cable now");
     assert_eq!((p.carrier(1), p.carrier(4)), (Some(4), Some(4)));
     assert!(p.spare(1) && !p.spare(4));
+    let was = |p: &Players, pad| p.controller(pad).and_then(|c| c.was);
+    assert_eq!(was(&p, 4), Some(1), "a window that knew it as 1 follows");
     let c = p.step(ev(&p, 5, serial, PadLink::Bluetooth), Instant::now());
     assert!(
         c.handed.is_empty() && p.controller(5).is_some(),
@@ -832,6 +834,7 @@ fn a_serial_names_one_controller_on_two_links() {
     );
     let c = p.step(Event::Gone { pad: 4 }, Instant::now());
     assert_eq!(c.handed, [(4, 1)]);
+    assert_eq!(was(&p, 1), Some(4));
     assert!(c.removed.is_empty());
     assert_eq!(p.controllers().len(), 4);
 }

@@ -153,18 +153,26 @@ impl Shell {
         self.sides_changed();
     }
 
-    /// While the window is split, a controller that disconnects or rests leaves its side: it
+    /// While the window is split, a controller that goes on over another of its links keeps
+    /// its side under the new handle, and one that disconnects or rests leaves its side: it
     /// picks one again when it next comes into use.
     pub(super) fn placement_tick(&mut self, sides: &[Side]) {
         if self.layout.count() == 1 {
             return;
         }
         let pads = self.gamepad.pads();
+        let mut moved = false;
+        for (to, from) in pads
+            .iter()
+            .filter_map(|p| Some((p.id.parse().ok()?, p.was?)))
+        {
+            moved |= self.layout.hand(from, to);
+        }
         let gone: Vec<u32> = (sides.iter())
             .flat_map(|side| self.layout.pads(side.id))
             .filter(|id| !in_use(&pads, *id))
             .collect();
-        if gone.is_empty() {
+        if gone.is_empty() && !moved {
             return;
         }
         for id in gone {

@@ -214,6 +214,13 @@ impl Sides {
         }
     }
 
+    /// Controller `from` goes on under the handle `to`, another link of it: `to` is on the
+    /// side `from` was on. True when a side moved.
+    pub fn hand(&mut self, from: u32, to: u32) -> bool {
+        let side = self.pads.remove(&from);
+        side.map(|side| self.pads.insert(to, side)).is_some()
+    }
+
     /// Controller `pad` disconnects or rests. Answers the side it was on.
     pub fn gone(&mut self, pad: u32) -> Option<SideId> {
         self.pads.remove(&pad)
@@ -422,6 +429,20 @@ mod tests {
         two.open(Who::Keyboard).expect("a second side");
         two.stack();
         assert_eq!(two.least(w, h), Some((w, 2 * h)));
+    }
+
+    /// A controller that goes on over another link keeps its side under the new handle, and a
+    /// handle with no side moves nothing.
+    #[test]
+    fn a_controller_keeps_its_side_across_its_links() {
+        let mut s = Sides::new(2);
+        s.came_into_use(2);
+        let right = s.open(Who::Pad(2)).expect("a second side");
+        assert_eq!(s.side_of(2), Some(right));
+        assert!(s.hand(2, 3));
+        assert_eq!((s.side_of(2), s.side_of(3)), (None, Some(right)));
+        assert!(!s.hand(2, 4), "the old handle has no side any more");
+        assert_eq!(s.side_of(4), None);
     }
 
     /// Sides × the side's stream × the call's host → the name the call carries.

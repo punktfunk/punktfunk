@@ -215,6 +215,7 @@ impl PadsJson {
                 waits_on: j.waits_on,
                 side: None,
                 left_out: j.left_out,
+                was: None,
             })
             .collect();
         (self.label, self.pref.map(GamepadPref::from_u8), pads)
