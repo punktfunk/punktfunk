@@ -321,9 +321,7 @@ mod tests {
             let (planes, rx) = super::super::planes::channels();
             let shared = ClientShared::new(crate::config::Mode::default());
             if vr {
-                let answer = VrAnswer {
-                    eye_render: (2000, 2040),
-                };
+                let answer = VrAnswer::new(2000, 2040).unwrap();
                 let send: super::super::vr::PoseTx = Box::new(|_| Ok(()));
                 let _ = shared.vr.set(super::super::vr::VrLink::new(answer, send));
             }

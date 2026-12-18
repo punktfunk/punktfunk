@@ -376,6 +376,9 @@ pub enum Hand {
 
 /// The longest pulse a client plays, seconds. A longer one is cut to it.
 pub const PULSE_MAX_S: f32 = 5.0;
+/// The highest pulse frequency a client plays, Hz: the top of what skin feels as vibration. A
+/// higher one is cut to it.
+pub const PULSE_MAX_HZ: f32 = 1000.0;
 
 /// One vibration on one controller, as OpenVR's `VREvent_HapticVibration_t` asks for it. 14
 /// bytes: `0xD7`, the hand, then frequency (Hz), amplitude (0..1) and duration (s) as `f32`.
@@ -402,8 +405,8 @@ impl HapticPulse {
     }
 
     /// `None` for another tag, a short datagram, an unknown hand or a value that is not
-    /// finite. A negative value reads as 0, amplitude past 1 as 1, duration past
-    /// [`PULSE_MAX_S`] as that.
+    /// finite. A negative value reads as 0, amplitude past 1 as 1, frequency past
+    /// [`PULSE_MAX_HZ`] and duration past [`PULSE_MAX_S`] as those.
     pub fn decode(b: &[u8]) -> Option<HapticPulse> {
         if b.len() < PULSE_LEN || b[0] != HAPTIC_PULSE_MAGIC {
             return None;
@@ -417,7 +420,7 @@ impl HapticPulse {
         finite(&[f, a, d]).then_some(())?;
         Some(HapticPulse {
             hand,
-            frequency_hz: f.max(0.0),
+            frequency_hz: f.clamp(0.0, PULSE_MAX_HZ),
             amplitude: a.clamp(0.0, 1.0),
             duration_s: d.clamp(0.0, PULSE_MAX_S),
         })
@@ -442,18 +445,20 @@ pub enum DynamicRange {
 }
 
 /// The render pose of one frame: where the head was predicted to be when the game drew it,
-/// and for when. The host appends one to every access unit of a VR session's video stream;
-/// the client turns the picture by the difference to the head's pose at scan-out.
+/// and for when. The host appends one to every access unit of a VR session's first video
+/// stream ([`V2_STREAM_VIDEO`](crate::packet::V2_STREAM_VIDEO)), and to no other stream; the
+/// client turns the picture by the difference to the head's pose at scan-out.
 ///
 /// ```text
 /// 0..12   f32×3 position          28..36  u64 predicted_ns, session clock, a video pts's form
 /// 12..28  f32×4 orientation       36      u8  range: 0 SDR, 1 PQ
-///                                 37..55  zero
+///                                 37..55  reserved, written zero
 /// 55      u8    version           56..60  "PFVR"        60..64  u32 CRC-32 of bytes 0..60
 /// ```
 ///
 /// The footer's place and the 64 bytes hold for every version, so a reader finds the version
-/// at nine bytes from the unit's end.
+/// at nine bytes from the unit's end. Version 1 ignores the reserved bytes on read, so a later
+/// host may fill them without a new version.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FrameTrailer {
     pub position: Vec3,
@@ -509,7 +514,7 @@ pub fn append_trailer(au: &mut Vec<u8>, t: &FrameTrailer) {
 }
 
 /// The unit without its last [`TRAILER_LEN`] bytes, and the trailer they hold. Every unit of a
-/// VR stream carries those bytes, so they come off whether or not they check out: a unit
+/// VR session's first video stream carries those bytes, so they come off whether or not they check out: a unit
 /// whose tail was lost and zero-filled still loses them, with no pose. A unit shorter than a
 /// trailer comes back whole, with no pose.
 pub fn split_trailer(au: &[u8]) -> (&[u8], Option<FrameTrailer>) {
@@ -576,8 +581,9 @@ impl VrHeadset {
             .u8(5, devices)
     }
 
-    /// `None` when the projection or the offsets are missing or torn, or a float is not
-    /// finite: a client without a usable description gets no VR, never a failed handshake.
+    /// `None` when the projection or the offsets are missing, a field is torn (rates included:
+    /// a length that is not a multiple of 4), or a float is not finite. A client without a
+    /// usable description gets no VR, never a failed handshake.
     pub(super) fn from_value(v: &[u8]) -> Option<VrHeadset> {
         let (mut proj, mut eyes, mut rates) = (None, None, Vec::new());
         let (mut peak, mut devices) = (1.0f32, 0u8);
@@ -587,6 +593,7 @@ impl VrHeadset {
                 1 => proj = <[u8; 32]>::try_from(v).ok(),
                 2 => eyes = <[u8; 24]>::try_from(v).ok(),
                 3 => {
+                    (v.len() % 4 == 0).then_some(())?;
                     rates = v
                         .chunks_exact(4)
                         .map(|c| u32::from_le_bytes(c.try_into().expect("4 bytes")))
@@ -615,19 +622,34 @@ impl VrHeadset {
 /// The host's answer to a [`VrHeadset`]: `ServerHello` tag 33, nested fields, tag 1 the size
 /// SteamVR renders each eye at (`width u32 ‖ height u32`). The refresh rate the host took is
 /// `Welcome::mode`'s, the video stream's own; it is not repeated here.
+///
+/// Only [`VrAnswer::new`] makes one, so a host cannot send an answer a client refuses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VrAnswer {
-    pub eye_render: (u32, u32),
+    eye_render: (u32, u32),
 }
 
 impl VrAnswer {
+    /// `None` with a side of zero or past [`AXIS_MAX`](crate::config::AXIS_MAX), the longest
+    /// axis a client takes.
+    pub fn new(width: u32, height: u32) -> Option<VrAnswer> {
+        let side = 1..=crate::config::AXIS_MAX;
+        (side.contains(&width) && side.contains(&height)).then_some(VrAnswer {
+            eye_render: (width, height),
+        })
+    }
+
+    /// The size SteamVR renders each eye at: width, height.
+    pub fn eye_render(&self) -> (u32, u32) {
+        self.eye_render
+    }
+
     pub(super) fn fields(&self) -> Fields {
         let (w, h) = self.eye_render;
         Fields::new().bytes(1, &[w.to_le_bytes(), h.to_le_bytes()].concat())
     }
 
-    /// `None` without a render size, or with a side of zero or past the longest axis a client
-    /// takes.
+    /// `None` without a render size, with a torn one, or with one [`VrAnswer::new`] refuses.
     pub(super) fn from_value(v: &[u8]) -> Option<VrAnswer> {
         let mut size = None;
         let mut r = FieldReader::new(v);
@@ -639,8 +661,7 @@ impl VrAnswer {
             }
         }
         let (w, h) = size?;
-        let side = 1..=crate::config::AXIS_MAX;
-        (side.contains(&w) && side.contains(&h)).then_some(VrAnswer { eye_render: (w, h) })
+        VrAnswer::new(w, h)
     }
 }
 
@@ -878,6 +899,12 @@ mod tests {
         let mut hand = b;
         hand[1] = 2;
         assert_eq!(HapticPulse::decode(&hand), None);
+        let shrill = HapticPulse {
+            frequency_hz: f32::MAX,
+            ..p
+        };
+        let read = HapticPulse::decode(&shrill.encode()).unwrap();
+        assert_eq!(read.frequency_hz, PULSE_MAX_HZ);
         let loud = HapticPulse {
             frequency_hz: -3.0,
             amplitude: 4.0,
@@ -984,6 +1011,19 @@ mod tests {
         assert_eq!(split_trailer(&sent[3000..]), (&[][..], Some(trailer())));
     }
 
+    /// Version 1 reads past bytes 37..55: a trailer that fills them, with a CRC over them,
+    /// gives the same pose, and that pose encodes to the zero-filled form and back.
+    #[test]
+    fn a_trailer_with_filled_reserved_bytes_reads_the_same() {
+        let mut filled = trailer().encode();
+        filled[37..FOOTER].fill(0xA5);
+        let crc = crc32fast::hash(&filled[..60]).to_le_bytes();
+        filled[60..].copy_from_slice(&crc);
+        let read = FrameTrailer::decode(&filled).unwrap();
+        assert_eq!(read, trailer());
+        assert_eq!(FrameTrailer::decode(&read.encode()), Some(read));
+    }
+
     fn headset() -> VrHeadset {
         VrHeadset {
             projection: [[-1.2, 0.9, -1.1, 1.0], [-0.9, 1.2, -1.1, 1.0]],
@@ -1024,7 +1064,7 @@ mod tests {
         b.iter().map(|b| format!("{b:02x}")).collect()
     }
 
-    /// Hellos with no VR fields are the bytes `main` wrote before VR existed, frozen from it.
+    /// A hello with no VR fields encodes to exactly these bytes.
     #[test]
     fn hellos_without_vr_are_unchanged() {
         assert_eq!(
@@ -1143,6 +1183,14 @@ mod tests {
         assert_eq!(answer(&size(0, 2040)), None);
         assert_eq!(answer(&size(16_385, 2040)), None);
         assert_eq!(answer(&[]), None);
+        // The rule a host builds with is the one a client reads with.
+        for (w, h) in [(0, 2040), (2000, 0), (16_385, 2040), (1, 16_384)] {
+            let built = VrAnswer::new(w, h);
+            assert_eq!(answer(&size(w, h)), built, "{w}×{h}");
+        }
+
+        let torn_rates = Fields::new().bytes(1, &[0; 32]).bytes(2, &[0; 24]);
+        assert_eq!(read(torn_rates.bytes(3, &[0; 7]).into_body()), None);
     }
 
     /// VR runs only when both ends set the bit. A host that does not offer it answers with

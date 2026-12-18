@@ -142,7 +142,8 @@ poses, sampled at one instant. The host keeps only the newest it has seen.
 
 **Render pose**: the head pose a game drew a frame for, as SteamVR predicted it.
 
-**Frame trailer**: the last 64 bytes of every video unit in a VR session. It carries the
+**Frame trailer**: the last 64 bytes of every unit on a VR session's first video stream; no
+other stream carries one. It carries the
 frame's render pose and the time it was predicted for, and a check that tells it from other
 bytes. The client takes it off before decoding.
 

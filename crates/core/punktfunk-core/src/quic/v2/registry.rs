@@ -429,8 +429,9 @@ pub const FEATURE_TOUCHPAD_TAPS: u32 = 46;
 pub const FEATURE_HDR_ASK: u32 = 47;
 /// Both ends: a VR session. The client has a headset and describes it
 /// ([`super::vr::VrHeadset`]); the host runs SteamVR for it and answers
-/// ([`super::vr::VrAnswer`]). Every video unit then ends in a frame trailer, poses ride
-/// [`DGRAM_POSE`], and haptic pulses ride [`DGRAM_RUMBLE`].
+/// ([`super::vr::VrAnswer`]). Every unit of the first video stream then ends in a frame
+/// trailer, and no other stream's does; poses ride [`DGRAM_POSE`], and haptic pulses ride
+/// [`DGRAM_RUMBLE`].
 pub const FEATURE_VR: u32 = 48;
 
 #[cfg(test)]

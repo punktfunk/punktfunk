@@ -107,15 +107,7 @@ mod tests {
             log.lock().unwrap().push(d);
             Ok(())
         });
-        (
-            VrLink::new(
-                VrAnswer {
-                    eye_render: (2000, 2040),
-                },
-                send,
-            ),
-            sent,
-        )
+        (VrLink::new(VrAnswer::new(2000, 2040).unwrap(), send), sent)
     }
 
     /// The decoder gets the unit without its trailer, and the pose stays findable by index.

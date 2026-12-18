@@ -98,11 +98,11 @@ fn payload(b: &[u8]) {
     settle(b, vr::HapticPulse::decode, |p| p.encode().to_vec());
 }
 
-/// The end of a VR stream's unit: what splits off must encode to the bytes it came from.
+/// The end of a VR stream's unit: a trailer that splits off encodes and reads back the same.
 fn trailer(b: &[u8]) {
-    let (body, t) = vr::split_trailer(b);
-    if let Some(t) = t {
-        assert_eq!(t.encode()[..], b[body.len()..], "a trailer does not settle");
+    if let (_, Some(t)) = vr::split_trailer(b) {
+        let again = vr::FrameTrailer::decode(&t.encode());
+        assert_eq!(again, Some(t), "a trailer does not settle");
     }
 }
 
