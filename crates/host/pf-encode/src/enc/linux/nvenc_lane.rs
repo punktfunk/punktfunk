@@ -75,9 +75,10 @@ pub(crate) struct Blend {
 pub(crate) enum Retrieve {
     /// Sync on the encode thread, unless the operator pins the retrieve thread.
     Sync,
-    /// Escalated: every session from the next drained point opens with the retrieve thread.
+    /// Escalated: the session takes the retrieve thread at its next drained point, and a
+    /// session opened later starts with it.
     Pipelined,
-    /// Winding back: the next drained point rebuilds a pipelined session sync.
+    /// Winding back: the next drained point moves a pipelined session to sync.
     Winding,
 }
 
@@ -225,8 +226,6 @@ pub(crate) enum Note {
     NoBlend,
     BlendFailed,
     PlanarEightBit,
-    Escalated,
-    WoundBack,
 }
 
 /// What the shell does next.
@@ -247,6 +246,9 @@ pub(crate) enum Action {
     DropImports,
     /// Tear the session down; the next submit opens it again.
     Rebuild,
+    /// Move the open session to pipelined retrieve (`true`) or back to sync, with no rebuild.
+    /// A session the shell cannot move is torn down instead, as [`Action::Rebuild`].
+    SwitchRetrieve(bool),
     /// The next frame is an IDR.
     ForceIdr,
     /// Bring the Vulkan slot device up, then step [`Observation::SlotDevice`].
@@ -426,21 +428,21 @@ fn ask(retrieve: &mut Retrieve, on: bool, pin: Pin, session: Session) -> Vec<Act
 }
 
 /// Switch the retrieve the host asked for once nothing is in flight. A session that has not
-/// opened yet opens the right way and needs no rebuild.
+/// opened yet opens the right way and needs no switch.
 fn safe_point(retrieve: &mut Retrieve, session: Session) -> Vec<Action> {
     if !session.drained {
         return Vec::new();
     }
-    let note = match (*retrieve, session.retrieving) {
-        (Retrieve::Pipelined, false) => Note::Escalated,
+    let pipelined = match (*retrieve, session.retrieving) {
+        (Retrieve::Pipelined, false) => true,
         (Retrieve::Winding, true) => {
             *retrieve = Retrieve::Sync;
-            Note::WoundBack
+            false
         }
         _ => return Vec::new(),
     };
     if session.inited {
-        vec![Action::Rebuild, Action::Log(note)]
+        vec![Action::SwitchRetrieve(pipelined)]
     } else {
         Vec::new()
     }
@@ -653,7 +655,7 @@ mod tests {
                 vec![
                     (
                         SafePoint(session(true, false, true)),
-                        vec![Rebuild, Log(Note::Escalated)],
+                        vec![SwitchRetrieve(true)],
                     ),
                     (Rebuilt, REUPLOAD.to_vec()),
                 ],
@@ -758,7 +760,7 @@ mod tests {
                     (SafePoint(session(true, true, false)), vec![]),
                     (
                         SafePoint(session(true, true, true)),
-                        vec![Rebuild, Log(Note::WoundBack)],
+                        vec![SwitchRetrieve(false)],
                     ),
                     (Rebuilt, REUPLOAD.to_vec()),
                     (OPENED, vec![BindStreams]),
@@ -793,7 +795,7 @@ mod tests {
                     ),
                     (
                         SafePoint(session(true, false, true)),
-                        vec![Rebuild, Log(Note::Escalated)],
+                        vec![SwitchRetrieve(true)],
                     ),
                     (OPENED, vec![StartRetrieve]),
                 ],

@@ -16,7 +16,8 @@
 //! Two-thread retrieve (`PUNKTFUNK_NVENC_ASYNC`: `1` always, `0` never, unset = adaptive via
 //! [`Encoder::set_pipelined`]) keeps the session SYNC — Linux has no completion events — and
 //! moves blocking `nvEncLockBitstream` off the encode thread. Sub-frame chunked poll
-//! (multi-slice + `SUBFRAME_READBACK`) is mutually exclusive with pipelined retrieve.
+//! (multi-slice + `SUBFRAME_READBACK`) is mutually exclusive with pipelined retrieve. The
+//! retrieve changes on the open session, between two frames ([`NvencCudaEncoder::switch_retrieve`]).
 //! Compiles GPU-less; [`try_api`] fails cleanly without a driver.
 
 // `unsafe_op_in_unsafe_fn` off: this file is raw CUDA/`nvEncodeAPI` calls. Wrapping each one
@@ -660,6 +661,12 @@ pub struct NvencCudaEncoder {
     /// moves). Non-null exactly while stream-ordered submit is armed; freed in `teardown`
     /// *after* destroy.
     io_stream: *mut *mut c_void,
+    /// Holders this session's IO streams pointed at before, and the NULL-stream holder while
+    /// the session is pipelined. The driver may still read them: freed with `io_stream`.
+    io_retired: Vec<*mut *mut c_void>,
+    /// The retrieve changes on the open session. Off once the driver refused to move the IO
+    /// streams: from then a change rebuilds the session, with an IDR.
+    live_switch: bool,
     /// A teardown left the retrieve thread in the driver ([`Self::abandon`]): this encoder
     /// opens no further session.
     dead: bool,
@@ -747,6 +754,8 @@ impl NvencCudaEncoder {
             worker_retry_at: None,
             diagnosed: false,
             io_stream: ptr::null_mut(),
+            io_retired: Vec::new(),
+            live_switch: true,
             dead: false,
             direct: None,
             encoded: 0,
@@ -797,16 +806,7 @@ impl NvencCudaEncoder {
                 Action::UploadCursor(Where::Slot) => self.cursor.rebuild(),
                 Action::UploadCursor(Where::Worker) => self.worker_cursor.rebuild(),
                 Action::Abandon => self.abandon(),
-                Action::Log(Note::Escalated) => tracing::info!(
-                    "NVENC pipelined-retrieve escalation: rebuilding the session without the \
-                     IO-stream binding (stream-ordered submit and two-thread retrieve are \
-                     mutually exclusive); next frame opens with an IDR"
-                ),
-                Action::Log(Note::WoundBack) => tracing::info!(
-                    "NVENC pipelined-retrieve de-escalation: rebuilding the session with the \
-                     sync retrieve (IO-stream binding and sub-frame chunking restored); next \
-                     frame opens with an IDR"
-                ),
+                Action::SwitchRetrieve(pipelined) => alive = self.switch_retrieve(pipelined),
                 other => unreachable!("{other:?} outside a frame"),
             }
         }
@@ -906,10 +906,12 @@ impl NvencCudaEncoder {
         });
         // IO-stream pointee: free only after destroy. Null so a re-init cannot double-free, and
         // stream ordering is off until the next bind.
-        if !self.io_stream.is_null() {
-            drop(Box::from_raw(self.io_stream));
-            self.io_stream = ptr::null_mut();
+        for holder in self.io_retired.drain(..).chain([self.io_stream]) {
+            if !holder.is_null() {
+                drop(Box::from_raw(holder));
+            }
         }
+        self.io_stream = ptr::null_mut();
         self.ring.clear(); // CUDA InputSurfaces; Vk slots freed just below
         if let Some(r) = &mut self.reframe {
             r.staging.clear();
@@ -1152,6 +1154,78 @@ impl NvencCudaEncoder {
             break 'ring;
         }
         Ok(())
+    }
+
+    /// Move the open session to pipelined retrieve, or back to sync, with no rebuild and no
+    /// IDR. Pipelined, the retrieve thread starts and the IO streams leave the copy stream.
+    /// Sync, the thread is joined and the streams return, with chunked poll. A driver that
+    /// keeps the streams where they are costs a rebuild, now and at every later change.
+    /// `false`: the encoder is dead, as from [`Self::teardown`].
+    ///
+    /// # Safety
+    /// Encode thread, session open, no encode in flight: the thread is joined with nothing
+    /// queued, and the streams move between two frames.
+    unsafe fn switch_retrieve(&mut self, pipelined: bool) -> bool {
+        let enc = self.s.handle();
+        if !self.live_switch || (pipelined && !self.unbind_io_streams(enc)) {
+            self.live_switch = false;
+            tracing::info!(
+                pipelined,
+                "NVENC retrieve change: rebuilding the session; next frame opens with an IDR"
+            );
+            return self.teardown();
+        }
+        if pipelined {
+            if let Err(e) = self.s.start_retrieve("pf-nvenc-out", retrieve_loop) {
+                tracing::warn!(error = %format!("{e:#}"), "NVENC retrieve thread did not start");
+                return self.teardown();
+            }
+        } else {
+            if !self.s.stop_within(RETRIEVE_STOP_LIMIT) {
+                self.act(Observation::Wedged);
+                return false;
+            }
+            if self.facts.stream_ordered_allowed {
+                self.bind_io_streams(enc);
+            }
+        }
+        // Chunked poll and the split arbiter follow the retrieve.
+        self.s.finish_open();
+        tracing::info!(
+            pipelined,
+            stream_ordered = self.stream_ordered(),
+            depth = async_inflight_cap(),
+            "NVENC retrieve changed on the open session — no rebuild, no IDR"
+        );
+        true
+    }
+
+    /// Point the IO streams at the NULL stream, where a session that never bound them runs.
+    /// Bound, the driver queues work on the copy stream, and each blocking copy of a pipelined
+    /// session waits for it. `false`: the driver refused.
+    ///
+    /// # Safety
+    /// `enc` is this encoder's open session with no encode in flight. `teardown` frees both
+    /// holders after destroy, the new one too when the driver refused it.
+    unsafe fn unbind_io_streams(&mut self, enc: *mut c_void) -> bool {
+        if !self.stream_ordered() {
+            return true;
+        }
+        let holder = Box::into_raw(Box::new(ptr::null_mut::<c_void>()));
+        self.io_retired.push(holder);
+        let moved = (api().set_io_cuda_streams)(
+            enc,
+            holder as nv::NV_ENC_CUSTREAM_PTR,
+            holder as nv::NV_ENC_CUSTREAM_PTR,
+        )
+        .nv_ok();
+        if let Err(e) = moved {
+            tracing::warn!(status = ?e, "NvEncSetIOCudaStreams refused the NULL stream");
+            return false;
+        }
+        let bound = std::mem::replace(&mut self.io_stream, ptr::null_mut());
+        self.io_retired.push(bound);
+        true
     }
 
     /// Bind the IO streams to this thread's copy stream, the same both ways so a later copy
@@ -1996,7 +2070,8 @@ impl Encoder for NvencCudaEncoder {
         self.s.force_kf = true;
     }
 
-    /// The switch lands at the next drained point; the caller re-queries until it did.
+    /// The switch lands at the next drained point, on the open session; the caller re-queries
+    /// until it did.
     fn set_pipelined(&mut self, on: bool) -> bool {
         let pin = if async_retrieve_requested() {
             Pin::Forced

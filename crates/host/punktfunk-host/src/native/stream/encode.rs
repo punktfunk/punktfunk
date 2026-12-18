@@ -162,9 +162,9 @@ fn encode_chain_pressure(
 
 /// Whether sync retrieve would have had a fifth of the frame interval to spare on an access
 /// unit that took `collect_ns` from its submit to the loop. Above that line sync retrieve
-/// escalates again at the next heavier scene, and each switch of the retrieve can rebuild the
-/// encoder. The line is the interval's, not the budget's: a slow source stretches the budget,
-/// and the session still owes its own rate. Zero is no measurement, and holds.
+/// escalates again at the next heavier scene, after a third of a second behind. The line is
+/// the interval's, not the budget's: a slow source stretches the budget, and the session
+/// still owes its own rate. Zero is no measurement, and holds.
 fn sync_has_headroom(interval: std::time::Duration, collect_ns: u64) -> bool {
     u128::from(collect_ns).saturating_mul(5) < interval.as_nanos().saturating_mul(4)
 }
@@ -968,8 +968,8 @@ impl StreamState {
             p.pipeline_asked = true;
             p.pipelined_active = self.live.enc.set_pipelined(true);
             p.run = None;
-            // Pipelined, a clean run does not show that sync retrieve would hold, and the
-            // wind-back that finds out costs an IDR.
+            // Pipelined, a clean run does not show that sync retrieve would hold, and a
+            // wind-back that does not hold falls behind before it escalates again.
             p.deescalate_not_before = p
                 .deescalate_not_before
                 .max(Some(now + DEESCALATE_BACKOFF_START));
@@ -995,7 +995,7 @@ impl StreamState {
                 p.deescalate_backoff = (p.deescalate_backoff * 5).min(DEESCALATE_BACKOFF_MAX);
                 tracing::info!(
                     "cadence held clean while escalated — winding the pipelined \
-                     retrieve back (latency recovery; costs one IDR)"
+                     retrieve back (latency recovery)"
                 );
                 p.deescalating = true;
             }

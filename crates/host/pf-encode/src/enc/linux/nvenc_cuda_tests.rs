@@ -2544,8 +2544,8 @@ fn nvenc_cuda_cursor_blend_stream_ordered() {
     );
 }
 
-/// Hardware: `set_pipelined(true)` rebuilds without IO-stream binding, spawns the
-/// retrieve thread, keeps delivering AUs. First post-escalation AU is the re-open IDR.
+/// Hardware: `set_pipelined(true)` takes the IO streams off the copy stream, spawns the
+/// retrieve thread and keeps delivering AUs on the same session: none of them is an IDR.
 #[test]
 #[ignore = "requires an NVIDIA GPU + driver — run manually on the RTX box (.21)"]
 fn nvenc_cuda_pipelined_escalation() {
@@ -2581,15 +2581,13 @@ fn nvenc_cuda_pipelined_escalation() {
     assert!(!enc.s.retrieving(), "session starts sync");
     assert!(enc.set_pipelined(true), "escalation must be accepted");
     let mut aus = 0usize;
-    let mut first_key = false;
+    let mut any_key = false;
     for i in 3..13u32 {
         let frame = nv12_frame(W, H, i);
         enc.submit_indexed(&frame, i)
             .expect("submit post-escalation");
         while let Some(au) = enc.poll().expect("poll") {
-            if aus == 0 {
-                first_key = au.keyframe;
-            }
+            any_key |= au.keyframe;
             aus += 1;
         }
         std::thread::sleep(std::time::Duration::from_millis(3));
@@ -2597,7 +2595,8 @@ fn nvenc_cuda_pipelined_escalation() {
     // Bounded drain of the pipelined tail.
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
     while aus < 10 && std::time::Instant::now() < deadline {
-        if enc.poll().expect("poll").is_some() {
+        if let Some(au) = enc.poll().expect("poll") {
+            any_key |= au.keyframe;
             aus += 1;
         }
         std::thread::sleep(std::time::Duration::from_millis(1));
@@ -2611,7 +2610,201 @@ fn nvenc_cuda_pipelined_escalation() {
         "IO-stream binding must be gone in pipelined mode"
     );
     assert_eq!(aus, 10, "every post-escalation frame must deliver an AU");
-    assert!(first_key, "first post-escalation AU is the re-open IDR");
+    assert!(enc.live_switch, "the driver refused to move the IO streams");
+    assert!(!any_key, "the escalation rebuilt the session");
+}
+
+/// `n` sync frames from wire index `from`: each AU follows its submit. Returns the keyframes.
+fn sync_frames(enc: &mut NvencCudaEncoder, frame: &mut CapturedFrame, from: u32, n: u32) -> u32 {
+    let mut keys = 0;
+    for i in from..from + n {
+        frame.pts_ns = u64::from(i) * 8_333_333;
+        enc.submit_indexed(frame, i).expect("sync submit");
+        keys += u32::from(enc.poll().expect("poll").expect("AU").keyframe);
+    }
+    keys
+}
+
+/// 60 pipelined frames from wire index `from`, one in flight at a time. Returns the median
+/// time the copy stream took to drain right after a submit, the median time to the AU, and
+/// whether any AU was a keyframe. The driver queues work on the stream the IO streams are
+/// bound to, so a copy stream that still has them drains later, and a blocking copy with it.
+fn pipelined_frames(
+    enc: &mut NvencCudaEncoder,
+    frame: &mut CapturedFrame,
+    from: u32,
+) -> (std::time::Duration, std::time::Duration, bool) {
+    use std::time::{Duration, Instant};
+    let (mut drains, mut encodes, mut key) = (Vec::new(), Vec::new(), false);
+    for i in from..from + 60 {
+        frame.pts_ns = u64::from(i) * 8_333_333;
+        enc.submit_indexed(frame, i).expect("pipelined submit");
+        let t = Instant::now();
+        cuda::copy_stream_sync().expect("the copy stream drains");
+        drains.push(t.elapsed());
+        let au = loop {
+            if let Some(au) = enc.poll().expect("poll") {
+                break au;
+            }
+            assert!(
+                t.elapsed() < Duration::from_secs(2),
+                "no AU for a pipelined frame"
+            );
+            std::thread::sleep(Duration::from_micros(50));
+        };
+        encodes.push(t.elapsed());
+        key |= au.keyframe;
+    }
+    drains.sort();
+    encodes.sort();
+    (drains[30], encodes[30], key)
+}
+
+/// How long one sync frame takes while the copy stream is held for 200 ms by a wait queued
+/// ahead of its copy. A session whose IO streams are the copy stream cannot finish the encode
+/// before the wait is signalled. Any other session encodes the slot at once.
+fn frame_time_behind_a_held_copy_stream(
+    enc: &mut NvencCudaEncoder,
+    frame: &mut CapturedFrame,
+    i: u32,
+) -> std::time::Duration {
+    const HELD: std::time::Duration = std::time::Duration::from_millis(200);
+    let mut importer = pf_zerocopy::Importer::new_for_capture(true).expect("in-process importer");
+    let fd = importer.convert_timeline().expect("convert timeline fd");
+    let sem = cuda::ExternalSemaphore::import_timeline_fd(fd).expect("import the timeline");
+    sem.wait(1).expect("queue the wait");
+    let signal = std::thread::spawn(move || {
+        pf_zerocopy::cuda::make_current().expect("context on the signalling thread");
+        std::thread::sleep(HELD);
+        sem.signal_detached(1).expect("signal the wait");
+    });
+    let t = std::time::Instant::now();
+    frame.pts_ns = u64::from(i) * 8_333_333;
+    enc.submit_indexed(frame, i)
+        .expect("submit behind the held stream");
+    let au = enc.poll().expect("poll").expect("AU");
+    let took = t.elapsed();
+    signal.join().expect("signalling thread");
+    assert!(!au.keyframe, "a keyframe behind the held stream");
+    took
+}
+
+/// Hardware: both retrieve changes land on the open session, with no keyframe. Pipelined, its
+/// copy stream drains as fast as that of a session rebuilt for it, so its IO streams left the
+/// copy stream. Back on sync, an encode waits for the copy stream again, so they returned.
+/// The third session keeps the streams bound while pipelined: its copy stream drains later,
+/// which is the scale the other two are read against.
+#[test]
+#[ignore = "requires an NVIDIA GPU + driver — run manually on the RTX box (.21)"]
+fn nvenc_cuda_retrieve_changes_on_the_open_session() {
+    const W: u32 = 3840;
+    const H: u32 = 2160;
+    const WAITED: std::time::Duration = std::time::Duration::from_millis(150);
+    set_env("PUNKTFUNK_ZEROCOPY_INPROC", "1");
+    pf_zerocopy::cuda::make_current().expect("shared CUDA context current");
+    if !Knobs::from_env().nvenc_stream_ordered
+        || async_retrieve_requested()
+        || async_retrieve_vetoed()
+    {
+        println!("skipped: the env pins the retrieve or the stream order");
+        return;
+    }
+    let open = || {
+        NvencCudaEncoder::open(
+            Codec::H265,
+            PixelFormat::Nv12,
+            W,
+            H,
+            120,
+            40_000_000,
+            true,
+            8,
+            false,
+            ChromaFormat::Yuv420,
+            false,
+            4,
+            true,
+            &Knobs::from_env(),
+        )
+        .expect("open NVENC CUDA session")
+    };
+    // Real entropy: an encode of empty VRAM is over before the drain is measured.
+    let mut frame = noise_nv12_frame(W, H, 0, 4);
+
+    let mut enc = open();
+    assert_eq!(
+        sync_frames(&mut enc, &mut frame, 0, 3),
+        1,
+        "one opening IDR"
+    );
+    assert!(enc.stream_ordered(), "a sync session binds its IO streams");
+    let bound = frame_time_behind_a_held_copy_stream(&mut enc, &mut frame, 3);
+    assert!(
+        bound >= WAITED,
+        "the check itself: a bound encode took {bound:?}"
+    );
+
+    assert!(enc.set_pipelined(true), "escalation must be accepted");
+    assert!(enc.live_switch, "the driver refused to move the IO streams");
+    assert!(enc.s.retrieving() && !enc.stream_ordered());
+    let (drain, encode, key) = pipelined_frames(&mut enc, &mut frame, 4);
+    assert!(!key, "the escalation rebuilt the session");
+
+    for _ in 0..1000 {
+        if !enc.set_pipelined(false) {
+            break;
+        }
+        while enc.poll().expect("poll").is_some() {}
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    assert!(!enc.s.retrieving(), "the wind-back never landed");
+    assert!(
+        enc.live_switch && enc.stream_ordered(),
+        "the wind-back did not bind the streams"
+    );
+    let back = frame_time_behind_a_held_copy_stream(&mut enc, &mut frame, 200);
+    assert!(
+        back >= WAITED,
+        "the re-bound streams are not in force: {back:?}"
+    );
+    assert_eq!(
+        sync_frames(&mut enc, &mut frame, 201, 5),
+        0,
+        "the wind-back rebuilt"
+    );
+    drop(enc);
+
+    let mut rebuilt = open();
+    sync_frames(&mut rebuilt, &mut frame, 0, 3);
+    rebuilt.live_switch = false;
+    assert!(rebuilt.set_pipelined(true), "escalation must be accepted");
+    let (rebuilt_drain, rebuilt_encode, rebuilt_key) =
+        pipelined_frames(&mut rebuilt, &mut frame, 3);
+    assert!(rebuilt_key, "the control session did not rebuild");
+    drop(rebuilt);
+
+    let mut kept = open();
+    sync_frames(&mut kept, &mut frame, 0, 3);
+    assert!(kept.set_pipelined(true), "escalation must be accepted");
+    // SAFETY: the session is open and drained; `teardown` frees the holder.
+    unsafe { kept.bind_io_streams(kept.s.handle()) };
+    let (kept_drain, kept_encode, _) = pipelined_frames(&mut kept, &mut frame, 3);
+    drop(kept);
+
+    println!(
+        "nvenc retrieve change: bound frame {bound:?}, re-bound frame {back:?}; copy stream \
+         drain / time to AU: live {drain:?} / {encode:?}, rebuilt {rebuilt_drain:?} / \
+         {rebuilt_encode:?}, streams kept bound {kept_drain:?} / {kept_encode:?}"
+    );
+    assert!(
+        kept_drain > rebuilt_drain * 10,
+        "the check itself: bound streams cost the copy stream nothing"
+    );
+    assert!(
+        drain * 10 < kept_drain,
+        "the live session's IO streams are still on the copy stream"
+    );
+    remove_env("PUNKTFUNK_ZEROCOPY_INPROC");
 }
 
 /// Hardware: pipelined, the retrieve thread rings the loop's AU wake once per AU and rings

@@ -272,9 +272,10 @@ pub trait Encoder: Send {
     /// `true` returning `false` (the default) = unsupported — the session loop
     /// stops asking.
     ///
-    /// `false` requests wind-back to sync-retrieve at the next safe point,
-    /// usually a rebuild whose first frame is an IDR. Caller polls until it
-    /// reads `false`. `PUNKTFUNK_NVENC_ASYNC=1` refuses the wind-back.
+    /// `false` requests wind-back to sync-retrieve at the next safe point. A
+    /// backend that cannot move its open session rebuilds it, and the first
+    /// frame is then an IDR. Caller polls until it reads `false`.
+    /// `PUNKTFUNK_NVENC_ASYNC=1` refuses the wind-back.
     fn set_pipelined(&mut self, _on: bool) -> bool {
         false
     }
