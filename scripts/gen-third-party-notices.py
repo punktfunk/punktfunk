@@ -108,6 +108,10 @@ VENDORED_TREES = [
     ("Monado psvr2 lens model (through Halliday, clients/apple/Sources/PunktfunkKit/VR/vendor)",
      "clients/apple/Sources/PunktfunkKit/VR/vendor/LICENSE-MONADO",
      "https://gitlab.freedesktop.org/monado/monado"),
+    # The OpenVR driver header, copied into drivers/steamvr for the SteamVR driver's C++ shim.
+    ("OpenVR SDK driver header (copied source, drivers/steamvr)",
+     "drivers/steamvr/openvr/LICENSE",
+     "https://github.com/ValveSoftware/openvr"),
     # OS brand marks for the host-card OS icon (assets/os-icons/, CC BY 4.0 / CC0 /
     # Apache-2.0 — see assets/os-icons/README.md; clients embed per-platform derivatives).
     ("Font Awesome Free brand icons (vendored, assets/os-icons)",

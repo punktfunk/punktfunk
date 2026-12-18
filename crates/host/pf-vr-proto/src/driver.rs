@@ -16,7 +16,7 @@ use crate::seqpacket;
 use crate::shm::PoseReader;
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 use std::io;
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -267,5 +267,12 @@ impl DriverLink {
     /// The pose plane, to read the newest poses from any thread without a syscall or a lock.
     pub fn pose_reader(&self) -> Arc<PoseReader> {
         self.poses.clone()
+    }
+}
+
+/// The socket, to wait for the host's next message with `poll(2)` before [`DriverLink::poll`].
+impl AsFd for DriverLink {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.sock.as_fd()
     }
 }

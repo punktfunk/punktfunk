@@ -36,6 +36,7 @@
     "crates/host/punktfunk-host": 69,
     "crates/host/vendor/rusty_enet": 55,
     "crates/install/punktfunk-tray": 7,
+    "drivers/steamvr": 3,
     "packaging/windows/drivers": 55,
     "packaging/windows/pf-vkhdr-layer": 41
   }

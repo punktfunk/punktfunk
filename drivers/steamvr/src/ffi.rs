@@ -1,0 +1,146 @@
+//! The boundary with `shim.cpp`: the records both sides read, the `pf_shim_*` calls into
+//! vrserver, and the `pf_*` entry points the shim forwards OpenVR's calls to. An entry point
+//! never unwinds into vrserver: a panic inside one is caught and the call does nothing.
+
+use crate::driver;
+use std::ffi::{c_char, c_int, c_void, CString};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
+/// One head pose, as the shim turns it into a `DriverPose_t`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PfPose {
+    pub position: [f64; 3],
+    pub velocity: [f64; 3],
+    /// `w, x, y, z`.
+    pub rotation: [f64; 4],
+    /// Radians per second about the device's own axes.
+    pub angular_velocity: [f64; 3],
+    /// Seconds from the `PoseUpdated` call back to the pose's sample; negative for a past pose.
+    pub time_offset: f64,
+    /// An OpenVR `ETrackingResult`.
+    pub result: i32,
+    pub valid: u8,
+    pub connected: u8,
+}
+
+/// The headset's display.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PfDisplay {
+    pub eye_width: u32,
+    pub eye_height: u32,
+    /// Per eye: left, right, top, bottom tangents.
+    pub projection: [[f32; 4]; 2],
+}
+
+const _: () = assert!(size_of::<PfPose>() == 120 && size_of::<PfDisplay>() == 40);
+
+// The definitions in shim.cpp, with the same parameter types. Each one checks
+// vrserver's interface for null, so every call is sound with or without vrserver around.
+unsafe extern "C" {
+    fn pf_shim_factory(name: *const c_char, code: *mut c_int) -> *mut c_void;
+    fn pf_shim_log(line: *const c_char);
+    fn pf_shim_add_hmd(serial: *const c_char) -> bool;
+    fn pf_shim_pose(id: u32, pose: *const PfPose);
+    fn pf_shim_display(id: u32, display: *const PfDisplay);
+    pub safe fn pf_shim_prop_f32(container: u64, prop: u32, value: f32);
+    pub safe fn pf_shim_prop_bool(container: u64, prop: u32, value: bool);
+    pub safe fn pf_shim_prop_u64(container: u64, prop: u32, value: u64);
+    fn pf_shim_prop_str(container: u64, prop: u32, value: *const c_char);
+    pub safe fn pf_shim_worn(container: u64);
+}
+
+/// One line in vrserver's log, prefixed with the driver's name by vrserver.
+pub fn log(line: &str) {
+    let line = CString::new(line.replace('\0', " ")).unwrap_or_default();
+    // SAFETY: `line` is a NUL-terminated string that lives across the call.
+    unsafe { pf_shim_log(line.as_ptr()) };
+    #[cfg(test)]
+    eprintln!("{}", line.to_string_lossy());
+}
+
+pub fn add_hmd(serial: &str) -> bool {
+    let serial = CString::new(serial).unwrap_or_default();
+    // SAFETY: `serial` is a NUL-terminated string that lives across the call.
+    unsafe { pf_shim_add_hmd(serial.as_ptr()) }
+}
+
+pub fn pose_updated(id: u32, pose: &PfPose) {
+    // SAFETY: `pose` points to a whole `PfPose`, which the shim copies before returning.
+    unsafe { pf_shim_pose(id, pose) };
+}
+
+pub fn display_changed(id: u32, display: &PfDisplay) {
+    // SAFETY: `display` points to a whole `PfDisplay`, which the shim reads before returning.
+    unsafe { pf_shim_display(id, display) };
+}
+
+pub fn prop_str(container: u64, prop: u32, value: &str) {
+    let value = CString::new(value).unwrap_or_default();
+    // SAFETY: `value` is a NUL-terminated string that lives across the call.
+    unsafe { pf_shim_prop_str(container, prop, value.as_ptr()) };
+}
+
+/// Runs an entry point's body; a panic becomes `fallback`, logged once per call.
+fn guard<T>(fallback: T, body: impl FnOnce() -> T) -> T {
+    catch_unwind(AssertUnwindSafe(body)).unwrap_or_else(|_| {
+        log("punktfunk: a driver call panicked and did nothing");
+        fallback
+    })
+}
+
+/// What vrserver looks up first in the library.
+///
+/// # Safety
+/// `name` is a NUL-terminated string and `code` is null or points to an `int`, as OpenVR passes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn HmdDriverFactory(name: *const c_char, code: *mut c_int) -> *mut c_void {
+    // SAFETY: the caller's contract above is the shim's.
+    guard(std::ptr::null_mut(), || unsafe {
+        pf_shim_factory(name, code)
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn pf_init() -> bool {
+    guard(false, driver::init)
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn pf_cleanup() {
+    guard((), driver::cleanup);
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn pf_run_frame() {
+    guard((), driver::run_frame);
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn pf_activate(id: u32, container: u64) {
+    guard((), || driver::activate(id, container));
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn pf_deactivate() {
+    guard((), driver::deactivate);
+}
+
+/// # Safety
+/// `out` points to a writable `PfPose`.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn pf_pose(out: *mut PfPose) {
+    let pose = guard(crate::pose::disconnected(), driver::pose);
+    // SAFETY: the caller hands a writable `PfPose`.
+    unsafe { out.write(pose) };
+}
+
+/// # Safety
+/// `out` points to a writable `PfDisplay`.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn pf_display(out: *mut PfDisplay) {
+    let display = guard(driver::FALLBACK_DISPLAY, driver::display);
+    // SAFETY: the caller hands a writable `PfDisplay`.
+    unsafe { out.write(display) };
+}

@@ -1,0 +1,36 @@
+# The Punktfunk SteamVR driver: the shared library SteamVR loads into vrserver. It reports the
+# client's headset while the host runs a VR session and hands the host each finished frame. It
+# runs inside Steam's runtime container, in another vendor's process, so it links pf-vr-proto
+# and nothing else of the host. Linux-only; elsewhere this crate is an empty library and the
+# C++ shim is not compiled. The library is libdriver_punktfunk.so; SteamVR wants it as
+# bin/linux64/driver_punktfunk.so beside driver.vrdrivermanifest.
+[package]
+name = "punktfunk-vr-driver"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT OR Apache-2.0"
+description = "punktfunk SteamVR driver: the client's headset inside SteamVR on a Linux host."
+publish = false
+
+[lib]
+name = "driver_punktfunk"
+crate-type = ["cdylib", "rlib"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+pf-vr-proto = { path = "../../crates/host/pf-vr-proto" }
+# Vulkan, loaded at run time: the device the frames are written on.
+ash = { workspace = true }
+# SteamVR's shared memory, the socket wait, the process and user ids.
+rustix = { version = "1", features = ["event", "fs", "process"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The host's end of the socket, for the link tests.
+pf-vr = { path = "../../crates/host/pf-vr" }
+
+[build-dependencies]
+# Compiles the C++ shim on Linux.
+cc = "1"
+
+[lints]
+workspace = true
