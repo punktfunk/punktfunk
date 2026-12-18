@@ -6,7 +6,7 @@ use pf_vr::proto::msg::{range, SessionStart};
 use pf_vr::proto::pose::{present, tracking, BodyPose, PoseSample};
 use pf_vr::proto::{XB24, XB30};
 use pf_vr::{PoolKind, SessionSpec, VrServer};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -21,6 +21,9 @@ const RESTART_BACK: u16 = 16;
 /// Frames after tracking returns in which SteamVR may show an older game frame again: 200 ms at
 /// 90 Hz. On the box such frames came at most 6 frames after the return.
 const RETURN_WINDOW: u64 = 18;
+
+/// How long the probe watches SteamVR's processes end after its quit.
+const QUIT_WATCH: Duration = Duration::from_secs(20);
 
 /// The poses the probe writes.
 #[derive(Clone, Copy, PartialEq)]
@@ -46,6 +49,10 @@ struct Options {
     node: PathBuf,
     report: f64,
     poses: Poses,
+    /// Seconds before the first session opens.
+    wait: f64,
+    /// Seconds after the start at which the probe asks SteamVR to quit; never without it.
+    quit: Option<f64>,
 }
 
 fn options(args: Vec<String>) -> Result<Options> {
@@ -60,6 +67,8 @@ fn options(args: Vec<String>) -> Result<Options> {
         node: "/dev/dri/renderD128".into(),
         report: 10.0,
         poses: Poses::Fresh,
+        wait: 0.0,
+        quit: None,
     };
     let mut it = args.into_iter();
     while let Some(flag) = it.next() {
@@ -80,6 +89,8 @@ fn options(args: Vec<String>) -> Result<Options> {
             "--off" => o.off = num()?,
             "--hz" => o.hz = num()? as u32,
             "--report" => o.report = num()?,
+            "--wait" => o.wait = num()?,
+            "--quit" => o.quit = Some(num()?),
             "--node" => o.node = value.into(),
             "--poses" => {
                 o.poses = match value.as_str() {
@@ -109,14 +120,92 @@ pub fn run(args: Vec<String>) -> Result<()> {
     let begin = Instant::now();
     std::thread::scope(|s| {
         s.spawn(|| write_poses(&server, &stop, o.poses, begin));
+        s.spawn(|| watch_driver(&server, &stop, begin));
+        std::thread::sleep(Duration::from_secs_f64(o.wait));
         let out = if o.cycles == 0 {
             session(&server, &mut reader, &o, o.seconds, begin).map(|_| ())
         } else {
             cycles(&server, &mut reader, &o, begin)
         };
+        let quitted = o.quit.map_or(Ok(()), |at| {
+            let at = begin + Duration::from_secs_f64(at);
+            std::thread::sleep(at.saturating_duration_since(Instant::now()));
+            quit(&server)
+        });
         stop.store(true, Ordering::Relaxed);
-        out
+        out.and(quitted)
     })
+}
+
+/// Prints each change of the driver's link and of what it says about another headset.
+fn watch_driver(server: &VrServer, stop: &AtomicBool, begin: Instant) {
+    let mut last = (false, false);
+    while !stop.load(Ordering::Relaxed) {
+        let now = (server.driver_connected(), server.other_headset());
+        if now != last {
+            let t = begin.elapsed().as_secs_f64();
+            println!(
+                "{t:6.1}s driver connected {}, other headset {}",
+                now.0, now.1
+            );
+            last = now;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// SteamVR's processes, by a command line that names its install folder.
+fn steamvr_processes() -> Vec<(u32, String)> {
+    let me = std::process::id();
+    let Ok(dir) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    dir.filter_map(|e| e.ok()?.file_name().to_str()?.parse::<u32>().ok())
+        .filter(|&pid| pid != me)
+        .filter_map(|pid| {
+            let cmd = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+            let cmd = String::from_utf8_lossy(&cmd).replace('\0', " ");
+            cmd.contains("common/SteamVR")
+                .then(|| (pid, cmd.chars().take(120).collect()))
+        })
+        .collect()
+}
+
+/// A process that has not exited; a zombie has.
+fn running(pid: u32) -> bool {
+    std::fs::read_to_string(Path::new("/proc").join(pid.to_string()).join("stat")).is_ok_and(|s| {
+        s.rsplit(')')
+            .next()
+            .is_some_and(|r| !r.trim_start().starts_with('Z'))
+    })
+}
+
+/// Asks SteamVR to quit through the driver and prints when each of its processes ends; an error
+/// when one is still running after [`QUIT_WATCH`].
+fn quit(server: &VrServer) -> Result<()> {
+    let mut left = steamvr_processes();
+    let sent = Instant::now();
+    if !server.quit_steamvr() {
+        bail!("quit: no driver connected");
+    }
+    println!("quit sent to {} SteamVR processes", left.len());
+    while !left.is_empty() && sent.elapsed() < QUIT_WATCH {
+        std::thread::sleep(Duration::from_millis(10));
+        left.retain(|(pid, cmd)| {
+            let alive = running(*pid);
+            if !alive {
+                println!("quit: {:5} ms {pid} {cmd}", sent.elapsed().as_millis());
+            }
+            alive
+        });
+    }
+    for (pid, cmd) in &left {
+        println!("quit: still running after {QUIT_WATCH:?}: {pid} {cmd}");
+    }
+    if !left.is_empty() {
+        bail!("{} SteamVR processes outlived the quit", left.len());
+    }
+    Ok(())
 }
 
 fn cycles(server: &VrServer, reader: &mut Reader, o: &Options, begin: Instant) -> Result<()> {
