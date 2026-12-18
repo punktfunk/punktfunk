@@ -408,6 +408,7 @@
 	"console_side_bottom_left": "Riquadro in basso a sinistra",
 	"console_side_bottom_right": "Riquadro in basso a destra",
 	"console_side_no_controller_title": "Controller disconnesso",
+	"console_side_nobody_title": "Non c’è nessuno in questo riquadro",
 	"console_side_no_controller_body": "Un altro giocatore può spostarsi qui da “Schermo condiviso”.",
 	"console_profile_other_side": "Gioca in un altro riquadro",
 	"console_side_second_stream_title": "Impossibile avviare un secondo streaming",

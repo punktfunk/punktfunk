@@ -586,3 +586,37 @@ fn change_order_shows_on_every_console_side() {
     frame(&mut b, None);
     assert!(!shows(&b));
 }
+
+/// A console side of a split with no controller and not the keyboard on it says nobody is on
+/// it, until someone moves there. A side with the keyboard says nothing, nor does one side.
+#[test]
+fn a_console_side_with_nobody_on_it_says_so() {
+    use pf_client_core::sides::{Sides, Who};
+    let title = pf_l10n::console::console_side_nobody_title();
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = marked(640, 400);
+    let mut says = |s: &mut Shell| {
+        crate::textprobe::begin();
+        s.render(surface.canvas(), 640, 400, &fonts, None, None, &[]);
+        crate::textprobe::end().iter().any(|r| r.text == title)
+    };
+    let mut sides = Sides::new(4);
+    let left = sides.keyboard();
+    let right = sides.open(Who::Pad(2)).unwrap();
+    sides.gone(2);
+    let home = || vec![Screen::Home(HomeScreen::new())];
+    let mut s = console(&ConsoleHandles::new(), home());
+    s.set_sides(&sides, right, |_| None);
+    assert!(says(&mut s), "nobody is on the right");
+    sides.place(2, right);
+    s.set_sides(&sides, right, |_| None);
+    assert!(!says(&mut s), "a controller moved there");
+    let mut l = console(&ConsoleHandles::new(), home());
+    l.set_sides(&sides, left, |_| None);
+    assert!(!says(&mut l), "the keyboard is on the left");
+    let mut one = console(&ConsoleHandles::new(), home());
+    let mut alone = Sides::new(4);
+    alone.click(left);
+    one.set_sides(&alone, left, |_| None);
+    assert!(!says(&mut one), "one side");
+}
