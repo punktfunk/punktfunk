@@ -1,6 +1,6 @@
 // The VR stream's wiring with fakes for the headset, the presenter, the connection and the redial
-// budget: the start order, every end and its teardown, the frames' tracking generations and the
-// poses. No hardware and no host.
+// budget: the start order, every end and its teardown, redials, the frames' tracking generations,
+// the poses and what a released session leaves behind. No hardware and no host.
 
 #if os(macOS)
 import CoreVideo
@@ -25,35 +25,34 @@ final class VrStreamSessionTests: XCTestCase {
     }
 
     func testAPlainAnswerEndsTheStreamWithNothingSubmitted() throws {
-        let plain = FakeVrLink(eyeSize: nil)
-        let rig = VrRig([.success(plain)])
+        // A link that is started hands on a frame at once, so starting a plain one shows.
+        let rig = VrRig([.success(FakeVrLink(eyeSize: nil, framesOnStart: 1))])
         rig.session.start()
         try rig.waitForEnd()
         XCTAssertEqual(rig.states.last, .ended(.hostAnsweredPlain))
         XCTAssertFalse(rig.events.all.contains("link.start"))
-        plain.frame(renderPose: nil)
-        XCTAssertTrue(rig.presenter.submitted.isEmpty)
-        rig.assertTeardown(links: 1)
+        XCTAssertFalse(rig.events.all.contains("presenter.submit"))
+        rig.assertTeardown(quits: [true])
     }
 
     // MARK: Ends
 
     func testEachEndTearsDownInOrderOnce() throws {
-        let cases: [(VrStreamEnd, (VrRig) -> Void)] = [
-            (.stopped, { $0.session.stop() }),
-            (.headsetLeft, { $0.headset.onGone?() }),
-            (.displayGone, { rig in MainActor.assumeIsolated { rig.presenter.onEnd?(.displayGone) } }),
-            (.hostEnded, { $0.link(0).onEnd?(false) }),
-            (.connectionLost, { $0.link(0).onEnd?(true) }),
+        let cases: [(VrStreamEnd, [Bool], (VrRig) -> Void)] = [
+            (.stopped, [true], { $0.session.stop() }),
+            (.headsetLeft, [true], { $0.headset.onGone?() }),
+            (.displayGone, [true], { rig in MainActor.assumeIsolated { rig.presenter!.onEnd?(.displayGone) } }),
+            (.hostEnded, [false], { $0.link(0).onEnd?(false) }),
+            (.connectionLost, [false], { $0.link(0).onEnd?(true) }),
         ]
-        for (reason, trigger) in cases {
+        for (reason, quits, trigger) in cases {
             let rig = VrRig([.success(FakeVrLink())])
             rig.session.start()
             try rig.waitFor { rig.states.last == .streaming }
             trigger(rig)
             try rig.waitForEnd()
             XCTAssertEqual(rig.states.last, .ended(reason), "\(reason)")
-            rig.assertTeardown(links: 1)
+            rig.assertTeardown(quits: quits)
         }
     }
 
@@ -66,35 +65,38 @@ final class VrStreamSessionTests: XCTestCase {
         XCTAssertEqual(noHeadset.events.all, ["headset.open", "headset.close"])
 
         let noDisplay = VrRig([])
-        noDisplay.presenter.fails = true
+        noDisplay.presenterFails = true
         noDisplay.session.start()
         try noDisplay.waitForEnd()
         XCTAssertEqual(noDisplay.states.last, .ended(.displayUnavailable))
         XCTAssertFalse(noDisplay.events.all.contains("dial"))
-        noDisplay.assertTeardown(links: 0)
+        noDisplay.assertTeardown(quits: [])
+
+        for rate in [0, -1] {
+            let badRate = VrRig([], refreshHz: rate)
+            XCTAssertEqual(badRate.session.stats().state, .openingHeadset)
+            badRate.session.start()
+            try badRate.waitForEnd()
+            XCTAssertEqual(badRate.states.last, .ended(.displayUnavailable))
+        }
 
         let noHost = VrRig([.failure(PunktfunkClientError.connectFailed)])
         noHost.session.start()
         try noHost.waitForEnd()
         XCTAssertEqual(noHost.states.last, .ended(.connectFailed))
-        noHost.assertTeardown(links: 0)
-    }
+        noHost.assertTeardown(quits: [])
 
-    func testALostLinkRedialsWithTheWaitingRoomUp() throws {
-        let rig = VrRig([.success(FakeVrLink()), .success(FakeVrLink())], waits: [.zero])
-        rig.session.start()
-        try rig.waitFor { rig.states.last == .streaming }
-        rig.link(0).onEnd?(true)
-        try rig.waitFor { rig.events.all.filter { $0 == "link.start" }.count == 2 }
-        try rig.waitFor { rig.states.last == .streaming }
-        XCTAssertEqual(rig.states.all.suffix(2), [.reconnecting, .streaming])
-        XCTAssertFalse(rig.events.all.contains("presenter.stop"))
-        XCTAssertEqual(rig.redial.streamedCount, 2)
-        // A redial that fails asks the budget again; a spent budget is a lost connection.
-        rig.link(1).onEnd?(true)
-        try rig.waitForEnd()
-        XCTAssertEqual(rig.states.last, .ended(.connectionLost))
-        rig.assertTeardown(links: 2)
+        let refused = VrRig([.failure(PunktfunkClientError.rejected(.denied))])
+        refused.session.start()
+        try refused.waitForEnd()
+        XCTAssertEqual(refused.states.last, .ended(.refused(.denied)))
+
+        let noDecoder = VrRig([.success(FakeVrLink(startFails: true))])
+        noDecoder.session.start()
+        try noDecoder.waitForEnd()
+        XCTAssertEqual(noDecoder.states.last, .ended(.displayUnavailable))
+        XCTAssertFalse(noDecoder.states.all.contains(.streaming))
+        noDecoder.assertTeardown(quits: [true])
     }
 
     func testEndsThatRaceTearDownOnce() throws {
@@ -108,14 +110,94 @@ final class VrStreamSessionTests: XCTestCase {
                 case 0: rig.session.stop()
                 case 1: rig.headset.onGone?()
                 case 2: link.onEnd?(false)
-                default: rig.presenter.onEnd?(.displayGone)
+                default: rig.presenter?.onEnd?(.displayGone)
                 }
             }
             rig.session.stop()
             try rig.waitForEnd()
             XCTAssertEqual(rig.states.all.filter { if case .ended = $0 { true } else { false } }.count, 1)
-            rig.assertTeardown(links: 1)
+            let steps = rig.teardownSteps
+            XCTAssertEqual(steps.filter { $0 == "link.close" }.count, 1)
+            XCTAssertEqual(Array(steps.suffix(2)), ["presenter.stop", "headset.close"])
         }
+    }
+
+    func testADialThatLandsAfterTheEndIsClosedAsAQuit() throws {
+        let rig = VrRig([.success(FakeVrLink())])
+        let gate = DispatchSemaphore(value: 0)
+        rig.dialGate = gate
+        rig.session.start()
+        try rig.waitFor { rig.events.all.contains("dial") }
+        rig.session.stop()
+        try rig.waitForEnd()
+        gate.signal()
+        try rig.waitFor { rig.events.all.contains("link.close") }
+        XCTAssertEqual(Array(rig.teardownSteps.suffix(2)), ["link.quit", "link.close"])
+        XCTAssertFalse(rig.events.all.contains("link.start"))
+    }
+
+    // MARK: Redials
+
+    func testALostLinkRedialsUntilTheBudgetIsSpent() throws {
+        let rig = VrRig(
+            [.success(FakeVrLink()), .success(FakeVrLink()), .failure(PunktfunkClientError.connectFailed)],
+            waits: [.zero, .zero])
+        rig.session.start()
+        try rig.waitFor { rig.states.last == .streaming }
+        rig.link(0).onEnd?(true)
+        try rig.waitFor { rig.events.all.filter { $0 == "link.start" }.count == 2 }
+        try rig.waitFor { rig.states.last == .streaming }
+        XCTAssertEqual(rig.states.all.suffix(2), [.reconnecting, .streaming])
+        XCTAssertFalse(rig.events.all.contains("presenter.stop"))
+        XCTAssertEqual(rig.redial.streamedCount, 2)
+        // An unreachable host asks the budget again; a spent budget is a lost connection.
+        rig.link(1).onEnd?(true)
+        try rig.waitForEnd()
+        XCTAssertEqual(rig.states.last, .ended(.connectionLost))
+        XCTAssertEqual(rig.events.all.filter { $0 == "dial" }.count, 3)
+        XCTAssertEqual(rig.redial.nextCount, 3)
+        rig.assertTeardown(quits: [false, false])
+    }
+
+    func testARefusedRedialEndsWithItsReason() throws {
+        let rig = VrRig(
+            [.success(FakeVrLink()), .failure(PunktfunkClientError.rejected(.accessExpired))],
+            waits: [.zero, .zero, .zero])
+        rig.session.start()
+        try rig.waitFor { rig.states.last == .streaming }
+        rig.link(0).onEnd?(true)
+        try rig.waitForEnd()
+        XCTAssertEqual(rig.states.last, .ended(.refused(.accessExpired)))
+        XCTAssertEqual(rig.redial.nextCount, 1)
+        XCTAssertTrue(VrStreamSession.redials(after: PunktfunkClientError.connectFailed))
+        XCTAssertFalse(VrStreamSession.redials(after: PunktfunkClientError.rejected(.busy)))
+    }
+
+    func testARedialThatAnswersPlainEndsTheStream() throws {
+        let rig = VrRig([.success(FakeVrLink()), .success(FakeVrLink(eyeSize: nil, framesOnStart: 1))],
+                        waits: [.zero])
+        rig.session.start()
+        try rig.waitFor { rig.states.last == .streaming }
+        rig.link(0).onEnd?(true)
+        try rig.waitForEnd()
+        XCTAssertEqual(rig.states.last, .ended(.hostAnsweredPlain))
+        XCTAssertFalse(rig.events.all.contains("presenter.submit"))
+        rig.assertTeardown(quits: [false, true])
+    }
+
+    func testAFrameFromTheOlderLinkIsDropped() throws {
+        let rig = VrRig([.success(FakeVrLink()), .success(FakeVrLink())], waits: [.zero])
+        rig.session.start()
+        try rig.waitFor { rig.states.last == .streaming }
+        let older = rig.link(0)
+        older.onEnd?(true)
+        try rig.waitFor { rig.events.all.filter { $0 == "link.start" }.count == 2 }
+        older.frame(renderPose: nil)
+        XCTAssertEqual(rig.session.stats().framesReceived, 0)
+        rig.link(1).frame(renderPose: nil)
+        XCTAssertEqual(rig.session.stats().framesReceived, 1)
+        rig.session.stop()
+        try rig.waitForEnd()
     }
 
     // MARK: Frames
@@ -124,15 +206,16 @@ final class VrStreamSessionTests: XCTestCase {
         let rig = VrRig([.success(FakeVrLink())])
         rig.session.start()
         try rig.waitFor { rig.states.last == .streaming }
+        let presenter = try XCTUnwrap(rig.presenter)
         let t0 = Int64(Psvr2Device.now())
-        rig.presenter.refresh(generation: 1, at: t0)
-        rig.presenter.refresh(generation: 2, at: t0 + 1_000_000_000)
+        presenter.refresh(generation: 1, at: t0)
+        presenter.refresh(generation: 2, at: t0 + 1_000_000_000)
         let link = rig.link(0)
         link.frame(predictedUptimeNs: t0 + 500_000_000)
         link.frame(predictedUptimeNs: t0 + 950_000_000)
         link.frame(predictedUptimeNs: t0 + 1_500_000_000)
         link.frame(renderPose: nil)
-        let got = rig.presenter.submitted
+        let got = presenter.submitted
         XCTAssertEqual(got.map(\.generation), [1, nil, 2, nil])
         XCTAssertEqual(got.map { $0.renderPose != nil }, [true, true, true, false])
         let s = rig.session.stats()
@@ -144,7 +227,35 @@ final class VrStreamSessionTests: XCTestCase {
         rig.session.stop()
         try rig.waitForEnd()
         link.frame(renderPose: nil)
-        XCTAssertEqual(rig.presenter.submitted.count, 4, "no frame after the end")
+        XCTAssertEqual(presenter.submitted.count, 4, "no frame after the end")
+    }
+
+    /// Refreshes, frames and the end each arrive on a thread of their own, as in a real stream.
+    func testNoFrameReachesThePresenterAfterItsStop() throws {
+        for _ in 0..<5 {
+            let rig = VrRig([.success(FakeVrLink())])
+            rig.session.start()
+            try rig.waitFor { rig.states.last == .streaming }
+            let presenter = try XCTUnwrap(rig.presenter)
+            presenter.submitDelay = 0.001
+            let link = rig.link(0), done = OSAllocatedUnfairLock(initialState: false)
+            let feeding = DispatchGroup()
+            DispatchQueue.global().async(group: feeding) {
+                while !done.withLock({ $0 }) { presenter.refresh(generation: 1, at: Int64(Psvr2Device.now())) }
+            }
+            DispatchQueue.global().async(group: feeding) {
+                while !done.withLock({ $0 }) { link.frame(renderPose: nil) }
+            }
+            try rig.waitFor { rig.session.stats().posesSent > 0 && !presenter.submitted.isEmpty }
+            DispatchQueue.global().async { rig.headset.onGone?() }
+            try rig.waitForEnd()
+            done.withLock { $0 = true }
+            feeding.wait()
+            XCTAssertEqual(rig.states.last, .ended(.headsetLeft))
+            let events = rig.events.all
+            let stop = try XCTUnwrap(events.firstIndex(of: "presenter.stop"))
+            XCTAssertFalse(events[stop...].contains("presenter.submit"))
+        }
     }
 
     func testTheGenerationLogAtItsBoundaries() {
@@ -185,17 +296,19 @@ final class VrStreamSessionTests: XCTestCase {
         rig.dialGate = gate
         rig.session.start()
         try rig.waitFor { rig.events.all.contains("dial") }
-        rig.presenter.refresh(generation: 1, at: Int64(Psvr2Device.now()))
+        let presenter = try XCTUnwrap(rig.presenter)
+        presenter.refresh(generation: 1, at: Int64(Psvr2Device.now()))
         Thread.sleep(forTimeInterval: 0.05)
         XCTAssertTrue(link.sent.isEmpty, "no pose before a link is up")
         gate.signal()
         try rig.waitFor { rig.states.last == .streaming }
         for k in 1...10 {
             let at = Int64(Psvr2Device.now()) + 10_000_000
-            rig.presenter.refresh(generation: 1, at: at)
+            presenter.refresh(generation: 1, at: at)
             try rig.waitFor { link.sent.count == k }
+            // Two readings of two clocks apart: the 5 s offset shows, scheduling noise does not.
             let expected = VrClock.hostNs(uptimeNs: at, offsetNs: 5_000_000_000)
-            XCTAssertLessThan(abs(Int64(link.sent[k - 1].sampleNs) - expected), 1_000_000)
+            XCTAssertLessThan(abs(Int64(link.sent[k - 1].sampleNs) - expected), 100_000_000)
         }
         let pose = try XCTUnwrap(link.sent.last)
         XCTAssertNotNil(pose.head)
@@ -207,9 +320,69 @@ final class VrStreamSessionTests: XCTestCase {
         XCTAssertEqual(rig.session.stats().posesSent, 10)
         rig.session.stop()
         try rig.waitForEnd()
-        for _ in 0..<5 { rig.presenter.refresh(generation: 1, at: Int64(Psvr2Device.now())) }
+        for _ in 0..<5 { presenter.refresh(generation: 1, at: Int64(Psvr2Device.now())) }
         Thread.sleep(forTimeInterval: 0.05)
         XCTAssertEqual(link.sent.count, 10)
+    }
+
+    func testTheNewestPoseWinsWhileASendIsSlow() throws {
+        let gate = DispatchSemaphore(value: 0)
+        let link = FakeVrLink(sendGate: gate)
+        let rig = VrRig([.success(link)])
+        rig.session.start()
+        try rig.waitFor { rig.states.last == .streaming }
+        let presenter = try XCTUnwrap(rig.presenter)
+        presenter.refresh(generation: 1, at: Int64(Psvr2Device.now()), x: 1)
+        try rig.waitFor { rig.events.all.contains("link.send.begin") }
+        for x in 2...4 { presenter.refresh(generation: 1, at: Int64(Psvr2Device.now()), x: Float(x)) }
+        for _ in 0..<5 { gate.signal() }
+        try rig.waitFor { link.sent.count == 2 }
+        Thread.sleep(forTimeInterval: 0.05)
+        XCTAssertEqual(link.sent.map { $0.head?.position.x }, [1, 4])
+        rig.session.stop()
+        try rig.waitForEnd()
+    }
+
+    func testTheTeardownWaitsOutASendBeforeTheClose() throws {
+        let gate = DispatchSemaphore(value: 0)
+        let rig = VrRig([.success(FakeVrLink(sendGate: gate))])
+        rig.session.start()
+        try rig.waitFor { rig.states.last == .streaming }
+        rig.presenter!.refresh(generation: 1, at: Int64(Psvr2Device.now()))
+        try rig.waitFor { rig.events.all.contains("link.send.begin") }
+        rig.session.stop()
+        Thread.sleep(forTimeInterval: 0.1)
+        XCTAssertFalse(rig.events.all.contains("link.close"), "closed under a send")
+        gate.signal()
+        try rig.waitForEnd()
+        let events = rig.events.all
+        XCTAssertLessThan(try XCTUnwrap(events.firstIndex(of: "link.send.end")),
+                          try XCTUnwrap(events.firstIndex(of: "link.close")))
+    }
+
+    // MARK: Release
+
+    func testAStoppedSessionLeavesNothingBehind() throws {
+        let rig = VrRig([.success(FakeVrLink())])
+        rig.session.start()
+        try rig.waitFor { rig.states.last == .streaming }
+        weak var session = rig.session, presenter = rig.presenter, link = rig.link(0)
+        rig.session.stop()
+        try rig.waitForEnd()
+        rig.session = nil
+        try rig.waitFor { session == nil && presenter == nil && link == nil }
+    }
+
+    func testAReleasedSessionEndsAsAStop() throws {
+        let rig = VrRig([.success(FakeVrLink())])
+        rig.session.start()
+        try rig.waitFor { rig.states.last == .streaming }
+        weak var session = rig.session, presenter = rig.presenter, link = rig.link(0)
+        rig.session = nil
+        try rig.waitForEnd()
+        XCTAssertEqual(rig.states.last, .ended(.stopped))
+        rig.assertTeardown(quits: [true])
+        try rig.waitFor { session == nil && presenter == nil && link == nil }
     }
 }
 
@@ -223,29 +396,34 @@ final class VrEvents: @unchecked Sendable {
     var all: [String] { lock.withLock { list } }
 }
 
-/// One session over the fakes, with every state it reported.
+/// One session over the fakes, with every state it reported. It holds the presenter and the
+/// links it dialed weakly, as a test of what a session leaves behind needs.
 final class VrRig: @unchecked Sendable {
     let events = VrEvents()
     let headset: FakeVrHeadset
-    let presenter: FakeVrPresenter
     let redial: FakeVrRedial
-    private(set) var session: VrStreamSession!
-    private let lock = NSLock()
-    private var pending: [Result<FakeVrLink, Error>]
-    private var dialed: [FakeVrLink] = []
-    private var heard: [VrStreamState] = []
-    private var asks: [VrHeadset] = []
+    var session: VrStreamSession!
+    var presenterFails = false
     /// Holds each dial until signalled.
     var dialGate: DispatchSemaphore?
+    private(set) weak var presenter: FakeVrPresenter?
+    private let lock = NSLock()
+    private var pending: [Result<FakeVrLink, Error>]
+    private var dialed: [() -> FakeVrLink?] = []
+    private var heard: [VrStreamState] = []
+    private var asks: [VrHeadset] = []
 
-    init(_ links: [Result<FakeVrLink, Error>], waits: [Duration] = []) {
+    init(_ links: [Result<FakeVrLink, Error>], waits: [Duration] = [], refreshHz: Int = 90) {
         headset = FakeVrHeadset(events: events)
-        presenter = FakeVrPresenter(events: events)
         redial = FakeVrRedial(waits: waits)
         pending = links
-        let presenter = presenter
         session = VrStreamSession(
-            refreshHz: 90, headset: headset, makePresenter: { _ in presenter },
+            refreshHz: refreshHz, headset: headset,
+            makePresenter: { [unowned self] _ in
+                let made = FakeVrPresenter(events: events, fails: presenterFails)
+                presenter = made
+                return made
+            },
             dial: { [unowned self] ask in try self.dial(ask) }, redial: redial,
             onState: { [unowned self] state in self.lock.withLock { self.heard.append(state) } })
     }
@@ -260,13 +438,13 @@ final class VrRig: @unchecked Sendable {
         guard let next else { throw PunktfunkClientError.connectFailed }
         let link = try next.get()
         link.events = events
-        lock.withLock { dialed.append(link) }
+        lock.withLock { dialed.append { [weak link] in link } }
         return link
     }
 
     var states: States { States(all: lock.withLock { heard }) }
     var asked: [VrHeadset] { lock.withLock { asks } }
-    func link(_ i: Int) -> FakeVrLink { lock.withLock { dialed[i] } }
+    func link(_ i: Int) -> FakeVrLink { lock.withLock { dialed[i]()! } }
 
     struct States {
         let all: [VrStreamState]
@@ -286,11 +464,15 @@ final class VrRig: @unchecked Sendable {
         try waitFor { if case .ended = self.states.last { true } else { false } }
     }
 
-    /// Every link was closed once, then the presenter stopped and the USB session closed, once.
-    func assertTeardown(links: Int, file: StaticString = #filePath, line: UInt = #line) {
-        let steps = events.all.filter { ["link.close", "presenter.stop", "headset.close"].contains($0) }
-        XCTAssertEqual(steps, Array(repeating: "link.close", count: links) + ["presenter.stop", "headset.close"],
-                       file: file, line: line)
+    var teardownSteps: [String] {
+        events.all.filter { ["link.quit", "link.close", "presenter.stop", "headset.close"].contains($0) }
+    }
+
+    /// Each link closed once, told of a quit or not as `quits` says, then the presenter stopped
+    /// and the USB session closed, once.
+    func assertTeardown(quits: [Bool], file: StaticString = #filePath, line: UInt = #line) {
+        let links = quits.flatMap { $0 ? ["link.quit", "link.close"] : ["link.close"] }
+        XCTAssertEqual(teardownSteps, links + ["presenter.stop", "headset.close"], file: file, line: line)
     }
 }
 
@@ -315,6 +497,7 @@ final class FakeVrHeadset: VrHeadsetPort, @unchecked Sendable {
     var ipdMM: UInt8 { 63 }
 }
 
+/// Holds `onRefresh` after its stop, as `VrPresenter` does.
 final class FakeVrPresenter: VrPresenting, @unchecked Sendable {
     struct Submit {
         let renderPose: VrRenderPose?
@@ -322,19 +505,24 @@ final class FakeVrPresenter: VrPresenting, @unchecked Sendable {
     }
 
     let events: VrEvents
-    var fails = false
+    let fails: Bool
+    /// How long each submit takes.
+    var submitDelay: TimeInterval = 0
     private(set) var onRefresh: ((Psvr2Pose, Int64) -> Void)?
     private(set) var onEnd: ((VrPresenterError) -> Void)?
     private let lock = NSLock()
     private var submits: [Submit] = []
 
-    init(events: VrEvents) { self.events = events }
+    init(events: VrEvents, fails: Bool) {
+        self.events = events
+        self.fails = fails
+    }
 
     @MainActor
     func start(refreshHz: Int, onRefresh: ((Psvr2Pose, Int64) -> Void)?,
                onEnd: ((VrPresenterError) -> Void)?) throws {
         events.add("presenter.start")
-        if fails { throw VrPresenterError.noDisplay }
+        if fails || refreshHz <= 0 { throw VrPresenterError.noDisplay }
         self.onRefresh = onRefresh
         self.onEnd = onEnd
     }
@@ -342,7 +530,9 @@ final class FakeVrPresenter: VrPresenting, @unchecked Sendable {
     @MainActor func stop() { events.add("presenter.stop") }
 
     func submit(_ image: ReadyImage, renderPose: VrRenderPose?, trackingGeneration: UInt64?) {
+        if submitDelay > 0 { Thread.sleep(forTimeInterval: submitDelay) }
         lock.withLock { submits.append(Submit(renderPose: renderPose, generation: trackingGeneration)) }
+        events.add("presenter.submit")
     }
 
     func stats() -> VrPresentStats { VrPresentStats() }
@@ -350,9 +540,9 @@ final class FakeVrPresenter: VrPresenting, @unchecked Sendable {
     var submitted: [Submit] { lock.withLock { submits } }
 
     /// One refresh, as the presenter's link thread makes it.
-    func refresh(generation: UInt64, at ns: Int64) {
+    func refresh(generation: UInt64, at ns: Int64, x: Float = 0) {
         let pose = Psvr2Pose(
-            trackingGeneration: generation, poseAgeNs: 0, position: SIMD3(0, 1.6, 0),
+            trackingGeneration: generation, poseAgeNs: 0, position: SIMD3(x, 1.6, 0),
             orientation: simd_quatf(ix: 0, iy: 0, iz: 0, r: 1), linearVelocity: nil,
             angularVelocity: nil, predicted: true)
         onRefresh?(pose, ns)
@@ -364,30 +554,49 @@ final class FakeVrLink: VrStreamLink, @unchecked Sendable {
     let eyeSize: (width: UInt32, height: UInt32)?
     let codec = VideoCodec.hevc
     let clockOffsetNs: Int64
+    private let startFails: Bool
+    private let framesOnStart: Int
+    /// Each send waits for one signal, and logs its start and end.
+    private let sendGate: DispatchSemaphore?
     private(set) var onFrame: (@Sendable (ReadyImage, VrRenderPose?) -> Void)?
     private(set) var onEnd: (@Sendable (Bool) -> Void)?
     private let lock = NSLock()
     private var poses: [VrPose] = []
 
-    init(eyeSize: (width: UInt32, height: UInt32)? = (2000, 2040), offsetNs: Int64 = 0) {
+    init(eyeSize: (width: UInt32, height: UInt32)? = (2000, 2040), offsetNs: Int64 = 0,
+         startFails: Bool = false, framesOnStart: Int = 0, sendGate: DispatchSemaphore? = nil) {
         self.eyeSize = eyeSize
         clockOffsetNs = offsetNs
+        self.startFails = startFails
+        self.framesOnStart = framesOnStart
+        self.sendGate = sendGate
     }
 
     @MainActor
     func start(onFrame: @escaping @Sendable (ReadyImage, VrRenderPose?) -> Void,
-               onEnd: @escaping @Sendable (Bool) -> Void) {
+               onEnd: @escaping @Sendable (Bool) -> Void) -> Bool {
         events?.add("link.start")
+        if startFails { return false }
         self.onFrame = onFrame
         self.onEnd = onEnd
-    }
-
-    func send(_ pose: VrPose) -> Bool {
-        lock.withLock { poses.append(pose) }
+        for _ in 0..<framesOnStart { frame(renderPose: nil) }
         return true
     }
 
-    func close() { events?.add("link.close") }
+    func send(_ pose: VrPose) -> Bool {
+        if let sendGate {
+            events?.add("link.send.begin")
+            sendGate.wait()
+        }
+        lock.withLock { poses.append(pose) }
+        if sendGate != nil { events?.add("link.send.end") }
+        return true
+    }
+
+    func close(quit: Bool) {
+        if quit { events?.add("link.quit") }
+        events?.add("link.close")
+    }
 
     var sent: [VrPose] { lock.withLock { poses } }
 
@@ -411,11 +620,19 @@ final class FakeVrRedial: VrRedialPolicy {
     private let lock = NSLock()
     private var waits: [Duration]
     private var streams = 0
+    private var asked = 0
 
     init(waits: [Duration]) { self.waits = waits }
 
-    func next() -> Duration? { lock.withLock { waits.isEmpty ? nil : waits.removeFirst() } }
+    func next() -> Duration? {
+        lock.withLock {
+            asked += 1
+            return waits.isEmpty ? nil : waits.removeFirst()
+        }
+    }
+
     func streamed() { lock.withLock { streams += 1 } }
     var streamedCount: Int { lock.withLock { streams } }
+    var nextCount: Int { lock.withLock { asked } }
 }
 #endif

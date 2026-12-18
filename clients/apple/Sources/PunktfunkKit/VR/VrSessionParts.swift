@@ -33,18 +33,21 @@ protocol VrStreamLink: AnyObject, Sendable {
     /// Each eye's render size as the host answered; nil when it answered without VR.
     var eyeSize: (width: UInt32, height: UInt32)? { get }
     var codec: VideoCodec { get }
-    /// Host clock minus this Mac's `CLOCK_REALTIME`, read at each use.
+    /// Host clock minus this Mac's `CLOCK_REALTIME`, live: a re-sync moves it. Takes the
+    /// connection's lock.
     var clockOffsetNs: Int64 { get }
-    /// Starts decode and audio. `onFrame` runs on a decoder's callback thread with each decoded
-    /// frame and its render pose. `onEnd` runs at most once, on the pump thread, when the
-    /// session ends by itself: `lost` when the link died rather than the host closing it.
+    /// Starts decode and audio; false when the decoder found no Metal device. `onFrame` runs on
+    /// a decoder's callback thread with each decoded frame and its render pose. `onEnd` runs at
+    /// most once, on the pump thread, when the session ends by itself: `lost` when the link died
+    /// rather than the host closing it.
     @MainActor func start(onFrame: @escaping @Sendable (ReadyImage, VrRenderPose?) -> Void,
-                          onEnd: @escaping @Sendable (_ lost: Bool) -> Void)
+                          onEnd: @escaping @Sendable (_ lost: Bool) -> Void) -> Bool
     /// False outside VR and after close.
     func send(_ pose: VrPose) -> Bool
-    /// Stops decode and audio, then closes the connection. Blocks for their joins, part of them
-    /// on the main thread, so never call it there.
-    func close()
+    /// Stops decode and audio, then closes the connection; `quit` first tells the host the user
+    /// quit, so it holds no session for a redial. Blocks for the joins, part of them on the main
+    /// thread, so never call it there.
+    func close(quit: Bool)
 }
 
 /// The wait before each redial of a lost link.
@@ -92,7 +95,7 @@ final class Psvr2Headset: VrHeadsetPort, @unchecked Sendable {
                 case .pose:
                     try? tracker.feedPose(bytes, arrivalNs: ns)
                 case .gaze:
-                    break // gaze reaches the host in a later slice
+                    break // the session sends no eye poses
                 }
             },
             onEnd: { error in
@@ -137,18 +140,17 @@ final class VrConnectionLink: VrStreamLink, @unchecked Sendable {
 
     @MainActor
     func start(onFrame: @escaping @Sendable (ReadyImage, VrRenderPose?) -> Void,
-               onEnd: @escaping @Sendable (_ lost: Bool) -> Void) {
+               onEnd: @escaping @Sendable (_ lost: Bool) -> Void) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        guard !closed else { return }
+        guard !closed else { return true }
         let connection = connection
         // The render pose waits in the core until long after its frame decodes.
         guard let pipeline = Stage2Pipeline(endToEndMeter: nil, onReady: { frame in
             onFrame(frame.image, connection.renderPose(frameIndex: frame.frameIndex))
         }) else {
             partsLog.error("start vr decode: no Metal device")
-            onEnd(false)
-            return
+            return false
         }
         // Read before the close, as the app's own session end does.
         pipeline.start(connection: connection, onFrame: nil, onSessionEnd: {
@@ -161,9 +163,12 @@ final class VrConnectionLink: VrStreamLink, @unchecked Sendable {
         audio.start(speakerUID: "", micUID: "", micChannel: 0, micEnabled: false, echoCancel: false)
         self.pipeline = pipeline
         self.audio = audio
+        return true
     }
 
-    func close() {
+    /// The parts stop first, so a quit reaches the host before the close, as the app's own
+    /// disconnect does.
+    func close(quit: Bool) {
         lock.lock()
         closed = true
         let pipeline = pipeline, audio = audio
@@ -172,6 +177,7 @@ final class VrConnectionLink: VrStreamLink, @unchecked Sendable {
         lock.unlock()
         if let pipeline { DispatchQueue.main.sync { MainActor.assumeIsolated { pipeline.stop() } } }
         audio?.stop()
+        if quit { connection.disconnectQuit() }
         connection.close()
     }
 }
