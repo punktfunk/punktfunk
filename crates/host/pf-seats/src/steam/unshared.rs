@@ -46,6 +46,9 @@ const MAX_NAME_CHARS: usize = 80;
 /// The code of a row about games seats don't get.
 const LEFT_OUT: &str = "shortcut_left_out";
 
+/// The code of a row about a game a seat's start got from the Proton prefix it runs in.
+const PREFIX_SHARED: &str = "shortcut_prefix_shared";
+
 /// Why a seat's Steam didn't get one of the owner's shortcuts. The first four are the owner's
 /// to fix, so Doctor warns; the others are notes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -60,8 +63,10 @@ pub enum Unshared {
     /// Windows: the seat's account can't open its program.
     AccountCantOpen,
     /// Linux: Steam runs it in the Proton prefix it was installed into, which stays the owner's.
-    /// Its launch options may name that prefix.
+    /// The owner may give it to the seats anyway.
     OwnPrefix,
+    /// Linux: its launch options name the Proton prefix it runs in, which a seat can't open.
+    PinnedPrefix,
     /// Its folder is inside a Steam library.
     SteamLibrary,
     /// Its folder is a system account's, as `/usr/bin` is for a Flatpak app.
@@ -132,6 +137,13 @@ impl Unshared {
                      which stays yours."
                 ),
             ),
+            Self::PinnedPrefix => (
+                "seatcheck_shortcut_pinned_prefix",
+                format!(
+                    "Seats don't get {game} — its launch options name the Proton prefix it runs \
+                     in, which stays yours."
+                ),
+            ),
             Self::SteamLibrary => (
                 "seatcheck_shortcut_steam_library",
                 format!("Seats don't get {game} — its folder is inside a Steam library."),
@@ -199,9 +211,10 @@ impl Skipped {
         }
     }
 
-    /// Its Doctor row. A game that runs in its own Proton prefix carries the owner's choice,
-    /// `shared`, to give it to the seats anyway.
-    fn row(&self, shared: bool) -> Option<Diagnostic> {
+    /// Its Doctor row: `handed` says a start gave it to a seat from the prefix it runs in, and
+    /// `shared` that the owner gives it now. A game of its own prefix, or one the owner gives,
+    /// carries that choice, so the owner can change it.
+    fn row(&self, shared: bool, handed: bool) -> Option<Diagnostic> {
         let game = match self.name.as_str() {
             "" => self.appid.to_string(),
             name => name.to_owned(),
@@ -213,15 +226,22 @@ impl Skipped {
                  on a seat. A seat that's running gets it when you stop and start it."
             );
             ("seatcheck_shortcut_prefix_shared", english)
+        } else if handed {
+            let english = format!(
+                "You took {game} back from seats. A seat that's running keeps it until you stop \
+                 and start it."
+            );
+            ("seatcheck_shortcut_prefix_taken_back", english)
         } else {
             self.reason.worded(&game)?
         };
+        let code = if handed { PREFIX_SHARED } else { LEFT_OUT };
         let row = if self.reason.fixable() {
-            Diagnostic::warning(LEFT_OUT, english)
+            Diagnostic::warning(code, english)
         } else {
-            Diagnostic::info(LEFT_OUT, english)
+            Diagnostic::info(code, english)
         };
-        let prefix_game = own_prefix.then_some(PrefixGame {
+        let prefix_game = (own_prefix || shared).then_some(PrefixGame {
             appid: self.appid,
             shared,
         });
@@ -311,10 +331,10 @@ pub fn doctor_rows(
 }
 
 /// The rows for `seats`: each game left out that the catalog still lists, as the newest start
-/// that looked at it found it, the first [`NAMED`] by name and the rest in one row, and each game
-/// a start gave the seats from its own prefix. A game of its own prefix shows the owner's choice
-/// in `prefix`. Then, for each running seat, that its Steam had nobody signed in, or how many
-/// listed games came after its start and aren't left out.
+/// that looked at it found it, the first [`NAMED`] by name and the rest in one row. Then each
+/// game whose row carries the owner's choice in `prefix`, named however many there are, and each
+/// game a start gave the seats from its own prefix. Then, for each running seat, that its Steam
+/// had nobody signed in, or how many listed games came after its start and aren't left out.
 fn rows(seats: &[SeatView], listed: &BTreeSet<u32>, prefix: &PrefixGames) -> Vec<Diagnostic> {
     let mut records: Vec<&Record> = (seats.iter())
         .filter_map(|seat| seat.record.as_ref())
@@ -340,8 +360,11 @@ fn rows(seats: &[SeatView], listed: &BTreeSet<u32>, prefix: &PrefixGames) -> Vec
         }
         decided.extend(&record.listed);
     }
-    let row = |game: &&Skipped| game.row(prefix.shared.contains(&game.appid));
+    let shared = |game: &Skipped| prefix.shared.contains(&game.appid);
+    let chooses = |game: &&Skipped| game.reason == Unshared::OwnPrefix || shared(game);
+    let (mut choices, mut left_out): (Vec<_>, Vec<_>) = left_out.into_iter().partition(chooses);
     left_out.sort_by(|a, b| (a.reason, &a.name).cmp(&(b.reason, &b.name)));
+    let row = |game: &&Skipped| game.row(shared(game), false);
     let mut out: Vec<Diagnostic> = left_out.iter().take(NAMED).filter_map(row).collect();
     let rest = left_out.get(NAMED..).unwrap_or_default();
     if !rest.is_empty() {
@@ -356,8 +379,10 @@ fn rows(seats: &[SeatView], listed: &BTreeSet<u32>, prefix: &PrefixGames) -> Vec
         };
         out.push((row.worded("seatcheck_shortcuts_more")).param("count", rest.len()));
     }
+    choices.sort_by(|a, b| (a.reason, &a.name).cmp(&(b.reason, &b.name)));
+    out.extend(choices.iter().filter_map(row));
     given.sort_by(|a, b| a.name.cmp(&b.name));
-    out.extend(given.iter().filter_map(row));
+    out.extend(given.iter().filter_map(|game| game.row(shared(game), true)));
     for seat in seats.iter().filter(|seat| seat.running) {
         let Some(record) = seat.record.as_ref().filter(|record| !record.blocked) else {
             continue;
@@ -462,35 +487,55 @@ mod tests {
 
     #[test]
     fn a_game_of_its_own_prefix_carries_the_owner_s_choice() {
-        let skipped = [
+        let mut skipped = vec![
             (1, "Launcher", Unshared::OwnPrefix),
             (2, "Other", Unshared::OwnPrefix),
+            (5, "Moved", Unshared::LaunchOptionsHome),
+            (6, "Pinned", Unshared::PinnedPrefix),
         ];
-        let mut record = start(1, &[1, 2, 3], &skipped);
-        record.prefix_shared = vec![Skipped::new(3, Some("Gift".into()), Unshared::OwnPrefix)];
-        let prefix = PrefixGames {
-            shared: BTreeSet::from([2, 3]),
-        };
-        let rows = rows(
-            &[seat(A, false, Some(record))],
-            &BTreeSet::from([1, 2, 3]),
-            &prefix,
+        let fixable: Vec<_> = (100..100 + NAMED as u32).collect();
+        skipped.extend(
+            fixable
+                .iter()
+                .map(|&id| (id, "Downloads", Unshared::InHome)),
         );
+        let mut record = start(1, &[1, 2, 3, 4, 5, 6], &skipped);
+        let handed = |id, name: &str| Skipped::new(id, Some(name.into()), Unshared::OwnPrefix);
+        record.prefix_shared = vec![handed(3, "Gift"), handed(4, "Returned")];
+        let prefix = PrefixGames {
+            shared: BTreeSet::from([2, 3, 5]),
+        };
+        let listed: BTreeSet<u32> = [1, 2, 3, 4, 5, 6].into_iter().chain(fixable).collect();
+        let rows = rows(&[seat(A, false, Some(record))], &listed, &prefix);
+        let rows = rows.get(NAMED..).unwrap();
         let expected = [
+            "seatcheck_shortcuts_more",
             "seatcheck_shortcut_own_prefix",
             "seatcheck_shortcut_prefix_shared",
+            "seatcheck_shortcut_launch_options_home",
             "seatcheck_shortcut_prefix_shared",
+            "seatcheck_shortcut_prefix_taken_back",
         ];
-        assert_eq!(ids(&rows), expected);
+        assert_eq!(ids(rows), expected);
+        assert_eq!(
+            rows[0].params["count"], "1",
+            "the pinned game alone is counted"
+        );
         let choices: Vec<_> = (rows.iter())
             .map(|r| r.prefix_game.map(|g| (g.appid, g.shared)))
             .collect();
-        assert_eq!(
-            choices,
-            [Some((1, false)), Some((2, true)), Some((3, true))]
-        );
-        assert!(rows.iter().all(|r| r.level == DiagnosticLevel::Info));
-        assert!(rows[2].message.starts_with("You gave seats Gift, "));
+        let expected = [
+            None,
+            Some((1, false)),
+            Some((2, true)),
+            Some((5, true)),
+            Some((3, true)),
+            Some((4, false)),
+        ];
+        assert_eq!(choices, expected);
+        let codes: Vec<_> = rows.iter().map(|r| r.code.as_str()).collect();
+        assert_eq!(codes[4..], [PREFIX_SHARED, PREFIX_SHARED]);
+        assert!(rows[4].message.starts_with("You gave seats Gift, "));
     }
 
     #[test]

@@ -1047,12 +1047,14 @@ const byLevel = (a: SeatCheck, b: SeatCheck) =>
 /** A restart Windows asks for blocks like an error and reads as the next step. */
 const RESTART = { Icon: RotateCw, tone: "text-[var(--warning)]" } as const;
 
-/** A note that seats don't get a game passes no check, so it shows no check mark. */
+/** A note about a game seats don't get, or get from its own prefix, passes no check, so it
+ * shows no check mark. */
 const NOTE = { Icon: Info, tone: "text-muted-foreground" } as const;
+const NOTES = new Set(["shortcut_left_out", "shortcut_prefix_shared"]);
 
 const look = (c: SeatCheck) => {
 	if (c.code === "restart") return RESTART;
-	if (c.code === "shortcut_left_out" && c.level === "info") return NOTE;
+	if (NOTES.has(c.code) && c.level === "info") return NOTE;
 	return LEVEL[c.level];
 };
 

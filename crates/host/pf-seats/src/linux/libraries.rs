@@ -658,6 +658,7 @@ pub(super) enum Refused {
     HoldsHome,
     InLibrary,
     OwnPrefix,
+    PinnedPrefix,
     SteamSignIn,
     Unreadable,
 }
@@ -672,6 +673,7 @@ impl Refused {
             Self::HoldsHome => "it holds the owner's home or the seats' own folders",
             Self::InLibrary => "it is in a Steam library or a Proton prefix",
             Self::OwnPrefix => "it runs in the Proton prefix it was installed into",
+            Self::PinnedPrefix => "its launch options name the Proton prefix it runs in",
             Self::SteamSignIn => "it holds a Steam folder of the owner's, or is inside its sign-in",
             Self::Unreadable => "the owner can't read it",
         }
@@ -679,8 +681,9 @@ impl Refused {
 }
 
 /// A shortcut whose folder [`rom_root`] checks: its appid, whether its launch options set
-/// `STEAM_COMPAT_DATA_PATH`, which names the Proton prefix Steam runs it in, and whether the
-/// owner gave it to the seats even if it runs in the prefix it was installed into.
+/// `STEAM_COMPAT_DATA_PATH`, which names the Proton prefix Steam runs it in and which a seat can't
+/// open, and whether the owner gave it to the seats even if it runs in the prefix it was installed
+/// into.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Shortcut {
     pub(super) appid: u32,
@@ -694,7 +697,7 @@ pub(super) struct Shortcut {
 /// their Steam sign-in ([`SteamFolders`]). Nothing in a shown Steam library or a Proton prefix
 /// is shown, with one exception: a prefix's game folder ([`prefix_game`]) is shown for a
 /// `shortcut` that Steam runs in another prefix, or that the owner gave the seats, since the
-/// seat's Steam runs it in a prefix of the seat's own.
+/// seat's Steam runs it in a prefix of the seat's own. Not when its launch options name a prefix.
 fn rom_root(
     path: &Path,
     off_limits: &OffLimits<'_>,
@@ -715,9 +718,11 @@ fn rom_root(
         return Err(Refused::HoldsHome);
     }
     let game = prefix_game(&root).zip(shortcut);
+    if game.is_some_and(|(_, s)| s.pinned) {
+        return Err(Refused::PinnedPrefix);
+    }
     let own = |(prefix, s): (&str, Shortcut)| {
-        let runs_there = s.pinned || prefix == s.appid.to_string();
-        !s.given && (runs_there || off_limits.in_prefix_of(&root, s.appid))
+        !s.given && (prefix == s.appid.to_string() || off_limits.in_prefix_of(&root, s.appid))
     };
     if game.is_some_and(own) {
         return Err(Refused::OwnPrefix);
@@ -1770,13 +1775,15 @@ mod tests {
             pinned: true,
             given: false,
         });
-        assert_eq!(reason(&game, pinned), Err(Refused::OwnPrefix));
+        assert_eq!(reason(&game, pinned), Err(Refused::PinnedPrefix));
         let given = Some(Shortcut {
             appid: 111,
             pinned: false,
             given: true,
         });
         assert_eq!(reason(&game, given), Ok(game.clone()));
+        let given_pinned = given.map(|s| Shortcut { pinned: true, ..s });
+        assert_eq!(reason(&game, given_pinned), Err(Refused::PinnedPrefix));
         let users = dir(&format!("{pfx}/drive_c/users/steamuser/Games/X"));
         assert_eq!(reason(&users, given), Err(Refused::InLibrary));
         assert_eq!(reason(&game, None), Err(Refused::InLibrary));

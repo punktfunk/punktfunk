@@ -48,7 +48,8 @@ pub(crate) struct SeatCheck {
 /// A non-Steam game that runs in the Proton prefix it was installed into.
 #[derive(Serialize, ToSchema, Debug)]
 pub(crate) struct PrefixGameCheck {
-    /// Its appid in Steam.
+    /// Its appid in Steam. A non-Steam game's is 2^31 or more.
+    #[schema(value_type = u64)]
     appid: u32,
     /// The owner gave it to the seats.
     shared: bool,
@@ -306,12 +307,12 @@ pub(crate) struct PrefixGameChange {
     path = "/profiles/prefix-games/{appid}",
     tag = "profiles",
     operation_id = "setSeatPrefixGame",
-    params(("appid" = u32, Path, description = "The game's appid in Steam, from Doctor")),
+    params(("appid" = u64, Path, description = "The game's appid in Steam, from Doctor")),
     request_body = PrefixGameChange,
     responses(
         (status = NO_CONTENT, description = "Saved; each seat reads it at its next start"),
         (status = UNAUTHORIZED, description = "Missing or invalid bearer token", body = ApiError),
-        (status = CONFLICT, description = "This host has no seats", body = ApiError),
+        (status = CONFLICT, description = "This host isn't Linux, or has no seats", body = ApiError),
         (status = INTERNAL_SERVER_ERROR, description = "The choice wasn't saved", body = ApiError),
     )
 )]
@@ -319,6 +320,9 @@ pub(crate) async fn put_prefix_game(
     Path(appid): Path<u32>,
     ApiJson(input): ApiJson<PrefixGameChange>,
 ) -> Response {
+    if cfg!(windows) {
+        return api_error_coded(StatusCode::CONFLICT, "prefix_games_linux_only");
+    }
     if !crate::seats::has_supervisor() {
         return seats_need_windows();
     }
@@ -338,13 +342,13 @@ pub(crate) async fn put_prefix_game(
 }
 
 /// Gives the seats game `appid` in `dir`'s [`PREFIX_GAMES_FILE`], or takes it back. A file that
-/// doesn't parse is refused rather than replaced.
+/// doesn't parse holds no games, as the seat service reads it, and is replaced.
 fn save_prefix_game(dir: &std::path::Path, appid: u32, shared: bool) -> anyhow::Result<()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _serial = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = dir.join(PREFIX_GAMES_FILE);
     let mut games: PrefixGames = match std::fs::read(&path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).context("parse prefix games")?,
+        Ok(bytes) => PrefixGames::parse(&bytes),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => PrefixGames::default(),
         Err(e) => return Err(e).context("read prefix games"),
     };
@@ -425,7 +429,7 @@ mod tests {
         save_prefix_game(dir.path(), 7, false).unwrap();
         assert_eq!(read(), r#"{"shared":[3]}"#);
         std::fs::write(dir.path().join(PREFIX_GAMES_FILE), "{ not json").unwrap();
-        assert!(save_prefix_game(dir.path(), 5, true).is_err());
-        assert_eq!(read(), "{ not json");
+        save_prefix_game(dir.path(), 5, true).unwrap();
+        assert_eq!(read(), r#"{"shared":[5]}"#);
     }
 }

@@ -8566,7 +8566,7 @@
             "required": true,
             "schema": {
               "type": "integer",
-              "format": "int32",
+              "format": "int64",
               "minimum": 0
             }
           }
@@ -8596,7 +8596,7 @@
             }
           },
           "409": {
-            "description": "This host has no seats",
+            "description": "This host isn't Linux, or has no seats",
             "content": {
               "application/json": {
                 "schema": {
@@ -19653,8 +19653,8 @@
         "properties": {
           "appid": {
             "type": "integer",
-            "format": "int32",
-            "description": "Its appid in Steam.",
+            "format": "int64",
+            "description": "Its appid in Steam. A non-Steam game's is 2^31 or more.",
             "minimum": 0
           },
           "shared": {

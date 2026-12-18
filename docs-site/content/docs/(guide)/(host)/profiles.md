@@ -110,7 +110,7 @@ What changes once it is on:
   **Doctor** names a game that runs in the prefix it was installed into, with **Give to seats**.
   A seat then runs it in a prefix of its own, without what the installer put into yours, so it
   may not start there. A running seat gets it when you stop and start it. **Take back** undoes
-  the choice.
+  the choice at each seat's next start.
 
   **Doctor** lists the games seats don't get and why. A seat on someone's own account keeps its
   own games.
