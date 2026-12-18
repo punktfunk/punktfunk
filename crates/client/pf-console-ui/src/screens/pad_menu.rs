@@ -98,9 +98,9 @@ impl Row {
 
 /// The rows a controller's menu offers here, in order. None: the card has no menu.
 ///
-/// Player needs a number to step: not while a session streams (numbers hold still), not on a
-/// resting or held controller, and not while Steam sets the order. Change order needs two
-/// controllers in use, no stream and no Steam order. Identify and Forget are the player rules'
+/// Player needs a number to step: not while any side of the window streams (numbers hold
+/// still), not on a resting or held controller, and not while Steam sets the order. Change order
+/// needs two controllers in use, no stream on any side and no Steam order. Identify and Forget are the player rules'
 /// own. Test, Rumble and Speaker volume are the host's and this client's. Turn off is for a
 /// Bluetooth controller where the console pairs.
 pub(crate) fn rows_for(pad: &PadInfo, ctx: &Ctx) -> Vec<Row> {
@@ -113,10 +113,12 @@ pub(crate) fn rows_for(pad: &PadInfo, ctx: &Ctx) -> Vec<Row> {
         .count();
     // The volume matters only while the setting plays the pad's speaker (`"pad"`).
     let speaker = pad.audio && ctx.settings.pad_speaker == "pad";
+    let streaming =
+        ctx.streaming || (ctx.split).is_some_and(|s| s.sides.iter().any(|f| f.plays.is_some()));
     [
         (
             Row::Player,
-            rules && !ctx.streaming && live && pad.number.is_some(),
+            rules && !streaming && live && pad.number.is_some(),
         ),
         (Row::Identify, rules),
         (Row::Test, can_test(platform)),
@@ -124,7 +126,7 @@ pub(crate) fn rows_for(pad: &PadInfo, ctx: &Ctx) -> Vec<Row> {
         (Row::SpeakerVolume, speaker),
         (
             Row::ChangeOrder,
-            rules && !ctx.streaming && !steam && in_use >= 2,
+            rules && !streaming && !steam && in_use >= 2,
         ),
         (Row::TurnOff, rules && unpairs(pad.link, ctx)),
         (Row::Forget, rules),
@@ -620,6 +622,28 @@ mod tests {
             };
             assert_eq!(rows_for(pad, &ctx), want, "{name}");
         }
+    }
+
+    /// A console that does not stream, beside a side that plays, offers neither Player nor
+    /// Change order: a game on any side holds the numbers.
+    #[test]
+    fn a_side_that_plays_holds_the_numbers() {
+        use crate::screens::map::{Plays, Split};
+        use pf_client_core::sides::{Sides, Who};
+        let mut sides = Sides::new(4);
+        let left = sides.keyboard();
+        let right = sides.open(Who::Pad(2)).unwrap();
+        let split = Split::of(&sides, right, |s| (s == left).then(Plays::default));
+        let mut settings = Settings::default();
+        let library = crate::library::LibraryShared::default();
+        let pads = [player("7", 1), player("9", 2)];
+        let ctx = Ctx {
+            pads: &pads,
+            split: Some(&split),
+            ..Ctx::test(&mut settings, &library)
+        };
+        use Row::{Forget, Identify, Test};
+        assert_eq!(rows_for(&pads[1], &ctx), [Identify, Test, Forget]);
     }
 
     /// Turn off is offered for a Bluetooth controller on a device whose session pairs, and nowhere

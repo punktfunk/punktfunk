@@ -800,15 +800,22 @@ pub(crate) struct Watch {
 }
 
 impl Watch {
-    /// The notice this list gives, if any, and the number its tag shows.
-    pub(crate) fn step(&mut self, pads: &[PadInfo]) -> Option<(String, Option<u8>)> {
+    /// The notice this list gives, if any, and the number its tag shows. Only a controller
+    /// that is `here` speaks; every controller still counts.
+    pub(crate) fn step(
+        &mut self,
+        pads: &[PadInfo],
+        here: impl Fn(&PadInfo) -> bool,
+    ) -> Option<(String, Option<u8>)> {
         let ids: Vec<String> = (0..pads.len()).map(|i| ident(pads, i)).collect();
         let in_use: Vec<usize> = (0..pads.len())
             .filter(|&i| pads[i].number.is_some() && pads[i].held.is_none())
             .collect();
         let mut said = None;
         if self.primed && in_use.len() >= 2 {
-            for &i in in_use.iter().filter(|&&i| !self.in_use.contains(&ids[i])) {
+            let new =
+                (in_use.iter()).filter(|&&i| !self.in_use.contains(&ids[i]) && here(&pads[i]));
+            for &i in new {
                 let (p, n) = (&pads[i], pads[i].number.unwrap_or_default());
                 said = Some((pf_l10n::console::console_pad_joined(&p.name, n), Some(n)));
             }
@@ -819,8 +826,10 @@ impl Watch {
         self.low.retain(|id| lows.iter().any(|&i| &ids[i] == id));
         for &i in &lows {
             if !self.low.contains(&ids[i]) {
-                let line = pf_l10n::console::console_pad_battery_low_notice(&pads[i].name);
-                said = Some((line, pads[i].number));
+                if here(&pads[i]) {
+                    let line = pf_l10n::console::console_pad_battery_low_notice(&pads[i].name);
+                    said = Some((line, pads[i].number));
+                }
                 self.low.push(ids[i].clone());
             }
         }
@@ -1777,28 +1786,31 @@ mod tests {
     fn a_notice_names_the_second_controller_and_a_low_battery() {
         let mut w = Watch::default();
         let one = [player("DualSense", Some(1), PadLink::Usb)];
-        assert_eq!(w.step(&[]), None);
-        assert_eq!(w.step(&one), None, "one controller alone");
+        assert_eq!(w.step(&[], |_| true), None);
+        assert_eq!(w.step(&one, |_| true), None, "one controller alone");
         let two = [one[0].clone(), player("Xbox", Some(2), PadLink::Usb)];
-        let said = w.step(&two);
+        let said = w.step(&two, |_| true);
         assert_eq!(said, Some(("Xbox is Player 2".to_string(), Some(2))));
-        assert_eq!(w.step(&two), None, "once");
+        assert_eq!(w.step(&two, |_| true), None, "once");
         let mut low = two.clone();
         low[0].battery = Some(pf_client_core::menu_nav::PadBattery {
             percent: 20,
             charging: false,
         });
-        let said = w.step(&low);
+        let said = w.step(&low, |_| true);
         assert_eq!(
             said,
             Some(("DualSense's battery is low".to_string(), Some(1)))
         );
-        assert_eq!(w.step(&low), None, "once per fall");
-        assert_eq!(w.step(&two), None);
-        assert!(w.step(&low).is_some(), "a second fall says it again");
+        assert_eq!(w.step(&low, |_| true), None, "once per fall");
+        assert_eq!(w.step(&two, |_| true), None);
+        assert!(
+            w.step(&low, |_| true).is_some(),
+            "a second fall says it again"
+        );
         let mut primed = Watch::default();
         assert_eq!(
-            primed.step(&two),
+            primed.step(&two, |_| true),
             None,
             "already in use when the console opened"
         );

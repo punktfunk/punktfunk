@@ -341,6 +341,8 @@ pub(crate) struct Shell {
     actions: VecDeque<OverlayAction>,
     settings: trust::Settings,
     store: Arc<dyn SettingsStore>,
+    /// What this console last saw of `store`: another console's save reloads `settings`.
+    settings_seen: crate::store::Seen,
     /// This device. The overlay corrects `av1_ok` and `native_mode` in place.
     pub(crate) device: crate::screens::Device,
     hosts: Vec<HostRow>,
@@ -465,7 +467,8 @@ impl Shell {
                 }
             }
         };
-        let settings = store.load();
+        let mut settings_seen = crate::store::Seen::default();
+        let settings = (store.load_if_changed(&mut settings_seen)).unwrap_or_else(|| store.load());
         let backdrop = Backdrop::new(
             &settings.ui_palette,
             match stack.last().expect("non-empty").background() {
@@ -492,6 +495,7 @@ impl Shell {
             actions: VecDeque::new(),
             settings,
             store,
+            settings_seen,
             device: opts.device,
             hosts: Vec::new(),
             hosts_gen: u64::MAX,

@@ -223,6 +223,10 @@ impl Shell {
         self.sync();
         self.tick_touch();
         self.tick_ok();
+        // A save by another console over the same store shows from this frame on.
+        if let Some(fresh) = self.store.load_if_changed(&mut self.settings_seen) {
+            self.settings = fresh;
+        }
         // Everything this frame draws reads the frame built here. A local too: `LayerEnv`
         // mut-borrows `settings`, so the transition arms cannot read the field.
         let reduce = self.reduce_motion();
@@ -243,7 +247,10 @@ impl Shell {
         if !self.device.platform.facts().player_rules {
             crate::screens::players::number_in_list_order(&mut self.pads);
         }
-        if let Some((text, number)) = self.pad_watch.step(&self.pads) {
+        // While the window is split, a controller on another side speaks there, not here.
+        let this = (self.split.as_ref()).filter(|s| s.split()).map(|s| s.this);
+        let here = |p: &PadInfo| this.is_none() || p.side.is_none() || p.side == this;
+        if let Some((text, number)) = self.pad_watch.step(&self.pads, here) {
             self.show_pad_toast(text, number);
         }
         self.glyphs = glyph_style(self.input_source, pad_pref, self.device.platform);
