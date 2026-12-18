@@ -268,10 +268,7 @@ impl Pads {
         let identity = crate::inject::triton_proto::Sc2Identity::from_wire(id);
         tracing::info!(
             pad = idx,
-            serial = identity
-                .as_ref()
-                .and_then(|i| i.serial.as_deref())
-                .unwrap_or("-"),
+            has_serial = identity.as_ref().is_some_and(|i| i.serial.is_some()),
             replies = identity.as_ref().map_or(0, |i| i.replies.len()),
             "pad identity received"
         );
