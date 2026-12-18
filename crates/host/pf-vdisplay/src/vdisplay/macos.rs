@@ -288,6 +288,7 @@ impl VirtualDisplay for OwnScreen {
             tracing::info!(display_id = l.id, "sharing the live virtual display");
             return Ok(output(screen, l.id, l.mode.2.saturating_mul(1000)));
         }
+        clear_leftovers();
         wake_displays();
         match self.make(mode, picture, backing) {
             Ok(out) => Ok(out),
@@ -466,6 +467,37 @@ pub(crate) fn wake_displays() {
     }
 }
 
+/// Wait out the displays a host that died left: WindowServer destroys them when their owner
+/// goes, but holds the removal until the displays wake, and a leftover's serial refuses a new
+/// display of its mode. Declaring user activity lets the removal through. Runs before
+/// [`wake_displays`], whose wake would start the same removal.
+fn clear_leftovers() {
+    static GAVE_UP: AtomicBool = AtomicBool::new(false);
+    match wake(SETTLE, &GAVE_UP, leftover, declare_user_activity) {
+        Ok(true) => {
+            // The removal's pass runs about 0.1 s past the list change (macOS 27.2), and a
+            // display made inside it crashed WindowServer.
+            std::thread::sleep(REMOVAL_PASS);
+            tracing::info!("displays a previous host left are gone");
+        }
+        Ok(false) => {}
+        Err(e) => {
+            let error = format!("{e:#}");
+            tracing::warn!(%error, "displays a previous host left are still listed");
+        }
+    }
+}
+
+/// How long [`clear_leftovers`] waits after a leftover leaves the list: about ten times the
+/// pass WindowServer runs after it.
+const REMOVAL_PASS: Duration = Duration::from_secs(1);
+
+/// Whether a display of ours is online that no live screen of this process holds.
+fn leftover() -> bool {
+    let held: Vec<u32> = live().iter().map(|l| l.id).collect();
+    (online().unwrap_or_default().into_iter()).any(|id| !held.contains(&id) && read(id, 0).managed)
+}
+
 /// `declare` once when `asleep` reads a sleeping display, then wait up to `limit` for every
 /// display to light: `Ok(true)` when they do, `Ok(false)` when none slept, an error when one
 /// still sleeps. After an error `gave_up` is set and the next call declares without waiting,
@@ -625,16 +657,23 @@ impl Screen {
         drop(display);
         lock_live().retain(|l| l.entry != self.entry);
         // A configuration that named the display keeps it online after its release, until a
-        // later one names it again. Checked on macOS 27.2.
-        if settle(UNPINNED, "go away", || !listed(id)).is_err() {
+        // later one names it again. Sleeping displays hold the removal ([`clear_leftovers`]).
+        let held = settle(UNPINNED, "go away", || !listed(id)).is_err();
+        if held {
             let _ = configure(|cfg| {
                 // SAFETY: `cfg` is the open configuration `configure` passes in.
                 let _ = unsafe { CGConfigureDisplayMirrorOfDisplay(cfg, id, kCGNullDirectDisplay) };
                 Ok(())
             });
+            declare_user_activity();
         }
         match settle(SETTLE, "go away", || !listed(id)) {
-            Ok(()) => tracing::info!(display_id = id, "virtual display removed"),
+            Ok(()) => {
+                if held {
+                    std::thread::sleep(REMOVAL_PASS);
+                }
+                tracing::info!(display_id = id, "virtual display removed");
+            }
             Err(e) => {
                 let error = format!("{e:#}");
                 tracing::warn!(display_id = id, %error, "virtual display still listed after release");
