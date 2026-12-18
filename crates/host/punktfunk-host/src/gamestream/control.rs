@@ -2630,4 +2630,31 @@ mod tests {
             Some((0, 0b1))
         );
     }
+
+    /// The rumble pump gives back the slot of a removed pad once its grace has run.
+    #[test]
+    fn the_rumble_pump_releases_a_removed_pads_slot() {
+        use super::{GamepadEvent, GamepadFrame, SessionPads};
+        use crate::inject::pad_pool::{PadSlotMap, PadSlotPool, RELEASE_GRACE};
+        let frame = |active_mask| {
+            GamepadEvent::State(GamepadFrame {
+                index: 0,
+                active_mask,
+                ..Default::default()
+            })
+        };
+        let pool: &'static PadSlotPool = Box::leak(Box::new(PadSlotPool::new()));
+        let mut gs = SessionPads::with_slots(PadSlotMap::with_pool(pool));
+        let now = std::time::Instant::now();
+        assert!(gs.in_slot_space(&frame(0b1), now).is_some());
+        assert!(gs.in_slot_space(&frame(0), now - RELEASE_GRACE).is_some());
+        assert_eq!(
+            gs.slots.slot_of(0),
+            Some(0),
+            "held until something frees it"
+        );
+        gs.pump_rumble(true, |_, _, _, _, _| {});
+        assert_eq!(gs.slots.slot_of(0), None, "the pump left the slot held");
+        assert!(!pool.is_taken(0), "the pool never got the slot back");
+    }
 }

@@ -2811,6 +2811,29 @@ mod tests {
             );
         }
 
+        /// A rung the capture ladder parked resets the encoder in the tick's grab, and the wire
+        /// drops what the reset forfeited.
+        #[test]
+        fn a_parked_encoder_reset_clears_the_wire() {
+            use pf_capture::SourceEvent::RunStage;
+            let mut rig = Rig::new();
+            rig.capturer = Box::new(pf_capture::FakeCapturer {
+                events: [vec![RunStage(pf_frame::recovery::Stage::EncoderReset)]].into(),
+                supervised: Some(Default::default()),
+                ..Default::default()
+            });
+            let mut lp = rig.gs_loop(true, 40);
+            assert!(lp.capture_tick().unwrap().is_some());
+            assert_eq!(lp.video.wire.inflight, 0, "what the encoder owed is gone");
+            assert!(
+                !lp.video.wire.keyframes.owed,
+                "the reset's IDR settles the ask"
+            );
+            drop(lp);
+            let asked = rig.asked.lock().unwrap();
+            assert_eq!((asked.resets, asked.keyframes), (1, 1));
+        }
+
         /// A frame backlog the stall window cannot explain resets the encoder with no poll
         /// error, and the log names what tripped it.
         #[test]

@@ -2855,6 +2855,33 @@ mod tests {
         );
     }
 
+    /// A removal gives back the slot of a pad that never got a device at once, with no grace to
+    /// wait out. A pad with a device keeps its slot through the grace.
+    #[test]
+    fn a_removal_frees_the_slot_of_a_pad_with_no_device() {
+        use punktfunk_core::input::{GamepadEvent, GamepadFrame};
+        // A pool of its own: the host-wide one hands out slots to every test at once.
+        static POOL: crate::inject::pad_pool::PadSlotPool =
+            crate::inject::pad_pool::PadSlotPool::new();
+        let mut pads = Pads::new(GamepadPref::Xbox360, PadIdentity::anonymous(), false);
+        pads.slots = crate::inject::pad_pool::PadSlotMap::with_pool(&POOL);
+        for wire in 0..2 {
+            pads.slots.claim_for(wire).expect("a free OS slot");
+        }
+        pads.owner[1] = Some(GamepadPref::Xbox360);
+        let remove = |index| {
+            GamepadEvent::State(GamepadFrame {
+                index,
+                active_mask: 0,
+                ..Default::default()
+            })
+        };
+        pads.handle(&remove(0));
+        pads.handle(&remove(1));
+        assert_eq!(pads.slots.slot_of(0), None, "a pad with no device waited");
+        assert!(pads.slots.slot_of(1).is_some(), "a device lost its grace");
+    }
+
     /// Incremental events fold in, a newer snapshot replaces the pad, and a removal
     /// shares the snapshot seq gate so a reordered packet can't roll state back.
     #[test]

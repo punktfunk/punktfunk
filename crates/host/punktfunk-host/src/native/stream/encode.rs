@@ -1277,6 +1277,34 @@ mod tests {
         );
     }
 
+    /// A rung the capture ladder parked resets the encoder in the tick's grab, and the clock
+    /// closes the open frame and stamps the keyframe cooldown, as a stall's reset does.
+    #[test]
+    fn a_parked_encoder_reset_closes_the_open_frame() {
+        use pf_capture::SourceEvent::RunStage;
+        let mut f = super::super::swap::tests::fake();
+        f.st.live.enc = Box::new(Resets);
+        f.st.live.capturer = Box::new(pf_capture::FakeCapturer {
+            events: [vec![RunStage(pf_frame::recovery::Stage::EncoderReset)]].into(),
+            supervised: Some(Default::default()),
+            ..Default::default()
+        });
+        f.st.clock.wire_frame_open = true;
+        let au_seq = f.st.clock.au_seq;
+        assert!(f.st.capture_tick().unwrap().is_some());
+        assert_eq!(
+            f.st.clock.au_seq,
+            au_seq + 1,
+            "the open frame was not closed"
+        );
+        assert!(!f.st.clock.wire_frame_open);
+        assert!(f.st.clock.inflight.is_empty());
+        assert!(
+            f.st.clock.last_forced_idr.is_some(),
+            "the reset's IDR is not on the clock"
+        );
+    }
+
     /// A chain at 90% of the budget escalates only from ticks that overran the interval. The
     /// escalation then outlasts the clean run that would earn a later wind-back.
     #[test]
@@ -1469,6 +1497,52 @@ mod tests {
         fn reset(&mut self) -> bool {
             true
         }
+    }
+
+    /// An encoder whose submit fails and whose in-place reset works.
+    struct SubmitFails;
+
+    impl crate::encode::Encoder for SubmitFails {
+        fn submit(&mut self, _frame: &crate::capture::CapturedFrame) -> anyhow::Result<()> {
+            anyhow::bail!("busy")
+        }
+        fn poll(&mut self) -> anyhow::Result<Option<crate::encode::EncodedFrame>> {
+            Ok(None)
+        }
+        fn flush(&mut self) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn reset(&mut self) -> bool {
+            true
+        }
+    }
+
+    /// A submit failure the encoder survives in place closes the open frame, as a stall's
+    /// reset does.
+    #[test]
+    fn a_failed_submit_closes_the_open_frame() {
+        let mut f = super::super::swap::tests::fake();
+        f.st.live.enc = Box::new(SubmitFails);
+        f.st.clock.wire_frame_open = true;
+        let au_seq = f.st.clock.au_seq;
+        let tick = super::Tick {
+            t_cap: std::time::Instant::now(),
+            cap_us: 0,
+            repeat: false,
+            measure: false,
+        };
+        let flow = f.st.encode_and_send(tick).expect("one reset of the budget");
+        assert!(matches!(flow, super::Flow::Continue), "the tick is spent");
+        assert_eq!(
+            f.st.clock.au_seq,
+            au_seq + 1,
+            "the open frame was not closed"
+        );
+        assert!(f.st.clock.inflight.is_empty());
+        assert!(
+            f.st.clock.last_forced_idr.is_some(),
+            "the reset's IDR is not on the clock"
+        );
     }
 
     /// A poll failure the encoder survives in place costs the reset's backoff, as a submit
