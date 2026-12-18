@@ -238,9 +238,9 @@ mod imp {
 
     /// A SteamVR run the host started.
     struct Owned {
-        /// Its `vrserver`, pinned once a session's bring-up sees it. None ran when the host
+        /// Its `vrserver`, pinned once the launching session sees it. None ran when the host
         /// started SteamVR, so the first to appear is this run's. Only while this one lives is
-        /// SteamVR the host's to quit or signal.
+        /// SteamVR the host's to quit or signal. A run never pinned is nobody's.
         server: Option<steamvr::ProcRef>,
         kept: Option<Kept>,
     }
@@ -309,8 +309,9 @@ mod imp {
         }
 
         /// Why a VR ask cannot start now, from what can be read at once: SteamVR missing, the
-        /// driver not registered, or another driver's headset active. Steam itself is started
-        /// with SteamVR when it is down.
+        /// driver not registered, or another driver's headset active. The driver reports that
+        /// headset only at its first `RunFrame`, about 0.7 s after it connects; before then this
+        /// reads none. Steam itself is started with SteamVR when it is down.
         pub(in crate::native) fn refusal(&self) -> Option<VrRefusal> {
             if !self.steamvr.installed() {
                 Some(VrRefusal::NotInstalled)
@@ -455,7 +456,8 @@ mod imp {
             Ok(true)
         }
 
-        /// Pin the `vrserver` of a run the host started, once one runs ([`Owned::server`]).
+        /// Pin the `vrserver` of a run the host started, once one runs ([`Owned::server`]). Only
+        /// the session whose launch is under way calls it.
         fn pin(&self) {
             let mut run = self.run.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(owned) = run.owned.as_mut().filter(|o| o.server.is_none()) {
@@ -726,9 +728,9 @@ mod imp {
         /// new one each time the last one died. Waits for a driver to start the source in
         /// one-second slices that check `stopping`: up to [`RETURN_WITHIN`], or [`START_WITHIN`]
         /// from starting SteamVR. A slice starts SteamVR once when none of its processes runs:
-        /// at bring-up, and once more after the session's first frame. A dead source was
-        /// dropped first, which ended its session on the driver. A source that does not start
-        /// ends the session with its cause.
+        /// at bring-up, and once more after the session's first frame. Only a call that started
+        /// SteamVR pins its server. A dead source was dropped first, which ended its session on
+        /// the driver. A source that does not start ends the session with its cause.
         pub(in crate::native::stream) fn start(
             &mut self,
             req: &BuildRequest,
@@ -751,17 +753,22 @@ mod imp {
                         self.relaunched |= self.streamed;
                         deadline = Instant::now() + START_WITHIN;
                     }
-                    self.host.pin();
                     let left = deadline.saturating_duration_since(Instant::now());
                     if left.is_zero() {
                         return Err(self.host.cause().context("no vr source started in time"));
                     }
                     let next =
                         source.next_frame(FirstFrame::Within(left.min(Duration::from_secs(1))));
-                    // The driver says so before its first frame, on the same ordered socket.
+                    // The driver reports another headset at its first `RunFrame`, before its first
+                    // frame, on the same ordered socket.
                     if self.host.server.other_headset() {
                         let refusal = anyhow::Error::new(VrRefusal::HeadsetInUse);
                         return Err(refusal.context("vr source not started"));
+                    }
+                    // Only the launch under way here may pin, after each wait and at the first
+                    // frame: a run found unpinned may be gone, and its vrserver the owner's now.
+                    if launched {
+                        self.host.pin();
                     }
                     match next {
                         Ok(frame) => return self.pipeline(source, frame, req),

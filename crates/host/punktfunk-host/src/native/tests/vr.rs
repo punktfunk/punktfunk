@@ -1031,3 +1031,64 @@ fn a_redial_that_ended_keeps_steamvr_for_its_own_window() {
     assert!(wait_for(|| !fake.running()), "steamvr still runs");
     assert_eq!(seen(&fake), (1, 0, vec![true]));
 }
+
+/// A launch that brings up no SteamVR leaves a run the host never saw. The owner then starts
+/// SteamVR, and a session that comes and goes on it neither asks it to quit nor signals it.
+#[test]
+fn a_launch_that_never_ran_leaves_the_owners_steamvr_alone() {
+    if child(
+        "a_launch_that_never_ran_leaves_the_owners_steamvr_alone",
+        true,
+    )
+    .is_some()
+    {
+        return;
+    }
+    // Steam swallows the launch.
+    let fake = fake_steamvr(SteamvrSetup {
+        steam: false,
+        ..Default::default()
+    });
+    let host = host(19918, 2);
+    let first = dial(19918, Some(headset()));
+    assert_eq!(ended_with(&first), "close_vr_steam_not_running");
+    drop(first);
+    fake.owner_starts();
+    let (stop, driver) = driver(0, 0);
+    let client = dial(19918, Some(headset()));
+    trailed(&client, |n| n >= 10);
+    client.disconnect_quit();
+    drop(client);
+    host.join().unwrap().unwrap();
+    // Past the bounds a stop would wait before it signals.
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    assert!(fake.owners_runs(), "the owner's steamvr was stopped");
+    assert_eq!(signalled(&fake), 0, "a process was signalled");
+    stop.store(true, Ordering::Relaxed);
+    assert!(
+        !driver.join().expect("the driver").quit,
+        "the owner's steamvr was asked to quit"
+    );
+    assert_eq!(seen(&fake).0, 1);
+}
+
+/// A SteamVR that comes up late inside its session's bring-up is still the host's: the user's
+/// stop has its driver quit it.
+#[test]
+fn a_slow_steamvr_start_is_still_the_hosts() {
+    if child("a_slow_steamvr_start_is_still_the_hosts", true).is_some() {
+        return;
+    }
+    let fake = fake_steamvr(SteamvrSetup {
+        slow: std::time::Duration::from_millis(1500),
+        ..Default::default()
+    });
+    let host = host(19919, 1);
+    let client = dial(19919, Some(headset()));
+    trailed(&client, |n| n >= 10);
+    client.disconnect_quit();
+    drop(client);
+    host.join().unwrap().unwrap();
+    assert!(wait_for(|| !fake.running()), "steamvr still runs");
+    assert_eq!(seen(&fake), (1, 0, vec![true]));
+}

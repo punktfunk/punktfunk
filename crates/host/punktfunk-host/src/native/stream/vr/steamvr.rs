@@ -293,6 +293,8 @@ pub(crate) mod fake {
         pub(crate) deaf: bool,
         /// The launched SteamVR outlives `SIGTERM`; only `SIGKILL` ends it.
         pub(crate) stubborn: bool,
+        /// How long after a launch SteamVR's processes and driver appear.
+        pub(crate) slow: std::time::Duration,
     }
 
     impl Default for Setup {
@@ -307,6 +309,7 @@ pub(crate) mod fake {
                 other_headset: false,
                 deaf: false,
                 stubborn: false,
+                slow: std::time::Duration::ZERO,
             }
         }
     }
@@ -316,6 +319,8 @@ pub(crate) mod fake {
     /// One run of SteamVR: its server and compositor, and its driver while it draws.
     struct Run {
         procs: Vec<ProcRef>,
+        /// When the processes appear.
+        from: std::time::Instant,
         owners: bool,
         driver: Option<(Arc<AtomicBool>, Driver)>,
     }
@@ -360,10 +365,9 @@ pub(crate) mod fake {
                 let (_, driver) = self.run.take().and_then(|r| r.driver).expect("checked");
                 self.reports.push(driver.join().expect("the fake driver"));
             }
-            self.run
-                .as_ref()
-                .map(|r| r.procs.clone())
-                .unwrap_or_default()
+            let now = std::time::Instant::now();
+            let run = self.run.as_ref().filter(|r| r.from <= now);
+            run.map(|r| r.procs.clone()).unwrap_or_default()
         }
     }
 
@@ -408,6 +412,7 @@ pub(crate) mod fake {
             let procs = st.procs();
             st.run = Some(Run {
                 procs,
+                from: std::time::Instant::now(),
                 owners: true,
                 driver: None,
             });
@@ -426,13 +431,20 @@ pub(crate) mod fake {
     }
 
     /// A stand-in driver on the host's socket.
-    fn driver(other_headset: bool, deaf: bool) -> (Arc<AtomicBool>, Driver) {
+    fn driver(
+        other_headset: bool,
+        deaf: bool,
+        after: std::time::Duration,
+    ) -> (Arc<AtomicBool>, Driver) {
         let path = pf_vr::VrServer::default_path().expect("the host's vr socket");
         let mut opts = vr_fake_driver::Options::new(path);
         opts.other_headset = other_headset;
         opts.ignore_quit = deaf;
         let stop = opts.stop.clone();
-        let driver = std::thread::spawn(move || vr_fake_driver::run(&opts).unwrap_or_else(|e| e.1));
+        let driver = std::thread::spawn(move || {
+            std::thread::sleep(after);
+            vr_fake_driver::run(&opts).unwrap_or_else(|e| e.1)
+        });
         (stop, driver)
     }
 
@@ -474,9 +486,11 @@ pub(crate) mod fake {
             }
             let procs = st.procs();
             let draws = self.setup.draws;
-            let driver = draws.then(|| driver(self.setup.other_headset, self.setup.deaf));
+            let (other, deaf, slow) = (self.setup.other_headset, self.setup.deaf, self.setup.slow);
+            let driver = draws.then(|| driver(other, deaf, slow));
             st.run = Some(Run {
                 procs,
+                from: std::time::Instant::now() + slow,
                 owners: false,
                 driver,
             });
