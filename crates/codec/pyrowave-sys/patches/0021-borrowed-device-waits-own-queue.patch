@@ -1,0 +1,85 @@
+On a borrowed device, wait for Granite's own queues, never the whole device — PUNKTFUNK LOCAL PATCH.
+
+Not upstream. vkDeviceWaitIdle needs every queue of the device externally synchronized. A
+client's PyroWave decoder borrows the presenter's device, and in a split another stream's
+Vulkan Video decoder submits to the device's decode queue from its own thread. Granite idled
+the whole device when the Device was set up and torn down, holding only the graphics queue's
+lock (wait_idle_nolock), and Context::destroy_device idled it again holding no lock.
+
+WHAT IT DOES. Context::owns_device says whether the context created the device. On a
+borrowed device, wait_idle_nolock waits with vkQueueWaitIdle for each distinct queue of the
+Device's queue_info, under the queue lock callback it already takes, and
+Context::destroy_device does not wait: the owner idles its device. A device Granite created
+(pyrowave_create_device_by_compat) waits exactly as before.
+
+diff --git a/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/context.cpp b/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/context.cpp
+index e6667b3620..3435582db7 100644
+--- a/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/context.cpp
++++ b/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/context.cpp
+@@ -306,7 +306,9 @@ bool Context::init_device_from_instance(VkInstance instance_, VkPhysicalDevice g
+ 
+ void Context::destroy_device()
+ {
+-	if (device != VK_NULL_HANDLE)
++	// PUNKTFUNK LOCAL PATCH (patches/0021-borrowed-device-waits-own-queue.patch): only an owned
++	// device is idled here. A borrowed one's queues are its owner's to lock and idle.
++	if (owned_device && device != VK_NULL_HANDLE)
+ 		device_table.vkDeviceWaitIdle(device);
+ 
+ #if defined(ANDROID) && defined(HAVE_SWAPPY)
+diff --git a/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/context.hpp b/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/context.hpp
+index b36a7dc7b7..2a174191c5 100644
+--- a/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/context.hpp
++++ b/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/context.hpp
+@@ -355,6 +355,13 @@ public:
+ 		owned_device = false;
+ 	}
+ 
++	// PUNKTFUNK LOCAL PATCH (patches/0021-borrowed-device-waits-own-queue.patch): whether
++	// this context created the device. A borrowed device's other queues are its owner's.
++	bool owns_device() const
++	{
++		return owned_device;
++	}
++
+ 	const DeviceFeatures &get_enabled_device_features() const
+ 	{
+ 		return ext;
+diff --git a/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/device.cpp b/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/device.cpp
+index ee4298ce0b..94e2e466d9 100644
+--- a/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/device.cpp
++++ b/crates/codec/pyrowave-sys/vendor/pyrowave/Granite/vulkan/device.cpp
+@@ -2659,9 +2659,30 @@ void Device::wait_idle_nolock()
+ 	{
+ 		if (queue_lock_callback)
+ 			queue_lock_callback();
+-		auto result = table->vkDeviceWaitIdle(device);
+-		if (result != VK_SUCCESS)
+-			LOGE("vkDeviceWaitIdle failed with code: %d\n", result);
++		// PUNKTFUNK LOCAL PATCH (patches/0021-borrowed-device-waits-own-queue.patch): on a borrowed
++		// device, wait for the queues this Device submits to, under the lock that guards them.
++		// vkDeviceWaitIdle would need every queue of the device, which other threads use.
++		if (ctx && !ctx->owns_device())
++		{
++			for (unsigned i = 0; i < QUEUE_INDEX_COUNT; i++)
++			{
++				VkQueue queue = queue_info.queues[i];
++				bool seen = queue == VK_NULL_HANDLE;
++				for (unsigned j = 0; j < i && !seen; j++)
++					seen = queue_info.queues[j] == queue;
++				if (seen)
++					continue;
++				auto result = table->vkQueueWaitIdle(queue);
++				if (result != VK_SUCCESS)
++					LOGE("vkQueueWaitIdle failed with code: %d\n", result);
++			}
++		}
++		else
++		{
++			auto result = table->vkDeviceWaitIdle(device);
++			if (result != VK_SUCCESS)
++				LOGE("vkDeviceWaitIdle failed with code: %d\n", result);
++		}
+ 		if (queue_unlock_callback)
+ 			queue_unlock_callback();
+ 	}

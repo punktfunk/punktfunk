@@ -355,6 +355,13 @@ public:
 		owned_device = false;
 	}
 
+	// PUNKTFUNK LOCAL PATCH (patches/0021-borrowed-device-waits-own-queue.patch): whether
+	// this context created the device. A borrowed device's other queues are its owner's.
+	bool owns_device() const
+	{
+		return owned_device;
+	}
+
 	const DeviceFeatures &get_enabled_device_features() const
 	{
 		return ext;

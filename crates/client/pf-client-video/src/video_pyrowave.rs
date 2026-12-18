@@ -1695,6 +1695,9 @@ impl Drop for PyroWaveDecoder {
             // Their decodes are done: the slots go back before pyrowave lets go of the ring.
             self.inflight = Default::default();
             pw::pyrowave_decoder_destroy(self.pw_dec);
+            // SAFETY: Granite borrows this device (patch 0021): it waits only for `self.queue`,
+            // taking `queue_lock` through its callback. No lock is held here, so the presenter's
+            // order (`queue_lock`, then `decode_queue_lock`) holds and no device-wide wait runs.
             pw::pyrowave_device_destroy(self.pw_dev);
             self.device.destroy_command_pool(self.cmd_pool, None);
             // `self.device`/instance are the presenter's — never destroyed here.
