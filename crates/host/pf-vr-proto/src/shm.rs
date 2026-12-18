@@ -1,6 +1,7 @@
 //! The pose plane's memory: a sealed memfd the host creates and maps writable, and the driver
 //! maps read-only from the descriptor the welcome carries. The memfd is sealed against
-//! shrinking, so neither mapping can fault past its end.
+//! shrinking, so neither mapping can fault past its end, and against any write but through the
+//! host's own mapping, so a driver can't change what the next driver reads.
 
 use crate::pose::{Plane, PoseSample, PLANE_BYTES, PLANE_WORDS};
 use rustix::fs::{MemfdFlags, SealFlags};
@@ -59,6 +60,11 @@ impl Drop for Mapping {
     }
 }
 
+/// What the pose plane's memfd is sealed against.
+const PLANE_SEALS: SealFlags = SealFlags::SHRINK
+    .union(SealFlags::GROW)
+    .union(SealFlags::FUTURE_WRITE);
+
 /// The host's end: it creates the plane, shares its descriptor and writes every sample.
 pub struct PoseWriter {
     fd: OwnedFd,
@@ -72,9 +78,10 @@ impl PoseWriter {
             MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
         )?;
         rustix::fs::ftruncate(&fd, PLANE_BYTES as u64)?;
-        rustix::fs::fcntl_add_seals(&fd, SealFlags::SHRINK | SealFlags::GROW | SealFlags::SEAL)?;
         let map = Mapping::new(fd.as_fd(), ProtFlags::READ | ProtFlags::WRITE)?;
         Plane::new(map.words()).init();
+        // FUTURE_WRITE keeps this mapping writable and refuses every later write or writable map.
+        rustix::fs::fcntl_add_seals(&fd, PLANE_SEALS | SealFlags::SEAL)?;
         Ok(PoseWriter { fd, map })
     }
 
@@ -95,12 +102,13 @@ pub struct PoseReader {
 }
 
 impl PoseReader {
-    /// Map the plane the welcome carried. Refuses a memfd that is short, could shrink, or holds
-    /// another layout.
+    /// Map the plane the welcome carried. Refuses a memfd that is short, could shrink, could be
+    /// written by anyone but the host's mapping, or holds another layout.
     pub fn map(fd: BorrowedFd<'_>) -> io::Result<PoseReader> {
-        let size = rustix::fs::fstat(fd)?.st_size;
+        // Seals first: once SHRINK is on, the size read after it can't fall.
         let seals = rustix::fs::fcntl_get_seals(fd)?;
-        if size < PLANE_BYTES as i64 || !seals.contains(SealFlags::SHRINK) {
+        let size = rustix::fs::fstat(fd)?.st_size;
+        if !seals.contains(PLANE_SEALS) || size < PLANE_BYTES as i64 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "pose plane is short or unsealed",
@@ -125,7 +133,7 @@ impl PoseReader {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pose::tests::sample_for;
+    use crate::pose::tests::{sample_for, StopOnDrop};
 
     /// Two mappings of one memfd, a writer thread on one and reads on the other: each read is
     /// one whole sample, as the driver's would be.
@@ -144,15 +152,15 @@ mod tests {
                     n += 1;
                 }
             });
+            let _stop = StopOnDrop(&done);
             for _ in 0..200_000 {
                 if let Some(got) = reader.read()
-                    && got.head.time_ns != 0
+                    && got.sample_ns != 0
                 {
-                    assert_eq!(got, sample_for(got.head.time_ns));
+                    assert_eq!(got, sample_for(got.sample_ns));
                     whole += 1;
                 }
             }
-            done.store(true, std::sync::atomic::Ordering::Relaxed);
         });
         assert!(whole > 0);
     }
@@ -165,7 +173,36 @@ mod tests {
         let fd =
             rustix::fs::memfd_create("x", MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING).unwrap();
         rustix::fs::ftruncate(&fd, PLANE_BYTES as u64).unwrap();
-        rustix::fs::fcntl_add_seals(&fd, SealFlags::SHRINK).unwrap();
+        rustix::fs::fcntl_add_seals(&fd, SealFlags::SHRINK | SealFlags::GROW).unwrap();
+        assert!(PoseReader::map(fd.as_fd()).is_err(), "writable");
+        rustix::fs::fcntl_add_seals(&fd, SealFlags::FUTURE_WRITE).unwrap();
         assert!(PoseReader::map(fd.as_fd()).is_err(), "no header");
+    }
+
+    /// The descriptor the driver gets takes no write and no writable mapping; the host's own
+    /// mapping still writes.
+    #[test]
+    fn only_the_host_mapping_writes_the_plane() {
+        let mut writer = PoseWriter::create().unwrap();
+        assert!(rustix::io::pwrite(writer.fd(), &[0xAA; 8], 0).is_err());
+        // SAFETY: a fresh shared mapping at a kernel-chosen address, unmapped below if made.
+        let mapped = unsafe {
+            rustix::mm::mmap(
+                std::ptr::null_mut(),
+                PLANE_BYTES,
+                ProtFlags::READ | ProtFlags::WRITE,
+                MapFlags::SHARED,
+                writer.fd(),
+                0,
+            )
+        };
+        if let Ok(ptr) = mapped {
+            // SAFETY: `ptr` is the mapping just made, of `PLANE_BYTES`, used by nothing else.
+            unsafe { rustix::mm::munmap(ptr, PLANE_BYTES).unwrap() };
+            panic!("the plane took a writable mapping");
+        }
+        writer.write(&sample_for(9));
+        let reader = PoseReader::map(writer.fd()).unwrap();
+        assert_eq!(reader.read(), Some(sample_for(9)));
     }
 }

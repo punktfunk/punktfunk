@@ -222,9 +222,9 @@ pub struct Free {
 
 /// [`FrameReady::range`].
 pub mod range {
-    /// sRGB, BT.709, in an [`crate::XB24`] or [`crate::XB30`] buffer.
+    /// sRGB, BT.709, in an [`crate::XB24`] pool's buffer.
     pub const SDR: u32 = 0;
-    /// BT.2020 PQ, in an [`crate::XB30`] buffer.
+    /// BT.2020 PQ, in an [`crate::XB30`] pool's buffer.
     pub const PQ: u32 = 1;
 }
 
@@ -462,6 +462,29 @@ pub fn decode(bytes: &[u8], fds: usize, from: Sender) -> Result<Msg, ProtoError>
     Ok(msg)
 }
 
+/// The ranges a [`SessionStart`] must keep: what a driver accepts, and so what a host may ask.
+pub fn check_session(m: &SessionStart) -> Result<(), ProtoError> {
+    let eye = 1..=8192;
+    check(
+        eye.contains(&m.eye_width) && eye.contains(&m.eye_height),
+        "session eye size",
+    )?;
+    check(
+        (1_000..=1_000_000).contains(&m.refresh_mhz),
+        "session refresh",
+    )?;
+    check(m.flags & !session::HDR == 0, "session flags")?;
+    check(
+        m.vsync_to_photons_ns <= 1_000_000_000,
+        "session photon latency",
+    )?;
+    check(
+        m.ipd_m.is_finite() && m.ipd_m > 0.0 && m.ipd_m < 0.5,
+        "session ipd",
+    )?;
+    check(finite(m.projection.as_flattened()), "session projection")
+}
+
 fn validate(msg: &Msg) -> Result<(), ProtoError> {
     match msg {
         Msg::Hello(m) => check(m.magic == crate::MAGIC, "hello magic"),
@@ -488,27 +511,7 @@ fn validate(msg: &Msg) -> Result<(), ProtoError> {
                 "caps tail",
             )
         }
-        Msg::SessionStart(m) => {
-            let eye = 1..=8192;
-            check(
-                eye.contains(&m.eye_width) && eye.contains(&m.eye_height),
-                "session eye size",
-            )?;
-            check(
-                (1_000..=1_000_000).contains(&m.refresh_mhz),
-                "session refresh",
-            )?;
-            check(m.flags & !session::HDR == 0, "session flags")?;
-            check(
-                m.vsync_to_photons_ns <= 1_000_000_000,
-                "session photon latency",
-            )?;
-            check(
-                m.ipd_m.is_finite() && m.ipd_m > 0.0 && m.ipd_m < 0.5,
-                "session ipd",
-            )?;
-            check(finite(m.projection.as_flattened()), "session projection")
-        }
+        Msg::SessionStart(m) => check_session(m),
         Msg::Pool(m) => {
             let n = m.count as usize;
             check((1..=MAX_POOL).contains(&n), "pool count")?;

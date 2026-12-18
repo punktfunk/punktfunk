@@ -3,18 +3,22 @@
 //! none, and then the frame is dropped; [`DriverLink::ready`] gives it to the host. A full socket
 //! drops the message instead of waiting. Any error means the host is gone or refused the driver:
 //! the driver drops the link, reports no headset and connects again later.
+//!
+//! [`DriverLink::pose_reader`] hands out the pose plane on its own, so the thread that reads poses
+//! never waits on the thread that hands frames over.
 
 use crate::msg::{
     decode, Caps, FormatModifier, FrameReady, Haptic, Health, Hello, Msg, Pool, ProtoError, Refuse,
     Sender, SessionStart, MAX_MSG,
 };
-use crate::pose::{Pose, PoseSample};
+use crate::pose::Pose;
 use crate::seqpacket;
 use crate::shm::PoseReader;
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// How long [`DriverLink::connect`] waits for the host's answer to its hello.
@@ -81,7 +85,7 @@ pub struct Lent {
 
 pub struct DriverLink {
     sock: OwnedFd,
-    poses: PoseReader,
+    poses: Arc<PoseReader>,
     session: Option<SessionStart>,
     lent: Option<Lent>,
     buf: Box<[u8; MAX_MSG]>,
@@ -124,7 +128,7 @@ impl DriverLink {
         seqpacket::send(sock.as_fd(), &Msg::Caps(Box::new(caps)), &[])?;
         Ok(DriverLink {
             sock,
-            poses,
+            poses: Arc::new(poses),
             session: None,
             lent: None,
             buf,
@@ -260,8 +264,8 @@ impl DriverLink {
         }
     }
 
-    /// The newest poses the host wrote, without a syscall.
-    pub fn poses(&self) -> Option<PoseSample> {
-        self.poses.read()
+    /// The pose plane, to read the newest poses from any thread without a syscall or a lock.
+    pub fn pose_reader(&self) -> Arc<PoseReader> {
+        self.poses.clone()
     }
 }

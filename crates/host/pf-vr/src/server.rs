@@ -1,7 +1,8 @@
 //! [`VrServer`]: the host's end of the driver socket, and the state a session shares with it.
 //!
-//! The accept thread answers one connection at a time: the peer's uid, its hello, then a welcome
-//! with the pose plane, or a refusal with its reason. The connected driver gets a reader thread
+//! The accept thread checks each connection's uid at once, then waits for its hello beside up to
+//! `PENDING_MAX` others, so a silent connection holds up no other. A good hello gets a welcome
+//! with the pose plane; anything else a refusal with its reason. The connected driver gets a reader thread
 //! of its own; every message it sends passes [`pf_vr_proto::msg::decode`] and the checks here
 //! before it changes anything, and the first one that fails ends the link with a refusal. A
 //! driver can hold no more than its pool, and a flood past [`MAX_PER_SECOND`] ends the link.
@@ -12,10 +13,10 @@
 
 use crate::capturer::{VrCapturer, VrFrameMeta};
 use crate::pool::{BufHold, LentPool, PoolKind};
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use pf_frame::{CapturedFrame, DmabufFrame, FramePayload, PixelFormat, Provenance};
 use pf_vr_proto::msg::{
-    decode, refuse, FormatModifier, FrameReady, Haptic, Health, Msg, Pool, Refuse, Sender,
+    decode, range, refuse, FormatModifier, FrameReady, Haptic, Health, Msg, Pool, Refuse, Sender,
     SessionEnd, SessionStart, Welcome, MAX_MSG,
 };
 use pf_vr_proto::shm::PoseWriter;
@@ -32,6 +33,9 @@ use std::time::{Duration, Instant};
 
 /// How long a connection has to say hello.
 const HELLO_WITHIN: Duration = Duration::from_secs(2);
+/// Connections waiting for their hello at once; one more refuses the oldest as busy. A driver
+/// sends its hello right after it connects, so it is never the oldest for long.
+const PENDING_MAX: usize = 8;
 /// Messages a driver may send in one second: 120 frames, haptics and health fit many times over.
 pub const MAX_PER_SECOND: u32 = 4096;
 /// A ready more than this far from now is from another clock, and its frame is dropped.
@@ -116,7 +120,6 @@ pub(crate) struct Session {
     pub(crate) active: bool,
     pub(crate) poked: bool,
     pub(crate) encoded: bool,
-    pub(crate) range: u32,
     pub(crate) log: VecDeque<VrFrameMeta>,
     pub(crate) rebuild: Arc<AtomicBool>,
     health: pf_zerocopy::ZeroCopyHealth,
@@ -131,6 +134,13 @@ pub(crate) struct State {
     last_generation: u32,
     haptics: VecDeque<Haptic>,
     health: Option<Health>,
+}
+
+impl Session {
+    /// The fourcc the session's pool is in, or its first pool will be.
+    pub(crate) fn fourcc(&self) -> u32 {
+        self.fourcc
+    }
 }
 
 impl State {
@@ -235,6 +245,7 @@ impl VrServer {
         if !(2..=MAX_POOL as u32).contains(&spec.depth) {
             bail!("vr pool depth {} is outside 2..=6", spec.depth);
         }
+        pf_vr_proto::msg::check_session(&spec.headset).map_err(|e| anyhow!("vr headset: {e}"))?;
         let mut st = self.hub.lock();
         if st.session.is_some() {
             bail!("a vr session is already open");
@@ -252,7 +263,6 @@ impl VrServer {
             active: true,
             poked: false,
             encoded: false,
-            range: pf_vr_proto::msg::range::SDR,
             log: VecDeque::new(),
             rebuild: Arc::default(),
             health: pf_zerocopy::zero_copy_health(
@@ -292,13 +302,14 @@ impl VrServer {
 }
 
 impl Drop for VrServer {
+    /// The accept thread runs every handshake, so once it is joined no driver can be installed.
     fn drop(&mut self) {
-        if let Some(d) = self.hub.lock().driver.take() {
-            d.conn.kill();
-        }
         let _ = rustix::io::write(&self.wake, &[1]);
         if let Some(t) = self.accept.take() {
             let _ = t.join();
+        }
+        if let Some(d) = self.hub.lock().driver.take() {
+            d.conn.kill();
         }
         let _ = std::fs::remove_file(&self.path);
     }
@@ -315,25 +326,81 @@ fn socket() -> Result<OwnedFd> {
 }
 
 fn accept_loop(hub: &Arc<Hub>, listener: &OwnedFd, wake: &OwnedFd) {
+    let mut pending: Vec<(Arc<Conn>, Instant)> = Vec::new();
     loop {
-        let mut fds = [
-            PollFd::new(listener, PollFlags::IN),
+        let now = Instant::now();
+        pending.retain(|(conn, due)| {
+            if *due > now {
+                return true;
+            }
+            tracing::warn!("vr driver refused: no hello within 2s");
+            send_refusal(conn, refuse::TIMEOUT);
+            false
+        });
+        let timeout = pending
+            .iter()
+            .map(|(_, due)| *due - now)
+            .min()
+            .and_then(|d| rustix::event::Timespec::try_from(d).ok());
+        let mut fds = vec![
             PollFd::new(wake, PollFlags::IN),
+            PollFd::new(listener, PollFlags::IN),
         ];
-        if rustix::event::poll(&mut fds, None).is_err() {
+        fds.extend(
+            pending
+                .iter()
+                .map(|(c, _)| PollFd::new(&c.sock, PollFlags::IN)),
+        );
+        if rustix::event::poll(&mut fds, timeout.as_ref()).is_err() {
             continue;
         }
-        if !fds[1].revents().is_empty() {
+        if !fds[0].revents().is_empty() {
             return;
         }
+        let ready: Vec<bool> = fds[2..].iter().map(|f| !f.revents().is_empty()).collect();
+        let incoming = !fds[1].revents().is_empty();
+        drop(fds);
+        let mut i = 0;
+        pending.retain(|(conn, _)| {
+            i += 1;
+            if ready[i - 1] {
+                on_hello(hub, conn);
+            }
+            !ready[i - 1]
+        });
+        if !incoming {
+            continue;
+        }
         match rustix::net::accept_with(listener, SocketFlags::CLOEXEC) {
-            Ok(sock) => handshake(hub, Arc::new(Conn { sock })),
+            Ok(sock) => {
+                let conn = Arc::new(Conn { sock });
+                if !peer_is_ours(hub, &conn) {
+                    send_refusal(&conn, refuse::USER);
+                } else {
+                    if pending.len() == PENDING_MAX {
+                        tracing::warn!(
+                            "vr driver refused: {PENDING_MAX} connections await a hello"
+                        );
+                        send_refusal(&pending.remove(0).0, refuse::BUSY);
+                    }
+                    pending.push((conn, Instant::now() + HELLO_WITHIN));
+                }
+            }
             Err(e) => {
                 tracing::warn!(error = %e, "vr driver connection not accepted");
                 std::thread::sleep(Duration::from_millis(100));
             }
         }
     }
+}
+
+fn peer_is_ours(hub: &Hub, conn: &Conn) -> bool {
+    let peer = rustix::net::sockopt::socket_peercred(&conn.sock).map(|c| c.uid.as_raw());
+    if peer.ok() != Some(hub.uid) {
+        tracing::warn!(uid = ?peer.ok(), "vr driver refused: it runs as another user");
+        return false;
+    }
+    true
 }
 
 /// Refuse `conn` for `reason`; dropping it closes the socket after the refusal.
@@ -344,31 +411,17 @@ fn send_refusal(conn: &Conn, reason: u32) {
     }));
 }
 
-fn handshake(hub: &Arc<Hub>, conn: Arc<Conn>) {
+/// `conn` has a message, or hung up: take its hello, then welcome or refuse it. Poll said the
+/// socket is readable, so the receive returns at once.
+fn on_hello(hub: &Arc<Hub>, conn: &Arc<Conn>) {
     let sock = conn.sock.as_fd();
-    let peer = rustix::net::sockopt::socket_peercred(sock).map(|c| c.uid.as_raw());
-    if peer.ok() != Some(hub.uid) {
-        tracing::warn!(uid = ?peer.ok(), "vr driver refused: it runs as another user");
-        return send_refusal(&conn, refuse::USER);
-    }
-    let timeout = rustix::net::sockopt::set_socket_timeout(
-        sock,
-        rustix::net::sockopt::Timeout::Recv,
-        Some(HELLO_WITHIN),
-    );
     let mut buf = [0u8; MAX_MSG];
-    let hello = timeout
-        .map_err(io::Error::from)
-        .and_then(|()| seqpacket::recv(sock, &mut buf));
+    let hello = seqpacket::recv(sock, &mut buf);
     let hello = match hello {
         Ok((n, fds)) => decode(&buf[..n], fds.len(), Sender::Driver),
-        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-            tracing::warn!("vr driver refused: no hello within 2s");
-            return send_refusal(&conn, refuse::TIMEOUT);
-        }
         Err(e) if e.kind() == io::ErrorKind::InvalidData => {
             tracing::warn!(error = %e, "vr driver refused: a malformed hello");
-            return send_refusal(&conn, refuse::PROTOCOL);
+            return send_refusal(conn, refuse::PROTOCOL);
         }
         Err(_) => return,
     };
@@ -380,18 +433,18 @@ fn handshake(hub: &Arc<Hub>, conn: Arc<Conn>) {
                 host = VERSION,
                 "vr driver refused: it speaks another protocol version; install matching versions"
             );
-            return send_refusal(&conn, refuse::VERSION);
+            return send_refusal(conn, refuse::VERSION);
         }
         other => {
             tracing::warn!(message = ?other, "vr driver refused: no hello");
-            return send_refusal(&conn, refuse::PROTOCOL);
+            return send_refusal(conn, refuse::PROTOCOL);
         }
     }
     let mut st = hub.lock();
     if st.driver.is_some() {
         drop(st);
         tracing::warn!("vr driver refused: another driver is connected");
-        return send_refusal(&conn, refuse::BUSY);
+        return send_refusal(conn, refuse::BUSY);
     }
     let welcome = Msg::Welcome(Welcome {
         version: VERSION,
@@ -401,8 +454,6 @@ fn handshake(hub: &Arc<Hub>, conn: Arc<Conn>) {
         &welcome,
         &[hub.poses.lock().unwrap_or_else(|e| e.into_inner()).fd()],
     );
-    let _ =
-        rustix::net::sockopt::set_socket_timeout(sock, rustix::net::sockopt::Timeout::Recv, None);
     st.driver = Some(Driver {
         conn: conn.clone(),
         caps: None,
@@ -417,7 +468,7 @@ fn handshake(hub: &Arc<Hub>, conn: Arc<Conn>) {
         });
     if spawned.is_err() {
         conn.kill();
-        gone(hub, &conn);
+        gone(hub, conn);
     }
 }
 
@@ -529,17 +580,23 @@ fn start(st: &mut State) {
     };
     driver.conn.send(&Msg::SessionStart(headset));
     let fourcc = s.fourcc;
-    lend(st, fourcc);
+    let _ = lend(st, fourcc);
 }
 
-/// Lend the session's driver a new pool in `fourcc`; it replaces the last. A pool that can't be
-/// allocated ends the session.
-pub(crate) fn lend(st: &mut State, fourcc: u32) {
-    let (Some(s), Some(driver)) = (st.session.as_mut(), st.driver.as_ref()) else {
-        return;
+/// Lend the session's driver a new pool in `fourcc`; it replaces the last. Before the session
+/// starts on a driver this records the fourcc its first pool takes. A pool that can't be
+/// allocated ends the session. A GBM allocation runs under the session lock, which stalls
+/// `try_latest` for as long as it takes.
+pub(crate) fn lend(st: &mut State, fourcc: u32) -> Result<()> {
+    let Some(s) = st.session.as_mut() else {
+        return Ok(());
+    };
+    s.fourcc = fourcc;
+    let Some(driver) = st.driver.as_ref() else {
+        return Ok(());
     };
     if s.ended.is_some() || !on_conn(s, &driver.conn) {
-        return;
+        return Ok(());
     }
     let generation = st.last_generation + 1;
     let caps = driver.caps.as_deref().unwrap_or_default();
@@ -571,13 +628,15 @@ pub(crate) fn lend(st: &mut State, fourcc: u32) {
             st.last_generation = generation;
             let fds: Vec<BorrowedFd> = pool.fds.iter().map(|f| f.as_fd()).collect();
             driver.conn.send_fds(&Msg::Pool(pool.record), &fds);
-            s.fourcc = fourcc;
             s.pool = Some(Arc::new(pool));
+            Ok(())
         }
         Err(e) => {
+            let e = e.context("lend a vr pool");
             tracing::warn!(error = %format!("{e:#}"), "vr pool not lent");
-            s.ended = Some(format!("lend a vr pool: {e:#}"));
+            s.ended = Some(format!("{e:#}"));
             s.pool = None;
+            Err(e)
         }
     }
 }
@@ -614,6 +673,14 @@ fn on_ready(st: &mut State, conn: &Arc<Conn>, ready: &FrameReady) -> Result<(), 
     else {
         return Ok(());
     };
+    // The host lends XB30 only for PQ. SDR in a 10-bit buffer would be 8-bit content widened,
+    // which a stream carries only from a real 10-bit source.
+    if (ready.range == range::PQ) != (pool.record.fourcc == XB30) {
+        return Err(format!(
+            "a ready of range {} in a {:#010x} pool",
+            ready.range, pool.record.fourcc
+        ));
+    }
     if !pool.take(ready.index) {
         return Err(format!(
             "a ready for buffer {} the driver does not hold",
@@ -639,7 +706,6 @@ fn on_ready(st: &mut State, conn: &Arc<Conn>, ready: &FrameReady) -> Result<(), 
         .map_or(0, |d| d.as_nanos() as u64);
     s.last_pts = now.max(s.last_pts + 1);
     s.delivered += 1;
-    s.range = ready.range;
     if s.log.len() == FRAMES_LOGGED {
         s.log.pop_front();
     }

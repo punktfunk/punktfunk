@@ -1,4 +1,4 @@
-//! The link between the punktfunk host and its SteamVR driver, which runs inside `vrserver`.
+//! The link between the Punktfunk host and its SteamVR driver, which runs inside `vrserver`.
 //! The host lends the driver a pool of buffers; the driver renders each finished frame into one
 //! and reports it ready with the pose it was drawn for; the host hands the buffer back when the
 //! encoder lets go. Poses flow the other way through the pose plane, shared memory the driver

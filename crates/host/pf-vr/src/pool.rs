@@ -19,7 +19,8 @@ use std::sync::{Arc, Mutex, Weak};
 pub enum PoolKind {
     /// GBM buffers on this render node: the GPU SteamVR renders on.
     Gbm { node: PathBuf },
-    /// Sealed LINEAR memfds, CPU-mapped by both sides. The driver must list LINEAR.
+    /// Sealed LINEAR memfds, CPU-mapped by both sides, for tests and the fake driver. A memfd is
+    /// not a dmabuf, so no encoder imports its frames. The driver must list LINEAR.
     Memfd,
 }
 

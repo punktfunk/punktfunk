@@ -9,7 +9,7 @@
 use crate::server::{self, Hub, State};
 use anyhow::{anyhow, bail, Result};
 use pf_capture::{Capturer, ColourFacts, Feed, FirstFrame, Paced, PoolUse};
-use pf_frame::CapturedFrame;
+use pf_frame::{CapturedFrame, PixelFormat};
 use pf_vr_proto::pose::Pose;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, MutexGuard};
@@ -37,6 +37,8 @@ pub struct VrFrameMeta {
 pub struct VrCapturer {
     hub: Arc<Hub>,
     id: u32,
+    /// Whether the frame last handed to the loop is PQ; `None` before the first.
+    pq: Option<bool>,
 }
 
 /// The session's handle beside its capturer, which the stream loop owns.
@@ -67,14 +69,13 @@ impl VrControl {
         if let Some(why) = &s.ended {
             bail!("{why}");
         }
-        server::lend(&mut st, fourcc);
-        Ok(())
+        server::lend(&mut st, fourcc)
     }
 }
 
 impl VrCapturer {
     pub(crate) fn new(hub: Arc<Hub>, id: u32) -> Self {
-        VrCapturer { hub, id }
+        VrCapturer { hub, id, pq: None }
     }
 
     pub fn control(&self) -> VrControl {
@@ -86,6 +87,12 @@ impl VrCapturer {
 
     fn lock(&self) -> MutexGuard<'_, State> {
         self.hub.lock()
+    }
+
+    /// Note the colour of a frame on its way to the loop: [`Capturer::colour`] describes it.
+    fn handed(&mut self, frame: CapturedFrame) -> CapturedFrame {
+        self.pq = Some(frame.format == PixelFormat::X2Bgr10);
+        frame
     }
 
     /// Why this source can't deliver, if it can't.
@@ -129,7 +136,8 @@ impl Capturer for VrCapturer {
                 bail!("{why}");
             }
             if let Some(f) = st.session_mut(self.id).and_then(|s| s.mailbox.take()) {
-                return Ok(f);
+                drop(st);
+                return Ok(self.handed(f));
             }
             let Some(left) = deadline.checked_duration_since(Instant::now()) else {
                 bail!(
@@ -151,7 +159,9 @@ impl Capturer for VrCapturer {
         if let Some(why) = self.dead(&mut st) {
             bail!("{why}");
         }
-        Ok(st.session_mut(self.id).and_then(|s| s.mailbox.take()))
+        let frame = st.session_mut(self.id).and_then(|s| s.mailbox.take());
+        drop(st);
+        Ok(frame.map(|f| self.handed(f)))
     }
 
     fn is_alive(&self) -> bool {
@@ -159,10 +169,12 @@ impl Capturer for VrCapturer {
     }
 
     fn colour(&self) -> ColourFacts {
-        let pq = self
-            .lock()
-            .session_mut(self.id)
-            .is_some_and(|s| s.range == pf_vr_proto::msg::range::PQ);
+        // The pool only takes PQ in XB30 and SDR in XB24 (`on_ready`), so the format says which.
+        let pq = self.pq.unwrap_or_else(|| {
+            self.lock()
+                .session_mut(self.id)
+                .is_some_and(|s| s.fourcc() == pf_vr_proto::XB30)
+        });
         ColourFacts {
             hdr_meta: pq.then(pf_frame::hdr::generic_hdr10),
             sdr_fp16: false,

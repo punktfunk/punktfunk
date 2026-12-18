@@ -1,6 +1,6 @@
 use pf_vr_proto::driver::{DriverLink, Event, LinkError};
 use pf_vr_proto::msg::{device, range, semaphore, FormatModifier, Haptic, Health};
-use pf_vr_proto::pose::Pose;
+use pf_vr_proto::pose::{BodyPose, Pose};
 use pf_vr_proto::{monotonic_ns, XB24, XB30};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -47,7 +47,7 @@ pub struct Report {
     /// The generation of every pool lent, in order.
     pub generations: Vec<u32>,
     /// The newest head pose read from the pose plane, if the host wrote one.
-    pub head: Option<Pose>,
+    pub head: Option<BodyPose>,
 }
 
 /// The pose frame `frame` is rendered for: a head turning slowly, a metre and a half up.
@@ -55,27 +55,28 @@ pub fn fake_pose(frame: u64) -> Pose {
     let half = (frame as f32 * 0.001).sin() * 0.5;
     Pose {
         position: [frame as f32 * 0.0001, 1.5, 0.0],
-        orientation: [0.0, half.sin(), 0.0, half.cos()],
+        orientation: [half.cos(), 0.0, half.sin(), 0.0],
     }
 }
 
 /// Connect, then tick until [`Options::frames`] or [`Options::stop`]. An error is the link
 /// ending: the host refused the driver, left, or sent what the driver does not accept. The
 /// report so far comes with it.
-pub fn run(opts: &Options) -> Result<Report, (LinkError, Report)> {
+pub fn run(opts: &Options) -> Result<Report, Box<(LinkError, Report)>> {
     let mut report = Report::default();
     let mut link = match DriverLink::connect(&opts.path, &opts.caps) {
         Ok(link) => link,
-        Err(e) => return Err((e, report)),
+        Err(e) => return Err(Box::new((e, report))),
     };
     match ticks(opts, &mut link, &mut report) {
         Ok(()) => Ok(report),
-        Err(e) => Err((e, report)),
+        Err(e) => Err(Box::new((e, report))),
     }
 }
 
 fn ticks(opts: &Options, link: &mut DriverLink, report: &mut Report) -> Result<(), LinkError> {
     let mut frame = 0u64;
+    let poses = link.pose_reader();
     while !opts.stop.load(Ordering::Relaxed) && opts.frames.is_none_or(|n| frame < n) {
         for event in link.poll()? {
             match event {
@@ -84,7 +85,7 @@ fn ticks(opts: &Options, link: &mut DriverLink, report: &mut Report) -> Result<(
                 Event::SessionEnd => {}
             }
         }
-        report.head = link.poses().map(|s| s.head.pose).or(report.head);
+        report.head = poses.read().map(|s| s.head).or(report.head);
         if link.lent().is_some() {
             frame += 1;
             hand_over(link, report, frame)?;

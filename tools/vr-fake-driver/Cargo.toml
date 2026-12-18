@@ -1,9 +1,9 @@
-# A stand-in for the punktfunk SteamVR driver: it speaks the driver's end of the VR socket, renders
+# A stand-in for the Punktfunk SteamVR driver: it speaks the driver's end of the VR socket, renders
 # nothing and writes each frame's number into the buffer it hands back. The pf-vr tests run it
 # against the real socket; on a Linux host it checks a running host's VR source without SteamVR.
 [package]
 name = "vr-fake-driver"
-description = "Stand-in for the punktfunk SteamVR driver, for tests and checks without SteamVR"
+description = "Stand-in for the Punktfunk SteamVR driver, for tests and checks without SteamVR"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -8,7 +8,7 @@ use pf_vr::proto::msg::{
     self, decode, refuse, Caps, FormatModifier, FrameReady, Health, Hello, Msg, Sender,
     SessionStart, MAX_MSG,
 };
-use pf_vr::proto::pose::{Pose, PoseSample};
+use pf_vr::proto::pose::{tracking, BodyPose, PoseSample};
 use pf_vr::proto::{monotonic_ns, seqpacket, MAX_POOL, XB24, XB30};
 use pf_vr::{PoolKind, SessionSpec, VrCapturer, VrServer};
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
@@ -50,7 +50,7 @@ fn fake(path: &Path, tick_ms: u64) -> (Options, JoinHandle<Result<Report, String
     opts.tick = Duration::from_millis(tick_ms);
     let run = opts.clone();
     let driver = std::thread::spawn(move || {
-        vr_fake_driver::run(&run).map_err(|(e, report)| format!("{e} after {report:?}"))
+        vr_fake_driver::run(&run).map_err(|failed| format!("{} after {:?}", failed.0, failed.1))
     });
     (opts, driver)
 }
@@ -83,12 +83,16 @@ fn buffer(frame: &CapturedFrame) -> u64 {
 fn frames_arrive_in_order_with_pose_and_target_time() {
     let path = sock_path();
     let server = VrServer::bind(&path).unwrap();
-    let head = Pose {
+    let head = BodyPose {
         position: [0.1, 1.7, -0.2],
-        orientation: [0.0, 0.0, 0.0, 1.0],
+        orientation: [1.0, 0.0, 0.0, 0.0],
+        tracking: tracking::TRACKED,
+        ..BodyPose::default()
     };
-    let mut sample = PoseSample::default();
-    sample.head.pose = head;
+    let sample = PoseSample {
+        head,
+        ..PoseSample::default()
+    };
     server.write_pose(&sample);
     let mut cap = server.open(spec(3)).unwrap();
     let control = cap.control();
@@ -216,13 +220,19 @@ impl Raw {
         }
     }
 
-    /// Connected, welcomed, and its caps sent.
+    /// Connected, welcomed, and its caps sent: LINEAR XB24 and XB30.
     fn welcomed(path: &Path) -> Raw {
+        Raw::welcomed_with(
+            path,
+            &[FormatModifier::new(XB24, 0), FormatModifier::new(XB30, 0)],
+        )
+    }
+
+    fn welcomed_with(path: &Path, caps: &[FormatModifier]) -> Raw {
         let mut raw = Raw::connect(path);
         raw.send(&Msg::Hello(Hello::ours()));
         assert!(matches!(raw.recv().unwrap().0, Msg::Welcome(_)));
-        let caps = [FormatModifier::new(XB24, 0), FormatModifier::new(XB30, 0)];
-        raw.send(&Msg::Caps(Box::new(Caps::new(&caps).unwrap())));
+        raw.send(&Msg::Caps(Box::new(Caps::new(caps).unwrap())));
         raw
     }
 
@@ -257,8 +267,12 @@ impl Raw {
     }
 
     fn pool(&mut self) -> u32 {
+        self.pool_record().generation
+    }
+
+    fn pool_record(&mut self) -> msg::Pool {
         match self.recv().unwrap() {
-            (Msg::Pool(p), fds) if fds.len() == p.count as usize => p.generation,
+            (Msg::Pool(p), fds) if fds.len() == p.count as usize => p,
             other => panic!("{other:?}"),
         }
     }
@@ -487,4 +501,156 @@ fn the_socket_is_private_to_its_user() {
 #[allow(dead_code)]
 fn _capturer_is_send(c: VrCapturer) -> Box<dyn Capturer + Send> {
     Box::new(c)
+}
+
+/// The welcome's descriptor takes no write, so no driver can change what the next one reads.
+#[test]
+fn a_driver_cannot_write_the_pose_plane() {
+    let path = sock_path();
+    let server = VrServer::bind(&path).unwrap();
+    let mut raw = Raw::connect(&path);
+    raw.send(&Msg::Hello(Hello::ours()));
+    let (msg, fds) = raw.recv().unwrap();
+    assert!(matches!(msg, Msg::Welcome(_)));
+    assert!(rustix::io::pwrite(&fds[0], &[0xAA; 8], 0).is_err());
+    drop((raw, fds));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while server.driver_connected() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    pf_vr::proto::driver::DriverLink::connect(&path, &[FormatModifier::new(XB24, 0)]).unwrap();
+}
+
+#[test]
+fn a_pool_replaced_before_the_driver_connects_keeps_its_format() {
+    let path = sock_path();
+    let server = VrServer::bind(&path).unwrap();
+    let cap = server.open(spec(2)).unwrap();
+    cap.control().replace_pool(XB30).unwrap();
+    let mut raw = Raw::welcomed(&path);
+    assert!(matches!(raw.recv().unwrap().0, Msg::SessionStart(_)));
+    assert_eq!(raw.pool_record().fourcc, XB30);
+}
+
+#[test]
+fn a_pool_that_cannot_be_lent_fails_its_replacement() {
+    let path = sock_path();
+    let server = VrServer::bind(&path).unwrap();
+    let mut cap = server.open(spec(2)).unwrap();
+    let mut raw = Raw::welcomed_with(&path, &[FormatModifier::new(XB24, 0)]);
+    raw.session();
+    let err = cap.control().replace_pool(XB30).unwrap_err().to_string();
+    assert!(err.contains("lend a vr pool"), "{err}");
+    assert!(!cap.is_alive());
+    assert!(cap.try_latest().is_err());
+}
+
+/// The server's drop joins the thread that runs handshakes, so a connection mid-handshake is
+/// closed, never welcomed.
+#[test]
+fn dropping_the_server_mid_handshake_welcomes_no_driver() {
+    let path = sock_path();
+    let server = VrServer::bind(&path).unwrap();
+    let mut raw = Raw::connect(&path);
+    std::thread::sleep(Duration::from_millis(100));
+    drop(server);
+    let _ = seqpacket::send(raw.sock.as_fd(), &Msg::Hello(Hello::ours()), &[]);
+    match raw.recv() {
+        Ok((msg, _)) => panic!("{msg:?}"),
+        Err(e) => assert_ne!(e.kind(), io::ErrorKind::WouldBlock, "{e}"),
+    }
+}
+
+/// Descriptors riding on a refused message are closed, in the handshake and after it: once the
+/// test drops its own read ends, a write finds no reader left.
+#[test]
+fn refused_descriptors_are_closed() {
+    use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
+    use std::io::Write;
+    use std::mem::MaybeUninit;
+    let path = sock_path();
+    let _server = VrServer::bind(&path).unwrap();
+    let mut out = [0u8; MAX_MSG];
+    let n = Msg::Hello(Hello::ours()).encode(&mut out);
+    for welcomed in [false, true] {
+        let mut raw = Raw::connect(&path);
+        if welcomed {
+            raw.send(&Msg::Hello(Hello::ours()));
+            raw.recv().unwrap();
+        }
+        let (readers, mut writers): (Vec<_>, Vec<_>) =
+            (0..MAX_POOL).map(|_| std::io::pipe().unwrap()).unzip();
+        {
+            let fds: Vec<BorrowedFd> = readers.iter().map(|r| r.as_fd()).collect();
+            let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MAX_POOL))];
+            let mut control = SendAncillaryBuffer::new(&mut space);
+            assert!(control.push(SendAncillaryMessage::ScmRights(&fds)));
+            let bytes = [io::IoSlice::new(&out[..n])];
+            rustix::net::sendmsg(&raw.sock, &bytes, &mut control, SendFlags::empty()).unwrap();
+        }
+        raw.refused(refuse::PROTOCOL);
+        drop(readers);
+        for w in &mut writers {
+            let err = w.write_all(b"x").unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::BrokenPipe, "welcomed {welcomed}");
+        }
+    }
+}
+
+/// Connections that never say hello hold up no driver that does.
+#[test]
+fn silent_connections_hold_up_no_driver() {
+    let path = sock_path();
+    let _server = VrServer::bind(&path).unwrap();
+    let mut silent = Vec::new();
+    for _ in 0..20 {
+        let s = rustix::net::socket_with(
+            AddressFamily::UNIX,
+            SocketType::SEQPACKET,
+            SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+            None,
+        )
+        .unwrap();
+        if rustix::net::connect(&s, &SocketAddrUnix::new(&path).unwrap()).is_ok() {
+            silent.push(s);
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let started = Instant::now();
+    pf_vr::proto::driver::DriverLink::connect(&path, &[FormatModifier::new(XB24, 0)]).unwrap();
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+/// PQ comes only in an XB30 pool and SDR only in an XB24 one; a mismatch ends the link.
+#[test]
+fn a_ready_whose_range_does_not_fit_its_pool_ends_the_link() {
+    let path = sock_path();
+    let server = VrServer::bind(&path).unwrap();
+    let mut cap = server.open(spec(2)).unwrap();
+    let mut raw = Raw::welcomed(&path);
+    let g = raw.session();
+    raw.ready(g, 0, 1, msg::range::PQ);
+    raw.refused(refuse::PROTOCOL);
+    assert!(cap.next_frame(within(1000)).is_err());
+}
+
+#[test]
+fn a_headset_the_driver_would_refuse_is_not_opened() {
+    let path = sock_path();
+    let server = VrServer::bind(&path).unwrap();
+    for width in [0, 1 << 31] {
+        let mut bad = spec(2);
+        bad.headset.eye_width = width;
+        let err = server.open(bad).err().expect("refused").to_string();
+        assert!(err.contains("session eye size"), "{err}");
+    }
+    let mut bad = spec(2);
+    bad.headset.ipd_m = f32::NAN;
+    assert!(server.open(bad).is_err());
+    server.open(spec(2)).unwrap();
 }

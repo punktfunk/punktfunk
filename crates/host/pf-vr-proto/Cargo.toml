@@ -1,4 +1,4 @@
-# The protocol between the punktfunk host and its SteamVR driver: the messages, the pose plane's
+# The protocol between the Punktfunk host and its SteamVR driver: the messages, the pose plane's
 # layout and the socket framing, plus the driver's end of the link. The driver is a cdylib inside
 # SteamVR's vrserver, in Steam's runtime container, so this crate links nothing of the host: no
 # GPU stack, no PipeWire, no libc beyond what rustix calls. Messages and the pose layout build on

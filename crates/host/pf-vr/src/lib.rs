@@ -1,10 +1,10 @@
-//! The VR source. [`VrServer`] listens for the punktfunk SteamVR driver on
+//! The VR source. [`VrServer`] listens for the Punktfunk SteamVR driver on
 //! `$XDG_RUNTIME_DIR/punktfunk/vr.sock`; [`VrServer::open`] starts a session on it and returns
 //! the [`VrCapturer`] the stream loop pulls frames from. Each frame is a buffer of a lent pool
 //! that the driver finished rendering; the buffer goes back to the driver when the frame's
-//! hold drops. The driver is another vendor's process: every message it sends is checked
-//! before it changes anything, and none can make the host panic, block or hold more than one
-//! pool. Linux-only; elsewhere this crate is empty.
+//! hold drops. The driver is ours, but it runs inside another vendor's process, SteamVR's
+//! `vrserver`: every message it sends is checked before it changes anything, and none can make
+//! the host panic, block or hold more than one pool. Linux-only; elsewhere this crate is empty.
 
 #[cfg(target_os = "linux")]
 mod capturer;

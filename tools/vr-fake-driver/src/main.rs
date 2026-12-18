@@ -12,7 +12,8 @@ fn main() -> std::process::ExitCode {
             println!("{report:?}");
             std::process::ExitCode::SUCCESS
         }
-        Err((e, report)) => {
+        Err(failed) => {
+            let (e, report) = *failed;
             eprintln!("vr link ended: {e}\n{report:?}");
             std::process::ExitCode::FAILURE
         }

@@ -16,14 +16,14 @@ use std::sync::atomic::{fence, AtomicU64, Ordering};
 pub struct Pose {
     /// Metres.
     pub position: [f32; 3],
-    /// A unit quaternion, `x, y, z, w`.
+    /// A unit quaternion, `w, x, y, z`.
     pub orientation: [f32; 4],
 }
 
 impl Pose {
     pub const IDENTITY: Pose = Pose {
         position: [0.0; 3],
-        orientation: [0.0, 0.0, 0.0, 1.0],
+        orientation: [1.0, 0.0, 0.0, 0.0],
     };
 
     pub fn is_finite(&self) -> bool {
@@ -34,100 +34,130 @@ impl Pose {
     }
 }
 
-/// [`TrackedPose::flags`].
-pub mod tracked {
-    /// The device is there.
-    pub const CONNECTED: u32 = 1 << 0;
-    /// The pose is tracked, not held from the last good one.
-    pub const VALID: u32 = 1 << 1;
+// Every field, bit and value below equals the client's pose datagram (`punktfunk-core`
+// `quic::v2::vr`), so the host copies fields across; WP2b's test holds the two together.
+
+/// [`BodyPose::tracking`].
+pub mod tracking {
+    /// Connected, no pose to trust.
+    pub const LOST: u32 = 0;
+    pub const TRACKED: u32 = 1;
+    /// Orientation from the device's own sensors; position held.
+    pub const ROTATION_ONLY: u32 = 2;
+    /// Tracked, outside the space the tracker covers well.
+    pub const OUT_OF_RANGE: u32 = 3;
 }
 
-/// A device's pose with its velocities, so SteamVR can predict it forward.
+/// Where one device is and how it moves, so SteamVR can predict it forward.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
-pub struct TrackedPose {
-    /// When the pose was measured.
-    pub time_ns: u64,
-    pub pose: Pose,
-    /// [`tracked`] bits. Zero: no such device.
-    pub flags: u32,
+pub struct BodyPose {
+    /// Metres.
+    pub position: [f32; 3],
+    /// A unit quaternion, `w, x, y, z`.
+    pub orientation: [f32; 4],
     /// Metres per second.
     pub linear_velocity: [f32; 3],
     /// Radians per second about each axis.
     pub angular_velocity: [f32; 3],
+    /// A [`tracking`] value.
+    pub tracking: u32,
 }
 
-/// [`Controller::buttons`] and [`Controller::touches`].
+/// [`Controller::buttons`] and [`Controller::touches`] bits. A touch bit is a finger resting on
+/// the control the same bit presses. `A` is the lower face button, `B` the upper one.
 pub mod button {
-    pub const SYSTEM: u32 = 1 << 0;
-    pub const MENU: u32 = 1 << 1;
-    /// The lower face button: A on the right hand, X on the left.
-    pub const A: u32 = 1 << 2;
-    /// The upper face button: B on the right hand, Y on the left.
-    pub const B: u32 = 1 << 3;
-    pub const TRIGGER: u32 = 1 << 4;
-    pub const GRIP: u32 = 1 << 5;
-    pub const STICK: u32 = 1 << 6;
-    pub const THUMBREST: u32 = 1 << 7;
+    pub const TRIGGER: u32 = 1 << 0;
+    pub const GRIP: u32 = 1 << 1;
+    pub const STICK: u32 = 1 << 2;
+    pub const SYSTEM: u32 = 1 << 3;
+    pub const MENU: u32 = 1 << 4;
+    pub const A: u32 = 1 << 5;
+    pub const B: u32 = 1 << 6;
 }
 
-/// Indices into [`Controller::axes`]. The rest are zero.
-pub mod axis {
-    pub const STICK_X: usize = 0;
-    pub const STICK_Y: usize = 1;
-    pub const TRIGGER: usize = 2;
-    pub const GRIP: usize = 3;
-}
+/// [`Controller::battery`] when the charge is unknown.
+pub const BATTERY_UNKNOWN: u32 = 0xFF;
 
-/// One hand's controller.
+/// One hand's controller: its pose and every input.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct Controller {
-    pub tracked: TrackedPose,
+    pub pose: BodyPose,
     /// [`button`] bits held down.
     pub buttons: u32,
-    /// [`button`] bits touched.
+    /// [`button`] bits a finger rests on.
     pub touches: u32,
-    /// Sticks from -1 to 1, triggers and grips from 0 to 1, at [`axis`] indices.
-    pub axes: [f32; 8],
-    /// Charge from 0 to 1.
-    pub battery: f32,
+    /// −1..1, x right, y away from the player.
+    pub stick: [f32; 2],
+    /// 0..1.
+    pub trigger: f32,
+    /// 0..1; a grip that is only a button reads 0 or 1.
+    pub grip: f32,
+    /// How near the finger is to the trigger and the hand to the grip, 0..1.
+    pub trigger_proximity: f32,
+    pub grip_proximity: f32,
+    /// Charge in percent, or [`BATTERY_UNKNOWN`].
+    pub battery: u32,
     /// 1 while charging.
     pub charging: u32,
 }
 
-/// [`Eyes::flags`].
-pub mod gaze {
-    /// The headset has an eye tracker and it runs.
-    pub const ACTIVE: u32 = 1 << 0;
-    pub const LEFT_VALID: u32 = 1 << 1;
-    pub const RIGHT_VALID: u32 = 1 << 2;
+/// [`Eyes::valid`] bits: which values hold a reading.
+pub mod eye_valid {
+    pub const LEFT_GAZE: u32 = 1 << 0;
+    pub const RIGHT_GAZE: u32 = 1 << 1;
+    pub const LEFT_OPENNESS: u32 = 1 << 2;
+    pub const RIGHT_OPENNESS: u32 = 1 << 3;
 }
 
-/// Where each eye looks, in the head's space. Index 0 is the left eye.
+/// One eye.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct Eye {
+    /// Where the eye looks: a unit vector in head space.
+    pub gaze: [f32; 3],
+    /// 0 closed to 1 open.
+    pub openness: f32,
+}
+
+/// Both eyes, left first.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct Eyes {
-    pub time_ns: u64,
-    /// Each gaze ray's origin, metres.
-    pub origin: [[f32; 3]; 2],
-    /// Each gaze ray's unit direction.
-    pub direction: [[f32; 3]; 2],
-    /// From 0, closed, to 1, open.
-    pub openness: [f32; 2],
-    pub pupil_mm: [f32; 2],
-    /// [`gaze`] bits.
-    pub flags: u32,
+    pub eyes: [Eye; 2],
+    /// [`eye_valid`] bits. A value without its bit is not read.
+    pub valid: u32,
     /// Zero.
     pub reserved: u32,
 }
 
-/// Everything the pose plane holds. Index 0 of `controllers` is the left hand.
+/// [`PoseSample::present`] bits: which bodies the client sent.
+pub mod present {
+    pub const HEAD: u32 = 1 << 0;
+    pub const LEFT: u32 = 1 << 1;
+    pub const RIGHT: u32 = 1 << 2;
+    pub const EYES: u32 = 1 << 3;
+}
+
+/// Everything the pose plane holds: the newest of everything the client tracks, sampled at one
+/// instant. A body without its [`present`] bit is zero.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct PoseSample {
-    pub head: TrackedPose,
-    pub controllers: [Controller; 2],
+    /// When the client sampled it, host `CLOCK_MONOTONIC` ns.
+    pub sample_ns: u64,
+    /// From a frame shown to light leaving the panel; 0 not measured.
+    pub photon_latency_us: u32,
+    /// The distance between the lens centres; 0 not measured.
+    pub lens_distance_m: f32,
+    /// [`present`] bits.
+    pub present: u32,
+    /// Zero.
+    pub reserved: u32,
+    pub head: BodyPose,
+    pub left: Controller,
+    pub right: Controller,
     pub eyes: Eyes,
 }
 
@@ -220,46 +250,62 @@ pub(crate) mod tests {
     /// A sample whose every field follows from `n`, so a mix of two samples shows.
     pub(crate) fn sample_for(n: u64) -> PoseSample {
         let f = (n % 1_000_003) as f32;
-        let tracked = |k: f32| TrackedPose {
-            time_ns: n,
-            pose: Pose {
-                position: [f, f + k, -f],
-                orientation: [0.0, k, 0.0, f],
-            },
-            flags: tracked::CONNECTED | tracked::VALID,
+        let body = |k: f32| BodyPose {
+            position: [f, f + k, -f],
+            orientation: [f, 0.0, k, 0.0],
             linear_velocity: [k; 3],
             angular_velocity: [f; 3],
+            tracking: tracking::TRACKED,
         };
         let hand = |k: f32| Controller {
-            tracked: tracked(k),
+            pose: body(k),
             buttons: n as u32,
             touches: !(n as u32),
-            axes: [f; 8],
-            battery: k,
+            stick: [f, -f],
+            trigger: f,
+            grip: k,
+            trigger_proximity: f,
+            grip_proximity: k,
+            battery: (n % 101) as u32,
             charging: (n & 1) as u32,
         };
+        let eye = Eye {
+            gaze: [f; 3],
+            openness: -f,
+        };
         PoseSample {
-            head: tracked(1.0),
-            controllers: [hand(2.0), hand(3.0)],
+            sample_ns: n,
+            photon_latency_us: n as u32,
+            lens_distance_m: f,
+            present: present::HEAD | present::LEFT | present::RIGHT | present::EYES,
+            reserved: 0,
+            head: body(1.0),
+            left: hand(2.0),
+            right: hand(3.0),
             eyes: Eyes {
-                time_ns: n,
-                origin: [[f; 3]; 2],
-                direction: [[-f; 3]; 2],
-                openness: [f, f],
-                pupil_mm: [f, f],
-                flags: gaze::ACTIVE,
+                eyes: [eye; 2],
+                valid: eye_valid::LEFT_GAZE | eye_valid::RIGHT_OPENNESS,
                 reserved: 0,
             },
+        }
+    }
+
+    /// Sets the flag when dropped, so a writer thread stops even when the reading thread panics.
+    pub(crate) struct StopOnDrop<'a>(pub(crate) &'a std::sync::atomic::AtomicBool);
+
+    impl Drop for StopOnDrop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
         }
     }
 
     #[test]
     fn the_layout_is_fixed() {
         assert_eq!(size_of::<Pose>(), 28);
-        assert_eq!(size_of::<TrackedPose>(), 64);
-        assert_eq!(size_of::<Controller>(), 112);
-        assert_eq!(size_of::<Eyes>(), 80);
-        assert_eq!((size_of::<PoseSample>(), SAMPLE_WORDS), (368, 46));
+        assert_eq!(size_of::<BodyPose>(), 56);
+        assert_eq!(size_of::<Controller>(), 96);
+        assert_eq!(size_of::<Eyes>(), 40);
+        assert_eq!((size_of::<PoseSample>(), SAMPLE_WORDS), (312, 39));
     }
 
     #[test]
@@ -301,17 +347,17 @@ pub(crate) mod tests {
                     n += 1;
                 }
             });
+            let _stop = StopOnDrop(&done);
             for _ in 0..200_000 {
                 match plane.read() {
-                    Some(got) if got.head.time_ns == 0 => {}
+                    Some(got) if got.sample_ns == 0 => {}
                     Some(got) => {
-                        assert_eq!(got, sample_for(got.head.time_ns));
+                        assert_eq!(got, sample_for(got.sample_ns));
                         whole += 1;
                     }
                     None => missed += 1,
                 }
             }
-            done.store(true, Ordering::Relaxed);
         });
         assert!(whole > 0, "no sample read whole ({missed} reads gave up)");
     }
