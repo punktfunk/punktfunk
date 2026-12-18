@@ -378,9 +378,11 @@ impl Numbers {
         }
     }
 
-    /// The side whose host holds the number controller `pad` takes, while it holds it.
+    /// The side whose host holds the number controller `pad` takes, while it holds it. `None`
+    /// for a twin: the place it took may be its twin's, so it picks a side.
     pub(super) fn held_side(&self, pad: u32) -> Option<SideId> {
-        let number = self.controller(pad)?.number?;
+        let c = self.controller(pad)?;
+        let number = c.number.filter(|_| !self.players.twin(c))?;
         self.held
             .iter()
             .find(|h| h.index + 1 == number)
@@ -928,6 +930,36 @@ mod tests {
         assert_eq!(n.held_side(9), Some(right), "it comes back on the right");
         assert_eq!(n.resume(2, right), Resumed::Kept(GamepadPref::DualSense));
         assert_eq!(n.held_side(9), None, "it holds nothing now");
+    }
+
+    /// Two controllers of one model and no serial both drop during a split. The one back
+    /// first takes the lowest free place of that model, which may be its twin's: it has no
+    /// side until it picks one, and neither has the twin after it.
+    #[test]
+    fn a_twin_back_on_a_held_number_picks_its_side() {
+        let t = Instant::now();
+        let (left, right) = two_sides();
+        let mut n = Numbers::new(Vec::new(), Vec::new());
+        n.stream(SideId::FIRST, true, t);
+        for (pad, name) in [(1, "Other"), (2, "Twin"), (3, "Twin")] {
+            n.opened(pad, None, &info(name, false), PadLink::Unknown, t);
+            n.press(pad, t, true);
+        }
+        n.split(true, t);
+        n.stream(right, true, t);
+        assert!(!close_on(&mut n, 2, 1, right, t));
+        assert!(!close_on(&mut n, 3, 2, left, t));
+        let later = t + Duration::from_secs(30);
+        n.opened(8, None, &info("Twin", false), PadLink::Unknown, later);
+        assert_eq!(n.due(&[8]), [(8, 1)], "the lowest held place of its model");
+        assert_eq!(n.held_side(8), None, "that place may be its twin's");
+        n.opened(9, None, &info("Twin", false), PadLink::Unknown, later);
+        assert_eq!(n.due(&[9]), [(9, 2)]);
+        assert_eq!(
+            n.held_side(9),
+            None,
+            "nor is the place left over surely its own"
+        );
     }
 
     /// During a split a new controller takes no held place: it takes a free number and has no
