@@ -25,6 +25,8 @@ mod au_memory;
 
 mod mgmt;
 
+mod vr;
+
 pub use au_memory::*;
 pub use clipboard::*;
 pub use connect::*;
@@ -41,6 +43,7 @@ pub use planes::*;
 #[cfg(feature = "quic")]
 pub use screens::*;
 pub use video::*;
+pub use vr::*;
 
 #[cfg(feature = "quic")]
 use crate::*;
