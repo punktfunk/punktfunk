@@ -401,6 +401,18 @@ impl SendClock {
     }
 }
 
+/// One audio send's result as the loop reads it: `Err` means the client is gone. A packet a full
+/// send buffer refuses is counted in `lost` and the loop goes on as if the network had lost it.
+fn send_outcome(sent: std::io::Result<usize>, lost: &mut u64) -> std::io::Result<()> {
+    match sent {
+        Err(e) if super::is_buffer_full(&e) => {
+            *lost += 1;
+            Ok(())
+        }
+        sent => sent.map(drop),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn audio_body(
     lease: &mut audio::CaptureLease,
@@ -409,8 +421,8 @@ fn audio_body(
     rikeyid: i32,
     params: AudioParams,
     running: &AtomicBool,
-    // Tear the whole session down on send failure; otherwise video keeps streaming
-    // at the dead endpoint (`AppState::end_session`).
+    // Tears the whole session down when a send says the client is gone; otherwise video keeps
+    // streaming at the dead endpoint (`AppState::end_session`).
     on_lost: &super::OnSessionLost,
 ) -> Result<()> {
     let layout = layout_for(&params);
@@ -438,6 +450,7 @@ fn audio_body(
     let mut seq: u16 = 0;
     let mut timestamp: u32 = 0;
     let mut sent: u64 = 0;
+    let mut lost: u64 = 0;
     // FEC covers the payload exactly as sent, plaintext or ciphertext. The client
     // RS(4,2) path is not channel-gated.
     let fec = true;
@@ -498,8 +511,8 @@ fn audio_body(
             let iv_seq = (rikeyid as u32).wrapping_add(seq as u32);
             let payload = audio_payload(&out[..n], aes_key, iv_seq);
             let pkt = build_rtp(seq, timestamp, &payload);
-            if sock.send(&pkt).is_err() {
-                tracing::info!(sent, "audio: client unreachable — ending session");
+            if send_outcome(sock.send(&pkt), &mut lost).is_err() {
+                tracing::info!(sent, lost, "audio: client unreachable — ending session");
                 on_lost();
                 return Ok(());
             }
@@ -520,9 +533,10 @@ fn audio_body(
                                     fec_base_seq.wrapping_add((FEC_DATA_SHARDS + x) as u16);
                                 let fp =
                                     build_fec_rtp(rtp_seq, x as u8, fec_base_seq, fec_base_ts, par);
-                                if sock.send(&fp).is_err() {
+                                if send_outcome(sock.send(&fp), &mut lost).is_err() {
                                     tracing::info!(
                                         sent,
+                                        lost,
                                         "audio: client unreachable — ending session"
                                     );
                                     on_lost();
@@ -544,7 +558,7 @@ fn audio_body(
             timestamp = timestamp.wrapping_add(frame_ms as u32);
             sent += 1;
             if sent % 400 == 0 {
-                tracing::debug!(sent, "audio: streaming");
+                tracing::debug!(sent, lost, "audio: streaming");
             }
 
             // What the capture already holds joins `acc`, so the clock judges the whole backlog.
@@ -567,12 +581,32 @@ fn audio_body(
             }
         }
     }
+    if lost > 0 {
+        tracing::info!(sent, lost, "audio: packets lost to a full send buffer");
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_buffer_loses_the_packet_but_a_refused_send_ends_the_session() {
+        use std::io::{Error, ErrorKind};
+        let mut lost = 0;
+        assert!(send_outcome(Ok(12), &mut lost).is_ok());
+        assert!(send_outcome(Err(Error::from(ErrorKind::WouldBlock)), &mut lost).is_ok());
+        #[cfg(windows)] // WSAENOBUFS
+        assert!(send_outcome(Err(Error::from_raw_os_error(10055)), &mut lost).is_ok());
+        assert_eq!(lost, if cfg!(windows) { 2 } else { 1 });
+        for k in [ErrorKind::ConnectionRefused, ErrorKind::ConnectionReset] {
+            assert!(
+                send_outcome(Err(Error::from(k)), &mut lost).is_err(),
+                "{k:?}"
+            );
+        }
+    }
 
     #[test]
     fn rtp_header_layout() {
