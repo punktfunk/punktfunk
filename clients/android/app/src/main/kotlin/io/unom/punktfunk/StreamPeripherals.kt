@@ -270,6 +270,8 @@ internal class StreamPeripherals(
             // desktop rebuilds its banner text every frame for exactly this case.
             ui.padPresent = true
         }
+        // After every listener above: a slot keeps what it found set when it opened.
+        router.wakeHeld()
         // Steam Controller 2 as-is passthrough (opt-out): capture a wired/Puck USB pad — or an
         // already-paired BLE one — and forward its raw reports; the host mirrors a real
         // 28DE:1302 that its Steam drives directly, and Steam's rumble/settings writes come back
