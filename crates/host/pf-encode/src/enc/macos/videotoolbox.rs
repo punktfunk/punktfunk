@@ -413,6 +413,27 @@ pub(crate) struct VtEncoder {
     wake_set: bool,
     /// `poll` does not wait for a lone frame in flight: the wake brings the loop back for it.
     pipelined: bool,
+    /// [`Encoder::hold_to_one`]: one frame in flight while `pipelined` stays on.
+    held_to_one: bool,
+}
+
+/// The frames that may be in flight, and how long `poll` waits for the oldest of `pending`.
+/// Pipelined and not held to one frame, two may be in flight, and a lone one is not waited
+/// for: the wake brings the loop back for it. Otherwise one, waited for up to
+/// [`poll_budget_ms`].
+fn retrieve_bounds(
+    pipelined: bool,
+    held_to_one: bool,
+    pending: usize,
+    fps: u32,
+) -> (usize, Duration) {
+    let queues = pipelined && !held_to_one;
+    let budget = if queues && pending == 1 {
+        Duration::ZERO
+    } else {
+        Duration::from_millis(u64::from(poll_budget_ms(fps)))
+    };
+    (if queues { 2 } else { 1 }, budget)
 }
 
 // SAFETY: the encoder is driven from one thread at a time. The session's callback reaches only
@@ -448,6 +469,7 @@ impl VtEncoder {
             au_wake,
             wake_set: false,
             pipelined: false,
+            held_to_one: false,
         })
     }
 
@@ -786,18 +808,18 @@ impl Encoder for VtEncoder {
         self.hdr_meta = meta;
     }
 
-    /// The oldest frame's output. Pipelined, a lone frame in flight is not waited for; a frame
-    /// queued behind it means the encoder is a frame behind, and that waits up to
-    /// [`poll_budget_ms`] as sync retrieve does. Expiry is `Ok(None)`.
+    /// The oldest frame's output, waited for as long as [`retrieve_bounds`] allows. Expiry
+    /// is `Ok(None)`.
     fn poll(&mut self) -> Result<Option<EncodedFrame>> {
         let Some(&meta) = self.pending.front() else {
             return Ok(None);
         };
-        let budget = if self.pipelined && self.pending.len() == 1 {
-            Duration::ZERO
-        } else {
-            Duration::from_millis(u64::from(poll_budget_ms(self.cfg.fps)))
-        };
+        let (_, budget) = retrieve_bounds(
+            self.pipelined,
+            self.held_to_one,
+            self.pending.len(),
+            self.cfg.fps,
+        );
         let Some(out) = self.session.shared.take(budget) else {
             return Ok(None);
         };
@@ -832,11 +854,31 @@ impl Encoder for VtEncoder {
         self.au_wake.set(wake);
     }
 
-    /// Takes effect at once, both ways; on only while a wake is set. The loop winds it back
-    /// before its drain, which waits for every frame.
+    /// Takes effect at once, both ways; on only while a wake is set. Off also ends a hold to
+    /// one frame.
     fn set_pipelined(&mut self, on: bool) -> bool {
         self.pipelined = on && self.wake_set;
+        if !self.pipelined {
+            self.held_to_one = false;
+        }
         self.pipelined
+    }
+
+    /// One frame in flight, each waited for as sync retrieve waits. Pipelined retrieve and
+    /// the wake stay set.
+    fn hold_to_one(&mut self, on: bool) {
+        self.held_to_one = on;
+    }
+
+    /// Room for another frame by [`retrieve_bounds`].
+    fn can_submit(&self) -> bool {
+        let (limit, _) = retrieve_bounds(
+            self.pipelined,
+            self.held_to_one,
+            self.pending.len(),
+            self.cfg.fps,
+        );
+        self.pending.len() < limit
     }
 
     fn reconfigure_bitrate(&mut self, bps: u64) -> bool {

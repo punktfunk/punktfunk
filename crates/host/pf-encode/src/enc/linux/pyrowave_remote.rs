@@ -685,6 +685,11 @@ impl Encoder for RemotePyroWave {
         // Encode is synchronous: no frame waits in flight behind another.
     }
 
+    fn can_submit(&self) -> bool {
+        // The worker finishes each submission synchronously.
+        true
+    }
+
     fn set_au_wake(&mut self, _wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>) {
         // Synchronous: no AU finishes off the loop.
     }

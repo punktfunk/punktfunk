@@ -418,16 +418,33 @@ impl StreamState {
     }
 
     /// Submit this tick's frame (or wait on the driver's owed AUs), then poll every ready AU
-    /// into the send thread. `Continue` = the submit failed and the tick is spent on the
-    /// backoff; `Break` = the send thread is gone.
+    /// into the send thread. An encoder still full after a poll skips the tick. A new frame
+    /// the skip left unsent is still new at the next submit, not a repeat. `Continue` = the
+    /// submit failed and the tick is spent on the backoff; `Break` = the send thread is gone.
     pub(super) fn encode_and_send(&mut self, tick: Tick) -> Result<Flow> {
         self.encode_chain_ns = 0;
+        self.pipelining.submission_blocked = false;
+        if !self.live.enc.can_submit() {
+            if let Some(stamps) = self.tick_stamps
+                && let Flow::Break = self.drain_ready(&stamps)?
+            {
+                return Ok(Flow::Break);
+            }
+            if !self.live.enc.can_submit() {
+                self.pipelining.queued = true;
+                self.pipelining.submission_blocked = true;
+                self.frame_unsent |= !tick.repeat;
+                self.advance_encode_tick();
+                return Ok(Flow::Next);
+            }
+        }
         let Tick {
             t_cap: _,
             cap_us,
             repeat,
             measure,
         } = tick;
+        let repeat = repeat && !std::mem::take(&mut self.frame_unsent);
         let hdr_meta = self
             .live
             .capturer
@@ -454,7 +471,6 @@ impl StreamState {
         if stages && !repeat {
             push_stage(&mut self.diag.st_queue, queue_us, self.facts.perf);
         }
-        self.pipelining.queued = self.clock.inflight.len() >= 2;
         let t_submit = std::time::Instant::now();
         let wire_index = self
             .clock
@@ -506,6 +522,8 @@ impl StreamState {
             return Ok(Flow::Continue);
         }
         let submit_elapsed = t_submit.elapsed();
+        // `inflight` does not hold this frame yet.
+        self.pipelining.queued = self.clock.inflight.len() >= 2 || !self.live.enc.can_submit();
         let submit_us = if measure {
             submit_elapsed.as_micros() as u32
         } else {
@@ -515,11 +533,7 @@ impl StreamState {
             let us = submit_elapsed.as_micros() as u32;
             push_stage(&mut self.diag.st_submit, us, self.facts.perf);
         }
-        self.next = if frame_driven_enabled() && self.live.capturer.feed().is_some() {
-            std::time::Instant::now() + self.live.geometry.interval()
-        } else {
-            self.next + self.live.geometry.interval()
-        };
+        self.advance_encode_tick();
         for _ in 0..owed.unwrap_or(1) {
             self.clock.inflight.push_back((capture_ns, submit_ns));
         }
@@ -537,6 +551,16 @@ impl StreamState {
         };
         self.tick_stamps = Some(stamps);
         self.drain_ready(&stamps)
+    }
+
+    /// Move `next` one interval on: from now on the frame-driven path, else along the grid.
+    /// A tick a full encoder skipped moves it too.
+    fn advance_encode_tick(&mut self) {
+        self.next = if frame_driven_enabled() && self.live.capturer.feed().is_some() {
+            std::time::Instant::now() + self.live.geometry.interval()
+        } else {
+            self.next + self.live.geometry.interval()
+        };
     }
 
     /// Poll every ready AU into the send thread, then watch for a stall. `Break` = the send
@@ -834,7 +858,7 @@ impl StreamState {
     /// Pipelined-retrieve escalation on a sustained behind-cadence score, wound back after a
     /// clean run with a growing backoff; pipelined retrieve is judged on a full-budget chain
     /// (see [`encode_chain_pressure`]). `t_cap` is this tick's grab: a tick still inside the
-    /// frame interval is not behind.
+    /// frame interval is not behind. A tick a full encoder skipped is behind.
     ///
     /// A pipelined retrieve whose submits stay `queued` for [`QUEUED_RUN`] is held to one frame
     /// in flight, as sync retrieve is, with no session change. The queue costs latency on
@@ -857,12 +881,13 @@ impl StreamState {
         let interval = self.live.geometry.interval();
         let budget = cadence_budget(interval, self.src_period_ns);
         let schedule_behind = std::time::Instant::now() >= self.next + (budget - interval);
-        let encode_pressure = encode_chain_pressure(
-            budget,
-            self.encode_chain_ns,
-            p.pipelined_active && !p.held_to_one,
-            t_cap.elapsed() >= interval,
-        );
+        let encode_pressure = p.submission_blocked
+            || encode_chain_pressure(
+                budget,
+                self.encode_chain_ns,
+                p.pipelined_active && !p.held_to_one,
+                t_cap.elapsed() >= interval,
+            );
         let behind = schedule_behind || encode_pressure;
         p.behind_score = if behind {
             (p.behind_score + 1).min(BEHIND_SCORE_CAP)
@@ -1047,10 +1072,11 @@ impl StreamState {
     }
 
     /// A verdict flip, one line per [`CADENCE_LOG_MIN_GAP`] at most, with what it rests on:
-    /// this tick's encode chain and the last [`CHAIN_WINDOW`] ticks', the source period, the
-    /// path the encoder reads, and the producer pool's withheld peak since the last line. On
-    /// the frame-driven path a chain near the source period means the loop sets that period.
-    /// The first degraded line also logs the stage percentiles once without `PUNKTFUNK_PERF`.
+    /// this tick's encode chain and the last [`CHAIN_WINDOW`] ticks', whether a full encoder
+    /// skipped the tick, the source period, the path the encoder reads, and the producer
+    /// pool's withheld peak since the last line. On the frame-driven path a chain near the
+    /// source period means the loop sets that period. The first degraded line also logs the
+    /// stage percentiles once without `PUNKTFUNK_PERF`.
     fn log_cadence_flip(
         &mut self,
         degraded: bool,
@@ -1067,7 +1093,8 @@ impl StreamState {
             return;
         }
         let p = &self.pipelining;
-        let (behind_score, pipelined) = (p.behind_score, p.pipelined_active);
+        let (behind_score, pipelined, submission_blocked) =
+            (p.behind_score, p.pipelined_active, p.submission_blocked);
         let escalated = p.pipelined_active || p.deescalating;
         let (capture, capture_modifier) = capture_path(&self.live.frame);
         let capture_format = self.live.frame.format;
@@ -1080,6 +1107,7 @@ impl StreamState {
                     escalated,
                     pipelined,
                     encode_pressure,
+                    submission_blocked,
                     chain_us = self.encode_chain_ns / 1_000,
                     chain_us_p50 = chain.percentile(0.50),
                     chain_us_p90 = chain.percentile(0.90),
@@ -1454,6 +1482,168 @@ mod tests {
         }
         fn set_pipelined(&mut self, on: bool) -> bool {
             on
+        }
+    }
+
+    /// A full encoder that a poll leaves full skips the tick: no AU owed, the clock moves on,
+    /// and the tick is behind. A poll that makes room ends the skip, and the frame the skip
+    /// left unsent goes out as new, though the capture since had nothing newer.
+    #[test]
+    fn a_full_encoder_skips_the_next_capture_without_owing_an_au() {
+        let mut f = super::super::swap::tests::fake();
+        let _sent = sink(&mut f.st);
+        f.st.clock.inflight.clear();
+        let enc = Slots::default();
+        let done = enc.done.clone();
+        f.st.live.enc = Box::new(enc);
+        let p = &mut f.st.pipelining;
+        (p.pipelined_active, p.deescalating) = (false, false);
+        p.depth_frames = super::CADENCE_WARMUP_FRAMES;
+        f.st.next = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        let tick = |repeat| super::Tick {
+            t_cap: std::time::Instant::now(),
+            cap_us: 0,
+            repeat,
+            measure: false,
+        };
+        let next_ok = |st: &mut super::StreamState, repeat| {
+            assert!(matches!(
+                st.encode_and_send(tick(repeat)).unwrap(),
+                super::Flow::Next
+            ));
+        };
+        next_ok(&mut f.st, false);
+        assert_eq!(f.st.clock.inflight.len(), 1);
+        assert!(!f.st.pipelining.submission_blocked);
+
+        let next = f.st.next;
+        next_ok(&mut f.st, false);
+        assert_eq!(f.st.clock.inflight.len(), 1);
+        assert!(f.st.pipelining.submission_blocked);
+        assert!(f.st.next > next);
+        f.st.adapt_to_cadence(std::time::Instant::now());
+        assert_eq!(
+            f.st.pipelining.behind_score, 1,
+            "a skipped tick was on time"
+        );
+
+        done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        next_ok(&mut f.st, true);
+        assert!(!f.st.pipelining.submission_blocked, "the poll made no room");
+        assert_eq!(f.st.clock.inflight.len(), 1);
+        let stamps = f.st.tick_stamps.expect("a submit");
+        assert!(!stamps.repeat, "the skipped frame went out as a repeat");
+    }
+
+    /// An encoder that finishes nine frames in ten ticks, two at most in flight, keeps a frame
+    /// waiting behind another on every tick, and skips only one tick in ten. That standing
+    /// queue is held to one frame after [`super::QUEUED_RUN`].
+    #[test]
+    fn a_capped_standing_queue_is_held_to_one_frame() {
+        let mut f = super::super::swap::tests::fake();
+        let _sent = sink(&mut f.st);
+        f.st.clock.inflight.clear();
+        let enc = Slots {
+            pipelined: true,
+            ..Slots::default()
+        };
+        let done = enc.done.clone();
+        f.st.live.enc = Box::new(enc);
+        let p = &mut f.st.pipelining;
+        (p.pipeline_asked, p.pipelined_active, p.deescalating) = (true, true, false);
+        p.depth_frames = super::CADENCE_WARMUP_FRAMES;
+        f.st.next = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        let tick = |st: &mut super::StreamState, i: u32| {
+            if i % 10 != 9 {
+                done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            let tick = super::Tick {
+                t_cap: std::time::Instant::now(),
+                cap_us: 0,
+                repeat: false,
+                measure: false,
+            };
+            assert!(matches!(
+                st.encode_and_send(tick).unwrap(),
+                super::Flow::Next
+            ));
+            st.adapt_to_cadence(std::time::Instant::now());
+        };
+        let began = |st: &super::StreamState| st.pipelining.run.as_ref().map(|r| r.began);
+        for i in 0..20 {
+            tick(&mut f.st, i);
+        }
+        let first = began(&f.st).expect("no standing queue");
+        for i in 20..40 {
+            tick(&mut f.st, i);
+        }
+        assert_eq!(
+            began(&f.st),
+            Some(first),
+            "the run restarted while the queue stood"
+        );
+        f.st.pipelining.run.as_mut().unwrap().began -= super::QUEUED_RUN;
+        tick(&mut f.st, 40);
+        assert!(f.st.pipelining.held_to_one, "a standing queue stayed");
+    }
+
+    /// The loop's AUs go to a channel the test holds, so a poll that takes one goes on.
+    fn sink(st: &mut super::StreamState) -> std::sync::mpsc::Receiver<super::super::send::SendMsg> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(256);
+        st.send =
+            super::super::send::SendThread::new(std::sync::Arc::new(tx), std::thread::spawn(|| {}));
+        rx
+    }
+
+    /// Two frames in flight while pipelined and not held to one, else one, as VideoToolbox
+    /// takes them. Each count in `done` finishes the oldest frame.
+    #[derive(Default)]
+    struct Slots {
+        pending: usize,
+        pipelined: bool,
+        held: bool,
+        done: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl crate::encode::Encoder for Slots {
+        fn submit(&mut self, _frame: &crate::capture::CapturedFrame) -> anyhow::Result<()> {
+            assert!(self.can_submit(), "submitted to a full encoder");
+            self.pending += 1;
+            Ok(())
+        }
+        fn can_submit(&self) -> bool {
+            self.pending < if self.pipelined && !self.held { 2 } else { 1 }
+        }
+        fn poll(&mut self) -> anyhow::Result<Option<crate::encode::EncodedFrame>> {
+            use std::sync::atomic::Ordering::Relaxed;
+            if self.pending == 0
+                || self
+                    .done
+                    .fetch_update(Relaxed, Relaxed, |n| n.checked_sub(1))
+                    .is_err()
+            {
+                return Ok(None);
+            }
+            self.pending -= 1;
+            Ok(Some(crate::encode::EncodedFrame {
+                data: vec![0; 8],
+                pts_ns: 0,
+                keyframe: false,
+                recovery_anchor: false,
+                recovery_point: false,
+                recovery_close: false,
+                chunk_aligned: false,
+            }))
+        }
+        fn flush(&mut self) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn set_pipelined(&mut self, on: bool) -> bool {
+            self.pipelined = on;
+            on
+        }
+        fn hold_to_one(&mut self, on: bool) {
+            self.held = on;
         }
     }
 

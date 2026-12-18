@@ -284,6 +284,12 @@ pub trait Encoder: Send {
     fn hold_to_one(&mut self, on: bool) {
         self.set_pipelined(!on);
     }
+    /// Whether the encoder has room for another frame. While it has none, the native
+    /// stream's first screen polls, then skips the tick. Its further screens and GameStream
+    /// submit without asking. Default: always room.
+    fn can_submit(&self) -> bool {
+        true
+    }
     /// The loop's wake for a pipelined access unit: the backend calls it, from any thread,
     /// once [`poll`](Self::poll) would return that AU, so the loop collects it between ticks.
     /// Kept across rebuilds; `None` clears it. Default: ignored, the AU waits for the next tick.

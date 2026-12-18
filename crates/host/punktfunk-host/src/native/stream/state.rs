@@ -122,9 +122,12 @@ pub(super) struct Pipelining {
     pub(super) ahead_run: u32,
     pub(super) deescalate_not_before: Option<std::time::Instant>,
     pub(super) deescalate_backoff: std::time::Duration,
-    /// This tick's submit found two or more frames still in flight: the encoder is behind
+    /// This tick's frame waits behind another: its submit found two or more frames still in
+    /// flight or filled the encoder, or the encoder had no room for it. The encoder is behind
     /// the loop, and each frame waits for the ones before it.
     pub(super) queued: bool,
+    /// The encoder had no room for this tick's frame after a poll, and the tick was skipped.
+    pub(super) submission_blocked: bool,
     /// The current run. While the retrieve queues, a run is every submit `queued`. Otherwise
     /// it is the behind score above zero.
     pub(super) run: Option<Run>,
@@ -164,6 +167,7 @@ impl Pipelining {
             deescalate_not_before: None,
             deescalate_backoff: super::encode::DEESCALATE_BACKOFF_START,
             queued: false,
+            submission_blocked: false,
             run: None,
             held_to_one: false,
             queued_fps: None,
@@ -341,6 +345,8 @@ pub(super) struct StreamState {
     pub(super) encode_chain_ns: u64,
     /// The last submit's stamps, for the AUs the wait after it collects.
     pub(super) tick_stamps: Option<super::encode::Stamps>,
+    /// A tick a full encoder skipped captured `live.frame`: the next submit sends it as new.
+    pub(super) frame_unsent: bool,
     /// This encoder has ended a tick wait with a finished access unit. Until it has, a wait
     /// counts on no ring.
     pub(super) au_rings: bool,
@@ -784,6 +790,7 @@ impl StreamState {
             src_period_ns: None,
             encode_chain_ns: 0,
             tick_stamps: None,
+            frame_unsent: false,
             au_rings: false,
             last_real_cap: None,
             live_session,

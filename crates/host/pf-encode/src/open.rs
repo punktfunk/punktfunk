@@ -123,6 +123,9 @@ impl Encoder for TrackedEncoder {
     fn hold_to_one(&mut self, on: bool) {
         self.inner.hold_to_one(on)
     }
+    fn can_submit(&self) -> bool {
+        self.inner.can_submit()
+    }
     fn set_au_wake(&mut self, wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>) {
         self.inner.set_au_wake(wake)
     }

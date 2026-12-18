@@ -218,7 +218,69 @@ fn has_mastering_sei(au: &[u8]) -> bool {
     })
 }
 
+/// A 4K HDR session uses the hardware HEVC Main 10 path.
+fn uhd_hdr() -> OpenParams {
+    OpenParams {
+        fps: 120,
+        bit_depth: 10,
+        hdr: true,
+        format: PixelFormat::P010,
+        ..params(Codec::H265, 3840, 2160, 80_000_000)
+    }
+}
+
+/// Queueing, two frames fit and a lone one is not waited for. Held to one frame, or sync,
+/// one fits and each is waited for.
+#[test]
+fn the_retrieve_mode_sets_room_and_wait() {
+    let budget = Duration::from_millis(u64::from(poll_budget_ms(120)));
+    assert_eq!(retrieve_bounds(true, false, 1, 120), (2, Duration::ZERO));
+    assert_eq!(retrieve_bounds(true, false, 2, 120), (2, budget));
+    assert_eq!(retrieve_bounds(true, true, 1, 120), (1, budget));
+    assert_eq!(retrieve_bounds(false, false, 1, 120), (1, budget));
+}
+
 const CODECS: [Codec; 2] = [Codec::H264, Codec::H265];
+
+#[test]
+#[ignore = "needs the media engine"]
+fn the_loop_can_hold_a_live_videotoolbox_queue_to_one_frame() {
+    let p = uhd_hdr();
+    let mut enc = VtEncoder::open(&p).unwrap();
+    enc.set_au_wake(Some(Arc::new(|| {})));
+    let frame = |n| {
+        pixel_frame(
+            p.width,
+            p.height,
+            n,
+            kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+        )
+    };
+
+    let first = frame(1);
+    let second = frame(2);
+    assert!(enc.can_submit());
+    enc.submit(&first).unwrap();
+    assert!(enc.can_submit());
+    enc.submit(&second).unwrap();
+    assert!(!enc.can_submit());
+
+    enc.hold_to_one(true);
+    assert!(enc.pipelined);
+    enc.flush().unwrap();
+    assert_eq!(enc.poll().unwrap().unwrap().pts_ns, first.pts_ns);
+    assert!(!enc.can_submit());
+    assert_eq!(enc.poll().unwrap().unwrap().pts_ns, second.pts_ns);
+    assert!(enc.can_submit());
+
+    let third = frame(3);
+    enc.submit(&third).unwrap();
+    assert!(!enc.can_submit());
+    enc.hold_to_one(false);
+    assert!(enc.can_submit());
+    enc.flush().unwrap();
+    assert_eq!(enc.poll().unwrap().unwrap().pts_ns, third.pts_ns);
+}
 
 #[test]
 #[ignore = "needs the media engine"]

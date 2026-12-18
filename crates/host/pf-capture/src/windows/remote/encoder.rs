@@ -583,6 +583,11 @@ impl Encoder for EncoderProxy {
         // The driver's encode thread retrieves: the host holds no queue to bound.
     }
 
+    fn can_submit(&self) -> bool {
+        // The driver produces access units before the host reads them.
+        true
+    }
+
     fn set_au_wake(&mut self, _wake: Option<Arc<dyn Fn() + Send + Sync>>) {
         // `ready_aus` waits on the section's own event.
     }
