@@ -1,5 +1,5 @@
 use pf_vr_proto::driver::{DriverLink, Event, LinkError};
-use pf_vr_proto::msg::{device, range, semaphore, FormatModifier, Haptic, Health};
+use pf_vr_proto::msg::{device, range, refuse, semaphore, FormatModifier, Haptic, Health};
 use pf_vr_proto::pose::{BodyPose, Pose};
 use pf_vr_proto::{monotonic_ns, XB24, XB30};
 use std::path::PathBuf;
@@ -72,14 +72,27 @@ pub fn fake_pose(frame: u64) -> Pose {
     }
 }
 
-/// Connect, then tick until [`Options::frames`], [`Options::stop`] or the host's quit. An error
-/// is the link ending: the host refused the driver, left, or sent what the driver does not
+/// How long a driver the host refused as busy waits before it connects again: the real
+/// driver's first pause.
+const BUSY_PAUSE: Duration = Duration::from_millis(250);
+
+/// Connect, then tick until [`Options::frames`], [`Options::stop`] or the host's quit. A refusal
+/// as busy is tried again after [`BUSY_PAUSE`] until [`Options::stop`]: the host frees the slot
+/// of a driver that left only once its reader sees the socket close. An error is the link
+/// ending: the host refused the driver otherwise, left, or sent what the driver does not
 /// accept. The report so far comes with it.
 pub fn run(opts: &Options) -> Result<Report, Box<(LinkError, Report)>> {
     let mut report = Report::default();
-    let mut link = match DriverLink::connect(&opts.path, &opts.caps) {
-        Ok(link) => link,
-        Err(e) => return Err(Box::new((e, report))),
+    let mut link = loop {
+        match DriverLink::connect(&opts.path, &opts.caps) {
+            Ok(link) => break link,
+            Err(LinkError::Refused(r))
+                if r.reason == refuse::BUSY && !opts.stop.load(Ordering::Relaxed) =>
+            {
+                std::thread::sleep(BUSY_PAUSE);
+            }
+            Err(e) => return Err(Box::new((e, report))),
+        }
     };
     match ticks(opts, &mut link, &mut report) {
         Ok(()) => Ok(report),
