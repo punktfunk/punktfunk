@@ -214,7 +214,7 @@ pub unsafe extern "C" fn punktfunk_sides_held(held: *const c_char) -> *mut c_cha
             .map(|(number, left)| {
                 let mut tag = tag(number);
                 tag["alpha"] = alpha.into();
-                tag["line"] = pf_console_ui::held_line(left).into();
+                tag["line"] = pf_client_core::players::held_line(left).into();
                 tag
             })
             .collect();

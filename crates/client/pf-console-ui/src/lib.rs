@@ -99,7 +99,6 @@ pub use platform::Platform;
 pub use ring::Ring;
 pub use roster::Roster;
 pub use screens::map::{Map, MapAction, Plays};
-pub use screens::players::held_line;
 pub use screens::prompt::Prompt;
 pub use screens::{Device, EditField, Pairs};
 pub use shell::{ConsoleOptions, DeviceScreen, DEFAULT_GPU_CACHE_BYTES, MIN_GPU_CACHE_BYTES};
