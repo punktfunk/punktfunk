@@ -41,6 +41,8 @@ struct Row {
     removed: &'static [u8],
     /// The remembered order at the end, by pad; `None` leaves it unchecked.
     placed: Option<&'static [u32]>,
+    /// The pads whose controller carries the placed mark at the end; `None` leaves it unchecked.
+    marked: Option<&'static [u32]>,
     waits_on: Option<u8>,
 }
 
@@ -52,6 +54,7 @@ const ROW: Row = Row {
     held: &[],
     removed: &[],
     placed: None,
+    marked: None,
     waits_on: None,
 };
 
@@ -124,6 +127,13 @@ fn run(row: &Row) {
         let want: Vec<PadId> = order.iter().map(|&k| id(k)).collect();
         let have: Vec<PadId> = p.order().iter().map(|o| o.id.clone()).collect();
         assert_eq!(have, want, "{name}: order");
+    }
+    if let Some(marked) = row.marked {
+        let have: Vec<u32> = (p.controllers().iter())
+            .filter(|c| c.placed)
+            .filter_map(|c| c.pad)
+            .collect();
+        assert_eq!(have, marked, "{name}: marked placed");
     }
     assert_eq!(p.waits_on(), row.waits_on, "{name}: waits on");
     let board: Vec<u8> = p
@@ -209,6 +219,13 @@ const TABLE: &[Row] = &[
         ..ROW
     },
     Row {
+        name: "R4 a swap places both and nobody behind them",
+        script: &[E::C(1), E::C(2), E::C(3), E::To(2, 1)],
+        numbers: &[(2, Some(1)), (1, Some(2)), (3, Some(3))],
+        placed: Some(&[2, 1]),
+        ..ROW
+    },
+    Row {
         name: "R4 a step places everyone ahead of it too, so nobody else moves",
         script: &[E::C(1), E::C(2), E::C(3), E::To(3, 2)],
         numbers: &[(1, Some(1)), (3, Some(2)), (2, Some(3))],
@@ -285,6 +302,22 @@ const TABLE: &[Row] = &[
         ..ROW
     },
     Row {
+        name: "R5 a controller that drops leaves the ask, and returns as one yet to press",
+        script: &[
+            E::C(1),
+            E::C(2),
+            E::Ask(Ask::Start),
+            E::P(1),
+            E::G(1),
+            E::Again(5, 1),
+            E::P(2),
+        ],
+        numbers: &[(2, Some(1)), (5, Some(2))],
+        placed: Some(&[2, 1]),
+        waits_on: Some(2),
+        ..ROW
+    },
+    Row {
         name: "R6 forget drops the placement",
         order: &[2, 1],
         script: &[E::C(1), E::C(2), E::Forget(2)],
@@ -326,6 +359,7 @@ const TABLE: &[Row] = &[
         ],
         numbers: &[(1, Some(1)), (2, Some(2))],
         placed: Some(&[2]),
+        marked: Some(&[]),
         ..ROW
     },
     Row {
@@ -403,6 +437,24 @@ const TABLE: &[Row] = &[
             E::Again(5, 2),
         ],
         numbers: &[(1, Some(1)), (5, Some(2)), (3, Some(3))],
+        ..ROW
+    },
+    Row {
+        name: "hold: a returning controller takes its own number before a lower held one",
+        script: &[
+            E::C(1),
+            E::C(2),
+            E::C(3),
+            E::Play,
+            E::P(1),
+            E::P(2),
+            E::P(3),
+            E::G(2),
+            E::G(3),
+            E::Again(5, 3),
+        ],
+        numbers: &[(1, Some(1)), (5, Some(3))],
+        held: &[2],
         ..ROW
     },
     Row {
@@ -716,8 +768,20 @@ fn time_never_runs_backwards() {
 
 #[test]
 fn colours_follow_the_number() {
-    assert_eq!(colour(1), [107, 166, 255]);
-    assert_eq!(colour(2), [255, 122, 107]);
+    // R7's order. The design names the colours, not their values.
+    let named = [
+        ("blue", [107, 166, 255]),
+        ("red", [255, 122, 107]),
+        ("green", [74, 222, 148]),
+        ("pink", [245, 140, 222]),
+        ("orange", [255, 166, 77]),
+        ("cyan", [77, 214, 235]),
+        ("yellow", [245, 214, 77]),
+        ("purple", [168, 128, 255]),
+    ];
+    for (n, (name, rgb)) in (1..).zip(named) {
+        assert_eq!(colour(n), rgb, "Player {n} is {name}");
+    }
     assert_eq!(colour(9), colour(1));
     assert_eq!(colour(16), colour(8));
     assert_eq!(colour(0), colour(1));
