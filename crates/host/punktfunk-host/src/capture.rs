@@ -529,7 +529,8 @@ pub fn capture_virtual_output(
 /// must take an HDR mode, a mirrored one is captured as it stands.
 /// The compositor's row says where the answer comes from. On Linux, our own build (gamescope):
 /// host knob, `packaging/gamescope` 10-bit BT.2020/PQ, a spawned (not attached-foreign)
-/// sub-mode, and no earlier virtual-output HDR downgrade latched. Direct capture (Hyprland,
+/// sub-mode, a capture that takes 10-bit (no `PUNKTFUNK_FORCE_SHM`), and no earlier
+/// virtual-output HDR downgrade latched. Direct capture (Hyprland,
 /// wlroots): a head lit in BT.2020 PQ ([`direct_capture_hdr`], which asks `encoder`). Anything
 /// else on Linux is 8-bit; GNOME 50+ portal HDR is the GameStream plane
 /// (`gamestream::launch_hdr_capable`).
@@ -544,6 +545,7 @@ pub fn capturer_supports_hdr_for(
             Some(c) if c.hdr().is_own_build() => {
                 return pf_host_config::config().gamescope_hdr
                     && pf_vdisplay::gamescope_hdr_available(gamescope_route)
+                    && pf_capture::virtual_output_takes_ten_bit()
                     && !pf_capture::hdr_capture_failed(pf_capture::HdrSource::VirtualOutput);
             }
             Some(c) if c.hdr().captured_directly() => {
@@ -589,15 +591,19 @@ fn direct_capture_hdr(
 }
 
 /// Does the source composite 10-bit SDR itself? As the row says: our own gamescope build from
-/// `+pfhdr26`, which offers its 10-bit formats under BT.709, and a capturer that composes it,
-/// Windows composing the virtual display in SDR wide colour (FP16). Such a session needs no
-/// widening opt-in.
+/// `+pfhdr26`, which offers its 10-bit formats under BT.709 to a capture that takes them, and
+/// a capturer that composes it, Windows composing the virtual display in SDR wide colour
+/// (FP16). Such a session needs no widening opt-in.
 pub fn capturer_delivers_sdr10_for(
     compositor: Option<crate::vdisplay::Compositor>,
     gamescope_route: Option<&crate::vdisplay::GamescopeRoute>,
 ) -> bool {
     match compositor {
-        Some(c) if c.hdr().is_own_build() => pf_vdisplay::gamescope_sdr10_capture(gamescope_route),
+        #[cfg(target_os = "linux")]
+        Some(c) if c.hdr().is_own_build() => {
+            pf_vdisplay::gamescope_sdr10_capture(gamescope_route)
+                && pf_capture::virtual_output_takes_ten_bit()
+        }
         Some(c) if c.hdr().sdr10_from_capturer() => pf_capture::capturer_delivers_sdr10(),
         _ => false,
     }
