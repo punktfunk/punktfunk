@@ -10,9 +10,7 @@
 use super::cursor::settle_portal_cursor;
 #[cfg(target_os = "linux")]
 use super::pipeline::reattach_pipeline;
-use super::pipeline::{
-    build_pipeline, build_pipeline_with_retry, is_permanent_build_error, BuildRequest, Pipeline,
-};
+use super::pipeline::{build_pipeline, build_pipeline_with_retry, BuildRequest, Pipeline};
 use super::rebuild_plan::{
     self, Build, DisplayChange, Rate, RebuildAsk, RebuildFacts, RebuildPlan, Screens, Tell,
 };
@@ -21,8 +19,8 @@ use super::swap::Next;
 use super::*;
 use crate::bringup::Trace;
 use crate::encode_recovery::{
-    count_capture_loss, follow_source_mode, rebuild_after_capture_loss, CaptureLossRebuild,
-    EncoderWatchdog, RebuildBudget, SourceFollow,
+    count_capture_loss, follow_source_mode, is_permanent_build_error, rebuild_after_capture_loss,
+    CaptureLossRebuild, EncoderWatchdog, RebuildBudget, SourceFollow,
 };
 use crate::native::geometry::{Geometry, Hold, Tenure};
 use crate::session_plan::open_session_encoder_with;

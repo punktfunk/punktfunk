@@ -1,7 +1,8 @@
 //! Encoder and capture recovery policy both encode loops share: the silent-wedge watch with
 //! its in-place reset budget, the submit-error and ladder-rung hooks around it, and the time a
 //! capture loss may spend rebuilding. [`rebuild_after_capture_loss`] and [`follow_source_mode`]
-//! spend those budgets for a loop that lost or outgrew its source.
+//! spend those budgets for a loop that lost or outgrew its source. [`build_with_retry`] is how
+//! a session's source build retries a missed first frame.
 
 use anyhow::{Context as _, Result};
 use std::time::{Duration, Instant};
@@ -385,6 +386,211 @@ pub(crate) fn rebuild_after_capture_loss<L: CaptureLossRebuild>(
             }
         }
     }
+}
+
+/// A first attempt's first-frame budget, or the display's own
+/// [`first_frame_wait`](crate::vdisplay::VirtualDisplay::first_frame_wait) when longer. Later
+/// attempts wait the capturer's own default.
+pub(crate) const FIRST_ATTEMPT_FRAME_BUDGET: Duration = Duration::from_millis(2500);
+
+/// Build a source on `vd` over `attempts`, retrying transient first-frame races. Permanent
+/// errors short-circuit, except a driver with no render device, which gets one adapter reload
+/// first ([`cycled_driver_for`]). A failed attempt drops what it built so the next create is
+/// clean. `attempts` are the attempt numbers to run: `build` gets
+/// [`FIRST_ATTEMPT_FRAME_BUDGET`] on attempt 1 and `None` (the capturer's default) on every
+/// other. A try that fails while the display's app is still starting
+/// ([`first_frame_wait`](crate::vdisplay::VirtualDisplay::first_frame_wait)) costs no attempt.
+/// Every try after the first stops once `ending` says the session is over. An error that
+/// ends the build for good passes through `for_good` before it is reported.
+pub(crate) fn build_with_retry<T>(
+    vd: &mut Box<dyn crate::vdisplay::VirtualDisplay>,
+    ending: &dyn Fn() -> bool,
+    attempts: std::ops::RangeInclusive<u32>,
+    for_good: &dyn Fn(anyhow::Error) -> anyhow::Error,
+    mut build: impl FnMut(&mut Box<dyn crate::vdisplay::VirtualDisplay>, Option<Duration>) -> Result<T>,
+) -> Result<T> {
+    let mut backoff = Duration::from_millis(500);
+    let (first, last) = (*attempts.start(), *attempts.end());
+    let mut attempt = first;
+    for tries in 1u32.. {
+        if (attempt > 1 || tries > 1) && ending() {
+            anyhow::bail!(
+                "session ended (client disconnected) during pipeline build — aborting retries \
+                 after {} tries",
+                first + tries - 2
+            );
+        }
+        let first_frame_budget = (attempt == 1).then_some(FIRST_ATTEMPT_FRAME_BUDGET);
+        match build(vd, first_frame_budget) {
+            Ok(built) => {
+                if tries > 1 {
+                    tracing::info!(attempt, tries, "pipeline up after retry");
+                }
+                return Ok(built);
+            }
+            Err(e) => {
+                let chain = format!("{e:#}");
+                let permanent = is_permanent_build_error(&chain) && !cycled_driver_for(&e);
+                // A display whose app still starts is blank for that reason, not for a fault.
+                let starting = !permanent && vd.first_frame_wait().is_some();
+                if permanent || (attempt == last && !starting) {
+                    let why = if permanent {
+                        "permanent"
+                    } else {
+                        "out of retries"
+                    };
+                    return Err(for_good(e)).with_context(|| {
+                        format!("pipeline build failed ({why}) after {attempt} attempt(s)")
+                    });
+                }
+                if starting {
+                    tracing::info!(
+                        attempt,
+                        tries,
+                        "no picture yet while the display's app starts — waiting again"
+                    );
+                } else {
+                    tracing::warn!(
+                        attempt,
+                        max = last,
+                        backoff_ms = backoff.as_millis() as u64,
+                        error = %chain,
+                        "pipeline build failed — retrying"
+                    );
+                    attempt += 1;
+                }
+                std::thread::sleep(backoff);
+                backoff = (backoff * 2).min(Duration::from_secs(2));
+            }
+        }
+    }
+    unreachable!("the final attempt returns inside the loop")
+}
+
+/// A lease on `vd`'s display that [`build_with_retry`]'s attempts share when the capture is
+/// IDD push, held until the build ends. A failed attempt's capturer drop then leaves the
+/// monitor active, and the next attempt joins it: without the lease the monitor lingers, and
+/// the next acquire tears it down and adds it again. `None` for any other capture.
+pub(crate) fn idd_retry_hold(
+    vd: &mut Box<dyn crate::vdisplay::VirtualDisplay>,
+    capture: crate::session_plan::CaptureBackend,
+    mode: punktfunk_core::Mode,
+    who: Option<[u8; 32]>,
+    glass: crate::vdisplay::Glass,
+    quit: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> Result<Option<crate::vdisplay::VirtualOutput>> {
+    if capture != crate::session_plan::CaptureBackend::IddPush {
+        return Ok(None);
+    }
+    crate::vdisplay::registry::acquire(vd, mode, who, glass, quit, None)
+        .context("acquire virtual output for the session (retry-hold lease)")
+        .map(Some)
+}
+
+/// `capturer`'s first frame on `vd`. `budget` is a provisional wait, at least the display's
+/// own `first_frame_wait`; `None` waits the capturer's default. A miss on a display the
+/// registry handed back (`reused`) marks it failed, so the next attempt creates one.
+pub(crate) fn first_frame(
+    vd: &dyn crate::vdisplay::VirtualDisplay,
+    capturer: &mut dyn crate::capture::Capturer,
+    budget: Option<Duration>,
+    reused: Option<u64>,
+) -> Result<crate::capture::CapturedFrame> {
+    // A display still starting its app gets the rest of that start, still provisional.
+    let first = capturer.next_frame(match budget {
+        Some(b) => {
+            pf_capture::FirstFrame::Provisional(vd.first_frame_wait().map_or(b, |w| w.max(b)))
+        }
+        None => pf_capture::FirstFrame::Default,
+    });
+    let frame = first.context("first frame");
+    if let (Err(_), Some(g)) = (&frame, reused) {
+        crate::vdisplay::registry::mark_failed(g);
+    }
+    frame
+}
+
+/// A driver that cannot create its render device fails every open until the adapter reloads
+/// into a fresh WUDFHost, so that failure earns one reload and a retry. At most once a minute
+/// host-wide: the rebuild loop calls this once per build.
+#[cfg(target_os = "windows")]
+fn cycled_driver_for(e: &anyhow::Error) -> bool {
+    const COOLDOWN: Duration = Duration::from_secs(60);
+    static LAST: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+    if !is_driver_no_device(e) {
+        return false;
+    }
+    {
+        let mut last = LAST.lock().unwrap_or_else(|p| p.into_inner());
+        if last.is_some_and(|t| t.elapsed() < COOLDOWN) {
+            return false;
+        }
+        *last = Some(Instant::now());
+    }
+    match crate::vdisplay::driver::force_driver_cycle_if_sole() {
+        Ok(()) => {
+            tracing::warn!("driver adapter reloaded for a missing render device — retrying");
+            true
+        }
+        Err(e) => {
+            tracing::warn!(
+                error = %format!("{e:#}"),
+                "driver cycle for a missing render device did not run"
+            );
+            false
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn cycled_driver_for(_: &anyhow::Error) -> bool {
+    false
+}
+
+/// `SET_ENCODE` answered `NO_DEVICE` for a render device that would not create. A missing
+/// swap-chain is Windows' decision, which a reload does not change.
+#[cfg(target_os = "windows")]
+fn is_driver_no_device(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<pf_capture::DriverEncodeOpenError>()
+        .is_some_and(|d| {
+            d.status == pf_driver_proto::encode::SET_ENCODE_NO_DEVICE && !d.is_no_swap_chain()
+        })
+}
+
+/// Permanent = retrying cannot help this session. Match our English prefix, not KWin's translated payload.
+pub(crate) fn is_permanent_build_error(chain: &str) -> bool {
+    const PERMANENT: &[&str] = &[
+        "virtual displays require linux",
+        "unknown punktfunk_compositor",
+        "compositor not detected",
+        "kwin virtual output failed",
+        "must be a node id",
+        "is it installed",
+        "capture/encoder negotiation mismatch",
+        "driver encoder open failed",
+        // A backend compiled out cannot appear on a retry, and each one costs
+        // the user's real monitor a disable/restore cycle.
+        "this build left out",
+        // A pinned monitor the host does not have. Retrying holds the client on a
+        // black screen for the whole backoff before saying so.
+        "no monitor named",
+        // Stock niri stays without virtual outputs until its owner installs biri.
+        "this niri has no virtual outputs",
+        // An output with no PipeWire node has nothing to fall back to.
+        "has no pipewire node",
+        // An Umbriel without virtual outputs stays so until it is updated.
+        "predates virtual outputs",
+        // Every request to this Umbriel fails the same way until the host is updated.
+        "parses neither request shape",
+        // A mango older than 0.17.1 stays so until it is updated.
+        "can't name a virtual output",
+        // A nested mango makes windows, not screens, for as long as it runs nested.
+        "its virtual outputs are windows",
+        // The screen's one stream stays in the other session's format while that one lives.
+        "shared capture is taken",
+    ];
+    let lower = chain.to_ascii_lowercase();
+    PERMANENT.iter().any(|p| lower.contains(p))
 }
 
 /// A source's pixel format and size.
@@ -780,5 +986,95 @@ pub(crate) mod tests {
             assert!(format!("{e:#}").contains("within the rebuild budget"));
             assert_eq!(l.calls, ["build first"]);
         }
+    }
+
+    #[test]
+    fn permanent_errors_short_circuit_retry() {
+        assert!(is_permanent_build_error(
+            "create virtual output: KWin virtual output failed: Could not find output"
+        ));
+        assert!(is_permanent_build_error(
+            "create virtual output: KWin virtual output failed: Não foi possível encontrar saída"
+        ));
+        assert!(is_permanent_build_error(
+            "unknown PUNKTFUNK_COMPOSITOR 'foo' (kwin|wlroots|mutter|gamescope)"
+        ));
+        assert!(is_permanent_build_error(
+            "spawn gamescope (is it installed? `apt install gamescope`)"
+        ));
+        assert!(is_permanent_build_error("virtual displays require Linux"));
+        assert!(is_permanent_build_error(
+            "first frame: shared capture is taken in another format: no PipeWire frame within 10s"
+        ));
+        assert!(is_permanent_build_error(
+            "open capture: direct capture refused and the backend has no PipeWire node: no \
+             ext_image_copy_capture_manager_v1"
+        ));
+        assert!(is_permanent_build_error(
+            "create virtual output: umbriel has no output-destroy: it predates virtual outputs \
+             (2026-09-28); update it"
+        ));
+        assert!(is_permanent_build_error(
+            "create virtual output: mango 0.16.2 can't name a virtual output; update it to 0.17.1 \
+             or newer"
+        ));
+        assert!(is_permanent_build_error(
+            "create virtual output: mango runs nested (WL-1): its virtual outputs are windows, not \
+             screens"
+        ));
+        assert!(!is_permanent_build_error(
+            "create virtual output: KWin created the virtual output disabled and refused to \
+             stream it (stream_virtual_output failed: Não foi possível encontrar saída); enabled \
+             it over output management (head Virtual-punktfunk-a1b2) — the retry picks up the \
+             configuration KWin just persisted"
+        ));
+        assert!(!is_permanent_build_error(
+            "first frame: no PipeWire frame within 10s (node 42): format negotiation never completed"
+        ));
+        assert!(!is_permanent_build_error(
+            "create virtual output: timed out creating the KWin virtual output"
+        ));
+        assert!(is_permanent_build_error(
+            "open video encoder: hevc on NVIDIA needs the direct-SDK NVENC backend, which this \
+             build left out — build with --features punktfunk-host/nvenc"
+        ));
+        assert!(is_permanent_build_error(
+            "create virtual output: no monitor named \"HDMI-A-3\" — this host has: HDMI-A-1"
+        ));
+        assert!(is_permanent_build_error(
+            "create virtual output: umbriel parses neither request shape this host sends: update \
+             the host"
+        ));
+        assert!(!is_permanent_build_error("open NVENC: device busy"));
+    }
+
+    /// Stock niri does not grow virtual outputs between attempts. Reads the real error's chain.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn stock_niri_is_permanent() {
+        let chain = format!(
+            "{:#}",
+            anyhow::Error::new(pf_vdisplay::NoVirtualOutputs).context("create virtual output")
+        );
+        assert!(is_permanent_build_error(&chain), "{chain}");
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn driver_no_device_is_found_through_the_context_chain() {
+        use pf_driver_proto::encode::{SET_ENCODE_NO_BACKEND, SET_ENCODE_NO_DEVICE};
+        let open = |status, name: &str| {
+            anyhow::Error::new(pf_capture::DriverEncodeOpenError {
+                backends: [1, 0, 0, 0],
+                status,
+                error: 0x8007_000Eu32 as i32,
+                name: name.into(),
+            })
+            .context("open video encoder")
+        };
+        assert!(is_driver_no_device(&open(SET_ENCODE_NO_DEVICE, "d3d11")));
+        assert!(!is_driver_no_device(&open(SET_ENCODE_NO_BACKEND, "d3d11")));
+        // A dark console display: Windows never assigned a swap-chain. No reload.
+        assert!(!is_driver_no_device(&open(SET_ENCODE_NO_DEVICE, "noswap")));
     }
 }
