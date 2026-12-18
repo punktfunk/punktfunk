@@ -772,4 +772,48 @@ mod session_tests {
         assert!(state.quit.load(Ordering::SeqCst));
         assert!(!state.streaming.load(Ordering::SeqCst));
     }
+
+    /// Each row: what is live before the end, and whether it is a quit. Every end lowers both
+    /// flags and takes the launch; it answers whether video was live, and only a quit sets `quit`.
+    #[test]
+    fn an_end_answers_for_video_alone() {
+        use std::sync::atomic::Ordering;
+        for (video, audio, launch, quit) in [
+            (false, false, false, false),
+            (false, false, false, true),
+            (true, false, false, false),
+            (false, true, false, false),
+            (false, false, true, false),
+            (false, true, true, true),
+            (true, true, true, true),
+        ] {
+            let state = test_state();
+            state.streaming.store(video, Ordering::SeqCst);
+            state.audio_streaming.store(audio, Ordering::SeqCst);
+            if launch {
+                *state.launch.lock().unwrap() = Some(crate::gamestream::LaunchSession {
+                    gcm_key: [0; 16],
+                    rikeyid: 0,
+                    width: 1280,
+                    height: 720,
+                    fps: 60,
+                    appid: 1,
+                    host_audio: false,
+                    peer_ip: None,
+                    owner_fp: None,
+                });
+            }
+            let row = (video, audio, launch, quit);
+            let answer = if quit {
+                state.quit_session("row")
+            } else {
+                state.end_session("row")
+            };
+            assert_eq!(answer, video, "{row:?}");
+            assert!(!state.streaming.load(Ordering::SeqCst), "{row:?}");
+            assert!(!state.audio_streaming.load(Ordering::SeqCst), "{row:?}");
+            assert!(state.launch.lock().unwrap().is_none(), "{row:?}");
+            assert_eq!(state.quit.load(Ordering::SeqCst), quit, "{row:?}");
+        }
+    }
 }
