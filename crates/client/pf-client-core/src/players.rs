@@ -62,6 +62,15 @@ pub fn pad_id(serial: Option<&str>, key: &str, ordinal: u8) -> PadId {
     }
 }
 
+impl PadId {
+    /// The key a controller with no serial is known by, its ordinal left off; `None` for a
+    /// serial.
+    fn key(&self) -> Option<&str> {
+        let rest = self.0.strip_prefix("key:")?;
+        Some(rest.rsplit_once('#').map_or(rest, |(key, _)| key))
+    }
+}
+
 impl fmt::Display for PadId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.0.starts_with("sn:") {
@@ -242,6 +251,13 @@ impl Players {
     /// Every connected controller and every held number, in board order.
     pub fn controllers(&self) -> &[Controller] {
         &self.list
+    }
+
+    /// `c` has no serial and another controller, connected or held, shares its key: the rules
+    /// cannot tell the two apart, and one may come back under the other's id and number.
+    pub fn twin(&self, c: &Controller) -> bool {
+        let Some(key) = c.id.key() else { return false };
+        (self.list.iter()).any(|o| !std::ptr::eq(o, c) && o.id.key() == Some(key))
     }
 
     /// The controller that link `pad` carries. A link the rules do not count has none.

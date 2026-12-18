@@ -106,6 +106,10 @@ pub struct Card {
     /// In use in a running game with no number: every wire pad is taken.
     #[serde(default)]
     pub left_out: bool,
+    /// It has no serial and another controller, connected or held, shares its key: a held
+    /// place it takes back may be its twin's.
+    #[serde(default)]
+    pub twin: bool,
 }
 
 /// The answer to every event.
@@ -246,6 +250,7 @@ impl Table {
                 awaits: c.pad.is_some_and(|p| self.players.awaits(p)),
                 colour: c.number.map(colour),
                 left_out: c.pad.is_some_and(|p| self.players.left_out(p)),
+                twin: self.players.twin(c),
             })
             .collect();
         Board {
@@ -393,6 +398,39 @@ mod tests {
         let b = send(&mut t, json!({"event": "tick"}), later + HOLD_FOR);
         assert_eq!(b.removed, [2]);
         assert_eq!(numbers(&b), [(Some(1), Some(1))]);
+    }
+
+    /// Two controllers of one key and no serial are twins, held or not: either may come back
+    /// under the other's place. A lone one and one with a serial are not.
+    #[test]
+    fn controllers_of_one_key_without_a_serial_are_twins() {
+        let t0 = Instant::now();
+        let mut t = Table::default();
+        send(&mut t, connect(1, "X", None), t0);
+        let twins = |b: &Board| b.controllers.iter().map(|c| c.twin).collect::<Vec<_>>();
+        let b = send(&mut t, connect(2, "Y", Some(SERIAL)), t0);
+        assert_eq!(twins(&b), [false, false], "a lone key and a serial");
+        send(&mut t, connect(3, "X", None), t0);
+        let b = send(&mut t, connect(4, "Y", Some(SERIAL)), t0);
+        assert_eq!(
+            twins(&b),
+            [true, false, true, false],
+            "a serial is never a twin"
+        );
+        send(&mut t, json!({"event": "playing", "on": true}), t0);
+        for pad in [1, 2, 3] {
+            send(&mut t, json!({"event": "pressed", "pad": pad}), t0);
+        }
+        let b = send(&mut t, json!({"event": "gone", "pad": 3}), t0);
+        let held = b.controllers.iter().find(|c| c.pad.is_none()).unwrap();
+        assert!(held.twin, "the held place of a twin");
+        assert!(
+            b.controllers
+                .iter()
+                .find(|c| c.pad == Some(1))
+                .unwrap()
+                .twin
+        );
     }
 
     /// A lone player's drop leaves the host at once, so a single-player game pauses, and one
