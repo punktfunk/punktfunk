@@ -253,6 +253,8 @@ struct ContentView: View {
                 ConsoleView(
                     bridge: o.bridge, device: o.device, queue: o.queue, delegate: o, mapOnly: true
                 )
+                // The view keeps the bridge it was made with: a new overlay gets a new view.
+                .id(ObjectIdentifier(o))
                 .frame(width: part?.width, height: part?.height)
                 .offset(x: part?.minX ?? 0, y: part?.minY ?? 0)
                 .ignoresSafeArea()
