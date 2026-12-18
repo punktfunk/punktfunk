@@ -40,6 +40,8 @@ public struct PlayerBoard: Decodable, Equatable, Sendable {
         /// Change order waits for this controller's first press, which goes to the rules alone.
         public let awaits: Bool
         public let colour: [UInt8]?
+        /// In use in a running game with no number: every wire pad is taken. Absent is false.
+        public let leftOut: Bool?
     }
 
     public let controllers: [Card]

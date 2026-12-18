@@ -436,6 +436,7 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         pad.placed = card.placed
         pad.acting = card.acting
         pad.held = card.held
+        pad.leftOut = card.leftOut == true
     }
 
     /// The console's input test is up (`true`) or gone. While up, the pad's every button and

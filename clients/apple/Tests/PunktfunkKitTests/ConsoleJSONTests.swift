@@ -444,7 +444,8 @@ final class ConsoleJSONTests: XCTestCase {
             ConsoleJSON.pads([ds], active: ds, others: [(name: "Keyboard", kind: "keyboard")]),
             exact: false)
         try check("PadsJson", 2, ConsoleJSON.pads([], active: nil, bluetoothOff: true))
-        // Two pads with player numbers: one placed and acting, one resting.
+        // Two pads the player rules count: one placed and acting, one in a game with no wire
+        // pad left.
         var first = ConsoleJSON.Pad(
             name: "DualSense", key: "054C:0CE6:DualSense", pref: 2, detail: "054C:0CE6 · gamepad",
             forwarded: true, rumble: true, battery: nil, charging: false)
@@ -453,8 +454,12 @@ final class ConsoleJSONTests: XCTestCase {
             name: "Xbox Wireless Controller", key: "045E:0B13:Xbox Wireless Controller", pref: 1,
             detail: "045E:0B13 · gamepad", forwarded: true, rumble: true, battery: nil,
             charging: false)
-        resting.id = "9"
+        (resting.id, resting.leftOut) = ("9", true)
         try check("PadsJson", 3, ConsoleJSON.pads([first, resting], active: first), exact: false)
+        let rows = try JSONSerialization.jsonObject(
+            with: Data(ConsoleJSON.pads([first, resting], active: first).utf8)) as? [String: Any]
+        let leftOut = (rows?["pads"] as? [[String: Any]])?.map { $0["left_out"] as? Bool }
+        XCTAssertEqual(leftOut, [nil, true], "a pad left out of the game says so")
 
         let codes = try XCTUnwrap(doc["codes"] as? [String: [String]])
         func camel(_ name: String) -> String {
