@@ -96,6 +96,7 @@ on:
     paths:
       - 'crates/client/pf-client-core/**'
       - 'crates/client/pf-console-ui/**'
+      - 'crates/client/pf-psvr2/**'
       - 'crates/client/punktfunk-ffi/**'
       - 'crates/codec/pf-bitstream/**'
       - 'crates/core/punktfunk-core/**'
@@ -123,6 +124,7 @@ on:
     paths:
       - 'crates/client/pf-client-core/**'
       - 'crates/client/pf-console-ui/**'
+      - 'crates/client/pf-psvr2/**'
       - 'crates/client/punktfunk-ffi/**'
       - 'crates/codec/pf-bitstream/**'
       - 'crates/core/punktfunk-core/**'
