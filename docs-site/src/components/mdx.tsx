@@ -4,6 +4,7 @@ import type { MDXComponents } from 'mdx/types'
 import BitrateCalculator from '@/components/BitrateCalculator'
 import Diagram from '@/components/Diagram'
 import { Install, Installer, Ports } from '@/components/platforms'
+import Shot from '@/components/Shot'
 
 export function getMDXComponents(components?: MDXComponents) {
   return {
@@ -12,6 +13,8 @@ export function getMDXComponents(components?: MDXComponents) {
     BitrateCalculator,
     // What a ```mermaid fence compiles to (source.config.ts); never written by hand.
     Diagram,
+    // What a markdown picture compiles to (source.config.ts); never written by hand.
+    Shot,
     // Install commands / port table quoted from packaging/platforms.json: <Install platform="debian" />, <Ports />
     Install,
     Installer,

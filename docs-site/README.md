@@ -64,6 +64,39 @@ Flowcharts (`graph LR` / `graph TD`, with `subgraph`) and `sequenceDiagram` lay 
 graph to one direction and about 780 px: five short boxes across, or go top-down. A wider one
 scrolls. A sequence label longer than the gap between two participants is clipped.
 
+## Screenshots
+
+A picture is a markdown image alone in its paragraph. Its text is the caption under it:
+
+```md
+![The console's Devices page: a Steam Deck waits for approval](/img/console-devices.png)
+```
+
+The build (`remarkShot` in `source.config.ts`) reads the PNG's size, and pairs `name.png` with
+`name.dark.png` when that file exists, so the picture follows the site's theme. A capture holds
+two pixels for each CSS pixel, and the page shows it at that size at most. A missing file or a
+missing caption fails the build.
+
+Console pictures are not taken by hand. Each one is a story in
+[`web/src/stories/Docs.stories.tsx`](../web/src/stories/Docs.stories.tsx), shot in light and dark
+from the built Storybook:
+
+```sh
+cd web && bun run screenshots:docs   # writes docs-site/public/img/console-*.png
+```
+
+For a new picture, add a story there, run the command and name the light file on the page. A scene
+shows what the page beside it talks about and nothing else: the reader's own screen at that step.
+Rerun the command when the console's look changes.
+
+`client-hosts.png` is the iPhone app's own `02-hosts` scene, from the Simulator, scaled to two
+pixels for each CSS pixel:
+
+```sh
+SCENES=02-hosts OUT=/tmp/shots clients/apple/tools/screenshots.sh ios   # from the repo root
+magick /tmp/shots/iphone-6.9-02-hosts.png -resize 880x -alpha off -strip docs-site/public/img/client-hosts.png
+```
+
 ## Develop
 
 ```sh
