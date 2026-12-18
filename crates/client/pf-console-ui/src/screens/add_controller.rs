@@ -60,17 +60,20 @@ impl Adding {
     }
 }
 
-/// The Add card's mark, title and line, and whether it lists how to pair each family.
+/// The Add card's mark, title and line, whether it lists how to pair each family, and the
+/// warning it gives before OK.
 #[derive(Clone, Copy)]
 pub(super) struct AddCard {
     pub icon: &'static str,
     pub title: &'static str,
     pub line: &'static str,
     pub howto: bool,
+    pub warn: Option<&'static str>,
 }
 
-/// `mode` is `None` while the card is closed.
-pub(super) fn add_card(mode: Option<Mode>, pairs: Pairs) -> AddCard {
+/// `mode` is `None` while the card is closed. While another side of the window plays
+/// (`others_play`), the closed card that searches here warns that a search can slow that game.
+pub(super) fn add_card(mode: Option<Mode>, pairs: Pairs, others_play: bool) -> AddCard {
     use pf_l10n::console as c;
     let (icon, title, line) = match (mode, pairs) {
         (Some(Mode::Searching), _) => (
@@ -109,11 +112,13 @@ pub(super) fn add_card(mode: Option<Mode>, pairs: Pairs) -> AddCard {
             c::console_pad_add_line_where(),
         ),
     };
+    let warns = mode.is_none() && pairs == Pairs::Here && others_play;
     AddCard {
         icon,
         title,
         line,
         howto: mode == Some(Mode::Searching),
+        warn: warns.then(c::console_pad_add_slows_others),
     }
 }
 
@@ -217,6 +222,23 @@ mod tests {
         assert_eq!(said("a", on(BtStep::Failed).as_ref()), select, "a retry");
         assert!(busy(on(BtStep::Connecting).as_ref()));
         assert!(!busy(on(BtStep::Done).as_ref()) && !busy(on(BtStep::Failed).as_ref()));
+    }
+
+    /// The closed card that searches here warns while another side plays, and only then.
+    #[test]
+    fn the_add_card_warns_before_ok_while_another_side_plays() {
+        let warn = Some(pf_l10n::console::console_pad_add_slows_others());
+        #[rustfmt::skip]
+        let rows = [
+            ("another side plays", None, Pairs::Here, true, warn),
+            ("no other side plays", None, Pairs::Here, false, None),
+            ("the search runs", Some(Mode::Searching), Pairs::Here, true, None),
+            ("the console does not pair", None, Pairs::Elsewhere, true, None),
+            ("Steam pairs", None, Pairs::Steam, true, None),
+        ];
+        for (name, mode, pairs, others_play, want) in rows {
+            assert_eq!(add_card(mode, pairs, others_play).warn, want, "{name}");
+        }
     }
 
     #[test]

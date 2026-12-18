@@ -330,6 +330,7 @@
 	"console_pad_add_howto_playstation": "Line on the searching Add card: how to put a PlayStation controller into pairing mode. PS and Create are the labels on its buttons.",
 	"console_pad_add_howto_xbox": "Line on the searching Add card: how to put an Xbox controller into pairing mode.",
 	"console_pad_add_howto_nintendo": "Line on the searching Add card: how to put a Nintendo Switch controller into pairing mode.",
+	"console_pad_add_slows_others": "Line on the closed Add card while another side of a split screen plays a game: a Bluetooth search can make that game's controllers lag.",
 	"console_pad_add_found_line": "Line on a found controller's card: selecting the card pairs it.",
 	"console_pad_add_pairing": "Line on a found controller's card while it pairs.",
 	"console_pad_add_connecting": "Line on a found controller's card while it connects after pairing.",

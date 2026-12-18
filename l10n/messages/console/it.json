@@ -366,6 +366,7 @@
 	"console_pad_add_howto_playstation": "PlayStation: tieni premuti PS e Create insieme",
 	"console_pad_add_howto_xbox": "Xbox: tieni premuto il tasto di abbinamento sopra",
 	"console_pad_add_howto_nintendo": "Switch: tieni premuto il tasto di sincronizzazione sopra",
+	"console_pad_add_slows_others": "La ricerca può rallentare i controller nell’altro gioco.",
 	"console_pad_add_found_line": "Seleziona per abbinare",
 	"console_pad_add_pairing": "Abbinamento…",
 	"console_pad_add_connecting": "Connessione…",

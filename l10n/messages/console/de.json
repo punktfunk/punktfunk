@@ -378,6 +378,7 @@
 	"console_pad_add_howto_playstation": "PlayStation: PS und Create gleichzeitig halten",
 	"console_pad_add_howto_xbox": "Xbox: Kopplungstaste oben halten",
 	"console_pad_add_howto_nintendo": "Switch: Sync-Taste oben halten",
+	"console_pad_add_slows_others": "Während der Suche können die Controller im anderen Spiel verzögert reagieren.",
 	"console_pad_add_found_line": "Zum Koppeln auswählen",
 	"console_pad_add_pairing": "Wird gekoppelt…",
 	"console_pad_add_connecting": "Wird verbunden…",

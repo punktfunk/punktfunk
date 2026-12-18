@@ -366,6 +366,7 @@
 	"console_pad_add_howto_playstation": "PlayStation : maintenez PS et Create ensemble",
 	"console_pad_add_howto_xbox": "Xbox : maintenez le bouton d’association sur le dessus",
 	"console_pad_add_howto_nintendo": "Switch : maintenez le bouton de synchronisation sur le dessus",
+	"console_pad_add_slows_others": "La recherche peut ralentir les manettes de l’autre jeu.",
 	"console_pad_add_found_line": "Sélectionnez pour associer",
 	"console_pad_add_pairing": "Association…",
 	"console_pad_add_connecting": "Connexion…",
