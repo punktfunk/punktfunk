@@ -51,13 +51,19 @@ pub fn side_lean(part: Rect, width: u32) -> f32 {
     (centre * 2.0 / width.max(1) as f32 - 1.0).clamp(-1.0, 1.0)
 }
 
+/// The left and right gains of a stereo `lean` ([`side_lean`]): the channel away from it
+/// turns down, the near one stays whole.
+pub fn lean_gains(lean: f32) -> [f32; 2] {
+    [(1.0 - lean).min(1.0), (1.0 + lean).min(1.0)]
+}
+
 /// Turn down the channel away from `lean` ([`side_lean`]) in interleaved stereo. Any other
 /// layout, and a lean of zero, play untouched.
 pub fn lean_stereo(pcm: &mut [f32], channels: usize, lean: f32) {
     if channels != 2 || lean == 0.0 {
         return;
     }
-    let gains = [(1.0 - lean).min(1.0), (1.0 + lean).min(1.0)];
+    let gains = lean_gains(lean);
     for frame in pcm.chunks_exact_mut(2) {
         frame[0] *= gains[0];
         frame[1] *= gains[1];

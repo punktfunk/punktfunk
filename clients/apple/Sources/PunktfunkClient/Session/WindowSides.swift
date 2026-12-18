@@ -46,6 +46,8 @@ final class WindowSides: ObservableObject {
     private var discoveries: [UUID: HostDiscovery] = [:]
     private var inUse: [Int32] = []
     private var plays: [UInt32: String] = [:]
+    /// The window's width, as the board was last told it.
+    private var width: UInt32 = 0
     /// Each side's microphone, open or not, at the last look (`micTick`).
     private var micWas: [UUID: Bool] = [:]
     private var relays: [AnyCancellable] = []
@@ -124,6 +126,7 @@ final class WindowSides: ObservableObject {
 
     func resize(_ size: CGSize) {
         guard let bridge else { return }
+        width = UInt32(clamping: Int(size.width))
         apply(bridge.step(["event": "size", "w": Int(size.width), "h": Int(size.height)]))
     }
 
@@ -214,6 +217,7 @@ final class WindowSides: ObservableObject {
         tellPlays()
         tellConsoles()
         keyboardMoved(from: typed)
+        lean()
         if let o = overlay, let over = o.over, !all.contains(where: { $0 === over }) {
             closeOverlay()
         }
@@ -246,6 +250,18 @@ final class WindowSides: ObservableObject {
             NotificationCenter.default.post(name: .punktfunkReleaseCapture, object: conn)
         }
         for side in all { side.model.shareClipboard(side === now) }
+    }
+
+    /// Each side's sound leans toward its part of the window (`SideSound.leanGains`). One side,
+    /// or a side across the whole width, plays both channels whole.
+    private func lean() {
+        for side in all {
+            let gains = rect(of: side).map {
+                SideSound.leanGains(
+                    partX: UInt32($0.minX), partWidth: UInt32($0.width), width: width)
+            } ?? (left: 1, right: 1)
+            side.model.lean(left: gains.left, right: gains.right)
+        }
     }
 
     private static func hex(_ data: Data) -> String {

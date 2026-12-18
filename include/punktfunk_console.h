@@ -132,6 +132,12 @@ typedef struct {
     uint32_t view_height;
 } PunktfunkSideAsk;
 
+// A side's stereo gains, each `0.0..=1.0`.
+typedef struct {
+    float left;
+    float right;
+} PunktfunkLeanGains;
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
@@ -416,6 +422,11 @@ PunktfunkSideAsk punktfunk_sides_ask(bool split,
 // `was` and `now` says side `i`'s microphone was open last time and is open now, for `count`
 // sides in the board's order. -1: none opened, and every open one stays.
 int32_t punktfunk_sides_mic_taker(uint32_t was, uint32_t now, uint32_t count);
+
+// The gains that lean a side's sound toward its part of a `width`-wide window: the part starts
+// at `part_x` and is `part_width` wide (`side_lean`, then `lean_gains`). A part across the whole
+// width plays both channels whole.
+PunktfunkLeanGains punktfunk_sides_lean_gains(uint32_t part_x, uint32_t part_width, uint32_t width);
 
 #ifdef __cplusplus
 }  // extern "C"

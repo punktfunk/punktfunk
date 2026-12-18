@@ -891,6 +891,15 @@ public final class SessionAudio: @unchecked Sendable {
     }
     #endif
 
+    /// Lean stereo sound toward this session's side of a split window: the left and right
+    /// gains, from `SideSound.leanGains`. (1, 1) plays untouched; surround always does.
+    public func setLean(left: Float, right: Float) {
+        lean.withLock { $0 = (left, right) }
+    }
+
+    /// The stereo gains the render block reads each callback (`setLean`).
+    private let lean = OSAllocatedUnfairLock(initialState: (left: Float(1), right: Float(1)))
+
     /// Silence the mic uplink (no room audio leaves the device) or restore it. THE one muting
     /// mechanism: the owner composes its reasons — the user's in-stream mute and the background
     /// keep-alive's privacy mute — into one effective state and passes that here, so neither can
@@ -1040,16 +1049,23 @@ public final class SessionAudio: @unchecked Sendable {
             return nil
         }
         let scratch = ScratchBuffer() // block-owned; freed with the closure
+        let lean = channels == 2 ? self.lean : nil
         let source = AVAudioSourceNode(format: format) { _, _, frameCount, abl -> OSStatus in
             let frames = Int(frameCount)
             guard frames <= 8192 else { return kAudioUnitErr_TooManyFramesToProcess }
             ring.read(into: scratch.ptr, count: frames * channels)
             let buffers = UnsafeMutableAudioBufferListPointer(abl)
+            let gains = lean?.withLock { $0 } ?? (left: 1, right: 1)
             // Deinterleave the wire-order interleaved ring into the engine's per-channel buses.
             if buffers.count >= channels {
                 for ch in 0..<channels {
                     if let dst = buffers[ch].mData?.assumingMemoryBound(to: Float.self) {
-                        for f in 0..<frames { dst[f] = scratch.ptr[f * channels + ch] }
+                        let gain = ch == 0 ? gains.left : ch == 1 ? gains.right : 1
+                        if gain == 1 {
+                            for f in 0..<frames { dst[f] = scratch.ptr[f * channels + ch] }
+                        } else {
+                            for f in 0..<frames { dst[f] = scratch.ptr[f * channels + ch] * gain }
+                        }
                     }
                 }
             }

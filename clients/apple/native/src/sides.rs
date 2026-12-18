@@ -259,6 +259,40 @@ pub extern "C" fn punktfunk_sides_mic_taker(was: u32, now: u32, count: u32) -> i
     })
 }
 
+/// A side's stereo gains, each `0.0..=1.0`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PunktfunkLeanGains {
+    pub left: f32,
+    pub right: f32,
+}
+
+/// The gains that lean a side's sound toward its part of a `width`-wide window: the part starts
+/// at `part_x` and is `part_width` wide (`side_lean`, then `lean_gains`). A part across the whole
+/// width plays both channels whole.
+#[unsafe(no_mangle)]
+pub extern "C" fn punktfunk_sides_lean_gains(
+    part_x: u32,
+    part_width: u32,
+    width: u32,
+) -> PunktfunkLeanGains {
+    use pf_client_core::sides::stream::{lean_gains, side_lean};
+    let whole = PunktfunkLeanGains {
+        left: 1.0,
+        right: 1.0,
+    };
+    guard(whole, || {
+        let part = pf_client_core::sides::Rect {
+            x: part_x,
+            y: 0,
+            w: part_width,
+            h: 0,
+        };
+        let [left, right] = lean_gains(side_lean(part, width));
+        PunktfunkLeanGains { left, right }
+    })
+}
+
 /// A side's id as the board writes it.
 pub(crate) fn side_id(raw: u32) -> SideId {
     serde_json::from_value(raw.into()).unwrap_or(SideId::FIRST)
@@ -359,6 +393,17 @@ mod tests {
     }
 
     /// The size and microphone rules answer over C as they do in Rust.
+    /// A side leans toward its half; one side across the window plays both channels whole.
+    #[test]
+    fn a_side_leans_over_c() {
+        let left = punktfunk_sides_lean_gains(0, 960, 1920);
+        assert_eq!((left.left, left.right), (1.0, 0.5));
+        let right = punktfunk_sides_lean_gains(960, 960, 1920);
+        assert_eq!((right.left, right.right), (0.5, 1.0));
+        let whole = punktfunk_sides_lean_gains(0, 1920, 1920);
+        assert_eq!((whole.left, whole.right), (1.0, 1.0));
+    }
+
     #[test]
     fn a_side_asks_and_takes_the_microphone_over_c() {
         let split = punktfunk_sides_ask(true, false, false, 960, 1080, 1920, 1080, 2.0, 8192);

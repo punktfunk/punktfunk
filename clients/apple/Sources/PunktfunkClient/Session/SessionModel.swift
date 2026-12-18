@@ -777,6 +777,16 @@ final class SessionModel: ObservableObject {
         if !muted { onMicOpened?() }
     }
 
+    /// Lean this session's stereo sound toward its side of a split window: the left and right
+    /// gains (`SideSound.leanGains`). (1, 1) plays it untouched.
+    func lean(left: Float, right: Float) {
+        guard leanGains != (left, right) else { return }
+        leanGains = (left, right)
+        audio?.setLean(left: left, right: right)
+    }
+
+    private var leanGains: (left: Float, right: Float) = (1, 1)
+
     /// The session's microphone sends now.
     var micOpen: Bool { phase == .streaming && micAvailable && !micMuted }
 
@@ -1299,6 +1309,7 @@ final class SessionModel: ObservableObject {
         // audio leaves ahead of it, and the mic permission prompt can answer whenever.
         micMuted = micAvailable && UserDefaults.standard.bool(forKey: DefaultsKey.micMuted)
         audio.setMicMuted(SessionMic.muted(user: micMuted, backgrounded: isBackgrounded))
+        audio.setLean(left: leanGains.left, right: leanGains.right)
         if micMuted { flash(\.micMute, true) }
         if micOpen { onMicOpened?() }
         audio.start(
