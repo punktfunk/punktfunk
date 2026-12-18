@@ -126,8 +126,9 @@ struct UserData {
     importer: super::ImporterCell,
     /// Raw dmabuf to the encoder instead of a CUDA import (VAAPI or PyroWave).
     vaapi_passthrough: bool,
-    /// The session's encoder is the VA lane on the host's render node, not PyroWave.
-    va_import: bool,
+    /// The session's encoder is the VA lane, not PyroWave, and its driver rounds a linear import
+    /// pitch ([`crate::ZeroCopyPolicy::va_rounds_linear_pitch`]).
+    va_rounds_pitch: bool,
     /// Tiled 10-bit was offered because the encoder's raw convert reads it; hold it, never import.
     hdr_tiled_raw: bool,
     /// CUDA import choices; the consumer imports held frames with the same policy.

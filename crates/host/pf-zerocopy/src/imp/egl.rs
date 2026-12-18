@@ -41,7 +41,7 @@ const PCI_VENDOR_NVIDIA: u32 = 0x10de;
 ///
 /// CUDA's device first, so GL interop and the Vulkan bridge ([`super::vkdev`]) stay on one GPU
 /// of a dual-NVIDIA box. Scan by vendor, not first node: on a hybrid host `renderD128` is the
-/// iGPU. Do not call `pf_gpu::linux_render_node` — this crate is a leaf worker, and that helper
+/// iGPU. Do not ask `pf_gpu` for the session GPU — this crate is a leaf worker, and that GPU
 /// follows the operator's GPU preference and `PUNKTFUNK_RENDER_NODE`, which may name the iGPU.
 fn nvidia_render_node() -> std::path::PathBuf {
     use std::path::{Path, PathBuf};

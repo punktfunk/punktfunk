@@ -445,6 +445,9 @@ mod pool {
         /// Our child compositor at create ([`crate::VirtualOutput::pid`]). Reuse requires it
         /// alive. Its unreaped `Child` in `keepalive` pins the pid, so it cannot be recycled.
         pub(super) pid: Option<u32>,
+        /// The GPU the host pinned the compositor to at create ([`crate::VirtualOutput::gpu`]).
+        /// Kept across reuse, so the capture still compares it with the encoder's.
+        pub(super) gpu: Option<std::path::PathBuf>,
         /// Colourimetry at create (HDR vs SDR). Reuse requires an exact match:
         /// a kept SDR gamescope has no `--hdr-enabled`, and the reverse would
         /// negotiate 8-bit off a PQ composite.
@@ -719,6 +722,20 @@ mod pool {
             && epoch_matches(e.ownership, e.epoch, cur_epoch)
     }
 
+    /// Whether a kept display's GPU pin is still where a new spawn would pin. One on another GPU
+    /// is left for the create below to retire, so the game moves to the session GPU.
+    pub(super) fn pin_current(e: &Entry) -> bool {
+        #[cfg(target_os = "linux")]
+        return e.gpu.as_deref().is_none_or(|pinned| {
+            pf_gpu::session::session_gpu(true).is_some_and(|now| now.node() == pinned)
+        });
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = e;
+            true
+        }
+    }
+
     /// What an acquire does with the kept display it picked.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(super) enum Kept {
@@ -968,6 +985,7 @@ mod pool {
                 isolation: None,
                 seat: None,
                 pid: None,
+                gpu: None,
                 epoch: 0,
                 generation,
                 ordinal: generation,
@@ -1704,8 +1722,8 @@ mod linux {
     use super::pool::{
         assemble_displays, assign_group_ids, budget_count, drain_where, group_key,
         hand_off_restore, hand_off_undo, in_group, is_seat_game_mode, join_target, kept_to_evict,
-        kept_to_retire, kept_verdict, park_mode_for, release_linger, reuse_keys_match, slot_key,
-        slot_state, take_expired, Drained, Entry, Held, Kept, Row, Slot,
+        kept_to_retire, kept_verdict, park_mode_for, pin_current, release_linger, reuse_keys_match,
+        slot_key, slot_state, take_expired, Drained, Entry, Held, Kept, Row, Slot,
     };
     use super::DisplayInfo;
     use crate::lifecycle::{self, Release};
@@ -1997,7 +2015,7 @@ mod linux {
         node_id: u32,
         (preferred_mode, refresh_mhz): (Option<(u32, u32, u32)>, Option<u32>),
         (output_name, input_output): (Option<String>, Option<String>),
-        seat: Option<String>,
+        (seat, gpu): (Option<String>, Option<std::path::PathBuf>),
         generation: u64,
         quit: Arc<AtomicBool>,
         reused: bool,
@@ -2017,6 +2035,7 @@ mod linux {
         out.input_output = input_output;
         // Same compositor as at create, so its launches and watches stay on this seat.
         out.seat = seat;
+        out.gpu = gpu;
         // First-frame failure on reuse can `mark_failed` instead of re-wedging.
         out.reused_gen = reused.then_some(generation);
         // Mode-switch rebuild `retire`s the entry this output's successor supersedes.
@@ -2185,6 +2204,7 @@ mod linux {
                             cur_epoch,
                             resizable,
                         )
+                        && pin_current(e)
                         && vd.accepts_kept(e.identity_slot, e.output_name.as_deref())
                 })
                 // One made under this acquire's topology first.
@@ -2341,7 +2361,7 @@ mod linux {
             node_id,
             (e.preferred_mode, Some(e.rate_mhz())),
             (e.output_name.clone(), e.input_output.clone()),
-            e.seat.clone(),
+            (e.seat.clone(), e.gpu.clone()),
             generation,
             quit.clone(),
             true,
@@ -2434,6 +2454,7 @@ mod linux {
             isolation,
             seat: real.seat.clone(),
             pid: real.pid,
+            gpu: real.gpu.clone(),
             epoch: cur_epoch,
             generation,
             ordinal: generation,
@@ -2463,7 +2484,7 @@ mod linux {
             node_id,
             (preferred_mode, refresh_mhz),
             (output_name, real.input_output.clone()),
-            real.seat.clone(),
+            (real.seat.clone(), real.gpu.clone()),
             generation,
             quit,
             false,
@@ -2506,7 +2527,7 @@ mod linux {
                 e.node_id,
                 (e.preferred_mode, Some(e.rate_mhz())),
                 (e.output_name.clone(), e.input_output.clone()),
-                e.seat.clone(),
+                (e.seat.clone(), e.gpu.clone()),
                 e.generation,
                 quit.clone(),
                 true,

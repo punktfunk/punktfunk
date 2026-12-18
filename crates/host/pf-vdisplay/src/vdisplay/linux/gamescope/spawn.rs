@@ -56,6 +56,7 @@ pub(super) fn game_mhz(mode: Mode) -> u32 {
 /// frames nobody asked for, while capture and the wire keep running at the client's own rate.
 fn add_bare_gamescope_args(
     command: &mut Command,
+    gpu: Option<&pf_gpu::session::SessionGpu>,
     mode: Mode,
     steam_mode: bool,
     grab_cursor: bool,
@@ -70,7 +71,7 @@ fn add_bare_gamescope_args(
         .args(["-W", &mode.width.to_string()])
         .args(["-H", &mode.height.to_string()])
         .args(["-r", &rate])
-        .args(device_args(pf_gpu::linux_named_gpu().as_ref()));
+        .args(device_args(gpu));
     if steam_mode {
         command.arg("--steam");
     }
@@ -83,12 +84,12 @@ fn add_bare_gamescope_args(
     command.args(["--xwayland-count", "1", "--"]);
 }
 
-/// `--prefer-vk-device` for a GPU the operator named, so the capture is composited where the
-/// encoder reads it and the game inside renders there too. On auto gamescope keeps Mesa's first
-/// device, the boot-VGA GPU [`pf_gpu::linux_render_node`] falls back to. Twin cards share
+/// `--prefer-vk-device` for the session GPU on a box with more than one, so the capture is
+/// composited where the encoder reads it and the game inside renders there too. Twin cards share
 /// vendor:device, so gamescope takes the first of them.
-fn device_args(named: Option<&pf_gpu::GpuInfo>) -> Vec<String> {
-    named
+fn device_args(gpu: Option<&pf_gpu::session::SessionGpu>) -> Vec<String> {
+    gpu.filter(|g| g.why != pf_gpu::session::GpuWhy::Only)
+        .map(|g| &g.info)
         .map(|g| {
             vec![
                 "--prefer-vk-device".to_string(),
@@ -304,6 +305,7 @@ pub(super) fn resolved_spawn_app(cmd: Option<&str>) -> Option<String> {
 /// [`spawn_log_path`] of `inst`, kept under [`LOG_CAP`]. Gamescope starts unraised
 /// ([`pf_frame::thread_qos::unraised`]): the nested game is its child and takes its nice.
 pub(super) fn spawn(
+    gpu: Option<&pf_gpu::session::SessionGpu>,
     mode: Mode,
     app: Option<String>,
     inst: u64,
@@ -364,7 +366,7 @@ pub(super) fn spawn(
             Err(e) => tracing::warn!(error = %e, "gamescope: mangoapp config not written"),
         }
     }
-    add_bare_gamescope_args(&mut cmd, mode, steam_mode, grab_cursor, hdr, mm);
+    add_bare_gamescope_args(&mut cmd, gpu, mode, steam_mode, grab_cursor, hdr, mm);
     let wsi = WsiPlan::resolve();
     if wsi == WsiPlan::DistroDisabled {
         // `hdr` is a field, not a gate: the layer is missing either way, and so is the fix.
@@ -637,17 +639,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_named_gpu_pins_the_compositor_and_auto_leaves_it() {
-        let arc = pf_gpu::GpuInfo {
-            id: String::new(),
-            name: String::new(),
-            vendor_id: pf_gpu::VENDOR_INTEL,
-            device_id: 0xe20b,
-            occurrence: 0,
-            vram_bytes: 0,
-            handle: Default::default(),
+    fn the_session_gpu_pins_the_compositor_on_a_box_with_two() {
+        use pf_gpu::session::{GpuWhy, SessionGpu};
+        let at = |why| SessionGpu {
+            info: pf_gpu::GpuInfo {
+                id: String::new(),
+                name: String::new(),
+                vendor_id: pf_gpu::VENDOR_INTEL,
+                device_id: 0xe20b,
+                occurrence: 0,
+                vram_bytes: 0,
+                handle: Default::default(),
+            },
+            why,
         };
-        assert_eq!(device_args(Some(&arc)), ["--prefer-vk-device", "8086:e20b"]);
+        for why in [GpuWhy::Named, GpuWhy::Compositor, GpuWhy::BootVga] {
+            assert_eq!(
+                device_args(Some(&at(why))),
+                ["--prefer-vk-device", "8086:e20b"]
+            );
+        }
+        assert!(device_args(Some(&at(GpuWhy::Only))).is_empty());
         assert!(device_args(None).is_empty());
     }
 

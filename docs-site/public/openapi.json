@@ -16166,7 +16166,7 @@
               "string",
               "null"
             ],
-            "description": "`PUNKTFUNK_ENCODER` when pinned (`qsv` / `nvenc` / …, not `auto`). A vendor mismatch is\noverridden at session open (adapter wins); the console uses this to flag a stale pin."
+            "description": "`PUNKTFUNK_ENCODER` when pinned (`qsv` / `nvenc` / …, not `auto`). A pin for another vendor\nthan the session's GPU resolves as `auto`; the console uses this to flag a stale pin."
           },
           "env_override": {
             "type": [
@@ -21450,7 +21450,7 @@
           },
           "mode": {
             "type": "string",
-            "description": "`auto` (Windows: env pin, else max dedicated VRAM; Linux: NVIDIA when present, else the\nencode render node) or `manual`.",
+            "description": "`auto` (Windows: env pin, else max dedicated VRAM; Linux: the GPU the box's desktop\nrenders on) or `manual`.",
             "example": "manual"
           }
         }

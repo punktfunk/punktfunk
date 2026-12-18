@@ -57,6 +57,8 @@ x11rb = { version = "0.14", default-features = false, features = ["xfixes"] }
 wayland-client = "0.31"
 wayland-scanner = "0.31"
 wayland-backend = "0.3"
+# A bounded connect to the compositor's socket: a wedged compositor's full queue blocks `connect`.
+socket2 = "0.6"
 # The scanner emits `bitflags::bitflags!` for linux-dmabuf's tranche/flag bitfields.
 bitflags = "2"
 # The compositor a virtual output's PipeWire producer is named from (`Producer::of`).

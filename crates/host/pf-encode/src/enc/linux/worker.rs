@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 
 /// Bumped on any wire change. Host and worker are different files, so a lockstep
 /// miss must fall back to the in-process encoder, never a dead session.
-pub(crate) const PROTO_VERSION: u32 = 3;
+pub(crate) const PROTO_VERSION: u32 = 4;
 
 /// Compile-time `CARGO_PKG_VERSION` of this crate. Handshake compares it too: a
 /// protocol can stay still while the encoder moves, and a stale worker binary
@@ -153,9 +153,8 @@ pub(crate) enum ToWorker {
     Hello {
         proto: u32,
         workspace_version: String,
-        /// Host `PUNKTFUNK_RENDER_NODE` (`None` = unset). Log-only: device
-        /// selection ignores every node anchor (`vk_util.rs::select_physical_device`).
-        drm_node: Option<String>,
+        /// The session GPU's render node. The encoder opens on the Vulkan device that owns it.
+        drm_node: String,
         width: u32,
         height: u32,
         fps: u32,
@@ -366,6 +365,7 @@ fn run(sock: OwnedFd) -> Result<()> {
     }
 
     let enc = match super::pyrowave::PyroWaveEncoder::open_in_worker(
+        std::path::Path::new(&drm_node),
         width,
         height,
         fps,
@@ -402,7 +402,7 @@ fn run(sock: OwnedFd) -> Result<()> {
         pid = std::process::id(),
         device = %enc.device_name(),
         priority = ?enc.priority_outcome(),
-        host_render_node = ?drm_node,
+        node = %drm_node,
         "punktfunk-encode-worker ready"
     );
     serve(&sock, enc, &au_buf)
@@ -656,7 +656,7 @@ mod tests {
         ToWorker::Hello {
             proto: PROTO_VERSION,
             workspace_version: WORKSPACE_VERSION.to_string(),
-            drm_node: Some("/dev/dri/renderD128".into()),
+            drm_node: "/dev/dri/renderD128".into(),
             width: 3840,
             height: 2160,
             fps: 60,

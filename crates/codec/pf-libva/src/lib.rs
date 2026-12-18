@@ -410,8 +410,7 @@ impl Display {
         )
     }
 
-    /// The node the caller chose — the host's `pf_gpu::linux_render_node()` — and
-    /// no other.
+    /// The node the caller chose — the host's session GPU — and no other.
     pub fn open_path(va: Libva, path: &str) -> Result<Display> {
         let (display, node, version) =
             Display::probe(&va, path).with_context(|| path.to_string())?;

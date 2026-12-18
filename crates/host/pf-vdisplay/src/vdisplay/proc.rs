@@ -240,6 +240,31 @@ pub(crate) fn pid_alive(pid: u32) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| stat_alive(&stat))
 }
 
+/// The pid that called `listen()` on the socket `stream` reached. Works on a compositor with
+/// file capabilities, whose `/proc/<pid>/fd` this uid can't read.
+#[cfg(target_os = "linux")]
+pub(crate) fn listener_pid(stream: &std::os::unix::net::UnixStream) -> Option<u32> {
+    use std::os::fd::AsRawFd;
+    let mut cred = libc::ucred {
+        pid: 0,
+        uid: 0,
+        gid: 0,
+    };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: the fd is open for the borrow of `stream`; `cred` and `len` are live out-pointers
+    // and `len` holds `cred`'s exact size.
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut cred as *mut libc::ucred).cast(),
+            &mut len,
+        )
+    };
+    (rc == 0 && cred.pid > 0).then_some(cred.pid as u32)
+}
+
 /// Whether `pid` is stopped by a signal (`stat` field 3 is `T`): alive, and running nothing
 /// until a `SIGCONT`.
 #[cfg(target_os = "linux")]

@@ -122,6 +122,13 @@ compositor that leaves a monitor dark after a client powered it off needs one.
 
 ## Video
 
+**Session GPU**: the graphics card one Linux stream captures and encodes on. It is the card whose
+memory holds the frames: the one the host pinned a gamescope it starts to, else the box GPU.
+Every encoder and the codecs offered follow it, so a frame never crosses cards.
+
+**Box GPU**: the card the box's own desktop draws on, as its compositor reports it; before any
+report, the card the firmware lit at boot. A game started on the box runs there.
+
 **Hand-back**: the instant a decoder returns a picture to its client: MediaCodec's output
 callback on Android, the decode call returning on the desktop (the core's `returned`). Most
 decoders hand back written pixels. A Qualcomm decoder given its output-fence keys hands back

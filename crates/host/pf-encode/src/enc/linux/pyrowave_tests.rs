@@ -87,6 +87,7 @@ unsafe fn decode_plane_means(w: u32, h: u32, au: &[u8], chroma444: bool) -> (f64
 fn pyrowave_smoke() {
     let (w, h) = (256u32, 256u32);
     let mut enc = PyroWaveEncoder::open(
+        &crate::vk_util::box_node(),
         w,
         h,
         60,
@@ -151,6 +152,7 @@ fn pyrowave_smoke() {
 fn pyrowave_au_leads_with_its_head() {
     let (w, h) = (1920u32, 1080u32);
     let mut enc = PyroWaveEncoder::open(
+        &crate::vk_util::box_node(),
         w,
         h,
         60,
@@ -184,6 +186,7 @@ fn pyrowave_au_leads_with_its_head() {
 fn pyrowave_smoke_cpu_rgb24() {
     let (w, h) = (256u32, 256u32);
     let mut enc = PyroWaveEncoder::open(
+        &crate::vk_util::box_node(),
         w,
         h,
         60,
@@ -222,8 +225,18 @@ fn slot_vram_cost_stays_bounded() {
         (3840, 2160, crate::ChromaFormat::Yuv420, "4K 4:2:0"),
         (3840, 2160, crate::ChromaFormat::Yuv444, "4K 4:4:4"),
     ] {
-        let enc = PyroWaveEncoder::open(w, h, 60, 40_000_000, chroma, 8, false, &Knobs::from_env())
-            .expect("open");
+        let enc = PyroWaveEncoder::open(
+            &crate::vk_util::box_node(),
+            w,
+            h,
+            60,
+            40_000_000,
+            chroma,
+            8,
+            false,
+            &Knobs::from_env(),
+        )
+        .expect("open");
         // SAFETY: plain memory-requirement queries on images this encoder owns.
         let per_slot: u64 = unsafe {
             [
@@ -255,6 +268,7 @@ fn slot_vram_cost_stays_bounded() {
 fn pyrowave_refuses_a_frame_that_is_not_the_mode() {
     let (w, h) = (256u32, 256u32);
     let mut enc = PyroWaveEncoder::open(
+        &crate::vk_util::box_node(),
         w,
         h,
         60,
@@ -301,6 +315,7 @@ fn pyrowave_reframe_crops_and_scales() {
     let (w, h) = (256u32, 144u32);
     let (sw, sh) = (768u32, 432u32);
     let mut enc = PyroWaveEncoder::open(
+        &crate::vk_util::box_node(),
         w,
         h,
         60,
@@ -384,6 +399,7 @@ fn pyrowave_reframe_crops_and_scales() {
 #[ignore = "needs a real Vulkan 1.3 compute device (run on a GPU host, not the build box)"]
 fn import_failure_leaks_no_fds() {
     let enc = PyroWaveEncoder::open(
+        &crate::vk_util::box_node(),
         64,
         64,
         60,
@@ -454,6 +470,7 @@ fn import_failure_leaks_no_fds() {
 fn pyrowave_smoke_444() {
     let (w, h) = (256u32, 256u32);
     let mut enc = PyroWaveEncoder::open(
+        &crate::vk_util::box_node(),
         w,
         h,
         60,
@@ -492,6 +509,7 @@ fn pyrowave_smoke_444() {
     // Busy content at ~2.6 bpp — the regime that overran 4:2:0-sized payload staging.
     let budget_bps = w as u64 * h as u64 * 60 * 26 / 10;
     let mut enc = PyroWaveEncoder::open(
+        &crate::vk_util::box_node(),
         w,
         h,
         60,
@@ -535,9 +553,18 @@ fn pyrowave_smoke_10bit() {
         (crate::ChromaFormat::Yuv420, true, "BT.2020 PQ 4:2:0"),
         (crate::ChromaFormat::Yuv444, true, "BT.2020 PQ 4:4:4"),
     ] {
-        let mut enc =
-            PyroWaveEncoder::open(w, h, 60, 40_000_000, chroma, 10, hdr, &Knobs::from_env())
-                .unwrap_or_else(|e| panic!("{label}: open: {e:#}"));
+        let mut enc = PyroWaveEncoder::open(
+            &crate::vk_util::box_node(),
+            w,
+            h,
+            60,
+            40_000_000,
+            chroma,
+            10,
+            hdr,
+            &Knobs::from_env(),
+        )
+        .unwrap_or_else(|e| panic!("{label}: open: {e:#}"));
         let fill = [40u8, 40, 200, 255];
         enc.submit(&cpu_frame(w, h, 0, fill))
             .unwrap_or_else(|e| panic!("{label}: submit: {e:#}"));
@@ -617,6 +644,7 @@ fn pyrowave_dump_golden() {
     // Odd-block geometry: 256 aligns clean, 144 → aligned 160 exercises overhang. ~1.6 bpp.
     let (w, h) = (256u32, 144u32);
     let mut enc = PyroWaveEncoder::open(
+        &crate::vk_util::box_node(),
         w,
         h,
         60,
@@ -659,6 +687,7 @@ fn pyrowave_dump_golden() {
 
     // 4:4:4 dense AU + full-res chroma reference. Same odd-block geometry.
     let mut enc = PyroWaveEncoder::open(
+        &crate::vk_util::box_node(),
         w,
         h,
         60,
@@ -699,6 +728,7 @@ fn pyrowave_dump_bench_capture() {
         .collect();
     let (w, h, bits) = (f[0] as u32, f[1] as u32, f[4] as u8);
     let mut enc = PyroWaveEncoder::open(
+        &crate::vk_util::box_node(),
         w,
         h,
         f[2] as u32,
@@ -783,6 +813,7 @@ fn pyrowave_streamed_chunks_reassemble_and_keep_the_picture() {
     // 1280×720 at 200 Mb/s: a ≈ 417 KB per-AU budget — several chunks, many windows.
     let (w, h) = (1280u32, 720u32);
     let mut enc = PyroWaveEncoder::open(
+        &crate::vk_util::box_node(),
         w,
         h,
         60,
@@ -875,6 +906,7 @@ fn wire_sequence_increments_across_alternating_handles() {
     const FRAMES: u32 = 20;
     let (w, h) = (256u32, 256u32);
     let mut enc = PyroWaveEncoder::open(
+        &crate::vk_util::box_node(),
         w,
         h,
         60,
@@ -973,6 +1005,7 @@ fn overlapping_two_frames_reproduces_the_synchronous_picture() {
     let cards: Vec<CapturedFrame> = (0..FRAMES).map(|i| test_card(w, h, 2 * i + 1)).collect();
     let open = || {
         PyroWaveEncoder::open(
+            &crate::vk_util::box_node(),
             w,
             h,
             60,

@@ -787,6 +787,7 @@
 	"diag_pad_driver_title": "Controlador de mando virtual",
 	"diag_encoder_sharing_title": "Uso compartido del codificador de vídeo",
 	"diag_gpu_firmware_title": "Firmware de la tarjeta gráfica",
+	"diag_session_gpu_title": "Tarjeta gráfica de las transmisiones",
 	"diag_niri_virtual_outputs_title": "Pantallas virtuales en niri",
 	"logs_title": "Registros",
 	"logs_sources_label": "Fuentes",

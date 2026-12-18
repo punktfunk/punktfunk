@@ -149,7 +149,7 @@ or Desktop) and sets them again on every connect.
 | `PUNKTFUNK_CAPTURE_MONITOR` | connector name, e.g. `DP-2`; on Windows the display name, e.g. `\\.\DISPLAY1`; on a Mac the display number | Stream this physical monitor instead of a virtual display, overriding the console. On Linux and macOS, `punktfunk-host list-monitors` lists the names. A name that matches nothing fails the session. See [Stream a real monitor](/docs/stream-a-monitor). |
 | `PUNKTFUNK_MONITOR_LINGER_MS` | ms | Keep a client's virtual display this long after it disconnects. Unset, the display is removed at once. [After a device disconnects](/docs/virtual-displays#keep-alive) replaces it. |
 | `PUNKTFUNK_ZEROCOPY` | `1` · `0` | Linux: zero-copy capture to encode, on by default with a CPU fallback. `0` forces the CPU path; `1` turns a failed zero-copy setup into an error. |
-| `PUNKTFUNK_RENDER_NODE` | path, e.g. `/dev/dri/renderD129` | Linux: the GPU to capture and encode on, and the one a gamescope the host starts renders on (default: the GPU the computer boots its display on, unless it is NVIDIA's; else `/dev/dri/renderD128`). A GPU picked under **Host → GPUs** wins. |
+| `PUNKTFUNK_RENDER_NODE` | path, e.g. `/dev/dri/renderD129` | Linux: the GPU a gamescope the host starts renders on, and its stream encodes on. Unset, that is the GPU the desktop renders on. A stream of a running desktop always encodes where that desktop renders. A GPU picked under **Host → GPUs** wins. |
 | `PUNKTFUNK_RENDER_ADAPTER` | name substring, e.g. `4090` | Windows: the GPU to encode on, by adapter name. A GPU picked under **Host → GPUs** wins. |
 | `PUNKTFUNK_VAAPI_LOW_POWER` | `0` | Intel on Linux: skip the low-power (VDEnc) encoder. Unset uses it wherever it exists and does bitrate control. |
 

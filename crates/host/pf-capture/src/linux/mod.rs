@@ -331,7 +331,7 @@ mod pipewire;
 pub(crate) use pipewire::PortalCapturer;
 mod delivery;
 mod direct;
-pub(crate) use direct::{hdr_capture_globals, output_is_hdr10, WlCapturer};
+pub(crate) use direct::{hdr_capture_globals, main_device, output_is_hdr10, WlCapturer};
 mod pw_cursor;
 mod pw_pods;
 mod sync_timeline;

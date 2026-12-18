@@ -731,9 +731,9 @@ fn stream_config(
             "client requested HDR (dynamicRangeMode != 0) but this launch's display can't be HDR — streaming 8-bit SDR"
         );
     }
-    // `launch_hdr_capable` asks for any 10-bit codec; this session's must be
-    // 10-bit too. Else a PQ label over an 8-bit stream. H.264 always degrades.
-    if hdr && !encoder.can_encode_10bit(codec) {
+    // `launch_hdr_capable` asks for any 10-bit codec; this session's must be 10-bit too, on
+    // every GPU it may land on. Else a PQ label over an 8-bit stream. H.264 always degrades.
+    if hdr && !crate::encode::offer_10bit(codec) {
         tracing::warn!(
             ?codec,
             "client requested HDR but this host cannot encode 10-bit with the codec it \

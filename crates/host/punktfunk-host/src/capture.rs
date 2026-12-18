@@ -139,6 +139,8 @@ fn zero_copy_policy(
         gamescope_tiled: false,
         encoder_modifiers,
         planar_modifiers: None,
+        cpu_copy: false,
+        va_rounds_linear_pitch: encoder.on_intel(),
     }
 }
 
@@ -167,7 +169,11 @@ pub fn open_portal_monitor(
         want_hdr,
         want_metadata_cursor,
         full_range,
-        zero_copy_policy(encoder, false, false, None, 8, want_hdr),
+        pf_capture::ZeroCopyPolicy {
+            // The mirrored head is the box compositor's.
+            cpu_copy: crate::session_gpu::cpu_copy_reason(None, encoder).is_some(),
+            ..zero_copy_policy(encoder, false, false, None, 8, want_hdr)
+        },
     )
 }
 
@@ -315,6 +321,7 @@ pub(crate) struct OutputLease {
     input_output: Option<String>,
     seat: Option<String>,
     pid: Option<u32>,
+    gpu: Option<std::path::PathBuf>,
 }
 
 #[cfg(target_os = "linux")]
@@ -333,6 +340,7 @@ impl OutputLease {
             input_output: vout.input_output.clone(),
             seat: vout.seat.clone(),
             pid: vout.pid,
+            gpu: vout.gpu.clone(),
         })
     }
 
@@ -359,6 +367,7 @@ impl OutputLease {
             seat: self.seat,
             pid: self.pid,
             deferred_cast: None,
+            gpu: self.gpu,
         }
     }
 }
@@ -391,6 +400,8 @@ pub fn capture_virtual_output(
         // The portal path has no capture worker.
         mirrored: _mirrored,
     } = request;
+    // Frames stay on one GPU: a producer elsewhere, or one that did not say where, is copied.
+    let cpu_copy = crate::session_gpu::cpu_copy_reason(vout.gpu.as_deref(), &encoder).is_some();
     // `want.hdr` was resolved by [`capturer_supports_hdr_for`] before the Welcome.
     // Aim absolute input at THIS head: EXTEND backends sit beside the operator's
     // screens. `None` (Mutter/gamescope) CLEARS a stale name, e.g. after a Game-Mode
@@ -462,7 +473,7 @@ pub fn capture_virtual_output(
         vout.preferred_mode,
         vout.keepalive,
         pf_capture::VirtualOutputOpts {
-            allow_zerocopy: want.gpu,
+            allow_zerocopy: want.gpu && !cpu_copy,
             want_444: want.chroma_444,
             want_hdr: want.hdr,
             ten_bit_sdr: want.ten_bit_sdr,
@@ -491,6 +502,7 @@ pub fn capture_virtual_output(
             pf_capture::ZeroCopyPolicy {
                 gamescope_tiled,
                 planar_modifiers: planar,
+                cpu_copy,
                 ..zero_copy_policy(
                     &encoder,
                     pyrowave,

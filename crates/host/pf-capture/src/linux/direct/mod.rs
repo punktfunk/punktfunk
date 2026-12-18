@@ -31,6 +31,8 @@ use std::time::Duration;
 use wayland_client::protocol::{wl_buffer, wl_registry};
 use wayland_client::{Connection, EventQueue, QueueHandle};
 
+mod feedback;
+pub(crate) use feedback::main_device;
 mod frame_loop;
 mod pool;
 mod protocol;
