@@ -888,12 +888,13 @@ impl PlatformBackend for LinuxBackend {
                 ..Diagnostic::info("unit_state", message).worded(id)
             });
             let running = kind == SeatAccount::Made && runtime == RuntimeState::Running;
-            if kind == SeatAccount::Made {
-                made_seats.push((seat.id.clone(), running));
-            }
             let missed = (found.as_ref().filter(|_| running))
                 .and_then(|passwd| reach::missed(&passwd.home))
                 .filter(|missed| reach::this_run(missed, &session::unit(&seat.account)));
+            // A seat whose Steam can't see the libraries has that row instead of its shortcut rows.
+            if kind == SeatAccount::Made {
+                made_seats.push((seat.id.clone(), running && missed.is_none()));
+            }
             if let Some(missed) = missed {
                 let (id, message) = if missed.listed() {
                     (

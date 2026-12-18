@@ -27,13 +27,14 @@ use std::os::fd::OwnedFd;
 use std::path::Path;
 
 /// The library files a host reads from its library dir. Play stats stay with each host.
-const LIBRARY_FILES: [&str; 6] = [
+const LIBRARY_FILES: [&str; 7] = [
     "library.json",
     "library-hidden.json",
     "library-metadata.json",
     "library-overrides.json",
     "library-picks.json",
     "library-scanners.json",
+    crate::steam::shortcuts::PLUGIN_ENTRIES_FILE,
 ];
 
 /// One table per metadata source, a flat folder beside the library files.

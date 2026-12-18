@@ -271,11 +271,18 @@ fn delete_tree(hive: &RegKey, path: &str) {
 
 /// The copy for `account`, signed in to `session`, when the box has Steam and the seat has none
 /// yet, then its library list and its launchers, and with `share` the owner's shortcuts
-/// ([`share_shortcuts`]). The seat's files are probed, read and written as that user: the
-/// profile is theirs, and SYSTEM opening a path in a folder its user controls could be steered
-/// elsewhere through a junction. A copy whose probe fails counts as not made yet.
+/// ([`share_shortcuts`]), or a blocked start in the record when the box has no Steam. The seat's
+/// files are probed, read and written as that user: the profile is theirs, and SYSTEM opening a
+/// path in a folder its user controls could be steered elsewhere through a junction. A copy whose
+/// probe fails counts as not made yet.
 pub(super) fn ensure_copy(session: u32, account: &str, seat_id: &str, share: bool) {
     let (Some(src), Some(exe)) = (box_install(), seat_exe(account)) else {
+        if share {
+            let _turn = SEAT_FILE_LOCK
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            put_record(&pf_paths::config_dir(), seat_id, &Record::blocked());
+        }
         return;
     };
     let Some(dst) = exe.parent().map(Path::to_path_buf) else {
@@ -729,25 +736,39 @@ const MAX_STEAM_FILE_BYTES: u64 = 16 * 1024 * 1024;
 static SEAT_FILE_LOCK: Mutex<()> = Mutex::new(());
 
 /// The appids of the owner's shortcuts that the box's catalog in `config` lists from a source
-/// left on.
+/// left on, without the entries the Decky plugin made.
 fn box_listed(config: &Path) -> BTreeSet<u32> {
-    let catalog = read_capped(&config.join("library.json"), MAX_CATALOG_BYTES);
-    let scanners = read_capped(&config.join("library-scanners.json"), MAX_STEAM_FILE_BYTES);
-    let off = shortcuts::off_sources(&scanners.ok().flatten().unwrap_or_default());
-    shortcuts::listed(&catalog.ok().flatten().unwrap_or_default(), &off)
+    let read = |name: &str, max| read_capped(&config.join(name), max).ok().flatten();
+    let off = shortcuts::off_sources(
+        &read("library-scanners.json", MAX_STEAM_FILE_BYTES).unwrap_or_default(),
+    );
+    let listed = shortcuts::listed(
+        &read("library.json", MAX_CATALOG_BYTES).unwrap_or_default(),
+        &off,
+    );
+    let plugin = read(shortcuts::PLUGIN_ENTRIES_FILE, MAX_STEAM_FILE_BYTES);
+    &listed - &shortcuts::plugin_entries(&plugin.unwrap_or_default())
+}
+
+/// Seat `seat_id`'s [`Record`] into the box's [`unshared::RECORD_FILE`] in `config`. The caller
+/// holds [`SEAT_FILE_LOCK`].
+fn put_record(config: &Path, seat_id: &str, record: &Record) {
+    let path = config.join(unshared::RECORD_FILE);
+    let had = read_capped(&path, MAX_STEAM_FILE_BYTES).ok().flatten();
+    let file = shortcuts::with_seat(had.as_deref(), seat_id, record);
+    if had.as_deref() != Some(file.as_slice())
+        && let Err(error) = replace(&path, &file)
+    {
+        tracing::warn!(seat = seat_id, %error, "seat shortcut record not written");
+    }
 }
 
 /// Doctor's rows about the owner's shortcuts for the made `seats`, each with whether it runs.
 pub(super) fn doctor_rows(seats: &[(SeatId, bool)]) -> Vec<Diagnostic> {
     let config = pf_paths::config_dir();
-    let read = |name: &str| {
-        let file = read_capped(&config.join(name), MAX_STEAM_FILE_BYTES);
-        file.ok().flatten().unwrap_or_default()
-    };
-    let list = read(shortcuts::SEAT_FILE);
-    let shared = |id: &SeatId| shortcuts::shared_with(&list, id.as_str());
-    let records = read(unshared::RECORD_FILE);
-    unshared::doctor_rows(seats, &records, shared, || box_listed(&config))
+    let records = read_capped(&config.join(unshared::RECORD_FILE), MAX_STEAM_FILE_BYTES);
+    let records = records.ok().flatten().unwrap_or_default();
+    unshared::doctor_rows(seats, &records, || box_listed(&config))
 }
 
 /// One owner's shortcut a seat may get: its entry, and each grid art file by name, opened as the
@@ -773,35 +794,34 @@ fn share_shortcuts(session: u32, src: &Path, dst: &Path, seat_id: &str) {
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     let record = match found {
-        Ok((owned, skipped)) if place_listed(session, dst, seat_id, &config, &owned) => Record {
-            blocked: false,
-            skipped,
+        Ok((owned, skipped)) => match place_listed(session, dst, seat_id, &config, &owned) {
+            Some(ours) => Record::new(listed, skipped, ours.is_empty() && !owned.is_empty()),
+            None => Record::blocked(),
         },
-        Ok(_) => Record::blocked(),
         Err(error) => {
             tracing::warn!(seat = seat_id, %error, "seat shortcuts not shared");
             Record::blocked()
         }
     };
-    let path = config.join(unshared::RECORD_FILE);
-    let had = read_capped(&path, MAX_STEAM_FILE_BYTES).ok().flatten();
-    let file = shortcuts::with_seat(had.as_deref(), seat_id, &record);
-    if had.as_deref() != Some(file.as_slice())
-        && let Err(error) = replace(&path, &file)
-    {
-        tracing::warn!(seat = seat_id, %error, "seat shortcut record not written");
-    }
+    put_record(&config, seat_id, &record);
 }
 
 /// [`share_shortcuts`] with the list's lock held: `owned` into the copy at `dst` as the seat's
-/// user, and the appids placed into the box's list in `config`. `false` when nothing was placed.
-fn place_listed(session: u32, dst: &Path, seat_id: &str, config: &Path, owned: &[Owned]) -> bool {
+/// user, and the appids placed into the box's list in `config`. The appids placed, or `None` when
+/// the list doesn't read or the placing fails.
+fn place_listed(
+    session: u32,
+    dst: &Path,
+    seat_id: &str,
+    config: &Path,
+    owned: &[Owned],
+) -> Option<BTreeSet<u32>> {
     let list = config.join(shortcuts::SEAT_FILE);
     let had = match read_capped(&list, MAX_STEAM_FILE_BYTES) {
         Ok(had) => had,
         Err(error) => {
             tracing::warn!(seat = seat_id, %error, "box shortcut list unreadable; none shared");
-            return false;
+            return None;
         }
     };
     let before = had
@@ -811,7 +831,7 @@ fn place_listed(session: u32, dst: &Path, seat_id: &str, config: &Path, owned: &
         Ok(ours) => ours,
         Err(error) => {
             tracing::warn!(seat = seat_id, %error, "seat shortcuts not shared");
-            return false;
+            return None;
         }
     };
     let file = shortcuts::with_seat(had.as_deref(), seat_id, &ours);
@@ -821,7 +841,7 @@ fn place_listed(session: u32, dst: &Path, seat_id: &str, config: &Path, owned: &
         tracing::warn!(seat = seat_id, %error, "box shortcut list not written");
     }
     tracing::info!(seat = seat_id, shared = ours.len(), "seat shortcuts shared");
-    true
+    Some(ours)
 }
 
 /// As the seat's user: every shortcut whose appid is in `listed`, the catalog's from sources left

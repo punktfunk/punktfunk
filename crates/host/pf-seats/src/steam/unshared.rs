@@ -2,17 +2,19 @@
 //! and the Doctor rows read from that record.
 //!
 //! Each made seat's start writes its [`Record`] into [`RECORD_FILE`], keyed by seat id as
-//! [`shortcuts::SEAT_FILE`] is. Doctor names each game left out once for the whole box. For each
-//! running seat it counts the games the catalog lists that the seat neither got nor left out:
-//! those were added after the seat started, or its Steam had nobody signed in then.
+//! [`shortcuts::SEAT_FILE`] is. Doctor names each game left out once for the whole box, as the
+//! newest start that looked at it found it. For each running seat it counts the listed games added
+//! after the seat started, or says that the seat's Steam had nobody signed in.
 
 use super::shortcuts;
 use crate::ipc::Diagnostic;
 use crate::model::SeatId;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::cmp::Reverse;
+use std::collections::BTreeSet;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-/// The box file of each made seat's [`Record`], beside the box's [`shortcuts::SEAT_FILE`].
+/// The box file of each made seat's [`Record`], keyed by seat id.
 pub const RECORD_FILE: &str = "seat-shortcut-record.json";
 
 /// Games named one row each in Doctor; the rest share one row.
@@ -21,12 +23,15 @@ const NAMED: usize = 10;
 /// A game's name is the owner's text, so a longer one is cut.
 const MAX_NAME_CHARS: usize = 80;
 
+/// The code of a row about games seats don't get.
+const LEFT_OUT: &str = "shortcut_left_out";
+
 /// Why a seat's Steam didn't get one of the owner's shortcuts. The first four are the owner's
 /// to fix, so Doctor warns; the others are notes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Unshared {
-    /// Its folder sits directly in the owner's home, as Downloads does.
+    /// Its folder sits directly in the owner's home, as Downloads does, or is the home itself.
     InHome,
     /// Its folder's path has a character a unit file can't carry.
     PathCharacters,
@@ -77,7 +82,8 @@ impl Unshared {
                 "seatcheck_shortcut_path_characters",
                 format!(
                     "Seats don't get {game} — its folder's path has a character seats can't \
-                     use, such as : or $. Rename the folder, then stop and start the seats."
+                     use, such as “:” or “$”. Rename the folder, then stop and start the \
+                     seats."
                 ),
             ),
             Self::ProgramOutsideFolder => (
@@ -91,8 +97,8 @@ impl Unshared {
             Self::AccountCantOpen => (
                 "seatcheck_shortcut_account_cant_open",
                 format!(
-                    "Seats don't get {game} — their accounts can't open its program. Move the \
-                     game out of your user folder, then stop and start the seats."
+                    "Seats don't get {game} — their accounts can't open its program. Let the \
+                     seats' accounts read the game's folder, then stop and start the seats."
                 ),
             ),
             Self::SteamLibrary => (
@@ -116,11 +122,13 @@ impl Unshared {
             ),
             Self::Missing => (
                 "seatcheck_shortcut_missing",
-                format!("Seats don't get {game} — its files aren't there any more."),
+                format!("Seats don't get {game} — its files weren't found."),
             ),
             Self::NoFolder => (
                 "seatcheck_shortcut_no_folder",
-                format!("Seats don't get {game} — Steam starts it from no folder of its own."),
+                format!(
+                    "Seats don't get {game} — Steam doesn't start it from a folder of its own."
+                ),
             ),
             Self::LaunchOptionsHome => (
                 "seatcheck_shortcut_launch_options_home",
@@ -135,15 +143,22 @@ impl Unshared {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Skipped {
     pub appid: u32,
-    /// Its name in Steam, without control characters and cut at [`MAX_NAME_CHARS`].
+    /// Its name in Steam, without [`dropped`] characters and cut at [`MAX_NAME_CHARS`].
     pub name: String,
     pub reason: Unshared,
+}
+
+/// A character a game's name loses: a control character, or a mark that turns the direction of
+/// the text, which would reorder the sentence around the name.
+fn dropped(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 impl Skipped {
     pub fn new(appid: u32, name: Option<String>, reason: Unshared) -> Self {
         let name = name.unwrap_or_default();
-        let name = (name.chars().filter(|c| !c.is_control()))
+        let name = (name.chars().filter(|&c| !dropped(c)))
             .take(MAX_NAME_CHARS)
             .collect::<String>();
         Self {
@@ -160,9 +175,9 @@ impl Skipped {
         };
         let (id, english) = self.reason.worded(&game)?;
         let row = if self.reason.fixable() {
-            Diagnostic::warning("shared_shortcut", english)
+            Diagnostic::warning(LEFT_OUT, english)
         } else {
-            Diagnostic::info("shared_shortcut", english)
+            Diagnostic::info(LEFT_OUT, english)
         };
         Some(row.worded(id).param("game", game))
     }
@@ -171,20 +186,45 @@ impl Skipped {
 /// What one made seat's last start handed its Steam of the owner's shortcuts.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
+    /// When the start ran, in seconds since 1970.
+    #[serde(default)]
+    pub at: u64,
     /// The start handed nothing over, for a cause only the seat service's log names.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub blocked: bool,
+    /// The appids the catalog listed, which the start looked at.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub listed: BTreeSet<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<Skipped>,
+    /// The seat's Steam had no account to put the shortcuts in: nobody had signed in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_account: bool,
 }
 
 impl Record {
-    pub fn blocked() -> Self {
+    /// A start that looked at `listed` and left out `skipped`.
+    pub fn new(listed: BTreeSet<u32>, skipped: Vec<Skipped>, no_account: bool) -> Self {
         Self {
-            blocked: true,
-            skipped: Vec::new(),
+            at: now(),
+            blocked: false,
+            listed,
+            skipped,
+            no_account,
         }
     }
+
+    pub fn blocked() -> Self {
+        Self {
+            at: now(),
+            blocked: true,
+            ..Self::default()
+        }
+    }
+}
+
+fn now() -> u64 {
+    (SystemTime::now().duration_since(UNIX_EPOCH)).map_or(0, |since| since.as_secs())
 }
 
 /// What Doctor reads of one made seat.
@@ -193,17 +233,14 @@ struct SeatView {
     running: bool,
     /// Its row in [`RECORD_FILE`]; `None` until a start writes one.
     record: Option<Record>,
-    /// Its row in [`shortcuts::SEAT_FILE`]: the shortcuts its Steam got.
-    shared: BTreeSet<u32>,
 }
 
 /// Doctor's rows ([`rows`]) for the made `seats`, each with whether it runs. `records` is the
-/// box's [`RECORD_FILE`], `shared` reads what a seat got, and `listed` reads the appids the
-/// catalog lists, only when a seat has a record.
+/// box's [`RECORD_FILE`], and `listed` reads the appids the catalog lists, only when a seat has a
+/// record.
 pub fn doctor_rows(
     seats: &[(SeatId, bool)],
     records: &[u8],
-    shared: impl Fn(&SeatId) -> BTreeSet<u32>,
     listed: impl FnOnce() -> BTreeSet<u32>,
 ) -> Vec<Diagnostic> {
     let views: Vec<SeatView> = (seats.iter())
@@ -211,7 +248,6 @@ pub fn doctor_rows(
             id: id.clone(),
             running: *running,
             record: record_of(records, id.as_str()),
-            shared: shared(id),
         })
         .collect();
     if views.iter().all(|view| view.record.is_none()) {
@@ -220,56 +256,77 @@ pub fn doctor_rows(
     rows(&views, &listed())
 }
 
-/// The rows for `seats`: each game they left out that the catalog still lists, once,
-/// the first [`NAMED`] by name and the rest in one row; then, for each running seat, how many
-/// listed games it has neither got nor left out.
+/// The rows for `seats`: each game left out that the catalog still lists, as the newest start
+/// that looked at it found it, the first [`NAMED`] by name and the rest in one row. Then, for each
+/// running seat, that its Steam had nobody signed in, or how many listed games came after its
+/// start and aren't left out.
 fn rows(seats: &[SeatView], listed: &BTreeSet<u32>) -> Vec<Diagnostic> {
-    let mut left_out: BTreeMap<u32, &Skipped> = BTreeMap::new();
-    let records = seats.iter().filter_map(|seat| seat.record.as_ref());
-    for skipped in records.flat_map(|record| &record.skipped) {
-        if listed.contains(&skipped.appid) && skipped.reason != Unshared::NotInSteam {
-            left_out.entry(skipped.appid).or_insert(skipped);
+    let mut records: Vec<&Record> = (seats.iter())
+        .filter_map(|seat| seat.record.as_ref())
+        .collect();
+    records.sort_by_key(|record| Reverse(record.at));
+    let mut decided = BTreeSet::new();
+    let mut unshared = BTreeSet::new();
+    let mut left_out: Vec<&Skipped> = Vec::new();
+    for record in records {
+        for skipped in &record.skipped {
+            if listed.contains(&skipped.appid) && decided.insert(skipped.appid) {
+                unshared.insert(skipped.appid);
+                if skipped.reason != Unshared::NotInSteam {
+                    left_out.push(skipped);
+                }
+            }
         }
+        decided.extend(&record.listed);
     }
-    let mut left_out: Vec<&Skipped> = left_out.into_values().collect();
     left_out.sort_by(|a, b| (a.reason, &a.name).cmp(&(b.reason, &b.name)));
     let mut out: Vec<Diagnostic> = (left_out.iter().take(NAMED))
         .filter_map(|skipped| skipped.row())
         .collect();
-    let more = left_out.len().saturating_sub(NAMED);
-    if more > 0 {
-        let english = match more {
+    let rest = left_out.get(NAMED..).unwrap_or_default();
+    if !rest.is_empty() {
+        let english = match rest.len() {
             1 => "Seats don't get 1 more non-Steam game.".to_owned(),
             n => format!("Seats don't get {n} more non-Steam games."),
         };
-        let row = Diagnostic::info("shared_shortcut", english);
-        out.push(row.worded("seatcheck_shortcuts_more").param("count", more));
+        let row = if rest.iter().any(|skipped| skipped.reason.fixable()) {
+            Diagnostic::warning(LEFT_OUT, english)
+        } else {
+            Diagnostic::info(LEFT_OUT, english)
+        };
+        out.push((row.worded("seatcheck_shortcuts_more")).param("count", rest.len()));
     }
     for seat in seats.iter().filter(|seat| seat.running) {
         let Some(record) = seat.record.as_ref().filter(|record| !record.blocked) else {
             continue;
         };
-        let reasoned: BTreeSet<u32> = record.skipped.iter().map(|s| s.appid).collect();
-        let count = (listed.iter())
-            .filter(|id| !seat.shared.contains(id) && !reasoned.contains(id))
-            .count();
-        if count == 0 {
-            continue;
-        }
-        let english = match count {
-            1 => "1 of your non-Steam games isn't on this seat yet. Stop and start the seat to \
-                  update its games."
-                .to_owned(),
-            n => format!(
-                "{n} of your non-Steam games aren't on this seat yet. Stop and start the seat to \
-                 update its games."
-            ),
+        let row = if record.no_account {
+            let english = "Nobody had signed in to Steam on this seat when it started, so it has \
+                           none of your non-Steam games. Once someone has signed in, stop and \
+                           start the seat.";
+            Diagnostic::warning("shortcuts_no_account", english)
+                .worded("seatcheck_shortcuts_no_account")
+        } else {
+            let count = (listed.iter())
+                .filter(|id| !record.listed.contains(id) && !unshared.contains(id))
+                .count();
+            let english = match count {
+                0 => continue,
+                1 => "1 of your non-Steam games isn't on this seat yet. Stop and start the seat \
+                      to update its games."
+                    .to_owned(),
+                n => format!(
+                    "{n} of your non-Steam games aren't on this seat yet. Stop and start the seat \
+                     to update its games."
+                ),
+            };
+            Diagnostic::warning("shortcuts_pending", english)
+                .worded("seatcheck_shortcuts_pending")
+                .param("count", count)
         };
         out.push(Diagnostic {
             seat_id: Some(seat.id.clone()),
-            ..Diagnostic::warning("shortcuts_pending", english)
-                .worded("seatcheck_shortcuts_pending")
-                .param("count", count)
+            ..row
         });
     }
     out
@@ -285,22 +342,28 @@ mod tests {
     use super::*;
     use crate::ipc::DiagnosticLevel;
 
-    fn seat(id: &str, running: bool, record: Option<Record>, shared: &[u32]) -> SeatView {
+    fn seat(id: &str, running: bool, record: Option<Record>) -> SeatView {
         SeatView {
             id: SeatId::parse(id).unwrap(),
             running,
             record,
-            shared: shared.iter().copied().collect(),
         }
     }
 
-    fn left_out(skipped: &[(u32, &str, Unshared)]) -> Record {
+    /// A start at `at` that looked at `listed` and left out `skipped`.
+    fn start(at: u64, listed: &[u32], skipped: &[(u32, &str, Unshared)]) -> Record {
         Record {
-            blocked: false,
+            at,
+            listed: listed.iter().copied().collect(),
             skipped: (skipped.iter())
                 .map(|&(id, name, why)| Skipped::new(id, Some(name.into()), why))
                 .collect(),
+            ..Record::default()
         }
+    }
+
+    fn ids(rows: &[Diagnostic]) -> Vec<&str> {
+        rows.iter().map(|r| r.id.as_deref().unwrap()).collect()
     }
 
     const A: &str = "0123456789abcdef0123456789abcdef";
@@ -308,25 +371,22 @@ mod tests {
 
     #[test]
     fn a_game_left_out_is_named_once_for_the_box() {
-        let record = left_out(&[
+        let skipped = [
             (1, "Hades", Unshared::InHome),
             (2, "Chrome", Unshared::SystemFolder),
             (3, "Gone", Unshared::NotInSteam),
             (4, "Removed since", Unshared::InHome),
-        ]);
+        ];
         let seats = [
-            seat(A, false, Some(record.clone()), &[]),
-            seat(B, false, Some(record), &[]),
+            seat(A, false, Some(start(1, &[1, 2, 3, 4], &skipped))),
+            seat(B, false, Some(start(2, &[1, 2, 3, 4], &skipped))),
         ];
         let rows = rows(&seats, &BTreeSet::from([1, 2, 3, 5]));
-        let ids: Vec<_> = rows.iter().map(|r| r.id.as_deref().unwrap()).collect();
-        assert_eq!(
-            ids,
-            [
-                "seatcheck_shortcut_in_home",
-                "seatcheck_shortcut_system_folder"
-            ]
-        );
+        let expected = [
+            "seatcheck_shortcut_in_home",
+            "seatcheck_shortcut_system_folder",
+        ];
+        assert_eq!(ids(&rows), expected);
         assert_eq!(rows[0].level, DiagnosticLevel::Warning);
         assert_eq!(rows[1].level, DiagnosticLevel::Info);
         assert_eq!(rows[0].params["game"], "Hades");
@@ -335,27 +395,66 @@ mod tests {
     }
 
     #[test]
+    fn the_newest_start_that_looked_at_a_game_speaks_for_it() {
+        let fixed = [
+            seat(
+                A,
+                false,
+                Some(start(1, &[1], &[(1, "Hades", Unshared::InHome)])),
+            ),
+            seat(B, false, Some(start(2, &[1], &[]))),
+        ];
+        assert!(rows(&fixed, &BTreeSet::from([1])).is_empty());
+        let moved = [
+            seat(
+                A,
+                false,
+                Some(start(2, &[1], &[(1, "Hades", Unshared::InHome)])),
+            ),
+            seat(B, false, Some(start(1, &[1], &[]))),
+        ];
+        assert_eq!(
+            ids(&rows(&moved, &BTreeSet::from([1]))),
+            ["seatcheck_shortcut_in_home"]
+        );
+    }
+
+    #[test]
     fn past_the_named_rows_the_rest_share_one() {
-        let many: Vec<_> = (0..13u32)
-            .map(|id| (id, format!("Game {id:02}"), Unshared::LaunchOptionsHome))
-            .collect();
-        let named: Vec<_> = many.iter().map(|(i, n, w)| (*i, n.as_str(), *w)).collect();
-        let seats = [seat(A, false, Some(left_out(&named)), &[])];
+        let many = |why| -> Record {
+            let names: Vec<String> = (0..13u32).map(|id| format!("Game {id:02}")).collect();
+            let skipped: Vec<_> = (0..13u32)
+                .map(|id| (id, names[id as usize].as_str(), why))
+                .collect();
+            start(1, &[], &skipped)
+        };
+        let seats = [seat(A, false, Some(many(Unshared::LaunchOptionsHome)))];
         let rows = rows(&seats, &(0..13).collect());
         assert_eq!(rows.len(), NAMED + 1);
         let more = rows.last().unwrap();
         assert_eq!(more.id.as_deref(), Some("seatcheck_shortcuts_more"));
         assert_eq!(more.params["count"], "3");
         assert_eq!(more.message, "Seats don't get 3 more non-Steam games.");
+        assert_eq!(more.level, DiagnosticLevel::Info);
+        let fixable = [seat(A, false, Some(many(Unshared::InHome)))];
+        let more = super::rows(&fixable, &(0..13).collect()).pop().unwrap();
+        assert_eq!(more.level, DiagnosticLevel::Warning);
     }
 
     #[test]
-    fn a_running_seat_counts_what_it_neither_got_nor_left_out() {
-        let record = left_out(&[(2, "Chrome", Unshared::SystemFolder)]);
+    fn a_running_seat_counts_the_games_added_after_its_start() {
         let listed = BTreeSet::from([1, 2, 3, 4]);
         let seats = [
-            seat(A, true, Some(record.clone()), &[1]),
-            seat(B, false, Some(record), &[1]),
+            seat(
+                A,
+                true,
+                Some(start(1, &[1, 2], &[(2, "Chrome", Unshared::SystemFolder)])),
+            ),
+            seat(
+                B,
+                false,
+                Some(start(2, &[1, 2, 4], &[(4, "Hades", Unshared::InHome)])),
+            ),
         ];
         let pending: Vec<_> = rows(&seats, &listed)
             .into_iter()
@@ -363,28 +462,44 @@ mod tests {
             .collect();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].seat_id.as_ref().unwrap().as_str(), A);
-        assert_eq!(pending[0].params["count"], "2");
+        assert_eq!(pending[0].params["count"], "1");
         assert_eq!(pending[0].level, DiagnosticLevel::Warning);
+    }
+
+    #[test]
+    fn a_seat_whose_steam_had_nobody_signed_in_says_so() {
+        let record = Record {
+            no_account: true,
+            ..start(1, &[1], &[])
+        };
+        let rows = rows(&[seat(A, true, Some(record))], &BTreeSet::from([1, 2]));
+        assert_eq!(ids(&rows), ["seatcheck_shortcuts_no_account"]);
+        assert_eq!(rows[0].seat_id.as_ref().unwrap().as_str(), A);
     }
 
     #[test]
     fn a_blocked_start_or_none_yet_counts_nothing() {
         let listed = BTreeSet::from([1, 2]);
-        let seats = [
-            seat(A, true, Some(Record::blocked()), &[]),
-            seat(B, true, None, &[]),
-        ];
+        let seats = [seat(A, true, Some(Record::blocked())), seat(B, true, None)];
         assert!(rows(&seats, &listed).is_empty());
     }
 
     #[test]
-    fn a_record_sits_beside_another_seat_s_row() {
-        let record = left_out(&[(7, "Celeste\u{7}", Unshared::Missing)]);
-        let one = shortcuts::with_seat(None, A, &record);
+    fn doctor_reads_each_seat_s_row_of_the_file() {
+        let a = start(1, &[7], &[(7, "Cel\u{202e}este\u{7}", Unshared::Missing)]);
+        let one = shortcuts::with_seat(None, A, &a);
         let both = shortcuts::with_seat(Some(&one), B, &Record::blocked());
-        assert_eq!(record_of(&both, A), Some(record.clone()));
-        assert_eq!(record_of(&both, A).unwrap().skipped[0].name, "Celeste");
-        assert_eq!(record_of(&both, B), Some(Record::blocked()));
+        assert_eq!(record_of(&both, A), Some(a));
+        assert!(record_of(&both, B).unwrap().blocked);
         assert_eq!(record_of(&both, "cc"), None);
+        let seats = [
+            (SeatId::parse(A).unwrap(), true),
+            (SeatId::parse(B).unwrap(), true),
+        ];
+        let rows = doctor_rows(&seats, &both, || BTreeSet::from([7, 8]));
+        let expected = ["seatcheck_shortcut_missing", "seatcheck_shortcuts_pending"];
+        assert_eq!(ids(&rows), expected);
+        assert_eq!(rows[0].params["game"], "Celeste");
+        assert!(doctor_rows(&seats, b"{}", || unreachable!()).is_empty());
     }
 }

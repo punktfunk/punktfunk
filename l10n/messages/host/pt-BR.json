@@ -687,14 +687,14 @@
 	"seatcheck_steam_client_ok": "Este posto tem a própria cópia do Steam.",
 	"seatcheck_steam_client_pending": "Este posto ainda não tem o próprio Steam. Ele recebe uma cópia na primeira vez que iniciar, e os jogos do Steam funcionam a partir daí.",
 	"seatcheck_shortcut_in_home": "Os postos não recebem {game} — a pasta dele fica diretamente na sua pasta pessoal. Mova o jogo para uma pasta só dele e depois pare e inicie os postos.",
-	"seatcheck_shortcut_path_characters": "Os postos não recebem {game} — o caminho da pasta dele tem um caractere que os postos não podem usar, como : ou $. Renomeie a pasta e depois pare e inicie os postos.",
+	"seatcheck_shortcut_path_characters": "Os postos não recebem {game} — o caminho da pasta dele tem um caractere que os postos não podem usar, como “:” ou “$”. Renomeie a pasta e depois pare e inicie os postos.",
 	"seatcheck_shortcut_program_outside_folder": "Os postos não recebem {game} — o programa dele não está dentro da pasta de início. No Steam, defina a pasta do programa como pasta de início e depois pare e inicie os postos.",
-	"seatcheck_shortcut_account_cant_open": "Os postos não recebem {game} — as contas deles não conseguem abrir o programa do jogo. Tire o jogo da sua pasta de usuário e depois pare e inicie os postos.",
+	"seatcheck_shortcut_account_cant_open": "Os postos não recebem {game} — as contas deles não conseguem abrir o programa do jogo. Dê às contas dos postos permissão de leitura na pasta do jogo e depois pare e inicie os postos.",
 	"seatcheck_shortcut_steam_library": "Os postos não recebem {game} — a pasta dele fica dentro de uma biblioteca do Steam.",
 	"seatcheck_shortcut_system_folder": "Os postos não recebem {game} — ele é iniciado a partir de uma pasta do sistema. Para jogá-lo em um posto, adicione-o ao Steam desse posto.",
 	"seatcheck_shortcut_not_yours": "Os postos não recebem {game} — a pasta dele pertence a outra conta.",
 	"seatcheck_shortcut_unreadable": "Os postos não recebem {game} — você não consegue abrir a pasta dele.",
-	"seatcheck_shortcut_missing": "Os postos não recebem {game} — os arquivos dele não existem mais.",
+	"seatcheck_shortcut_missing": "Os postos não recebem {game} — os arquivos dele não foram encontrados.",
 	"seatcheck_shortcut_no_folder": "Os postos não recebem {game} — o Steam não o inicia a partir de uma pasta própria.",
 	"seatcheck_shortcut_launch_options_home": "Os postos não recebem {game} — as opções de inicialização dele mencionam sua pasta pessoal.",
 	"seatcheck_shortcuts_more": [
@@ -707,9 +707,9 @@
 				"n"
 			],
 			"match": {
-				"n=one": "Os postos não recebem mais {count} jogo fora do Steam.",
-				"n=many": "Os postos não recebem mais {count} jogos fora do Steam.",
-				"n=other": "Os postos não recebem mais {count} jogos fora do Steam."
+				"n=one": "Há mais {count} jogo fora do Steam que os postos não recebem.",
+				"n=many": "Há mais {count} jogos fora do Steam que os postos não recebem.",
+				"n=other": "Há mais {count} jogos fora do Steam que os postos não recebem."
 			}
 		}
 	],
@@ -729,6 +729,7 @@
 			}
 		}
 	],
+	"seatcheck_shortcuts_no_account": "Ninguém tinha entrado no Steam neste posto quando ele foi iniciado, então ele não tem nenhum dos seus jogos fora do Steam. Quando alguém tiver entrado, pare e inicie o posto.",
 	"seatcheck_steam_elsewhere": "O Steam está instalado em {path}, então os postos ficam sem Steam. Os postos só copiam o Steam de C:\\\\Program Files (x86)\\\\Steam. Reinstale-o lá.",
 	"seatcheck_steam_installed": "O Steam está instalado em {path}. Cada posto recebe uma cópia própria.",
 	"seatcheck_steam_libraries_unreachable": "O Steam do posto não consegue abrir as bibliotecas de jogos do host, então esses jogos não aparecem neste posto. Reinicie o posto. Se eles continuarem sem aparecer, relate um bug.",

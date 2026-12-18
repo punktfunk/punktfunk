@@ -63,6 +63,8 @@ struct Picked {
     overlays: Vec<Overlay>,
     /// Each tool's link name in the seat's `compatibilitytools.d`, and its view.
     tools: Vec<(String, PathBuf)>,
+    /// The appids the catalog listed, which [`pick`] looked at.
+    listed: BTreeSet<u32>,
     /// The listed shortcuts left out, with why.
     skipped: Vec<Skipped>,
     /// Nothing was looked at: the owner's Steam is missing or unreadable.
@@ -71,8 +73,8 @@ struct Picked {
 
 /// The owner's shortcuts made seat `id` gets, written into `seat`'s Steam, and the overlays its
 /// unit stages for them. `steam_root` is the owner's Steam, `libraries` what the seat sees of it,
-/// `door` the reader of the box's library copy. What was left out, and why, goes to the seat's
-/// [`Record`]. A seat that is the owner gets nothing written.
+/// `door` the reader of the box's library copy. What the start looked at and left out, and why,
+/// goes to the seat's [`Record`]. A seat that is the owner gets nothing written.
 pub(super) fn share(
     state: &Path,
     id: &SeatId,
@@ -112,25 +114,33 @@ pub(super) fn share(
         .collect();
     let ours = place(seat, &picked, &before);
     publish(state, id, seat, trust.as_ref(), &ours, door);
-    let skipped = std::mem::take(&mut picked.skipped);
-    let blocked = picked.blocked;
-    record(state, id, &Record { blocked, skipped });
+    let start = if picked.blocked {
+        Record::blocked()
+    } else {
+        let no_account = ours.is_empty() && !picked.entries.is_empty();
+        let listed = std::mem::take(&mut picked.listed);
+        Record::new(listed, std::mem::take(&mut picked.skipped), no_account)
+    };
+    record(state, id, &start);
     tracing::info!(seat = %id, shared = ours.len(), folders = overlays.len(),
         tools = picked.tools.len(), "owner's shortcuts shared with the seat");
     overlays
 }
 
-/// The appids of the owner's shortcuts that the box's library copy lists from a source left on.
+/// The appids of the owner's shortcuts that the box's library copy lists from a source left on,
+/// without the entries the Decky plugin made.
 fn listed(state: &Path) -> BTreeSet<u32> {
     let box_library = safe_open::dir(&layout::box_library_dir(state)).ok();
     let catalog = |name, max| (box_library.as_ref()).and_then(|dir| read(dir, name, max));
     let off = shortcuts::off_sources(
         &catalog("library-scanners.json", MAX_STEAM_FILE_BYTES).unwrap_or_default(),
     );
-    shortcuts::listed(
+    let listed = shortcuts::listed(
         &catalog("library.json", MAX_CATALOG_BYTES).unwrap_or_default(),
         &off,
-    )
+    );
+    let plugin = catalog(shortcuts::PLUGIN_ENTRIES_FILE, MAX_STEAM_FILE_BYTES);
+    &listed - &shortcuts::plugin_entries(&plugin.unwrap_or_default())
 }
 
 /// The owner's shortcuts the box's catalog lists from a source left on, from each account of the
@@ -141,6 +151,7 @@ fn pick(state: &Path, seat: &Passwd, owner: &Passwd, root: &Path, libraries: &[L
     let listed = listed(state);
     let mut picked = Picked {
         owner: owner.uid,
+        listed: listed.clone(),
         ..Picked::default()
     };
     if listed.is_empty() {
@@ -208,7 +219,14 @@ fn pick(state: &Path, seat: &Passwd, owner: &Passwd, root: &Path, libraries: &[L
                     continue;
                 }
                 Err(refused) => {
-                    skip(&entry, id, unshared_for(refused), refused.as_str());
+                    let at_home = refused == Refused::HoldsHome
+                        && std::fs::canonicalize(&stored).is_ok_and(|folder| folder == home);
+                    let why = if at_home {
+                        Unshared::InHome
+                    } else {
+                        unshared_for(refused)
+                    };
+                    skip(&entry, id, why, refused.as_str());
                     continue;
                 }
             };
@@ -525,7 +543,8 @@ fn unshared_for(refused: Refused) -> Unshared {
     }
 }
 
-/// Made seat `id`'s [`Record`] into the box's [`unshared::RECORD_FILE`] in `state`, root's alone.
+/// Made seat `id`'s [`Record`] into the box's [`unshared::RECORD_FILE`] in `state`, readable by
+/// root alone.
 pub(super) fn record(state: &Path, id: &SeatId, record: &Record) {
     let name = unshared::RECORD_FILE;
     let dir = match safe_open::dir(state) {
@@ -550,14 +569,7 @@ pub(super) fn doctor_rows(state: &Path, seats: &[(SeatId, bool)]) -> Vec<Diagnos
     let records = (safe_open::dir(state).ok())
         .and_then(|dir| read(&dir, unshared::RECORD_FILE, MAX_STEAM_FILE_BYTES))
         .unwrap_or_default();
-    let shared = |id: &SeatId| {
-        (safe_open::dir(&layout::trust_dir(state, id)).ok())
-            .and_then(|dir| read(&dir, shortcuts::SEAT_FILE, MAX_STEAM_FILE_BYTES))
-            .map_or_else(BTreeSet::new, |file| {
-                shortcuts::shared_with(&file, id.as_str())
-            })
-    };
-    unshared::doctor_rows(seats, &records, shared, || listed(state))
+    unshared::doctor_rows(seats, &records, || listed(state))
 }
 
 /// The seat's appids into the box's library copy, beside every other seat's row, and into its
