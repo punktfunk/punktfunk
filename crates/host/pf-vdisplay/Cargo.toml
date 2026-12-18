@@ -47,6 +47,11 @@ hex = "0.4"
 # dependency closure through this crate is unchanged.
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
+# Runs its own AppKit loop on the main thread, so it brings its own `main`.
+[[test]]
+name = "macos_displays"
+harness = false
+
 # `proc`'s process-group tree guard is Unix-wide, not Linux-only: the module is compiled on every
 # platform and its tests run on whatever the developer is sitting at (macOS, here).
 [target.'cfg(unix)'.dependencies]

@@ -121,12 +121,7 @@ impl Screen {
     /// The screen `who` asks of a `kind` display at `mode`, on `glass`. `who` is a device's
     /// identity, or a further screen's own. A compositor of its own that takes no scale says
     /// once per process that the glass goes unused.
-    pub(crate) fn resolve(
-        kind: DisplayKind,
-        mode: Mode,
-        who: Option<[u8; 32]>,
-        glass: Glass,
-    ) -> Screen {
+    pub fn resolve(kind: DisplayKind, mode: Mode, who: Option<[u8; 32]>, glass: Glass) -> Screen {
         let order = kind.scale_order();
         let unused = glass.picture.is_some() && order == Order::TakesNone && !kind.mirrors();
         if unused && crate::backend::first_time("scale", kind) {
