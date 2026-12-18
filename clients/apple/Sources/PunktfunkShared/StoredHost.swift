@@ -88,6 +88,12 @@ public struct StoredHost: Identifiable, Codable, Hashable, Sendable {
     /// Addresses the player gave this host, oldest first, each with its own port. The sweep
     /// asks them beside `previousAddresses`, and only the player removes one. nil when none.
     public var addedAddresses: [HostEndpoint]?
+    /// The host last said it offers VR: in its advert, or at a connect. nil = it did not, which
+    /// keeps the key out of the JSON.
+    public var offersVr: Bool?
+
+    /// Keeps what the host just said about VR, at a connect or in its advert.
+    public mutating func heardVrOffer(_ offers: Bool) { offersVr = offers ? true : nil }
 
     /// How many left-behind addresses a host keeps.
     public static let maxPreviousAddresses = 3
@@ -130,6 +136,7 @@ public struct StoredHost: Identifiable, Codable, Hashable, Sendable {
         case keepAddress
         case pqPin
         case addedAddresses
+        case offersVr
         /// Pre-rename keys (design/preset-rename.md): read when the new key is absent, and
         /// written beside it so an older build keeps the bindings.
         case profileID, pinnedProfileIDs
@@ -159,6 +166,7 @@ public struct StoredHost: Identifiable, Codable, Hashable, Sendable {
         keepAddress = try c.decodeIfPresent(Bool.self, forKey: .keepAddress)
         pqPin = try c.decodeIfPresent(PQPin.self, forKey: .pqPin)
         addedAddresses = try c.decodeIfPresent([HostEndpoint].self, forKey: .addedAddresses)
+        offersVr = try c.decodeIfPresent(Bool.self, forKey: .offersVr)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -185,6 +193,7 @@ public struct StoredHost: Identifiable, Codable, Hashable, Sendable {
         try c.encodeIfPresent(keepAddress, forKey: .keepAddress)
         try c.encodeIfPresent(pqPin, forKey: .pqPin)
         try c.encodeIfPresent(addedAddresses, forKey: .addedAddresses)
+        try c.encodeIfPresent(offersVr, forKey: .offersVr)
     }
 
     public var displayName: String { name.isEmpty ? address : name }

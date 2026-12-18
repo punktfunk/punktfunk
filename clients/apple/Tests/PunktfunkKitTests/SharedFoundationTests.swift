@@ -85,6 +85,28 @@ final class SharedFoundationTests: XCTestCase {
         XCTAssertTrue(kept.contains(#""keepAddress":true"#))
     }
 
+    /// A host that never said it offers VR writes the bytes an older build wrote; one that did
+    /// reads back the same.
+    func testOffersVrIsAbsentFromTheJSONUntilTheHostSaysSo() throws {
+        let plain = StoredHost(name: "Tower", address: "10.0.0.5")
+        let bare = try XCTUnwrap(String(data: JSONEncoder().encode(plain), encoding: .utf8))
+        XCTAssertFalse(bare.contains("offersVr"))
+
+        var vr = plain
+        vr.offersVr = true
+        let decoded = try JSONDecoder().decode(StoredHost.self, from: JSONEncoder().encode(vr))
+        XCTAssertEqual(decoded.offersVr, true)
+    }
+
+    /// The last answer wins: a connect or advert without VR forgets an earlier yes.
+    func testAHostsLastWordOnVrIsKept() {
+        var host = StoredHost(name: "Tower", address: "10.0.0.5")
+        host.heardVrOffer(true)
+        XCTAssertEqual(host.offersVr, true)
+        host.heardVrOffer(false)
+        XCTAssertNil(host.offersVr)
+    }
+
     /// A host with no ML-DSA-87 pin writes the bytes an older build wrote, so the widget and an
     /// older build read the store unchanged.
     func testPQPinIsAbsentFromTheJSONUntilLearned() throws {

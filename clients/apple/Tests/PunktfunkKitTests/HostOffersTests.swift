@@ -14,11 +14,35 @@ final class HostOffersTests: XCTestCase {
 
     private func offers(
         _ host: StoredHost, pinned: Bool = false, online: Bool = true, isDemo: Bool = false,
-        canWake: Bool = false, profiles: Int = 0
+        canWake: Bool = false, profiles: Int = 0, vrReady: Bool = false
     ) -> HostOffers {
         HostOffers.resolve(
             host: host, pinned: pinned, online: online, isDemo: isDemo, canWake: canWake,
-            profiles: profiles)
+            profiles: profiles, vrReady: vrReady)
+    }
+
+    /// Start in VR needs a ready headset and a paired, answering host that says it offers VR.
+    /// A pinned card and the demo host never offer it.
+    func testStartInVrNeedsAHostThatOffersItAndAReadyHeadset() {
+        var vrHost = host()
+        vrHost.offersVr = true
+        XCTAssertTrue(offers(vrHost, vrReady: true).contains(.vr))
+        XCTAssertFalse(offers(vrHost, vrReady: false).contains(.vr))
+        XCTAssertFalse(offers(host(), vrReady: true).contains(.vr))
+        XCTAssertFalse(offers(vrHost, online: false, vrReady: true).contains(.vr))
+        XCTAssertFalse(offers(vrHost, isDemo: true, vrReady: true).contains(.vr))
+        XCTAssertFalse(offers(vrHost, pinned: true, vrReady: true).contains(.vr))
+        var unpaired = host(paired: false)
+        unpaired.offersVr = true
+        XCTAssertFalse(offers(unpaired, vrReady: true).contains(.vr))
+    }
+
+    /// No headset, or no VR host: the acts are the ones a card offered before VR.
+    func testWithoutVrTheActsAreUnchanged() {
+        var vrHost = host()
+        vrHost.offersVr = true
+        XCTAssertEqual(offers(vrHost), offers(host()))
+        XCTAssertEqual(offers(host(), vrReady: true), offers(host()))
     }
 
     func testAPairedHostOffersItsPageLibraryAndDiagnostics() {

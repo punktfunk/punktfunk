@@ -60,6 +60,9 @@ public struct DiscoveredHost: Identifiable, Sendable, Equatable {
     /// moved its mgmt port (to share a machine with a Sunshine fork, whose web UI owns that
     /// port) shows no library.
     public let mgmtPort: UInt16?
+    /// The host offers VR streaming (mDNS `vr=1` TXT). Advisory like the rest: a host that
+    /// answers a VR connect without VR ends that stream.
+    public var offersVr = false
 }
 
 public extension DiscoveredHost {
@@ -238,13 +241,14 @@ public final class HostDiscovery: ObservableObject {
         id: String, name: String, host: String, port: UInt16 = 9777,
         fingerprintHex: String? = nil, pqFingerprintHex: String? = nil,
         requiresPairing: Bool = false, allowsTofu: Bool = true,
-        macAddresses: [String] = [], osChain: String = "", mgmtPort: UInt16? = nil
+        macAddresses: [String] = [], osChain: String = "", mgmtPort: UInt16? = nil,
+        offersVr: Bool = false
     ) -> DiscoveredHost {
         DiscoveredHost(
             id: id, name: name, host: host, port: port, fingerprintHex: fingerprintHex,
             pqFingerprintHex: pqFingerprintHex,
             requiresPairing: requiresPairing, allowsTofu: allowsTofu,
-            macAddresses: macAddresses, osChain: osChain, mgmtPort: mgmtPort)
+            macAddresses: macAddresses, osChain: osChain, mgmtPort: mgmtPort, offersVr: offersVr)
     }
     #endif
 
@@ -476,6 +480,7 @@ public final class HostDiscovery: ObservableObject {
         var macs: [String] = []
         var osChain = ""
         var mgmtPort: UInt16?
+        var vr: String?
         if case let .bonjour(txt) = result.metadata {
             fp = entry(txt, "fp")
             pq = entry(txt, "pq")
@@ -489,14 +494,18 @@ public final class HostDiscovery: ObservableObject {
             // Unauthenticated input, so range-check rather than trust: a non-numeric or 0 value
             // means "not advertised" and the client falls back to the default.
             mgmtPort = entry(txt, "mgmt").flatMap(UInt16.init).flatMap { $0 > 0 ? $0 : nil }
+            vr = entry(txt, "vr")
         }
         return DiscoveredHost(
             id: (id?.isEmpty == false) ? id! : name,
             name: name, host: address, port: port,
             fingerprintHex: fp, pqFingerprintHex: pq, requiresPairing: pair == "required",
             allowsTofu: pair == "optional", macAddresses: macs,
-            osChain: osChain, mgmtPort: mgmtPort)
+            osChain: osChain, mgmtPort: mgmtPort, offersVr: offersVr(txt: vr))
     }
+
+    /// Only `vr=1` offers VR.
+    nonisolated static func offersVr(txt value: String?) -> Bool { value == "1" }
 
     private static func key(_ result: NWBrowser.Result) -> String {
         "\(result.endpoint)"
