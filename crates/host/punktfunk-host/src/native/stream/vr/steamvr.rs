@@ -32,6 +32,9 @@ const VRPATHS: [&str; 2] = [
     ".var/app/com.valvesoftware.Steam/.config/openvr/openvrpaths.vrpath",
 ];
 
+/// The Flatpak Steam's own home, under the account's.
+const FLATPAK_HOME: &str = ".var/app/com.valvesoftware.Steam";
+
 /// What a VR session asks of SteamVR. A test puts a fake in its place.
 pub(crate) trait Steamvr: Send + Sync {
     fn installed(&self) -> bool;
@@ -154,7 +157,9 @@ impl Steamvr for Real {
     }
 
     fn steam_running(&self) -> bool {
+        // The Flatpak's Steam keeps its pid file under the app's own home.
         crate::vdisplay::home_steam_running(&self.home)
+            || crate::vdisplay::home_steam_running(&self.home.join(FLATPAK_HOME))
     }
 
     fn processes(&self) -> Vec<ProcRef> {
@@ -275,6 +280,24 @@ mod tests {
         steamvr_in(&steamapps.join("common/SteamVR"));
         std::fs::write(steamapps.join(format!("appmanifest_{APP_ID}.acf")), "").unwrap();
         assert!(real(&snap).installed(), "the Snap Steam's library");
+
+        // A process named `steam`, as the Flatpak's client is, with its pid file. A script's
+        // process takes the script's name.
+        let steam = flatpak.path().join("steam");
+        std::fs::write(&steam, "#!/bin/sh\nsleep 30\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&steam, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut client = std::process::Command::new(&steam).spawn().unwrap();
+        let pids = flatpak.path().join(FLATPAK_HOME).join(".steam");
+        std::fs::create_dir_all(&pids).unwrap();
+        std::fs::write(pids.join("steam.pid"), client.id().to_string()).unwrap();
+        // The child is named `steam` once it has exec'd the program.
+        let running = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            real(&flatpak).steam_running()
+        });
+        let _ = (client.kill(), client.wait());
+        assert!(running, "the Flatpak Steam's pid file");
     }
 }
 
