@@ -53,9 +53,10 @@ impl Shell {
         }
     }
 
-    /// Once a pass: a side's map whose controller disconnected closes unanswered, then each
-    /// side's asks for the map and what its map answered, then the sides' facts again for
-    /// every console when a stream came or went.
+    /// Once a pass: a side's map whose controller disconnected closes unanswered, as does the
+    /// compact map once its controller leaves use or the window has one side. Then each side's
+    /// asks for the map and what its map answered, then the sides' facts again for every
+    /// console when a stream came or went.
     pub(super) fn map_tick(&mut self, sides: &mut Vec<Side>) {
         if !self.browse {
             return;
@@ -67,6 +68,12 @@ impl Shell {
                 if o.map_open(id).is_some_and(|who| !opener_here(&pads, who)) {
                     o.close_map(id);
                 }
+            }
+            let split = self.layout.count() > 1;
+            if o.compact_for()
+                .is_some_and(|pad| !compact_stays(&pads, pad, split))
+            {
+                o.close_compact();
             }
         }
         for id in ids {
@@ -215,6 +222,12 @@ fn opener_here(pads: &[pf_client_core::gamepad::PadInfo], who: Who) -> bool {
     }
 }
 
+/// The compact map for controller `pad` stays while the window is split and `pad` is connected
+/// and in use.
+fn compact_stays(pads: &[pf_client_core::gamepad::PadInfo], pad: u32, split: bool) -> bool {
+    split && in_use(pads, pad)
+}
+
 /// Controller `id` is connected with a number in use, or a place held for it.
 fn in_use(pads: &[pf_client_core::gamepad::PadInfo], id: u32) -> bool {
     (pads.iter()).any(|p| p.id.parse() == Ok(id) && p.number.is_some())
@@ -248,6 +261,23 @@ mod tests {
         ];
         for (name, who, want) in rows {
             assert_eq!(opener_here(&pads, who), want, "{name}");
+        }
+    }
+
+    /// The compact map stays only for a controller still in use while the window is split.
+    #[test]
+    fn the_compact_map_closes_with_its_controller_or_the_split() {
+        let pads = [pad("1", Some(1)), pad("2", None), pad("held:3", Some(3))];
+        #[rustfmt::skip]
+        let rows = [
+            ("a controller in use keeps it during a split", 1, true, true),
+            ("a controller that rests closes it", 2, true, false),
+            ("a controller whose number is held closes it", 3, true, false),
+            ("a controller that is gone closes it", 4, true, false),
+            ("one side again closes it", 1, false, false),
+        ];
+        for (name, id, split, want) in rows {
+            assert_eq!(compact_stays(&pads, id, split), want, "{name}");
         }
     }
 }

@@ -352,6 +352,9 @@ pub trait Overlay {
         None
     }
 
+    /// Closes the compact map unanswered.
+    fn close_compact(&mut self) {}
+
     /// One menu event of [`Self::compact_for`]'s controller. A move closes the compact map.
     fn compact_menu(&mut self, _event: MenuEvent) -> Option<MapAction> {
         None

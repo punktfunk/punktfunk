@@ -928,6 +928,10 @@ impl Overlay for SkiaOverlay {
         self.compact.as_ref().map(|(pad, _)| *pad)
     }
 
+    fn close_compact(&mut self) {
+        self.compact = None;
+    }
+
     fn compact_menu(&mut self, event: MenuEvent) -> Option<MapAction> {
         let action = self.compact.as_mut()?.1.menu(event);
         if action.is_some() {
