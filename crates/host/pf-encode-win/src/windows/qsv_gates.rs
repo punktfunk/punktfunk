@@ -2,6 +2,7 @@
 //! box. They print what the hardware did and write streams the rig decodes (`qsv-levels.py`).
 //! The two `qsv_live_` tests hold what passed: profile, chroma, depth, signalling, and that the
 //! texture is read in place.
+//! `gate_clip_live` times encodes over a raw game clip and weighs each frame against its budget.
 //!
 //! `cargo test -p pf-encode-win --features qsv -- --ignored gate_ --nocapture --test-threads 1`
 //!
@@ -801,4 +802,171 @@ fn gate_cost_live() {
         q(0.5),
         q(0.99)
     );
+}
+
+/// Bytes of `au` that are picture, and bytes of filler NAL units. Trailing zero bytes of a NAL
+/// count as neither.
+fn picture_and_filler(au: &[u8], hevc: bool) -> (usize, usize) {
+    let mut starts = Vec::new();
+    let mut i = 0;
+    while i + 3 <= au.len() {
+        if au[i..i + 3] == [0, 0, 1] {
+            starts.push(i + 3);
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    let (mut picture, mut filler) = (0, 0);
+    for (k, &s) in starts.iter().enumerate() {
+        let nal = &au[s..starts.get(k + 1).map_or(au.len(), |&n| n - 3)];
+        let Some(&head) = nal.first() else { continue };
+        let len = nal.iter().rposition(|&b| b != 0).map_or(0, |p| p + 1);
+        if (hevc && (head >> 1) & 0x3f == 38) || (!hevc && head & 0x1f == 12) {
+            filler += len;
+        } else {
+            picture += len;
+        }
+    }
+    (picture, filler)
+}
+
+/// Encode time and size over a raw NV12 clip (`PF_BENCH_IN`, `PF_BENCH_W`/`_H` 1920x1080,
+/// `_FPS` 60, `_KBPS` 30000, `_CODEC=hevc`, `_PACE`, `_STEP_KBPS` from the middle frame on,
+/// `_OUT` keeps the stream). Prints one line: submit-to-AU percentiles over the P frames, and
+/// how many bytes are picture against the one-frame budget.
+#[test]
+#[ignore = "gate probe: needs an Intel GPU and a clip, prints"]
+fn gate_clip_live() {
+    init_tracing();
+    let Ok(path) = std::env::var("PF_BENCH_IN") else {
+        eprintln!("skipping: PF_BENCH_IN unset");
+        return;
+    };
+    let Some(device) = intel_device() else {
+        eprintln!("skipping: no Intel adapter");
+        return;
+    };
+    let var = |k: &str, d: u64| {
+        std::env::var(k)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(d)
+    };
+    let (w, h) = (
+        var("PF_BENCH_W", 1920) as u32,
+        var("PF_BENCH_H", 1080) as u32,
+    );
+    let fps = var("PF_BENCH_FPS", 60) as u32;
+    let mut kbps = var("PF_BENCH_KBPS", 30_000);
+    let step = var("PF_BENCH_STEP_KBPS", 0);
+    let pace = var("PF_BENCH_PACE", 0) != 0;
+    let hevc = std::env::var("PF_BENCH_CODEC").is_ok_and(|c| c == "hevc");
+    let clip = std::fs::read(&path).expect("clip");
+    let frame_len = (w * h * 3 / 2) as usize;
+    let frames = clip.len() / frame_len;
+    let codec = if hevc { Codec::H265 } else { Codec::H264 };
+    let mut enc = QsvEncoder::open(
+        codec,
+        PixelFormat::Nv12,
+        w,
+        h,
+        fps,
+        kbps * 1000,
+        8,
+        ChromaFormat::Yuv420,
+        false,
+        None,
+    )
+    .expect("open");
+    enc.prepare(&device).expect("prepare");
+    let ring: Vec<_> = (0..3)
+        .map(|_| texture(&device, DXGI_FORMAT_NV12, (w, h), RT_SRV, None))
+        .collect();
+    // SAFETY: the device is live on this thread.
+    let ctx = unsafe { device.GetImmediateContext() }.expect("context");
+    let mut stream = Vec::new();
+    let (mut lat, mut idr) = (Vec::new(), (0.0, 0));
+    let (mut total, mut picture, mut filler) = (0usize, 0usize, 0usize);
+    let (mut over, mut max_ratio, mut max_pic_ratio) = (0, 0f64, 0f64);
+    let start = std::time::Instant::now();
+    for i in 0..frames {
+        if step != 0 && i == frames / 2 {
+            assert!(enc.reconfigure_bitrate(step * 1000), "retarget");
+            kbps = step;
+        }
+        let src = texture(
+            &device,
+            DXGI_FORMAT_NV12,
+            (w, h),
+            0,
+            Some((&clip[i * frame_len..(i + 1) * frame_len], w)),
+        );
+        let slot = &ring[i % ring.len()];
+        // SAFETY: same device, size and format.
+        unsafe { ctx.CopyResource(slot, &src) };
+        if pace {
+            let next = start + std::time::Duration::from_secs_f64(i as f64 / fps as f64);
+            std::thread::sleep(next.saturating_duration_since(std::time::Instant::now()));
+        }
+        let frame = CapturedFrame {
+            provenance: Default::default(),
+            width: w,
+            height: h,
+            pts_ns: i as u64 * 1_000_000_000 / fps as u64,
+            format: PixelFormat::Nv12,
+            payload: FramePayload::D3d11(pf_frame::dxgi::D3d11Frame {
+                texture: slot.clone(),
+                device: device.clone(),
+                pyro: None,
+            }),
+            cursor: None,
+        };
+        let t = std::time::Instant::now();
+        enc.submit_indexed(&frame, i as u32).expect("submit");
+        let au = loop {
+            if let Some(au) = enc.poll().expect("poll") {
+                break au;
+            }
+            assert!(t.elapsed().as_millis() < 500, "no AU for frame {i}");
+        };
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        let budget = (kbps * 1000 / 8) as f64 / fps as f64;
+        let (pic, fill) = picture_and_filler(&au.data, hevc);
+        if au.keyframe {
+            idr = (ms, au.data.len());
+        } else {
+            lat.push(ms);
+            over += usize::from(au.data.len() as f64 > budget);
+            max_ratio = max_ratio.max(au.data.len() as f64 / budget);
+            max_pic_ratio = max_pic_ratio.max(pic as f64 / budget);
+        }
+        total += au.data.len();
+        picture += pic;
+        filler += fill;
+        stream.extend_from_slice(&au.data);
+    }
+    lat.sort_by(f64::total_cmp);
+    let q = |p: f64| lat[((lat.len() as f64 - 1.0) * p) as usize];
+    let kbit = |b: usize| b as f64 * 8.0 * fps as f64 / frames as f64 / 1000.0;
+    println!(
+        "BENCH {codec:?} {frames} frames: idr {:.2} ms {} B | p50 {:.2} p90 {:.2} p99 {:.2} max {:.2} \
+         mean {:.2} ms | kbps {:.0} picture {:.0} filler {:.0} | max/budget {:.2} picture {:.2} \
+         over {over}",
+        idr.0,
+        idr.1,
+        q(0.5),
+        q(0.9),
+        q(0.99),
+        q(1.0),
+        lat.iter().sum::<f64>() / lat.len() as f64,
+        kbit(total),
+        kbit(picture),
+        kbit(filler),
+        max_ratio,
+        max_pic_ratio,
+    );
+    if let Ok(out) = std::env::var("PF_BENCH_OUT") {
+        std::fs::write(out, &stream).expect("write stream");
+    }
 }
