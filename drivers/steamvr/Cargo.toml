@@ -21,8 +21,8 @@ crate-type = ["cdylib", "rlib"]
 pf-vr-proto = { path = "../../crates/host/pf-vr-proto" }
 # Vulkan, loaded at run time: the device the frames are written on.
 ash = { workspace = true }
-# SteamVR's shared memory, the socket wait, the process and user ids.
-rustix = { version = "1", features = ["event", "fs", "process"] }
+# SteamVR's shared memory, the socket wait, the process and user ids, the link tests' socket.
+rustix = { version = "1", features = ["event", "fs", "net", "process"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # The host's end of the socket and its frames, for the link and hand-off tests.
