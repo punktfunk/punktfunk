@@ -5,7 +5,8 @@
 //! - The box's catalog lists it, from a source that is left on.
 //! - Its program is inside its start folder.
 //! - The start folder belongs to the owner, is deeper than directly in the owner's home, and
-//!   passes the limits of a granted root ([`libraries::shareable`]).
+//!   passes the limits of a granted root ([`libraries::shareable`]). Only a shortcut's folder
+//!   may also be a game folder in a Proton prefix, one that Steam doesn't run the shortcut in.
 //!
 //! The seat sees the folder at `/run/media/punktfunk/shortcuts/<key>` as an [`Overlay`]. A game
 //! that saves beside itself then keeps each person's saves apart, and the owner's folder never
@@ -20,7 +21,7 @@
 //! copy, which also records what the box put there.
 
 use super::accounts::Passwd;
-use super::libraries::{self, Library, Overlay, Refused, VIEW};
+use super::libraries::{self, Library, Overlay, Refused, Shortcut, VIEW};
 use super::safe_open;
 use super::trust_copy::{self, Reader};
 use super::{layout, library_copy, steam_home};
@@ -200,7 +201,13 @@ fn pick(state: &Path, seat: &Passwd, owner: &Passwd, root: &Path, libraries: &[L
                 );
                 continue;
             };
-            let shown = libraries::shareable(Path::new(&stored), state, owner, libraries, root);
+            let path = Path::new(&stored);
+            let options = shortcuts::text(&entry, "LaunchOptions").unwrap_or_default();
+            let shortcut = Shortcut {
+                appid: id,
+                pinned: options.contains("STEAM_COMPAT_DATA_PATH"),
+            };
+            let shown = libraries::shareable(path, state, owner, libraries, root, Some(shortcut));
             let folder = match shown {
                 Ok(folder) if in_home_itself(&folder, &home) => {
                     let reason = "it starts in a folder directly in the owner's home";
@@ -310,7 +317,7 @@ fn tools(
             continue;
         }
         let path = root.join(TOOLS).join(&name);
-        match libraries::shareable(&path, state, owner, libraries, root) {
+        match libraries::shareable(&path, state, owner, libraries, root, None) {
             Ok(tool) if owns(&tool, owner.uid) => found.push((name, tool)),
             Ok(_) => tracing::info!(tool = %name, "owner's proton tool isn't theirs; not shared"),
             Err(refused) => {
@@ -549,6 +556,7 @@ fn unshared_for(refused: Refused) -> Unshared {
         Refused::UnitUnsafe => Unshared::PathCharacters,
         Refused::HoldsHome | Refused::SteamSignIn => Unshared::NoFolder,
         Refused::InLibrary => Unshared::SteamLibrary,
+        Refused::OwnPrefix => Unshared::OwnPrefix,
         Refused::Unreadable => Unshared::Unreadable,
     }
 }
@@ -664,6 +672,116 @@ fn owns(path: &Path, uid: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The owner's shortcuts `entries` (appid, name, folder, launch options), listed in the box
+    /// catalog and in the Steam at `steam`, as a seat's start picks them. The owner is the test's
+    /// own user.
+    fn pick_from(
+        base: &Path,
+        steam: &Path,
+        libraries: &[Library],
+        entries: &[(u32, &str, PathBuf, &str)],
+    ) -> Picked {
+        use crate::steam::shortcuts::Value;
+        let text = |v: &str| Value::Str(v.as_bytes().to_vec());
+        let me = (
+            rustix::process::getuid().as_raw(),
+            rustix::process::getgid().as_raw(),
+        );
+        let passwd = |name: &str, (uid, gid)| Passwd {
+            name: name.into(),
+            uid,
+            gid,
+            gecos: String::new(),
+            home: base.join("home").join(name),
+        };
+        let (owner, seat) = (passwd("o", me), passwd("s", (4242, 4242)));
+        let state = base.join("state");
+        std::fs::create_dir_all(state.join("library")).unwrap();
+        let catalog: Vec<String> = (entries.iter())
+            .map(|(id, ..)| {
+                let id = shortcuts::game_id(*id);
+                format!(r#"{{"launch":{{"kind":"steam_appid","value":"{id}"}}}}"#)
+            })
+            .collect();
+        let catalog = format!(r#"{{"entries":[{}]}}"#, catalog.join(","));
+        std::fs::write(state.join("library/library.json"), catalog).unwrap();
+        let config = steam.join("userdata/1/config");
+        std::fs::create_dir_all(&config).unwrap();
+        let fields: Vec<Fields> = (entries.iter())
+            .map(|(id, name, folder, options)| {
+                std::fs::create_dir_all(folder).unwrap();
+                std::fs::write(folder.join("game.exe"), "x").unwrap();
+                let folder = folder.display();
+                vec![
+                    (
+                        b"appid".to_vec(),
+                        Value::Fixed(2, id.to_le_bytes().to_vec()),
+                    ),
+                    (b"AppName".to_vec(), text(name)),
+                    (b"Exe".to_vec(), text(&format!("\"{folder}/game.exe\""))),
+                    (b"StartDir".to_vec(), text(&format!("\"{folder}/\""))),
+                    (b"LaunchOptions".to_vec(), text(options)),
+                ]
+            })
+            .collect();
+        std::fs::write(config.join("shortcuts.vdf"), shortcuts::write(&fields)).unwrap();
+        pick(&state, &seat, &owner, steam, libraries)
+    }
+
+    /// A Proton game reaches a seat when Steam runs it in another prefix than the one it was
+    /// installed into. It stays off when it runs in that prefix: by its appid, through launch
+    /// options, or through a prefix linked to it.
+    #[test]
+    #[ignore = "needs root: reads each folder as the owner through setpriv"]
+    fn a_proton_game_reaches_seats_only_from_another_prefix() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(temp.path()).unwrap();
+        let steam = base.join("home/o/.local/share/Steam");
+        let steamapps = steam.join("steamapps");
+        let compatdata = steamapps.join("compatdata");
+        std::fs::create_dir_all(&compatdata).unwrap();
+        let library = Library {
+            steamapps: steamapps.clone(),
+            key: "00aa".into(),
+            spots: Vec::new(),
+            anchor: None,
+        };
+        let game = compatdata.join("111/pfx/drive_c/Program Files/Game");
+        std::os::unix::fs::symlink(compatdata.join("111"), compatdata.join("555")).unwrap();
+        let pinned = "STEAM_COMPAT_DATA_PATH=/mnt/compatdata/111 %command%";
+        let users = compatdata.join("111/pfx/drive_c/users/steamuser/Games/G");
+        let picked = pick_from(
+            &base,
+            &steam,
+            &[library],
+            &[
+                (222, "Moved", game.clone(), ""),
+                (111, "Own", game.clone(), ""),
+                (333, "Pinned", game.clone(), pinned),
+                (555, "Linked", game.clone(), ""),
+                (444, "Users", users, ""),
+            ],
+        );
+        let shared: Vec<_> = (picked.entries.iter())
+            .filter_map(|entry| shortcuts::text(entry, "AppName"))
+            .collect();
+        assert_eq!(shared, ["Moved"]);
+        assert_eq!(picked.overlays.len(), 1);
+        assert_eq!(picked.overlays[0].root, game);
+        let skipped: Vec<_> = (picked.skipped.iter())
+            .map(|s| (s.name.as_str(), s.reason))
+            .collect();
+        assert_eq!(
+            skipped,
+            [
+                ("Own", Unshared::OwnPrefix),
+                ("Pinned", Unshared::OwnPrefix),
+                ("Linked", Unshared::OwnPrefix),
+                ("Users", Unshared::SteamLibrary),
+            ]
+        );
+    }
 
     #[test]
     fn a_folder_directly_in_the_home_stays_home() {

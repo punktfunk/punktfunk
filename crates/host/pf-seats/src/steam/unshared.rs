@@ -39,6 +39,9 @@ pub enum Unshared {
     ProgramOutsideFolder,
     /// Windows: the seat's account can't open its program.
     AccountCantOpen,
+    /// Linux: Steam runs it in the Proton prefix it was installed into, which stays the owner's.
+    /// Its launch options may name that prefix.
+    OwnPrefix,
     /// Its folder is inside a Steam library.
     SteamLibrary,
     /// Its folder is a system account's, as `/usr/bin` is for a Flatpak app.
@@ -100,6 +103,13 @@ impl Unshared {
                 format!(
                     "Seats don't get {game} — their accounts can't open its program. Let the \
                      seats' accounts read the game's folder, then stop and start the seats."
+                ),
+            ),
+            Self::OwnPrefix => (
+                "seatcheck_shortcut_own_prefix",
+                format!(
+                    "Seats don't get {game} — it runs in the Proton prefix it was installed into, \
+                     which stays yours."
                 ),
             ),
             Self::SteamLibrary => (
