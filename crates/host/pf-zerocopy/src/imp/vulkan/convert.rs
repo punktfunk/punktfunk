@@ -623,6 +623,25 @@ impl VkBridge {
         }
     }
 
+    /// Drop every per-fd import. The device, the pipelines, the slots and the convert timeline
+    /// stay: bringing them up again takes a fifth of a second with no frame encoded.
+    pub fn forget_imports(&mut self) {
+        // SAFETY: raw Vulkan on this bridge's own device, on its owning thread.
+        // `device_wait_idle` retires every submitted pass before an import is freed, and each
+        // drained entry owns its handles, so each is destroyed once.
+        unsafe {
+            let _ = self.device.device_wait_idle();
+            for (_, s) in self.src_cache.drain() {
+                s.buf.destroy(&self.device);
+            }
+            if let Some(st) = self.conv.as_mut() {
+                for (_, s) in st.srcs.drain() {
+                    s.alloc.destroy(&self.device);
+                }
+            }
+        }
+    }
+
     /// One fused pass: `src` (with the cursor at `cursor`, when given) into slot `slot` laid
     /// out as `out`. Returns the timeline value the pass signals; the host waits it on its
     /// CUDA stream ([`convert_timeline_fd`](Self::convert_timeline_fd)).
@@ -1337,6 +1356,23 @@ mod tests {
                     .expect("fused convert");
                 sem.wait(value).expect("wait the pass on the copy stream");
             }
+            // As an encoder rebuild leaves the bridge: no slot, no import, the timeline
+            // imported again. The readback below is of this pass, into a new slot.
+            bridge.forget_slots();
+            bridge.forget_imports();
+            let slot = slots.alloc_slot(fmt, W, H).expect("slot after a rebuild");
+            let (fd, size) = slots.slot_fd(slot.id).expect("slot fd");
+            bridge
+                .register_slot(slot.id as u32, fd, size)
+                .expect("register slot after a rebuild");
+            let sem = cuda::ExternalSemaphore::import_timeline_fd(
+                bridge.convert_timeline_fd().expect("timeline fd"),
+            )
+            .expect("convert timeline into CUDA again");
+            let value = bridge
+                .convert(&src, slot.id as u32, &out, rect)
+                .expect("fused convert after a rebuild");
+            sem.wait(value).expect("wait the pass after a rebuild");
             let mut worst = 0u8;
             if mode == 1 {
                 let y_plane =
