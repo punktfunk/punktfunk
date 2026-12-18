@@ -50,6 +50,7 @@ final class WindowSides: ObservableObject {
     private var micWas: [UUID: Bool] = [:]
     private var relays: [AnyCancellable] = []
     private var watch: AnyCancellable?
+    private var moved: AnyCancellable?
     private var timer: Timer?
 
     init() {
@@ -67,6 +68,14 @@ final class WindowSides: ObservableObject {
         board = bridge.step(nil)
         watch = GamepadManager.shared.$board.receive(on: RunLoop.main).sink { [weak self] board in
             self?.used(board)
+        }
+        // The front window moved: only the front window offers the compact map.
+        moved = GamepadManager.shared.sidesMoved.sink { [weak self] move in
+            guard move == .take else { return }
+            MainActor.assumeIsolated {
+                guard let self, let board = self.board else { return }
+                self.compactFollows(board)
+            }
         }
     }
 
@@ -148,7 +157,10 @@ final class WindowSides: ObservableObject {
             console.bridge.openMap(bridge, for: who)
             return
         }
-        guard target.model.connection != nil, let o = overlay ?? MapOverlay(sides: self) else { return }
+        guard target.model.connection != nil else { return }
+        // The overlay's console holds one map at a time: the compact map waits for this one.
+        if overlay?.compactPad != nil { dropCompact() }
+        guard let o = overlay ?? MapOverlay(sides: self) else { return }
         overlay = o
         o.over?.model.mapNav = nil
         o.over = target
@@ -260,16 +272,14 @@ final class WindowSides: ObservableObject {
 
     // MARK: - the map over the picture
 
-    /// A controller with no side gets the compact map, one at a time. It steers nothing else
-    /// until it picks.
+    /// A controller with no side gets the compact map, one at a time, in the front window only
+    /// (`PadSides.sideless`). It steers nothing else until it picks, and waits while a side's
+    /// map is open over a stream.
     private func compactFollows(_ board: SidesBridge.Board) {
         guard let bridge else { return }
-        if let pad = overlay?.compactPad, !board.sideless.contains(pad) {
-            overlay?.compactPad = nil
-            overlay?.pads.stop()
-            if overlay?.over == nil { overlay = nil }
-        }
-        guard overlay?.compactPad == nil, let pad = board.sideless.first,
+        let sideless = GamepadManager.shared.sides.sideless(board.sideless, in: window)
+        if let pad = overlay?.compactPad, !sideless.contains(pad) { dropCompact() }
+        guard overlay?.compactPad == nil, overlay?.over == nil, let pad = sideless.first,
             let o = overlay ?? MapOverlay(sides: self)
         else { return }
         overlay = o
@@ -297,6 +307,13 @@ final class WindowSides: ObservableObject {
         if o.compactPad == nil, o.over == nil { overlay = nil }
         objectWillChange.send()
         if let answer { apply(answer) } else if let board { compactFollows(board) }
+    }
+
+    /// Lets go of the compact map unanswered, with the console that holds it. The compact map
+    /// never shares that console with a side's map.
+    private func dropCompact() {
+        overlay?.pads.stop()
+        overlay = nil
     }
 
     private func closeOverlay() {

@@ -94,7 +94,7 @@ public final class GamepadManager: ObservableObject {
     /// Every window's sides and the side each controller is on (`PadSides.swift`).
     public internal(set) var sides = PadSides()
     /// Each move of `sides`, in two halves (`SidesMove`).
-    let sidesMoved = PassthroughSubject<SidesMove, Never>()
+    public let sidesMoved = PassthroughSubject<SidesMove, Never>()
     /// The rules have heard the controllers connected when this manager started. Those rest
     /// until their first press.
     var opened = false
