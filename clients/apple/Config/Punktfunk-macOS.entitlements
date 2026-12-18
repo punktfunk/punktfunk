@@ -74,6 +74,10 @@
 	     HID via device.usb/device.bluetooth — CoreHaptics genuinely doesn't drive Sony motors on
 	     macOS — but that path needs no exception either; see DualSenseHID.) -->
 
+	<!-- NO iokit-user-client-class exception here. The PS VR2 needs one for
+	     AppleUSBHostFrameworkInterfaceClient; the Developer ID step in apple.yml adds it to the
+	     DMG alone, so the App Store build offers no VR until App Review has answered. -->
+
 	<!-- Keychain Sharing (unchanged from the shared file): a team-scoped access group so the
 	     punktfunk/1 client identity in the data-protection keychain is gated by the app's
 	     entitlement (team + bundle id), persisting across rebuilds with NO prompt — see
