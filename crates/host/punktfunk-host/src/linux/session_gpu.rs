@@ -33,14 +33,14 @@ pub(crate) fn observe(active: &crate::vdisplay::ActiveSession) -> Option<u64> {
 }
 
 /// Whether a session on `compositor` and `route` captures a gamescope the host starts. A
-/// gamescope with no route is a bare spawn, as `GamescopeDisplay::create` makes it.
+/// nested compositor with no route is a bare spawn, as `GamescopeDisplay::create` makes it.
 fn starts_gamescope(
     compositor: Option<crate::vdisplay::Compositor>,
     route: Option<&crate::vdisplay::GamescopeRoute>,
 ) -> bool {
     match route {
         Some(route) => matches!(route, crate::vdisplay::GamescopeRoute::Spawn),
-        None => compositor == Some(crate::vdisplay::Compositor::Gamescope),
+        None => compositor.is_some_and(|c| c.session().is_nested()),
     }
 }
 
