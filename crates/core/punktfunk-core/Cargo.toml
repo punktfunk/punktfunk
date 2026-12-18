@@ -157,6 +157,10 @@ criterion = { version = "0.8", default-features = false, features = ["cargo_benc
 name = "mu-smoke"
 required-features = ["quic"]
 
+[[example]]
+name = "vr-smoke"
+required-features = ["quic"]
+
 [[bench]]
 name = "pipeline"
 harness = false
