@@ -448,6 +448,26 @@ mod tests {
         assert!(b.controllers.is_empty());
     }
 
+    /// A pad a capture link claims leaves the rules before its capture joins, so the only
+    /// controller stays Player 1. Without the `gone` the capture would be Player 2.
+    #[test]
+    fn a_claimed_pad_hands_its_number_to_the_capture() {
+        let t0 = Instant::now();
+        for leaves in [true, false] {
+            let mut t = Table::default();
+            send(&mut t, connect(9, "DualSense", None), t0);
+            send(&mut t, json!({"event": "pressed", "pad": 9}), t0);
+            send(&mut t, json!({"event": "playing", "on": true}), t0);
+            if leaves {
+                send(&mut t, json!({"event": "gone", "pad": 9}), t0);
+            }
+            let ev = json!({"event": "connected", "pad": -1000, "key": "external:5", "name": ""});
+            let b = send(&mut t, ev, t0);
+            let capture = b.controllers.iter().find(|c| c.pad == Some(-1000)).unwrap();
+            assert_eq!(capture.number, Some(if leaves { 1 } else { 2 }));
+        }
+    }
+
     /// A controller there at the start rests until its first press.
     #[test]
     fn a_controller_there_at_start_rests_until_pressed() {
