@@ -1,0 +1,157 @@
+// The VR presenter without a headset: which display mode it takes, how it counts refreshes, and
+// what the waiting room looks like through the lenses, drawn offscreen.
+
+#if os(macOS)
+import ImageIO
+import Metal
+import XCTest
+@testable import PunktfunkKit
+
+final class VrPresenterTests: XCTestCase {
+    private func mode(_ w: Int, _ h: Int, points: Int, _ hz: Double, current: Bool = false) -> VrDisplay.ModeFacts {
+        VrDisplay.ModeFacts(pixelWidth: w, pixelHeight: h, width: points, hz: hz, current: current)
+    }
+
+    /// The headset's list as macOS 27.3 gives it, trimmed: a scaled and a native 4000 × 2040 at
+    /// each rate.
+    private lazy var modes = [
+        mode(3840, 1958, points: 1920, 120), mode(4000, 2040, points: 2000, 120),
+        mode(4000, 2040, points: 2000, 90), mode(4096, 2088, points: 2048, 90),
+        mode(4000, 2040, points: 4000, 120), mode(4000, 2040, points: 4000, 90),
+        mode(2000, 1020, points: 1000, 90),
+    ]
+
+    func testTheModeIsThePanelsSizeAtTheAskedRate() {
+        XCTAssertEqual(VrDisplay.pick(modes, hz: 90), 5, "the native 90 Hz mode over the scaled one")
+        XCTAssertEqual(VrDisplay.pick(modes, hz: 120), 4)
+        XCTAssertNil(VrDisplay.pick(modes, hz: 60))
+        XCTAssertNil(VrDisplay.pick(modes.filter { $0.pixelWidth != 4000 }, hz: 90))
+    }
+
+    func testTheCurrentModeIsKeptWhenItFits() {
+        var m = modes
+        m[2].current = true
+        XCTAssertEqual(VrDisplay.pick(m, hz: 90), 2, "no mode change, nothing to restore")
+        m[2].current = false
+        m[0].current = true
+        XCTAssertEqual(VrDisplay.pick(m, hz: 90), 5, "a current mode of another size is changed")
+    }
+
+    func testAPresentGapOfNRefreshesMissesNMinusOne() {
+        let tally = VrTally()
+        tally.reset(period: 0.01)
+        for (i, t) in [1.00, 1.01, 1.02, 1.05, 1.06, 1.08, 1.09].enumerated() {
+            tally.refreshed(at: t - 0.009, target: t, drawable: i, poseAgeMs: 30, predictionMs: 12, cpuMs: 0.2)
+            tally.presented(i, at: t)
+        }
+        tally.presented(99, at: 0)
+        let s = tally.snapshot()
+        XCTAssertEqual(s.presented, 7)
+        XCTAssertEqual(s.dropped, 1)
+        XCTAssertEqual(s.missedRefreshes, 3, "two missed before 1.05, one before 1.08")
+        XCTAssertEqual(s.missedAt.count, 2)
+        XCTAssertEqual(s.missedAt[0], 0.05, accuracy: 1e-9)
+        XCTAssertEqual(s.lateCallbacks, 2)
+        XCTAssertEqual(s.presentLagMs.max, 0, accuracy: 1e-9)
+        XCTAssertEqual(s.poseAgeMs.median, 30, accuracy: 0.05)
+        XCTAssertEqual(s.poseAgeMs.count, 7)
+    }
+
+    /// Draws the waiting room through the real lens meshes with the head level and checks it is
+    /// dim, has a horizon brighter than the sky above it, and is dark outside the lenses.
+    func testTheWaitingRoomIsDimAndHasAHorizon() throws {
+        let r = try XCTUnwrap(VrRenderer(optics: Self.optics), "no Metal device")
+        let px = try Self.draw(r, view: .origin, room: SIMD3(0, -VrRenderer.eyeHeightM, 0))
+        func at(_ x: Int, _ y: Int) -> SIMD3<Float> { px[y * VrDisplay.panelWidth + x] }
+        let brightest = px.map { max($0.x, $0.y, $0.z) }.max() ?? 1
+        XCTAssertLessThan(brightest, 0.25, "a dim room, not a bright field")
+        XCTAssertEqual(at(0, 0), .zero, "the panel's corner lies outside the lens's picture")
+        // The left eye's lens centre is near u = 0.6 of its half; the horizon crosses it.
+        let column = (0..<1500).map { at(1200, $0).y }
+        let horizon = column.indices.max { column[$0] < column[$1] }!
+        XCTAssertTrue((900...1140).contains(horizon), "horizon at row \(horizon)")
+        XCTAssertGreaterThan(column[horizon], column[300] + 0.02, "the horizon outshines the sky")
+    }
+
+    /// `PUNKTFUNK_VR_PNG_DIR=<dir>` writes what the headset would show, for a person to look at:
+    /// the left eye's waiting room before the lens correction, and both eyes after it.
+    func testWritesTheWaitingRoomAsPNGs() throws {
+        let dir = try Self.pngDir()
+        let room = SIMD3<Float>(0, -VrRenderer.eyeHeightM, 0)
+        let plain = try XCTUnwrap(VrRenderer(optics: Self.optics, meshes: Self.plainMeshes))
+        let panel = (VrDisplay.panelWidth, VrDisplay.panelHeight)
+        try Self.png(Self.leftHalf(Self.draw(plain, view: .origin, room: room)), size: (panel.0 / 2, panel.1),
+                     to: dir.appendingPathComponent("a-room-left-eye-before-lens.png"))
+        let lens = try XCTUnwrap(VrRenderer(optics: Self.optics))
+        try Self.png(Self.draw(lens, view: .origin, room: room), size: panel,
+                     to: dir.appendingPathComponent("b-room-both-eyes-after-lens.png"))
+    }
+
+    static func pngDir() throws -> URL {
+        guard let path = ProcessInfo.processInfo.environment["PUNKTFUNK_VR_PNG_DIR"] else {
+            throw XCTSkip("set PUNKTFUNK_VR_PNG_DIR to write the VR presenter's pictures")
+        }
+        let dir = URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    static func leftHalf(_ px: [SIMD3<Float>]) -> [SIMD3<Float>] {
+        let w = VrDisplay.panelWidth
+        return (0..<VrDisplay.panelHeight).flatMap { px[($0 * w)..<($0 * w + w / 2)] }
+    }
+
+    /// Meshes whose lens picture is the panel itself: what each eye shows before the lens.
+    static let plainMeshes = Psvr2Lens.Eye.allCases.map { _ in
+        Psvr2Lens.grid(cols: 8, rows: 8) { u, v in
+            Psvr2Lens.Sample(r: SIMD2(u, v), g: SIMD2(u, v), b: SIMD2(u, v))
+        }
+    }
+
+    /// 8 bits a channel: enough to look at.
+    static func png(_ px: [SIMD3<Float>], size: (Int, Int), to url: URL) throws {
+        var bytes = [UInt8](repeating: 255, count: px.count * 4)
+        for (i, p) in px.enumerated() {
+            for c in 0..<3 { bytes[i * 4 + c] = UInt8((min(max(p[c], 0), 1) * 255).rounded()) }
+        }
+        let data = CFDataCreate(nil, bytes, bytes.count)!
+        let image = try XCTUnwrap(CGImage(
+            width: size.0, height: size.1, bitsPerComponent: 8, bitsPerPixel: 32,
+            bytesPerRow: size.0 * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+            provider: CGDataProvider(data: data)!, decode: nil, shouldInterpolate: false,
+            intent: .defaultIntent))
+        let dest = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, image, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+    }
+
+    static let optics = Psvr2Optics(
+        distortion: Psvr2Distortion(params: Psvr2LensTests.measured, version: 4), ipdMM: 64)
+
+    /// One refresh drawn into an offscreen texture, read back as 0...1 RGB, row by row.
+    static func draw(_ r: VrRenderer, view: VrView, room: SIMD3<Float>,
+                     size: (Int, Int) = (VrDisplay.panelWidth, VrDisplay.panelHeight),
+                     encode: ((MTLCommandBuffer, MTLTexture) -> Void)? = nil) throws -> [SIMD3<Float>] {
+        let d = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: VrRenderer.pixelFormat, width: size.0, height: size.1, mipmapped: false)
+        d.usage = [.renderTarget, .shaderRead]
+        d.storageMode = .managed
+        let target = try XCTUnwrap(r.device.makeTexture(descriptor: d))
+        let cb = try XCTUnwrap(r.queue.makeCommandBuffer())
+        if let encode { encode(cb, target) } else { r.encode(cb, into: target, view: view, room: room) }
+        let blit = try XCTUnwrap(cb.makeBlitCommandEncoder())
+        blit.synchronize(resource: target)
+        blit.endEncoding()
+        cb.commit()
+        cb.waitUntilCompleted()
+        XCTAssertNil(cb.error)
+        var words = [UInt32](repeating: 0, count: size.0 * size.1)
+        target.getBytes(&words, bytesPerRow: size.0 * 4, from: MTLRegionMake2D(0, 0, size.0, size.1), mipmapLevel: 0)
+        // bgr10a2: blue in bits 0-9, green 10-19, red 20-29.
+        return words.map {
+            SIMD3(Float(($0 >> 20) & 0x3FF), Float(($0 >> 10) & 0x3FF), Float($0 & 0x3FF)) / 1023
+        }
+    }
+}
+#endif

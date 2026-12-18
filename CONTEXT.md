@@ -161,6 +161,10 @@ dropped. A buffer the host holds goes back to the driver when the encoder lets g
 **Pose plane**: shared memory the host writes the newest head, controller and eye poses into and
 the VR driver reads without a system call. A read returns one whole sample or none.
 
+**Waiting room**: a dim, empty space with a floor and a horizon that the client draws in the
+headset, following the head, whenever no fresh frame is there to show. It also fills any part
+of an eye a frame does not cover.
+
 ## Controllers
 
 **Player number**: Player 1 to 16 on one client device, held by a controller somebody is using.

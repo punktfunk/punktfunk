@@ -265,20 +265,25 @@ final class ScreenWindows {
         }
     }
 
-    /// With separate Spaces each display has its own menu bar, and only a window above
-    /// `.mainMenu` covers it. The window hides while the app is inactive, so it never covers
-    /// another app.
-    private func open(_ index: UInt8, on display: NSScreen) {
+    /// A borderless black window over all of `frame`. With separate Spaces each display has its
+    /// own menu bar, and only a window above `.mainMenu` covers it. The caller owns the window.
+    static func coverWindow(_ frame: NSRect) -> NSWindow {
         let window = NSWindow(
-            contentRect: display.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false // `windows` owns it
-        window.title = "Punktfunk · \(Int(index) + 1)"
+            contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
         window.backgroundColor = .black
         window.hasShadow = false
         window.isExcludedFromWindowsMenu = true
         window.level = .mainMenu + 1
-        window.hidesOnDeactivate = true
         window.collectionBehavior = [.fullScreenAuxiliary, .ignoresCycle]
+        return window
+    }
+
+    /// The window hides while the app is inactive, so it never covers another app.
+    private func open(_ index: UInt8, on display: NSScreen) {
+        let window = Self.coverWindow(display.frame)
+        window.title = "Punktfunk · \(Int(index) + 1)"
+        window.hidesOnDeactivate = true
         window.acceptsMouseMovedEvents = true
         let view = ScreenStreamView(screen: index)
         view.onPointer = { [weak self] in self?.onPointer?($0, $1, $2, $3, $4) }
