@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 
 pub(crate) mod anchor;
 mod control_task;
-mod data;
+pub(super) mod data;
 mod datagram_task;
 mod handshake;
 mod input_task;
@@ -219,8 +219,8 @@ pub(super) async fn run_pump(mut args: WorkerArgs) {
             .feedback_tx
             .set(Box::new(move |fb| conn.send_feedback(fb)));
     }
+    let frame_parts = negotiated.frame_parts;
     // Before `ready_tx`, so the embedder that holds the client sees VR from the start.
-    let vr_on = negotiated.vr.is_some();
     if let Some(answer) = negotiated.vr {
         let conn = conn.clone();
         let send: super::vr::PoseTx = Box::new(move |pose| conn.send_datagram(pose));
@@ -405,7 +405,7 @@ pub(super) async fn run_pump(mut args: WorkerArgs) {
         stream_cap_kbps,
         pyrowave_floor_kbps,
         refresh_hz,
-        nack: !params.frame_parts || vr_on,
+        nack: !frame_parts,
         on_anchors: false,
         partial_wait: Vec::new(),
         held: std::collections::VecDeque::new(),

@@ -8,20 +8,28 @@ use crate::session::Frame;
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-/// Render poses kept for [`VrLink::render_pose`]. 16 frames are 178 ms at 90 Hz, longer than
-/// any decoder holds a frame.
-const RENDER_POSES: usize = 16;
+/// Render poses kept for [`VrLink::render_pose`]. A pose is kept from the frame's arrival, and
+/// before a decoder takes the frame at most the preroll, the format-epoch hold and the full
+/// frame queue fill behind it: the frame's own pose and that many more.
+pub(crate) const RENDER_POSES: usize = 1
+    + super::frame_channel::PREROLL_AUS
+    + super::pump::data::HOLD_MAX
+    + super::frame_channel::FRAME_QUEUE_HARD_CAP;
 
-/// Sends one encoded pose datagram at once; the transport drops its oldest unsent datagram
-/// when its buffer is full, so a pose is never queued behind an older one.
+/// Sends one encoded pose datagram at once. It shares the connection's datagram send buffer
+/// ([`DATAGRAM_SEND_BUFFER`](crate::config::DATAGRAM_SEND_BUFFER)): while the congestion window
+/// holds sends back, about 13 poses queue there in order, and a datagram that does not fit
+/// pushes out the oldest queued one, whatever its kind.
 pub(crate) type PoseTx =
     Box<dyn Fn(Vec<u8>) -> std::result::Result<(), quinn::SendDatagramError> + Send + Sync>;
 
-/// A VR session's state on the client: the host's answer, the pose sender and the render
-/// poses split off the newest frames.
+/// A VR session's state on the client: the host's answer, the pose sender with the next pose
+/// number, and the render poses split off the newest frames.
 pub(crate) struct VrLink {
     pub(crate) answer: VrAnswer,
     send: PoseTx,
+    /// The next [`Pose::seq`], held across the send so numbers leave in order.
+    next_seq: Mutex<u32>,
     poses: Mutex<VecDeque<(u32, FrameTrailer)>>,
 }
 
@@ -30,6 +38,7 @@ impl VrLink {
         VrLink {
             answer,
             send,
+            next_seq: Mutex::new(0),
             poses: Mutex::new(VecDeque::with_capacity(RENDER_POSES)),
         }
     }
@@ -65,8 +74,12 @@ impl VrLink {
             .map(|&(_, t)| t)
     }
 
+    /// Send `pose` under the next number; the `seq` it holds is ignored.
     pub(crate) fn send(&self, pose: &Pose) -> std::result::Result<(), quinn::SendDatagramError> {
-        (self.send)(pose.encode())
+        let mut seq = self.next_seq.lock().unwrap_or_else(|e| e.into_inner());
+        let numbered = Pose { seq: *seq, ..*pose };
+        *seq = seq.wrapping_add(1);
+        (self.send)(numbered.encode())
     }
 }
 
@@ -146,14 +159,37 @@ mod tests {
         assert!(vr.render_pose(RENDER_POSES as u32 + 3).is_some());
     }
 
+    /// A pose a frame carried is still there after as many later frames as the preroll, the
+    /// format-epoch hold and the frame queue can hold together.
     #[test]
-    fn a_pose_leaves_as_its_encoding() {
+    fn a_pose_outlasts_every_wait_its_frame_can_have() {
+        let (vr, _) = link();
+        let waits = super::super::frame_channel::PREROLL_AUS
+            + super::super::pump::data::HOLD_MAX
+            + super::super::frame_channel::FRAME_QUEUE_HARD_CAP;
+        for i in 0..=waits as u32 {
+            let mut au = vec![1u8; 10];
+            append_trailer(&mut au, &trailer(i as f32));
+            vr.split(&mut frame(i, au));
+        }
+        assert_eq!(vr.render_pose(0), Some(trailer(0.0)));
+    }
+
+    /// Core numbers the poses: two sends leave as 0 and 1 whatever `seq` the caller gave.
+    #[test]
+    fn poses_leave_numbered_in_order() {
         let (vr, sent) = link();
         let pose = Pose {
-            seq: 5,
+            seq: 77,
             ..Pose::default()
         };
         vr.send(&pose).unwrap();
-        assert_eq!(*sent.lock().unwrap(), vec![pose.encode()]);
+        vr.send(&pose).unwrap();
+        let seqs: Vec<u32> = (sent.lock().unwrap().iter())
+            .map(|d| Pose::decode(d).unwrap().seq)
+            .collect();
+        assert_eq!(seqs, [0, 1]);
+        let first = Pose::decode(&sent.lock().unwrap()[0]).unwrap();
+        assert_eq!(first, Pose { seq: 0, ..pose });
     }
 }

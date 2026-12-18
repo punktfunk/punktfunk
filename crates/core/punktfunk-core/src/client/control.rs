@@ -70,4 +70,7 @@ pub(crate) struct Negotiated {
     pub(crate) picture: Option<(u32, u32)>,
     /// The host's VR answer, when this client offered a headset and VR is in force.
     pub(crate) vr: Option<crate::quic::v2::vr::VrAnswer>,
+    /// The embedder's ask for AU prefixes as this session takes it: off under VR. Without it a
+    /// short frame asks for its missing shards.
+    pub(crate) frame_parts: bool,
 }

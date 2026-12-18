@@ -2033,15 +2033,17 @@ impl NativeClient {
         self.shared.vr.get().map(|vr| vr.answer)
     }
 
-    /// The pose the host rendered frame `frame_index` at, while it is among the newest 16
-    /// frames. `None` outside VR, for a frame whose trailer did not check out, and for an older
-    /// frame.
+    /// The pose the host rendered frame `frame_index` at, kept from the frame's arrival until a
+    /// decoder has long taken it. `None` outside VR, for a frame whose trailer did not check
+    /// out, and for a frame that old.
     pub fn render_pose(&self, frame_index: u32) -> Option<crate::quic::v2::vr::FrameTrailer> {
         self.shared.vr.get()?.render_pose(frame_index)
     }
 
-    /// Send the headset's and controllers' newest pose. It leaves at once and is never queued
-    /// behind an older one; `sample_ns` is host time, this client's clock plus
+    /// Send the headset's and controllers' newest pose. Core numbers it: the `seq` it holds is
+    /// ignored. It leaves at once unless the congestion window holds sends back; then it waits
+    /// in order in the datagram send buffer, which drops its oldest datagram when full.
+    /// `sample_ns` is host time, this client's clock plus
     /// [`clock_offset_now_ns`](Self::clock_offset_now_ns). `Unsupported` outside VR.
     pub fn send_vr_pose(&self, pose: &crate::quic::v2::vr::Pose) -> Result<()> {
         let vr = self
