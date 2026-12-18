@@ -7,41 +7,105 @@ import simd
 @testable import PunktfunkKit
 
 final class VrWrapperTests: XCTestCase {
-    private func body(_ seed: Float, _ tracking: VrBody.Tracking) -> VrBody {
+    private func body(_ s: Float, _ tracking: VrBody.Tracking) -> VrBody {
         VrBody(
-            position: SIMD3(seed, seed + 0.1, seed + 0.2),
-            orientation: simd_quatf(ix: seed + 0.4, iy: seed + 0.5, iz: seed + 0.6, r: seed + 0.3),
-            linearVelocity: SIMD3(seed + 0.7, seed + 0.8, seed + 0.9),
-            angularVelocity: SIMD3(seed + 1.0, seed + 1.1, seed + 1.2), tracking: tracking)
+            position: SIMD3(s + 1, s + 2, s + 3),
+            orientation: simd_quatf(ix: s + 5, iy: s + 6, iz: s + 7, r: s + 4),
+            linearVelocity: SIMD3(s + 8, s + 9, s + 10),
+            angularVelocity: SIMD3(s + 11, s + 12, s + 13), tracking: tracking)
     }
 
-    private func controller(_ seed: Float, battery: UInt8?) -> VrController {
+    private func controller(_ s: Float, battery: UInt8?, charging: Bool) -> VrController {
         VrController(
-            pose: body(seed, .rotationOnly), buttons: UInt32(PUNKTFUNK_VR_BUTTON_A),
-            touches: UInt32(PUNKTFUNK_VR_BUTTON_B), stick: SIMD2(seed + 2, seed + 2.1),
-            trigger: seed + 2.2, grip: seed + 2.3, triggerProximity: seed + 2.4,
-            gripProximity: seed + 2.5, battery: battery, charging: true)
+            pose: body(s, .rotationOnly), buttons: UInt32(PUNKTFUNK_VR_BUTTON_A),
+            touches: UInt32(PUNKTFUNK_VR_BUTTON_B), stick: SIMD2(s + 14, s + 15),
+            trigger: s + 16, grip: s + 17, triggerProximity: s + 18,
+            gripProximity: s + 19, battery: battery, charging: charging)
     }
 
-    /// Every field distinct: a field the C mapping drops or swaps fails the round trip.
-    func testAPoseRoundTripsThroughItsCStruct() {
+    private func assertBody(
+        _ c: PunktfunkVrBody, _ s: Float, _ tracking: Int32, line: UInt = #line
+    ) {
+        XCTAssertEqual([c.position.0, c.position.1, c.position.2], [s + 1, s + 2, s + 3], line: line)
+        let q = c.orientation
+        XCTAssertEqual([q.0, q.1, q.2, q.3], [s + 4, s + 5, s + 6, s + 7], "w first", line: line)
+        let v = c.linear_velocity, w = c.angular_velocity
+        XCTAssertEqual([v.0, v.1, v.2], [s + 8, s + 9, s + 10], line: line)
+        XCTAssertEqual([w.0, w.1, w.2], [s + 11, s + 12, s + 13], line: line)
+        XCTAssertEqual(Int32(c.tracking), tracking, line: line)
+    }
+
+    private func assertController(_ c: PunktfunkVrController, _ s: Float, line: UInt = #line) {
+        assertBody(c.pose, s, PUNKTFUNK_VR_TRACKING_ROTATION_ONLY, line: line)
+        XCTAssertEqual(c.buttons, UInt32(PUNKTFUNK_VR_BUTTON_A), line: line)
+        XCTAssertEqual(c.touches, UInt32(PUNKTFUNK_VR_BUTTON_B), line: line)
+        XCTAssertEqual([c.stick.0, c.stick.1], [s + 14, s + 15], line: line)
+        XCTAssertEqual(
+            [c.trigger, c.grip, c.trigger_proximity, c.grip_proximity],
+            [s + 16, s + 17, s + 18, s + 19], line: line)
+    }
+
+    /// Each Swift field lands in the C field of its name, every value distinct: a dropped or
+    /// swapped field fails here.
+    func testAPoseFillsItsCStructFieldByField() {
         let pose = VrPose(
             sampleNs: 123_456_789_012, photonLatencyUs: 14_500, lensDistanceM: 0.0635,
-            head: body(10, .tracked), left: controller(20, battery: 55),
-            right: controller(30, battery: nil),
-            eyes: VrEyes(leftGaze: SIMD3(0.1, 0.2, -0.97), rightOpenness: 0.9))
+            head: body(100, .tracked), left: controller(200, battery: 55, charging: true),
+            right: controller(300, battery: nil, charging: false),
+            eyes: VrEyes(
+                leftGaze: SIMD3(0.1, 0.2, -0.97), rightGaze: SIMD3(-0.15, 0.25, -0.96),
+                leftOpenness: 0.8, rightOpenness: 0.9))
         let c = pose.c
         XCTAssertEqual(c.struct_size, UInt32(MemoryLayout<PunktfunkVrPose>.size))
         XCTAssertEqual(Int32(c.present), 0x0F)
-        XCTAssertEqual(c.head.orientation.0, pose.head?.orientation.real, "the C quaternion is w first")
-        XCTAssertEqual(VrPose(c), pose)
+        XCTAssertEqual(c.sample_ns, 123_456_789_012)
+        XCTAssertEqual(c.photon_latency_us, 14_500)
+        XCTAssertEqual(c.lens_distance_m, 0.0635)
+        assertBody(c.head, 100, PUNKTFUNK_VR_TRACKING_TRACKED)
+        assertController(c.left, 200)
+        assertController(c.right, 300)
+        XCTAssertEqual([c.left.battery, c.left.charging], [55, 1])
+        XCTAssertEqual(Int32(c.right.battery), PUNKTFUNK_VR_BATTERY_UNKNOWN)
+        XCTAssertEqual(c.right.charging, 0)
+        let (lg, rg) = c.eyes.gaze
+        XCTAssertEqual([lg.0, lg.1, lg.2], [0.1, 0.2, -0.97])
+        XCTAssertEqual([rg.0, rg.1, rg.2], [-0.15, 0.25, -0.96])
+        XCTAssertEqual([c.eyes.openness.0, c.eyes.openness.1], [0.8, 0.9])
+        XCTAssertEqual(Int32(c.eyes.valid), 0x0F)
 
-        let headOnly = VrPose(sampleNs: 1, head: body(1, .outOfRange))
-        XCTAssertEqual(VrPose(headOnly.c), headOnly)
-        var full = controller(5, battery: 230)
-        XCTAssertEqual(full.c.battery, 100, "a charge past 100 crosses as 100")
-        full.battery = nil
-        XCTAssertEqual(Int32(full.c.battery), PUNKTFUNK_VR_BATTERY_UNKNOWN)
+        let some = VrPose(
+            sampleNs: 1, right: controller(5, battery: 230, charging: true),
+            eyes: VrEyes(rightOpenness: 0.5)).c
+        XCTAssertEqual(Int32(some.present), PUNKTFUNK_VR_POSE_RIGHT | PUNKTFUNK_VR_POSE_EYES)
+        XCTAssertEqual(some.right.battery, 100, "a charge past 100 crosses as 100")
+        XCTAssertEqual(Int32(some.eyes.valid), PUNKTFUNK_VR_EYE_RIGHT_OPENNESS)
+    }
+
+    /// The render pose and the pulse read each C field into the Swift field of its name.
+    func testTheRenderPoseAndThePulseReadTheirCStructs() throws {
+        var t = PunktfunkVrRenderPose()
+        t.predicted_ns = 987_654_321
+        t.position = (1, 2, 3)
+        t.orientation = (4, 5, 6, 7)
+        t.range = UInt8(PUNKTFUNK_VR_RANGE_PQ)
+        let r = VrRenderPose(t)
+        XCTAssertEqual(r.predictedNs, 987_654_321)
+        XCTAssertEqual(r.position, SIMD3(1, 2, 3))
+        XCTAssertEqual(r.orientation, simd_quatf(ix: 5, iy: 6, iz: 7, r: 4))
+        XCTAssertTrue(r.pq)
+        t.range = UInt8(PUNKTFUNK_VR_RANGE_SDR)
+        XCTAssertFalse(VrRenderPose(t).pq)
+
+        var c = PunktfunkVrHapticPulse()
+        c.hand = UInt8(PUNKTFUNK_VR_HAND_RIGHT)
+        c.frequency_hz = 160
+        c.amplitude = 0.25
+        c.duration_s = 0.04
+        let p = try XCTUnwrap(VrHapticPulse(c))
+        XCTAssertEqual(p.hand, .right)
+        XCTAssertEqual([p.frequencyHz, p.amplitude, p.durationS], [160, 0.25, 0.04])
+        c.hand = 7
+        XCTAssertNil(VrHapticPulse(c))
     }
 
     /// The demo host offers no VR: a connect that describes a headset runs plain, and each VR
@@ -64,6 +128,7 @@ final class VrWrapperTests: XCTestCase {
         XCTAssertNil(try connection.nextHapticPulse(timeoutMs: 10))
         connection.close()
         XCTAssertThrowsError(try connection.nextHapticPulse(timeoutMs: 10))
+        XCTAssertNil(connection.renderPose(frameIndex: 0))
     }
 
     func testTheHeadsetFillsTheConnectOptions() {
@@ -162,8 +227,8 @@ final class VrWrapperTests: XCTestCase {
     }
 
     func testTheRequestsAreTheKnownBytes() {
-        XCTAssertEqual(Psvr2Reports.gazeStreamRequest(), Data([0x0C, 0, 1, 0, 0, 0, 0, 0]))
         XCTAssertEqual(Psvr2Reports.brightnessRequest(1), Data([0x12, 0, 1, 0, 1, 0, 0, 0, 31]))
+        XCTAssertNil(Psvr2Reports.brightnessRequest(.nan))
         XCTAssertEqual(
             Psvr2Reports.cameraModeRequest(.off),
             Data([0x0B, 0, 1, 0, 8, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]))

@@ -499,6 +499,9 @@ public final class PunktfunkConnection: @unchecked Sendable {
     private let screenLocks = [NSLock(), NSLock(), NSLock()]
     /// Same role for the VR haptic puller (`nextHapticPulse`, its own core plane).
     private let hapticLock = NSLock()
+    /// Held by `renderPose` alone, so the presenter never waits on `abiLock`, which a send
+    /// holds across a clipboard copy or a datagram. close() takes it before clearing `handle`.
+    private let renderPoseLock = NSLock()
 
     /// What this session resolved at connect: the kit-side readers (presenter, input, the
     /// match-window follower) read these, never the globals, so two windows keep their own.
@@ -2476,15 +2479,19 @@ public final class PunktfunkConnection: @unchecked Sendable {
     }
 
     /// The pose the host rendered frame `frameIndex` (`AccessUnit.frameIndex`) at; nil outside VR,
-    /// for a frame whose trailer did not check out, and for a frame long since decoded.
+    /// for a frame whose trailer did not check out, and for a frame long since decoded. The
+    /// presenter's call, once per decoded frame. It takes only `renderPoseLock`, which nothing
+    /// else holds but close(), and the core's own short mutex: it never waits on a send or a pull.
     public func renderPose(frameIndex: UInt32) -> VrRenderPose? {
-        withLiveHandle(or: nil) { h in
-            var out = PunktfunkVrRenderPose()
-            guard punktfunk_connection_vr_render_pose(h, frameIndex, &out) == statusOK else {
-                return nil
-            }
-            return VrRenderPose(out)
+        renderPoseLock.lock()
+        defer { renderPoseLock.unlock() }
+        // `handle` changes only in init and in close(), which holds this lock to clear it.
+        guard let h = handle else { return nil }
+        var out = PunktfunkVrRenderPose()
+        guard punktfunk_connection_vr_render_pose(h, frameIndex, &out) == statusOK else {
+            return nil
         }
+        return VrRenderPose(out)
     }
 
     /// Send one pose sample; the core numbers it. False outside VR, after close, and for a value
@@ -2592,10 +2599,12 @@ public final class PunktfunkConnection: @unchecked Sendable {
         checkLock.lock()
         screenLocks.forEach { $0.lock() }
         hapticLock.lock()
+        renderPoseLock.lock()
         abiLock.lock()
         let h = handle
         handle = nil
         abiLock.unlock()
+        renderPoseLock.unlock()
         hapticLock.unlock()
         screenLocks.reversed().forEach { $0.unlock() }
         checkLock.unlock()

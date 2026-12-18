@@ -89,7 +89,7 @@ public final class Psvr2Tracker: @unchecked Sendable {
     public func feedPose(_ report: some ContiguousBytes, arrivalNs: Int64) throws {
         var refused: UInt8 = 0
         let rc = report.withUnsafeBytes { b in
-            punktfunk_psvr2_feed_pose(
+            punktfunk_psvr2_headset_feed_pose(
                 handle, b.baseAddress?.assumingMemoryBound(to: UInt8.self), UInt(b.count),
                 arrivalNs, &refused)
         }
@@ -105,7 +105,7 @@ public final class Psvr2Tracker: @unchecked Sendable {
         var refused: UInt8 = 0
         var s = PunktfunkPsvr2Status()
         let rc = report.withUnsafeBytes { b in
-            punktfunk_psvr2_feed_motion(
+            punktfunk_psvr2_headset_feed_motion(
                 handle, b.baseAddress?.assumingMemoryBound(to: UInt8.self), UInt(b.count),
                 arrivalNs, &s, &refused)
         }
@@ -122,7 +122,7 @@ public final class Psvr2Tracker: @unchecked Sendable {
     /// nothing.
     public func pose(at ns: Int64) -> Psvr2Pose? {
         var p = PunktfunkPsvr2Pose()
-        guard punktfunk_psvr2_pose_at(handle, ns, &p) == PUNKTFUNK_STATUS_OK.rawValue else {
+        guard punktfunk_psvr2_headset_pose_at(handle, ns, &p) == PUNKTFUNK_STATUS_OK.rawValue else {
             return nil
         }
         let flags = Int32(p.flags)
@@ -217,34 +217,30 @@ public enum Psvr2Reports {
             params: SIMD8(p.0, p.1, p.2, p.3, p.4, p.5, p.6, p.7), version: d.version)
     }
 
-    /// The vendor SET of report `0x0C` that turns the gaze stream on. Send it again when gaze
-    /// has been silent for 500 ms. No request turns it off.
-    public static func gazeStreamRequest() -> Data {
-        request { punktfunk_psvr2_gaze_stream_request($0, $1, $2) }
-    }
-
-    /// The vendor SET of report `0x12` that sets the panel's brightness, 0...1.
-    public static func brightnessRequest(_ brightness: Float) -> Data {
+    /// The vendor SET of report `0x12` that sets the panel's brightness, 0...1, for the
+    /// transport's `Psvr2Request.brightness(packet:)`. Nil when not finite.
+    public static func brightnessRequest(_ brightness: Float) -> Data? {
         request { punktfunk_psvr2_brightness_request(brightness, $0, $1, $2) }
     }
 
-    /// The vendor SET of report `0x0B` that starts the tracking cameras in `mode`. Claim
-    /// interface 6 before a mode other than `.off`.
+    /// The vendor SET of report `0x0B` that starts the tracking cameras in `mode`, for the
+    /// transport's `Psvr2Request.cameraMode(packet:)`. Claim interface 6 before a mode other
+    /// than `.off`.
     public static func cameraModeRequest(_ mode: Psvr2CameraMode) -> Data {
-        request { punktfunk_psvr2_camera_mode_request(mode.rawValue, $0, $1, $2) }
+        // Every `Psvr2CameraMode` is a mode the core takes.
+        request { punktfunk_psvr2_camera_mode_request(mode.rawValue, $0, $1, $2) }!
     }
 
     private static func request(
         _ build: (UnsafeMutablePointer<UInt8>, UInt, UnsafeMutablePointer<UInt>) -> Int32
-    ) -> Data {
+    ) -> Data? {
         var buf = [UInt8](repeating: 0, count: Int(PUNKTFUNK_PSVR2_REQUEST_MAX))
         var len: UInt = 0
         let rc = buf.withUnsafeMutableBufferPointer { b in
             build(b.baseAddress!, UInt(b.count), &len)
         }
-        // Every request this file builds fits `PUNKTFUNK_PSVR2_REQUEST_MAX`.
-        precondition(rc == PUNKTFUNK_STATUS_OK.rawValue, "psvr2 request does not fit its buffer")
-        return Data(buf[..<Int(len)])
+        // Every request fits `PUNKTFUNK_PSVR2_REQUEST_MAX`: only a refused argument fails.
+        return rc == PUNKTFUNK_STATUS_OK.rawValue ? Data(buf[..<Int(len)]) : nil
     }
 }
 #endif

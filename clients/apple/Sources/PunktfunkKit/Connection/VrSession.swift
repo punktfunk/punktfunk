@@ -88,13 +88,6 @@ public struct VrBody: Sendable, Equatable {
         self.tracking = tracking
     }
 
-    init(_ c: PunktfunkVrBody) {
-        self.init(
-            position: vec3(c.position), orientation: quat(c.orientation),
-            linearVelocity: vec3(c.linear_velocity), angularVelocity: vec3(c.angular_velocity),
-            tracking: Tracking(rawValue: c.tracking) ?? .lost)
-    }
-
     var c: PunktfunkVrBody {
         PunktfunkVrBody(
             position: cVec3(position), orientation: cQuat(orientation),
@@ -136,15 +129,6 @@ public struct VrController: Sendable, Equatable {
         self.charging = charging
     }
 
-    init(_ c: PunktfunkVrController) {
-        let unknown = c.battery == UInt8(PUNKTFUNK_VR_BATTERY_UNKNOWN)
-        self.init(
-            pose: VrBody(c.pose), buttons: c.buttons, touches: c.touches,
-            stick: SIMD2(c.stick.0, c.stick.1), trigger: c.trigger, grip: c.grip,
-            triggerProximity: c.trigger_proximity, gripProximity: c.grip_proximity,
-            battery: unknown ? nil : c.battery, charging: c.charging != 0)
-    }
-
     var c: PunktfunkVrController {
         PunktfunkVrController(
             pose: pose.c, buttons: buttons, touches: touches, stick: (stick.x, stick.y),
@@ -171,15 +155,6 @@ public struct VrEyes: Sendable, Equatable {
         self.rightGaze = rightGaze
         self.leftOpenness = leftOpenness
         self.rightOpenness = rightOpenness
-    }
-
-    init(_ c: PunktfunkVrEyes) {
-        let has = { (bit: Int32) in Int32(c.valid) & bit != 0 }
-        self.init(
-            leftGaze: has(PUNKTFUNK_VR_EYE_LEFT_GAZE) ? vec3(c.gaze.0) : nil,
-            rightGaze: has(PUNKTFUNK_VR_EYE_RIGHT_GAZE) ? vec3(c.gaze.1) : nil,
-            leftOpenness: has(PUNKTFUNK_VR_EYE_LEFT_OPENNESS) ? c.openness.0 : nil,
-            rightOpenness: has(PUNKTFUNK_VR_EYE_RIGHT_OPENNESS) ? c.openness.1 : nil)
     }
 
     var c: PunktfunkVrEyes {
@@ -221,17 +196,6 @@ public struct VrPose: Sendable, Equatable {
         self.left = left
         self.right = right
         self.eyes = eyes
-    }
-
-    init(_ c: PunktfunkVrPose) {
-        let has = { (bit: Int32) in Int32(c.present) & bit != 0 }
-        self.init(
-            sampleNs: c.sample_ns, photonLatencyUs: c.photon_latency_us,
-            lensDistanceM: c.lens_distance_m,
-            head: has(PUNKTFUNK_VR_POSE_HEAD) ? VrBody(c.head) : nil,
-            left: has(PUNKTFUNK_VR_POSE_LEFT) ? VrController(c.left) : nil,
-            right: has(PUNKTFUNK_VR_POSE_RIGHT) ? VrController(c.right) : nil,
-            eyes: has(PUNKTFUNK_VR_POSE_EYES) ? VrEyes(c.eyes) : nil)
     }
 
     var c: PunktfunkVrPose {
