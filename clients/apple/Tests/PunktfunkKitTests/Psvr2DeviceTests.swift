@@ -1,6 +1,6 @@
 // Psvr2Device without a headset: the closed request list, the read gate, the gaze re-arm clock.
 // `PUNKTFUNK_PSVR2_SECONDS=60 swift test --filter Psvr2DeviceTests` also reads a plugged-in
-// headset for that long and prints what arrived.
+// headset for that long, checks the session wiring on it, and prints what arrived.
 
 #if os(macOS)
 
@@ -10,8 +10,6 @@ import XCTest
 @testable import PunktfunkKit
 
 final class Psvr2DeviceTests: XCTestCase {
-    private let gazeOn: [UInt8] = [0x0C, 0, 1, 0, 0, 0, 0, 0]
-
     private func fields(_ r: IOUSBDeviceRequest) -> [Int] {
         [Int(r.bmRequestType), Int(r.bRequest), Int(r.wValue), Int(r.wIndex), Int(r.wLength)]
     }
@@ -20,7 +18,7 @@ final class Psvr2DeviceTests: XCTestCase {
         let brightness: [UInt8] = [0x12, 0, 1, 0, 1, 0, 0, 0, 31]
         let camera: [UInt8] = [0x0B, 0, 1, 0, 8, 0, 0, 0, 1, 0, 0, 0, 4, 0, 0, 0]
         let rows: [(Psvr2Request, [Int], [UInt8])] = [
-            (.gazeStream(packet: gazeOn), [0x42, 0x09, 0x0C, 0, 8], gazeOn),
+            (.gazeOn, [0x42, 0x09, 0x0C, 0, 8], [0x0C, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]),
             (.brightness(packet: brightness), [0x42, 0x09, 0x12, 0, 9], brightness),
             (.cameraMode(packet: camera), [0x42, 0x09, 0x0B, 0, 16], camera),
             (.lensCalibration, [0xC2, 0x01, 0x8F, 0, 264], [UInt8](repeating: 0, count: 264)),
@@ -34,22 +32,24 @@ final class Psvr2DeviceTests: XCTestCase {
 
     func testOnlyTheLensCalibrationIsAGet() throws {
         let all: [Psvr2Request] = [
-            .gazeStream(packet: gazeOn), .brightness(packet: [0x12, 0, 1, 0, 0, 0, 0, 0]),
-            .cameraMode(packet: [0x0B, 0, 1, 0, 0, 0, 0, 0]), .lensCalibration,
+            .gazeOn, .brightness(packet: [0x12, 0, 1, 0, 1, 0, 0, 0, 0]),
+            .cameraMode(packet: [0x0B, 0, 1, 0, 8, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]), .lensCalibration,
         ]
         XCTAssertEqual(Set(all.map(\.report)), [0x0C, 0x12, 0x0B, 0x8F])
         let gets = try all.filter { try $0.transfer().setup.bmRequestType & 0x80 != 0 }
         XCTAssertEqual(gets, [.lensCalibration])
     }
 
-    func testPacketMustMatchItsRequest() {
+    func testPacketMustBeItsCasesShape() {
         let bad: [(Psvr2Request, String)] = [
-            (.gazeStream(packet: [0x80, 0, 1, 0, 0, 0, 0, 0]), "report 0x80 in a 0xc request"),
-            (.brightness(packet: gazeOn), "report 0xc in a 0x12 request"),
-            (.brightness(packet: [0x12, 0, 1, 0, 2, 0, 0, 0, 31]), "length field 2 for 1 payload bytes"),
-            (.cameraMode(packet: [0x0B, 0, 1]), "length 3, not 8 to 512"),
-            (.cameraMode(packet: [0x0B, 0, 1, 0] + [0xF8, 1, 0, 0] + [UInt8](repeating: 0, count: 505)),
-             "length 513, not 8 to 512"),
+            (.brightness(packet: [0x0C, 0, 1, 0, 1, 0, 0, 0, 31]), "report 0xc in a 0x12 request"),
+            (.brightness(packet: [0x12, 0, 0xFF, 0xFF, 1, 0, 0, 0, 31]), "sub-command 65535, not 1"),
+            (.brightness(packet: [0x12, 0, 0, 0, 1, 0, 0, 0, 31]), "sub-command 0, not 1"),
+            (.brightness(packet: [0x12, 0, 1, 0, 2, 0, 0, 0, 31]), "length field 2, not 1"),
+            (.brightness(packet: [0x12, 0, 1, 0, 1, 0, 0, 0, 32]), "brightness 32, not 0 to 31"),
+            (.brightness(packet: [0x12, 0, 1, 0, 0, 0, 0, 0]), "length 8, not 9"),
+            (.cameraMode(packet: [0x0B, 0, 1, 0, 8, 0, 0, 0, 2, 0, 0, 0, 4, 0, 0, 0]), "camera word 2, not 1"),
+            (.cameraMode(packet: [0x0B, 0, 1]), "length 3, not 16"),
         ]
         for (request, why) in bad {
             XCTAssertThrowsError(try request.transfer()) { error in
@@ -70,15 +70,24 @@ final class Psvr2DeviceTests: XCTestCase {
                        .deliver(count: 512, startOthers: false))
     }
 
-    func testAnErrorEndsOnceAndNothingFollows() {
-        var gate = Psvr2ReadGate()
-        guard case .fail = gate.completed(.pose, status: kIOReturnAborted, count: 0, capacity: 1024) else {
-            return XCTFail("an aborted read must end the session")
+    func testAGoneDeviceEndsAsUnpluggedOnceAndNothingFollows() {
+        for status in [kIOReturnAborted, kIOReturnNoDevice, kIOReturnNotResponding, kIOReturnOffline] {
+            var gate = Psvr2ReadGate()
+            XCTAssertEqual(gate.completed(.pose, status: status, count: 0, capacity: 1024), .fail(.unplugged))
         }
+        var gate = Psvr2ReadGate()
         XCTAssertTrue(gate.end())
         XCTAssertFalse(gate.end())
         XCTAssertEqual(gate.completed(.motion, status: kIOReturnSuccess, count: 64, capacity: 1024), .drop)
         XCTAssertEqual(gate.completed(.gaze, status: kIOReturnAborted, count: 0, capacity: 1024), .drop)
+    }
+
+    func testAnOtherErrorNamesItself() {
+        var gate = Psvr2ReadGate()
+        guard case .fail(.io(let line)) = gate.completed(.gaze, status: kIOReturnOverrun, count: 0, capacity: 1024)
+        else { return XCTFail("an overrun must end the session") }
+        XCTAssertTrue(line.hasPrefix("read psvr2 gaze stream: (iokit/common) "), line)
+        XCTAssertTrue(line.hasSuffix(" (0xe00002e8)"), line)
     }
 
     func testALengthPastTheBufferIsRefused() {
@@ -92,22 +101,24 @@ final class Psvr2DeviceTests: XCTestCase {
     func testGazeRearmAfterHalfASecondOfSilence() {
         let ms: UInt64 = 1_000_000
         var rearm = Psvr2GazeRearm()
-        XCTAssertNil(rearm.due(at: 10_000 * ms), "not wanted yet")
-        rearm.want(gazeOn, at: 1000 * ms)
-        XCTAssertNil(rearm.due(at: 1499 * ms))
+        XCTAssertFalse(rearm.due(at: 10_000 * ms), "not wanted yet")
+        rearm.want(at: 1000 * ms)
+        XCTAssertFalse(rearm.due(at: 1499 * ms))
         rearm.heard(at: 1400 * ms)
-        XCTAssertNil(rearm.due(at: 1899 * ms))
-        XCTAssertEqual(rearm.due(at: 1900 * ms), gazeOn)
-        XCTAssertNil(rearm.due(at: 2399 * ms), "the SET counts as heard")
-        XCTAssertEqual(rearm.due(at: 2400 * ms), gazeOn)
+        XCTAssertFalse(rearm.due(at: 1899 * ms))
+        XCTAssertTrue(rearm.due(at: 1900 * ms))
+        XCTAssertFalse(rearm.due(at: 2399 * ms), "the SET counts as heard")
+        XCTAssertTrue(rearm.due(at: 2400 * ms))
         rearm.heard(at: 2300 * ms)
-        XCTAssertNil(rearm.due(at: 2800 * ms), "an older report does not move the clock back")
+        XCTAssertFalse(rearm.due(at: 2800 * ms), "an older report does not move the clock back")
+        rearm.stop()
+        XCTAssertFalse(rearm.due(at: 10_000 * ms), "stopped")
     }
 
     func testClosedDeviceRefusesRequests() {
         let device = Psvr2Device { _ in }
         device.close()
-        XCTAssertThrowsError(try device.send(.gazeStream(packet: gazeOn))) { error in
+        XCTAssertThrowsError(try device.send(.gazeOn)) { error in
             XCTAssertEqual(error as? Psvr2Error, .notOpen)
         }
     }
@@ -121,25 +132,29 @@ final class Psvr2DeviceTests: XCTestCase {
             var count = [0, 0, 0], bytes = [0, 0, 0], first = [UInt64](repeating: 0, count: 3)
             var last = [UInt64](repeating: 0, count: 3), maxGap = [UInt64](repeating: 0, count: 3)
             var ended: Psvr2Error?
+            var presence: [Bool] = []
 
             func counts() -> [Int] { lock.withLock { count } }
+
+            func take(_ stream: Psvr2Device.Stream, _ bytes: Int, _ t: UInt64) {
+                let i = stream.rawValue
+                lock.withLock {
+                    if count[i] == 0 { first[i] = t } else { maxGap[i] = max(maxGap[i], t - last[i]) }
+                    count[i] += 1
+                    self.bytes[i] += bytes
+                    last[i] = t
+                }
+            }
         }
         /// Another session may hold the headset for a moment.
-        func open(_ device: Psvr2Device, _ tally: Tally) throws {
+        func open(_ device: Psvr2Device, _ tally: Tally, onReport: Psvr2Device.ReportHandler? = nil) throws {
             let busyUntil = Date() + 120
             while true {
                 do {
                     return try device.open(
                         onReport: { stream, bytes, t in
-                            let i = stream.rawValue
-                            tally.lock.withLock {
-                                if tally.count[i] == 0 { tally.first[i] = t } else {
-                                    tally.maxGap[i] = max(tally.maxGap[i], t - tally.last[i])
-                                }
-                                tally.count[i] += 1
-                                tally.bytes[i] += bytes.count
-                                tally.last[i] = t
-                            }
+                            tally.take(stream, bytes.count, t)
+                            onReport?(stream, bytes, t)
                         },
                         onEnd: { e in tally.lock.withLock { tally.ended = e } })
                 } catch Psvr2Error.busy where Date() < busyUntil {
@@ -152,14 +167,20 @@ final class Psvr2DeviceTests: XCTestCase {
             getrusage(RUSAGE_SELF, &r)
             return Double(r.ru_utime.tv_sec + r.ru_stime.tv_sec) + Double(r.ru_utime.tv_usec + r.ru_stime.tv_usec) / 1e6
         }
-
-        let present = expectation(description: "headset present")
-        present.assertForOverFulfill = false
-        let device = Psvr2Device { if $0 { present.fulfill() } }
-        wait(for: [present], timeout: 2)
+        func frozenAfterClose(_ tally: Tally, _ why: String) {
+            let closed = tally.counts()
+            Thread.sleep(forTimeInterval: 0.3)
+            XCTAssertEqual(tally.counts(), closed, why)
+        }
 
         let tally = Tally()
+        let device = Psvr2Device { p in tally.lock.withLock { tally.presence.append(p) } }
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertEqual(tally.lock.withLock { tally.presence }, [true], "present once interfaces 3, 5 and 7 are")
+
+        // A full session: rates, motion first, the closed requests, gaze re-arm on and off.
         try open(device, tally)
+        weak var firstSession = device.sessionObject
         let cpuStart = cpu()
         let start = Psvr2Device.now()
         XCTAssertThrowsError(try Psvr2Device { _ in }.open(onReport: { _, _, _ in }, onEnd: { _ in })) {
@@ -168,14 +189,18 @@ final class Psvr2DeviceTests: XCTestCase {
         Thread.sleep(forTimeInterval: 1)
         let gazeBeforeSet = tally.counts()[2]
         let calibration = try device.send(.lensCalibration)
-        try device.send(.gazeStream(packet: gazeOn))
-        Thread.sleep(forTimeInterval: max(seconds - 1, 1))
+        XCTAssertFalse(device.gazeRearmArmed)
+        try device.send(.gazeOn)
+        XCTAssertTrue(device.gazeRearmArmed, "gaze on arms the re-arm")
+        Thread.sleep(forTimeInterval: max(seconds - 2, 1))
+        device.stopGazeRearm()
+        XCTAssertFalse(device.gazeRearmArmed, "gaze off stops the re-arm")
+        Thread.sleep(forTimeInterval: 1)
         device.close()
         let wall = Double(Psvr2Device.now() - start) / 1e9
         let cpuPercent = (cpu() - cpuStart) / wall * 100
-        let closed = tally.counts()
-        Thread.sleep(forTimeInterval: 0.3)
-        XCTAssertEqual(tally.counts(), closed, "no report after close")
+        frozenAfterClose(tally, "no report after close")
+        XCTAssertNil(firstSession, "session released after close")
 
         print(String(format: "psvr2: %.1f s, process CPU %.2f %% of one core", wall, cpuPercent))
         for stream in Psvr2Device.Stream.allCases {
@@ -193,11 +218,24 @@ final class Psvr2DeviceTests: XCTestCase {
         XCTAssertLessThan(tally.first[0], tally.first[1], "motion before pose")
         XCTAssertGreaterThan(tally.count[2], gazeBeforeSet, "gaze after its SET")
 
-        let again = Tally()
-        try open(device, again)
-        Thread.sleep(forTimeInterval: 1)
+        // Close from inside a report, then open again from the same callback.
+        let inside = Tally(), reopened = Tally()
+        var reopenError: Error?
+        try open(device, inside) { _, _, _ in
+            guard inside.count.reduce(0, +) == 300 else { return }
+            device.close()
+            do { try open(device, reopened) } catch { reopenError = error }
+        }
+        weak var insideSession = device.sessionObject
+        Thread.sleep(forTimeInterval: 2)
+        XCTAssertNil(reopenError)
+        XCTAssertEqual(inside.counts().reduce(0, +), 300, "no report after a close from inside one")
+        XCTAssertNil(insideSession, "session released after a close from inside a report")
+        XCTAssertGreaterThan(reopened.counts()[0], 0, "reopen from inside a report reads")
         device.close()
-        XCTAssertGreaterThan(again.counts()[0], 0, "reopen reads")
+        frozenAfterClose(reopened, "no report after the reopened session's close")
+        XCTAssertNil(reopened.ended)
+        XCTAssertEqual(tally.lock.withLock { tally.presence }, [true], "own opens do not move presence")
     }
 }
 
