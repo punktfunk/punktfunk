@@ -116,7 +116,7 @@ pub(super) fn free_desktop_steam() -> Result<bool> {
 }
 
 /// The Steam client `home` runs, from its `.steam/steam.pid`. `None` once that pid is not Steam.
-pub(super) fn home_steam_pid(home: &std::path::Path) -> Option<u32> {
+pub(crate) fn home_steam_pid(home: &std::path::Path) -> Option<u32> {
     let pid = std::fs::read_to_string(home.join(".steam/steam.pid"))
         .ok()
         .and_then(|s| s.trim().parse::<u32>().ok())?;
