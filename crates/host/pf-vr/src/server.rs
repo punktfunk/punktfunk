@@ -16,8 +16,8 @@ use crate::pool::{BufHold, LentPool, PoolKind};
 use anyhow::{anyhow, bail, Context, Result};
 use pf_frame::{CapturedFrame, DmabufFrame, FramePayload, PixelFormat, Provenance};
 use pf_vr_proto::msg::{
-    decode, range, refuse, FormatModifier, FrameReady, Haptic, Health, Msg, Pool, Refuse, Sender,
-    SessionEnd, SessionStart, Welcome, MAX_MSG,
+    decode, range, refuse, FormatModifier, FrameReady, Haptic, Health, Msg, Pool, Quit, Refuse,
+    Sender, SessionEnd, SessionStart, Welcome, MAX_MSG,
 };
 use pf_vr_proto::shm::PoseWriter;
 use pf_vr_proto::{monotonic_ns, seqpacket, MAX_POOL, VERSION, XB24, XB30};
@@ -134,6 +134,8 @@ pub(crate) struct State {
     last_generation: u32,
     haptics: VecDeque<Haptic>,
     health: Option<Health>,
+    /// The connected driver said SteamVR has another driver's headset active.
+    other_headset: bool,
 }
 
 impl Session {
@@ -211,6 +213,7 @@ impl VrServer {
                 last_generation: 0,
                 haptics: VecDeque::new(),
                 health: None,
+                other_headset: false,
             }),
             cond: Condvar::new(),
             poses: Mutex::new(PoseWriter::create().context("create the pose plane")?),
@@ -297,6 +300,21 @@ impl VrServer {
     /// The driver's last health report.
     pub fn driver_health(&self) -> Option<Health> {
         self.hub.lock().health
+    }
+
+    /// The connected driver said SteamVR has a headset of another driver active.
+    pub fn other_headset(&self) -> bool {
+        self.hub.lock().other_headset
+    }
+
+    /// Ask the connected driver to quit SteamVR; `false` with no driver connected.
+    pub fn quit_steamvr(&self) -> bool {
+        let st = self.hub.lock();
+        let Some(driver) = st.driver.as_ref() else {
+            return false;
+        };
+        driver.conn.send(&Msg::Quit(Quit { reserved: 0 }));
+        true
     }
 }
 
@@ -529,6 +547,7 @@ fn on_message(hub: &Hub, conn: &Arc<Conn>, msg: Msg) -> Result<(), String> {
             st.haptics.push_back(h);
         }
         Msg::Health(h) => st.health = Some(h),
+        Msg::OtherHeadset(h) => st.other_headset = h.active != 0,
         other => return Err(format!("message kind {} out of turn", other.kind())),
     }
     drop(st);
@@ -545,6 +564,7 @@ fn gone(hub: &Hub, conn: &Arc<Conn>) {
         .is_some_and(|d| Arc::ptr_eq(&d.conn, conn))
     {
         st.driver = None;
+        st.other_headset = false;
         tracing::info!("vr driver disconnected");
     }
     if let Some(s) = st.session.as_mut()

@@ -5,8 +5,8 @@
 use pf_capture::{Capturer, Feed, FirstFrame};
 use pf_frame::{CapturedFrame, FramePayload, PixelFormat};
 use pf_vr::proto::msg::{
-    self, decode, refuse, Caps, FormatModifier, FrameReady, Health, Hello, Msg, Sender,
-    SessionStart, MAX_MSG,
+    self, decode, refuse, Caps, FormatModifier, FrameReady, Health, Hello, Msg, OtherHeadset,
+    Sender, SessionStart, MAX_MSG,
 };
 use pf_vr::proto::pose::{tracking, BodyPose, PoseSample};
 use pf_vr::proto::{monotonic_ns, seqpacket, MAX_POOL, XB24, XB30};
@@ -446,6 +446,29 @@ fn a_second_driver_is_refused_while_one_is_connected() {
     let mut second = Raw::connect(&path);
     second.send(&Msg::Hello(Hello::ours()));
     second.refused(refuse::BUSY);
+}
+
+/// The driver's other-headset report reaches the server and ends with its link; a quit goes to
+/// the connected driver only.
+#[test]
+fn the_server_hears_another_headset_and_sends_quit() {
+    let path = sock_path();
+    let server = VrServer::bind(&path).unwrap();
+    assert!(!server.quit_steamvr());
+    let mut raw = Raw::welcomed(&path);
+    raw.send(&Msg::OtherHeadset(OtherHeadset { active: 1 }));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !server.other_headset() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(server.quit_steamvr());
+    assert!(matches!(raw.recv().unwrap().0, Msg::Quit(_)));
+    drop(raw);
+    while server.driver_connected() || server.other_headset() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 #[test]

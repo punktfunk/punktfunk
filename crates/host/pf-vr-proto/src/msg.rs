@@ -10,7 +10,9 @@
 //! or [`Refuse`] and closes. The driver sends [`Caps`]. For a session the host sends
 //! [`SessionStart`] and a [`Pool`]; the driver sends [`FrameReady`] for a buffer it finished, the
 //! host [`Free`] when the encoder let go of it. A new [`Pool`] replaces the last; a ready for an
-//! older generation is dropped. [`SessionEnd`] retires the pool.
+//! older generation is dropped. [`SessionEnd`] retires the pool. The driver says whether SteamVR
+//! has another driver's headset active ([`OtherHeadset`]), and the host may ask it to quit
+//! SteamVR ([`Quit`]).
 
 use crate::pose::Pose;
 use crate::{MAX_POOL, XB24, XB30};
@@ -29,6 +31,8 @@ pub mod kind {
     pub const FRAME_READY: u32 = 9;
     pub const HAPTIC: u32 = 10;
     pub const HEALTH: u32 = 11;
+    pub const QUIT: u32 = 12;
+    pub const OTHER_HEADSET: u32 = 13;
 }
 
 /// The header before every record.
@@ -284,6 +288,24 @@ pub struct Health {
     pub presents_late: u32,
 }
 
+/// Host to driver: quit SteamVR. The host sends it only to a SteamVR it started, once no VR
+/// session needs it; the driver raises `VREvent_DriverRequestedQuit`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod, Zeroable)]
+pub struct Quit {
+    /// Zero.
+    pub reserved: u32,
+}
+
+/// Driver to host, after its caps and whenever it changes: whether SteamVR has a headset of
+/// another driver active. The host starts no VR session on top of one.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod, Zeroable)]
+pub struct OtherHeadset {
+    /// 1 when one is active, else 0.
+    pub active: u32,
+}
+
 /// One decoded message.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Msg {
@@ -299,6 +321,8 @@ pub enum Msg {
     FrameReady(FrameReady),
     Haptic(Haptic),
     Health(Health),
+    Quit(Quit),
+    OtherHeadset(OtherHeadset),
 }
 
 /// Who sent a message.
@@ -361,6 +385,8 @@ impl Msg {
             Msg::FrameReady(_) => kind::FRAME_READY,
             Msg::Haptic(_) => kind::HAPTIC,
             Msg::Health(_) => kind::HEALTH,
+            Msg::Quit(_) => kind::QUIT,
+            Msg::OtherHeadset(_) => kind::OTHER_HEADSET,
         }
     }
 
@@ -378,6 +404,8 @@ impl Msg {
             Msg::FrameReady(m) => bytemuck::bytes_of(m),
             Msg::Haptic(m) => bytemuck::bytes_of(m),
             Msg::Health(m) => bytemuck::bytes_of(m),
+            Msg::Quit(m) => bytemuck::bytes_of(m),
+            Msg::OtherHeadset(m) => bytemuck::bytes_of(m),
         }
     }
 
@@ -445,12 +473,17 @@ pub fn decode(bytes: &[u8], fds: usize, from: Sender) -> Result<Msg, ProtoError>
         kind::FRAME_READY => Msg::FrameReady(record(kind, body)?),
         kind::HAPTIC => Msg::Haptic(record(kind, body)?),
         kind::HEALTH => Msg::Health(record(kind, body)?),
+        kind::QUIT => Msg::Quit(record(kind, body)?),
+        kind::OTHER_HEADSET => Msg::OtherHeadset(record(kind, body)?),
         other => return Err(ProtoError::UnknownKind(other)),
     };
     let sender = match msg {
-        Msg::Hello(_) | Msg::Caps(_) | Msg::FrameReady(_) | Msg::Haptic(_) | Msg::Health(_) => {
-            Sender::Driver
-        }
+        Msg::Hello(_)
+        | Msg::Caps(_)
+        | Msg::FrameReady(_)
+        | Msg::Haptic(_)
+        | Msg::Health(_)
+        | Msg::OtherHeadset(_) => Sender::Driver,
         _ => Sender::Host,
     };
     if sender != from {
@@ -558,6 +591,8 @@ fn validate(msg: &Msg) -> Result<(), ProtoError> {
             )
         }
         Msg::Health(m) => check(m.semaphore <= semaphore::MISSING, "health semaphore"),
+        Msg::Quit(m) => check(m.reserved == 0, "quit reserved"),
+        Msg::OtherHeadset(m) => check(m.active <= 1, "other headset"),
     }
 }
 
@@ -626,14 +661,19 @@ pub(crate) mod tests {
                 semaphore: semaphore::FOUND,
                 presents_late: 0,
             }),
+            Msg::Quit(Quit { reserved: 0 }),
+            Msg::OtherHeadset(OtherHeadset { active: 1 }),
         ]
     }
 
     fn side(msg: &Msg) -> Sender {
         match msg {
-            Msg::Hello(_) | Msg::Caps(_) | Msg::FrameReady(_) | Msg::Haptic(_) | Msg::Health(_) => {
-                Sender::Driver
-            }
+            Msg::Hello(_)
+            | Msg::Caps(_)
+            | Msg::FrameReady(_)
+            | Msg::Haptic(_)
+            | Msg::Health(_)
+            | Msg::OtherHeadset(_) => Sender::Driver,
             _ => Sender::Host,
         }
     }
@@ -700,7 +740,12 @@ pub(crate) mod tests {
             decode(&out[..n], 0, Sender::Driver),
             Err(ProtoError::UnknownKind(99))
         );
-        let rows: [(Msg, &str); 4] = [
+        let rows: [(Msg, &str); 6] = [
+            (Msg::Quit(Quit { reserved: 1 }), "quit reserved"),
+            (
+                Msg::OtherHeadset(OtherHeadset { active: 2 }),
+                "other headset",
+            ),
             (ready(&|r| r.range = 2), "ready range"),
             (ready(&|r| r.pose.orientation[3] = f32::NAN), "ready pose"),
             (ready(&|r| r.generation = 0), "ready generation"),
@@ -709,7 +754,7 @@ pub(crate) mod tests {
         for (msg, field) in rows {
             let n = msg.encode(&mut out);
             assert_eq!(
-                decode(&out[..n], 0, Sender::Driver),
+                decode(&out[..n], 0, side(&msg)),
                 Err(ProtoError::Field(field))
             );
         }

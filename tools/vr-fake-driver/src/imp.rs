@@ -22,6 +22,10 @@ pub struct Options {
     pub haptic_every: u64,
     /// Frames are numbered from one past this, so the frames of two runs tell apart.
     pub frame_base: u64,
+    /// Report another driver's headset active, as SteamVR with the owner's headset would.
+    pub other_headset: bool,
+    /// Keep running on the host's quit, as a SteamVR that does not quit would.
+    pub ignore_quit: bool,
 }
 
 impl Options {
@@ -35,6 +39,8 @@ impl Options {
             stop: Arc::default(),
             haptic_every: 0,
             frame_base: 0,
+            other_headset: false,
+            ignore_quit: false,
         }
     }
 }
@@ -53,6 +59,8 @@ pub struct Report {
     pub generations: Vec<u32>,
     /// The newest head pose read from the pose plane, if the host wrote one.
     pub head: Option<BodyPose>,
+    /// The host asked SteamVR to quit. The run ended there unless [`Options::ignore_quit`].
+    pub quit: bool,
 }
 
 /// The pose frame `frame` is rendered for: a head turning slowly, a metre and a half up.
@@ -64,9 +72,9 @@ pub fn fake_pose(frame: u64) -> Pose {
     }
 }
 
-/// Connect, then tick until [`Options::frames`] or [`Options::stop`]. An error is the link
-/// ending: the host refused the driver, left, or sent what the driver does not accept. The
-/// report so far comes with it.
+/// Connect, then tick until [`Options::frames`], [`Options::stop`] or the host's quit. An error
+/// is the link ending: the host refused the driver, left, or sent what the driver does not
+/// accept. The report so far comes with it.
 pub fn run(opts: &Options) -> Result<Report, Box<(LinkError, Report)>> {
     let mut report = Report::default();
     let mut link = match DriverLink::connect(&opts.path, &opts.caps) {
@@ -82,6 +90,9 @@ pub fn run(opts: &Options) -> Result<Report, Box<(LinkError, Report)>> {
 fn ticks(opts: &Options, link: &mut DriverLink, report: &mut Report) -> Result<(), LinkError> {
     let mut frame = opts.frame_base;
     let poses = link.pose_reader();
+    if opts.other_headset {
+        link.other_headset(true)?;
+    }
     while !opts.stop.load(Ordering::Relaxed)
         && opts.frames.is_none_or(|n| frame - opts.frame_base < n)
     {
@@ -90,6 +101,12 @@ fn ticks(opts: &Options, link: &mut DriverLink, report: &mut Report) -> Result<(
                 Event::SessionStart(_) => report.sessions += 1,
                 Event::Pool(pool) => report.generations.push(pool.generation),
                 Event::SessionEnd => report.ends += 1,
+                Event::Quit => {
+                    report.quit = true;
+                    if !opts.ignore_quit {
+                        return Ok(());
+                    }
+                }
             }
         }
         report.head = poses.read().map(|s| s.head).or(report.head);
