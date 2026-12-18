@@ -926,7 +926,8 @@ impl PlatformBackend for LinuxBackend {
                 }
             }
         }
-        out.extend(shortcuts::doctor_rows(&self.inner.state, &made_seats));
+        let (box_dir, state) = (&self.inner.box_dir, &self.inner.state);
+        out.extend(shortcuts::doctor_rows(box_dir, state, &made_seats));
         out.extend(devices::pin_diagnostic(
             &self.inner.box_dir,
             &self.inner.state,
