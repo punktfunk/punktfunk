@@ -2877,7 +2877,7 @@ mod tests {
             let err = lp.recover_stall(None).unwrap_err();
             let err = format!("{err:#}");
             assert!(
-                err.starts_with(&format!("{STALL_ERROR}: no AU for ")),
+                err.starts_with(&format!("{STALL_ERROR}: a backlog past the stall window")),
                 "{err}"
             );
             assert!(err.ends_with("with 200 frame(s) in flight"), "{err}");
