@@ -14,6 +14,8 @@ use pf_vr_proto::pose::{present, tracking, PoseSample};
 
 /// A pose older than this is tracking lost, not a head held still.
 pub const STALE_NS: u64 = 500_000_000;
+/// The furthest ahead a pose may claim to be: the host's own bound on a client's prediction.
+pub const LEAD_NS: i64 = 100_000_000;
 
 /// OpenVR's `ETrackingResult`.
 mod result {
@@ -44,7 +46,7 @@ pub fn head(sample: Option<&PoseSample>, now_ns: u64) -> PfPose {
     };
     let h = &s.head;
     // Signed: a client's prediction puts `sample_ns` ahead of now.
-    let ahead = s.sample_ns as i64 - now_ns as i64;
+    let ahead = (s.sample_ns as i64 - now_ns as i64).min(LEAD_NS);
     let result = match h.tracking {
         tracking::TRACKED => result::RUNNING_OK,
         tracking::ROTATION_ONLY => result::FALLBACK_ROTATION_ONLY,
@@ -53,7 +55,11 @@ pub fn head(sample: Option<&PoseSample>, now_ns: u64) -> PfPose {
     };
     let q = h.orientation.map(f64::from);
     let norm = q.iter().map(|v| v * v).sum::<f64>().sqrt();
-    if s.sample_ns == 0 || -ahead > STALE_NS as i64 || !(0.5..2.0).contains(&norm) {
+    let finite = [&h.position[..], &h.linear_velocity, &h.angular_velocity]
+        .concat()
+        .iter()
+        .all(|v| v.is_finite());
+    if s.sample_ns == 0 || -ahead > STALE_NS as i64 || !(0.5..2.0).contains(&norm) || !finite {
         return lost;
     }
     let q = q.map(|v| v / norm);
@@ -151,7 +157,8 @@ mod tests {
         assert!(close(p.angular_velocity, [0.0, 0.0, 1.0]));
     }
 
-    /// The offset keeps its sign: a pose 20 ms old, one for now, one predicted 20 ms ahead.
+    /// The offset keeps its sign: a pose 20 ms old, one for now, one predicted 20 ms ahead. A
+    /// lead past [`LEAD_NS`] counts as [`LEAD_NS`].
     #[test]
     fn the_time_offset_runs_from_the_call_to_the_pose() {
         let now = 2_000_000_000;
@@ -159,6 +166,7 @@ mod tests {
             (now - 20_000_000, -0.020),
             (now, 0.0),
             (now + 20_000_000, 0.020),
+            (now + 300_000_000, 0.100),
         ] {
             let p = head(Some(&sample(sample_ns, tracking::TRACKED)), now);
             assert_eq!(p.valid, 1);
@@ -171,7 +179,7 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_lost_or_stale_pose_is_tracking_lost() {
+    fn a_missing_lost_stale_or_broken_pose_is_tracking_lost() {
         let now = 2_000_000_000;
         let lost = |p: PfPose| p.valid == 0 && p.connected == 1;
         assert!(lost(head(None, now)));
@@ -190,6 +198,16 @@ mod tests {
         let mut zero = sample(now, tracking::TRACKED);
         zero.head.orientation = [0.0; 4];
         assert!(lost(head(Some(&zero), now)));
+        for bad in [
+            |b: &mut BodyPose| b.position[1] = f32::NAN,
+            |b: &mut BodyPose| b.orientation[0] = f32::INFINITY,
+            |b: &mut BodyPose| b.linear_velocity[2] = f32::NAN,
+            |b: &mut BodyPose| b.angular_velocity[0] = f32::NEG_INFINITY,
+        ] {
+            let mut s = sample(now, tracking::TRACKED);
+            bad(&mut s.head);
+            assert!(lost(head(Some(&s), now)));
+        }
         assert_eq!(disconnected().connected, 0);
     }
 }
