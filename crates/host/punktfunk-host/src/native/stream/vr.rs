@@ -1946,6 +1946,7 @@ mod none {
     pub(in crate::native) enum VrSession {}
     pub(in crate::native) enum VrPoses {}
 
+    #[cfg_attr(windows, allow(dead_code, reason = "the signal handler is Unix only"))]
     pub(crate) fn stop_on_exit() {}
 
     impl VrHost {
