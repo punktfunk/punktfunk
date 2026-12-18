@@ -647,8 +647,8 @@ struct ScreenRoom: NSViewRepresentable {
 #endif
 
 /// What a streaming side of a split shows of its players: their tags for a while after a
-/// change, each place held for it, and once its last controller is gone a card over the dimmed
-/// picture with the time a place still waits. It takes no clicks.
+/// change and each place held for it. Once its last controller is gone, a card over the dimmed
+/// picture says each held place's time instead of its pill. It takes no clicks.
 struct SidePlayers: View {
     let shown: SidesBridge.Players
     /// The picture under the card, as the console's scrim dims a screen under a sheet.
@@ -661,7 +661,7 @@ struct SidePlayers: View {
                 HStack(spacing: 4) {
                     ForEach(shown.tags, id: \.number) { PlayerTag(tag: $0) }
                 }
-                ForEach(shown.held, id: \.number) { HeldPill(tag: $0) }
+                if !shown.lost { ForEach(shown.held, id: \.number) { HeldPill(tag: $0) } }
             }
             .padding(12)
             if shown.lost, let words = WindowSides.words {
