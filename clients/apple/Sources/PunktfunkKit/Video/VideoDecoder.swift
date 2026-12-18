@@ -47,6 +47,9 @@ public struct ReadyFrame: @unchecked Sendable {
     /// context so the re-anchor gate can classify this decoded frame (IDR / RFI anchor / recovery
     /// mark) at present time — the async decode callback has no other access to it. 0 when unknown.
     public let flags: UInt32
+    /// The AU's `frameIndex`, threaded through the decode like `flags`. A VR session looks up
+    /// the frame's render pose by it.
+    public var frameIndex: UInt32 = 0
     /// When this frame is DUE on the SOURCE's cadence, in `CACurrentMediaTime` seconds — the
     /// domain the present path schedules against (`presentAtMediaTime`, `VsyncClock`). Stamped
     /// where the frame enters the ready store, by the pipeline's `CadenceClock`; `nil` under the
@@ -56,24 +59,25 @@ public struct ReadyFrame: @unchecked Sendable {
 }
 
 /// Per-frame context threaded through the VideoToolbox frame refcon: the AU's pull instant (for
-/// the decode-stage meter) and its wire `user_flags` (for the re-anchor gate). Retained across the
-/// async decode and reclaimed exactly once — by the output callback for every frame VideoToolbox
-/// accepts, or by `decode`'s error branch for a frame `DecodeFrame` rejected outright (the callback
-/// then never fires). A tiny per-frame allocation, the price of smuggling two values (a 64-bit
-/// instant plus the flags) through the single `void*` a bit-pattern scalar can't hold.
+/// the decode-stage meter), its wire `user_flags` (for the re-anchor gate) and its frame index.
+/// Retained across the async decode and reclaimed exactly once — by the output callback for every
+/// frame VideoToolbox accepts, or by `decode`'s error branch for a frame `DecodeFrame` rejected
+/// outright (the callback then never fires). A tiny per-frame allocation, the price of carrying
+/// three values through the single `void*` a bit-pattern scalar can't hold.
 private final class FrameContext {
     let pulledNs: Int64
     let flags: UInt32
-    init(pulledNs: Int64, flags: UInt32) {
+    let frameIndex: UInt32
+    init(pulledNs: Int64, flags: UInt32, frameIndex: UInt32) {
         self.pulledNs = pulledNs
         self.flags = flags
+        self.frameIndex = frameIndex
     }
 }
 
 /// The C output callback can't capture context, so VideoToolbox hands it the refcon we set at
 /// session creation — a pointer back to the owning `VideoDecoder`. The per-frame refcon is the
-/// retained `FrameContext` set at submit; reclaim it here (balancing `passRetained`) and unpack the
-/// AU's pull instant (for the decode stage) and wire flags (for the re-anchor gate).
+/// retained `FrameContext` set at submit; reclaim it here (balancing `passRetained`) and unpack it.
 private let decoderOutputCallback: VTDecompressionOutputCallback = {
     refcon, frameRefcon, status, infoFlags, imageBuffer, pts, _ in
     guard let refcon else { return }
@@ -83,7 +87,7 @@ private let decoderOutputCallback: VTDecompressionOutputCallback = {
         .handleDecoded(
             status: status, imageBuffer: imageBuffer, pts: pts,
             pulledNs: ctx?.pulledNs ?? 0, flags: ctx?.flags ?? 0,
-            dropped: infoFlags.contains(.frameDropped))
+            frameIndex: ctx?.frameIndex ?? 0, dropped: infoFlags.contains(.frameDropped))
 }
 
 /// Owns a `VTDecompressionSession`, rebuilt when a new format description differs and the live
@@ -189,7 +193,7 @@ public final class VideoDecoder: @unchecked Sendable {
         // callback reclaims; retained immediately before submit so no early return can leak it.
         // The decode stage starts at the pull: the receipt→pull wait is the HUD's client-queue
         // term (see AccessUnit.pulledNs).
-        let ctx = FrameContext(pulledNs: au.pulledNs, flags: au.flags)
+        let ctx = FrameContext(pulledNs: au.pulledNs, flags: au.flags, frameIndex: au.frameIndex)
         let refcon = Unmanaged.passRetained(ctx).toOpaque()
         let status = VTDecompressionSessionDecodeFrame(
             session,
@@ -327,11 +331,11 @@ public final class VideoDecoder: @unchecked Sendable {
     }
 
     /// VT thread. Stamp decode-completion and enqueue, or report the error. `pulledNs` is the AU's
-    /// pull instant and `flags` its wire `user_flags`, both threaded through the frame refcon
-    /// (0 = unknown). `ReadyFrame.receivedNs` carries the pull instant on.
+    /// pull instant, `flags` its wire `user_flags` and `frameIndex` its index, all threaded
+    /// through the frame refcon (0 = unknown). `ReadyFrame.receivedNs` carries the pull instant on.
     fileprivate func handleDecoded(
         status: OSStatus, imageBuffer: CVImageBuffer?, pts: CMTime, pulledNs: Int64,
-        flags: UInt32, dropped: Bool
+        flags: UInt32, frameIndex: UInt32, dropped: Bool
     ) {
         guard status == noErr, let imageBuffer else {
             // A frame VideoToolbox chose to DROP under load reports success with no image and the
@@ -352,6 +356,6 @@ public final class VideoDecoder: @unchecked Sendable {
         onDecoded(
             ReadyFrame(
                 ptsNs: ptsNs, receivedNs: pulledNs, decodedNs: decodedNs,
-                image: .video(imageBuffer, isHDR: isHDR), flags: flags))
+                image: .video(imageBuffer, isHDR: isHDR), flags: flags, frameIndex: frameIndex))
     }
 }
