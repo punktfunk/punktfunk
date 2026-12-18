@@ -20,7 +20,8 @@
 		"storybook": "storybook dev -p 6006",
 		"build-storybook": "storybook build",
 		"screenshots": "node tools/screenshots.mjs",
-		"screenshots:build": "bun run build-storybook && node tools/screenshots.mjs"
+		"screenshots:build": "bun run build-storybook && node tools/screenshots.mjs",
+		"screenshots:docs": "bun run build-storybook && node tools/docs-screenshots.mjs"
 	},
 	"dependencies": {
 		"@fontsource-variable/geist": "^5.3.0",

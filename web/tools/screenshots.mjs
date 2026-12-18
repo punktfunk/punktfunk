@@ -12,11 +12,14 @@
 // page looks ready, default 600), WIDTH/HEIGHT/SCALE (viewport, default 1440x900@2x),
 // ONLY (comma-separated story-id substring filter), GLOBALS (Storybook globals,
 // `density:flush`; also suffixes the file name), FULL=1 (the whole page, not the viewport).
+//
+// `capture()` is the same run with its knobs as arguments: tools/docs-screenshots.mjs calls it.
 
 import { existsSync } from "node:fs";
 import { mkdir, readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { extname, join, normalize, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { chromium } from "playwright";
 
 const ROOT = resolve(process.env.STORYBOOK_STATIC ?? "storybook-static");
@@ -75,7 +78,7 @@ function staticServer(rootDir) {
 	});
 }
 
-async function listStories(rootDir) {
+async function listStories(rootDir, prefixes, only) {
 	const indexPath = join(rootDir, "index.json");
 	if (!existsSync(indexPath)) {
 		throw new Error(
@@ -86,21 +89,34 @@ async function listStories(rootDir) {
 	const entries = Object.values(index.entries ?? index.stories ?? {});
 	return entries
 		.filter((e) => e.type === "story" || e.type === undefined)
-		.filter((e) => TITLE_PREFIXES.some((p) => (e.title ?? "").startsWith(p)))
-		.filter((e) => ONLY.length === 0 || ONLY.some((f) => e.id.includes(f)))
+		.filter((e) => prefixes.some((p) => (e.title ?? "").startsWith(p)))
+		.filter((e) => only.length === 0 || only.some((f) => e.id.includes(f)))
 		.sort((a, b) => a.id.localeCompare(b.id));
 }
 
-async function main() {
+/** Shoots every story under `prefixes` into `out`; `fileName(story)` names each PNG. */
+export async function capture({
+	prefixes = TITLE_PREFIXES,
+	only = ONLY,
+	out = OUT,
+	width = WIDTH,
+	height = HEIGHT,
+	globals = GLOBALS,
+	colorScheme = "dark",
+	// Given the settled page, returns extra `page.screenshot` options: a clip, say.
+	frame = async () => ({}),
+	fileName = (story) =>
+		`${story.id}${globals ? `--${globals.replace(/[^a-z0-9]+/gi, "-")}` : ""}.png`,
+} = {}) {
 	if (!existsSync(ROOT)) {
 		throw new Error(
 			`${ROOT} not found — run \`bun run build-storybook\` first`,
 		);
 	}
-	const stories = await listStories(ROOT);
+	const stories = await listStories(ROOT, prefixes, only);
 	if (stories.length === 0)
-		throw new Error("no Pages/* or Shell/* stories found");
-	await mkdir(OUT, { recursive: true });
+		throw new Error(`no ${prefixes.join(" or ")} stories found`);
+	await mkdir(out, { recursive: true });
 
 	const server = staticServer(ROOT);
 	await new Promise((r) => server.listen(0, "127.0.0.1", r));
@@ -110,9 +126,9 @@ async function main() {
 		args: ["--force-color-profile=srgb"],
 	});
 	const context = await browser.newContext({
-		viewport: { width: WIDTH, height: HEIGHT },
+		viewport: { width, height },
 		deviceScaleFactor: SCALE,
-		colorScheme: "dark",
+		colorScheme,
 	});
 
 	let ok = 0;
@@ -120,7 +136,7 @@ async function main() {
 		const page = await context.newPage();
 		const url = `http://127.0.0.1:${port}/iframe.html?id=${encodeURIComponent(
 			story.id,
-		)}&viewMode=story${GLOBALS ? `&globals=${encodeURIComponent(GLOBALS)}` : ""}`;
+		)}&viewMode=story${globals ? `&globals=${encodeURIComponent(globals)}` : ""}`;
 		try {
 			await page.goto(url, { waitUntil: "networkidle", timeout: 30_000 });
 			// Story root mounted with real content.
@@ -151,14 +167,17 @@ async function main() {
 				.waitFor({ timeout: 4_000 })
 				.catch(() => {});
 			await page.waitForTimeout(SETTLE);
-			const suffix = GLOBALS ? `--${GLOBALS.replace(/[^a-z0-9]+/gi, "-")}` : "";
-			const file = join(OUT, `${story.id}${suffix}.png`);
+			const file = join(out, fileName(story));
 			// A full-page shot resizes the window, which closes an open menu mid-shot: a story
 			// that opened one is shot at the window's size.
 			const menu = await page.evaluate(
 				() => !!document.querySelector('[role="listbox"], [role="menu"]'),
 			);
-			await page.screenshot({ path: file, fullPage: FULL && !menu });
+			await page.screenshot({
+				path: file,
+				fullPage: FULL && !menu,
+				...(await frame(page)),
+			});
 			console.log(`✓ ${story.id} → ${file}`);
 			ok++;
 		} catch (e) {
@@ -170,11 +189,15 @@ async function main() {
 
 	await browser.close();
 	await new Promise((r) => server.close(r));
-	console.log(`\n${ok}/${stories.length} stories captured → ${OUT}`);
-	if (ok === 0) process.exit(1);
+	console.log(`\n${ok}/${stories.length} stories captured → ${out}`);
+	return ok;
 }
 
-main().catch((e) => {
-	console.error(e);
-	process.exit(1);
-});
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+	capture()
+		.then((ok) => process.exit(ok === 0 ? 1 : 0))
+		.catch((e) => {
+			console.error(e);
+			process.exit(1);
+		});
+}
