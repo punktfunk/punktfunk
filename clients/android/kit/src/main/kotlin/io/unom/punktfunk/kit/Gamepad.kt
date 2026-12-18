@@ -278,6 +278,14 @@ object Gamepad {
     fun looksLikeController(padSource: Boolean, virtual: Boolean, hasStick: Boolean): Boolean =
         padSource && !virtual && hasStick
 
+    /**
+     * A press goes to Change order alone, not to the console's menu: Change order runs and the
+     * device's card [awaits]. A device with no card waits only when it [looksLikeController]: its
+     * card is on the way. A remote counts as the keyboard and steers.
+     */
+    fun waitsForOrder(ordering: Boolean, awaits: Boolean?, looksLikeController: Boolean): Boolean =
+        ordering && (awaits ?: looksLikeController)
+
     /** A Steam Controller 2 by identity: wired, BLE, or on one of the Puck dongles. */
     fun isSc2VidPid(vid: Int, pid: Int): Boolean =
         vid == VID_VALVE && (pid in PID_STEAMCONTROLLER2 || pid in PID_STEAMCONTROLLER2_PUCK)

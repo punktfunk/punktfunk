@@ -65,6 +65,28 @@ class PlayerNumbersTest {
         )
     }
 
+    /**
+     * During Change order a counted controller waits until it pressed, a controller whose card
+     * has not come yet waits, and a remote with no card steers. Outside it nothing waits.
+     */
+    @Test
+    fun `a remote steers during change order`() {
+        // ordering, the card's awaits or none, looks like a controller -> waits
+        val rows = listOf(
+            Triple(true, true, true) to true,
+            Triple(true, false, true) to false,
+            Triple(true, null, true) to true,
+            Triple(true, null, false) to false,
+            Triple(false, null, true) to false,
+            Triple(false, true, true) to false,
+            Triple(false, null, false) to false,
+        )
+        for ((facts, want) in rows) {
+            val (ordering, awaits, controller) = facts
+            assertEquals("$facts", want, Gamepad.waitsForOrder(ordering, awaits, controller))
+        }
+    }
+
     /** A held number keeps its wire index; a live or resting one does not. */
     @Test
     fun `a held number keeps its index`() {
