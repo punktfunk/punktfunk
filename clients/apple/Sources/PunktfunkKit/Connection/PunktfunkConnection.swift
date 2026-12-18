@@ -1019,6 +1019,16 @@ public final class PunktfunkConnection: @unchecked Sendable {
         }
     }
 
+    /// The host serves VR (`FEATURE_VR_OFFER`): a headset may ask it for a VR session. Read at
+    /// connect; remember it per host.
+    public var hostOffersVr: Bool {
+        withLiveHandle(or: false) { h in
+            var vr = false
+            _ = punktfunk_connection_host_offers_vr(h, &vr)
+            return vr
+        }
+    }
+
     /// The session started on a screen another device opened and sized
     /// (`punktfunk_connection_shares_screen`). As it started: that device may leave later.
     public private(set) var sharesScreen = false

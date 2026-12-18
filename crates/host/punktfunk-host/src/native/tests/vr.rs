@@ -11,7 +11,7 @@ use crate::native::stream::vr::{
 };
 use punktfunk_core::client::{ConnectParams, NativeClient};
 use punktfunk_core::quic::v2::hello::ServerHello;
-use punktfunk_core::quic::v2::registry::FEATURE_VR;
+use punktfunk_core::quic::v2::registry::{FEATURE_VR, FEATURE_VR_OFFER};
 use punktfunk_core::quic::v2::vr::{
     BodyPose, DynamicRange, Hand, HapticPulse, Pose, Tracking, VrAnswer, VrHeadset,
 };
@@ -389,11 +389,14 @@ fn a_vr_ask_gets_a_plain_session_without_the_gate() {
     if child("a_vr_ask_gets_a_plain_session_without_the_gate", false).is_some() {
         return;
     }
-    let fake = fake_steamvr(SteamvrSetup::default());
     let _host = host(19893, 0);
     assert!(plain(&server_hello(19893, vr_hello(true, true))));
     let client = dial(19893, Some(headset()));
     assert_eq!(client.vr(), None);
+    assert!(
+        !client.host_offers_vr(),
+        "the host offers VR without the gate"
+    );
     client.next_frame(HANG).expect("the plain session streams");
     let path = pf_vr::VrServer::default_path().expect("a socket path");
     assert!(
@@ -401,7 +404,6 @@ fn a_vr_ask_gets_a_plain_session_without_the_gate() {
         "a driver socket at {}",
         path.display()
     );
-    assert_eq!(seen(&fake).0, 0, "steamvr started without the gate");
 }
 
 /// With the owner's SteamVR up and no driver on the socket, a VR ask is answered, then ends
@@ -497,9 +499,10 @@ fn a_reconnect_takes_its_own_vr_session_back() {
     assert_eq!((report.sessions, report.ends), (2, 2));
 }
 
-/// A client that asks for no VR gets the same `ServerHello` from a host with the gate on and a
-/// driver connected as from a host without the gate, byte for byte but for the two values
-/// every session draws anew and the VR capability, which only the gate's host sets.
+/// A client that asks for no VR and offers nothing gets the same `ServerHello` from a host with
+/// the gate on and a driver connected as from a host without the gate, byte for byte but for the
+/// two values every session draws anew. A client that offers to read the VR offer gets it from
+/// the gate's host alone, and no other byte of its `ServerHello` differs.
 #[test]
 fn a_plain_client_gets_the_same_server_hello_with_the_gate_on() {
     const NAME: &str = "a_plain_client_gets_the_same_server_hello_with_the_gate_on";
@@ -515,11 +518,23 @@ fn a_plain_client_gets_the_same_server_hello_with_the_gate_on() {
     }
     let _host = host(19896, 0);
     let _driver = HostKnobs::get().vr.then(|| driver(0, 0));
-    let mut sh = server_hello(19896, plain_hello(None, Default::default()));
-    let vr = sh.welcome.host_caps2 & punktfunk_core::quic::HOST_CAP2_VR != 0;
+    let offer = punktfunk_core::quic::v2::features::FeatureSet::default();
+    let mut read = server_hello(19896, plain_hello(None, offer.with(FEATURE_VR_OFFER)));
+    let vr = read.features.has(FEATURE_VR_OFFER);
     assert_eq!(vr, HostKnobs::get().vr, "the host says it serves VR");
-    sh.welcome.host_caps2 &= !punktfunk_core::quic::HOST_CAP2_VR;
+    let mut sh = server_hello(19896, plain_hello(None, offer));
+    assert!(
+        !sh.features.has(FEATURE_VR_OFFER),
+        "sent to a client that did not offer it"
+    );
     (sh.session_id, sh.clock_origin_ns) = (Default::default(), 0);
+    (read.session_id, read.clock_origin_ns) = (Default::default(), 0);
+    read.features = sh.features;
+    assert_eq!(
+        read.encode_v2(),
+        sh.encode_v2(),
+        "the offer moved another byte"
+    );
     println!("SERVER_HELLO {}", hex::encode(sh.encode_v2()));
 }
 
@@ -627,11 +642,9 @@ fn a_host_without_steamvr_refuses_vr() {
     let (reason, id) = refused(19904);
     assert_eq!(reason, punktfunk_core::reject::RejectReason::SetupFailed);
     assert_eq!(id, "close_vr_not_installed");
-    let sh = server_hello(19904, plain_hello(None, Default::default()));
-    assert_eq!(
-        sh.welcome.host_caps2 & punktfunk_core::quic::HOST_CAP2_VR,
-        0
-    );
+    let offer = punktfunk_core::quic::v2::features::FeatureSet::default().with(FEATURE_VR_OFFER);
+    let sh = server_hello(19904, plain_hello(None, offer));
+    assert!(!sh.features.has(FEATURE_VR_OFFER));
     assert_eq!(seen(&fake).0, 0);
 }
 

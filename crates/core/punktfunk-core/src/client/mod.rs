@@ -2453,6 +2453,12 @@ impl NativeClient {
         touchpad_use(self.features, self.invert_scroll()).1
     }
 
+    /// The host serves VR (`FEATURE_VR_OFFER`): a headset may ask it for a VR session.
+    pub fn host_offers_vr(&self) -> bool {
+        self.features
+            .has(crate::quic::v2::registry::FEATURE_VR_OFFER)
+    }
+
     /// The whole touchpad now (`0xCC/0x06`): every contact down, the button, the surface in
     /// tenths of a millimetre (`0` unknown). Send one with no contacts when the source appears.
     /// Core stamps `seq` and repeats the last frame every

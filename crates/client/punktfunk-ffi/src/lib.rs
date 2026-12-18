@@ -353,8 +353,8 @@ mod abi_version_tests {
     #[test]
     fn abi_version_is_pinned() {
         // Current ABI. A bump must update this pin.
-        assert_eq!(punktfunk_core::ABI_VERSION, 94);
-        assert_eq!(super::punktfunk_abi_version(), 94);
+        assert_eq!(punktfunk_core::ABI_VERSION, 95);
+        assert_eq!(super::punktfunk_abi_version(), 95);
     }
 
     /// The C cap and the wire's are one number.

@@ -122,6 +122,20 @@ pub unsafe extern "C" fn punktfunk_connection_host_touchpad_taps(
     conn_out!(c, taps => c.inner.host_taps_click())
 }
 
+/// `true` when the host serves VR: a headset may ask it for a VR session. Read at connect; a
+/// client remembers it per host.
+///
+/// # Safety
+/// `c` is a valid connection handle; `vr` is writable (NULL is skipped).
+#[cfg(feature = "quic")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_connection_host_offers_vr(
+    c: *const PunktfunkConnection,
+    vr: *mut bool,
+) -> PunktfunkStatus {
+    conn_out!(c, vr => c.inner.host_offers_vr())
+}
+
 /// Live `PUNKTFUNK_GRANT_*` mask (`design/per-client-access.md`). Latest
 /// `AccessUpdate` wins; hosts that omit it read `PUNKTFUNK_GRANT_ALL`. Courtesy
 /// only — the host enforces. Poll; do not cache for the session.

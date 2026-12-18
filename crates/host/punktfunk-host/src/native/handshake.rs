@@ -1174,7 +1174,7 @@ fn welcome(n: &Negotiation<'_>, t: &SessionTerms) -> Welcome {
         audio_frame_us: t.audio_plane.frame_us,
         // The coupling the encoder runs.
         audio_layout: t.audio_plane.layout.wire(),
-        host_caps2: welcome_host_caps2(n.source, n.vr.is_some_and(|v| v.offered())),
+        host_caps2: welcome_host_caps2(n.source),
     }
 }
 
@@ -1235,6 +1235,10 @@ fn server_hello(
     // The bit the audio plane resolved on ([`pcm_parts`]): the sender reads it back.
     if !n.conn.is_web() {
         offered = offered.with(punktfunk_core::quic::v2::registry::FEATURE_PCM_PARTS);
+    }
+    // A client remembers it per host and offers its headset only where it was set.
+    if n.vr.is_some_and(|v| v.offered()) {
+        offered = offered.with(punktfunk_core::quic::v2::registry::FEATURE_VR_OFFER);
     }
     // The bit and the answer go together: a client refuses the bit without one.
     if vr.is_some() {
@@ -1746,7 +1750,7 @@ fn welcome_host_caps(n: &Negotiation<'_>, t: &SessionTerms) -> u8 {
 }
 
 /// `Welcome::host_caps2`.
-fn welcome_host_caps2(source: Punktfunk1Source, vr: bool) -> u8 {
+fn welcome_host_caps2(source: Punktfunk1Source) -> u8 {
     // Idle-keepalive re-encodes are marked `USER_FLAG_REPEAT` so client ABR treats an
     // unflagged AU as new content.
     punktfunk_core::quic::HOST_CAP2_REPEAT_MARK
@@ -1768,12 +1772,6 @@ fn welcome_host_caps2(source: Punktfunk1Source, vr: bool) -> u8 {
         }
         // Invites the client's `Start` extension block, which is where it names itself.
         | punktfunk_core::quic::HOST_CAP2_EXT
-        // A client remembers it per host and offers its headset only where it was set.
-        | if vr {
-            punktfunk_core::quic::HOST_CAP2_VR
-        } else {
-            0
-        }
         // The virtual path binds its data plane before its pipeline exists (bring-up trace:
         // `plane_bound` to `first_packet`) and serves the client's ramp in that gap. The
         // rate-following source holds its first frame back (`--bringup-ms`) to match. The
