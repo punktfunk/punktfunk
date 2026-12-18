@@ -118,7 +118,7 @@ pub(crate) fn sent_to(fp: &str) -> Vec<Sent> {
 }
 
 /// Ends `fp`'s record `sent` while it stands, superseded or not. A newer redirect to the same
-/// seat owns a newer one, and the device's records for other seats stay.
+/// seat owns a newer one, and the device's records for other seats stay ([`renew`]).
 pub(crate) fn forget(fp: &str, sent: &Sent) {
     let mut records = records();
     if drop_one(&mut records, fp, sent) {
@@ -134,10 +134,21 @@ fn drop_one(records: &mut Records, fp: &str, sent: &Sent) -> bool {
     let before = device.len();
     device.retain(|s| (&s.seat, s.since_unix) != (&sent.seat, sent.since_unix));
     let dropped = device.len() != before;
+    renew(device);
     if device.is_empty() {
         records.remove(&key);
     }
     dropped
+}
+
+/// A device whose records are all superseded has its newest one current again, so a call that
+/// names no profile still reaches a seat.
+fn renew(device: &mut [Sent]) {
+    if device.iter().all(|s| s.superseded) {
+        if let Some(newest) = device.iter_mut().max_by_key(|s| s.since_unix) {
+            newest.superseded = false;
+        }
+    }
 }
 
 /// Every record with its device, for the holds a starting door resumes.
@@ -177,8 +188,8 @@ pub(crate) fn on_seat_at_start(deadline: Instant) -> impl Fn(&str) -> Option<boo
 /// The startup sweep's answer for `fp` from `records`. With `fallback`, the first start after an
 /// update when the door had no record file at all, every seat is asked (`listing`) and the seat
 /// that lists the device becomes its record. Otherwise each recorded seat is asked (`plays_on`)
-/// and no other, a record whose seat says the device is off it ends, and the answer is `true`
-/// when one seat has the device, `None` when one can't say, else `false`.
+/// and no other, a record whose seat says the device is off it ends ([`renew`]), and the answer
+/// is `true` when one seat has the device, `None` when one can't say, else `false`.
 fn at_start(
     records: &mut Records,
     fallback: bool,
@@ -217,6 +228,7 @@ fn at_start(
         };
         here != Some(false)
     });
+    renew(device);
     if device.is_empty() {
         records.remove(&key);
     }
@@ -298,6 +310,23 @@ mod tests {
         assert!(records.is_empty());
     }
 
+    /// The newest record ends first, as when the side that played there closes: the record left
+    /// is the device's newest again, so a call that names no profile reaches its seat.
+    #[test]
+    fn the_record_left_is_the_newest_again() {
+        const OTHER: &str = "0123456789abcdef0123456789abcdef";
+        let sent = |seat: &str, since_unix| Sent {
+            seat: seat.into(),
+            since_unix,
+            superseded: false,
+        };
+        let mut records = Records::new();
+        add(&mut records, FP, sent(SEAT, 1));
+        add(&mut records, FP, sent(OTHER, 2));
+        assert!(drop_one(&mut records, FP, &sent(OTHER, 2)));
+        assert_eq!(records[FP], [sent(SEAT, 1)]);
+    }
+
     /// With no file, the first start after an update, every seat is asked and the seat that lists
     /// the device becomes its record. With a file, even an empty one, a device with no record is
     /// on no seat, and only its recorded seat is ever asked.
@@ -362,5 +391,23 @@ mod tests {
             [sent(SILENT)],
             "a silent seat keeps its record"
         );
+    }
+
+    /// The start ends the newest record when its seat lost the device: the record left is
+    /// current again.
+    #[test]
+    fn the_start_leaves_the_newest_record_current() {
+        const ON: &str = "0123456789abcdef0123456789abcdef";
+        let sent = |seat: &str, since_unix, superseded| Sent {
+            seat: seat.into(),
+            since_unix,
+            superseded,
+        };
+        let none = || -> Option<String> { panic!("only the recorded seats are asked") };
+        let answers = |seat: &str| Some(seat == ON);
+        let mut records =
+            Records::from([(FP.into(), vec![sent(ON, 1, true), sent(SEAT, 2, false)])]);
+        assert_eq!(at_start(&mut records, false, FP, answers, none), Some(true));
+        assert_eq!(records[FP], [sent(ON, 1, false)]);
     }
 }
