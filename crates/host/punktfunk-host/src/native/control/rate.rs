@@ -1,9 +1,10 @@
 //! The host's answer to a `SetBitrate` ask: the rate the encoder is sent and the ack's reason.
 //!
 //! In order: the PyroWave pin answers first, and a pinned answer is final. Then a climb is
-//! held at the live rate while encode is behind cadence, then the path share binds (PyroWave's
-//! floor under it), then the encoder's learned ceiling. The ceiling comes last, so it is asked
-//! about the rate the encoder will run and spends its re-test on nothing else.
+//! held at the live rate while encode is behind cadence or frames queue in the encoder, then
+//! the path share binds (PyroWave's floor under it), then the encoder's learned ceiling. The
+//! ceiling comes last, so it is asked about the rate the encoder will run and spends its
+//! re-test on nothing else.
 //!
 //! [`resolve`] reads [`RateFacts`], moves the pin, and asks the ceiling at most once; it logs
 //! but does no I/O. The table in `tests` pins the order, its rows named after the fixes.
@@ -64,7 +65,7 @@ pub(super) fn resolve(
             requested_kbps = ask,
             held_kbps = live,
             behind_score = facts.behind_score,
-            "bitrate climb refused — encode is behind cadence"
+            "bitrate climb refused — encode is behind cadence or queued"
         );
         want = live;
         why = AckReason::Cadence;
