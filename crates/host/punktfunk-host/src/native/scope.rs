@@ -107,7 +107,7 @@ impl SessionScope {
     }
 
     /// The teardown, steps 1–7. The join is bounded: a stuck side thread must not hold the
-    /// permit or the admission entry.
+    /// permit or the admission entry. A stream that SteamVR ended closes with the reason.
     pub(super) async fn finish(mut self, result: &anyhow::Result<()>) {
         let ok = result.is_ok();
         // The plane that admitted a session refuses one that never streamed, in its own words;
@@ -118,7 +118,14 @@ impl SessionScope {
         } else {
             SessionEndReason::HostError
         });
-        if !refused_by_plane {
+        let vr_end = result.as_ref().err().and_then(|e| {
+            e.downcast_ref::<super::stream::vr::VrRefusal>()
+                .filter(|_| !refused_by_plane)
+        });
+        if let Some(refusal) = vr_end {
+            let code = punktfunk_core::reject::SETUP_FAILED_CLOSE_CODE;
+            self.conn.refuse_said(code, &refusal.words()).await;
+        } else if !refused_by_plane {
             self.conn
                 .close(if ok { 0 } else { 1 }, if ok { b"done" } else { b"error" });
         }

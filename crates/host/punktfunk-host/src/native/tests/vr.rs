@@ -1,11 +1,14 @@
 //! VR sessions on the real session path: a host started with `PUNKTFUNK_VR=1` or without, the
 //! stand-in VR driver (`tools/vr-fake-driver`) on its socket, and the core client or a raw
-//! `ClientHello`. Each test runs its body in a child of this test binary, with a runtime dir of
-//! its own: the host reads its switches once a process. The encoder is the test one in
-//! `stream/vr.rs`, which writes each frame's number as its AU.
+//! `ClientHello`. Each test runs its body in a child of this test binary, with a home, runtime
+//! and config dir of its own: the host reads its switches once a process. The encoder is the
+//! test one in `stream/vr.rs`, which writes each frame's number as its AU. SteamVR is the fake
+//! in `stream/vr/steamvr.rs`: the owner's, running, unless a test sets another.
 
 use super::*;
-use crate::native::stream::vr::{driver_connected, listening, opened, AU_LEN};
+use crate::native::stream::vr::{
+    driver_connected, fake_steamvr, listening, opened, SteamvrSetup, AU_LEN,
+};
 use punktfunk_core::client::{ConnectParams, NativeClient};
 use punktfunk_core::quic::v2::hello::ServerHello;
 use punktfunk_core::quic::v2::registry::FEATURE_VR;
@@ -48,7 +51,8 @@ fn child(test: &str, on: bool) -> Option<String> {
     child
         .env(CHILD, "1")
         .env("HOME", runtime.path())
-        .env("XDG_RUNTIME_DIR", runtime.path());
+        .env("XDG_RUNTIME_DIR", runtime.path())
+        .env("PUNKTFUNK_CONFIG_DIR", runtime.path().join("config"));
     if on {
         child.env("PUNKTFUNK_VR", "1");
     }
@@ -209,9 +213,48 @@ fn plain(sh: &ServerHello) -> bool {
     sh.vr.is_none() && !sh.features.has(FEATURE_VR)
 }
 
+/// How the host refuses a VR connect: the reason, and the message id of its words.
+fn refused(port: u16) -> (punktfunk_core::reject::RejectReason, String) {
+    let connect = NativeClient::connect(ConnectParams {
+        vr: Some(headset()),
+        ..ConnectParams::new("127.0.0.1", port, MODE, HANG)
+    });
+    match connect {
+        Err(punktfunk_core::PunktfunkError::Rejected(r, said)) => (r, said.reason_id),
+        Err(e) => panic!("{e}"),
+        Ok(_) => panic!("the host answered"),
+    }
+}
+
+/// The message id of the words a session closed with, once it ended within [`HANG`].
+fn ended_with(client: &NativeClient) -> String {
+    let deadline = std::time::Instant::now() + HANG;
+    while client.next_frame(HANG).is_ok() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the session did not end"
+        );
+    }
+    assert!(
+        wait_for(|| client.end_reject_words().is_some()),
+        "the close carried no words"
+    );
+    client.end_reject_words().expect("words").reason_id.clone()
+}
+
+/// What the fake SteamVR saw: launches, signals, and whether its drivers were asked to quit.
+fn seen(fake: &crate::native::stream::vr::FakeSteamvr) -> (u32, u32, Vec<bool>) {
+    let st = fake.state.lock().unwrap();
+    (
+        st.launches,
+        st.terms,
+        st.reports.iter().map(|r| r.quit).collect(),
+    )
+}
+
 /// A VR session end to end: the hellos agree, every frame carries the driver's pose for it, a
 /// client pose lands in the pose plane, a driver haptic reaches the client, a second client
-/// asking for VR gets a plain session, the stream resumes on a driver that comes back, and the
+/// asking for VR is refused as busy, the stream resumes on a driver that comes back, and the
 /// session's end reaches that driver.
 #[test]
 fn a_vr_session_streams_the_drivers_frames_with_their_poses() {
@@ -229,10 +272,12 @@ fn a_vr_session_streams_the_drivers_frames_with_their_poses() {
     assert_eq!(client.vr(), VrAnswer::new(MODE.width / 2, MODE.height));
     trailed(&client, |n| n >= 30);
 
-    let second = dial(19891, Some(headset()));
-    assert_eq!(second.vr(), None, "a second VR ask while one is live");
-    second.next_frame(HANG).expect("the second session streams");
-    drop(second);
+    let (reason, _) = refused(19891);
+    assert_eq!(
+        reason,
+        punktfunk_core::reject::RejectReason::Busy,
+        "a second VR ask while one is live"
+    );
 
     let head = BodyPose {
         position: [0.25, 1.5, -0.5],
@@ -344,6 +389,7 @@ fn a_vr_ask_gets_a_plain_session_without_the_gate() {
     if child("a_vr_ask_gets_a_plain_session_without_the_gate", false).is_some() {
         return;
     }
+    let fake = fake_steamvr(SteamvrSetup::default());
     let _host = host(19893, 0);
     assert!(plain(&server_hello(19893, vr_hello(true, true))));
     let client = dial(19893, Some(headset()));
@@ -355,16 +401,24 @@ fn a_vr_ask_gets_a_plain_session_without_the_gate() {
         "a driver socket at {}",
         path.display()
     );
+    assert_eq!(seen(&fake).0, 0, "steamvr started without the gate");
 }
 
-/// With the gate on and no driver, a VR ask gets a plain session.
+/// With the owner's SteamVR up and no driver on the socket, a VR ask is answered, then ends
+/// within the wait, saying the driver did not start.
 #[test]
-fn a_vr_ask_with_no_driver_gets_a_plain_session() {
-    if child("a_vr_ask_with_no_driver_gets_a_plain_session", true).is_some() {
+fn a_vr_ask_with_steamvr_up_and_no_driver_is_told_why() {
+    if child("a_vr_ask_with_steamvr_up_and_no_driver_is_told_why", true).is_some() {
         return;
     }
-    let _host = host(19894, 0);
-    assert!(plain(&server_hello(19894, vr_hello(true, true))));
+    let host = host(19894, 1);
+    let asked = std::time::Instant::now();
+    let client = dial(19894, Some(headset()));
+    assert!(client.vr().is_some());
+    assert_eq!(ended_with(&client), "close_vr_driver_silent");
+    assert!(asked.elapsed() < std::time::Duration::from_secs(10));
+    drop(client);
+    host.join().unwrap().unwrap();
 }
 
 /// The host answers VR only to a client that sets the bit and describes its headset, on a
@@ -445,7 +499,7 @@ fn a_reconnect_takes_its_own_vr_session_back() {
 
 /// A client that asks for no VR gets the same `ServerHello` from a host with the gate on and a
 /// driver connected as from a host without the gate, byte for byte but for the two values
-/// every session draws anew.
+/// every session draws anew and the VR capability, which only the gate's host sets.
 #[test]
 fn a_plain_client_gets_the_same_server_hello_with_the_gate_on() {
     const NAME: &str = "a_plain_client_gets_the_same_server_hello_with_the_gate_on";
@@ -462,6 +516,282 @@ fn a_plain_client_gets_the_same_server_hello_with_the_gate_on() {
     let _host = host(19896, 0);
     let _driver = HostKnobs::get().vr.then(|| driver(0, 0));
     let mut sh = server_hello(19896, plain_hello(None, Default::default()));
+    let vr = sh.welcome.host_caps2 & punktfunk_core::quic::HOST_CAP2_VR != 0;
+    assert_eq!(vr, HostKnobs::get().vr, "the host says it serves VR");
+    sh.welcome.host_caps2 &= !punktfunk_core::quic::HOST_CAP2_VR;
     (sh.session_id, sh.clock_origin_ns) = (Default::default(), 0);
     println!("SERVER_HELLO {}", hex::encode(sh.encode_v2()));
+}
+
+/// A VR ask with SteamVR down starts it through Steam once, streams its driver's frames, and
+/// the user's stop has the driver quit SteamVR, which the host then does not signal.
+#[test]
+fn a_vr_ask_starts_steamvr_and_the_users_stop_quits_it() {
+    if child("a_vr_ask_starts_steamvr_and_the_users_stop_quits_it", true).is_some() {
+        return;
+    }
+    let fake = fake_steamvr(SteamvrSetup::default());
+    let host = host(19900, 1);
+    let client = dial(19900, Some(headset()));
+    assert!(client.vr().is_some());
+    trailed(&client, |n| n >= 10);
+    assert_eq!(seen(&fake).0, 1);
+    client.disconnect_quit();
+    drop(client);
+    host.join().unwrap().unwrap();
+    assert!(wait_for(|| !fake.running()), "steamvr still runs");
+    assert_eq!(seen(&fake), (1, 0, vec![true]));
+}
+
+/// A SteamVR that does not quit when its driver is asked is ended by signal after the bound.
+#[test]
+fn a_steamvr_that_does_not_quit_is_ended() {
+    if child("a_steamvr_that_does_not_quit_is_ended", true).is_some() {
+        return;
+    }
+    let fake = fake_steamvr(SteamvrSetup {
+        deaf: true,
+        ..Default::default()
+    });
+    let host = host(19901, 1);
+    let client = dial(19901, Some(headset()));
+    trailed(&client, |n| n >= 10);
+    client.disconnect_quit();
+    drop(client);
+    host.join().unwrap().unwrap();
+    assert!(wait_for(|| !fake.running()), "steamvr still runs");
+    assert_eq!(seen(&fake), (1, 1, vec![true]));
+}
+
+/// A session that drops without the user's stop leaves SteamVR up for its redial, which takes
+/// it back with no second start. SteamVR stops once the keep window passes with no session.
+#[test]
+fn a_dropped_session_keeps_steamvr_for_its_redial() {
+    if child("a_dropped_session_keeps_steamvr_for_its_redial", true).is_some() {
+        return;
+    }
+    let fake = fake_steamvr(SteamvrSetup::default());
+    let host = host(19902, 2);
+    let first = dial(19902, Some(headset()));
+    trailed(&first, |n| n >= 10);
+    drop(first);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(fake.running(), "steamvr stopped while a redial may come");
+    let again = dial(19902, Some(headset()));
+    trailed(&again, |n| n >= 10);
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert!(fake.running(), "steamvr stopped under a session");
+    drop(again);
+    host.join().unwrap().unwrap();
+    assert!(wait_for(|| !fake.running()), "steamvr still runs");
+    assert_eq!(seen(&fake), (1, 0, vec![true]));
+}
+
+/// A SteamVR that ran before the session is the owner's: the session's end neither asks its
+/// driver to quit nor signals it.
+#[test]
+fn the_owners_steamvr_stays_up() {
+    if child("the_owners_steamvr_stays_up", true).is_some() {
+        return;
+    }
+    let fake = fake_steamvr(SteamvrSetup {
+        owners: true,
+        ..Default::default()
+    });
+    let host = host(19903, 1);
+    let (stop, driver) = driver(0, 0);
+    let client = dial(19903, Some(headset()));
+    trailed(&client, |n| n >= 10);
+    client.disconnect_quit();
+    drop(client);
+    host.join().unwrap().unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    stop.store(true, Ordering::Relaxed);
+    let report = driver.join().expect("the driver");
+    assert!(!report.quit, "the owner's steamvr was asked to quit");
+    assert_eq!(seen(&fake), (0, 0, vec![]));
+}
+
+/// A host whose SteamVR is missing refuses a VR ask with the reason, starts nothing, and does
+/// not say it serves VR.
+#[test]
+fn a_host_without_steamvr_refuses_vr() {
+    if child("a_host_without_steamvr_refuses_vr", true).is_some() {
+        return;
+    }
+    let fake = fake_steamvr(SteamvrSetup {
+        installed: false,
+        ..Default::default()
+    });
+    let _host = host(19904, 0);
+    let (reason, id) = refused(19904);
+    assert_eq!(reason, punktfunk_core::reject::RejectReason::SetupFailed);
+    assert_eq!(id, "close_vr_not_installed");
+    let sh = server_hello(19904, plain_hello(None, Default::default()));
+    assert_eq!(
+        sh.welcome.host_caps2 & punktfunk_core::quic::HOST_CAP2_VR,
+        0
+    );
+    assert_eq!(seen(&fake).0, 0);
+}
+
+/// A SteamVR without the Punktfunk driver registered refuses a VR ask with the reason.
+#[test]
+fn a_steamvr_without_the_driver_refuses_vr() {
+    if child("a_steamvr_without_the_driver_refuses_vr", true).is_some() {
+        return;
+    }
+    let fake = fake_steamvr(SteamvrSetup {
+        registered: false,
+        ..Default::default()
+    });
+    let _host = host(19905, 0);
+    assert_eq!(refused(19905).1, "close_vr_driver_missing");
+    assert_eq!(seen(&fake).0, 0);
+}
+
+/// The owner's headset active in SteamVR refuses a VR ask with the reason.
+#[test]
+fn the_owners_headset_in_use_refuses_vr() {
+    if child("the_owners_headset_in_use_refuses_vr", true).is_some() {
+        return;
+    }
+    let _host = host(19906, 0);
+    assert!(wait_for(listening), "the host never listened for a driver");
+    let path = pf_vr::VrServer::default_path().expect("the host's vr socket");
+    let mut opts = vr_fake_driver::Options::new(path);
+    opts.other_headset = true;
+    let stop = opts.stop.clone();
+    let driver = std::thread::spawn(move || vr_fake_driver::run(&opts).unwrap_or_else(|e| e.1));
+    assert!(wait_for(driver_connected), "the driver never connected");
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(refused(19906).1, "close_vr_headset_in_use");
+    stop.store(true, Ordering::Relaxed);
+    assert_eq!(driver.join().expect("the driver").sessions, 0);
+}
+
+/// In a child: a VR ask on `port` whose SteamVR start, under `setup`, brings up no driver that
+/// draws. The session is answered, then ends within the start's wait with the words `id`. A
+/// SteamVR the host started is stopped after.
+fn a_start_fails(port: u16, setup: SteamvrSetup, id: &str) {
+    let fake = fake_steamvr(setup);
+    let host = host(port, 1);
+    let asked = std::time::Instant::now();
+    let client = dial(port, Some(headset()));
+    assert!(client.vr().is_some());
+    assert_eq!(ended_with(&client), id);
+    assert!(asked.elapsed() < std::time::Duration::from_secs(10));
+    drop(client);
+    host.join().unwrap().unwrap();
+    assert!(wait_for(|| !fake.running()), "steamvr still runs");
+    assert_eq!(seen(&fake).0, 1);
+}
+
+#[test]
+fn a_start_without_steam_says_so() {
+    if child("a_start_without_steam_says_so", true).is_some() {
+        return;
+    }
+    let setup = SteamvrSetup {
+        steam: false,
+        ..Default::default()
+    };
+    a_start_fails(19907, setup, "close_vr_steam_not_running");
+}
+
+#[test]
+fn a_start_whose_driver_never_connects_says_so() {
+    if child("a_start_whose_driver_never_connects_says_so", true).is_some() {
+        return;
+    }
+    let setup = SteamvrSetup {
+        draws: false,
+        ..Default::default()
+    };
+    a_start_fails(19908, setup, "close_vr_driver_silent");
+}
+
+#[test]
+fn a_start_onto_another_headset_says_so() {
+    if child("a_start_onto_another_headset_says_so", true).is_some() {
+        return;
+    }
+    let setup = SteamvrSetup {
+        other_headset: true,
+        ..Default::default()
+    };
+    a_start_fails(19909, setup, "close_vr_headset_in_use");
+}
+
+/// SteamVR that ends mid-session is started again and the stream resumes on its driver. One
+/// that does not come back ends the session with the reason.
+#[test]
+fn a_steamvr_that_ends_mid_session_is_started_again() {
+    if child("a_steamvr_that_ends_mid_session_is_started_again", true).is_some() {
+        return;
+    }
+    let fake = fake_steamvr(SteamvrSetup::default());
+    let host = host(19910, 1);
+    let client = dial(19910, Some(headset()));
+    trailed(&client, |n| n >= 10);
+    fake.crash();
+    assert!(
+        wait_for(|| seen(&fake).0 == 2),
+        "steamvr was not started again"
+    );
+    let mut frames = 0;
+    trailed(&client, |_| {
+        frames += 1;
+        frames == 10
+    });
+    fake.broken.store(true, Ordering::Relaxed);
+    fake.crash();
+    assert_eq!(ended_with(&client), "close_vr_stopped");
+    drop(client);
+    host.join().unwrap().unwrap();
+    assert_eq!(seen(&fake).0, 3);
+}
+
+/// Under `mode_conflict: steal` a second client's VR ask ends the live VR session and takes
+/// the driver.
+#[test]
+fn a_vr_ask_steals_the_live_vr_session_under_steal() {
+    if child("a_vr_ask_steals_the_live_vr_session_under_steal", true).is_some() {
+        return;
+    }
+    let config = std::path::PathBuf::from(std::env::var_os("PUNKTFUNK_CONFIG_DIR").unwrap());
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("display-settings.json"),
+        r#"{"mode_conflict":"steal"}"#,
+    )
+    .unwrap();
+    let host = host(19911, 2);
+    let (stop, driver) = driver(0, 0);
+    let as_new = || {
+        let (cert, key) = punktfunk_core::quic::endpoint::generate_identity().unwrap();
+        NativeClient::connect(ConnectParams {
+            vr: Some(headset()),
+            identity: Some((cert, key)),
+            ..ConnectParams::new("127.0.0.1", 19911, MODE, HANG)
+        })
+        .expect("the client connects")
+    };
+    let first = as_new();
+    trailed(&first, |n| n >= 10);
+    let second = as_new();
+    assert!(second.vr().is_some(), "the second ask got vr");
+    assert!(
+        wait_for(|| first.end_reason() != punktfunk_core::client::PunktfunkEndReason::None),
+        "the live session was not stopped"
+    );
+    let mut frames = 0;
+    trailed(&second, |_| {
+        frames += 1;
+        frames == 10
+    });
+    drop((first, second));
+    host.join().unwrap().unwrap();
+    stop.store(true, Ordering::Relaxed);
+    assert_eq!(driver.join().expect("the driver").sessions, 2);
 }
