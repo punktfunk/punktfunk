@@ -59,11 +59,11 @@ final class VrLaunchHardwareTests: XCTestCase {
         })
         let end = Date() + seconds
         var printed = Date()
-        while Date() < end, busy.withLock({ $0 }) == nil, let live = driver.live {
-            if live.state == .streaming { streamed = true }
+        while Date() < end, busy.withLock({ $0 }) == nil, driver.live != nil {
+            if driver.status.state == .streaming { streamed = true }
             if Date() > printed + 5 {
                 printed = Date()
-                print("vr: \(driver.lines.map(\.text).joined(separator: " · "))")
+                print("vr: \(driver.status.lines.map(\.text).joined(separator: " · "))")
             }
             spin(0.25) { false }
         }
@@ -72,7 +72,7 @@ final class VrLaunchHardwareTests: XCTestCase {
         if let share = busy.withLock({ $0 }) {
             print(String(format: "vr: CUT SHORT: the Punktfunk app turned busy, %.1f %% of one core", share * 100))
         }
-        print("vr: ended, message \(driver.endMessage ?? "none")")
+        print("vr: ended, message \(driver.status.endMessage ?? "none")")
         XCTAssertTrue(streamed, "the stream came up")
     }
 

@@ -3,6 +3,7 @@
 
 #if os(macOS)
 import AppKit
+import Combine
 import XCTest
 
 @testable import PunktfunkKit
@@ -74,6 +75,37 @@ final class VrStreamDriverTests: XCTestCase {
         XCTAssertNil(d.live)
     }
 
+    /// A session that can't be built (the headset's USB did not open) says so, and the next
+    /// click may try again.
+    func testASessionThatCannotBeBuiltSaysSo() {
+        let d = driver()
+        XCTAssertFalse(d.start(hostID: host, hostName: "Desk", tier: .normal, coreLines: { _ in [] }) { _ in nil })
+        XCTAssertNil(d.live)
+        XCTAssertTrue(d.canStart)
+        XCTAssertEqual(d.status.endMessage, String(localized: L10n.appleVrHeadsetUnavailable))
+    }
+
+    /// A home observes the driver: a stream's states and stats ticks never redraw it, only its
+    /// start and end.
+    func testOnlyAStartAndAnEndRedrawAHome() {
+        let d = driver()
+        var redraws = 0
+        let watch = d.objectWillChange.sink { redraws += 1 }
+        defer { watch.cancel() }
+        let fake = start(d)
+        XCTAssertEqual(redraws, 1)
+        for n in 1...3 {
+            fake.onState?(n == 2 ? .reconnecting : .streaming)
+            fake.statsValue.present.missedRefreshes = n
+            d.tick()
+        }
+        d.headsetChanged(display: true, usb: false)
+        XCTAssertEqual(redraws, 1)
+        XCTAssertEqual(d.status.lines.count, 3)
+        fake.onState?(.ended(.stopped))
+        XCTAssertEqual(redraws, 2)
+    }
+
     // MARK: Ends
 
     /// Each end reads as the matching normal-session end, or in words of its own for the headset.
@@ -92,12 +124,14 @@ final class VrStreamDriverTests: XCTestCase {
              L10n.dialHostReason(host: "Desk", reason: "SteamVR stopped")),
             (.connectionLost, L10n.appleEndedLost(host: "Desk")),
             (.hostEnded, L10n.appleEndedByHost(host: "Desk")),
+            (.hostError, L10n.appleEndedHostError(host: "Desk")),
+            (.unknown, L10n.appleEndedUnknown(host: "Desk")),
         ]
         for (end, said) in cases {
             let d = driver()
             let fake = start(d)
             fake.onState?(.ended(end))
-            XCTAssertEqual(d.endMessage, said, "\(end)")
+            XCTAssertEqual(d.status.endMessage, said, "\(end)")
             XCTAssertNil(d.live, "\(end)")
             XCTAssertTrue(d.canStart, "\(end)")
         }
@@ -110,10 +144,10 @@ final class VrStreamDriverTests: XCTestCase {
         first.onState?(.ended(.stopped))
         let second = start(d)
         first.onState?(.ended(.hostEnded))
-        XCTAssertEqual(d.live?.state, .openingHeadset)
-        XCTAssertNil(d.endMessage)
+        XCTAssertEqual(d.status.state, .openingHeadset)
+        XCTAssertNil(d.status.endMessage)
         second.onState?(.streaming)
-        XCTAssertEqual(d.live?.state, .streaming)
+        XCTAssertEqual(d.status.state, .streaming)
     }
 
     // MARK: Every way out reaches stop
@@ -133,13 +167,12 @@ final class VrStreamDriverTests: XCTestCase {
         XCTAssertEqual(fake.stops, 1)
     }
 
-    func testTheRealWindowsCloseButtonStops() {
-        let d = VrStreamDriver(access: true, watches: false, windows: true, center: NotificationCenter())
-        d.headsetChanged(display: true, usb: true)
+    /// The window's delegate, driven without putting the window on screen.
+    func testTheWindowsCloseReachesStop() {
+        let d = driver()
         let fake = start(d)
-        d.window?.close()
+        VrStreamWindow(driver: d).windowWillClose(Notification(name: NSWindow.willCloseNotification))
         XCTAssertEqual(fake.stops, 1)
-        XCTAssertNil(d.window)
     }
 
     func testSleepStops() {
@@ -194,7 +227,7 @@ final class VrStreamDriverTests: XCTestCase {
                 },
                 redial: FakeVrRedial(waits: []), onState: $0)
         })
-        try spin { d.live?.state == .streaming }
+        try spin { d.status.state == .streaming }
         var replies: [Bool] = []
         let asked = Date()
         XCTAssertTrue(d.terminate { replies.append($0) })
@@ -217,10 +250,10 @@ final class VrStreamDriverTests: XCTestCase {
                 makePresenter: { _ in FakeVrPresenter(events: events, fails: false) },
                 dial: { _ in FakeVrLink() }, redial: FakeVrRedial(waits: []), onState: $0)
         }
-        try spin { d.live?.state == .streaming }
+        try spin { d.status.state == .streaming }
         headset.onGone?()
         try spin { d.live == nil }
-        XCTAssertEqual(d.endMessage, String(localized: L10n.appleVrHeadsetLeft))
+        XCTAssertEqual(d.status.endMessage, String(localized: L10n.appleVrHeadsetLeft))
         XCTAssertTrue(events.all.contains("headset.close"))
     }
 
@@ -239,14 +272,14 @@ final class VrStreamDriverTests: XCTestCase {
             return fake
         }
         d.tick()
-        XCTAssertEqual(d.lines.map(\.text), [
+        XCTAssertEqual(d.status.lines.map(\.text), [
             "core",
             L10n.appleOverlayVrMissed(value: "3 (1.5%)"),
             L10n.appleOverlayVrHeld(value: "4"),
             L10n.appleOverlayVrNoPose(value: "5"),
         ])
         fake.onState?(.ended(.stopped))
-        XCTAssertEqual(d.lines, [])
+        XCTAssertEqual(d.status.lines, [])
     }
 
     /// Compact shows missed refreshes alone; Off shows nothing.
@@ -257,6 +290,22 @@ final class VrStreamDriverTests: XCTestCase {
         XCTAssertEqual(VrStatsLines.lines(stats, tier: .compact).map(\.text),
                        [L10n.appleOverlayVrMissed(value: "1 (0.0%)")])
         XCTAssertEqual(VrStatsLines.lines(stats, tier: .detailed).count, 3)
+    }
+
+    // MARK: Build
+
+    /// The DMG step adds the exception this code reads; a typo on either side turns VR off.
+    func testTheDmgBuildAddsTheExceptionThisCodeReads() throws {
+        let workflow = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent(".gitea/workflows/apple.yml")
+        guard let text = try? String(contentsOf: workflow, encoding: .utf8) else {
+            throw XCTSkip("no \(workflow.path) beside this source")
+        }
+        XCTAssertTrue(text.contains("\"Add :\(VrUsbAccess.exceptionKey) array\""))
+        XCTAssertTrue(text.contains(
+            "\"Add :\(VrUsbAccess.exceptionKey):0 string \(VrUsbAccess.userClient)\""))
     }
 
     // MARK: Dial
