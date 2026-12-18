@@ -28,6 +28,8 @@ struct SideView<Shell: View>: View {
     var sides: WindowSides?
     /// The window shows more than this side.
     var split = false
+    /// This side has the window's keyboard: it is the one side clicked last.
+    var keyboard = true
     /// The window's own home, shown while the console is not.
     @ViewBuilder let shell: Shell
 
@@ -355,7 +357,7 @@ struct SideView<Shell: View>: View {
         return ZStack {
             StreamScene(
                 model: model, ring: ring,
-                captureEnabled: owner.streamTakesInput, split: split,
+                captureEnabled: owner.streamTakesInput, keyboard: keyboard, split: split,
                 statsVerbosity: statsVerbosity, showTouchExit: $side.showTouchExit)
                 // Blur the live stream during the trust prompt (heavy) and during a resize (lighter
                 // — the deliberate "hold on" while the host rebuilds its pipeline and the decoder

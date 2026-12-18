@@ -14,7 +14,8 @@ struct StreamScene: View {
     @ObservedObject var model: SessionModel
     @ObservedObject var ring: RingState
     let captureEnabled: Bool
-    /// The window shows more than this side.
+    /// This side has the window's keyboard, and the window shows more than this side.
+    var keyboard = true
     var split = false
     /// The tier the overlay shows, resolved by SideView.
     let statsVerbosity: StatsVerbosity
@@ -109,7 +110,7 @@ struct StreamScene: View {
             endToEndMeter: model.endToEnd
         )
         #if os(macOS)
-        .side(split: split)
+        .side(keyboard: keyboard, split: split)
         #endif
         #if os(iOS)
         // The keyboard row draws each quick action as the ring does and runs it as a shortcut does.

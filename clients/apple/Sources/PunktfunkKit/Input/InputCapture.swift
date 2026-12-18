@@ -15,7 +15,9 @@
 // here needs no locking.
 //
 // Each GCMouse and GCKeyboard.coalesced has one handler slot, so one InputCapture is live per
-// process. `activeCapture` keeps a stale capture's stop() off a newer one's handlers.
+// process. `activeCapture` keeps a stale capture's stop() off a newer one's handlers. macOS
+// installs no such handlers: every stream view keeps its capture, and `ownsEvent` gives each key
+// to the one side of one window that has the keyboard.
 
 #if os(macOS)
 import AppKit
@@ -248,19 +250,19 @@ public final class InputCapture {
         suppressedDownSeen = false
     }
 
-    /// Begin forwarding the current (and future) mouse/keyboard to the host. Steals the
-    /// global GC handler slots from any previous capture (one live capture per process),
+    /// Begin forwarding the current (and future) mouse/keyboard to the host. Off macOS, steals
+    /// the global GC handler slots from any previous capture (one live capture per process),
     /// notifying it via `onPreempted` so its owner releases its capture state.
     public func start() {
+        #if !os(macOS)
         if let previous = Self.activeCapture, previous !== self {
             // Drop the previous owner's device lists first: its stop() must not be able
             // to nil out the handler slots this capture is about to claim.
-            #if !os(macOS)
             previous.mice.removeAll()
             previous.keyboards.removeAll()
-            #endif
             previous.onPreempted?()
         }
+        #endif
         Self.activeCapture = self
         keyEngine = Shortcuts.Engine(
             connection.settings.resolvedShortcuts.runnable(dial: onShortcut != nil), device: .keyboard)

@@ -14,7 +14,7 @@ struct ContentView: View {
     /// The window's sides, each with its session, ring, wake wait and connect prompts. Only a
     /// Mac offers more than one.
     @StateObject private var sides = WindowSides()
-    /// The side the window's links, fullscreen and menu bar act on.
+    /// The side the window's links and fullscreen act on.
     private var side: Side { sides.main }
     private var model: SessionModel { side.model }
     private var ring: RingState { side.ring }
@@ -235,6 +235,10 @@ struct ContentView: View {
                 let part = sides.rect(of: s)
                 sideView(s)
                     .frame(width: part?.width, height: part?.height)
+                    // Split, a press into a side gives it the keyboard first.
+                    .background {
+                        if part != nil { SideClicks { [sides] in sides.click(s) } }
+                    }
                     .offset(x: part?.minX ?? 0, y: part?.minY ?? 0)
                     .overlay(alignment: .topLeading) {
                         if let shown = sides.players[s.id], let part {
@@ -287,7 +291,7 @@ struct ContentView: View {
                     flow.connect(shelf.host, preset: shelf.preset, fromLibrary: true)
                 }
             },
-            sides: sides, split: sides.split
+            sides: sides, split: sides.split, keyboard: sides.keyboardSide === s
         ) {
             home(of: s, flow: flow)
         }
@@ -441,22 +445,7 @@ struct ContentView: View {
         // Expose the session to the Scene-level Stream menu (Disconnect ⌃⌥⇧D works even when
         // the HUD is hidden). tvOS has no such menu.
         #if !os(tvOS)
-        .focusedSceneValue(\.sessionFocus, SessionFocus(
-            isStreaming: model.connection != nil,
-            // Host cap AND this device's CLIPBOARD grant (per-client access §7) — an
-            // ungranted session's menu item greys out instead of inviting a refused enable.
-            clipboardAvailable: model.connection.map {
-                $0.hostSupportsClipboard && $0.canUseClipboard
-            } == true,
-            clipboardOn: model.clipboardEnabled,
-            toggleClipboard: { model.toggleClipboardSync() },
-            micAvailable: model.micAvailable,
-            micMuted: model.micMuted,
-            toggleMicMute: { model.toggleMicMute() },
-            cycleStats: { model.cycleStats() },
-            toggleQuickActions: { if model.phase == .streaming { ring.toggleCentred() } },
-            disconnect: { model.disconnect() },
-            splitScreen: sides.bridge == nil ? nil : { [sides] in sides.openMap(for: .keyboard) }))
+        .focusedSceneValue(\.sessionFocus, sessionFocus(sides.keyboardSide))
         #endif
         #if os(macOS)
         // Fullscreen from launch under Always, else only while a session is up (incl. the trust
@@ -465,7 +454,7 @@ struct ContentView: View {
         .background(FullscreenController(
             active: fullscreenAlways || (fullscreenForSession && model.connection != nil),
             stream: model.connection.map { CGSize(width: Int($0.width), height: Int($0.height)) },
-            captured: model.mouseCaptured,
+            captured: sides.keyboardSide.model.mouseCaptured,
             spansDisplays: model.connection?.showsScreens == true,
             isFullscreen: $isFullscreen, appDriven: $appDrivenFullscreen, edge: fullscreenEdge))
         #endif
@@ -495,6 +484,31 @@ struct ContentView: View {
         .onChange(of: gamepadUIActive, initial: true) { _, up in sides.consoleOnMain = up }
         #endif
     }
+
+    #if !os(tvOS)
+    /// The Stream menu's session: the keyboard's side, the one clicked last.
+    private func sessionFocus(_ s: Side) -> SessionFocus {
+        let model = s.model
+        return SessionFocus(
+            isStreaming: model.connection != nil,
+            // Host cap AND this device's CLIPBOARD grant (per-client access §7) — an
+            // ungranted session's menu item greys out instead of inviting a refused enable.
+            clipboardAvailable: model.connection.map {
+                $0.hostSupportsClipboard && $0.canUseClipboard
+            } == true,
+            clipboardOn: model.clipboardEnabled,
+            toggleClipboard: { model.toggleClipboardSync() },
+            micAvailable: model.micAvailable,
+            micMuted: model.micMuted,
+            toggleMicMute: { model.toggleMicMute() },
+            cycleStats: { model.cycleStats() },
+            toggleQuickActions: { [ring = s.ring] in
+                if model.phase == .streaming { ring.toggleCentred() }
+            },
+            disconnect: { model.disconnect() },
+            splitScreen: sides.bridge == nil ? nil : { [sides] in sides.openMap(for: .keyboard) })
+    }
+    #endif
 
     // Presentation flags for the prompt chain, extracted from their `.alert`/`.confirmationDialog`
     // calls so each manual get/set Binding type-checks on its own instead of inflating the body's

@@ -1,6 +1,6 @@
-// What a side of a split Mac window asks, over the C ABI: the size its stream asks
-// (`side_ask`). The rule's own table is pf-client-core's `sides::stream`; these rows hold the
-// Swift side of the bridge to it.
+// What a side of a split Mac window asks and keeps, over the C ABI: the size its stream asks
+// (`side_ask`) and whether it has the keyboard (`Sides::click`). The rules' own tables are
+// pf-client-core's; these rows hold the Swift side of the bridge to them.
 
 import XCTest
 
@@ -31,5 +31,22 @@ final class SideStreamTests: XCTestCase {
         XCTAssertEqual(
             ask(split: true, matchWindow: false, splitSized: false, scale: 2),
             Ask((1920, 2160), view: (960, 1080)), "the render scale holds for a side")
+    }
+
+    /// The keyboard, and with it the mouse and the menu bar, is the side clicked
+    /// last; one side always has it.
+    @MainActor
+    func testTheKeyboardGoesToTheSideClickedLast() {
+        let sides = SidesBridge(mac: true)
+        let rows: [(String, [String: Any], UInt32)] = [
+            ("one side has it", ["event": "size", "w": 1600, "h": 900], 0),
+            ("the keyboard opens a side and types there", ["event": "open"], 1),
+            ("a click on the first side takes it back", ["event": "click", "side": 0], 0),
+            ("a click on the second side", ["event": "click", "side": 1], 1),
+            ("closing that side gives it to the side left", ["event": "close", "side": 1], 0),
+        ]
+        for (name, event, want) in rows {
+            XCTAssertEqual(sides.step(event)?.keyboard, want, name)
+        }
     }
 }

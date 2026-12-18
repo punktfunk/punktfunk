@@ -108,6 +108,7 @@ public struct StreamView: NSViewRepresentable {
     private let onResizeTarget: ResizeTarget?
     private let onDecodedSize: (@Sendable (Int, Int) -> Void)?
     private let endToEndMeter: LatencyMeter?
+    private var keyboardHere = true
     private var split = false
 
     /// `onShortcut` (main thread) is a keyboard shortcut that fired, in either capture state.
@@ -142,16 +143,17 @@ public struct StreamView: NSViewRepresentable {
         self.endToEndMeter = endToEndMeter
     }
 
-    /// Whether the window shows more than this stream's side (CONTEXT.md, *Side*). One side
-    /// is not split.
-    public func side(split: Bool) -> StreamView {
+    /// This stream's side of a split window (CONTEXT.md, *Side*): whether it has the window's
+    /// keyboard, and whether the window shows more than this side. One side has, and is not split.
+    public func side(keyboard: Bool, split: Bool) -> StreamView {
         var view = self
-        view.split = split
+        (view.keyboardHere, view.split) = (keyboard, split)
         return view
     }
 
     public func makeNSView(context: Context) -> StreamLayerView {
         let view = StreamLayerView()
+        view.keyboardHere = keyboardHere
         view.split = split
         view.onCaptureChange = onCaptureChange
         view.onShortcut = onShortcut
@@ -164,6 +166,7 @@ public struct StreamView: NSViewRepresentable {
     }
 
     public func updateNSView(_ view: StreamLayerView, context: Context) {
+        view.keyboardHere = keyboardHere
         view.split = split
         view.onCaptureChange = onCaptureChange
         view.onShortcut = onShortcut
@@ -330,6 +333,21 @@ public final class StreamLayerView: NSView {
     public var onResizeTarget: ResizeTarget?
     public var onDecodedSize: (@Sendable (Int, Int) -> Void)?
 
+    /// This view's side has its window's keyboard: only then it captures, runs the keyboard's
+    /// shortcuts and answers Release Mouse. Losing it releases what is held. A window with one
+    /// side always has it. Main-thread only.
+    public var keyboardHere = true {
+        didSet {
+            guard keyboardHere != oldValue else { return }
+            if keyboardHere {
+                attemptPendingCapture()
+            } else {
+                dropReturnCapture()
+                releaseCapture()
+            }
+        }
+    }
+
     /// The window shows more than this view's side, which then asks for its own size.
     public var split = false {
         didSet {
@@ -380,12 +398,18 @@ public final class StreamLayerView: NSView {
             }
         }
         // The Stream menu's Release Mouse posts this, and so does the session once the grants
-        // lose both pointer and keyboard (`AccessWarning.releasesCapture`). Only the key
-        // window's stream may act, the same ownership rule as the ⌘⎋ toggle.
+        // lose both pointer and keyboard (`AccessWarning.releasesCapture`). With no object only
+        // the key window's keyboard side acts, the ownership rule of the ⌘⎋ toggle. A split
+        // window names the connection whose side lost the keyboard.
         appObservers.append(NotificationCenter.default.addObserver(
             forName: .punktfunkReleaseCapture, object: nil, queue: .main
-        ) { [weak self] _ in
-            guard let self, self.window?.isKeyWindow == true else { return }
+        ) { [weak self] note in
+            guard let self else { return }
+            if let named = note.object {
+                guard named as AnyObject === self.connection else { return }
+            } else {
+                guard self.window?.isKeyWindow == true, self.keyboardHere else { return }
+            }
             self.dropReturnCapture()
             self.releaseCapture()
         })
@@ -555,6 +579,8 @@ public final class StreamLayerView: NSView {
             return
         }
         if captureEnabled, !captured {
+            // The window's sides moved the keyboard here before this click arrived.
+            keyboardHere = true
             engageCapture(fromClick: true)
             // A grab refused mid-activation leaves the owed capture to the return poll.
             if captured { dropReturnCapture() }
@@ -793,7 +819,7 @@ public final class StreamLayerView: NSView {
         // NSApp.isActive / isKeyWindow are still false for the click coming in from
         // another app) — only the auto-engage paths require already-held key status.
         // `connection != nil` is the session-active gate (presenter internals are opaque here).
-        guard captureEnabled, !captured, let connection, window != nil,
+        guard captureEnabled, keyboardHere, !captured, let connection, window != nil,
               fromClick || (NSApp.isActive && window?.isKeyWindow == true)
         else { return }
         // Per-client access §7 — never capture what can't land: a Controller-only or
@@ -812,6 +838,7 @@ public final class StreamLayerView: NSView {
         guard cursorCapture.capture(
             in: self, disassociate: !desktopMouse && connection.canSendPointer)
         else { return }
+        pendingAutoCapture = false // a click that captured first leaves no start capture owed
         inputCapture?.setForwarding(true, suppressClick: fromClick)
         // Install AFTER the warp + setForwarding: the engage warp generates no forwarded
         // delta (the monitor isn't up yet), and the engage click's suppression latch is
@@ -1308,7 +1335,9 @@ public final class StreamLayerView: NSView {
         // The view owns the session's input capture: handlers attach now, but nothing is
         // forwarded until capture engages (captureEnabled + auto-engage or a click).
         let capture = InputCapture(connection: connection)
-        capture.ownsEvent = { [weak self] event in event.window === self?.window }
+        capture.ownsEvent = { [weak self] event in
+            event.window === self?.window && self?.keyboardHere == true
+        }
         capture.onToggleCapture = { [weak self] in
             // The ⌘⎋ monitor is app-wide — only the key window's stream owns the toggle
             // (two stream windows would otherwise flip each other's capture).
@@ -1319,11 +1348,6 @@ public final class StreamLayerView: NSView {
             } else {
                 self.engageCapture(fromClick: false)
             }
-        }
-        capture.onPreempted = { [weak self] in
-            // A newer session took the GC handler slots — staying "captured" here would
-            // be a cursor trap with dead input.
-            self?.releaseCapture()
         }
         // The keyboard shortcuts go to the session, which runs them as the dial does. The
         // monitor only hands this window's own key events over.

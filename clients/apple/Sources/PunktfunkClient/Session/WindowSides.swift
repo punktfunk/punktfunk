@@ -6,7 +6,12 @@
 // The map is the console's own. Over a side whose console shows, that console draws it. Over a
 // side that streams, and for a controller with no side, `MapOverlay` draws it alone over the
 // picture, from a console of its own that lives only while the map is open.
+//
+// The keyboard and the mouse belong to the side clicked last, the board's `keyboard`.
 
+#if os(macOS)
+import AppKit
+#endif
 import Combine
 import Metal
 import PunktfunkKit
@@ -17,7 +22,7 @@ import SwiftUI
 final class WindowSides: ObservableObject {
     /// The window's id in `PadSides`.
     let window = UUID()
-    /// The side the window's links, fullscreen and menu bar act on: the first on the board.
+    /// The side the window's links and fullscreen act on: the first on the board.
     @Published private(set) var main: Side
     /// Every side, in the board's order.
     @Published private(set) var all: [Side]
@@ -64,6 +69,10 @@ final class WindowSides: ObservableObject {
 
     var split: Bool { all.count > 1 }
 
+    /// The side the keyboard, the mouse and the menu bar's session commands act on: the one
+    /// clicked last. The main side until the board names one.
+    var keyboardSide: Side { board.flatMap { ids[$0.keyboard] } ?? main }
+
     /// This side's part of the window, in points, while the window is split.
     func rect(of side: Side) -> CGRect? {
         guard split, let id = id(of: side), let r = board?.sides.first(where: { $0.id == id })?.rect,
@@ -100,6 +109,12 @@ final class WindowSides: ObservableObject {
     func resize(_ size: CGSize) {
         guard let bridge else { return }
         apply(bridge.step(["event": "size", "w": Int(size.width), "h": Int(size.height)]))
+    }
+
+    /// A click into `side`, before the click itself arrives there: the keyboard moves to it.
+    func click(_ side: Side) {
+        guard let bridge, let id = id(of: side), board?.keyboard != id else { return }
+        apply(bridge.step(["event": "click", "side": id]))
     }
 
     /// The player rules moved: the controllers with a number are in use.
@@ -150,6 +165,7 @@ final class WindowSides: ObservableObject {
     /// A side that goes ends its stream, as End stream does; no other side's stream is touched.
     func apply(_ next: SidesBridge.Board?) {
         guard let next, bridge != nil else { return }
+        let typed = board.flatMap { ids[$0.keyboard] }
         board = next
         for s in next.sides where ids[s.id] == nil { ids[s.id] = Side() }
         let listed = Set(next.sides.map(\.id))
@@ -174,6 +190,7 @@ final class WindowSides: ObservableObject {
                 sides: all.map(\.id), pads: pads, rest: next.rest.flatMap { ids[$0]?.id }))
         tellPlays()
         tellConsoles()
+        keyboardMoved(from: typed)
         if let o = overlay, let over = o.over, !all.contains(where: { $0 === over }) {
             closeOverlay()
         }
@@ -195,6 +212,14 @@ final class WindowSides: ObservableObject {
                 host.map {
                     ["host": $0.displayName, "fp_hex": $0.pinnedSHA256.map(Self.hex) ?? ""]
                 })
+        }
+    }
+
+    /// The keyboard left `old`: what `old`'s stream holds is let go before the next event
+    /// reaches the new side.
+    private func keyboardMoved(from old: Side?) {
+        if let old, old !== keyboardSide, let conn = old.model.connection {
+            NotificationCenter.default.post(name: .punktfunkReleaseCapture, object: conn)
         }
     }
 
@@ -380,6 +405,49 @@ final class MapOverlay: ConsoleViewDelegate {
     func consoleDidDrawFrame() { sides?.overlayTick() }
     func consoleDidRequestQuit() {}
 }
+
+#if os(macOS)
+/// Under a side while the window is split: a press inside the side moves the keyboard there
+/// before AppKit hands the press to the view under it. It never takes a press itself.
+struct SideClicks: NSViewRepresentable {
+    let onPress: () -> Void
+
+    func makeNSView(context: Context) -> Watcher {
+        let view = Watcher()
+        view.onPress = onPress
+        return view
+    }
+
+    func updateNSView(_ view: Watcher, context: Context) { view.onPress = onPress }
+
+    final class Watcher: NSView {
+        var onPress: (() -> Void)?
+        private var monitor: Any?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(
+                matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+            ) { [weak self] event in
+                if let self, event.window === self.window,
+                   self.bounds.contains(self.convert(event.locationInWindow, from: nil)) {
+                    self.onPress?()
+                }
+                return event
+            }
+        }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        isolated deinit {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+        }
+    }
+}
+#endif
 
 extension Side {
     /// A binding to one of this side's prompts, for a side no view holds as a `@StateObject`.
