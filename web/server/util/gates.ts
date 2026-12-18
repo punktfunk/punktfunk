@@ -29,6 +29,7 @@ import decidePost, {
 } from "../routes/api/v1/plugin-access/[plugin]/decide.post";
 import pluginPut from "../routes/api/v1/plugins/[id].put";
 import { when as setsPin } from "../routes/api/v1/profiles/[id]/lock.post";
+import { when as gives } from "../routes/api/v1/profiles/prefix-games/[appid].put";
 import steamEntriesPut from "../routes/api/v1/steam/entries.put";
 import installPost from "../routes/api/v1/store/install.post";
 import sourcesPut from "../routes/api/v1/store/sources/[name].put";
@@ -205,6 +206,7 @@ export const GATES: readonly Route[] = [
 	gated("PUT", "profiles/door"),
 	open("PUT", "profiles/pads/{key}", HANDS_PAD),
 	open("PUT", "profiles/pads/{key}/label", SETTING),
+	onlyWhen(gives, gated("PUT", "profiles/prefix-games/{appid}")),
 	gated("PUT", "profiles/seating"),
 	open("PUT", "profiles/{id}", RESEALS),
 	gated("DELETE", "profiles/{id}"),

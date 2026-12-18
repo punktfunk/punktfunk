@@ -60,17 +60,20 @@ impl Adding {
     }
 }
 
-/// The Add card's mark, title and line, and whether it lists how to pair each family.
+/// The Add card's mark, title and line, whether it lists how to pair each family, and the
+/// warning it gives before OK.
 #[derive(Clone, Copy)]
 pub(super) struct AddCard {
     pub icon: &'static str,
     pub title: &'static str,
     pub line: &'static str,
     pub howto: bool,
+    pub warn: Option<&'static str>,
 }
 
-/// `mode` is `None` while the card is closed.
-pub(super) fn add_card(mode: Option<Mode>, pairs: Pairs) -> AddCard {
+/// `mode` is `None` while the card is closed. While another side of the window plays
+/// (`others_play`), the closed card that searches here warns that a search can slow that game.
+pub(super) fn add_card(mode: Option<Mode>, pairs: Pairs, others_play: bool) -> AddCard {
     use pf_l10n::console as c;
     let (icon, title, line) = match (mode, pairs) {
         (Some(Mode::Searching), _) => (
@@ -109,22 +112,29 @@ pub(super) fn add_card(mode: Option<Mode>, pairs: Pairs) -> AddCard {
             c::console_pad_add_line_where(),
         ),
     };
+    let warns = mode.is_none() && pairs == Pairs::Here && others_play;
     AddCard {
         icon,
         title,
         line,
         howto: mode == Some(Mode::Searching),
+        warn: warns.then(c::console_pad_add_slows_others),
     }
 }
 
+/// The labels printed on a PlayStation controller's two pairing buttons. They are never
+/// translated.
+const PLAYSTATION_PAIR: [&str; 2] = ["PS", "Create"];
+
 /// How to put a controller of each family into pairing mode, as the searching card lists it.
-pub(super) fn howto() -> [&'static str; 4] {
+pub(super) fn howto() -> [String; 4] {
     use pf_l10n::console as c;
+    let [home, create] = PLAYSTATION_PAIR;
     [
-        c::console_pad_add_howto(),
-        c::console_pad_add_howto_playstation(),
-        c::console_pad_add_howto_xbox(),
-        c::console_pad_add_howto_nintendo(),
+        c::console_pad_add_howto().into(),
+        c::console_pad_add_howto_playstation(home, create),
+        c::console_pad_add_howto_xbox().into(),
+        c::console_pad_add_howto_nintendo().into(),
     ]
 }
 
@@ -217,6 +227,35 @@ mod tests {
         assert_eq!(said("a", on(BtStep::Failed).as_ref()), select, "a retry");
         assert!(busy(on(BtStep::Connecting).as_ref()));
         assert!(!busy(on(BtStep::Done).as_ref()) && !busy(on(BtStep::Failed).as_ref()));
+    }
+
+    /// The closed card that searches here warns while another side plays, and only then.
+    #[test]
+    fn the_add_card_warns_before_ok_while_another_side_plays() {
+        let warn = Some(pf_l10n::console::console_pad_add_slows_others());
+        #[rustfmt::skip]
+        let rows = [
+            ("another side plays", None, Pairs::Here, true, warn),
+            ("no other side plays", None, Pairs::Here, false, None),
+            ("the search runs", Some(Mode::Searching), Pairs::Here, true, None),
+            ("the console does not pair", None, Pairs::Elsewhere, true, None),
+            ("Steam pairs", None, Pairs::Steam, true, None),
+        ];
+        for (name, mode, pairs, others_play, want) in rows {
+            assert_eq!(add_card(mode, pairs, others_play).warn, want, "{name}");
+        }
+    }
+
+    /// The PlayStation line names its buttons by the labels on the controller, in every language.
+    #[test]
+    fn the_playstation_line_names_the_printed_labels() {
+        for lang in ["en", "de", "es", "fr", "it", "pt-BR"] {
+            let line = pf_l10n::with_language(lang, || howto()[1].clone());
+            for label in PLAYSTATION_PAIR {
+                assert!(line.contains(label), "{lang}: {line}");
+            }
+            assert!(!line.contains('{'), "{lang}: {line}");
+        }
     }
 
     #[test]

@@ -202,6 +202,10 @@ struct Toast {
 /// percentage moves, rare enough that a long download is not a stream of requests.
 const STATUS_POLL: f64 = 2.0;
 
+/// Seconds after a console starts Change order in which the ask the pad list reports is its
+/// own. The pad worker answers a start within a frame or two.
+const OWN_ORDER: f64 = 1.0;
+
 /// Seconds between the renewals of the controller search. The adapter ends a search 5 s after
 /// its last renewal, so a console that stops renewing stops the search.
 const SCAN_BEAT: f64 = 2.0;
@@ -349,8 +353,12 @@ pub(crate) struct Shell {
     hosts_gen: u64,
     /// The host was last told the input test is on.
     pad_testing: bool,
-    /// The pad worker was last told to run Change order.
+    /// Change order's screen was last seen on top: its leaving tells the pad worker.
     ordering: bool,
+    /// The last pad list said Change order runs.
+    order_asks: bool,
+    /// When this console last started Change order itself, on the shell's clock.
+    order_own: Option<f64>,
     /// When the host was last told to keep searching for controllers, while the Add card
     /// wants it.
     scan_beat: Option<f64>,
@@ -389,6 +397,8 @@ pub(crate) struct Shell {
     /// The speed chart as drawn, chasing `speed` every frame.
     speed_view: overlays::SpeedView,
     toast: Option<Toast>,
+    /// Notices about controllers that wait for the toast in front to go: text and number.
+    pad_toasts: VecDeque<(String, u8)>,
     /// Fingerprint of a first pairing whose shelf has not opened yet. See
     /// [`Self::open_first_paired_library`].
     first_pair: Option<String>,
@@ -502,6 +512,8 @@ impl Shell {
             hosts_order: (None, None),
             pad_testing: false,
             ordering: false,
+            order_asks: false,
+            order_own: None,
             scan_beat: None,
             in_stream: false,
             pictures: false,
@@ -517,6 +529,7 @@ impl Shell {
             speed: None,
             speed_view: overlays::SpeedView::default(),
             toast: None,
+            pad_toasts: VecDeque::new(),
             first_pair: None,
             backdrop,
             glyphs: GlyphStyle::Keyboard,
@@ -632,11 +645,11 @@ impl Shell {
         self.t0.elapsed().as_secs_f64()
     }
 
-    /// Nothing to back out of: one screen, focus on its tab, no modal, no takeover. A host
-    /// whose Back belongs to the system when the console does not want it (tvOS's Menu)
+    /// Nothing to back out of: one screen, focus on its tab, no modal, no takeover, no map. A
+    /// host whose Back belongs to the system when the console does not want it (tvOS's Menu)
     /// asks before it binds.
     pub(crate) fn at_root(&self) -> bool {
-        self.stack.len() == 1 && self.strip_focus && self.takeover().is_none()
+        self.stack.len() == 1 && self.strip_focus && self.takeover().is_none() && self.map.is_none()
     }
 
     /// The takeover that owns input. A service thread can raise the wake or speed card under
@@ -859,6 +872,23 @@ impl Shell {
         }
     }
 
+    /// Change order acts on everyone, so a console that did not start it opens its screen when
+    /// the pad list says an ask began. That console sends no start of its own; its leaving
+    /// sends the Back, as the starter's does. A console over a stream shows nothing, and the
+    /// ask a console started itself is not another's: its screen stays shut once left.
+    fn follow_change_order(&mut self) {
+        let asks = self.pads.iter().any(|p| p.waits_on.is_some());
+        let began = asks && !self.order_asks;
+        self.order_asks = asks;
+        let own = began && (self.order_own.take()).is_some_and(|at| self.t() - at < OWN_ORDER);
+        let shown = matches!(self.stack.last(), Some(Screen::ChangeOrder(_)));
+        if began && !own && !shown && !self.in_stream {
+            self.ordering = true;
+            let order = crate::screens::change_order::ChangeOrderScreen::new();
+            self.push_screen(Screen::ChangeOrder(order));
+        }
+    }
+
     /// Feeds the top screen what the service reported: pad test, other devices, Bluetooth,
     /// licences, profiles and hidden titles.
     /// The host's test mode follows the test screen or a recording shortcut, whatever took
@@ -878,6 +908,9 @@ impl Shell {
         if ordering != self.ordering {
             use crate::screens::players::PadAction;
             self.ordering = ordering;
+            if ordering {
+                self.order_own = Some(self.t());
+            }
             let action = if ordering {
                 PadAction::OrderStart
             } else {
@@ -1698,7 +1731,8 @@ impl Shell {
 
     /// The sides changed, or the host splits the screen: the hint tray offers the map, the
     /// board groups by side, and an open map follows. `this` is the side this console draws,
-    /// `plays` what each side streams.
+    /// `plays` what each side streams. Each controller a closed side put on this side gets a
+    /// notice here, one after another.
     pub(crate) fn set_sides(
         &mut self,
         sides: &pf_client_core::sides::Sides,
@@ -1709,7 +1743,23 @@ impl Shell {
         if let Some(map) = &mut self.map {
             map.update(sides, &split);
         }
+        if let Some(old) = self.split.as_ref().filter(|_| !self.in_stream) {
+            for n in crate::screens::map::landed(old, &split, &self.pads) {
+                let text = pf_l10n::console::console_side_moved_here(n);
+                self.pad_toasts.push_back((text, n));
+            }
+        }
         self.split = Some(split);
+        if self.toast.is_none() {
+            self.next_pad_toast();
+        }
+    }
+
+    /// The next waiting notice about a controller, if any, takes the toast.
+    fn next_pad_toast(&mut self) {
+        if let Some((text, n)) = self.pad_toasts.pop_front() {
+            self.show_pad_toast(text, Some(n));
+        }
     }
 
     /// Opens the map over this console for `who`, on the likeliest move. Until it closes it
@@ -1730,6 +1780,11 @@ impl Shell {
         self.map.as_ref().map(crate::screens::map::Map::who)
     }
 
+    /// Closes the map without an answer, as when its controller disconnects.
+    pub(crate) fn close_map(&mut self) {
+        self.map = None;
+    }
+
     /// The next thing the map asked of the run loop.
     pub(crate) fn take_map_action(&mut self) -> Option<crate::screens::map::MapAction> {
         self.map_actions.pop_front()
@@ -1741,8 +1796,8 @@ impl Shell {
         std::mem::take(&mut self.map_asked)
     }
 
-    /// The map answered a press: its action waits for the run loop, and any but a stack closes
-    /// it.
+    /// The map answered a press: any action but a stack closes it. The action waits for the
+    /// run loop where a host set sides; the one-stream map answers nobody.
     fn map_did(&mut self, action: Option<crate::screens::map::MapAction>) {
         let Some(action) = action else {
             return;
@@ -1750,7 +1805,36 @@ impl Shell {
         if action != crate::screens::map::MapAction::Stack {
             self.map = None;
         }
-        self.map_actions.push_back(action);
+        if self.split.is_some() {
+            self.map_actions.push_back(action);
+        }
+    }
+
+    /// ☰ on a device that plays one stream, whose host sets no sides: the map that says so, for
+    /// the controller that acted last when a pad pressed, else the keys. Over a stream, a
+    /// takeover or an open map it opens nothing.
+    pub(crate) fn one_stream_map(&mut self, pad: bool) {
+        use pf_client_core::sides::{Sides, Who};
+        let one = self.device.platform.sides(usize::MAX) == 1;
+        let busy = self.in_stream || self.takeover().is_some() || self.map.is_some();
+        if !one || busy || self.split.is_some() {
+            return;
+        }
+        let mut sides = Sides::new(1);
+        let mut who = Who::Keyboard;
+        for p in self
+            .pads
+            .iter()
+            .filter(|p| p.number.is_some() && p.held.is_none())
+        {
+            let Ok(id) = p.id.parse() else { continue };
+            sides.came_into_use(id);
+            if pad && p.acting {
+                who = Who::Pad(id);
+            }
+        }
+        let split = crate::screens::map::Split::of(&sides, sides.keyboard(), |_| None);
+        self.map = Some(crate::screens::map::Map::open(&sides, &split, who));
     }
 
     /// Committed text for the open field. It replaces any text in progress, and goes nowhere

@@ -9,7 +9,7 @@
 //! An object path under `/org/bluez` holds the device's address. Paths stay in this file, and a
 //! log line names a D-Bus error by its name alone, because its text may hold the path.
 
-use crate::filter::{offer, DeviceProps};
+use crate::filter::{is_controller, offer, DeviceProps};
 use crate::state::{adapter_state, sandbox_lacks_name, Read, Search};
 use crate::{lock, Adapter, Cmd, DeviceId, Found, Pair, PairStep, Shared};
 use std::collections::HashMap;
@@ -192,8 +192,13 @@ impl Worker {
             else {
                 continue;
             };
+            // Only a controller resolves for pair, turn off and forget.
+            let props = device_props(&props);
+            if !is_controller(&props) {
+                continue;
+            }
             self.devices.insert(id, path.clone());
-            if let Some((name, family)) = offer(&device_props(&props)).filter(|_| searching) {
+            if let Some((name, family)) = offer(&props).filter(|_| searching) {
                 self.found.push(Found { id, name, family });
             }
         }
@@ -238,7 +243,7 @@ impl Worker {
 
     fn pair(&mut self, id: DeviceId) {
         let Some(path) = self.path(id) else {
-            warn!("bluetooth pair asked for a device BlueZ does not know");
+            warn!("bluetooth pair asked for no controller BlueZ knows");
             return self.set_pair(id, PairStep::Failed);
         };
         self.set_pair(id, PairStep::Pairing);
@@ -315,10 +320,7 @@ impl Worker {
 
     fn device_call(&mut self, id: DeviceId, method: &str, what: &str) {
         let Some(path) = self.path(id) else {
-            return warn!(
-                what,
-                "bluetooth call asked for a device BlueZ does not know"
-            );
+            return warn!(what, "bluetooth call asked for no controller BlueZ knows");
         };
         match self.call(path.as_str(), DEVICE, method, &()) {
             Ok(()) => info!(what, "bluetooth controller call done"),
@@ -328,7 +330,7 @@ impl Worker {
 
     fn forget(&mut self, id: DeviceId) {
         let (Some(path), Some(adapter)) = (self.path(id), self.adapter.clone()) else {
-            return warn!("bluetooth forget asked for a device BlueZ does not know");
+            return warn!("bluetooth forget asked for no controller BlueZ knows");
         };
         match self.call(adapter.as_str(), ADAPTER, "RemoveDevice", &(&path,)) {
             Ok(()) => info!("bluetooth controller forgotten"),
@@ -489,6 +491,70 @@ mod tests {
                 "DualSense Wireless Controller".into(),
                 crate::Family::PlayStation
             ))
+        );
+    }
+
+    fn device(
+        address: &str,
+        fields: Vec<(&str, Value<'_>)>,
+    ) -> HashMap<zbus::names::OwnedInterfaceName, Props> {
+        let props = [("Address", Value::from(address))]
+            .into_iter()
+            .chain(fields)
+            .map(|(k, v)| (k.to_owned(), value(v)))
+            .collect();
+        [(DEVICE.try_into().unwrap(), props)].into()
+    }
+
+    #[test]
+    fn forget_and_turn_off_resolve_only_a_controller() {
+        let (headset, pad) = ("0A:0B:0C:0D:0E:0F", "0A:0B:0C:0D:0E:10");
+        let objects = [
+            (
+                "/org/bluez/hci0/dev_a",
+                device(
+                    headset,
+                    vec![
+                        ("Name", Value::from("WH-1000XM5")),
+                        ("Class", Value::from(0x240404u32)),
+                        ("Paired", Value::from(true)),
+                    ],
+                ),
+            ),
+            (
+                "/org/bluez/hci0/dev_b",
+                device(
+                    pad,
+                    vec![
+                        ("Name", Value::from("DualSense Wireless Controller")),
+                        ("Class", Value::from(0x002508u32)),
+                        ("Modalias", Value::from("usb:v054Cp0CE6d0100")),
+                        ("Paired", Value::from(true)),
+                    ],
+                ),
+            ),
+        ]
+        .into_iter()
+        .map(|(path, ifaces)| (OwnedObjectPath::try_from(path).unwrap(), ifaces))
+        .collect();
+        let shared = Shared {
+            snapshot: crate::Snapshot {
+                adapter: FIRST,
+                found: Vec::new(),
+                pair: None,
+            },
+            asked: None,
+        };
+        let mut worker = Worker::new(Arc::new(Mutex::new(shared)));
+        worker.take(objects);
+        let id = |a| DeviceId::from_address(a).unwrap();
+        assert!(
+            !worker.devices.contains_key(&id(headset)),
+            "a headset is no controller"
+        );
+        assert!(
+            worker.devices.contains_key(&id(pad)),
+            "a DualSense is a controller"
         );
     }
 }

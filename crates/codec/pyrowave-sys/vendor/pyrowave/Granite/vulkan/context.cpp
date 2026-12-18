@@ -306,7 +306,9 @@ bool Context::init_device_from_instance(VkInstance instance_, VkPhysicalDevice g
 
 void Context::destroy_device()
 {
-	if (device != VK_NULL_HANDLE)
+	// PUNKTFUNK LOCAL PATCH (patches/0021-borrowed-device-waits-own-queue.patch): only an owned
+	// device is idled here. A borrowed one's queues are its owner's to lock and idle.
+	if (owned_device && device != VK_NULL_HANDLE)
 		device_table.vkDeviceWaitIdle(device);
 
 #if defined(ANDROID) && defined(HAVE_SWAPPY)

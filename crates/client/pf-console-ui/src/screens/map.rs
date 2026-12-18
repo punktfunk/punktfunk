@@ -106,6 +106,19 @@ impl Split {
     }
 }
 
+/// The player numbers of the controllers that closing a side put on `new`'s own side, from
+/// `old`, the sides before. `pads` names each controller's number.
+pub(crate) fn landed(old: &Split, new: &Split, pads: &[PadInfo]) -> Vec<u8> {
+    let Some(here) = new.sides.iter().find(|f| f.side == new.this) else {
+        return Vec::new();
+    };
+    let closed = (old.sides.iter()).filter(|f| !new.sides.iter().any(|n| n.side == f.side));
+    (closed.flat_map(|f| f.pads.iter()))
+        .filter(|pad| here.pads.contains(pad))
+        .filter_map(|&pad| pad_of(pads, pad)?.number)
+        .collect()
+}
+
 /// Where a side lies, as a person names it. `None` for a side that is the whole screen.
 pub(crate) fn side_name(part: Part) -> Option<&'static str> {
     let across = (part.w < SCREEN.0).then_some(part.x == 0);

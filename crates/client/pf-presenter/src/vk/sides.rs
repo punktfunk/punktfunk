@@ -51,9 +51,9 @@ pub(super) struct SideState {
     /// The format of the Y'CbCr pass this side's set was last bound in; `UNDEFINED` until a
     /// picture needed one.
     pub(super) ycbcr_format: vk::Format,
-    /// The last real frame was PQ. With several sides the window is HDR only while every
-    /// side's is.
-    pub(super) pq: bool,
+    /// Whether the side's picture is PQ, from its last real frame; `None` while the side has
+    /// no picture. [`window_pq`] reads it.
+    pub(super) pq: Option<bool>,
     /// The CSC target before the placed blit or filter; a direct frame skips it.
     pub(super) video: Option<VideoImage>,
     /// In-flight hardware frame; released after the next fence wait. A `Redraw` keeps it:
@@ -96,7 +96,7 @@ impl SideState {
             id,
             set,
             ycbcr_format: vk::Format::UNDEFINED,
-            pq: false,
+            pq: None,
             video: None,
             held: None,
             cpu_last: None,
@@ -142,13 +142,13 @@ impl SideState {
 
     /// Let go of the picture: the held frame, the imports that pin its decoder's pool, and the
     /// image. The software planes and the staging buffer stay for the next CPU frame. Only once
-    /// no submit reads them.
+    /// no submit reads them. The side then has no say in the window's HDR.
     pub(super) fn drop_picture(&mut self, device: &ash::Device) {
         self.held = None;
         self.imports.destroy_all(device);
         self.cpu_last = None;
         self.video_current = false;
-        self.pq = false;
+        self.pq = None;
         if let Some(v) = self.video.take() {
             v.destroy(device);
         }
@@ -197,6 +197,14 @@ pub(super) fn area(extent: vk::Extent2D, rect: Rect) -> Rect {
         w: rect.w.min(extent.width - x),
         h: rect.h.min(extent.height - y),
     }
+}
+
+/// The window is HDR while every side with a picture shows PQ and at least one does. A side
+/// with no picture (`None`: it shows the console, or its stream has not shown a frame) has no
+/// say: a PQ picture beside the console is not tone-mapped.
+pub(super) fn window_pq(pictures: impl IntoIterator<Item = Option<bool>>) -> bool {
+    let mut pq = pictures.into_iter().flatten().peekable();
+    pq.peek().is_some() && pq.all(|pq| pq)
 }
 
 /// How a side's picture reaches the swapchain image.
@@ -485,6 +493,29 @@ mod tests {
             }
             assert_eq!(s.replay().is_some(), replays, "{name}");
         }
+    }
+
+    /// Only the sides with a picture decide the window's HDR. A side whose stream ended let
+    /// go of its picture (`drop_picture`), so its last flag no longer counts.
+    #[test]
+    fn only_sides_with_a_picture_decide_the_window_hdr() {
+        let (pq, sdr, none) = (Some(true), Some(false), None);
+        let rows: [(&str, &[Option<bool>], bool); 8] = [
+            ("no side", &[], false),
+            ("no picture anywhere", &[none, none], false),
+            ("one PQ side alone", &[pq], true),
+            ("one SDR side alone", &[sdr], false),
+            ("PQ beside a side with no picture", &[none, pq], true),
+            ("PQ beside SDR", &[pq, sdr], false),
+            ("two PQ", &[pq, pq], true),
+            ("PQ beside a lost SDR picture", &[pq, none], true),
+        ];
+        for (name, pictures, want) in rows {
+            assert_eq!(window_pq(pictures.iter().copied()), want, "{name}");
+        }
+        let mut sides = Vec::new();
+        let at = open(&mut sides, SideId::FIRST).unwrap();
+        assert_eq!(sides[at].pq, None, "a new side has no picture");
     }
 
     #[test]

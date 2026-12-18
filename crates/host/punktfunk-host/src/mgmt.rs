@@ -679,6 +679,7 @@ fn api_router_parts() -> (Router<Arc<MgmtState>>, utoipa::openapi::OpenApi) {
         .routes(routes!(profiles::enumerate_profiles))
         .routes(routes!(seating::get_seating, seating::put_seating))
         .routes(routes!(seating::get_seats_doctor))
+        .routes(routes!(seating::put_prefix_game))
         .routes(routes!(seating::put_door))
         .routes(routes!(pads::list_desk_pads))
         .routes(routes!(pads::set_desk_pad_holder))

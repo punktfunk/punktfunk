@@ -153,6 +153,7 @@ mod session_main {
     use pf_client_core::gamepad::GamepadService;
     use pf_client_core::orchestrate::{self, emit, exit, ResolvedSpec, SessionLine};
     use pf_client_core::session::{Dial, Probes, SessionParams};
+    use pf_client_core::sides::SideId;
     use pf_client_core::trust;
     use punktfunk_core::config::{GamepadPref, Mode};
     use std::sync::atomic::AtomicBool;
@@ -340,7 +341,7 @@ mod session_main {
         )
     }
 
-    /// Clipboard decision, then [`params_from_spec`].
+    /// Clipboard decision, then [`params_from_spec`] for the stream on `side`.
     ///
     /// `clipboard_override` is the spawner's per-host decision. `None` reads the
     /// record this pin resolves to. The launched game's overrides come from this pin's
@@ -357,7 +358,7 @@ mod session_main {
         pin: [u8; 32],
         identity: (String, String),
         (launch, profile): (Option<String>, Option<&str>),
-        gamepad: &GamepadService,
+        (gamepad, side): (&GamepadService, SideId),
         native: Mode,
         display_hdr: Option<punktfunk_core::quic::HdrMeta>,
         force_software: Arc<AtomicBool>,
@@ -379,7 +380,7 @@ mod session_main {
             pin,
             identity,
             launch,
-            gamepad,
+            (gamepad, side),
             native,
             display_hdr,
             force_software,
@@ -387,7 +388,8 @@ mod session_main {
         )
     }
 
-    /// Gamepad-service writes and display probes, then the shared params fill.
+    /// Gamepad-service writes for the controllers on `side` and display probes, then the
+    /// shared params fill.
     ///
     /// HDR, 4:4:4, and the pad service stay here: the library has no window
     /// and no device. Mode fallback and video caps live in
@@ -400,32 +402,34 @@ mod session_main {
         pin: [u8; 32],
         identity: (String, String),
         launch: Option<String>,
-        gamepad: &GamepadService,
+        (gamepad, side): (&GamepadService, SideId),
         native: Mode,
         display_hdr: Option<punktfunk_core::quic::HdrMeta>,
         force_software: Arc<AtomicBool>,
         vulkan: Option<pf_client_core::video::VulkanDecodeDevice>,
     ) -> SessionParams {
         let settings = &spec.settings;
-        // Unconditional on every launch. Browse mode reuses one service, so a stream with
-        // forwarding off must undo the previous choice before attach.
-        gamepad.set_forwarding(settings.gamepad_forwarding);
-        gamepad.set_system_buttons(settings.system_buttons_forward(gaming_mode()));
+        // Unconditional on every launch, for this side only. Browse mode reuses one service,
+        // so a stream with forwarding off must undo the side's previous choice before attach.
+        gamepad.set_forwarding(side, settings.gamepad_forwarding);
+        gamepad.set_system_buttons(side, settings.system_buttons_forward(gaming_mode()));
         // First build binds it, for --connect and for console launches.
         #[cfg(unix)]
         crate::ctl_socket::spawn(gamepad.clone());
         gamepad.set_pad_audio_prefs(
+            side,
             settings.pad_haptics,
             pf_client_core::pad_audio::speaker_active(&settings.pad_speaker),
         );
         gamepad.set_pad_speaker_volumes(
+            side,
             settings
                 .pads
                 .iter()
                 .filter_map(|(k, p)| p.speaker_volume.map(|v| (k.clone(), v)))
                 .collect(),
         );
-        gamepad.set_rumble(settings.pad_rumble);
+        gamepad.set_rumble(side, settings.pad_rumble);
         // Short-circuit: Full chroma off must not build an HEVC decoder.
         // The probe constructs one to ask about 4:4:4 profiles.
         let hevc_444_hardware = settings.enable_444
@@ -457,7 +461,7 @@ mod session_main {
         // The service hears the chosen kind; the Hello hears Auto resolved.
         // The host builds each pad from its arrival, not only this default.
         let chosen = GamepadPref::from_name(&settings.gamepad).unwrap_or(GamepadPref::Auto);
-        gamepad.set_kind_override(chosen);
+        gamepad.set_kind_override(side, chosen);
         let gamepad_pref = match chosen {
             GamepadPref::Auto => gamepad.auto_pref(),
             explicit => explicit,
@@ -1106,7 +1110,6 @@ mod session_main {
             mouse_mode: settings.mouse_mode(),
             invert_scroll: settings.invert_scroll,
             shortcuts: shortcuts_blob(&settings),
-            inhibit_shortcuts: settings.inhibit_shortcuts,
             present_priority: settings.present_priority(),
             vsync: settings.vsync,
             allow_vrr: settings.allow_vrr,
@@ -1129,11 +1132,8 @@ mod session_main {
             #[cfg(not(feature = "ui"))]
             overlay: None,
             window_size: window_size(&settings),
-            match_window: settings.match_window,
             // A spawned session (spec mode) reports its window; a hand-run one persists it.
             on_window_size: on_window_size(spec.is_none()),
-            render_scale: settings.render_scale,
-            render_scale_max_dim: punktfunk_core::render_scale::max_dimension(&settings.codec),
             video_fit: punktfunk_core::video_fit::VideoFit::from_name(&settings.video_fit),
             until_no_pads: false,
         };
@@ -1172,7 +1172,7 @@ mod session_main {
                         pin,
                         identity,
                         launch,
-                        gamepad,
+                        (gamepad, SideId::FIRST),
                         native,
                         hdr,
                         force_software,
@@ -1188,7 +1188,7 @@ mod session_main {
                         pin,
                         identity,
                         (launch, profile.as_deref()),
-                        gamepad,
+                        (gamepad, SideId::FIRST),
                         native,
                         hdr,
                         force_software,

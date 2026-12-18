@@ -7,12 +7,15 @@
 //! - *resting*: connected, and nobody pressed anything on it for [`REST_AFTER`]. No number.
 //! - *placed*: in the remembered order, which [`save_order`] keeps on disk.
 //! - *held*: it dropped out of a running game, and its number waits [`HOLD_FOR`] for it.
+//! - *link*: one connection of a controller. Two with one serial, one on a cable and one on a
+//!   radio, are one controller: the cable carries it, and the rules do not count the other.
 //!
 //! While nothing plays, controllers in use are numbered 1..n with no gap: placed ones first, in
 //! the remembered order, then the rest in the order they came into use. While a stream runs no
 //! number changes. When every controller is Steam's virtual one, Steam's plug order is the order.
 //! Each rule is a row of the table test in `players/tests.rs`.
 
+use crate::menu_nav::PadLink;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::Path;
@@ -59,6 +62,15 @@ pub fn pad_id(serial: Option<&str>, key: &str, ordinal: u8) -> PadId {
     }
 }
 
+impl PadId {
+    /// The key a controller with no serial is known by, its ordinal left off; `None` for a
+    /// serial.
+    fn key(&self) -> Option<&str> {
+        let rest = self.0.strip_prefix("key:")?;
+        Some(rest.rsplit_once('#').map_or(rest, |(key, _)| key))
+    }
+}
+
 impl fmt::Display for PadId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.0.starts_with("sn:") {
@@ -91,17 +103,20 @@ pub enum Ask {
 }
 
 /// What happened. `pad` is the platform's handle of a connected controller (SDL's instance id,
-/// Android's device id), unique while it stays connected.
+/// Android's device id), unique while it stays connected. A command names a controller by the
+/// handle of either of its links.
 #[derive(Clone, Debug)]
 pub enum Event {
-    /// `id` comes from [`Players::id_for`] just before. `at_start`: it was there when the app
-    /// started, so it rests until its first press. `steam`: Steam Input's virtual pad.
+    /// `id` comes from [`Players::id_for`] just before, with the same `link`. `at_start`: it
+    /// was there when the app started, so it rests until its first press. `steam`: Steam
+    /// Input's virtual pad.
     Connected {
         pad: u32,
         id: PadId,
         name: String,
         at_start: bool,
         steam: bool,
+        link: PadLink,
     },
     Gone {
         pad: u32,
@@ -150,12 +165,15 @@ pub struct Changed {
     /// Numbers whose virtual pad goes from the host now: a drop that is not held, a hold that
     /// ran out or ended with its stream.
     pub removed: Vec<u8>,
+    /// Controllers that another of their links carries now, as `(the handle that carried it,
+    /// the handle that carries it)`. The number and its virtual pad stay.
+    pub handed: Vec<(u32, u32)>,
 }
 
 /// A connected controller, or the place of a held one.
 #[derive(Clone, Debug)]
 pub struct Controller {
-    /// `None` while held.
+    /// The link that carries it; `None` while held.
     pub pad: Option<u32>,
     pub id: PadId,
     pub name: String,
@@ -173,11 +191,23 @@ pub struct Controller {
     plugged: u64,
     /// Sent input in this stream, so the host has built its pad.
     played: bool,
+    /// How `pad` reaches this device.
+    link: PadLink,
+    /// Its other link while it is on a cable and on a radio at once. The rules do not count it.
+    spare: Option<(u32, PadLink)>,
+    /// The link that carried it before the one that does now, for a window that still knows
+    /// it by that handle.
+    pub was: Option<u32>,
 }
 
 impl Controller {
     pub fn resting(&self) -> bool {
         self.pad.is_some() && self.number.is_none()
+    }
+
+    /// The handles of its links: the one that carries it, then the other.
+    pub fn links(&self) -> impl Iterator<Item = u32> {
+        self.pad.into_iter().chain(self.spare.map(|s| s.0))
     }
 
     /// The time a held number still waits.
@@ -206,6 +236,7 @@ pub struct Players {
     ask: Option<OrderAsk>,
     events: u64,
     order_moved: bool,
+    handed: Vec<(u32, u32)>,
 }
 
 impl Players {
@@ -222,8 +253,36 @@ impl Players {
         &self.list
     }
 
+    /// `c` has no serial and another controller, connected or held, shares its key: the rules
+    /// cannot tell the two apart, and one may come back under the other's id and number.
+    pub fn twin(&self, c: &Controller) -> bool {
+        let Some(key) = c.id.key() else { return false };
+        (self.list.iter()).any(|o| !std::ptr::eq(o, c) && o.id.key() == Some(key))
+    }
+
+    /// The controller that link `pad` carries. A link the rules do not count has none.
     pub fn controller(&self, pad: u32) -> Option<&Controller> {
         self.list.iter().find(|c| c.pad == Some(pad))
+    }
+
+    /// The handle that carries the controller `pad` is a link of.
+    pub fn carrier(&self, pad: u32) -> Option<u32> {
+        self.at_link(pad).and_then(|i| self.list[i].pad)
+    }
+
+    /// `pad` is the other link of a controller that a cable carries.
+    pub fn spare(&self, pad: u32) -> bool {
+        self.list
+            .iter()
+            .any(|c| c.spare.is_some_and(|s| s.0 == pad))
+    }
+
+    /// Controller `pad` is in use in a running game and has no number: every wire pad is taken.
+    pub fn left_out(&self, pad: u32) -> bool {
+        self.playing
+            && self
+                .controller(pad)
+                .is_some_and(|c| c.in_use && c.number.is_none())
     }
 
     pub fn order(&self) -> &[Placed] {
@@ -252,9 +311,15 @@ impl Players {
         connected.peek().is_some() && connected.all(|c| c.steam)
     }
 
-    /// The id a controller connecting now takes: [`pad_id`] with the lowest ordinal no connected
-    /// controller has. Twins without a serial therefore share their placements as a group.
-    pub fn id_for(&self, serial: Option<&str>, key: &str) -> PadId {
+    /// The id a controller connecting now over `link` takes: the id of the connected controller
+    /// it is the other link of ([`Self::second_link`]), else [`pad_id`] with the lowest ordinal
+    /// no connected controller has. Twins without a serial therefore share their placements as
+    /// a group.
+    pub fn id_for(&self, serial: Option<&str>, key: &str, link: PadLink) -> PadId {
+        let first = pad_id(serial, key, 0);
+        if self.second_link(&first, link).is_some() {
+            return first;
+        }
         (0..=u8::MAX)
             .map(|n| pad_id(serial, key, n))
             .find(|id| !self.list.iter().any(|c| c.pad.is_some() && c.id == *id))
@@ -273,7 +338,12 @@ impl Players {
                 name,
                 at_start,
                 steam,
-            } => self.connected(pad, id, name, at_start, steam, now),
+                link,
+            } => {
+                if !self.joins(pad, &id, link) {
+                    self.connected(pad, id, name, at_start, steam, link, now);
+                }
+            }
             Event::Gone { pad } => self.gone(pad, now, &mut removed),
             Event::Pressed { pad, in_game } => self.pressed(pad, in_game, now),
             Event::Playing(on) => self.set_playing(on, &mut removed),
@@ -286,13 +356,13 @@ impl Players {
             }
             Event::Step { pad, to } => self.step_to(pad, to),
             Event::Forget { pad } => {
-                if let Some(id) = self.controller(pad).map(|c| c.id.clone()) {
+                if let Some(id) = self.at_link(pad).map(|i| self.list[i].id.clone()) {
                     let order = self.order.iter().filter(|p| p.id != id).cloned().collect();
                     self.set_order(order);
                 }
             }
             Event::Place { pad } => {
-                if let Some(i) = self.at(pad) {
+                if let Some(i) = self.at_link(pad) {
                     self.place_first(&[i]);
                 }
             }
@@ -305,6 +375,7 @@ impl Players {
             board: self.shown() != before,
             order: self.order_moved,
             removed,
+            handed: std::mem::take(&mut self.handed),
         }
     }
 
@@ -312,11 +383,52 @@ impl Players {
         self.list.iter().position(|c| c.pad == Some(pad))
     }
 
+    /// The controller `pad` is either link of.
+    fn at_link(&self, pad: u32) -> Option<usize> {
+        self.list.iter().position(|c| c.links().any(|l| l == pad))
+    }
+
+    /// The connected controller that a connection with `id` over `link` is the other link of:
+    /// a serial, and one link on a cable while the other is on a radio. Without a serial, or
+    /// with a link not known, a connection is a controller of its own.
+    fn second_link(&self, id: &PadId, link: PadLink) -> Option<usize> {
+        let cable = |l: PadLink| l == PadLink::Usb;
+        let radio = |l: PadLink| matches!(l, PadLink::Bluetooth | PadLink::Wireless);
+        let pair = |a: PadLink| (cable(a) && radio(link)) || (radio(a) && cable(link));
+        if !id.0.starts_with("sn:") {
+            return None;
+        }
+        (self.list.iter())
+            .position(|c| c.pad.is_some() && c.spare.is_none() && c.id == *id && pair(c.link))
+    }
+
+    /// Connection `pad` is the other link of a connected controller: it joins that controller,
+    /// and the cable carries it. True when it joined.
+    fn joins(&mut self, pad: u32, id: &PadId, link: PadLink) -> bool {
+        if self.at_link(pad).is_some() {
+            return true;
+        }
+        let Some(i) = self.second_link(id, link) else {
+            return false;
+        };
+        let c = &mut self.list[i];
+        if link == PadLink::Usb {
+            let was = c.pad.replace(pad).unwrap_or(pad);
+            c.spare = Some((was, std::mem::replace(&mut c.link, link)));
+            c.was = Some(was);
+            self.handed.push((was, pad));
+        } else {
+            c.spare = Some((pad, link));
+        }
+        true
+    }
+
     fn next_event(&mut self) -> u64 {
         self.events += 1;
         self.events
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn connected(
         &mut self,
         pad: u32,
@@ -324,11 +436,9 @@ impl Players {
         name: String,
         at_start: bool,
         steam: bool,
+        link: PadLink,
         now: Instant,
     ) {
-        if self.at(pad).is_some() {
-            return;
-        }
         let plugged = self.next_event();
         let in_use = !at_start || steam;
         let came = if in_use { self.next_event() } else { 0 };
@@ -345,12 +455,26 @@ impl Players {
             came,
             plugged,
             played: false,
+            link,
+            spare: None,
+            was: None,
         });
     }
 
-    /// A drop in a game is held when it has played and someone else has too (design §5.3).
+    /// A controller whose other link stays goes on over that link, as the same player. A drop
+    /// in a game is held when it has played and someone else has too (design §5.3).
     fn gone(&mut self, pad: u32, now: Instant, removed: &mut Vec<u8>) {
+        if let Some(c) = (self.list.iter_mut()).find(|c| c.spare.is_some_and(|s| s.0 == pad)) {
+            c.spare = None;
+            return;
+        }
         let Some(i) = self.at(pad) else { return };
+        if let Some((other, link)) = self.list[i].spare.take() {
+            (self.list[i].pad, self.list[i].link) = (Some(other), link);
+            self.list[i].was = Some(pad);
+            self.handed.push((pad, other));
+            return;
+        }
         if let Some(ask) = &mut self.ask {
             ask.pressed.retain(|id| *id != self.list[i].id);
         }
@@ -424,7 +548,8 @@ impl Players {
         }
         let mut ranked = self.ranked();
         ranked.truncate(usize::from(MAX_NUMBER));
-        let Some(from) = ranked.iter().position(|&i| self.list[i].pad == Some(pad)) else {
+        let at = self.at_link(pad);
+        let Some(from) = ranked.iter().position(|&i| Some(i) == at) else {
             return;
         };
         let to = usize::from(to);
@@ -596,13 +721,22 @@ impl Players {
         self.list.retain(|c| c.pad.is_some() || c.held.is_some());
     }
 
-    /// What the board shows, to tell whether a step moved it. `plugged` names the controller.
-    fn shown(&self) -> Vec<(u64, Option<u8>, bool, bool)> {
+    /// What the board shows, to tell whether a step moved it. `plugged` names the controller,
+    /// and the handles of its links name its card.
+    fn shown(&self) -> Vec<Shown> {
         (self.list.iter())
-            .map(|c| (c.plugged, c.number, c.placed, c.held.is_some()))
+            .map(|c| {
+                let left_out = c.pad.is_some_and(|p| self.left_out(p));
+                let marks = [c.placed, c.held.is_some(), left_out];
+                (c.plugged, c.number, marks, [c.pad, c.spare.map(|s| s.0)])
+            })
             .collect()
     }
 }
+
+/// One controller as the board shows it: when it connected, its number, its marks, and the
+/// handles of its links.
+type Shown = (u64, Option<u8>, [bool; 3], [Option<u32>; 2]);
 
 /// The file beside the known-hosts store.
 const FILE: &str = "client-players.json";

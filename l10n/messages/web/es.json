@@ -1597,6 +1597,13 @@
 	"profiles_doctor_box": "Este host",
 	"profiles_doctor_seat": "Puesto",
 	"profiles_doctor_again": "Comprobar de nuevo",
+	"profiles_doctor_prefix_give": "Dar a los puestos",
+	"profiles_doctor_prefix_take_back": "Retirar",
+	"profiles_doctor_prefix_title": "¿Dar {game} a los puestos?",
+	"profiles_doctor_prefix_body": "{game} se ejecuta en el prefijo de Proton donde se instaló. Un puesto lo ejecuta en un prefijo propio, sin lo que el instalador puso en el tuyo, así que puede que no arranque ahí. Los puestos lo reciben en su próximo inicio.",
+	"profiles_doctor_prefix_giving": "Dando…",
+	"profiles_doctor_prefix_failed": "No se pudo cambiar qué juegos reciben los puestos",
+	"profiles_doctor_prefix_taken_back": "Los puestos dejan de recibir {game} en su próximo inicio.",
 	"profiles_doctor_notes": [
 		{
 			"declarations": [

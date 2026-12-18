@@ -2659,9 +2659,30 @@ void Device::wait_idle_nolock()
 	{
 		if (queue_lock_callback)
 			queue_lock_callback();
-		auto result = table->vkDeviceWaitIdle(device);
-		if (result != VK_SUCCESS)
-			LOGE("vkDeviceWaitIdle failed with code: %d\n", result);
+		// PUNKTFUNK LOCAL PATCH (patches/0021-borrowed-device-waits-own-queue.patch): on a borrowed
+		// device, wait for the queues this Device submits to, under the lock that guards them.
+		// vkDeviceWaitIdle would need every queue of the device, which other threads use.
+		if (ctx && !ctx->owns_device())
+		{
+			for (unsigned i = 0; i < QUEUE_INDEX_COUNT; i++)
+			{
+				VkQueue queue = queue_info.queues[i];
+				bool seen = queue == VK_NULL_HANDLE;
+				for (unsigned j = 0; j < i && !seen; j++)
+					seen = queue_info.queues[j] == queue;
+				if (seen)
+					continue;
+				auto result = table->vkQueueWaitIdle(queue);
+				if (result != VK_SUCCESS)
+					LOGE("vkQueueWaitIdle failed with code: %d\n", result);
+			}
+		}
+		else
+		{
+			auto result = table->vkDeviceWaitIdle(device);
+			if (result != VK_SUCCESS)
+				LOGE("vkDeviceWaitIdle failed with code: %d\n", result);
+		}
 		if (queue_unlock_callback)
 			queue_unlock_callback();
 	}

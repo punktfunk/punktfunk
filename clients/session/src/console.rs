@@ -197,7 +197,7 @@ impl Launcher {
                     pin,
                     self.identity.clone(),
                     (launch, profile.as_deref()),
-                    gamepad,
+                    (gamepad, side),
                     native,
                     hdr,
                     force_software,
@@ -357,7 +357,6 @@ pub fn run(target: Option<&str>) -> u8 {
         mouse_mode: settings_at_start.mouse_mode(),
         invert_scroll: settings_at_start.invert_scroll,
         shortcuts: crate::session_main::shortcuts_blob(&settings_at_start),
-        inhibit_shortcuts: settings_at_start.inhibit_shortcuts,
         present_priority: settings_at_start.present_priority(),
         vsync: settings_at_start.vsync,
         allow_vrr: settings_at_start.allow_vrr,
@@ -365,12 +364,9 @@ pub fn run(target: Option<&str>) -> u8 {
         on_connected: Some(Box::new(note_connected)),
         overlay: Some(Box::new(overlay)),
         window_size: crate::session_main::window_size(&settings_at_start),
-        match_window: settings_at_start.match_window,
         // The console owns its own window across every launch, and a Steam shortcut starts
         // it with nobody reading its stdout, so it persists the size itself.
         on_window_size: crate::session_main::on_window_size(true),
-        render_scale: settings_at_start.render_scale,
-        render_scale_max_dim: punktfunk_core::render_scale::max_dimension(&settings_at_start.codec),
         video_fit: punktfunk_core::video_fit::VideoFit::from_name(&settings_at_start.video_fit),
         // Passed when a desktop shell opened this console because a controller connected.
         until_no_pads: arg_flag("--until-no-controller"),
@@ -517,6 +513,7 @@ impl Service {
                         .collect(),
                     joins: joins_w,
                     bt_asker: 0,
+                    order_owner: None,
                     identity,
                     seed,
                     gamepad,
@@ -548,6 +545,18 @@ impl Service {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+    }
+}
+
+/// Change order's owner after `action` from the console on `side`, and whether the action
+/// goes on to the controllers. Change order acts on everyone: any console's OK or Back ends a
+/// running one. Another console's start waits until it ends.
+fn order_owner(owner: Option<SideId>, side: SideId, action: &str) -> (Option<SideId>, bool) {
+    match action {
+        "order_start" if owner.is_none_or(|o| o == side) => (Some(side), true),
+        "order_done" | "order_back" if owner.is_some() => (None, true),
+        "order_start" | "order_done" | "order_back" => (owner, false),
+        _ => (owner, true),
     }
 }
 
@@ -591,8 +600,10 @@ struct ServiceState {
     consoles: Vec<Console>,
     /// Consoles that came or went with a side since the last pass.
     joins: Joins,
-    /// The console that last spoke to Bluetooth: a failed pair's notice goes there.
+    /// The console that last pressed pair: a failed pair's notice goes there.
     bt_asker: usize,
+    /// The side whose console started the running Change order.
+    order_owner: Option<SideId>,
     identity: (String, String),
     /// A `--browse` target that isn't in the store yet — kept on the list until the
     /// store or discovery covers it.
@@ -800,8 +811,9 @@ impl ServiceState {
         }
     }
 
-    /// Take in the consoles that came or went with a side. A gone console's wake and pairing
-    /// are withdrawn and its unread commands dropped. The last console stays.
+    /// Take in the consoles that came or went with a side. A gone console's wake, pairing and
+    /// the Change order it started are withdrawn and its unread commands dropped. The last
+    /// console stays.
     fn take_joins(&mut self) {
         let joins = std::mem::take(&mut *self.joins.lock().unwrap());
         for (side, handles) in joins {
@@ -825,6 +837,10 @@ impl ServiceState {
                 let testing = (self.consoles.iter()).filter(|c| c.pad_test);
                 let testing = testing.map(|c| c.handles.console.clone()).collect();
                 pf_client_core::gamepad::set_pad_test(pad_test_sink(testing));
+            }
+            if self.order_owner == Some(gone.side) {
+                self.order_owner = None;
+                self.gamepad.pad_action("order_back", "", None);
             }
             self.bt_asker = match self.bt_asker {
                 a if a == at => 0,
@@ -1050,16 +1066,23 @@ impl ServiceState {
                     r.request();
                 }
             }
-            // The Player row, Identify and Forget, on the controller `pad` names. Grants
-            // (Android) and rumble tests (Android, Apple) the desktop console never raises.
+            // The Player row, Identify and Forget, on the controller `pad` names, and Change
+            // order. Grants (Android) and rumble tests (Android, Apple) the desktop never raises.
             ConsoleCmd::PadAction {
                 action, pad, to, ..
             } => {
                 let is_bluetooth = (self.pairing.as_mut()).is_some_and(|p| p.handle(&action, &pad));
                 if is_bluetooth {
-                    self.bt_asker = at;
+                    if action == "pair" {
+                        self.bt_asker = at;
+                    }
                 } else {
-                    self.gamepad.pad_action(&action, &pad, to);
+                    let passes;
+                    (self.order_owner, passes) =
+                        order_owner(self.order_owner, self.consoles[at].side, &action);
+                    if passes {
+                        self.gamepad.pad_action(&action, &pad, to);
+                    }
                 }
             }
             // While on, the menu pads feed the test instead of moving the menu.

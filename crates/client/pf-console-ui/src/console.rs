@@ -240,9 +240,11 @@ impl Console {
             .warm_up(canvas, viewport, &self.fonts, &mut frame_done);
     }
 
-    /// One menu event from `source`. ☰ moves nothing, not even the glyph legend.
+    /// One menu event from `source`. ☰ moves nothing, not even the glyph legend; on a device
+    /// that plays one stream it opens the map that says so, with no call from the host.
     pub fn menu(&mut self, event: MenuEvent, source: InputSource) -> Option<MenuPulse> {
         if event == MenuEvent::Menu {
+            self.shell.one_stream_map(source == InputSource::Pad);
             return None;
         }
         self.shell.note_input_source(source);
@@ -351,6 +353,12 @@ impl Console {
     /// Who the open map is for; `None` while it is closed.
     pub fn map_open(&self) -> Option<Who> {
         self.shell.map_open()
+    }
+
+    /// Closes the map unanswered, as when its controller disconnects: [`Self::take_map_action`]
+    /// hears nothing of it.
+    pub fn close_map(&mut self) {
+        self.shell.close_map();
     }
 
     /// Drain after every input: what the map asks of `Sides` and the sides' streams.

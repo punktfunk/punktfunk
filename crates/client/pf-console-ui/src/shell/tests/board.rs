@@ -626,6 +626,20 @@ fn the_map_takes_the_menu_until_it_answers() {
     assert_eq!(s.map_open(), None, "an answer closes the map");
 }
 
+/// A map closed for a controller that disconnected answers nothing.
+#[test]
+fn a_closed_map_answers_nothing() {
+    use pf_client_core::sides::{Sides, Who};
+    let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+    let sides = Sides::new(4);
+    s.set_sides(&sides, sides.keyboard(), |_| None);
+    s.open_map(&sides, Who::Pad(1));
+    assert_eq!(s.map_open(), Some(Who::Pad(1)));
+    s.close_map();
+    assert_eq!(s.map_open(), None);
+    assert_eq!(s.take_map_action(), None);
+}
+
 /// A console off screen draws its open map alone, on a clear canvas, and the compact map it is
 /// handed before its own; with neither it draws nothing.
 #[test]

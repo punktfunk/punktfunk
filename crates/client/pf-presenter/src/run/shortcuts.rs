@@ -1,6 +1,7 @@
-//! The stream's shortcuts on this side: the keyboard's engine, and what a fired action does.
-//! Each forwarded pad runs its own engine in the gamepad worker, which sends what it fires
-//! here; a pad's Guide and Quick Access go to that pad's wire there instead.
+//! Each side's shortcuts: the keyboard's engine, and what a fired action does. Each side keeps
+//! the set its last launch resolved. Each forwarded pad runs its own side's in the gamepad
+//! worker, which sends what it fires here; a pad's Guide and Quick Access go to that pad's
+//! wire there instead.
 
 use super::shell::ACCESS_NOTICE_S;
 use super::stream::streamed_game;
@@ -17,9 +18,15 @@ use std::rc::Rc;
 /// confirms it.
 const ARM: Duration = Duration::from_secs(2);
 
-/// A launch's shortcuts: the hints' copy, the keyboard's engine, and the pads' bindings sent
-/// to the worker. The session binary resolves the blob; empty is the desktop's defaults.
-pub(super) fn adopt(blob: &str, gamepad: &GamepadService, ring: bool) -> (Rc<Shortcuts>, Keys) {
+/// The shortcuts of a launch on `side`: the hints' copy, the keyboard's engine, and the pads'
+/// bindings sent to the worker for that side. The session binary resolves the blob; empty is
+/// the desktop's defaults.
+pub(super) fn adopt(
+    blob: &str,
+    gamepad: &GamepadService,
+    side: SideId,
+    ring: bool,
+) -> (Rc<Shortcuts>, Keys) {
     let s = shortcuts::resolve(blob, Client::Desktop, in_gamescope(), "auto");
     let takes = |b: &&Binding| match &b.action {
         // No console, no dial to open.
@@ -33,7 +40,7 @@ pub(super) fn adopt(blob: &str, gamepad: &GamepadService, ring: bool) -> (Rc<Sho
         let mine = s.bindings.iter().filter(|b| b.trigger.device() == device);
         mine.filter(takes).cloned().collect()
     };
-    gamepad.set_shortcuts(on(Device::Pad));
+    gamepad.set_shortcuts(side, on(Device::Pad));
     let keys = Keys::new(on(Device::Keyboard));
     (Rc::new(s), keys)
 }
@@ -48,7 +55,7 @@ pub(super) struct Keys {
 }
 
 impl Keys {
-    fn new(bindings: Vec<Binding>) -> Keys {
+    pub(super) fn new(bindings: Vec<Binding>) -> Keys {
         let mut bound: Vec<u32> = bindings.iter().flat_map(|b| b.trigger.ids()).collect();
         bound.sort_unstable();
         bound.dedup();
@@ -84,6 +91,14 @@ impl Keys {
         }
     }
 
+    /// Every key the engine holds lets go: the keyboard leaves the side, and the releases of
+    /// those keys go to the side it types on next.
+    pub(super) fn lift(&mut self) {
+        while let Some(&(sc, _)) = self.down.last() {
+            self.release(sc);
+        }
+    }
+
     /// The keys down now that went in as one of `ids`.
     fn held(&self, ids: &[u32]) -> Vec<Scancode> {
         let of = self.down.iter().filter(|(_, id)| ids.contains(id));
@@ -108,13 +123,13 @@ fn key_id(keycode: Option<Keycode>, sc: Scancode, bound: &[u32]) -> Option<u32> 
 }
 
 impl Shell {
-    /// A key completed a keyboard shortcut: the chord's keys still down on the host come up,
-    /// then the action runs. The completing key never reaches the host.
+    /// A key completed a keyboard shortcut of `side`: the chord's keys still down on the host
+    /// come up, then the action runs. The completing key never reaches the host.
     pub(super) fn on_key_shortcut(&mut self, side: &mut Side, outs: Vec<Out>) {
         for out in outs {
             match out {
                 Out::Lift(ids) => {
-                    let held = self.keys.held(&ids);
+                    let held = side.keys.held(&ids);
                     if let Some(cap) = side.capture_mut() {
                         held.into_iter().for_each(|sc| cap.on_key_up(sc));
                     }
@@ -354,6 +369,27 @@ mod tests {
             None,
             "no binding names A"
         );
+    }
+
+    /// A Shift held while the keyboard leaves the side is let go there, so the next
+    /// Ctrl+Alt+Q on the side is not Ctrl+Alt+Shift+Q.
+    #[test]
+    fn a_key_held_when_the_keyboard_leaves_is_let_go() {
+        let chord = |k: &mut Keys| {
+            k.press(Some(Keycode::LCtrl), Scancode::LCtrl);
+            k.press(Some(Keycode::RAlt), Scancode::RAlt);
+            let outs = k.press(Some(Keycode::Q), Scancode::Q);
+            let fire = Out::Fire(Action::Slot(SlotId::ReleaseInput), Phase::Once);
+            outs.contains(&fire)
+        };
+        let mut stuck = keys();
+        stuck.press(Some(Keycode::LShift), Scancode::LShift);
+        assert!(chord(&mut stuck), "a Shift still held makes the chord");
+        let mut k = keys();
+        k.press(Some(Keycode::LShift), Scancode::LShift);
+        k.lift();
+        assert!(k.down.is_empty());
+        assert!(!chord(&mut k));
     }
 
     /// Ctrl+Alt+Shift+Q fires on the Q, lifts the three modifiers, and a W held through it

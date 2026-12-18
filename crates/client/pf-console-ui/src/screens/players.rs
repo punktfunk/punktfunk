@@ -199,6 +199,11 @@ fn sides<'a>(ctx: &Ctx<'a>) -> Vec<&'a SideFacts> {
         .collect()
 }
 
+/// Another side of the split window plays a stream.
+fn others_play(ctx: &Ctx) -> bool {
+    (ctx.split).is_some_and(|s| (s.sides.iter()).any(|f| f.side != s.this && f.plays.is_some()))
+}
+
 /// A controller's group on a split board: its side's place in [`sides`], or past them for a
 /// controller with no side yet. `None` while the screen is not split.
 fn group(ctx: &Ctx, p: &PadInfo) -> Option<usize> {
@@ -461,8 +466,9 @@ impl ScreenView for PlayersScreen {
                 format!("{}, {line}", self.bluetooth.found[i].name)
             }
             Target::Add => {
-                let card = add::add_card(self.mode(), ctx.device.pairs);
-                format!("{}, {}", card.title, card.line)
+                let card = add::add_card(self.mode(), ctx.device.pairs, others_play(ctx));
+                let warn = card.warn.map(|w| format!(", {w}")).unwrap_or_default();
+                format!("{}, {}{warn}", card.title, card.line)
             }
             Target::Others => others_lines(&self.others).0,
             Target::Grants => pf_l10n::console::console_pad_grants_card_a11y().into(),
@@ -502,6 +508,7 @@ impl ScreenView for PlayersScreen {
             card: add::add_card(
                 (self.adding.as_ref()).map(|a| a.mode(self.bluetooth.adapter)),
                 ctx.device.pairs,
+                others_play(ctx),
             ),
             found,
             pair: self.bluetooth.pair.as_ref(),
@@ -738,12 +745,15 @@ pub(super) enum Face {
     Held(u32),
     /// Every controller is Steam's virtual one: Steam numbers them.
     Steam,
+    /// In use in a game that has a pad for every number already: not in it.
+    LeftOut,
 }
 
 pub(super) fn face(p: &PadInfo, steam: bool) -> Face {
     match p.held {
         Some(left) => Face::Held(left),
         None if steam => Face::Steam,
+        None if p.left_out => Face::LeftOut,
         None if p.forwarded && p.number.is_none() => Face::Resting,
         None => Face::Live,
     }
@@ -757,6 +767,7 @@ fn face_line(face: Face) -> Option<String> {
         Face::Resting => Some(c::console_pad_resting().into()),
         Face::Steam => Some(c::console_pad_steam_order().into()),
         Face::Held(left) => Some(held_line(left)),
+        Face::LeftOut => Some(c::console_pad_left_out().into()),
     }
 }
 
@@ -932,18 +943,21 @@ fn card(
                 icon, title, line, ..
             } = add.card;
             plain(icon, title, line, ui.accent(ACCENT));
-            if add.card.howto {
-                // Under the icon, above the title: what each family's pair button is called.
-                // A line that would reach the title is left out.
-                let body = fonts.at(Type::CAPTION, k);
-                let (mut y, floor) = (t0 + 52.0 * k, title_y - 28.0 * k);
-                for said in add::howto() {
-                    let ink = ui.ink(Tone::SECOND);
-                    if y + body.leading_height(said, ink, max_w) > floor {
-                        break;
-                    }
-                    y += body.leading(canvas, said, ink, l, y, max_w) + 6.0 * k;
+            // Under the icon, above the title: the warning before OK, or while it searches what
+            // each family's pair button is called. A line that would reach the title is left out.
+            let lines = match add.card.warn {
+                Some(warn) => vec![warn.to_owned()],
+                None if add.card.howto => add::howto().to_vec(),
+                None => Vec::new(),
+            };
+            let body = fonts.at(Type::CAPTION, k);
+            let (mut y, floor) = (t0 + 52.0 * k, title_y - 28.0 * k);
+            for said in &lines {
+                let ink = ui.ink(Tone::SECOND);
+                if y + body.leading_height(said, ink, max_w) > floor {
+                    break;
                 }
+                y += body.leading(canvas, said, ink, l, y, max_w) + 6.0 * k;
             }
             return;
         }
@@ -1700,6 +1714,26 @@ mod tests {
         on_card(&runs, "Reconnecting \u{b7} place held 4:32", rects[1]);
     }
 
+    /// A controller in use past the last wire pad says it is not in the game, with no tag. On
+    /// the console the rules leave the mark off, and it rests.
+    #[test]
+    fn a_controller_past_the_last_wire_pad_says_it_is_not_in_the_game() {
+        let mut pads = [
+            player("DualSense", Some(16), PadLink::Usb),
+            PadInfo {
+                left_out: true,
+                ..player("Xbox", None, PadLink::Bluetooth)
+            },
+        ];
+        assert_eq!(face(&pads[1], false), Face::LeftOut);
+        let (runs, rects) = board(&pads, Platform::Desktop);
+        on_card(&runs, "Not in this game", rects[1]);
+        pads[1].left_out = false;
+        assert_eq!(face(&pads[1], false), Face::Resting);
+        let (runs, _) = board(&pads, Platform::Desktop);
+        assert!(!runs.iter().any(|r| r.text == "Not in this game"));
+    }
+
     /// With every controller Steam's virtual one, each card keeps its number and says Steam
     /// sets the order.
     #[test]
@@ -1887,6 +1921,49 @@ mod tests {
                 on_card(&runs, c::console_pad_add_title(), add);
                 on_card(&runs, line, add);
             }
+        }
+    }
+
+    /// Before OK, the Add card says a search can slow the other game while another side plays,
+    /// inside the card. A side that shows the console says nothing, nor does one side alone.
+    #[test]
+    fn the_add_card_warns_while_another_side_plays() {
+        use crate::screens::map::{Plays, Split};
+        use pf_client_core::sides::{Sides, Who};
+        let warn = pf_l10n::console::console_pad_add_slows_others();
+        let mut sides = Sides::new(4);
+        let left = sides.keyboard();
+        let right = sides.open(Who::Pad(2)).unwrap();
+        let alone = Sides::new(4);
+        let fonts = crate::theme::build_fonts().unwrap();
+        let device = device(Platform::Desktop, Pairs::Here);
+        let drawn = |sides: &Sides, this, plays: bool| {
+            let split = Split::of(sides, this, |s| (plays && s != this).then(Plays::default));
+            let mut settings = Settings::default();
+            let library = crate::library::LibraryShared::default();
+            let mut ctx = Ctx {
+                device: &device,
+                split: Some(&split),
+                ..Ctx::test(&mut settings, &library)
+            };
+            let mut s = PlayersScreen::new();
+            let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+            let rect = Rect::from_xywh(0.0, 64.0, 1280.0, 650.0);
+            s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, &mut ctx);
+            crate::textprobe::begin();
+            s.render(surface.canvas(), rect, 1.0, 1.0 / 60.0, &fonts, &mut ctx);
+            let runs = crate::textprobe::end();
+            let add = s
+                .tree
+                .rect(target_id(Target::Add, &[], &[]))
+                .expect("the Add card");
+            (runs, add)
+        };
+        let (runs, add) = drawn(&sides, right, true);
+        on_card(&runs, warn, add);
+        for (sides, this, plays) in [(&sides, right, false), (&alone, left, true)] {
+            let (runs, _) = drawn(sides, this, plays);
+            assert!(!runs.iter().any(|r| r.text == warn), "{this:?} {plays}");
         }
     }
 

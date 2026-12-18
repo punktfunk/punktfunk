@@ -132,7 +132,10 @@ impl Shell {
             hint: live
                 .and_then(|st| st.capture.as_ref())
                 .filter(|cap| !cap.captured() && cap.can_capture() && !self.focus_lost)
-                .map(|_| self.cached_capture_hint(&mut side.capture_hint, pad.is_some())),
+                .map(|_| {
+                    let keys = &side.shortcuts;
+                    self.cached_capture_hint(&mut side.capture_hint, keys, pad.is_some())
+                }),
             // A pill that never goes away is chrome, so it rides the stats tier. `None` for a
             // full-control permanent session.
             access: live
@@ -157,16 +160,17 @@ impl Shell {
                     &self.opts,
                     mic_muted,
                     side.ring_opener,
-                    self.gamepad.kind_override(),
+                    self.gamepad.kind_override(side.id),
                 )
             }),
             native: self.native,
-            shortcuts: self.shortcuts.clone(),
+            shortcuts: side.shortcuts.clone(),
         }
     }
 
-    /// [`capture_hint`] from `cache`, built again only when the pad's presence or the
-    /// shortcuts change. The language is set once, when the console is built.
+    /// [`capture_hint`] over the side's `shortcuts` from `cache`, built again only when the
+    /// pad's presence or the shortcuts change. The language is set once, when the console is
+    /// built.
     fn cached_capture_hint(
         &self,
         cache: &mut Option<(
@@ -174,17 +178,18 @@ impl Shell {
             std::rc::Rc<pf_client_core::shortcuts::Shortcuts>,
             std::rc::Rc<str>,
         )>,
+        shortcuts: &std::rc::Rc<pf_client_core::shortcuts::Shortcuts>,
         pad: bool,
     ) -> std::rc::Rc<str> {
         match cache {
             Some((was_pad, keys, text))
-                if *was_pad == pad && std::rc::Rc::ptr_eq(keys, &self.shortcuts) =>
+                if *was_pad == pad && std::rc::Rc::ptr_eq(keys, shortcuts) =>
             {
                 text.clone()
             }
             _ => {
-                let text: std::rc::Rc<str> = capture_hint(pad, &self.shortcuts).into();
-                *cache = Some((pad, self.shortcuts.clone(), text.clone()));
+                let text: std::rc::Rc<str> = capture_hint(pad, shortcuts).into();
+                *cache = Some((pad, shortcuts.clone(), text.clone()));
                 text
             }
         }

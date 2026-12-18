@@ -4,9 +4,11 @@
 //! never sees a controller's first press, which the worker keeps from the menu.
 //!
 //! The shell starts Change order while this screen is on top, and keeps the old order when the
-//! screen leaves any way but Done. Two buttons under the row, Done and Keep the old order, show
-//! a pad and a remote how to leave: their legend has no OK or Back. A stream that starts ends
-//! Change order in the worker, and the screen closes ([`ChangeOrderScreen::ended`]).
+//! screen leaves any way but Done. Every other console side opens this screen while the ask
+//! runs, and its Done and Back act on everyone. Two buttons under the row, Done and Keep the
+//! old order, show a pad and a remote how to leave: their legend has no OK or Back. A stream
+//! that starts ends Change order in the worker, and the screen closes
+//! ([`ChangeOrderScreen::ended`]).
 
 use crate::el::{El, Id, Tree};
 use crate::glyphs::{Hint, HintKey};

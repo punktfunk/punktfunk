@@ -5,7 +5,8 @@
 //! - The box's catalog lists it, from a source that is left on.
 //! - Its program is inside its start folder.
 //! - The start folder belongs to the owner, is deeper than directly in the owner's home, and
-//!   passes the limits of a granted root ([`libraries::shareable`]).
+//!   passes the limits of a granted root ([`libraries::shareable`]). Only a shortcut's folder
+//!   may also be a game folder in a Proton prefix, one that Steam doesn't run the shortcut in.
 //!
 //! The seat sees the folder at `/run/media/punktfunk/shortcuts/<key>` as an [`Overlay`]. A game
 //! that saves beside itself then keeps each person's saves apart, and the owner's folder never
@@ -20,14 +21,14 @@
 //! copy, which also records what the box put there.
 
 use super::accounts::Passwd;
-use super::libraries::{self, Library, Overlay, Refused, VIEW};
+use super::libraries::{self, Library, Overlay, Refused, Shortcut, VIEW};
 use super::safe_open;
 use super::trust_copy::{self, Reader};
 use super::{layout, library_copy, steam_home};
 use crate::ipc::Diagnostic;
 use crate::model::{ordinary_uid, SeatId};
 use crate::steam::shortcuts::{self, CompatRow, Fields};
-use crate::steam::unshared::{self, Record, Skipped, Unshared};
+use crate::steam::unshared::{self, PrefixGames, Record, Skipped, Unshared};
 use rustix::fs::AtFlags;
 use rustix::io::Errno;
 use std::collections::BTreeSet;
@@ -67,14 +68,33 @@ struct Picked {
     listed: BTreeSet<u32>,
     /// The listed shortcuts left out, with why.
     skipped: Vec<Skipped>,
+    /// The shortcuts shared from the prefix they run in, as the owner gave them.
+    prefix_shared: Vec<Skipped>,
     /// Nothing was looked at: the owner's Steam is missing or unreadable.
     blocked: bool,
 }
 
+impl Picked {
+    /// The start's [`Record`] of what it picked; `no_account` when the seat's Steam had nobody
+    /// signed in to take the shortcuts.
+    fn record(&mut self, no_account: bool) -> Record {
+        if self.blocked {
+            return Record::blocked();
+        }
+        let listed = std::mem::take(&mut self.listed);
+        Record {
+            prefix_shared: std::mem::take(&mut self.prefix_shared),
+            ..Record::new(listed, std::mem::take(&mut self.skipped), no_account)
+        }
+    }
+}
+
 /// The owner's shortcuts made seat `id` gets, written into `seat`'s Steam, and the overlays its
 /// unit stages for them. `steam_root` is the owner's Steam, `libraries` what the seat sees of it,
-/// `door` the reader of the box's library copy. What the start looked at and left out, and why,
-/// goes to the seat's [`Record`]. A seat that is the owner gets nothing written.
+/// `prefix` the games the owner gives the seats from their own Proton prefix, `door` the reader
+/// of the box's library copy. What the start looked at and left out, and why, goes to the seat's
+/// [`Record`]. A seat that is the owner gets nothing written.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn share(
     state: &Path,
     id: &SeatId,
@@ -82,6 +102,7 @@ pub(super) fn share(
     owner: Option<&Passwd>,
     steam_root: Option<&Path>,
     libraries: &[Library],
+    prefix: &PrefixGames,
     door: Option<Reader>,
 ) -> Vec<Overlay> {
     if owner.is_some_and(|owner| owner.uid == seat.uid) {
@@ -95,7 +116,7 @@ pub(super) fn share(
             shortcuts::shared_with(&file, id.as_str())
         });
     let mut picked = match (owner, steam_root) {
-        (Some(owner), Some(root)) => pick(state, seat, owner, root, libraries),
+        (Some(owner), Some(root)) => pick(state, seat, owner, root, libraries, prefix),
         _ => Picked {
             blocked: true,
             ..Picked::default()
@@ -114,14 +135,8 @@ pub(super) fn share(
         .collect();
     let ours = place(seat, &picked, &before);
     publish(state, id, seat, trust.as_ref(), &ours, door);
-    let start = if picked.blocked {
-        Record::blocked()
-    } else {
-        let no_account = ours.is_empty() && !picked.entries.is_empty();
-        let listed = std::mem::take(&mut picked.listed);
-        Record::new(listed, std::mem::take(&mut picked.skipped), no_account)
-    };
-    record(state, id, &start);
+    let no_account = ours.is_empty() && !picked.entries.is_empty();
+    record(state, id, &picked.record(no_account));
     tracing::info!(seat = %id, shared = ours.len(), folders = overlays.len(),
         tools = picked.tools.len(), "owner's shortcuts shared with the seat");
     overlays
@@ -145,9 +160,17 @@ fn listed(state: &Path) -> BTreeSet<u32> {
 
 /// The owner's shortcuts the box's catalog lists from a source left on, from each account of the
 /// owner's Steam at `root`, the first of an appid kept, that seat `seat` can play, and those left
-/// out with why. Their art is named here, with the `grid` folder of the account the shortcut came
-/// from, and not read.
-fn pick(state: &Path, seat: &Passwd, owner: &Passwd, root: &Path, libraries: &[Library]) -> Picked {
+/// out with why. A game the owner gave the seats (`prefix`) is shared even when it runs in the
+/// Proton prefix it was installed into. Their art is named here, with the `grid` folder of the
+/// account the shortcut came from, and not read.
+fn pick(
+    state: &Path,
+    seat: &Passwd,
+    owner: &Passwd,
+    root: &Path,
+    libraries: &[Library],
+    prefix: &PrefixGames,
+) -> Picked {
     let listed = listed(state);
     let mut picked = Picked {
         owner: owner.uid,
@@ -200,7 +223,19 @@ fn pick(state: &Path, seat: &Passwd, owner: &Passwd, root: &Path, libraries: &[L
                 );
                 continue;
             };
-            let shown = libraries::shareable(Path::new(&stored), state, owner, libraries, root);
+            let path = Path::new(&stored);
+            let options = shortcuts::text(&entry, "LaunchOptions").unwrap_or_default();
+            let shortcut = Shortcut {
+                appid: id,
+                pinned: options.contains("STEAM_COMPAT_DATA_PATH"),
+                given: false,
+            };
+            let check = |s| libraries::shareable(path, state, owner, libraries, root, Some(s));
+            let mut shown = check(shortcut);
+            let given = shown == Err(Refused::OwnPrefix) && prefix.shared.contains(&id);
+            if given {
+                shown = check(Shortcut { given, ..shortcut });
+            }
             let folder = match shown {
                 Ok(folder) if in_home_itself(&folder, &home) => {
                     let reason = "it starts in a folder directly in the owner's home";
@@ -230,12 +265,12 @@ fn pick(state: &Path, seat: &Passwd, owner: &Passwd, root: &Path, libraries: &[L
                     continue;
                 }
             };
-            found.push((entry, id, grid.clone(), stored, folder));
+            found.push((entry, id, grid.clone(), stored, folder, given));
         }
     }
-    let roots = outermost(found.iter().map(|(.., folder)| folder.clone()).collect());
+    let roots = outermost(found.iter().map(|(.., folder, _)| folder.clone()).collect());
     let idmap = libraries::idmap((owner.uid, owner.gid), seat);
-    for (entry, id, grid, stored, folder) in found {
+    for (entry, id, grid, stored, folder, given) in found {
         let Some(root) = roots.iter().find(|root| folder.starts_with(root)) else {
             continue;
         };
@@ -265,6 +300,12 @@ fn pick(state: &Path, seat: &Passwd, owner: &Passwd, root: &Path, libraries: &[L
         if let Some(grid) = grid {
             let art = shortcuts::art_names(id).map(|name| (id, name, Rc::clone(&grid)));
             picked.art.extend(art);
+        }
+        if given {
+            let name = shortcuts::text(&entry, "AppName");
+            picked
+                .prefix_shared
+                .push(Skipped::new(id, name, Unshared::OwnPrefix));
         }
         picked.entries.push(moved);
     }
@@ -310,7 +351,7 @@ fn tools(
             continue;
         }
         let path = root.join(TOOLS).join(&name);
-        match libraries::shareable(&path, state, owner, libraries, root) {
+        match libraries::shareable(&path, state, owner, libraries, root, None) {
             Ok(tool) if owns(&tool, owner.uid) => found.push((name, tool)),
             Ok(_) => tracing::info!(tool = %name, "owner's proton tool isn't theirs; not shared"),
             Err(refused) => {
@@ -549,6 +590,8 @@ fn unshared_for(refused: Refused) -> Unshared {
         Refused::UnitUnsafe => Unshared::PathCharacters,
         Refused::HoldsHome | Refused::SteamSignIn => Unshared::NoFolder,
         Refused::InLibrary => Unshared::SteamLibrary,
+        Refused::OwnPrefix => Unshared::OwnPrefix,
+        Refused::PinnedPrefix => Unshared::PinnedPrefix,
         Refused::Unreadable => Unshared::Unreadable,
     }
 }
@@ -574,12 +617,30 @@ pub(super) fn record(state: &Path, id: &SeatId, record: &Record) {
     }
 }
 
-/// Doctor's rows about the owner's shortcuts for the made `seats`, each with whether it runs.
-pub(super) fn doctor_rows(state: &Path, seats: &[(SeatId, bool)]) -> Vec<Diagnostic> {
+/// Doctor's rows about the owner's shortcuts for the made `seats`, each with whether it runs, with
+/// the games the owner gave the seats from `box_dir`.
+pub(super) fn doctor_rows(
+    box_dir: &Path,
+    state: &Path,
+    seats: &[(SeatId, bool)],
+) -> Vec<Diagnostic> {
     let records = (safe_open::dir(state).ok())
         .and_then(|dir| read(&dir, unshared::RECORD_FILE, MAX_STEAM_FILE_BYTES))
         .unwrap_or_default();
-    unshared::doctor_rows(seats, &records, || listed(state))
+    unshared::doctor_rows(seats, &records, || listed(state), &prefix_games(box_dir))
+}
+
+/// The games the owner gives the seats though each runs in its own Proton prefix, from the
+/// box's [`unshared::PREFIX_GAMES_FILE`] in `box_dir`.
+pub(super) fn prefix_games(box_dir: &Path) -> PrefixGames {
+    let path = box_dir.join(unshared::PREFIX_GAMES_FILE);
+    match safe_open::read(&path, MAX_STEAM_FILE_BYTES) {
+        Ok(file) => PrefixGames::parse(&file.map(|(bytes, _)| bytes).unwrap_or_default()),
+        Err(error) => {
+            tracing::warn!(%error, "owner's prefix games unreadable; none given to seats");
+            PrefixGames::default()
+        }
+    }
 }
 
 /// The seat's appids into the box's library copy, beside every other seat's row, and into its
@@ -664,6 +725,137 @@ fn owns(path: &Path, uid: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The owner's shortcuts `entries` (appid, name, folder, launch options), listed in the box
+    /// catalog and in the Steam at `steam`, as a seat's start picks them with the owner's `prefix`
+    /// games. The owner is the test's own user.
+    fn pick_from(
+        base: &Path,
+        steam: &Path,
+        libraries: &[Library],
+        prefix: &PrefixGames,
+        entries: &[(u32, &str, PathBuf, &str)],
+    ) -> Picked {
+        use crate::steam::shortcuts::Value;
+        let text = |v: &str| Value::Str(v.as_bytes().to_vec());
+        let me = (
+            rustix::process::getuid().as_raw(),
+            rustix::process::getgid().as_raw(),
+        );
+        let passwd = |name: &str, (uid, gid)| Passwd {
+            name: name.into(),
+            uid,
+            gid,
+            gecos: String::new(),
+            home: base.join("home").join(name),
+        };
+        let (owner, seat) = (passwd("o", me), passwd("s", (4242, 4242)));
+        let state = base.join("state");
+        std::fs::create_dir_all(state.join("library")).unwrap();
+        let catalog: Vec<String> = (entries.iter())
+            .map(|(id, ..)| {
+                let id = shortcuts::game_id(*id);
+                format!(r#"{{"launch":{{"kind":"steam_appid","value":"{id}"}}}}"#)
+            })
+            .collect();
+        let catalog = format!(r#"{{"entries":[{}]}}"#, catalog.join(","));
+        std::fs::write(state.join("library/library.json"), catalog).unwrap();
+        let config = steam.join("userdata/1/config");
+        std::fs::create_dir_all(&config).unwrap();
+        let fields: Vec<Fields> = (entries.iter())
+            .map(|(id, name, folder, options)| {
+                std::fs::create_dir_all(folder).unwrap();
+                std::fs::write(folder.join("game.exe"), "x").unwrap();
+                let folder = folder.display();
+                vec![
+                    (
+                        b"appid".to_vec(),
+                        Value::Fixed(2, id.to_le_bytes().to_vec()),
+                    ),
+                    (b"AppName".to_vec(), text(name)),
+                    (b"Exe".to_vec(), text(&format!("\"{folder}/game.exe\""))),
+                    (b"StartDir".to_vec(), text(&format!("\"{folder}/\""))),
+                    (b"LaunchOptions".to_vec(), text(options)),
+                ]
+            })
+            .collect();
+        std::fs::write(config.join("shortcuts.vdf"), shortcuts::write(&fields)).unwrap();
+        pick(&state, &seat, &owner, steam, libraries, prefix)
+    }
+
+    /// A Proton game reaches a seat when Steam runs it in another prefix than the one it was
+    /// installed into, or when the owner gave it to the seats in the box's file. It stays off
+    /// otherwise when it runs in that prefix: by its appid, or through a prefix linked to it. Its
+    /// launch options naming the prefix keep it off even when given. Doctor shows the gift.
+    #[test]
+    #[ignore = "needs root: reads each folder as the owner through setpriv"]
+    fn a_proton_game_reaches_seats_only_from_another_prefix() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(temp.path()).unwrap();
+        let steam = base.join("home/o/.local/share/Steam");
+        let steamapps = steam.join("steamapps");
+        let compatdata = steamapps.join("compatdata");
+        std::fs::create_dir_all(&compatdata).unwrap();
+        let library = Library {
+            steamapps: steamapps.clone(),
+            key: "00aa".into(),
+            spots: Vec::new(),
+            anchor: None,
+        };
+        let game = compatdata.join("111/pfx/drive_c/Program Files/Game");
+        std::os::unix::fs::symlink(compatdata.join("111"), compatdata.join("555")).unwrap();
+        let pinned = "STEAM_COMPAT_DATA_PATH=/mnt/compatdata/111 %command%";
+        let users = compatdata.join("111/pfx/drive_c/users/steamuser/Games/G");
+        let box_dir = base.join("box");
+        std::fs::create_dir_all(&box_dir).unwrap();
+        let file = box_dir.join(unshared::PREFIX_GAMES_FILE);
+        std::fs::write(file, r#"{"shared":[666,333]}"#).unwrap();
+        let given = prefix_games(&box_dir);
+        let gift = compatdata.join("666/pfx/drive_c/Games/Gift");
+        let mut picked = pick_from(
+            &base,
+            &steam,
+            &[library],
+            &given,
+            &[
+                (666, "Gift", gift.clone(), ""),
+                (222, "Moved", game.clone(), ""),
+                (111, "Own", game.clone(), ""),
+                (333, "Pinned", game.clone(), pinned),
+                (555, "Linked", game.clone(), ""),
+                (444, "Users", users, ""),
+            ],
+        );
+        let shared: Vec<_> = (picked.entries.iter())
+            .filter_map(|entry| shortcuts::text(entry, "AppName"))
+            .collect();
+        assert_eq!(shared, ["Gift", "Moved"]);
+        let roots: Vec<_> = picked.overlays.iter().map(|o| &o.root).collect();
+        assert_eq!(roots, [&gift, &game]);
+        let given: Vec<_> = (picked.prefix_shared.iter())
+            .map(|s| (s.appid, s.reason))
+            .collect();
+        assert_eq!(given, [(666, Unshared::OwnPrefix)]);
+        let skipped: Vec<_> = (picked.skipped.iter())
+            .map(|s| (s.name.as_str(), s.reason))
+            .collect();
+        assert_eq!(
+            skipped,
+            [
+                ("Own", Unshared::OwnPrefix),
+                ("Pinned", Unshared::PinnedPrefix),
+                ("Linked", Unshared::OwnPrefix),
+                ("Users", Unshared::SteamLibrary),
+            ]
+        );
+        let (state, seat) = (base.join("state"), SeatId::parse("ab".repeat(16)).unwrap());
+        record(&state, &seat, &picked.record(false));
+        let rows = doctor_rows(&box_dir, &state, &[(seat, true)]);
+        let gift = rows
+            .iter()
+            .find_map(|row| row.prefix_game.filter(|g| g.appid == 666));
+        assert_eq!(gift.map(|g| g.shared), Some(true));
+    }
 
     #[test]
     fn a_folder_directly_in_the_home_stays_home() {

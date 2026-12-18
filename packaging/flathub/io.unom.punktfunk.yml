@@ -33,6 +33,9 @@ finish-args:
   # Steam Game Mode's interface size, read-only: the client reads the display block of
   # config.vdf and nothing else. The folder, because Steam replaces the file on save.
   - --filesystem=~/.local/share/Steam/config:ro
+  # The console's "Add a controller" searches, pairs, turns off and forgets controllers
+  # through BlueZ (crates/client/pf-bluetooth).
+  - --system-talk-name=org.bluez
 cleanup:
   - /include
   - /lib/pkgconfig

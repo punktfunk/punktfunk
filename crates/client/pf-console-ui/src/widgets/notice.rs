@@ -267,6 +267,30 @@ pub fn draw(
     rects
 }
 
+/// A notice's card, dp wide: a notice on a modal sheet.
+const CARD_W: f64 = 400.0;
+
+/// Paints `n` on a modal sheet centred in `area`, px: the part dims under the card, and the dim
+/// stops at the part's edge.
+pub fn draw_card(canvas: &Canvas, ui: &Frame, fonts: &Fonts, n: &Notice, area: Rect, k: f64) {
+    use crate::widgets::sheet::{self, Sheet};
+    let mut s = Sheet {
+        title: None,
+        hints: &[],
+        width: CARD_W,
+        height: 0.0,
+        look: sheet::Look::Modal,
+    };
+    let (room, _) = sheet::room(fonts, ui, area, &s, k);
+    s.height = height(fonts, ui, n, Stand::Region, room, k) / k;
+    canvas.save();
+    canvas.clip_rect(area, None, false);
+    sheet::draw(canvas, ui, fonts, area, &s, k, |ui, content| {
+        draw(canvas, ui, fonts, n, Stand::Region, content, k, 0.0);
+    });
+    canvas.restore();
+}
+
 /// `n` as a leaf of an element tree `w` × `h` px, standing in a region. Its buttons are
 /// focusable nodes with `ids` in order; `seen` hears each button's rectangle as it paints. The
 /// leaf keeps its own copy of `n`'s text, which a screen builds per frame and drops before the

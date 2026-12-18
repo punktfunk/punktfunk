@@ -43,14 +43,16 @@ impl Shell {
             .get_window_id()
             .and_then(|id| side.stream.as_ref()?.screens.screen_of(id));
         let overlay_took = self.overlay_takes(side.id, &event, screen.is_none());
-        let keys = self.key_step(&event, overlay_took);
+        let keys = Self::key_step(&mut side.keys, &event, overlay_took);
         let fired = keys.iter().any(|o| matches!(o, Out::Fire(..)));
         let facts = RouteFacts {
             on_primary: event.get_window_id() == Some(self.window.id()),
             on_screen: screen.is_some(),
             overlay_took,
             ring_open: side.ring_was_open,
-            inhibit_shortcuts: self.opts.inhibit_shortcuts,
+            inhibit_shortcuts: (side.stream.as_ref())
+                .and_then(|st| st.capture.as_ref())
+                .is_some_and(Capture::inhibit_shortcuts),
             native_scroll: self.scroll_routing.native_active,
             wheel_blocked: self.scroll_routing.blocked,
             captured: self.scroll_routing.captured_before,
@@ -143,8 +145,10 @@ impl Shell {
         self.aim.step(input, &facts)
     }
 
-    /// The keyboard leaves `side`: what it holds there lifts first ([`aim::leave`]).
+    /// The keyboard leaves `side`: what it holds there lifts first ([`aim::leave`]), in the
+    /// side's shortcuts too.
     pub(super) fn leave(&mut self, side: &mut Side) {
+        side.keys.lift();
         let captured = (side.stream.as_ref())
             .and_then(|st| st.capture.as_ref())
             .map(|cap| cap.captured());
@@ -164,20 +168,21 @@ impl Shell {
         }
     }
 
-    /// A key into the keyboard's shortcuts: a first press the console did not take, and every
-    /// release, so a key the console took on its way up never stays down in the engine.
-    fn key_step(&mut self, event: &Event, overlay_took: bool) -> Vec<Out> {
+    /// A key into `keys`, the shortcuts of the side it lands on: a first press the console did
+    /// not take, and every release, so a key the console took on its way up never stays down in
+    /// the engine.
+    fn key_step(keys: &mut shortcuts::Keys, event: &Event, overlay_took: bool) -> Vec<Out> {
         match *event {
             Event::KeyDown {
                 keycode,
                 scancode: Some(sc),
                 repeat: false,
                 ..
-            } if !overlay_took => self.keys.press(keycode, sc),
+            } if !overlay_took => keys.press(keycode, sc),
             Event::KeyUp {
                 scancode: Some(sc), ..
             } => {
-                self.keys.release(sc);
+                keys.release(sc);
                 Vec::new()
             }
             _ => Vec::new(),
@@ -432,11 +437,14 @@ impl Shell {
                     return Ok(());
                 }
                 self.present_sides(|_| FrameInput::Redraw)?;
-                // Match-window or a split: restamp the debounce. The request fires once
-                // `resize_decision`'s DEBOUNCE passes with no further size events,
+                // A split, or each stream under Match-window: restamp the debounce. The request
+                // fires once `resize_decision`'s DEBOUNCE passes with no further size events,
                 // never per drag-frame.
-                if self.opts.match_window || self.layout.count() > 1 {
-                    super::map::ask_sizes(sides);
+                let split = self.layout.count() > 1;
+                for st in sides.iter_mut().filter_map(|s| s.stream.as_mut()) {
+                    if split || st.params.match_window {
+                        st.resize_pending = Some(Instant::now());
+                    }
                 }
             }
             // Dragged to another monitor: latch grid and VRR verdict belong to
@@ -682,9 +690,10 @@ impl Shell {
 }
 
 impl Shell {
-    /// Whether window focus, Gaming Mode's overlay or a released capture wants the pads
-    /// masked. The ring is another owner; [`Shell::pad_owner_tick`] joins them.
-    pub(super) fn ui_wants_mask(&self, side: &Side) -> bool {
+    /// Whether the pads should be masked: first for window focus or Gaming Mode's overlay, on
+    /// every side; then for a released capture of `side`, the keyboard's side. The ring is
+    /// another owner; [`Shell::pad_owner_tick`] joins them.
+    pub(super) fn ui_wants_mask(&self, side: &Side) -> (bool, bool) {
         // Who owns the pad: capture, window focus, and Gaming Mode's overlay signal.
         // `pad_owner_tick` applies the mask on a change only, so an open QAM does not
         // re-flush the pads every iteration.
@@ -697,7 +706,10 @@ impl Shell {
         let capture = (side.stream.as_ref())
             .and_then(|st| st.capture.as_ref())
             .map(|cap| (cap.can_capture(), cap.captured()));
-        crate::route::pad_mask(self.focus_lost, overlay_now, capture)
+        (
+            crate::route::window_pad_mask(self.focus_lost, overlay_now),
+            crate::route::capture_pad_mask(capture),
+        )
     }
 
     /// Drain forwarded cursor shape/state of `side`'s stream and drive the local OS cursor —
@@ -840,7 +852,7 @@ impl Shell {
         #[cfg(not(target_os = "linux"))]
         let following = false;
         let want = text_input_want(
-            self.ring_keyboard,
+            self.ring_keyboard.is_some(),
             overlay.is_some_and(|o| o.text_input_active(side)),
             following,
             overlay.is_some_and(|o| o.text_input_secure(side)),
@@ -881,8 +893,9 @@ impl Shell {
     /// Who owns each side's pads: what their shortcuts fire, the ring, the mask, and a title
     /// playing here, which takes them from that side's console. Each gate names its side.
     /// `want_mask_ui` is [`Shell::ui_wants_mask`] of the keyboard's side, from before the pump
-    /// tick.
-    pub(super) fn pad_owner_tick(&mut self, sides: &mut [Side], want_mask_ui: bool) {
+    /// tick: its window half masks every side, its capture half only the keyboard's.
+    pub(super) fn pad_owner_tick(&mut self, sides: &mut [Side], want_mask_ui: (bool, bool)) {
+        let (window_mask, capture_mask) = want_mask_ui;
         let kb = keyboard_at(sides, &self.layout);
         // The worker reads the pads' shortcuts before the mask: the exit chord still works
         // with input released or the ring up. A side the window closed takes none.
@@ -929,7 +942,7 @@ impl Shell {
                 }
             }
             // One owner for the mask: any gate that wants the pads keeps them masked.
-            let mask = (want_mask_ui && i == kb) || ring_open;
+            let mask = crate::route::side_pad_mask(window_mask, capture_mask, i == kb, ring_open);
             if mask != side.mask_applied {
                 side.mask_applied = mask;
                 self.gamepad.set_masked(side.id, mask);
@@ -1027,6 +1040,17 @@ fn text_input_want(
     } else {
         following.then_some(TextWant::Following)
     }
+}
+
+/// The side whose ring holds the Keyboard slot on, after `side`'s ring presses it: the same
+/// side turns it off, another side takes it.
+pub(super) fn ring_keyboard_pressed(on: Option<SideId>, side: SideId) -> Option<SideId> {
+    (on != Some(side)).then_some(side)
+}
+
+/// The side whose ring holds the Keyboard slot on, after `side`'s stream ends or `side` closes.
+pub(super) fn ring_keyboard_ended(on: Option<SideId>, side: SideId) -> Option<SideId> {
+    on.filter(|&on| on != side)
 }
 
 /// The overlay's text area, swapchain pixels, in window coordinates: what SDL places the
@@ -1606,6 +1630,33 @@ mod tests {
             text_input_want(false, true, true, true, steam),
             Some(Following)
         );
+    }
+
+    /// The ring's Keyboard slot belongs to the side that turned it on: only that side's stream
+    /// end or close turns it off, and another side's press moves it there.
+    #[test]
+    fn the_ring_keyboard_belongs_to_the_side_that_asked() {
+        let mut sides = pf_client_core::sides::Sides::new(4);
+        let a = sides.keyboard();
+        let b = sides.open(pf_client_core::sides::Who::Keyboard).unwrap();
+        #[rustfmt::skip]
+        let pressed = [
+            ("a press turns it on for its side", None, b, Some(b)),
+            ("a second press of the same side turns it off", Some(b), b, None),
+            ("another side's press moves it there", Some(b), a, Some(a)),
+        ];
+        for (name, on, side, want) in pressed {
+            assert_eq!(ring_keyboard_pressed(on, side), want, "{name}");
+        }
+        #[rustfmt::skip]
+        let ended = [
+            ("its side's end turns it off", Some(b), b, None),
+            ("another side's end leaves it on", Some(b), a, Some(b)),
+            ("an end with it off leaves it off", None, a, None),
+        ];
+        for (name, on, side, want) in ended {
+            assert_eq!(ring_keyboard_ended(on, side), want, "{name}");
+        }
     }
 
     /// At 200 % a field drawn in swapchain pixels lands at half those numbers in window units.

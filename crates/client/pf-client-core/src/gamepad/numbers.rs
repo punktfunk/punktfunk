@@ -10,7 +10,8 @@
 //! One table serves every side of the window: the numbers freeze with the first stream on any
 //! side and are ordered again after the last. A controller that drops out of a game the rules
 //! hold keeps its wire pad on the host of its side, at rest and with no remove, until a
-//! controller resumes it ([`Numbers::resume`]) or the hold ends ([`Numbers::take_ended`]).
+//! controller resumes it ([`Numbers::resume`]) or the hold ends ([`Numbers::take_ended`]). A
+//! controller whose other link takes over resumes its pad the same way ([`Numbers::pass_on`]).
 //!
 //! A controller no stream holds shows its number: the number's colour on the light bar and the
 //! number on the player lights ([`Lit`]). Identify flashes it ([`flash`]).
@@ -20,7 +21,7 @@
 //!
 //! No SDL type: the tests below run on the Mac.
 
-use crate::menu_nav::PadInfo;
+use crate::menu_nav::{PadInfo, PadLink};
 use crate::players::{colour, Ask, Changed, Controller, Event, Placed, Players};
 use crate::sides::SideId;
 use punktfunk_core::config::GamepadPref;
@@ -99,6 +100,9 @@ pub(super) struct Numbers {
     ticked: Option<Instant>,
     /// What the steps moved since [`Self::take`].
     changed: Changed,
+    /// `(the link that stopped carrying a controller, the link that carries it now)`, since
+    /// [`Self::take_handed`].
+    handed: Vec<(u32, u32)>,
     /// The key the retired "Use controller" row stored, until its controller is counted.
     pin: Option<String>,
     /// The pin's controller went first in the order, and its key is still stored.
@@ -116,6 +120,7 @@ impl Numbers {
             acting: None,
             ticked: None,
             changed: Changed::default(),
+            handed: Vec::new(),
             pin: None,
             pin_placed: false,
         }
@@ -134,10 +139,17 @@ impl Numbers {
     }
 
     /// One event into the rules. A removed number whose pad is held ends that hold. The number
-    /// Change order waits on is on the board too.
+    /// Change order waits on is on the board too, and the acting mark follows a controller to
+    /// the link that carries it.
     fn step(&mut self, ev: Event, now: Instant) {
         let waits_on = self.players.waits_on();
         let c = self.players.step(ev, now);
+        for &(from, to) in &c.handed {
+            self.handed.push((from, to));
+            if self.acting == Some(from) {
+                self.acting = Some(to);
+            }
+        }
         self.changed.board |= self.players.waits_on() != waits_on;
         for &number in &c.removed {
             if let Some(i) = self.held.iter().position(|h| h.index + 1 == number) {
@@ -150,18 +162,26 @@ impl Numbers {
         self.changed.removed.extend(c.removed);
     }
 
-    /// A counted controller is open: the rules hear of it once, under its serial when SDL
-    /// reads one, else under its key.
-    pub(super) fn opened(&mut self, pad: u32, serial: Option<&str>, info: &PadInfo, now: Instant) {
-        if self.players.controller(pad).is_some() {
+    /// A counted controller is open on `link`: the rules hear of it once, under its serial when
+    /// SDL reads one, else under its key.
+    pub(super) fn opened(
+        &mut self,
+        pad: u32,
+        serial: Option<&str>,
+        info: &PadInfo,
+        link: PadLink,
+        now: Instant,
+    ) {
+        if self.knows(pad) {
             return;
         }
         let ev = Event::Connected {
             pad,
-            id: self.players.id_for(serial, &info.key),
+            id: self.players.id_for(serial, &info.key, link),
             name: info.name.clone(),
             at_start: self.at_start.contains(&pad),
             steam: info.steam_virtual,
+            link,
         };
         self.step(ev, now);
         if self.pin.as_deref() == Some(info.key.as_str()) {
@@ -171,11 +191,11 @@ impl Numbers {
         }
     }
 
-    /// Every controller the rules know that is not in `counted` is gone: unplugged, or a
-    /// virtual pad once a real one is there.
+    /// Every link the rules know that is not in `counted` is gone: unplugged, or a virtual pad
+    /// once a real one is there.
     pub(super) fn keep(&mut self, counted: &[u32], now: Instant) {
         let gone: Vec<u32> = (self.players.controllers().iter())
-            .filter_map(|c| c.pad)
+            .flat_map(|c| c.links())
             .filter(|pad| !counted.contains(pad))
             .collect();
         for pad in gone {
@@ -217,6 +237,15 @@ impl Numbers {
                 self.step(Event::HoldEnds { number }, now);
             }
         }
+        if !on {
+            // A pad kept for a link that never resumed it ends with its side's stream.
+            let (ended, kept) = std::mem::take(&mut self.held)
+                .into_iter()
+                .partition(|h| h.side == side);
+            self.held = kept;
+            self.ended
+                .extend(ended.iter().map(|h: &Held| (h.index, h.side)));
+        }
     }
 
     /// The window shows more than one side, or one again. During a split a held place waits
@@ -242,6 +271,32 @@ impl Numbers {
         self.players.controller(pad)
     }
 
+    /// The rules know link `pad`: it carries a controller, or it is a controller's other link.
+    pub(super) fn knows(&self, pad: u32) -> bool {
+        self.players.carrier(pad).is_some()
+    }
+
+    /// Link `pad` is a controller's other link, which the rules do not count.
+    pub(super) fn spare(&self, pad: u32) -> bool {
+        self.players.spare(pad)
+    }
+
+    /// The link that carries the controller `pad` is a link of; a command on either reaches it.
+    pub(super) fn carrier(&self, pad: u32) -> Option<u32> {
+        self.players.carrier(pad)
+    }
+
+    /// Controller `pad` is in use in a running game and every wire pad is taken.
+    pub(super) fn left_out(&self, pad: u32) -> bool {
+        self.players.left_out(pad)
+    }
+
+    /// `(from, to)` for each controller that link `to` carries now in place of link `from`:
+    /// the slot of `from` gives its wire pad to `to` ([`Self::pass_on`]).
+    pub(super) fn take_handed(&mut self) -> Vec<(u32, u32)> {
+        std::mem::take(&mut self.handed)
+    }
+
     pub(super) fn acting(&self) -> Option<u32> {
         self.acting
     }
@@ -260,9 +315,9 @@ impl Numbers {
         due
     }
 
-    /// The slot on wire pad `index` of `side` closes. True when the rules hold its number: the
-    /// host of that side keeps the pad, at rest, and no remove goes out. False: the caller
-    /// removes it.
+    /// The slot on wire pad `index` of `side` closes. True when the rules hold its number, or
+    /// another link of its controller resumes the pad ([`Self::pass_on`]): the host of that
+    /// side keeps the pad, at rest, and no remove goes out. False: the caller removes it.
     pub(super) fn hold(
         &mut self,
         index: u8,
@@ -271,6 +326,9 @@ impl Numbers {
         key: &str,
         pref: GamepadPref,
     ) -> bool {
+        if self.held.iter().any(|h| h.index == index && h.side == side) {
+            return true;
+        }
         let held = (self.players.controllers().iter())
             .any(|c| c.held.is_some() && c.number == Some(index + 1));
         if held {
@@ -283,6 +341,25 @@ impl Numbers {
             });
         }
         held
+    }
+
+    /// The slot on wire pad `index` of `side` closes because another link carries its
+    /// controller now: the host keeps the pad for that link to resume ([`Self::resume`]).
+    pub(super) fn pass_on(
+        &mut self,
+        index: u8,
+        side: SideId,
+        declared: GamepadPref,
+        key: &str,
+        pref: GamepadPref,
+    ) {
+        self.held.push(Held {
+            index,
+            side,
+            declared,
+            key: key.to_owned(),
+            pref,
+        });
     }
 
     /// A controller is declared on wire pad `index` of `side`. A hold of that side keeps the
@@ -301,9 +378,11 @@ impl Numbers {
         }
     }
 
-    /// The side whose host holds the number controller `pad` takes, while it holds it.
+    /// The side whose host holds the number controller `pad` takes, while it holds it. `None`
+    /// for a twin: the place it took may be its twin's, so it picks a side.
     pub(super) fn held_side(&self, pad: u32) -> Option<SideId> {
-        let number = self.controller(pad)?.number?;
+        let c = self.controller(pad)?;
+        let number = c.number.filter(|_| !self.players.twin(c))?;
         self.held
             .iter()
             .find(|h| h.index + 1 == number)
@@ -450,7 +529,7 @@ mod tests {
         let t = Instant::now();
         let mut alone = Numbers::new(Vec::new(), Vec::new());
         alone.stream(SideId::FIRST, true, t);
-        alone.opened(7, None, &info("Pad", false), t);
+        alone.opened(7, None, &info("Pad", false), PadLink::Unknown, t);
         assert_eq!(alone.due(&[7]), [(7, 0)]);
 
         let b = Placed {
@@ -458,8 +537,8 @@ mod tests {
             name: "B".into(),
         };
         let mut n = Numbers::new(vec![b], Vec::new());
-        n.opened(1, None, &info("A", false), t);
-        n.opened(2, None, &info("B", false), t);
+        n.opened(1, None, &info("A", false), PadLink::Unknown, t);
+        n.opened(2, None, &info("B", false), PadLink::Unknown, t);
         n.stream(SideId::FIRST, true, t);
         assert_eq!((number(&n, 1), number(&n, 2)), (Some(2), Some(1)));
         assert_eq!(n.due(&[1, 2]), [(2, 0), (1, 1)]);
@@ -475,13 +554,19 @@ mod tests {
         let mut n = Numbers::new(Vec::new(), Vec::new());
         n.stream(SideId::FIRST, true, t);
         for pad in [1, 2, 3] {
-            n.opened(pad, None, &info(&format!("P{pad}"), false), t);
+            n.opened(
+                pad,
+                None,
+                &info(&format!("P{pad}"), false),
+                PadLink::Unknown,
+                t,
+            );
         }
         assert_eq!(n.due(&[3, 1, 2]), [(1, 0), (2, 1), (3, 2)]);
         let live = |n: &Numbers| (number(n, 2), number(n, 3));
         n.keep(&[2, 3], t);
         assert_eq!(live(&n), (Some(2), Some(3)), "a drop");
-        n.opened(4, None, &info("P4", false), t);
+        n.opened(4, None, &info("P4", false), PadLink::Unknown, t);
         assert_eq!(n.due(&[4]), [(4, 0)], "a newcomer takes the free number");
         n.press(3, t, true);
         n.tick(t + Duration::from_secs(11 * 60));
@@ -495,8 +580,8 @@ mod tests {
         let t = Instant::now();
         let mut n = Numbers::new(Vec::new(), vec![1, 2]);
         n.stream(SideId::FIRST, true, t);
-        n.opened(1, None, &info("A", false), t);
-        n.opened(2, None, &info("B", false), t);
+        n.opened(1, None, &info("A", false), PadLink::Unknown, t);
+        n.opened(2, None, &info("B", false), PadLink::Unknown, t);
         assert!(n.due(&[1, 2]).is_empty());
         n.press(2, t, true);
         assert_eq!(n.due(&[1, 2]), [(2, 0)]);
@@ -516,8 +601,8 @@ mod tests {
         };
         let attach = |console| {
             let mut n = Numbers::new(vec![b.clone()], resting_at_start(console, vec![1, 2]));
-            n.opened(1, None, &info("A", false), t);
-            n.opened(2, None, &info("B", false), t);
+            n.opened(1, None, &info("A", false), PadLink::Unknown, t);
+            n.opened(2, None, &info("B", false), PadLink::Unknown, t);
             n.stream(SideId::FIRST, true, t);
             n.due(&[1, 2])
         };
@@ -533,7 +618,7 @@ mod tests {
         let t = Instant::now();
         let mut n = Numbers::new(Vec::new(), vec![5]);
         n.stream(SideId::FIRST, true, t);
-        n.opened(5, None, &info("A", false), t);
+        n.opened(5, None, &info("A", false), PadLink::Unknown, t);
         let mut undeclared = vec![5];
         let mut slots: Vec<(u32, u8, PadRoute)> = Vec::new();
         let mut wire: Vec<(&str, u8)> = Vec::new();
@@ -572,7 +657,7 @@ mod tests {
         assert_eq!(counted(&[(4, true), (2, true)]), [4, 2]);
 
         let mut n = Numbers::new(Vec::new(), Vec::new());
-        n.opened(1, None, &info("DualSense", false), t);
+        n.opened(1, None, &info("DualSense", false), PadLink::Unknown, t);
         n.press(1, t, true);
         n.press(2, t, true);
         assert_eq!((number(&n, 1), number(&n, 2)), (Some(1), None));
@@ -580,8 +665,20 @@ mod tests {
         assert!(n.due(&[2]).is_empty());
 
         let mut steam = Numbers::new(Vec::new(), vec![4, 2]);
-        steam.opened(4, None, &info("Steam Virtual Gamepad", true), t);
-        steam.opened(2, None, &info("Steam Virtual Gamepad", true), t);
+        steam.opened(
+            4,
+            None,
+            &info("Steam Virtual Gamepad", true),
+            PadLink::Unknown,
+            t,
+        );
+        steam.opened(
+            2,
+            None,
+            &info("Steam Virtual Gamepad", true),
+            PadLink::Unknown,
+            t,
+        );
         assert_eq!((number(&steam, 4), number(&steam, 2)), (Some(1), Some(2)));
     }
 
@@ -590,8 +687,8 @@ mod tests {
     fn acting_moves_only_when_another_controller_presses() {
         let t = Instant::now();
         let mut n = Numbers::new(Vec::new(), Vec::new());
-        n.opened(1, None, &info("A", false), t);
-        n.opened(2, None, &info("B", false), t);
+        n.opened(1, None, &info("A", false), PadLink::Unknown, t);
+        n.opened(2, None, &info("B", false), PadLink::Unknown, t);
         n.take();
         n.press(1, t, true);
         assert!(n.take().board);
@@ -606,8 +703,8 @@ mod tests {
     fn step_and_forget_reach_the_rules() {
         let t = Instant::now();
         let mut n = Numbers::new(Vec::new(), Vec::new());
-        n.opened(1, None, &info("A", false), t);
-        n.opened(2, None, &info("B", false), t);
+        n.opened(1, None, &info("A", false), PadLink::Unknown, t);
+        n.opened(2, None, &info("B", false), PadLink::Unknown, t);
         n.take();
         n.step_to(2, 1, t);
         assert_eq!((number(&n, 1), number(&n, 2)), (Some(2), Some(1)));
@@ -627,16 +724,16 @@ mod tests {
         let t = Instant::now();
         let pin = Some(info("B", false).key);
         let mut n = Numbers::new(Vec::new(), Vec::new()).retiring(pin.clone());
-        n.opened(1, None, &info("A", false), t);
+        n.opened(1, None, &info("A", false), PadLink::Unknown, t);
         assert!(!n.take_placed_pin(), "A is not the pin's controller");
         n.take();
-        n.opened(2, None, &info("B", false), t);
+        n.opened(2, None, &info("B", false), PadLink::Unknown, t);
         assert_eq!((number(&n, 2), number(&n, 1)), (Some(1), Some(2)));
         assert!(n.controller(2).unwrap().placed);
         assert!(n.take().order, "the order is saved");
         assert!(n.take_placed_pin(), "the stored key can go");
         assert!(!n.take_placed_pin(), "once");
-        n.opened(3, None, &info("B", false), t);
+        n.opened(3, None, &info("B", false), PadLink::Unknown, t);
         assert!(!n.take_placed_pin(), "a twin of it later changes nothing");
 
         let b = Placed {
@@ -644,7 +741,7 @@ mod tests {
             name: "B".into(),
         };
         let mut first = Numbers::new(vec![b], Vec::new()).retiring(pin);
-        first.opened(2, None, &info("B", false), t);
+        first.opened(2, None, &info("B", false), PadLink::Unknown, t);
         assert!(!first.take().order, "already first: nothing to save");
         assert!(first.take_placed_pin(), "and its key goes all the same");
     }
@@ -656,8 +753,14 @@ mod tests {
         let t = Instant::now();
         let pin = Some(info("B", false).key);
         let mut n = Numbers::new(Vec::new(), vec![1, 2]).retiring(pin);
-        n.opened(1, None, &info("A", false), t);
-        n.opened(2, Some("test-serial-b"), &info("B", false), t);
+        n.opened(1, None, &info("A", false), PadLink::Unknown, t);
+        n.opened(
+            2,
+            Some("test-serial-b"),
+            &info("B", false),
+            PadLink::Unknown,
+            t,
+        );
         n.press(1, t, true);
         n.press(2, t, true);
         assert_eq!((number(&n, 2), number(&n, 1)), (Some(1), Some(2)));
@@ -666,9 +769,9 @@ mod tests {
         assert!(n.take_placed_pin());
 
         let mut n = Numbers::new(Vec::new(), Vec::new()).retiring(Some(info("B", false).key));
-        n.opened(1, None, &info("A", false), t);
+        n.opened(1, None, &info("A", false), PadLink::Unknown, t);
         n.stream(SideId::FIRST, true, t);
-        n.opened(2, None, &info("B", false), t);
+        n.opened(2, None, &info("B", false), PadLink::Unknown, t);
         assert_eq!(number(&n, 1), Some(1), "a game keeps its numbers");
         assert_eq!(n.order().len(), 1);
     }
@@ -719,7 +822,13 @@ mod tests {
         let mut n = Numbers::new(Vec::new(), Vec::new());
         n.stream(SideId::FIRST, true, t);
         for &pad in pads {
-            n.opened(pad, None, &info(&format!("P{pad}"), false), t);
+            n.opened(
+                pad,
+                None,
+                &info(&format!("P{pad}"), false),
+                PadLink::Unknown,
+                t,
+            );
             n.press(pad, t, true);
         }
         n
@@ -762,8 +871,8 @@ mod tests {
         let t = Instant::now();
         let (left, right) = two_sides();
         let mut n = Numbers::new(Vec::new(), Vec::new());
-        n.opened(1, None, &info("A", false), t);
-        n.opened(2, None, &info("B", false), t);
+        n.opened(1, None, &info("A", false), PadLink::Unknown, t);
+        n.opened(2, None, &info("B", false), PadLink::Unknown, t);
         let step = |n: &mut Numbers| {
             n.step_to(2, 1, t);
             number(n, 2)
@@ -810,11 +919,47 @@ mod tests {
         n.split(true, t);
         n.stream(right, true, t);
         assert!(!close_on(&mut n, 3, 2, right, t));
-        n.opened(9, None, &info("P3", false), t + Duration::from_secs(30));
+        n.opened(
+            9,
+            None,
+            &info("P3", false),
+            PadLink::Unknown,
+            t + Duration::from_secs(30),
+        );
         assert_eq!(n.due(&[9]), [(9, 2)]);
         assert_eq!(n.held_side(9), Some(right), "it comes back on the right");
         assert_eq!(n.resume(2, right), Resumed::Kept(GamepadPref::DualSense));
         assert_eq!(n.held_side(9), None, "it holds nothing now");
+    }
+
+    /// Two controllers of one model and no serial both drop during a split. The one back
+    /// first takes the lowest free place of that model, which may be its twin's: it has no
+    /// side until it picks one, and neither has the twin after it.
+    #[test]
+    fn a_twin_back_on_a_held_number_picks_its_side() {
+        let t = Instant::now();
+        let (left, right) = two_sides();
+        let mut n = Numbers::new(Vec::new(), Vec::new());
+        n.stream(SideId::FIRST, true, t);
+        for (pad, name) in [(1, "Other"), (2, "Twin"), (3, "Twin")] {
+            n.opened(pad, None, &info(name, false), PadLink::Unknown, t);
+            n.press(pad, t, true);
+        }
+        n.split(true, t);
+        n.stream(right, true, t);
+        assert!(!close_on(&mut n, 2, 1, right, t));
+        assert!(!close_on(&mut n, 3, 2, left, t));
+        let later = t + Duration::from_secs(30);
+        n.opened(8, None, &info("Twin", false), PadLink::Unknown, later);
+        assert_eq!(n.due(&[8]), [(8, 1)], "the lowest held place of its model");
+        assert_eq!(n.held_side(8), None, "that place may be its twin's");
+        n.opened(9, None, &info("Twin", false), PadLink::Unknown, later);
+        assert_eq!(n.due(&[9]), [(9, 2)]);
+        assert_eq!(
+            n.held_side(9),
+            None,
+            "nor is the place left over surely its own"
+        );
     }
 
     /// During a split a new controller takes no held place: it takes a free number and has no
@@ -828,11 +973,11 @@ mod tests {
         n.split(true, t);
         n.stream(right, true, t);
         assert!(!close_on(&mut n, 2, 1, left, t));
-        n.opened(8, None, &info("Spare", false), t);
+        n.opened(8, None, &info("Spare", false), PadLink::Unknown, t);
         assert_eq!(number(&n, 8), Some(4), "a free number, not the held 2");
         assert_eq!(n.held_side(8), None, "no side until it picks one");
         assert_eq!(n.held_pads(t)[0].number, Some(2), "the place still waits");
-        n.opened(9, None, &info("P2", false), t);
+        n.opened(9, None, &info("P2", false), PadLink::Unknown, t);
         assert_eq!(n.due(&[9]), [(9, 1)], "its own place");
         assert_eq!(n.held_side(9), Some(left), "on the side that kept it");
     }
@@ -847,7 +992,7 @@ mod tests {
         n.split(true, t);
         n.stream(right, true, t);
         assert!(!close_on(&mut n, 2, 1, left, t));
-        n.opened(9, None, &info("P2", false), t);
+        n.opened(9, None, &info("P2", false), PadLink::Unknown, t);
         assert_eq!(n.due(&[9]), [(9, 1)]);
         assert_eq!(n.resume(1, right), Resumed::Elsewhere(left));
         assert!(n.take_ended().is_empty(), "no remove left for later");
@@ -895,7 +1040,13 @@ mod tests {
         let mut n = played(&[1, 2], t);
         assert!(!close(&mut n, 2, 1, t), "no remove");
         assert_eq!(n.held_pads(t)[0].number, Some(2));
-        n.opened(7, None, &info("P2", false), t + Duration::from_secs(30));
+        n.opened(
+            7,
+            None,
+            &info("P2", false),
+            PadLink::Unknown,
+            t + Duration::from_secs(30),
+        );
         assert_eq!(n.due(&[7]), [(7, 1)]);
         assert_eq!(
             n.resume(1, SideId::FIRST),
@@ -917,7 +1068,7 @@ mod tests {
         let mut n = played(&[1, 2, 3], t);
         assert!(!close(&mut n, 3, 2, t));
         assert!(!close(&mut n, 2, 1, t));
-        n.opened(8, None, &info("Spare", false), t);
+        n.opened(8, None, &info("Spare", false), PadLink::Unknown, t);
         assert_eq!(n.due(&[8]), [(8, 1)], "the lower held number");
         assert_eq!(
             n.resume(1, SideId::FIRST),
@@ -925,7 +1076,7 @@ mod tests {
         );
 
         n.at_start.push(9);
-        n.opened(9, None, &info("Resting", false), t);
+        n.opened(9, None, &info("Resting", false), PadLink::Unknown, t);
         assert!(n.due(&[9]).is_empty(), "a resting spare waits for a press");
         n.press(9, t, true);
         assert_eq!(n.due(&[9]), [(9, 2)]);
@@ -935,12 +1086,64 @@ mod tests {
         );
     }
 
+    /// A player on Bluetooth whose cable arrives goes on over the cable on the same wire pad:
+    /// the host keeps the pad and the cable resumes it with the kind built there. The cable
+    /// leaving hands it back the same way. No remove goes out.
+    #[test]
+    fn a_controller_keeps_its_wire_pad_across_its_links() {
+        let t = Instant::now();
+        let ds = GamepadPref::DualSense;
+        let mut n = played(&[1], t);
+        let dualsense = info("DualSense", false);
+        n.opened(2, Some("test-serial"), &dualsense, PadLink::Bluetooth, t);
+        n.press(2, t, true);
+        assert_eq!(n.due(&[2]), [(2, 1)]);
+        n.opened(3, Some("test-serial"), &dualsense, PadLink::Usb, t);
+        assert_eq!(n.take_handed(), [(2, 3)]);
+        assert!(
+            n.spare(2) && n.due(&[2]).is_empty(),
+            "Bluetooth is not counted"
+        );
+        assert_eq!((n.carrier(2), n.acting()), (Some(3), Some(3)));
+        n.pass_on(1, SideId::FIRST, ds, "k", ds);
+        assert!(n.hold(1, SideId::FIRST, ds, "k", ds), "no remove");
+        assert_eq!(n.due(&[3]), [(3, 1)]);
+        assert_eq!(n.held_side(3), Some(SideId::FIRST));
+        assert_eq!(n.resume(1, SideId::FIRST), Resumed::Kept(ds));
+        assert!(n.held_pads(t).is_empty());
+
+        n.keep(&[1, 2], t);
+        assert_eq!(n.take_handed(), [(3, 2)], "the cable leaves");
+        assert_eq!(n.due(&[2]), [(2, 1)]);
+        assert!(n.take().removed.is_empty() && n.take_ended().is_empty());
+
+        n.pass_on(1, SideId::FIRST, ds, "k", ds);
+        n.stream(SideId::FIRST, false, t);
+        assert_eq!(
+            n.take_ended(),
+            [(1, SideId::FIRST)],
+            "a pad no link resumed ends with its stream"
+        );
+    }
+
+    /// With every wire pad taken, a controller in use in a game has no number, is never
+    /// declared, and its card says it is left out.
+    #[test]
+    fn a_controller_past_the_last_wire_pad_is_left_out() {
+        let t = Instant::now();
+        let last = punktfunk_core::input::MAX_PADS as u32;
+        let pads: Vec<u32> = (1..=last + 1).collect();
+        let n = played(&pads, t);
+        assert!(n.due(&[last + 1]).is_empty());
+        assert!(n.left_out(last + 1) && !n.left_out(last));
+    }
+
     /// A controller that never sent input in this stream is removed at once, though others play.
     #[test]
     fn one_that_never_played_is_not_held() {
         let t = Instant::now();
         let mut n = played(&[1, 2], t);
-        n.opened(3, None, &info("Idle", false), t);
+        n.opened(3, None, &info("Idle", false), PadLink::Unknown, t);
         assert_eq!(n.due(&[3]), [(3, 2)]);
         assert!(close(&mut n, 3, 2, t), "the remove goes out");
         assert!(n.held_pads(t).is_empty());
@@ -1006,7 +1209,13 @@ mod tests {
         let t = Instant::now();
         let mut n = Numbers::new(Vec::new(), vec![4]);
         for pad in [1, 2, 3, 4] {
-            n.opened(pad, None, &info(&format!("P{pad}"), false), t);
+            n.opened(
+                pad,
+                None,
+                &info(&format!("P{pad}"), false),
+                PadLink::Unknown,
+                t,
+            );
         }
         n.take();
         n.change_order(Ask::Start, t);
@@ -1029,8 +1238,8 @@ mod tests {
     fn change_order_back_keeps_the_old_order() {
         let t = Instant::now();
         let mut n = Numbers::new(Vec::new(), Vec::new());
-        n.opened(1, None, &info("A", false), t);
-        n.opened(2, None, &info("B", false), t);
+        n.opened(1, None, &info("A", false), PadLink::Unknown, t);
+        n.opened(2, None, &info("B", false), PadLink::Unknown, t);
         n.change_order(Ask::Start, t);
         n.press(2, t, true);
         assert_eq!((number(&n, 1), number(&n, 2)), (Some(2), Some(1)));
@@ -1044,8 +1253,8 @@ mod tests {
     fn change_order_is_absent_in_a_game() {
         let t = Instant::now();
         let mut n = Numbers::new(Vec::new(), Vec::new());
-        n.opened(1, None, &info("A", false), t);
-        n.opened(2, None, &info("B", false), t);
+        n.opened(1, None, &info("A", false), PadLink::Unknown, t);
+        n.opened(2, None, &info("B", false), PadLink::Unknown, t);
         n.stream(SideId::FIRST, true, t);
         n.change_order(Ask::Start, t);
         assert_eq!(n.waits_on(), None);
@@ -1068,8 +1277,8 @@ mod tests {
         use crate::menu_nav::{MenuEvent, MenuNav, MenuSample};
         let t = Instant::now();
         let mut n = Numbers::new(Vec::new(), Vec::new());
-        n.opened(1, None, &info("A", false), t);
-        n.opened(2, None, &info("B", false), t);
+        n.opened(1, None, &info("A", false), PadLink::Unknown, t);
+        n.opened(2, None, &info("B", false), PadLink::Unknown, t);
         n.change_order(Ask::Start, t);
         let a = |down: bool| MenuSample {
             buttons: [down, false, false, false, false, false, false],

@@ -319,12 +319,15 @@ impl StreamState {
             windows: cfg!(target_os = "windows"),
             tenure,
             hold: tenure.hold(generation, crate::vdisplay::registry::shared),
+            video_caps: self.facts.format_facts.video_caps,
+            connect_caps: self.facts.terms.hello.video_caps,
         }
     }
 
     /// Plan `ask` and perform it: prepare (snapshot what it changes, apply the display change),
     /// build, then commit or roll back. `Err` only where the plan ends the session on a failed
-    /// build. The live mode asked again still tells the control task what is delivered (S5-6).
+    /// build. The live mode asked again still tells the control task what is delivered (S5-6),
+    /// and an HDR ask for the format that runs is answered with the codec that runs.
     /// A VR session has no display: it rebuilds its encoder for a rate and keeps everything else.
     pub(super) fn rebuild(&mut self, ask: RebuildAsk) -> Result<Rebuilt> {
         if self.vr.is_some() && !matches!(ask, RebuildAsk::Bitrate(_)) {
@@ -333,8 +336,14 @@ impl StreamState {
             )));
         }
         let Some(plan) = rebuild_plan::plan(&ask, &self.rebuild_facts()) else {
-            if let RebuildAsk::Mode(asked) = ask {
-                self.tell(self.live.geometry.delivered() != asked.mode());
+            match ask {
+                RebuildAsk::Mode(asked) => {
+                    self.tell(self.live.geometry.delivered() != asked.mode())
+                }
+                RebuildAsk::Hdr(_) => {
+                    let _ = self.ends.format_result_tx.send(Some(self.plan.codec));
+                }
+                _ => {}
             }
             return Ok(Rebuilt::Unchanged);
         };
@@ -429,10 +438,7 @@ impl StreamState {
             // SDR ask.
             RebuildAsk::Hdr(hdr) if self.facts.format_facts.follows => {
                 let connect = self.facts.terms.hello.video_caps;
-                self.facts.format_facts.video_caps = match hdr {
-                    true => connect,
-                    false => connect & !punktfunk_core::quic::VIDEO_CAP_HDR,
-                };
+                self.facts.format_facts.video_caps = rebuild_plan::hdr_caps(connect, hdr);
             }
             RebuildAsk::Hdr(_) => {
                 prep.refused = Some(anyhow::anyhow!(
@@ -2452,6 +2458,19 @@ pub(crate) mod tests {
             assert!(matches!(out, Ok(Rebuilt::Built)), "hdr {hdr}");
             assert_eq!(f.st.facts.format_facts.video_caps, read, "hdr {hdr}");
         }
+    }
+
+    /// An HDR ask for the format that runs builds nothing, and the control task hears at once
+    /// that the codec that runs stays.
+    #[test]
+    fn an_ask_for_the_running_format_is_answered_without_a_rebuild() {
+        let mut f = super::super::swap::tests::fake();
+        let connect = hdr_client(&mut f);
+        let codec = f.st.plan.codec;
+        let out = f.st.rebuild(RebuildAsk::Hdr(true));
+        assert!(matches!(out, Ok(Rebuilt::Unchanged)));
+        assert_eq!(f.st.facts.format_facts.video_caps, connect);
+        assert_eq!(f.codecs.try_recv().ok(), Some(Some(codec)));
     }
 
     /// An HDR ask that would relight a display another session is on is refused, and so is one

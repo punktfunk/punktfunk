@@ -3297,3 +3297,68 @@ fn a_toast_clears_the_focused_titles_band() {
         "{toast:?} reaches into the band at {band_top}"
     );
 }
+
+/// ☰ on a device that plays one stream opens the map with no sides from its host: the one side,
+/// the line that says so in place of "New side", no ☰ in the legend and no chip to click. Back
+/// closes it and answers nobody, and the root is the root again. Over a stream ☰ is the game's,
+/// and the desktop's ☰ waits for its run loop as before.
+#[test]
+fn menu_on_a_one_stream_device_opens_the_map_that_says_so() {
+    let one = pf_l10n::console::console_map_one_stream();
+    let pads = [PadInfo {
+        name: "DualSense".into(),
+        id: "7".into(),
+        number: Some(1),
+        forwarded: true,
+        acting: true,
+        ..Default::default()
+    }];
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = skia_safe::surfaces::raster_n32_premul((1280, 800)).unwrap();
+    let mut texts = |s: &mut Shell| {
+        crate::textprobe::begin();
+        s.render(surface.canvas(), 1280, 800, &fonts, None, None, &pads);
+        crate::textprobe::end()
+            .into_iter()
+            .map(|r| r.text)
+            .collect::<Vec<_>>()
+    };
+    let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+    s.device.platform = crate::platform::Platform::Android;
+    s.fake_clock = Some((100.0, 1.0 / 60.0));
+    texts(&mut s);
+    s.strip_focus = true;
+    assert!(s.at_root());
+    let before = texts(&mut s);
+    assert!(!before
+        .iter()
+        .any(|t| t == pf_l10n::console::console_map_title()));
+    s.one_stream_map(true);
+    assert_eq!(s.map_open(), Some(pf_client_core::sides::Who::Pad(7)));
+    assert!(!s.at_root(), "Back closes the map first");
+    let shown = texts(&mut s);
+    assert!(shown.iter().any(|t| t == one), "{shown:?}");
+    assert!(!shown
+        .iter()
+        .any(|t| t == pf_l10n::console::console_map_new_side()));
+    assert!(s
+        .hint_rects
+        .iter()
+        .all(|(k, _)| *k != crate::glyphs::HintKey::Menu));
+    s.handle_menu(MenuEvent::Back);
+    assert_eq!(s.map_open(), None);
+    assert!(s.take_map_action().is_none(), "the map answers nobody");
+    assert!(s.at_root());
+
+    s.in_stream = true;
+    s.one_stream_map(true);
+    assert_eq!(s.map_open(), None, "in a stream ☰ is the game's");
+
+    let (mut desk, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+    desk.one_stream_map(true);
+    assert_eq!(
+        desk.map_open(),
+        None,
+        "the desktop opens its map from its run loop"
+    );
+}

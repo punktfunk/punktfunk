@@ -1544,6 +1544,13 @@
 	"profiles_doctor_box": "Dieser Host",
 	"profiles_doctor_seat": "Seat",
 	"profiles_doctor_again": "Erneut prüfen",
+	"profiles_doctor_prefix_give": "An Seats geben",
+	"profiles_doctor_prefix_take_back": "Zurücknehmen",
+	"profiles_doctor_prefix_title": "{game} an die Seats geben?",
+	"profiles_doctor_prefix_body": "{game} läuft im Proton-Präfix seiner Installation. Ein Seat führt es in einem eigenen Präfix aus, ohne das, was der Installer in deins gelegt hat, und dort startet es vielleicht nicht. Seats bekommen es bei ihrem nächsten Start.",
+	"profiles_doctor_prefix_giving": "Wird gegeben…",
+	"profiles_doctor_prefix_failed": "Die Auswahl für die Seats konnte nicht gespeichert werden",
+	"profiles_doctor_prefix_taken_back": "Seats bekommen {game} ab ihrem nächsten Start nicht mehr.",
 	"profiles_doctor_notes": [
 		{
 			"declarations": [
