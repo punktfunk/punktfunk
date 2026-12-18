@@ -124,16 +124,17 @@ pub(crate) fn keyboard_grab(on: bool, inhibit: bool, keyboard: bool) -> bool {
     on && inhibit && keyboard
 }
 
-/// Whether the client's own UI keeps the pads off the wire: focus lost, Gaming Mode's
-/// overlay open, or a capture the player let go. `capture` is a live capture's
-/// `(can engage, engaged)`. One that can't engage, on grants without pointer and keyboard,
-/// was never let go.
-pub(crate) fn pad_mask(
-    focus_lost: bool,
-    overlay_open: bool,
-    capture: Option<(bool, bool)>,
-) -> bool {
-    focus_lost || overlay_open || capture == Some((true, false))
+/// Whether the window keeps every side's pads off the wire: focus lost, or Gaming Mode's
+/// overlay open.
+pub(crate) fn window_pad_mask(focus_lost: bool, overlay_open: bool) -> bool {
+    focus_lost || overlay_open
+}
+
+/// Whether a capture the player let go keeps the keyboard side's pads off the wire. `capture`
+/// is a live capture's `(can engage, engaged)`. One that can't engage, on grants without
+/// pointer and keyboard, was never let go.
+pub(crate) fn capture_pad_mask(capture: Option<(bool, bool)>) -> bool {
+    capture == Some((true, false))
 }
 
 #[cfg(test)]
@@ -252,23 +253,30 @@ mod tests {
         }
     }
 
-    /// The pads are the host's unless the client's UI wants them or the player let go.
+    /// The pads are the host's unless the client's UI wants them or the player let go. Focus
+    /// and Gaming Mode's overlay mask every side; a released capture only the keyboard's side.
     #[test]
     fn pads_leave_the_wire_for_the_ui_or_a_released_capture() {
         const ON: Option<(bool, bool)> = Some((true, true));
+        const OFF: Option<(bool, bool)> = Some((true, false));
         const NEVER: Option<(bool, bool)> = Some((false, false));
         #[rustfmt::skip]
         let rows = [
-            ("a released capture masks the pads", (false, false, Some((true, false))), true),
-            ("an engaged capture sends them", (false, false, ON), false),
-            ("no capture yet sends them", (false, false, None), false),
-            ("focus loss masks them", (true, false, ON), true),
-            ("Gaming Mode's overlay masks them", (false, true, ON), true),
-            ("controller-only access sends them", (false, false, NEVER), false),
-            ("controller-only access loses them with focus", (true, false, NEVER), true),
+            ("a released capture masks the pads", (false, false, OFF, true), true),
+            ("an engaged capture sends them", (false, false, ON, true), false),
+            ("no capture yet sends them", (false, false, None, true), false),
+            ("focus loss masks them", (true, false, ON, true), true),
+            ("Gaming Mode's overlay masks them", (false, true, ON, true), true),
+            ("controller-only access sends them", (false, false, NEVER, true), false),
+            ("controller-only access loses them with focus", (true, false, NEVER, true), true),
+            ("focus loss masks another side's pads", (true, false, None, false), true),
+            ("Gaming Mode's overlay masks another side's pads", (false, true, None, false), true),
+            ("a released capture leaves another side's pads", (false, false, OFF, false), false),
         ];
-        for (name, (focus_lost, overlay_open, capture), want) in rows {
-            assert_eq!(pad_mask(focus_lost, overlay_open, capture), want, "{name}");
+        for (name, (focus_lost, overlay_open, capture, keyboard_side), want) in rows {
+            let mask = window_pad_mask(focus_lost, overlay_open)
+                || (keyboard_side && capture_pad_mask(capture));
+            assert_eq!(mask, want, "{name}");
         }
     }
 }

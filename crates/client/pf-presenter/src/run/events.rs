@@ -682,9 +682,10 @@ impl Shell {
 }
 
 impl Shell {
-    /// Whether window focus, Gaming Mode's overlay or a released capture wants the pads
-    /// masked. The ring is another owner; [`Shell::pad_owner_tick`] joins them.
-    pub(super) fn ui_wants_mask(&self, side: &Side) -> bool {
+    /// Whether the pads should be masked: first for window focus or Gaming Mode's overlay, on
+    /// every side; then for a released capture of `side`, the keyboard's side. The ring is
+    /// another owner; [`Shell::pad_owner_tick`] joins them.
+    pub(super) fn ui_wants_mask(&self, side: &Side) -> (bool, bool) {
         // Who owns the pad: capture, window focus, and Gaming Mode's overlay signal.
         // `pad_owner_tick` applies the mask on a change only, so an open QAM does not
         // re-flush the pads every iteration.
@@ -697,7 +698,10 @@ impl Shell {
         let capture = (side.stream.as_ref())
             .and_then(|st| st.capture.as_ref())
             .map(|cap| (cap.can_capture(), cap.captured()));
-        crate::route::pad_mask(self.focus_lost, overlay_now, capture)
+        (
+            crate::route::window_pad_mask(self.focus_lost, overlay_now),
+            crate::route::capture_pad_mask(capture),
+        )
     }
 
     /// Drain forwarded cursor shape/state of `side`'s stream and drive the local OS cursor —
@@ -881,8 +885,9 @@ impl Shell {
     /// Who owns each side's pads: what their shortcuts fire, the ring, the mask, and a title
     /// playing here, which takes them from that side's console. Each gate names its side.
     /// `want_mask_ui` is [`Shell::ui_wants_mask`] of the keyboard's side, from before the pump
-    /// tick.
-    pub(super) fn pad_owner_tick(&mut self, sides: &mut [Side], want_mask_ui: bool) {
+    /// tick: its window half masks every side, its capture half only the keyboard's.
+    pub(super) fn pad_owner_tick(&mut self, sides: &mut [Side], want_mask_ui: (bool, bool)) {
+        let (window_mask, capture_mask) = want_mask_ui;
         let kb = keyboard_at(sides, &self.layout);
         // The worker reads the pads' shortcuts before the mask: the exit chord still works
         // with input released or the ring up. A side the window closed takes none.
@@ -929,7 +934,7 @@ impl Shell {
                 }
             }
             // One owner for the mask: any gate that wants the pads keeps them masked.
-            let mask = (want_mask_ui && i == kb) || ring_open;
+            let mask = window_mask || (capture_mask && i == kb) || ring_open;
             if mask != side.mask_applied {
                 side.mask_applied = mask;
                 self.gamepad.set_masked(side.id, mask);
