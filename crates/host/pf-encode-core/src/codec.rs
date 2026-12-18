@@ -541,7 +541,7 @@ pub fn clamp_to_engines(requested: u32, hw_max: u32, engines: u32) -> u32 {
 
 /// `PUNKTFUNK_VBV_FRAMES` — HRD/VBV size in frame intervals (default 1.0:
 /// each frame must fit its rate share, keeping sizes uniform for the pacer).
-/// Direct-NVENC, AMF and native VAAPI read it; Vulkan Video through `vbv_window_ms`.
+/// Direct-NVENC, AMF, QSV and native VAAPI read it; Vulkan Video through `vbv_window_ms`.
 /// Larger values let complex frames borrow bits at the cost of size variance.
 pub fn vbv_frames_env() -> f64 {
     crate::knobs::get().vbv_frames()

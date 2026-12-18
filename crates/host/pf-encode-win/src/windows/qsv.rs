@@ -389,7 +389,11 @@ fn codec_id(codec: Codec) -> u32 {
     }
 }
 
-/// Low-latency block: `AsyncDepth=1`, no B-frames, CBR, HRD off (no-IDR Reset), infinite GOP.
+/// Low-latency block: `AsyncDepth=1`, no B-frames, HRD off (no-IDR Reset), infinite GOP.
+///
+/// H.264 and HEVC run VBR at the session rate, each frame capped at one frame's share of it
+/// ([`max_frame_bytes`]). The runtime floors its buffer at two frames and ignores a frame cap
+/// under CBR, so CBR lets a P frame reach four frames' share and an IDR ten. AV1 keeps CBR.
 fn build_params(cfg: &EncodeConfig) -> ParamSet {
     // All-zero is VPL's documented initial state for every parameter and ext-buffer struct, and
     // bindgen's `Default` is all-zero for each one used here (no padding, or a zero-fill impl).
@@ -420,7 +424,11 @@ fn build_params(cfg: &EncodeConfig) -> ParamSet {
         e.GopPicSize = u16::MAX; // infinite GOP — IDR on demand only
         e.GopRefDist = 1; // no B-frames (latency + FIFO pairing)
         e.IdrInterval = 0;
-        e.RateControlMethod = vpl::MFX_RATECONTROL_CBR as u16;
+        e.RateControlMethod = if capped(cfg.codec) {
+            vpl::MFX_RATECONTROL_VBR
+        } else {
+            vpl::MFX_RATECONTROL_CBR
+        } as u16;
         e.NumRefFrame = NUM_REF_FRAMES;
         set_target_kbps(e, kbps);
         set_max_kbps(e, kbps);
@@ -461,15 +469,18 @@ fn build_params(cfg: &EncodeConfig) -> ParamSet {
     co.VuiNalHrdParameters = vpl::MFX_CODINGOPTION_OFF as u16;
     co.MaxDecFrameBuffering = NUM_REF_FRAMES;
 
-    // Intra-refresh: AVC/HEVC only — AV1 has no IntRefType.
-    let co2 = (cfg.intra_refresh && matches!(cfg.codec, Codec::H264 | Codec::H265)).then(|| {
+    // The frame cap, and intra refresh when asked: AVC/HEVC only, as AV1 has no IntRefType.
+    let co2 = capped(cfg.codec).then(|| {
         // SAFETY: all-zero is a valid `mfxExtCodingOption2`; header stamped below. Not
         // `Default`: this struct has padding, which the derived impl leaves unwritten.
         let mut b: Box<vpl::mfxExtCodingOption2> = Box::new(unsafe { std::mem::zeroed() });
         b.Header.BufferId = vpl::MFX_EXTBUFF_CODING_OPTION2 as u32;
         b.Header.BufferSz = std::mem::size_of::<vpl::mfxExtCodingOption2>() as u32;
-        b.IntRefType = 1; // vertical wave
-        b.IntRefCycleSize = intra_refresh_period(cfg.fps);
+        b.MaxFrameSize = max_frame_bytes(cfg.bitrate_bps, cfg.fps);
+        if cfg.intra_refresh {
+            b.IntRefType = 1; // vertical wave
+            b.IntRefCycleSize = intra_refresh_period(cfg.fps);
+        }
         b
     });
 
@@ -564,6 +575,18 @@ fn build_params(cfg: &EncodeConfig) -> ParamSet {
     };
     set.seal();
     set
+}
+
+/// Whether `codec` runs VBR under a per-frame cap. AV1 is unmeasured, so it keeps CBR.
+fn capped(codec: Codec) -> bool {
+    matches!(codec, Codec::H264 | Codec::H265)
+}
+
+/// The largest frame, in bytes: one frame's share of `bps`, scaled by `PUNKTFUNK_VBV_FRAMES`
+/// as NVENC and AMF scale their buffers.
+fn max_frame_bytes(bps: u64, fps: u32) -> u32 {
+    (bps as f64 / 8.0 / fps.max(1) as f64 * crate::vbv_frames_env()).clamp(1.0, u32::MAX as f64)
+        as u32
 }
 
 /// Idle `mfxExtRefListCtrl`: every `FrameOrder` is `MFX_FRAMEORDER_UNKNOWN`.
@@ -2207,6 +2230,35 @@ mod tests {
                 });
                 let vsi = set.vsi.expect("signal info");
                 assert_eq!(vsi.VideoFullRange, u16::from(full_range), "{codec:?}");
+            }
+        }
+    }
+
+    /// H.264 and HEVC run VBR with each frame capped at its share of the rate; AV1 runs CBR.
+    #[test]
+    fn h264_and_hevc_cap_each_frame_at_its_share() {
+        for codec in [Codec::H264, Codec::H265, Codec::Av1] {
+            let mut set = build_params(&EncodeConfig {
+                codec,
+                input: PixelFormat::Nv12,
+                width: 1920,
+                height: 1080,
+                fps: 60,
+                bitrate_bps: 30_000_000,
+                ten_bit: false,
+                hdr: false,
+                full_range: false,
+                intra_refresh: false,
+                hdr_meta: None,
+                low_power: true,
+            });
+            let rc = enc_of(mfx_of(&mut set.par)).RateControlMethod as u32;
+            let cap = set.co2.as_ref().map(|b| (b.MaxFrameSize, b.IntRefType));
+            if codec == Codec::Av1 {
+                assert_eq!((rc, cap), (vpl::MFX_RATECONTROL_CBR as u32, None));
+            } else {
+                assert_eq!(rc, vpl::MFX_RATECONTROL_VBR as u32, "{codec:?}");
+                assert_eq!(cap, Some((62_500, 0)), "{codec:?}");
             }
         }
     }
