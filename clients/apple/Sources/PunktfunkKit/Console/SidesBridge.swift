@@ -41,19 +41,33 @@ public final class SidesBridge {
     }
 
     /// A player's tag as the console draws it: the number's colour, and whether the number on
-    /// it is in dark ink.
+    /// it is in dark ink. A held place's tag also carries the share of its ink it keeps and the
+    /// sentence with the time it still waits.
     public struct Tag: Decodable, Equatable, Sendable {
         public let number: UInt8
         public let rgb: [UInt8]
         public let dark: Bool
+        public let alpha: Double?
+        public let line: String?
     }
 
-    /// What a side's stream shows of its players: their tags for a while after a change, and
-    /// whether it lost its last controller.
+    /// What a side's stream shows of its players: their tags for a while after a change, the
+    /// places held for it, and whether it lost its last controller.
     public struct Players: Equatable, Sendable {
         public var tags: [Tag] = []
+        public var held: [Tag] = []
         public var lost = false
         public init() {}
+    }
+
+    /// The tags of the places a stream shows held, from each number and the seconds it still
+    /// waits.
+    public nonisolated static func held(_ held: [(number: UInt8, seconds: UInt32)]) -> [Tag] {
+        guard !held.isEmpty else { return [] }
+        let text = "[" + held.map { "[\($0.number),\($0.seconds)]" }.joined(separator: ",") + "]"
+        guard let raw = punktfunk_sides_held(text) else { return [] }
+        defer { punktfunk_console_string_free(raw) }
+        return (try? JSONDecoder().decode([Tag].self, from: Data(String(cString: raw).utf8))) ?? []
     }
 
     /// The map's words Swift shows itself, in the console's language.

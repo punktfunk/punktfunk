@@ -409,6 +409,14 @@ char *punktfunk_sides_seat_profile(const PunktfunkSides *s, uint32_t side, const
 // `s` is live; `numbers` is NULL or a NUL-terminated string.
 char *punktfunk_sides_players(const PunktfunkSides *s, uint32_t side, const char *numbers);
 
+// The held places a stream shows, from `held` as `[[number, seconds left]]`: each a [`tag`]
+// with `"alpha"`, the share of its ink a held tag keeps, and `"line"`, the card's sentence
+// with the time it still waits. Free with `punktfunk_console_string_free`.
+//
+// # Safety
+// `held` is NULL or a NUL-terminated string.
+char *punktfunk_sides_held(const char *held);
+
 // The map's words that Swift shows itself, in the console's language:
 // `{"title", "lost_title", "lost_body"}`. Free with `punktfunk_console_string_free`.
 char *punktfunk_sides_words(void);

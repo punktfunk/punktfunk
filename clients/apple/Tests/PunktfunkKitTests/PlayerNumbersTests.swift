@@ -142,6 +142,29 @@ final class PlayerNumbersTests: XCTestCase {
         try leave([9801, 9803])
     }
 
+    /// A stream shows the places its own host keeps and those no host keeps, each dimmed with
+    /// the time it still waits in the card's words.
+    func testAStreamShowsThePlacesHeldForIt() throws {
+        let board = try XCTUnwrap(PlayerBoard.parse("""
+            {"controllers": [
+              {"pad": null, "id": "held:2", "name": "B", "number": 2, "placed": false,
+               "held": 272, "acting": false, "awaits": false, "colour": null},
+              {"pad": null, "id": "held:3", "name": "C", "number": 3, "placed": false,
+               "held": 30, "acting": false, "awaits": false, "colour": null}],
+             "removed": [], "waits_on": null, "board": true}
+            """))
+        let (a, b) = (UUID(), UUID())
+        let holding: [UUID: Set<UInt32>] = [b: [1]]
+        XCTAssertEqual(board.held(on: a, holding: holding).map(\.number), [3], "B's host keeps 2")
+        XCTAssertEqual(board.held(on: b, holding: holding).map(\.number), [2, 3])
+        let tags = SidesBridge.held(board.held(on: b, holding: holding))
+        XCTAssertEqual(tags.map(\.number), [2, 3])
+        XCTAssertLessThan(try XCTUnwrap(tags.first?.alpha), 1)
+        XCTAssertTrue(try XCTUnwrap(tags.first?.line).contains("4:32"))
+        XCTAssertTrue(try XCTUnwrap(tags.last?.line).contains("0:30"))
+        XCTAssertEqual(SidesBridge.held([]), [])
+    }
+
     /// Every controller steers: buttons and dpad OR'd, the stick from the pad furthest off
     /// centre.
     func testMenuInputMergesEveryController() {

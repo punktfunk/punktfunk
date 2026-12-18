@@ -773,7 +773,7 @@ fn face_line(face: Face) -> Option<String> {
 
 /// A held place's line, with the `left` seconds it waits as minutes and seconds. The card and
 /// the stream's chrome both say it.
-pub(crate) fn held_line(left: u32) -> String {
+pub fn held_line(left: u32) -> String {
     pf_l10n::console::console_pad_held(format!("{}:{:02}", left / 60, left % 60))
 }
 

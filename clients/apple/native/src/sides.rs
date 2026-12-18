@@ -195,6 +195,33 @@ pub unsafe extern "C" fn punktfunk_sides_players(
     })
 }
 
+/// The held places a stream shows, from `held` as `[[number, seconds left]]`: each a [`tag`]
+/// with `"alpha"`, the share of its ink a held tag keeps, and `"line"`, the card's sentence
+/// with the time it still waits. Free with `punktfunk_console_string_free`.
+///
+/// # Safety
+/// `held` is NULL or a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_sides_held(held: *const c_char) -> *mut c_char {
+    guard(std::ptr::null_mut(), || {
+        // SAFETY: NULL-or-NUL-terminated per the contract.
+        let text = unsafe { str_arg(held) };
+        let held: Vec<(u8, u32)> = text
+            .and_then(|t| serde_json::from_str(t).ok())
+            .unwrap_or_default();
+        let alpha = pf_console_ui::theme::CardState::Held.share(false);
+        let shown: Vec<_> = (held.into_iter())
+            .map(|(number, left)| {
+                let mut tag = tag(number);
+                tag["alpha"] = alpha.into();
+                tag["line"] = pf_console_ui::held_line(left).into();
+                tag
+            })
+            .collect();
+        out_string(serde_json::Value::from(shown).to_string())
+    })
+}
+
 /// Player `number`'s tag as the console draws it: `{"number", "rgb", "dark"}`, the number's
 /// colour and whether the number on it is in dark ink.
 fn tag(number: u8) -> serde_json::Value {
@@ -490,6 +517,22 @@ mod tests {
             -1,
             "nothing opens"
         );
+    }
+
+    /// A held place shows its tag, dimmed, and the time it still waits in the card's words.
+    #[test]
+    fn a_held_place_shows_its_dimmed_tag_and_time() {
+        // SAFETY: a NUL-terminated literal.
+        let held = take(unsafe { punktfunk_sides_held(c"[[2, 272]]".as_ptr()) });
+        assert_eq!(held[0]["number"], 2);
+        assert_eq!(held[0]["rgb"], tag(2)["rgb"]);
+        let quiet = pf_console_ui::theme::CardState::Held.share(false);
+        assert_eq!(held[0]["alpha"].as_f64(), Some(f64::from(quiet)));
+        let line = pf_l10n::console::console_pad_held("4:32".to_owned());
+        assert_eq!(held[0]["line"], line);
+        // SAFETY: NULL is allowed.
+        let none = take(unsafe { punktfunk_sides_held(std::ptr::null()) });
+        assert_eq!(none, serde_json::json!([]));
     }
 
     /// A tag carries its number's colour, and dark ink only on a light colour.

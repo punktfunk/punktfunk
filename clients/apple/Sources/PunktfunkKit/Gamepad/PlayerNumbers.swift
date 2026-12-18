@@ -69,6 +69,17 @@ public struct PlayerBoard: Decodable, Equatable, Sendable {
         waitsOn != nil && (card(pad)?.awaits ?? true)
     }
 
+    /// Each held number a stream on `side` shows, with the seconds it still waits: those its
+    /// host keeps, and those no side's host keeps. `holding` is each side's kept wire pads.
+    func held(on side: UUID, holding: [UUID: Set<UInt32>]) -> [(number: UInt8, seconds: UInt32)] {
+        controllers.compactMap { card in
+            guard card.pad == nil, let number = card.number, let seconds = card.held else { return nil }
+            let index = UInt32(number) - 1
+            let kept = holding.contains { $0.value.contains(index) }
+            return !kept || holding[side]?.contains(index) == true ? (number, seconds) : nil
+        }
+    }
+
     /// The number of wire pad `index` is in the remembered order.
     public func placed(_ index: UInt32) -> Bool {
         controllers.contains { $0.number.map(UInt32.init) == index + 1 && $0.placed }
@@ -290,6 +301,11 @@ extension GamepadManager {
     /// The arrival's `flags` word for wire pad `index`, with the placed mark when it applies.
     func arrival(_ index: UInt32) -> UInt32 {
         GamepadWire.arrival(index: index, placed: board.placed(index))
+    }
+
+    /// Each held number a stream on `side` shows, with the seconds it still waits.
+    public func held(on side: UUID) -> [(number: UInt8, seconds: UInt32)] {
+        board.held(on: side, holding: holding)
     }
 
     /// The side whose host keeps wire pad `index` for a held number holds it here.

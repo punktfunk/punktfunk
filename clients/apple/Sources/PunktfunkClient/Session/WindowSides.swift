@@ -374,8 +374,8 @@ final class WindowSides: ObservableObject {
 
     // MARK: - players over the picture
 
-    /// While split, a few times a second: each streaming side's player tags and its lost
-    /// controller, and what each side streams.
+    /// While split, a few times a second: each streaming side's player tags, the places held
+    /// for it and its lost controller, and what each side streams.
     private func follow() {
         guard split else {
             timer?.invalidate()
@@ -419,7 +419,9 @@ final class WindowSides: ObservableObject {
             guard let side = ids[s.id], side.model.connection != nil else { continue }
             let numbers = cards.filter { $0.pad.map(s.pads.contains) == true }
                 .compactMap(\.number).sorted()
-            shown[side.id] = bridge.players(s.id, numbers: numbers)
+            var here = bridge.players(s.id, numbers: numbers)
+            here.held = SidesBridge.held(GamepadManager.shared.held(on: side.id))
+            shown[side.id] = here
         }
         if shown != players { players = shown }
     }
@@ -548,7 +550,8 @@ extension Side {
 }
 
 /// A player number over a stream: a rounded square in the number's colour, the number bold in
-/// the ink Rust picks for that colour. Round is a profile's face, never a player's.
+/// the ink Rust picks for that colour, dimmed while its place is held. Round is a profile's
+/// face, never a player's.
 struct PlayerTag: View {
     let tag: SidesBridge.Tag
     /// The console's tag on a stream: its side in points, its corner and its number's size as
@@ -567,23 +570,51 @@ struct PlayerTag: View {
             .foregroundStyle(tag.dark ? Color.black : .white)
             .frame(width: Self.side, height: Self.side)
             .background(colour, in: RoundedRectangle(cornerRadius: Self.side * Self.corner))
+            .opacity(tag.alpha ?? 1)
+    }
+}
+
+/// A place held over a stream: its tag, dimmed, and the time it still waits.
+struct HeldPill: View {
+    let tag: SidesBridge.Tag
+
+    var body: some View {
+        HStack(spacing: 7) {
+            PlayerTag(tag: tag)
+            Text(tag.line ?? "")
+                .font(.geist(12, .medium, relativeTo: .caption))
+                .foregroundStyle(.white.opacity(0.9))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .glassBackground(Capsule())
+        .environment(\.colorScheme, .dark)
+        .accessibilityElement(children: .combine)
     }
 }
 
 /// What a streaming side of a split shows of its players: their tags for a while after a
-/// change, and a card once its last controller is gone. It takes no clicks.
+/// change, each place held for it, and once its last controller is gone a card over the dimmed
+/// picture with the time a place still waits. It takes no clicks.
 struct SidePlayers: View {
     let shown: SidesBridge.Players
+    /// The picture under the card, as the console's scrim dims a screen under a sheet.
+    static let dim = 0.45
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            HStack(spacing: 4) {
-                ForEach(shown.tags, id: \.number) { PlayerTag(tag: $0) }
+            if shown.lost { Color.black.opacity(Self.dim) }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 4) {
+                    ForEach(shown.tags, id: \.number) { PlayerTag(tag: $0) }
+                }
+                ForEach(shown.held, id: \.number) { HeldPill(tag: $0) }
             }
             .padding(12)
             if shown.lost, let words = WindowSides.words {
                 VStack(spacing: 6) {
                     Text(words.lostTitle).font(.geist(17, .semibold))
+                    ForEach(shown.held, id: \.number) { Text($0.line ?? "").font(.geist(15, .medium)) }
                     Text(words.lostBody).font(.geist(15, .regular)).opacity(0.7)
                 }
                 .multilineTextAlignment(.center)
