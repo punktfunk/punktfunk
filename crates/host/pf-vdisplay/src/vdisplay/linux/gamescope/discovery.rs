@@ -542,7 +542,7 @@ pub(super) fn find_gamescope_eis_socket(scope: Scope<'_>) -> Option<String> {
         let Ok(stream) = std::os::unix::net::UnixStream::connect(entry.path()) else {
             continue;
         };
-        let Some(rank) = scope.rank(listener_pid(&stream)) else {
+        let Some(rank) = scope.rank(crate::proc::listener_pid(&stream)) else {
             continue;
         };
         let mtime = entry
@@ -554,29 +554,6 @@ pub(super) fn find_gamescope_eis_socket(scope: Scope<'_>) -> Option<String> {
     live.into_iter()
         .max_by_key(|(rank, mtime, _)| (*rank, *mtime))
         .map(|(_, _, n)| n)
-}
-
-/// The pid that called `listen()` on the socket `stream` reached: the gamescope serving it.
-fn listener_pid(stream: &std::os::unix::net::UnixStream) -> Option<u32> {
-    use std::os::fd::AsRawFd;
-    let mut cred = libc::ucred {
-        pid: 0,
-        uid: 0,
-        gid: 0,
-    };
-    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    // SAFETY: the fd is open for the borrow of `stream`; `cred` and `len` are live out-pointers
-    // and `len` holds `cred`'s exact size.
-    let rc = unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            (&mut cred as *mut libc::ucred).cast(),
-            &mut len,
-        )
-    };
-    (rc == 0 && cred.pid > 0).then_some(cred.pid as u32)
 }
 
 /// No version warning — that belongs on the create path.
@@ -1330,7 +1307,7 @@ mod tests {
     }
 
     use super::{
-        best_node, dump_nodes, in_game_mode_unit, listener_pid, parse_patch_level, parse_version,
+        best_node, dump_nodes, in_game_mode_unit, parse_patch_level, parse_version,
         prepend_path_dir, steam_appid_from_launch, Scope, MIN_GAMESCOPE, MIN_GAMESCOPE_OVERLAY,
     };
 
@@ -1443,7 +1420,7 @@ mod tests {
         let path = dir.join("gamescope-0-ei");
         let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
         let stream = std::os::unix::net::UnixStream::connect(&path).unwrap();
-        assert_eq!(listener_pid(&stream), Some(std::process::id()));
+        assert_eq!(crate::proc::listener_pid(&stream), Some(std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
