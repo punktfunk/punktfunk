@@ -1591,13 +1591,6 @@
 	"profiles_doctor_box": "Cet hôte",
 	"profiles_doctor_seat": "Poste",
 	"profiles_doctor_again": "Vérifier à nouveau",
-	"profiles_doctor_prefix_give": "Donner aux postes",
-	"profiles_doctor_prefix_take_back": "Reprendre",
-	"profiles_doctor_prefix_title": "Donner {game} aux postes ?",
-	"profiles_doctor_prefix_body": "{game} s’exécute dans le préfixe Proton de son installation. Un poste l’exécute dans son propre préfixe, sans ce que l’installateur a mis dans le vôtre, et il risque de ne pas s’y lancer. Les postes le reçoivent à leur prochain démarrage.",
-	"profiles_doctor_prefix_giving": "Don en cours…",
-	"profiles_doctor_prefix_failed": "Impossible de changer les jeux que reçoivent les postes",
-	"profiles_doctor_prefix_taken_back": "Les postes ne reçoivent plus {game} à partir de leur prochain démarrage.",
 	"profiles_doctor_notes": [{
 		"declarations": ["input count", "local n = count: plural"],
 		"selectors": ["n"],

@@ -1591,13 +1591,6 @@
 	"profiles_doctor_box": "Questo host",
 	"profiles_doctor_seat": "Postazione",
 	"profiles_doctor_again": "Ricontrolla",
-	"profiles_doctor_prefix_give": "Dai alle postazioni",
-	"profiles_doctor_prefix_take_back": "Ritira",
-	"profiles_doctor_prefix_title": "Dare {game} alle postazioni?",
-	"profiles_doctor_prefix_body": "{game} viene eseguito nel prefisso di Proton in cui è stato installato. Una postazione lo esegue in un prefisso suo, senza ciò che l’installer ha messo nel tuo, quindi lì potrebbe non avviarsi. Le postazioni lo ricevono al prossimo avvio.",
-	"profiles_doctor_prefix_giving": "Assegnazione…",
-	"profiles_doctor_prefix_failed": "Impossibile cambiare i giochi che ricevono le postazioni",
-	"profiles_doctor_prefix_taken_back": "Le postazioni smettono di ricevere {game} dal prossimo avvio.",
 	"profiles_doctor_notes": [{
 		"declarations": ["input count", "local n = count: plural"],
 		"selectors": ["n"],

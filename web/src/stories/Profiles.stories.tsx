@@ -173,7 +173,6 @@ export const Doctor: Story = {
 			checking={false}
 			docs="windows-seats#troubleshooting"
 			onRecheck={noop}
-			onPrefixGame={noop}
 			onClose={noop}
 		/>
 	),

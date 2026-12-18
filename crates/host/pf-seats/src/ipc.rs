@@ -502,18 +502,6 @@ pub struct Diagnostic {
     pub id: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, String>,
-    /// The game the row's choice is about: one the owner may give the seats though it runs in
-    /// its own Proton prefix.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prefix_game: Option<PrefixGame>,
-}
-
-/// A non-Steam game of the owner's that runs in the Proton prefix it was installed into.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PrefixGame {
-    pub appid: u32,
-    /// The owner gave it to the seats, which run it in a prefix of their own.
-    pub shared: bool,
 }
 
 impl Diagnostic {
@@ -525,7 +513,6 @@ impl Diagnostic {
             seat_id: None,
             id: None,
             params: BTreeMap::new(),
-            prefix_game: None,
         }
     }
 

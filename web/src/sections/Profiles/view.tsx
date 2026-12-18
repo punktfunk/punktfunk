@@ -1047,44 +1047,24 @@ const byLevel = (a: SeatCheck, b: SeatCheck) =>
 /** A restart Windows asks for blocks like an error and reads as the next step. */
 const RESTART = { Icon: RotateCw, tone: "text-[var(--warning)]" } as const;
 
-/** A note about a game seats don't get, or get from its own prefix, passes no check, so it
- * shows no check mark. */
+/** A note that seats don't get a game passes no check, so it shows no check mark. */
 const NOTE = { Icon: Info, tone: "text-muted-foreground" } as const;
-const NOTES = new Set(["shortcut_left_out", "shortcut_prefix_shared"]);
 
 const look = (c: SeatCheck) => {
 	if (c.code === "restart") return RESTART;
-	if (NOTES.has(c.code) && c.level === "info") return NOTE;
+	if (c.code === "shortcut_left_out" && c.level === "info") return NOTE;
 	return LEVEL[c.level];
 };
 
-/**
- * Checks as a list, the worst first. A game that runs in its own Proton prefix offers the owner's
- * choice to give it to the seats or take it back (`onPrefixGame`).
- */
-const CheckList: FC<{
-	checks: SeatCheck[];
-	onPrefixGame?: (c: SeatCheck) => void;
-}> = ({ checks, onPrefixGame }) => (
+/** Checks as a list, the worst first. */
+const CheckList: FC<{ checks: SeatCheck[] }> = ({ checks }) => (
 	<ul className="flex flex-col gap-1.5 text-sm">
 		{[...checks].sort(byLevel).map((c, i) => {
 			const { Icon, tone } = look(c);
 			return (
 				<li key={`${c.code}-${i}`} className="flex items-start gap-2">
 					<Icon className={cn("mt-0.5 size-4 shrink-0", tone)} />
-					<span className="flex-1">{seatCheckText(c)}</span>
-					{c.prefix_game && onPrefixGame && (
-						<Button
-							variant="outline"
-							size="sm"
-							className="shrink-0"
-							onClick={() => onPrefixGame(c)}
-						>
-							{c.prefix_game.shared
-								? m.profiles_doctor_prefix_take_back()
-								: m.profiles_doctor_prefix_give()}
-						</Button>
-					)}
+					<span>{seatCheckText(c)}</span>
 				</li>
 			);
 		})}
@@ -1103,19 +1083,8 @@ export const DoctorDialog: FC<{
 	/** The docs route its troubleshooting lives at. */
 	docs: string;
 	onRecheck: () => void;
-	/** Gives the seats a row's game from its own Proton prefix, or takes it back. */
-	onPrefixGame: (c: SeatCheck) => void;
 	onClose: () => void;
-}> = ({
-	open,
-	doctor,
-	error,
-	checking,
-	docs,
-	onRecheck,
-	onPrefixGame,
-	onClose,
-}) => {
+}> = ({ open, doctor, error, checking, docs, onRecheck, onClose }) => {
 	const rows = doctor?.diagnostics ?? [];
 	const box = rows.filter((d) => !d.seat_id);
 	const seats = [
@@ -1131,7 +1100,7 @@ export const DoctorDialog: FC<{
 				{box.length > 0 && (
 					<section className="space-y-2">
 						<h3 className="text-sm font-medium">{m.profiles_doctor_box()}</h3>
-						<CheckList checks={box} onPrefixGame={onPrefixGame} />
+						<CheckList checks={box} />
 					</section>
 				)}
 				{seats.map((id) => {
@@ -1142,7 +1111,7 @@ export const DoctorDialog: FC<{
 								{checks.find((d) => d.seat_name)?.seat_name ??
 									m.profiles_doctor_seat()}
 							</h3>
-							<CheckList checks={checks} onPrefixGame={onPrefixGame} />
+							<CheckList checks={checks} />
 						</section>
 					);
 				})}

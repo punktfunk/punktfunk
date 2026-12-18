@@ -180,6 +180,33 @@ library names opens on the seat.
 The mount rules, and the roots and libraries each rule skips, are in
 `crates/host/pf-seats/src/linux/libraries.rs`.
 
+## The owner's non-Steam games
+
+At each start, the owner's Steam shortcuts that the box's catalog lists reach the seat's own
+Steam. The seat never writes to the owner's files: it sees each game through an overlay, with
+the seat's changes in a layer of its own.
+
+```text
+/run/media/punktfunk/shortcuts/<key>     what the seat's Steam runs
+  seats/<id>/overlays/<key>/upper        the seat's changes
+  seats/<id>/overlays/<key>/mask         a prefix only: hides the owner's profile, root's
+  the owner's folder, idmapped           read-only
+```
+
+- The shortcut's program, start folder and launch options are moved to the view.
+- A game Steam runs in another Proton prefix than the one it was installed into: the view holds
+  the game's folder, and the seat's Steam makes a prefix of its own.
+- A game Steam runs in the Proton prefix that holds it: the view holds that prefix's whole
+  `compatdata` folder, and the seat's `steamapps/compatdata/<appid>` is a link to the view.
+  A folder the seat already had at that name is renamed `<appid>.earlier`.
+- The mask hides the prefix's `pfx/drive_c/users`, `pfx/user.reg` and
+  `pfx/creation_sync_guard`. Proton finds them missing and writes a fresh profile for the seat's
+  user into its own layer, so the seat starts with no sign-ins or saves of the owner's.
+- A shortcut's custom Proton tool arrives the same way, linked into the seat's
+  `compatibilitytools.d`.
+
+The rules for which shortcuts reach a seat are in `crates/host/pf-seats/src/linux/shortcuts.rs`.
+
 ## Save exchange
 
 Each seat has `seats/<id>/saves/out` and `saves/in`. Both belong to the seat user, mode `0770`,
