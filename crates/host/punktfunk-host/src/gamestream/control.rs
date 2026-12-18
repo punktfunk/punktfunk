@@ -596,15 +596,12 @@ fn spawn(state: Arc<GsState>) -> Result<Running> {
                                     continue;
                                 }
 
-                                // Missing SessionAccess → GRANT_ALL. Input decrypts only
-                                // under the `/launch` key, so this is the ≤2 ms sliver
-                                // before the next tick's resolve (or an ungoverned session).
                                 on_receive(
                                     &state,
                                     packet.data(),
                                     &mut peer,
                                     &inj_tx,
-                                    access.as_ref().map(|a| a.state.grants).unwrap_or(GRANT_ALL),
+                                    filter_mask(&access),
                                 );
                             }
                         },
@@ -628,13 +625,20 @@ fn spawn(state: Arc<GsState>) -> Result<Running> {
                     peer.reset(&inj_tx);
                 }
                 peer.pump_outbound(&mut host, &state);
-                peer.pump_repeat(&inj_tx, access.as_ref().map(|a| a.state.grants).unwrap_or(GRANT_ALL));
+                peer.pump_repeat(&inj_tx, filter_mask(&access));
                 // ENet handshake/keepalive/retransmit pacing is the receive pass's idle wait
                 // above. Do not sleep on top of it.
             }
         })
         .context("spawn control thread")?;
     Ok(Running { stop, thread })
+}
+
+/// The mask the input filter judges each event against. With no session resolved it is full
+/// control: input decrypts only under the `/launch` key, so that is the ≤2 ms before the next
+/// tick's resolve, or a launch with no owner fingerprint.
+fn filter_mask(access: &Option<SessionAccess>) -> u32 {
+    access.as_ref().map(|a| a.state.grants).unwrap_or(GRANT_ALL)
 }
 
 /// Each 2 ms tick: resolve on a new owner, fold a console edit (watch poll), and cut the
