@@ -101,6 +101,13 @@ VENDORED_TREES = [
     ("GAV PSVR2 Player (through Halliday, crates/client/pf-psvr2)",
      "crates/client/pf-psvr2/src/vendor/halliday/LICENSE-GAV",
      "https://github.com/GAVProject/gav-psvr2-player-mac"),
+    # The PS VR2 lens model and its table, ported to Swift for the Mac client's VR presenter.
+    ("Halliday lens model (Swift port, clients/apple/Sources/PunktfunkKit/VR/vendor)",
+     "clients/apple/Sources/PunktfunkKit/VR/vendor/LICENSE-HALLIDAY",
+     "https://github.com/ThiagoTelho/halliday"),
+    ("Monado psvr2 lens model (through Halliday, clients/apple/Sources/PunktfunkKit/VR/vendor)",
+     "clients/apple/Sources/PunktfunkKit/VR/vendor/LICENSE-MONADO",
+     "https://gitlab.freedesktop.org/monado/monado"),
     # OS brand marks for the host-card OS icon (assets/os-icons/, CC BY 4.0 / CC0 /
     # Apache-2.0 — see assets/os-icons/README.md; clients embed per-platform derivatives).
     ("Font Awesome Free brand icons (vendored, assets/os-icons)",

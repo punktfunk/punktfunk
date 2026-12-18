@@ -29,6 +29,8 @@ let package = Package(
         .target(
             name: "PunktfunkKit",
             dependencies: ["PunktfunkCore", "PunktfunkShared"],
+            // The licences of the PS VR2 lens model's sources, kept beside the port.
+            exclude: ["VR/vendor/LICENSE-HALLIDAY", "VR/vendor/LICENSE-MONADO"],
             // OSS attribution shown by the app's Acknowledgements screen. Bundled here (not in the
             // app target) so it rides along via Bundle.module in both `swift build` and the Xcode
             // app, which links the PunktfunkKit product. Refresh with
