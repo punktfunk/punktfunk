@@ -766,6 +766,9 @@ jobs:
             /usr/local/cargo/git
           key: cargo-home-ci-${{ hashFiles('Cargo.lock') }}
           restore-keys: cargo-home-ci-
+      # A fork PR gets no cache secrets; without the passthrough, cargo dies at `rustc -vV`.
+      - name: sccache (no-op once the image bakes it)
+        run: sh scripts/ci/ensure-sccache.sh
       - name: Message check
         run: |
           git config --global --add safe.directory "$PWD"
