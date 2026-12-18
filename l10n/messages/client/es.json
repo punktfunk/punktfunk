@@ -1,6 +1,9 @@
 {
 	"player_stats_scale_pct": "Tamaño de las estadísticas",
 	"player_stats_scale_pct_hint": "Escala la superposición además del escalado propio de tu pantalla.",
+	"player_ui_scale_pct": "Tamaño de la interfaz",
+	"player_ui_scale_pct_hint": "Escala los menús y la superposición además del tamaño que elige tu sistema.",
+	"player_ui_scale_pct_automatic": "Automático",
 	"prefs_advanced_changed": [{
 		"declarations": ["input count", "local n = count: plural"],
 		"selectors": ["n"],

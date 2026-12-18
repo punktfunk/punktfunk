@@ -21,6 +21,8 @@ pub(super) struct OverlayFacts<'s> {
     height: u32,
     ten_bit: bool,
     scale: f32,
+    ui_scale: f32,
+    game_mode: Option<f32>,
     stats: Option<&'s [HudLine]>,
     stats_corner: HudCorner,
     stats_scale: f32,
@@ -49,6 +51,8 @@ impl OverlayFacts<'_> {
             height: self.height,
             ten_bit: self.ten_bit,
             scale: self.scale,
+            ui_scale: self.ui_scale,
+            game_mode: self.game_mode,
             stats: self.stats,
             stats_corner: self.stats_corner,
             stats_scale: self.stats_scale,
@@ -111,7 +115,12 @@ impl Shell {
             height,
             ten_bit: self.presenter.ten_bit(),
             // Re-read per frame: a drag to a monitor of another scale changes it.
-            scale: overlay_scale(self.window.display_scale(), self.osd_scale_pref),
+            scale: overlay_scale(
+                self.game_mode.map_or(self.window.display_scale(), |_| 1.0),
+                self.osd_scale_pref,
+            ),
+            ui_scale: stream.map_or(1.0, |st| st.params.ui_scale),
+            game_mode: self.game_mode,
             stats: live
                 .filter(|st| chrome && !st.osd.is_empty())
                 .map(|st| st.osd.as_slice()),

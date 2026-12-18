@@ -345,6 +345,9 @@ struct Shell {
     overlay: Option<Box<dyn Overlay>>,
     /// `knobs.osd_scale` on top of the display DPI: a preference, read once.
     osd_scale_pref: f32,
+    /// [`FrameCtx::game_mode`]: read at open and again on each return of the focus, which is
+    /// when the person may have moved Steam's slider.
+    game_mode: Option<f32>,
     /// `false` under `knobs.presenter_arrival`: no glass gate, no presenter window line.
     pacing_active: bool,
     /// The latch grid, the glass gate, the refresh probe and the slot pick: the panel's, so

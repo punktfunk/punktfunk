@@ -350,8 +350,13 @@ pub struct Settings {
     pub hud_placement: String,
     /// Stats overlay size in percent, on top of the display scale; resolve with
     /// [`punktfunk_core::hud::stats_scale`]. The stats panel only. Device-wide.
-    #[serde(default = "default_stats_scale_pct")]
+    #[serde(default = "hundred_pct")]
     pub stats_scale_pct: u16,
+    /// The whole interface's size in percent of the automatic size, the console and the stream
+    /// overlay together; resolve with [`punktfunk_core::hud::ui_scale`]. `100` follows the
+    /// system. Device-wide.
+    #[serde(default = "hundred_pct")]
+    pub ui_scale_pct: u16,
     /// Show how to leave for a few seconds when a stream starts. Device-wide.
     #[serde(default = "default_true")]
     pub exit_hint: bool,
@@ -549,7 +554,7 @@ fn default_pad_speaker() -> String {
     "pad".into()
 }
 
-fn default_stats_scale_pct() -> u16 {
+fn hundred_pct() -> u16 {
     100
 }
 
@@ -912,7 +917,8 @@ impl Default for Settings {
             stats_verbosity: None,
             advanced_stats: false,
             hud_placement: String::new(),
-            stats_scale_pct: default_stats_scale_pct(),
+            stats_scale_pct: hundred_pct(),
+            ui_scale_pct: hundred_pct(),
             exit_hint: true,
             keep_awake: true,
             show_advanced: false,
@@ -1570,6 +1576,7 @@ mod tests {
         assert_eq!(old.hud_placement, "");
         assert_eq!(old.hud_corner(HudCorner::TopLeft), HudCorner::TopLeft);
         assert_eq!(old.stats_scale_pct, 100);
+        assert_eq!(old.ui_scale_pct, 100);
         assert!(old.exit_hint);
         assert!(
             old.keep_awake,

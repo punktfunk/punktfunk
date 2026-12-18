@@ -72,6 +72,10 @@ pub struct Device {
     /// desktop overlay corrects each frame. `None` where nothing has said.
     #[serde(skip)]
     pub native_mode: Option<punktfunk_core::Mode>,
+    /// The system's interface size over the console's own: Steam Game Mode's slider, which the
+    /// desktop overlay corrects each frame. `1.0` where nothing has said.
+    #[serde(skip, default = "one")]
+    pub system_ui: f64,
     /// The device's own keyboard types into every open field, so this shell never raises its
     /// keyboard tray: Steam's on a Steam Deck, tvOS's on an Apple TV.
     #[serde(default)]
@@ -144,6 +148,7 @@ impl Default for Device {
             platform: desktop(),
             screen: None,
             native_mode: None,
+            system_ui: 1.0,
             system_keyboard: false,
             tv: false,
             spatial: false,
@@ -163,6 +168,10 @@ impl Default for Device {
 
 fn desktop() -> crate::platform::Platform {
     crate::platform::Platform::Desktop
+}
+
+fn one() -> f64 {
+    1.0
 }
 
 fn yes() -> bool {

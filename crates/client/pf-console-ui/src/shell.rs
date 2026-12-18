@@ -720,6 +720,16 @@ impl Shell {
         }
     }
 
+    /// The person's interface size, `1.0` for automatic.
+    pub(crate) fn person_ui(&self) -> f32 {
+        punktfunk_core::hud::ui_scale(self.settings.ui_scale_pct)
+    }
+
+    /// The console's size over the host's own scale: the system's, then the person's.
+    pub(crate) fn ui_size(&self) -> f64 {
+        self.device.system_ui * f64::from(self.person_ui())
+    }
+
     /// No input for [`crate::console::IDLE_AFTER`].
     pub(crate) fn idle(&self) -> bool {
         self.last_input.elapsed() >= crate::console::IDLE_AFTER

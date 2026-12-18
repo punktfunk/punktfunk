@@ -143,6 +143,14 @@ pub fn stats_scale(pct: u16) -> f32 {
     f32::from(pct.clamp(STATS_SCALE_PCTS[0], STATS_SCALE_PCTS[5])) / 100.0
 }
 
+/// Interface sizes offered, in percent of the automatic size: the stats size's rungs.
+pub const UI_SCALE_PCTS: [u16; 6] = STATS_SCALE_PCTS;
+
+/// A stored interface size as a multiplier, read like [`stats_scale`]. `1.0` is automatic.
+pub fn ui_scale(pct: u16) -> f32 {
+    stats_scale(pct)
+}
+
 /// One stage over a window, µs. `n == 0` means unmeasured, never zero latency.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[cfg_attr(

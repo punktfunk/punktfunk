@@ -33,8 +33,8 @@ pub use surface::{
 };
 pub use text::{build_fonts, build_fonts_with, Fonts, Styled, W};
 pub use tokens::{
-    corner, fade, scale_for, space, Tone, Type, ACCENT, ACCENT_FILL, ACCENT_WASH, EDGE_INSET,
-    FLOAT_RAISED, FLOAT_REST, GLYPH_STROKE, HAIRLINE, HALF_CAP, SIDE_FLOOR,
+    corner, fade, scale_for, sized, space, Tone, Type, ACCENT, ACCENT_FILL, ACCENT_WASH,
+    EDGE_INSET, FLOAT_RAISED, FLOAT_REST, GLYPH_STROKE, HAIRLINE, HALF_CAP, SIDE_FLOOR,
 };
 
 pub(crate) use ink::{hex_rgb, luma, over, FAILURE_RED};

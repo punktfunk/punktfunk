@@ -397,6 +397,7 @@ impl Shell {
                 // variant — it only mirrors who owns the pad — so regaining focus
                 // always lifts its half.
                 self.focus_lost = false;
+                self.game_mode = super::shell::game_mode();
                 // An auto-release (Alt-Tab) undoes itself; a chord release stays
                 // until the user opts in. With the ring up the grab waits for its close.
                 let side = &mut sides[keyboard_at(sides, &self.layout)];

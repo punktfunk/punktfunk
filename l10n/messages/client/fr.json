@@ -1,6 +1,9 @@
 {
 	"player_stats_scale_pct": "Taille des statistiques",
 	"player_stats_scale_pct_hint": "Agrandit ou réduit l’overlay, en plus de la mise à l’échelle de votre écran.",
+	"player_ui_scale_pct": "Taille de l’interface",
+	"player_ui_scale_pct_hint": "Agrandit ou réduit les menus et l’overlay, en plus de la taille choisie par votre système.",
+	"player_ui_scale_pct_automatic": "Automatique",
 	"prefs_advanced_changed": [{
 		"declarations": ["input count", "local n = count: plural"],
 		"selectors": ["n"],

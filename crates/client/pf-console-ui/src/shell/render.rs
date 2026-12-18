@@ -7,7 +7,7 @@ use crate::library::LibraryShared;
 use crate::model::HostRow;
 use crate::screens::{Bg, Ctx, Screen};
 use crate::theme::{
-    fade, scale_for, space, Fonts, Frame, Styled, Tone, Type, EDGE_INSET, HALF_CAP, W,
+    fade, scale_for, sized, space, Fonts, Frame, Styled, Tone, Type, EDGE_INSET, HALF_CAP, W,
 };
 use crate::widgets::{
     tag, text_tab, tray, Lead, Look, Mark, Pill, Size, Tag, Toward, Trail, TAG_ON_CARD,
@@ -129,7 +129,7 @@ impl Shell {
         }
     }
 
-    /// The compact map over the whole `w` × `h` window, at the scale of its height.
+    /// The compact map over the whole `w` × `h` window, at the console's scale for its height.
     pub(crate) fn draw_map(
         &mut self,
         canvas: &Canvas,
@@ -139,7 +139,7 @@ impl Shell {
         fonts: &Fonts,
         pads: &[PadInfo],
     ) {
-        let k = scale_for(f64::from(h));
+        let k = sized(scale_for(f64::from(h)), f64::from(h), self.ui_size());
         let area = Rect::from_wh(w as f32, h as f32);
         let dt = self
             .last_frame
@@ -147,7 +147,8 @@ impl Shell {
         map.draw(canvas, &self.ui, fonts, area, pads, k, dt);
     }
 
-    /// This console's open map over its stream, in a `w` × `h` part at the scale of its height.
+    /// This console's open map over its stream, in a `w` × `h` part at the console's scale for
+    /// its height.
     /// `false` while no map is open.
     #[cfg(all(any(target_os = "linux", windows), feature = "vulkan-overlay"))]
     pub(crate) fn draw_own_map(
@@ -158,10 +159,10 @@ impl Shell {
         fonts: &Fonts,
         pads: &[PadInfo],
     ) -> bool {
+        let k = sized(scale_for(f64::from(h)), f64::from(h), self.ui_size());
         let Some(map) = &mut self.map else {
             return false;
         };
-        let k = scale_for(f64::from(h));
         let area = Rect::from_wh(w as f32, h as f32);
         let dt = self
             .last_frame
@@ -173,7 +174,8 @@ impl Shell {
     /// One frame on the canvas as the caller placed and clipped it. The backdrop paints the
     /// viewport's full size; chrome and content lay out inside the insets by one canvas
     /// translate — screens never see insets. `k` is `viewport.scale`, else [`scale_for`] the
-    /// full height. A band's copy of the surface stays inside the canvas's clip.
+    /// full height, [`sized`] by [`Shell::ui_size`]. A band's copy of the surface stays inside
+    /// the canvas's clip.
     fn draw_in(
         &mut self,
         canvas: &Canvas,
@@ -237,7 +239,8 @@ impl Shell {
         let ins = viewport.insets;
         // Scale from FULL height even under insets: a landscape cutout is a side
         // inset and must not shrink type.
-        let k = viewport.scale.unwrap_or_else(|| scale_for(full_h));
+        let base = viewport.scale.unwrap_or_else(|| scale_for(full_h));
+        let k = sized(base, full_h, self.ui_size());
         // Layout origin is the safe-area top-left. Pointers enter the same space
         // via `last_insets` in `Shell::pointer`.
         let (w, h) = (

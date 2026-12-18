@@ -2003,6 +2003,32 @@ fn the_bitrate_ceiling_is_webos_only() {
     });
 }
 
+/// The interface size is a slider over the stats size's rungs, Automatic at 100 %, and an
+/// off-list stored size steps from its nearest rung.
+#[test]
+fn the_interface_size_steps_its_rungs() {
+    use crate::widgets::Control;
+    with_ctx(|ctx| {
+        let spec = row_spec(RowId::UiSize, ctx, &[]);
+        assert_eq!(spec.value.as_deref(), Some("Automatic"));
+        assert!(matches!(spec.control, Control::Slider(f) if (f - 0.2).abs() < 1e-6));
+        assert!(adjust(RowId::UiSize, 1, false, ctx));
+        assert_eq!(ctx.settings.ui_scale_pct, 125);
+        assert_eq!(
+            row_spec(RowId::UiSize, ctx, &[]).value.as_deref(),
+            Some("125%")
+        );
+        ctx.settings.ui_scale_pct = 200;
+        assert!(
+            !adjust(RowId::UiSize, 1, false, ctx),
+            "200 % is the last rung"
+        );
+        ctx.settings.ui_scale_pct = 110;
+        assert!(adjust(RowId::UiSize, -1, false, ctx));
+        assert_eq!(ctx.settings.ui_scale_pct, 75);
+    });
+}
+
 #[test]
 fn every_row_has_exactly_one_tab() {
     let mut seen: Vec<RowId> = Vec::new();
@@ -2012,7 +2038,7 @@ fn every_row_has_exactly_one_tab() {
             seen.push(*id);
         }
     }
-    assert_eq!(seen.len(), 76, "{seen:?}");
+    assert_eq!(seen.len(), 77, "{seen:?}");
     assert!(
         !seen.contains(&RowId::AdvancedChanged),
         "built per tab, never listed"

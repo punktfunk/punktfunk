@@ -30,6 +30,9 @@ finish-args:
   # engages on the ENABLE_GAMESCOPE_WSI and GAMESCOPE_WAYLAND_DISPLAY gamescope exports to the
   # apps it starts, so a desktop session leaves it idle.
   - --filesystem=xdg-run/gamescope-0
+  # Steam Game Mode's interface size, read-only: the client reads the display block of
+  # config.vdf and nothing else. The folder, because Steam replaces the file on save.
+  - --filesystem=~/.local/share/Steam/config:ro
 cleanup:
   - /include
   - /lib/pkgconfig

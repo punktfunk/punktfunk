@@ -8,7 +8,7 @@ pub use pf_client_core::session::AUDIO_FORMATS;
 use pf_client_core::settings::{MouseMode, TouchMode};
 use pf_client_core::trust::{HudCorner, StatsVerbosity};
 use pf_l10n::client;
-use punktfunk_core::hud::{stats_scale, STATS_SCALE_PCTS};
+use punktfunk_core::hud::{stats_scale, ui_scale, STATS_SCALE_PCTS, UI_SCALE_PCTS};
 
 /// A message, read when a row is built, so a table holds what to say and not the words.
 pub type Text = fn() -> &'static str;
@@ -165,6 +165,14 @@ pub mod index {
             .iter()
             .position(|c| *c == corner)
             .unwrap_or(0) as u32
+    }
+
+    /// The interface size's step nearest the stored size.
+    pub fn ui_size(s: &Settings) -> u32 {
+        let pct = (ui_scale(s.ui_scale_pct) * 100.0).round() as u16;
+        (0..UI_SCALE_PCTS.len())
+            .min_by_key(|i| UI_SCALE_PCTS[*i].abs_diff(pct))
+            .unwrap_or(1) as u32
     }
 
     /// The stats size in effect, on the offered steps; an off-step value reads as 100 %.
