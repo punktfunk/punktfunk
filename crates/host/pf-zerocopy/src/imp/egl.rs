@@ -408,6 +408,9 @@ pub struct EglImporter {
     converts: [Option<GlConvert>; 3],
     /// LINEAR path: Vulkan bridge (dmabuf → exportable OPAQUE_FD → CUDA), lazy on first frame.
     vk: Option<super::vulkan::VkBridge>,
+    /// A bridge call failed since the last [`Self::clear_linear_cache`], which then rebuilds
+    /// the bridge.
+    vk_faulted: bool,
     linear_pool: Option<cuda::BufferPool>,
     /// NV12 twin of [`linear_pool`](Self::linear_pool). Separate because a session may fall back to RGB mid-stream.
     linear_nv12_pool: Option<cuda::BufferPool>,
@@ -506,6 +509,7 @@ impl EglImporter {
             full_range,
             converts: [None, None, None],
             vk: None,
+            vk_faulted: false,
             linear_pool: None,
             linear_nv12_pool: None,
             egl_image_target,
@@ -525,9 +529,19 @@ impl EglImporter {
         Ok(self.vk.as_mut().expect("set above"))
     }
 
+    /// Run `f` on the bridge. A failure marks the bridge for [`Self::clear_linear_cache`].
+    fn on_bridge<T>(
+        &mut self,
+        f: impl FnOnce(&mut super::vulkan::VkBridge) -> Result<T>,
+    ) -> Result<T> {
+        let r = f(self.vk_bridge()?);
+        self.vk_faulted |= r.is_err();
+        r
+    }
+
     /// The fused convert lane (`vulkan/convert.rs`): the host's NVENC slot, imported once.
     pub fn register_slot(&mut self, id: u32, fd: std::os::fd::OwnedFd, size: u64) -> Result<()> {
-        self.vk_bridge()?.register_slot(id, fd, size)
+        self.on_bridge(|vk| vk.register_slot(id, fd, size))
     }
 
     pub fn forget_slots(&mut self) {
@@ -537,7 +551,7 @@ impl EglImporter {
     }
 
     pub fn set_cursor(&mut self, serial: u64, width: u32, height: u32, rgba: &[u8]) -> Result<()> {
-        self.vk_bridge()?.set_cursor(serial, width, height, rgba)
+        self.on_bridge(|vk| vk.set_cursor(serial, width, height, rgba))
     }
 
     /// One fused pass: dmabuf (any modifier) + cursor → the registered slot. Returns the
@@ -549,12 +563,12 @@ impl EglImporter {
         out: &super::proto::ConvertOut,
         cursor: Option<super::proto::CursorRect>,
     ) -> Result<u64> {
-        self.vk_bridge()?.convert(src, slot, out, cursor)
+        self.on_bridge(|vk| vk.convert(src, slot, out, cursor))
     }
 
     /// The convert timeline as an OPAQUE_FD for the host's CUDA import.
     pub fn convert_timeline_fd(&mut self) -> Result<std::os::fd::OwnedFd> {
-        self.vk_bridge()?.convert_timeline_fd()
+        self.on_bridge(|vk| vk.convert_timeline_fd())
     }
 
     /// Import a LINEAR dmabuf via the Vulkan bridge as packed RGB, or as two-plane NV12 through
@@ -587,11 +601,13 @@ impl EglImporter {
             self.vk = Some(super::vulkan::VkBridge::new(self.full_range)?);
         }
         let vk = self.vk.as_mut().expect("set above");
-        if nv12 {
+        let imported = if nv12 {
             vk.import_linear_nv12(plane.fd, plane.offset, plane.stride, width, height, pool)
         } else {
             vk.import_linear(plane.fd, plane.offset, plane.stride, height, pool)
-        }
+        };
+        self.vk_faulted |= imported.is_err();
+        imported
     }
 
     /// Drop the Vulkan bridge's cached per-fd import ([`super::vulkan::VkBridge::forget_fd`]).
@@ -603,10 +619,15 @@ impl EglImporter {
         }
     }
 
-    /// Drop the LINEAR import cache (Vulkan bridge and every per-fd source). PipeWire renegotiate
-    /// invalidates the keyed pool; a recycled fd must not resolve to a stale import.
+    /// Drop every per-fd import the Vulkan bridge holds. A renegotiated PipeWire pool and a
+    /// rebuilt encoder ring recycle fd numbers, and a recycled fd must not resolve to a stale
+    /// import. The bridge itself goes only after a failed call, to come up fresh.
     pub fn clear_linear_cache(&mut self) {
-        self.vk = None;
+        if std::mem::take(&mut self.vk_faulted) {
+            self.vk = None;
+        } else if let Some(vk) = self.vk.as_mut() {
+            vk.forget_imports();
+        }
     }
 
     /// DRM modifiers NVIDIA EGL can import for `fourcc` (`eglQueryDmaBufModifiersEXT`), advertised
