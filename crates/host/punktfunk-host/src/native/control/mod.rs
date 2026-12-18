@@ -437,6 +437,7 @@ struct ControlTask {
     excluded: u8,
     asked: u8,
     asked_hdr: Option<bool>,
+    hdr_turn: inbound::HdrTurn,
     probe_spacing: ProbeSpacing,
     /// An RFI ask is a frame parity could not repair; the report that closes the window
     /// carries only what parity did repair.
@@ -497,6 +498,9 @@ pub(super) async fn run(task: Task) {
         return;
     }
     loop {
+        let hdr_due = c.hdr_turn.deadline();
+        let hdr_at =
+            tokio::time::Instant::from_std(hdr_due.unwrap_or_else(std::time::Instant::now));
         let step = tokio::select! {
             fb = c.task.feedback_rx.recv() => c.on_feedback(fb).await,
             // The reader keeps a partial frame for the next call.
@@ -528,6 +532,7 @@ pub(super) async fn run(task: Task) {
                 c.emit_link();
                 Ok(())
             }
+            _ = tokio::time::sleep_until(hdr_at), if hdr_due.is_some() => c.on_hdr_due().await,
             outcome = c.task.ends.format_result_rx.recv() => c.on_format_result(outcome).await,
             delivered = c.task.ends.reconfig_result_rx.recv() => c.on_delivered(delivered).await,
         };
@@ -576,6 +581,7 @@ impl ControlTask {
             excluded: 0,
             asked: 0,
             asked_hdr: None,
+            hdr_turn: Default::default(),
             probe_spacing: ProbeSpacing::default(),
             unrecovered: UnrecoveredRun::default(),
             offload_guard,

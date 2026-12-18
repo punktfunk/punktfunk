@@ -59,6 +59,18 @@ pub(super) struct RebuildFacts {
     pub(super) tenure: Tenure,
     /// Another session is on the display: its mode stays put.
     pub(super) hold: Hold,
+    /// The client's abilities the format rule reads now, and those its connect stated.
+    pub(super) video_caps: u8,
+    pub(super) connect_caps: u8,
+}
+
+/// The client's abilities the format rule reads after an HDR ask: those of the connect, less
+/// HDR on an SDR ask.
+pub(super) fn hdr_caps(connect: u8, hdr: bool) -> u8 {
+    match hdr {
+        true => connect,
+        false => connect & !punktfunk_core::quic::VIDEO_CAP_HDR,
+    }
 }
 
 /// How the replacement is built.
@@ -199,8 +211,8 @@ pub(super) struct RebuildPlan {
 
 /// The rebuild `ask` needs, or `None`: a switch to the compositor that runs, the live mode and
 /// view asked again (S5-6), on a shared display a size it already frames, a new mode on
-/// gamescope, a topology generation already followed or no IDD-push to follow. A joiner alone
-/// on its display builds its own.
+/// gamescope, an HDR ask the rule already reads, a topology generation already followed or no
+/// IDD-push to follow. A joiner alone on its display builds its own.
 pub(super) fn plan(ask: &RebuildAsk, f: &RebuildFacts) -> Option<RebuildPlan> {
     let live = f.intent;
     // PyroWave pins each intent's picture at the session's bits per pixel, and an Automatic
@@ -305,6 +317,8 @@ pub(super) fn plan(ask: &RebuildAsk, f: &RebuildFacts) -> Option<RebuildPlan> {
             },
             ..at_live
         },
+        // The rule would read the abilities it reads now: the format that runs stays.
+        RebuildAsk::Hdr(hdr) if hdr_caps(f.connect_caps, hdr) == f.video_caps => return None,
         // The depth, HDR and chroma rule judges the mode the session runs (S2-5), for the codec
         // asked or, on an HDR ask, the one that runs. A joiner took the display's format at
         // admission and does not follow it.
@@ -448,8 +462,14 @@ mod tests {
             windows: false,
             tenure: Tenure::of(None, false),
             hold: Hold::Alone,
+            video_caps: HDR_CLIENT,
+            connect_caps: HDR_CLIENT,
         }
     }
+
+    /// An HDR client's abilities, as its connect stated them.
+    const HDR_CLIENT: u8 =
+        punktfunk_core::quic::VIDEO_CAP_HDR | punktfunk_core::quic::VIDEO_CAP_10BIT;
 
     const SMALL: Mode = Mode {
         width: 1280,
@@ -810,6 +830,24 @@ mod tests {
                     ..at_live(SwapReason::Format, Build::Once)?
                 })
             },
+        },
+        Row {
+            name: "HDR ask for the HDR that runs: nothing",
+            ask: || RebuildAsk::Hdr(true),
+            facts: |_| {},
+            want: || None,
+        },
+        Row {
+            name: "SDR ask while SDR runs: nothing",
+            ask: || RebuildAsk::Hdr(false),
+            facts: |f| f.video_caps = hdr_caps(HDR_CLIENT, false),
+            want: || None,
+        },
+        Row {
+            name: "HDR ask from a client whose connect stated no HDR: nothing",
+            ask: || RebuildAsk::Hdr(true),
+            facts: |f| (f.video_caps, f.connect_caps) = (0, 0),
+            want: || None,
         },
         Row {
             name: "content turned HDR: the capture re-attaches as after a loss, in the new \
