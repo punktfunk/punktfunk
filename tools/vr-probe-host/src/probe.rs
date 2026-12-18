@@ -12,6 +12,25 @@ use std::time::{Duration, Instant};
 
 /// Mixed frames printed in full; the rest are only counted.
 const MIXED_SHOWN: u64 = 20;
+/// How long each kind of pose lasts in `--poses mixed`.
+const PHASE_S: f32 = 3.0;
+/// A jump back of more than [`RESTART_BACK`] to a frame number below this is a new `hdr-app`
+/// counting from zero; SteamVR's fade-in hides a new game's first frames.
+const RESTART_BELOW: u16 = 512;
+const RESTART_BACK: u16 = 16;
+
+/// The poses the probe writes.
+#[derive(Clone, Copy, PartialEq)]
+enum Poses {
+    Fresh,
+    /// Fresh, then 600 ms old, then 300 ms ahead, each for [`PHASE_S`], round and round.
+    Mixed,
+}
+
+/// Which pose `--poses mixed` writes at `t` seconds: 0 fresh, 1 stale, 2 leading.
+fn phase(t: f32) -> usize {
+    (t / PHASE_S) as usize % 3
+}
 
 struct Options {
     seconds: f64,
@@ -23,6 +42,7 @@ struct Options {
     hz: u32,
     node: PathBuf,
     report: f64,
+    poses: Poses,
 }
 
 fn options(args: Vec<String>) -> Result<Options> {
@@ -36,6 +56,7 @@ fn options(args: Vec<String>) -> Result<Options> {
         hz: 90,
         node: "/dev/dri/renderD128".into(),
         report: 10.0,
+        poses: Poses::Fresh,
     };
     let mut it = args.into_iter();
     while let Some(flag) = it.next() {
@@ -57,6 +78,13 @@ fn options(args: Vec<String>) -> Result<Options> {
             "--hz" => o.hz = num()? as u32,
             "--report" => o.report = num()?,
             "--node" => o.node = value.into(),
+            "--poses" => {
+                o.poses = match value.as_str() {
+                    "fresh" => Poses::Fresh,
+                    "mixed" => Poses::Mixed,
+                    _ => bail!("--poses fresh|mixed"),
+                }
+            }
             "--eye" => {
                 let (w, h) = value.split_once('x').context("--eye WxH")?;
                 o.eye = (w.parse()?, h.parse()?);
@@ -67,6 +95,7 @@ fn options(args: Vec<String>) -> Result<Options> {
     Ok(o)
 }
 
+/// Runs the sessions; an error when any session counted a failure, so a run that passes exits 0.
 pub fn run(args: Vec<String>) -> Result<()> {
     let o = options(args)?;
     let path = VrServer::default_path()?;
@@ -74,22 +103,23 @@ pub fn run(args: Vec<String>) -> Result<()> {
     println!("listening on {}", path.display());
     let mut reader = Reader::new()?;
     let stop = AtomicBool::new(false);
+    let begin = Instant::now();
     std::thread::scope(|s| {
-        s.spawn(|| write_poses(&server, &stop));
+        s.spawn(|| write_poses(&server, &stop, o.poses, begin));
         let out = if o.cycles == 0 {
-            session(&server, &mut reader, &o, o.seconds).map(|_| ())
+            session(&server, &mut reader, &o, o.seconds, begin).map(|_| ())
         } else {
-            cycles(&server, &mut reader, &o)
+            cycles(&server, &mut reader, &o, begin)
         };
         stop.store(true, Ordering::Relaxed);
         out
     })
 }
 
-fn cycles(server: &VrServer, reader: &mut Reader, o: &Options) -> Result<()> {
+fn cycles(server: &VrServer, reader: &mut Reader, o: &Options, begin: Instant) -> Result<()> {
     for n in 1..=o.cycles {
         println!("== cycle {n}: session open");
-        let frames = session(server, reader, o, o.on)?;
+        let frames = session(server, reader, o, o.on, begin)?;
         println!("== cycle {n}: session closed after {frames} frames");
         let end = Instant::now() + Duration::from_secs_f64(o.off);
         while Instant::now() < end {
@@ -104,10 +134,15 @@ fn cycles(server: &VrServer, reader: &mut Reader, o: &Options) -> Result<()> {
 }
 
 /// A head at standing height that turns 30° either way every eight seconds.
-fn write_poses(server: &VrServer, stop: &AtomicBool) {
-    let start = Instant::now();
+fn write_poses(server: &VrServer, stop: &AtomicBool, poses: Poses, begin: Instant) {
     while !stop.load(Ordering::Relaxed) {
-        let t = start.elapsed().as_secs_f32();
+        let t = begin.elapsed().as_secs_f32();
+        let now = pf_vr::proto::monotonic_ns();
+        let sample_ns = match (poses, phase(t)) {
+            (Poses::Mixed, 1) => now - 600_000_000,
+            (Poses::Mixed, 2) => now + 300_000_000,
+            _ => now,
+        };
         let w = std::f32::consts::TAU / 8.0;
         let yaw = 0.5 * (w * t).sin();
         let head = BodyPose {
@@ -118,7 +153,7 @@ fn write_poses(server: &VrServer, stop: &AtomicBool) {
             tracking: tracking::TRACKED,
         };
         server.write_pose(&PoseSample {
-            sample_ns: pf_vr::proto::monotonic_ns(),
+            sample_ns,
             present: present::HEAD,
             head,
             ..PoseSample::default()
@@ -137,15 +172,80 @@ struct Count {
     out_of_order: u64,
     unread: u64,
     other: u64,
+    /// Frames that fail the ramp between two game frames: the game ran, so they are no
+    /// compositor frame.
+    broken: u64,
+    /// Not-game frames since the last game frame: compositor frames unless a game frame follows.
+    pending_other: u64,
+    /// Per `--poses mixed` phase, the frames that arrived in it.
+    phases: [u64; 3],
     pq: u64,
     sdr: u64,
     /// Sum and worst of target time minus arrival, in ms.
     lead_sum: f64,
     lead_min: f64,
+    /// The last game frame's number.
+    last: Option<u16>,
+}
+
+impl Count {
+    /// Counts one frame's marker; `None` for a frame that could not be read.
+    fn add(&mut self, marker: Option<Marker>) {
+        match marker {
+            Some(Marker::Early) => self.early += 1,
+            Some(Marker::Other) => self.pending_other += 1,
+            Some(Marker::Mixed(_)) => self.mixed += 1,
+            Some(Marker::Frame(n)) => {
+                if let Some(l) = self.last {
+                    // A new game counting from zero follows the compositor's own frames.
+                    let d = n.wrapping_sub(l);
+                    let restart = d >= 0x8000 && n < RESTART_BELOW && l - n > RESTART_BACK;
+                    if !restart {
+                        self.broken += std::mem::take(&mut self.pending_other);
+                    }
+                    match d {
+                        0 => self.repeated += 1,
+                        d if d < 0x8000 => self.skipped += u64::from(d - 1),
+                        _ if restart => {}
+                        _ => self.out_of_order += 1,
+                    }
+                }
+                self.other += std::mem::take(&mut self.pending_other);
+                self.last = Some(n);
+            }
+            None => self.unread += 1,
+        }
+    }
+
+    /// What makes the run fail; empty when it passes.
+    fn failures(&self, poses: Poses) -> Vec<String> {
+        let mut out = Vec::new();
+        for (n, what) in [
+            (self.mixed, "mixed"),
+            (self.early, "early"),
+            (self.out_of_order, "out-of-order"),
+            (self.unread, "unread"),
+            (self.broken, "broken"),
+        ] {
+            if n > 0 {
+                out.push(format!("{n} {what}"));
+            }
+        }
+        if poses == Poses::Mixed && self.phases.contains(&0) {
+            out.push(format!("a pose phase got no frames: {:?}", self.phases));
+        }
+        out
+    }
 }
 
 /// One session of `seconds`; the frames it got.
-fn session(server: &VrServer, reader: &mut Reader, o: &Options, seconds: f64) -> Result<u64> {
+fn session(
+    server: &VrServer,
+    reader: &mut Reader,
+    o: &Options,
+    seconds: f64,
+    begin: Instant,
+) -> Result<u64> {
     let mut cap = server.open(SessionSpec {
         headset: SessionStart {
             session: 0,
@@ -165,7 +265,7 @@ fn session(server: &VrServer, reader: &mut Reader, o: &Options, seconds: f64) ->
         encoder_modifiers: None,
     })?;
     let control = cap.control();
-    let (mut c, mut last) = (Count::default(), None::<u16>);
+    let mut c = Count::default();
     let start = Instant::now();
     let mut report_at = start + Duration::from_secs_f64(o.report);
     let end = start + Duration::from_secs_f64(seconds);
@@ -180,6 +280,7 @@ fn session(server: &VrServer, reader: &mut Reader, o: &Options, seconds: f64) ->
         let arrived = pf_vr::proto::monotonic_ns();
         let meta = control.frame(frame.pts_ns);
         c.frames += 1;
+        c.phases[phase(begin.elapsed().as_secs_f32())] += 1;
         if let Some(m) = meta {
             match m.range {
                 range::PQ => c.pq += 1,
@@ -194,28 +295,14 @@ fn session(server: &VrServer, reader: &mut Reader, o: &Options, seconds: f64) ->
             };
         }
         let key = meta.map(|m| (m.generation, buffer_of(&frame)));
-        match key.and_then(|k| read_marker(reader, &frame, k)) {
-            Some(Marker::Early) => c.early += 1,
-            Some(Marker::Other) => c.other += 1,
-            Some(Marker::Mixed(marks)) => {
-                c.mixed += 1;
-                if c.mixed <= MIXED_SHOWN {
-                    let t = start.elapsed().as_secs_f64();
-                    println!("{t:6.1}s mixed: rows/eyes read {marks:04x?}, last frame {last:04x?}");
-                }
-            }
-            Some(Marker::Frame(n)) => {
-                if let Some(l) = last {
-                    match n.wrapping_sub(l) {
-                        0 => c.repeated += 1,
-                        d if d < 0x8000 => c.skipped += u64::from(d - 1),
-                        _ => c.out_of_order += 1,
-                    }
-                }
-                last = Some(n);
-            }
-            None => c.unread += 1,
+        let marker = key.and_then(|k| read_marker(reader, &frame, k));
+        if let Some(Marker::Mixed(marks)) = marker
+            && c.mixed < MIXED_SHOWN
+        {
+            let (t, last) = (start.elapsed().as_secs_f64(), c.last);
+            println!("{t:6.1}s mixed: rows/eyes read {marks:04x?}, last frame {last:04x?}");
         }
+        c.add(marker);
         drop(frame);
         if Instant::now() >= report_at {
             report_at += Duration::from_secs_f64(o.report);
@@ -223,8 +310,13 @@ fn session(server: &VrServer, reader: &mut Reader, o: &Options, seconds: f64) ->
             print_count(&c, server, &cap);
         }
     }
+    c.other += std::mem::take(&mut c.pending_other);
     print!("end    ");
     print_count(&c, server, &cap);
+    let failures = c.failures(o.poses);
+    if !failures.is_empty() {
+        bail!("session failed: {}", failures.join(", "));
+    }
     Ok(c.frames)
 }
 
@@ -235,8 +327,9 @@ fn print_count(c: &Count, server: &VrServer, cap: &pf_vr::VrCapturer) {
         0.0
     };
     println!(
-        "frames {} mixed {} early {} repeated {} skipped {} out-of-order {} unread {} compositor {} pq {} sdr {} \
-         lead avg {lead:.1} ms min {:.1} ms pool {:?} health {:?}",
+        "frames {} mixed {} early {} repeated {} skipped {} out-of-order {} unread {} broken {} \
+         compositor {} pq {} sdr {} phases {:?} lead avg {lead:.1} ms min {:.1} ms pool {:?} \
+         health {:?}",
         c.frames,
         c.mixed,
         c.early,
@@ -244,15 +337,18 @@ fn print_count(c: &Count, server: &VrServer, cap: &pf_vr::VrCapturer) {
         c.skipped,
         c.out_of_order,
         c.unread,
-        c.other,
+        c.broken,
+        c.other + c.pending_other,
         c.pq,
         c.sdr,
+        c.phases,
         c.lead_min,
         cap.pool_use().map(|p| (p.depth, p.withheld_peak)),
         server.driver_health(),
     );
 }
 
+#[derive(Clone, Copy)]
 enum Marker {
     Frame(u16),
     /// The four reads, rows by eyes.
@@ -350,5 +446,56 @@ fn buffer_of(frame: &pf_frame::CapturedFrame) -> u32 {
     match &frame.payload {
         FramePayload::Dmabuf(d) => rustix::fs::fstat(&d.fd).map_or(0, |st| st.st_ino as u32),
         _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn count(markers: &[Marker]) -> Count {
+        let mut c = Count::default();
+        for &m in markers {
+            c.add(Some(m));
+        }
+        c.other += std::mem::take(&mut c.pending_other);
+        c
+    }
+
+    /// Compositor frames before the game and after it pass; one between two game frames fails,
+    /// except where a new game starts counting from zero.
+    #[test]
+    fn a_frame_without_the_ramp_inside_the_game_fails() {
+        use Marker::{Frame, Other};
+        let c = count(&[Other, Frame(1), Frame(2), Frame(3), Other, Other]);
+        assert!(c.failures(Poses::Fresh).is_empty(), "{c:?}");
+        assert_eq!(c.other, 3);
+        let c = count(&[Frame(1), Other, Frame(2)]);
+        assert_eq!(c.broken, 1);
+        assert!(!c.failures(Poses::Fresh).is_empty());
+        let c = count(&[Frame(900), Other, Frame(0), Frame(1)]);
+        assert!(c.failures(Poses::Fresh).is_empty(), "{c:?}");
+        let c = count(&[Frame(900), Frame(890)]);
+        assert_eq!(c.out_of_order, 1);
+        let c = count(&[Frame(5000), Frame(4000)]);
+        assert_eq!(c.out_of_order, 1);
+        let c = count(&[Frame(300), Other, Frame(299)]);
+        assert_eq!((c.out_of_order, c.broken), (1, 1));
+    }
+
+    #[test]
+    fn a_bad_or_unread_frame_fails() {
+        for m in [Marker::Mixed([1, 2, 1, 1]), Marker::Early] {
+            assert!(!count(&[m]).failures(Poses::Fresh).is_empty());
+        }
+        let mut c = Count::default();
+        c.add(None);
+        assert!(!c.failures(Poses::Fresh).is_empty());
+        let c = Count {
+            phases: [5, 0, 5],
+            ..Count::default()
+        };
+        assert!(c.failures(Poses::Fresh).is_empty());
+        assert!(!c.failures(Poses::Mixed).is_empty());
     }
 }
