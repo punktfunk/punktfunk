@@ -76,7 +76,7 @@ struct HostDetailView: View {
                     }
                     if let startVr = a.startVr {
                         Button(action: startVr) {
-                            Label(L10n.appleVrStart, systemImage: "visionpro")
+                            Label(L10n.appleVrStart, systemImage: "view.3d")
                         }
                     }
                     if let browse = a.browseLibrary {

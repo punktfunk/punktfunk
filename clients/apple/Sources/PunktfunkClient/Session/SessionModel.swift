@@ -169,7 +169,14 @@ final class SessionModel: ObservableObject {
     }
     /// Every window's dialing or live host. A host replaces a second session from this device,
     /// so a connect to one already live elsewhere would end that window's stream.
-    private static var activeHosts: [ObjectIdentifier: StoredHost.ID] = [:]
+    private static var activeHosts: [ObjectIdentifier: StoredHost.ID] = [:] {
+        // Start in VR leaves out a host a window streams, so every home redraws its offer.
+        didSet {
+            #if os(macOS)
+            if activeHosts != oldValue { VrStreamDriver.shared.objectWillChange.send() }
+            #endif
+        }
+    }
 
     /// A window dials or streams `hostID`.
     static func isStreaming(_ hostID: StoredHost.ID) -> Bool { activeHosts.values.contains(hostID) }

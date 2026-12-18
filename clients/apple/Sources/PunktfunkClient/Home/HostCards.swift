@@ -225,7 +225,8 @@ extension HostActions {
     /// browses with ITS preset. `screens` is the host's answer for this device, the pick it
     /// streams; the pinned or bound preset's `host_screen` may decide it. `profiles` is how many
     /// profiles the host listed (`HostProfileStore`). Copy Link tells `surface` once it has copied.
-    /// Start in VR needs this Mac's headset (`VrStreamDriver.canStart`).
+    /// Start in VR needs this Mac's headset (`VrStreamDriver.canStart`) and a host no window
+    /// dials or streams.
     @MainActor init(
         host: StoredHost, pinned: StreamPreset?, online: Bool, store: HostStore,
         presets: [StreamPreset], power: [HostAction], screens: DisplayTargets?,
@@ -234,7 +235,7 @@ extension HostActions {
         let selection: PresetSelection = pinned.map { .preset($0.id) } ?? .inherit
         let preset = pinned ?? host.presetID.flatMap { id in presets.first { $0.id == id } }
         #if os(macOS)
-        let vrReady = VrStreamDriver.shared.canStart
+        let vrReady = VrStreamDriver.shared.canStart && !SessionModel.isStreaming(host.id)
         #else
         let vrReady = false
         #endif
@@ -515,7 +516,7 @@ struct HostCardView: View {
                 action: resume.run)
         }
         if let startVr = actions.startVr {
-            Button(L10n.appleVrStart, systemImage: "visionpro", action: startVr)
+            Button(L10n.appleVrStart, systemImage: "view.3d", action: startVr)
         }
         if let pinned = pinnedPreset {
             if let browse = actions.browseLibrary {
