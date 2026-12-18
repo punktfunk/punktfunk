@@ -7,8 +7,8 @@
 // side that streams, and for a controller with no side, `MapOverlay` draws it alone over the
 // picture, from a console of its own that lives only while the map is open.
 //
-// The keyboard and the mouse belong to the side clicked last, the board's `keyboard`; the
-// microphone to the side whose microphone opened last. Every side plays its sound.
+// The keyboard, the mouse and the clipboard belong to the side clicked last, the board's
+// `keyboard`; the microphone to the side whose microphone opened last. Every side plays its sound.
 
 #if os(macOS)
 import AppKit
@@ -220,12 +220,14 @@ final class WindowSides: ObservableObject {
         }
     }
 
-    /// The keyboard left `old`: what `old`'s stream holds is let go before the next event
-    /// reaches the new side.
+    /// The keyboard left `old` or stayed: what `old`'s stream holds is let go before the next
+    /// event reaches the new side, and only the keyboard's side shares the clipboard.
     private func keyboardMoved(from old: Side?) {
-        if let old, old !== keyboardSide, let conn = old.model.connection {
+        let now = keyboardSide
+        if let old, old !== now, let conn = old.model.connection {
             NotificationCenter.default.post(name: .punktfunkReleaseCapture, object: conn)
         }
+        for side in all { side.model.shareClipboard(side === now) }
     }
 
     private static func hex(_ data: Data) -> String {

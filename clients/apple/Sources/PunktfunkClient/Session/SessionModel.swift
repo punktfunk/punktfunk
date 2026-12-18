@@ -1368,6 +1368,7 @@ final class SessionModel: ObservableObject {
     /// pulls an unpasted host offer down to bytes, so it joins before the connection closes.
     private func startClipboardSync(_ conn: PunktfunkConnection) {
         let sync = ClipboardSync(connection: conn)
+        sync.hold(!clipboardShared)
         sync.onState = { [weak self] enabled, _, _ in
             Task { @MainActor in self?.clipboardEnabled = enabled }
         }
@@ -1375,6 +1376,18 @@ final class SessionModel: ObservableObject {
         resources.add(sync, join: { sync.stop() })
     }
     #endif
+
+    /// Whether this session shares the clipboard now. A split window shares it only on the side
+    /// that has the keyboard; a copy made meanwhile goes to the host once the share returns.
+    func shareClipboard(_ on: Bool) {
+        guard clipboardShared != on else { return }
+        clipboardShared = on
+        #if !os(tvOS)
+        clipboardSync?.hold(!on)
+        #endif
+    }
+
+    private var clipboardShared = true
 
     /// Flip clipboard sync mid-session (the Stream menu). Off → on requires the host cap; on →
     /// off tears the bridge down (off-main — the drain join must not block the main actor) and

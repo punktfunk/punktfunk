@@ -111,6 +111,9 @@ public final class ClipboardSync: NSObject {
         }
     }
     private let stopped = Flag()
+    /// While held, no local copy is announced and no host offer is placed; a copy made meanwhile
+    /// goes out once the hold ends. A split window holds every side's but the keyboard side's.
+    private let held = OSAllocatedUnfairLock(initialState: false)
     /// Raised by the activation observer, taken by the drain loop: the user may have copied
     /// elsewhere and is coming back to paste — announce now rather than waiting out the poll.
     private let checkNow = Flag()
@@ -141,6 +144,11 @@ public final class ClipboardSync: NSObject {
         thread.name = "punktfunk-clipboard"
         thread.qualityOfService = .utility
         thread.start()
+    }
+
+    /// Hold the clipboard (`true`) or share it again (`false`), without telling the host.
+    public func hold(_ on: Bool) {
+        held.withLock { $0 = on }
     }
 
     /// Disable sync and join the drain thread. Called off-main before `connection.close()` (the
@@ -195,8 +203,8 @@ public final class ClipboardSync: NSObject {
                 handle(ev)
             }
             let now = ProcessInfo.processInfo.systemUptime
-            if now - lastAnnounceCheck >= Self.announceInterval
-                || checkNow.take()
+            if !held.withLock({ $0 }),
+                now - lastAnnounceCheck >= Self.announceInterval || checkNow.take()
             {
                 lastAnnounceCheck = now
                 announceIfChanged()
@@ -243,7 +251,7 @@ public final class ClipboardSync: NSObject {
                 DispatchQueue.main.async { onState(enabled, policy, reason) }
             }
         case let .remoteOffer(seq, kinds):
-            installRemoteOffer(seq: seq, kinds: kinds)
+            if !held.withLock({ $0 }) { installRemoteOffer(seq: seq, kinds: kinds) }
         case let .fetchRequest(reqId, seq, _, mime):
             serves.async { [weak self] in self?.serveFetch(reqId: reqId, seq: seq, mime: mime) }
         case let .data(xferId, chunk, last):

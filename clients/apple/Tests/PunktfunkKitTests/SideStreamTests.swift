@@ -34,7 +34,7 @@ final class SideStreamTests: XCTestCase {
             Ask((1920, 2160), view: (960, 1080)), "the render scale holds for a side")
     }
 
-    /// The keyboard, and with it the mouse and the menu bar, is the side clicked
+    /// The keyboard, and with it the mouse, the menu bar and the clipboard, is the side clicked
     /// last; one side always has it.
     @MainActor
     func testTheKeyboardGoesToTheSideClickedLast() {
