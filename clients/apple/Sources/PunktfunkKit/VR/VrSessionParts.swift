@@ -1,0 +1,184 @@
+// The parts a VR stream ties together, each behind the small surface `VrStreamSession` uses:
+// the headset on USB, the presenter, the connection with its decoders and audio, and the redial
+// budget. `VrStreamSessionTests` replaces each one with a fake.
+
+#if os(macOS)
+import Foundation
+import os
+
+/// The headset on USB with its reports flowing into the head tracker.
+protocol VrHeadsetPort: AnyObject, Sendable {
+    /// Opens the headset and returns its optics, once its lens calibration and a motion report
+    /// are in. `onGone` runs at most once, when the headset stops reporting.
+    func open(onGone: @escaping @Sendable () -> Void) throws -> Psvr2Optics
+    /// Safe when not open.
+    func close()
+    /// The IPD dial's newest reading, mm; 0 before the first motion report.
+    var ipdMM: UInt8 { get }
+}
+
+/// The VR presenter, as the session drives it.
+protocol VrPresenting: AnyObject {
+    @MainActor func start(refreshHz: Int, onRefresh: ((Psvr2Pose, Int64) -> Void)?,
+                          onEnd: ((VrPresenterError) -> Void)?) throws
+    @MainActor func stop()
+    func submit(_ image: ReadyImage, renderPose: VrRenderPose?, trackingGeneration: UInt64?)
+    func stats() -> VrPresentStats
+}
+
+extension VrPresenter: VrPresenting {}
+
+/// A connection that came up, with its decoders and audio once started.
+protocol VrStreamLink: AnyObject, Sendable {
+    /// Each eye's render size as the host answered; nil when it answered without VR.
+    var eyeSize: (width: UInt32, height: UInt32)? { get }
+    var codec: VideoCodec { get }
+    /// Host clock minus this Mac's `CLOCK_REALTIME`, live: a re-sync moves it. Takes the
+    /// connection's lock.
+    var clockOffsetNs: Int64 { get }
+    /// Starts decode and audio; false when the decoder found no Metal device. `onFrame` runs on
+    /// a decoder's callback thread with each decoded frame and its render pose. `onEnd` runs at
+    /// most once, on the pump thread, when the session ends by itself: `lost` when the link died
+    /// rather than the host closing it.
+    @MainActor func start(onFrame: @escaping @Sendable (ReadyImage, VrRenderPose?) -> Void,
+                          onEnd: @escaping @Sendable (_ lost: Bool) -> Void) -> Bool
+    /// False outside VR and after close.
+    func send(_ pose: VrPose) -> Bool
+    /// Stops decode and audio, then closes the connection; `quit` first tells the host the user
+    /// quit, so it holds no session for a redial. Blocks for the joins, part of them on the main
+    /// thread, so never call it there.
+    func close(quit: Bool)
+}
+
+/// The wait before each redial of a lost link.
+protocol VrRedialPolicy: AnyObject {
+    /// Nil once spent: the connection is lost.
+    func next() -> Duration?
+    func streamed()
+}
+
+extension RedialBudget: VrRedialPolicy {}
+
+private let partsLog = ClientLog(category: "vr")
+
+/// The PS VR2 on USB: `Psvr2Device` feeding a `Psvr2Tracker`. It sends one control request, the
+/// GET of the lens calibration the presenter's lens mesh needs. The head pose needs none.
+final class Psvr2Headset: VrHeadsetPort, @unchecked Sendable {
+    let tracker: Psvr2Tracker
+    private let device = Psvr2Device { _ in }
+    private let ipd = OSAllocatedUnfairLock<UInt8>(initialState: 0)
+    /// A motion report this long after the open is overdue: the device sends 500 a second.
+    static let firstMotionS = 1.0
+
+    init?() {
+        guard let tracker = Psvr2Tracker() else { return nil }
+        self.tracker = tracker
+    }
+
+    var ipdMM: UInt8 { ipd.withLock { $0 } }
+
+    func open(onGone: @escaping @Sendable () -> Void) throws -> Psvr2Optics {
+        let first = DispatchSemaphore(value: 0)
+        let tracker = tracker, ipd = ipd
+        var heard = false // the device's queue only
+        try device.open(
+            onReport: { stream, bytes, arrival in
+                let ns = Int64(arrival)
+                switch stream {
+                case .motion:
+                    guard let status = try? tracker.feedMotion(bytes, arrivalNs: ns) else { return }
+                    ipd.withLock { $0 = status.ipdMM }
+                    if !heard {
+                        heard = true
+                        first.signal()
+                    }
+                case .pose:
+                    try? tracker.feedPose(bytes, arrivalNs: ns)
+                case .gaze:
+                    break // the session sends no eye poses
+                }
+            },
+            onEnd: { error in
+                partsLog.warning("read vr headset: \(error)")
+                onGone()
+            })
+        do {
+            let payload = try device.send(.lensCalibration)
+            guard let distortion = Psvr2Reports.parseDistortion(payload) else {
+                throw Psvr2Error.io("read psvr2 lens calibration: \(payload.count)-byte payload")
+            }
+            guard first.wait(timeout: .now() + Self.firstMotionS) == .success else {
+                throw Psvr2Error.io("read psvr2 motion stream: no report in \(Self.firstMotionS) s")
+            }
+            return Psvr2Optics(distortion: distortion, ipdMM: ipdMM)
+        } catch {
+            device.close()
+            throw error
+        }
+    }
+
+    func close() { device.close() }
+}
+
+/// A `PunktfunkConnection` that asked for VR, decoded by a `Stage2Pipeline` that hands its frames
+/// on, with the session's audio. `start` and `close` take one lock, so a close that wins the race
+/// leaves `start` nothing to start.
+final class VrConnectionLink: VrStreamLink, @unchecked Sendable {
+    let connection: PunktfunkConnection
+    private let lock = NSLock()
+    private var closed = false
+    private var pipeline: Stage2Pipeline?
+    private var audio: SessionAudio?
+
+    init(_ connection: PunktfunkConnection) { self.connection = connection }
+
+    var eyeSize: (width: UInt32, height: UInt32)? { connection.vrEyeSize }
+    var codec: VideoCodec { connection.videoCodec }
+    var clockOffsetNs: Int64 { connection.clockOffsetNs }
+
+    func send(_ pose: VrPose) -> Bool { connection.sendVrPose(pose) }
+
+    @MainActor
+    func start(onFrame: @escaping @Sendable (ReadyImage, VrRenderPose?) -> Void,
+               onEnd: @escaping @Sendable (_ lost: Bool) -> Void) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !closed else { return true }
+        let connection = connection
+        // The render pose waits in the core until long after its frame decodes.
+        guard let pipeline = Stage2Pipeline(endToEndMeter: nil, onReady: { frame in
+            onFrame(frame.image, connection.renderPose(frameIndex: frame.frameIndex))
+        }) else {
+            partsLog.error("start vr decode: no Metal device")
+            return false
+        }
+        // Read before the close, as the app's own session end does.
+        pipeline.start(connection: connection, onFrame: nil, onSessionEnd: {
+            let end = PunktfunkConnection.endClass(
+                reason: connection.sessionEndReason, rejection: connection.endRejection)
+            onEnd(end == .lost)
+        })
+        let audio = SessionAudio(connection: connection)
+        // Headset audio routing goes here: the headset output's UID in place of the default.
+        audio.start(speakerUID: "", micUID: "", micChannel: 0, micEnabled: false, echoCancel: false)
+        self.pipeline = pipeline
+        self.audio = audio
+        return true
+    }
+
+    /// The parts stop first, so a quit reaches the host before the close, as the app's own
+    /// disconnect does.
+    func close(quit: Bool) {
+        lock.lock()
+        closed = true
+        let pipeline = pipeline, audio = audio
+        self.pipeline = nil
+        self.audio = nil
+        lock.unlock()
+        if let pipeline { DispatchQueue.main.sync { MainActor.assumeIsolated { pipeline.stop() } } }
+        audio?.stop()
+        if quit { connection.disconnectQuit() }
+        connection.close()
+    }
+}
+#endif

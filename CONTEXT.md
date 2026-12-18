@@ -168,6 +168,10 @@ dropped. A buffer the host holds goes back to the driver when the encoder lets g
 **Pose plane**: shared memory the host writes the newest head, controller and eye poses into and
 the VR driver reads without a system call. A read returns one whole sample or none.
 
+**Tracking generation**: a number the client's head tracker raises each time it starts over, as
+after reports that arrive out of step. Poses of two generations are measured from different
+origins, so a frame drawn for one is never turned by a pose of the other. It stays off the wire.
+
 **Waiting room**: a dim, empty space with a floor and a horizon that the client draws in the
 headset, following the head, whenever no fresh frame is there to show. It also fills any part
 of an eye a frame does not cover.
