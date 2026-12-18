@@ -694,6 +694,61 @@ fn a_host_without_a_second_seat_joins_the_side_that_plays_on_it() {
     assert_eq!(s.take_map_action(), None, "the keyboard stays on the left");
 }
 
+/// The card of a host another side plays on names that side first, where OK joins it: not
+/// with one side, and not once the host's list offers this device a second seat.
+#[test]
+fn a_host_card_names_the_side_that_plays_on_it() {
+    let (mut s, _console, _bus, row) = asking(None);
+    let said = |s: &mut Shell| {
+        draw(s);
+        s.focus_announcement().unwrap_or_default()
+    };
+    let alone = said(&mut s);
+    assert!(
+        alone.starts_with(&format!("{}, Online", row.name)),
+        "{alone}"
+    );
+    split_beside_kid(&mut s);
+    assert_eq!(said(&mut s), alone.replacen(", ", ", Left side \u{b7} ", 1));
+    s.profiles
+        .learn("aa11", &on_seats(&[("kid", "Kid"), ("own", "Ben")]));
+    assert_eq!(said(&mut s), alone, "a door: Who plays asks instead");
+}
+
+/// A stream that fails before its first picture while another side plays offers that side: its
+/// row moves everyone here there and closes this side. An end, a stream that played, or a
+/// screen of one side keeps the toast alone.
+#[test]
+fn a_failed_second_stream_offers_to_join_the_side_that_plays() {
+    use pf_client_core::connect::ConnectOutcome;
+    use pf_client_core::sides::{MapAction, Who};
+    let failed = || ConnectOutcome::ConnectFailed("no decoder".into());
+    let (mut s, _console, _bus, _row) = asking(None);
+    let depth = s.stack.len();
+    s.session_ended(failed());
+    assert_eq!(s.stack.len(), depth, "one side: the toast alone");
+    let left = split_beside_kid(&mut s);
+    let here = s.split.as_ref().map(|split| split.this).unwrap();
+    s.session_ended(ConnectOutcome::Ended(None));
+    assert_eq!(s.stack.len(), depth, "an end is no failure");
+    s.in_stream = true;
+    s.session_ended(failed());
+    assert_eq!(s.stack.len(), depth, "a stream that played dropped");
+    s.session_ended(failed());
+    assert!(matches!(s.stack.last(), Some(Screen::Prompt(_))));
+    finish_motion(&mut s);
+    draw(&mut s);
+    let say = s.focus_announcement().unwrap_or_default();
+    assert!(say.ends_with("Left side"), "{say}");
+    s.handle_menu(MenuEvent::Confirm);
+    assert_eq!(
+        s.take_map_action(),
+        Some(MapAction::Move(Who::Pad(2), left))
+    );
+    assert_eq!(s.take_map_action(), Some(MapAction::Close(here)));
+    assert_eq!(s.take_map_action(), None);
+}
+
 /// A door asks who plays even with a pick remembered: the profile the left side plays as is
 /// marked and can't be picked, and the side that streams names its own profile in a call for
 /// its seat while the screen is split, and no profile once it is whole.

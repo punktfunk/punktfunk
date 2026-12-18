@@ -551,7 +551,8 @@ pub(super) fn pill_id(tab: Tab) -> Id {
 /// pad's Back is on the pad. A remote has none of these, so it shows no bar. A keyboard
 /// keeps Back: for a mouse the legend is the only exit. So does a device keyed as a remote
 /// with no Back button to press (`no_back_button`): a tap on the legend is its way back. Where
-/// the host splits the screen (`map`), a pad's ☰ opens the map, and the legend says so last.
+/// the host splits the screen (`map`), the legend ends on ☰, the map: a pad's button, or a
+/// keyboard's click.
 fn shortcuts(
     hints: Vec<Hint>,
     glyphs: GlyphStyle,
@@ -583,7 +584,7 @@ fn shortcuts(
             Hint::new(HintKey::Shoulders, pf_l10n::console::console_hint_tabs()),
         );
     }
-    if map && glyphs != GlyphStyle::Keyboard {
+    if map {
         kept.push(Hint::new(
             HintKey::Menu,
             pf_l10n::console::console_map_title(),
@@ -924,9 +925,10 @@ mod glyph_style_tests {
         );
     }
 
-    /// Where the host splits the screen a pad's legend ends on ☰, the map. A keyboard has no ☰.
+    /// Where the host splits the screen the legend ends on ☰, the map, for a pad and for a
+    /// keyboard, whose mouse clicks it.
     #[test]
-    fn a_pad_legend_offers_the_map_where_the_screen_splits() {
+    fn the_legend_offers_the_map_where_the_screen_splits() {
         let last = |glyphs, map| {
             shortcuts(Vec::new(), glyphs, false, false, map)
                 .last()
@@ -934,7 +936,8 @@ mod glyph_style_tests {
         };
         assert_eq!(last(GlyphStyle::Letters, true), Some(HintKey::Menu));
         assert_eq!(last(GlyphStyle::Letters, false), None);
-        assert_eq!(last(GlyphStyle::Keyboard, true), None);
+        assert_eq!(last(GlyphStyle::Keyboard, true), Some(HintKey::Menu));
+        assert_eq!(last(GlyphStyle::Keyboard, false), None);
     }
 
     /// Which platforms' devices have a Back button, in [`Platform::ALL`]'s order.

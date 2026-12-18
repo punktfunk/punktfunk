@@ -408,5 +408,7 @@
 	"console_side_bottom_right": "Zone en bas à droite",
 	"console_side_no_controller_title": "Manette déconnectée",
 	"console_side_no_controller_body": "Un autre joueur peut venir ici depuis « Écran partagé ».",
-	"console_profile_other_side": "Joue dans une autre zone"
+	"console_profile_other_side": "Joue dans une autre zone",
+	"console_side_second_stream_title": "Impossible de lancer un deuxième flux",
+	"console_side_second_stream_body": "L’autre flux continue. Rejoignez plutôt une zone où l’on joue déjà."
 }

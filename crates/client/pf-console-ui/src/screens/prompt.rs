@@ -5,7 +5,8 @@
 //! The answer leaves as [`ConsoleCmd::PromptAnswer`] carrying the prompt's `id`, so the app
 //! can drop a reply to a question it no longer holds. The shell's own questions answer nobody:
 //! [`PromptScreen::exit`]'s yes quits, [`PromptScreen::reset_settings`]'s resets,
-//! [`PromptScreen::hdr_without_headroom`]'s turns HDR on.
+//! [`PromptScreen::hdr_without_headroom`]'s turns HDR on, [`PromptScreen::second_stream`]'s
+//! joins a side.
 
 use crate::glyphs::{Hint, HintKey};
 use crate::model::ConsoleCmd;
@@ -15,6 +16,7 @@ use crate::screens::{Ctx, Outbox, ScreenView};
 use crate::theme::Fonts;
 use crate::widgets::{blurb, ListMsg, MenuList, RowSpec};
 use pf_client_core::menu_nav::{MenuEvent, MenuPulse};
+use pf_client_core::sides::SideId;
 use skia_safe::{Canvas, Rect};
 
 /// What the app asks. `choices` are row labels, the default first.
@@ -35,6 +37,8 @@ enum Own {
     ResetSettings,
     /// Row 0 turns HDR on in the prompt's scope.
     HdrWithoutHeadroom,
+    /// Each row but the last joins the side [`PromptScreen::sides`] holds at its index.
+    JoinSide,
 }
 
 pub(crate) struct PromptScreen {
@@ -43,6 +47,8 @@ pub(crate) struct PromptScreen {
     own: Option<Own>,
     /// Where [`Own::HdrWithoutHeadroom`]'s yes lands: the device's settings or a preset's.
     scope: Scope,
+    /// The sides [`Own::JoinSide`]'s rows join, in row order.
+    sides: Vec<SideId>,
 }
 
 impl PromptScreen {
@@ -52,17 +58,18 @@ impl PromptScreen {
             list: MenuList::new(),
             own: None,
             scope: Scope::Global,
+            sides: Vec::new(),
         }
     }
 
-    fn own(own: Own, title: &str, message: &str, choices: [&str; 2]) -> PromptScreen {
+    fn own(own: Own, title: &str, message: &str, choices: &[&str]) -> PromptScreen {
         PromptScreen {
             own: Some(own),
             ..PromptScreen::new(Prompt {
                 id: String::new(),
                 title: title.into(),
                 message: message.into(),
-                choices: choices.map(String::from).to_vec(),
+                choices: choices.iter().map(|&c| c.into()).collect(),
             })
         }
     }
@@ -73,7 +80,7 @@ impl PromptScreen {
             Own::Exit,
             console::console_exit_title(),
             console::console_exit_message(),
-            [console::console_exit_confirm(), common::common_cancel()],
+            &[console::console_exit_confirm(), common::common_cancel()],
         )
     }
 
@@ -83,7 +90,7 @@ impl PromptScreen {
             Own::ResetSettings,
             client::prefs_reset_all_title(),
             client::prefs_reset_all_body(),
-            [common::common_cancel(), common::common_reset()],
+            &[common::common_cancel(), common::common_reset()],
         )
     }
 
@@ -96,10 +103,27 @@ impl PromptScreen {
                 Own::HdrWithoutHeadroom,
                 client::player_hdr_enabled_no_headroom_title(),
                 client::player_hdr_enabled_no_headroom_body(),
-                [
+                &[
                     client::player_hdr_enabled_no_headroom_confirm(),
                     common::common_cancel(),
                 ],
+            )
+        }
+    }
+
+    /// A side's stream failed to start while other sides play: a row for each of `playing`,
+    /// by its name, joins it, and Cancel stays.
+    pub(crate) fn second_stream(playing: &[(SideId, &str)]) -> PromptScreen {
+        use pf_l10n::{common, console};
+        let mut choices: Vec<&str> = playing.iter().map(|&(_, name)| name).collect();
+        choices.push(common::common_cancel());
+        PromptScreen {
+            sides: playing.iter().map(|&(side, _)| side).collect(),
+            ..Self::own(
+                Own::JoinSide,
+                console::console_side_second_stream_title(),
+                console::console_side_second_stream_body(),
+                &choices,
             )
         }
     }
@@ -135,6 +159,7 @@ impl PromptScreen {
                 super::settings::rows::allow_hdr_without_headroom(&self.scope, ctx, fx);
             }
             Some(Own::HdrWithoutHeadroom) => {}
+            Some(Own::JoinSide) => fx.join = choice.and_then(|i| self.sides.get(i).copied()),
             None => fx.cmds.push(ConsoleCmd::PromptAnswer {
                 id: self.prompt.id.clone(),
                 choice,

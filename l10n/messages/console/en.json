@@ -420,5 +420,7 @@
 	"console_side_bottom_right": "Bottom right side",
 	"console_side_no_controller_title": "Controller disconnected",
 	"console_side_no_controller_body": "Another player can move here from “Split screen”.",
-	"console_profile_other_side": "Plays on another side"
+	"console_profile_other_side": "Plays on another side",
+	"console_side_second_stream_title": "Couldn't start a second stream",
+	"console_side_second_stream_body": "The other stream plays on. Join a side that plays instead."
 }

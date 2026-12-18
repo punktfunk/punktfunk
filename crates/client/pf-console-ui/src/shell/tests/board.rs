@@ -475,7 +475,7 @@ fn board(s: &mut Shell, pads: &[PadInfo]) -> Vec<String> {
 }
 
 /// On a split screen the board groups the controllers by side, this side first, each side
-/// saying whom it plays as. With one side it is the board it always was.
+/// saying whom it plays as. With one side it is the board it always was, the legend's ☰ after.
 #[test]
 fn the_board_groups_by_side() {
     use crate::screens::map::Plays;
@@ -496,7 +496,11 @@ fn the_board_groups_by_side() {
     }
     let (mut one, _c, _l) = fresh();
     one.set_sides(&sides, sides.keyboard(), |_| None);
-    assert_eq!(board(&mut one, &pads), today, "one side: today's board");
+    // The legend's way into the map is the one thing a side adds.
+    let mut one_side = board(&mut one, &pads);
+    let map = one_side.iter().position(|t| t == "Split screen");
+    one_side.remove(map.expect("the legend's ☰"));
+    assert_eq!(one_side, today, "one side: today's board");
 
     let left = sides.keyboard();
     let right = sides.open(Who::Pad(2)).unwrap();
@@ -520,6 +524,36 @@ fn the_board_groups_by_side() {
     at("Plays as Anna on Battlestation");
     let names = ["Pro Controller", "DualSense", "Xbox Controller"].map(at);
     assert!(names.is_sorted(), "this side's controller first: {text:?}");
+}
+
+/// With no controller the legend's ☰ is the way into the map: it shows once the sides are told,
+/// and a click on it asks the run loop for the map.
+#[test]
+fn a_click_on_the_legends_menu_asks_for_the_map() {
+    use pf_client_core::sides::Sides;
+    let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+    s.fake_clock = Some((100.0, 0.5));
+    let menu = |s: &Shell| {
+        (s.hint_rects.iter())
+            .find(|(key, _)| *key == crate::glyphs::HintKey::Menu)
+            .map(|(_, rect)| *rect)
+    };
+    frames(&mut s, None, &[]);
+    assert_eq!(menu(&s), None, "no sides told: no ☰");
+    let sides = Sides::new(4);
+    s.set_sides(&sides, sides.keyboard(), |_| None);
+    let text: Vec<String> = (frames(&mut s, None, &[]).into_iter())
+        .map(|r| r.text)
+        .collect();
+    assert!(text.iter().any(|t| t == "Split screen"), "{text:?}");
+    let rect = menu(&s).expect("the keyboard's legend ends on ☰");
+    assert!(s.pointer(crate::pointer::Pointer {
+        x: f64::from(rect.center_x()),
+        y: f64::from(rect.center_y()),
+        kind: crate::pointer::PointerKind::Press,
+    }));
+    assert!(s.map_asked());
+    assert!(!s.map_asked(), "asked once");
 }
 
 /// The map over a console takes its menu events until it answers: OK hops to the other side,

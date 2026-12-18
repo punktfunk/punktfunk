@@ -723,7 +723,8 @@ impl ScreenView for HomeScreen {
         Some(match self.slot(hosts) {
             Slot::Host(h) => {
                 let s = host_status(h);
-                let mut say = format!("{}, {}", h.name, status(ctx.ui, h, &s).0);
+                let line = status(ctx.ui, h, &s, joins_side(ctx, h)).0;
+                let mut say = format!("{}, {line}", h.name);
                 if let Some((p, _)) = preset(h, &s) {
                     say += &format!(", {}", p.name);
                 }
@@ -916,6 +917,10 @@ impl ScreenView for HomeScreen {
                     fade: ent.fade,
                     k,
                     starred: matches!(slot, Slot::Host(h) if is_default(h, default)),
+                    side: match &slot {
+                        Slot::Host(h) => joins_side(ctx, h),
+                        _ => None,
+                    },
                 };
                 // The first card of each band carries its name above it, fading in with it.
                 let caption = match (&slot, i.checked_sub(1).map(|j| slot_at(j, ctx.hosts))) {
@@ -1044,6 +1049,8 @@ struct TileLook {
     k: f64,
     /// The default host's card: a star after its name.
     starred: bool,
+    /// The side OK joins instead of connecting, by name ([`joins_side`]).
+    side: Option<&'static str>,
 }
 
 impl TileLook {
@@ -1056,6 +1063,7 @@ impl TileLook {
             fade,
             k,
             starred,
+            side,
         } = *self;
         canvas.save();
         canvas.translate((cx as f32, cy as f32));
@@ -1068,7 +1076,7 @@ impl TileLook {
             crate::theme::save_layer_alpha(canvas, bounds, fade as f32);
         }
         match slot {
-            Slot::Host(h) => draw_host_tile(canvas, ui, fonts, h, starred, tile, k),
+            Slot::Host(h) => draw_host_tile(canvas, ui, fonts, h, starred, side, tile, k),
             Slot::AddHost => draw_action_tile(canvas, ui, fonts, tile, k, ActionTile::AddHost),
             Slot::Rescan => draw_action_tile(canvas, ui, fonts, tile, k, ActionTile::Rescan),
             Slot::Update => draw_action_tile(canvas, ui, fonts, tile, k, ActionTile::Update(offer)),
@@ -1081,9 +1089,10 @@ impl TileLook {
 }
 
 /// A card: the badge in its state ([`Status::tile`]) with the remembered profile's face on
-/// its corner, then the name, the default host's star after it, over one line
-/// ([`draw_line`]). A found host's card is offered. A host that doesn't answer steps back:
-/// its name takes the second rank, and the card keeps the rest of its ink.
+/// its corner, then the name, the default host's star after it when `starred`, over one line
+/// ([`draw_line`]) that names the side OK `joins` first. A found host's card is offered. A host that
+/// doesn't answer steps back: its name takes the second rank, and the card keeps the rest of
+/// its ink.
 #[allow(clippy::too_many_arguments)]
 fn draw_host_tile(
     canvas: &Canvas,
@@ -1091,6 +1100,7 @@ fn draw_host_tile(
     fonts: &Fonts,
     h: &HostRow,
     starred: bool,
+    joins: Option<&str>,
     rect: Rect,
     k: f64,
 ) {
@@ -1133,11 +1143,23 @@ fn draw_host_tile(
         let (sx, sy, box_px) = (sx as f32, sy as f32, (STAR * k) as f32);
         crate::icons::draw_icon(canvas, mark, sx, sy, box_px, k as f32, ui.accent(ACCENT));
     }
-    draw_line(canvas, ui, fonts, h, &status, tx, cy + LINE_BASE * k, w, k);
+    draw_line(
+        canvas,
+        ui,
+        fonts,
+        h,
+        &status,
+        joins,
+        tx,
+        cy + LINE_BASE * k,
+        w,
+        k,
+    );
 }
 
 /// A card's line at baseline `base`, `w` wide from `x`: a lock first while OK would pair,
-/// the words ([`status`]), and the preset chip whole at the end. The words shorten first.
+/// the words ([`status`] of `s` and `side`), and the preset chip whole at the end. The words
+/// shorten first.
 #[allow(clippy::too_many_arguments)]
 fn draw_line(
     canvas: &Canvas,
@@ -1145,6 +1167,7 @@ fn draw_line(
     fonts: &Fonts,
     h: &HostRow,
     s: &Status,
+    side: Option<&str>,
     x: f64,
     base: f64,
     w: f64,
@@ -1160,7 +1183,7 @@ fn draw_line(
         let most = end - from - SENTENCE_MIN * k;
         end -= draw_chip(canvas, ui, fonts, p, prominent, (end, base), most, k) + 8.0 * k;
     }
-    let (words, ink) = status(ui, h, s);
+    let (words, ink) = status(ui, h, s, side);
     let line = fonts.at(LINE, k);
     if end - from >= line.size() {
         line.draw_clipped(canvas, &words, from, base, ink, end - from);
@@ -1219,6 +1242,21 @@ fn preset<'a>(h: &'a HostRow, s: &Status) -> Option<(&'a crate::model::PresetChi
     }
 }
 
+/// The side OK on `h` joins instead of connecting, by name: another side plays on `h`, and
+/// what `h` listed of its profiles this run leaves this device no second seat beside it, as
+/// the connect itself reads it (`Shell::tick_asking`). This device's own host dials nothing.
+fn joins_side(ctx: &Ctx, h: &HostRow) -> Option<&'static str> {
+    let split = ctx.split.filter(|_| !h.local && !h.fp_hex.is_empty())?;
+    let (side, _) = split.others_on(&h.fp_hex).next()?;
+    let in_use: Vec<Option<&str>> = split.others_on(&h.fp_hex).map(|(_, p)| p).collect();
+    let listed = ctx.profiles.listed(&h.fp_hex);
+    if pf_client_core::profiles::second_seat(listed, &in_use) {
+        return None;
+    }
+    let facts = split.sides.iter().find(|f| f.side == side)?;
+    super::map::side_name(facts.part)
+}
+
 /// The shared status for a saved card ([`Status::from_parts`]), from what the row carries.
 /// Home never draws over a stream, so there is no session phase. The row's `paired` stands
 /// for the pin: the console has no first-use trust, so a card that is not paired pairs on OK.
@@ -1266,12 +1304,13 @@ fn no_games(slot: &Slot<'_>) -> Option<String> {
     })
 }
 
-/// The words of a card's line and their ink. A saved card's: the status sentence `s`, then
-/// the screen it streams unless that is the default, the bound preset's when it decides
+/// The words of a card's line and their ink. A saved card's: the name of the `side` OK joins
+/// when there is one, the status sentence `s`, then the screen it streams unless that is the
+/// default, the bound preset's when it decides
 /// ([`pf_client_core::display_targets::Targets::card_line_under`]); "This device" streams
 /// nothing. A found card's: its address, after "Pairing required" while OK pairs first.
 /// Green is for a game up and nothing else.
-fn status(ui: &Frame, h: &HostRow, s: &Status) -> (String, Color4f) {
+fn status(ui: &Frame, h: &HostRow, s: &Status, side: Option<&str>) -> (String, Color4f) {
     let quiet = ui.ink(Tone::SECOND);
     if !h.saved {
         let line = match h.paired {
@@ -1285,7 +1324,8 @@ fn status(ui: &Frame, h: &HostRow, s: &Status) -> (String, Color4f) {
         };
         return (line, quiet);
     }
-    let mut line = s.sentence();
+    let mut line = side.map_or_else(String::new, |side| format!("{side} \u{b7} "));
+    line.push_str(&s.sentence());
     let screen = (h.screens.as_ref())
         .filter(|_| *s != Status::Here)
         .and_then(|t| t.card_line_under(h.screen_preset()));
@@ -1472,7 +1512,7 @@ mod tests {
     }
 
     fn line(h: &HostRow) -> String {
-        status(&Frame::default(), h, &host_status(h)).0
+        status(&Frame::default(), h, &host_status(h), None).0
     }
 
     /// The card names a monitor this device streams, or its role when that is not the only
@@ -1531,7 +1571,7 @@ mod tests {
             running: "Hades".into(),
             ..host("a", true, true, false)
         };
-        let ink = |h: &HostRow| status(&ui, h, &host_status(h)).1;
+        let ink = |h: &HostRow| status(&ui, h, &host_status(h), None).1;
         assert_eq!(line(&playing), "Playing Hades");
         assert_eq!(ink(&playing), ui.live());
         assert_ne!(ink(&host("a", true, true, false)), ui.live());

@@ -367,7 +367,8 @@ fn resolved(key: HintKey, style: GlyphStyle) -> Option<Resolved> {
             HintKey::Adjust => Resolved::Adjust,
             HintKey::Up => Resolved::Up,
             HintKey::Down => Resolved::Down,
-            HintKey::Menu => return None,
+            // No key is ☰: the badge is there for the mouse to click.
+            HintKey::Menu => Resolved::Menu,
             HintKey::Key(t) => Resolved::Key(t),
         });
     }
