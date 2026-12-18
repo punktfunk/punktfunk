@@ -38,6 +38,8 @@ struct Row {
     name: &'static str,
     /// The remembered order, by pad.
     order: &'static [u32],
+    /// The app's first screen was a stream ([`Players::stream_first`]).
+    stream_first: bool,
     script: &'static [E],
     /// Each pad's number at the end. A pad not listed is gone or held.
     numbers: &'static [(u32, Option<u8>)],
@@ -55,6 +57,7 @@ struct Row {
 const ROW: Row = Row {
     name: "",
     order: &[],
+    stream_first: false,
     script: &[],
     numbers: &[],
     uncounted: &[],
@@ -102,6 +105,9 @@ fn linked(p: &Players, pad: u32, of: u32, link: PadLink) -> Event {
 
 fn run(row: &Row) {
     let mut p = Players::new(row.order.iter().map(|&k| placed(k)).collect());
+    if row.stream_first {
+        p = p.stream_first();
+    }
     let mut now = Instant::now();
     let mut removed = Vec::new();
     for e in row.script {
@@ -183,6 +189,55 @@ const TABLE: &[Row] = &[
         name: "R1 there at the start: rests until its first press",
         script: &[E::AtStart(1), E::C(2), E::P(1)],
         numbers: &[(2, Some(1)), (1, Some(2))],
+        ..ROW
+    },
+    Row {
+        name: "R1 a stream opened first, one controller there: in use at once, placed",
+        order: &[1],
+        stream_first: true,
+        script: &[E::AtStart(1), E::Play],
+        numbers: &[(1, Some(1))],
+        marked: Some(&[1]),
+        ..ROW
+    },
+    Row {
+        name: "R1 a stream opened first, two there: each waits for its press",
+        order: &[1, 2],
+        stream_first: true,
+        script: &[E::AtStart(1), E::AtStart(2), E::Play, E::P(2)],
+        numbers: &[(2, Some(1)), (1, None)],
+        placed: Some(&[1, 2]),
+        ..ROW
+    },
+    Row {
+        name: "R1 a stream opened first, two there: the second press takes the next number",
+        order: &[1, 2],
+        stream_first: true,
+        script: &[E::AtStart(1), E::AtStart(2), E::Play, E::P(2), E::P(1)],
+        numbers: &[(2, Some(1)), (1, Some(2))],
+        placed: Some(&[1, 2]),
+        ..ROW
+    },
+    Row {
+        name: "R1 a stream opened first: presses before it keep the remembered order",
+        order: &[1, 2],
+        stream_first: true,
+        script: &[E::AtStart(1), E::AtStart(2), E::P(2), E::P(1), E::Play],
+        numbers: &[(1, Some(1)), (2, Some(2))],
+        ..ROW
+    },
+    Row {
+        name: "R1 a stream opened first: the one that pressed stays in use beside a second",
+        stream_first: true,
+        script: &[E::AtStart(1), E::P(1), E::AtStart(2), E::Play],
+        numbers: &[(1, Some(1)), (2, None)],
+        ..ROW
+    },
+    Row {
+        name: "R1 a stream opened first: one connected later is in use at once",
+        stream_first: true,
+        script: &[E::AtStart(1), E::Play, E::C(2)],
+        numbers: &[(1, Some(1)), (2, Some(2))],
         ..ROW
     },
     Row {
@@ -1085,4 +1140,22 @@ fn a_broken_store_is_an_empty_order() {
     std::fs::write(&path, b"{}").unwrap();
     assert!(load_at(&path).is_empty());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Only a press proves someone holds a controller: being in use from the connect does not.
+#[test]
+fn only_a_press_proves_a_controller_is_held() {
+    let mut p = Players::new(Vec::new()).stream_first();
+    let t = Instant::now();
+    p.step(connect(&p, 1, 1, true, false), t);
+    let c = p.controller(1).unwrap();
+    assert_eq!((c.number, c.has_pressed()), (Some(1), false));
+    p.step(
+        Event::Pressed {
+            pad: 1,
+            in_game: false,
+        },
+        t,
+    );
+    assert!(p.controller(1).unwrap().has_pressed());
 }

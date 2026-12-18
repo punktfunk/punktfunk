@@ -617,6 +617,19 @@ class GamepadRouter(
         )
     }
 
+    /**
+     * Open a slot for each numbered controller someone pressed before this stream and send it a
+     * neutral frame. The host builds a pad at its first frame, so a game that reads controllers
+     * only as it starts finds these. Call once the router's listeners are set.
+     */
+    fun wakeHeld() {
+        for (dev in Gamepad.pads()) {
+            if (PlayerNumbers.board.card(dev.id)?.pressed != true) continue
+            val slot = slotFor(dev, press = false) ?: continue
+            if (forwarding) NativeBridge.nativeSendGamepadAxis(handle, Gamepad.AXIS_LS_X, 0, slot.index)
+        }
+    }
+
     /** Snapshot of the REAL controllers currently forwarded, as deviceIds — the set [PadSensors]
      *  sweeps at start. */
     fun forwardedDevices(): List<Int> = slots.keys.filter { it >= 0 }

@@ -52,6 +52,8 @@ object PlayerNumbers {
         val colour: Int?,
         /** In use in a running game with no number: every wire pad is taken. */
         val leftOut: Boolean,
+        /** A person pressed it since it connected. */
+        val pressed: Boolean,
     )
 
     /** What the table answers to every event. */
@@ -94,6 +96,7 @@ object PlayerNumbers {
                             OPAQUE or (it.getInt(0) shl 16) or (it.getInt(1) shl 8) or it.getInt(2)
                         },
                         leftOut = c.optBoolean("left_out"),
+                        pressed = c.optBoolean("pressed"),
                     )
                 }
                 val removed = o.optJSONArray("removed") ?: JSONArray()
@@ -136,14 +139,18 @@ object PlayerNumbers {
     /**
      * Open the table once per process: the order is kept in the app's files dir, and every
      * controller connected now joins. [console]: the console opens first, so the controllers
-     * already connected rest until their first press; a stream that opens first numbers them all.
+     * already connected rest until their first press. After a stream that opens first, one
+     * controller alone is numbered at once and several each wait for a press.
      */
     @Synchronized
     fun start(context: Context, console: Boolean) {
         if (started) return
         started = true
-        send(JSONObject().put("event", "open").put("dir", context.filesDir.absolutePath))
-        Gamepad.pads().forEach { connected(it, atStart = console) }
+        send(
+            JSONObject().put("event", "open").put("dir", context.filesDir.absolutePath)
+                .put("stream_first", !console),
+        )
+        Gamepad.pads().forEach { connected(it, atStart = true) }
         context.getSystemService(InputManager::class.java)?.registerInputDeviceListener(
             object : InputManager.InputDeviceListener {
                 override fun onInputDeviceAdded(deviceId: Int) {
@@ -159,7 +166,7 @@ object PlayerNumbers {
         main.postDelayed(tick, 1000)
     }
 
-    /** [dev] joins the rules, once; [atStart] makes it rest until its first press. */
+    /** [dev] joins the rules, once. [atStart]: it was connected as the table opened. */
     @Synchronized
     fun connected(dev: InputDevice, atStart: Boolean = false): Board {
         if (board.card(dev.id) != null) return board

@@ -219,8 +219,8 @@ impl GamepadService {
     /// is told before then waits for the first tick after it.
     ///
     /// `console`: this process opens on the console. Controllers connected at its start then
-    /// rest until their first press; a process that starts straight into a stream has every
-    /// controller in use, placed ones first.
+    /// rest until their first press. A process that starts straight into a stream has one
+    /// controller in use at once, and rests several.
     pub fn pumped(console: bool) -> (GamepadService, GamepadPump) {
         let pads = Arc::new(Mutex::new(Vec::new()));
         let active = Arc::new(Mutex::new(None));

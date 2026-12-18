@@ -10,7 +10,7 @@
 
 use super::ds5::Ds5Feedback;
 use super::feedback::{hid_plan, is_dualsense, rumble_verdict, HidPlan, HidTarget, RumbleVerdict};
-use super::numbers::{arrival_flags, counted, flash, resting_at_start, Lit, Numbers, Resumed};
+use super::numbers::{arrival_flags, counted, flash, Lit, Numbers, Resumed};
 use super::route::{
     self, menu_events, ring_on_select_a, route, Action, Gates, MenuReads, PadInput, PadMenuEvent,
     PadRoute, Prefs, Side, Steer,
@@ -1112,7 +1112,9 @@ impl Worker {
             // Caps first — core ORs them into this arrival (and every re-send). Always
             // set (0 for non-tier-A): wire indices are reused; leftover bits would stick.
             c.set_pad_audio_caps(index, slot.audio_caps);
-            let placed = self.numbers.controller(id).is_some_and(|p| p.placed);
+            let controller = self.numbers.controller(id);
+            let placed = controller.is_some_and(|p| p.placed);
+            let pressed = controller.is_some_and(|p| p.has_pressed());
             let _ = c.send_input(&InputEvent {
                 kind: InputKind::GamepadArrival,
                 _pad: [0; 3],
@@ -1132,6 +1134,11 @@ impl Worker {
                 ActuatorQuirks::default()
             };
             c.set_rumble_quirks(index as u16, quirks);
+            // The host builds a pad at its first frame. A controller someone pressed gets a
+            // neutral one now, so a game that reads controllers only as it starts finds it.
+            if pressed && raw.is_none() {
+                send(c, InputKind::GamepadAxis, wire::AXIS_LS_X, 0, index);
+            }
             // After the arrival, so the host builds the as-is pad before raw reports.
             if let Some(model) = raw {
                 slot.sc2 = slot.pad.path().and_then(|path| {
@@ -2544,10 +2551,16 @@ impl Worker {
         shortcut_tx: async_channel::Sender<ShortcutFired>,
         console: bool,
     ) -> Worker {
-        let connected = (subsystem.gamepads().unwrap_or_default().into_iter())
+        let at_start = (subsystem.gamepads().unwrap_or_default().into_iter())
             .map(|id| id.raw())
             .collect();
-        let at_start = resting_at_start(console, connected);
+        let numbers = Numbers::new(crate::players::load_order(), at_start);
+        // Without a console the first screen is a stream.
+        let numbers = if console {
+            numbers
+        } else {
+            numbers.stream_first()
+        };
         Worker {
             subsystem,
             // A caller-pumped worker keeps this: its owner's loop drains rumble at its tick.
@@ -2558,7 +2571,7 @@ impl Worker {
             link_hook: None,
             slots: Vec::new(),
             undeclared: Vec::new(),
-            numbers: Numbers::new(crate::players::load_order(), at_start).retiring(
+            numbers: numbers.retiring(
                 crate::trust::Settings::load()
                     .retired_pin()
                     .map(str::to_owned),

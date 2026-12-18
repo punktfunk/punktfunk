@@ -48,17 +48,6 @@ const FLASH: Duration = Duration::from_millis(150);
 /// Light changes in one Identify: three flashes, about a second.
 const FLASHES: u128 = 6;
 
-/// The controllers resting at the worker's start, of those connected then. Only a console's
-/// start is one a person saw: a process that starts straight into a stream has none, so every
-/// controller is in use from the first frame and placed ones come first.
-pub(super) fn resting_at_start(console: bool, connected: Vec<u32>) -> Vec<u32> {
-    if console {
-        connected
-    } else {
-        Vec::new()
-    }
-}
-
 /// [`InputKind::GamepadArrival`](punktfunk_core::input::InputKind::GamepadArrival) `flags`
 /// for wire pad `index`. Unplaced, the word is the index alone, as before player numbers.
 pub(super) fn arrival_flags(index: u8, placed: bool) -> u32 {
@@ -94,7 +83,7 @@ pub(super) struct Numbers {
     ended: Vec<(u8, SideId)>,
     /// The sides a stream is attached on.
     streaming: Vec<SideId>,
-    /// SDL's pads when the worker started: each rests until its first press.
+    /// SDL's pads when the worker started: the rules rest them until a first press.
     at_start: Vec<u32>,
     acting: Option<u32>,
     ticked: Option<Instant>,
@@ -124,6 +113,12 @@ impl Numbers {
             pin: None,
             pin_placed: false,
         }
+    }
+
+    /// The process started straight into a stream ([`Players::stream_first`]).
+    pub(super) fn stream_first(mut self) -> Numbers {
+        self.players = self.players.stream_first();
+        self
     }
 
     /// The retired pin to place first: the controller with this `PadInfo::key`, the first time
@@ -589,25 +584,30 @@ mod tests {
         assert_eq!(n.due(&[1]), [(1, 1)]);
     }
 
-    /// A console's start lets the controllers already there rest until a press. A process that
-    /// starts straight into a stream rests none: the stream's attach numbers everyone, placed
-    /// ones first, before the numbers freeze.
+    /// A console's start rests the controllers already there. A process that starts straight
+    /// into a stream numbers one controller alone at the stream's attach, and rests several.
     #[test]
-    fn only_a_console_start_rests_the_controllers_there() {
+    fn a_start_into_a_stream_numbers_only_a_controller_alone() {
         let t = Instant::now();
         let b = Placed {
             id: pad_id(None, &info("B", false).key, 0),
             name: "B".into(),
         };
-        let attach = |console| {
-            let mut n = Numbers::new(vec![b.clone()], resting_at_start(console, vec![1, 2]));
-            n.opened(1, None, &info("A", false), PadLink::Unknown, t);
-            n.opened(2, None, &info("B", false), PadLink::Unknown, t);
+        let attach = |console: bool, pads: &[u32]| {
+            let mut n = Numbers::new(vec![b.clone()], pads.to_vec());
+            if !console {
+                n = n.stream_first();
+            }
+            for &pad in pads {
+                let name = if pad == 2 { "B" } else { "A" };
+                n.opened(pad, None, &info(name, false), PadLink::Unknown, t);
+            }
             n.stream(SideId::FIRST, true, t);
-            n.due(&[1, 2])
+            n.due(pads)
         };
-        assert!(attach(true).is_empty(), "both rest until a press");
-        assert_eq!(attach(false), [(2, 0), (1, 1)], "placed B first");
+        assert!(attach(true, &[2]).is_empty(), "rests until a press");
+        assert_eq!(attach(false, &[2]), [(2, 0)], "alone: numbered at once");
+        assert!(attach(false, &[1, 2]).is_empty(), "each waits for a press");
     }
 
     /// The worker's order for a press on a resting controller: the rules hear it, the

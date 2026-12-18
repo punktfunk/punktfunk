@@ -8,7 +8,7 @@
 //! [`super::PadId`] here: the board never carries it out. `open` names the directory the order
 //! is kept in; until then nothing is saved. `tick` is the time passing, once a second.
 //!
-//! Events, by `"event"`: `open {dir}`,
+//! Events, by `"event"`: `open {dir, stream_first?}`,
 //! `connected {pad, serial?, key, name, at_start, steam, link?}`, `gone {pad}`,
 //! `pressed {pad, in_game?}`, `playing {on}`, `hold_ends {number}`, `split {on}`,
 //! `step {pad, to}`, `forget {pad}`, `place {pad}`, `order {ask: start|done|back}`, `tick`. The
@@ -28,6 +28,9 @@ use std::time::Instant;
 enum In {
     Open {
         dir: PathBuf,
+        /// The app's first screen is a stream ([`Players::stream_first`]).
+        #[serde(default)]
+        stream_first: bool,
     },
     Connected {
         pad: i32,
@@ -113,6 +116,9 @@ pub struct Card {
     /// place it takes back may be its twin's.
     #[serde(default)]
     pub twin: bool,
+    /// A person pressed it since it connected: its pad belongs on the host as a stream starts.
+    #[serde(default)]
+    pub pressed: bool,
 }
 
 /// The answer to every event.
@@ -153,8 +159,11 @@ impl Table {
         let waits_on = self.players.waits_on();
         let acting = self.acting;
         let ev = match ev {
-            In::Open { dir } => {
+            In::Open { dir, stream_first } => {
                 self.open(dir);
+                if stream_first {
+                    self.players = std::mem::take(&mut self.players).stream_first();
+                }
                 Event::Tick
             }
             In::Connected {
@@ -258,6 +267,7 @@ impl Table {
                 colour: c.number.map(colour),
                 left_out: c.pad.is_some_and(|p| self.players.left_out(p)),
                 twin: self.players.twin(c),
+                pressed: c.has_pressed(),
             })
             .collect();
         Board {
@@ -368,6 +378,29 @@ mod tests {
         assert_eq!(numbers(&b), [(Some(8), Some(1)), (Some(7), Some(2))]);
         assert!(b.controllers.iter().all(|c| c.placed));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// After a stream that opened first, one controller there is numbered at once and has not
+    /// pressed. Two each wait for a press.
+    #[test]
+    fn a_stream_that_opens_first_numbers_one_controller_alone() {
+        let t0 = Instant::now();
+        let open = json!({"event": "open", "dir": "/nonexistent", "stream_first": true});
+        let there = |pad, name| {
+            let mut ev = connect(pad, name, None);
+            ev["at_start"] = json!(true);
+            ev
+        };
+        let mut t = Table::default();
+        send(&mut t, open.clone(), t0);
+        let b = send(&mut t, there(4, "A"), t0);
+        assert_eq!(numbers(&b), [(Some(4), Some(1))]);
+        assert!(!b.controllers[0].pressed);
+        let b = send(&mut t, there(5, "B"), t0);
+        assert_eq!(numbers(&b), [(Some(4), None), (Some(5), None)]);
+        let b = send(&mut t, json!({"event": "pressed", "pad": 5}), t0);
+        assert_eq!(numbers(&b), [(Some(5), Some(1)), (Some(4), None)]);
+        assert!(b.controllers[0].pressed);
     }
 
     /// A player who drops out of a game with two playing is held, the held card counts down in

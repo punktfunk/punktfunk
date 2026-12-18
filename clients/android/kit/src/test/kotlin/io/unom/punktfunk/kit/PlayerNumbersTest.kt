@@ -15,7 +15,7 @@ class PlayerNumbersTest {
     private val twoAndAHold = """
         {"controllers": [
           {"pad": 7, "id": "7", "name": "DualSense", "number": 1, "placed": true, "held": null,
-           "acting": true, "awaits": false, "colour": [107, 166, 255]},
+           "acting": true, "awaits": false, "colour": [107, 166, 255], "pressed": true},
           {"pad": null, "id": "held:2", "name": "Xbox", "number": 2, "placed": false, "held": 240,
            "acting": false, "awaits": false, "colour": [255, 122, 107]},
           {"pad": -1001, "id": "-1001", "name": "", "number": null, "placed": false, "held": null,
@@ -40,6 +40,7 @@ class PlayerNumbersTest {
         val resting = b.card(-1001)!!
         assertNull(resting.number)
         assertNull(resting.colour)
+        assertTrue(dualSense.pressed && !resting.pressed)
     }
 
     /** The note over the stream names each held number with its colour and line, and nothing else. */

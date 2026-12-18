@@ -1158,7 +1158,7 @@ mod session_main {
                 }
             },
         };
-        // Straight into a stream: no console start for controllers to rest from.
+        // Straight into a stream: one controller plays at once, several each wait for a press.
         let pads = pf_client_core::gamepad::GamepadService::pumped(false);
         let outcome = pf_presenter::run_session(
             opts,
