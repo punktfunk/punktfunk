@@ -4940,6 +4940,7 @@ dependencies = [
  "pf-vr",
  "pf-vr-proto",
  "rustix",
+ "serde_json",
 ]
 
 [[package]]
