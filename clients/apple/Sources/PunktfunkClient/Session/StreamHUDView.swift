@@ -55,7 +55,7 @@ struct StreamHUDView: View {
                 ForEach(Array(model.hudLines.enumerated()), id: \.offset) { _, line in
                     Text(line.text)
                         .font(hudFont(.caption))
-                        .foregroundStyle(style(line.role))
+                        .foregroundStyle(line.role.style)
                 }
             }
         }
@@ -87,7 +87,7 @@ struct StreamHUDView: View {
             ForEach(Array(model.hudLines.dropFirst().enumerated()), id: \.offset) { _, line in
                 Text(line.text)
                     .font(hudFont(.caption2))
-                    .foregroundStyle(style(line.role))
+                    .foregroundStyle(line.role.style)
             }
             // Capture hint, shown only until input is captured. The RELEASE shortcut is not
             // surfaced here (it lives on the Stream menu), keeping the HUD uncluttered. Both
@@ -161,15 +161,6 @@ struct StreamHUDView: View {
         return .system(size: base.pointSize * scale, design: .monospaced)
     }
 
-    /// The HUD's quiet palette: breakdowns recede, and only a warning is allowed to shout.
-    private func style(_ role: PunktfunkConnection.HudLine.Role) -> AnyShapeStyle {
-        switch role {
-        case .primary: return AnyShapeStyle(.primary)
-        case .detail: return AnyShapeStyle(.secondary)
-        case .muted: return AnyShapeStyle(.tertiary)
-        case .warn: return AnyShapeStyle(.orange)
-        }
-    }
 
     #if !os(tvOS)
     /// The mute button's wording. macOS names the chord, exactly as its Disconnect button does;
