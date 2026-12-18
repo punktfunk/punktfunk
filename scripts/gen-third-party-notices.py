@@ -90,6 +90,17 @@ VENDORED_TREES = [
     ("Vulkan-Headers (vendored, crates/codec/pyrowave-sys)",
      "crates/codec/pyrowave-sys/vendor/pyrowave/Granite/third_party/khronos/vulkan-headers/LICENSE.md",
      "https://github.com/KhronosGroup/Vulkan-Headers"),
+    # PS VR2 protocol and head tracker, copied as source into crates/client/pf-psvr2. Halliday's
+    # files carry what it took from Monado and GAV PSVR2 Player, so those notices travel too.
+    ("Halliday (copied source, crates/client/pf-psvr2)",
+     "crates/client/pf-psvr2/src/vendor/halliday/LICENSE",
+     "https://github.com/ThiagoTelho/halliday"),
+    ("Monado psvr2 driver (through Halliday, crates/client/pf-psvr2)",
+     "crates/client/pf-psvr2/src/vendor/halliday/LICENSE-MONADO",
+     "https://gitlab.freedesktop.org/monado/monado"),
+    ("GAV PSVR2 Player (through Halliday, crates/client/pf-psvr2)",
+     "crates/client/pf-psvr2/src/vendor/halliday/LICENSE-GAV",
+     "https://github.com/GAVProject/gav-psvr2-player-mac"),
     # OS brand marks for the host-card OS icon (assets/os-icons/, CC BY 4.0 / CC0 /
     # Apache-2.0 — see assets/os-icons/README.md; clients embed per-platform derivatives).
     ("Font Awesome Free brand icons (vendored, assets/os-icons)",
