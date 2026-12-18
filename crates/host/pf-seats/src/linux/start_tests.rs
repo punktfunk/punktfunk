@@ -14,6 +14,7 @@
 
 use super::sync::yield_to_the_desk;
 use super::*;
+use crate::steam::unshared;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::os::unix::fs::PermissionsExt as _;
@@ -560,6 +561,9 @@ fn a_made_seat_s_cold_and_warm_start_run_exactly_these() {
             ),
         ]
     );
+    // The rig has no owner Steam, so each start records that the seat got nothing.
+    let record = std::fs::read(rig.state.join(unshared::RECORD_FILE)).unwrap();
+    assert!(unshared::record_of(&record, MADE_ID).unwrap().blocked);
 }
 
 /// The owner's cold start, then its warm one, with nobody at the machine.

@@ -5,6 +5,7 @@ import {
 	CircleX,
 	ImageMinus,
 	ImagePlus,
+	Info,
 	KeyRound,
 	Lock,
 	Pencil,
@@ -1046,11 +1047,20 @@ const byLevel = (a: SeatCheck, b: SeatCheck) =>
 /** A restart Windows asks for blocks like an error and reads as the next step. */
 const RESTART = { Icon: RotateCw, tone: "text-[var(--warning)]" } as const;
 
+/** A note that seats don't get a game passes no check, so it shows no check mark. */
+const NOTE = { Icon: Info, tone: "text-muted-foreground" } as const;
+
+const look = (c: SeatCheck) => {
+	if (c.code === "restart") return RESTART;
+	if (c.code === "shortcut_left_out" && c.level === "info") return NOTE;
+	return LEVEL[c.level];
+};
+
 /** Checks as a list, the worst first. */
 const CheckList: FC<{ checks: SeatCheck[] }> = ({ checks }) => (
 	<ul className="flex flex-col gap-1.5 text-sm">
 		{[...checks].sort(byLevel).map((c, i) => {
-			const { Icon, tone } = c.code === "restart" ? RESTART : LEVEL[c.level];
+			const { Icon, tone } = look(c);
 			return (
 				<li key={`${c.code}-${i}`} className="flex items-start gap-2">
 					<Icon className={cn("mt-0.5 size-4 shrink-0", tone)} />

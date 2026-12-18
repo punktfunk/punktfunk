@@ -11,14 +11,17 @@
 //! box's install. It starts under the default name, and that start closes the Steam already
 //! running.
 
+use crate::ipc::Diagnostic;
+use crate::model::SeatId;
 use crate::persistence::{default_root, SecretRoot};
 use crate::steam;
 use crate::steam::shortcuts;
+use crate::steam::unshared::{self, Record, Skipped, Unshared};
 use crate::windows::accounts;
 use crate::windows::enable::run;
 use crate::windows::util::{io_error, wide, with_privilege, WinResult};
 use pf_paths_win::SecurityAttributes;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -268,11 +271,18 @@ fn delete_tree(hive: &RegKey, path: &str) {
 
 /// The copy for `account`, signed in to `session`, when the box has Steam and the seat has none
 /// yet, then its library list and its launchers, and with `share` the owner's shortcuts
-/// ([`share_shortcuts`]). The seat's files are probed, read and written as that user: the
-/// profile is theirs, and SYSTEM opening a path in a folder its user controls could be steered
-/// elsewhere through a junction. A copy whose probe fails counts as not made yet.
+/// ([`share_shortcuts`]), or a blocked start in the record when the box has no Steam. The seat's
+/// files are probed, read and written as that user: the profile is theirs, and SYSTEM opening a
+/// path in a folder its user controls could be steered elsewhere through a junction. A copy whose
+/// probe fails counts as not made yet.
 pub(super) fn ensure_copy(session: u32, account: &str, seat_id: &str, share: bool) {
     let (Some(src), Some(exe)) = (box_install(), seat_exe(account)) else {
+        if share {
+            let _turn = SEAT_FILE_LOCK
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            put_record(&pf_paths::config_dir(), seat_id, &Record::blocked());
+        }
         return;
     };
     let Some(dst) = exe.parent().map(Path::to_path_buf) else {
@@ -721,8 +731,45 @@ const MAX_CATALOG_BYTES: u64 = 64 * 1024 * 1024;
 /// A `shortcuts.vdf`, a piece of grid art or the box's shortcut list; past this it isn't one.
 const MAX_STEAM_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
-/// Seats starting together rewrite the box's one [`shortcuts::SEAT_FILE`] in turn.
+/// Seats starting together rewrite the box's one [`shortcuts::SEAT_FILE`] and
+/// [`unshared::RECORD_FILE`] in turn.
 static SEAT_FILE_LOCK: Mutex<()> = Mutex::new(());
+
+/// The appids of the owner's shortcuts that the box's catalog in `config` lists from a source
+/// left on, without the entries the Decky plugin made.
+fn box_listed(config: &Path) -> BTreeSet<u32> {
+    let read = |name: &str, max| read_capped(&config.join(name), max).ok().flatten();
+    let off = shortcuts::off_sources(
+        &read("library-scanners.json", MAX_STEAM_FILE_BYTES).unwrap_or_default(),
+    );
+    let listed = shortcuts::listed(
+        &read("library.json", MAX_CATALOG_BYTES).unwrap_or_default(),
+        &off,
+    );
+    let plugin = read(shortcuts::PLUGIN_ENTRIES_FILE, MAX_STEAM_FILE_BYTES);
+    &listed - &shortcuts::plugin_entries(&plugin.unwrap_or_default())
+}
+
+/// Seat `seat_id`'s [`Record`] into the box's [`unshared::RECORD_FILE`] in `config`. The caller
+/// holds [`SEAT_FILE_LOCK`].
+fn put_record(config: &Path, seat_id: &str, record: &Record) {
+    let path = config.join(unshared::RECORD_FILE);
+    let had = read_capped(&path, MAX_STEAM_FILE_BYTES).ok().flatten();
+    let file = shortcuts::with_seat(had.as_deref(), seat_id, record);
+    if had.as_deref() != Some(file.as_slice())
+        && let Err(error) = replace(&path, &file)
+    {
+        tracing::warn!(seat = seat_id, %error, "seat shortcut record not written");
+    }
+}
+
+/// Doctor's rows about the owner's shortcuts for the made `seats`, each with whether it runs.
+pub(super) fn doctor_rows(seats: &[(SeatId, bool)]) -> Vec<Diagnostic> {
+    let config = pf_paths::config_dir();
+    let records = read_capped(&config.join(unshared::RECORD_FILE), MAX_STEAM_FILE_BYTES);
+    let records = records.ok().flatten().unwrap_or_default();
+    unshared::doctor_rows(seats, &records, || box_listed(&config))
+}
 
 /// One owner's shortcut a seat may get: its entry, and each grid art file by name, opened as the
 /// seat's user and not yet read. [`place_shortcuts`] reads each file through its handle.
@@ -732,44 +779,59 @@ struct Owned {
 }
 
 /// The box owner's shortcuts that seat `seat_id`, signed in to `session`, can start, into the
-/// accounts of its Steam copy at `dst`, and their appids into the box's [`shortcuts::SEAT_FILE`].
-/// SYSTEM reads the catalog and the box's list. The owner's files are read, and the seat's files
-/// written, as the seat's user: the bytes reach that user, so a link in the Users-writable
-/// `userdata` reaches only what the seat could open. The owner's files are opened before the
-/// list's lock is taken. Steam reads the file at its start and rewrites it only when a shortcut
-/// changes or starts, so a Steam running now gets them next.
+/// accounts of its Steam copy at `dst`, their appids into the box's [`shortcuts::SEAT_FILE`], and
+/// what was left out, with why, into its [`unshared::RECORD_FILE`]. SYSTEM reads the catalog and
+/// the box's list. The owner's files are read, and the seat's files written, as the seat's user:
+/// the bytes reach that user, so a link in the Users-writable `userdata` reaches only what the
+/// seat could open. The owner's files are opened before the list's lock is taken. Steam reads the
+/// file at its start and rewrites it only when a shortcut changes or starts, so a Steam running
+/// now gets them next.
 fn share_shortcuts(session: u32, src: &Path, dst: &Path, seat_id: &str) {
     let config = pf_paths::config_dir();
-    let catalog = read_capped(&config.join("library.json"), MAX_CATALOG_BYTES);
-    let scanners = read_capped(&config.join("library-scanners.json"), MAX_STEAM_FILE_BYTES);
-    let off = shortcuts::off_sources(&scanners.ok().flatten().unwrap_or_default());
-    let listed = shortcuts::listed(&catalog.ok().flatten().unwrap_or_default(), &off);
-    let owned = match as_user(session, |_| owner_shortcuts(src, &listed)) {
-        Ok(owned) => owned,
-        Err(error) => {
-            tracing::warn!(seat = seat_id, %error, "seat shortcuts not shared");
-            return;
-        }
-    };
-    let list = config.join(shortcuts::SEAT_FILE);
+    let listed = box_listed(&config);
+    let found = as_user(session, |_| owner_shortcuts(src, &listed));
     let _turn = SEAT_FILE_LOCK
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
+    let record = match found {
+        Ok((owned, skipped)) => match place_listed(session, dst, seat_id, &config, &owned) {
+            Some(ours) => Record::new(listed, skipped, ours.is_empty() && !owned.is_empty()),
+            None => Record::blocked(),
+        },
+        Err(error) => {
+            tracing::warn!(seat = seat_id, %error, "seat shortcuts not shared");
+            Record::blocked()
+        }
+    };
+    put_record(&config, seat_id, &record);
+}
+
+/// [`share_shortcuts`] with the list's lock held: `owned` into the copy at `dst` as the seat's
+/// user, and the appids placed into the box's list in `config`. The appids placed, or `None` when
+/// the list doesn't read or the placing fails.
+fn place_listed(
+    session: u32,
+    dst: &Path,
+    seat_id: &str,
+    config: &Path,
+    owned: &[Owned],
+) -> Option<BTreeSet<u32>> {
+    let list = config.join(shortcuts::SEAT_FILE);
     let had = match read_capped(&list, MAX_STEAM_FILE_BYTES) {
         Ok(had) => had,
         Err(error) => {
             tracing::warn!(seat = seat_id, %error, "box shortcut list unreadable; none shared");
-            return;
+            return None;
         }
     };
     let before = had
         .as_deref()
         .map_or_else(BTreeSet::new, |f| shortcuts::shared_with(f, seat_id));
-    let ours = match as_user(session, |_| place_shortcuts(dst, &owned, &before)) {
+    let ours = match as_user(session, |_| place_shortcuts(dst, owned, &before)) {
         Ok(ours) => ours,
         Err(error) => {
             tracing::warn!(seat = seat_id, %error, "seat shortcuts not shared");
-            return;
+            return None;
         }
     };
     let file = shortcuts::with_seat(had.as_deref(), seat_id, &ours);
@@ -779,15 +841,17 @@ fn share_shortcuts(session: u32, src: &Path, dst: &Path, seat_id: &str) {
         tracing::warn!(seat = seat_id, %error, "box shortcut list not written");
     }
     tracing::info!(seat = seat_id, shared = ours.len(), "seat shortcuts shared");
+    Some(ours)
 }
 
 /// As the seat's user: every shortcut whose appid is in `listed`, the catalog's from sources left
-/// on, from each account of the box's Steam at `src`, with its grid art opened but not read. The
-/// first entry of an appid whose program this user can open ([`opens`]) is kept. An art file over
-/// [`MAX_STEAM_FILE_BYTES`] is left out.
-fn owner_shortcuts(src: &Path, listed: &BTreeSet<u32>) -> Vec<Owned> {
+/// on, from each account of the box's Steam at `src`, with its grid art opened but not read, and
+/// each listed appid left out, with why. The first entry of an appid whose program this user can
+/// open ([`opens`]) is kept. An art file over [`MAX_STEAM_FILE_BYTES`] is left out.
+fn owner_shortcuts(src: &Path, listed: &BTreeSet<u32>) -> (Vec<Owned>, Vec<Skipped>) {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
+    let mut left_out = BTreeMap::new();
     for account in std::fs::read_dir(src.join("userdata"))
         .into_iter()
         .flatten()
@@ -806,10 +870,18 @@ fn owner_shortcuts(src: &Path, listed: &BTreeSet<u32>) -> Vec<Owned> {
             let Some(id) = shortcuts::appid(&entry).filter(|id| listed.contains(id)) else {
                 continue;
             };
-            if seen.contains(&id) || !opens(&entry) {
+            if seen.contains(&id) {
+                continue;
+            }
+            if let Err(why) = opens(&entry) {
+                let name = shortcuts::text(&entry, "AppName");
+                left_out
+                    .entry(id)
+                    .or_insert_with(|| Skipped::new(id, name, why));
                 continue;
             }
             seen.insert(id);
+            left_out.remove(&id);
             let art = shortcuts::art_names(id)
                 .filter_map(|name| {
                     let file = std::fs::File::open(config.join("grid").join(&name)).ok()?;
@@ -820,7 +892,11 @@ fn owner_shortcuts(src: &Path, listed: &BTreeSet<u32>) -> Vec<Owned> {
             out.push(Owned { entry, art });
         }
     }
-    out
+    let gone = (listed.iter())
+        .filter(|id| !seen.contains(id) && !left_out.contains_key(id))
+        .map(|&id| Skipped::new(id, None, Unshared::NotInSteam))
+        .collect::<Vec<_>>();
+    (out, left_out.into_values().chain(gone).collect())
 }
 
 /// As the seat's user: the shortcuts of `owned`, merged into each account of the copy at `dst`
@@ -880,16 +956,23 @@ fn place_shortcuts(dst: &Path, owned: &[Owned], before: &BTreeSet<u32>) -> BTree
     ours
 }
 
-/// Whether this thread's user can open the program `entry` starts. Steam keeps it quoted. A
-/// [`device_path`] is refused unopened: a named pipe's server gets the opener's token.
-fn opens(entry: &shortcuts::Fields) -> bool {
+/// Whether this thread's user can open the program `entry` starts, or why not. Steam keeps it
+/// quoted. A [`device_path`] is refused unopened: a named pipe's server gets the opener's token.
+fn opens(entry: &shortcuts::Fields) -> Result<(), Unshared> {
     let Some(shortcuts::Value::Str(exe)) = shortcuts::field(entry, "exe") else {
-        return false;
+        return Err(Unshared::NoFolder);
     };
     let exe = String::from_utf8_lossy(exe);
     let exe = exe.trim().trim_matches('"');
     let path = Path::new(exe);
-    !device_path(exe) && path.is_absolute() && std::fs::File::open(path).is_ok()
+    if device_path(exe) || !path.is_absolute() {
+        return Err(Unshared::NoFolder);
+    }
+    match std::fs::File::open(path) {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(Unshared::Missing),
+        Err(_) => Err(Unshared::AccountCantOpen),
+    }
 }
 
 /// `\\.\` or `\\?\`, with either slash: a path into the device namespace, pipes included.

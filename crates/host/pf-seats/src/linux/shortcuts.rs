@@ -20,12 +20,14 @@
 //! copy, which also records what the box put there.
 
 use super::accounts::Passwd;
-use super::libraries::{self, Library, Overlay, VIEW};
+use super::libraries::{self, Library, Overlay, Refused, VIEW};
 use super::safe_open;
 use super::trust_copy::{self, Reader};
 use super::{layout, library_copy, steam_home};
-use crate::model::SeatId;
+use crate::ipc::Diagnostic;
+use crate::model::{ordinary_uid, SeatId};
 use crate::steam::shortcuts::{self, CompatRow, Fields};
+use crate::steam::unshared::{self, Record, Skipped, Unshared};
 use rustix::fs::AtFlags;
 use rustix::io::Errno;
 use std::collections::BTreeSet;
@@ -43,7 +45,8 @@ const MAX_STEAM_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_ART_BYTES_PER_START: u64 = 4 * 1024 * 1024 * 1024;
 const TOOLS: &str = "compatibilitytools.d";
 
-/// Seats starting together rewrite the box's one [`shortcuts::SEAT_FILE`] in turn.
+/// Seats starting together rewrite the box's one [`shortcuts::SEAT_FILE`] and
+/// [`unshared::RECORD_FILE`] in turn.
 static SEAT_FILE_LOCK: Mutex<()> = Mutex::new(());
 
 /// What a seat gets of the owner's shortcuts.
@@ -60,11 +63,18 @@ struct Picked {
     overlays: Vec<Overlay>,
     /// Each tool's link name in the seat's `compatibilitytools.d`, and its view.
     tools: Vec<(String, PathBuf)>,
+    /// The appids the catalog listed, which [`pick`] looked at.
+    listed: BTreeSet<u32>,
+    /// The listed shortcuts left out, with why.
+    skipped: Vec<Skipped>,
+    /// Nothing was looked at: the owner's Steam is missing or unreadable.
+    blocked: bool,
 }
 
 /// The owner's shortcuts made seat `id` gets, written into `seat`'s Steam, and the overlays its
 /// unit stages for them. `steam_root` is the owner's Steam, `libraries` what the seat sees of it,
-/// `door` the reader of the box's library copy. A seat that is the owner gets nothing written.
+/// `door` the reader of the box's library copy. What the start looked at and left out, and why,
+/// goes to the seat's [`Record`]. A seat that is the owner gets nothing written.
 pub(super) fn share(
     state: &Path,
     id: &SeatId,
@@ -84,9 +94,12 @@ pub(super) fn share(
         .map_or_else(BTreeSet::new, |file| {
             shortcuts::shared_with(&file, id.as_str())
         });
-    let picked = match (owner, steam_root) {
+    let mut picked = match (owner, steam_root) {
         (Some(owner), Some(root)) => pick(state, seat, owner, root, libraries),
-        _ => Picked::default(),
+        _ => Picked {
+            blocked: true,
+            ..Picked::default()
+        },
     };
     let overlays: Vec<Overlay> = (picked.overlays.iter())
         .filter(|overlay| match prepare(state, id, seat, overlay) {
@@ -101,15 +114,22 @@ pub(super) fn share(
         .collect();
     let ours = place(seat, &picked, &before);
     publish(state, id, seat, trust.as_ref(), &ours, door);
+    let start = if picked.blocked {
+        Record::blocked()
+    } else {
+        let no_account = ours.is_empty() && !picked.entries.is_empty();
+        let listed = std::mem::take(&mut picked.listed);
+        Record::new(listed, std::mem::take(&mut picked.skipped), no_account)
+    };
+    record(state, id, &start);
     tracing::info!(seat = %id, shared = ours.len(), folders = overlays.len(),
         tools = picked.tools.len(), "owner's shortcuts shared with the seat");
     overlays
 }
 
-/// The owner's shortcuts the box's catalog lists from a source left on, from each account of the
-/// owner's Steam at `root`, the first of an appid kept, that seat `seat` can play. Their art is
-/// named here, with the `grid` folder of the account the shortcut came from, and not read.
-fn pick(state: &Path, seat: &Passwd, owner: &Passwd, root: &Path, libraries: &[Library]) -> Picked {
+/// The appids of the owner's shortcuts that the box's library copy lists from a source left on,
+/// without the entries the Decky plugin made.
+fn listed(state: &Path) -> BTreeSet<u32> {
     let box_library = safe_open::dir(&layout::box_library_dir(state)).ok();
     let catalog = |name, max| (box_library.as_ref()).and_then(|dir| read(dir, name, max));
     let off = shortcuts::off_sources(
@@ -119,8 +139,19 @@ fn pick(state: &Path, seat: &Passwd, owner: &Passwd, root: &Path, libraries: &[L
         &catalog("library.json", MAX_CATALOG_BYTES).unwrap_or_default(),
         &off,
     );
+    let plugin = catalog(shortcuts::PLUGIN_ENTRIES_FILE, MAX_STEAM_FILE_BYTES);
+    &listed - &shortcuts::plugin_entries(&plugin.unwrap_or_default())
+}
+
+/// The owner's shortcuts the box's catalog lists from a source left on, from each account of the
+/// owner's Steam at `root`, the first of an appid kept, that seat `seat` can play, and those left
+/// out with why. Their art is named here, with the `grid` folder of the account the shortcut came
+/// from, and not read.
+fn pick(state: &Path, seat: &Passwd, owner: &Passwd, root: &Path, libraries: &[Library]) -> Picked {
+    let listed = listed(state);
     let mut picked = Picked {
         owner: owner.uid,
+        listed: listed.clone(),
         ..Picked::default()
     };
     if listed.is_empty() {
@@ -130,12 +161,16 @@ fn pick(state: &Path, seat: &Passwd, owner: &Passwd, root: &Path, libraries: &[L
         Ok(steam) => steam,
         Err(error) => {
             tracing::warn!(steam = %root.display(), %error, "owner's steam unreadable; no shortcut shared");
+            picked.blocked = true;
             return picked;
         }
     };
-    let skip = |entry: &Fields, reason: &str| {
-        let name = shortcuts::text(entry, "AppName").unwrap_or_default();
-        tracing::info!(shortcut = %name, reason, "owner's shortcut not shared with seats");
+    let mut skipped = Vec::new();
+    let mut skip = |entry: &Fields, id: u32, why: Unshared, reason: &str| {
+        let name = shortcuts::text(entry, "AppName");
+        let shortcut = name.as_deref().unwrap_or_default();
+        tracing::info!(shortcut, reason, "owner's shortcut not shared with seats");
+        skipped.push(Skipped::new(id, name, why));
     };
     let home = std::fs::canonicalize(&owner.home).unwrap_or_else(|_| owner.home.clone());
     // Each listed entry with its appid, its account's grid, its folder as stored, and that folder
@@ -157,21 +192,41 @@ fn pick(state: &Path, seat: &Passwd, owner: &Passwd, root: &Path, libraries: &[L
                 continue;
             }
             let Some(stored) = shortcuts::folder(&entry) else {
-                skip(&entry, "it starts in no absolute folder");
+                skip(
+                    &entry,
+                    id,
+                    Unshared::NoFolder,
+                    "it starts in no absolute folder",
+                );
                 continue;
             };
             let folder = match libraries::shareable(Path::new(&stored), state, owner, libraries) {
                 Ok(folder) if in_home_itself(&folder, &home) => {
-                    skip(&entry, "it starts in a folder directly in the owner's home");
+                    let reason = "it starts in a folder directly in the owner's home";
+                    skip(&entry, id, Unshared::InHome, reason);
                     continue;
                 }
                 Ok(folder) if owns(&folder, owner.uid) => folder,
-                Ok(_) => {
-                    skip(&entry, "its folder isn't the owner's");
+                Ok(folder) => {
+                    let system = std::fs::symlink_metadata(&folder)
+                        .is_ok_and(|meta| !ordinary_uid(meta.uid()));
+                    let why = if system {
+                        Unshared::SystemFolder
+                    } else {
+                        Unshared::NotYours
+                    };
+                    skip(&entry, id, why, "its folder isn't the owner's");
                     continue;
                 }
-                Err(reason) => {
-                    skip(&entry, reason);
+                Err(refused) => {
+                    let at_home = refused == Refused::HoldsHome
+                        && std::fs::canonicalize(&stored).is_ok_and(|folder| folder == home);
+                    let why = if at_home {
+                        Unshared::InHome
+                    } else {
+                        unshared_for(refused)
+                    };
+                    skip(&entry, id, why, refused.as_str());
                     continue;
                 }
             };
@@ -189,11 +244,13 @@ fn pick(state: &Path, seat: &Passwd, owner: &Passwd, root: &Path, libraries: &[L
         let inside = folder.strip_prefix(root).unwrap_or(Path::new(""));
         let to = view.join(inside);
         let Some(moved) = (to.to_str()).and_then(|to| shortcuts::moved(&entry, &stored, to)) else {
-            skip(&entry, "its program isn't in its folder");
+            let reason = "its program isn't in its folder";
+            skip(&entry, id, Unshared::ProgramOutsideFolder, reason);
             continue;
         };
         if names_home(&moved, [owner.home.as_path(), home.as_path()]) {
-            skip(&entry, "its launch options name the owner's home");
+            let reason = "its launch options name the owner's home";
+            skip(&entry, id, Unshared::LaunchOptionsHome, reason);
             continue;
         }
         if !picked.overlays.iter().any(|o| o.key == key) {
@@ -211,6 +268,10 @@ fn pick(state: &Path, seat: &Passwd, owner: &Passwd, root: &Path, libraries: &[L
         }
         picked.entries.push(moved);
     }
+    for &id in listed.difference(&seen) {
+        skipped.push(Skipped::new(id, None, Unshared::NotInSteam));
+    }
+    picked.skipped = skipped;
     let ids = picked.entries.iter().filter_map(shortcuts::appid).collect();
     let config = (safe_open::dir_at(&steam, "config").ok().flatten())
         .and_then(|dir| read_owned(&dir, "config.vdf", owner.uid));
@@ -252,7 +313,10 @@ fn tools(
         match libraries::shareable(&path, state, owner, libraries) {
             Ok(tool) if owns(&tool, owner.uid) => found.push((name, tool)),
             Ok(_) => tracing::info!(tool = %name, "owner's proton tool isn't theirs; not shared"),
-            Err(reason) => tracing::info!(tool = %name, reason, "owner's proton tool not shared"),
+            Err(refused) => {
+                let reason = refused.as_str();
+                tracing::info!(tool = %name, reason, "owner's proton tool not shared");
+            }
         }
     }
     for (name, tool) in found {
@@ -466,6 +530,46 @@ fn link_tools(steam: &OwnedFd, seat: &Passwd, tools: &[(String, PathBuf)]) -> st
         rustix::fs::chownat(&dir, name.as_str(), Some(uid), Some(gid), flags)?;
     }
     Ok(())
+}
+
+/// Why a seat doesn't get a shortcut whose folder [`libraries::shareable`] refused.
+fn unshared_for(refused: Refused) -> Unshared {
+    match refused {
+        Refused::NotFound | Refused::NotAFolder => Unshared::Missing,
+        Refused::UnitUnsafe => Unshared::PathCharacters,
+        Refused::HoldsHome => Unshared::NoFolder,
+        Refused::InLibrary => Unshared::SteamLibrary,
+        Refused::Unreadable => Unshared::Unreadable,
+    }
+}
+
+/// Made seat `id`'s [`Record`] into the box's [`unshared::RECORD_FILE`] in `state`, readable by
+/// root alone.
+pub(super) fn record(state: &Path, id: &SeatId, record: &Record) {
+    let name = unshared::RECORD_FILE;
+    let dir = match safe_open::dir(state) {
+        Ok(dir) => dir,
+        Err(error) => {
+            tracing::warn!(seat = %id, %error, "seat shortcut record not written");
+            return;
+        }
+    };
+    let _turn = SEAT_FILE_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let had = read(&dir, name, MAX_STEAM_FILE_BYTES);
+    let file = shortcuts::with_seat(had.as_deref(), id.as_str(), record);
+    if let Err(error) = trust_copy::put_file(&dir, name, &file, Reader::group(0)) {
+        tracing::warn!(seat = %id, %error, "seat shortcut record not written");
+    }
+}
+
+/// Doctor's rows about the owner's shortcuts for the made `seats`, each with whether it runs.
+pub(super) fn doctor_rows(state: &Path, seats: &[(SeatId, bool)]) -> Vec<Diagnostic> {
+    let records = (safe_open::dir(state).ok())
+        .and_then(|dir| read(&dir, unshared::RECORD_FILE, MAX_STEAM_FILE_BYTES))
+        .unwrap_or_default();
+    unshared::doctor_rows(seats, &records, || listed(state))
 }
 
 /// The seat's appids into the box's library copy, beside every other seat's row, and into its

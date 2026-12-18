@@ -686,6 +686,50 @@
 	"seatcheck_steam_client_none": "Questa postazione non ha Steam, perché l’host non ha un’installazione di Steam da copiare.",
 	"seatcheck_steam_client_ok": "Questa postazione ha la propria copia di Steam.",
 	"seatcheck_steam_client_pending": "Questa postazione non ha ancora una propria copia di Steam. La riceve al primo avvio, e da quel momento i giochi Steam funzionano.",
+	"seatcheck_shortcut_in_home": "Le postazioni non ricevono {game} — la sua cartella si trova direttamente nella tua cartella Home. Sposta il gioco in una cartella tutta sua, poi arresta e riavvia le postazioni.",
+	"seatcheck_shortcut_path_characters": "Le postazioni non ricevono {game} — il percorso della sua cartella contiene un carattere che le postazioni non possono usare, come “:” o “$”. Rinomina la cartella, poi arresta e riavvia le postazioni.",
+	"seatcheck_shortcut_program_outside_folder": "Le postazioni non ricevono {game} — il suo programma non si trova nella sua cartella di avvio. In Steam, imposta come cartella di avvio la cartella del programma, poi arresta e riavvia le postazioni.",
+	"seatcheck_shortcut_account_cant_open": "Le postazioni non ricevono {game} — i loro account non possono aprire il programma del gioco. Consenti agli account delle postazioni di leggere la cartella del gioco, poi arresta e riavvia le postazioni.",
+	"seatcheck_shortcut_steam_library": "Le postazioni non ricevono {game} — la sua cartella si trova in una libreria di Steam.",
+	"seatcheck_shortcut_system_folder": "Le postazioni non ricevono {game} — si avvia da una cartella di sistema. Per giocarci su una postazione, aggiungilo allo Steam di quella postazione.",
+	"seatcheck_shortcut_not_yours": "Le postazioni non ricevono {game} — la sua cartella appartiene a un altro account.",
+	"seatcheck_shortcut_unreadable": "Le postazioni non ricevono {game} — non puoi aprire la sua cartella.",
+	"seatcheck_shortcut_missing": "Le postazioni non ricevono {game} — i suoi file non sono stati trovati.",
+	"seatcheck_shortcut_no_folder": "Le postazioni non ricevono {game} — Steam non lo avvia da una cartella tutta sua.",
+	"seatcheck_shortcut_launch_options_home": "Le postazioni non ricevono {game} — le sue opzioni di avvio fanno riferimento alla tua cartella Home.",
+	"seatcheck_shortcuts_more": [
+		{
+			"declarations": [
+				"input count",
+				"local n = count: plural"
+			],
+			"selectors": [
+				"n"
+			],
+			"match": {
+				"n=one": "Le postazioni non ricevono {count} altro gioco non di Steam.",
+				"n=many": "Le postazioni non ricevono altri {count} giochi non di Steam.",
+				"n=other": "Le postazioni non ricevono altri {count} giochi non di Steam."
+			}
+		}
+	],
+	"seatcheck_shortcuts_pending": [
+		{
+			"declarations": [
+				"input count",
+				"local n = count: plural"
+			],
+			"selectors": [
+				"n"
+			],
+			"match": {
+				"n=one": "{count} dei tuoi giochi non di Steam non è ancora su questa postazione. Arresta e riavvia la postazione per aggiornarne i giochi.",
+				"n=many": "{count} dei tuoi giochi non di Steam non sono ancora su questa postazione. Arresta e riavvia la postazione per aggiornarne i giochi.",
+				"n=other": "{count} dei tuoi giochi non di Steam non sono ancora su questa postazione. Arresta e riavvia la postazione per aggiornarne i giochi."
+			}
+		}
+	],
+	"seatcheck_shortcuts_no_account": "Quando questa postazione si è avviata, nessuno aveva effettuato l’accesso a Steam su di essa, quindi non ha nessuno dei tuoi giochi non di Steam. Quando qualcuno avrà effettuato l’accesso, arresta e riavvia la postazione.",
 	"seatcheck_steam_elsewhere": "Steam è installato in {path}, quindi le postazioni non hanno Steam. Le postazioni copiano Steam solo da C:\\\\Program Files (x86)\\\\Steam. Reinstallalo lì.",
 	"seatcheck_steam_installed": "Steam è installato in {path}. Ogni postazione ne riceve una copia propria.",
 	"seatcheck_steam_libraries_unreachable": "Su questa postazione Steam non riesce ad aprire le librerie di giochi dell’host, quindi quei giochi mancano. Riavvia la postazione. Se mancano ancora, segnala un bug.",

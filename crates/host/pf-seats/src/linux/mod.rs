@@ -827,6 +827,7 @@ impl PlatformBackend for LinuxBackend {
         if ledger.seats.iter().any(made) {
             out.extend(adoptions::diagnostics());
         }
+        let mut made_seats = Vec::new();
         for seat in &ledger.seats {
             let found = accounts::lookup(&seat.account)?;
             let kind = SeatAccount::of(&seat.kind);
@@ -890,6 +891,10 @@ impl PlatformBackend for LinuxBackend {
             let missed = (found.as_ref().filter(|_| running))
                 .and_then(|passwd| reach::missed(&passwd.home))
                 .filter(|missed| reach::this_run(missed, &session::unit(&seat.account)));
+            // A seat whose Steam can't see the libraries has that row instead of its shortcut rows.
+            if kind == SeatAccount::Made {
+                made_seats.push((seat.id.clone(), running && missed.is_none()));
+            }
             if let Some(missed) = missed {
                 let (id, message) = if missed.listed() {
                     (
@@ -921,6 +926,7 @@ impl PlatformBackend for LinuxBackend {
                 }
             }
         }
+        out.extend(shortcuts::doctor_rows(&self.inner.state, &made_seats));
         out.extend(devices::pin_diagnostic(
             &self.inner.box_dir,
             &self.inner.state,

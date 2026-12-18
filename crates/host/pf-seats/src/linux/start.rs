@@ -21,6 +21,7 @@ use crate::backend::BackendError;
 use crate::backend::PlatformBackend as _;
 use crate::model::{RuntimeStatus, Seat, SeatId};
 use crate::secret::Secret;
+use crate::steam::unshared::Record;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -212,7 +213,8 @@ impl LinuxBackend {
     }
 
     /// The owner's libraries a made seat is shown, listed in its Steam's library list, and the
-    /// owner's shortcuts put into that Steam ([`shortcuts`]).
+    /// owner's shortcuts put into that Steam ([`shortcuts`]). A seat shown no library gets no
+    /// shortcut, and its record says the start shared nothing.
     fn share_libraries(&self, seat: &Seat, passwd: &accounts::Passwd) -> Option<libraries::Shares> {
         let (box_dir, state) = (&self.inner.box_dir, &self.inner.state);
         let source = self.steam_source();
@@ -226,6 +228,8 @@ impl LinuxBackend {
             let (owner, libraries) = (owner.as_ref(), &shares.libraries);
             shares.overlays =
                 shortcuts::share(state, &seat.id, passwd, owner, root, libraries, door);
+        } else {
+            shortcuts::record(state, &seat.id, &Record::blocked());
         }
         shares
     }

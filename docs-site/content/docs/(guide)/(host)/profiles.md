@@ -91,10 +91,16 @@ What changes once it is on:
   xfs, f2fs or ZFS (OpenZFS 2.2 or later) stays hidden from seats. Games a seat installs go to
   `/var/lib/punktfunk-seats/games`.
 - **Seats get your non-Steam games**, with their art, launch options and Proton version. A seat
-  plays them from your folder, and what a game writes there goes to the seat's own copy. A game
-  inside a Steam library, in a folder directly in your home (such as Downloads), or with your
-  home in its launch options plays on your desktop only. A seat on someone's own account keeps
-  its own games.
+  plays them from your folder, and what a game writes there goes to the seat's own copy. Seats
+  don't get a game when:
+  - Steam starts it from no folder, from your home folder, from a folder directly in it (such as
+    Downloads), or from a folder that holds it (such as `/home`)
+  - its folder is inside a Steam library, belongs to another account, or can't be opened by you
+  - its folder's path has `:`, `"`, `\`, `%` or `$` in it
+  - its program isn't inside its folder, or its launch options name your home
+
+  **Doctor** lists the games seats don't get and why. A seat on someone's own account keeps its
+  own games.
 - **Seats use the PC's emulators.** ROM Manager games play with the PC's shared emulators and
   each seat's own saves. An emulator installed before you turned this on stays on your desktop
   until you reinstall it under **Library** → **Sources** → **Emulators**; RPCS3, shadPS4, KytyPS5,
@@ -106,8 +112,10 @@ What changes once it is on:
   Mode on that seat, and Steam's **Switch to Desktop** goes back, without ending the stream or
   touching the PC's own session. A seat starts in the mode it was last in.
 
-A seat picks up a library change the next time it starts. Change the library on your own
-**Library** page; another seat's is read only.
+A seat picks up a library change, such as a non-Steam game you added, the next time it starts:
+**Stop** it under **Profiles**, and it starts again when its player connects. A seat whose Steam
+had nobody signed in when it started gets your non-Steam games the same way. Change the library
+on your own **Library** page; another seat's is read only.
 
 Turning it off copies the files back to your home, and your own host serves the PC again. The
 other profiles' seats stay on the PC, stopped, and come back when you turn it on again.

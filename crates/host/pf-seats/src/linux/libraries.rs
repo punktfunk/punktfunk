@@ -571,6 +571,31 @@ struct OffLimits<'a> {
     libraries: &'a [Library],
 }
 
+/// Why a seat can't be shown a folder ([`rom_root`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Refused {
+    NotFound,
+    NotAFolder,
+    UnitUnsafe,
+    HoldsHome,
+    InLibrary,
+    Unreadable,
+}
+
+impl Refused {
+    /// The log's words for it.
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::NotFound => "not found",
+            Self::NotAFolder => "not a folder",
+            Self::UnitUnsafe => "its path has characters a unit file can't carry",
+            Self::HoldsHome => "it holds the owner's home or the seats' own folders",
+            Self::InLibrary => "it is in a Steam library the seat sees already",
+            Self::Unreadable => "the owner can't read it",
+        }
+    }
+}
+
 /// The root at `path` as a seat would see it, or why a seat can't. The owner's grants are
 /// theirs to edit, so the supervisor shows only a folder the owner can read (`reads`) as
 /// themselves, never one that holds their home or the seats' own folders.
@@ -578,29 +603,29 @@ fn rom_root(
     path: &Path,
     off_limits: &OffLimits<'_>,
     reads: &impl Fn(&Path) -> bool,
-) -> Result<PathBuf, &'static str> {
-    let root = std::fs::canonicalize(path).map_err(|_| "not found")?;
+) -> Result<PathBuf, Refused> {
+    let root = std::fs::canonicalize(path).map_err(|_| Refused::NotFound)?;
     if !root.is_dir() {
-        return Err("not a folder");
+        return Err(Refused::NotAFolder);
     }
     if !root.to_str().is_some_and(unit_safe) {
-        return Err("its path has characters a unit file can't carry");
+        return Err(Refused::UnitUnsafe);
     }
     if off_limits.home.starts_with(&root)
         || off_limits.state.starts_with(&root)
         || root.starts_with(off_limits.state)
     {
-        return Err("it holds the owner's home or the seats' own folders");
+        return Err(Refused::HoldsHome);
     }
     if off_limits
         .libraries
         .iter()
         .any(|l| root.starts_with(&l.steamapps))
     {
-        return Err("it is in a Steam library the seat sees already");
+        return Err(Refused::InLibrary);
     }
     if !reads(&root) {
-        return Err("the owner can't read it");
+        return Err(Refused::Unreadable);
     }
     Ok(root)
 }
@@ -612,7 +637,7 @@ pub(super) fn shareable(
     state: &Path,
     owner: &Passwd,
     libraries: &[Library],
-) -> Result<PathBuf, &'static str> {
+) -> Result<PathBuf, Refused> {
     let home = std::fs::canonicalize(&owner.home).unwrap_or_else(|_| owner.home.clone());
     let state = std::fs::canonicalize(state).unwrap_or_else(|_| state.to_path_buf());
     let off_limits = OffLimits {
@@ -637,6 +662,7 @@ fn roms(
         .filter_map(|path| match rom_root(path, off_limits, &reads) {
             Ok(root) => Some(root),
             Err(reason) => {
+                let reason = reason.as_str();
                 tracing::info!(root = %path.display(), reason, "granted root not shown to seats");
                 None
             }
@@ -1501,13 +1527,10 @@ mod tests {
             reason(&dir("drive/Emulation/roms")),
             Ok(base.join("drive/Emulation/roms"))
         );
-        assert_eq!(reason(&base.join("gone")), Err("not found"));
+        assert_eq!(reason(&base.join("gone")), Err(Refused::NotFound));
         std::fs::write(base.join("file"), "x").unwrap();
-        assert_eq!(reason(&base.join("file")), Err("not a folder"));
-        assert_eq!(
-            reason(&dir("a:b")),
-            Err("its path has characters a unit file can't carry")
-        );
+        assert_eq!(reason(&base.join("file")), Err(Refused::NotAFolder));
+        assert_eq!(reason(&dir("a:b")), Err(Refused::UnitUnsafe));
         for holds in [
             home.clone(),
             base.join("home"),
@@ -1517,16 +1540,16 @@ mod tests {
         ] {
             assert_eq!(
                 reason(&holds),
-                Err("it holds the owner's home or the seats' own folders"),
+                Err(Refused::HoldsHome),
                 "{}",
                 holds.display()
             );
         }
         assert_eq!(
             reason(&dir("drive/steamapps/common/roms")),
-            Err("it is in a Steam library the seat sees already")
+            Err(Refused::InLibrary)
         );
-        assert_eq!(reason(&closed), Err("the owner can't read it"));
+        assert_eq!(reason(&closed), Err(Refused::Unreadable));
 
         let card = dir("card/roms");
         let paths = [
