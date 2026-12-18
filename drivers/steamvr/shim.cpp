@@ -255,6 +255,30 @@ void pf_shim_vsync() {
     if (IVRServerDriverHost *host = VRServerDriverHost()) host->VsyncEvent(0.0);
 }
 
+// Asks SteamVR to shut down, as device `id`, which must be this driver's: vrserver passes the
+// event on, and vrmonitor acts on it.
+void pf_shim_quit(uint32_t id) {
+    if (!live()) return;
+    VREvent_Data_t data;
+    memset(&data, 0, sizeof data);
+    if (IVRServerDriverHost *host = VRServerDriverHost()) host->VendorSpecificEvent(id, VREvent_DriverRequestedQuit, data, 0.0);
+}
+
+// The class of tracked device `id`, 0 when vrserver has none there, and its serial number into
+// `serial`, empty when it has none or it does not fit.
+int32_t pf_shim_device(uint32_t id, char *serial, uint32_t len) {
+    if (len > 0) serial[0] = 0;
+    if (!live()) return 0;
+    CVRPropertyHelpers *p = VRProperties();
+    PropertyContainerHandle_t c = p ? p->TrackedDeviceToPropertyContainer(id) : k_ulInvalidPropertyContainer;
+    if (c == k_ulInvalidPropertyContainer) return 0;
+    ETrackedPropertyError e = TrackedProp_Success;
+    int32_t cls = p->GetInt32Property(c, Prop_DeviceClass_Int32, &e);
+    if (e != TrackedProp_Success) return 0;
+    if (p->GetStringProperty(c, Prop_SerialNumber_String, serial, len, &e) == 0 || e != TrackedProp_Success) serial[0] = 0;
+    return cls;
+}
+
 void pf_shim_prop_f32(uint64_t c, uint32_t prop, float v) {
     if (!live()) return;
     if (CVRPropertyHelpers *p = VRProperties()) p->SetFloatProperty(c, (ETrackedDeviceProperty)prop, v);

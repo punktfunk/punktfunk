@@ -553,7 +553,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 94
+#define PUNKTFUNK_ABI_VERSION 95
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -4453,6 +4453,15 @@ PunktfunkStatus punktfunk_connection_host_touchpad(const PunktfunkConnection *c,
 // # Safety
 // `c` is a valid connection handle; `taps` is writable (NULL is skipped).
 PunktfunkStatus punktfunk_connection_host_touchpad_taps(const PunktfunkConnection *c, bool *taps);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// `true` when the host serves VR: a headset may ask it for a VR session. Read at connect; a
+// client remembers it per host.
+//
+// # Safety
+// `c` is a valid connection handle; `vr` is writable (NULL is skipped).
+PunktfunkStatus punktfunk_connection_host_offers_vr(const PunktfunkConnection *c, bool *vr);
 #endif
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)

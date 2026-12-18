@@ -5,7 +5,7 @@
 //! caught and the call does nothing.
 
 use crate::driver;
-use std::ffi::{c_char, c_int, c_void, CString};
+use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// One head pose, as the shim turns it into a `DriverPose_t`.
@@ -87,6 +87,8 @@ unsafe extern "C" {
     fn pf_shim_prop_str(container: u64, prop: u32, value: *const c_char);
     pub safe fn pf_shim_worn(container: u64);
     pub safe fn pf_shim_vsync();
+    pub safe fn pf_shim_quit(id: u32);
+    fn pf_shim_device(id: u32, serial: *mut c_char, len: u32) -> i32;
     fn pf_shim_new_image(format: u32, width: u32, height: u32, usage: u32, out: *mut u64) -> bool;
     /// A new descriptor the caller owns, or -1. Takes a reference on `handle`.
     ///
@@ -178,6 +180,16 @@ pub fn prop_str(container: u64, prop: u32, value: &str) {
     let value = CString::new(value).unwrap_or_default();
     // SAFETY: `value` is a NUL-terminated string that lives across the call.
     unsafe { pf_shim_prop_str(container, prop, value.as_ptr()) };
+}
+
+/// Tracked device `id`'s class, 0 when vrserver has none there, and its serial number.
+pub fn device(id: u32) -> (i32, String) {
+    let mut serial = [0u8; 128];
+    // SAFETY: the shim writes at most `serial.len()` bytes into the local, then returns.
+    let class = unsafe { pf_shim_device(id, serial.as_mut_ptr().cast(), serial.len() as u32) };
+    let serial = CStr::from_bytes_until_nul(&serial)
+        .map_or_else(|_| String::new(), |s| s.to_string_lossy().into_owned());
+    (class, serial)
 }
 
 /// Runs an entry point's body; a panic becomes `fallback`, logged once per call.

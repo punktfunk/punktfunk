@@ -655,6 +655,12 @@ pub fn flatpak_without_document_portal(cmd: &str) -> Option<String> {
     gamescope::flatpak_with_args(cmd, " --no-documents-portal")
 }
 
+/// Whether the Steam client of `home` runs, from its `.steam/steam.pid`.
+#[cfg(target_os = "linux")]
+pub fn home_steam_running(home: &std::path::Path) -> bool {
+    gamescope::home_steam_pid(home).is_some()
+}
+
 /// Steam owns the box's own session (Game Mode): only what Steam starts is shown there.
 /// Blocking: a `/proc` scan and X round trips.
 #[cfg(target_os = "linux")]

@@ -8,8 +8,8 @@
 //! never waits on the thread that hands frames over.
 
 use crate::msg::{
-    decode, Caps, FormatModifier, FrameReady, Haptic, Health, Hello, Msg, Pool, ProtoError, Refuse,
-    Sender, SessionStart, MAX_MSG,
+    decode, Caps, FormatModifier, FrameReady, Haptic, Health, Hello, Msg, OtherHeadset, Pool,
+    ProtoError, Refuse, Sender, SessionStart, MAX_MSG,
 };
 use crate::pose::Pose;
 use crate::seqpacket;
@@ -67,6 +67,8 @@ pub enum Event {
     SessionEnd,
     /// A new pool replaced the last: import its buffers.
     Pool(Pool),
+    /// The host asks the driver to quit SteamVR.
+    Quit,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,6 +169,7 @@ impl DriverLink {
                         events.push(Event::Pool(pool));
                     }
                 }
+                Msg::Quit(_) => events.push(Event::Quit),
                 Msg::Free(free) => {
                     if let Some(lent) = self.lent.as_mut()
                         && lent.pool.generation == free.generation
@@ -257,6 +260,13 @@ impl DriverLink {
 
     pub fn health(&mut self, health: Health) -> Result<(), LinkError> {
         self.send_or_drop(&Msg::Health(health))
+    }
+
+    /// Tell the host whether SteamVR has a headset of another driver active.
+    pub fn other_headset(&mut self, active: bool) -> Result<(), LinkError> {
+        self.send_or_drop(&Msg::OtherHeadset(OtherHeadset {
+            active: u32::from(active),
+        }))
     }
 
     fn send_or_drop(&self, msg: &Msg) -> Result<(), LinkError> {

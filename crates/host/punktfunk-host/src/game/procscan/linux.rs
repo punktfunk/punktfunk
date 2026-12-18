@@ -125,6 +125,12 @@ impl Scanner {
         (started + START_SLACK_SECS >= stamp).then_some(ProcRef { pid, start })
     }
 
+    /// [`Self::launched_since`], and started no later than `until` (seconds since boot).
+    pub fn launched_between(&self, pid: u32, stamp: f64, until: f64) -> Option<ProcRef> {
+        self.launched_since(pid, stamp)
+            .filter(|p| p.start as f64 / self.ticks_per_sec <= until)
+    }
+
     /// Diagnostics only ([`super::names`]). Gone processes yield `?`.
     pub fn name_of(&self, p: ProcRef) -> String {
         std::fs::read_to_string(self.root.join(p.pid.to_string()).join("comm"))
@@ -649,7 +655,8 @@ mod tests {
         assert!(s.alive(&[gone]).is_empty());
     }
 
-    /// A reported pid counts from the launch on, within the slack, and never a zombie or a gone one.
+    /// A reported pid counts from the launch on, within the slack, up to a window's end, and never
+    /// a zombie or a gone one.
     #[test]
     fn a_reported_pid_must_postdate_the_launch() {
         let procs = [
@@ -670,6 +677,12 @@ mod tests {
         assert_eq!(s.launched_since(82, 900.0), None, "older than the launch");
         assert_eq!(s.launched_since(83, 900.0), None, "a zombie");
         assert_eq!(s.launched_since(84, 900.0), None, "gone");
+        assert_eq!(s.launched_between(80, 900.0, 900.0), at(80, 90_000));
+        assert_eq!(
+            s.launched_between(80, 890.0, 899.0),
+            None,
+            "after the window"
+        );
     }
 
     /// Spawn a real process to cover kernel `/proc` fields, the uid filter, and uptime matching.

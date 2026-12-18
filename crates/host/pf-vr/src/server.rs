@@ -16,8 +16,8 @@ use crate::pool::{BufHold, LentPool, PoolKind};
 use anyhow::{anyhow, bail, Context, Result};
 use pf_frame::{CapturedFrame, DmabufFrame, FramePayload, PixelFormat, Provenance};
 use pf_vr_proto::msg::{
-    decode, range, refuse, FormatModifier, FrameReady, Haptic, Health, Msg, Pool, Refuse, Sender,
-    SessionEnd, SessionStart, Welcome, MAX_MSG,
+    decode, range, refuse, FormatModifier, FrameReady, Haptic, Health, Msg, Pool, Quit, Refuse,
+    Sender, SessionEnd, SessionStart, Welcome, MAX_MSG,
 };
 use pf_vr_proto::shm::PoseWriter;
 use pf_vr_proto::{monotonic_ns, seqpacket, MAX_POOL, VERSION, XB24, XB30};
@@ -63,6 +63,8 @@ pub struct SessionSpec {
 /// reading, and the link ends.
 pub(crate) struct Conn {
     sock: OwnedFd,
+    /// The peer's pid as the kernel gave it at accept; `None` when unread.
+    pid: Option<u32>,
 }
 
 impl Conn {
@@ -134,6 +136,8 @@ pub(crate) struct State {
     last_generation: u32,
     haptics: VecDeque<Haptic>,
     health: Option<Health>,
+    /// The connected driver said SteamVR has another driver's headset active.
+    other_headset: bool,
 }
 
 impl Session {
@@ -211,6 +215,7 @@ impl VrServer {
                 last_generation: 0,
                 haptics: VecDeque::new(),
                 health: None,
+                other_headset: false,
             }),
             cond: Condvar::new(),
             poses: Mutex::new(PoseWriter::create().context("create the pose plane")?),
@@ -298,6 +303,25 @@ impl VrServer {
     pub fn driver_health(&self) -> Option<Health> {
         self.hub.lock().health
     }
+
+    /// The connected driver said SteamVR has a headset of another driver active.
+    pub fn other_headset(&self) -> bool {
+        self.hub.lock().other_headset
+    }
+
+    /// Ask the connected driver to quit SteamVR when `ours` holds for the pid of its process,
+    /// read at accept. `false`, and nothing sent, with no driver, no pid, or `ours` false.
+    pub fn quit_steamvr(&self, ours: impl FnOnce(u32) -> bool) -> bool {
+        let st = self.hub.lock();
+        let Some(driver) = st.driver.as_ref() else {
+            return false;
+        };
+        if !driver.conn.pid.is_some_and(ours) {
+            return false;
+        }
+        driver.conn.send(&Msg::Quit(Quit { reserved: 0 }));
+        true
+    }
 }
 
 impl Drop for VrServer {
@@ -372,8 +396,10 @@ fn accept_loop(hub: &Arc<Hub>, listener: &OwnedFd, wake: &OwnedFd) {
         }
         match rustix::net::accept_with(listener, SocketFlags::CLOEXEC) {
             Ok(sock) => {
-                let conn = Arc::new(Conn { sock });
-                if !peer_is_ours(hub, &conn) {
+                let peer = rustix::net::sockopt::socket_peercred(&sock).ok();
+                let pid = peer.as_ref().map(|c| c.pid.as_raw_nonzero().get() as u32);
+                let conn = Arc::new(Conn { sock, pid });
+                if !peer_is_ours(hub, peer.map(|c| c.uid.as_raw())) {
                     send_refusal(&conn, refuse::USER);
                 } else {
                     if pending.len() == PENDING_MAX {
@@ -393,10 +419,9 @@ fn accept_loop(hub: &Arc<Hub>, listener: &OwnedFd, wake: &OwnedFd) {
     }
 }
 
-fn peer_is_ours(hub: &Hub, conn: &Conn) -> bool {
-    let peer = rustix::net::sockopt::socket_peercred(&conn.sock).map(|c| c.uid.as_raw());
-    if peer.ok() != Some(hub.uid) {
-        tracing::warn!(uid = ?peer.ok(), "vr driver refused: it runs as another user");
+fn peer_is_ours(hub: &Hub, uid: Option<u32>) -> bool {
+    if uid != Some(hub.uid) {
+        tracing::warn!(?uid, "vr driver refused: it runs as another user");
         return false;
     }
     true
@@ -529,6 +554,7 @@ fn on_message(hub: &Hub, conn: &Arc<Conn>, msg: Msg) -> Result<(), String> {
             st.haptics.push_back(h);
         }
         Msg::Health(h) => st.health = Some(h),
+        Msg::OtherHeadset(h) => st.other_headset = h.active != 0,
         other => return Err(format!("message kind {} out of turn", other.kind())),
     }
     drop(st);
@@ -545,6 +571,7 @@ fn gone(hub: &Hub, conn: &Arc<Conn>) {
         .is_some_and(|d| Arc::ptr_eq(&d.conn, conn))
     {
         st.driver = None;
+        st.other_headset = false;
         tracing::info!("vr driver disconnected");
     }
     if let Some(s) = st.session.as_mut()

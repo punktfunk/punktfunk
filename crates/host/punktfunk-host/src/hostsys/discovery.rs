@@ -14,6 +14,8 @@
 //! - `mgmt` — management API TCP port when served; omitted otherwise.
 //! - `mac` — wake-capable NIC MAC(s), comma-separated, routed NIC first; omitted when none.
 //! - `os` — OS identity chain (`linux/fedora/bazzite`; [`crate::osinfo`]).
+//! - `vr` — `1` on a host started with `PUNKTFUNK_VR=1` whose SteamVR is installed; omitted
+//!   otherwise.
 //! - `wire` — the punktfunk protocols this host answers, comma-separated (`2`).
 //! - `addr` — IPv4 this advert was registered for. The resolved A-set is a union polluted by
 //!   other per-interface responders; the picker uses this as a tie-break.
@@ -145,6 +147,7 @@ pub(crate) fn advertise_live(
 }
 
 /// Native LAN advert. One argument per TXT key; a params struct would restate the module doc.
+/// `vr=1` is there only on a host that offers VR.
 #[allow(clippy::too_many_arguments)]
 pub fn advertise_native(
     hostname: &str,
@@ -155,6 +158,7 @@ pub fn advertise_native(
     uniqueid: &str,
     mgmt_port: Option<u16>,
     os_chain: &str,
+    vr: bool,
 ) -> Result<Advert> {
     // `hostname` is the instance label clients read back; the A-record target must be a legal
     // DNS name, hence [`dns_label`].
@@ -182,6 +186,9 @@ pub fn advertise_native(
     }
     if !os_chain.is_empty() {
         fixed.insert("os".into(), os_chain.to_string());
+    }
+    if vr {
+        fixed.insert("vr".into(), "1".into());
     }
     tracing::info!(
         service = "_punktfunk._udp",

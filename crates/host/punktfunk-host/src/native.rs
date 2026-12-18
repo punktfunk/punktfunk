@@ -330,19 +330,20 @@ pub(crate) async fn serve(
         "punktfunk host listening (QUIC) — clients pin this fingerprint"
     );
 
-    // Held for the host lifetime: dropping `_advert` unregisters.
-    let _advert = advertise(&opts, mgmt_port, [&fingerprint, &pq_fingerprint]);
-
     // The door places every connect and runs no session, so it opens no audio, input or display
     // and the senders below reach nobody.
     let door = pf_paths::seat::role().is_door();
+    // The VR driver socket, for as long as the host serves. A door hands every stream on.
+    let vr = stream::vr::VrHost::start(HostKnobs::get().vr && !door);
+    // Held for the host lifetime: dropping `_advert` unregisters.
+    let offers_vr = vr.as_ref().is_some_and(|v| v.offered());
+    let _advert = advertise(&opts, mgmt_port, [&fingerprint, &pq_fingerprint], offers_vr);
+
     // A sinkless capturer handed session to session (`AudioCapSlot`, `park_audio_capture`).
     let audio_cap: AudioCapSlot = Arc::new(std::sync::Mutex::new(None));
     // Host-lifetime injector shared by every session: a portal session per stream session can
     // stall EIS setup on rapid KWin reconnects. Gamepads stay per-session.
     let injector = (!door).then(crate::inject::InjectorService::start);
-    // The VR driver socket, for as long as the host serves. A door hands every stream on.
-    let vr = stream::vr::VrHost::start(HostKnobs::get().vr && !door);
     let inj_sender = || {
         injector
             .as_ref()
@@ -510,12 +511,13 @@ fn crossed_public_internet(incoming: &quinn::Incoming) -> bool {
     true
 }
 
-/// The `_punktfunk._udp` advert. None on a seat host, with `--no-mdns`, or when discovery fails:
-/// a client still connects by address.
+/// The `_punktfunk._udp` advert, with `vr=1` when the host `offers_vr`. None on a seat host,
+/// with `--no-mdns`, or when discovery fails: a client still connects by address.
 fn advertise(
     opts: &Punktfunk1Options,
     mgmt_port: u16,
     [fingerprint, pq_fingerprint]: [&[u8; 32]; 2],
+    offers_vr: bool,
 ) -> Option<crate::discovery::Advert> {
     if pf_paths::seat::role().is_seat_host() {
         tracing::info!("seat host: no mDNS advertisement — clients arrive through the box");
@@ -540,6 +542,7 @@ fn advertise(
         // 0 = standalone (no mgmt API) → do not advertise an `mgmt` port.
         (mgmt_port != 0).then_some(mgmt_port),
         &h.os_chain,
+        offers_vr,
     )
     .map_err(
         |e| tracing::warn!(error = %format!("{e:#}"), "native mDNS advertise failed (continuing)"),
@@ -734,7 +737,12 @@ fn install_shutdown_restore() {
             crate::vdisplay::registry::teardown_all();
             crate::vdisplay::restore_takeover_now();
         });
-        if tokio::time::timeout(SHUTDOWN_RESTORE_GRACE, restore)
+        // A SteamVR the host started ends with it.
+        let steamvr = tokio::task::spawn_blocking(stream::vr::stop_on_exit);
+        let both = async {
+            let _ = tokio::join!(restore, steamvr);
+        };
+        if tokio::time::timeout(SHUTDOWN_RESTORE_GRACE, both)
             .await
             .is_err()
         {
@@ -1084,6 +1092,9 @@ pub(crate) fn setup_failed_sentence(e: &anyhow::Error) -> Option<Said> {
     #[cfg(target_os = "macos")]
     if let Some(n) = e.downcast_ref::<pf_capture::NoScreenRecording>() {
         return Some(Said::new("close_no_screen_recording", n.user_message()));
+    }
+    if let Some(r) = e.downcast_ref::<stream::vr::VrRefusal>() {
+        return Some(r.words());
     }
     e.downcast_ref::<pf_vdisplay::DisplayAsleep>()
         .map(|d| Said::new("close_display_asleep", &d.user_message()))

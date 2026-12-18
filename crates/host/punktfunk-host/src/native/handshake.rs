@@ -708,7 +708,7 @@ pub(super) async fn negotiate(
     let asked_launch = hello.launch.is_some();
     preempt_own(&n).await;
     // A VR session takes no display: no admission, no compositor, no screen.
-    let vr = open_vr(&n, &mut hello, codec)?;
+    let vr = open_vr(&n, &mut hello, codec).await?;
     let (joined, reservation) = match vr {
         Some(_) => (None, None),
         None => {
@@ -1236,6 +1236,10 @@ fn server_hello(
     if !n.conn.is_web() {
         offered = offered.with(punktfunk_core::quic::v2::registry::FEATURE_PCM_PARTS);
     }
+    // A client remembers it per host and offers its headset only where it was set.
+    if n.vr.is_some_and(|v| v.offered()) {
+        offered = offered.with(punktfunk_core::quic::v2::registry::FEATURE_VR_OFFER);
+    }
     // The bit and the answer go together: a client refuses the bit without one.
     if vr.is_some() {
         offered = offered.with(punktfunk_core::quic::v2::registry::FEATURE_VR);
@@ -1299,6 +1303,9 @@ fn prepare_at_welcome(
 
 /// The longest a connect waits for the sessions it stopped: a stuck teardown costs it no more.
 const RELEASE_CAP: std::time::Duration = std::time::Duration::from_millis(1500);
+/// How long a VR reconnect or steal waits for the session it stopped to free the driver's slot.
+/// That session's bring-up sees its stop within a one-second slice, then unwinds.
+const VR_RELEASE_CAP: std::time::Duration = std::time::Duration::from_secs(4);
 
 /// Waits until every stopped session has left the live set, its display lease dropped with it,
 /// or [`RELEASE_CAP`] has passed.
@@ -1492,18 +1499,23 @@ async fn preempt_own(n: &Negotiation<'_>) {
         return;
     };
     tracing::info!("reconnect: preempting this client's own vr session so the driver is reused");
-    let deadline = tokio::time::Instant::now() + RELEASE_CAP;
+    let deadline = tokio::time::Instant::now() + VR_RELEASE_CAP;
     while host.holds(&stop) && tokio::time::Instant::now() < deadline {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
 }
 
-/// The VR session `n` asks for at `hello`'s mode, both eyes side by side, opened on the driver.
-/// Only for a client that sets the VR bit and describes its headset, on the native plane (a
-/// browser has no headset) and not for a probe. The mode is checked for `codec` before the
-/// driver allocates a buffer: a mode no encoder takes is a refused connect. `hello` then holds
-/// 8-bit SDR and no launch. `None` is a plain session.
-fn open_vr(
+/// The VR session `n` asks for at `hello`'s mode, both eyes side by side, opened on the driver
+/// socket. Only for a client that sets the VR bit and describes its headset, on the native plane
+/// (a browser has no headset) and not for a probe. The mode is checked for `codec` before the
+/// driver allocates a buffer: a mode no encoder takes is a refused connect. A host whose SteamVR
+/// cannot serve refuses the connect with the reason ([`VrRefusal`]). A VR session another client
+/// holds is stolen under `mode_conflict: steal`, else this connect is refused as busy: the
+/// driver has one slot. A slot still held when this connect opens is busy too. `hello` then
+/// holds 8-bit SDR and no launch. `None` is a plain session.
+///
+/// [`VrRefusal`]: super::stream::vr::VrRefusal
+async fn open_vr(
     n: &Negotiation<'_>,
     hello: &mut Hello,
     codec: crate::encode::Codec,
@@ -1528,17 +1540,64 @@ fn open_vr(
     crate::encode::validate_dimensions(codec, mode.width, mode.height)
         .context("client-requested vr mode")?;
     crate::encode::validate_refresh(mode.refresh_hz).context("client-requested vr mode")?;
+    if let Some(refusal) = host.refusal() {
+        return Err(anyhow::Error::new(refusal).context("vr session refused"));
+    }
+    if let Some(live) = host.held() {
+        admit_vr(n, host, live).await?;
+    }
     let holder = super::stream::vr::VrHolder {
         identity: n.conn.peer_fingerprint(),
         session: n.conn.v2_session().session_id,
         stop: n.stop.clone(),
+        quit: n.quit.clone(),
     };
-    let Some(opened) = host.open(headset, mode, &n.conn.v2_session().clock, holder) else {
+    let opened = match host.open(headset, mode, &n.conn.v2_session().clock, holder) {
+        // Another ask took the slot first, or the session there outlived the wait for it.
+        Err(e) if e.is::<super::stream::vr::VrHeld>() => return Err(refuse_vr_busy(n).await),
+        opened => opened?,
+    };
+    let Some(opened) = opened else {
         return Ok(None);
     };
     hello.video_caps &= !punktfunk_core::quic::VIDEO_CAP_HDR;
     hello.launch = None;
     Ok(Some(opened))
+}
+
+/// Another client's VR session holds the driver (its stop flag `live`): steal it under this
+/// client's `mode_conflict: steal`, waiting for the slot, else refuse this connect as busy.
+async fn admit_vr(
+    n: &Negotiation<'_>,
+    host: &super::stream::vr::VrHost,
+    live: Arc<AtomicBool>,
+) -> Result<()> {
+    use crate::vdisplay::policy::ModeConflict;
+    let conflict = crate::vdisplay::admission::effective_conflict(n.conn.peer_fingerprint());
+    if conflict != ModeConflict::Steal {
+        tracing::warn!(
+            ?conflict,
+            "vr asked while another client's vr session is live: busy"
+        );
+        return Err(refuse_vr_busy(n).await);
+    }
+    tracing::info!("mode-conflict: STEAL — preempting the live vr session");
+    crate::session_status::stolen(std::slice::from_ref(&live));
+    live.store(true, Ordering::SeqCst);
+    let deadline = tokio::time::Instant::now() + VR_RELEASE_CAP;
+    while host.holds(&live) && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    Ok(())
+}
+
+/// Refuse this VR connect as busy, with the words: the driver's slot is another session's.
+async fn refuse_vr_busy(n: &Negotiation<'_>) -> anyhow::Error {
+    let busy = punktfunk_core::reject::RejectReason::Busy.message_id();
+    n.conn
+        .refuse_said(REJECT_BUSY_CODE, &super::Said::new(&busy, ""))
+        .await;
+    anyhow::Error::new(super::stream::vr::VrHeld)
 }
 
 /// Mode-conflict before Welcome, once [`preempt_own`] ran: join, steal or refuse a live session;

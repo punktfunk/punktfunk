@@ -1,5 +1,5 @@
 //! `vr-fake-driver [FRAMES]`: connect to the host's VR socket and hand back FRAMES frames, or
-//! frames until killed. Prints what happened.
+//! frames until killed or the host asks SteamVR to quit. Prints what happened.
 
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {

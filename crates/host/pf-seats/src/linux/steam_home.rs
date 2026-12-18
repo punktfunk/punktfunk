@@ -27,7 +27,7 @@ const STEAM_MARKER: &str = ".local/share/Steam/steam.sh";
 
 /// Where Steam installs itself under a home: its own link, the native folder, Debian's installer,
 /// the Flatpak's home and data folders, and the Snap.
-pub(super) const STEAM_ROOTS: [&str; 6] = [
+pub const STEAM_ROOTS: [&str; 6] = [
     ".steam/steam",
     ".local/share/Steam",
     ".steam/debian-installation",

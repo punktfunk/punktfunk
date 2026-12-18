@@ -65,6 +65,7 @@ pub use layout::ledger_root;
 pub use owner_host::owner_at_desk;
 pub use pam::{run_check as pam_check, CHECK_VERB as PAM_CHECK_VERB};
 pub use socket::SOCKET_PATH;
+pub use steam_home::STEAM_ROOTS;
 
 use crate::backend::{Adopted, BackendError, PlatformBackend, PresentPad};
 use crate::ipc::{Diagnostic, DiagnosticLevel, SeatingStatus};

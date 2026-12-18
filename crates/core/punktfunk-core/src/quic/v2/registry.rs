@@ -433,6 +433,9 @@ pub const FEATURE_HDR_ASK: u32 = 47;
 /// trailer, and no other stream's does; poses ride [`DGRAM_POSE`], and haptic pulses ride
 /// [`DGRAM_RUMBLE`].
 pub const FEATURE_VR: u32 = 48;
+/// Host: it serves VR, with the gate on and SteamVR installed. The client offers it to read it,
+/// with or without a headset; an old host drops it.
+pub const FEATURE_VR_OFFER: u32 = 49;
 
 #[cfg(test)]
 mod tests {
@@ -485,6 +488,7 @@ mod tests {
         ("FEATURE_TOUCHPAD_TAPS", FEATURE_TOUCHPAD_TAPS),
         ("FEATURE_HDR_ASK", FEATURE_HDR_ASK),
         ("FEATURE_VR", FEATURE_VR),
+        ("FEATURE_VR_OFFER", FEATURE_VR_OFFER),
     ];
 
     /// Every close and stop code either wire uses: each refusal by its token, then the codes
