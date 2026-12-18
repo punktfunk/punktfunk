@@ -513,6 +513,7 @@ impl Service {
                         .collect(),
                     joins: joins_w,
                     bt_asker: 0,
+                    order_owner: None,
                     identity,
                     seed,
                     gamepad,
@@ -544,6 +545,18 @@ impl Service {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+    }
+}
+
+/// Change order's owner after `action` from the console on `side`, and whether the action
+/// goes on to the controllers. Change order acts on everyone: any console's OK or Back ends a
+/// running one. Another console's start waits until it ends.
+fn order_owner(owner: Option<SideId>, side: SideId, action: &str) -> (Option<SideId>, bool) {
+    match action {
+        "order_start" if owner.is_none_or(|o| o == side) => (Some(side), true),
+        "order_done" | "order_back" if owner.is_some() => (None, true),
+        "order_start" | "order_done" | "order_back" => (owner, false),
+        _ => (owner, true),
     }
 }
 
@@ -587,8 +600,10 @@ struct ServiceState {
     consoles: Vec<Console>,
     /// Consoles that came or went with a side since the last pass.
     joins: Joins,
-    /// The console that last spoke to Bluetooth: a failed pair's notice goes there.
+    /// The console that last pressed pair: a failed pair's notice goes there.
     bt_asker: usize,
+    /// The side whose console started the running Change order.
+    order_owner: Option<SideId>,
     identity: (String, String),
     /// A `--browse` target that isn't in the store yet — kept on the list until the
     /// store or discovery covers it.
@@ -796,8 +811,9 @@ impl ServiceState {
         }
     }
 
-    /// Take in the consoles that came or went with a side. A gone console's wake and pairing
-    /// are withdrawn and its unread commands dropped. The last console stays.
+    /// Take in the consoles that came or went with a side. A gone console's wake, pairing and
+    /// the Change order it started are withdrawn and its unread commands dropped. The last
+    /// console stays.
     fn take_joins(&mut self) {
         let joins = std::mem::take(&mut *self.joins.lock().unwrap());
         for (side, handles) in joins {
@@ -821,6 +837,10 @@ impl ServiceState {
                 let testing = (self.consoles.iter()).filter(|c| c.pad_test);
                 let testing = testing.map(|c| c.handles.console.clone()).collect();
                 pf_client_core::gamepad::set_pad_test(pad_test_sink(testing));
+            }
+            if self.order_owner == Some(gone.side) {
+                self.order_owner = None;
+                self.gamepad.pad_action("order_back", "", None);
             }
             self.bt_asker = match self.bt_asker {
                 a if a == at => 0,
@@ -1046,16 +1066,23 @@ impl ServiceState {
                     r.request();
                 }
             }
-            // The Player row, Identify and Forget, on the controller `pad` names. Grants
-            // (Android) and rumble tests (Android, Apple) the desktop console never raises.
+            // The Player row, Identify and Forget, on the controller `pad` names, and Change
+            // order. Grants (Android) and rumble tests (Android, Apple) the desktop never raises.
             ConsoleCmd::PadAction {
                 action, pad, to, ..
             } => {
                 let is_bluetooth = (self.pairing.as_mut()).is_some_and(|p| p.handle(&action, &pad));
                 if is_bluetooth {
-                    self.bt_asker = at;
+                    if action == "pair" {
+                        self.bt_asker = at;
+                    }
                 } else {
-                    self.gamepad.pad_action(&action, &pad, to);
+                    let passes;
+                    (self.order_owner, passes) =
+                        order_owner(self.order_owner, self.consoles[at].side, &action);
+                    if passes {
+                        self.gamepad.pad_action(&action, &pad, to);
+                    }
                 }
             }
             // While on, the menu pads feed the test instead of moving the menu.

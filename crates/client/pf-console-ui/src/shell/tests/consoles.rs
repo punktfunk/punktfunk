@@ -506,3 +506,203 @@ fn a_setting_saved_on_one_side_shows_on_the_other() {
     right.render(surface.canvas(), 640, 400, &fonts, None, None, &[]);
     assert_eq!(right.settings.ui_palette, "graphite");
 }
+
+/// Change order acts on everyone: while it runs, a console that did not start it shows its
+/// screen too, sends no start of its own, and its Back ends the ask. The ask's end closes the
+/// screen on both, and a console over a stream opens none.
+#[test]
+fn change_order_shows_on_every_console_side() {
+    use crate::screens::change_order::ChangeOrderScreen;
+    let (ha, hb) = two();
+    let order = || Screen::ChangeOrder(ChangeOrderScreen::new());
+    let mut a = console(&ha, vec![Screen::Home(HomeScreen::new()), order()]);
+    let mut b = console(&hb, vec![Screen::Home(HomeScreen::new())]);
+    let mut c = console(
+        &ConsoleHandles::new(),
+        vec![Screen::Home(HomeScreen::new())],
+    );
+    c.in_stream = true;
+    let pad = |waits_on| PadInfo {
+        name: "Xbox".into(),
+        id: "1".into(),
+        number: Some(1),
+        forwarded: true,
+        waits_on,
+        ..Default::default()
+    };
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = marked(640, 400);
+    let mut frame = |s: &mut Shell, waits: Option<u8>| {
+        s.render(
+            surface.canvas(),
+            640,
+            400,
+            &fonts,
+            None,
+            None,
+            &[pad(waits)],
+        );
+    };
+    let asks = |h: &ConsoleHandles| -> Vec<String> {
+        (h.bus.drain().into_iter())
+            .filter_map(|c| match c {
+                ConsoleCmd::PadAction { action, .. } => Some(action),
+                _ => None,
+            })
+            .collect()
+    };
+    let shows = |s: &Shell| matches!(s.stack.last(), Some(Screen::ChangeOrder(_)));
+    for s in [&mut a, &mut b, &mut c] {
+        frame(s, None);
+    }
+    assert_eq!(asks(&ha), ["order_start"]);
+    for s in [&mut a, &mut b, &mut c] {
+        frame(s, Some(1));
+        frame(s, Some(1));
+    }
+    assert!(shows(&b), "B shows the ask A started");
+    assert!(!shows(&c), "a console over a stream shows nothing");
+    assert!(asks(&hb).is_empty(), "B starts nothing of its own");
+
+    finish_motion(&mut b);
+    b.handle_menu(MenuEvent::Back);
+    frame(&mut b, Some(1));
+    assert!(!shows(&b));
+    assert_eq!(asks(&hb), ["order_back"], "B's Back ends it for everyone");
+    for _ in 0..3 {
+        frame(&mut a, None);
+        frame(&mut b, None);
+    }
+    assert!(!shows(&a), "the ask's end closes A's screen");
+    assert_eq!(asks(&ha), ["order_back"]);
+
+    // The next ask opens B again, and its end closes it with no press.
+    for s in [&mut a, &mut b] {
+        frame(s, Some(1));
+        frame(s, Some(1));
+    }
+    assert!(shows(&b));
+    frame(&mut b, None);
+    frame(&mut b, None);
+    assert!(!shows(&b));
+}
+
+/// A person who starts Change order and leaves it before the pad list reports the ask sees
+/// the screen stay shut when the report comes late.
+#[test]
+fn a_change_order_left_at_once_stays_shut() {
+    use crate::screens::change_order::ChangeOrderScreen;
+    let h = ConsoleHandles::new();
+    let order = Screen::ChangeOrder(ChangeOrderScreen::new());
+    let mut a = console(&h, vec![Screen::Home(HomeScreen::new()), order]);
+    let pad = |waits_on| PadInfo {
+        name: "Xbox".into(),
+        id: "1".into(),
+        number: Some(1),
+        forwarded: true,
+        waits_on,
+        ..Default::default()
+    };
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = marked(640, 400);
+    let mut frame = |s: &mut Shell, waits: Option<u8>| {
+        let pads = [pad(waits)];
+        s.render(surface.canvas(), 640, 400, &fonts, None, None, &pads);
+    };
+    let shows = |s: &Shell| matches!(s.stack.last(), Some(Screen::ChangeOrder(_)));
+    frame(&mut a, None);
+    finish_motion(&mut a);
+    a.handle_menu(MenuEvent::Back);
+    frame(&mut a, None);
+    assert!(!shows(&a));
+    frame(&mut a, Some(1));
+    frame(&mut a, Some(1));
+    assert!(!shows(&a), "its own ask, reported late, opens nothing");
+    frame(&mut a, None);
+    // Another console's ask, later, opens the screen here.
+    frame(&mut a, Some(1));
+    assert!(shows(&a));
+}
+
+/// A console side of a split with no controller and not the keyboard on it says nobody is on
+/// it, until someone moves there. A side with the keyboard says nothing, nor does one side.
+#[test]
+fn a_console_side_with_nobody_on_it_says_so() {
+    use pf_client_core::sides::{Sides, Who};
+    let title = pf_l10n::console::console_side_nobody_title();
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = marked(640, 400);
+    let mut says = |s: &mut Shell| {
+        crate::textprobe::begin();
+        s.render(surface.canvas(), 640, 400, &fonts, None, None, &[]);
+        crate::textprobe::end().iter().any(|r| r.text == title)
+    };
+    let mut sides = Sides::new(4);
+    let left = sides.keyboard();
+    let right = sides.open(Who::Pad(2)).unwrap();
+    sides.gone(2);
+    let home = || vec![Screen::Home(HomeScreen::new())];
+    let mut s = console(&ConsoleHandles::new(), home());
+    s.set_sides(&sides, right, |_| None);
+    assert!(says(&mut s), "nobody is on the right");
+    sides.place(2, right);
+    s.set_sides(&sides, right, |_| None);
+    assert!(!says(&mut s), "a controller moved there");
+    let mut l = console(&ConsoleHandles::new(), home());
+    l.set_sides(&sides, left, |_| None);
+    assert!(!says(&mut l), "the keyboard is on the left");
+    let mut one = console(&ConsoleHandles::new(), home());
+    let mut alone = Sides::new(4);
+    alone.click(left);
+    one.set_sides(&alone, left, |_| None);
+    assert!(!says(&mut one), "one side");
+}
+
+/// Closing a side puts its controllers on the side next to it, and that side's console names
+/// each one in a notice of its own, one after another. A console over a stream says nothing.
+#[test]
+fn a_closed_sides_controllers_are_told_where_they_land() {
+    use pf_client_core::sides::{Sides, Who};
+    let pad = |n: u8| PadInfo {
+        name: format!("Pad {n}"),
+        id: n.to_string(),
+        number: Some(n),
+        forwarded: true,
+        ..Default::default()
+    };
+    let pads = [pad(1), pad(2), pad(3)];
+    let mut sides = Sides::new(4);
+    let left = sides.keyboard();
+    sides.came_into_use(1);
+    let right = sides.open(Who::Pad(2)).unwrap();
+    sides.place(3, right);
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = marked(640, 400);
+    let mut frame = |s: &mut Shell| s.render(surface.canvas(), 640, 400, &fonts, None, None, &pads);
+    let toast = |s: &Shell| s.toast.as_ref().map(|t| (t.text.clone(), t.tag));
+    let mut s = console(
+        &ConsoleHandles::new(),
+        vec![Screen::Home(HomeScreen::new())],
+    );
+    let mut streaming = console(
+        &ConsoleHandles::new(),
+        vec![Screen::Home(HomeScreen::new())],
+    );
+    streaming.in_stream = true;
+    for c in [&mut s, &mut streaming] {
+        c.set_sides(&sides, left, |_| None);
+        frame(c);
+    }
+    assert_eq!(toast(&s), None);
+    sides.close(right);
+    for c in [&mut s, &mut streaming] {
+        c.set_sides(&sides, left, |_| None);
+    }
+    let said = |n| Some((format!("Player {n} plays on this side now"), Some(n)));
+    assert_eq!(toast(&s), said(2));
+    assert_eq!(toast(&streaming), None, "a stream side says nothing");
+    let (t, step) = s.fake_clock.unwrap();
+    s.fake_clock = Some((t + crate::theme::fade::NOTICE_LIFE, step));
+    frame(&mut s);
+    assert_eq!(toast(&s), said(3), "the next controller's notice follows");
+}

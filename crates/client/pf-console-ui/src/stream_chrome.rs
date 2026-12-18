@@ -8,15 +8,11 @@
 
 use crate::glyphs::pad_icon;
 use crate::theme::{fill, spinner, Fonts, Frame, ERROR, W};
-use crate::widgets::notice::{self, Notice, Stand};
-use crate::widgets::sheet::{self, Sheet};
+use crate::widgets::notice::{self, Notice};
 use crate::widgets::{Lead, Look, Mark, Pill, Size, Tag, Trail};
 use punktfunk_core::config::GamepadPref;
 use punktfunk_core::hud::{HudCorner, HudLine, Role};
 use skia_safe::{Canvas, Color4f, IRect, RRect, Rect, RoundOut};
-
-/// The card that says a side lost its last controller, dp wide.
-const LOST_W: f64 = 400.0;
 
 /// Chrome metrics in px at 100 % (96 dpi). Multiply by the display scale: the overlay
 /// is 1:1 in physical pixels, so an unscaled 14 px OSD is half-size on a 200 % panel.
@@ -291,10 +287,9 @@ pub(crate) fn draw_hint_pill(
 }
 
 /// A side's last controller left: the part dims under a card that says so, and how another
-/// player comes. The dim stops at the part's edge.
+/// player comes.
 fn draw_lost(canvas: &Canvas, ui: &Frame, fonts: &Fonts, (width, height): (u32, u32), scale: f32) {
     use pf_l10n::console as c;
-    let k = f64::from(scale);
     let n = Notice {
         lead: notice::Lead::None,
         title: c::console_side_no_controller_title(),
@@ -302,21 +297,7 @@ fn draw_lost(canvas: &Canvas, ui: &Frame, fonts: &Fonts, (width, height): (u32, 
         buttons: &[],
     };
     let area = Rect::from_wh(width as f32, height as f32);
-    let mut s = Sheet {
-        title: None,
-        hints: &[],
-        width: LOST_W,
-        height: 0.0,
-        look: sheet::Look::Modal,
-    };
-    let (room, _) = sheet::room(fonts, ui, area, &s, k);
-    s.height = notice::height(fonts, ui, &n, Stand::Region, room, k) / k;
-    canvas.save();
-    canvas.clip_rect(area, None, false);
-    sheet::draw(canvas, ui, fonts, area, &s, k, |ui, content| {
-        notice::draw(canvas, ui, fonts, &n, Stand::Region, content, k, 0.0);
-    });
-    canvas.restore();
+    notice::draw_card(canvas, ui, fonts, &n, area, f64::from(scale));
 }
 
 /// Mid-stream resize cover: full-screen scrim + spinner + "Resizing…". The overlay

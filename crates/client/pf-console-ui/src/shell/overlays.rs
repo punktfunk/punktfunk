@@ -247,7 +247,8 @@ impl Shell {
     }
 
     /// `foot`: how far the bottom tray reaches into the content (a screen's pinned band), px.
-    /// A toast sits above it, inside the window's margins, on two lines at most.
+    /// A toast sits above it, inside the window's margins, on two lines at most. A toast that
+    /// ends hands the toast to the next waiting notice about a controller.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::shell) fn draw_overlays(
         &mut self,
@@ -327,14 +328,15 @@ impl Shell {
             self.hint_rects = rects;
         }
 
-        let ui = &self.ui;
         if self
             .toast
             .as_ref()
             .is_some_and(|toast| t - toast.at > fade::NOTICE_LIFE)
         {
             self.toast = None;
+            self.next_pad_toast();
         }
+        let ui = &self.ui;
         if let Some(toast) = &mut self.toast {
             let age = t - toast.at;
             if ui.reduce_motion {

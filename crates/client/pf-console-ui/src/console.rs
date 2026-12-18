@@ -240,9 +240,11 @@ impl Console {
             .warm_up(canvas, viewport, &self.fonts, &mut frame_done);
     }
 
-    /// One menu event from `source`. ☰ moves nothing, not even the glyph legend.
+    /// One menu event from `source`. ☰ moves nothing, not even the glyph legend; on a device
+    /// that plays one stream it opens the map that says so, with no call from the host.
     pub fn menu(&mut self, event: MenuEvent, source: InputSource) -> Option<MenuPulse> {
         if event == MenuEvent::Menu {
+            self.shell.one_stream_map(source == InputSource::Pad);
             return None;
         }
         self.shell.note_input_source(source);

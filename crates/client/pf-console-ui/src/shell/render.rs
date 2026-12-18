@@ -197,7 +197,7 @@ impl Shell {
     /// viewport's full size; chrome and content lay out inside the insets by one canvas
     /// translate — screens never see insets. `k` is `viewport.scale`, else [`scale_for`] the
     /// full height, [`sized`] by [`Shell::ui_size`]. A band's copy of the surface stays inside
-    /// the canvas's clip.
+    /// the canvas's clip. A side of a split with nobody on it says so on a card over its screen.
     fn draw_in(
         &mut self,
         canvas: &Canvas,
@@ -247,6 +247,7 @@ impl Shell {
         if !self.device.platform.facts().player_rules {
             crate::screens::players::number_in_list_order(&mut self.pads);
         }
+        self.follow_change_order();
         // While the window is split, a controller on another side speaks there, not here.
         let this = (self.split.as_ref()).filter(|s| s.split()).map(|s| s.this);
         let here = |p: &PadInfo| this.is_none() || p.side.is_none() || p.side == this;
@@ -482,6 +483,17 @@ impl Shell {
             self.chip_rect = Some(rect);
         }
 
+        if self.nobody_here() {
+            let n = crate::widgets::notice::Notice {
+                lead: crate::widgets::notice::Lead::None,
+                title: pf_l10n::console::console_side_nobody_title(),
+                line: pf_l10n::console::console_side_no_controller_body(),
+                buttons: &[],
+            };
+            let area = Rect::from_wh(w as f32, h as f32);
+            crate::widgets::notice::draw_card(canvas, &self.ui, fonts, &n, area, k);
+        }
+
         #[cfg(test)]
         crate::textprobe::layer();
         let foot = f64::from(tray_reach(&chrome).1);
@@ -493,6 +505,15 @@ impl Shell {
         if inset {
             canvas.restore();
         }
+    }
+
+    /// This console's side of a split window has no controller and not the keyboard on it.
+    fn nobody_here(&self) -> bool {
+        let Some(split) = self.split.as_ref().filter(|s| s.split()) else {
+            return false;
+        };
+        let this = split.sides.iter().find(|f| f.side == split.this);
+        this.is_some_and(|f| f.pads.is_empty() && !f.keyboard)
     }
 }
 

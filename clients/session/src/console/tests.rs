@@ -492,6 +492,7 @@ fn service_of(consoles: Vec<ConsoleHandles>) -> ServiceState {
             .collect(),
         joins: Joins::default(),
         bt_asker: 0,
+        order_owner: None,
         identity: punktfunk_core::quic::endpoint::generate_identity().expect("identity"),
         seed: None,
         gamepad: GamepadService::pumped(true).0,
@@ -955,4 +956,109 @@ fn the_hosts_sleep_only_while_every_console_streams() {
     assert!(!svc.hosts_asleep(), "B's list is on screen");
     on_b.session_phase(SessionPhase::Streaming);
     assert!(svc.hosts_asleep());
+}
+
+/// Change order acts on everyone: any console's OK or Back ends a running one, another
+/// console's start waits until it ends, and an OK or Back with none running goes nowhere.
+#[test]
+fn change_order_ends_from_any_console() {
+    use pf_client_core::sides::{Sides, Who};
+    let (a, b) = (SideId::FIRST, Sides::new(2).open(Who::Keyboard).unwrap());
+    let rows = [
+        (None, a, "order_start", Some(a), true),
+        (Some(a), b, "order_start", Some(a), false),
+        (Some(a), b, "order_back", None, true),
+        (Some(a), b, "order_done", None, true),
+        (Some(a), a, "order_done", None, true),
+        (Some(a), a, "order_back", None, true),
+        (None, b, "order_back", None, false),
+        (Some(a), b, "identify", Some(a), true),
+    ];
+    for (owner, side, action, want, passes) in rows {
+        assert_eq!(
+            order_owner(owner, side, action),
+            (want, passes),
+            "{action} from {side:?} with owner {owner:?}"
+        );
+    }
+}
+
+/// A side that closes while the Change order it started runs ends it; another side that
+/// closes does not.
+#[test]
+fn a_closed_side_ends_the_change_order_it_started() {
+    use pf_client_core::sides::{Sides, Who};
+    let a = ConsoleHandles::new();
+    let mut svc = service_of(vec![a.clone()]);
+    let mut sides = Sides::new(3);
+    let (b, c) = (sides.open(Who::Keyboard), sides.open(Who::Keyboard));
+    let (b, c) = (b.expect("a second side"), c.expect("a third side"));
+    svc.joins.lock().unwrap().push((b, Some(a.another())));
+    svc.joins.lock().unwrap().push((c, Some(a.another())));
+    svc.take_joins();
+    let order = |action: &str| ConsoleCmd::PadAction {
+        action: action.into(),
+        pad_key: String::new(),
+        pad: String::new(),
+        to: None,
+    };
+    svc.handle(1, order("order_start"));
+    assert_eq!(svc.order_owner, Some(b));
+    svc.joins.lock().unwrap().push((c, None));
+    svc.take_joins();
+    assert_eq!(svc.order_owner, Some(b), "C's close ended B's order");
+    svc.joins.lock().unwrap().push((b, None));
+    svc.take_joins();
+    assert_eq!(
+        svc.order_owner, None,
+        "the closed side still owns the order"
+    );
+}
+
+/// An install waits while any open side streams: a second side's stream counts, and a closed
+/// side's stream does not.
+#[test]
+fn an_install_waits_for_every_open_sides_stream() {
+    use pf_client_core::console::SessionPhase;
+    use pf_client_core::sides::{Sides, Who};
+    let a = ConsoleHandles::new();
+    let b = a.another();
+    let mut svc = service_of(vec![a.clone()]);
+    let side = Sides::new(2).open(Who::Keyboard).expect("a second side");
+    svc.joins.lock().unwrap().push((side, Some(b.clone())));
+    svc.take_joins();
+    let mut opts = ConsoleOptions::desktop("deck".into(), false);
+    let store = pf_console_ui::SnapshotStore::new(trust::Settings::default(), Vec::new());
+    opts.store = Some(Arc::new(store));
+    let mut on_b = pf_console_ui::Console::new(opts, ConsoleEntry::Home, &b).expect("console");
+    on_b.session_phase(SessionPhase::Streaming);
+    let streams = svc.any_streams();
+    svc.updater.tick(streams);
+    assert!(svc.updater.streaming.load(Ordering::SeqCst), "B's stream");
+    svc.joins.lock().unwrap().push((side, None));
+    svc.take_joins();
+    let streams = svc.any_streams();
+    svc.updater.tick(streams);
+    assert!(
+        !svc.updater.streaming.load(Ordering::SeqCst),
+        "B's side closed"
+    );
+}
+
+/// A failed pair's notice goes to the console that pressed pair: another console's search
+/// renewing does not take it.
+#[test]
+fn a_pairs_notice_stays_with_the_console_that_pressed_it() {
+    let a = ConsoleHandles::new();
+    let mut svc = service_of(vec![a.clone(), a.another()]);
+    svc.pairing = Some(crate::pairing::Pairing::start());
+    let pad = |action: &str, pad: &str| ConsoleCmd::PadAction {
+        action: action.into(),
+        pad_key: String::new(),
+        pad: pad.into(),
+        to: None,
+    };
+    svc.handle(1, pad("pair", "token"));
+    svc.handle(0, pad("scan", ""));
+    assert_eq!(svc.bt_asker, 1, "A's search took B's notice");
 }
