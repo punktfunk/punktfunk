@@ -281,7 +281,8 @@ extension GamepadManager {
     }
 
     /// A button, or a stick past half its travel, on a controller. A numbered controller that
-    /// pressed within the last second tells the rules nothing new, so it is not sent.
+    /// pressed within the last second tells the rules nothing new, so it is not sent. During a
+    /// split a press off every stream says it is no game's.
     public func pressed(_ controller: GCController) {
         if let pad = handles[ObjectIdentifier(controller)] { pressed(handle: pad) }
     }
@@ -292,7 +293,9 @@ extension GamepadManager {
         if let c = board.card(pad), c.number != nil, !c.awaits,
            let last = pressedAt[pad], now.timeIntervalSince(last) < 1 { return }
         pressedAt[pad] = now
-        if feed(["event": "pressed", "pad": pad]).board { publishNumbers() }
+        var event: [String: Any] = ["event": "pressed", "pad": pad]
+        if sides.outOfGame(pad) { event["in_game"] = false }
+        if feed(event).board { publishNumbers() }
     }
 
     /// The console's Player row: swap with whoever holds number `to`.

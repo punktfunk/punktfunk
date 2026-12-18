@@ -90,6 +90,10 @@ public struct PadSides: Equatable, Sendable {
         return side
     }
 
+    /// During a split, controller `pad` plays in no game: its side shows the console, or it has
+    /// no side yet. Its press tells the player rules so (`in_game: false`).
+    public func outOfGame(_ pad: Int32) -> Bool { split && stream(holding: pad) == nil }
+
     /// A console on `side` reads controller `pad`: no stream holds it, and it is on that side. A
     /// console with no side placed reads every controller no stream holds.
     public func menuReads(_ pad: Int32, side: UUID?) -> Bool {
