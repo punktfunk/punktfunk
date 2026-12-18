@@ -145,8 +145,10 @@ impl Shell {
         self.aim.step(input, &facts)
     }
 
-    /// The keyboard leaves `side`: what it holds there lifts first ([`aim::leave`]).
+    /// The keyboard leaves `side`: what it holds there lifts first ([`aim::leave`]), in the
+    /// side's shortcuts too.
     pub(super) fn leave(&mut self, side: &mut Side) {
+        side.keys.lift();
         let captured = (side.stream.as_ref())
             .and_then(|st| st.capture.as_ref())
             .map(|cap| cap.captured());

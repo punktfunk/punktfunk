@@ -91,6 +91,14 @@ impl Keys {
         }
     }
 
+    /// Every key the engine holds lets go: the keyboard leaves the side, and the releases of
+    /// those keys go to the side it types on next.
+    pub(super) fn lift(&mut self) {
+        while let Some(&(sc, _)) = self.down.last() {
+            self.release(sc);
+        }
+    }
+
     /// The keys down now that went in as one of `ids`.
     fn held(&self, ids: &[u32]) -> Vec<Scancode> {
         let of = self.down.iter().filter(|(_, id)| ids.contains(id));
@@ -361,6 +369,27 @@ mod tests {
             None,
             "no binding names A"
         );
+    }
+
+    /// A Shift held while the keyboard leaves the side is let go there, so the next
+    /// Ctrl+Alt+Q on the side is not Ctrl+Alt+Shift+Q.
+    #[test]
+    fn a_key_held_when_the_keyboard_leaves_is_let_go() {
+        let chord = |k: &mut Keys| {
+            k.press(Some(Keycode::LCtrl), Scancode::LCtrl);
+            k.press(Some(Keycode::RAlt), Scancode::RAlt);
+            let outs = k.press(Some(Keycode::Q), Scancode::Q);
+            let fire = Out::Fire(Action::Slot(SlotId::ReleaseInput), Phase::Once);
+            outs.contains(&fire)
+        };
+        let mut stuck = keys();
+        stuck.press(Some(Keycode::LShift), Scancode::LShift);
+        assert!(chord(&mut stuck), "a Shift still held makes the chord");
+        let mut k = keys();
+        k.press(Some(Keycode::LShift), Scancode::LShift);
+        k.lift();
+        assert!(k.down.is_empty());
+        assert!(!chord(&mut k));
     }
 
     /// Ctrl+Alt+Shift+Q fires on the Q, lifts the three modifiers, and a W held through it
