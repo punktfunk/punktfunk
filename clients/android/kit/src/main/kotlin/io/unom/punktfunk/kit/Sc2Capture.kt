@@ -312,7 +312,7 @@ class Sc2Capture(
                     pad.wire = router.openExternal(pref)?.also { p ->
                         identity?.let { (serial, replies) -> p.identity(slot, serial, replies) }
                         val via = if (puck) "Puck slot $slot" else "direct"
-                        Log.i(TAG, "SC2 captured → wire pad ${p.index} ($via passthrough, serial ${identity?.first})")
+                        Log.i(TAG, "SC2 captured → wire pad ${p.index} ($via passthrough)")
                     }
                 }
                 pad.claiming = false
@@ -352,7 +352,7 @@ class Sc2Capture(
             }
         }
         val serial = (if (link == LINK_USB) usb.serialNumber() else null) ?: unitSerial
-        Log.i(TAG, "SC2 identity $serial on interface $iface, $answered/$asked replies")
+        Log.i(TAG, "SC2 identity on interface $iface, serial=${serial.isNotEmpty()}, $answered/$asked replies")
         return if (answered == 0 && serial.isEmpty()) null else serial to packed.toByteArray()
     }
 
