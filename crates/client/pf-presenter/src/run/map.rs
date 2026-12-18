@@ -199,10 +199,24 @@ impl Shell {
     }
 
     /// The layout changed: the pad worker and every console hear it, and the window takes the
-    /// smallest size its sides allow. One side sets no limit.
+    /// smallest size its sides allow, within the room its display has. One side sets no limit.
     pub(super) fn sides_changed(&mut self) {
         self.gamepad.set_sides(&self.layout);
-        let (w, h) = self.layout.least(SIDE_MIN.0, SIDE_MIN.1).unwrap_or((0, 0));
+        let display = self.window.get_display();
+        let room = display
+            .and_then(|d| d.get_usable_bounds())
+            .ok()
+            .map(|area| {
+                // Windows and X11 report the frame; Wayland reports none.
+                let (top, left, bottom, right) = self.window.border_size().unwrap_or_default();
+                let (frame_w, frame_h) = (u32::from(left + right), u32::from(top + bottom));
+                (
+                    area.width().saturating_sub(frame_w),
+                    area.height().saturating_sub(frame_h),
+                )
+            });
+        let least = self.layout.least(SIDE_MIN.0, SIDE_MIN.1).unwrap_or((0, 0));
+        let (w, h) = within(least, room);
         if let Err(e) = self.window.set_minimum_size(w, h) {
             tracing::debug!(error = %e, "window minimum size not set");
         }
@@ -215,6 +229,12 @@ impl Shell {
 /// The smallest side, in window points: the console lays out down to 710×600 design units at
 /// its smallest scale of 0.75, and a cut lands on an even pixel.
 const SIDE_MIN: (u32, u32) = (534, 450);
+
+/// `least` held to the `room` a display has for the window: a split never grows the window
+/// past the screen's edge. No room known: `least`.
+fn within(least: (u32, u32), room: Option<(u32, u32)>) -> (u32, u32) {
+    room.map_or(least, |(w, h)| (least.0.min(w), least.1.min(h)))
+}
 
 /// The sides' parts changed: each stream asks for its new size once the debounce settles.
 pub(super) fn ask_sizes(sides: &mut [Side]) {
@@ -246,6 +266,19 @@ fn in_use(pads: &[pf_client_core::gamepad::PadInfo], id: u32) -> bool {
 mod tests {
     use super::*;
     use pf_client_core::gamepad::PadInfo;
+
+    /// Three or four sides need 900 points of height; an 800-point display gives what it has.
+    #[test]
+    fn a_split_never_asks_for_more_than_the_display_has() {
+        assert_eq!(within((1068, 900), Some((1280, 760))), (1068, 760));
+        assert_eq!(within((1068, 900), Some((1920, 1040))), (1068, 900));
+        assert_eq!(within((1068, 900), None), (1068, 900));
+        assert_eq!(
+            within((0, 0), Some((1280, 760))),
+            (0, 0),
+            "one side: no limit"
+        );
+    }
 
     fn pad(id: &str, number: Option<u8>) -> PadInfo {
         PadInfo {
