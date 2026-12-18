@@ -149,6 +149,26 @@ pub(crate) fn window_monitor(window: &sdl3::video::Window) -> Option<isize> {
     (!monitor.is_null()).then_some(monitor as isize)
 }
 
+#[link(name = "gdi32")]
+unsafe extern "system" {
+    /// d3dkmthk.h: nonzero while a Direct3D device holds a display exclusively.
+    fn D3DKMTCheckExclusiveOwnership() -> u8;
+}
+
+/// Log when exclusive display ownership comes or goes. AMD's Vulkan driver takes a covering
+/// window's monitor this way; the line shows when it holds it and when it stops.
+pub(crate) fn note_exclusive_ownership() {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    /// 0 unread, 1 not held, 2 held.
+    static LAST: AtomicU8 = AtomicU8::new(0);
+    // SAFETY: no arguments; the thunk only asks the kernel.
+    let held = unsafe { D3DKMTCheckExclusiveOwnership() } != 0;
+    let now = 1 + u8::from(held);
+    if LAST.swap(now, Ordering::Relaxed) != now {
+        tracing::info!(exclusive = held, "exclusive display ownership");
+    }
+}
+
 /// The EDID of the monitor the window is on: [`monitor_edid`].
 pub(crate) fn window_edid(window: &sdl3::video::Window) -> Option<Vec<u8>> {
     // SAFETY: `hwnd` is SDL's live handle; the call only reads it and returns a monitor handle.

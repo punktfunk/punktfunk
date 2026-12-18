@@ -1022,7 +1022,7 @@ impl Shell {
     /// stream, and the player may change them between two. Not in `start_stream`: a retry
     /// rebuilds from a clone of these params and would undo a stats chord the player just made.
     /// The present mode is the window's: only a launch with no other side streaming
-    /// (`alone`) sets it.
+    /// (`alone`) sets it and renews the swapchain.
     fn adopt_launch(&mut self, side: SideId, p: &SessionParams, alone: bool) {
         self.stats_verbosity = p.stats_verbosity;
         if self.pacing_active {
@@ -1057,6 +1057,26 @@ impl Shell {
             (self.presenter).set_present_pref(&self.window, vsync, vrr, fullscreen),
         ) {
             tracing::warn!(error = %format!("{e:#}"), "present mode did not change");
+        }
+        #[cfg(windows)]
+        if alone {
+            self.renew_swapchain("stream start");
+        }
+    }
+
+    /// A fresh swapchain while the window covers its monitor, then a redraw. AMD's Windows
+    /// driver takes such a window fullscreen on its own and, after two failures, presents it
+    /// windowed for that swapchain's life. A failed renewal leaves no swapchain standing; the
+    /// next frame builds one.
+    #[cfg(windows)]
+    pub(super) fn renew_swapchain(&mut self, reason: &str) {
+        if !self.fullscreen {
+            return;
+        }
+        let renewed = (self.presenter.renew_swapchain(&self.window, reason))
+            .and_then(|()| self.present_sides(|_| FrameInput::Redraw).map(drop));
+        if let Err(e) = renewed {
+            tracing::warn!(error = %format!("{e:#}"), reason, "swapchain renewal failed");
         }
     }
 

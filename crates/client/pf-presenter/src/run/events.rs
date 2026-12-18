@@ -318,6 +318,8 @@ impl Shell {
                 ..
             } if self.window.get_display().is_ok_and(|d| d == display) => {
                 self.presenter.retarget_glass(&self.window);
+                #[cfg(windows)]
+                self.renew_swapchain("display mode changed");
                 if let Some(m) = super::shell::native_mode_of(&self.window) {
                     self.native = m;
                 }
@@ -328,11 +330,27 @@ impl Shell {
                     self.clock.relearn_grid(&self.window);
                 }
             }
+            // A monitor that came back (a TV out of standby) may be ours.
+            #[cfg(windows)]
+            Event::Display {
+                display_event: DisplayEvent::Added,
+                ..
+            } if !screens => self.renew_swapchain("display added"),
             // A monitor came, went or moved: the screens follow the client's monitors.
             Event::Display {
                 display_event: DisplayEvent::Added | DisplayEvent::Removed | DisplayEvent::Moved,
                 ..
             } if screens => {
+                #[cfg(windows)]
+                if matches!(
+                    event,
+                    Event::Display {
+                        display_event: DisplayEvent::Added,
+                        ..
+                    }
+                ) {
+                    self.renew_swapchain("display added");
+                }
                 for st in sides.iter_mut().filter_map(|s| s.stream.as_mut()) {
                     if st.params.shows_screens {
                         self.replan_screens(st);
@@ -373,6 +391,8 @@ impl Shell {
                 if any_stream {
                     self.clock.forget_refresh_verdict();
                 }
+                #[cfg(windows)]
+                self.renew_swapchain("focus regained");
                 // Unlike capture, the controller mask has no "the user meant it"
                 // variant — it only mirrors who owns the pad — so regaining focus
                 // always lifts its half.
@@ -422,6 +442,8 @@ impl Shell {
             // the old panel. A 60 Hz-seeded clock must not keep pacing a 144 Hz panel.
             WindowEvent::DisplayChanged(..) => {
                 self.presenter.retarget_glass(&self.window);
+                #[cfg(windows)]
+                self.renew_swapchain("display changed");
                 // The next stream asks this display for its mode, not the one at open.
                 if let Some(m) = super::shell::native_mode_of(&self.window) {
                     self.native = m;

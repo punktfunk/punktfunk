@@ -214,19 +214,22 @@ impl SessionParams {
         dpb - 1
     }
 
-    /// The PPS.
+    /// The PPS: CABAC and the 8x8 transform, as High allows and ffmpeg's VAAPI encoder asks of
+    /// every driver.
     ///
-    /// CAVLC, deliberately: `PpsBuilder` cannot set `entropy_coding_mode_flag`, and
-    /// the driver encodes according to the VA `pic_fields` bit — so turning CABAC on
-    /// means setting it in two places that must agree. It is a bitrate win worth
-    /// having, but as a paired change with its own test, not as a default nobody
-    /// checked.
+    /// The driver encodes by the VA `pic_fields` bits, which [`va_pic_fields`] reads from
+    /// this PPS, so the two cannot disagree. `PpsBuilder` sets neither flag; the fields are set
+    /// on the fresh `Rc`, as [`Self::sps`] sets the VUI.
     pub fn pps(&self, sps: Rc<Sps>) -> Rc<Pps> {
-        PpsBuilder::new(sps)
+        let mut pps = PpsBuilder::new(sps)
             .pic_parameter_set_id(0)
             .pic_init_qp(self.initial_qp)
             .deblocking_filter_control_present_flag(true)
-            .build()
+            .build();
+        let fields = Rc::get_mut(&mut pps).expect("fresh from build, unshared");
+        fields.entropy_coding_mode_flag = true;
+        fields.transform_8x8_mode_flag = true;
+        pps
     }
 
     /// The rate-control facts, as the three misc buffers the drivers read them from.
@@ -757,7 +760,7 @@ mod tests {
             idr_pic_id: 1,
             slot: 2,
             max_slots: 4,
-            reference_slot: Some(3),
+            reference_slot: Some(1),
         };
         let (bytes, bits) = packed_slice_header(&sps, &pps, p_slice);
         assert_eq!(bytes[4] & 0x1f, 1, "a non-IDR slice NALU");
@@ -774,7 +777,7 @@ mod tests {
         // The reference is named by slot, and this picture takes slot 2.
         let modification = &header.ref_pic_list_modification_l0[0];
         assert_eq!(modification.modification_of_pic_nums_idc, 2);
-        assert_eq!(modification.long_term_pic_num, 3);
+        assert_eq!(modification.long_term_pic_num, 1);
         let marking = &header.dec_ref_pic_marking;
         assert!(marking.adaptive_ref_pic_marking_mode_flag);
         let ops: Vec<(u8, u32)> = marking
@@ -793,16 +796,28 @@ mod tests {
         assert_ne!(bits % 8, 0, "this header is not byte-aligned, by design");
     }
 
-    /// The PPS says deblocking control is present and the driver must be told the
-    /// same, or radeonsi regenerates a PPS that disagrees with the one we authored.
+    /// The driver is told what the packed PPS says, or radeonsi regenerates a PPS that
+    /// disagrees with the one we authored. The PPS is read back from its bytes, so a flag
+    /// the writer drops fails here.
     #[test]
     fn the_va_picture_fields_agree_with_the_pps() {
         let p = params();
-        let pps = p.pps(p.sps());
+        let sps = p.sps();
+        let pps = p.pps(Rc::clone(&sps));
+        let (packed_sps, packed_pps) = packed_parameter_sets(&sps, &pps);
+        let mut parser = Parser::default();
+        let nalu = Nalu::next(&mut Cursor::new(&packed_sps[..])).unwrap();
+        parser.parse_sps(&nalu).unwrap();
+        let nalu = Nalu::next(&mut Cursor::new(&packed_pps[..])).unwrap();
+        let parsed = parser.parse_pps(&nalu).unwrap();
+        assert!(parsed.entropy_coding_mode_flag, "CABAC");
+        assert!(parsed.transform_8x8_mode_flag, "8x8 transform");
+
         let fields = va_pic_fields(&pps, true);
         assert_eq!(fields & 1, 1, "idr_pic_flag");
         assert_eq!((fields >> 1) & 0x3, 1, "reference_pic_flag");
-        assert_eq!((fields >> 3) & 1, 0, "CAVLC");
+        assert_eq!((fields >> 3) & 1, 1, "entropy_coding_mode");
+        assert_eq!((fields >> 8) & 1, 1, "transform_8x8_mode");
         assert_eq!((fields >> 9) & 1, 1, "deblocking_filter_control_present");
         assert_eq!(va_pic_fields(&pps, false) & 1, 0);
     }

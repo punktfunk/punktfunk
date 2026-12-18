@@ -186,6 +186,17 @@ impl Presenter {
         self.reconfigure(resize, window).map(drop)
     }
 
+    /// A fresh swapchain at the same configuration, which resets the driver's per-swapchain
+    /// fullscreen state. Under the native lane or minimized it asks nothing.
+    #[cfg(windows)]
+    pub fn renew_swapchain(&mut self, window: &sdl3::video::Window, reason: &str) -> Result<()> {
+        let plan = self.decide(Input::Renew);
+        if plan == Plan::Rebuild {
+            tracing::info!(reason, "swapchain renewed");
+        }
+        self.apply(plan, window).map(drop)
+    }
+
     /// `Rebuild`: new targets at the window's current size, swapped in whole. A zero-size
     /// (minimized) window keeps the old targets, if any, and the frame that asked drops.
     ///

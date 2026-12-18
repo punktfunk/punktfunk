@@ -49,19 +49,25 @@ A bare URL follows `main`, which is almost never the published commit.
 The cache serves its own public key at `https://nix.unom.io/punktfunk-cache.pub`, which is the
 source of truth to check any pinned copy against.
 
-**The module builds the host, client and gamescope from your nixpkgs.** They dlopen Mesa from
-`/run/opengl-driver`, which loads only on the glibc it was built for or newer; a pinned nixpkgs
-older than yours leaves AMD and Intel with no EGL, Vulkan or VA-API. The cache holds them only for
-the nixpkgs in our `flake.lock`, so they hit it when your system's nixpkgs follows ours:
+**The module picks the cached build when your GPU driver can load into it.** The host, client and
+gamescope dlopen Mesa from `/run/opengl-driver`, and a library loads once per process: Mesa gets
+the binary's glibc, libstdc++, libdrm, wayland, libxcb, expat, zlib and zstd. Mesa built against a
+newer copy than the binary carries does not load, which leaves AMD and Intel with no EGL, Vulkan or
+VA-API. So the module compares those versions in your nixpkgs with the ones in our `flake.lock`:
 
-```nix
-inputs.nixpkgs.follows = "punktfunk/nixpkgs";
-```
+| Your libraries | host, client | gamescope |
+| --- | --- | --- |
+| the same as ours | cache | cache |
+| older | cache | built from your nixpkgs |
+| any one newer | built from your nixpkgs | built from your nixpkgs |
 
-The canary nightly bumps that nixpkgs to the newest nixos-unstable and pushes the lock to `main` once
-it built; a release carries the lock it was tagged with. Overlays or config that change Mesa,
-PipeWire or another dependency still miss. The web console and runner load no driver and come from
-the cache either way. `packages.…` stay pinned for `nix build` and `nix run`.
+Gamescope needs them equal because its WSI layer also loads into your games, which carry your glibc.
+The canary nightly bumps our nixpkgs to the newest nixos-unstable and pushes the lock to `main` once
+it built; a release carries the lock it was tagged with.
+
+`inputs.nixpkgs.follows = "punktfunk/nixpkgs"` makes all three hit the cache every time. Setting a
+package option to `(punktfunk.lib.packagesWith pkgs).<name>` builds it locally every time. The web console and runner load no driver and come from the cache
+either way. `packages.…` stay pinned for `nix build` and `nix run`.
 
 **`punktfunk.inputs.nixpkgs.follows` turns the rest of the cache off.** Every store path is keyed by
 the exact inputs it was built from, so pointing punktfunk's nixpkgs at yours makes every path miss.
