@@ -1040,3 +1040,21 @@ fn an_install_waits_for_every_open_sides_stream() {
         "B's side closed"
     );
 }
+
+/// A failed pair's notice goes to the console that pressed pair: another console's search
+/// renewing does not take it.
+#[test]
+fn a_pairs_notice_stays_with_the_console_that_pressed_it() {
+    let a = ConsoleHandles::new();
+    let mut svc = service_of(vec![a.clone(), a.another()]);
+    svc.pairing = Some(crate::pairing::Pairing::start());
+    let pad = |action: &str, pad: &str| ConsoleCmd::PadAction {
+        action: action.into(),
+        pad_key: String::new(),
+        pad: pad.into(),
+        to: None,
+    };
+    svc.handle(1, pad("pair", "token"));
+    svc.handle(0, pad("scan", ""));
+    assert_eq!(svc.bt_asker, 1, "A's search took B's notice");
+}

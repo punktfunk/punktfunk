@@ -604,7 +604,7 @@ struct ServiceState {
     consoles: Vec<Console>,
     /// Consoles that came or went with a side since the last pass.
     joins: Joins,
-    /// The console that last spoke to Bluetooth: a failed pair's notice goes there.
+    /// The console that last pressed pair: a failed pair's notice goes there.
     bt_asker: usize,
     /// The side whose console started the running Change order.
     order_owner: Option<SideId>,
@@ -1077,7 +1077,9 @@ impl ServiceState {
             } => {
                 let is_bluetooth = (self.pairing.as_mut()).is_some_and(|p| p.handle(&action, &pad));
                 if is_bluetooth {
-                    self.bt_asker = at;
+                    if action == "pair" {
+                        self.bt_asker = at;
+                    }
                 } else {
                     let passes;
                     (self.order_owner, passes) =
