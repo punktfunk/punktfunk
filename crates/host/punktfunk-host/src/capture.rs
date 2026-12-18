@@ -20,6 +20,27 @@ pub use pf_capture::{capturer_supports_444, Capturer, SyntheticCapturer};
 #[cfg(target_os = "windows")]
 pub use pf_capture::{gpu_pref, synthetic_nv12};
 
+/// Where a session keeps its running capturer's poke, shared by its stream and control threads.
+pub type PokeSlot =
+    std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>>;
+
+/// Hand a control thread `capturer`'s poke: its feed's, or its remote encoder's, which reaches
+/// every proxy the capturer opens. `None` from a source with neither: an ask then waits for the
+/// next tick. A poke kept from before a swap only pokes a capturer that is gone.
+pub(crate) fn publish_poke(capturer: &mut dyn Capturer, slot: &PokeSlot) {
+    let poke = (capturer.feed().and_then(|f| f.arrival_poke()))
+        .or_else(|| capturer.remote_encoder().and_then(|r| r.arrival_poke()));
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = poke;
+}
+
+/// Fire the running capturer's poke, so an ask stored first ends the stream tick's wait.
+pub(crate) fn fire_poke(slot: &PokeSlot) {
+    let poke = slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(poke) = poke {
+        poke();
+    }
+}
+
 /// What the session's encoder proved it can import, per capture fourcc. SDR
 /// asks the packed-RGB pair, HDR the packed 10-bit pair; empty verdicts carry
 /// no entry, so an unproved fourcc stays LINEAR-only. `None` (portal/diagnostic
@@ -167,29 +188,123 @@ pub fn open_portal_monitor(
 }
 
 /// One [`capture_virtual_output`] request, shared by every platform
-/// implementation so the facade takes two arguments. `codec` and `encoder` are the session's
-/// codec and encode resolution — Linux reads them for the zero-copy policy and the gamescope
-/// tiled offer, other platforms ignore them; `encoder` is owned because the direct-capture
-/// policy runs lazily. `producer` (Linux) carries the PipeWire producer contract node ids and
-/// remote fds cannot reveal. `stream_hz` is the wire rate, which a display created at a
-/// multiple of it cannot tell the capture. `screen` is the session's screen the output shows,
-/// `0` the first: absolute input for it aims at this head. `gamescope_cursor` reads the
-/// pointer from the output's nested Xwaylands (Linux; ignored elsewhere). `mirrored` is a
-/// session that streams a host monitor, whose capture worker encodes for it (Windows).
-/// `framing` is the encoder's: a macOS mirror's stream scales the head to its fitted size.
+/// implementation so the facade takes two arguments. A session builds it from its plan
+/// ([`Self::for_session`]); a tool brings its own values ([`Self::outside_session`]).
+/// `codec` and `encoder` are the session's codec and encode resolution — Linux reads them for
+/// the zero-copy policy and the gamescope tiled offer, other platforms ignore them; `encoder`
+/// is owned because the direct-capture policy runs lazily. `producer` (Linux) carries the
+/// PipeWire producer contract node ids and remote fds cannot reveal. `stream_hz` is the wire
+/// rate, which a display created at a multiple of it cannot tell the capture. `screen` is the
+/// session's screen the output shows, `0` the first: absolute input for it aims at this head.
+/// `gamescope_cursor` reads the pointer from the output's nested Xwaylands (Linux; ignored
+/// elsewhere). `mirrored` is a session that streams a host monitor, whose capture worker
+/// encodes for it (Windows). `framing` is the encoder's: a macOS mirror's stream scales the
+/// head to its fitted size.
 pub(crate) struct VirtualCaptureRequest {
-    pub output: OutputFormat,
-    pub codec: Option<crate::encode::Codec>,
-    pub encoder: std::sync::Arc<crate::encode::Resolved>,
-    pub capture: crate::session_plan::CaptureBackend,
+    output: OutputFormat,
+    codec: Option<crate::encode::Codec>,
+    encoder: std::sync::Arc<crate::encode::Resolved>,
+    capture: crate::session_plan::CaptureBackend,
     #[cfg(target_os = "linux")]
-    pub producer: pf_capture::Producer,
-    pub stream_hz: u32,
-    pub screen: u8,
-    pub gamescope_cursor: bool,
-    pub mirrored: bool,
+    producer: pf_capture::Producer,
+    stream_hz: u32,
+    screen: u8,
+    gamescope_cursor: bool,
+    mirrored: bool,
     #[cfg(target_os = "macos")]
-    pub framing: Option<(punktfunk_core::video_fit::VideoFit, (u32, u32))>,
+    framing: Option<(punktfunk_core::video_fit::VideoFit, (u32, u32))>,
+}
+
+impl VirtualCaptureRequest {
+    /// The request of a session's display of kind `shown`: the format, codec, capture, pointer
+    /// source and mirroring `plan` names, on `encoder`, the session's resolution, at the wire
+    /// rate `stream_hz`, for the session's screen `screen`, framed as `framing`.
+    pub(crate) fn for_session(
+        plan: &crate::session_plan::SessionPlan,
+        encoder: &std::sync::Arc<crate::encode::Resolved>,
+        shown: crate::vdisplay::DisplayKind,
+        stream_hz: u32,
+        screen: u8,
+        framing: Option<(punktfunk_core::video_fit::VideoFit, (u32, u32))>,
+    ) -> Self {
+        #[cfg(not(target_os = "linux"))]
+        let _ = shown;
+        #[cfg(not(target_os = "macos"))]
+        let _ = framing;
+        VirtualCaptureRequest {
+            output: plan.output_format(encoder),
+            codec: Some(plan.codec),
+            encoder: encoder.clone(),
+            capture: plan.capture,
+            #[cfg(target_os = "linux")]
+            producer: producer_of(shown),
+            stream_hz,
+            screen,
+            gamescope_cursor: plan.gamescope_cursor,
+            mirrored: plan.mirrored,
+            #[cfg(target_os = "macos")]
+            framing,
+        }
+    }
+
+    /// The request of a tool or a hardware test, which brings its own format, codec and
+    /// capture: the first screen of a display on `compositor`, no pointer read from gamescope,
+    /// no framing.
+    pub(crate) fn outside_session(
+        output: OutputFormat,
+        codec: Option<crate::encode::Codec>,
+        encoder: std::sync::Arc<crate::encode::Resolved>,
+        capture: crate::session_plan::CaptureBackend,
+        compositor: crate::vdisplay::Compositor,
+        stream_hz: u32,
+        mirrored: bool,
+    ) -> Self {
+        #[cfg(not(target_os = "linux"))]
+        let _ = compositor;
+        VirtualCaptureRequest {
+            output,
+            codec,
+            encoder,
+            capture,
+            #[cfg(target_os = "linux")]
+            producer: pf_capture::Producer::of(compositor),
+            stream_hz,
+            screen: 0,
+            gamescope_cursor: false,
+            mirrored,
+            #[cfg(target_os = "macos")]
+            framing: None,
+        }
+    }
+
+    /// What the Windows capture reads: the format, the wire rate, the screen, and whether the
+    /// session mirrors.
+    #[cfg(target_os = "windows")]
+    pub(crate) fn windows_parts(self) -> (OutputFormat, u32, u8, bool) {
+        let VirtualCaptureRequest {
+            output,
+            // Linux-only (encoder-proved tiled offer); IDD-push negotiates no dmabuf modifiers.
+            codec: _codec,
+            encoder: _encoder,
+            capture: _capture,
+            stream_hz,
+            screen,
+            // gamescope is Linux-only.
+            gamescope_cursor: _gamescope_cursor,
+            mirrored,
+        } = self;
+        (output, stream_hz, screen, mirrored)
+    }
+}
+
+/// The producer a `kind` display is captured as. A mirrored KWin head is still KWin's stream:
+/// its id 0 hides the pointer. A mirrored gamescope head is captured as Other.
+#[cfg(target_os = "linux")]
+fn producer_of(kind: pf_vdisplay::DisplayKind) -> pf_capture::Producer {
+    match pf_capture::Producer::of(kind.compositor()) {
+        pf_capture::Producer::Gamescope if kind.mirrors() => pf_capture::Producer::Other,
+        producer => producer,
+    }
 }
 
 /// A live output's metadata without its keepalive: what [`capture_virtual_output`] needs to
@@ -262,12 +377,17 @@ impl OutputLease {
 /// Direct capture probes its consumer. On raw-dmabuf passthrough, PipeWire offers the
 /// encoder-proved tiled modifiers to level-21 gamescope, to any other producer's VAAPI encode,
 /// and to non-gamescope PyroWave; older gamescope keeps its LINEAR offer.
-/// The YUV it asks for or converts takes the session's range.
+/// The YUV it asks for or converts takes the session's range. A test thread that called
+/// `asked::keep` gets its request kept and no capturer.
 #[cfg(target_os = "linux")]
 pub fn capture_virtual_output(
     vout: crate::vdisplay::VirtualOutput,
     request: VirtualCaptureRequest,
 ) -> Result<Box<dyn Capturer>> {
+    #[cfg(test)]
+    if asked::kept(&request) {
+        anyhow::bail!("a test keeps the request");
+    }
     let VirtualCaptureRequest {
         output: want,
         codec,
@@ -490,13 +610,18 @@ pub(crate) use crate::windows::idd::{capture_virtual_output, open_driver_encoder
 /// macOS: ScreenCaptureKit on the display the output stands for: a virtual display at its own
 /// mode, unscaled, or a mirrored head scaled by the stream to the encoder's fitted size
 /// ([`capture_size`]). Absolute input for screen `screen` aims at that display. The client
-/// draws the pointer only when the session forwards it.
+/// draws the pointer only when the session forwards it. A test thread that called
+/// `asked::keep` gets its request kept and no capturer.
 #[cfg(target_os = "macos")]
 pub fn capture_virtual_output(
     vout: crate::vdisplay::VirtualOutput,
     request: VirtualCaptureRequest,
 ) -> Result<Box<dyn Capturer>> {
     use anyhow::Context as _;
+    #[cfg(test)]
+    if asked::kept(&request) {
+        anyhow::bail!("a test keeps the request");
+    }
     let VirtualCaptureRequest {
         output,
         // Encode resolution is other platforms' concern.
@@ -590,6 +715,70 @@ mod tests {
         let crop = Some((VideoFit::Crop, (1280, 720)));
         assert_eq!(capture_size(true, crop, mode), mode);
         assert_eq!(capture_size(true, None, mode), mode);
+    }
+}
+
+/// What a session asks of [`capture_virtual_output`], for a test that pins it. Once a thread
+/// calls [`keep`], each open on it keeps its request here and fails.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+pub(crate) mod asked {
+    use std::cell::RefCell;
+
+    /// Every value of one request. `output` is its `Debug` text, `encoder` its address.
+    #[derive(Debug, PartialEq)]
+    pub(crate) struct Asked {
+        pub output: String,
+        pub codec: Option<crate::encode::Codec>,
+        pub encoder: usize,
+        pub capture: crate::session_plan::CaptureBackend,
+        #[cfg(target_os = "linux")]
+        pub producer: pf_capture::Producer,
+        pub stream_hz: u32,
+        pub screen: u8,
+        pub gamescope_cursor: bool,
+        pub mirrored: bool,
+        #[cfg(target_os = "macos")]
+        pub framing: Option<(punktfunk_core::video_fit::VideoFit, (u32, u32))>,
+    }
+
+    thread_local! {
+        /// `None` until [`keep`]; then the last request kept, if any.
+        static KEPT: RefCell<Option<Option<Asked>>> = const { RefCell::new(None) };
+    }
+
+    /// From now on, each open on this thread keeps its request and fails.
+    pub(crate) fn keep() {
+        KEPT.with(|k| *k.borrow_mut() = Some(None));
+    }
+
+    /// The request the last open on this thread kept. Opens after it capture again.
+    pub(crate) fn take() -> Option<Asked> {
+        KEPT.with(|k| k.borrow_mut().take().flatten())
+    }
+
+    /// Keeps `request` when this thread asked for it.
+    pub(super) fn kept(request: &super::VirtualCaptureRequest) -> bool {
+        KEPT.with(|k| {
+            let mut k = k.borrow_mut();
+            let Some(slot) = k.as_mut() else {
+                return false;
+            };
+            *slot = Some(Asked {
+                output: format!("{:?}", request.output),
+                codec: request.codec,
+                encoder: std::sync::Arc::as_ptr(&request.encoder) as usize,
+                capture: request.capture,
+                #[cfg(target_os = "linux")]
+                producer: request.producer,
+                stream_hz: request.stream_hz,
+                screen: request.screen,
+                gamescope_cursor: request.gamescope_cursor,
+                mirrored: request.mirrored,
+                #[cfg(target_os = "macos")]
+                framing: request.framing,
+            });
+            true
+        })
     }
 }
 

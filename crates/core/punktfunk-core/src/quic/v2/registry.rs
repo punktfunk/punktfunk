@@ -294,6 +294,9 @@ pub const DGRAM_CURSOR_STATE: u64 = 0x07;
 pub const DGRAM_HOST_TIMING: u64 = 0x08;
 /// Host → client HDR mastering metadata.
 pub const DGRAM_HDR_META: u64 = 0x09;
+/// Client → host head, hand and eye poses ([`super::vr::Pose`]). The host hands them to its VR
+/// driver, never to an injector. Newest wins by `seq`.
+pub const DGRAM_POSE: u64 = 0x0A;
 
 /// The clock a datagram's host stamp is mapped onto as it leaves ([`super::clock::SessionClock`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -329,6 +332,8 @@ pub const TAGS: &[(&str, u8, u64, Option<Stamp>)] = {
         ("AUDIO_PCM_MAGIC", AUDIO_PCM_MAGIC, DGRAM_AUDIO, Some((5, Audio))),
         ("AUDIO_BITSTREAM_MAGIC", AUDIO_BITSTREAM_MAGIC, DGRAM_AUDIO, Some((5, Audio))),
         ("AUDIO_PCM_PARTS_MAGIC", AUDIO_PCM_PARTS_MAGIC, DGRAM_AUDIO, Some((5, Audio))),
+        ("POSE_MAGIC", super::vr::POSE_MAGIC, DGRAM_POSE, None),
+        ("HAPTIC_PULSE_MAGIC", super::vr::HAPTIC_PULSE_MAGIC, DGRAM_RUMBLE, None),
     ]
 };
 
@@ -422,6 +427,12 @@ pub const FEATURE_TOUCHPAD_TAPS: u32 = 46;
 /// the connect asked for, on the running stream (`Reconfigure::hdr`). A host without it reads
 /// the ask as a mode switch.
 pub const FEATURE_HDR_ASK: u32 = 47;
+/// Both ends: a VR session. The client has a headset and describes it
+/// ([`super::vr::VrHeadset`]); the host runs SteamVR for it and answers
+/// ([`super::vr::VrAnswer`]). Every unit of the first video stream then ends in a frame
+/// trailer, and no other stream's does; poses ride [`DGRAM_POSE`], and haptic pulses ride
+/// [`DGRAM_RUMBLE`].
+pub const FEATURE_VR: u32 = 48;
 
 #[cfg(test)]
 mod tests {
@@ -448,6 +459,7 @@ mod tests {
         ("DGRAM_CURSOR_STATE", DGRAM_CURSOR_STATE),
         ("DGRAM_HOST_TIMING", DGRAM_HOST_TIMING),
         ("DGRAM_HDR_META", DGRAM_HDR_META),
+        ("DGRAM_POSE", DGRAM_POSE),
     ];
 
     /// Bit positions; the four `punktfunk/1` bytes are 8 wide each.
@@ -472,6 +484,7 @@ mod tests {
         ("FEATURE_TOUCHPAD", FEATURE_TOUCHPAD),
         ("FEATURE_TOUCHPAD_TAPS", FEATURE_TOUCHPAD_TAPS),
         ("FEATURE_HDR_ASK", FEATURE_HDR_ASK),
+        ("FEATURE_VR", FEATURE_VR),
     ];
 
     /// Every close and stop code either wire uses: each refusal by its token, then the codes
@@ -611,6 +624,20 @@ mod tests {
         ]
     };
 
+    /// A VR controller's buttons; its touches take the same bits.
+    const VR_BUTTONS: &[(&str, u32)] = {
+        use crate::quic::v2::vr::button::*;
+        &[
+            ("TRIGGER", TRIGGER),
+            ("GRIP", GRIP),
+            ("STICK", STICK),
+            ("SYSTEM", SYSTEM),
+            ("MENU", MENU),
+            ("A", A),
+            ("B", B),
+        ]
+    };
+
     fn assert_unique<T: PartialEq + std::fmt::Debug + Copy>(
         what: &str,
         xs: impl Iterator<Item = (&'static str, T)>,
@@ -645,7 +672,8 @@ mod tests {
         );
         assert_unique("cursor flag", CURSOR_FLAGS.iter().copied());
         assert_unique("media flag", MEDIA_FLAGS.iter().copied());
-        for &(name, bit) in CURSOR_FLAGS.iter().chain(MEDIA_FLAGS) {
+        assert_unique("VR button", VR_BUTTONS.iter().copied());
+        for &(name, bit) in CURSOR_FLAGS.iter().chain(MEDIA_FLAGS).chain(VR_BUTTONS) {
             assert!(bit.is_power_of_two(), "{name} is not one bit");
         }
         // A bit of its own never lands inside one of the four capability bytes.
@@ -708,6 +736,7 @@ mod tests {
         let tag_files = [
             include_str!("../datagram.rs"),
             include_str!("../../input.rs"),
+            include_str!("vr.rs"),
         ];
         for line in tag_files.iter().flat_map(|f| f.lines()) {
             let Some(name) = const_name(line).filter(|n| n.ends_with("_MAGIC")) else {
@@ -724,6 +753,14 @@ mod tests {
             ("HID_RAW_", HID_RAW_KINDS),
             ("PAD_AUDIO_KIND_", PAD_AUDIO_KINDS),
         ];
+        // The only indented constants in `vr.rs` are the button bits of `vr::button`.
+        let indented = include_str!("vr.rs")
+            .lines()
+            .filter(|l| l.starts_with("    pub const "));
+        for name in indented.filter_map(|l| const_name(l.trim_start())) {
+            let tabled = VR_BUTTONS.iter().any(|&(n, _)| n == name);
+            assert!(tabled, "{name} is missing from VR_BUTTONS");
+        }
         for line in include_str!("../datagram.rs").lines() {
             let Some(name) = const_name(line).filter(|n| !n.ends_with("_MAGIC")) else {
                 continue;

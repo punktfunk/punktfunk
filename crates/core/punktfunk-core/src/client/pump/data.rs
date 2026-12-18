@@ -75,7 +75,7 @@ pub(super) struct DataPump {
 /// epoch's first packet, so a wait is the two paths' skew, well under this.
 const HOLD_FOR: Duration = Duration::from_millis(250);
 /// Frames that wait at most. 16 is 67 ms at 240 Hz, longer than the paths' skew.
-const HOLD_MAX: usize = 16;
+pub(crate) const HOLD_MAX: usize = 16;
 /// The pump's wait on an idle wire while a timer it serves is armed ([`DataPump::timer_armed`]).
 const ARMED_WAIT: Duration = Duration::from_millis(1);
 /// The wait with none armed. A datagram wakes the pump at once, and so does another thread
@@ -302,7 +302,7 @@ impl DataPump {
     fn on_frame(
         &mut self,
         lp: &mut PumpLoop,
-        frame: Frame,
+        mut frame: Frame,
         clock_offset_ns: i64,
         probe_active: bool,
     ) {
@@ -314,6 +314,11 @@ impl DataPump {
                 self.shared.send_feedback(&ask);
             }
             return;
+        }
+        // Only the first video stream carries a trailer. It comes off before the preroll, which
+        // hands frames on too.
+        if let Some(vr) = self.shared.vr.get() {
+            vr.split(&mut frame);
         }
         self.shared
             .feedback

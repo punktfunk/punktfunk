@@ -11,7 +11,7 @@ use punktfunk_core::input::InputEvent;
 use punktfunk_core::quic::v2::dgram::{self, Dgram, Feedback, RetiredFeedback};
 use punktfunk_core::quic::v2::features::FeatureSet;
 use punktfunk_core::quic::v2::msg::{self, V2Message};
-use punktfunk_core::quic::v2::{field, registry as reg};
+use punktfunk_core::quic::v2::{field, registry as reg, vr};
 use punktfunk_core::quic::*;
 use punktfunk_core::{discovery, fp, packet, wol};
 
@@ -94,6 +94,16 @@ fn payload(b: &[u8]) {
     );
     settle(b, PenBatch::decode, PenBatch::encode);
     settle(b, InputEvent::decode, |e| e.encode().to_vec());
+    settle(b, vr::Pose::decode, vr::Pose::encode);
+    settle(b, vr::HapticPulse::decode, |p| p.encode().to_vec());
+}
+
+/// The end of a VR stream's unit: a trailer that splits off encodes and reads back the same.
+fn trailer(b: &[u8]) {
+    if let (_, Some(t)) = vr::split_trailer(b) {
+        let again = vr::FrameTrailer::decode(&t.encode());
+        assert_eq!(again, Some(t), "a trailer does not settle");
+    }
 }
 
 /// A media packet header, then the same one against the capture time the first left behind.
@@ -130,15 +140,18 @@ fuzz_target!(|data: &[u8]| {
             };
             settle(b, fed, Feedback::encode);
             match dgram::decode(b) {
-                Some(Dgram::Audio(p) | Dgram::InputState(p) | Dgram::HostEvent(p)) => payload(p),
+                Some(
+                    Dgram::Audio(p) | Dgram::InputState(p) | Dgram::HostEvent(p) | Dgram::Pose(p),
+                ) => payload(p),
                 Some(Dgram::Media(p)) => media(p),
                 _ => {}
             }
         }
-        // The same payloads and the media header on a carrier that does not wrap them.
+        // The same payloads, the media header and a VR unit's trailer, unwrapped.
         2 => {
             payload(b);
             media(b);
+            trailer(b);
         }
         // Values a hello field or a pad identity carries.
         3 => {

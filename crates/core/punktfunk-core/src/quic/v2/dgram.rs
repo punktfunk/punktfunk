@@ -19,8 +19,11 @@ pub enum Dgram<'a> {
     /// One input event or rich-input datagram.
     InputState(&'a [u8]),
     Feedback(Feedback),
-    /// Rumble, HID output, cursor state, host timing or HDR metadata, as its own datagram.
+    /// Rumble, a haptic pulse, HID output, cursor state, host timing or HDR metadata, as its
+    /// own datagram.
     HostEvent(&'a [u8]),
+    /// A VR pose ([`super::vr::Pose`]), for the host's VR driver.
+    Pose(&'a [u8]),
 }
 
 /// The kind a datagram rides under, from its tag byte's row in [`TAGS`].
@@ -55,6 +58,7 @@ pub fn decode(b: &[u8]) -> Option<Dgram<'_>> {
             Some(match kind {
                 DGRAM_AUDIO => Dgram::Audio(payload),
                 DGRAM_INPUT_STATE => Dgram::InputState(payload),
+                DGRAM_POSE => Dgram::Pose(payload),
                 _ => Dgram::HostEvent(payload),
             })
         }

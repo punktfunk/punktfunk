@@ -48,19 +48,8 @@ pub(crate) fn capture_virtual_output(
     vout: crate::vdisplay::VirtualOutput,
     request: VirtualCaptureRequest,
 ) -> Result<Box<dyn Capturer>> {
-    let VirtualCaptureRequest {
-        output: want,
-        // Linux-only (encoder-proved tiled offer); IDD-push negotiates no dmabuf modifiers.
-        codec: _codec,
-        encoder: _encoder,
-        capture: _capture,
-        // The driver paces its own encodes (`pf_frame::pace`).
-        stream_hz,
-        screen,
-        // gamescope is Linux-only.
-        gamescope_cursor: _gamescope_cursor,
-        mirrored,
-    } = request;
+    // The driver paces its own encodes (`pf_frame::pace`).
+    let (want, stream_hz, screen, mirrored) = request.windows_parts();
     // A monitor this host did not create is captured by a worker; the driver has no part in it.
     if vout.ownership == crate::vdisplay::DisplayOwnership::External {
         return capture_external_output(vout, want, stream_hz, screen, mirrored);
@@ -299,16 +288,15 @@ mod live_tests {
         };
         let mut cap = capture_virtual_output(
             vout,
-            VirtualCaptureRequest {
-                output: want,
-                codec: None,
-                encoder: crate::encode::resolve(),
-                capture: crate::session_plan::CaptureBackend::IddPush,
-                stream_hz: 60,
-                screen: 0,
-                gamescope_cursor: false,
-                mirrored: false,
-            },
+            VirtualCaptureRequest::outside_session(
+                want,
+                None,
+                crate::encode::resolve(),
+                crate::session_plan::CaptureBackend::IddPush,
+                crate::vdisplay::Compositor::Windows,
+                60,
+                false,
+            ),
         )
         .expect("open the IDD-push capturer");
         // A static desktop composes nothing: walk the pointer so every tick has a new image.
@@ -427,16 +415,15 @@ mod live_tests {
         };
         let mut cap = capture_virtual_output(
             vout,
-            VirtualCaptureRequest {
-                output: want,
-                codec: None,
-                encoder: crate::encode::resolve(),
-                capture: crate::session_plan::CaptureBackend::IddPush,
-                stream_hz: 60,
-                screen: 0,
-                gamescope_cursor: false,
-                mirrored: false,
-            },
+            VirtualCaptureRequest::outside_session(
+                want,
+                None,
+                crate::encode::resolve(),
+                crate::session_plan::CaptureBackend::IddPush,
+                crate::vdisplay::Compositor::Windows,
+                60,
+                false,
+            ),
         )
         .expect("open the IDD-push capturer");
         let mut x = 100i32;

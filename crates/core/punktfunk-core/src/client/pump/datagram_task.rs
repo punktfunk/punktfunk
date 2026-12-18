@@ -122,6 +122,12 @@ pub(super) async fn run(
                     }
                 }
             }
+            // Only a VR session takes pulses; any other drops them with the unknown kinds.
+            Some(&crate::quic::v2::vr::HAPTIC_PULSE_MAGIC) if shared.vr.get().is_some() => {
+                if let Some(p) = crate::quic::v2::vr::HapticPulse::decode(&d) {
+                    let _ = planes.haptic.try_send(p);
+                }
+            }
             Some(&crate::quic::HIDOUT_MAGIC) => {
                 if let Some(h) = HidOutput::decode(&d) {
                     let _ = planes.hidout.try_send(h);
@@ -296,6 +302,54 @@ mod tests {
         assert_eq!(got.seq, 7);
         assert_eq!(got.pts_ns, 1_234_567);
         assert_eq!(got.data, wire, "the payload must cross unmodified");
+    }
+
+    /// A haptic pulse reaches its plane in a VR session only. Without VR it is dropped: the
+    /// audio packet sent after it arrives while the plane stays empty.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_haptic_pulse_needs_a_vr_session() {
+        use crate::quic::v2::vr::{Hand, HapticPulse, VrAnswer};
+        let pulse = HapticPulse {
+            hand: Hand::Right,
+            frequency_hz: 160.0,
+            amplitude: 0.5,
+            duration_s: 0.02,
+        };
+        for vr in [false, true] {
+            let (_server_ep, _client_ep, host_conn, client_conn) =
+                crate::quic::test_util::connect_pair().await;
+            let (planes, rx) = super::super::planes::channels();
+            let shared = ClientShared::new(crate::config::Mode::default());
+            if vr {
+                let answer = VrAnswer::new(2000, 2040).unwrap();
+                let send: super::super::vr::PoseTx = Box::new(|_| Ok(()));
+                let _ = shared.vr.set(super::super::vr::VrLink::new(answer, send));
+            }
+            tokio::spawn(run(
+                ClientConn::new(client_conn),
+                planes.datagram,
+                Arc::new(Mutex::new(
+                    super::super::frame_channel::EncodeLatAcc::default(),
+                )),
+                Arc::new(shared),
+            ));
+            for d in [
+                pulse.encode().to_vec(),
+                crate::quic::encode_audio_datagram(1, 0, &[1, 2, 3]),
+            ] {
+                let d = crate::quic::v2::dgram::wrap(&d).expect("both have a kind");
+                host_conn.send_datagram(d.into()).unwrap();
+            }
+            let got = tokio::task::spawn_blocking(move || {
+                let five = std::time::Duration::from_secs(5);
+                let audio = rx.audio.into_inner().unwrap();
+                audio.recv_timeout(five).expect("the audio packet arrives");
+                rx.haptic.into_inner().unwrap().try_recv().ok()
+            })
+            .await
+            .unwrap();
+            assert_eq!(got, vr.then_some(pulse));
+        }
     }
 
     /// The parts of one `0xD4` access unit reach the audio sink as one packet: the bytes

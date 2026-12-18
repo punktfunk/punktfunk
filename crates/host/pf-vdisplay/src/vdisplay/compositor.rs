@@ -790,6 +790,13 @@ pub enum DisplayKind {
     Mirror(Compositor),
 }
 
+/// A compositor's own virtual display.
+impl From<Compositor> for DisplayKind {
+    fn from(c: Compositor) -> Self {
+        DisplayKind::Own(c)
+    }
+}
+
 impl DisplayKind {
     /// The compositor that produces the display's stream.
     pub fn compositor(self) -> Compositor {
@@ -850,7 +857,7 @@ impl DisplayKind {
     }
 
     /// Whether the display is a head of the compositor's, mirrored, and not one of its own.
-    pub(crate) fn mirrors(self) -> bool {
+    pub fn mirrors(self) -> bool {
         matches!(self, DisplayKind::Mirror(_))
     }
 

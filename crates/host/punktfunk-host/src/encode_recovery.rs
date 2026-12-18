@@ -88,6 +88,31 @@ impl EncoderWatchdog {
     pub(crate) fn resets(&self) -> u32 {
         self.resets
     }
+
+    /// One tick's stall rule. `Ok(None)` while `poll_err` is `None` and [`Self::stalled`] holds
+    /// off. Otherwise spend a reset and rebuild `encoder` in place, running `on_reset` before
+    /// its keyframe ask, and return the backoff. `Err` once no reset is left or possible.
+    pub(crate) fn on_stall(
+        &mut self,
+        inflight: usize,
+        interval: Duration,
+        poll_err: Option<anyhow::Error>,
+        encoder: &mut dyn crate::encode::Encoder,
+        on_reset: impl FnOnce(),
+    ) -> anyhow::Result<Option<Duration>> {
+        let why = match (&poll_err, self.stalled(inflight, 1, interval)) {
+            (Some(e), _) => format!("poll failed: {e:#}"),
+            (None, Some(why)) => why,
+            (None, None) => return Ok(None),
+        };
+        let backoff = self
+            .recover(interval, || reset_stalled_encoder(encoder, on_reset))
+            .ok_or_else(|| poll_err.unwrap_or_else(|| anyhow::anyhow!("{why}")))
+            .context("encoder stalled — in-place rebuild unavailable or exhausted")?;
+        tracing::warn!(reset = self.resets, max = MAX_ENCODER_RESETS, %why,
+            "encode stall detected — encoder rebuilt in place, forcing an IDR");
+        Ok(Some(backoff))
+    }
 }
 
 /// Rebuild the encoder in place, drop what it owed (`on_reset`) and ask for an IDR.
@@ -285,8 +310,33 @@ impl RebuildBudget {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Everything `run` logs on this thread, one line per event.
+    pub(crate) fn logged(run: impl FnOnce()) -> String {
+        #[derive(Clone, Default)]
+        struct Lines(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Lines {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let lines = Lines::default();
+        let writer = lines.clone();
+        let logs = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        tracing::subscriber::with_default(logs, run);
+        let bytes = lines.0.lock().unwrap().clone();
+        String::from_utf8(bytes).expect("log lines are text")
+    }
 
     /// Either arm trips: silence for the window, or a backlog the window cannot explain.
     #[test]
@@ -328,6 +378,45 @@ mod tests {
             w.stalled(1, 2, ms(16)).is_none(),
             "a reset restarts the watch"
         );
+    }
+
+    /// An encoder that writes what it is asked into `log`.
+    struct Noted(std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>);
+
+    impl crate::encode::Encoder for Noted {
+        fn submit(&mut self, _frame: &crate::capture::CapturedFrame) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn poll(&mut self) -> anyhow::Result<Option<crate::encode::EncodedFrame>> {
+            Ok(None)
+        }
+        fn flush(&mut self) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn reset(&mut self) -> bool {
+            self.0.lock().unwrap().push("reset");
+            true
+        }
+        fn request_keyframe(&mut self) {
+            self.0.lock().unwrap().push("keyframe");
+        }
+    }
+
+    /// A quiet tick costs nothing. A stall rebuilds the encoder, runs the caller's hook between
+    /// the rebuild and the keyframe ask, and hands back the backoff.
+    #[test]
+    fn a_stall_rebuilds_then_runs_the_hook_then_asks_for_a_keyframe() {
+        let ms = Duration::from_millis;
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut enc = Noted(log.clone());
+        let mut w = EncoderWatchdog::new();
+        let quiet = w.on_stall(1, ms(16), None, &mut enc, || panic!("no stall"));
+        assert_eq!(quiet.unwrap(), None);
+        let hook = || log.lock().unwrap().push("hook");
+        let backoff = w.on_stall(1, ms(16), Some(anyhow::anyhow!("boom")), &mut enc, hook);
+        assert_eq!(backoff.unwrap(), Some(ms(100)));
+        assert_eq!(*log.lock().unwrap(), ["reset", "hook", "keyframe"]);
+        assert_eq!(w.resets(), 1);
     }
 
     /// A grab hands the ladder the encoder's clocks and folds what the source raised.

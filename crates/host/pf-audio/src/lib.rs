@@ -10,6 +10,9 @@
 
 use anyhow::Result;
 
+pub mod frame;
+pub mod pacer;
+
 /// Opus / GameStream rate.
 pub const SAMPLE_RATE: u32 = 48_000;
 /// Default for a backend that leaves `channels()` alone. Either plane opens 5.1 or 7.1 on request; capture clamps to 2, 6 or 8.

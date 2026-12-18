@@ -36,7 +36,7 @@ pub(crate) const STANDING_TIME: Duration = Duration::from_millis(250);
 /// Memory backstop. The standing-queue detector jumps long before this; a jump
 /// already requested a keyframe, so dropping the oldest AU is safe — the pending
 /// IDR re-anchors. Hits only a wedged consumer during the flush cooldown.
-const FRAME_QUEUE_HARD_CAP: usize = 90;
+pub(crate) const FRAME_QUEUE_HARD_CAP: usize = 90;
 
 /// AUs held for a decoder that has not popped yet: the opening IDR and its dependents.
 /// 48 ≈ 200 ms at 240 fps, 800 ms at 60. A slower decoder gets none and one keyframe.

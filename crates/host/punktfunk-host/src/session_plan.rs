@@ -206,6 +206,22 @@ pub(crate) fn full_range_for(
     )
 }
 
+/// The samples a session streams, from its bit depth, HDR and chroma: what a capture it shares
+/// must deliver, and what its own hands a joiner.
+pub(crate) fn sample_format(
+    encoder: &crate::encode::Resolved,
+    studio_asked: StudioAsk,
+    codec: crate::encode::Codec,
+    (bit_depth, hdr, chroma): (u8, bool, crate::encode::ChromaFormat),
+) -> crate::vdisplay::admission::SampleFormat {
+    crate::vdisplay::admission::SampleFormat {
+        bit_depth,
+        chroma_444: chroma.is_444(),
+        full_range: full_range_for(encoder, studio_asked, codec, hdr, bit_depth),
+        hdr,
+    }
+}
+
 /// Slices per frame toward a native client that takes multi-slice frames but names no count.
 pub const DEFAULT_SLICES: u32 = 4;
 
@@ -990,6 +1006,26 @@ pub(crate) mod tests {
                 "PyroWave: {backend:?}"
             );
         }
+    }
+
+    /// A session's samples are its depth, HDR and 4:4:4, and its range: studio where the client
+    /// asked for it, full for PyroWave whatever it asked.
+    #[test]
+    fn a_sessions_samples_carry_its_depth_hdr_chroma_and_range() {
+        let encoder = crate::encode::resolve();
+        let studio = StudioAsk {
+            sdr: true,
+            hdr: true,
+        };
+        let at = |codec, format| sample_format(&encoder, studio, codec, format);
+        let hdr = at(Codec::H265, (10, true, ChromaFormat::Yuv444));
+        assert_eq!((hdr.bit_depth, hdr.hdr, hdr.chroma_444), (10, true, true));
+        assert!(!hdr.full_range, "studio asked");
+        let sdr = at(Codec::H265, (8, false, ChromaFormat::Yuv420));
+        assert_eq!((sdr.bit_depth, sdr.hdr, sdr.chroma_444), (8, false, false));
+        assert!(!sdr.full_range, "studio asked");
+        let wave = at(Codec::PyroWave, (8, false, ChromaFormat::Yuv420));
+        assert!(wave.full_range, "PyroWave stays full");
     }
 
     #[cfg(target_os = "windows")]

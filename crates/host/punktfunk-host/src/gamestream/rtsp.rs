@@ -1166,6 +1166,21 @@ mod tests {
         assert_eq!(own.hdr, before, "not a join: its own verdict");
     }
 
+    /// HDR asked of a stream that can't carry it streams 8-bit SDR, and the ANNOUNCE stands.
+    /// H.264 has no 10-bit profile, whatever the display can do.
+    #[test]
+    fn hdr_asked_and_not_possible_streams_sdr() {
+        let asked = announce(&[
+            ("x-nv-video[0].dynamicRangeMode", "1"),
+            ("x-nv-vqos[0].bitStreamFormat", "0"),
+        ]);
+        let mut cfg = stream_config(&asked, None).expect("the ANNOUNCE stands");
+        assert!(!cfg.hdr);
+        assert!(follow_joined_hdr(&mut cfg, &asked, None), "not refused");
+        let format = super::super::stream::sample_format(&cfg);
+        assert_eq!((format.bit_depth, format.hdr), (8, false));
+    }
+
     #[test]
     fn announce_missing_required_keys() {
         let mut map = announce(&[]);

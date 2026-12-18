@@ -158,7 +158,7 @@ struct Pads {
     /// Wire index → host-wide OS slot ([`crate::inject::pad_pool`]).
     /// Every client numbers its first pad 0; using the wire index as the OS
     /// identity (mailbox, instance id, pairing MAC) would collide two sessions.
-    /// Claimed on first present frame, released on unplug.
+    /// Claimed on first present frame, held through an unplug's grace.
     slots: crate::inject::pad_pool::PadSlotMap<'static>,
     /// Slot mask as last reported ([`Pads::take_slot_change`]). The OS slot is the
     /// player number, so the console and the client are told when it moves — once
@@ -166,10 +166,6 @@ struct Pads {
     published: u16,
     /// One warn per session when OS slots are exhausted — not one per frame.
     slots_exhausted_warned: bool,
-    /// Wire pads whose device is on its unplug grace. The pool slot follows the device out
-    /// (`reap_pending`), not the removal frame: released early, a second claimant lands on the
-    /// lingering mailbox and blocks 200 ms on a false "owned elsewhere".
-    pending_release: [Option<std::time::Instant>; MAX_WIRE_PADS],
     /// Resolved kind per pad; session default until a `GamepadArrival`.
     kinds: [GamepadPref; MAX_WIRE_PADS],
     /// What the client asked for, before [`resolve_pad_kind`] folded it. `None` until
@@ -220,7 +216,6 @@ impl Pads {
             slots: crate::inject::pad_pool::PadSlotMap::new(id),
             published: 0,
             slots_exhausted_warned: false,
-            pending_release: [None; MAX_WIRE_PADS],
             kinds: [default; MAX_WIRE_PADS],
             declared: [None; MAX_WIRE_PADS],
             identities: Default::default(),
@@ -454,14 +449,10 @@ impl Pads {
         {
             return;
         }
-        // The only wire→OS slot translation. Claim on present; a removal must not
-        // mint a slot for a pad that is going away.
-        let slot = if present {
-            self.slots.claim_for(idx)
-        } else {
-            self.slots.slot_of(idx)
-        };
-        let Some(slot) = slot else {
+        // The only wire→OS slot translation. A removal starts the slot's grace and never mints
+        // a slot for a pad that is going away. The slot follows the device out, not the frame:
+        // released early, a second claimant lands on the lingering mailbox.
+        let Some(slot) = self.slots.seat(idx, present, std::time::Instant::now()) else {
             if present && !self.slots_exhausted_warned {
                 self.slots_exhausted_warned = true;
                 tracing::warn!(
@@ -480,18 +471,19 @@ impl Pads {
         }
         let (kind, new_owner) = route_decision(self.owner[idx], self.kinds[idx], present);
         self.owner[idx] = new_owner;
-        let ev = match self.re_index(ev, slot) {
+        let ev = match self.slots.to_slot(ev, slot) {
             GamepadEvent::State(f) if present => {
                 GamepadEvent::State(self.buddy.hub().merge_into(slot, f))
             }
             ev => ev,
         };
         self.route_handle(kind, &ev);
-        if present {
-            self.pending_release[idx] = None;
-        } else {
+        if !present {
             self.buddy.stop_leading(slot);
-            self.note_removed(idx, had_device, std::time::Instant::now());
+            // A pad with no device has nothing to wait for.
+            if !had_device {
+                self.slots.release(idx);
+            }
         }
     }
 
@@ -509,74 +501,15 @@ impl Pads {
         }
     }
 
-    /// `pad_slots::SWEEP_GRACE` plus one backend pump: the device, and its mailbox, are gone
-    /// before the slot is offered again.
-    const RELEASE_GRACE: std::time::Duration = std::time::Duration::from_millis(400);
-
-    /// A removal frame. A built device lingers its grace, so its slot lingers too: a re-plug
-    /// inside it re-mints the same slot ([`PadSlotMap::claim_for`] memoizes) and the sweep hands
-    /// back the live pad. A pad with no device has nothing to wait for.
-    fn note_removed(&mut self, idx: usize, had_device: bool, now: std::time::Instant) {
-        if had_device {
-            self.pending_release[idx] = Some(now);
-        } else {
-            self.pending_release[idx] = None;
-            self.slots.release(idx);
-        }
-    }
-
-    fn reap_pending(&mut self) {
-        self.reap_pending_at(std::time::Instant::now());
-    }
-
-    fn reap_pending_at(&mut self, now: std::time::Instant) {
-        for idx in 0..MAX_WIRE_PADS {
-            if self.pending_release[idx]
-                .is_some_and(|t| now.duration_since(t) >= Self::RELEASE_GRACE)
-            {
-                self.pending_release[idx] = None;
-                self.slots.release(idx);
-            }
-        }
-    }
-
     /// A wire pad that declared itself, and so reserved a slot, but never sent a frame has no
     /// device to linger: its removal releases the slot at once. A pad in its unplug grace is
     /// not that pad: its device still lingers, and a re-sent removal must not free the slot.
     fn release_unbuilt(&mut self, idx: usize) {
-        if idx < MAX_WIRE_PADS && self.owner[idx].is_none() && self.pending_release[idx].is_none() {
-            self.pending_release[idx] = None;
+        if idx < MAX_WIRE_PADS
+            && self.owner[idx].is_none()
+            && self.slots.in_grace() & (1 << idx) == 0
+        {
             self.slots.release(idx);
-        }
-    }
-
-    /// Rewrites wire numbering into the host-wide slot the backends create under.
-    /// `active_mask` is translated too: a wire-space mask would unplug another
-    /// session's pad, or spare one this session had dropped.
-    fn re_index(
-        &self,
-        ev: &punktfunk_core::input::GamepadEvent,
-        slot: u8,
-    ) -> punktfunk_core::input::GamepadEvent {
-        use punktfunk_core::input::GamepadEvent;
-        match ev {
-            GamepadEvent::State(f) => {
-                let mut f = *f;
-                f.index = i16::from(slot);
-                f.active_mask = self.slots.os_mask(f.active_mask);
-                GamepadEvent::State(f)
-            }
-            GamepadEvent::Arrival {
-                kind,
-                capabilities,
-                audio_caps,
-                ..
-            } => GamepadEvent::Arrival {
-                index: slot,
-                kind: *kind,
-                capabilities: *capabilities,
-                audio_caps: *audio_caps,
-            },
         }
     }
 
@@ -602,7 +535,7 @@ impl Pads {
         })
     }
 
-    /// [`Self::re_index`] for the rich plane (touchpad, motion, raw HID reports).
+    /// `PadSlotMap::to_slot` for the rich plane (touchpad, motion, raw HID reports).
     /// `None` when this wire pad holds no slot: rich never creates a device.
     ///
     /// A client numbers its first pad 0 and the slot is claimed on that pad's first
@@ -628,7 +561,7 @@ impl Pads {
     /// Touchpad / motion for the pad's manager. No device yet → no-op. Xbox has no rich plane.
     fn apply_rich(&mut self, rich: punktfunk_core::quic::RichInput) {
         let idx = rich.pad() as usize;
-        // Same wire→OS-slot rewrite `re_index` does for events: the managers index their
+        // Same wire→OS-slot rewrite `to_slot` does for events: the managers index their
         // slot table in OS space. No slot = no device for this pad, and rich never
         // creates one.
         let Some(rich) = self.rich_in_slot_space(rich) else {
@@ -655,9 +588,7 @@ impl Pads {
         if self.owner.iter().flatten().any(|k| takes_identity(*k)) {
             return std::time::Duration::from_millis(1);
         }
-        if self.owner.iter().any(Option::is_some)
-            || self.pending_release.iter().any(Option::is_some)
-        {
+        if self.owner.iter().any(Option::is_some) || self.slots.in_grace() != 0 {
             return std::time::Duration::from_millis(4);
         }
         std::time::Duration::from_millis(25)
@@ -680,8 +611,8 @@ impl Pads {
         mut rumble: impl FnMut(u16, u16, u16, u16, u16),
         mut hidout: impl FnMut(punktfunk_core::quic::HidOutput),
     ) {
-        self.reap_pending();
-        // Reverse of `re_index`: backends tag OS slots; the client only knows its wire
+        self.slots.release_due(std::time::Instant::now());
+        // Reverse of `to_slot`: backends tag OS slots; the client only knows its wire
         // index. Miss this and rumble lands on another session's pad.
         // Snapshot first: the callbacks borrow `&mut self.<manager>`, so they
         // cannot also borrow `self.slots`.
@@ -2490,13 +2421,14 @@ mod tests {
         pads.owner[0] = Some(GamepadPref::SteamController2);
         assert_eq!(pads.feedback_poll_interval(), Duration::from_millis(1));
         pads.owner[0] = None;
-        pads.pending_release[0] = Some(std::time::Instant::now());
+        pads.slots.claim_for(0);
+        pads.slots.seat(0, false, std::time::Instant::now());
         assert_eq!(
             pads.feedback_poll_interval(),
             Duration::from_millis(4),
             "the grace"
         );
-        pads.pending_release[0] = None;
+        pads.slots.release(0);
         pads.owner[1] = Some(GamepadPref::Xbox360);
         assert_eq!(pads.feedback_poll_interval(), Duration::from_millis(4));
     }
@@ -2853,30 +2785,31 @@ mod tests {
     /// re-plug inside the grace lands on the same slot and no other claimant takes it.
     #[test]
     fn a_removed_pad_keeps_its_slot_through_the_unplug_grace() {
+        use crate::inject::pad_pool::RELEASE_GRACE;
         use std::time::{Duration, Instant};
         let t = Instant::now();
         let mut pads = Pads::new(GamepadPref::Xbox360, PadIdentity::anonymous(), false);
         let slot = pads.slots.claim_for(0).expect("a free OS slot");
         pads.owner[0] = Some(GamepadPref::Xbox360);
-        pads.note_removed(0, true, t);
-        pads.reap_pending_at(t + Pads::RELEASE_GRACE - Duration::from_millis(1));
+        pads.slots.seat(0, false, t);
+        pads.slots
+            .release_due(t + RELEASE_GRACE - Duration::from_millis(1));
         assert_eq!(
             pads.slots.slot_of(0),
             Some(slot),
             "released inside the grace"
         );
         // A re-plug inside the grace: the frame re-mints the memoized slot and clears the clock.
-        assert_eq!(pads.slots.claim_for(0), Some(slot));
-        pads.pending_release[0] = None;
-        pads.reap_pending_at(t + Duration::from_secs(5));
+        assert_eq!(pads.slots.seat(0, true, t), Some(slot));
+        pads.slots.release_due(t + Duration::from_secs(5));
         assert_eq!(
             pads.slots.slot_of(0),
             Some(slot),
             "a re-plugged pad lost its slot"
         );
         // No re-plug: the slot follows the device out once the grace has run.
-        pads.note_removed(0, true, t);
-        pads.reap_pending_at(t + Pads::RELEASE_GRACE);
+        pads.slots.seat(0, false, t);
+        pads.slots.release_due(t + RELEASE_GRACE);
         assert_eq!(pads.slots.slot_of(0), None, "held past the grace");
         // A pad that never built a device has nothing to wait for.
         pads.slots.claim_for(1).expect("a free OS slot");
@@ -2886,13 +2819,67 @@ mod tests {
         // first one's device still lingers in its grace.
         let slot = pads.slots.claim_for(2).expect("a free OS slot");
         pads.owner[2] = None;
-        pads.note_removed(2, true, t);
+        pads.slots.seat(2, false, t);
         pads.release_unbuilt(2);
         assert_eq!(
             pads.slots.slot_of(2),
             Some(slot),
             "a re-sent removal freed the grace"
         );
+    }
+
+    /// A removal sent again finds the pad gone, as `on_remove` and `unplug_all` route it: the
+    /// grace the first removal began runs on, and the slot goes back when it ends.
+    #[test]
+    fn a_removal_sent_twice_keeps_the_first_ones_grace() {
+        use punktfunk_core::input::{GamepadEvent, GamepadFrame};
+        let mut pads = Pads::new(GamepadPref::Xbox360, PadIdentity::anonymous(), false);
+        let slot = pads.slots.claim_for(0).expect("a free OS slot");
+        pads.owner[0] = Some(GamepadPref::Xbox360);
+        pads.handle(&GamepadEvent::State(GamepadFrame {
+            index: 0,
+            active_mask: 0,
+            ..Default::default()
+        }));
+        let first = std::time::Instant::now();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        pads.release_unbuilt(0);
+        pads.unplug_all(&WirePads::default());
+        assert_eq!(pads.slots.slot_of(0), Some(slot), "held through the grace");
+        pads.slots
+            .release_due(first + crate::inject::pad_pool::RELEASE_GRACE);
+        assert_eq!(
+            pads.slots.slot_of(0),
+            None,
+            "the first removal's grace counts"
+        );
+    }
+
+    /// A removal gives back the slot of a pad that never got a device at once, with no grace to
+    /// wait out. A pad with a device keeps its slot through the grace.
+    #[test]
+    fn a_removal_frees_the_slot_of_a_pad_with_no_device() {
+        use punktfunk_core::input::{GamepadEvent, GamepadFrame};
+        // A pool of its own: the host-wide one hands out slots to every test at once.
+        static POOL: crate::inject::pad_pool::PadSlotPool =
+            crate::inject::pad_pool::PadSlotPool::new();
+        let mut pads = Pads::new(GamepadPref::Xbox360, PadIdentity::anonymous(), false);
+        pads.slots = crate::inject::pad_pool::PadSlotMap::with_pool(&POOL);
+        for wire in 0..2 {
+            pads.slots.claim_for(wire).expect("a free OS slot");
+        }
+        pads.owner[1] = Some(GamepadPref::Xbox360);
+        let remove = |index| {
+            GamepadEvent::State(GamepadFrame {
+                index,
+                active_mask: 0,
+                ..Default::default()
+            })
+        };
+        pads.handle(&remove(0));
+        pads.handle(&remove(1));
+        assert_eq!(pads.slots.slot_of(0), None, "a pad with no device waited");
+        assert!(pads.slots.slot_of(1).is_some(), "a device lost its grace");
     }
 
     /// Incremental events fold in, a newer snapshot replaces the pad, and a removal
