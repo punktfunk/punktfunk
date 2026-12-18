@@ -622,6 +622,27 @@ fn build_params(
             }
             return Ok(pods);
         }
+        let mut pods = Vec::with_capacity(if plan.prefer_native_nv12 { 3 } else { 2 });
+        if opts.sdr10_native {
+            // gamescope's own 10-bit SDR, in the HDR set's order: P010 leads when the encoder
+            // takes it, then packed 10-bit. The CPU arm takes it too, LINEAR and mapped, as HDR.
+            // The 8-bit pods stay behind as the fallback, so a gamescope whose 10-bit pods are
+            // PQ-only still links.
+            if plan.prefer_native_p010 && !offer.planar.is_empty() {
+                pods.push(build_sdr10_dmabuf_format(
+                    VideoFormat::P010_10LE,
+                    &offer.planar,
+                    preferred,
+                    pacing,
+                    range,
+                )?);
+            }
+            for (fmt, list) in &offer.hdr_modifiers {
+                pods.push(build_sdr10_dmabuf_format(
+                    *fmt, list, preferred, pacing, range,
+                )?);
+            }
+        }
         if !offer.want_dmabuf {
             // The fixed bisect pod stays exactly what the operator typed.
             let o = match opts.knobs.fixed_pod {
@@ -637,27 +658,8 @@ fn build_params(
                 None if unpaced => build_default_format_obj(preferred, Pacing::Unpaced),
                 None => build_default_format_obj(preferred, Pacing::Producer),
             };
-            return Ok(vec![serialize_pod(o)?]);
-        }
-        let mut pods = Vec::with_capacity(if plan.prefer_native_nv12 { 3 } else { 2 });
-        if opts.sdr10_native {
-            // gamescope's own 10-bit SDR, in the HDR set's order: P010 leads when the encoder
-            // takes it, then packed 10-bit. The 8-bit pods stay behind as the fallback, so a
-            // gamescope whose 10-bit pods are PQ-only still links.
-            if plan.prefer_native_p010 && !offer.planar.is_empty() {
-                pods.push(build_sdr10_dmabuf_format(
-                    VideoFormat::P010_10LE,
-                    &offer.planar,
-                    preferred,
-                    pacing,
-                    range,
-                )?);
-            }
-            for (fmt, list) in &offer.hdr_modifiers {
-                pods.push(build_sdr10_dmabuf_format(
-                    *fmt, list, preferred, pacing, range,
-                )?);
-            }
+            pods.push(serialize_pod(o)?);
+            return Ok(pods);
         }
         if plan.prefer_native_nv12 && !offer.planar.is_empty() {
             // First compatible consumer pod wins. Pinning BT.709 at the session's range selects
@@ -1284,7 +1286,8 @@ mod tests {
         ProducerProbe, StreamConfig, SPA_VIDEO_TRANSFER_SMPTE2084,
     };
     use crate::knobs::Knobs;
-    use crate::linux::pipewire::plan::{negotiation_plan, ImportPolicy, NegotiationInputs};
+    use crate::linux::pipewire::capturer::{negotiation_inputs, under_force_shm};
+    use crate::linux::pipewire::plan::{negotiation_plan, ImportPolicy};
     use crate::linux::pipewire::CaptureOpts;
     use crate::linux::sync_timeline::PARAM_BUFFERS_META_TYPE;
     use crate::{PixelFormat, ZeroCopyPolicy};
@@ -1351,6 +1354,27 @@ mod tests {
             stream_hz: 0,
             knobs: Default::default(),
         }
+    }
+
+    /// SHM carries 8 bits, so `PUNKTFUNK_FORCE_SHM` clears both 10-bit offers before the plan
+    /// and the thread read them.
+    #[test]
+    fn force_shm_drops_every_ten_bit_offer() {
+        let ten_bit = |force_shm| {
+            let o = under_force_shm(CaptureOpts {
+                want_hdr: true,
+                ten_bit_sdr: true,
+                sdr10_native: true,
+                knobs: Knobs {
+                    force_shm,
+                    ..Knobs::default()
+                },
+                ..opts()
+            });
+            (o.want_hdr, o.sdr10_native)
+        };
+        assert_eq!(ten_bit(true), (false, false));
+        assert_eq!(ten_bit(false), (true, true));
     }
 
     fn plan() -> NegotiationPlan {
@@ -1555,22 +1579,14 @@ mod tests {
             },
             ..ZeroCopyPolicy::default()
         };
-        let plan = negotiation_plan(NegotiationInputs {
-            zerocopy: opts.allow_zerocopy,
-            force_shm: false,
-            want_hdr: opts.want_hdr,
-            ten_bit_sdr: opts.ten_bit_sdr,
-            sdr10_native: opts.sdr10_native,
-            want_444: false,
-            backend_is_vaapi: policy.backend_is_vaapi,
-            pyrowave_session: false,
-            native_nv12_session: policy.native_nv12_session,
-            ladder: Ladder::default(),
-            native_nv12_knob: opts.knobs.pipewire_nv12,
-            hdr_cuda_ok: policy.hdr_cuda_ok,
-            nv12_knob: true,
-            nvenc_raw: policy.nvenc_raw_dmabuf,
-        });
+        // The open's own mapping; the raw lane stands in for the device's fused-convert answer.
+        let plan = negotiation_plan(negotiation_inputs(
+            &opts,
+            &policy,
+            opts.allow_zerocopy,
+            Ladder::default(),
+            policy.nvenc_raw_dmabuf,
+        ));
         let probe = ProducerProbe {
             supports_request: producer == Mutter,
             framerate_mhz: kwin,
@@ -1684,7 +1700,7 @@ mod tests {
     /// Every producer × lane × depth: the arm the plan resolves, then the pods in connect
     /// order. KWin offers its unpaced set ahead of the plain one; gamescope takes no cursor
     /// meta. On the CPU lane the plan gives HDR no GPU arm (`cpu`), and its offer stays LINEAR
-    /// 10-bit dmabufs: SHM carries 8 bits.
+    /// 10-bit dmabufs: SHM carries 8 bits. gamescope's 10-bit SDR leads the same way there.
     #[rustfmt::skip]
     const MATRIX: &[(Producer, Lane, Depth, &str, &str)] = &[
         (Kwin, Vaapi, Sdr, "dmabuf-passthrough", "NV12(L)@60 BGRx(T,L)@60 BGRA(T,L)@60 NV12(L) BGRx(T,L) BGRA(T,L) | dmabuf+sync dmabuf | cursor sync header damage"),
@@ -1710,7 +1726,7 @@ mod tests {
         (Gamescope, Cuda, Sdr10, "cuda-import", "xBGR10/srgb(L)@60 xRGB10/srgb(L)@60 BGRx(A,B,L)@60 BGRA(A,B,L)@60 | dmabuf+sync dmabuf | sync header damage"),
         (Gamescope, Cpu, Sdr, "cpu", "RGB* | mappable | -"),
         (Gamescope, Cpu, Hdr, "cpu", "xBGR10/pq(L)@60 xRGB10/pq(L)@60 | dmabuf+sync dmabuf | sync header damage"),
-        (Gamescope, Cpu, Sdr10, "cpu", "RGB* | mappable | -"),
+        (Gamescope, Cpu, Sdr10, "cpu", "xBGR10/srgb(L)@60 xRGB10/srgb(L)@60 RGB* | dmabuf+sync mappable | sync header damage"),
         (Mutter, Vaapi, Sdr, "dmabuf-passthrough", "NV12(L) BGRx(T,L) BGRA(T,L) | dmabuf+sync dmabuf | cursor sync header damage"),
         (Mutter, Vaapi, Hdr, "dmabuf-passthrough", "P010/pq(L) xBGR10/pq(T,L) xRGB10/pq(T,L) | dmabuf+sync dmabuf | cursor sync header damage"),
         (Mutter, Vaapi, Sdr10, "dmabuf-passthrough", "NV12(L) BGRx(T,L) BGRA(T,L) | dmabuf+sync dmabuf | cursor sync header damage"),

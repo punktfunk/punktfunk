@@ -29,6 +29,7 @@ use crate::linux::{
 };
 use crate::{CapturedFrame, Capturer, FramePayload, ZeroCopyPolicy};
 use anyhow::{anyhow, Context, Result};
+use pf_zerocopy::Ladder;
 use std::os::fd::OwnedFd;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError};
@@ -344,6 +345,52 @@ impl PwHandles {
     }
 }
 
+/// The open's options as SHM leaves them. `PUNKTFUNK_FORCE_SHM` carries 8 bits, so it drops
+/// every 10-bit offer, HDR loudly.
+pub(super) fn under_force_shm(opts: CaptureOpts) -> CaptureOpts {
+    if !opts.knobs.force_shm {
+        return opts;
+    }
+    if opts.want_hdr {
+        tracing::warn!(
+            "HDR capture requested but PUNKTFUNK_FORCE_SHM=1 — the SHM path is 8-bit only; \
+             offering SDR"
+        );
+    }
+    CaptureOpts {
+        want_hdr: false,
+        sdr10_native: false,
+        ..opts
+    }
+}
+
+/// What an open asks the negotiation for, from its options after [`under_force_shm`].
+/// `nvenc_raw` is [`crate::linux::raw_lane_ok`], which asks the device.
+pub(super) fn negotiation_inputs(
+    opts: &CaptureOpts,
+    policy: &ZeroCopyPolicy,
+    zerocopy: bool,
+    ladder: Ladder,
+    nvenc_raw: bool,
+) -> NegotiationInputs {
+    NegotiationInputs {
+        zerocopy,
+        force_shm: opts.knobs.force_shm,
+        want_hdr: opts.want_hdr,
+        ten_bit_sdr: opts.ten_bit_sdr,
+        sdr10_native: opts.sdr10_native,
+        want_444: opts.want_444,
+        backend_is_vaapi: policy.backend_is_vaapi,
+        pyrowave_session: policy.pyrowave_session,
+        native_nv12_session: policy.native_nv12_session,
+        ladder,
+        native_nv12_knob: opts.knobs.pipewire_nv12,
+        hdr_cuda_ok: policy.hdr_cuda_ok,
+        nv12_knob: pf_zerocopy::nv12_enabled(),
+        nvenc_raw,
+    }
+}
+
 /// Spawn one PipeWire consumer with health keyed by source and encoder policy. Its
 /// [`StreamConfig`] resolves here, once: every env and latch read the plan rests on.
 /// `preferred` seeds negotiation and sizes a Mutter virtual monitor. `shareable` joins the
@@ -357,6 +404,7 @@ fn spawn_pipewire(
     policy: ZeroCopyPolicy,
     shareable: bool,
 ) -> Result<PwHandles> {
+    let opts = under_force_shm(opts);
     // `expect_exact_dims` is forwarded to the thread inside `opts`, not read here.
     let CaptureOpts {
         allow_zerocopy,
@@ -389,34 +437,13 @@ fn spawn_pipewire(
     // Receiver attaches to the loop; sender fires in `Drop`.
     let (quit_tx, quit_rx) = ::pipewire::channel::channel::<PwCtl>();
     let zerocopy = allow_zerocopy && !policy.cpu_copy && pf_zerocopy::enabled();
-    // HDR cannot ride SHM: FORCE_SHM drops the HDR offer (SDR, loudly).
-    let force_shm = opts.knobs.force_shm;
-    let want_hdr = if want_hdr && force_shm {
-        tracing::warn!(
-            "HDR capture requested but PUNKTFUNK_FORCE_SHM=1 — the SHM path is 8-bit only; \
-             offering SDR"
-        );
-        false
-    } else {
-        want_hdr
-    };
-    let plan = negotiation_plan(NegotiationInputs {
+    let plan = negotiation_plan(negotiation_inputs(
+        &opts,
+        &policy,
         zerocopy,
-        force_shm,
-        want_hdr,
-        ten_bit_sdr: opts.ten_bit_sdr,
-        // SHM is 8-bit, like HDR above.
-        sdr10_native: sdr10_native && !force_shm,
-        want_444,
-        backend_is_vaapi: policy.backend_is_vaapi,
-        pyrowave_session: policy.pyrowave_session,
-        native_nv12_session: policy.native_nv12_session,
-        ladder: shared.health.ladder(),
-        native_nv12_knob: opts.knobs.pipewire_nv12,
-        hdr_cuda_ok: policy.hdr_cuda_ok,
-        nv12_knob: pf_zerocopy::nv12_enabled(),
-        nvenc_raw: crate::linux::raw_lane_ok(&policy),
-    });
+        shared.health.ladder(),
+        crate::linux::raw_lane_ok(&policy),
+    ));
     let vaapi_dmabuf = plan.vaapi_passthrough;
     let import_policy = plan.import_policy;
     let raw_for_encoder = plan.nvenc_raw;
@@ -452,8 +479,8 @@ fn spawn_pipewire(
     }
     let cfg = StreamConfig {
         node_id,
-        // `allow_zerocopy` is already in `plan`; `want_hdr` may have been cleared by FORCE_SHM.
-        opts: CaptureOpts { want_hdr, ..opts },
+        // `allow_zerocopy` is already in `plan`; FORCE_SHM has cleared the 10-bit offers.
+        opts,
         preferred,
         policy,
         plan,
