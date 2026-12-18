@@ -188,6 +188,9 @@ public final class GamepadMenuInput {
         self.manager = manager
     }
 
+    /// An owner that drops this without `stop()` leaves no timer on the run loop.
+    isolated deinit { stop() }
+
     /// Reads the pad from now on. The poll runs only while a pad is attached, so with none
     /// nothing wakes the main thread.
     public func start() {
