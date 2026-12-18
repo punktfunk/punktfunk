@@ -91,7 +91,7 @@ async fn standing(st: Arc<MgmtState>, fp: String, token: Option<String>) {
     loop {
         let now_state = *access.borrow_and_update();
         let now = crate::clock::unix_secs();
-        if now_state.revoked || now_state.deadline_unix.is_some_and(|d| now >= d) {
+        if now_state.run_out(now) {
             return;
         }
         let wait = now_state.deadline_unix.map_or(STANDING_CHECK, |d| {

@@ -303,10 +303,6 @@ fn launch_compositor(
 #[cfg_attr(not(feature = "gamestream"), allow(dead_code, reason = "compat plane"))]
 pub type VideoHdr = std::sync::Arc<std::sync::Mutex<Option<pf_frame::HdrMeta>>>;
 
-/// See [`GsState::video_poke`].
-#[cfg(feature = "gamestream")]
-pub type VideoPoke = std::sync::Arc<std::sync::Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>;
-
 /// Cumulative client-loss telemetry from the control stream's `0x0201` loss stats and
 /// `0x5502` FEC status.
 /// Control thread adds; video thread's 1 Hz step reads deltas — no lock, no reset.
@@ -369,7 +365,7 @@ pub struct GsState {
     pub video_hdr: VideoHdr,
     /// The running video source's poke, which ends the stream loop's tick wait. [`control`]
     /// fires it on a recovery ask, so the ask goes out at once. `None` without a stream.
-    pub video_poke: VideoPoke,
+    pub video_poke: crate::capture::PokeSlot,
     /// Persistent screen capturer, reused across streams. A stream whose reuse keys
     /// ([`stream::PooledCapturer`], HDR among them) differ drops it and opens a fresh session.
     pub video_cap: stream::CapturerSlot,
@@ -393,7 +389,7 @@ impl GsState {
             audio_params: std::sync::Mutex::new(audio::AudioParams::default()),
             preempted: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             video_hdr: VideoHdr::default(),
-            video_poke: VideoPoke::default(),
+            video_poke: Default::default(),
             video_cap: std::sync::Arc::new(std::sync::Mutex::new(None)),
             joined: std::sync::Mutex::new(None),
         }

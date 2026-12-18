@@ -68,8 +68,8 @@ struct Running {
 }
 
 /// Session owner's grants from [`AppState::access`]. The control thread is the only
-/// reader/writer, so a plain `u32` stands in for the native plane's `Arc<AtomicU32>`.
-/// Resolve at session start, fold console edits via the watch (within one 2 ms tick),
+/// reader/writer, so a plain value stands in for the native plane's `Arc<AtomicU32>`.
+/// Resolve at session start, take console edits via the watch (within one 2 ms tick),
 /// one mask test per event; the wall-clock deadline cuts the session.
 struct SessionAccess {
     /// Launch-owner fingerprint (lowercase hex). A different owner re-resolves from scratch.
@@ -77,11 +77,8 @@ struct SessionAccess {
     /// Console edits (`NativePairing::subscribe`), polled per tick. `None` in tests: the
     /// mask stays ungoverned-full.
     rx: Option<tokio::sync::watch::Receiver<crate::native_pairing::AccessState>>,
-    mask: u32,
-    /// Host-wall-clock expiry, unix seconds; `None` = permanent. Checked each tick.
-    deadline: Option<i64>,
-    /// The grants record was deleted while this session was live. Terminal, like expiry.
-    revoked: bool,
+    /// The owner's record as last read: its mask, its deadline, and whether it is gone.
+    state: crate::native_pairing::AccessState,
     /// When the owner's lock was last asked about this device ([`LOCK_EVERY`]).
     lock_asked: Option<std::time::Instant>,
     /// The owner's profile no longer opens for this device. Terminal, like expiry.
@@ -101,9 +98,11 @@ impl SessionAccess {
         let mut access = SessionAccess {
             fp_hex,
             rx: None,
-            mask: GRANT_ALL,
-            deadline: None,
-            revoked: false,
+            state: crate::native_pairing::AccessState {
+                grants: GRANT_ALL,
+                deadline_unix: None,
+                revoked: false,
+            },
             lock_asked: None,
             locked_out: false,
         };
@@ -114,39 +113,23 @@ impl SessionAccess {
             // No record at session start is ungoverned (full control): pairing authority
             // is the GameStream cert list. Only a record that exists governs.
             if !st.revoked {
-                access.fold(st);
+                access.state = st;
             }
         }
         access
     }
 
-    /// Fold one watch state. A record applies its mask and deadline. `revoked` here means
-    /// the record was deleted under a live session: that ends it, as on the native plane.
-    /// Nothing but a console edit may widen a live session (per-client-access §5).
-    fn fold(&mut self, st: crate::native_pairing::AccessState) {
-        self.revoked = st.revoked;
-        self.mask = if st.revoked { 0 } else { st.grants };
-        self.deadline = st.deadline_unix;
-    }
-
-    /// Fold a pending watch edit. Non-blocking: the control thread is not async. Returns the
-    /// grant bits the edit withdrew, so the peer lets go of what they covered.
+    /// Take a pending watch edit. Non-blocking: the control thread is not async. Returns the
+    /// grant bits the edit withdrew, so the peer lets go of what they covered. A record deleted
+    /// under a live session reads as no grants and ends it, as on the native plane.
     fn poll(&mut self) -> u32 {
-        let before = self.mask;
+        let before = self.state.grants;
         if let Some(rx) = self.rx.as_mut() {
             if rx.has_changed().unwrap_or(false) {
-                let st = *rx.borrow_and_update();
-                self.fold(st);
+                self.state = *rx.borrow_and_update();
             }
         }
-        before & !self.mask
-    }
-
-    /// True once `now` is at or past the deadline (that second itself is expired, matching
-    /// the trust store's `effective`), or once the record was deleted while live. An
-    /// "expire now" edit is a past deadline on the watch.
-    fn expired(&self, now_unix: i64) -> bool {
-        self.revoked || self.deadline.is_some_and(|d| now_unix >= d)
+        before & !self.state.grants
     }
 
     /// Asks the owner's lock about this device once per [`LOCK_EVERY`]: a lock or a sign-out
@@ -187,9 +170,6 @@ enum PadDevices {
 struct SessionPads {
     dev: PadDevices,
     slots: crate::inject::pad_pool::PadSlotMap<'static>,
-    /// When each wire pad's removal frame came. Its slot goes back after
-    /// [`PAD_RELEASE_GRACE`], once the device and its mailbox are gone.
-    removed_at: [Option<std::time::Instant>; MAX_PADS],
     /// Native sessions sharing one of these slots post into it ([`crate::inject::pad_buddy`]).
     buddy: crate::inject::pad_buddy::BuddyMember,
     /// Each present wire pad's last frame, written again when a buddy moves.
@@ -197,9 +177,6 @@ struct SessionPads {
     /// The buddy-post stamp last written, by OS slot.
     posts_seen: [u32; MAX_PADS],
 }
-
-/// The managers' 300 ms unplug grace plus one pump, as the native plane waits.
-const PAD_RELEASE_GRACE: Duration = Duration::from_millis(400);
 
 impl SessionPads {
     fn new() -> SessionPads {
@@ -218,7 +195,6 @@ impl SessionPads {
         SessionPads {
             dev,
             slots,
-            removed_at: [None; MAX_PADS],
             buddy: crate::inject::pad_buddy::BuddyMember::new(crate::inject::pad_buddy::global()),
             last: [None; MAX_PADS],
             posts_seen: [0; MAX_PADS],
@@ -237,9 +213,9 @@ impl SessionPads {
         }
     }
 
-    /// The event renumbered to the slot its device is made under, `active_mask` included, with
-    /// the slot's buddy posts folded in. A present pad claims its slot; a removal never mints
-    /// one. `None`: out of range, a removal of a pad that holds no slot, or every slot held.
+    /// The event in the slot space its device is made under (`PadSlotMap::seat`), with the
+    /// slot's buddy posts folded in. `None`: out of range, a removal of a pad that holds no slot,
+    /// or every slot held.
     fn in_slot_space(
         &mut self,
         ev: &GamepadEvent,
@@ -252,40 +228,18 @@ impl SessionPads {
             }
             GamepadEvent::Arrival { index, .. } => (usize::from(*index), true),
         };
-        let slot = if present {
-            let slot = self.slots.claim_for(wire)?;
-            self.removed_at[wire] = None;
-            slot
-        } else {
-            let slot = self.slots.slot_of(wire)?;
-            self.removed_at[wire] = Some(now);
+        let slot = self.slots.seat(wire, present, now)?;
+        if !present {
             self.buddy.stop_leading(slot);
-            slot
-        };
+        }
         if let GamepadEvent::State(f) = *ev {
             self.last[wire] = present.then_some(f);
         }
-        let hub = self.buddy.hub();
-        Some(match *ev {
-            GamepadEvent::State(f) => {
-                let f = GamepadFrame {
-                    index: i16::from(slot),
-                    active_mask: self.slots.os_mask(f.active_mask),
-                    ..f
-                };
-                GamepadEvent::State(if present { hub.merge_into(slot, f) } else { f })
+        Some(match self.slots.to_slot(ev, slot) {
+            GamepadEvent::State(f) if present => {
+                GamepadEvent::State(self.buddy.hub().merge_into(slot, f))
             }
-            GamepadEvent::Arrival {
-                kind,
-                capabilities,
-                audio_caps,
-                ..
-            } => GamepadEvent::Arrival {
-                index: slot,
-                kind,
-                capabilities,
-                audio_caps,
-            },
+            ev => ev,
         })
     }
 
@@ -303,24 +257,15 @@ impl SessionPads {
         }
     }
 
-    /// Hand back the slots of pads removed at least [`PAD_RELEASE_GRACE`] ago.
-    fn release_removed(&mut self, now: std::time::Instant) {
-        for wire in 0..MAX_PADS {
-            if self.removed_at[wire].is_some_and(|t| now.duration_since(t) >= PAD_RELEASE_GRACE) {
-                self.removed_at[wire] = None;
-                self.slots.release(wire);
-            }
-        }
-    }
-
     /// Pump force-feedback every tick: games block inside the kernel handshake until answered.
     /// HID rich-feedback is discarded — GameStream's rumble (`0x010B`) carries the two handle
     /// motors only, so trigger levels are dropped at the call site. `rumble` gets the client's
     /// wire index; feedback from a slot this session does not hold is dropped. Buddy posts are
-    /// followed here, and the rumble goes to the slot's buddies too. With `forward` false the
-    /// handshakes are still answered, and the rumble goes nowhere.
+    /// followed here, and the rumble goes to the slot's buddies too. Removed pads whose grace has
+    /// run give their slots back. With `forward` false the handshakes are still answered, and the
+    /// rumble goes nowhere.
     fn pump_rumble(&mut self, forward: bool, mut rumble: impl FnMut(u16, u16, u16, u16, u16)) {
-        self.release_removed(std::time::Instant::now());
+        self.slots.release_due(std::time::Instant::now());
         self.follow_buddies();
         let (slots, buddy) = (&self.slots, &mut self.buddy);
         let to_wire = |slot: u16, low, high, lt, rt| {
@@ -616,12 +561,7 @@ fn spawn(state: Arc<AppState>) -> Result<Running> {
                                 let from = p.address().map(|a| a.ip());
                                 if accept_connect(launch, from) {
                                     tracing::info!("control: client connected");
-                                    // A reconnect that replaces a tracked peer: that peer's
-                                    // late Disconnect is ignored below, so release what it held.
-                                    if peer.id.is_some_and(|id| id != p.id()) {
-                                        peer.reset(&inj_tx);
-                                    }
-                                    peer.id = Some(p.id());
+                                    peer.track(p.id(), &inj_tx);
                                 } else {
                                     tracing::warn!(
                                         ?from,
@@ -664,7 +604,7 @@ fn spawn(state: Arc<AppState>) -> Result<Running> {
                                     packet.data(),
                                     &mut peer,
                                     &inj_tx,
-                                    access.as_ref().map(|a| a.mask).unwrap_or(GRANT_ALL),
+                                    access.as_ref().map(|a| a.state.grants).unwrap_or(GRANT_ALL),
                                 );
                             }
                         },
@@ -688,7 +628,7 @@ fn spawn(state: Arc<AppState>) -> Result<Running> {
                     peer.reset(&inj_tx);
                 }
                 peer.pump_outbound(&mut host, &state);
-                peer.pump_repeat(&inj_tx, access.as_ref().map(|a| a.mask).unwrap_or(GRANT_ALL));
+                peer.pump_repeat(&inj_tx, access.as_ref().map(|a| a.state.grants).unwrap_or(GRANT_ALL));
                 // ENet handshake/keepalive/retransmit pacing is the receive pass's idle wait
                 // above. Do not sleep on top of it.
             }
@@ -729,14 +669,14 @@ fn tick_access(
     }
     if let Some(a) = access
         .as_ref()
-        .filter(|a| a.locked_out || a.expired(crate::clock::unix_secs()))
+        .filter(|a| a.locked_out || a.state.run_out(crate::clock::unix_secs()))
     {
         // Expiry ends the session as a decision, not a network drop. `quit_session`
         // clears `launch`; the host-side-ended arm then sends TERMINATION + disconnect
         // (GameStream has no AccessUpdate).
         let why = if a.locked_out {
             "the owner's profile no longer opens for this device"
-        } else if a.revoked {
+        } else if a.state.revoked {
             "gamestream access record removed"
         } else {
             "gamestream access expired"
@@ -864,6 +804,15 @@ impl ControlPeer {
                 let _ = inj_tx.send(Queued::of_session(ev, &self.ended));
             }
         }
+    }
+
+    /// Make `id` the session's peer. A reconnect that replaces a tracked peer releases what that
+    /// peer held: its late Disconnect is ignored, so nothing else would.
+    fn track(&mut self, id: PeerID, inj_tx: &InputSender) {
+        if self.id.is_some_and(|old| old != id) {
+            self.reset(inj_tx);
+        }
+        self.id = Some(id);
     }
 
     fn next_seq(&mut self) -> u32 {
@@ -1114,14 +1063,14 @@ fn note_loss_recovery(state: &AppState, msg: ControlMsg) {
                 None => (first, last),
             });
             drop(slot);
-            poke_video(state);
+            crate::capture::fire_poke(&state.gs.video_poke);
             tracing::debug!(first, last, "control: RFI request → invalidate ref frames");
         }
         ControlMsg::Keyframe(ty) => {
             state
                 .force_idr
                 .store(true, std::sync::atomic::Ordering::SeqCst);
-            poke_video(state);
+            crate::capture::fire_poke(&state.gs.video_poke);
             tracing::debug!(ty = %format_args!("{ty:#06x}"), "control: keyframe request");
         }
         ControlMsg::LossStats {
@@ -1155,19 +1104,6 @@ fn note_loss_recovery(state: &AppState, msg: ControlMsg) {
             }
         }
         ControlMsg::Ignored | ControlMsg::Input => {}
-    }
-}
-
-/// Fire the running source's poke ([`super::GsState::video_poke`]), after the ask is stored.
-fn poke_video(state: &AppState) {
-    let poke = state
-        .gs
-        .video_poke
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    if let Some(poke) = poke {
-        poke();
     }
 }
 
@@ -1788,13 +1724,13 @@ mod tests {
 
         // No registry wired (an AppState that never went through `serve`): ungoverned forever.
         let a = super::SessionAccess::resolve(None, "ab12".into());
-        assert_eq!(a.mask, GRANT_ALL);
-        assert!(!a.expired(now + 1_000_000));
+        assert_eq!(a.state.grants, GRANT_ALL);
+        assert!(!a.state.run_out(now + 1_000_000));
 
         // Registry wired, no record: ungoverned — a stock Moonlight pairing keeps full control.
         let mut a = super::SessionAccess::resolve(Some(&np), "ab12".into());
-        assert_eq!(a.mask, GRANT_ALL);
-        assert_eq!(a.deadline, None);
+        assert_eq!(a.state.grants, GRANT_ALL);
+        assert_eq!(a.state.deadline_unix, None);
 
         // Console-created record governs within one watch poll.
         np.add_with_access(
@@ -1808,9 +1744,12 @@ mod tests {
         )
         .unwrap();
         a.poll();
-        assert_eq!(a.mask, GRANT_GAMEPAD);
-        assert!(!a.expired(now + 59));
-        assert!(a.expired(now + 60), "the deadline second itself is expired");
+        assert_eq!(a.state.grants, GRANT_GAMEPAD);
+        assert!(!a.state.run_out(now + 59));
+        assert!(
+            a.state.run_out(now + 60),
+            "the deadline second itself is expired"
+        );
 
         // "Expire now" is just a deadline in the past arriving through the same watch.
         np.set_access(
@@ -1823,7 +1762,7 @@ mod tests {
         )
         .unwrap();
         a.poll();
-        assert!(a.expired(now));
+        assert!(a.state.run_out(now));
 
         // Deleting a governing record ends the session; it never widens it to full.
         np.set_access(
@@ -1836,18 +1775,18 @@ mod tests {
         )
         .unwrap();
         a.poll();
-        assert!(!a.expired(now));
+        assert!(!a.state.run_out(now));
         assert!(np.remove("ab12").unwrap());
         a.poll();
-        assert_eq!(a.mask, 0);
-        assert!(a.revoked);
-        assert!(a.expired(now));
+        assert_eq!(a.state.grants, 0);
+        assert!(a.state.revoked);
+        assert!(a.state.run_out(now));
 
         // A session that starts after the deletion is ungoverned again.
         let a = super::SessionAccess::resolve(Some(&np), "ab12".into());
-        assert_eq!(a.mask, GRANT_ALL);
-        assert!(!a.revoked);
-        assert!(!a.expired(now + 1_000_000));
+        assert_eq!(a.state.grants, GRANT_ALL);
+        assert!(!a.state.revoked);
+        assert!(!a.state.run_out(now + 1_000_000));
         let _ = std::fs::remove_file(&p);
     }
 
@@ -2189,7 +2128,7 @@ mod tests {
         use std::time::{Duration, Instant};
         let state = launched_state();
         let mut source = Waiting::default();
-        super::super::stream::publish_poke(&mut source, &state.gs.video_poke);
+        crate::capture::publish_poke(&mut source, &state.gs.video_poke);
         let interval = Duration::from_secs(2);
         let waiter = std::thread::spawn(move || {
             let frame = crate::capture::CapturedFrame {
@@ -2441,7 +2380,7 @@ mod tests {
         let mut peer = super::ControlPeer::new();
         let (tx, rx) = channel();
         super::tick_access(&mut access, &state, &mut peer, &tx);
-        let mask = access.as_ref().expect("resolved").mask;
+        let mask = access.as_ref().expect("resolved").state.grants;
         assert_eq!(mask, GRANT_ALL);
         super::on_receive(
             &state,
@@ -2512,8 +2451,8 @@ mod tests {
     /// session that holds slot 0, it is made elsewhere and still answers to wire 0.
     #[test]
     fn moonlight_pads_take_host_wide_slots() {
-        use super::{GamepadEvent, GamepadFrame, SessionPads, PAD_RELEASE_GRACE};
-        use crate::inject::pad_pool::{PadSlotMap, PadSlotPool};
+        use super::{GamepadEvent, GamepadFrame, SessionPads};
+        use crate::inject::pad_pool::{PadSlotMap, PadSlotPool, RELEASE_GRACE};
         let pool = || -> &'static PadSlotPool { Box::leak(Box::new(PadSlotPool::new())) };
         let frame = |index, active_mask| {
             GamepadEvent::State(GamepadFrame {
@@ -2553,13 +2492,14 @@ mod tests {
 
         // Wire 0 unplugs: the frame reaches its device, and the slot follows it out.
         assert_eq!(os(gs.in_slot_space(&frame(0, 0b10), now)), Some((1, 0b100)));
-        gs.release_removed(now + PAD_RELEASE_GRACE - std::time::Duration::from_millis(1));
+        gs.slots
+            .release_due(now + RELEASE_GRACE - std::time::Duration::from_millis(1));
         assert_eq!(
             gs.slots.slot_of(0),
             Some(1),
             "held through the device's grace"
         );
-        gs.release_removed(now + PAD_RELEASE_GRACE);
+        gs.slots.release_due(now + RELEASE_GRACE);
         assert_eq!(gs.slots.slot_of(0), None);
 
         assert_eq!(
@@ -2569,5 +2509,152 @@ mod tests {
         );
         assert_eq!(os(gs.in_slot_space(&frame(-1, 0xffff), now)), None);
         assert_eq!(os(gs.in_slot_space(&frame(16, 0xffff), now)), None);
+    }
+
+    /// A live session ends on the tick its owner's access runs out: on the deadline's own
+    /// second, and once the record is deleted. Both end it as a quit. Before that it plays on.
+    #[test]
+    fn a_live_session_ends_the_tick_its_access_runs_out() {
+        use crate::native_pairing::{Access, NativePairing};
+        let owner = [0xef; 32];
+        let fp_hex = hex::encode(owner);
+        let p = crate::test_support::scratch().join("pf-gs-access-ends.json");
+        let np =
+            std::sync::Arc::new(NativePairing::load_with(Some(p.clone()), None, false).unwrap());
+        let until = |expires_unix| Access {
+            grants: GRANT_ALL,
+            expires_unix,
+            until_disconnect: false,
+        };
+        let now = crate::clock::unix_secs();
+        let expire =
+            |np: &NativePairing| assert!(np.set_access(&fp_hex, until(Some(now))).unwrap());
+        let unpair = |np: &NativePairing| assert!(np.remove(&fp_hex).unwrap());
+        for (why, end) in [
+            ("expiry", &expire as &dyn Fn(&NativePairing)),
+            ("unpair", &unpair),
+        ] {
+            np.add_with_access("Deck", &fp_hex, Some(until(Some(now + 600))))
+                .unwrap();
+            let state = launched_state();
+            *state.launch.lock().unwrap() = launched(None).map(|l| super::LaunchSession {
+                gcm_key: KEY,
+                owner_fp: Some(owner),
+                ..l
+            });
+            let _ = state.access.set(np.clone());
+            let mut access = None;
+            let mut peer = super::ControlPeer::new();
+            let (tx, _rx) = channel();
+            super::tick_access(&mut access, &state, &mut peer, &tx);
+            assert!(
+                state.launch.lock().unwrap().is_some(),
+                "{why}: plays before"
+            );
+            end(&np);
+            super::tick_access(&mut access, &state, &mut peer, &tx);
+            assert!(state.launch.lock().unwrap().is_none(), "{why}: ended");
+            assert!(
+                state.quit.load(Ordering::SeqCst),
+                "{why}: a quit, not a drop"
+            );
+            assert!(access.is_none(), "{why}");
+        }
+        let _ = std::fs::remove_file(&p);
+    }
+
+    /// A control peer that replaces the tracked one lets go of what the first held: its key
+    /// comes up and its queued key no longer types. The same peer again releases nothing.
+    #[test]
+    fn a_peer_that_replaces_another_releases_what_the_first_held() {
+        let state = launched_state();
+        let mut peer = super::ControlPeer::new();
+        let (tx, rx) = channel();
+        peer.track(rusty_enet::PeerID(0), &tx);
+        super::on_receive(
+            &state,
+            &client_seal(0, &key_msg(true, 30)),
+            &mut peer,
+            &tx,
+            GRANT_ALL,
+        );
+        let press = rx.try_recv().expect("the key-down is queued");
+        peer.track(rusty_enet::PeerID(0), &tx);
+        assert!(rx.try_recv().is_err(), "the same peer keeps its keys");
+        assert!(press.admitted());
+        peer.track(rusty_enet::PeerID(1), &tx);
+        let ups: Vec<_> = rx.try_iter().map(|q| (q.ev.kind, q.ev.code)).collect();
+        assert_eq!(ups, [(InputKind::KeyUp, 30)]);
+        assert!(
+            !press.admitted(),
+            "the first peer's queued key no longer types"
+        );
+        assert!(peer.held.is_empty());
+        assert_eq!(peer.id, Some(rusty_enet::PeerID(1)));
+    }
+
+    /// A removal sent again restarts the pad's grace: the slot goes back 400 ms after the last
+    /// one, and a re-plug after that lands on the same slot.
+    #[test]
+    fn a_removal_sent_twice_restarts_a_moonlight_pads_grace() {
+        use super::{GamepadEvent, GamepadFrame, SessionPads};
+        use crate::inject::pad_pool::{PadSlotMap, PadSlotPool};
+        let ms = std::time::Duration::from_millis;
+        let frame = |active_mask| {
+            GamepadEvent::State(GamepadFrame {
+                index: 0,
+                active_mask,
+                ..Default::default()
+            })
+        };
+        let os = |ev: Option<GamepadEvent>| match ev {
+            Some(GamepadEvent::State(f)) => Some((f.index, f.active_mask)),
+            _ => None,
+        };
+        let pool: &'static PadSlotPool = Box::leak(Box::new(PadSlotPool::new()));
+        let mut gs = SessionPads::with_slots(PadSlotMap::with_pool(pool));
+        let t = std::time::Instant::now();
+        assert_eq!(os(gs.in_slot_space(&frame(0b1), t)), Some((0, 0b1)));
+        assert_eq!(os(gs.in_slot_space(&frame(0), t)), Some((0, 0)));
+        assert_eq!(os(gs.in_slot_space(&frame(0), t + ms(300))), Some((0, 0)));
+        gs.slots.release_due(t + ms(699));
+        assert_eq!(
+            gs.slots.slot_of(0),
+            Some(0),
+            "the second removal restarted it"
+        );
+        gs.slots.release_due(t + ms(700));
+        assert_eq!(gs.slots.slot_of(0), None);
+        assert_eq!(
+            os(gs.in_slot_space(&frame(0b1), t + ms(800))),
+            Some((0, 0b1))
+        );
+    }
+
+    /// The rumble pump gives back the slot of a removed pad once its grace has run.
+    #[test]
+    fn the_rumble_pump_releases_a_removed_pads_slot() {
+        use super::{GamepadEvent, GamepadFrame, SessionPads};
+        use crate::inject::pad_pool::{PadSlotMap, PadSlotPool, RELEASE_GRACE};
+        let frame = |active_mask| {
+            GamepadEvent::State(GamepadFrame {
+                index: 0,
+                active_mask,
+                ..Default::default()
+            })
+        };
+        let pool: &'static PadSlotPool = Box::leak(Box::new(PadSlotPool::new()));
+        let mut gs = SessionPads::with_slots(PadSlotMap::with_pool(pool));
+        let now = std::time::Instant::now();
+        assert!(gs.in_slot_space(&frame(0b1), now).is_some());
+        assert!(gs.in_slot_space(&frame(0), now - RELEASE_GRACE).is_some());
+        assert_eq!(
+            gs.slots.slot_of(0),
+            Some(0),
+            "held until something frees it"
+        );
+        gs.pump_rumble(true, |_, _, _, _, _| {});
+        assert_eq!(gs.slots.slot_of(0), None, "the pump left the slot held");
+        assert!(!pool.is_taken(0), "the pool never got the slot back");
     }
 }

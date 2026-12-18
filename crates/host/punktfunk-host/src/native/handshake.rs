@@ -1801,20 +1801,9 @@ impl FormatFacts {
         &self,
         codec: crate::encode::Codec,
         encoder: &crate::encode::Resolved,
-        (bit_depth, hdr, chroma): (u8, bool, crate::encode::ChromaFormat),
+        resolved: (u8, bool, crate::encode::ChromaFormat),
     ) -> Option<Result<(), crate::vdisplay::admission::FormatGap>> {
-        let can = crate::vdisplay::admission::SampleFormat {
-            bit_depth,
-            chroma_444: chroma.is_444(),
-            full_range: crate::session_plan::full_range_for(
-                encoder,
-                self.studio_asked,
-                codec,
-                hdr,
-                bit_depth,
-            ),
-            hdr,
-        };
+        let can = crate::session_plan::sample_format(encoder, self.studio_asked, codec, resolved);
         let joined = crate::vdisplay::admission::joined_format(self.owner_format?, can);
         Some(joined.map(|_| ()))
     }

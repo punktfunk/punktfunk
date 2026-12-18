@@ -658,7 +658,7 @@ impl ControlTask {
             task.ends
                 .keyframe_tx
                 .send(fb.invalidate.map(|(first, _)| first))?;
-            poke_capture(&task.shared.arrival_poke);
+            crate::capture::fire_poke(&task.shared.arrival_poke);
         } else if let Some((first, last)) = fb.invalidate {
             // Encode loop falls back to a coalesced IDR when the range is too old or the
             // encoder has no RFI.
@@ -670,7 +670,7 @@ impl ControlTask {
             self.unrecovered.rfi();
             self.link.note_rfi();
             task.ends.rfi_tx.send((first, last))?;
-            poke_capture(&task.shared.arrival_poke);
+            crate::capture::fire_poke(&task.shared.arrival_poke);
         } else if let Some(n) = fb.nack {
             let queued = task
                 .shared
@@ -1107,15 +1107,6 @@ async fn offer_edge(
 /// A blocking pad create or the 200 ms "owned elsewhere" wait stalls the input thread; a
 /// wait for room outlasts both. Longer, and the session is gone anyway.
 const MUST_ARRIVE_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
-
-/// Fire the stream loop's capture poke, so a recovery ask ends the tick's wait, unless a tick
-/// carried an ask less than a poke window ago (`send_pacing::ASK_EVERY`).
-fn poke_capture(poke: &super::wiring::ArrivalPoke) {
-    let poke = poke.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    if let Some(poke) = poke {
-        poke();
-    }
-}
 
 /// Reported loss at which send offload is suspected of costing delivered throughput. 0.4 % is
 /// what a Linux GSO A/B produced at a rate `sendmmsg` carried clean; under it the offload is

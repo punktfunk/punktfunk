@@ -19,8 +19,14 @@
 //! map memoizes, so that retry never advances. [`PadSlotPool::claim`] therefore
 //! skips an index whose mailbox another process serves.
 
-use punktfunk_core::input::MAX_PADS;
+use punktfunk_core::input::{GamepadEvent, GamepadFrame, MAX_PADS};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+/// How long a removed pad keeps its slot: the managers' 300 ms unplug grace
+/// (`pad_slots::SWEEP_GRACE`) plus one pump, so the device and its mailbox are gone before
+/// another pad can claim the slot.
+pub const RELEASE_GRACE: Duration = Duration::from_millis(400);
 
 /// Stable pad identity for one session.
 ///
@@ -236,7 +242,9 @@ pub fn global() -> &'static PadSlotPool {
     &POOL
 }
 
-/// Per-session wire-index → OS-slot map over a [`PadSlotPool`].
+/// Per-session wire-index → OS-slot map over a [`PadSlotPool`]: which slot each wire pad
+/// plays on, an event moved into slot space, and a removed pad's slot held through
+/// [`RELEASE_GRACE`].
 ///
 /// Drop releases every slot still held, so a panicking input thread cannot
 /// strand an OS name for the life of the host.
@@ -247,6 +255,8 @@ pub struct PadSlotMap<'a> {
     /// owner's slots first, so a reconnect of the same device lands where it was.
     owner: u64,
     slot: [Option<u8>; MAX_PADS],
+    /// When each wire pad's last removal came, while its slot waits out [`RELEASE_GRACE`].
+    removed_at: [Option<Instant>; MAX_PADS],
 }
 
 impl PadSlotMap<'static> {
@@ -279,6 +289,7 @@ impl<'a> PadSlotMap<'a> {
             pool,
             owner: id.owner,
             slot: [None; MAX_PADS],
+            removed_at: [None; MAX_PADS],
         }
     }
 
@@ -292,6 +303,59 @@ impl<'a> PadSlotMap<'a> {
         let slot = self.pool.claim(self.owner)?;
         self.slot[wire] = Some(slot);
         Some(slot)
+    }
+
+    /// The slot wire pad `wire` plays on, for an event that leaves it `present`. A present pad
+    /// claims its slot and ends its grace. A removal finds the slot the pad holds, never a new
+    /// one, and starts the grace again: the slot goes back [`RELEASE_GRACE`] after the last
+    /// removal ([`Self::release_due`]).
+    pub fn seat(&mut self, wire: usize, present: bool, now: Instant) -> Option<u8> {
+        let slot = if present {
+            self.claim_for(wire)?
+        } else {
+            self.slot_of(wire)?
+        };
+        self.removed_at[wire] = (!present).then_some(now);
+        Some(slot)
+    }
+
+    /// Hands back the slot of every pad removed at least [`RELEASE_GRACE`] before `now`.
+    pub fn release_due(&mut self, now: Instant) {
+        for wire in 0..MAX_PADS {
+            if self.removed_at[wire].is_some_and(|t| now.duration_since(t) >= RELEASE_GRACE) {
+                self.release(wire);
+            }
+        }
+    }
+
+    /// The wire pads whose slot waits out its grace, one bit each.
+    pub fn in_grace(&self) -> u16 {
+        (0..MAX_PADS)
+            .filter(|&w| self.removed_at[w].is_some())
+            .fold(0, |m, w| m | (1 << w))
+    }
+
+    /// `ev` in the slot space its device lives in: its index is `slot`, and its active mask
+    /// names slots, so a sweep never unplugs another session's pad.
+    pub fn to_slot(&self, ev: &GamepadEvent, slot: u8) -> GamepadEvent {
+        match *ev {
+            GamepadEvent::State(f) => GamepadEvent::State(GamepadFrame {
+                index: i16::from(slot),
+                active_mask: self.os_mask(f.active_mask),
+                ..f
+            }),
+            GamepadEvent::Arrival {
+                kind,
+                capabilities,
+                audio_caps,
+                ..
+            } => GamepadEvent::Arrival {
+                index: slot,
+                kind,
+                capabilities,
+                audio_caps,
+            },
+        }
     }
 
     pub fn slot_of(&self, wire: usize) -> Option<u8> {
@@ -323,7 +387,11 @@ impl<'a> PadSlotMap<'a> {
         self.pool.is_taken(slot) && self.held_mask() & (1 << slot) == 0
     }
 
+    /// Hands `wire`'s slot back to the pool at once, ending its grace.
     pub fn release(&mut self, wire: usize) {
+        if let Some(removed) = self.removed_at.get_mut(wire) {
+            *removed = None;
+        }
         if let Some(slot) = self.slot.get_mut(wire).and_then(Option::take) {
             self.pool.release(slot);
         }
@@ -595,6 +663,60 @@ mod tests {
         assert_eq!(b.held_mask(), 0b010);
         a.release(0);
         assert_eq!(a.held_mask(), 0b100);
+    }
+
+    /// A removal holds its slot for the grace and a removal sent again starts it over; a present
+    /// frame ends it. Neither a removal nor the grace ever mints a slot.
+    #[test]
+    fn a_removed_pad_keeps_its_slot_through_the_grace() {
+        let ms = Duration::from_millis;
+        let pool = PadSlotPool::new();
+        let mut a = PadSlotMap::with_pool(&pool);
+        let t = Instant::now();
+        assert_eq!(a.seat(1, false, t), None, "a removal mints no slot");
+        assert_eq!(a.seat(0, true, t), Some(0));
+        assert_eq!(a.seat(0, false, t), Some(0));
+        assert_eq!(a.in_grace(), 0b1);
+        assert_eq!(a.seat(0, false, t + ms(100)), Some(0));
+        a.release_due(t + RELEASE_GRACE);
+        assert_eq!(a.slot_of(0), Some(0), "the second removal started it over");
+        a.release_due(t + ms(100) + RELEASE_GRACE);
+        assert_eq!((a.slot_of(0), a.in_grace()), (None, 0));
+        assert_eq!(a.seat(0, true, t), Some(0));
+        a.seat(0, false, t);
+        a.seat(0, true, t);
+        a.release_due(t + ms(5000));
+        assert_eq!(
+            (a.slot_of(0), a.in_grace()),
+            (Some(0), 0),
+            "a re-plug ends the grace"
+        );
+    }
+
+    /// An event moves into slot space whole: its index and its active mask.
+    #[test]
+    fn an_event_is_moved_into_slot_space() {
+        let pool = PadSlotPool::new();
+        let mut other = PadSlotMap::with_pool(&pool);
+        let mut a = PadSlotMap::with_pool(&pool);
+        other.claim_for(0);
+        let slot = a.seat(0, true, Instant::now()).unwrap();
+        let state = |index, active_mask| {
+            GamepadEvent::State(GamepadFrame {
+                index,
+                active_mask,
+                buttons: 7,
+                ..Default::default()
+            })
+        };
+        assert_eq!(a.to_slot(&state(0, 0b1), slot), state(1, 0b10));
+        let arrival = |index| GamepadEvent::Arrival {
+            index,
+            kind: 2,
+            capabilities: 3,
+            audio_caps: 4,
+        };
+        assert_eq!(a.to_slot(&arrival(0), slot), arrival(1));
     }
 
     /// Only a mailbox another process holds skips a slot. Our own pad's must not, or a

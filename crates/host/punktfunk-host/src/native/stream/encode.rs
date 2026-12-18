@@ -4,7 +4,7 @@
 use super::state::{Flow, StreamState, Tick};
 use super::*;
 use crate::encode_recovery::{
-    grab_frame, on_submit_error, reset_stalled_encoder, run_parked_stage, MAX_ENCODER_RESETS,
+    grab_frame, on_submit_error, reset_stalled_encoder, run_parked_stage,
 };
 use crate::stats_recorder::DriverSample;
 
@@ -787,39 +787,26 @@ impl StreamState {
         self.facts.life.stopping() || self.facts.conn.close_reason().is_some()
     }
 
-    /// A poll failure, or owed frames with no AU for the stall window: rebuild the encoder in
-    /// place, up to [`MAX_ENCODER_RESETS`] times, and wait out each reset's backoff.
+    /// A poll failure, or owed frames with no AU for the stall window: reset the encoder in place
+    /// and wait out the backoff. The clock drops what it owed after the reset has returned.
     fn check_encode_stall(&mut self, poll_err: Option<anyhow::Error>) -> Result<()> {
-        let stalled = self.clock.watchdog.stalled(
-            self.clock.inflight.len(),
-            1,
-            self.live.geometry.interval(),
-        );
-        let why = match (&poll_err, stalled) {
-            (Some(e), _) => format!("poll failed: {e:#}"),
-            (None, Some(why)) => why,
-            (None, None) => return Ok(()),
-        };
         let mut was_reset = false;
-        let recovered = self
-            .clock
-            .watchdog
-            .recover(self.live.geometry.interval(), || {
-                reset_stalled_encoder(&mut *self.live.enc, || was_reset = true)
-            });
+        let stalled = self.clock.watchdog.on_stall(
+            self.clock.inflight.len(),
+            self.live.geometry.interval(),
+            poll_err,
+            &mut *self.live.enc,
+            || was_reset = true,
+        )?;
         if was_reset {
             self.clock.after_reset();
         }
-        let Some(backoff) = recovered else {
-            return Err(poll_err.unwrap_or_else(|| anyhow!("{why}")))
-                .context("encoder stalled — in-place rebuild unavailable or exhausted");
-        };
-        tracing::warn!(reset = self.clock.watchdog.resets(), max = MAX_ENCODER_RESETS, %why,
-            "encode stall detected — encoder rebuilt in place, forcing an IDR");
-        // The reset's backoff, as a failed submit takes it: a poll that fails again at once
-        // must not spend the whole budget in as many ticks.
-        self.next = std::time::Instant::now() + backoff;
-        std::thread::sleep(backoff);
+        if let Some(backoff) = stalled {
+            // The reset's backoff, as a failed submit takes it: a poll that fails again at once
+            // must not spend the whole budget in as many ticks.
+            self.next = std::time::Instant::now() + backoff;
+            std::thread::sleep(backoff);
+        }
         Ok(())
     }
 
@@ -1290,6 +1277,34 @@ mod tests {
         );
     }
 
+    /// A rung the capture ladder parked resets the encoder in the tick's grab, and the clock
+    /// closes the open frame and stamps the keyframe cooldown, as a stall's reset does.
+    #[test]
+    fn a_parked_encoder_reset_closes_the_open_frame() {
+        use pf_capture::SourceEvent::RunStage;
+        let mut f = super::super::swap::tests::fake();
+        f.st.live.enc = Box::new(Resets);
+        f.st.live.capturer = Box::new(pf_capture::FakeCapturer {
+            events: [vec![RunStage(pf_frame::recovery::Stage::EncoderReset)]].into(),
+            supervised: Some(Default::default()),
+            ..Default::default()
+        });
+        f.st.clock.wire_frame_open = true;
+        let au_seq = f.st.clock.au_seq;
+        assert!(f.st.capture_tick().unwrap().is_some());
+        assert_eq!(
+            f.st.clock.au_seq,
+            au_seq + 1,
+            "the open frame was not closed"
+        );
+        assert!(!f.st.clock.wire_frame_open);
+        assert!(f.st.clock.inflight.is_empty());
+        assert!(
+            f.st.clock.last_forced_idr.is_some(),
+            "the reset's IDR is not on the clock"
+        );
+    }
+
     /// A chain at 90% of the budget escalates only from ticks that overran the interval. The
     /// escalation then outlasts the clean run that would earn a later wind-back.
     #[test]
@@ -1484,6 +1499,52 @@ mod tests {
         }
     }
 
+    /// An encoder whose submit fails and whose in-place reset works.
+    struct SubmitFails;
+
+    impl crate::encode::Encoder for SubmitFails {
+        fn submit(&mut self, _frame: &crate::capture::CapturedFrame) -> anyhow::Result<()> {
+            anyhow::bail!("busy")
+        }
+        fn poll(&mut self) -> anyhow::Result<Option<crate::encode::EncodedFrame>> {
+            Ok(None)
+        }
+        fn flush(&mut self) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn reset(&mut self) -> bool {
+            true
+        }
+    }
+
+    /// A submit failure the encoder survives in place closes the open frame, as a stall's
+    /// reset does.
+    #[test]
+    fn a_failed_submit_closes_the_open_frame() {
+        let mut f = super::super::swap::tests::fake();
+        f.st.live.enc = Box::new(SubmitFails);
+        f.st.clock.wire_frame_open = true;
+        let au_seq = f.st.clock.au_seq;
+        let tick = super::Tick {
+            t_cap: std::time::Instant::now(),
+            cap_us: 0,
+            repeat: false,
+            measure: false,
+        };
+        let flow = f.st.encode_and_send(tick).expect("one reset of the budget");
+        assert!(matches!(flow, super::Flow::Continue), "the tick is spent");
+        assert_eq!(
+            f.st.clock.au_seq,
+            au_seq + 1,
+            "the open frame was not closed"
+        );
+        assert!(f.st.clock.inflight.is_empty());
+        assert!(
+            f.st.clock.last_forced_idr.is_some(),
+            "the reset's IDR is not on the clock"
+        );
+    }
+
     /// A poll failure the encoder survives in place costs the reset's backoff, as a submit
     /// failure does: back-to-back failures must not spend every reset in as many ticks.
     #[test]
@@ -1497,6 +1558,78 @@ mod tests {
             f.st.next >= t0 + std::time::Duration::from_millis(100),
             "the next tick did not wait out the backoff"
         );
+    }
+
+    /// A reset stall is logged with the reset it spent and what tripped it.
+    #[test]
+    fn a_reset_stall_logs_what_tripped_it() {
+        let mut f = super::super::swap::tests::fake();
+        f.st.live.enc = Box::new(Resets);
+        let log = crate::encode_recovery::tests::logged(|| {
+            f.st.check_encode_stall(Some(anyhow::anyhow!("boom")))
+                .expect("one reset of the budget");
+        });
+        assert!(
+            log.contains("encode stall detected — encoder rebuilt in place, forcing an IDR")
+                && log.contains("reset=2 max=5 why=poll failed: boom"),
+            "{log}"
+        );
+    }
+
+    /// Frames owed past what the stall window explains reset the encoder with no poll error,
+    /// and the log names the backlog.
+    #[test]
+    fn a_backlog_past_the_window_resets_the_encoder() {
+        let mut f = super::super::swap::tests::fake();
+        f.st.live.enc = Box::new(Resets);
+        f.st.clock.inflight = (0..1_000).map(|i| (i, i)).collect();
+        let log = crate::encode_recovery::tests::logged(|| {
+            f.st.check_encode_stall(None)
+                .expect("one reset of the budget");
+        });
+        assert!(f.st.clock.inflight.is_empty(), "what it owed is gone");
+        assert!(f.st.clock.last_forced_idr.is_some());
+        assert!(log.contains("with 1000 frame(s) in flight"), "{log}");
+    }
+
+    /// With the reset budget spent the next stall ends the stream with the stall error over
+    /// its cause, and the clock keeps what it owed.
+    #[test]
+    fn a_spent_reset_budget_ends_the_stream() {
+        let mut f = super::super::swap::tests::fake();
+        f.st.live.enc = Box::new(Resets);
+        while f.st.clock.watchdog.resets() < crate::encode_recovery::MAX_ENCODER_RESETS {
+            f.st.clock
+                .watchdog
+                .spend(std::time::Duration::from_millis(16));
+        }
+        let owed = f.st.clock.inflight.len();
+        let err =
+            f.st.check_encode_stall(Some(anyhow::anyhow!("boom")))
+                .unwrap_err();
+        assert_eq!(
+            format!("{err:#}"),
+            "encoder stalled — in-place rebuild unavailable or exhausted: boom"
+        );
+        assert_eq!(f.st.clock.inflight.len(), owed);
+        assert!(f.st.clock.last_forced_idr.is_none(), "no reset ran");
+    }
+
+    /// An encoder with no in-place reset ends the stream the same way.
+    #[test]
+    fn an_encoder_with_no_in_place_reset_ends_the_stream() {
+        let mut f = super::super::swap::tests::fake();
+        f.st.live.enc = Box::new(Keys(false));
+        let owed = f.st.clock.inflight.len();
+        let err =
+            f.st.check_encode_stall(Some(anyhow::anyhow!("boom")))
+                .unwrap_err();
+        assert_eq!(
+            format!("{err:#}"),
+            "encoder stalled — in-place rebuild unavailable or exhausted: boom"
+        );
+        assert_eq!(f.st.clock.inflight.len(), owed);
+        assert!(f.st.clock.last_forced_idr.is_none());
     }
     use super::*;
 

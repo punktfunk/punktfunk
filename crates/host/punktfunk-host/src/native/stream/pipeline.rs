@@ -713,19 +713,8 @@ pub(super) fn reattach_pipeline(
     )
 }
 
-/// The producer a `kind` display is captured as. A mirrored KWin head is still KWin's stream:
-/// its id 0 hides the pointer. A mirrored gamescope head is captured as Other.
-#[cfg(target_os = "linux")]
-fn producer_of(kind: pf_vdisplay::DisplayKind) -> pf_capture::Producer {
-    match pf_capture::Producer::of(kind.compositor()) {
-        pf_capture::Producer::Gamescope if matches!(kind, pf_vdisplay::DisplayKind::Mirror(_)) => {
-            pf_capture::Producer::Other
-        }
-        producer => producer,
-    }
-}
-
 /// Capture + encoder on an acquired output. Consumes `vout`: the capturer owns its keepalive.
+/// The capture asks what `req`'s plan names, on `vd`'s kind of display, at the display's rate.
 /// `first_frame_budget` is a provisional wait, at least the display's own `first_frame_wait`;
 /// `None` waits the capturer's default.
 fn attach_pipeline(
@@ -775,26 +764,16 @@ fn attach_pipeline(
             "session rate with a fraction"
         );
     }
-    #[cfg(target_os = "linux")]
-    let producer = producer_of(vd.kind());
-    let mut capturer = crate::capture::capture_virtual_output(
-        vout,
-        crate::capture::VirtualCaptureRequest {
-            output: plan.output_format(encoder),
-            codec: Some(plan.codec),
-            encoder: encoder.clone(),
-            capture: plan.capture,
-            #[cfg(target_os = "linux")]
-            producer,
-            stream_hz: built.hz(),
-            screen,
-            gamescope_cursor: plan.gamescope_cursor,
-            mirrored: plan.mirrored,
-            #[cfg(target_os = "macos")]
-            framing: intent.framing(),
-        },
-    )
-    .context("capture virtual output")?;
+    let request = crate::capture::VirtualCaptureRequest::for_session(
+        &plan,
+        encoder,
+        vd.kind(),
+        built.hz(),
+        screen,
+        intent.framing(),
+    );
+    let mut capturer =
+        crate::capture::capture_virtual_output(vout, request).context("capture virtual output")?;
     if let Some(t) = trace {
         t.mark("capture_attached");
     }
@@ -1438,5 +1417,127 @@ mod tests {
                 r.name, r.framed, r.verdict
             );
         }
+    }
+
+    /// A display that only says what it is.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    struct Shown(DisplayKind);
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    impl crate::vdisplay::VirtualDisplay for Shown {
+        fn kind(&self) -> DisplayKind {
+            self.0
+        }
+        fn create(
+            &mut self,
+            _screen: &crate::vdisplay::Screen,
+        ) -> Result<crate::vdisplay::VirtualOutput> {
+            anyhow::bail!("this test never creates a display")
+        }
+    }
+
+    /// Native asks the capture for the plan's format, codec, capture and pointer source, the
+    /// session's encoder, the producer its display is captured as, the display's rate, the
+    /// build's screen, whether it mirrors, and the intent's framing. A further screen asks the
+    /// same; a mirrored gamescope head is captured as another producer.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_native_build_asks_the_capture_for_its_plan_on_its_display() {
+        use crate::capture::asked::{self, Asked};
+        use crate::native::geometry::Tenure;
+        use crate::session_plan::CaptureBackend;
+        use crate::vdisplay::GamescopeRoute;
+        let terms = Arc::new(terms());
+        let ask = |shown: DisplayKind, route: Option<GamescopeRoute>, screen: u8| {
+            let tenure = Tenure::of(None, matches!(shown, DisplayKind::Mirror(_)));
+            let compositor = shown.compositor();
+            let plan = plan_for(
+                &terms,
+                terms.codec,
+                &terms.verdict,
+                &tenure,
+                compositor,
+                route.as_ref(),
+            );
+            let intent = Intent::at_hello(terms.intent.mode(), None, &tenure, terms.codec);
+            let req = BuildRequest {
+                terms: terms.clone(),
+                intent,
+                bitrate_kbps: terms.bitrate_kbps,
+                bitrate_auto: false,
+                bit_depth: plan.bit_depth,
+                enc_of: EncDerive::new(&terms, 60, 0, crate::native::bitrate::SHARE_ALL),
+                plan,
+                wire_seq_base: 0,
+                screen,
+                who: None,
+                glass: Default::default(),
+            };
+            let mut vd: Box<dyn crate::vdisplay::VirtualDisplay> = Box::new(Shown(shown));
+            let vout =
+                crate::vdisplay::VirtualOutput::owned(9, Some((1920, 1080, 60)), Box::new(()));
+            asked::keep();
+            let built = attach_pipeline(&mut vd, vout, &req, intent.mode(), None, None);
+            assert!(built.is_err(), "the capture keeps its request");
+            let output = format!("{:?}", plan.output_format(&terms.encoder));
+            (asked::take().expect("the capture was asked"), output)
+        };
+        let encoder = Arc::as_ptr(&terms.encoder) as usize;
+        let (kwin, output) = ask(DisplayKind::Own(Compositor::Kwin), None, 1);
+        assert_eq!(
+            kwin,
+            Asked {
+                output,
+                codec: Some(crate::encode::Codec::H265),
+                encoder,
+                capture: CaptureBackend::Portal,
+                #[cfg(target_os = "linux")]
+                producer: pf_capture::Producer::Kwin,
+                stream_hz: 60,
+                screen: 1,
+                gamescope_cursor: false,
+                mirrored: false,
+                #[cfg(target_os = "macos")]
+                framing: None,
+            }
+        );
+        let spawn = Some(GamescopeRoute::Spawn);
+        let reads = crate::session_plan::gamescope_cursor_for(true, spawn.as_ref());
+        let (own, output) = ask(DisplayKind::Own(Compositor::Gamescope), spawn.clone(), 0);
+        assert_eq!(
+            own,
+            Asked {
+                output,
+                codec: Some(crate::encode::Codec::H265),
+                encoder,
+                capture: CaptureBackend::Portal,
+                #[cfg(target_os = "linux")]
+                producer: pf_capture::Producer::Gamescope,
+                stream_hz: 60,
+                screen: 0,
+                gamescope_cursor: reads,
+                mirrored: false,
+                #[cfg(target_os = "macos")]
+                framing: None,
+            }
+        );
+        let (mirror, output) = ask(DisplayKind::Mirror(Compositor::Gamescope), spawn, 0);
+        assert_eq!(
+            mirror,
+            Asked {
+                output,
+                codec: Some(crate::encode::Codec::H265),
+                encoder,
+                capture: CaptureBackend::Portal,
+                #[cfg(target_os = "linux")]
+                producer: pf_capture::Producer::Other,
+                stream_hz: 60,
+                screen: 0,
+                gamescope_cursor: reads,
+                mirrored: true,
+                #[cfg(target_os = "macos")]
+                framing: Some((punktfunk_core::video_fit::VideoFit::Fit, (1920, 1080))),
+            }
+        );
     }
 }

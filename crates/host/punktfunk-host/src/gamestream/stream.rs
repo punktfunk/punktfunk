@@ -15,7 +15,7 @@ use crate::capture::{self, Capturer, FastSyntheticCapturer};
 use crate::encode::{self, Codec};
 use crate::encode_recovery::{
     grab_frame, on_submit_error, reset_stalled_encoder, run_parked_stage, EncoderWatchdog,
-    RebuildBudget, SourceAsks, MAX_ENCODER_RESETS,
+    RebuildBudget, SourceAsks,
 };
 use crate::native::pipeline::{
     count_capture_loss, encoder_bps_for_budget, follow_source_mode, open_session_encoder,
@@ -122,7 +122,7 @@ struct LiveTelemetry {
     bitrate_kbps: Arc<std::sync::atomic::AtomicU32>,
     capture_health: Arc<std::sync::Mutex<Option<pf_capture::CaptureHealth>>>,
     /// [`super::GsState::video_poke`], set from every source the loop runs.
-    poke: super::VideoPoke,
+    poke: crate::capture::PokeSlot,
 }
 
 /// Spawn the video stream thread (idempotent via `running`). Stops when `running` clears.
@@ -139,7 +139,7 @@ pub fn start(
     rfi_range: RfiSlot,
     loss: Arc<super::GsLossStats>,
     video_hdr: super::VideoHdr,
-    video_poke: super::VideoPoke,
+    video_poke: crate::capture::PokeSlot,
     // Session rikey, only when `cfg.encrypt_video`. Not a `StreamConfig` field: that
     // struct is `Debug`-logged at stream start.
     gcm_key: Option<[u8; 16]>,
@@ -672,7 +672,8 @@ fn start_gs_launch(
 /// Capturer on the pinned physical monitor for the portal source
 /// (`design/per-monitor-portal-capture.md`). Not [`open_gs_virtual_source`]: a mirror launches
 /// nothing and creates no virtual output. A missing monitor fails the stream rather than
-/// falling back to another screen.
+/// falling back to another screen. The capture takes the session plan at the client's rate,
+/// unframed, with no pointer read from gamescope.
 #[cfg(target_os = "linux")]
 fn open_gs_mirror_source(
     connector: &str,
@@ -700,21 +701,18 @@ fn open_gs_mirror_source(
         .create(&crate::vdisplay::Screen::without_client(vd.kind(), mode))
         .context("start mirroring the pinned monitor")?;
     let plan = gs_session_plan(cfg, metadata_cursor);
-    crate::capture::capture_virtual_output(
-        vout,
-        crate::capture::VirtualCaptureRequest {
-            output: plan.output_format(&cfg.encoder),
-            codec: Some(plan.codec),
-            encoder: cfg.encoder.clone(),
-            capture: plan.capture,
-            producer: pf_capture::Producer::of(compositor),
-            stream_hz: cfg.fps,
-            screen: 0,
-            gamescope_cursor: false,
-            mirrored: plan.mirrored,
-        },
-    )
-    .context("attach a capturer to the mirrored monitor")
+    // The capture takes the head as its compositor's own producer.
+    let shown = compositor.into();
+    let request = crate::capture::VirtualCaptureRequest::for_session(
+        &plan,
+        &cfg.encoder,
+        shown,
+        cfg.fps,
+        0,
+        None,
+    );
+    crate::capture::capture_virtual_output(vout, request)
+        .context("attach a capturer to the mirrored monitor")
 }
 
 /// Resolve a `/launch` catalog entry against the host's own library. The client sends only
@@ -809,9 +807,7 @@ struct GsSource {
 /// route, at its mode. Else the app's own `compositor` wins; otherwise the native plane's
 /// [`crate::compositor_route::resolve_compositor`] picks, pin included. Only a connect
 /// (`revive`) may revive a session. Re-run on mid-stream capture loss to follow a Desktop↔Game
-/// switch. Does not launch the app — a rebuild must not re-spawn it — but hands `command` to a
-/// display that starts the launch with itself, and says where a launch lands. The capturer owns
-/// the output keepalive; the factory is dropped here.
+/// switch. The display it opens comes up in [`open_gs_source_on`].
 fn open_gs_virtual_source(
     cfg: &StreamConfig,
     app: Option<&super::apps::AppEntry>,
@@ -845,18 +841,47 @@ fn open_gs_virtual_source(
             revive,
         )?
     };
-    let mut vd =
-        crate::vdisplay::open_for(compositor, device, None).context("open virtual display")?;
-    vd.set_hw_cursor(host_composites_metadata_cursor(compositor, cfg));
-    // gamescope takes its HDR flags and display-reuse key from this. An HDR plan captures PQ
-    // only, so without it an SDR gamescope streams SDR inside a PQ container. A joiner asks
-    // for the display as its owner lit it, which may stream SDR.
-    vd.set_hdr(joined.as_ref().map_or(cfg.hdr, |(_, d)| d.hdr));
-    // Per-session, not a process-global env: concurrent sessions must not stomp launch targets.
-    vd.set_launch_command(command.map(str::to_owned));
-    // Same reason: a process env let either plane retarget the other's `create`.
-    vd.set_gamescope_route(gamescope_route.clone());
-    vd.set_join_live(cfg.joined.is_some());
+    let vd = crate::vdisplay::open_for(compositor, device, None).context("open virtual display")?;
+    open_gs_source_on(vd, cfg, command, life, joined, compositor, gamescope_route)
+}
+
+/// The source on `vd`, opened on `compositor` and `gamescope_route`, or on the display `joined`
+/// shares. `vd` takes the session's display request before the registry acquires it. Does not
+/// launch the app — a rebuild must not re-spawn it — but hands `command` to a display that
+/// starts the launch with itself, and says where a launch lands. The capturer owns the output
+/// keepalive; the factory is dropped here.
+fn open_gs_source_on(
+    mut vd: Box<dyn crate::vdisplay::VirtualDisplay>,
+    cfg: &StreamConfig,
+    command: Option<&str>,
+    life: &GameLifetime,
+    joined: Option<super::GsJoin>,
+    compositor: crate::vdisplay::Compositor,
+    gamescope_route: Option<crate::vdisplay::GamescopeRoute>,
+) -> Result<GsSource> {
+    // The display is nobody's screen: no identity, topology, glass, isolation or start report.
+    let params = crate::vdisplay::SessionParams {
+        screen: None,
+        topology: None,
+        client_fp: None,
+        screen_of: None,
+        client_hdr: None,
+        display_mm: None,
+        monitor_mm: None,
+        // gamescope takes its HDR flags and display-reuse key from this. An HDR plan captures
+        // PQ only, so without it an SDR gamescope streams SDR inside a PQ container. A joiner
+        // asks for the display as its owner lit it, which may stream SDR.
+        hdr: joined.as_ref().map_or(cfg.hdr, |(_, d)| d.hdr),
+        hw_cursor: host_composites_metadata_cursor(compositor, cfg),
+        join_live: cfg.joined.is_some(),
+        // Quit App / management stop / game exit skip linger; only a real drop lingers.
+        quit: life.quit.clone(),
+        launch: command.map(str::to_owned),
+        route: gamescope_route.clone(),
+        isolation: None,
+        start_report: None,
+    };
+    params.apply(&mut *vd);
     // Register an unread stop flag so a later session can preempt (3 s grace, then force).
     // Anonymous slot 0 — only another slot-0 connect preempts it.
     let _idd_setup_guard = crate::windows::idd::setup_guard(
@@ -876,11 +901,9 @@ fn open_gs_virtual_source(
             refresh_hz,
             refresh_mhz: 0,
         },
-        // A GameStream client says nothing of whose device it is or of its glass.
-        None,
-        crate::vdisplay::Glass::default(),
-        // Quit App / management stop / game exit skip linger; only a real drop lingers.
-        life.quit.clone(),
+        params.client_fp,
+        params.glass(),
+        params.quit.clone(),
         None,
     )
     .context("create virtual output at client resolution")?;
@@ -904,36 +927,23 @@ fn open_gs_virtual_source(
     })
 }
 
-/// An active capturer on `vout` at this session's plan. On gamescope it also blends the XFixes
-/// pointer when the node carries none.
+/// An active capturer on `vout` at this session's plan, at the client's rate, unframed. On
+/// gamescope the plan reads the pointer from the nested Xwayland and blends it when the node
+/// carries none.
 fn gs_capture_output(
     vout: crate::vdisplay::VirtualOutput,
     cfg: &StreamConfig,
     compositor: crate::vdisplay::Compositor,
     route: Option<&crate::vdisplay::GamescopeRoute>,
 ) -> Result<Box<dyn Capturer>> {
-    let plan = gs_session_plan(cfg, gs_cursor_blend(compositor, route, cfg));
-    let mut capturer = capture::capture_virtual_output(
-        vout,
-        capture::VirtualCaptureRequest {
-            output: plan.output_format(&cfg.encoder),
-            codec: Some(plan.codec),
-            encoder: cfg.encoder.clone(),
-            capture: plan.capture,
-            #[cfg(target_os = "linux")]
-            producer: pf_capture::Producer::of(compositor),
-            stream_hz: cfg.fps,
-            screen: 0,
-            gamescope_cursor: crate::session_plan::gamescope_cursor_for(
-                compositor.pointer().has_own_seat(),
-                route,
-            ),
-            mirrored: plan.mirrored,
-            #[cfg(target_os = "macos")]
-            framing: None,
-        },
-    )
-    .context("capture virtual output")?;
+    let mut plan = gs_session_plan(cfg, gs_cursor_blend(compositor, route, cfg));
+    plan.gamescope_cursor =
+        crate::session_plan::gamescope_cursor_for(compositor.pointer().has_own_seat(), route);
+    let shown = compositor.into();
+    let request =
+        capture::VirtualCaptureRequest::for_session(&plan, &cfg.encoder, shown, cfg.fps, 0, None);
+    let mut capturer =
+        capture::capture_virtual_output(vout, request).context("capture virtual output")?;
     if let Some(feed) = capturer.feed() {
         feed.set_active(true);
     }
@@ -944,18 +954,8 @@ fn gs_capture_output(
 /// a joiner.
 pub(super) fn sample_format(cfg: &StreamConfig) -> crate::vdisplay::admission::SampleFormat {
     let bit_depth = if cfg.hdr { 10 } else { 8 };
-    crate::vdisplay::admission::SampleFormat {
-        bit_depth,
-        chroma_444: cfg.chroma.is_444(),
-        full_range: crate::session_plan::full_range_for(
-            &cfg.encoder,
-            cfg.studio_asked,
-            cfg.codec,
-            cfg.hdr,
-            bit_depth,
-        ),
-        hdr: cfg.hdr,
-    }
+    let format = (bit_depth, cfg.hdr, cfg.chroma);
+    crate::session_plan::sample_format(&cfg.encoder, cfg.studio_asked, cfg.codec, format)
 }
 
 /// Shared [`SessionPlan`](crate::session_plan::SessionPlan) at this plane's shape: 4:2:0 unless
@@ -1726,19 +1726,10 @@ impl GsWindow {
     }
 }
 
-/// Hand the control thread `capturer`'s poke: its feed's, or its remote encoder's, which
-/// reaches every proxy the capturer opens. `None` from a source with neither: an ask then
-/// waits for the next tick.
-pub(super) fn publish_poke(capturer: &mut dyn Capturer, slot: &super::VideoPoke) {
-    let poke = (capturer.feed().and_then(|f| f.arrival_poke()))
-        .or_else(|| capturer.remote_encoder().and_then(|r| r.arrival_poke()));
-    *slot.lock().unwrap_or_else(|e| e.into_inner()) = poke;
-}
-
 impl GsLoop<'_> {
     /// The tick loop. Every phase is a method; the order is the contract.
     fn run(mut self) -> Result<()> {
-        publish_poke(&mut **self.capturer, &self.live.poke);
+        capture::publish_poke(&mut **self.capturer, &self.live.poke);
         while self.running.load(Ordering::SeqCst) {
             self.publish_health();
             // An operator stop ends the session the way a lost client does — `on_lost` clears
@@ -1875,7 +1866,7 @@ impl GsLoop<'_> {
         if let Some(feed) = self.capturer.feed() {
             feed.set_active(true);
         }
-        publish_poke(&mut **self.capturer, &self.live.poke);
+        capture::publish_poke(&mut **self.capturer, &self.live.poke);
         self.frame = self
             .capturer
             .next_frame(pf_capture::FirstFrame::Default)
@@ -2112,27 +2103,14 @@ impl GsLoop<'_> {
     /// A poll error, or the shared stall rule, rebuilds the encoder in place and backs off:
     /// `true` then skips the rest of the tick.
     fn recover_stall(&mut self, poll_err: Option<anyhow::Error>) -> Result<bool> {
-        let stalled =
-            self.video
-                .watchdog
-                .stalled(self.video.wire.inflight as usize, 1, self.frame_interval);
-        if poll_err.is_none() && stalled.is_none() {
-            return Ok(false);
-        }
-        let why = match &poll_err {
-            Some(e) => format!("poll failed: {e:#}"),
-            None => stalled.unwrap_or_default(),
-        };
-        let Some(backoff) = self.video.watchdog.recover(self.frame_interval, || {
-            reset_stalled_encoder(&mut *self.video.enc, || self.video.wire.after_reset())
-        }) else {
-            return Err(poll_err.unwrap_or_else(|| anyhow::anyhow!("{why}")))
-                .context("encoder stalled — in-place rebuild unavailable or exhausted");
-        };
-        tracing::warn!(reset = self.video.watchdog.resets(), max = MAX_ENCODER_RESETS, %why,
-            "encode stall detected — encoder rebuilt in place, forcing an IDR");
-        self.back_off(backoff);
-        Ok(true)
+        let stalled = self.video.watchdog.on_stall(
+            self.video.wire.inflight as usize,
+            self.frame_interval,
+            poll_err,
+            &mut *self.video.enc,
+            || self.video.wire.after_reset(),
+        )?;
+        Ok(stalled.inspect(|&backoff| self.back_off(backoff)).is_some())
     }
 
     /// The once-a-second window: the streaming line, the recorder's sample, loss adaptation,
@@ -2647,6 +2625,284 @@ mod tests {
         assert_eq!(a.fec_pct, GsAdapt::FEC_MAX);
     }
 
+    /// The stall arm of the encode loop, over a loop with nothing behind it: a source that
+    /// delivers nothing, an encoder that counts what it is asked, and frames owed on the wire.
+    mod stall {
+        use super::*;
+        use crate::encode_recovery::tests::logged;
+        use std::sync::Mutex;
+
+        const STALL_ERROR: &str = "encoder stalled — in-place rebuild unavailable or exhausted";
+
+        /// What the loop asked of the encoder.
+        #[derive(Default)]
+        struct Asked {
+            resets: u32,
+            keyframes: u32,
+        }
+
+        struct Probe {
+            in_place: bool,
+            asked: Arc<Mutex<Asked>>,
+        }
+
+        impl encode::Encoder for Probe {
+            fn submit(&mut self, _frame: &capture::CapturedFrame) -> Result<()> {
+                Ok(())
+            }
+            fn poll(&mut self) -> Result<Option<encode::EncodedFrame>> {
+                Ok(None)
+            }
+            fn flush(&mut self) -> Result<()> {
+                Ok(())
+            }
+            fn reset(&mut self) -> bool {
+                self.asked.lock().unwrap().resets += 1;
+                self.in_place
+            }
+            fn request_keyframe(&mut self) {
+                self.asked.lock().unwrap().keyframes += 1;
+            }
+        }
+
+        /// What a loop borrows from its session.
+        struct Rig {
+            capturer: Box<dyn Capturer>,
+            running: Arc<AtomicBool>,
+            stop: AtomicBool,
+            force_idr: AtomicBool,
+            rfi_range: Mutex<Option<(i64, i64)>>,
+            loss: crate::gamestream::GsLossStats,
+            video_hdr: Mutex<Option<pf_frame::HdrMeta>>,
+            stats: Arc<crate::stats_recorder::StatsRecorder>,
+            on_lost: crate::gamestream::OnSessionLost,
+            live: LiveTelemetry,
+            asked: Arc<Mutex<Asked>>,
+        }
+
+        impl Rig {
+            fn new() -> Rig {
+                Rig {
+                    capturer: Box::new(pf_capture::FakeCapturer::default()),
+                    running: Arc::new(AtomicBool::new(true)),
+                    stop: AtomicBool::new(false),
+                    force_idr: AtomicBool::new(false),
+                    rfi_range: Mutex::new(None),
+                    loss: Default::default(),
+                    video_hdr: Mutex::new(None),
+                    stats: crate::stats_recorder::StatsRecorder::new(
+                        std::env::temp_dir().join(format!("pf-gs-stall-{}", std::process::id())),
+                    ),
+                    on_lost: Arc::new(|| {}),
+                    live: LiveTelemetry {
+                        bitrate_kbps: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+                        capture_health: Arc::new(Mutex::new(None)),
+                        poke: Default::default(),
+                    },
+                    asked: Arc::default(),
+                }
+            }
+
+            /// A loop at 60 fps whose encoder resets in place or not, with `owed` frames on the
+            /// wire.
+            fn gs_loop(&mut self, in_place: bool, owed: u32) -> GsLoop<'_> {
+                let cfg = cfg(1, false);
+                let now = Instant::now();
+                let frame = capture::CapturedFrame {
+                    width: 4,
+                    height: 4,
+                    pts_ns: 0,
+                    format: capture::PixelFormat::Bgrx,
+                    payload: pf_frame::FramePayload::Cpu(vec![0; 64]),
+                    cursor: None,
+                    provenance: Default::default(),
+                };
+                let mut keyframes = KeyframeGate::new(Duration::from_millis(100));
+                keyframes.owe();
+                let (raw_tx, _raw_rx) = std::sync::mpsc::sync_channel(1);
+                GsLoop {
+                    capturer: &mut self.capturer,
+                    rebuild: None,
+                    plan: gs_session_plan(&cfg, false),
+                    cfg,
+                    running: &self.running,
+                    stop: &self.stop,
+                    force_idr: &self.force_idr,
+                    rfi_range: &self.rfi_range,
+                    loss: &self.loss,
+                    video_hdr: &self.video_hdr,
+                    stats: &self.stats,
+                    client_label: "test",
+                    on_lost: &self.on_lost,
+                    live: &self.live,
+                    frame,
+                    video: GsEncoder {
+                        enc: Box::new(Probe {
+                            in_place,
+                            asked: self.asked.clone(),
+                        }),
+                        src: (capture::PixelFormat::Bgrx, 4, 4),
+                        supports_rfi: false,
+                        wire: GsWire {
+                            au_seq: 1,
+                            inflight: owed,
+                            keyframes,
+                        },
+                        watchdog: EncoderWatchdog::new(),
+                    },
+                    frame_interval: Duration::from_secs_f64(1.0 / 60.0),
+                    next_frame: now,
+                    cap_credit: crate::send_pacing::CaptureCredit::new(now),
+                    rebuilds: 0,
+                    published_hdr: None,
+                    asks: SourceAsks::default(),
+                    health_published_at: now,
+                    stream_start: now,
+                    raw_tx,
+                    sent_batches: 0,
+                    dropped_batches: 0,
+                    fec_pct: 20,
+                    enc_bps: 20_000_000,
+                    adapt: GsAdapt::new(20, 20_000),
+                    adapt_lost_seen: 0,
+                    adapt_supported: true,
+                    fec_pct_live: Arc::new(std::sync::atomic::AtomicU8::new(20)),
+                    stream_bps: Arc::new(std::sync::atomic::AtomicU64::new(20_000_000)),
+                    goodput: Arc::default(),
+                    spread_us: Arc::default(),
+                    perf: false,
+                    fps_t: now,
+                    win: GsWindow::default(),
+                    sid: None,
+                    driver: Default::default(),
+                    last_driver_dropped: 0,
+                    last_dropped_batches: 0,
+                }
+            }
+        }
+
+        /// A failed poll rebuilds the encoder in place, drops what it owed, asks it for a
+        /// keyframe, settles the loop's own keyframe ask, waits out the first backoff and skips
+        /// the rest of the tick.
+        #[test]
+        fn a_poll_error_resets_the_encoder_and_skips_the_tick() {
+            let mut rig = Rig::new();
+            let mut lp = rig.gs_loop(true, 40);
+            let t0 = Instant::now();
+            let mut skip = None;
+            let log = logged(|| skip = Some(lp.recover_stall(Some(anyhow::anyhow!("boom")))));
+            assert!(skip.unwrap().unwrap(), "the rest of the tick is skipped");
+            assert!(t0.elapsed() >= Duration::from_millis(100), "the backoff");
+            assert!(lp.next_frame >= t0 + Duration::from_millis(100));
+            assert_eq!(lp.video.wire.inflight, 0, "what the encoder owed is gone");
+            assert!(lp.video.wire.keyframes.last.is_some_and(|t| t >= t0));
+            assert!(
+                !lp.video.wire.keyframes.owed,
+                "the reset's IDR settles the ask"
+            );
+            assert_eq!(lp.video.watchdog.resets(), 1);
+            drop(lp);
+            let asked = rig.asked.lock().unwrap();
+            assert_eq!((asked.resets, asked.keyframes), (1, 1));
+            assert!(
+                log.contains("encode stall detected — encoder rebuilt in place, forcing an IDR")
+                    && log.contains("reset=1 max=5 why=poll failed: boom"),
+                "{log}"
+            );
+        }
+
+        /// A rung the capture ladder parked resets the encoder in the tick's grab, and the wire
+        /// drops what the reset forfeited.
+        #[test]
+        fn a_parked_encoder_reset_clears_the_wire() {
+            use pf_capture::SourceEvent::RunStage;
+            let mut rig = Rig::new();
+            rig.capturer = Box::new(pf_capture::FakeCapturer {
+                events: [vec![RunStage(pf_frame::recovery::Stage::EncoderReset)]].into(),
+                supervised: Some(Default::default()),
+                ..Default::default()
+            });
+            let mut lp = rig.gs_loop(true, 40);
+            assert!(lp.capture_tick().unwrap().is_some());
+            assert_eq!(lp.video.wire.inflight, 0, "what the encoder owed is gone");
+            assert!(
+                !lp.video.wire.keyframes.owed,
+                "the reset's IDR settles the ask"
+            );
+            drop(lp);
+            let asked = rig.asked.lock().unwrap();
+            assert_eq!((asked.resets, asked.keyframes), (1, 1));
+        }
+
+        /// A frame backlog the stall window cannot explain resets the encoder with no poll
+        /// error, and the log names what tripped it.
+        #[test]
+        fn a_backlog_past_the_window_resets_the_encoder() {
+            let mut rig = Rig::new();
+            let mut lp = rig.gs_loop(true, 200);
+            let mut skip = None;
+            let log = logged(|| skip = Some(lp.recover_stall(None)));
+            assert!(skip.unwrap().unwrap());
+            assert_eq!(lp.video.wire.inflight, 0);
+            assert!(log.contains("with 200 frame(s) in flight"), "{log}");
+            drop(lp);
+            assert_eq!(rig.asked.lock().unwrap().resets, 1);
+        }
+
+        /// A healthy tick resets nothing and waits for nothing.
+        #[test]
+        fn a_healthy_tick_is_left_alone() {
+            let mut rig = Rig::new();
+            let mut lp = rig.gs_loop(true, 3);
+            let before = lp.next_frame;
+            assert!(!lp.recover_stall(None).unwrap());
+            assert_eq!(lp.next_frame, before);
+            assert_eq!(lp.video.wire.inflight, 3);
+            drop(lp);
+            let asked = rig.asked.lock().unwrap();
+            assert_eq!((asked.resets, asked.keyframes), (0, 0));
+        }
+
+        /// Once the reset budget is spent the next stall ends the stream with the stall error
+        /// over its cause, and neither the encoder nor the wire is touched.
+        #[test]
+        fn a_spent_reset_budget_ends_the_stream() {
+            let mut rig = Rig::new();
+            let mut lp = rig.gs_loop(true, 200);
+            for _ in 0..crate::encode_recovery::MAX_ENCODER_RESETS {
+                lp.video.watchdog.spend(lp.frame_interval);
+            }
+            let err = lp.recover_stall(Some(anyhow::anyhow!("boom"))).unwrap_err();
+            assert_eq!(format!("{err:#}"), format!("{STALL_ERROR}: boom"));
+            let err = lp.recover_stall(None).unwrap_err();
+            let err = format!("{err:#}");
+            assert!(
+                err.starts_with(&format!("{STALL_ERROR}: no AU for ")),
+                "{err}"
+            );
+            assert!(err.ends_with("with 200 frame(s) in flight"), "{err}");
+            assert_eq!(lp.video.wire.inflight, 200, "the wire keeps what it owed");
+            assert!(lp.video.wire.keyframes.owed);
+            drop(lp);
+            let asked = rig.asked.lock().unwrap();
+            assert_eq!((asked.resets, asked.keyframes), (0, 0));
+        }
+
+        /// An encoder with no in-place reset ends the stream the same way. The wire keeps what
+        /// it owed, and no keyframe is asked.
+        #[test]
+        fn an_encoder_with_no_in_place_reset_ends_the_stream() {
+            let mut rig = Rig::new();
+            let mut lp = rig.gs_loop(false, 40);
+            let err = lp.recover_stall(Some(anyhow::anyhow!("boom"))).unwrap_err();
+            assert_eq!(format!("{err:#}"), format!("{STALL_ERROR}: boom"));
+            assert_eq!(lp.video.wire.inflight, 40);
+            drop(lp);
+            let asked = rig.asked.lock().unwrap();
+            assert_eq!((asked.resets, asked.keyframes), (1, 0));
+        }
+    }
+
     /// How GameStream starts a game, through the functions `run` calls, row by row from the
     /// launch table ([`crate::session_launch::launch_rows`]). Each test runs in a child with a
     /// scratch config dir.
@@ -2962,6 +3218,286 @@ mod tests {
             assert_eq!(
                 launch_rows::log_lines(&log, 4),
                 ["a", "b", "undo-b", "undo-a"]
+            );
+        }
+    }
+
+    /// What GameStream hands its display and asks of the capture, through the functions `run`
+    /// opens its source with. The display records what it holds and never comes up; the
+    /// capture keeps its request ([`crate::capture::asked`]).
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    mod source {
+        use super::*;
+        use crate::capture::asked::{self, Asked};
+        use crate::session_plan::CaptureBackend;
+        use crate::vdisplay::{Compositor, DisplayKind, GamescopeRoute};
+        use std::sync::Mutex;
+
+        /// The title a launch hands its display.
+        const GAME: &str = "steam steam://rungameid/1";
+
+        /// What a display holds when the registry asks it for a screen.
+        #[derive(Debug, Default, PartialEq)]
+        struct Handed {
+            /// The screen `create` was asked for, as `Debug` prints it.
+            screen: Option<String>,
+            hdr: bool,
+            hw_cursor: bool,
+            join_live: bool,
+            launch: Option<String>,
+            route: Option<GamescopeRoute>,
+            client_fp: Option<[u8; 32]>,
+            topology: Option<crate::vdisplay::policy::Topology>,
+            client_hdr: Option<pf_frame::HdrMeta>,
+            isolation: Option<crate::vdisplay::SessionIsolation>,
+            start_report: bool,
+        }
+
+        /// What a display was handed, and the address of the quit flag it was handed.
+        type Held = Arc<Mutex<(Handed, Option<usize>)>>;
+
+        /// A display that holds what it is handed and never comes up. Its backend name is its
+        /// own, so the registry keeps nothing of it for another test.
+        struct Recorder(DisplayKind, Held);
+
+        impl crate::vdisplay::VirtualDisplay for Recorder {
+            fn kind(&self) -> DisplayKind {
+                self.0
+            }
+            fn name(&self) -> &'static str {
+                "gamestream-recorder"
+            }
+            fn create(
+                &mut self,
+                screen: &crate::vdisplay::Screen,
+            ) -> anyhow::Result<crate::vdisplay::VirtualOutput> {
+                self.1.lock().unwrap().0.screen = Some(format!("{screen:?}"));
+                anyhow::bail!("the recorder never comes up")
+            }
+            fn set_launch_command(&mut self, cmd: Option<String>) {
+                self.1.lock().unwrap().0.launch = cmd;
+            }
+            fn set_gamescope_route(&mut self, route: Option<GamescopeRoute>) {
+                self.1.lock().unwrap().0.route = route;
+            }
+            fn set_session_isolation(&mut self, iso: Option<crate::vdisplay::SessionIsolation>) {
+                self.1.lock().unwrap().0.isolation = iso;
+            }
+            fn set_start_report(&mut self, report: Option<crate::vdisplay::StartReport>) {
+                self.1.lock().unwrap().0.start_report = report.is_some();
+            }
+            fn set_client_identity(&mut self, fingerprint: Option<[u8; 32]>) {
+                self.1.lock().unwrap().0.client_fp = fingerprint;
+            }
+            fn set_topology(&mut self, topology: Option<crate::vdisplay::policy::Topology>) {
+                self.1.lock().unwrap().0.topology = topology;
+            }
+            fn set_join_live(&mut self, on: bool) {
+                self.1.lock().unwrap().0.join_live = on;
+            }
+            fn set_quit_flag(&mut self, quit: Arc<AtomicBool>) {
+                self.1.lock().unwrap().1 = Some(Arc::as_ptr(&quit) as usize);
+            }
+            fn set_client_hdr(&mut self, hdr: Option<pf_frame::HdrMeta>) {
+                self.1.lock().unwrap().0.client_hdr = hdr;
+            }
+            fn set_hdr(&mut self, on: bool) {
+                self.1.lock().unwrap().0.hdr = on;
+            }
+            fn set_hw_cursor(&mut self, on: bool) {
+                self.1.lock().unwrap().0.hw_cursor = on;
+            }
+        }
+
+        /// A Moonlight session's game-lifetime wiring.
+        fn lifetime() -> GameLifetime {
+            GameLifetime {
+                quit: Arc::new(AtomicBool::new(false)),
+                preempted: Arc::new(AtomicBool::new(false)),
+                fingerprint: None,
+                owner_ip: None,
+                av_ping: [0; crate::gamestream::AV_PING_LEN],
+                on_game_exit: Arc::new(|| {}),
+            }
+        }
+
+        /// What a `compositor` display holds when [`open_gs_source_on`] asks it for a screen,
+        /// and whether the only quit flag it was handed is the session's. The registry hands
+        /// it the flag off Linux; Linux's registry keeps the flag itself.
+        fn opened(
+            compositor: Compositor,
+            cfg: &StreamConfig,
+            command: Option<&str>,
+            route: Option<GamescopeRoute>,
+        ) -> (Handed, bool) {
+            let held = Held::default();
+            let life = lifetime();
+            let vd = Box::new(Recorder(DisplayKind::Own(compositor), held.clone()));
+            let joined = cfg.joined.clone();
+            let opened = open_gs_source_on(vd, cfg, command, &life, joined, compositor, route);
+            assert!(opened.is_err(), "the recorder never comes up");
+            let (handed, quit) = std::mem::take(&mut *held.lock().unwrap());
+            let session = Arc::as_ptr(&life.quit) as usize;
+            (
+                handed,
+                quit.map_or(cfg!(target_os = "linux"), |q| q == session),
+            )
+        }
+
+        /// The screen nobody's display of `compositor` is asked for at `(width, height, hz)`.
+        fn screen(compositor: Compositor, (width, height, refresh_hz): (u32, u32, u32)) -> String {
+            let mode = punktfunk_core::Mode {
+                width,
+                height,
+                refresh_hz,
+                refresh_mhz: 0,
+            };
+            let kind = DisplayKind::Own(compositor);
+            format!("{:?}", crate::vdisplay::Screen::without_client(kind, mode))
+        }
+
+        /// GameStream's own display opens at the client's size and rate, not a multiple, for
+        /// nobody's device and glass. It holds the session's HDR, the launch command and the
+        /// route, no join, and no identity, topology, client HDR, isolation or start report.
+        /// gamescope's capture carries no pointer metadata, so the hardware cursor stays off.
+        #[test]
+        fn a_moonlight_display_opens_at_the_clients_mode() {
+            let cfg = StreamConfig {
+                width: 2560,
+                height: 1440,
+                fps: 120,
+                ..cfg(1, true)
+            };
+            let route = Some(GamescopeRoute::Spawn);
+            let (handed, quit) = opened(Compositor::Gamescope, &cfg, Some(GAME), route.clone());
+            assert!(quit, "the session's quit flag");
+            assert_eq!(
+                handed,
+                Handed {
+                    screen: Some(screen(Compositor::Gamescope, (2560, 1440, 120))),
+                    hdr: true,
+                    hw_cursor: false,
+                    join_live: false,
+                    launch: Some(GAME.into()),
+                    route,
+                    client_fp: None,
+                    topology: None,
+                    client_hdr: None,
+                    isolation: None,
+                    start_report: false,
+                }
+            );
+        }
+
+        /// A joiner opens the owner's display at the owner's mode, lit as the owner lit it,
+        /// with join on.
+        #[test]
+        fn a_moonlight_joiner_opens_the_owners_display() {
+            let owner = crate::vdisplay::admission::LiveDisplay {
+                compositor: Some(Compositor::Kwin),
+                hdr: true,
+                ..Default::default()
+            };
+            let cfg = StreamConfig {
+                joined: Some(((3840, 2160, 120), owner)),
+                ..cfg(1, false)
+            };
+            let (handed, quit) = opened(Compositor::Kwin, &cfg, None, None);
+            assert!(quit, "the session's quit flag");
+            assert_eq!(
+                handed,
+                Handed {
+                    screen: Some(screen(Compositor::Kwin, (3840, 2160, 120))),
+                    hdr: true,
+                    hw_cursor: false,
+                    join_live: true,
+                    launch: None,
+                    route: None,
+                    client_fp: None,
+                    topology: None,
+                    client_hdr: None,
+                    isolation: None,
+                    start_report: false,
+                }
+            );
+        }
+
+        /// A rebuild's display holds the launch command again. `run`'s rebuild calls
+        /// `open_gs_virtual_source(&cfg, app, command.as_deref(), life, false, device)` with the
+        /// first open's `command`, so a gamescope spawned for the rebuild starts the title too.
+        #[test]
+        fn a_moonlight_rebuild_hands_the_launch_command_again() {
+            let cfg = cfg(1, false);
+            let route = Some(GamescopeRoute::Spawn);
+            let (first, _) = opened(Compositor::Gamescope, &cfg, Some(GAME), route.clone());
+            let (rebuilt, _) = opened(Compositor::Gamescope, &cfg, Some(GAME), route);
+            assert_eq!(first.launch.as_deref(), Some(GAME));
+            assert_eq!(rebuilt, first);
+        }
+
+        /// What [`gs_capture_output`] asks of the capture on a `compositor` output.
+        fn capture_asked(
+            cfg: &StreamConfig,
+            compositor: Compositor,
+            route: Option<&GamescopeRoute>,
+        ) -> Asked {
+            let mode = Some((cfg.width, cfg.height, cfg.fps));
+            let vout = crate::vdisplay::VirtualOutput::owned(7, mode, Box::new(()));
+            asked::keep();
+            let opened = gs_capture_output(vout, cfg, compositor, route);
+            assert!(opened.is_err(), "the capture keeps its request");
+            asked::take().expect("the capture was asked")
+        }
+
+        /// GameStream's own display asks the capture for the session plan's format, codec and
+        /// capture, the session's encoder, its compositor's producer, the client's rate, the
+        /// first screen, a display of its own and no framing. On gamescope the pointer is read
+        /// from the nested Xwayland where gamescope paints none.
+        #[test]
+        fn a_moonlight_display_asks_the_capture_for_its_plan() {
+            let cfg = cfg(1, false);
+            let encoder = Arc::as_ptr(&cfg.encoder) as usize;
+            let output = |blend| {
+                format!(
+                    "{:?}",
+                    gs_session_plan(&cfg, blend).output_format(&cfg.encoder)
+                )
+            };
+            assert_eq!(
+                capture_asked(&cfg, Compositor::Kwin, None),
+                Asked {
+                    output: output(false),
+                    codec: Some(Codec::H265),
+                    encoder,
+                    capture: CaptureBackend::Portal,
+                    #[cfg(target_os = "linux")]
+                    producer: pf_capture::Producer::Kwin,
+                    stream_hz: 60,
+                    screen: 0,
+                    gamescope_cursor: false,
+                    mirrored: false,
+                    #[cfg(target_os = "macos")]
+                    framing: None,
+                }
+            );
+            let route = GamescopeRoute::Spawn;
+            let blend = gs_cursor_blend(Compositor::Gamescope, Some(&route), &cfg);
+            assert_eq!(
+                capture_asked(&cfg, Compositor::Gamescope, Some(&route)),
+                Asked {
+                    output: output(blend),
+                    codec: Some(Codec::H265),
+                    encoder,
+                    capture: CaptureBackend::Portal,
+                    #[cfg(target_os = "linux")]
+                    producer: pf_capture::Producer::Gamescope,
+                    stream_hz: 60,
+                    screen: 0,
+                    gamescope_cursor: crate::session_plan::gamescope_cursor_for(true, Some(&route)),
+                    mirrored: false,
+                    #[cfg(target_os = "macos")]
+                    framing: None,
+                }
             );
         }
     }

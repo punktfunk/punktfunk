@@ -1115,7 +1115,8 @@ async fn a_drain_ends_once_nothing_can_leave() {
     drain(&stop, || true).await;
     assert!(started.elapsed() < DRAIN, "a closed connection");
 
-    // No identity and a mode no session asks for: no other test's admission reads it.
+    // A join reads any live row, so the row is registered under the registry's test lock.
+    let _registry = crate::session_status::tests::REGISTRY.lock().await;
     let row = register(
         None,
         (1, 1, 3),
