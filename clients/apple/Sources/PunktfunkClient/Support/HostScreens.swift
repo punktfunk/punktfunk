@@ -35,7 +35,8 @@ final class HostScreenStore: ObservableObject {
     /// Write a Screen row's pick on `host`, then ask for the rows again. nil when the host took
     /// it, else the sentence to show; `label` is the row's word.
     func pick(
-        _ pick: ScreenPick, label: String, on host: StoredHost, port: UInt16? = nil
+        _ pick: ScreenPick, label: String, as profile: String? = nil, on host: StoredHost,
+        port: UInt16? = nil
     ) async -> String? {
         defer {
             cache.invalidate(host.id.uuidString, keepValue: true)
@@ -43,7 +44,7 @@ final class HostScreenStore: ObservableObject {
         }
         do {
             let target = try MgmtTarget.make(host: host, port: port).get()
-            try await LibraryClient.setScreen(pick, on: target)
+            try await LibraryClient.setScreen(pick, as: profile, on: target)
             return nil
         } catch let missing as MgmtTargetMissing {
             return missing.sentence

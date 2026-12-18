@@ -129,7 +129,7 @@ extension ConsoleModel {
             endGame(
                 addr: a["addr"] as? String ?? "", mgmt: port(a["mgmt"]),
                 fp: a["fp_hex"] as? String ?? "", appID: a["app_id"] as? String ?? "",
-                title: a["title"] as? String ?? "")
+                title: a["title"] as? String ?? "", profile: a["profile"] as? String)
         case .install:
             guard let action = InstallAction(rawValue: a["action"] as? String ?? "") else { return }
             changeInstall(
@@ -141,7 +141,8 @@ extension ConsoleModel {
         case .setScreen:
             setScreen(
                 fp: a["fp_hex"] as? String ?? "", mgmt: port(a["mgmt"]),
-                pick: ConsoleJSON.screenPick(a), label: a["label"] as? String ?? "")
+                pick: ConsoleJSON.screenPick(a), label: a["label"] as? String ?? "",
+                profile: a["profile"] as? String)
         case .padAction:
             padAction(
                 a["action"] as? String ?? "", key: a["pad_key"] as? String ?? "",
@@ -731,14 +732,16 @@ extension ConsoleModel {
         }
     }
 
-    /// End a title this device launched, say how it went, then re-read what the host runs so
-    /// the poster's badge follows.
-    private func endGame(addr: String, mgmt: UInt16, fp: String, appID: String, title: String) {
+    /// End a title this device launched, as `profile` on a split side, say how it went, then
+    /// re-read what the host runs so the poster's badge follows.
+    private func endGame(
+        addr: String, mgmt: UInt16, fp: String, appID: String, title: String, profile: String?
+    ) {
         guard let host = host(fp: fp, addr: addr, port: 0),
               let target = MgmtTarget.make(host: host, port: mgmt).target(orSay: notice)
         else { return }
         Task { [weak self] in
-            let outcome = await LibraryClient.endGame(appID: appID, on: target)
+            let outcome = await LibraryClient.endGame(appID: appID, as: profile, on: target)
             self?.notice(outcome.notice(title: title))
             self?.fetchLibrary(addr: addr, mgmt: mgmt, fp: fp, refreshOnly: true)
         }
@@ -760,12 +763,16 @@ extension ConsoleModel {
         }
     }
 
-    /// Write a Screen row's pick on the host. Only a refusal says anything: the pick shows on
-    /// the card once the rows come back.
-    private func setScreen(fp: String, mgmt: UInt16, pick: ScreenPick?, label: String) {
+    /// Write a Screen row's pick on the host, as `profile` on a split side. Only a refusal says
+    /// anything: the pick shows on the card once the rows come back.
+    private func setScreen(
+        fp: String, mgmt: UInt16, pick: ScreenPick?, label: String, profile: String?
+    ) {
         guard let host = host(fp: fp, addr: "", port: 0), let pick else { return }
         Task { [weak self] in
-            if let why = await self?.screens.pick(pick, label: label, on: host, port: mgmt) {
+            if let why = await self?.screens.pick(
+                pick, label: label, as: profile, on: host, port: mgmt)
+            {
                 self?.notice(why)
             }
         }

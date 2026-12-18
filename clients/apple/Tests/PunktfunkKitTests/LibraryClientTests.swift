@@ -137,6 +137,15 @@ final class LibraryClientTests: XCTestCase {
             LibraryClient.pagePath(cursor: "a+b="), "/api/v1/library/page?limit=200&cursor=a%2Bb%3D")
     }
 
+    /// A split side's End game and screen pick name its profile with `as=`; with no profile the
+    /// path stays the box's.
+    func testASideCallNamesItsProfile() {
+        XCTAssertEqual(
+            LibraryClient.named("/api/v1/game/end", as: "p 1"), "/api/v1/game/end?as=p%201")
+        XCTAssertEqual(LibraryClient.named("/api/v1/game/end", as: nil), "/api/v1/game/end")
+        XCTAssertEqual(LibraryClient.named("/a?b=1", as: "p1"), "/a?b=1&as=p1")
+    }
+
     /// An id stays one segment: a `/` or `?` in it can't reach another route.
     func testAnIdIsOnePathSegment() {
         XCTAssertEqual(LibraryClient.pathSegment("steam:570"), "steam:570")

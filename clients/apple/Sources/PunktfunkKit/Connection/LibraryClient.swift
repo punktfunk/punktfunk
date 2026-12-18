@@ -650,6 +650,12 @@ public enum LibraryClient {
             withAllowedCharacters: CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~")))
     }
 
+    /// `path` naming `profile` with the `as` query, as a side's call does; nil leaves it as it is.
+    static func named(_ path: String, as profile: String?) -> String {
+        guard let profile, let id = queryValue(profile) else { return path }
+        return path + (path.contains("?") ? "&" : "?") + "as=" + id
+    }
+
     /// `s` as one path segment: unreserved characters and `:` stay, the rest is percent-encoded.
     static func pathSegment(_ s: String) -> String {
         s.addingPercentEncoding(
@@ -707,11 +713,7 @@ public enum LibraryClient {
     ) async throws -> Catalog {
         func walk(_ profile: String?) async throws -> (items: [GameEntry], seq: UInt64?) {
             func body(_ path: String) async throws -> Data {
-                var path = path
-                if let profile, let id = queryValue(profile) {
-                    path += (path.contains("?") ? "&" : "?") + "as=" + id
-                }
-                let response = try await get(path)
+                let response = try await get(named(path, as: profile))
                 if profile != nil, response.status == 404,
                    (try? JSONDecoder().decode(Coded.self, from: response.body))?.code
                        == "profile_unknown"
@@ -896,14 +898,18 @@ public enum LibraryClient {
     }
 
     /// End one title on the host, live session included (`POST /api/v1/game/end`). The host ends
-    /// it only if this device launched it. Never throws: every outcome is something to tell the
+    /// it only if this device launched it. `profile` names a split side's profile, so a box's
+    /// door ends it on that profile's seat. Never throws: every outcome is something to tell the
     /// player.
-    public static func endGame(appID: String, on target: MgmtTarget) async -> GameEndOutcome {
+    public static func endGame(
+        appID: String, as profile: String? = nil, on target: MgmtTarget
+    ) async -> GameEndOutcome {
         let body = (try? JSONSerialization.data(
             withJSONObject: ["app_id": appID, "streaming": true])) ?? Data()
         do {
             let response = try await send(
-                "/api/v1/game/end", to: target, method: "POST", body: (body, "application/json"))
+                named("/api/v1/game/end", as: profile), to: target, method: "POST",
+                body: (body, "application/json"))
             return .from(status: response.status)
         } catch {
             return .failed(error.localizedDescription)
