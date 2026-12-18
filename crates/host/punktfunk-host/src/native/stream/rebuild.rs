@@ -325,7 +325,13 @@ impl StreamState {
     /// Plan `ask` and perform it: prepare (snapshot what it changes, apply the display change),
     /// build, then commit or roll back. `Err` only where the plan ends the session on a failed
     /// build. The live mode asked again still tells the control task what is delivered (S5-6).
+    /// A VR session has no display: it rebuilds its encoder for a rate and keeps everything else.
     pub(super) fn rebuild(&mut self, ask: RebuildAsk) -> Result<Rebuilt> {
+        if self.vr.is_some() && !matches!(ask, RebuildAsk::Bitrate(_)) {
+            return Ok(Rebuilt::Kept(anyhow::anyhow!(
+                "a vr session has no display to rebuild"
+            )));
+        }
         let Some(plan) = rebuild_plan::plan(&ask, &self.rebuild_facts()) else {
             if let RebuildAsk::Mode(asked) = ask {
                 self.tell(self.live.geometry.delivered() != asked.mode());
@@ -1007,11 +1013,14 @@ impl StreamState {
             .map(drop)
     }
 
-    /// Capture failed. On Linux a dedicated game session whose game exited emits `game.exited`
-    /// and ends cleanly (`Ok(false)`); otherwise [`rebuild_after_capture_loss`], re-detecting
-    /// the live compositor each attempt. `Err` = the rebuild budget or the rebuild count is
-    /// exhausted.
+    /// Capture failed. A VR session waits for a new source ([`Self::on_vr_lost`]). On Linux a
+    /// dedicated game session whose game exited emits `game.exited` and ends cleanly
+    /// (`Ok(false)`); otherwise [`rebuild_after_capture_loss`], re-detecting the live compositor
+    /// each attempt. `Err` = the rebuild budget or the rebuild count is exhausted.
     pub(super) fn on_capture_lost(&mut self, e: anyhow::Error) -> Result<bool> {
+        if self.vr.is_some() {
+            return self.on_vr_lost(e).map(|()| true);
+        }
         if self.end_on_game_exit() {
             return Ok(false);
         }

@@ -685,6 +685,7 @@ pub(super) mod tests {
                 format_rx: std::sync::mpsc::channel().1,
                 format_result_tx: codec_tx,
             },
+            vr: None,
         };
         Fake {
             st,

@@ -100,40 +100,53 @@ pub(super) fn plan_for(
     compositor: crate::vdisplay::Compositor,
     route: Option<&crate::vdisplay::GamescopeRoute>,
 ) -> crate::session_plan::SessionPlan {
-    let (bit_depth, hdr) = (v.bit_depth, v.hdr);
-    let mut plan = crate::session_plan::SessionPlan::resolve(
-        &terms.encoder,
-        bit_depth,
-        hdr,
-        v.chroma,
-        codec,
-        crate::session_plan::cursor_blend_for(
-            terms.cursor_forward,
-            compositor,
-            codec,
-            bit_depth,
-            hdr,
-            route,
-            &terms.encoder,
-        ),
+    let blend = crate::session_plan::cursor_blend_for(
         terms.cursor_forward,
-        terms.slices,
-    )
-    .mirroring(tenure.mirrors());
+        compositor,
+        codec,
+        v.bit_depth,
+        v.hdr,
+        route,
+        &terms.encoder,
+    );
+    let mut plan = plan_off_display(terms, codec, v, tenure, blend);
     // After resolve: a self-painting gamescope node would otherwise get a second XFixes pointer.
     plan.gamescope_cursor =
         crate::session_plan::gamescope_cursor_for(compositor.pointer().has_own_seat(), route);
     plan.sdr10_native = crate::session_plan::sdr10_native_for(&plan, compositor, route);
-    plan.studio_asked = terms.studio_asked;
-    plan.pyrowave_bpp = terms.pyrowave_bpp;
-    if codec == crate::encode::Codec::PyroWave {
-        plan.wire_chunk = Some(terms.shard_payload);
-    }
     if tenure.join_live() {
         plan.sharing_live_display()
     } else {
         plan
     }
+}
+
+/// What [`plan_for`] settles before it asks the display: the encoder, the format, the slices and
+/// the PyroWave terms, with `cursor_blend` as given. A VR session, which has no display, runs it.
+pub(super) fn plan_off_display(
+    terms: &super::super::handshake::SessionTerms,
+    codec: crate::encode::Codec,
+    v: &super::super::handshake::Verdict,
+    tenure: &crate::native::geometry::Tenure,
+    cursor_blend: bool,
+) -> crate::session_plan::SessionPlan {
+    let mut plan = crate::session_plan::SessionPlan::resolve(
+        &terms.encoder,
+        v.bit_depth,
+        v.hdr,
+        v.chroma,
+        codec,
+        cursor_blend,
+        terms.cursor_forward,
+        terms.slices,
+    )
+    .mirroring(tenure.mirrors());
+    plan.studio_asked = terms.studio_asked;
+    plan.pyrowave_bpp = terms.pyrowave_bpp;
+    if codec == crate::encode::Codec::PyroWave {
+        plan.wire_chunk = Some(terms.shard_payload);
+    }
+    plan
 }
 
 /// Build display + pipeline at Welcome time, with the plan and display request bring-up would

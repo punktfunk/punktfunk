@@ -4802,6 +4802,7 @@ dependencies = [
  "pf-seats",
  "pf-update-check",
  "pf-vdisplay",
+ "pf-vr",
  "pf-win-display",
  "pf-zerocopy",
  "punktfunk-core",

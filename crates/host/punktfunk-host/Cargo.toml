@@ -45,6 +45,9 @@ pf-frame = { path = "../pf-frame" }
 # Windows display-topology helpers (CCD/GDI mode-set, PnP monitor devnodes, display-change watch).
 # Empty on non-Windows, so it lives in the main deps.
 pf-win-display = { path = "../pf-win-display" }
+# The VR source: the SteamVR driver socket and the frames it hands over. Empty on non-Linux, so
+# it lives in the main deps.
+pf-vr = { path = "../pf-vr" }
 # Video encode backends (NVENC/VAAPI/AMF/QSV/Vulkan-Video/PyroWave/openh264) behind one Encoder
 # trait. The host's nvenc/qsv/vulkan-encode/pyrowave features forward here (see [features]); the
 # encoder deps (the NVENC SDK, openh264, pyrowave-sys) are declared in pf-encode and its sub-crates.
