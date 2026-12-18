@@ -724,7 +724,7 @@ fn rom_root(
     if game.is_none() && (in_prefix || off_limits.libraries.iter().any(in_library)) {
         return Err(Refused::InLibrary);
     }
-    if off_limits.steam.reached_from(&root) {
+    if off_limits.steam.reached_from(&root) || (game.is_some() && holds_windows_steam(&root)) {
         return Err(Refused::SteamSignIn);
     }
     if !reads(&root) {
@@ -756,7 +756,7 @@ pub(super) fn shareable(
 /// The id of the Proton prefix whose game folder `root` is: a folder below its `drive_c`,
 /// outside the `users`, `ProgramData` and `windows` folders that hold the prefix's accounts and
 /// settings. Not a `Program Files` folder itself, which holds every program of the prefix, nor
-/// a Windows Steam in one, which holds that Steam's sign-in.
+/// a folder in a `Steam` one, a Windows Steam that holds its sign-in.
 fn prefix_game(root: &Path) -> Option<&str> {
     let (id, below) = prefix_parts(root)?;
     let ["drive_c", top, rest @ ..] = below.as_slice() else {
@@ -764,12 +764,34 @@ fn prefix_game(root: &Path) -> Option<&str> {
     };
     let private = match top.to_lowercase().as_str() {
         "users" | "programdata" | "windows" => true,
-        "program files" | "program files (x86)" => rest
-            .first()
-            .is_none_or(|app| app.eq_ignore_ascii_case("steam")),
+        "program files" | "program files (x86)" => rest.is_empty(),
         _ => false,
     };
-    (!private).then_some(id)
+    let in_steam = below.iter().any(|part| part.eq_ignore_ascii_case("steam"));
+    (!private && !in_steam).then_some(id)
+}
+
+/// Whether `root`, or a folder in it, holds a Windows Steam: a `Steam` folder with `steam.exe`,
+/// whose install folder keeps its sign-in. It looks two folders deep, as far as a launcher's
+/// folder puts one.
+fn holds_windows_steam(root: &Path) -> bool {
+    let folders = |dir: &Path| -> Vec<PathBuf> {
+        let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+        let folders = entries.filter(|e| e.file_type().is_ok_and(|t| t.is_dir()));
+        folders.map(|e| e.path()).collect()
+    };
+    let is_steam = |dir: &Path| {
+        let has_exe = || {
+            let mut entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+            entries.any(|e| e.file_name().eq_ignore_ascii_case("steam.exe"))
+        };
+        dir.file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("steam"))
+            && has_exe()
+    };
+    folders(root)
+        .iter()
+        .any(|dir| is_steam(dir) || folders(dir).iter().any(|inner| is_steam(inner)))
 }
 
 /// The Proton prefix `root` lies in: its id, and the parts of `root` below its `pfx`. Steam
@@ -1754,6 +1776,8 @@ mod tests {
             format!("{pfx}/drive_c/Program Files (x86)"),
             format!("{pfx}/drive_c/Program Files (x86)/Steam/config"),
             format!("{pfx}/drive_c/program files/steam"),
+            format!("{pfx}/drive_c/Steam"),
+            format!("{pfx}/drive_c/Games/Steam/userdata"),
             "drive/steamapps/compatdata".to_owned(),
             "drive/steamapps/common/Game".to_owned(),
             "other/steamapps/compatdata".to_owned(),
@@ -1774,6 +1798,11 @@ mod tests {
             let shown = dir(shown);
             assert_eq!(reason(&shown, runs(222)), Ok(shown.clone()));
         }
+        let launchers = dir(&format!("{pfx}/drive_c/Launchers"));
+        std::fs::create_dir_all(launchers.join("Valve/Steam")).unwrap();
+        assert_eq!(reason(&launchers, runs(222)), Ok(launchers.clone()));
+        std::fs::write(launchers.join("Valve/Steam/steam.exe"), "").unwrap();
+        assert_eq!(reason(&launchers, runs(222)), Err(Refused::SteamSignIn));
         let own = dir("linked/222/pfx/drive_c/Games/G");
         assert_eq!(reason(&own, runs(222)), Err(Refused::OwnPrefix));
         let compatdata = base.join("drive/steamapps/compatdata");
