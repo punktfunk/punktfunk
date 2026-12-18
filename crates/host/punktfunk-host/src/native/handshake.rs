@@ -2352,7 +2352,8 @@ pub(crate) mod tests {
         let ms = std::time::Duration::from_millis;
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let stops = std::slice::from_ref(&stop);
-        // No identity and a mode no session asks for: no other test's admission reads it.
+        // A joiner reads the oldest row at any mode, so the rows live under the registry lock.
+        let _registry = crate::session_status::tests::REGISTRY.lock().await;
         let row = || {
             register(
                 None,
