@@ -91,14 +91,15 @@ can't close.
 
 ## HDR
 
-HDR belongs to the screen, not to a side. While two or more sides play, the screen is HDR only if
-every stream is. When one plays SDR, Punktfunk asks every host for SDR, the stream already
+On Linux and Windows, HDR belongs to the screen, not to a side. While two or more sides play, the
+screen is HDR only if every stream is. When one plays SDR, Punktfunk asks every host for SDR, the stream already
 playing included. It doesn't tone-map one side to match another.
 
 Closing a side brings HDR back when no side left open is SDR by itself. A game ending doesn't. See
 [HDR](/docs/hdr) for what a stream needs to be HDR.
 
-<!-- Mac HDR: pending the maintainer's answer -->
+On the Mac, each side keeps its own HDR or SDR. macOS shows both side by side, so one SDR stream
+doesn't change the others.
 
 ## Sound, microphone and clipboard
 
