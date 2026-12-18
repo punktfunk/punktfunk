@@ -497,6 +497,11 @@ public final class PunktfunkConnection: @unchecked Sendable {
     /// Same role for each further screen's pump, screens 1 to 3: one screen's poll never waits on
     /// another's.
     private let screenLocks = [NSLock(), NSLock(), NSLock()]
+    /// Same role for the VR haptic puller (`nextHapticPulse`, its own core plane).
+    private let hapticLock = NSLock()
+    /// Held by `renderPose` alone, so the presenter never waits on `abiLock`, which a send
+    /// holds across a clipboard copy or a datagram. close() takes it before clearing `handle`.
+    private let renderPoseLock = NSLock()
 
     /// What this session resolved at connect: the kit-side readers (presenter, input, the
     /// match-window follower) read these, never the globals, so two windows keep their own.
@@ -1023,6 +1028,10 @@ public final class PunktfunkConnection: @unchecked Sendable {
     /// not say.
     public private(set) var screenRoleReason = ScreenRoleReason.asAsked
 
+    /// The size the host renders each eye at, as it answered `vrHeadset`; nil in a session
+    /// without VR. As it started.
+    public private(set) var vrEyeSize: (width: UInt32, height: UInt32)?
+
     /// The stream-start line for a preset's screen the host did not give; nil when it did.
     public var screenWishLine: String? {
         ScreenWish.line(wish: settings.hostScreen, reason: screenRoleReason)
@@ -1346,6 +1355,8 @@ public final class PunktfunkConnection: @unchecked Sendable {
         screens: ScreenAsk = .none,
         showsScreens: Bool = false,
         unlock: ProfileUnlock? = nil,
+        // The headset this session streams to; nil is a plain session. Read `vrEyeSize` after.
+        vrHeadset: VrHeadset? = nil,
         // Called once, on this thread, when the host answers that its operator is deciding about
         // this device; the connect then waits for that verdict instead of `timeoutMs`.
         onPending: (@Sendable () -> Void)? = nil
@@ -1415,6 +1426,7 @@ public final class PunktfunkConnection: @unchecked Sendable {
         // This build asks for a locked profile's password and dials again.
         opts.prompts_unlock = 1
         opts.timeout_ms = timeoutMs
+        vrHeadset?.apply(to: &opts)
         // The callback runs inside the connect call below, so the box only has to outlive it.
         let pending = onPending.map(PendingCallback.init)
         if let pending {
@@ -1569,6 +1581,9 @@ public final class PunktfunkConnection: @unchecked Sendable {
         var mgmt: UInt16 = 0
         _ = punktfunk_connection_mgmt_port(opened, &mgmt)
         hostMgmtPort = mgmt
+        var eyeWidth: UInt32 = 0, eyeHeight: UInt32 = 0
+        _ = punktfunk_connection_vr_eye_size(opened, &eyeWidth, &eyeHeight)
+        vrEyeSize = eyeWidth > 0 && eyeHeight > 0 ? (eyeWidth, eyeHeight) : nil
         // Every update with a route nudges the core, the first included: a nudge is one datagram.
         pathMonitor.pathUpdateHandler = { [weak self] path in
             if path.status == .satisfied { self?.pathChanged() }
@@ -2463,6 +2478,43 @@ public final class PunktfunkConnection: @unchecked Sendable {
         }
     }
 
+    /// The pose the host rendered frame `frameIndex` (`AccessUnit.frameIndex`) at; nil outside VR,
+    /// for a frame whose trailer did not check out, and for a frame long since decoded. The
+    /// presenter's call, once per decoded frame. It takes only `renderPoseLock`, which nothing
+    /// else holds but close(), and the core's own short mutex: it never waits on a send or a pull.
+    public func renderPose(frameIndex: UInt32) -> VrRenderPose? {
+        renderPoseLock.lock()
+        defer { renderPoseLock.unlock() }
+        // `handle` changes only in init and in close(), which holds this lock to clear it.
+        guard let h = handle else { return nil }
+        var out = PunktfunkVrRenderPose()
+        guard punktfunk_connection_vr_render_pose(h, frameIndex, &out) == statusOK else {
+            return nil
+        }
+        return VrRenderPose(out)
+    }
+
+    /// Send one pose sample; the core numbers it. False outside VR, after close, and for a value
+    /// that is not finite in a present body. Thread-safe.
+    @discardableResult
+    public func sendVrPose(_ pose: VrPose) -> Bool {
+        var c = pose.c
+        return withLiveHandle(or: false) { h in
+            punktfunk_connection_send_vr_pose(h, &c) == statusOK
+        }
+    }
+
+    /// Pull the next haptic pulse for a VR controller; nil on timeout, and always outside VR.
+    /// Throws `.closed` once the session ended. One puller.
+    public func nextHapticPulse(timeoutMs: UInt32 = 0) throws -> VrHapticPulse? {
+        var out = PunktfunkVrHapticPulse()
+        return try poll(hapticLock) { h in
+            punktfunk_connection_next_vr_haptic(h, &out, timeoutMs)
+        } decode: {
+            VrHapticPulse(out)
+        }
+    }
+
     /// Send one input event (delivered to the host as a QUIC datagram). Thread-safe;
     /// silently dropped after close. The core drops an event whose class the live grants
     /// refuse, so no caller re-checks after a mid-session grant edit.
@@ -2546,10 +2598,14 @@ public final class PunktfunkConnection: @unchecked Sendable {
         cursorLock.lock()
         checkLock.lock()
         screenLocks.forEach { $0.lock() }
+        hapticLock.lock()
+        renderPoseLock.lock()
         abiLock.lock()
         let h = handle
         handle = nil
         abiLock.unlock()
+        renderPoseLock.unlock()
+        hapticLock.unlock()
         screenLocks.reversed().forEach { $0.unlock() }
         checkLock.unlock()
         cursorLock.unlock()

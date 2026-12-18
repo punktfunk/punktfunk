@@ -27,6 +27,7 @@ on:
     branches: [main]
     paths:
       - '.cargo/**'
+      - 'crates/client/pf-psvr2/**'
       - 'crates/client/punktfunk-ffi/**'
       - 'crates/codec/pf-bitstream/**'
       - 'crates/core/pf-update-check/**'
@@ -77,6 +78,7 @@ on:
   pull_request:
     paths:
       - '.cargo/**'
+      - 'crates/client/pf-psvr2/**'
       - 'crates/client/punktfunk-ffi/**'
       - 'crates/codec/pf-bitstream/**'
       - 'crates/core/pf-update-check/**'

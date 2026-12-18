@@ -31,13 +31,13 @@ static PunktfunkConfig make_config(uint32_t role, uint32_t drop_period) {
 int main(void) {
     printf("punktfunk C ABI harness (abi_version=%u)\n", punktfunk_abi_version());
 
-    /* PunktfunkConnectOpts: the C compiler agrees with Rust's const-asserted layout, 224 bytes on
-     * 64-bit and 160 on 32-bit with no tail padding, so an appended field never lands in bytes an
+    /* PunktfunkConnectOpts and the VR structs: the C compiler agrees with Rust's const-asserted
+     * layout, with no tail padding, so an appended field never lands in bytes an
      * older caller's sizeof covered. The size-prefix guard rejects an undersized struct as a
      * status, not a read. Only the `cargo test --test c_abi` build defines
      * PUNKTFUNK_FEATURE_QUIC; run.sh builds default features and skips this block. */
 #ifdef PUNKTFUNK_FEATURE_QUIC
-    if (sizeof(PunktfunkConnectOpts) != (sizeof(void *) == 8 ? 264u : 184u)
+    if (sizeof(PunktfunkConnectOpts) != (sizeof(void *) == 8 ? 360u : 280u)
         || offsetof(PunktfunkConnectOpts, video_fit) != (sizeof(void *) == 8 ? 100u : 72u)
         || offsetof(PunktfunkConnectOpts, delivery_flags) != (sizeof(void *) == 8 ? 121u : 85u)
         || offsetof(PunktfunkConnectOpts, profile_id) != (sizeof(void *) == 8 ? 128u : 92u)
@@ -55,6 +55,12 @@ int main(void) {
         || offsetof(PunktfunkConnectOpts, pq_cert_pem) != (sizeof(void *) == 8 ? 232u : 164u)
         || offsetof(PunktfunkConnectOpts, pq_pin_confirmed) != (sizeof(void *) == 8 ? 256u : 176u)
         || offsetof(PunktfunkConnectOpts, monitor_width_mm) != (sizeof(void *) == 8 ? 258u : 178u)
+        || offsetof(PunktfunkConnectOpts, vr_projection) != (sizeof(void *) == 8 ? 264u : 184u)
+        || offsetof(PunktfunkConnectOpts, vr_headset) != (sizeof(void *) == 8 ? 356u : 276u)
+        || sizeof(PunktfunkVrPose) != 304u || offsetof(PunktfunkVrPose, head) != 24u
+        || offsetof(PunktfunkVrPose, eyes) != 264u || sizeof(PunktfunkVrRenderPose) != 40u
+        || sizeof(PunktfunkVrHapticPulse) != 16u || sizeof(PunktfunkPsvr2Pose) != 72u
+        || sizeof(PunktfunkPsvr2Gaze) != 84u || sizeof(PunktfunkPsvr2Distortion) != 36u
         || sizeof(PunktfunkProfileUnlock) != (sizeof(void *) == 8 ? 40u : 24u)
         || sizeof(PunktfunkScreen) != 24u || sizeof(PunktfunkScreenView) != 8u
         || sizeof(PunktfunkScreenArea) != 20u) {

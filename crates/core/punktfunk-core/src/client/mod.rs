@@ -2057,10 +2057,10 @@ impl NativeClient {
         })
     }
 
-    /// The next haptic pulse for a VR controller. `None` on timeout, on end, and always
-    /// outside VR.
-    pub fn next_haptic_pulse(&self, timeout: Duration) -> Option<crate::quic::v2::vr::HapticPulse> {
-        pull(&self.planes.haptic, timeout).ok()
+    /// The next haptic pulse for a VR controller. `NoFrame` on timeout, and until the end
+    /// outside VR; `Closed` once the session ended.
+    pub fn next_haptic_pulse(&self, timeout: Duration) -> Result<crate::quic::v2::vr::HapticPulse> {
+        pull(&self.planes.haptic, timeout)
     }
 
     /// RGBA cursor bitmap + hotspot, on pointer-bitmap change. Cache by `serial`;

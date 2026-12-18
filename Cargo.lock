@@ -4741,6 +4741,7 @@ dependencies = [
  "opus",
  "pf-bitstream",
  "pf-l10n",
+ "pf-psvr2",
  "punktfunk-core",
  "quinn",
  "rand",

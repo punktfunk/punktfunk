@@ -390,6 +390,88 @@
 // Most findings one report carries; the rules can produce seven.
 #define PUNKTFUNK_HEALTH_FINDINGS_MAX 8
 
+// `PunktfunkConnectOpts::vr_devices`: the headset tracks the eyes.
+#define PUNKTFUNK_VR_GAZE 1
+
+// `PunktfunkConnectOpts::vr_devices`: a left controller.
+#define PUNKTFUNK_VR_LEFT_CONTROLLER 2
+
+// `PunktfunkConnectOpts::vr_devices`: a right controller.
+#define PUNKTFUNK_VR_RIGHT_CONTROLLER 4
+
+// [`PunktfunkVrPose::present`]: `head` holds a pose.
+#define PUNKTFUNK_VR_POSE_HEAD 1
+
+// [`PunktfunkVrPose::present`]: `left` holds a controller.
+#define PUNKTFUNK_VR_POSE_LEFT 2
+
+// [`PunktfunkVrPose::present`]: `right` holds a controller.
+#define PUNKTFUNK_VR_POSE_RIGHT 4
+
+// [`PunktfunkVrPose::present`]: `eyes` holds a reading.
+#define PUNKTFUNK_VR_POSE_EYES 8
+
+// [`PunktfunkVrBody::tracking`]: connected, no pose to trust. Any unknown value reads as this.
+#define PUNKTFUNK_VR_TRACKING_LOST 0
+
+// [`PunktfunkVrBody::tracking`]: tracked.
+#define PUNKTFUNK_VR_TRACKING_TRACKED 1
+
+// [`PunktfunkVrBody::tracking`]: orientation from the device's own sensors, position held.
+#define PUNKTFUNK_VR_TRACKING_ROTATION_ONLY 2
+
+// [`PunktfunkVrBody::tracking`]: tracked, outside the space the tracker covers well.
+#define PUNKTFUNK_VR_TRACKING_OUT_OF_RANGE 3
+
+// [`PunktfunkVrController::buttons`] and `touches` bits. A touch bit is a finger resting on the
+// control the same bit presses.
+#define PUNKTFUNK_VR_BUTTON_TRIGGER (1 << 0)
+
+// See [`PUNKTFUNK_VR_BUTTON_TRIGGER`].
+#define PUNKTFUNK_VR_BUTTON_GRIP (1 << 1)
+
+// See [`PUNKTFUNK_VR_BUTTON_TRIGGER`].
+#define PUNKTFUNK_VR_BUTTON_STICK (1 << 2)
+
+// See [`PUNKTFUNK_VR_BUTTON_TRIGGER`].
+#define PUNKTFUNK_VR_BUTTON_SYSTEM (1 << 3)
+
+// See [`PUNKTFUNK_VR_BUTTON_TRIGGER`].
+#define PUNKTFUNK_VR_BUTTON_MENU (1 << 4)
+
+// The lower face button.
+#define PUNKTFUNK_VR_BUTTON_A (1 << 5)
+
+// The upper face button.
+#define PUNKTFUNK_VR_BUTTON_B (1 << 6)
+
+// [`PunktfunkVrController::battery`]: the charge is not known.
+#define PUNKTFUNK_VR_BATTERY_UNKNOWN 255
+
+// [`PunktfunkVrEyes::valid`]: the left gaze is set.
+#define PUNKTFUNK_VR_EYE_LEFT_GAZE 1
+
+// [`PunktfunkVrEyes::valid`]: the right gaze is set.
+#define PUNKTFUNK_VR_EYE_RIGHT_GAZE 2
+
+// [`PunktfunkVrEyes::valid`]: the left openness is set.
+#define PUNKTFUNK_VR_EYE_LEFT_OPENNESS 4
+
+// [`PunktfunkVrEyes::valid`]: the right openness is set.
+#define PUNKTFUNK_VR_EYE_RIGHT_OPENNESS 8
+
+// [`PunktfunkVrRenderPose::range`]: BT.709 with the sRGB curve.
+#define PUNKTFUNK_VR_RANGE_SDR 0
+
+// [`PunktfunkVrRenderPose::range`]: BT.2020 with the PQ curve.
+#define PUNKTFUNK_VR_RANGE_PQ 1
+
+// [`PunktfunkVrHapticPulse::hand`]: the left controller.
+#define PUNKTFUNK_VR_HAND_LEFT 0
+
+// [`PunktfunkVrHapticPulse::hand`]: the right controller.
+#define PUNKTFUNK_VR_HAND_RIGHT 1
+
 // [`punktfunk_au_admission_note`]'s `concealed`: the lane has no concealer.
 #define PUNKTFUNK_CONCEALED_NONE 0
 
@@ -398,6 +480,66 @@
 
 // Nothing can stand in for the lost reference.
 #define PUNKTFUNK_CONCEALED_UNRECOVERABLE 2
+
+// Why a report was not taken (`refused` of the feed calls). A refused report changes nothing.
+#define PUNKTFUNK_PSVR2_TAKEN 0
+
+// Shorter than its layout, or without its signature.
+#define PUNKTFUNK_PSVR2_REFUSED_PARSE 1
+
+// Not newer than the last report taken.
+#define PUNKTFUNK_PSVR2_REFUSED_OUT_OF_ORDER 2
+
+// A pose report over 500 ms older than the motion stream: left in the endpoint from before.
+#define PUNKTFUNK_PSVR2_REFUSED_STALE 3
+
+// A motion report that ends inside a sample.
+#define PUNKTFUNK_PSVR2_REFUSED_TRUNCATED 4
+
+// A pose report with no unit quaternion or a position past 100 m.
+#define PUNKTFUNK_PSVR2_REFUSED_BAD_POSE 5
+
+// The report's headset time is out of step with its arrival. Three in a row from one stream
+// start a new tracker, with a new `tracking_generation`.
+#define PUNKTFUNK_PSVR2_REFUSED_OUT_OF_STEP 6
+
+// [`PunktfunkPsvr2Pose::flags`]: `linear_velocity` is measured; zero otherwise.
+#define PUNKTFUNK_PSVR2_LINEAR_VELOCITY 1
+
+// [`PunktfunkPsvr2Pose::flags`]: `angular_velocity` is measured; zero otherwise.
+#define PUNKTFUNK_PSVR2_ANGULAR_VELOCITY 2
+
+// [`PunktfunkPsvr2Pose::flags`]: carried on by motion samples. Clear until they arrive: the
+// pose is then the last pose report.
+#define PUNKTFUNK_PSVR2_PREDICTED 4
+
+// [`PunktfunkPsvr2Eye::valid`]: `direction` is set.
+#define PUNKTFUNK_PSVR2_EYE_DIRECTION 1
+
+// [`PunktfunkPsvr2Eye::valid`]: `origin_mm` is set.
+#define PUNKTFUNK_PSVR2_EYE_ORIGIN 2
+
+// [`PunktfunkPsvr2Eye::valid`]: `pupil_diameter_mm` is set.
+#define PUNKTFUNK_PSVR2_EYE_PUPIL 4
+
+// [`PunktfunkPsvr2Eye::valid`]: `blink` is set.
+#define PUNKTFUNK_PSVR2_EYE_BLINK 8
+
+// The longest control request built here: the camera mode's 16 bytes.
+#define PUNKTFUNK_PSVR2_REQUEST_MAX 16
+
+// Bytes the lens calibration's GET (report `0x8F`) asks for, after its 8-byte header.
+#define PUNKTFUNK_PSVR2_DISTORTION_BLOCK_SIZE 256
+
+// [`punktfunk_psvr2_camera_mode_request`]: the tracking cameras off.
+#define PUNKTFUNK_PSVR2_CAMERAS_OFF 0
+
+// [`punktfunk_psvr2_camera_mode_request`]: the two bottom cameras side by side, 640 × 640 each.
+#define PUNKTFUNK_PSVR2_CAMERAS_BOTTOM_PAIR 1
+
+// [`punktfunk_psvr2_camera_mode_request`]: controller tracking, short exposures as two
+// 512 × 508 fisheye pictures, top and bottom pairs in turn.
+#define PUNKTFUNK_PSVR2_CAMERAS_CONTROLLERS 4
 
 // C-ABI generation. Mirrors `punktfunk_abi_version()`; embedders abort on mismatch.
 //
@@ -411,7 +553,7 @@
 //
 // The wire is versioned by ALPN, not by this. Pin the integer in `punktfunk-ffi`
 // (`abi_version_is_pinned`). Per-bump notes live in `CHANGELOG.md`.
-#define PUNKTFUNK_ABI_VERSION 93
+#define PUNKTFUNK_ABI_VERSION 94
 
 // This client silenced its own speakers (`client::NativeClient::set_audio_muted`). The host
 // keeps sending, so a session joined to the same sink still hears the game.
@@ -1720,6 +1862,10 @@ typedef struct PunktfunkH265Concealer PunktfunkH265Concealer;
 typedef struct PunktfunkLibraryWatch PunktfunkLibraryWatch;
 #endif
 
+// A PS VR2 head tracker from [`punktfunk_psvr2_headset_new`]. Feed it from the USB threads, ask
+// it from one real-time thread.
+typedef struct PunktfunkPsvr2Headset PunktfunkPsvr2Headset;
+
 // Opaque session handle. C sees only the pointer.
 typedef struct PunktfunkSession PunktfunkSession;
 
@@ -2020,6 +2166,25 @@ typedef struct {
     uint16_t monitor_height_mm;
     // Zero.
     uint8_t reserved9[2];
+    // Each eye's tangents as OpenVR's `GetProjectionRaw` gives them, left, right, top, bottom,
+    // left eye first. Read only with `vr_headset`.
+    float vr_projection[8];
+    // Each eye's offset from the head in metres, x, y, z, left eye first.
+    float vr_eye_offset[6];
+    // Refresh rates the panel offers, millihertz; a zero is no rate. The panel's size and
+    // current rate are the connect's mode, both eyes side by side.
+    uint32_t vr_refresh_mhz[8];
+    // The panel's peak over SDR white; `0` reads as `1`.
+    float vr_peak_over_sdr_white;
+    // `1`: this caller streams to the headset these fields describe and offers the host VR.
+    // `0`, which a shorter prefix defaults to, is a plain session. A value that is not finite
+    // fails the connect with `INVALID_ARG`. `punktfunk_connection_vr_eye_size` reads the answer.
+    uint8_t vr_headset;
+    // `PUNKTFUNK_VR_GAZE`, `PUNKTFUNK_VR_LEFT_CONTROLLER` and `PUNKTFUNK_VR_RIGHT_CONTROLLER`
+    // bits: what the headset has besides the head.
+    uint8_t vr_devices;
+    // Zero.
+    uint8_t reserved10[2];
 } PunktfunkConnectOpts;
 #endif
 
@@ -2452,6 +2617,121 @@ typedef struct {
     void *userdata;
 } PunktfunkAuMemory;
 
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// The pose the host rendered one frame at: where the head was predicted to be, and for when.
+// The library writes it whole; growing it is an ABI bump.
+typedef struct {
+    // The session clock, in a video pts's form.
+    uint64_t predicted_ns;
+    float position[3];
+    // `w, x, y, z`.
+    float orientation[4];
+    // `PUNKTFUNK_VR_RANGE_*`: what the frame's picture holds.
+    uint8_t range;
+    // Zero.
+    uint8_t reserved[3];
+} PunktfunkVrRenderPose;
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Where one device is and how it moves. Velocities are m/s and rad/s, angular velocity as
+// axis × angle.
+typedef struct {
+    float position[3];
+    // `w, x, y, z`.
+    float orientation[4];
+    float linear_velocity[3];
+    float angular_velocity[3];
+    // `PUNKTFUNK_VR_TRACKING_*`.
+    uint8_t tracking;
+    // Zero.
+    uint8_t reserved[3];
+} PunktfunkVrBody;
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// One hand's controller: its pose and every input.
+typedef struct {
+    PunktfunkVrBody pose;
+    // `PUNKTFUNK_VR_BUTTON_*` bits held down.
+    uint32_t buttons;
+    // `PUNKTFUNK_VR_BUTTON_*` bits a finger rests on.
+    uint32_t touches;
+    // −1..1, x right, y away from the player.
+    float stick[2];
+    // 0..1.
+    float trigger;
+    // 0..1; a grip that is only a button reads 0 or 1.
+    float grip;
+    // How near the finger is to the trigger, 0..1.
+    float trigger_proximity;
+    // How near the hand is to the grip, 0..1.
+    float grip_proximity;
+    // Charge in percent, at most 100, or [`PUNKTFUNK_VR_BATTERY_UNKNOWN`].
+    uint8_t battery;
+    // Non-zero while charging.
+    uint8_t charging;
+    // Zero.
+    uint8_t reserved[2];
+} PunktfunkVrController;
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Both eyes, left first: each gaze a unit vector in head space, each openness 0 closed to 1
+// open. A value whose `valid` bit is clear is not read.
+typedef struct {
+    float gaze[2][3];
+    float openness[2];
+    // `PUNKTFUNK_VR_EYE_*` bits.
+    uint8_t valid;
+    // Zero.
+    uint8_t reserved[3];
+} PunktfunkVrEyes;
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// One pose sample for [`punktfunk_connection_send_vr_pose`]: the newest of everything this
+// client tracks, at one instant. A body whose `present` bit is clear is not read. Zero-init,
+// set `struct_size = sizeof(PunktfunkVrPose)`; a later field appends behind it.
+typedef struct {
+    // `sizeof(PunktfunkVrPose)` as this caller was compiled.
+    uint32_t struct_size;
+    // `PUNKTFUNK_VR_POSE_*` bits.
+    uint8_t present;
+    // Zero.
+    uint8_t reserved[3];
+    // When the sample was taken: host time, this client's clock plus
+    // `punktfunk_connection_clock_offset_now_ns`.
+    uint64_t sample_ns;
+    // Frame shown to light leaving the panel; 0 not measured.
+    uint32_t photon_latency_us;
+    // The distance between the lens centres, metres; 0 not measured.
+    float lens_distance_m;
+    PunktfunkVrBody head;
+    PunktfunkVrController left;
+    PunktfunkVrController right;
+    PunktfunkVrEyes eyes;
+    // Zero.
+    uint8_t reserved2[4];
+} PunktfunkVrPose;
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// One vibration on one controller. The library writes it whole; growing it is an ABI bump.
+typedef struct {
+    // `PUNKTFUNK_VR_HAND_*`.
+    uint8_t hand;
+    // Zero.
+    uint8_t reserved[3];
+    // 0 to 1000.
+    float frequency_hz;
+    // 0 to 1.
+    float amplitude;
+    // 0 to 5; 0 is the shortest pulse the controller plays.
+    float duration_s;
+} PunktfunkVrHapticPulse;
+#endif
+
 // [`punktfunk_av1_sequence_info`]'s answer: what an `av1C` record and a colour description
 // take from an AV1 sequence header. Colour codes are ITU-T H.273, 2 when none is coded.
 typedef struct {
@@ -2485,6 +2765,85 @@ typedef struct {
     uint8_t codec;
 } PunktfunkDemoSession;
 #endif
+
+// What a motion report says about the headset. The library writes it whole; growing it is an
+// ABI bump.
+typedef struct {
+    // The DisplayPort receiver's state; `0` not ready.
+    uint8_t display_link;
+    // Non-zero while the proximity sensor says the headset is worn.
+    uint8_t worn;
+    // Non-zero while the function button under the visor is held.
+    uint8_t function_button;
+    // The IPD dial, 59 to 72 mm.
+    uint8_t ipd_mm;
+} PunktfunkPsvr2Status;
+
+// The head at one moment, in OpenVR's tracking space: metres, right-handed, +x right, +y up,
+// −z forward. The origin is where the headset's own tracker put it. The library writes it
+// whole; growing it is an ABI bump.
+typedef struct {
+    // Changes when the tracker jumps (a gap, a large correction): a picture drawn for another
+    // generation must not be turned to this one.
+    uint64_t tracking_generation;
+    // How far the asked moment lies past the pose report the answer starts from.
+    int64_t pose_age_ns;
+    // The centre between the eyes.
+    float position[3];
+    // `w, x, y, z`, turning head axes into tracking axes.
+    float orientation[4];
+    // m/s, tracking axes.
+    float linear_velocity[3];
+    // rad/s as axis × rate, tracking axes.
+    float angular_velocity[3];
+    // `PUNKTFUNK_PSVR2_LINEAR_VELOCITY`, `_ANGULAR_VELOCITY` and `_PREDICTED` bits.
+    uint8_t flags;
+    // Zero.
+    uint8_t reserved[3];
+} PunktfunkPsvr2Pose;
+
+// One eye as the headset measures it, in tracking axes. A value whose `valid` bit is clear is
+// zero.
+typedef struct {
+    // Unit gaze direction.
+    float direction[3];
+    // Where the gaze starts, millimetres.
+    float origin_mm[3];
+    float pupil_diameter_mm;
+    // `PUNKTFUNK_PSVR2_EYE_*` bits.
+    uint8_t valid;
+    // Non-zero while the eye is closed.
+    uint8_t blink;
+    // Zero.
+    uint8_t reserved[2];
+} PunktfunkPsvr2Eye;
+
+// One gaze report. The library writes it whole; growing it is an ABI bump.
+typedef struct {
+    PunktfunkPsvr2Eye left;
+    PunktfunkPsvr2Eye right;
+    // Both eyes together, a unit direction; zero unless `combined_valid`.
+    float combined_direction[3];
+    // The headset's own microsecond stamp; its relation to the pose clock is unknown.
+    uint32_t timestamp_us;
+    // Non-zero when `combined_direction` is set.
+    uint8_t combined_valid;
+    // The headset's convergence flag. A hint, not the validity of the whole sample.
+    uint8_t valid;
+    // Zero.
+    uint8_t reserved[2];
+} PunktfunkPsvr2Gaze;
+
+// The headset's lens calibration: Monado's 8 parameters, per eye an x and y offset and a
+// rotation's cosine and sine. The library writes it whole; growing it is an ABI bump.
+typedef struct {
+    // Left x, left y, right x, right y offsets, then left cos, left sin, right cos, right sin.
+    float params[8];
+    // The calibration block's version. Under 4, `params` are the fallback lens offsets.
+    uint8_t version;
+    // Zero.
+    uint8_t reserved[3];
+} PunktfunkPsvr2Distortion;
 
 // Frame durations the plane may negotiate, longest first.
 //
@@ -4830,6 +5189,52 @@ uint64_t punktfunk_library_watch_cursor(const PunktfunkLibraryWatch *w);
 void punktfunk_library_watch_close(PunktfunkLibraryWatch *w);
 #endif
 
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// The size each eye is rendered at, as the host answered the headset; `0`/`0` in a session
+// without VR. Read once after the connect.
+//
+// # Safety
+// `c` is a valid connection handle; `width` and `height` are null or writable.
+PunktfunkStatus punktfunk_connection_vr_eye_size(const PunktfunkConnection *c,
+                                                 uint32_t *width,
+                                                 uint32_t *height);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// The render pose of frame `frame_index` (`PunktfunkFrame::frame_index`) into `out`. `NoFrame`,
+// with `out` untouched, outside VR, for a frame whose trailer did not check out, and for a frame
+// long since decoded. Callable from any thread.
+//
+// # Safety
+// `c` is a valid connection handle; `out` is writable for one [`PunktfunkVrRenderPose`].
+PunktfunkStatus punktfunk_connection_vr_render_pose(const PunktfunkConnection *c,
+                                                    uint32_t frame_index,
+                                                    PunktfunkVrRenderPose *out);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Send one pose sample. The session numbers the samples; send each once, newest first.
+// `InvalidArg` for a `struct_size` under the first one, a `lens_distance_m` that is not finite,
+// or a value that is not finite in a present body. `Unsupported` outside VR, `Closed` after the
+// end. Callable from any thread.
+//
+// # Safety
+// `c` is a valid connection handle; `pose` is null or readable for its own `struct_size` bytes.
+PunktfunkStatus punktfunk_connection_send_vr_pose(const PunktfunkConnection *c,
+                                                  const PunktfunkVrPose *pose);
+#endif
+
+#if defined(PUNKTFUNK_FEATURE_QUIC)
+// Pull the next haptic pulse for a controller, waiting up to `timeout_ms`. `NoFrame` on
+// timeout, and until the end outside VR; `Closed` once the session ended. One puller.
+//
+// # Safety
+// `c` is a valid connection handle; `out` is writable for one [`PunktfunkVrHapticPulse`].
+PunktfunkStatus punktfunk_connection_next_vr_haptic(const PunktfunkConnection *c,
+                                                    PunktfunkVrHapticPulse *out,
+                                                    uint32_t timeout_ms);
+#endif
+
 // Create an HEVC reference concealer for one elementary stream (IDR first), for
 // VideoToolbox: a picture that lists an absent picture no list reaches passes as it came.
 // Free with [`punktfunk_h265_concealer_free`]. Never returns NULL.
@@ -5010,6 +5415,95 @@ bool punktfunk_demo_host_submit_video(const PunktfunkDemoHost *h,
                                       uintptr_t len,
                                       bool keyframe);
 #endif
+
+// A new head tracker. Free with [`punktfunk_psvr2_headset_free`].
+PunktfunkPsvr2Headset *punktfunk_psvr2_headset_new(void);
+
+// Free a tracker. NULL is a no-op.
+//
+// # Safety
+// `h` came from [`punktfunk_psvr2_headset_new`], no other call on it is running, and it is not
+// used after this call.
+void punktfunk_psvr2_headset_free(PunktfunkPsvr2Headset *h);
+
+// Feed one pose report (interface 3, bulk `0x83`, 512 bytes) that arrived at `arrival_ns`.
+// `BadPacket` when refused, with the reason in `refused` (`PUNKTFUNK_PSVR2_TAKEN` when taken;
+// null skips it). `refused` is untouched on `NullPointer` and `InvalidArg`. Open the motion
+// stream first: a stale pose is then refused.
+//
+// # Safety
+// `h` is a live handle; `report` is readable for `len` bytes; `refused` is null or writable.
+PunktfunkStatus punktfunk_psvr2_headset_feed_pose(const PunktfunkPsvr2Headset *h,
+                                                  const uint8_t *report,
+                                                  uintptr_t len,
+                                                  int64_t arrival_ns,
+                                                  uint8_t *refused);
+
+// Feed one motion report (interface 7 alternate 1, interrupt `0x88`) that arrived at
+// `arrival_ns`, and write what it says about the headset to `status` (null skips it). Refused
+// as [`punktfunk_psvr2_headset_feed_pose`], with `status` untouched. May allocate: not for a
+// real-time thread.
+//
+// # Safety
+// `h` is a live handle; `report` is readable for `len` bytes; `status` and `refused` are null
+// or writable.
+PunktfunkStatus punktfunk_psvr2_headset_feed_motion(const PunktfunkPsvr2Headset *h,
+                                                    const uint8_t *report,
+                                                    uintptr_t len,
+                                                    int64_t arrival_ns,
+                                                    PunktfunkPsvr2Status *status,
+                                                    uint8_t *refused);
+
+// The head predicted for `at_ns`, on the clock the feeds' arrival times use, into `out`.
+// `NoFrame`, with `out` untouched, before the first pose report and 500 ms after the last.
+// The presenter's call, once a refresh from one thread: it never waits for a feed, never
+// allocates and never logs.
+//
+// # Safety
+// `h` is a live handle; `out` is writable for one [`PunktfunkPsvr2Pose`].
+PunktfunkStatus punktfunk_psvr2_headset_pose_at(const PunktfunkPsvr2Headset *h,
+                                                int64_t at_ns,
+                                                PunktfunkPsvr2Pose *out);
+
+// Parse one gaze report (interface 5, bulk `0x85`, 328 bytes) into `out`. `BadPacket`, with
+// `out` untouched, for a short report or one without the `GS` signature.
+//
+// # Safety
+// `report` is readable for `len` bytes; `out` is writable for one [`PunktfunkPsvr2Gaze`].
+PunktfunkStatus punktfunk_psvr2_parse_gaze(const uint8_t *report,
+                                           uintptr_t len,
+                                           PunktfunkPsvr2Gaze *out);
+
+// Parse the lens calibration: the bytes the GET of report `0x8F` returned after its 8-byte
+// header. `BadPacket`, with `out` untouched, for fewer than 40 bytes or a parameter that is not
+// finite, which would otherwise reach the lens shader.
+//
+// # Safety
+// `bytes` is readable for `len` bytes; `out` is writable for one [`PunktfunkPsvr2Distortion`].
+PunktfunkStatus punktfunk_psvr2_parse_distortion(const uint8_t *bytes,
+                                                 uintptr_t len,
+                                                 PunktfunkPsvr2Distortion *out);
+
+// The vendor SET (`wValue` `0x12`, sub-command 1, one byte 0 to 31) that sets the panel's
+// brightness: `brightness` 0 to 1 onto its 32 steps, clamped. `InvalidArg` when not finite.
+//
+// # Safety
+// `out` is writable for `cap` bytes; `len_out` is null or writable.
+PunktfunkStatus punktfunk_psvr2_brightness_request(float brightness,
+                                                   uint8_t *out,
+                                                   uintptr_t cap,
+                                                   uintptr_t *len_out);
+
+// The vendor SET (`wValue` `0x0B`, sub-command 1, eight bytes) that starts the tracking cameras
+// in `mode`, one of `PUNKTFUNK_PSVR2_CAMERAS_*`; any other mode is `InvalidArg`. The transport
+// claims interface 6 before a mode other than off.
+//
+// # Safety
+// `out` is writable for `cap` bytes; `len_out` is null or writable.
+PunktfunkStatus punktfunk_psvr2_camera_mode_request(uint32_t mode,
+                                                    uint8_t *out,
+                                                    uintptr_t cap,
+                                                    uintptr_t *len_out);
 
 #ifdef __cplusplus
 }  // extern "C"

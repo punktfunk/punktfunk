@@ -856,6 +856,25 @@ pub struct PunktfunkConnectOpts {
     pub monitor_height_mm: u16,
     /// Zero.
     pub reserved9: [u8; 2],
+    /// Each eye's tangents as OpenVR's `GetProjectionRaw` gives them, left, right, top, bottom,
+    /// left eye first. Read only with `vr_headset`.
+    pub vr_projection: [f32; 8],
+    /// Each eye's offset from the head in metres, x, y, z, left eye first.
+    pub vr_eye_offset: [f32; 6],
+    /// Refresh rates the panel offers, millihertz; a zero is no rate. The panel's size and
+    /// current rate are the connect's mode, both eyes side by side.
+    pub vr_refresh_mhz: [u32; 8],
+    /// The panel's peak over SDR white; `0` reads as `1`.
+    pub vr_peak_over_sdr_white: f32,
+    /// `1`: this caller streams to the headset these fields describe and offers the host VR.
+    /// `0`, which a shorter prefix defaults to, is a plain session. A value that is not finite
+    /// fails the connect with `INVALID_ARG`. `punktfunk_connection_vr_eye_size` reads the answer.
+    pub vr_headset: u8,
+    /// `PUNKTFUNK_VR_GAZE`, `PUNKTFUNK_VR_LEFT_CONTROLLER` and `PUNKTFUNK_VR_RIGHT_CONTROLLER`
+    /// bits: what the headset has besides the head.
+    pub vr_devices: u8,
+    /// Zero.
+    pub reserved10: [u8; 2],
 }
 
 /// [`PunktfunkProfileUnlock::kind`]: the account password as typed.
@@ -1043,7 +1062,7 @@ const _: () = {
     use core::mem::{offset_of, size_of};
     #[cfg(target_pointer_width = "64")]
     assert!(
-        size_of::<PunktfunkConnectOpts>() == 264
+        size_of::<PunktfunkConnectOpts>() == 360
             && offset_of!(PunktfunkConnectOpts, video_fit) == 100
             && offset_of!(PunktfunkConnectOpts, delivery_flags) == 121
             && offset_of!(PunktfunkConnectOpts, profile_id) == 128
@@ -1063,11 +1082,13 @@ const _: () = {
             && offset_of!(PunktfunkConnectOpts, pq_cert_pem) == 232
             && offset_of!(PunktfunkConnectOpts, pq_pin_confirmed) == 256
             && offset_of!(PunktfunkConnectOpts, monitor_width_mm) == 258
+            && offset_of!(PunktfunkConnectOpts, vr_projection) == 264
+            && offset_of!(PunktfunkConnectOpts, vr_headset) == 356
             && size_of::<PunktfunkProfileUnlock>() == 40
     );
     #[cfg(target_pointer_width = "32")]
     assert!(
-        size_of::<PunktfunkConnectOpts>() == 184
+        size_of::<PunktfunkConnectOpts>() == 280
             && offset_of!(PunktfunkConnectOpts, video_fit) == 72
             && offset_of!(PunktfunkConnectOpts, delivery_flags) == 85
             && offset_of!(PunktfunkConnectOpts, profile_id) == 92
@@ -1087,6 +1108,8 @@ const _: () = {
             && offset_of!(PunktfunkConnectOpts, pq_cert_pem) == 164
             && offset_of!(PunktfunkConnectOpts, pq_pin_confirmed) == 176
             && offset_of!(PunktfunkConnectOpts, monitor_width_mm) == 178
+            && offset_of!(PunktfunkConnectOpts, vr_projection) == 184
+            && offset_of!(PunktfunkConnectOpts, vr_headset) == 276
             && size_of::<PunktfunkProfileUnlock>() == 24
     );
 };
@@ -1155,6 +1178,13 @@ impl Default for PunktfunkConnectOpts {
             monitor_width_mm: 0,
             monitor_height_mm: 0,
             reserved9: [0; 2],
+            vr_projection: [0.0; 8],
+            vr_eye_offset: [0.0; 6],
+            vr_refresh_mhz: [0; 8],
+            vr_peak_over_sdr_white: 0.0,
+            vr_headset: 0,
+            vr_devices: 0,
+            reserved10: [0; 2],
         }
     }
 }
@@ -1490,7 +1520,9 @@ unsafe fn connect_params(
     let unlock = unsafe { unlock_of(o.unlock) }?;
     // SAFETY: as above; `pq_pin_sha256` is null or readable for 32 bytes.
     let pq = unsafe { pq_trust_of(o) }?;
+    let vr = vr_headset_of(o)?;
     Ok(punktfunk_core::client::ConnectParams {
+        vr,
         view: (o.view_width > 0 && o.view_height > 0).then_some((o.view_width, o.view_height)),
         display_mm: (o.display_width_mm > 0 && o.display_height_mm > 0)
             .then_some((o.display_width_mm, o.display_height_mm)),
@@ -1538,6 +1570,44 @@ unsafe fn connect_params(
             std::time::Duration::from_millis(u64::from(o.timeout_ms)),
         )
     })
+}
+
+/// The headset `o` describes, or none without `vr_headset`. A value that is not finite is
+/// `InvalidArg`: the host would refuse the description and run the session plain.
+#[cfg(feature = "quic")]
+fn vr_headset_of(
+    o: &PunktfunkConnectOpts,
+) -> Result<Option<punktfunk_core::quic::v2::vr::VrHeadset>, PunktfunkStatus> {
+    if o.vr_headset == 0 {
+        return Ok(None);
+    }
+    let floats = o.vr_projection.iter().chain(&o.vr_eye_offset);
+    if !floats
+        .chain([&o.vr_peak_over_sdr_white])
+        .all(|f| f.is_finite())
+    {
+        return Err(PunktfunkStatus::InvalidArg);
+    }
+    let (p, e) = (o.vr_projection, o.vr_eye_offset);
+    Ok(Some(punktfunk_core::quic::v2::vr::VrHeadset {
+        projection: [[p[0], p[1], p[2], p[3]], [p[4], p[5], p[6], p[7]]],
+        eye_offset: [[e[0], e[1], e[2]], [e[3], e[4], e[5]]],
+        refresh_mhz: o
+            .vr_refresh_mhz
+            .iter()
+            .copied()
+            .filter(|&r| r > 0)
+            .collect(),
+        peak_over_sdr_white: match o.vr_peak_over_sdr_white {
+            0.0 => 1.0,
+            peak => peak,
+        },
+        gaze: o.vr_devices & PUNKTFUNK_VR_GAZE != 0,
+        controllers: [
+            o.vr_devices & PUNKTFUNK_VR_LEFT_CONTROLLER != 0,
+            o.vr_devices & PUNKTFUNK_VR_RIGHT_CONTROLLER != 0,
+        ],
+    }))
 }
 
 /// The rate, kbps, a PyroWave quality of `bpp_x100` hundredths of a bit per pixel needs at a
@@ -2241,6 +2311,47 @@ mod tests {
         // SAFETY: `o` is readable for more than the size it declares.
         let older = unsafe { opts_prefix(&o) }.unwrap();
         assert_eq!(mode(&older).millihz(), 60_000);
+    }
+
+    /// The headset fields reach the dial only with `vr_headset`; a caller whose `struct_size`
+    /// ends before them, or that leaves the flag zero, dials plain, so its hello is unchanged.
+    #[test]
+    fn connect_opts_carry_the_headset() {
+        let mut o = PunktfunkConnectOpts {
+            host: c"127.0.0.1".as_ptr(),
+            vr_projection: [-1.2, 1.0, -1.1, 1.1, -1.0, 1.2, -1.1, 1.1],
+            vr_eye_offset: [-0.032, 0.0, 0.0, 0.032, 0.0, 0.0],
+            vr_refresh_mhz: [90_000, 0, 120_000, 0, 0, 0, 0, 0],
+            vr_devices: PUNKTFUNK_VR_GAZE | PUNKTFUNK_VR_RIGHT_CONTROLLER,
+            ..Default::default()
+        };
+        // SAFETY: every pointer field is null or a live C-string literal.
+        let vr = |o: &PunktfunkConnectOpts| unsafe { connect_params(o) }.map(|p| p.vr);
+        assert_eq!(vr(&o), Ok(None));
+        o.vr_headset = 1;
+        let want = punktfunk_core::quic::v2::vr::VrHeadset {
+            projection: [[-1.2, 1.0, -1.1, 1.1], [-1.0, 1.2, -1.1, 1.1]],
+            eye_offset: [[-0.032, 0.0, 0.0], [0.032, 0.0, 0.0]],
+            refresh_mhz: vec![90_000, 120_000],
+            peak_over_sdr_white: 1.0,
+            gaze: true,
+            controllers: [false, true],
+        };
+        assert_eq!(vr(&o), Ok(Some(want.clone())));
+        assert_eq!(
+            o.vr_refresh_mhz.len(),
+            punktfunk_core::quic::v2::vr::REFRESH_RATES_MAX
+        );
+
+        o.struct_size = core::mem::offset_of!(PunktfunkConnectOpts, vr_projection) as u32;
+        // SAFETY: `o` is readable for more than the size it declares.
+        let older = unsafe { opts_prefix(&o) }.unwrap();
+        assert_eq!(vr(&older), Ok(None));
+
+        o.vr_peak_over_sdr_white = f32::INFINITY;
+        assert_eq!(vr(&o), Err(PunktfunkStatus::InvalidArg));
+        o.vr_peak_over_sdr_white = 4.0;
+        assert_eq!(vr(&o).unwrap().unwrap().peak_over_sdr_white, 4.0);
     }
 
     /// `profile_id` reaches the dial; one longer than the wire carries is no ask.

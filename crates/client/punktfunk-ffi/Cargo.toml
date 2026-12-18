@@ -28,6 +28,8 @@ quic = [
 [dependencies]
 punktfunk-core = { path = "../../core/punktfunk-core" }
 pf-bitstream = { path = "../../codec/pf-bitstream" }
+# The PS VR2 head tracker and report parsers behind `punktfunk_psvr2_*`. Bytes in, no USB.
+pf-psvr2 = { path = "../pf-psvr2" }
 pf-l10n = { path = "../../../l10n", features = ["client"], optional = true }
 # The backend `punktfunk_set_log_callback` installs (`log::set_logger` + `log::Log`). tracing's
 # `log` feature mirrors every event as a `log` record while no tracing subscriber is installed,
