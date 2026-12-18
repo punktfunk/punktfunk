@@ -229,5 +229,15 @@
 	"apple_padtest_health_no_engine": "Problem line in the Rumble card.",
 	"apple_padtest_health_service": "Problem line in the Rumble card when every connection to the system's haptics service fails.",
 	"apple_padtest_health_no_actuator": "Problem line when rumble on this device itself has nothing to drive.",
-	"apple_padtest_health_hid_lost": "Problem line when writing straight to a DualSense over USB failed and rumble fell back to the system's path."
+	"apple_padtest_health_hid_lost": "Problem line when writing straight to a DualSense over USB failed and rumble fell back to the system's path.",
+	"apple_vr_start": "Mac host card menu item and host page button: starts streaming the host to a PS VR2 headset plugged into this Mac.",
+	"apple_vr_window_title": "Title of the Mac window that shows a VR stream is running.",
+	"apple_vr_streaming": "Headline of the VR window while the stream runs. {host}: the host's name.",
+	"apple_vr_headset_unavailable": "Why a VR stream ended: the app couldn't read the headset over USB.",
+	"apple_vr_headset_left": "Why a VR stream ended: the headset was unplugged, stopped answering, or its display went away.",
+	"apple_vr_display_unavailable": "Why a VR stream ended: the app couldn't take the headset's display, for example because it mirrors another display.",
+	"apple_vr_host_plain": "Why a VR stream ended: the host answered without VR. {host}: the host's name.",
+	"apple_overlay_vr_missed": "Statistics line in the VR window: headset display refreshes that showed no new picture. {value}: a count and a percentage, e.g. 12 (0.1%).",
+	"apple_overlay_vr_held": "Statistics line in the VR window: frames shown without turning to the newest head pose. {value}: a count.",
+	"apple_overlay_vr_no_pose": "Statistics line in the VR window: frames that arrived without the head pose they were drawn for. {value}: a count."
 }

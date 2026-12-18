@@ -40,6 +40,8 @@ struct HomeView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if os(macOS)
     @Environment(\.openWindow) private var openWindow
+    /// A headset plugged in or a VR stream ending changes what a card's menu offers.
+    @ObservedObject private var vr = VrStreamDriver.shared
     #else
     /// The host whose page is pushed.
     @State private var detailTarget: StoredHost.ID?
@@ -386,7 +388,8 @@ struct HomeView: View {
                 runPower: { hostAction($0, on: host) },
                 switchProfile: { profileSwitch.start(host, store: store) },
                 screenRefused: { hostActionResult = (false, $0) },
-                linkCopied: { linkCopied = String(localized: L10n.hostcardLinkCopied) }))
+                linkCopied: { linkCopied = String(localized: L10n.hostcardLinkCopied) }
+            ).startingVr(host))
     }
 
     /// The host page: its own window on the Mac, a sheet of sections on the iPad, pushed on the

@@ -1,13 +1,22 @@
 // Advertise a fake punktfunk/1 host over real mDNS (NWListener) and assert HostDiscovery's
-// NWBrowser finds it, resolves an address+port, and parses the TXT (id / pair / fp). This
+// NWBrowser finds it, resolves an address+port, and parses the TXT (id / pair / fp / vr). This
 // exercises the whole client discovery path on the loopback/LAN; it self-skips if the test
 // environment blocks Bonjour (sandboxed CI without local-network access).
 
 import Network
-import PunktfunkKit
 import XCTest
 
+@testable import PunktfunkKit
+
 final class HostDiscoveryTests: XCTestCase {
+    /// Only `vr=1` offers VR: an absent or other value is a host without it.
+    func testOnlyVrOneOffersVr() {
+        XCTAssertTrue(HostDiscovery.offersVr(txt: "1"))
+        for value in [nil, "", "0", "true", "yes", "2"] {
+            XCTAssertFalse(HostDiscovery.offersVr(txt: value), "\(value ?? "nil")")
+        }
+    }
+
     /// A discovery its owner dropped goes away while it browses: its browser does not keep it.
     @MainActor func testReleasedWhileBrowsing() {
         weak var released: HostDiscovery?
@@ -28,6 +37,7 @@ final class HostDiscoveryTests: XCTestCase {
         txt["fp"] = String(repeating: "ab", count: 32) // 64 hex chars, like a real cert SHA-256
         txt["pair"] = "required"
         txt["id"] = uniqueid
+        txt["vr"] = "1"
 
         let listener = try NWListener(using: .udp)
         listener.service = NWListener.Service(
@@ -59,6 +69,7 @@ final class HostDiscoveryTests: XCTestCase {
         XCTAssertEqual(host.id, uniqueid, "the stable mDNS id should key the host")
         XCTAssertTrue(host.requiresPairing, "pair=required must surface as requiresPairing")
         XCTAssertEqual(host.fingerprintHex, String(repeating: "ab", count: 32))
+        XCTAssertTrue(host.offersVr, "vr=1 must surface as offersVr")
         XCTAssertFalse(host.host.isEmpty, "a resolved address is required to connect")
         XCTAssertGreaterThan(host.port, 0, "a resolved port is required to connect")
 

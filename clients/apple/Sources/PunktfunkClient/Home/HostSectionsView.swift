@@ -27,6 +27,10 @@ struct HostSectionsView: View {
     @ObservedObject private var presets = PresetStore.shared
     @ObservedObject private var hostPower = HostPowerStore.shared
     @ObservedObject private var hostScreens = HostScreenStore.shared
+    #if os(macOS)
+    /// A headset plugged in or a VR stream ending changes what the page offers.
+    @ObservedObject private var vr = VrStreamDriver.shared
+    #endif
     @Environment(\.dismiss) private var dismiss
     @State private var section: HostSection
     @State private var confirmPower: PendingHostAction?
@@ -187,7 +191,8 @@ struct HostSectionsView: View {
                 screenRefused: {
                     outcome = (String(localized: L10n.appleHostcardActionFailedTitle), $0)
                 },
-                linkCopied: { linkCopied = String(localized: L10n.hostcardLinkCopied) }))
+                linkCopied: { linkCopied = String(localized: L10n.hostcardLinkCopied) }
+            ).startingVr(host))
     }
 
     /// A power action on its `HostOffers.route`, as the grid runs it.

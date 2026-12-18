@@ -85,6 +85,46 @@ final class SharedFoundationTests: XCTestCase {
         XCTAssertTrue(kept.contains(#""keepAddress":true"#))
     }
 
+    /// A host that never said it offers VR writes the bytes an older build wrote; one that did
+    /// reads back the same.
+    func testOffersVrIsAbsentFromTheJSONUntilTheHostSaysSo() throws {
+        let plain = StoredHost(name: "Tower", address: "10.0.0.5")
+        let bare = try XCTUnwrap(String(data: JSONEncoder().encode(plain), encoding: .utf8))
+        XCTAssertFalse(bare.contains("offersVr"))
+
+        var vr = plain
+        vr.offersVr = true
+        let decoded = try JSONDecoder().decode(StoredHost.self, from: JSONEncoder().encode(vr))
+        XCTAssertEqual(decoded.offersVr, true)
+    }
+
+    /// The last answer wins: a connect or advert without VR forgets an earlier yes.
+    func testAConnectsAnswerOnVrCountsEitherWay() {
+        var host = StoredHost(name: "Tower", address: "10.0.0.5")
+        XCTAssertTrue(host.heardVrOffer(atConnect: true))
+        XCTAssertEqual(host.offersVr, true)
+        XCTAssertFalse(host.heardVrOffer(atConnect: true), "an unchanged answer writes nothing")
+        XCTAssertFalse(host.heardVrOffer(atConnect: nil))
+        XCTAssertEqual(host.offersVr, true, "no answer leaves the stored one")
+        XCTAssertTrue(host.heardVrOffer(atConnect: false))
+        XCTAssertNil(host.offersVr)
+        XCTAssertFalse(host.heardVrOffer(atConnect: nil))
+        XCTAssertNil(host.offersVr)
+    }
+
+    /// The host builds its advert once at its start: an advert's yes counts, its silence doesn't.
+    func testAnAdvertOnlySaysYesToVr() {
+        var host = StoredHost(name: "Tower", address: "10.0.0.5")
+        host.heardVrOffer(atConnect: true)
+        XCTAssertFalse(host.heardVrOffer(inAdvert: false), "an advert without vr=1 changes nothing")
+        XCTAssertEqual(host.offersVr, true)
+        XCTAssertFalse(host.heardVrOffer(inAdvert: true), "an unchanged yes writes nothing")
+
+        host.heardVrOffer(atConnect: false)
+        XCTAssertTrue(host.heardVrOffer(inAdvert: true))
+        XCTAssertEqual(host.offersVr, true)
+    }
+
     /// A host with no ML-DSA-87 pin writes the bytes an older build wrote, so the widget and an
     /// older build read the store unchanged.
     func testPQPinIsAbsentFromTheJSONUntilLearned() throws {

@@ -1,0 +1,337 @@
+// VrStreamDriver: when Start in VR shows, what each end says, and that every way out reaches the
+// session's stop without holding the main thread.
+
+#if os(macOS)
+import AppKit
+import Combine
+import XCTest
+
+@testable import PunktfunkKit
+
+@MainActor
+final class VrStreamDriverTests: XCTestCase {
+    private let host = UUID()
+
+    private func driver(
+        access: Bool = true, display: Bool = true, usb: Bool = true,
+        center: NotificationCenter = NotificationCenter()
+    ) -> VrStreamDriver {
+        let driver = VrStreamDriver(access: access, watches: false, windows: false, center: center)
+        driver.headsetChanged(display: display, usb: usb)
+        return driver
+    }
+
+    @discardableResult
+    private func start(_ driver: VrStreamDriver, _ fake: FakeVrControl = FakeVrControl()) -> FakeVrControl {
+        driver.start(hostID: host, hostName: "Desk", tier: .normal, coreLines: { _ in [] }) {
+            fake.onState = $0
+            return fake
+        }
+        return fake
+    }
+
+    private func spin(_ timeout: TimeInterval = 5, until condition: () -> Bool) throws {
+        let end = Date() + timeout
+        while !condition() {
+            guard Date() < end else { throw VrTimeout() }
+            RunLoop.main.run(until: Date() + 0.005)
+        }
+    }
+
+    // MARK: Start in VR
+
+    /// Only a build that may read the headset, with its display and USB both present, and no VR
+    /// stream running, can start one.
+    func testStartNeedsAccessDisplayAndUsbWithNoStreamRunning() {
+        for access in [false, true] {
+            for display in [false, true] {
+                for usb in [false, true] {
+                    let d = driver(access: access, display: display, usb: usb)
+                    XCTAssertEqual(d.canStart, access && display && usb, "\(access) \(display) \(usb)")
+                }
+            }
+        }
+        let d = driver()
+        start(d)
+        XCTAssertFalse(d.canStart)
+    }
+
+    /// The App Store build has no USB exception and offers nothing; an unsandboxed run may.
+    func testOnlyASandboxWithTheUsbExceptionMayReadTheHeadset() {
+        XCTAssertTrue(VrUsbAccess.allowed(sandboxed: false, userClients: []))
+        XCTAssertTrue(VrUsbAccess.allowed(sandboxed: true, userClients: [VrUsbAccess.userClient]))
+        XCTAssertFalse(VrUsbAccess.allowed(sandboxed: true, userClients: []))
+        XCTAssertFalse(VrUsbAccess.allowed(sandboxed: true, userClients: ["AppleUSBHostDeviceUserClient"]))
+    }
+
+    func testAStartThatCannotRunMakesNoSession() {
+        var made = false
+        let d = driver(usb: false)
+        XCTAssertFalse(d.start(hostID: host, hostName: "Desk", tier: .normal, coreLines: { _ in [] }) { _ in
+            made = true
+            return FakeVrControl()
+        })
+        XCTAssertFalse(made)
+        XCTAssertNil(d.live)
+    }
+
+    /// A session that can't be built (the headset's USB did not open) says so, and the next
+    /// click may try again.
+    func testASessionThatCannotBeBuiltSaysSo() {
+        let d = driver()
+        XCTAssertFalse(d.start(hostID: host, hostName: "Desk", tier: .normal, coreLines: { _ in [] }) { _ in nil })
+        XCTAssertNil(d.live)
+        XCTAssertTrue(d.canStart)
+        XCTAssertEqual(d.status.endMessage, String(localized: L10n.appleVrHeadsetUnavailable))
+    }
+
+    /// A home observes the driver: a stream's states and stats ticks never redraw it, only its
+    /// start and end.
+    func testOnlyAStartAndAnEndRedrawAHome() {
+        let d = driver()
+        var redraws = 0
+        let watch = d.objectWillChange.sink { redraws += 1 }
+        defer { watch.cancel() }
+        let fake = start(d)
+        XCTAssertEqual(redraws, 1)
+        for n in 1...3 {
+            fake.onState?(n == 2 ? .reconnecting : .streaming)
+            fake.statsValue.present.missedRefreshes = n
+            d.tick()
+        }
+        d.headsetChanged(display: true, usb: false)
+        XCTAssertEqual(redraws, 1)
+        XCTAssertEqual(d.status.lines.count, 3)
+        fake.onState?(.ended(.stopped))
+        XCTAssertEqual(redraws, 2)
+    }
+
+    // MARK: Ends
+
+    /// Each end reads as the matching normal-session end, or in words of its own for the headset.
+    func testEachEndReadsAsTheMatchingSessionEnd() {
+        let cases: [(VrStreamEnd, String?)] = [
+            (.stopped, nil),
+            (.headsetUnavailable, String(localized: L10n.appleVrHeadsetUnavailable)),
+            (.headsetLeft, String(localized: L10n.appleVrHeadsetLeft)),
+            (.displayGone, String(localized: L10n.appleVrHeadsetLeft)),
+            (.displayUnavailable, String(localized: L10n.appleVrDisplayUnavailable)),
+            (.hostAnsweredPlain, L10n.appleVrHostPlain(host: "Desk")),
+            (.connectFailed, L10n.appleDialUnreachablePinned(host: "Desk")),
+            (.refused(.busy, said: nil),
+             L10n.dialHostReason(host: "Desk", reason: HostRejection.busy.userMessage)),
+            (.refused(.busy, said: "SteamVR stopped"),
+             L10n.dialHostReason(host: "Desk", reason: "SteamVR stopped")),
+            (.connectionLost, L10n.appleEndedLost(host: "Desk")),
+            (.hostEnded, L10n.appleEndedByHost(host: "Desk")),
+            (.hostError, L10n.appleEndedHostError(host: "Desk")),
+            (.unknown, L10n.appleEndedUnknown(host: "Desk")),
+        ]
+        for (end, said) in cases {
+            let d = driver()
+            let fake = start(d)
+            fake.onState?(.ended(end))
+            XCTAssertEqual(d.status.endMessage, said, "\(end)")
+            XCTAssertNil(d.live, "\(end)")
+            XCTAssertTrue(d.canStart, "\(end)")
+        }
+    }
+
+    /// A state from a session that already ended changes nothing about the next one.
+    func testAnEarlierSessionsStateIsIgnored() {
+        let d = driver()
+        let first = start(d)
+        first.onState?(.ended(.stopped))
+        let second = start(d)
+        first.onState?(.ended(.hostEnded))
+        XCTAssertEqual(d.status.state, .openingHeadset)
+        XCTAssertNil(d.status.endMessage)
+        second.onState?(.streaming)
+        XCTAssertEqual(d.status.state, .streaming)
+    }
+
+    // MARK: Every way out reaches stop
+
+    func testDisconnectStops() {
+        let d = driver()
+        let fake = start(d)
+        d.stop()
+        XCTAssertEqual(fake.stops, 1)
+    }
+
+    /// The window's close button, and the OK under an end message, close the window.
+    func testClosingTheWindowStops() {
+        let d = driver()
+        let fake = start(d)
+        d.windowClosed()
+        XCTAssertEqual(fake.stops, 1)
+    }
+
+    /// The window's delegate, driven without putting the window on screen.
+    func testTheWindowsCloseReachesStop() {
+        let d = driver()
+        let fake = start(d)
+        VrStreamWindow(driver: d).windowWillClose(Notification(name: NSWindow.willCloseNotification))
+        XCTAssertEqual(fake.stops, 1)
+    }
+
+    func testSleepStops() {
+        let center = NotificationCenter()
+        let d = driver(center: center)
+        let fake = start(d)
+        center.post(name: NSWorkspace.willSleepNotification, object: nil)
+        XCTAssertEqual(fake.stops, 1)
+    }
+
+    func testAQuitWithNoStreamQuitsAtOnce() {
+        XCTAssertFalse(driver().terminate { _ in XCTFail("no reply is due") })
+    }
+
+    /// A quit stops the stream and answers once it has ended, once.
+    func testAQuitWaitsForTheEnd() throws {
+        let d = driver()
+        let fake = start(d)
+        var replies: [Bool] = []
+        XCTAssertTrue(d.terminate { replies.append($0) })
+        XCTAssertEqual(fake.stops, 1)
+        XCTAssertEqual(replies, [])
+        fake.onState?(.ended(.stopped))
+        XCTAssertEqual(replies, [true])
+        RunLoop.main.run(until: Date() + VrStreamDriver.quitWaitS + 0.3)
+        XCTAssertEqual(replies, [true])
+    }
+
+    func testAQuitGivesUpWaitingAfterTheCap() throws {
+        let d = driver()
+        start(d)
+        var replies: [Bool] = []
+        XCTAssertTrue(d.terminate { replies.append($0) })
+        try spin(VrStreamDriver.quitWaitS + 1) { !replies.isEmpty }
+        XCTAssertEqual(replies, [true])
+    }
+
+    /// Over a real session: the quit's teardown runs on the main thread while the quit waits, and
+    /// the host hears the quit.
+    func testAQuitOverARealSessionTearsDownWithoutHoldingTheMainThread() throws {
+        let events = VrEvents()
+        let headset = FakeVrHeadset(events: events)
+        let d = driver()
+        XCTAssertTrue(d.start(hostID: host, hostName: "Desk", tier: .normal, coreLines: { _ in [] }) {
+            VrStreamSession(
+                refreshHz: 90, headset: headset,
+                makePresenter: { _ in FakeVrPresenter(events: events, fails: false) },
+                dial: { _ in
+                    let link = FakeVrLink()
+                    link.events = events
+                    return link
+                },
+                redial: FakeVrRedial(waits: []), onState: $0)
+        })
+        try spin { d.status.state == .streaming }
+        var replies: [Bool] = []
+        let asked = Date()
+        XCTAssertTrue(d.terminate { replies.append($0) })
+        XCTAssertLessThan(Date().timeIntervalSince(asked), 0.1, "the quit returns to the run loop")
+        try spin(VrStreamDriver.quitWaitS - 0.5) { !replies.isEmpty }
+        XCTAssertNil(d.live)
+        XCTAssertEqual(
+            events.all.filter { ["link.quit", "link.close", "presenter.stop", "headset.close"].contains($0) },
+            ["link.quit", "link.close", "presenter.stop", "headset.close"])
+    }
+
+    /// An unplugged headset ends the stream by itself and says so.
+    func testAnUnpluggedHeadsetEndsTheStream() throws {
+        let events = VrEvents()
+        let headset = FakeVrHeadset(events: events)
+        let d = driver()
+        d.start(hostID: host, hostName: "Desk", tier: .normal, coreLines: { _ in [] }) {
+            VrStreamSession(
+                refreshHz: 90, headset: headset,
+                makePresenter: { _ in FakeVrPresenter(events: events, fails: false) },
+                dial: { _ in FakeVrLink() }, redial: FakeVrRedial(waits: []), onState: $0)
+        }
+        try spin { d.status.state == .streaming }
+        headset.onGone?()
+        try spin { d.live == nil }
+        XCTAssertEqual(d.status.endMessage, String(localized: L10n.appleVrHeadsetLeft))
+        XCTAssertTrue(events.all.contains("headset.close"))
+    }
+
+    // MARK: Stats overlay
+
+    func testTheOverlayAddsTheVrLinesAfterTheCoreLines() throws {
+        let d = driver()
+        let fake = FakeVrControl()
+        fake.statsValue.present.refreshes = 200
+        fake.statsValue.present.missedRefreshes = 3
+        fake.statsValue.framesHeldForGeneration = 4
+        fake.statsValue.framesWithoutRenderPose = 5
+        let core = PunktfunkConnection.HudLine(role: .primary, text: "core")
+        d.start(hostID: host, hostName: "Desk", tier: .normal, coreLines: { _ in [core] }) {
+            fake.onState = $0
+            return fake
+        }
+        d.tick()
+        XCTAssertEqual(d.status.lines.map(\.text), [
+            "core",
+            L10n.appleOverlayVrMissed(value: "3 (1.5%)"),
+            L10n.appleOverlayVrHeld(value: "4"),
+            L10n.appleOverlayVrNoPose(value: "5"),
+        ])
+        fake.onState?(.ended(.stopped))
+        XCTAssertEqual(d.status.lines, [])
+    }
+
+    /// Compact shows missed refreshes alone; Off shows nothing.
+    func testTheVrLinesFollowTheTier() {
+        var stats = VrStreamStats()
+        stats.present.missedRefreshes = 1
+        XCTAssertEqual(VrStatsLines.lines(stats, tier: .off), [])
+        XCTAssertEqual(VrStatsLines.lines(stats, tier: .compact).map(\.text),
+                       [L10n.appleOverlayVrMissed(value: "1 (0.0%)")])
+        XCTAssertEqual(VrStatsLines.lines(stats, tier: .detailed).count, 3)
+    }
+
+    // MARK: Build
+
+    /// The DMG step adds the exception this code reads; a typo on either side turns VR off.
+    func testTheDmgBuildAddsTheExceptionThisCodeReads() throws {
+        let workflow = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent(".gitea/workflows/apple.yml")
+        guard let text = try? String(contentsOf: workflow, encoding: .utf8) else {
+            throw XCTSkip("no \(workflow.path) beside this source")
+        }
+        XCTAssertTrue(text.contains("\"Add :\(VrUsbAccess.exceptionKey) array\""))
+        XCTAssertTrue(text.contains(
+            "\"Add :\(VrUsbAccess.exceptionKey):0 string \(VrUsbAccess.userClient)\""))
+    }
+
+    // MARK: Dial
+
+    /// HEVC always, PyroWave where this Mac decodes it; the player's pick leads when offered.
+    func testTheDialOffersHevcAndPyroWaveWithThePlayersPick() {
+        let hevc = PunktfunkConnection.codecHEVC
+        let pyro = PunktfunkConnection.codecPyroWave
+        XCTAssertEqual(VrDial.codecs(setting: "auto", pyroWave: false).offered, hevc)
+        XCTAssertEqual(VrDial.codecs(setting: "auto", pyroWave: true).offered, hevc | pyro)
+        XCTAssertEqual(VrDial.codecs(setting: "pyrowave", pyroWave: true).preferred, pyro)
+        XCTAssertEqual(VrDial.codecs(setting: "pyrowave", pyroWave: false).preferred, 0)
+        XCTAssertEqual(VrDial.codecs(setting: "hevc", pyroWave: true).preferred, hevc)
+        XCTAssertEqual(VrDial.codecs(setting: "h264", pyroWave: true).preferred, 0)
+    }
+}
+
+/// A VR stream that does nothing but count, and reports the states a test gives it.
+final class FakeVrControl: VrStreamControl {
+    var onState: (@MainActor (VrStreamState) -> Void)?
+    var statsValue = VrStreamStats()
+    private(set) var starts = 0
+    private(set) var stops = 0
+
+    func start() { starts += 1 }
+    func stop() { stops += 1 }
+    func stats() -> VrStreamStats { statsValue }
+}
+#endif

@@ -38,10 +38,10 @@ protocol VrStreamLink: AnyObject, Sendable {
     var clockOffsetNs: Int64 { get }
     /// Starts decode and audio; false when the decoder found no Metal device. `onFrame` runs on
     /// a decoder's callback thread with each decoded frame and its render pose. `onEnd` runs at
-    /// most once, on the pump thread, when the session ends by itself: `lost` when the link died
-    /// rather than the host closing it.
+    /// most once, on the pump thread, when the session ends by itself, as `VrConnectionLink.end`
+    /// reads it. `.connectionLost` is the link dying; only that end is dialed again.
     @MainActor func start(onFrame: @escaping @Sendable (ReadyImage, VrRenderPose?) -> Void,
-                          onEnd: @escaping @Sendable (_ lost: Bool) -> Void) -> Bool
+                          onEnd: @escaping @Sendable (VrStreamEnd) -> Void) -> Bool
     /// False outside VR and after close.
     func send(_ pose: VrPose) -> Bool
     /// Stops decode and audio, then closes the connection; `quit` first tells the host the user
@@ -140,7 +140,7 @@ final class VrConnectionLink: VrStreamLink, @unchecked Sendable {
 
     @MainActor
     func start(onFrame: @escaping @Sendable (ReadyImage, VrRenderPose?) -> Void,
-               onEnd: @escaping @Sendable (_ lost: Bool) -> Void) -> Bool {
+               onEnd: @escaping @Sendable (VrStreamEnd) -> Void) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         guard !closed else { return true }
@@ -154,9 +154,9 @@ final class VrConnectionLink: VrStreamLink, @unchecked Sendable {
         }
         // Read before the close, as the app's own session end does.
         pipeline.start(connection: connection, onFrame: nil, onSessionEnd: {
-            let end = PunktfunkConnection.endClass(
-                reason: connection.sessionEndReason, rejection: connection.endRejection)
-            onEnd(end == .lost)
+            onEnd(Self.end(
+                reason: connection.sessionEndReason, rejection: connection.endRejection,
+                said: connection.endRejectionMessage))
         })
         let audio = SessionAudio(connection: connection)
         // Headset audio routing goes here: the headset output's UID in place of the default.
@@ -164,6 +164,21 @@ final class VrConnectionLink: VrStreamLink, @unchecked Sendable {
         self.pipeline = pipeline
         self.audio = audio
         return true
+    }
+
+    /// How a stream ended by itself, in the classes `SessionEndRoute` reads a session's end in,
+    /// so each says what a session's end says. A close a session says nothing about (a game's
+    /// exit, this client's own close) reads as the host ending the stream.
+    static func end(
+        reason: PunktfunkConnection.SessionEndReason, rejection: HostRejection?, said: String?
+    ) -> VrStreamEnd {
+        switch PunktfunkConnection.endClass(reason: reason, rejection: rejection) {
+        case .lost: .connectionLost
+        case .accessExpired, .rejected: rejection.map { .refused($0, said: said) } ?? .hostError
+        case .hostError: .hostError
+        case .unknown: .unknown
+        case .hostEnded, .gameExited, .local: .hostEnded
+        }
     }
 
     /// The parts stop first, so a quit reaches the host before the close, as the app's own

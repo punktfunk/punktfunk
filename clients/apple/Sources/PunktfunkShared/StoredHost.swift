@@ -88,6 +88,29 @@ public struct StoredHost: Identifiable, Codable, Hashable, Sendable {
     /// Addresses the player gave this host, oldest first, each with its own port. The sweep
     /// asks them beside `previousAddresses`, and only the player removes one. nil when none.
     public var addedAddresses: [HostEndpoint]?
+    /// The host offers VR, as its advert or a connect last said (`heardVrOffer`). nil = it never
+    /// said so, or a connect said no; nil keeps the key out of the JSON.
+    public var offersVr: Bool?
+
+    /// Keeps a connect's answer about VR, yes or no; nil (no answer) changes nothing. Returns
+    /// whether the stored value changed.
+    @discardableResult
+    public mutating func heardVrOffer(atConnect said: Bool?) -> Bool {
+        guard let said else { return false }
+        return setOffersVr(said)
+    }
+
+    /// Keeps an advert's yes. An advert without `vr=1` changes nothing: the host builds its
+    /// advert once at its start, so a later connect knows better. Returns whether it changed.
+    @discardableResult
+    public mutating func heardVrOffer(inAdvert vr: Bool) -> Bool { vr && setOffersVr(true) }
+
+    private mutating func setOffersVr(_ offers: Bool) -> Bool {
+        let value: Bool? = offers ? true : nil
+        guard offersVr != value else { return false }
+        offersVr = value
+        return true
+    }
 
     /// How many left-behind addresses a host keeps.
     public static let maxPreviousAddresses = 3
@@ -130,6 +153,7 @@ public struct StoredHost: Identifiable, Codable, Hashable, Sendable {
         case keepAddress
         case pqPin
         case addedAddresses
+        case offersVr
         /// Pre-rename keys (design/preset-rename.md): read when the new key is absent, and
         /// written beside it so an older build keeps the bindings.
         case profileID, pinnedProfileIDs
@@ -159,6 +183,7 @@ public struct StoredHost: Identifiable, Codable, Hashable, Sendable {
         keepAddress = try c.decodeIfPresent(Bool.self, forKey: .keepAddress)
         pqPin = try c.decodeIfPresent(PQPin.self, forKey: .pqPin)
         addedAddresses = try c.decodeIfPresent([HostEndpoint].self, forKey: .addedAddresses)
+        offersVr = try c.decodeIfPresent(Bool.self, forKey: .offersVr)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -185,6 +210,7 @@ public struct StoredHost: Identifiable, Codable, Hashable, Sendable {
         try c.encodeIfPresent(keepAddress, forKey: .keepAddress)
         try c.encodeIfPresent(pqPin, forKey: .pqPin)
         try c.encodeIfPresent(addedAddresses, forKey: .addedAddresses)
+        try c.encodeIfPresent(offersVr, forKey: .offersVr)
     }
 
     public var displayName: String { name.isEmpty ? address : name }

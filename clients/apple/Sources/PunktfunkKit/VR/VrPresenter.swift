@@ -338,13 +338,18 @@ enum VrDisplay {
             ?? fits.first
     }
 
-    static func take(refreshHz hz: Int) throws -> Taken {
+    /// The headset's display among the online ones, by its EDID.
+    static func find() -> CGDirectDisplayID? {
         var ids = [CGDirectDisplayID](repeating: 0, count: 16)
         var n: UInt32 = 0
         CGGetOnlineDisplayList(UInt32(ids.count), &ids, &n)
-        guard let id = ids.prefix(Int(n)).first(where: {
+        return ids.prefix(Int(n)).first {
             CGDisplayVendorNumber($0) == vendor && CGDisplayModelNumber($0) == model
-        }) else { throw VrPresenterError.noDisplay }
+        }
+    }
+
+    static func take(refreshHz hz: Int) throws -> Taken {
+        guard let id = find() else { throw VrPresenterError.noDisplay }
         guard CGDisplayIsInMirrorSet(id) == 0 else {
             throw VrPresenterError.mirrored
         }

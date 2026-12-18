@@ -142,10 +142,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // A second window opened over a fullscreen one would join it as a tab: hidden behind
         // the first stream, and AppKit throws when that tab enters fullscreen on its own.
         NSWindow.allowsAutomaticWindowTabbing = false
+        // Starts watching for a PS VR2, in a build that may read one.
+        _ = VrStreamDriver.shared
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
+    }
+
+    /// A live VR stream ends first, so the host hears the quit. Its teardown needs the main
+    /// thread, so the quit waits in the run loop rather than blocking it.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let waits = VrStreamDriver.shared.terminate { sender.reply(toApplicationShouldTerminate: $0) }
+        return waits ? .terminateLater : .terminateNow
     }
 
     /// Without this a quit reads to the host as a dropped link, and it lingers the display.

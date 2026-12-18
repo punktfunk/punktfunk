@@ -290,5 +290,15 @@
 	"apple_padtest_health_no_engine": "Questo controller non espone alle app alcun motore di vibrazione su questo sistema operativo.",
 	"apple_padtest_health_service": "Il servizio aptico del sistema rifiuta le connessioni: al momento nessuna app può far vibrare un controller. Riavviare il dispositivo di solito risolve il problema.",
 	"apple_padtest_health_no_actuator": "Questo dispositivo non ha un attuatore aptico.",
-	"apple_padtest_health_hid_lost": "Connessione diretta con questo DualSense persa; uso il percorso di sistema."
+	"apple_padtest_health_hid_lost": "Connessione diretta con questo DualSense persa; uso il percorso di sistema.",
+	"apple_vr_start": "Avvia in VR",
+	"apple_vr_window_title": "Streaming VR",
+	"apple_vr_streaming": "Streaming di {host} nel visore",
+	"apple_vr_headset_unavailable": "Impossibile raggiungere il visore. Scollegalo, ricollegalo e riprova.",
+	"apple_vr_headset_left": "Lo streaming VR è terminato — il visore è stato scollegato",
+	"apple_vr_display_unavailable": "Impossibile mostrare lo streaming nel visore. Controlla che il suo display sia acceso e non duplicato.",
+	"apple_vr_host_plain": "{host} non ha avviato lo streaming VR",
+	"apple_overlay_vr_missed": "aggiornamenti persi {value}",
+	"apple_overlay_vr_held": "fotogrammi trattenuti {value}",
+	"apple_overlay_vr_no_pose": "fotogrammi senza posa {value}"
 }

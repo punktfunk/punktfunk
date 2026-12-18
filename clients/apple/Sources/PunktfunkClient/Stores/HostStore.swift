@@ -169,14 +169,16 @@ final class HostStore: ObservableObject {
 
     /// A session started: stamp it, with what the session itself taught us about the host.
     /// One write, because each one encodes the store and reloads both widgets. A `mgmtPort`
-    /// of 0 is not advertised.
+    /// of 0 is not advertised; an `offersVr` of nil leaves the remembered VR offer as it is.
     func markConnected(
-        _ hostID: UUID, mgmtPort: UInt16? = nil, fingerprint: Data? = nil, pqPin: PQPin? = nil
+        _ hostID: UUID, mgmtPort: UInt16? = nil, fingerprint: Data? = nil, pqPin: PQPin? = nil,
+        offersVr: Bool? = nil
     ) {
         guard let i = hosts.firstIndex(where: { $0.id == hostID }) else { return }
         var host = hosts[i]
         host.lastConnected = Date()
         if let mgmtPort, mgmtPort > 0 { host.mgmtPort = mgmtPort }
+        host.heardVrOffer(atConnect: offersVr)
         if let fingerprint { host.pinnedSHA256 = fingerprint }
         if let pqPin, host.pinnedSHA256 != nil { host.pqPin = pqPin }
         hosts[i] = host
@@ -307,9 +309,9 @@ final class HostStore: ObservableObject {
     }
 
     /// Presence while a home is on screen, touch or console: a sweep every `presencePeriod`, each
-    /// saved host's name following its live advert, and each reachable paired host's actions,
-    /// screens, profile count and running title kept warm on the same beat, so a card's menu is
-    /// built from a settled answer. Every cache is TTL-gated inside. Run it from the home's
+    /// saved host's name and VR offer following its live advert, and each reachable paired
+    /// host's actions, screens, profile count and running title kept warm on the same beat, so a
+    /// card's menu is built from a settled answer. Every cache is TTL-gated inside. Run it from the home's
     /// `.task`; it returns when that task is cancelled.
     ///
     /// Each Mac window runs one. A lap that finds a sweep younger than the period skips its
@@ -324,6 +326,7 @@ final class HostStore: ObservableObject {
             for host in hosts {
                 if let live = discovery.hosts.first(where: { host.matches($0) }) {
                     updateName(host.id, advertised: live.name)
+                    updateOffersVr(host.id, advertised: live.offersVr)
                 }
             }
             for host in hosts where host.pinnedSHA256 != nil && probedOnline.contains(host.id) {
@@ -389,6 +392,13 @@ final class HostStore: ObservableObject {
               let i = hosts.firstIndex(where: { $0.id == hostID }),
               hosts[i].osChain != chain else { return }
         hosts[i].osChain = chain
+    }
+
+    /// A live advert's VR offer (`StoredHost.heardVrOffer(inAdvert:)`). No write when unchanged.
+    func updateOffersVr(_ hostID: UUID, advertised: Bool) {
+        guard let i = hosts.firstIndex(where: { $0.id == hostID }) else { return }
+        var host = hosts[i]
+        if host.heardVrOffer(inAdvert: advertised) { hosts[i] = host }
     }
 
     /// Follow the name this host advertises (`StoredHost.followAdvertName`) — same contract as
