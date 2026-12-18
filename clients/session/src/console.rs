@@ -197,7 +197,7 @@ impl Launcher {
                     pin,
                     self.identity.clone(),
                     (launch, profile.as_deref()),
-                    gamepad,
+                    (gamepad, side),
                     native,
                     hdr,
                     force_software,
@@ -357,7 +357,6 @@ pub fn run(target: Option<&str>) -> u8 {
         mouse_mode: settings_at_start.mouse_mode(),
         invert_scroll: settings_at_start.invert_scroll,
         shortcuts: crate::session_main::shortcuts_blob(&settings_at_start),
-        inhibit_shortcuts: settings_at_start.inhibit_shortcuts,
         present_priority: settings_at_start.present_priority(),
         vsync: settings_at_start.vsync,
         allow_vrr: settings_at_start.allow_vrr,
@@ -365,12 +364,9 @@ pub fn run(target: Option<&str>) -> u8 {
         on_connected: Some(Box::new(note_connected)),
         overlay: Some(Box::new(overlay)),
         window_size: crate::session_main::window_size(&settings_at_start),
-        match_window: settings_at_start.match_window,
         // The console owns its own window across every launch, and a Steam shortcut starts
         // it with nobody reading its stdout, so it persists the size itself.
         on_window_size: crate::session_main::on_window_size(true),
-        render_scale: settings_at_start.render_scale,
-        render_scale_max_dim: punktfunk_core::render_scale::max_dimension(&settings_at_start.codec),
         video_fit: punktfunk_core::video_fit::VideoFit::from_name(&settings_at_start.video_fit),
         // Passed when a desktop shell opened this console because a controller connected.
         until_no_pads: arg_flag("--until-no-controller"),

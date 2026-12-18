@@ -293,6 +293,27 @@ fn resized_on_glass(
     crate::display_size::OnGlass::of(mode, shown, desktop, panel, fit)
 }
 
+/// The size and view the stream launched with `p` asks for in `part` ([`side_ask`]), at that
+/// launch's own Match-window and render scale.
+fn stream_ask(
+    p: &SessionParams,
+    split: bool,
+    split_sized: bool,
+    part: (u32, u32),
+    lone: (u32, u32),
+) -> Option<SizeAsk> {
+    let (scale, max_dim) = (p.render_scale, p.render_scale_max_dim);
+    side_ask(
+        split,
+        p.match_window,
+        split_sized,
+        part,
+        lone,
+        scale,
+        max_dim,
+    )
+}
+
 /// Fire the debounced `Reconfigure` toward `target` ([`side_ask`]) once [`resize_decision`]
 /// settles, with the size the picture then has over `shown` pixels of the glass.
 /// [`resize_decision`] owns the debounce, the spacing between requests (the accept ack
@@ -864,6 +885,7 @@ impl Shell {
             st.chosen.mouse_mode,
             abs_ok,
             st.access.grants,
+            st.params.inhibit_shortcuts,
         );
         // Capture engages when the stream starts unless access covers neither
         // pointer nor keyboard, where `engage` refuses and the pointer stays free.
@@ -884,8 +906,9 @@ impl Shell {
         }
     }
 
-    /// A new stream on `params` for `side`, sized to the side's part while the window is split
-    /// or under Match-window, with the size its picture has on the glass. `asked` is a window
+    /// A new stream on `params` for `side`, sized to the side's part at the launch's render
+    /// scale while the window is split or the launch asks for Match-window, with the size its
+    /// picture has on the glass. `asked` is a window
     /// size requested just before, which the window may not have yet. `alone`: no other side
     /// has a stream, so the window's clock starts over with this one.
     pub(super) fn start_stream(
@@ -906,18 +929,14 @@ impl Shell {
             size => size,
         };
         let part = self.part(side);
-        if self.opts.match_window || split {
-            apply_match_window(
-                &mut params,
-                (part.w, part.h),
-                self.opts.render_scale,
-                self.opts.render_scale_max_dim,
-            );
+        let scale = (params.render_scale, params.render_scale_max_dim);
+        if params.match_window || split {
+            apply_match_window(&mut params, (part.w, part.h), scale.0, scale.1);
         }
         let on = self.on_glass(&params, asked, (part.w, part.h));
         (params.display_mm, params.monitor_mm) = (on.picture, on.monitor);
         let mut screens = screens::ScreenWindows::default();
-        params.screens = self.plan_screens(&mut screens, params.shows_screens, params.mode);
+        params.screens = self.plan_screens(&mut screens, params.shows_screens, params.mode, scale);
         let mut st = StreamState::new(
             params,
             force_software,
@@ -979,20 +998,14 @@ impl Shell {
         if self.pacing_active {
             self.present_priority = p.present_priority;
         }
-        let ring = self.overlay.is_some();
-        (self.shortcuts, self.keys) = super::shortcuts::adopt(&p.shortcuts, &self.gamepad, ring);
         let o = &mut self.opts;
         o.touch_mode = p.touch_mode;
         o.mouse_mode = p.mouse_mode;
         o.invert_scroll = p.invert_scroll;
-        o.inhibit_shortcuts = p.inhibit_shortcuts;
         if alone {
             o.vsync = p.vsync;
             o.allow_vrr = p.allow_vrr;
         }
-        o.match_window = p.match_window;
-        o.render_scale = p.render_scale;
-        o.render_scale_max_dim = p.render_scale_max_dim;
         o.video_fit = p.video_fit;
         self.presenter.set_video_fit(side, p.video_fit);
         if p.fullscreen && !self.fullscreen {
@@ -1040,12 +1053,13 @@ impl Shell {
         self.capture_off_for(side);
     }
 
-    /// Stop the pump of `side`'s stream and show the console `phase`.
+    /// Stop the pump of `side`'s stream and show the console `phase`. The ring's Keyboard slot
+    /// goes off if this side turned it on.
     fn end_stream(&mut self, side: &mut Side, phase: SessionPhase<'_>) {
         if let Some(st) = side.stream.take() {
             st.shutdown(&mut self.presenter, side.id);
         }
-        self.ring_keyboard = false;
+        self.ring_keyboard = events::ring_keyboard_ended(self.ring_keyboard, side.id);
         if let Some(o) = self.overlay.as_mut() {
             o.session_phase(side.id, phase);
         }
@@ -1116,6 +1130,9 @@ impl Shell {
                                 );
                                 prev.shutdown(&mut self.presenter, id);
                             }
+                            let ring = self.overlay.is_some();
+                            (side.shortcuts, side.keys) =
+                                super::shortcuts::adopt(&params.shortcuts, &self.gamepad, id, ring);
                             self.adopt_launch(id, &params, !others);
                             let st = self.start_stream(id, *params, force_software, None, !others);
                             *stream = Some(st);
@@ -1238,24 +1255,23 @@ impl Shell {
         }
     }
 
-    /// The size `side`'s stream asks for ([`side_ask`]) once its stamp settles. An ask the
+    /// The size `side`'s stream asks for ([`stream_ask`]) once its stamp settles. An ask the
     /// sides made shows the picture whole until the new size arrives.
     fn size_tick(&mut self, side: SideId, st: &mut StreamState) {
         let split = self.layout.count() > 1;
         let part = self.part(side);
-        let Some(target) = side_ask(
+        let ask = stream_ask(
+            &st.params,
             split,
-            self.opts.match_window,
             st.split_sized,
             (part.w, part.h),
             st.lone_size,
-            self.opts.render_scale,
-            self.opts.render_scale_max_dim,
-        ) else {
+        );
+        let Some(target) = ask else {
             return;
         };
         // Not a fullscreen size: the next windowed start would open at the display's.
-        let persist = (self.opts.match_window && !self.fullscreen)
+        let persist = (st.params.match_window && !self.fullscreen)
             .then_some(self.opts.on_window_size.as_mut() as &mut dyn FnMut(u32, u32));
         if !resize_tick(st, &self.window, target, (part.w, part.h), persist) {
             return;
@@ -1315,7 +1331,9 @@ impl Shell {
             RingCommand::CycleStats => {
                 bump_stats_tier(stream);
             }
-            RingCommand::Keyboard => self.ring_keyboard = !self.ring_keyboard,
+            RingCommand::Keyboard => {
+                self.ring_keyboard = events::ring_keyboard_pressed(self.ring_keyboard, side.id);
+            }
             RingCommand::CyclePadMouse => {
                 if let Some(c) = stream.as_ref().and_then(|st| st.connector.as_ref()) {
                     cycle_pad_mouse(c, opener);
@@ -1330,11 +1348,11 @@ impl Shell {
             // The pad worker owns the wire index and the owed release, so this one is
             // the service's, not `ring_command`'s.
             RingCommand::TapButton(bit) => self.gamepad.tap_button(side.id, bit),
-            // This stream only: the next connect reads the saved setting again.
+            // This side's controllers only: the next connect reads the saved setting again.
             RingCommand::CyclePadType => {
-                let next =
-                    pf_client_core::overlay_actions::next_pad_type(self.gamepad.kind_override());
-                self.gamepad.set_kind_override(next);
+                let now = self.gamepad.kind_override(side.id);
+                let next = pf_client_core::overlay_actions::next_pad_type(now);
+                self.gamepad.set_kind_override(side.id, next);
             }
             other => {
                 if let Some(st) = stream.as_mut() {
@@ -1694,7 +1712,7 @@ mod tests {
             sdr: true,
             own_sdr: true,
         };
-        let rows: [(&str, ScreenMode, &[Playing], bool, ScreenMode); 11] = [
+        let rows: [(&str, ScreenMode, &[Playing], bool, ScreenMode); 12] = [
             ("one side in SDR asks nothing", Hdr, &[own], false, Hdr),
             ("two in HDR", Hdr, &[hdr, hdr], false, Hdr),
             ("an SDR side joins", Hdr, &[hdr, own], false, Sdr),
@@ -1708,6 +1726,7 @@ mod tests {
             ("SDR holds while both play", Sdr, &[asked, own], false, Sdr),
             ("a game ends: no side closed", Sdr, &[asked], false, Sdr),
             ("the SDR side closes", Sdr, &[asked], true, Hdr),
+            ("one side left, SDR of its own", Sdr, &[own], true, Hdr),
             (
                 "another side closes, SDR stays",
                 Sdr,
@@ -1799,5 +1818,70 @@ mod tests {
         drop(tx);
         assert_eq!(q.try_recv(), Some(4));
         assert_eq!(q.try_recv(), None, "closed and empty");
+    }
+
+    /// The params a launch with these window settings resolves, as the console's launch builds
+    /// them.
+    fn launched(match_window: bool, render_scale: f64) -> SessionParams {
+        let settings = pf_client_core::trust::Settings {
+            match_window,
+            render_scale,
+            ..Default::default()
+        };
+        let spec =
+            pf_client_core::orchestrate::ResolvedSpec::new(settings, false, None, None, None);
+        let dial = pf_client_core::session::Dial {
+            host: "192.168.1.50".into(),
+            port: 9777,
+            pin: [7; 32],
+            launch: None,
+            profile: None,
+            connect_timeout: Duration::from_secs(5),
+        };
+        let mode = Mode {
+            width: 1920,
+            height: 1080,
+            refresh_hz: 60,
+            refresh_mhz: 0,
+        };
+        spec.session_params(
+            dial,
+            pf_client_core::session::Probes {
+                mode,
+                vulkan: None,
+                display_hdr: None,
+                hdr_enabled: false,
+                identity: ("client".into(), "desk".into()),
+                gamepad: punktfunk_core::config::GamepadPref::Auto,
+                force_software: Arc::default(),
+                stats_verbosity: StatsVerbosity::Off,
+                hevc_444_hardware: false,
+            },
+        )
+    }
+
+    /// Two sides launched with different window settings: each stream asks at its own launch's
+    /// Match-window and render scale, whichever side launched last.
+    #[test]
+    fn each_side_asks_at_its_own_launchs_scale() {
+        let (a, b) = (launched(true, 1.0), launched(false, 2.0));
+        let (part, lone) = ((1280, 720), (1920, 1080));
+        let own = |p: &SessionParams, part: (u32, u32)| {
+            window_mode(part.0, part.1, p.render_scale, p.render_scale_max_dim)
+        };
+        assert_eq!(
+            stream_ask(&a, false, false, part, lone),
+            Some(own(&a, part))
+        );
+        assert_eq!(own(&a, part), ((1280, 720), None), "A at 1x");
+        assert_eq!(
+            stream_ask(&b, false, false, part, lone),
+            None,
+            "B keeps its size"
+        );
+        let half = (960, 1080);
+        assert_eq!(stream_ask(&a, true, false, half, lone), Some(own(&a, half)));
+        assert_eq!(stream_ask(&b, true, false, half, lone), Some(own(&b, half)));
+        assert_ne!(own(&a, half), own(&b, half), "B supersamples, A does not");
     }
 }

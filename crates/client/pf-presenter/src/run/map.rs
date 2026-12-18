@@ -53,13 +53,29 @@ impl Shell {
         }
     }
 
-    /// Once a pass: each side's asks for the map and what its map answered, then the sides'
-    /// facts again for every console when a stream came or went.
+    /// Once a pass: a side's map whose controller disconnected closes unanswered, as does the
+    /// compact map once its controller leaves use or the window has one side. Then each side's
+    /// asks for the map and what its map answered, then the sides' facts again for every
+    /// console when a stream came or went.
     pub(super) fn map_tick(&mut self, sides: &mut Vec<Side>) {
         if !self.browse {
             return;
         }
         let ids: Vec<SideId> = sides.iter().map(|s| s.id).collect();
+        let pads = self.gamepad.pads();
+        if let Some(o) = self.overlay.as_mut() {
+            for &id in &ids {
+                if o.map_open(id).is_some_and(|who| !opener_here(&pads, who)) {
+                    o.close_map(id);
+                }
+            }
+            let split = self.layout.count() > 1;
+            if o.compact_for()
+                .is_some_and(|pad| !compact_stays(&pads, pad, split))
+            {
+                o.close_compact();
+            }
+        }
         for id in ids {
             let Some(o) = self.overlay.as_mut() else {
                 return;
@@ -182,13 +198,42 @@ impl Shell {
         }
     }
 
-    /// The layout changed: the pad worker and every console hear it.
+    /// The layout changed: the pad worker and every console hear it, and the window takes the
+    /// smallest size its sides allow, within the room its display has. One side sets no limit.
     pub(super) fn sides_changed(&mut self) {
         self.gamepad.set_sides(&self.layout);
+        let display = self.window.get_display();
+        let room = display
+            .and_then(|d| d.get_usable_bounds())
+            .ok()
+            .map(|area| {
+                // Windows and X11 report the frame; Wayland reports none.
+                let (top, left, bottom, right) = self.window.border_size().unwrap_or_default();
+                let (frame_w, frame_h) = (u32::from(left + right), u32::from(top + bottom));
+                (
+                    area.width().saturating_sub(frame_w),
+                    area.height().saturating_sub(frame_h),
+                )
+            });
+        let least = self.layout.least(SIDE_MIN.0, SIDE_MIN.1).unwrap_or((0, 0));
+        let (w, h) = within(least, room);
+        if let Err(e) = self.window.set_minimum_size(w, h) {
+            tracing::debug!(error = %e, "window minimum size not set");
+        }
         if let (true, Some(o)) = (self.browse, self.overlay.as_mut()) {
             o.set_sides(&self.layout);
         }
     }
+}
+
+/// The smallest side, in window points: the console lays out down to 710×600 design units at
+/// its smallest scale of 0.75, and a cut lands on an even pixel.
+const SIDE_MIN: (u32, u32) = (534, 450);
+
+/// `least` held to the `room` a display has for the window: a split never grows the window
+/// past the screen's edge. No room known: `least`.
+fn within(least: (u32, u32), room: Option<(u32, u32)>) -> (u32, u32) {
+    room.map_or(least, |(w, h)| (least.0.min(w), least.1.min(h)))
 }
 
 /// The sides' parts changed: each stream asks for its new size once the debounce settles.
@@ -198,7 +243,83 @@ pub(super) fn ask_sizes(sides: &mut [Side]) {
     }
 }
 
+/// A side's map stays open while its opener is the keyboard or a connected controller.
+fn opener_here(pads: &[pf_client_core::gamepad::PadInfo], who: Who) -> bool {
+    match who {
+        Who::Keyboard => true,
+        Who::Pad(id) => pads.iter().any(|p| p.id.parse() == Ok(id)),
+    }
+}
+
+/// The compact map for controller `pad` stays while the window is split and `pad` is connected
+/// and in use.
+fn compact_stays(pads: &[pf_client_core::gamepad::PadInfo], pad: u32, split: bool) -> bool {
+    split && in_use(pads, pad)
+}
+
 /// Controller `id` is connected with a number in use, or a place held for it.
 fn in_use(pads: &[pf_client_core::gamepad::PadInfo], id: u32) -> bool {
     (pads.iter()).any(|p| p.id.parse() == Ok(id) && p.number.is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pf_client_core::gamepad::PadInfo;
+
+    /// Three or four sides need 900 points of height; an 800-point display gives what it has.
+    #[test]
+    fn a_split_never_asks_for_more_than_the_display_has() {
+        assert_eq!(within((1068, 900), Some((1280, 760))), (1068, 760));
+        assert_eq!(within((1068, 900), Some((1920, 1040))), (1068, 900));
+        assert_eq!(within((1068, 900), None), (1068, 900));
+        assert_eq!(
+            within((0, 0), Some((1280, 760))),
+            (0, 0),
+            "one side: no limit"
+        );
+    }
+
+    fn pad(id: &str, number: Option<u8>) -> PadInfo {
+        PadInfo {
+            id: id.into(),
+            number,
+            ..PadInfo::default()
+        }
+    }
+
+    /// A side's map stays for the keyboard and for a connected controller. A controller that
+    /// disconnected is listed only by the number held for it, so its map closes.
+    #[test]
+    fn a_map_closes_when_its_controller_disconnects() {
+        let pads = [pad("1", Some(1)), pad("2", None), pad("held:3", Some(3))];
+        #[rustfmt::skip]
+        let rows = [
+            ("a connected opener keeps its map", Who::Pad(1), true),
+            ("a resting opener keeps its map", Who::Pad(2), true),
+            ("an opener whose number is held closes it", Who::Pad(3), false),
+            ("an opener that is gone closes it", Who::Pad(4), false),
+            ("the keyboard keeps its map", Who::Keyboard, true),
+        ];
+        for (name, who, want) in rows {
+            assert_eq!(opener_here(&pads, who), want, "{name}");
+        }
+    }
+
+    /// The compact map stays only for a controller still in use while the window is split.
+    #[test]
+    fn the_compact_map_closes_with_its_controller_or_the_split() {
+        let pads = [pad("1", Some(1)), pad("2", None), pad("held:3", Some(3))];
+        #[rustfmt::skip]
+        let rows = [
+            ("a controller in use keeps it during a split", 1, true, true),
+            ("a controller that rests closes it", 2, true, false),
+            ("a controller whose number is held closes it", 3, true, false),
+            ("a controller that is gone closes it", 4, true, false),
+            ("one side again closes it", 1, false, false),
+        ];
+        for (name, id, split, want) in rows {
+            assert_eq!(compact_stays(&pads, id, split), want, "{name}");
+        }
+    }
 }

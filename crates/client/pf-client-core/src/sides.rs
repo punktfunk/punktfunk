@@ -182,6 +182,12 @@ impl Sides {
         out.into_iter()
     }
 
+    /// The smallest window in which every side is at least `w`×`h`: each cut halves its part,
+    /// so a part is twice its larger half. `None` with one side, which sets no limit.
+    pub fn least(&self, w: u32, h: u32) -> Option<(u32, u32)> {
+        (self.count > 1).then(|| least(&self.tree, (w, h)))
+    }
+
     /// The side under the point `x`, `y` of a `w`×`h` window.
     pub fn side_at(&self, w: u32, h: u32, x: u32, y: u32) -> Option<SideId> {
         self.rects(w, h)
@@ -316,6 +322,25 @@ fn first_leaf(mut node: &Node) -> SideId {
     }
 }
 
+fn least(node: &Node, side: (u32, u32)) -> (u32, u32) {
+    match node {
+        Node::Side(_) => side,
+        Node::Cut {
+            stacked,
+            first,
+            second,
+        } => {
+            let (a, b) = (least(first, side), least(second, side));
+            let (w, h) = (a.0.max(b.0), a.1.max(b.1));
+            if *stacked {
+                (w, 2 * h)
+            } else {
+                (2 * w, h)
+            }
+        }
+    }
+}
+
 /// The first part of a cut is the even half; the second takes the rest, odd pixel included.
 fn lay(node: &Node, r: Rect, out: &mut Vec<(SideId, Rect)>) {
     match node {
@@ -376,6 +401,28 @@ pub fn seat_profile<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// In the smallest window of each layout every side has the asked size, and one pixel
+    /// less in either direction leaves some side short of it.
+    #[test]
+    fn the_smallest_window_gives_every_side_its_size() {
+        let (w, h) = (534, 450);
+        let mut s = Sides::new(4);
+        assert_eq!(s.least(w, h), None, "one side sets no limit");
+        let mut want = vec![(2 * w, h), (2 * w, 2 * h), (2 * w, 2 * h)];
+        want.reverse();
+        while let Some(want) = want.pop() {
+            s.open(Who::Keyboard).expect("room for a side");
+            assert_eq!(s.least(w, h), Some(want), "{} sides", s.count());
+            let fits = |ww, hh| s.rects(ww, hh).all(|(_, r)| r.w >= w && r.h >= h);
+            assert!(fits(want.0, want.1));
+            assert!(!fits(want.0 - 2, want.1) && !fits(want.0, want.1 - 2));
+        }
+        let mut two = Sides::new(2);
+        two.open(Who::Keyboard).expect("a second side");
+        two.stack();
+        assert_eq!(two.least(w, h), Some((w, 2 * h)));
+    }
 
     /// Sides × the side's stream × the call's host → the name the call carries.
     #[test]

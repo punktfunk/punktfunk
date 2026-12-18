@@ -324,6 +324,9 @@ pub trait Overlay {
         None
     }
 
+    /// Closes `side`'s map unanswered: it asks nothing of the sides.
+    fn close_map(&mut self, _side: SideId) {}
+
     /// Drain one thing `side`'s map asked of the sides.
     fn take_map_action(&mut self, _side: SideId) -> Option<MapAction> {
         None
@@ -348,6 +351,9 @@ pub trait Overlay {
     fn compact_for(&self) -> Option<u32> {
         None
     }
+
+    /// Closes the compact map unanswered.
+    fn close_compact(&mut self) {}
 
     /// One menu event of [`Self::compact_for`]'s controller. A move closes the compact map.
     fn compact_menu(&mut self, _event: MenuEvent) -> Option<MapAction> {

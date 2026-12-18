@@ -18,8 +18,9 @@
 //! side; each phase runs over every side, and `aim.rs` says which side an event acts on. One
 //! present a pass shows every side.
 //!
-//! In-stream shortcuts are the launch's bindings (`shortcuts.rs`): the keyboard's engine runs
-//! here, each forwarded pad's in the gamepad worker.
+//! A side's shortcuts are its launch's bindings (`shortcuts.rs`): the keyboard's engine runs
+//! here over the side the keyboard types on, each forwarded pad's in the gamepad worker over
+//! the side the pad is on.
 
 use crate::backend::Presenter;
 use crate::input::Capture;
@@ -68,9 +69,9 @@ use stream::ResizeIndicator;
 /// port (`0` = none advertised).
 pub type ConnectedFn = Box<dyn FnMut([u8; 32], u16)>;
 
-/// The input, present and sizing fields seed the window. Browse mode replaces them with
-/// each launch's [`SessionParams`] values, so a setting changed in the console applies to the
-/// next stream.
+/// The input and present fields seed the window. Browse mode replaces them with each launch's
+/// [`SessionParams`] values, so a setting changed in the console applies to the next stream.
+/// Each stream sizes itself and grabs shortcuts by its own launch's params.
 pub struct SessionOpts {
     pub window_title: String,
     pub fullscreen: bool,
@@ -85,13 +86,9 @@ pub struct SessionOpts {
     /// it live; hosts without absolute injection (gamescope) stay captured.
     pub mouse_mode: MouseMode,
     pub invert_scroll: bool,
-    /// The `shortcuts` blob, resolved; empty is the desktop's defaults. Browse mode takes each
-    /// launch's ([`SessionParams::shortcuts`]).
+    /// The `shortcuts` blob, resolved; empty is the desktop's defaults. Each side starts with
+    /// it and takes its own launch's ([`SessionParams::shortcuts`]).
     pub shortcuts: String,
-    /// Send system chords (Alt+Tab, Super) to the host while captured. Off keeps them local.
-    /// Applies in both mouse models; desktop mode's unlocked pointer clicking another window
-    /// is the way back. See [`apply_capture`](shell::apply_capture).
-    pub inhibit_shortcuts: bool,
     /// `Latency` = newest-wins arrival pacing; `Smooth { buffer }` = FIFO one frame per latch
     /// slot. `PUNKTFUNK_PRESENTER=arrival` forces the latency drain without a rebuild.
     pub present_priority: PresentPriority,
@@ -111,16 +108,8 @@ pub struct SessionOpts {
     /// without Match-window then resizes to the stream. Match-window passes the persisted
     /// last size so the first connect's mode already matches the glass.
     pub window_size: Option<(u32, u32)>,
-    /// Stream mode follows the window: start params use physical pixels, a mid-session resize
-    /// sends a debounced `Reconfigure`. Off = never auto-resize.
-    pub match_window: bool,
     /// Gets the logical size at each Match-window resize-end, for persist.
     pub on_window_size: Box<dyn FnMut(u32, u32)>,
-    /// Multiplier on the window pixel size under Match-window. `> 1` supersamples; `1.0` is
-    /// native pixels. See [`punktfunk_core::render_scale`].
-    pub render_scale: f64,
-    /// Codec per-axis ceiling for the render-scale clamp (`render_scale::max_dimension`).
-    pub render_scale_max_dim: u32,
     /// How a frame of another aspect fills the window. The blit and every absolute input
     /// map through the same [`video_fit::place`].
     pub video_fit: VideoFit,
@@ -302,8 +291,9 @@ struct FrameWake;
 /// window, the SDL context after everything that uses it.
 struct Shell {
     overlay_damage: OverlayDamage,
-    /// Ring Keyboard slot: hold text input on, which summons Steam's OSK under gamescope.
-    ring_keyboard: bool,
+    /// The side whose ring Keyboard slot holds text input on, which summons Steam's OSK under
+    /// gamescope. `None` while off.
+    ring_keyboard: Option<SideId>,
     /// A key press held while SDL text input is on toward a text host. The `TextInput` SDL
     /// queues behind it replaces it; any other event sends it as the key.
     typed_key: Option<(sdl3::keyboard::Scancode, bool)>,
@@ -331,9 +321,6 @@ struct Shell {
     menu_rx: async_channel::Receiver<PadMenuEvent>,
     /// What the forwarded pads' shortcuts fire.
     shortcut_rx: async_channel::Receiver<ShortcutFired>,
-    /// This launch's shortcuts, for the hints; the keyboard's engine over them.
-    shortcuts: std::rc::Rc<pf_client_core::shortcuts::Shortcuts>,
-    keys: shortcuts::Keys,
     /// SDL's screen saver hold as last set. SDL holds it from start, so this begins `true`.
     screen_held: bool,
     /// A title this device's own host started plays on every side: the console draws nothing
@@ -385,6 +372,10 @@ struct Shell {
 struct Side {
     id: SideId,
     stream: Option<StreamState>,
+    /// The shortcuts of this side's last launch, for the hints; the keyboard's engine over
+    /// them while the keyboard types here.
+    shortcuts: std::rc::Rc<pf_client_core::shortcuts::Shortcuts>,
+    keys: shortcuts::Keys,
     /// The capture hint as last built: for a pad or not, over which shortcuts.
     capture_hint: Option<(
         bool,
@@ -415,10 +406,20 @@ struct Side {
 }
 
 impl Side {
-    fn new(id: SideId, stream: Option<StreamState>) -> Side {
+    /// Side `id` with `shortcuts`, from [`shortcuts::adopt`].
+    fn new(
+        id: SideId,
+        stream: Option<StreamState>,
+        (shortcuts, keys): (
+            std::rc::Rc<pf_client_core::shortcuts::Shortcuts>,
+            shortcuts::Keys,
+        ),
+    ) -> Side {
         Side {
             id,
             stream,
+            shortcuts,
+            keys,
             capture_hint: None,
             armed: None,
             audio_mute_at: Instant::now(),
@@ -635,21 +636,21 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
                 force_software.clone(),
                 sh.presenter.vulkan_decode(),
             );
-            let asked = sh.size_to_stream(
-                params
-                    .view
-                    .unwrap_or((params.mode.width, params.mode.height)),
-            );
+            let picture = (params.view).unwrap_or((params.mode.width, params.mode.height));
+            let asked = sh.size_to_stream(picture, params.match_window);
             Some(sh.start_stream(SideId::FIRST, params, force_software, asked, true))
         }
         ModeCtl::Browse(_) => None,
     };
-    let mut sides = vec![Side::new(SideId::FIRST, stream)];
+    // With the ring the overlay will carry; `finish_open` adopts again if it does not.
+    let ring = sh.opts.overlay.is_some();
+    let first = shortcuts::adopt(&sh.opts.shortcuts, &sh.gamepad, SideId::FIRST, ring);
+    let mut sides = vec![Side::new(SideId::FIRST, stream, first)];
 
     // A closure, so an error exit (the shell's rest, device lost, a failed resize) still
     // reaches the teardown, which stops a dial already running.
     let outcome = (|| -> Result<Outcome> {
-        sh.finish_open()?;
+        sh.finish_open(&mut sides)?;
         // One pass's SDL events, the buffer kept across passes.
         let mut queued: Vec<Event> = Vec::new();
         Ok('main: loop {
@@ -797,7 +798,9 @@ impl Shell {
         if self.browse {
             self.gamepad.set_menu_mode(id, true);
         }
-        sides.push(Side::new(id, None));
+        let ring = self.overlay.is_some();
+        let set = shortcuts::adopt(&self.opts.shortcuts, &self.gamepad, id, ring);
+        sides.push(Side::new(id, None, set));
         if let Some(o) = self.overlay.as_mut() {
             o.open_side(id);
         }
@@ -808,7 +811,8 @@ impl Shell {
 
     /// Closes `side`: its pads let go of its stream, which quits and stops, then its picture
     /// and its console go, and every other console hears the sides. The side that takes its
-    /// room takes the keyboard if it was there. The last side stays open.
+    /// room takes the keyboard if it was there, and the ring's Keyboard slot goes off if this
+    /// side turned it on. The last side stays open.
     fn close_side(&mut self, sides: &mut Vec<Side>, side: SideId) {
         let Some(i) = sides.iter().position(|s| s.id == side) else {
             return;
@@ -831,6 +835,7 @@ impl Shell {
             o.close_side(side);
         }
         self.aim.forget(side);
+        self.ring_keyboard = events::ring_keyboard_ended(self.ring_keyboard, side);
         self.side_closed = true;
         self.sides_changed();
         map::ask_sizes(sides);
@@ -909,7 +914,11 @@ mod tests {
         let mut layout = Sides::new(2);
         let first = layout.keyboard();
         let second = layout.open(Who::Keyboard).expect("room for a second side");
-        let sides = [Side::new(first, None), Side::new(second, None)];
+        let none = || (std::rc::Rc::default(), shortcuts::Keys::new(Vec::new()));
+        let sides = [
+            Side::new(first, None, none()),
+            Side::new(second, None, none()),
+        ];
         assert_eq!(at(&sides, second), Some(1));
         layout.close(second);
         assert_eq!(at(&sides[..1], second), None);

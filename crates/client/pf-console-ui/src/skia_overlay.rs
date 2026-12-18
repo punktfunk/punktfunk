@@ -900,6 +900,12 @@ impl Overlay for SkiaOverlay {
         self.side(side)?.shell.as_ref()?.map_open()
     }
 
+    fn close_map(&mut self, side: SideId) {
+        if let Some(shell) = self.shell_mut(side) {
+            shell.close_map();
+        }
+    }
+
     fn take_map_action(&mut self, side: SideId) -> Option<MapAction> {
         self.shell_mut(side)?.take_map_action()
     }
@@ -920,6 +926,10 @@ impl Overlay for SkiaOverlay {
 
     fn compact_for(&self) -> Option<u32> {
         self.compact.as_ref().map(|(pad, _)| *pad)
+    }
+
+    fn close_compact(&mut self) {
+        self.compact = None;
     }
 
     fn compact_menu(&mut self, event: MenuEvent) -> Option<MapAction> {

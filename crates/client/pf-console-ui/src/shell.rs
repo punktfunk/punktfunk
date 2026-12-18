@@ -1730,6 +1730,11 @@ impl Shell {
         self.map.as_ref().map(crate::screens::map::Map::who)
     }
 
+    /// Closes the map without an answer, as when its controller disconnects.
+    pub(crate) fn close_map(&mut self) {
+        self.map = None;
+    }
+
     /// The next thing the map asked of the run loop.
     pub(crate) fn take_map_action(&mut self) -> Option<crate::screens::map::MapAction> {
         self.map_actions.pop_front()

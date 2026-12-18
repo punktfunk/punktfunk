@@ -155,9 +155,6 @@ impl Shell {
         // until the loop pumps the first event either way.
         let (gamepad, pump) = pads;
         let shortcut_rx = gamepad.shortcut_events();
-        // With the ring the overlay will carry; `finish_open` adopts again if it does not.
-        let (shortcuts, keys) =
-            super::shortcuts::adopt(&opts.shortcuts, &gamepad, opts.overlay.is_some());
         let menu_rx = gamepad.menu_events();
         if browse {
             // Menu mode for the launcher's lifetime (an attached session supersedes translation).
@@ -177,7 +174,7 @@ impl Shell {
         let mouse = sdl.mouse();
         Ok(Shell {
             overlay_damage: OverlayDamage::default(),
-            ring_keyboard: false,
+            ring_keyboard: None,
             typed_key: None,
             text_input_on: None,
             overlay_frame: None,
@@ -192,8 +189,6 @@ impl Shell {
             overlay_focus: None,
             menu_rx,
             shortcut_rx,
-            shortcuts,
-            keys,
             screen_held: true,
             let_go: false,
             pump,
@@ -226,7 +221,7 @@ impl Shell {
     /// The console overlay, the SDL gamepad subsystem and the overlay focus watch: the loop
     /// needs them, a dial does not. Pads the subsystem finds wait in SDL's queue for the
     /// loop's first pass. Browse needs the console, so its init failure is fatal there.
-    pub(super) fn finish_open(&mut self) -> Result<()> {
+    pub(super) fn finish_open(&mut self, sides: &mut [Side]) -> Result<()> {
         if let Some(mut o) = self.opts.overlay.take() {
             let init = match self.presenter.shared_device() {
                 Some(shared) => o.init(&shared),
@@ -250,9 +245,11 @@ impl Shell {
                 Err(e) => {
                     tracing::warn!(error = %format!("{e:#}"),
                         "console-UI overlay init failed — continuing without it");
-                    let shortcuts = &self.opts.shortcuts;
-                    (self.shortcuts, self.keys) =
-                        super::shortcuts::adopt(shortcuts, &self.gamepad, false);
+                    for side in sides.iter_mut() {
+                        let blob = &self.opts.shortcuts;
+                        (side.shortcuts, side.keys) =
+                            super::shortcuts::adopt(blob, &self.gamepad, side.id, false);
+                    }
                 }
             }
         }
@@ -272,21 +269,20 @@ impl Shell {
 
     /// Lock and grab for an engaged capture, in its mouse model and within its grants.
     pub(super) fn capture_on(&mut self, cap: &Capture) {
-        let inhibit = self.opts.inhibit_shortcuts;
         apply_capture(
             &mut self.window,
             &self.mouse,
             true,
             cap.desktop(),
-            inhibit,
+            cap.inhibit_shortcuts(),
             cap.grants(),
         );
     }
 
-    /// Hand the pointer and the keyboard back to the desktop.
+    /// Hand the pointer and the keyboard back to the desktop. Released, no stream grabs the
+    /// keyboard, whatever its launch said about shortcuts.
     pub(super) fn capture_off(&mut self) {
-        let inhibit = self.opts.inhibit_shortcuts;
-        apply_capture(&mut self.window, &self.mouse, false, false, inhibit, 0);
+        apply_capture(&mut self.window, &self.mouse, false, false, false, 0);
     }
 
     /// [`Self::capture_off`] for the stream of `side`. Only the keyboard's side holds the
@@ -299,10 +295,14 @@ impl Shell {
 
     /// Resize the window to `picture`, the size the stream is shown at (its view, else its
     /// mode), within the display's usable area, before the stream starts. Returns the pixel
-    /// size asked for, which X11 applies later. Match-window and fullscreen keep the size they
-    /// own and return `None`.
-    pub(super) fn size_to_stream(&mut self, picture: (u32, u32)) -> Option<(u32, u32)> {
-        if self.fullscreen || self.opts.match_window {
+    /// size asked for, which X11 applies later. A stream under Match-window (`match_window`)
+    /// and fullscreen keep the size they own and return `None`.
+    pub(super) fn size_to_stream(
+        &mut self,
+        picture: (u32, u32),
+        match_window: bool,
+    ) -> Option<(u32, u32)> {
+        if self.fullscreen || match_window {
             return None;
         }
         let area = self
