@@ -449,12 +449,12 @@ fn a_second_driver_is_refused_while_one_is_connected() {
 }
 
 /// The driver's other-headset report reaches the server and ends with its link; a quit goes to
-/// the connected driver only.
+/// the connected driver only, and only when its process is the one asked for.
 #[test]
 fn the_server_hears_another_headset_and_sends_quit() {
     let path = sock_path();
     let server = VrServer::bind(&path).unwrap();
-    assert!(!server.quit_steamvr());
+    assert!(!server.quit_steamvr(|_| true));
     let mut raw = Raw::welcomed(&path);
     raw.send(&Msg::OtherHeadset(OtherHeadset { active: 1 }));
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -462,7 +462,13 @@ fn the_server_hears_another_headset_and_sends_quit() {
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert!(server.quit_steamvr());
+    assert!(!server.quit_steamvr(|_| false));
+    let mut peer = None;
+    assert!(server.quit_steamvr(|pid| {
+        peer = Some(pid);
+        true
+    }));
+    assert_eq!(peer, Some(std::process::id()), "the driver's pid");
     assert!(matches!(raw.recv().unwrap().0, Msg::Quit(_)));
     drop(raw);
     while server.driver_connected() || server.other_headset() {

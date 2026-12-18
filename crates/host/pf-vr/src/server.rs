@@ -63,6 +63,8 @@ pub struct SessionSpec {
 /// reading, and the link ends.
 pub(crate) struct Conn {
     sock: OwnedFd,
+    /// The peer's pid as the kernel gave it at accept; `None` when unread.
+    pid: Option<u32>,
 }
 
 impl Conn {
@@ -307,12 +309,16 @@ impl VrServer {
         self.hub.lock().other_headset
     }
 
-    /// Ask the connected driver to quit SteamVR; `false` with no driver connected.
-    pub fn quit_steamvr(&self) -> bool {
+    /// Ask the connected driver to quit SteamVR when `ours` holds for the pid of its process,
+    /// read at accept. `false`, and nothing sent, with no driver, no pid, or `ours` false.
+    pub fn quit_steamvr(&self, ours: impl FnOnce(u32) -> bool) -> bool {
         let st = self.hub.lock();
         let Some(driver) = st.driver.as_ref() else {
             return false;
         };
+        if !driver.conn.pid.is_some_and(ours) {
+            return false;
+        }
         driver.conn.send(&Msg::Quit(Quit { reserved: 0 }));
         true
     }
@@ -390,8 +396,10 @@ fn accept_loop(hub: &Arc<Hub>, listener: &OwnedFd, wake: &OwnedFd) {
         }
         match rustix::net::accept_with(listener, SocketFlags::CLOEXEC) {
             Ok(sock) => {
-                let conn = Arc::new(Conn { sock });
-                if !peer_is_ours(hub, &conn) {
+                let peer = rustix::net::sockopt::socket_peercred(&sock).ok();
+                let pid = peer.as_ref().map(|c| c.pid.as_raw_nonzero().get() as u32);
+                let conn = Arc::new(Conn { sock, pid });
+                if !peer_is_ours(hub, peer.map(|c| c.uid.as_raw())) {
                     send_refusal(&conn, refuse::USER);
                 } else {
                     if pending.len() == PENDING_MAX {
@@ -411,10 +419,9 @@ fn accept_loop(hub: &Arc<Hub>, listener: &OwnedFd, wake: &OwnedFd) {
     }
 }
 
-fn peer_is_ours(hub: &Hub, conn: &Conn) -> bool {
-    let peer = rustix::net::sockopt::socket_peercred(&conn.sock).map(|c| c.uid.as_raw());
-    if peer.ok() != Some(hub.uid) {
-        tracing::warn!(uid = ?peer.ok(), "vr driver refused: it runs as another user");
+fn peer_is_ours(hub: &Hub, uid: Option<u32>) -> bool {
+    if uid != Some(hub.uid) {
+        tracing::warn!(?uid, "vr driver refused: it runs as another user");
         return false;
     }
     true
