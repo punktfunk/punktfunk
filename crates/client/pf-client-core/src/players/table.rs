@@ -8,12 +8,16 @@
 //! [`super::PadId`] here: the board never carries it out. `open` names the directory the order
 //! is kept in; until then nothing is saved. `tick` is the time passing, once a second.
 //!
-//! Events, by `"event"`: `open {dir}`, `connected {pad, serial?, key, name, at_start, steam}`,
-//! `gone {pad}`, `pressed {pad, in_game?}`, `playing {on}`, `hold_ends {number}`, `split {on}`,
+//! Events, by `"event"`: `open {dir}`,
+//! `connected {pad, serial?, key, name, at_start, steam, link?}`, `gone {pad}`,
+//! `pressed {pad, in_game?}`, `playing {on}`, `hold_ends {number}`, `split {on}`,
 //! `step {pad, to}`, `forget {pad}`, `place {pad}`, `order {ask: start|done|back}`, `tick`. The
-//! answer is [`Board`]. Android sends neither `hold_ends` nor `split`.
+//! answer is [`Board`]. Android sends neither `hold_ends` nor `split`. `link` is `PadLink` as
+//! text; without it a connection never joins another of the same serial, and neither Android
+//! nor Apple sends it.
 
 use super::{colour, load_at, save_at, Ask, Event, Players, FILE};
+use crate::menu_nav::PadLink;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -35,6 +39,8 @@ enum In {
         at_start: bool,
         #[serde(default)]
         steam: bool,
+        #[serde(default)]
+        link: PadLink,
     },
     Gone {
         pad: i32,
@@ -148,12 +154,14 @@ impl Table {
                 name,
                 at_start,
                 steam,
+                link,
             } => Event::Connected {
                 pad: pad as u32,
-                id: self.players.id_for(serial.as_deref(), &key),
+                id: self.players.id_for(serial.as_deref(), &key, link),
                 name,
                 at_start,
                 steam,
+                link,
             },
             In::Gone { pad } => Event::Gone { pad: pad as u32 },
             In::Pressed { pad, in_game } => {
@@ -184,6 +192,9 @@ impl Table {
         let changed = self.players.step(ev, now);
         if changed.order {
             self.save();
+        }
+        if let Some(&(_, to)) = (changed.handed.iter()).find(|h| Some(h.0) == self.acting) {
+            self.acting = Some(to);
         }
         if self
             .acting
@@ -480,6 +491,34 @@ mod tests {
             numbers(&boards[7]),
             [(Some(1), Some(1)), (Some(3), Some(2))]
         );
+    }
+
+    /// A serial on a cable and on Bluetooth with `link` is one card, the cable's. Without
+    /// `link`, as Android and Apple send it, each connection is a card.
+    #[test]
+    fn a_link_joins_one_serial_into_one_card() {
+        let t0 = Instant::now();
+        let on = |pad: i32, link: &str| {
+            let mut ev = connect(pad, "DualSense", Some(SERIAL));
+            ev["link"] = json!(link);
+            ev
+        };
+        let mut t = Table::default();
+        send(&mut t, on(1, "bluetooth"), t0);
+        send(&mut t, json!({"event": "pressed", "pad": 1}), t0);
+        let b = send(&mut t, on(2, "usb"), t0);
+        assert_eq!(numbers(&b), [(Some(2), Some(1))]);
+        assert!(
+            b.board && b.controllers[0].acting,
+            "the card is the cable's now"
+        );
+        let b = send(&mut t, json!({"event": "gone", "pad": 2}), t0);
+        assert_eq!(numbers(&b), [(Some(1), Some(1))]);
+
+        let mut t = Table::default();
+        send(&mut t, connect(1, "DualSense", Some(SERIAL)), t0);
+        let b = send(&mut t, connect(2, "DualSense", Some(SERIAL)), t0);
+        assert_eq!(numbers(&b), [(Some(1), Some(1)), (Some(2), Some(2))]);
     }
 
     /// Bad JSON is only the time passing, and the board still answers.
