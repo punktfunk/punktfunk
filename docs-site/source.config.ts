@@ -1,3 +1,4 @@
+import { existsSync, openSync, readSync, closeSync } from 'node:fs'
 import { renderMermaidSVG } from 'beautiful-mermaid'
 import { defineDocs, defineConfig } from 'fumadocs-mdx/config'
 
@@ -12,6 +13,8 @@ interface Node {
   lang?: string | null
   meta?: string | null
   value?: string
+  url?: string
+  alt?: string | null
   children?: Node[]
 }
 
@@ -60,9 +63,55 @@ function diagram(node: Node): Node {
   } as Node
 }
 
+// A picture alone in its paragraph becomes a <Shot>. The build reads the PNG's size, so the page
+// does not jump while it loads, and pairs `name.png` with `name.dark.png` when that file exists
+// (docs-site/README.md, "Screenshots"). A missing file or a missing caption fails the build.
+function remarkShot() {
+  const walk = (node: Node) => {
+    node.children?.forEach((child, i, all) => {
+      const [only, more] = child.children ?? []
+      if (child.type === 'paragraph' && only?.type === 'image' && !more) {
+        all[i] = shot(only)
+      } else if (child.type === 'image') {
+        throw new Error(`a picture stands alone in its paragraph: ${child.url}`)
+      } else walk(child)
+    })
+  }
+  return walk
+}
+
+function shot(node: Node): Node {
+  const src = node.url ?? ''
+  if (!node.alt) throw new Error(`a picture needs a caption: ${src}`)
+  if (!/^\/img\/.+\.png$/.test(src)) throw new Error(`a picture is a PNG under /img/: ${src}`)
+  // Width and height are the two big-endian words after the IHDR tag, 16 bytes in.
+  const head = Buffer.alloc(24)
+  const fd = openSync(`public${src}`, 'r')
+  readSync(fd, head, 0, 24, 0)
+  closeSync(fd)
+  const dark = src.replace(/\.png$/, '.dark.png')
+  const attributes = {
+    src,
+    dark: existsSync(`public${dark}`) ? dark : undefined,
+    caption: node.alt,
+    width: String(head.readUInt32BE(16)),
+    height: String(head.readUInt32BE(20)),
+  }
+  return {
+    type: 'mdxJsxFlowElement',
+    name: 'Shot',
+    attributes: Object.entries(attributes)
+      .filter(([, value]) => value !== undefined)
+      .map(([name, value]) => ({ type: 'mdxJsxAttribute', name, value })),
+    children: [],
+  } as Node
+}
+
 // Global MDX options (remark/rehype). Default export is read by the fumadocs-mdx vite plugin.
 export default defineConfig({
   mdxOptions: {
-    remarkPlugins: [remarkDiagram],
+    // remarkShot owns every picture, so Fumadocs' own image plugin is off.
+    remarkImageOptions: false,
+    remarkPlugins: [remarkDiagram, remarkShot],
   },
 })

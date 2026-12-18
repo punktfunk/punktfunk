@@ -77,7 +77,8 @@ export default definePreview({
 						    each story's decorators. */}
 						<DialogsProvider>
 							<div className={dark ? "dark" : ""}>
-								<Section maxWidth={false}>
+								{/* The app has no Section around its shell: a fullscreen story starts at the window's edge. */}
+								<Section maxWidth={false} noPadding={fullscreen}>
 									{density ? (
 										// -m-4 undoes the padded layout's inset: the gutter is the shell's.
 										<main className="-m-4 min-h-screen bg-background px-4 py-6 text-foreground">
