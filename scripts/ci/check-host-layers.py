@@ -4,7 +4,8 @@
 `mgmt` is the HTTP layer: it calls `game`, `library` and `plugin_host`, and none of them calls it.
 `game` sits above the other two the same way, and `library` above `plugin_host`: the CLI and
 the store route hand `plugin_host` the function that deletes a provider's titles. `native` and
-`gamestream` never name each other: what both planes share lives below them. main.rs re-exports
+`gamestream` never name each other: what both planes share lives below them, and `gamestream`
+names neither `host`, whose `AppState` the management API reads, nor `mgmt`. main.rs re-exports
 some submodules flat (`use game::{gamelease, …}`), so a denied module is denied under those names
 too. Comment lines are skipped: a doc link is not an import.
 
@@ -23,7 +24,7 @@ DENY = {
     "library": ["mgmt", "game"],
     "plugin_host": ["mgmt", "game", "library"],
     "native": ["gamestream"],
-    "gamestream": ["native"],
+    "gamestream": ["native", "host", "mgmt"],
 }
 
 
@@ -75,7 +76,7 @@ def self_test():
     main_rs = "mod game;\nuse game::{\n    gamelease, holds,\n};\nmod mgmt;\n"
     assert aliases(main_rs, "game") == {"game", "gamelease", "holds"}, aliases(main_rs, "game")
     assert aliases(main_rs, "mgmt") == {"mgmt"}
-    deny = aliases(main_rs, "game") | {"mgmt", "library", "gamestream"}
+    deny = aliases(main_rs, "game") | {"mgmt", "library", "gamestream", "host"}
     for src, want in [
         ("use crate::mgmt::plugins;", {"mgmt"}),
         ("let g = crate::gamelease::GameRef::default();", {"gamelease"}),
@@ -85,6 +86,8 @@ def self_test():
         ("crate::gamestream::stream::start(cfg);", {"gamestream"}),
         ("/// See [`crate::mgmt::store`].\n    // crate::holds::STAGES", set()),
         ("use crate::mgmt_token::TRAY_FILE;\ncrate::webtransport::mgmt::serve();", set()),
+        ("fn f(s: &crate::host::AppState) {}", {"host"}),
+        ("let ip = crate::hostsys::identity::primary_local_ip();\nlet h = &state.host;", set()),
     ]:
         assert named(code(src), deny) == want, (src, named(code(src), deny))
     print("check-host-layers self-test ok")
