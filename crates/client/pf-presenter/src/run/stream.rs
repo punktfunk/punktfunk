@@ -87,6 +87,8 @@ impl StreamState {
             contain: false,
             shown_mode: None,
             titled: None,
+            #[cfg(windows)]
+            clock_boost: Default::default(),
             resize_overlay: ResizeIndicator::default(),
             last_video: None,
             screens: Default::default(),
@@ -252,8 +254,9 @@ fn mode_line(m: &Mode) -> String {
     format!("{}×{}@{hz}", m.width, m.height)
 }
 
-/// Follow the live mode slot (any accepted ack — follower, another trigger, or rollback), and
-/// title the window with the picture on screen.
+/// Follow the live mode slot (any accepted ack — follower, another trigger, or rollback), title
+/// the window with the picture on screen, and on Windows hold the compositor clock boosted while
+/// that mode's rate needs it.
 pub(super) fn hud_mode_tick(
     st: &mut StreamState,
     window: &mut sdl3::video::Window,
@@ -263,6 +266,9 @@ pub(super) fn hud_mode_tick(
         return;
     };
     let m = c.mode();
+    #[cfg(windows)]
+    st.clock_boost
+        .follow(crate::win32::window_monitor(window), m.millihz());
     // The title names the picture on screen: a host that scales sends less than its mode.
     let picture = st.last_video.unwrap_or((m.width, m.height));
     if st.titled != Some((picture, m.millihz())) {

@@ -33,6 +33,13 @@ fn shown(stated: u32, path: Option<PathRates>) -> u32 {
     }
 }
 
+/// Whether a stream at `mhz` needs DRR's boosted rate: the path is under DRR and `mhz` is more
+/// than a hertz above the lower rate.
+fn boosts_past(path: Option<PathRates>, mhz: u32) -> bool {
+    matches!(path, Some(PathRates { path: Some(lower), boosted: Some(_) })
+        if mhz.saturating_sub(lower) > 1000)
+}
+
 /// A rational rate in millihertz. `None` for a zero denominator, and for 1 Hz or less, which
 /// Windows reports where it does not know the rate.
 fn mhz(numerator: u32, denominator: u32) -> Option<u32> {
@@ -46,6 +53,13 @@ fn mhz(numerator: u32, denominator: u32) -> Option<u32> {
 #[cfg(all(desktop, windows))]
 pub fn monitor_shown_mhz(monitor: isize, stated: u32) -> u32 {
     shown(stated, win::path_rates(monitor))
+}
+
+/// Whether a stream at `mhz` on `monitor` (an `HMONITOR`) needs the compositor clock boosted:
+/// [`boosts_past`].
+#[cfg(all(desktop, windows))]
+pub fn monitor_boosts_past(monitor: isize, mhz: u32) -> bool {
+    boosts_past(win::path_rates(monitor), mhz)
 }
 
 #[cfg(all(desktop, windows))]
@@ -188,6 +202,16 @@ mod tests {
             boosted: None,
         });
         assert_eq!(shown(120 * HZ, unknown), 120 * HZ);
+    }
+
+    #[test]
+    fn only_a_rate_past_the_lower_one_boosts() {
+        let drr = path(60 * HZ, Some(120 * HZ));
+        assert!(boosts_past(drr, 120 * HZ));
+        assert!(!boosts_past(drr, 60 * HZ));
+        assert!(!boosts_past(drr, 59_940));
+        assert!(!boosts_past(path(120 * HZ, None), 120 * HZ));
+        assert!(!boosts_past(None, 120 * HZ));
     }
 
     #[test]
