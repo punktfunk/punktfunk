@@ -30,6 +30,8 @@ pub mod session;
 pub const VENDOR_NVIDIA: u32 = 0x10DE;
 pub const VENDOR_AMD: u32 = 0x1002;
 pub const VENDOR_INTEL: u32 = 0x8086;
+/// virtio-gpu and VMware SVGA: a guest's display adapter, with a render node and no encoder.
+const VENDORS_PARAVIRTUAL: [u32; 2] = [0x1AF4, 0x15AD];
 /// Apple's PCI id, given to a Metal device named `Apple …`: Metal reports no vendor id.
 pub const VENDOR_APPLE: u32 = 0x106B;
 /// Adreno, which DXGI reports as the FourCC `"QCOM"` rather than a PCI id; `0x5143` is
@@ -315,8 +317,19 @@ pub fn enumerate() -> Vec<GpuInfo> {
             },
         });
     }
+    drop_paravirtual(&mut out);
     assign_ids(&mut out);
     out
+}
+
+/// Drop a guest's display adapter from `gpus` when a real GPU is listed beside it: a VM with a
+/// passed-through card is a box with one GPU. Alone, the adapter stays the box's GPU.
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+fn drop_paravirtual(gpus: &mut Vec<GpuInfo>) {
+    let paravirtual = |g: &GpuInfo| VENDORS_PARAVIRTUAL.contains(&g.vendor_id);
+    if !gpus.iter().all(paravirtual) {
+        gpus.retain(|g| !paravirtual(g));
+    }
 }
 
 /// Metal devices, which name the chip on Apple silicon. Metal reports no PCI ids, so the vendor
@@ -801,6 +814,23 @@ mod tests {
                 name: name.into(),
             }),
         }
+    }
+
+    /// A VM's virtio adapter beside a passed-through card is not a second GPU; alone it stays.
+    #[test]
+    fn a_guest_display_adapter_is_no_gpu_beside_a_real_one() {
+        let vendors = |mut v: Vec<GpuInfo>| {
+            drop_paravirtual(&mut v);
+            v.iter().map(|g| g.vendor_id).collect::<Vec<_>>()
+        };
+        let virtio = || gpu(0x1AF4, 0x1050, "virtio", 0);
+        let nvidia = || gpu(VENDOR_NVIDIA, 0x2c05, "NVIDIA", 16);
+        assert_eq!(vendors(vec![virtio(), nvidia()]), [VENDOR_NVIDIA]);
+        assert_eq!(vendors(vec![virtio()]), [0x1AF4]);
+        assert_eq!(
+            vendors(vec![gpu(VENDOR_INTEL, 1, "Intel", 0), nvidia()]),
+            [VENDOR_INTEL, VENDOR_NVIDIA]
+        );
     }
 
     #[test]
