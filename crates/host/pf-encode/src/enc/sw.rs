@@ -29,7 +29,6 @@ pub struct OpenH264Encoder {
     enc: Oh264,
     width: u32,
     height: u32,
-    fps: u32,
     src_format: PixelFormat,
     /// The range the planes are written at and the SPS signals; `false` is studio.
     full_range: bool,
@@ -37,7 +36,6 @@ pub struct OpenH264Encoder {
     y_plane: Vec<u8>,
     u_plane: Vec<u8>,
     v_plane: Vec<u8>,
-    frame_idx: i64,
     force_kf: bool,
     /// FIFO of AUs for `poll`. A single-slot `Option` would overwrite when two
     /// submits precede a poll and skew pts pairing (opening IDR).
@@ -113,13 +111,11 @@ impl OpenH264Encoder {
             enc,
             width,
             height,
-            fps,
             src_format: format,
             full_range,
             y_plane: vec![0; w * h],
             u_plane: vec![0; (w / 2) * (h / 2)],
             v_plane: vec![0; (w / 2) * (h / 2)],
-            frame_idx: 0,
             force_kf: false,
             pending: VecDeque::new(),
         })
@@ -219,10 +215,9 @@ impl Encoder for OpenH264Encoder {
         bs.write_vec(&mut data); // AnnexB start codes; SPS/PPS prepended on IDR
         if !data.is_empty() {
             let keyframe = matches!(bs.frame_type(), FrameType::IDR | FrameType::I);
-            let pts_ns = self.frame_idx as u64 * 1_000_000_000 / self.fps.max(1) as u64;
             self.pending.push_back(EncodedFrame {
                 data,
-                pts_ns,
+                pts_ns: captured.pts_ns,
                 keyframe,
                 recovery_anchor: false,
                 recovery_point: false,
@@ -230,7 +225,6 @@ impl Encoder for OpenH264Encoder {
                 chunk_aligned: false,
             });
         }
-        self.frame_idx += 1;
         Ok(())
     }
 
