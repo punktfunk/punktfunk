@@ -17,7 +17,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// How long `Init` waits for a session that is already running, so the headset is there from
-/// SteamVR's start. A host that starts SteamVR for a session has it open by then.
+/// SteamVR's start. A host that starts SteamVR for a session has it open by then. With no host
+/// to connect to, `Init` does not wait.
 const INIT_WAIT: Duration = Duration::from_millis(500);
 
 /// The display SteamVR reads before any session: never shown, as no headset exists then.
@@ -63,8 +64,38 @@ struct Device {
     added: bool,
     /// The property container, once activated.
     container: Option<u64>,
-    /// The session whose display facts SteamVR holds.
-    shown: Option<u32>,
+    /// The link and session whose display facts SteamVR holds.
+    shown: Option<(u64, u32)>,
+}
+
+/// What [`Driver::follow`] tells vrserver.
+#[derive(Debug, PartialEq)]
+enum Step {
+    Nothing,
+    Add,
+    /// Hand this container the session's display facts.
+    Show(u64),
+}
+
+impl Device {
+    /// The step for the live link's `session`. Each link numbers its sessions from one, so a
+    /// session is new when its number or its link is.
+    fn step(&mut self, link: u64, session: Option<&SessionStart>) -> Step {
+        let Some(s) = session else {
+            return Step::Nothing;
+        };
+        if !self.added {
+            self.added = true;
+            return Step::Add;
+        }
+        match self.container {
+            Some(c) if self.shown != Some((link, s.session)) => {
+                self.shown = Some((link, s.session));
+                Step::Show(c)
+            }
+            _ => Step::Nothing,
+        }
+    }
 }
 
 /// The driver between `Init` and `Cleanup`. A call takes its own reference and drops the lock:
@@ -81,22 +112,23 @@ impl Driver {
     }
 
     /// Adds the headset at the first session, and hands SteamVR a new session's display.
-    fn follow(&self, session: Option<&SessionStart>) {
-        let Some(s) = session else { return };
-        let mut dev = self.device();
-        if !dev.added {
-            dev.added = true;
-            drop(dev);
-            if !ffi::add_hmd(SERIAL) {
-                ffi::log("headset add refused by vrserver");
+    fn follow(&self) {
+        let (link, session) = {
+            let state = self.shared.state();
+            (state.link, state.session)
+        };
+        let step = self.device().step(link, session.as_ref());
+        match (step, session) {
+            (Step::Add, _) if !ffi::add_hmd(SERIAL) => ffi::log("headset add refused by vrserver"),
+            (Step::Show(container), Some(s)) => {
+                ffi::log(&format!(
+                    "headset display for session {}: {}x{} per eye",
+                    s.session, s.eye_width, s.eye_height
+                ));
+                set_session_props(container, &s);
+                ffi::display_changed(self.id.load(Ordering::Relaxed), &display_of(&s));
             }
-            return;
-        }
-        if let Some(container) = dev.container.filter(|_| dev.shown != Some(s.session)) {
-            dev.shown = Some(s.session);
-            drop(dev);
-            set_session_props(container, s);
-            ffi::display_changed(self.id.load(Ordering::Relaxed), &display_of(s));
+            _ => {}
         }
     }
 
@@ -147,7 +179,7 @@ pub fn init() -> bool {
         }
     };
     let end = Instant::now() + INIT_WAIT;
-    while shared.state().session.is_none() && Instant::now() < end {
+    while shared.state().session.is_none() && shared.trying() && Instant::now() < end {
         std::thread::sleep(Duration::from_millis(10));
     }
     let d = Arc::new(Driver {
@@ -159,8 +191,7 @@ pub fn init() -> bool {
         id: AtomicU32::new(NO_DEVICE),
     });
     *DRIVER.lock().unwrap_or_else(|e| e.into_inner()) = Some(d.clone());
-    let session = d.shared.state().session;
-    d.follow(session.as_ref());
+    d.follow();
     true
 }
 
@@ -182,8 +213,7 @@ pub fn cleanup() {
 
 pub fn run_frame() {
     let Some(d) = driver() else { return };
-    let session = d.shared.state().session;
-    d.follow(session.as_ref());
+    d.follow();
     let id = d.id.load(Ordering::Relaxed);
     if id != NO_DEVICE {
         ffi::pose_updated(id, &d.pose());
@@ -209,13 +239,23 @@ pub fn activate(id: u32, container: u64) {
     ffi::pf_shim_prop_bool(container, prop::IS_ON_DESKTOP, false);
     ffi::pf_shim_prop_bool(container, prop::HAS_DISPLAY_COMPONENT, true);
     ffi::pf_shim_worn(container);
-    let session = d.shared.state().session;
+    let (link, session) = {
+        let state = d.shared.state();
+        (state.link, state.session)
+    };
     let mut dev = d.device();
     dev.container = Some(container);
     if let Some(s) = session {
         set_session_props(container, &s);
-        dev.shown = Some(s.session);
+        dev.shown = Some((link, s.session));
     }
+}
+
+pub fn wrong_adapter(pid: u32) {
+    let id = driver().map_or(0, |d| d.gpu.adapter_id());
+    ffi::log(&format!(
+        "game {pid} renders on another GPU than the headset's {id:016x}"
+    ));
 }
 
 pub fn deactivate() {
@@ -251,4 +291,44 @@ fn set_session_props(container: u64, s: &SessionStart) {
     ffi::pf_shim_prop_f32(container, prop::USER_IPD_METERS, s.ipd_m);
     let photons = s.vsync_to_photons_ns as f32 / 1e9;
     ffi::pf_shim_prop_f32(container, prop::SECONDS_FROM_VSYNC_TO_PHOTONS, photons);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(n: u32) -> SessionStart {
+        SessionStart {
+            session: n,
+            eye_width: 64,
+            eye_height: 32,
+            refresh_mhz: 90_000,
+            flags: 0,
+            vsync_to_photons_ns: 0,
+            ipd_m: 0.063,
+            projection: [[-1.0, 1.0, -1.0, 1.0]; 2],
+        }
+    }
+
+    /// The headset is added once, at the first session; each later session shows its display
+    /// once, and a restarted host's session 1 is new although the last host had a session 1.
+    #[test]
+    fn each_new_session_shows_its_display_once() {
+        let mut dev = Device::default();
+        assert_eq!(dev.step(1, None), Step::Nothing);
+        assert_eq!(dev.step(1, Some(&session(1))), Step::Add);
+        assert_eq!(
+            dev.step(1, Some(&session(1))),
+            Step::Nothing,
+            "not activated yet"
+        );
+        dev.container = Some(9);
+        dev.shown = Some((1, 1));
+        assert_eq!(dev.step(1, Some(&session(1))), Step::Nothing);
+        assert_eq!(dev.step(1, None), Step::Nothing);
+        assert_eq!(dev.step(1, Some(&session(2))), Step::Show(9));
+        assert_eq!(dev.step(1, Some(&session(2))), Step::Nothing);
+        assert_eq!(dev.step(2, Some(&session(1))), Step::Show(9));
+        assert_eq!(dev.step(2, Some(&session(1))), Step::Nothing);
+    }
 }
