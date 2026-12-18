@@ -92,6 +92,9 @@ pub struct ClientHello {
     /// This client's ML-DSA-87 certificate, offered on a dial with its P-256 one for the host to
     /// hold as this device's pin. [`ServerHello::rollover`] answers it.
     pub rollover: Option<RolloverOffer>,
+    /// The headset this client streams to, beside [`reg::FEATURE_VR`]; tag 41. `None` rides as
+    /// no tag, and so does a description that does not read.
+    pub vr: Option<super::vr::VrHeadset>,
 }
 
 /// A device's offer of its ML-DSA-87 certificate as its pin: tag 37 the fingerprint, tags 38
@@ -231,6 +234,9 @@ impl V2Message for ClientHello {
                 let (w, h) = monitor.unwrap_or_default();
                 f.bytes(40, &[w.to_le_bytes(), h.to_le_bytes()].concat())
             })
+            .when(self.vr.is_some(), |f| {
+                f.fields(41, self.vr.as_ref().map(|v| v.fields()).unwrap_or_default())
+            })
     }
 
     fn from_body(body: &[u8]) -> Result<Self> {
@@ -263,7 +269,7 @@ impl V2Message for ClientHello {
         let (mut screens, mut view, mut views, mut areas) = (Vec::new(), None, None, None);
         let (mut screen_wish, mut exact_mhz, mut display_mm) = (None, 0, None);
         let (mut platform, mut rollover, mut monitor_mm) = (None, None, None);
-        let (mut rollover_cert, mut rollover_sig) = (Vec::new(), Vec::new());
+        let (mut rollover_cert, mut rollover_sig, mut vr) = (Vec::new(), Vec::new(), None);
         let mut seen = std::collections::HashSet::new();
         let mut r = FieldReader::new(body);
         while let Some((tag, v)) = r.next_field()? {
@@ -332,6 +338,7 @@ impl V2Message for ClientHello {
                 38 => rollover_cert = v.to_vec(),
                 39 => rollover_sig = v.to_vec(),
                 40 => monitor_mm = mm_of(v),
+                41 => vr = super::vr::VrHeadset::from_value(v),
                 _ => {}
             }
         }
@@ -372,6 +379,7 @@ impl V2Message for ClientHello {
             monitor_mm,
             platform,
             rollover,
+            vr,
         })
     }
 }
@@ -619,6 +627,9 @@ pub struct ServerHello {
     /// The fingerprint of the host's ML-DSA-87 certificate, once the host holds the client's
     /// [`ClientHello::rollover`] as that device's pin. The client holds it as the host's pin.
     pub rollover: Option<[u8; 32]>,
+    /// The host's answer to [`ClientHello::vr`], beside [`reg::FEATURE_VR`]; tag 33. Read it
+    /// through [`super::vr::in_force`].
+    pub vr: Option<super::vr::VrAnswer>,
 }
 
 impl ServerHello {
@@ -681,9 +692,13 @@ impl V2Message for ServerHello {
         let f = self.picture.put(f, 29).when(self.role.is_some(), |f| {
             f.bytes(30, &self.role.map_or([0; 2], RoleEcho::wire))
         });
-        super::msg::put_exact_rate(f, 31, &w.mode).when(self.rollover.is_some(), |f| {
-            f.bytes(32, &self.rollover.unwrap_or_default())
-        })
+        super::msg::put_exact_rate(f, 31, &w.mode)
+            .when(self.rollover.is_some(), |f| {
+                f.bytes(32, &self.rollover.unwrap_or_default())
+            })
+            .when(self.vr.is_some(), |f| {
+                f.fields(33, self.vr.map(|v| v.fields()).unwrap_or_default())
+            })
     }
 
     fn from_body(body: &[u8]) -> Result<Self> {
@@ -718,7 +733,7 @@ impl V2Message for ServerHello {
         let (mut session_id, mut clock_origin_ns, mut suite) = (None, 0, None);
         let mut features = FeatureSet::default();
         let (mut profile, mut screen, mut picture, mut role) = (None, None, None, None);
-        let (mut exact_mhz, mut rollover) = (0, None);
+        let (mut exact_mhz, mut rollover, mut vr) = (0, None, None);
         let mut seen = std::collections::HashSet::new();
         let mut r = FieldReader::new(body);
         while let Some((tag, v)) = r.next_field()? {
@@ -777,6 +792,7 @@ impl V2Message for ServerHello {
                 30 => role = RoleEcho::of_wire(v),
                 31 => exact_mhz = super::msg::exact_rate_of(v),
                 32 => rollover = <[u8; 32]>::try_from(v).ok(),
+                33 => vr = super::vr::VrAnswer::from_value(v),
                 _ => {}
             }
         }
@@ -806,6 +822,7 @@ impl V2Message for ServerHello {
             picture,
             role,
             rollover,
+            vr,
         })
     }
 }
@@ -986,12 +1003,12 @@ mod tests {
         /// changes nothing.
         #[test]
         fn hellos_settle_after_one_trip(h in hello_strategy(), w in welcome_strategy()) {
-            let ch = ClientHello { hello: h, client_label: None, abr_features: 0, preset: None, link: LinkFacts::default(), probe_only: false, pyrowave_bpp_x100: 0, slices: 0, resume: None, suites: vec![], features: FeatureSet::default(), profile: None, access_only: false, screens: vec![], view: None, screen_wish: None, display_mm: None, monitor_mm: None, platform: None, rollover: None };
+            let ch = ClientHello { hello: h, client_label: None, abr_features: 0, preset: None, link: LinkFacts::default(), probe_only: false, pyrowave_bpp_x100: 0, slices: 0, resume: None, suites: vec![], features: FeatureSet::default(), profile: None, access_only: false, screens: vec![], view: None, screen_wish: None, display_mm: None, monitor_mm: None, platform: None, rollover: None, vr: None };
             let once = ClientHello::from_body(&ch.fields().into_body()).unwrap();
             let twice = ClientHello::from_body(&once.fields().into_body()).unwrap();
             prop_assert_eq!(twice, once);
 
-            let sh = ServerHello { welcome: w, session_id: [7; 16], clock_origin_ns: 1, suite: None, features: FeatureSet::default(), profile: None, screen: None, picture: None, role: None, rollover: None };
+            let sh = ServerHello { welcome: w, session_id: [7; 16], clock_origin_ns: 1, suite: None, features: FeatureSet::default(), profile: None, screen: None, picture: None, role: None, rollover: None, vr: None };
             let once = ServerHello::from_body(&sh.fields().into_body()).unwrap();
             let twice = ServerHello::from_body(&once.fields().into_body()).unwrap();
             prop_assert_eq!(twice, once);
@@ -1506,6 +1523,7 @@ mod tests {
             display_mm: None,
             monitor_mm: None,
             platform: None,
+            vr: None,
         };
         // The bytes on the wire are pinned: a change here is a wire change.
         let frame: String = ch.encode_v2().iter().map(|b| format!("{b:02x}")).collect();
@@ -1619,6 +1637,7 @@ mod tests {
             screen: None,
             picture: Some((1920, 1080)),
             role: None,
+            vr: None,
         };
         assert_eq!(
             ServerHello::from_body(&sh.fields().into_body()).unwrap(),

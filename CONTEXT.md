@@ -128,6 +128,27 @@ decoders hand back written pixels. A Qualcomm decoder given its output-fence key
 once it has taken the input, with a fence that signals when the pixels are written. Moonlight's
 decode time ends at the hand-back; the `decode` stage ends when the pixels are written.
 
+## VR
+
+**VR session**: a session where both ends set the VR feature bit. The client has a headset; the
+host runs SteamVR for it, and a driver there tells SteamVR that headset is plugged in.
+
+**Headset description**: what the client's hello says about its headset, so the driver can
+describe it to SteamVR: each eye's projection and offset, the panel's refresh rates, its peak
+over SDR white, and whether it tracks gaze and has controllers.
+
+**Pose datagram**: one datagram from client to host with the newest head, controller and eye
+poses, sampled at one instant. The host keeps only the newest it has seen.
+
+**Render pose**: the head pose a game drew a frame for, as SteamVR predicted it.
+
+**Frame trailer**: the last 64 bytes of every video unit in a VR session. It carries the
+frame's render pose and the time it was predicted for, and a check that tells it from other
+bytes. The client takes it off before decoding.
+
+**Lens distance**: the distance between the headset's lens centres, which the player can change
+during a session. SteamVR calls it the IPD.
+
 ## Controllers
 
 **Player number**: Player 1 to 16 on one client device, held by a controller somebody is using.

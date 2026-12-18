@@ -463,6 +463,7 @@ async fn dial(
 
         let hello = ClientHello {
             rollover: offer.clone(),
+            vr: None,
             hello: Hello {
                 mode: p.mode,
                 compositor: p.compositor,

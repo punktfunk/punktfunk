@@ -2004,6 +2004,7 @@ fn plain_hello(
     };
     ClientHello {
         rollover: None,
+        vr: None,
         hello,
         client_label: None,
         abr_features: 0,
