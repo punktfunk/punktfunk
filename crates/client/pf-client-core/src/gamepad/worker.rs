@@ -1879,7 +1879,7 @@ impl Worker {
             .map(|(id, _)| *id)
             .find(|&id| self.side_of(id) == Some(side));
         if let Some(id) = waiting.filter(|_| !self.slots.iter().any(|s| s.side == side)) {
-            self.numbers.press(id, Instant::now());
+            self.numbers.press(id, Instant::now(), true);
             self.apply_numbers();
         }
         let slot = self.slots.iter().find(|s| s.side == side);
@@ -2021,7 +2021,10 @@ impl Worker {
             return;
         };
         if is_press(event) {
-            self.numbers.press(which, Instant::now());
+            let in_game = self
+                .side_of(which)
+                .is_some_and(|side| self.streams_on(side));
+            self.numbers.press(which, Instant::now(), in_game);
             self.apply_numbers();
         }
         let Some((c, slot)) = stream_slot(&self.streams, &mut self.slots, which) else {

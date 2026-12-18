@@ -28,8 +28,8 @@ controllers in the order it lists them, and the numbers can't be changed there.
 - **Press anything** and, with two or more controllers in use, your controller's card glows, so
   you can tell which one is yours.
   **Identify**, in the controller's menu, rumbles it and flashes its light.
-- **A controller left alone rests.** After 10 minutes without a press, and with no game running,
-  it gives up its number: its card says **Press a button to use it**, and the others move up. A
+- **A controller left alone rests.** After 10 minutes without a press, with no game running and
+  no split screen open, it gives up its number: its card says **Press a button to use it**, and the others move up. A
   press brings it back.
 - **While a game runs, no number changes.** A controller that comes into use mid-game takes a
   [held number](#a-controller-drops-out-of-a-game), else the next free one. When the stream ends,

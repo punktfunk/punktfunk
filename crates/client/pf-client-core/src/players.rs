@@ -106,9 +106,11 @@ pub enum Event {
     Gone {
         pad: u32,
     },
-    /// A button, or a stick past its dead zone.
+    /// A button, or a stick past its dead zone. `in_game`: the controller's side shows a
+    /// stream, so the press reached a game and not the console.
     Pressed {
         pad: u32,
+        in_game: bool,
     },
     /// A stream started (`true`) or ended.
     Playing(bool),
@@ -273,7 +275,7 @@ impl Players {
                 steam,
             } => self.connected(pad, id, name, at_start, steam, now),
             Event::Gone { pad } => self.gone(pad, now, &mut removed),
-            Event::Pressed { pad } => self.pressed(pad, now),
+            Event::Pressed { pad, in_game } => self.pressed(pad, in_game, now),
             Event::Playing(on) => self.set_playing(on, &mut removed),
             Event::HoldEnds { number } => {
                 let before = self.list.len();
@@ -365,9 +367,11 @@ impl Players {
         self.list.remove(i);
     }
 
-    fn pressed(&mut self, pad: u32, now: Instant) {
+    /// A press counts as playing only when it reached a game: a controller that steers the
+    /// console beside another side's game is not held when it drops (design §8.6).
+    fn pressed(&mut self, pad: u32, in_game: bool, now: Instant) {
         let Some(i) = self.at(pad) else { return };
-        let playing = self.playing;
+        let playing = self.playing && in_game;
         let came = if self.list[i].in_use {
             None
         } else {
@@ -511,10 +515,10 @@ impl Players {
         ranked
     }
 
-    /// The one place that keeps controllers from resting: a running game. An open split
-    /// (design §8.4) belongs here too.
+    /// The one place that keeps controllers from resting: a running game or an open split
+    /// (design §8.4).
     fn never_rests(&self) -> bool {
-        self.playing
+        self.playing || self.split
     }
 
     /// The rules that run on time and on every event: holds run out, controllers rest, then

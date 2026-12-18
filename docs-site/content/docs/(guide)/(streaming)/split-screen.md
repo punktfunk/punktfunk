@@ -69,7 +69,7 @@ for the keyboard on it. Your own side says **Your side**.
 
 A controller that comes into use during a split opens a small map at the bottom of the window:
 **Pick the side this controller plays on.** Until it picks one, it steers nothing. A controller
-that disconnects or rests leaves its side and picks again.
+that disconnects leaves its side and picks again. No controller rests while the window is split.
 
 Your keyboard and mouse follow the side you click or touch, as windows do. The map marks where
 they are with a keyboard tag.

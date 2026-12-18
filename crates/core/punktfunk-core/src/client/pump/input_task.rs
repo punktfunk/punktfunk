@@ -499,6 +499,23 @@ pub(super) async fn run(
                 // Grants arrive without a wake-up; losing the pointer grant ends mouse mode here.
                 sync_mouse(&conn, &mut mouse, &mouse_args, &mut scroll_out, &mut pads, &mut dirty);
                 for idx in 0..MAX_PADS {
+                    if pads[idx].is_some() {
+                        dirty[idx] = true;
+                    } else if remove_owed[idx] > 0 {
+                        // Fresh-seq removal, ahead of an owed arrival: after a type change the
+                        // last word on this index is the arrival. Host no-op if already gone.
+                        remove_owed[idx] -= 1;
+                        seq[idx] = seq[idx].wrapping_add(1);
+                        let rem = crate::input::InputEvent {
+                            kind: InputKind::GamepadRemove,
+                            _pad: [0; 3],
+                            code: 0,
+                            x: 0,
+                            y: 0,
+                            flags: crate::input::encode_gamepad_remove(idx as u8, seq[idx]),
+                        };
+                        send_granted(&conn, &mouse_args.client.access_grants, rem);
+                    }
                     // Caps moved after the burst drained: re-arm. Live declared pads only;
                     // a steady session sends nothing.
                     if arrival[idx].is_some()
@@ -524,22 +541,6 @@ pub(super) async fn run(
                         } else {
                             arrival_owed[idx] = 0;
                         }
-                    }
-                    if pads[idx].is_some() {
-                        dirty[idx] = true;
-                    } else if remove_owed[idx] > 0 {
-                        // Fresh-seq removal. Host no-op if already gone; a re-plug still wins by seq.
-                        remove_owed[idx] -= 1;
-                        seq[idx] = seq[idx].wrapping_add(1);
-                        let rem = crate::input::InputEvent {
-                            kind: InputKind::GamepadRemove,
-                            _pad: [0; 3],
-                            code: 0,
-                            x: 0,
-                            y: 0,
-                            flags: crate::input::encode_gamepad_remove(idx as u8, seq[idx]),
-                        };
-                        send_granted(&conn, &mouse_args.client.access_grants, rem);
                     }
                 }
                 flush_dirty(&conn, &mouse_args.client.access_grants, &mut pads, &mut seq, &mut dirty, &mut repeats);
@@ -930,6 +931,35 @@ mod tests {
         seen.sort_unstable();
         let placed = 1 | ARRIVAL_FLAG_PLACED;
         assert_eq!(seen, [3, 3, 3, placed, placed, placed]);
+        task.abort();
+    }
+
+    /// A pad that changes its type sends a removal, then an arrival on the same index. Their
+    /// re-sends keep that order, so the last word the host hears is the arrival.
+    #[tokio::test]
+    async fn a_type_change_ends_on_its_arrival() {
+        let (_server, _client, client_conn, host_conn) = loopback().await;
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let client = client(crate::quic::GRANT_ALL);
+        let args = mouse_args(&client);
+        let task = tokio::spawn(run(client_conn, rx, no_touch(), true, false, args));
+        let remove = InputEvent {
+            kind: InputKind::GamepadRemove,
+            ..key_down(0)
+        };
+        let arrival = InputEvent {
+            kind: InputKind::GamepadArrival,
+            code: 2,
+            ..key_down(0)
+        };
+        tx.send(remove).unwrap();
+        tx.send(arrival).unwrap();
+        let mut kinds = Vec::new();
+        for _ in 0..6 {
+            kinds.push(next_event(&host_conn, &[]).await.kind);
+        }
+        let last_arrival = kinds.iter().rposition(|k| *k == InputKind::GamepadArrival);
+        assert_eq!(last_arrival, Some(5), "{kinds:?}");
         task.abort();
     }
 
