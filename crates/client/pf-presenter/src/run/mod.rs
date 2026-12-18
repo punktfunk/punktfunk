@@ -558,6 +558,9 @@ struct StreamState {
     shown_mode: Option<Mode>,
     /// The picture size and refresh the window title names.
     titled: Option<((u32, u32), u32)>,
+    /// The compositor clock held boosted while this stream's rate needs it ([`stream::hud_mode_tick`]).
+    #[cfg(windows)]
+    clock_boost: crate::win32::ClockBoost,
     /// Scrim + spinner. Armed by [`resize_tick`](stream::resize_tick) when it requests a
     /// switch; cleared when a decoded frame reaches the target (or on timeout).
     resize_overlay: ResizeIndicator,

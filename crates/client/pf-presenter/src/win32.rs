@@ -11,10 +11,12 @@
 //! pin, so they are left alone.
 //!
 //! [`window_monitor`] names the monitor the window is on, the key the HDR volume
-//! lookup matches DXGI outputs against. [`window_edid`] reads that monitor's EDID and
-//! [`window_refresh_mhz`] its exact rate; [`display_edid`] reads any display's EDID.
+//! lookup matches DXGI outputs against. [`window_edid`] reads that monitor's EDID;
+//! [`display_edid`] reads any display's EDID. [`disable_vblank_virtualization`] lets DXGI
+//! show this process the panel's real refresh under Dynamic refresh rate, and [`ClockBoost`]
+//! holds that refresh at its boosted rate while a stream needs it.
 
-use windows_sys::core::w;
+use windows_sys::core::{s, w};
 use windows_sys::Win32::Foundation::{APPMODEL_ERROR_NO_PACKAGE, HWND, LPARAM, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{MonitorFromWindow, HMONITOR, MONITOR_DEFAULTTONEAREST};
 use windows_sys::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
@@ -40,6 +42,90 @@ pub(crate) fn set_app_user_model_id() {
         }
         let _ = SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID);
     }
+}
+
+/// A function pointer as `GetProcAddress` returns it, before it is cast to its signature.
+type Proc = unsafe extern "system" fn() -> isize;
+
+/// `name` in system DLL `dll`, loaded from System32 only. `None` where this Windows lacks it.
+/// The DLL stays loaded for the process.
+fn system_proc(dll: *const u16, name: *const u8) -> Option<Proc> {
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+    };
+    // SAFETY: `dll` is a static wide literal; a System32-only search loads no DLL planted beside
+    // the exe.
+    let module = unsafe { LoadLibraryExW(dll, std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    if module.is_null() {
+        return None;
+    }
+    // SAFETY: `module` stays loaded for the process lifetime; `name` is a static C string.
+    unsafe { GetProcAddress(module, name) }
+}
+
+/// Lets this process's swap chains and v-blank waits see the panel's real refresh. Under Dynamic
+/// refresh rate, DXGI otherwise shows them a fixed lower rate, 60 Hz on a 120 Hz mode. Call before
+/// any swap chain exists. Windows before 11 build 22502 lacks the call, and keeps the old timing.
+pub(crate) fn disable_vblank_virtualization() {
+    type Disable = unsafe extern "system" fn() -> i32;
+    let Some(proc) = system_proc(w!("dxgi.dll"), s!("DXGIDisableVBlankVirtualization")) else {
+        return;
+    };
+    // SAFETY: dxgi1_6.h declares DXGIDisableVBlankVirtualization as `HRESULT WINAPI (void)`.
+    let hr = unsafe { std::mem::transmute::<Proc, Disable>(proc)() };
+    if hr < 0 {
+        tracing::debug!(hr, "v-blank virtualization stays on");
+    }
+}
+
+/// A held request that the compositor clock run at Dynamic refresh rate's boosted rate, 120 Hz
+/// where it idles at 60. Windows counts each process's requests, so this holds at most one and
+/// drops it with itself. A no-op before Windows 11, which lacks the call.
+#[derive(Default)]
+pub(crate) struct ClockBoost {
+    held: bool,
+    /// The monitor and stream rate last asked about: the display path is read on a change only.
+    seen: Option<(isize, u32)>,
+}
+
+impl ClockBoost {
+    /// Hold the request while a stream at `mhz` on `monitor` needs the boosted rate
+    /// ([`pf_client_core::display_rate::monitor_boosts_past`]).
+    pub(crate) fn follow(&mut self, monitor: Option<isize>, mhz: u32) {
+        let Some(monitor) = monitor else {
+            return;
+        };
+        if self.seen == Some((monitor, mhz)) {
+            return;
+        }
+        self.seen = Some((monitor, mhz));
+        self.set(pf_client_core::display_rate::monitor_boosts_past(
+            monitor, mhz,
+        ));
+    }
+
+    fn set(&mut self, want: bool) {
+        if want != self.held && boost_compositor_clock(want) {
+            self.held = want;
+            tracing::debug!(boosted = want, "compositor clock boost");
+        }
+    }
+}
+
+impl Drop for ClockBoost {
+    fn drop(&mut self) {
+        self.set(false);
+    }
+}
+
+/// `DCompositionBoostCompositorClock(on)`; whether Windows took the request.
+fn boost_compositor_clock(on: bool) -> bool {
+    type Boost = unsafe extern "system" fn(i32) -> i32;
+    let Some(proc) = system_proc(w!("dcomp.dll"), s!("DCompositionBoostCompositorClock")) else {
+        return false;
+    };
+    // SAFETY: dcomp.h declares DCompositionBoostCompositorClock as `HRESULT WINAPI (BOOL)`.
+    unsafe { std::mem::transmute::<Proc, Boost>(proc)(i32::from(on)) >= 0 }
 }
 
 /// The `HWND` SDL owns for this window; `None` before SDL has created it.
@@ -81,15 +167,6 @@ pub(crate) fn note_exclusive_ownership() {
     if LAST.swap(now, Ordering::Relaxed) != now {
         tracing::info!(exclusive = held, "exclusive display ownership");
     }
-}
-
-/// The exact rate of the monitor the window is on, in millihertz, off its active display
-/// path. SDL reads whole hertz here and guesses the fraction, so 59.80 Hz reads 59.94.
-/// `None` when Windows names no path for the monitor.
-pub(crate) fn window_refresh_mhz(window: &sdl3::video::Window) -> Option<u32> {
-    let rate = window_path(window)?.targetInfo.refreshRate;
-    let den = u64::from(rate.Denominator);
-    (den > 0).then(|| ((u64::from(rate.Numerator) * 1000 + den / 2) / den) as u32)
 }
 
 /// The EDID of the monitor the window is on: [`monitor_edid`].
@@ -195,14 +272,6 @@ fn monitor_edid(monitor: HMONITOR) -> Option<Vec<u8>> {
     };
     edid.truncate(len as usize);
     (rc == 0).then_some(edid)
-}
-
-/// The active display path whose source is the monitor the window is on: [`monitor_path`].
-fn window_path(
-    window: &sdl3::video::Window,
-) -> Option<windows_sys::Win32::Devices::Display::DISPLAYCONFIG_PATH_INFO> {
-    // SAFETY: `hwnd` is SDL's live handle; the call only reads it and returns a monitor handle.
-    monitor_path(unsafe { MonitorFromWindow(window_hwnd(window)?, MONITOR_DEFAULTTONEAREST) })
 }
 
 /// The active display path whose source is `monitor`. `None` when Windows names none.
