@@ -156,6 +156,12 @@ pub(super) struct Pipelining {
     pub(super) degraded_at: Option<std::time::Instant>,
     /// A climb on trial: the rate before it, and when the encoder took it.
     pub(super) climb: Option<(u32, std::time::Instant)>,
+    /// The fastest median sync chain since this encoder opened, in microseconds: what its
+    /// encode costs before the rate adds to it.
+    pub(super) chain_floor_us: Option<u32>,
+    /// When the rate last had sync encode near the frame interval
+    /// (`chain_near_interval`). The climb gate stays shut for `VERDICT_HOLD` after it.
+    pub(super) near_interval_at: Option<std::time::Instant>,
 }
 
 /// A run of ticks in one state, with its fastest whole second. A hiccup slows a second, and
@@ -191,6 +197,8 @@ impl Pipelining {
             queue_score: 0,
             degraded_at: None,
             climb: None,
+            chain_floor_us: None,
+            near_interval_at: None,
         }
     }
 }
@@ -1197,6 +1205,7 @@ fn shared_handles(ctx: &SessionContext) -> (Shared, FecState) {
         live_bitrate: s.live_bitrate.clone(),
         encoder_ceiling: s.encoder_ceiling.clone(),
         cadence_degraded: s.cadence_degraded.clone(),
+        encode_near_interval: s.encode_near_interval.clone(),
         cadence_behind_score: s.cadence_behind_score.clone(),
         client_packets_received: s.client_packets_received.clone(),
         cursor_client_draws: s.cursor_client_draws.clone(),
@@ -1746,6 +1755,7 @@ mod tests {
                 crate::native::bitrate::EncoderCeiling::new(),
             )),
             cadence_degraded: Arc::default(),
+            encode_near_interval: Arc::default(),
             cadence_behind_score: Arc::default(),
             client_packets_received: Arc::default(),
             fec_target: Arc::default(),
