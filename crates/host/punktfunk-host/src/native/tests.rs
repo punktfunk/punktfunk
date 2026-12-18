@@ -1,6 +1,9 @@
 use super::*;
 use punktfunk_core::quic::v2::msg::V2Message;
 
+#[cfg(target_os = "linux")]
+mod vr;
+
 /// Where these tests dial: the family a client endpoint binds follows it.
 const LOOPBACK: std::net::IpAddr = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
 

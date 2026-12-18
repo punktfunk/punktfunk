@@ -72,6 +72,8 @@ mod imp {
     use crate::encode::open_video;
     #[cfg(test)]
     use tests::open_video;
+    #[cfg(test)]
+    pub(in crate::native) use tests::{driver_connected, listening, AU_LEN};
 
     /// The host's end of the VR driver socket, for as long as the host runs with the gate on.
     pub(crate) struct VrHost {
@@ -89,7 +91,10 @@ mod imp {
             match bound {
                 Ok(server) => {
                     tracing::info!("vr driver socket listening");
-                    Some(Arc::new(VrHost { server }))
+                    let host = Arc::new(VrHost { server });
+                    #[cfg(test)]
+                    tests::started(&host);
+                    Some(host)
                 }
                 Err(e) => {
                     tracing::warn!(error = %format!("{e:#}"), "vr driver socket not bound");
@@ -486,7 +491,29 @@ mod imp {
         use punktfunk_core::quic::v2::vr::{BodyPose, Controller, Eye, Eyes, Tracking};
 
         /// Bytes before the trailer in each of [`FrameNumbers`]' AUs.
-        const AU_LEN: usize = 32;
+        pub(in crate::native) const AU_LEN: usize = 32;
+
+        /// The VR host this test process started.
+        static STARTED: std::sync::Mutex<std::sync::Weak<VrHost>> =
+            std::sync::Mutex::new(std::sync::Weak::new());
+
+        pub(super) fn started(host: &Arc<VrHost>) {
+            *STARTED.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(host);
+        }
+
+        fn started_host() -> Option<Arc<VrHost>> {
+            STARTED.lock().unwrap_or_else(|e| e.into_inner()).upgrade()
+        }
+
+        /// Whether the VR host this test process started listens on its socket.
+        pub(in crate::native) fn listening() -> bool {
+            started_host().is_some()
+        }
+
+        /// Whether the VR host this test process started holds a driver now.
+        pub(in crate::native) fn driver_connected() -> bool {
+            started_host().is_some_and(|h| h.server.driver_connected())
+        }
 
         /// An encoder with no GPU: each AU is the frame number the fake driver wrote into the
         /// first eight bytes of its memfd buffer, padded to [`AU_LEN`].

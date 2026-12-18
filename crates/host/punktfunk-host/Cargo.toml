@@ -204,6 +204,8 @@ pf-capture = { path = "../pf-capture", features = ["test-support"] }
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # A bus-less connection pair for the seat's session switch test (`seats/session_switch.rs`).
 zbus = { version = "5", default-features = false, features = ["tokio", "p2p"] }
+# The stand-in SteamVR driver the VR session tests run against the host (`native/tests/vr.rs`).
+vr-fake-driver = { path = "../../../tools/vr-fake-driver" }
 
 # Opus for the pad-audio encoder (`native::pad_audio`) and `opus::Error` on the audio planes; the
 # desktop encoder and the mic pump live in pf-audio. The crate vendors libopus (cmake-built from

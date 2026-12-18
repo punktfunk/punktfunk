@@ -4831,6 +4831,7 @@ dependencies = [
  "utoipa",
  "utoipa-axum",
  "utoipa-scalar",
+ "vr-fake-driver",
  "wasapi",
  "windows 0.62.2",
  "windows-service",

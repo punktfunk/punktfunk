@@ -44,6 +44,8 @@ pub struct Report {
     /// Frames dropped: no free buffer, or a full socket.
     pub dropped: u64,
     pub sessions: u32,
+    /// Sessions the host ended.
+    pub ends: u32,
     /// The generation of every pool lent, in order.
     pub generations: Vec<u32>,
     /// The newest head pose read from the pose plane, if the host wrote one.
@@ -82,7 +84,7 @@ fn ticks(opts: &Options, link: &mut DriverLink, report: &mut Report) -> Result<(
             match event {
                 Event::SessionStart(_) => report.sessions += 1,
                 Event::Pool(pool) => report.generations.push(pool.generation),
-                Event::SessionEnd => {}
+                Event::SessionEnd => report.ends += 1,
             }
         }
         report.head = poses.read().map(|s| s.head).or(report.head);
