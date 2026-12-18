@@ -26,6 +26,7 @@ members = [
     "crates/client/pf-console-ui",
     "crates/client/pf-console-app",
     "crates/client/pf-bluetooth",
+    "crates/client/pf-psvr2",
     "crates/host/punktfunk-host",
     # The capability-carrying PyroWave encode worker. A SEPARATE binary by design — never a
     # hardlink of, or a subcommand of, punktfunk-host (design/gpu-priority-capability-worker.md).
@@ -49,6 +50,8 @@ members = [
     "crates/host/pf-portal",
     "crates/host/pf-win-display",
     "crates/host/pf-driver-proto",
+    "crates/host/pf-vr",
+    "crates/host/pf-vr-proto",
     "crates/host/pf-host-config",
     "crates/host/pf-paths",
     "crates/host/pf-paths-win",
@@ -74,6 +77,7 @@ members = [
     "tools/gen-headers",
     "tools/loss-harness",
     "tools/scroll-probe",
+    "tools/vr-fake-driver",
     "tools/wgc-probe",
     "tools/wl-scanout-probe",
     # Every message a person reads, and the crate that compiles them (l10n/README.md).

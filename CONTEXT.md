@@ -157,6 +157,17 @@ bytes. The client takes it off before decoding.
 **Lens distance**: the distance between the headset's lens centres, which the player can change
 during a session. SteamVR calls it the IPD.
 
+**VR driver**: the Punktfunk driver that SteamVR loads into its `vrserver` process. It renders
+nothing itself: it hands the host each frame SteamVR composited, and gives SteamVR the poses the
+client sent.
+
+**Lent pool**: the buffers the host gives the VR driver to write frames into. Each pool has a
+**generation**, a number that grows with every new pool; a frame for an older generation is
+dropped. A buffer the host holds goes back to the driver when the encoder lets go of it.
+
+**Pose plane**: shared memory the host writes the newest head, controller and eye poses into and
+the VR driver reads without a system call. A read returns one whole sample or none.
+
 ## Controllers
 
 **Player number**: Player 1 to 16 on one client device, held by a controller somebody is using.

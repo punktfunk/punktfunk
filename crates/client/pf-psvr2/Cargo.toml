@@ -1,0 +1,16 @@
+[package]
+name = "pf-psvr2"
+description = "PS VR2 head pose, gaze and status from the headset's raw USB reports."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+thiserror = "2"
+
+[lints]
+workspace = true

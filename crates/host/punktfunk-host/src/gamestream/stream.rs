@@ -810,9 +810,10 @@ struct GsSource {
 /// shares the owner's display where the owner's row says it runs now, on its compositor and
 /// route, at its mode. Else the app's own `compositor` wins; otherwise the native plane's
 /// [`crate::compositor_route::resolve_compositor`] picks, pin included. Only a connect
-/// (`revive`) may revive a session, and a connect's encoder is its route's session GPU's, which
-/// [`GsSource`] returns. Re-run on mid-stream capture loss to follow a Desktop↔Game switch. The
-/// display it opens comes up in [`open_gs_source_on`].
+/// (`revive`) may revive a session, and only its display starts the launch: a rebuild never
+/// starts the game again. A connect's encoder is its route's session GPU's, which [`GsSource`]
+/// returns. Re-run on mid-stream capture loss to follow a Desktop↔Game switch. The display it
+/// opens comes up in [`open_gs_source_on`].
 fn open_gs_virtual_source(
     cfg: &StreamConfig,
     app: Option<&super::apps::AppEntry>,
@@ -866,7 +867,8 @@ fn open_gs_virtual_source(
         None => cfg,
     };
     let vd = crate::vdisplay::open_for(compositor, device, None).context("open virtual display")?;
-    open_gs_source_on(vd, cfg, command, life, joined, compositor, gamescope_route)
+    let launch = command.filter(|_| revive);
+    open_gs_source_on(vd, cfg, launch, life, joined, compositor, gamescope_route)
 }
 
 /// The source on `vd`, opened on `compositor` and `gamescope_route`, or on the display `joined`
@@ -2902,7 +2904,7 @@ mod tests {
             let err = lp.recover_stall(None).unwrap_err();
             let err = format!("{err:#}");
             assert!(
-                err.starts_with(&format!("{STALL_ERROR}: no AU for ")),
+                err.starts_with(&format!("{STALL_ERROR}: a backlog past the stall window")),
                 "{err}"
             );
             assert!(err.ends_with("with 200 frame(s) in flight"), "{err}");
@@ -3445,19 +3447,6 @@ mod tests {
                     start_report: false,
                 }
             );
-        }
-
-        /// A rebuild's display holds the launch command again. `run`'s rebuild calls
-        /// `open_gs_virtual_source(&cfg, app, command.as_deref(), life, false, device)` with the
-        /// first open's `command`, so a gamescope spawned for the rebuild starts the title too.
-        #[test]
-        fn a_moonlight_rebuild_hands_the_launch_command_again() {
-            let cfg = cfg(1, false);
-            let route = Some(GamescopeRoute::Spawn);
-            let (first, _) = opened(Compositor::Gamescope, &cfg, Some(GAME), route.clone());
-            let (rebuilt, _) = opened(Compositor::Gamescope, &cfg, Some(GAME), route);
-            assert_eq!(first.launch.as_deref(), Some(GAME));
-            assert_eq!(rebuilt, first);
         }
 
         /// What [`gs_capture_output`] asks of the capture on a `compositor` output.
