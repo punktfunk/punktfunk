@@ -146,6 +146,28 @@ final class PlayerNumbersTests: XCTestCase {
         try leave([9501, 9502])
     }
 
+    /// A console that leaves with its Change order running owes the Back. Another console that
+    /// leaves owes nothing, and a console whose Change order ended owes nothing either.
+    func testChangeOrderEndsWithTheConsoleThatStartedIt() throws {
+        try connect(9701, "leaves|A")
+        try connect(9702, "leaves|B")
+        let (a, b) = (NSObject(), NSObject())
+        var consoles = ShownConsoles()
+        consoles.order("start", by: a)
+        let asking = try send(["event": "order", "ask": "start"])
+        XCTAssertEqual(asking.waitsOn, 1)
+        XCTAssertFalse(consoles.leaves(b), "the other console started nothing")
+        XCTAssertTrue(consoles.leaves(a))
+        let back = try send(["event": "order", "ask": "back"])
+        XCTAssertNil(back.waitsOn)
+        XCTAssertFalse(consoles.leaves(a), "one Back per Change order")
+
+        consoles.order("start", by: a)
+        consoles.order("done", by: b)
+        XCTAssertFalse(consoles.leaves(a), "a Done from any console ends it")
+        try leave([9701, 9702])
+    }
+
     /// The retired pin names its controller by the old fingerprint, and placing it makes it
     /// Player 1 though it connected second.
     func testAStoredPinPlacesItsControllerFirst() throws {

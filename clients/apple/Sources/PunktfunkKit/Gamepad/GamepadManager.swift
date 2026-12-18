@@ -104,6 +104,7 @@ public final class GamepadManager: ObservableObject {
     /// The lights `syncLights` wrote, by controller identity.
     var lights: [ObjectIdentifier: ShownLight] = [:]
     var consoleUp = false
+    var consoles = ShownConsoles()
     var appActive = true
 
     /// The kind of the last controller that was actually attached — persisted under

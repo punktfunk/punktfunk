@@ -128,6 +128,24 @@ struct HeldPads {
     }
 }
 
+/// The consoles on screen. Change order belongs to the console that started it last, until a
+/// Done or Back from any console.
+struct ShownConsoles {
+    private var ordering: ObjectIdentifier?
+
+    /// `console` asks `ask` of Change order: `start`, `done` or `back`.
+    mutating func order(_ ask: String, by console: AnyObject) {
+        ordering = ask == "start" ? ObjectIdentifier(console) : nil
+    }
+
+    /// `console` leaves the screen. True when its Change order still runs: it owes the Back.
+    mutating func leaves(_ console: AnyObject) -> Bool {
+        guard ordering == ObjectIdentifier(console) else { return false }
+        ordering = nil
+        return true
+    }
+}
+
 extension GamepadManager {
     /// One light this manager wrote, and what it found there first.
     struct ShownLight {
@@ -281,8 +299,9 @@ extension GamepadManager {
         if feed(["event": "forget", "pad": pad]).board { publishNumbers() }
     }
 
-    /// Change order: `start`, `done` or `back`.
-    public func order(_ ask: String) {
+    /// Change order from `console`: `start`, `done` or `back`.
+    public func order(_ ask: String, by console: AnyObject) {
+        consoles.order(ask, by: console)
         if feed(["event": "order", "ask": ask]).board { publishNumbers() }
     }
 
@@ -320,8 +339,10 @@ extension GamepadManager {
         }
     }
 
-    /// The console is on screen (`true`) or gone: its numbers show on the lights meanwhile.
-    public func consoleShowing(_ on: Bool) {
+    /// `console` is on screen (`true`) or gone: its numbers show on the lights meanwhile. A
+    /// console that goes with its Change order running sends the Back.
+    public func consoleShowing(_ on: Bool, by console: AnyObject) {
+        if !on, consoles.leaves(console) { order("back", by: console) }
         consoleUp = on
         syncLights()
     }

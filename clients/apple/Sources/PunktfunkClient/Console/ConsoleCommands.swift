@@ -268,9 +268,9 @@ extension ConsoleModel {
         case "step": if let to { m.step(pad, to: to) }
         case "forget": m.forget(pad)
         case "identify": m.identify(pad)
-        case "order_start": m.order("start")
-        case "order_done": m.order("done")
-        case "order_back": m.order("back")
+        case "order_start": m.order("start", by: self)
+        case "order_done": m.order("done", by: self)
+        case "order_back": m.order("back", by: self)
         case "rumble":
             guard let c = m.controllers.first(where: { $0.id == key }) else { return }
             do {
