@@ -43,6 +43,8 @@ object PlayerNumbers {
         val placed: Boolean,
         /** Seconds a held number still waits. */
         val held: Int?,
+        /** A held number's line with its time left, as the rules word it. */
+        val heldLine: String?,
         val acting: Boolean,
         /** Change order waits for this controller's first press. */
         val awaits: Boolean,
@@ -63,6 +65,9 @@ object PlayerNumbers {
     ) {
         fun card(pad: Int): Card? = cards.firstOrNull { it.pad == pad }
 
+        /** The held numbers the note over the stream names, in board order. */
+        val held: List<Card> get() = cards.filter { it.pad == null && it.number != null && it.heldLine != null }
+
         /** Wire pad [index] belongs to a held number: the host keeps it at rest. */
         fun holds(index: Int): Boolean = cards.any { it.pad == null && it.number == index + 1 }
 
@@ -82,6 +87,7 @@ object PlayerNumbers {
                         number = c.optIntOrNull("number"),
                         placed = c.optBoolean("placed"),
                         held = c.optIntOrNull("held"),
+                        heldLine = if (c.isNull("held_line")) null else c.optString("held_line"),
                         acting = c.optBoolean("acting"),
                         awaits = c.optBoolean("awaits"),
                         colour = c.optJSONArray("colour")?.let {
