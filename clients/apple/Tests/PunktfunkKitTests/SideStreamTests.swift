@@ -75,20 +75,14 @@ final class SideStreamTests: XCTestCase {
         XCTAssertNotEqual(tag.rgb, sides.players(0, numbers: [1]).tags.first?.rgb)
     }
 
-    /// A split window is never smaller than its sides' grid of floors; one side sets none.
+    /// The board names the smallest window in which every side lays out: two sides side by
+    /// side are two sides wide, two stacked two high. One side sets no limit.
+    @MainActor
     func testASplitWindowHasASmallestSize() {
-        let rows: [(String, [[UInt32]], CGSize?)] = [
-            ("one side", [[0, 0, 1600, 900]], nil),
-            ("side by side", [[0, 0, 800, 900], [800, 0, 800, 900]], CGSize(width: 1066, height: 450)),
-            ("stacked", [[0, 0, 1600, 450], [0, 450, 1600, 450]], CGSize(width: 533, height: 900)),
-            ("three", [[0, 0, 800, 900], [800, 0, 800, 450], [800, 450, 800, 450]],
-             CGSize(width: 1066, height: 900)),
-            ("four", [[0, 0, 8, 4], [8, 0, 8, 4], [0, 4, 8, 4], [8, 4, 8, 4]],
-             CGSize(width: 1066, height: 900)),
-        ]
-        for (name, rects, want) in rows {
-            XCTAssertEqual(SidesBridge.smallest(rects), want, name)
-        }
+        let sides = SidesBridge(mac: true)
+        XCTAssertNil(sides.step(["event": "size", "w": 1600, "h": 900])?.least, "one side")
+        XCTAssertEqual(sides.step(["event": "open"])?.least, [1068, 450], "side by side")
+        XCTAssertEqual(sides.step(["event": "stack"])?.least, [534, 900], "stacked")
     }
 
     /// A split's smallest size never passes the room its screen has: three sides want 900

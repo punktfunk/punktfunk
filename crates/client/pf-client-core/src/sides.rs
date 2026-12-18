@@ -15,6 +15,10 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// The smallest side, in window points: the console lays out down to 710×600 design units at
+/// its smallest scale of 0.75, and a cut lands on an even pixel.
+pub const SIDE_MIN: (u32, u32) = (534, 450);
+
 pub mod board;
 pub mod stream;
 
@@ -413,7 +417,7 @@ mod tests {
     /// less in either direction leaves some side short of it.
     #[test]
     fn the_smallest_window_gives_every_side_its_size() {
-        let (w, h) = (534, 450);
+        let (w, h) = SIDE_MIN;
         let mut s = Sides::new(4);
         assert_eq!(s.least(w, h), None, "one side sets no limit");
         let mut want = vec![(2 * w, h), (2 * w, 2 * h), (2 * w, 2 * h)];

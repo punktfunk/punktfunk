@@ -8,7 +8,7 @@
 //! `stack`, `click {side}`, `in_use {pads, held?}`, `place {pad, side}`, `tick`. `held` pairs a
 //! controller in use with the side whose host holds the number it took. The answer is [`Board`].
 
-use super::{MapAction, SideId, Sides, Who};
+use super::{MapAction, SideId, Sides, Who, SIDE_MIN};
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
@@ -74,6 +74,10 @@ pub struct Board {
     /// What this event opened or closed.
     pub opened: Option<Opened>,
     pub closed: Option<SideId>,
+    /// The smallest window, width and height, in which every side keeps [`SIDE_MIN`]. Null
+    /// with one side, which sets no limit.
+    #[serde(default)]
+    pub least: Option<(u32, u32)>,
 }
 
 /// A window's sides, its size, and the controllers in use.
@@ -197,6 +201,7 @@ impl Window {
                 .collect(),
             opened: None,
             closed: None,
+            least: self.sides.least(SIDE_MIN.0, SIDE_MIN.1),
         }
     }
 }
@@ -388,20 +393,23 @@ mod tests {
         }
     }
 
-    /// The board carries the rectangles for the window's size, the controllers on each side
-    /// and the limit.
+    /// The board carries the rectangles for the window's size, the controllers on each side,
+    /// the limit and the smallest window.
     #[test]
     fn the_board_lays_out_the_window() {
         let mut w = Window::new(2);
-        send(&mut w, json!({"event": "size", "w": 1000, "h": 600}));
+        let one = send(&mut w, json!({"event": "size", "w": 1000, "h": 600}));
+        assert_eq!(one.least, None, "one side sets no limit");
         send(&mut w, json!({"event": "in_use", "pads": [7]}));
         let b = send(&mut w, json!({"event": "open"}));
         assert_eq!(b.sides[0].rect, [0, 0, 500, 600]);
         assert_eq!(b.sides[1].rect, [500, 0, 500, 600]);
         assert_eq!(b.sides[0].pads, [7]);
         assert!(b.full);
+        assert_eq!(b.least, Some((2 * SIDE_MIN.0, SIDE_MIN.1)));
         let stacked = send(&mut w, json!({"event": "stack"}));
         assert_eq!(stacked.sides[1].rect, [0, 300, 1000, 300]);
+        assert_eq!(stacked.least, Some((SIDE_MIN.0, 2 * SIDE_MIN.1)));
         let more = send(&mut w, json!({"event": "open"}));
         assert_eq!((more.sides.len(), more.opened), (2, None));
     }

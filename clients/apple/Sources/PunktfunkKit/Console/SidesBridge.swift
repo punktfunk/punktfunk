@@ -34,6 +34,9 @@ public final class SidesBridge {
         public let sideless: [Int32]
         public let opened: Opened?
         public let closed: UInt32?
+        /// The smallest window, width and height in points, in which every side still lays
+        /// out. Nil with one side, which sets no limit.
+        public let least: [UInt32]?
 
         public static func parse(_ text: String) -> Board? {
             try? JSONDecoder().decode(Board.self, from: Data(text.utf8))
@@ -79,20 +82,6 @@ public final class SidesBridge {
         enum CodingKeys: String, CodingKey {
             case title, lostTitle = "lost_title", lostBody = "lost_body"
         }
-    }
-
-    /// A side's smallest size in points: the console lays out down to 710 × 600 dp at its
-    /// smallest scale, 0.75.
-    public nonisolated static let sideFloor = CGSize(width: 533, height: 450)
-
-    /// The smallest a split window's content may be, for its sides' `rects` (x, y, width,
-    /// height): two side by side are two floors wide, two stacked two high, three or four a
-    /// grid of two by two. Nil with one side.
-    public nonisolated static func smallest(_ rects: [[UInt32]]) -> CGSize? {
-        guard rects.count > 1 else { return nil }
-        let stacked = rects.count == 2 && rects[0].first == rects[1].first
-        let (columns, rows): (CGFloat, CGFloat) = rects.count > 2 ? (2, 2) : stacked ? (1, 2) : (2, 1)
-        return CGSize(width: sideFloor.width * columns, height: sideFloor.height * rows)
     }
 
     /// `least` held to the `room` the window's screen has for content: a split never grows

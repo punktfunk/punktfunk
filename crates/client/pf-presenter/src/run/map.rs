@@ -7,7 +7,7 @@
 
 use super::*;
 use pf_client_core::gamepad::MenuEvent;
-use pf_client_core::sides::MapAction;
+use pf_client_core::sides::{MapAction, SIDE_MIN};
 
 impl Shell {
     /// Opens the map on `side` for `who`, over its console or its stream.
@@ -233,10 +233,6 @@ impl Shell {
         }
     }
 }
-
-/// The smallest side, in window points: the console lays out down to 710×600 design units at
-/// its smallest scale of 0.75, and a cut lands on an even pixel.
-const SIDE_MIN: (u32, u32) = (534, 450);
 
 /// `least` held to the `room` a display has for the window: a split never grows the window
 /// past the screen's edge. No room known: `least`.

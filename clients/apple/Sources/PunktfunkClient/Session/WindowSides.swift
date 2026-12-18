@@ -88,7 +88,10 @@ final class WindowSides: ObservableObject {
     /// The window's smallest content size while split, held to its screen; nil leaves the
     /// window's own.
     var smallest: CGSize? {
-        SidesBridge.within(board.flatMap { SidesBridge.smallest($0.sides.map(\.rect)) }, room: room)
+        let least = board?.least.flatMap { wh in
+            wh.count == 2 ? CGSize(width: Int(wh[0]), height: Int(wh[1])) : nil
+        }
+        return SidesBridge.within(least, room: room)
     }
 
     /// The most content the window's screen shows; nil until the window is on a screen.
