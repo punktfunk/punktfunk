@@ -185,7 +185,7 @@ fn running(pid: u32) -> bool {
 fn quit(server: &VrServer) -> Result<()> {
     let mut left = steamvr_processes();
     let sent = Instant::now();
-    if !server.quit_steamvr() {
+    if !server.quit_steamvr(|_| true) {
         bail!("quit: no driver connected");
     }
     println!("quit sent to {} SteamVR processes", left.len());

@@ -393,7 +393,7 @@ mod tests {
         let shared = Arc::new(Shared::default());
         let thread = spawn(shared.clone(), path, Vec::new(), ()).unwrap();
         until("the driver", || server.driver_connected());
-        assert!(server.quit_steamvr());
+        assert!(server.quit_steamvr(|_| true));
         until("the quit", || shared.take_quit());
         assert!(!shared.take_quit(), "one quit, taken once");
         assert!(server.driver_connected());
