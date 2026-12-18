@@ -4929,6 +4929,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "punktfunk-vr-driver"
+version = "0.49.0"
+dependencies = [
+ "ash",
+ "cc",
+ "pf-capture",
+ "pf-frame",
+ "pf-vr",
+ "pf-vr-proto",
+ "rustix",
+]
+
+[[package]]
 name = "pxfm"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6835,6 +6848,18 @@ name = "vr-fake-driver"
 version = "0.49.0"
 dependencies = [
  "pf-vr-proto",
+ "rustix",
+]
+
+[[package]]
+name = "vr-probe-host"
+version = "0.49.0"
+dependencies = [
+ "anyhow",
+ "ash",
+ "pf-capture",
+ "pf-frame",
+ "pf-vr",
  "rustix",
 ]
 

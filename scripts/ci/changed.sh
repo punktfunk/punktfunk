@@ -36,7 +36,7 @@ classify() {
             esac
             case "$path" in
                 .cargo/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|rustfmt.toml|l10n/*|\
-                crates/*|tools/*|clients/cli/*|clients/linux/*|clients/probe/*|clients/session/*|\
+                crates/*|tools/*|drivers/*|clients/cli/*|clients/linux/*|clients/probe/*|clients/session/*|\
                 clients/shared/*|clients/android/native/*|clients/apple/native/*|include/*|\
                 api/openapi.json|l10n/*|\
                 packaging/platforms.json|ci/rust-ci.Dockerfile|web/src/lib/command-execution.ts|\

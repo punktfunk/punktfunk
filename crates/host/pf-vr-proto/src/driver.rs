@@ -16,7 +16,7 @@ use crate::seqpacket;
 use crate::shm::PoseReader;
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 use std::io;
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -92,8 +92,8 @@ pub struct DriverLink {
 }
 
 impl DriverLink {
-    /// Connect to the host at `path`, hand-shake and list `caps`. Blocks up to [`HANDSHAKE`];
-    /// call it off SteamVR's frame calls.
+    /// Connect to the host at `path`, hand-shake and list `caps`. Blocks up to twice
+    /// [`HANDSHAKE`], also when the host never accepts; call it off SteamVR's frame calls.
     pub fn connect(path: &Path, caps: &[FormatModifier]) -> Result<DriverLink, LinkError> {
         let caps = Caps::new(caps).ok_or(LinkError::Io(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -105,12 +105,14 @@ impl DriverLink {
             SocketFlags::CLOEXEC,
             None,
         )?;
-        rustix::net::connect(&sock, &SocketAddrUnix::new(path)?)?;
-        rustix::net::sockopt::set_socket_timeout(
-            &sock,
+        // Linux bounds a unix connect to a full listen queue by the send timeout.
+        for timeout in [
+            rustix::net::sockopt::Timeout::Send,
             rustix::net::sockopt::Timeout::Recv,
-            Some(HANDSHAKE),
-        )?;
+        ] {
+            rustix::net::sockopt::set_socket_timeout(&sock, timeout, Some(HANDSHAKE))?;
+        }
+        rustix::net::connect(&sock, &SocketAddrUnix::new(path)?)?;
         // A host that refuses at once may close before the hello lands; its refusal still reads.
         let sent = seqpacket::send(sock.as_fd(), &Msg::Hello(Hello::ours()), &[]);
         let mut buf = Box::new([0u8; MAX_MSG]);
@@ -267,5 +269,37 @@ impl DriverLink {
     /// The pose plane, to read the newest poses from any thread without a syscall or a lock.
     pub fn pose_reader(&self) -> Arc<PoseReader> {
         self.poses.clone()
+    }
+}
+
+/// The socket, to wait for the host's next message with `poll(2)` before [`DriverLink::poll`].
+impl AsFd for DriverLink {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.sock.as_fd()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn a_host_that_never_accepts_cannot_hold_a_connect() {
+        let dir = std::env::temp_dir().join(format!("pf-vr-proto-accept-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("vr.sock");
+        let _ = std::fs::remove_file(&path);
+        let listener =
+            rustix::net::socket(AddressFamily::UNIX, SocketType::SEQPACKET, None).unwrap();
+        rustix::net::bind(&listener, &SocketAddrUnix::new(&path).unwrap()).unwrap();
+        rustix::net::listen(&listener, 0).unwrap();
+        // The first attempts fill the queue; the later ones meet a full queue.
+        for _ in 0..3 {
+            let start = Instant::now();
+            assert!(DriverLink::connect(&path, &[]).is_err());
+            assert!(start.elapsed() < HANDSHAKE * 2 + Duration::from_millis(500));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

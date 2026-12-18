@@ -232,6 +232,23 @@
     },
     {
       "type": "library",
+      "name": "openvr",
+      "version": "2.15.6",
+      "description": "OpenVR SDK driver header openvr_driver.h, copied into drivers/steamvr/openvr for the SteamVR driver's C++ shim",
+      "licenses": [
+        {
+          "expression": "BSD-3-Clause"
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/ValveSoftware/openvr"
+        }
+      ]
+    },
+    {
+      "type": "library",
       "name": "wdk-sys",
       "version": "0.5.1",
       "description": "WDK FFI bindings with an added iddcx ApiSubset, vendored at packaging/windows/drivers/vendor/wdk-sys via [patch.crates-io]",

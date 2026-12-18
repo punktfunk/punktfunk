@@ -1,0 +1,26 @@
+# A stand-in for the host's VR session, for checking the SteamVR driver on a box: it binds the VR
+# socket, lends the driver a GBM pool, writes a moving head pose and reads the frame marker
+# hdr-app.cpp draws out of each frame. It links pf-vr and nothing that touches a desktop session.
+[package]
+name = "vr-probe-host"
+description = "Stand-in for the host's VR session, for checking the Punktfunk SteamVR driver"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[target.'cfg(target_os = "linux")'.dependencies]
+pf-vr = { path = "../../crates/host/pf-vr" }
+pf-capture = { path = "../../crates/host/pf-capture" }
+pf-frame = { path = "../../crates/host/pf-frame" }
+anyhow = "1"
+# Copies rows out of the tiled buffers, which have no CPU layout.
+ash = { workspace = true }
+# A buffer's identity, from its descriptor.
+rustix = { version = "1", features = ["fs"] }
+
+[lints]
+workspace = true

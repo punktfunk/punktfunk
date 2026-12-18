@@ -32,8 +32,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "ci"
 from cargo_graph import closure  # noqa: E402
 
 # The scope is every local crate these shipped binaries link on any target with every feature
-# on (no dev-dependencies), plus the cdylibs Windows loads into other processes and the crates
-# that build in their own workspaces. `cargo metadata` resolves a target it cannot build for,
+# on (no dev-dependencies), plus the cdylibs Windows and SteamVR load into other processes and
+# the crates that build in their own workspaces. `cargo metadata` resolves a target it cannot build for,
 # so the Apple and Android closures need no installed toolchain.
 SHIPPED = ["punktfunk-host", "punktfunk-encode-worker", "punktfunk-capture-worker",
            "punktfunk-seats", "punktfunk-tray", "pf-seat-audio",
@@ -42,7 +42,7 @@ SHIPPED = ["punktfunk-host", "punktfunk-encode-worker", "punktfunk-capture-worke
 TRIPLES = ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-apple-darwin",
            "aarch64-apple-ios", "aarch64-linux-android"]
 EXTRA_ROOTS = ["packaging/windows/drivers", "packaging/windows/pf-vkhdr-layer",
-               "crates/host/pf-seat-keeper"]
+               "crates/host/pf-seat-keeper", "drivers/steamvr"]
 
 
 def scope_roots():

@@ -1,0 +1,370 @@
+//! The link to the host, on a thread of its own so that no SteamVR call ever waits on it.
+//!
+//! The thread connects, drains the host's messages as they come, and sends the driver's health
+//! once a second. When the host is gone or refuses the driver, the thread drops the link, the
+//! headset reads as gone, and it tries again after a pause that doubles up to [`BACKOFF_MAX`].
+//! It logs one line per change of state, never one per attempt.
+
+use crate::ffi::log;
+use pf_vr_proto::driver::{DriverLink, Event, Lent, LinkError};
+use pf_vr_proto::msg::{FormatModifier, Health, Pool, SessionStart};
+use pf_vr_proto::shm::PoseReader;
+use std::os::fd::{AsFd, OwnedFd};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+/// The first pause before connecting again.
+pub const BACKOFF_MIN: Duration = Duration::from_millis(250);
+/// The longest pause: a host that starts is seen within this.
+pub const BACKOFF_MAX: Duration = Duration::from_secs(5);
+/// How often the host hears the driver's health.
+const HEALTH_EVERY: Duration = Duration::from_secs(1);
+/// The longest wait for a host message, so a stop is seen within it.
+const POLL_MS: i32 = 250;
+
+/// What the frame path counts for [`Health`].
+#[derive(Default)]
+pub struct Stats {
+    pub frames_dropped: AtomicU64,
+    pub presents_late: AtomicU32,
+    /// A `msg::semaphore` code.
+    pub semaphore: AtomicU32,
+}
+
+/// What the link thread publishes.
+#[derive(Default)]
+pub struct State {
+    /// The live session, while the host runs one on this link.
+    pub session: Option<SessionStart>,
+    /// The pose plane of the live link.
+    pub poses: Option<Arc<PoseReader>>,
+    /// Counts links: a session number holds only within one link, as each host numbers its own.
+    pub link: u64,
+}
+
+/// What the link thread shares with SteamVR's calls.
+#[derive(Default)]
+pub struct Shared {
+    /// The live link; the frame path takes and hands over buffers through it.
+    pub link: Mutex<Option<DriverLink>>,
+    pub state: Mutex<State>,
+    pub stats: Stats,
+    stop: AtomicBool,
+    /// A link is up, or the thread is connecting: a session may still come.
+    trying: AtomicBool,
+    wake: Condvar,
+}
+
+impl Shared {
+    pub fn link(&self) -> MutexGuard<'_, Option<DriverLink>> {
+        self.link.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Ends the link thread within [`POLL_MS`] or its pause.
+    pub fn stop(&self) {
+        let _state = self.state();
+        self.stop.store(true, Ordering::Relaxed);
+        self.wake.notify_all();
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    pub fn trying(&self) -> bool {
+        self.trying.load(Ordering::Relaxed)
+    }
+
+    fn health(&self) -> Health {
+        Health {
+            frames_dropped: self.stats.frames_dropped.load(Ordering::Relaxed),
+            semaphore: self.stats.semaphore.load(Ordering::Relaxed),
+            presents_late: self.stats.presents_late.load(Ordering::Relaxed),
+        }
+    }
+}
+
+/// What the link thread does with each host event, besides publishing the session. It runs
+/// with no lock held, so the frame path keeps taking buffers meanwhile.
+pub trait Events: Send + 'static {
+    /// A new pool replaced the last: its record and a copy of its descriptors.
+    fn pool(&mut self, pool: Pool, fds: Vec<OwnedFd>);
+    /// The session or the link ended: forget the pool.
+    fn gone(&mut self);
+}
+
+impl Events for () {
+    fn pool(&mut self, _: Pool, _: Vec<OwnedFd>) {}
+    fn gone(&mut self) {}
+}
+
+pub fn spawn(
+    shared: Arc<Shared>,
+    path: PathBuf,
+    caps: Vec<FormatModifier>,
+    events: impl Events,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    shared.trying.store(true, Ordering::Relaxed);
+    std::thread::Builder::new()
+        .name("pf-vr-link".into())
+        .spawn(move || run(&shared, &path, &caps, events))
+}
+
+fn run(shared: &Shared, path: &std::path::Path, caps: &[FormatModifier], mut events: impl Events) {
+    let mut said = String::new();
+    let mut say = |line: String| {
+        if line != said {
+            log(&line);
+            said = line;
+        }
+    };
+    let mut pause = BACKOFF_MIN;
+    while !shared.stopped() {
+        shared.trying.store(true, Ordering::Relaxed);
+        match DriverLink::connect(path, caps) {
+            Ok(link) => {
+                say("vr link connected".into());
+                pause = BACKOFF_MIN;
+                let mut state = shared.state();
+                state.poses = Some(link.pose_reader());
+                state.link += 1;
+                drop(state);
+                *shared.link() = Some(link);
+                let end = serve(shared, &mut events);
+                *shared.link() = None;
+                let mut state = shared.state();
+                (state.session, state.poses) = (None, None);
+                drop(state);
+                events.gone();
+                match end {
+                    Some(e) => say(format!("vr link ended: {e}")),
+                    None => return,
+                }
+            }
+            Err(LinkError::Io(e)) => say(format!("vr link waits for the host: {}", e.kind())),
+            Err(e) => say(format!("vr link refused: {e}")),
+        }
+        shared.trying.store(false, Ordering::Relaxed);
+        let guard = shared.state();
+        drop(
+            shared
+                .wake
+                .wait_timeout_while(guard, pause, |_| !shared.stopped())
+                .unwrap_or_else(|e| e.into_inner()),
+        );
+        pause = (pause * 2).min(BACKOFF_MAX);
+    }
+}
+
+/// Serve the live link until it fails, which is its end, or a stop (`None`).
+fn serve(shared: &Shared, events: &mut impl Events) -> Option<LinkError> {
+    let mut health_at = Instant::now();
+    // A copy of the socket, so the wait holds no lock the frame path takes.
+    let sock = match shared
+        .link()
+        .as_ref()
+        .map(|l| l.as_fd().try_clone_to_owned())
+    {
+        Some(Ok(sock)) => sock,
+        Some(Err(e)) => return Some(LinkError::Io(e)),
+        None => return None,
+    };
+    while !shared.stopped() {
+        if let Err(e) = wait_readable(&sock) {
+            return Some(LinkError::Io(e));
+        }
+        let mut guard = shared.link();
+        let link = guard.as_mut()?;
+        let polled = link.poll().and_then(|got| {
+            if health_at.elapsed() >= HEALTH_EVERY {
+                health_at = Instant::now();
+                link.health(shared.health())?;
+            }
+            Ok(got)
+        });
+        let got = match polled {
+            Ok(got) => got,
+            Err(e) => return Some(e),
+        };
+        let pooled = got.iter().any(|e| matches!(e, Event::Pool(_)));
+        let mut lent = match link.lent().filter(|_| pooled).map(copy).transpose() {
+            Ok(lent) => lent,
+            Err(e) => return Some(LinkError::Io(e)),
+        };
+        drop(guard);
+        for event in got {
+            match event {
+                Event::SessionStart(s) => {
+                    log(&format!(
+                        "vr session {} started: {}x{} per eye at {} mHz",
+                        s.session, s.eye_width, s.eye_height, s.refresh_mhz
+                    ));
+                    events.gone();
+                    shared.state().session = Some(s);
+                }
+                Event::Pool(_) => {
+                    if let Some((pool, fds)) = lent.take() {
+                        events.pool(pool, fds);
+                    }
+                }
+                Event::SessionEnd => {
+                    log("vr session ended");
+                    events.gone();
+                    shared.state().session = None;
+                }
+            }
+        }
+    }
+    None
+}
+
+fn copy(lent: &Lent) -> std::io::Result<(Pool, Vec<OwnedFd>)> {
+    let fds: std::io::Result<Vec<_>> = lent.fds.iter().map(|fd| fd.try_clone()).collect();
+    Ok((lent.pool, fds?))
+}
+
+/// Waits up to [`POLL_MS`] for the host's next message.
+fn wait_readable(sock: &OwnedFd) -> std::io::Result<()> {
+    let mut fds = [rustix::event::PollFd::new(
+        sock,
+        rustix::event::PollFlags::IN,
+    )];
+    let timeout = rustix::event::Timespec {
+        tv_sec: 0,
+        tv_nsec: i64::from(POLL_MS) * 1_000_000,
+    };
+    match rustix::event::poll(&mut fds, Some(&timeout)) {
+        Ok(_) | Err(rustix::io::Errno::INTR) => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pf_vr::proto::pose::{present, tracking, BodyPose, PoseSample};
+    use pf_vr::{PoolKind, SessionSpec, VrServer};
+    use pf_vr_proto::XB24;
+
+    fn spec() -> SessionSpec {
+        SessionSpec {
+            headset: SessionStart {
+                session: 0,
+                eye_width: 64,
+                eye_height: 32,
+                refresh_mhz: 90_000,
+                flags: 0,
+                vsync_to_photons_ns: 10_000_000,
+                ipd_m: 0.063,
+                projection: [[-1.0, 1.0, -1.0, 1.0]; 2],
+            },
+            fourcc: XB24,
+            pool: PoolKind::Memfd,
+            depth: 3,
+            encoder_modifiers: None,
+        }
+    }
+
+    fn until(what: &str, mut ok: impl FnMut() -> bool) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !ok() {
+            assert!(Instant::now() < end, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct Count(Arc<Mutex<(u32, u32)>>);
+
+    impl Events for Count {
+        fn pool(&mut self, pool: Pool, fds: Vec<OwnedFd>) {
+            assert_eq!(fds.len(), pool.count as usize);
+            self.0.lock().unwrap().0 += 1;
+        }
+        fn gone(&mut self) {
+            self.0.lock().unwrap().1 += 1;
+        }
+    }
+
+    /// The whole life of a link against the host's server: no host, a session with its pose
+    /// plane, the session's end, the host gone mid-session, and a new host's session.
+    #[test]
+    fn the_link_follows_the_host() {
+        let dir = std::env::temp_dir().join(format!("pf-vr-driver-{}", std::process::id()));
+        let path = dir.join("vr.sock");
+        let shared = Arc::new(Shared::default());
+        let count = Count::default();
+        let caps = vec![FormatModifier::new(XB24, 0)];
+        let thread = spawn(shared.clone(), path.clone(), caps, count.clone()).unwrap();
+        std::thread::sleep(BACKOFF_MIN);
+        assert!(shared.state().session.is_none(), "no host, no headset");
+
+        let server = VrServer::bind(&path).unwrap();
+        let head = BodyPose {
+            position: [0.0, 1.7, 0.0],
+            orientation: [1.0, 0.0, 0.0, 0.0],
+            tracking: tracking::TRACKED,
+            ..BodyPose::default()
+        };
+        server.write_pose(&PoseSample {
+            sample_ns: 7,
+            present: present::HEAD,
+            head,
+            ..PoseSample::default()
+        });
+        let cap = server.open(spec()).unwrap();
+        until("the session", || shared.state().session.is_some());
+        until("the pool", || count.0.lock().unwrap().0 == 1);
+        let poses = shared.state().poses.clone().unwrap();
+        assert_eq!(poses.read().map(|s| s.head), Some(head));
+        assert_eq!(shared.state().session.unwrap().eye_width, 64);
+        until("the health report", || server.driver_health().is_some());
+
+        drop(cap);
+        until("the session's end", || shared.state().session.is_none());
+        let _cap = server.open(spec()).unwrap();
+        until("the second session", || shared.state().session.is_some());
+
+        drop(server);
+        until("the host's loss", || shared.state().session.is_none());
+        assert!(shared.state().poses.is_none());
+
+        let server = VrServer::bind(&path).unwrap();
+        let _cap = server.open(spec()).unwrap();
+        until("a session on the new host", || {
+            shared.state().session.is_some()
+        });
+        assert!(server.driver_connected());
+
+        shared.stop();
+        thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_host_that_never_accepts_cannot_hold_a_stop() {
+        use rustix::net::{AddressFamily, SocketAddrUnix, SocketType};
+        let dir = std::env::temp_dir().join(format!("pf-vr-driver-stuck-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("vr.sock");
+        let listener =
+            rustix::net::socket(AddressFamily::UNIX, SocketType::SEQPACKET, None).unwrap();
+        rustix::net::bind(&listener, &SocketAddrUnix::new(&path).unwrap()).unwrap();
+        rustix::net::listen(&listener, 0).unwrap();
+        let shared = Arc::new(Shared::default());
+        let thread = spawn(shared.clone(), path, Vec::new(), ()).unwrap();
+        // Long enough for the first attempt to fill the queue and the next to meet it full.
+        std::thread::sleep(pf_vr_proto::driver::HANDSHAKE * 2 + BACKOFF_MIN);
+        let start = Instant::now();
+        shared.stop();
+        thread.join().unwrap();
+        assert!(start.elapsed() < pf_vr_proto::driver::HANDSHAKE * 2 + Duration::from_millis(500));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
