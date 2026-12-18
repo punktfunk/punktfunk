@@ -759,16 +759,16 @@ mod imp {
                     }
                     let next =
                         source.next_frame(FirstFrame::Within(left.min(Duration::from_secs(1))));
+                    // Only the launch under way here may pin, after each wait and at the first
+                    // frame: a run found unpinned may be gone, and its vrserver the owner's now.
+                    if launched {
+                        self.host.pin();
+                    }
                     // The driver reports another headset at its first `RunFrame`, before its first
                     // frame, on the same ordered socket.
                     if self.host.server.other_headset() {
                         let refusal = anyhow::Error::new(VrRefusal::HeadsetInUse);
                         return Err(refusal.context("vr source not started"));
-                    }
-                    // Only the launch under way here may pin, after each wait and at the first
-                    // frame: a run found unpinned may be gone, and its vrserver the owner's now.
-                    if launched {
-                        self.host.pin();
                     }
                     match next {
                         Ok(frame) => return self.pipeline(source, frame, req),
