@@ -333,6 +333,17 @@ fn a_buried_pin_miss_still_reaches_the_client_in_words() {
     // Anything else keeps the client's own wording rather than leaking a chain.
     let other = anyhow::anyhow!("open NVENC: device busy").context("build the session pipeline");
     assert_eq!(setup_failed_sentence(&other), None);
+
+    // A GPU with no encoder is named, under whatever the retry loop wrapped it in.
+    #[cfg(target_os = "linux")]
+    {
+        let bare = anyhow::anyhow!("open the VAAPI encoder")
+            .context(crate::session_gpu::NoEncoder)
+            .context("pipeline build failed (out of retries) after 4 attempt(s)");
+        let said = setup_failed_sentence(&bare).expect("a GPU with no encoder has words");
+        assert_eq!(said.id, "close_gpu_no_encoder");
+        assert!(said.text.len() <= punktfunk_core::quic::REFUSED_REASON_MAX);
+    }
 }
 
 /// Stock niri names biri to the player, whatever `.context` the pipeline wrapped it in.

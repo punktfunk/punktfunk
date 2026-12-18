@@ -594,6 +594,7 @@ fn direct_capture_hdr(
 /// `+pfhdr26`, which offers its 10-bit formats under BT.709 to a capture that takes them, and
 /// a capturer that composes it, Windows composing the virtual display in SDR wide colour
 /// (FP16). Such a session needs no widening opt-in.
+#[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
 pub fn capturer_delivers_sdr10_for(
     compositor: Option<crate::vdisplay::Compositor>,
     gamescope_route: Option<&crate::vdisplay::GamescopeRoute>,

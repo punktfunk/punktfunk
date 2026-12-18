@@ -548,6 +548,12 @@ impl<T: Copy> Probed<T> {
     pub(crate) fn fill(&self, v: T) {
         assert!(self.answer.set(v).is_ok(), "a row fills each cell once");
     }
+
+    /// Hand-miss the cell: asks inside [`RETRY_AFTER`] answer `None` and run no probe.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn miss(&self) {
+        *self.missed_at.lock().unwrap() = Some(Instant::now());
+    }
 }
 
 /// `probe`'s codec set once it finds a codec; `None` while it finds none, warning once per
