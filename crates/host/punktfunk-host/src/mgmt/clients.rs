@@ -235,6 +235,8 @@ pub(crate) async fn unpair_client(
             .unwrap_or_else(|e| e.into_inner())
             .and_then(|l| l.owner_fp);
         if removed_fp.is_some() && removed_fp == live_owner {
+            let operator = crate::events::SessionEndReason::StoppedByOperator;
+            crate::session_status::end_on(crate::events::Plane::Gamestream, operator);
             st.app.quit_session("client unpaired");
         }
         // Last pairing closes the ENet control port. No-op while others remain, or on a
@@ -288,6 +290,8 @@ pub(crate) async fn unpair_all_clients(State(st): State<Arc<MgmtState>>) -> Resp
         .unwrap_or_else(|e| e.into_inner())
         .and_then(|l| l.owner_fp);
     if live_owner.is_some_and(|fp| removed.contains(&fp)) {
+        let operator = crate::events::SessionEndReason::StoppedByOperator;
+        crate::session_status::end_on(crate::events::Plane::Gamestream, operator);
         st.app.quit_session("client unpaired");
     }
     if let Err(e) = crate::gamestream::sync_control(&st.app) {

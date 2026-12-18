@@ -320,6 +320,8 @@ async fn launch_under(
                 // A drop, not a quit — the same as a native steal victim. `launch` clears
                 // first, so the control tick tells the old client while its media stop.
                 tracing::info!("GameStream launch steals the session — ending the live one");
+                let stolen = crate::events::SessionEndReason::Stolen;
+                crate::session_status::end_on(crate::events::Plane::Gamestream, stolen);
                 st.end_session("another client took the session");
             }
             // A previous session's media threads hold the fixed ports and finish with host-wide
@@ -545,8 +547,10 @@ async fn h_cancel(
         tracing::warn!("cancel rejected — caller does not own the session");
         return xml(error_xml(NOT_OWNER));
     }
-    // `/cancel` is Quit App, not a drop: `quit_session` sets the quit flag so the virtual
-    // display skips keep-alive linger and end-game policy treats it as operator intent.
+    // `/cancel` is Quit App: the client's own stop, as a native client's quit code is. The
+    // quit flag makes the virtual display skip keep-alive linger.
+    let local = crate::events::SessionEndReason::Local;
+    crate::session_status::end_on(crate::events::Plane::Gamestream, local);
     st.quit_session("client /cancel");
     xml("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<root status_code=\"200\"><cancel>1</cancel></root>\n".to_string())
 }
@@ -1150,6 +1154,8 @@ mod tests {
             String::from_utf8(b.to_vec()).unwrap()
         }
 
+        let _registry = crate::session_status::tests::REGISTRY.lock().await;
+        let (_row, life) = crate::session_status::tests::fake_compat();
         let st = test_state();
         let der = b"resume-grants-client".to_vec();
         let fp_hex = fp_of(&der);
@@ -1225,6 +1231,7 @@ mod tests {
             st.launch.lock().unwrap().is_some(),
             "a refused cancel must not tear the session down"
         );
+        assert!(!life.stopping());
 
         // Owner cancel is not GRANT_LAUNCH-gated: a limited client can still quit.
         np.set_access(
@@ -1244,6 +1251,9 @@ mod tests {
         .await;
         assert!(ok.contains("<cancel>1</cancel>"), "owner cancel: {ok}");
         assert!(st.launch.lock().unwrap().is_none(), "cancel tears down");
+        // Quit App is the client's own stop, as a native client's quit code is.
+        let local = Some(crate::events::SessionEndReason::Local);
+        assert_eq!(life.reason(), local);
         let _ = std::fs::remove_file(&store);
     }
 
@@ -1376,6 +1386,7 @@ mod tests {
         use std::sync::atomic::Ordering::SeqCst;
         // A steal also reaches native sessions in the display table: none of another test's.
         let _registry = crate::session_status::tests::REGISTRY.lock().await;
+        let (_row, life) = crate::session_status::tests::fake_compat();
         let st = test_state();
         let (owner, thief) = (b"steal-owner".to_vec(), b"steal-thief".to_vec());
         *st.launch.lock().unwrap() = Some(owned_session(&owner));
@@ -1412,6 +1423,8 @@ mod tests {
             "the owner's media threads are gone"
         );
         assert!(!st.quit.load(SeqCst), "a steal is a drop, not a quit");
+        let stolen = Some(crate::events::SessionEndReason::Stolen);
+        assert_eq!(life.reason(), stolen, "the owner's summary says why");
         assert_eq!(
             st.launch.lock().unwrap().as_ref().unwrap().owner_fp,
             Some(punktfunk_core::quic::endpoint::cert_fingerprint(&thief))
@@ -1621,6 +1634,8 @@ mod tests {
     #[tokio::test]
     async fn a_stolen_display_ends_the_session_and_refuses_resume() {
         use std::sync::atomic::Ordering::SeqCst;
+        let _registry = crate::session_status::tests::REGISTRY.lock().await;
+        let (_row, life) = crate::session_status::tests::fake_compat();
         let st = test_state();
         let owner = b"stolen-display-owner".to_vec();
         *st.launch.lock().unwrap() = Some(owned_session(&owner));
@@ -1634,6 +1649,8 @@ mod tests {
         assert!(!st.streaming.load(SeqCst) && !st.audio_streaming.load(SeqCst));
         assert!(st.launch.lock().unwrap().is_none());
         assert!(!st.quit.load(SeqCst), "a steal is a drop, not a quit");
+        let stolen = Some(crate::events::SessionEndReason::Stolen);
+        assert_eq!(life.reason(), stolen);
         assert!(!st.end_if_preempted(), "handled once");
         assert!(!resumes(&st, &owner).await);
     }

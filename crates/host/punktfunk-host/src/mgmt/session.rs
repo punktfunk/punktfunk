@@ -52,10 +52,11 @@ pub(crate) async fn stop_session(
     if q.reason.as_deref() == Some("power") {
         crate::power::set_closing(true);
     }
-    let was_streaming = st.app.quit_session("management API stop");
-    // Native sessions run off the GameStream registry; `quit_session` does not reach them.
+    // Every row's reason first, a Moonlight row's included: its loop ends as `host_ended` once
+    // `quit_session` lowers the flag. Native rows have no other stop.
     let native = crate::session_status::count();
     crate::session_status::stop_all_quit();
+    let was_streaming = st.app.quit_session("management API stop");
     tracing::info!(
         was_streaming,
         native_sessions = native,

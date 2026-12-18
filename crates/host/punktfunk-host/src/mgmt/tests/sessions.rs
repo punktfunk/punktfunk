@@ -515,6 +515,19 @@ async fn stop_session_clears_runtime_state() {
         peer_ip: None,
         owner_fp: None,
     });
+    // A Moonlight row, and a stand-in for its video loop: the loop ends as `host_ended` the
+    // moment `streaming` drops, so the stop's own reason must already be set by then.
+    let (_row, life) = crate::session_status::tests::fake_compat();
+    let video_loop = {
+        let (streaming, life) = (state.streaming.clone(), life.clone());
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        std::thread::spawn(move || {
+            while streaming.load(Ordering::SeqCst) && std::time::Instant::now() < until {
+                std::hint::spin_loop();
+            }
+            life.end(crate::events::SessionEndReason::HostEnded);
+        })
+    };
 
     let del = axum::http::Request::delete("/api/v1/session")
         .body(Body::empty())
@@ -523,6 +536,9 @@ async fn stop_session_clears_runtime_state() {
     assert!(!state.streaming.load(Ordering::SeqCst));
     assert!(!state.audio_streaming.load(Ordering::SeqCst));
     assert!(state.launch.lock().unwrap().is_none());
+    video_loop.join().unwrap();
+    let operator = Some(crate::events::SessionEndReason::StoppedByOperator);
+    assert_eq!(life.reason(), operator, "the Moonlight row says why");
 }
 
 /// A seat host closes its sessions as a power action's when the door says why, and a plain

@@ -931,7 +931,6 @@ pub fn stolen(stops: &[Arc<AtomicBool>]) {
 /// End every session on `plane` for `why`, for a plane whose one session has no per-session
 /// flag (compat). Called before that plane's own teardown, so `why` is the reason its
 /// summary keeps.
-#[cfg(feature = "gamestream")]
 pub fn end_on(plane: crate::events::Plane, why: SessionEndReason) {
     for s in registry().iter().filter(|s| s.plane == plane) {
         s.life.end(why);
@@ -1077,6 +1076,17 @@ pub(crate) mod tests {
                 peer: None,
             }
         }
+    }
+
+    /// A live GameStream row, as PLAY registers one, and the lifecycle its end lands on.
+    pub(crate) fn fake_compat() -> (LiveSessionGuard, Lifecycle) {
+        let life = Lifecycle::new();
+        let guard = register(Registration {
+            life: life.clone(),
+            plane: crate::events::Plane::Gamestream,
+            ..Registration::fake("9f86d0818840")
+        });
+        (guard, life)
     }
 
     fn fake_session(client: &str) -> (LiveSessionGuard, Lifecycle) {
