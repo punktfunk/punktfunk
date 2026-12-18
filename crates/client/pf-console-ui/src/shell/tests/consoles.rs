@@ -620,3 +620,52 @@ fn a_console_side_with_nobody_on_it_says_so() {
     one.set_sides(&alone, left, |_| None);
     assert!(!says(&mut one), "one side");
 }
+
+/// Closing a side puts its controllers on the side next to it, and that side's console names
+/// each one in a notice of its own, one after another. A console over a stream says nothing.
+#[test]
+fn a_closed_sides_controllers_are_told_where_they_land() {
+    use pf_client_core::sides::{Sides, Who};
+    let pad = |n: u8| PadInfo {
+        name: format!("Pad {n}"),
+        id: n.to_string(),
+        number: Some(n),
+        forwarded: true,
+        ..Default::default()
+    };
+    let pads = [pad(1), pad(2), pad(3)];
+    let mut sides = Sides::new(4);
+    let left = sides.keyboard();
+    sides.came_into_use(1);
+    let right = sides.open(Who::Pad(2)).unwrap();
+    sides.place(3, right);
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = marked(640, 400);
+    let mut frame = |s: &mut Shell| s.render(surface.canvas(), 640, 400, &fonts, None, None, &pads);
+    let toast = |s: &Shell| s.toast.as_ref().map(|t| (t.text.clone(), t.tag));
+    let mut s = console(
+        &ConsoleHandles::new(),
+        vec![Screen::Home(HomeScreen::new())],
+    );
+    let mut streaming = console(
+        &ConsoleHandles::new(),
+        vec![Screen::Home(HomeScreen::new())],
+    );
+    streaming.in_stream = true;
+    for c in [&mut s, &mut streaming] {
+        c.set_sides(&sides, left, |_| None);
+        frame(c);
+    }
+    assert_eq!(toast(&s), None);
+    sides.close(right);
+    for c in [&mut s, &mut streaming] {
+        c.set_sides(&sides, left, |_| None);
+    }
+    let said = |n| Some((format!("Player {n} plays on this side now"), Some(n)));
+    assert_eq!(toast(&s), said(2));
+    assert_eq!(toast(&streaming), None, "a stream side says nothing");
+    let (t, step) = s.fake_clock.unwrap();
+    s.fake_clock = Some((t + crate::theme::fade::NOTICE_LIFE, step));
+    frame(&mut s);
+    assert_eq!(toast(&s), said(3), "the next controller's notice follows");
+}

@@ -421,6 +421,7 @@
 	"console_side_bottom_right": "Bereich unten rechts",
 	"console_side_no_controller_title": "Controller getrennt",
 	"console_side_nobody_title": "Niemand ist auf dieser Seite",
+	"console_side_moved_here": "Spieler {number} spielt jetzt auf dieser Seite",
 	"console_side_no_controller_body": "Ein anderer Spieler kann über „Geteilter Bildschirm“ hierher wechseln.",
 	"console_profile_other_side": "Spielt in einem anderen Bereich",
 	"console_side_second_stream_title": "Der zweite Stream konnte nicht gestartet werden",

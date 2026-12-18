@@ -391,6 +391,8 @@ pub(crate) struct Shell {
     /// The speed chart as drawn, chasing `speed` every frame.
     speed_view: overlays::SpeedView,
     toast: Option<Toast>,
+    /// Notices about controllers that wait for the toast in front to go: text and number.
+    pad_toasts: VecDeque<(String, u8)>,
     /// Fingerprint of a first pairing whose shelf has not opened yet. See
     /// [`Self::open_first_paired_library`].
     first_pair: Option<String>,
@@ -520,6 +522,7 @@ impl Shell {
             speed: None,
             speed_view: overlays::SpeedView::default(),
             toast: None,
+            pad_toasts: VecDeque::new(),
             first_pair: None,
             backdrop,
             glyphs: GlyphStyle::Keyboard,
@@ -1716,7 +1719,8 @@ impl Shell {
 
     /// The sides changed, or the host splits the screen: the hint tray offers the map, the
     /// board groups by side, and an open map follows. `this` is the side this console draws,
-    /// `plays` what each side streams.
+    /// `plays` what each side streams. Each controller a closed side put on this side gets a
+    /// notice here, one after another.
     pub(crate) fn set_sides(
         &mut self,
         sides: &pf_client_core::sides::Sides,
@@ -1727,7 +1731,23 @@ impl Shell {
         if let Some(map) = &mut self.map {
             map.update(sides, &split);
         }
+        if let Some(old) = self.split.as_ref().filter(|_| !self.in_stream) {
+            for n in crate::screens::map::landed(old, &split, &self.pads) {
+                let text = pf_l10n::console::console_side_moved_here(n);
+                self.pad_toasts.push_back((text, n));
+            }
+        }
         self.split = Some(split);
+        if self.toast.is_none() {
+            self.next_pad_toast();
+        }
+    }
+
+    /// The next waiting notice about a controller, if any, takes the toast.
+    fn next_pad_toast(&mut self) {
+        if let Some((text, n)) = self.pad_toasts.pop_front() {
+            self.show_pad_toast(text, Some(n));
+        }
     }
 
     /// Opens the map over this console for `who`, on the likeliest move. Until it closes it

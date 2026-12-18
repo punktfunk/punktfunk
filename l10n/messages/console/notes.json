@@ -351,6 +351,7 @@
 	"console_board_plays_on": "Group line over the controllers of one side of a split screen whose host names no profile. host: the host name.",
 	"console_side_no_controller_title": "Title of the card over one side of a split screen whose last controller disconnected or moved to another side. The game on that side keeps running.",
 	"console_side_nobody_title": "Title of the card over one side of a split screen that shows the menu while no controller and no keyboard is on it. The line under it is console_side_no_controller_body.",
+	"console_side_moved_here": "Notice on one side of a split screen after someone closed the side next to it, which moved that side's controllers here. number = a moved controller's player number; one notice per controller.",
 	"console_side_no_controller_body": "Line under console_side_no_controller_title and console_side_nobody_title. Split screen is the name of the panel that moves players between sides (console_map_title).",
 	"console_profile_other_side": "Line under a profile's picture in Who plays: another side of this split screen already plays as this profile on this host, so this side can't pick it.",
 	"console_side_second_stream_title": "Title of the question a side of a split screen asks when its stream failed to start while another side plays. Its rows name the sides that play (console_side_left and its siblings), then Cancel.",
