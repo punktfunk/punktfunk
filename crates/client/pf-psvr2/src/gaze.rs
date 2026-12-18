@@ -125,6 +125,13 @@ mod tests {
     }
 
     #[test]
+    fn the_gaze_enable_request_is_the_one_the_spike_sent() {
+        use crate::psvr2::protocol::{encode_control, report};
+        let bytes = encode_control(report::SET_GAZE_STREAM, 1, &[]).unwrap();
+        assert_eq!(bytes, [0x0C, 0, 1, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
     fn short_or_foreign_packets_are_refused() {
         let mut b = vec![0u8; GAZE_REPORT_SIZE];
         assert_eq!(parse_gaze(&b), Err(ParseError::BadSignature));

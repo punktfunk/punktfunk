@@ -3,8 +3,7 @@
 // this file.
 // Halliday took the PS VR2 layouts and frame conventions from Monado's psvr2 driver (BSL-1.0,
 // LICENSE-MONADO) and the prediction scheme from GAV PSVR2 Player (MIT, LICENSE-GAV).
-// Changed here: control requests, firmware info and distortion calibration removed, with their
-// tests and `ParseError::TooLong`: this crate sends nothing to the headset.
+// Unchanged.
 
 //! PS VR2 USB protocol: endpoint map, packet layouts and parsers.
 //!
@@ -40,12 +39,61 @@ pub const STATUS_ENDPOINT: u8 = 0x88;
 /// Buffer size for a single SLAM or status read.
 pub const READ_BUFFER_SIZE: usize = 1024;
 
+// --- Control requests ---------------------------------------------------------------------------
+
+/// `bRequest` for vendor control reads.
+pub const CONTROL_GET_REQUEST: u8 = 0x01;
+/// `bRequest` for vendor control writes.
+pub const CONTROL_SET_REQUEST: u8 = 0x09;
+
+/// Report ids used with the control requests (`wValue`).
+pub mod report {
+    pub const SET_PERIPHERAL: u16 = 0x08;
+    pub const SET_CAMERA_MODE: u16 = 0x0B;
+    pub const SET_GAZE_STREAM: u16 = 0x0C;
+    pub const SET_GAZE_USER_CALIBRATION: u16 = 0x0D;
+    pub const SET_BRIGHTNESS: u16 = 0x12;
+    /// Not a report to ask for: a GET of 0x80 was never answered, and the headset
+    /// then refused its interfaces and dropped off USB until it was unplugged. Don't scan the
+    /// GET range for unknown reports.
+    pub const GET_FIRMWARE_INFO: u16 = 0x81;
+    pub const GET_DISTORTION_CALIBRATION: u16 = 0x8F;
+}
+
+/// Size of the control packet header (report id, sub-command, payload length).
+pub const CONTROL_HEADER_SIZE: usize = 8;
+/// Maximum control payload (the packet is 512 bytes in total).
+pub const CONTROL_MAX_PAYLOAD: usize = 512 - CONTROL_HEADER_SIZE;
+
+/// Encodes a control packet: `report_id: u16, subcmd: u16, len: u32, data`.
+pub fn encode_control(report_id: u16, subcmd: u16, payload: &[u8]) -> Result<Vec<u8>, ParseError> {
+    if payload.len() > CONTROL_MAX_PAYLOAD {
+        return Err(ParseError::TooLong {
+            max: CONTROL_MAX_PAYLOAD,
+            got: payload.len(),
+        });
+    }
+    let mut pkt = Vec::with_capacity(CONTROL_HEADER_SIZE + payload.len());
+    pkt.extend_from_slice(&report_id.to_le_bytes());
+    pkt.extend_from_slice(&subcmd.to_le_bytes());
+    pkt.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    pkt.extend_from_slice(payload);
+    Ok(pkt)
+}
+
+/// Payload of a brightness command: `brightness` in 0..=1 maps to the panel's 0..=31 steps.
+pub fn brightness_payload(brightness: f32) -> [u8; 1] {
+    [(brightness.clamp(0.0, 1.0) * 31.0) as u8]
+}
+
 // --- Errors -------------------------------------------------------------------------------------
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ParseError {
     #[error("packet too short: need {need} bytes, got {got}")]
     TooShort { need: usize, got: usize },
+    #[error("payload too long: max {max} bytes, got {got}")]
+    TooLong { max: usize, got: usize },
     #[error("bad packet signature")]
     BadSignature,
 }
@@ -236,6 +284,85 @@ impl SlamRecord {
     }
 }
 
+// --- Firmware info ------------------------------------------------------------------------------
+
+pub const FIRMWARE_INFO_SIZE: usize = 84;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FirmwareInfo {
+    pub version: u32,
+    /// Git commit hash of the firmware build, as text.
+    pub commit_hash: String,
+    /// PCB id; Monado uses it as the serial number.
+    pub pcb_id: String,
+    pub recovery_version: u32,
+}
+
+fn text(b: &[u8]) -> String {
+    let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+    String::from_utf8_lossy(&b[..end]).into_owned()
+}
+
+impl FirmwareInfo {
+    pub fn parse(buf: &[u8]) -> Result<FirmwareInfo, ParseError> {
+        need(buf, FIRMWARE_INFO_SIZE)?;
+        Ok(FirmwareInfo {
+            version: u32_at(buf, 0),
+            commit_hash: text(&buf[8..48]),
+            pcb_id: text(&buf[56..72]),
+            recovery_version: u32_at(buf, 80),
+        })
+    }
+}
+
+// --- Distortion calibration ---------------------------------------------------------------------
+
+/// Bytes requested from the headset for the distortion calibration block.
+pub const DISTORTION_BLOCK_SIZE: usize = 0x100;
+
+/// Per-headset lens calibration, converted to the 8 parameters used by Monado's
+/// `psvr2_compute_distortion_asymmetric`: per eye an x/y offset and a rotation (cos, sin).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DistortionCalibration {
+    /// `[offset_x_left, offset_y_left, offset_x_right, offset_y_right,
+    ///   cos_left, sin_left, cos_right, sin_right]`
+    pub params: [f32; 8],
+    /// Calibration block version reported by the headset.
+    pub version: u8,
+}
+
+impl DistortionCalibration {
+    /// Parameters used when the headset has no usable calibration (version < 4): Monado's lens
+    /// offsets with an identity rotation. Monado (and GAV) leave the rotation's cos/sin at zero,
+    /// which maps every pixel to the lens center; that is a bug, not a calibration.
+    pub const FALLBACK: [f32; 8] = [-0.099_192_93, 0.0, 0.099_192_93, 0.0, 1.0, 0.0, 1.0, 0.0];
+
+    pub fn parse(buf: &[u8]) -> Result<DistortionCalibration, ParseError> {
+        need(buf, 8 + 8 * 4)?;
+        let version = buf[0];
+        if version < 4 {
+            return Ok(DistortionCalibration {
+                params: Self::FALLBACK,
+                version,
+            });
+        }
+        let p: [f32; 8] = std::array::from_fn(|i| f32_at(buf, 8 + i * 4));
+        let left = (-p[4]).to_radians();
+        let right = (-p[5]).to_radians();
+        let params = [
+            (((-p[0] - p[6]) * 29.9 + 14.95) / 1000.0 - 3.22) / 32.461_99,
+            (((-p[1] * 29.9) + 14.95) / 1000.0) / 32.461_99,
+            (((p[6] - p[2]) * 29.9 + 14.95) / 1000.0 + 3.22) / 32.461_99,
+            (((-p[3] * 29.9) + 14.95) / 1000.0) / 32.461_99,
+            left.cos(),
+            left.sin(),
+            right.cos(),
+            right.sin(),
+        ];
+        Ok(DistortionCalibration { params, version })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -355,5 +482,65 @@ mod tests {
             SlamRecord::parse(&buf[..100]),
             Err(ParseError::TooShort { .. })
         ));
+    }
+
+    #[test]
+    fn control_packet_layout() {
+        let pkt = encode_control(report::SET_BRIGHTNESS, 1, &brightness_payload(1.0)).unwrap();
+        assert_eq!(pkt, vec![0x12, 0, 1, 0, 1, 0, 0, 0, 31]);
+        assert_eq!(brightness_payload(0.5), [15]);
+        assert_eq!(brightness_payload(-3.0), [0]);
+        assert!(encode_control(0, 0, &[0u8; CONTROL_MAX_PAYLOAD + 1]).is_err());
+    }
+
+    #[test]
+    fn firmware_info_parses_text_fields() {
+        let mut b = vec![0u8; FIRMWARE_INFO_SIZE];
+        b[0..4].copy_from_slice(&0x0600_0102u32.to_le_bytes());
+        b[8..14].copy_from_slice(b"abc123");
+        b[56..62].copy_from_slice(b"PCB-01");
+        b[80..84].copy_from_slice(&7u32.to_le_bytes());
+        let f = FirmwareInfo::parse(&b).unwrap();
+        assert_eq!(f.version, 0x0600_0102);
+        assert_eq!(f.commit_hash, "abc123");
+        assert_eq!(f.pcb_id, "PCB-01");
+        assert_eq!(f.recovery_version, 7);
+    }
+
+    #[test]
+    fn distortion_fallback_for_old_blocks() {
+        let mut b = vec![0u8; DISTORTION_BLOCK_SIZE];
+        b[0] = 3;
+        let d = DistortionCalibration::parse(&b).unwrap();
+        assert_eq!(d.params, DistortionCalibration::FALLBACK);
+    }
+
+    #[test]
+    fn distortion_conversion_matches_monado() {
+        // With all raw parameters zero, Monado's formulas give these values.
+        let mut b = vec![0u8; DISTORTION_BLOCK_SIZE];
+        b[0] = 4;
+        let d = DistortionCalibration::parse(&b).unwrap();
+        let ox = (14.95 / 1000.0 - 3.22) / 32.461_99;
+        let oy = (14.95 / 1000.0) / 32.461_99;
+        let expected = [
+            ox,
+            oy,
+            (14.95 / 1000.0 + 3.22) / 32.461_99,
+            oy,
+            1.0,
+            0.0,
+            1.0,
+            0.0,
+        ];
+        for (got, want) in d.params.iter().zip(expected) {
+            assert!((got - want).abs() < 1e-6, "{got} vs {want}");
+        }
+
+        // A 10 degree left-lens rotation becomes cos/sin of -10 degrees.
+        b[8 + 4 * 4..8 + 5 * 4].copy_from_slice(&10f32.to_le_bytes());
+        let d = DistortionCalibration::parse(&b).unwrap();
+        assert!((d.params[4] - (-10f32).to_radians().cos()).abs() < 1e-6);
+        assert!((d.params[5] - (-10f32).to_radians().sin()).abs() < 1e-6);
     }
 }
