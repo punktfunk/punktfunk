@@ -11,8 +11,7 @@ use super::cursor::settle_portal_cursor;
 #[cfg(target_os = "linux")]
 use super::pipeline::reattach_pipeline;
 use super::pipeline::{
-    build_pipeline, build_pipeline_with_retry, is_permanent_build_error, open_session_encoder_with,
-    BuildRequest, Pipeline,
+    build_pipeline, build_pipeline_with_retry, is_permanent_build_error, BuildRequest, Pipeline,
 };
 use super::rebuild_plan::{
     self, Build, DisplayChange, Rate, RebuildAsk, RebuildFacts, RebuildPlan, Screens, Tell,
@@ -22,120 +21,11 @@ use super::swap::Next;
 use super::*;
 use crate::bringup::Trace;
 use crate::encode_recovery::{
-    EncoderWatchdog, RebuildBudget, MAX_CAPTURE_REBUILDS, MAX_ENCODER_RESETS,
+    count_capture_loss, follow_source_mode, rebuild_after_capture_loss, CaptureLossRebuild,
+    EncoderWatchdog, RebuildBudget, SourceFollow,
 };
 use crate::native::geometry::{Geometry, Hold, Tenure};
-
-/// How long a capture-loss rebuild waits after a failed attempt.
-const LOSS_RETRY: std::time::Duration = std::time::Duration::from_millis(500);
-
-/// Count a capture loss against [`MAX_CAPTURE_REBUILDS`]: `Err` once they are spent. `Ok`
-/// carries the lost capturer's keepalive when the import side broke under a display that is
-/// still up, for [`rebuild_after_capture_loss`] to re-attach with.
-pub(crate) fn count_capture_loss(
-    plane: crate::events::Plane,
-    rebuilds: &mut u32,
-    e: anyhow::Error,
-    capturer: &mut dyn crate::capture::Capturer,
-) -> Result<Option<Box<dyn Send>>> {
-    *rebuilds += 1;
-    if *rebuilds > MAX_CAPTURE_REBUILDS {
-        return Err(e).context("capture lost — rebuild attempts exhausted");
-    }
-    tracing::warn!(error = %format!("{e:#}"), rebuild = *rebuilds, plane = plane.as_str(),
-        "capture lost — rebuilding in place");
-    Ok(e.downcast_ref::<pf_capture::DisplayStillAlive>()
-        .and_then(|_| capturer.feed().and_then(|f| f.take_keepalive())))
-}
-
-/// One stream loop's side of [`rebuild_after_capture_loss`].
-pub(crate) trait CaptureLossRebuild {
-    /// What a rebuild hands the loop.
-    type Built;
-    fn plane(&self) -> crate::events::Plane;
-    /// Capture again on the output the loss left up. `None` = it could not; the loop logs why.
-    fn reattach(&mut self, keepalive: Box<dyn Send>) -> Option<Self::Built>;
-    /// One attempt at a new source. `first` is the loss's first pass: only it may take a
-    /// short first-frame wait, so a producer that needs longer can come up on a later one.
-    fn build(&mut self, first: bool) -> Result<Self::Built>;
-    /// The session is ending: stop retrying.
-    fn ending(&self) -> bool;
-    /// The compositor the budget is judged on ([`RebuildBudget::expired`]).
-    fn budget_compositor(&self) -> Option<crate::vdisplay::Compositor>;
-}
-
-/// Rebuild after a counted capture loss: re-attach with `keepalive` first, then build every
-/// [`LOSS_RETRY`] until a source comes up, the session ends or `budget` runs out.
-pub(crate) fn rebuild_after_capture_loss<L: CaptureLossRebuild>(
-    l: &mut L,
-    keepalive: Option<Box<dyn Send>>,
-    budget: &RebuildBudget,
-) -> Result<L::Built> {
-    if let Some(built) = keepalive.and_then(|k| l.reattach(k)) {
-        return Ok(built);
-    }
-    let mut first = true;
-    loop {
-        let _probe = budget.probe_scope();
-        match l.build(std::mem::take(&mut first)) {
-            Ok(built) => return Ok(built),
-            Err(e) => {
-                if l.ending() || budget.expired(l.budget_compositor()) {
-                    return Err(e)
-                        .context("capture lost — no source came up within the rebuild budget");
-                }
-                tracing::warn!(error = %format!("{e:#}"), plane = l.plane().as_str(),
-                    "capture lost — no source up yet, retrying");
-                std::thread::sleep(LOSS_RETRY);
-            }
-        }
-    }
-}
-
-/// A source's pixel format and size.
-pub(crate) type SourceMode = (pf_frame::PixelFormat, u32, u32);
-
-/// What [`follow_source_mode`] did this tick.
-pub(crate) enum SourceFollow<T> {
-    /// The source still runs at the encoder's mode.
-    Unchanged,
-    /// The encoder reopened at the source's mode; the loop adopts what `reopen` built.
-    Reopened(T),
-    /// The reopen failed and the tick went on the backoff.
-    BackedOff,
-}
-
-/// The source moved `from` the encoder's mode `to` another with nothing negotiating it:
-/// `reopen` the encoder at it. A failed reopen spends the shared reset budget, moves the
-/// loop's next tick past the backoff and sleeps through it; `Err` once the budget is spent.
-/// `retry` lends the loop's watchdog and next-tick clock.
-pub(crate) fn follow_source_mode<S, T>(
-    s: &mut S,
-    from: SourceMode,
-    to: SourceMode,
-    interval: std::time::Duration,
-    reopen: impl FnOnce(&mut S) -> Result<T>,
-    retry: impl FnOnce(&mut S) -> (&mut EncoderWatchdog, &mut std::time::Instant),
-) -> Result<SourceFollow<T>> {
-    if from == to {
-        return Ok(SourceFollow::Unchanged);
-    }
-    let e = match reopen(s) {
-        Ok(t) => return Ok(SourceFollow::Reopened(t)),
-        Err(e) => e,
-    };
-    let (watchdog, next) = retry(s);
-    // A first failed open is a settling driver.
-    let Some(backoff) = watchdog.spend(interval) else {
-        return Err(e).context("encoder reopen at the source's new mode");
-    };
-    tracing::warn!(error = %format!("{e:#}"), reset = watchdog.resets(),
-        max = MAX_ENCODER_RESETS,
-        "reopening the encoder at the source's new mode failed — retrying");
-    *next = std::time::Instant::now() + backoff;
-    std::thread::sleep(backoff);
-    Ok(SourceFollow::BackedOff)
-}
+use crate::session_plan::open_session_encoder_with;
 
 impl CaptureLossRebuild for StreamState {
     type Built = Pipeline;
@@ -1195,7 +1085,6 @@ impl StreamState {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::events::Plane;
 
     use super::super::swap::tests::{frame, Fake as Session, WIDE};
     use crate::native::geometry::tests::asked as ask;
@@ -3013,186 +2902,6 @@ pub(crate) mod tests {
 
     use crate::vdisplay::Compositor;
     use std::collections::VecDeque;
-
-    /// A lost capturer whose feed holds `keepalive` until asked for it.
-    fn lost_source(keepalive: Option<Box<dyn Send>>) -> pf_capture::FakeCapturer {
-        pf_capture::FakeCapturer {
-            feed: Some(pf_capture::FakeFeed {
-                keepalive,
-                ..Default::default()
-            }),
-            ..Default::default()
-        }
-    }
-
-    /// One loop's arguments: the native loop judges the budget on the compositor it runs on,
-    /// GameStream on the one live at the loss.
-    struct Fake {
-        plane: Plane,
-        compositor: Option<Compositor>,
-        reattaches: bool,
-        builds: VecDeque<Result<&'static str>>,
-        ending: bool,
-        calls: Vec<&'static str>,
-    }
-
-    impl CaptureLossRebuild for Fake {
-        type Built = &'static str;
-        fn plane(&self) -> Plane {
-            self.plane
-        }
-        fn reattach(&mut self, _keepalive: Box<dyn Send>) -> Option<&'static str> {
-            self.calls.push("reattach");
-            self.reattaches.then_some("reattached")
-        }
-        fn build(&mut self, first: bool) -> Result<&'static str> {
-            self.calls.push(if first { "build first" } else { "build" });
-            self.builds.pop_front().expect("a scripted build")
-        }
-        fn ending(&self) -> bool {
-            self.ending
-        }
-        fn budget_compositor(&self) -> Option<Compositor> {
-            self.compositor
-        }
-    }
-
-    fn loops() -> [Fake; 2] {
-        let fake = |plane, compositor| Fake {
-            plane,
-            compositor,
-            reattaches: false,
-            builds: VecDeque::new(),
-            ending: false,
-            calls: Vec::new(),
-        };
-        [
-            fake(Plane::Native, Some(Compositor::Kwin)),
-            fake(Plane::Gamestream, None),
-        ]
-    }
-
-    #[test]
-    fn a_capture_loss_spends_the_rebuild_count_then_fails() {
-        for l in loops() {
-            let mut rebuilds = 0;
-            for _ in 0..MAX_CAPTURE_REBUILDS {
-                let lost = anyhow::anyhow!("stream error");
-                let kept = count_capture_loss(l.plane, &mut rebuilds, lost, &mut lost_source(None));
-                assert!(kept.expect("within the count").is_none());
-            }
-            let lost = anyhow::anyhow!("stream error");
-            let e = count_capture_loss(l.plane, &mut rebuilds, lost, &mut lost_source(None))
-                .err()
-                .expect("past the count");
-            assert!(format!("{e:#}").contains("rebuild attempts exhausted"));
-        }
-    }
-
-    #[test]
-    fn only_a_display_still_alive_hands_back_the_keepalive() {
-        for l in loops() {
-            let mut rebuilds = 0;
-            let alive = anyhow::anyhow!("import failed").context(pf_capture::DisplayStillAlive);
-            let mut cap = lost_source(Some(Box::new(())));
-            let kept = count_capture_loss(l.plane, &mut rebuilds, alive, &mut cap).unwrap();
-            assert!(kept.is_some());
-            let mut cap = lost_source(Some(Box::new(())));
-            let gone = anyhow::anyhow!("compositor went away");
-            let kept = count_capture_loss(l.plane, &mut rebuilds, gone, &mut cap).unwrap();
-            assert!(kept.is_none());
-            assert!(
-                cap.feed.is_some_and(|f| f.keepalive.is_some()),
-                "a dead display keeps its keepalive"
-            );
-        }
-    }
-
-    #[test]
-    fn a_rebuild_reattaches_first_then_builds_until_one_comes_up() {
-        let budget = RebuildBudget::start();
-        for mut l in loops() {
-            l.reattaches = true;
-            let got = rebuild_after_capture_loss(&mut l, Some(Box::new(())), &budget).unwrap();
-            assert_eq!((got, &l.calls[..]), ("reattached", &["reattach"][..]));
-        }
-        for mut l in loops() {
-            l.builds = [Err(anyhow::anyhow!("not up yet")), Ok("built")].into();
-            let got = rebuild_after_capture_loss(&mut l, Some(Box::new(())), &budget).unwrap();
-            assert_eq!(got, "built");
-            assert_eq!(l.calls, ["reattach", "build first", "build"]);
-        }
-        for mut l in loops() {
-            l.builds = [Ok("built")].into();
-            rebuild_after_capture_loss(&mut l, None, &budget).unwrap();
-            assert_eq!(l.calls, ["build first"], "no keepalive, no re-attach");
-        }
-    }
-
-    /// A loop's watchdog, next tick and how often it reopened.
-    struct Ticks {
-        watchdog: EncoderWatchdog,
-        next: std::time::Instant,
-        reopens: u32,
-    }
-
-    /// Native follows at the session's interval, GameStream at the client's frame interval;
-    /// both reopen only on a moved source and back off on a failed reopen until the reset
-    /// budget is spent.
-    #[test]
-    fn both_loops_follow_a_moved_source() {
-        use pf_frame::PixelFormat;
-        let small = (PixelFormat::Bgra, 1280, 720);
-        let large = (PixelFormat::Bgra, 1920, 1080);
-        let mut ticks = Ticks {
-            watchdog: EncoderWatchdog::new(),
-            next: std::time::Instant::now(),
-            reopens: 0,
-        };
-        fn retry(t: &mut Ticks) -> (&mut EncoderWatchdog, &mut std::time::Instant) {
-            (&mut t.watchdog, &mut t.next)
-        }
-        for interval in [1.0 / 120.0, 1.0 / 60.0].map(std::time::Duration::from_secs_f64) {
-            let ok = |t: &mut Ticks| {
-                t.reopens += 1;
-                Ok(())
-            };
-            let same = follow_source_mode(&mut ticks, small, small, interval, ok, retry).unwrap();
-            assert!(matches!(same, SourceFollow::Unchanged));
-            assert_eq!(ticks.reopens, 0);
-            let moved = follow_source_mode(&mut ticks, small, large, interval, ok, retry).unwrap();
-            assert!(matches!(moved, SourceFollow::Reopened(())));
-            assert_eq!(ticks.reopens, 1);
-            ticks.reopens = 0;
-
-            let before = std::time::Instant::now();
-            let fail = |_: &mut Ticks| -> Result<()> { anyhow::bail!("driver settling") };
-            let held = follow_source_mode(&mut ticks, small, large, interval, fail, retry).unwrap();
-            assert!(matches!(held, SourceFollow::BackedOff));
-            assert!(ticks.next >= before + std::time::Duration::from_millis(100));
-            for _ in 1..MAX_ENCODER_RESETS {
-                ticks.watchdog.spend(interval);
-            }
-            let e = follow_source_mode(&mut ticks, small, large, interval, fail, retry)
-                .err()
-                .expect("the reset budget is spent");
-            assert!(format!("{e:#}").contains("source's new mode"));
-            ticks.watchdog.on_au();
-        }
-    }
-
-    #[test]
-    fn an_ending_session_stops_retrying() {
-        let budget = RebuildBudget::start();
-        for mut l in loops() {
-            l.ending = true;
-            l.builds = [Err(anyhow::anyhow!("not up yet"))].into();
-            let e = rebuild_after_capture_loss(&mut l, None, &budget)
-                .expect_err("an ending session gives up");
-            assert!(format!("{e:#}").contains("within the rebuild budget"));
-            assert_eq!(l.calls, ["build first"]);
-        }
-    }
 
     /// U6: a swap installs the geometry its build returned and writes the input plane's frame
     /// map from it, for a whole pipeline and for an encoder alone.

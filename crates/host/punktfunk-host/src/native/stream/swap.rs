@@ -784,7 +784,7 @@ pub(super) mod tests {
         let req =
             f.st.build_request(f.st.live.geometry.intent(), f.st.live.bitrate_kbps);
         let mut on_session = false;
-        super::super::pipeline::open_session_encoder_with(
+        crate::session_plan::open_session_encoder_with(
             &req.terms.encoder,
             &req.plan,
             &*f.st.live.capturer,

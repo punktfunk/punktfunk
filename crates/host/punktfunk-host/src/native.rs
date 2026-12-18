@@ -39,8 +39,7 @@ pub(crate) mod accept;
 pub(crate) mod link;
 use crate::compositor_route::resolve_compositor;
 
-/// GameStream presents the same virtual pad and must pick `windows_xbox_hid` from this definition.
-pub(crate) mod gamepad;
+mod gamepad;
 use gamepad::{resolve_gamepad, resolve_pad_kind, route_decision};
 
 mod pairing;
@@ -78,8 +77,6 @@ mod cursor_fwd;
 mod geometry;
 
 mod stream;
-#[cfg(feature = "gamestream")]
-pub(crate) use stream::shared as pipeline;
 use stream::{
     reconfig_allowed, software_stream, synthetic_abr_stream, synthetic_stream, virtual_stream,
     SessionContext, StreamCommon, SynthAbrContext,

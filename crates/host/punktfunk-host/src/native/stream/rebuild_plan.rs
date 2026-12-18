@@ -80,8 +80,8 @@ pub(in crate::native) enum Build {
     Once,
     /// [`super::pipeline::build_pipeline_with_retry`] over these attempts.
     Retry(std::ops::RangeInclusive<u32>),
-    /// [`super::rebuild::rebuild_after_capture_loss`]: re-attach, then build until the budget
-    /// runs out; only the first pass takes the short first-frame wait (S6-4).
+    /// [`crate::encode_recovery::rebuild_after_capture_loss`]: re-attach, then build until the
+    /// budget runs out; only the first pass takes the short first-frame wait.
     CaptureLoss,
     /// The encoder alone, on the live capture, at the delivered refresh.
     Encoder,

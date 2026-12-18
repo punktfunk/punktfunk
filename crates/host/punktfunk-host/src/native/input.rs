@@ -1461,12 +1461,12 @@ struct InputLoop {
 }
 
 impl InputLoop {
-    /// Follows whether the pads play ([`crate::native::gamepad::pads_play`]). Off the console
+    /// Follows whether the pads play ([`crate::inject::pads_play`]). Off the console
     /// the pads rest in place and stay: client moves drop, nothing a game writes goes back, the
     /// client's rumble stops and its trigger effects release. Back on the console the seq gates
     /// open and the output memory clears. An arm that builds or moves a pad checks `desk`.
     fn on_desk(&mut self) {
-        let desk = crate::native::gamepad::pads_play();
+        let desk = crate::inject::pads_play();
         if desk == self.desk {
             return;
         }

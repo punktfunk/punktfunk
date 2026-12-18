@@ -2,11 +2,11 @@
 //! the encoder. Also the topology re-assert recovery, which is the same path with a liveness gate.
 //! Past the mode set it is [`StreamState::resize_on`], which a test drives on any host.
 
-use super::pipeline::open_session_encoder_with;
 use super::state::StreamState;
 use super::swap::Next;
 use super::*;
 use crate::native::geometry::Geometry;
+use crate::session_plan::open_session_encoder_with;
 
 impl StreamState {
     /// Mode-set the live monitor to `intent` and build its geometry from the re-acquired

@@ -164,7 +164,7 @@ pub(super) async fn launch_session(
     let titled = target.is_some();
     let ask = crate::session_launch::LaunchAsk {
         target,
-        client: super::stream::session_client_label(
+        client: crate::session_status::session_client_label(
             conn.peer_fingerprint().map(hex::encode).as_deref(),
             Some(conn.remote_address().ip()),
         ),

@@ -145,11 +145,11 @@ impl VirtualDisplay for NoDisplay {
 
 #[cfg(target_os = "linux")]
 mod imp {
-    use super::super::pipeline::open_session_encoder_with;
     use super::super::state::StreamState;
     use super::super::swap::{Next, SwapReason};
     use super::*;
     use crate::native::link::SessionLink;
+    use crate::session_plan::open_session_encoder_with;
     use anyhow::{Context, Result};
     use pf_capture::{Capturer, FirstFrame};
     use pf_vr::proto::msg::{device, range, Haptic, SessionStart};
@@ -1342,7 +1342,7 @@ mod imp {
         /// `Err` ends the session.
         pub(in crate::native::stream) fn on_vr_lost(&mut self, e: anyhow::Error) -> Result<()> {
             let plane = self.facts.conn.plane();
-            super::super::rebuild::count_capture_loss(
+            crate::encode_recovery::count_capture_loss(
                 plane,
                 &mut self.capture_rebuilds,
                 e,

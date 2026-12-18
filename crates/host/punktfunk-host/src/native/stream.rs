@@ -35,24 +35,12 @@ pub(super) mod vr;
 pub(super) use self::pipeline::{spawn_display_prep, DisplayPrep, PrepHandle, PreparedDisplay};
 // `geometry.rs` derives the rate a build runs at.
 pub(super) use self::pipeline::{frame_interval, stream_mhz, whole_hz};
-/// The pipeline steps both stream loops take, for GameStream as `crate::native::pipeline`.
-#[cfg(feature = "gamestream")]
-pub(crate) mod shared {
-    pub(crate) use super::pipeline::open_session_encoder;
-    pub(crate) use super::rebuild::{
-        count_capture_loss, follow_source_mode, rebuild_after_capture_loss, CaptureLossRebuild,
-        SourceFollow,
-    };
-    pub(crate) use super::state::session_client_label;
-    pub(crate) use crate::native::bitrate::{encoder_bps_for_budget, WireFraming};
-}
 // `control.rs` bounds its spacing exemption by the same step length.
 pub(crate) use self::ramp::RAMP_STEP_MAX_MS;
 use self::send::{send_loop, AuMeta, ChunkMsg, FrameMsg, SendMsg, SendStats};
 // `native.rs` asks before offering a mid-stream reconfig.
 pub(crate) use self::send::reconfig_allowed;
 use self::session_watch::{session_watch_enabled, session_watcher_loop, SessionSwitch};
-pub(super) use self::state::session_client_label;
 use self::state::StreamState;
 // `geometry.rs`'s `tenure_rows` reads the rebuild plan off the stream's fake.
 #[cfg(test)]

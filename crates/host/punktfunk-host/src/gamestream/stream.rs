@@ -14,14 +14,12 @@ use super::VIDEO_PORT;
 use crate::capture::{self, Capturer, FastSyntheticCapturer};
 use crate::encode::{self, Codec};
 use crate::encode_recovery::{
-    grab_frame, on_submit_error, reset_stalled_encoder, run_parked_stage, EncoderWatchdog,
-    RebuildBudget, SourceAsks,
+    count_capture_loss, follow_source_mode, grab_frame, on_submit_error,
+    rebuild_after_capture_loss, reset_stalled_encoder, run_parked_stage, CaptureLossRebuild,
+    EncoderWatchdog, RebuildBudget, SourceAsks, SourceFollow,
 };
-use crate::native::pipeline::{
-    count_capture_loss, encoder_bps_for_budget, follow_source_mode, open_session_encoder,
-    rebuild_after_capture_loss, session_client_label, CaptureLossRebuild, SourceFollow,
-    WireFraming,
-};
+use crate::session_plan::{encoder_bps_for_budget, open_session_encoder, WireFraming};
+use crate::session_status::session_client_label;
 use anyhow::{Context, Result};
 use std::net::UdpSocket;
 use std::sync::atomic::{AtomicBool, Ordering};

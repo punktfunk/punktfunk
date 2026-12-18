@@ -152,7 +152,7 @@ impl SessionAccess {
 /// Windows has two, and they are not interchangeable: XUSB registers only
 /// `GUID_DEVINTERFACE_XUSB` and has no HID collection, so hidapi/SDL/RawInput/DirectInput/
 /// `joy.cpl`/WGI cannot see it — only `XInputGetState`. Both planes read
-/// `native::gamepad::windows_xbox_hid` (`cfg(windows)`, so not an intra-doc link): HID where
+/// `inject::windows_xbox_hid` (`cfg(windows)`, so not an intra-doc link): HID where
 /// `xinputhid` exists, XUSB where it does not, `PUNKTFUNK_XBOX_BACKEND` overriding both.
 ///
 /// Elsewhere there is no choice: Linux is one uinput X-Box pad; other platforms drop events.
@@ -185,7 +185,7 @@ impl SessionPads {
 
     fn with_slots(slots: crate::inject::pad_pool::PadSlotMap<'static>) -> SessionPads {
         #[cfg(target_os = "windows")]
-        let dev = if crate::native::gamepad::windows_xbox_hid() {
+        let dev = if crate::inject::windows_xbox_hid() {
             PadDevices::Hid(crate::inject::xbox_windows::XboxWindowsManager::new())
         } else {
             PadDevices::Xusb(GamepadManager::new())
@@ -533,7 +533,7 @@ fn spawn(state: Arc<AppState>) -> Result<Running> {
                 // below then tells the client.
                 state.end_if_preempted();
                 tick_access(&mut access, &state, &mut peer, &inj_tx);
-                peer.follow_desk(crate::native::gamepad::pads_play(), &inj_tx);
+                peer.follow_desk(crate::inject::pads_play(), &inj_tx);
                 let quiet = peer.id.is_none()
                     && state
                         .launch
@@ -780,7 +780,7 @@ impl ControlPeer {
         }
     }
 
-    /// Follows whether the pads play ([`crate::native::gamepad::pads_play`]). Off the console
+    /// Follows whether the pads play ([`crate::inject::pads_play`]). Off the console
     /// the pads rest in place as on a withdrawn grant, the client's rumble stops, and nothing a
     /// game writes goes back. Back on the console the next packet plays.
     fn follow_desk(&mut self, desk: bool, inj_tx: &InputSender) {
