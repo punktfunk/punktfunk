@@ -281,7 +281,8 @@ const FIRST_ATTEMPT_FRAME_BUDGET: std::time::Duration = std::time::Duration::fro
 /// attempt numbers to run: attempt 1 takes [`FIRST_ATTEMPT_FRAME_BUDGET`], every other the
 /// capturer's default. A try that fails while the display's app is still starting
 /// ([`first_frame_wait`](crate::vdisplay::VirtualDisplay::first_frame_wait)) costs no attempt.
-/// Every try after the first checks `stop` before it starts.
+/// Every try after the first checks `stop` before it starts. On Linux a build that fails for
+/// good on a GPU with no encoder says so, for the client to read.
 pub(super) fn build_pipeline_with_retry(
     vd: &mut Box<dyn crate::vdisplay::VirtualDisplay>,
     req: &BuildRequest,
@@ -340,6 +341,12 @@ pub(super) fn build_pipeline_with_retry(
                     } else {
                         "out of retries"
                     };
+                    #[cfg(target_os = "linux")]
+                    let e = crate::session_gpu::name_missing_encoder(
+                        &req.terms.encoder,
+                        req.plan.codec,
+                        e,
+                    );
                     return Err(e).with_context(|| {
                         format!("pipeline build failed ({why}) after {attempt} attempt(s)")
                     });

@@ -2,12 +2,16 @@
 //! capture offer and codec list of the session follows it, so no encoder imports another GPU's
 //! buffer (`design/session-gpu.md` in the planning repo).
 //!
-//! The box GPU is the GPU of the box's own session compositor, as that compositor names it
-//! (linux-dmabuf `main_device`), and kept after that session stops. With no answer it is the
-//! GPU Mesa ranks first for a program with no display: the boot-VGA GPU. A gamescope the host
-//! starts runs on the named GPU (console pick or `PUNKTFUNK_RENDER_NODE`), else on the box GPU.
+//! The box's own session compositor names its GPU (linux-dmabuf `main_device`); the answer is
+//! kept after that session stops. A session on that compositor encodes there. A gamescope the
+//! host starts runs on the named GPU (console pick or `PUNKTFUNK_RENDER_NODE`), else on the
+//! compositor's GPU, else on the GPU Mesa ranks first for a program with no display: the
+//! boot-VGA GPU.
+//!
+//! A compositor that names no GPU has its frames copied through the CPU, so any GPU can encode
+//! them. That session takes the named GPU, else the NVIDIA GPU, else the boot-VGA GPU.
 
-use crate::{enumerate, linux_named_gpu, GpuInfo};
+use crate::{enumerate, linux_named_gpu, nvidia_present, GpuInfo, VENDOR_NVIDIA};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -18,11 +22,15 @@ pub enum GpuWhy {
     Only,
     /// The box's session compositor renders on it.
     Compositor,
+    /// A running compositor named no GPU, and NVIDIA's driver is loaded. NVENC needs nothing
+    /// but that driver; a VA driver for the boot-VGA GPU is not always installed.
+    Nvidia,
     /// No compositor has named a GPU; Mesa ranks the boot-VGA GPU first.
     BootVga,
     /// No compositor has named a GPU and no GPU is the boot-VGA one: the first render node.
     First,
-    /// A gamescope the host starts, on the GPU the operator named.
+    /// The GPU the operator named: for a gamescope the host starts, or for a running compositor
+    /// that named none.
     Named,
 }
 
@@ -31,6 +39,7 @@ impl GpuWhy {
         match self {
             GpuWhy::Only => "only",
             GpuWhy::Compositor => "compositor",
+            GpuWhy::Nvidia => "nvidia",
             GpuWhy::BootVga => "boot_vga",
             GpuWhy::First => "first",
             GpuWhy::Named => "named",
@@ -96,29 +105,30 @@ pub fn last_cpu_copy() -> Option<CpuCopy> {
     *CPU_COPY.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The box's GPU: where its session compositor renders, else Mesa's default.
+/// The box's GPU: the GPU a session on the box's running compositor encodes on.
 pub fn box_gpu() -> Option<SessionGpu> {
-    let gpus = enumerate();
-    let dev = *COMPOSITOR_DEVICE.lock().unwrap_or_else(|e| e.into_inner());
-    let compositor = dev.and_then(|d| gpu_of_device(&gpus, d));
-    let boot = gpus.iter().find(|g| is_boot_vga(g)).cloned();
-    choose(&gpus, None, false, compositor.as_ref(), boot.as_ref())
+    session_gpu(false)
 }
 
 /// The GPU of a session that starts its own gamescope (`starts_gamescope`) or captures the box's
-/// running compositor.
+/// running compositor: [`choose`] over the box's facts as they are now.
 pub fn session_gpu(starts_gamescope: bool) -> Option<SessionGpu> {
+    let named = linux_named_gpu();
     let gpus = enumerate();
     let dev = *COMPOSITOR_DEVICE.lock().unwrap_or_else(|e| e.into_inner());
     let compositor = dev.and_then(|d| gpu_of_device(&gpus, d));
-    let boot = gpus.iter().find(|g| is_boot_vga(g)).cloned();
-    let named = linux_named_gpu();
+    let nvidia = gpus
+        .iter()
+        .find(|g| g.vendor_id == VENDOR_NVIDIA)
+        .filter(|_| nvidia_present());
+    let boot = gpus.iter().find(|g| is_boot_vga(g));
     choose(
         &gpus,
         named.as_ref(),
         starts_gamescope,
         compositor.as_ref(),
-        boot.as_ref(),
+        nvidia,
+        boot,
     )
 }
 
@@ -134,13 +144,16 @@ pub fn candidate_gpus() -> Vec<SessionGpu> {
     out
 }
 
-/// The rule, over facts already read. The named GPU places only a gamescope the host starts;
-/// a running compositor's frames are encoded where that compositor renders.
+/// The rule, over facts already read. The named GPU places a gamescope the host starts. A
+/// running compositor's frames are encoded where that compositor renders; one that did not say
+/// where (`compositor` is `None`) is copied, and the named GPU or `nvidia` encodes the copy.
+/// `nvidia` is the NVIDIA GPU while its driver is loaded.
 fn choose(
     gpus: &[GpuInfo],
     named: Option<&GpuInfo>,
     starts_gamescope: bool,
     compositor: Option<&GpuInfo>,
+    nvidia: Option<&GpuInfo>,
     boot_vga: Option<&GpuInfo>,
 ) -> Option<SessionGpu> {
     let pick = |info: &GpuInfo, why| {
@@ -150,18 +163,27 @@ fn choose(
         })
     };
     match gpus {
-        [] => None,
-        [only] => pick(only, GpuWhy::Only),
-        _ => match (
-            starts_gamescope.then_some(named).flatten(),
-            compositor,
-            boot_vga,
-        ) {
-            (Some(n), _, _) => pick(n, GpuWhy::Named),
-            (None, Some(c), _) => pick(c, GpuWhy::Compositor),
-            (None, None, Some(b)) => pick(b, GpuWhy::BootVga),
-            (None, None, None) => pick(&gpus[0], GpuWhy::First),
-        },
+        [] => return None,
+        [only] => return pick(only, GpuWhy::Only),
+        _ => {}
+    }
+    if let Some(n) = named.filter(|_| starts_gamescope) {
+        return pick(n, GpuWhy::Named);
+    }
+    if let Some(c) = compositor {
+        return pick(c, GpuWhy::Compositor);
+    }
+    if !starts_gamescope {
+        if let Some(n) = named {
+            return pick(n, GpuWhy::Named);
+        }
+        if let Some(nv) = nvidia {
+            return pick(nv, GpuWhy::Nvidia);
+        }
+    }
+    match boot_vga {
+        Some(b) => pick(b, GpuWhy::BootVga),
+        None => pick(&gpus[0], GpuWhy::First),
     }
 }
 
@@ -247,7 +269,7 @@ mod tests {
         let gpus = [amd.clone(), nv.clone()];
         let at =
             |starts, named: Option<&GpuInfo>, comp: Option<&GpuInfo>, boot: Option<&GpuInfo>| {
-                choose(&gpus, named, starts, comp, boot).map(|s| (s.info.id, s.why))
+                choose(&gpus, named, starts, comp, None, boot).map(|s| (s.info.id, s.why))
             };
         // A running compositor's frames stay where it renders, whatever GPU is named.
         assert_eq!(
@@ -274,6 +296,31 @@ mod tests {
         );
     }
 
+    /// A running compositor that names no GPU is copied: the named GPU encodes, else the NVIDIA
+    /// GPU. A gamescope the host starts keeps Mesa's default, where its game renders.
+    #[test]
+    fn a_compositor_that_names_no_gpu_keeps_the_named_or_nvidia_gpu() {
+        let (amd, nv) = (gpu(0x1002, "renderD128"), gpu(0x10de, "renderD129"));
+        let gpus = [amd.clone(), nv.clone()];
+        let at = |starts, named: Option<&GpuInfo>, comp: Option<&GpuInfo>| {
+            choose(&gpus, named, starts, comp, Some(&nv), Some(&amd)).map(|s| (s.info.id, s.why))
+        };
+        assert_eq!(at(false, None, None), Some((nv.id.clone(), GpuWhy::Nvidia)));
+        assert_eq!(
+            at(false, Some(&amd), None),
+            Some((amd.id.clone(), GpuWhy::Named))
+        );
+        assert_eq!(
+            at(true, None, None),
+            Some((amd.id.clone(), GpuWhy::BootVga))
+        );
+        // An answer outranks the NVIDIA GPU: the hybrid laptop whose desktop is on the iGPU.
+        assert_eq!(
+            at(false, None, Some(&amd)),
+            Some((amd.id.clone(), GpuWhy::Compositor))
+        );
+    }
+
     #[test]
     fn one_gpu_is_every_sessions_gpu() {
         let only = gpu(0x8086, "renderD128");
@@ -283,11 +330,12 @@ mod tests {
             Some(&other),
             true,
             Some(&other),
+            Some(&other),
             None,
         )
         .unwrap();
         assert_eq!((s.info.id, s.why), (only.id, GpuWhy::Only));
-        assert!(choose(&[], None, false, None, None).is_none());
+        assert!(choose(&[], None, false, None, None, None).is_none());
     }
 
     #[test]

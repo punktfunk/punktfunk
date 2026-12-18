@@ -71,6 +71,30 @@ pub(crate) fn encoder_for(
     crate::encode::resolve_on(&gpu)
 }
 
+/// A pipeline that did not build on a GPU whose probe found no encoder. A client reads
+/// `close_gpu_no_encoder` for it.
+#[derive(Debug)]
+pub(crate) struct NoEncoder;
+
+impl std::fmt::Display for NoEncoder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the session GPU has no video encoder")
+    }
+}
+
+/// `e`, a build that failed for good, under [`NoEncoder`] when the probe of the GPU `encoder`
+/// runs on found nothing that encodes `codec`.
+pub(crate) fn name_missing_encoder(
+    encoder: &crate::encode::Resolved,
+    codec: crate::encode::Codec,
+    e: anyhow::Error,
+) -> anyhow::Error {
+    match encoder.lacks_encoder(codec) {
+        true => e.context(NoEncoder),
+        false => e,
+    }
+}
+
 /// Why a capture must copy its frames through the CPU, or `None` when the producer allocates on
 /// the GPU `resolved` encodes on. `pinned` is the GPU the host started the producer on; any other
 /// producer is the box's compositor, asked again here; only this answer counts, never a kept one.

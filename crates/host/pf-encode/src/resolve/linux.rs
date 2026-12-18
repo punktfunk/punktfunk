@@ -716,6 +716,17 @@ impl Resolved {
         caps
     }
 
+    /// Whether the probe of this GPU found nothing that encodes `codec`: no VA driver, or one
+    /// built without H.264, HEVC and AV1. Only the AMD/Intel plane says so. NVENC's probe also
+    /// finds nothing while NVIDIA's driver starts, and PyroWave and the CPU encoder need no
+    /// driver.
+    pub fn lacks_encoder(&self, codec: Codec) -> bool {
+        codec != Codec::PyroWave
+            && self.backend() != LinuxBackend::Software
+            && self.zero_copy_is_vaapi()
+            && self.vaapi_codec_support().is_none()
+    }
+
     /// The codec set a Linux host may advertise: the resolved backend's probe,
     /// narrowed to what that backend can open.
     fn advertised_codecs(&self) -> CodecSupport {
@@ -1343,6 +1354,26 @@ mod tests {
         let r = Resolved::new(inputs("software", FULL));
         assert_eq!(r.wire_caps(), punktfunk_core::quic::CODEC_H264);
         assert!(!r.is_gpu());
+    }
+
+    /// Only a VA probe that found no codec says a GPU has no encoder, and never for PyroWave.
+    #[test]
+    fn only_a_va_probe_that_found_nothing_says_no_encoder() {
+        let bare = Resolved::new(inputs("auto", FULL));
+        bare.probes.vaapi.miss();
+        assert!(bare.lacks_encoder(Codec::H265));
+        assert!(!bare.lacks_encoder(Codec::PyroWave));
+        let encodes = Resolved::new(inputs("auto", FULL));
+        encodes.probes.vaapi.fill(ALL);
+        assert!(!encodes.lacks_encoder(Codec::H265));
+        // NVENC's probe got no answer: NVIDIA's driver may still be starting.
+        let nv = Resolved::new(ResolveInputs {
+            nvidia: true,
+            ..inputs("auto", FULL)
+        });
+        nv.probes.nvenc.miss();
+        assert!(!nv.lacks_encoder(Codec::H265));
+        assert!(!Resolved::new(inputs("software", FULL)).lacks_encoder(Codec::H264));
     }
 
     /// The Encoder row keys the resolution: a 4:4:4 verdict probed under `nvenc` never answers
