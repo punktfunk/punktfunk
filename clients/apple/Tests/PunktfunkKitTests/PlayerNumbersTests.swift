@@ -165,6 +165,35 @@ final class PlayerNumbersTests: XCTestCase {
         XCTAssertEqual(SidesBridge.held([]), [])
     }
 
+    /// Twins drop from two sides of a split. The one back first takes the other's place, so it
+    /// lands on no side and picks one, as a twin always does.
+    @MainActor
+    func testATwinBackOnAHeldPlaceLandsOnNoSide() throws {
+        try connect(9901, "twin|P")
+        try connect(9902, "twin|X")
+        try connect(9903, "twin|X")
+        let sides = SidesBridge(mac: true)
+        sides.step(["event": "in_use", "pads": [9901, 9902, 9903]])
+        sides.step(["event": "open", "pad": 9903])
+        try send(["event": "split", "on": true])
+        try send(["event": "playing", "on": true])
+        for pad: Int32 in [9901, 9902, 9903] { try send(["event": "pressed", "pad": pad]) }
+        try send(["event": "gone", "pad": 9902])
+        try send(["event": "gone", "pad": 9903])
+        sides.step(["event": "in_use", "pads": [9901]])
+        let back = try connect(9904, "twin|X")
+        XCTAssertEqual(back.index(9904), 1, "it takes the first twin's place")
+        XCTAssertEqual(back.card(9904)?.twin, true)
+        let holder: (UInt32) -> UInt32? = { [1: 0, 2: 1][$0] }
+        let held = back.landings([9901, 9904], holder: holder)
+        XCTAssertEqual(held, [])
+        let board = sides.step(["event": "in_use", "pads": [9901, 9904], "held": held])
+        XCTAssertEqual(board?.sideless, [9904], "it picks its side")
+        try send(["event": "split", "on": false])
+        try leave([9901, 9904])
+        for number in [2, 3] { try send(["event": "hold_ends", "number": number]) }
+    }
+
     /// Every controller steers: buttons and dpad OR'd, the stick from the pad furthest off
     /// centre.
     func testMenuInputMergesEveryController() {

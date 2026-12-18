@@ -42,6 +42,9 @@ public struct PlayerBoard: Decodable, Equatable, Sendable {
         public let colour: [UInt8]?
         /// In use in a running game with no number: every wire pad is taken. Absent is false.
         public let leftOut: Bool?
+        /// No serial, and another controller, connected or held, shares its key: a held
+        /// place it took may be its twin's. Absent is false.
+        public let twin: Bool?
     }
 
     public let controllers: [Card]
@@ -79,6 +82,16 @@ public struct PlayerBoard: Decodable, Equatable, Sendable {
             let index = UInt32(number) - 1
             let kept = holding.contains { $0.value.contains(index) }
             return !kept || holding[side]?.contains(index) == true ? (number, seconds) : nil
+        }
+    }
+
+    /// Each of `pads` back on a held number, paired with the side `holder` names for that
+    /// number's wire pad. A twin is left out: the rules cannot tell the place is its own.
+    public func landings(_ pads: [Int32], holder: (UInt32) -> UInt32?) -> [[Int64]] {
+        pads.compactMap { pad in
+            guard card(pad)?.twin != true, let index = index(pad), let side = holder(index)
+            else { return nil }
+            return [Int64(pad), Int64(side)]
         }
     }
 

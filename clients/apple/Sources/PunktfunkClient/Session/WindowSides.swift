@@ -148,17 +148,14 @@ final class WindowSides: ObservableObject {
         apply(bridge.step(["event": "click", "side": id]))
     }
 
-    /// The player rules moved: the controllers with a number are in use. Each is paired with
-    /// the side of this window whose host holds the number it took, if one does.
+    /// The player rules moved: the controllers with a number are in use. Each but a twin is
+    /// paired with the side of this window whose host holds the number it took, if one does.
     private func used(_ players: PlayerBoard) {
         let now = players.controllers.compactMap { $0.number == nil ? nil : $0.pad }.sorted()
         guard now != inUse, let bridge else { return }
         inUse = now
-        let held: [[Int64]] = now.compactMap { pad in
-            guard let index = players.index(pad),
-                let id = ids.first(where: { GamepadManager.shared.holds(index, on: $0.value.id) })?.key
-            else { return nil }
-            return [Int64(pad), Int64(id)]
+        let held = players.landings(now) { index in
+            ids.first { GamepadManager.shared.holds(index, on: $0.value.id) }?.key
         }
         apply(bridge.step(["event": "in_use", "pads": now, "held": held]))
     }
