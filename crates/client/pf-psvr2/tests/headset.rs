@@ -256,8 +256,9 @@ fn bad_reports_are_refused_without_a_panic() {
     feed(&headset, &all);
     let last = all.iter().map(|r| r.t_ns as i64).max().unwrap();
     let before = headset.pose_at(last);
-    let pose = &of(&all, Stream::Slam)[10].data;
-    let motion = &of(&all, Stream::Status)[10].data;
+    let poses = of(&all, Stream::Slam);
+    let pose = &poses[poses.len() - 5].data;
+    let motion = &of(&all, Stream::Status).last().unwrap().data;
     let gaze = &of(&all, Stream::Gaze)[0].data;
 
     assert_eq!(headset.feed_pose(pose, last), Err(Refused::OutOfOrder));
@@ -300,20 +301,114 @@ fn bad_reports_are_refused_without_a_panic() {
     let _ = headset.pose_at(last);
 }
 
+/// What one synthetic report did: a pose or not, and whether it was taken.
+type Fed = (bool, Result<(), Refused>);
+
+/// Feeds `ms` of a still headset from `vts_us` on the headset's clock and `at_ns` on the host's:
+/// motion every 2 ms, a pose every 16 ms, 21 ms old, the head level. `spoil` may change a time.
+fn still(
+    h: &Headset,
+    vts_us: u32,
+    at_ns: i64,
+    ms: u32,
+    spoil: impl Fn(bool, u32) -> u32,
+) -> Vec<Fed> {
+    let mut fed = Vec::new();
+    for k in 0..ms / 2 {
+        let vts = vts_us.wrapping_add(k * 2000);
+        let at = at_ns + i64::from(k) * 2_000_000;
+        let motion = motion_report(spoil(false, vts), [0; 3]);
+        fed.push((false, h.feed_motion(&motion, at).map(|_| ())));
+        if k % 8 == 0 {
+            let pose = pose_report(
+                spoil(true, vts.wrapping_sub(21_000)),
+                SLAM_CORRECTION.conjugate(),
+                [0.0, 1.6, 0.0],
+            );
+            fed.push((true, h.feed_pose(&pose, at)));
+        }
+    }
+    fed
+}
+
+fn refused(fed: &[Fed], pose: bool) -> Vec<&Refused> {
+    fed.iter()
+        .filter(|f| f.0 == pose)
+        .filter_map(|f| f.1.as_ref().err())
+        .collect()
+}
+
+const S: i64 = 1_000_000_000;
+
+#[test]
+fn a_clock_restart_recovers_within_three_reports() {
+    // The first restart reads as a step far behind, the second as one far ahead (past 2^31 µs).
+    for old_clock in [1_000_000_000u32, 3_000_000_000] {
+        let h = Headset::new();
+        assert!(refused(&still(&h, old_clock, S, 1000, |_, t| t), false).is_empty());
+        let before = h.pose_at(2 * S).unwrap().tracking_generation;
+        let fed = still(&h, 100_000, 2 * S, 1000, |_, t| t);
+        // Two motion reports are refused; the third starts a new tracker and is taken.
+        assert_eq!(refused(&fed, false), [&Refused::OutOfStep; 2]);
+        assert!(refused(&fed, true).len() <= 1, "{:?}", refused(&fed, true));
+        let after = h.pose_at(3 * S).unwrap();
+        assert_ne!(after.tracking_generation, before);
+        assert!(after.orientation.angle_to(Quat::IDENTITY) < 0.001);
+        assert!(
+            (after.position[1] - 1.6).abs() < 0.001,
+            "{:?}",
+            after.position
+        );
+    }
+}
+
+#[test]
+fn one_corrupt_far_future_report_costs_only_itself() {
+    let base = 50_000_000;
+    for pose in [false, true] {
+        let h = Headset::new();
+        still(&h, base, S, 200, |_, t| t);
+        let generation = h.pose_at(S + 200_000_000).unwrap().tracking_generation;
+        // The 50th motion report of the second run, or its 8th pose (21 ms old).
+        let spoilt = base + 300_000 + if pose { 7_000 } else { 0 };
+        let fed = still(&h, base + 200_000, S + 200_000_000, 200, |p, t| {
+            if p == pose && t == spoilt {
+                t | 1 << 30
+            } else {
+                t
+            }
+        });
+        assert_eq!(refused(&fed, pose), [&Refused::OutOfStep], "pose: {pose}");
+        assert!(refused(&fed, !pose).is_empty());
+        let now = h.pose_at(S + 400_000_000).unwrap();
+        assert_eq!(now.tracking_generation, generation);
+    }
+}
+
+#[test]
+fn a_position_past_100_m_is_refused() {
+    let h = Headset::new();
+    let far = pose_report(1_000_000, Quat::IDENTITY, [0.0, 0.0, -150.0]);
+    assert_eq!(h.feed_pose(&far, S), Err(Refused::BadPose));
+    let near = pose_report(1_000_000, Quat::IDENTITY, [0.0, 0.0, -99.0]);
+    assert_eq!(h.feed_pose(&near, S), Ok(()));
+}
+
 #[test]
 fn a_pose_left_over_from_before_the_motion_stream_is_refused() {
     let all = records(STILL);
     let headset = Headset::new();
-    let mut newest = 0;
+    let (mut newest, mut at) = (0, 0);
     for r in of(&all, Stream::Status) {
-        let s = headset.feed_motion(&r.data, r.t_ns as i64).unwrap();
+        at = r.t_ns as i64;
+        let s = headset.feed_motion(&r.data, at).unwrap();
         newest = s.imu.last().unwrap().vts_us;
     }
     let q = Quat::IDENTITY;
     let old = pose_report(newest - 1_000_000, q, [0.0; 3]);
-    assert_eq!(headset.feed_pose(&old, 0), Err(Refused::Stale));
+    assert_eq!(headset.feed_pose(&old, at), Err(Refused::Stale));
     let fresh = pose_report(newest - 21_000, q, [0.0; 3]);
-    assert_eq!(headset.feed_pose(&fresh, 0), Ok(()));
+    assert_eq!(headset.feed_pose(&fresh, at), Ok(()));
 }
 
 /// The same measurements over a longer capture: `PF_PSVR2_CAPTURE=<file.hallrec>`.
