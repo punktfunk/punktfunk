@@ -103,6 +103,9 @@ pub struct Card {
     pub awaits: bool,
     /// The number's colour, for the controller's light bar.
     pub colour: Option<[u8; 3]>,
+    /// In use in a running game with no number: every wire pad is taken.
+    #[serde(default)]
+    pub left_out: bool,
 }
 
 /// The answer to every event.
@@ -242,6 +245,7 @@ impl Table {
                 acting: c.pad.is_some() && c.pad == self.acting,
                 awaits: c.pad.is_some_and(|p| self.players.awaits(p)),
                 colour: c.number.map(colour),
+                left_out: c.pad.is_some_and(|p| self.players.left_out(p)),
             })
             .collect();
         Board {
@@ -519,6 +523,30 @@ mod tests {
         send(&mut t, connect(1, "DualSense", Some(SERIAL)), t0);
         let b = send(&mut t, connect(2, "DualSense", Some(SERIAL)), t0);
         assert_eq!(numbers(&b), [(Some(1), Some(1)), (Some(2), Some(2))]);
+    }
+
+    /// With every wire pad taken, a controller in use in a game says so on its card; on the
+    /// console it does not.
+    #[test]
+    fn a_controller_past_the_last_wire_pad_is_left_out_in_a_game() {
+        let t0 = Instant::now();
+        let mut t = Table::default();
+        let max = punktfunk_core::input::MAX_PADS as i32;
+        for pad in 1..=max {
+            send(&mut t, connect(pad, &format!("P{pad}"), None), t0);
+        }
+        let b = send(&mut t, connect(max + 1, "Extra", None), t0);
+        let extra = |b: &Board| {
+            b.controllers
+                .iter()
+                .find(|c| c.pad == Some(max + 1))
+                .unwrap()
+                .left_out
+        };
+        assert!(!extra(&b), "the console");
+        let b = send(&mut t, json!({"event": "playing", "on": true}), t0);
+        assert!(extra(&b), "a game");
+        assert!(b.controllers.iter().filter(|c| c.left_out).count() == 1);
     }
 
     /// Bad JSON is only the time passing, and the board still answers.

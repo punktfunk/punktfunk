@@ -738,12 +738,15 @@ pub(super) enum Face {
     Held(u32),
     /// Every controller is Steam's virtual one: Steam numbers them.
     Steam,
+    /// In use in a game that has a pad for every number already: not in it.
+    LeftOut,
 }
 
 pub(super) fn face(p: &PadInfo, steam: bool) -> Face {
     match p.held {
         Some(left) => Face::Held(left),
         None if steam => Face::Steam,
+        None if p.left_out => Face::LeftOut,
         None if p.forwarded && p.number.is_none() => Face::Resting,
         None => Face::Live,
     }
@@ -757,6 +760,7 @@ fn face_line(face: Face) -> Option<String> {
         Face::Resting => Some(c::console_pad_resting().into()),
         Face::Steam => Some(c::console_pad_steam_order().into()),
         Face::Held(left) => Some(held_line(left)),
+        Face::LeftOut => Some(c::console_pad_left_out().into()),
     }
 }
 
@@ -1698,6 +1702,26 @@ mod tests {
         let (runs, rects) = board(&pads, Platform::Desktop);
         on_card(&runs, "2", rects[1]);
         on_card(&runs, "Reconnecting \u{b7} place held 4:32", rects[1]);
+    }
+
+    /// A controller in use past the last wire pad says it is not in the game, with no tag. On
+    /// the console the rules leave the mark off, and it rests.
+    #[test]
+    fn a_controller_past_the_last_wire_pad_says_it_is_not_in_the_game() {
+        let mut pads = [
+            player("DualSense", Some(16), PadLink::Usb),
+            PadInfo {
+                left_out: true,
+                ..player("Xbox", None, PadLink::Bluetooth)
+            },
+        ];
+        assert_eq!(face(&pads[1], false), Face::LeftOut);
+        let (runs, rects) = board(&pads, Platform::Desktop);
+        on_card(&runs, "Not in this game", rects[1]);
+        pads[1].left_out = false;
+        assert_eq!(face(&pads[1], false), Face::Resting);
+        let (runs, _) = board(&pads, Platform::Desktop);
+        assert!(!runs.iter().any(|r| r.text == "Not in this game"));
     }
 
     /// With every controller Steam's virtual one, each card keeps its number and says Steam

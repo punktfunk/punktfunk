@@ -349,6 +349,7 @@
 	"console_pad_resting": "Press a button to use it",
 	"console_pad_steam_order": "Steam sets the order",
 	"console_pad_held": "Reconnecting · place held {time}",
+	"console_pad_left_out": "Not in this game",
 	"console_pad_joined": "{name} is Player {number}",
 	"console_pad_battery_low_notice": "{name}'s battery is low",
 	"console_pad_row_player": "Player",

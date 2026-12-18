@@ -337,6 +337,7 @@
 	"console_pad_resting": "Appuyez sur un bouton pour l’utiliser",
 	"console_pad_steam_order": "Steam définit l’ordre",
 	"console_pad_held": "Reconnexion · place gardée encore {time}",
+	"console_pad_left_out": "Pas dans cette partie",
 	"console_pad_joined": "{name} est le joueur {number}",
 	"console_pad_battery_low_notice": "La batterie de {name} est faible",
 	"console_pad_row_player": "Joueur",

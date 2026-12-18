@@ -286,6 +286,9 @@ pub struct PadInfo {
     /// and on a client without sides. A held number's card names the side whose host keeps its
     /// place.
     pub side: Option<crate::sides::SideId>,
+    /// In use in a running game with no number: every wire pad is taken, so the host has no
+    /// pad for it.
+    pub left_out: bool,
 }
 
 /// How a controller reaches this device.

@@ -301,6 +301,7 @@
 	"console_pad_resting": "Controllers tab: the line of a controller nobody has pressed lately. It has no player number until a button is pressed on it.",
 	"console_pad_steam_order": "Controllers tab: a card's line when every controller is Steam Input's virtual one, so Steam decides who is Player 1, 2, 3.",
 	"console_pad_held": "Controllers tab: the line of a controller that dropped out of a running game. time = minutes and seconds its player number still waits for it, e.g. '4:32'.",
+	"console_pad_left_out": "Controllers tab: the line of a controller in use during a game when every player number already has a pad on the host, so its buttons do not reach the game.",
 	"console_pad_joined": "Notice when a second or later controller comes into use. name = the controller's name, e.g. 'Xbox Wireless Controller'; number = its player number, 2 or more.",
 	"console_pad_battery_low_notice": "Notice, once, when a controller's battery falls to 20 % or less. name = the controller's name, e.g. 'DualSense'.",
 	"console_pad_row_player": "A controller's menu: the row that steps this controller's player number, shown as the number between two arrows.",

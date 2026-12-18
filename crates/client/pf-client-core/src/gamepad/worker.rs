@@ -1604,6 +1604,7 @@ impl Worker {
             if let Some(c) = self.numbers.controller(id) {
                 (info.number, info.placed) = (c.number, c.placed);
             }
+            info.left_out = self.numbers.left_out(id);
             info.acting = self.numbers.acting() == Some(id);
             info.waits_on = self.numbers.waits_on();
             info.link = self.link_of(id);

@@ -286,6 +286,11 @@ impl Numbers {
         self.players.carrier(pad)
     }
 
+    /// Controller `pad` is in use in a running game and every wire pad is taken.
+    pub(super) fn left_out(&self, pad: u32) -> bool {
+        self.players.left_out(pad)
+    }
+
     /// `(from, to)` for each controller that link `to` carries now in place of link `from`:
     /// the slot of `from` gives its wire pad to `to` ([`Self::pass_on`]).
     pub(super) fn take_handed(&mut self) -> Vec<(u32, u32)> {
@@ -1087,6 +1092,18 @@ mod tests {
             [(1, SideId::FIRST)],
             "a pad no link resumed ends with its stream"
         );
+    }
+
+    /// With every wire pad taken, a controller in use in a game has no number, is never
+    /// declared, and its card says it is left out.
+    #[test]
+    fn a_controller_past_the_last_wire_pad_is_left_out() {
+        let t = Instant::now();
+        let last = punktfunk_core::input::MAX_PADS as u32;
+        let pads: Vec<u32> = (1..=last + 1).collect();
+        let n = played(&pads, t);
+        assert!(n.due(&[last + 1]).is_empty());
+        assert!(n.left_out(last + 1) && !n.left_out(last));
     }
 
     /// A controller that never sent input in this stream is removed at once, though others play.

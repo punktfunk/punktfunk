@@ -337,6 +337,7 @@
 	"console_pad_resting": "Pressione um botão para usá-lo",
 	"console_pad_steam_order": "O Steam define a ordem",
 	"console_pad_held": "Reconectando · vaga guardada por mais {time}",
+	"console_pad_left_out": "Fora desta partida",
 	"console_pad_joined": "{name} é o jogador {number}",
 	"console_pad_battery_low_notice": "A bateria de {name} está fraca",
 	"console_pad_row_player": "Jogador",

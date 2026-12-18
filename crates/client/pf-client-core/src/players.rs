@@ -258,6 +258,14 @@ impl Players {
             .any(|c| c.spare.is_some_and(|s| s.0 == pad))
     }
 
+    /// Controller `pad` is in use in a running game and has no number: every wire pad is taken.
+    pub fn left_out(&self, pad: u32) -> bool {
+        self.playing
+            && self
+                .controller(pad)
+                .is_some_and(|c| c.in_use && c.number.is_none())
+    }
+
     pub fn order(&self) -> &[Placed] {
         &self.order
     }
@@ -696,7 +704,8 @@ impl Players {
     fn shown(&self) -> Vec<Shown> {
         (self.list.iter())
             .map(|c| {
-                let marks = [c.placed, c.held.is_some()];
+                let left_out = c.pad.is_some_and(|p| self.left_out(p));
+                let marks = [c.placed, c.held.is_some(), left_out];
                 (c.plugged, c.number, marks, [c.pad, c.spare.map(|s| s.0)])
             })
             .collect()
@@ -705,7 +714,7 @@ impl Players {
 
 /// One controller as the board shows it: when it connected, its number, its marks, and the
 /// handles of its links.
-type Shown = (u64, Option<u8>, [bool; 2], [Option<u32>; 2]);
+type Shown = (u64, Option<u8>, [bool; 3], [Option<u32>; 2]);
 
 /// The file beside the known-hosts store.
 const FILE: &str = "client-players.json";
