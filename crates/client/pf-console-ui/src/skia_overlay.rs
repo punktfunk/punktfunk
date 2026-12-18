@@ -87,7 +87,7 @@ impl DrawnKey {
     fn of(ctx: &FrameCtx, c: &Chrome, width: u32, height: u32) -> DrawnKey {
         // 1 %: fine enough that no real display scale rounds into another, coarse
         // enough that float noise on the same monitor cannot churn the damage gate.
-        let scale = ctx.scale.clamp(0.5, 4.0);
+        let scale = chrome_scale(ctx, c, height);
         DrawnKey {
             width,
             height,
@@ -380,6 +380,17 @@ struct Chrome {
     /// The players' tags and the loss of the last one: shown only while the window is split.
     tags: Vec<u8>,
     lost: bool,
+    /// The person's interface size: the console's live setting, else the stream's.
+    ui: f32,
+}
+
+/// The chrome's scale over a part `height` px tall: the frame's, the console's size for that
+/// height under Game Mode, and the person's interface size.
+fn chrome_scale(ctx: &FrameCtx, c: &Chrome, height: u32) -> f32 {
+    let couch = ctx.game_mode.map_or(1.0, |steam| {
+        crate::theme::scale_for(f64::from(height)) as f32 * steam
+    });
+    (ctx.scale * couch * c.ui).clamp(0.5, 4.0)
 }
 
 impl Side {
@@ -565,6 +576,7 @@ impl Side {
             ring_key: self.ring.damage(),
             tags: Vec::new(),
             lost: false,
+            ui: self.shell.as_ref().map_or(ctx.ui_scale, Shell::person_ui),
         }
     }
 
@@ -940,6 +952,7 @@ impl SkiaOverlay {
         // The window may have moved to another display since the last frame.
         if let Some(shell) = &mut self.sides[at].shell {
             shell.device.native_mode = Some(ctx.native);
+            shell.device.system_ui = ctx.game_mode.map_or(1.0, f64::from);
         }
         // Full-screen and opaque; the aurora animates every frame. Idle, the slot on glass
         // is handed back until `IDLE_FRAME` passes, and the presenter skips its present.
@@ -1026,7 +1039,7 @@ impl SkiaOverlay {
             self.drawn = Drawn::default(); // forget content so re-show re-renders
             return Ok(None);
         }
-        let scale = ctx.scale.clamp(0.5, 4.0);
+        let scale = chrome_scale(ctx, &c, ctx.height);
         let key = DrawnKey::of(ctx, &c, ctx.width, ctx.height);
         if !c.map && (self.drawn).shows(key, ctx, self.sides[at].banner_text.as_deref()) {
             return Ok(self.slots[self.current].as_ref().map(Slot::frame));
@@ -1071,6 +1084,7 @@ impl SkiaOverlay {
             let chrome = side.and_then(|side| {
                 if let Some(shell) = &mut side.shell {
                     shell.device.native_mode = Some(ctx.native);
+                    shell.device.system_ui = ctx.game_mode.map_or(1.0, f64::from);
                 }
                 (!side.console_visible()).then(|| {
                     let mut c = side.chrome(ctx);
@@ -1141,7 +1155,7 @@ impl SkiaOverlay {
             let clip = skia_safe::Rect::from_xywh(r.x as f32, r.y as f32, r.w as f32, r.h as f32);
             canvas.clip_rect(clip, None, false);
             canvas.translate((r.x as f32, r.y as f32));
-            let scale = ctx.scale.clamp(0.5, 4.0);
+            let scale = chrome_scale(ctx, c, r.h);
             side.draw_chrome(canvas, fonts, ctx, (r.w, r.h), scale, c);
             canvas.restore();
             let key = DrawnKey::of(ctx, c, r.w, r.h);
@@ -1383,6 +1397,8 @@ mod tests {
             height: 800,
             ten_bit: false,
             scale: 1.0,
+            ui_scale: 1.0,
+            game_mode: None,
             stats: None,
             stats_corner: HudCorner::TopLeft,
             stats_scale: 1.0,
@@ -1401,6 +1417,33 @@ mod tests {
             shortcuts,
             native: Default::default(),
         }
+    }
+
+    /// Outside Game Mode the chrome keeps the frame's display scale; in Game Mode it takes the
+    /// console's size for the height and Steam's own size on top. The interface size multiplies
+    /// both, up to 4×.
+    #[test]
+    fn chrome_scale_follows_game_mode_and_the_interface_size() {
+        let shortcuts = pf_client_core::shortcuts::Shortcuts::default();
+        let mut ctx = hint_only(&shortcuts, WHOLE);
+        let mut side = Side::new(SideId::FIRST, None);
+        let c = side.chrome(&ctx);
+        ctx.scale = 1.5;
+        assert_eq!(chrome_scale(&ctx, &c, 2160), 1.5);
+        ctx.scale = 1.0;
+        ctx.game_mode = Some(1.0);
+        assert_eq!(
+            chrome_scale(&ctx, &c, 800),
+            1.0,
+            "the Deck's panel is unchanged"
+        );
+        assert_eq!(chrome_scale(&ctx, &c, 2160), 2.7);
+        ctx.game_mode = Some(1.25);
+        ctx.ui_scale = 1.25;
+        let c = side.chrome(&ctx);
+        assert_eq!(c.ui, 1.25, "no console: the stream's size");
+        assert!((chrome_scale(&ctx, &c, 1080) - 1.35 * 1.25 * 1.25).abs() < 1e-5);
+        assert_eq!(chrome_scale(&ctx, &c, 2160), 4.0);
     }
 
     const WHOLE: Rect = Rect {

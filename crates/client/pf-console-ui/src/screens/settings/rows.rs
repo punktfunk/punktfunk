@@ -164,6 +164,9 @@ pub enum RowId {
     UpdateCheck,
     /// `trust::Settings::show_advanced`: whether the tabs list their [`advanced`] rows.
     ShowAdvanced,
+    /// `trust::Settings::ui_scale_pct`: the whole interface's size, the console and the stream
+    /// overlay together. A slider.
+    UiSize,
     /// `trust::Settings::stats_scale_pct`: the statistics panel's size.
     StatsSize,
     /// `trust::Settings::exit_hint`: the one-line exit hint at stream start.
@@ -281,6 +284,9 @@ impl RowId {
         // The clients whose overlays place and size the statistics by these keys, and draw the
         // exit hint.
         const OVERLAY: &[Platform] = &[Desktop, Android, Apple, WebOS];
+        // The clients that size the console and its stream chrome by the screen's height. Apple
+        // and Android follow the OS's own text size.
+        const SIZED: &[Platform] = &[Desktop, WebOS, Ps5];
         // The webOS session never reads these; its TV builds its own session from a few keys.
         const SESSION: &[Platform] = &[Desktop, Android, Apple, Web];
         // DualSense voice coils and speaker: no Apple or browser client plays them.
@@ -642,6 +648,11 @@ impl RowId {
                 store: flag(|s| s.show_advanced, |s| &mut s.show_advanced),
                 ..setting("wrench", "show_advanced")
             },
+            RowId::UiSize => RowFacts {
+                advanced: true,
+                on: SIZED,
+                ..setting("maximize", "ui_scale_pct")
+            },
             RowId::StatsSize => RowFacts {
                 advanced: true,
                 on: OVERLAY,
@@ -988,6 +999,7 @@ pub(super) const TABS: [(Section, &[RowId]); 7] = [
             RowId::HostSort,
             RowId::HostGrouping,
             RowId::ShowAdvanced,
+            RowId::UiSize,
             RowId::AdvancedStats,
             RowId::StatsPosition,
             RowId::StatsSize,
@@ -1196,8 +1208,23 @@ pub(super) fn safe_area(
 /// setting to Automatic. Keep in step with clients/linux/src/settings/tables.rs and
 /// clients/windows/src/app/settings/display.rs.
 pub(super) const REFRESH: [u32; 8] = [0, 30, 60, 90, 120, 144, 165, 240];
+use punktfunk_core::hud::UI_SCALE_PCTS;
 /// Render-scale multipliers; `1.0` = Native.
 use punktfunk_core::render_scale::PRESETS as RENDER_SCALES;
+
+/// The interface size's rung, the one nearest the stored size, and its words: Automatic at
+/// 100 %.
+pub(super) fn ui_size(s: &Settings) -> (usize, String) {
+    let pct = (punktfunk_core::hud::ui_scale(s.ui_scale_pct) * 100.0).round() as u16;
+    let at = (0..UI_SCALE_PCTS.len())
+        .min_by_key(|i| UI_SCALE_PCTS[*i].abs_diff(pct))
+        .unwrap_or(1);
+    let value = match UI_SCALE_PCTS[at] {
+        100 => m::player_ui_scale_pct_automatic().into(),
+        p => common::common_percent(f32::from(p)),
+    };
+    (at, value)
+}
 use punktfunk_core::video_fit::VideoFit;
 /// Left/right rungs in kbps: 1 to 3 Mbps apart to 15, 5 apart to 50, 10 to 100, where most
 /// links settle; ceiling 2 Gbps. Off-ladder values go through the typed field rather than a
@@ -1695,6 +1722,11 @@ fn row_spec_base(id: RowId, ctx: &Ctx, presets: &[PresetEntry]) -> RowSpec {
                 ..RowSpec::toggle(m::appupdate_check(), u.auto_check)
             };
         }
+        RowId::UiSize => {
+            let (at, value) = ui_size(s);
+            let last = (UI_SCALE_PCTS.len() - 1) as f32;
+            return RowSpec::slider(m::player_ui_scale_pct(), value, at as f32 / last);
+        }
         // The rate the quality needs at the picture the host encodes; the link's warning under it.
         RowId::PyroWaveQuality => {
             let (rate, warning) = ctx
@@ -2118,6 +2150,7 @@ pub fn detail(id: RowId, ctx: &Ctx) -> Cow<'static, str> {
             _ => m::player_fullscreen_always_hint().into(),
         },
         RowId::StatsPosition => m::player_hud_placement_hint().into(),
+        RowId::UiSize => m::player_ui_scale_pct_hint().into(),
         RowId::StatsSize => m::player_stats_scale_pct_hint().into(),
         RowId::ExitHint => m::player_exit_hint_hint().into(),
         RowId::ShowAdvanced => m::player_show_advanced_hint().into(),
@@ -2437,6 +2470,11 @@ pub fn adjust(id: RowId, delta: i32, wrap: bool, ctx: &mut Ctx) -> bool {
             step_option(at, HudCorner::ALL.len(), delta, wrap)
                 .map(|i| s.hud_placement = HudCorner::ALL[i].as_name().into())
         }
+        RowId::UiSize => {
+            let at = Some(ui_size(s).0);
+            step_option(at, UI_SCALE_PCTS.len(), delta, wrap)
+                .map(|i| s.ui_scale_pct = UI_SCALE_PCTS[i])
+        }
         RowId::StatsSize => {
             use punktfunk_core::hud::{stats_scale, STATS_SCALE_PCTS};
             // Stepped from the size in effect, so an off-list stored value moves to its neighbour.
@@ -2530,6 +2568,7 @@ pub(super) fn stored_options(
         RowId::HostSort => ids(&home::HOST_SORTS),
         RowId::HostGrouping => ids(&home::HOST_GROUPINGS),
         RowId::StatsPosition => HudCorner::ALL.iter().map(|c| c.as_name().into()).collect(),
+        RowId::UiSize => UI_SCALE_PCTS.iter().map(|p| p.to_string()).collect(),
         RowId::StatsSize => (punktfunk_core::hud::STATS_SCALE_PCTS.iter())
             .map(|p| p.to_string())
             .collect(),
@@ -2610,6 +2649,7 @@ pub(super) fn stored_default(id: RowId, device: &crate::screens::Device) -> Opti
         ),
         RowId::HostGrouping => Some(host_grouping(&s).into()),
         RowId::BackgroundTimeout => Some(background_timeout(&s).to_string()),
+        RowId::UiSize => Some(UI_SCALE_PCTS[ui_size(&s).0].to_string()),
         RowId::StatsSize => {
             let pct = punktfunk_core::hud::stats_scale(s.stats_scale_pct) * 100.0;
             Some(pct.round().to_string())

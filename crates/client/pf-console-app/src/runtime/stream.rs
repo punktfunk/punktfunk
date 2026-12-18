@@ -528,6 +528,12 @@ impl Dial {
 }
 
 /// One session, until it ends or its link is lost.
+/// The stream chrome's scale on a screen `height` px tall: the console's size for the height
+/// with the person's interface size `ui` on top, kept within 4× like the desktop overlay's.
+fn chrome_scale(height: u32, ui: f32) -> f32 {
+    (theme::scale_for(f64::from(height)) as f32 * ui).clamp(0.5, 4.0)
+}
+
 fn stream(
     app: &mut App,
     connected: &Connected,
@@ -634,7 +640,8 @@ fn stream(
     // Core samples for the whole session: the log takes a window every ten seconds.
     connected.set_hud_enabled(true);
     let decoder = app.media.video.lane_name(client.codec);
-    let mut scale = theme::scale_for(f64::from(height)) as f32;
+    let size = punktfunk_core::hud::ui_scale(settings.ui_scale_pct);
+    let mut scale = chrome_scale(height, size);
     let period = Duration::from_nanos(app.display.refresh().period_ns());
     app.display.set_stream(true, Fit::Contain);
 
@@ -660,7 +667,7 @@ fn stream(
         if app.display.size() != fitted {
             fitted = app.display.size();
             (width, height) = app.display.ui_size();
-            scale = theme::scale_for(f64::from(height)) as f32;
+            scale = chrome_scale(height, size);
             let _ = input.to.send(ToInput::Output(fitted));
             follow_output(app, connected, settings, target);
         }

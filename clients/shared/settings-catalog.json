@@ -19,6 +19,7 @@
     { "key": "show_advanced", "category": "general", "advanced": false, "default": false, "preset": false, "on": ["desktop", "android", "apple", "webos", "web", "tizen", "ps5"] },
     { "key": "advanced_stats", "category": "general", "advanced": true, "default": false, "preset": false, "on": ["desktop", "android", "apple", "webos", "web", "tizen", "ps5"] },
     { "key": "hud_placement", "category": "general", "advanced": true, "options": ["topLeading", "topTrailing", "bottomLeading", "bottomTrailing"], "preset": false, "on": ["desktop", "android", "apple", "webos"] },
+    { "key": "ui_scale_pct", "category": "general", "advanced": true, "options": ["75", "100", "125", "150", "175", "200"], "default": "100", "preset": false, "on": ["desktop", "webos", "ps5"] },
     { "key": "stats_scale_pct", "category": "general", "advanced": true, "options": ["75", "100", "125", "150", "175", "200"], "default": "100", "preset": false, "on": ["desktop", "android", "apple", "webos"] },
     { "key": "exit_hint", "category": "general", "advanced": true, "default": true, "preset": false, "on": ["desktop", "android", "apple", "webos"] },
     { "key": "reduce_ui_resolution", "category": "general", "advanced": true, "preset": false, "on": ["android", "webos"] },

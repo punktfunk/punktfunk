@@ -49,10 +49,18 @@ pub struct FrameCtx<'a> {
     pub height: u32,
     /// The swapchain is 10-bit; the overlay draws in 10 too, or its gradients band.
     pub ten_bit: bool,
-    /// Window display scale (`1.0` at 96 dpi / 100 %) × `PUNKTFUNK_OSD_SCALE`.
-    /// Overlay chrome is physical pixels; multiply every metric by this. The
-    /// run loop (`overlay_scale`) clamps it finite and > 0.
+    /// Window display scale (`1.0` at 96 dpi / 100 %) × `PUNKTFUNK_OSD_SCALE`; under
+    /// gamescope, which states no display scale, `PUNKTFUNK_OSD_SCALE` alone. The run loop
+    /// (`overlay_scale`) clamps it finite and > 0. The overlay adds [`Self::game_mode`] and the
+    /// interface size, then multiplies every chrome metric by the result.
     pub scale: f32,
+    /// The person's interface size ([`punktfunk_core::hud::ui_scale`]) for a side with no
+    /// console to read it from. A console's own setting wins: it changes mid-stream.
+    pub ui_scale: f32,
+    /// Steam Game Mode's interface size over its automatic size
+    /// ([`pf_client_core::gamescope::steam_ui_scale`]). `Some` only under gamescope, where the
+    /// chrome takes the console's size for the height in place of a display scale.
+    pub game_mode: Option<f32>,
     /// Stats overlay lines, painted by role. `None` = overlay off.
     pub stats: Option<&'a [HudLine]>,
     /// The stats panel's corner, and its size on top of [`Self::scale`].

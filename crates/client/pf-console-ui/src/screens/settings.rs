@@ -602,6 +602,20 @@ impl ScreenView for SettingsScreen {
         }
         let ids = self.row_ids(ctx);
         self.clamp_cursor(ids.len());
+        // A press on the interface size's track seeks to the nearest size.
+        let track = ids.iter().position(|r| *r == RowId::UiSize);
+        if let Some(i) = track.filter(|i| p.press() && self.list.on_track(*i, p)) {
+            if let Some(frac) = self.list.track_frac(i, p.x) {
+                use punktfunk_core::hud::UI_SCALE_PCTS;
+                self.list.cursor = i;
+                let at = (frac * (UI_SCALE_PCTS.len() - 1) as f32).round() as usize;
+                ctx.write(|c| {
+                    c.settings.ui_scale_pct = UI_SCALE_PCTS[at];
+                    true
+                });
+                return true;
+            }
+        }
         let Some((msg, pulse)) = self.list.taken(p, ids.len()) else {
             return false;
         };

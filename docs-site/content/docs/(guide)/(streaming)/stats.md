@@ -34,8 +34,10 @@ On the Linux, Windows, Android and Apple apps, **Select + X** on a controller cy
 so does **Statistics** on the [quick-action dial](/docs/shortcuts#the-quick-action-dial). A cycle
 lasts for that stream; the next one starts at the level in Settings.
 
-The overlay follows your display's scaling. **Statistics size** makes it larger or smaller on top
-of that, and **Statistics position** moves it to another corner; both are advanced settings.
+The overlay follows your display's scaling, and Steam's own scaling in Game Mode. **Interface
+size** makes the menus and the overlay larger or smaller on top of that, **Statistics size** the
+statistics alone, and **Statistics position** moves them to another corner; all three are
+advanced settings.
 
 ## Standard view
 

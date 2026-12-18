@@ -1,6 +1,9 @@
 {
 	"player_stats_scale_pct": "Label of the setting that sizes the statistics overlay.",
 	"player_stats_scale_pct_hint": "Desktop and console: the overlay scales on top of the OS display scaling.",
+	"player_ui_scale_pct": "Label of the setting that sizes the whole interface: the console's menus and the in-stream overlay.",
+	"player_ui_scale_pct_hint": "Desktop and console: the size multiplies the one the system picks (the display scale, or Steam's in Game Mode).",
+	"player_ui_scale_pct_automatic": "Option of Interface size at 100 %: the size follows the system.",
 	"player_pad_speaker_volume": "Label of the slider on a controller card's menu in the Controllers screen; 0 to 100 %.",
 	"player_pad_speaker_volume_hint": "Foot of that menu while the slider is focused; 100 % is the level the game sends.",
 	"prefs_advanced_changed": "Row at the end of a settings category while advanced settings are hidden; count is how many of them differ from a fresh install. Activating it shows them.",

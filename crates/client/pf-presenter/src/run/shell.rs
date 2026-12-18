@@ -197,6 +197,7 @@ impl Shell {
             gamepad,
             overlay: None,
             osd_scale_pref,
+            game_mode: game_mode(),
             pacing_active: !arrival_override,
             clock: WindowClock::new(native.refresh_hz),
             knobs,
@@ -630,6 +631,12 @@ pub(super) fn overlay_scale(display_scale: f32, pref: f32) -> f32 {
         1.0
     };
     (base * pref).clamp(0.5, 4.0)
+}
+
+/// [`FrameCtx::game_mode`] now: Steam's interface size under gamescope, `1.0` when Steam's
+/// file does not answer.
+pub(super) fn game_mode() -> Option<f32> {
+    in_gamescope().then(|| pf_client_core::gamescope::steam_ui_scale().unwrap_or(1.0))
 }
 
 /// How long a session notice (an access change, a host action's answer) holds the pill

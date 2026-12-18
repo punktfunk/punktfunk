@@ -165,6 +165,13 @@ pub fn scale_for(height: f64) -> f64 {
     (height / 800.0).clamp(0.75, 3.0)
 }
 
+/// `k` from a host's `base` with an interface size `ui` on top. The layout stays 600 to 844 units
+/// tall, the heights the console is judged at; a `base` already outside them stays.
+pub fn sized(base: f64, height: f64, ui: f64) -> f64 {
+    let ui = if ui.is_finite() && ui > 0.0 { ui } else { 1.0 };
+    (base * ui).clamp(base.min(height / 844.0), base.max(height / 600.0))
+}
+
 /// The least `k` of a side shorter than its window. A quarter of a 1080p window, 540 px high,
 /// draws at 0.9 and so lays out at 1066 × 600 dp, where the console's screens still fit.
 pub const SIDE_FLOOR: f64 = 0.9;
@@ -196,5 +203,20 @@ mod tests {
     #[test]
     fn a_modal_card_nests_its_rows() {
         assert_eq!(nest(BLOCK, 8.0), CARD);
+    }
+
+    /// The interface size grows and shrinks `k` until the layout leaves 600 to 844 units of
+    /// height, and never moves a `base` that a host already set outside them.
+    #[test]
+    fn sized_keeps_the_layout_between_the_judged_heights() {
+        use super::{scale_for, sized};
+        let k = scale_for(2160.0);
+        assert_eq!(sized(k, 2160.0, 1.0), k);
+        assert_eq!(sized(k, 2160.0, 1.25), k * 1.25);
+        assert_eq!(sized(k, 2160.0, 2.0), 2160.0 / 600.0);
+        assert_eq!(sized(k, 2160.0, 0.75), 2160.0 / 844.0);
+        assert_eq!(sized(k, 2160.0, f64::NAN), k);
+        // An iPhone's console lays out 587 units tall: its own scale stands.
+        assert_eq!(sized(2.25, 1320.0, 1.0), 2.25);
     }
 }

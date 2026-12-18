@@ -30,8 +30,8 @@ setting still applies: a category with one changed says **1 advanced setting cha
 choosing that shows them. While you edit a [preset](/docs/presets-and-links), a row the preset
 overrides shows either way.
 
-The advanced rows are **Advanced statistics**, **Statistics position**, **Statistics size**, **Exit
-hint**, **Reduce interface resolution**, **Smoothness buffer**, **Render scale**,
+The advanced rows are **Interface size**, **Advanced statistics**, **Statistics position**,
+**Statistics size**, **Exit hint**, **Reduce interface resolution**, **Smoothness buffer**, **Render scale**,
 **Full chroma (4:4:4)**, **10-bit SDR**, **V-Sync**, **Follow variable refresh**, **Host
 compositor**, **Video decoder**, **GPU**, **Low-latency mode**, **Keep screen awake**, **Audio
 quality**, **Play audio on**, **Echo cancellation**, **Forward controllers**, **Guide button**,
@@ -244,6 +244,7 @@ device's touch and remote controls. See [Changing a shortcut](/docs/shortcuts#ch
 | **Advanced statistics** | Off | Off shows the figures Moonlight's overlay also shows. On shows Punktfunk's capture-to-screen timings. | All |
 | **Statistics position** | Top left (Apple: top right) | The overlay's corner. | All |
 | **Statistics size** | 100 % | 75 % to 200 %, on top of your display's scaling. The overlay only. | All |
+| **Interface size** | Automatic | 75 % to 200 % of the size your system picks, for the menus and the overlay together. Automatic follows the display scale, and Steam's own scaling in Game Mode. | Linux, Windows, LG TV, PS5 |
 | **Exit hint** | On | When a stream starts, briefly shows how to leave it. | All |
 
 ## Settings that are facts about your device

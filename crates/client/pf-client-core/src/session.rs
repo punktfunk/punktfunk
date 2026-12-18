@@ -147,6 +147,9 @@ pub struct SessionParams {
     /// Stats panel corner and size multiplier, per launch like the tier.
     pub stats_corner: crate::trust::HudCorner,
     pub stats_scale: f32,
+    /// The interface's size over the automatic one ([`punktfunk_core::hud::ui_scale`]), per
+    /// launch like the tier, for a stream with no console to read it from.
+    pub ui_scale: f32,
     /// Show how to leave when this stream starts.
     pub exit_hint: bool,
     /// Hold the screen awake for the whole stream; off, only while the player's input is recent
@@ -317,6 +320,7 @@ impl SessionParams {
             // The desktop overlay's own corner is top left.
             stats_corner: settings.hud_corner(crate::trust::HudCorner::TopLeft),
             stats_scale: punktfunk_core::hud::stats_scale(settings.stats_scale_pct),
+            ui_scale: punktfunk_core::hud::ui_scale(settings.ui_scale_pct),
             exit_hint: settings.exit_hint,
             keep_awake: settings.keep_awake,
             overlay_actions: settings.overlay_actions.clone(),

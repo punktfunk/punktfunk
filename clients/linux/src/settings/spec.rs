@@ -148,6 +148,8 @@ specs! {
         General, false, Stream;
     SHOW_ADVANCED: "show_advanced", client::player_show_advanced(),
         client::player_show_advanced_hint(), General, false, Dialog;
+    UI_SIZE: "ui_scale_pct", client::player_ui_scale_pct(), client::player_ui_scale_pct_hint(),
+        General, true, Device;
     ADVANCED_STATS: "advanced_stats", client::player_advanced_stats(),
         client::player_advanced_stats_hint(), General, true, Device;
     STATS_POSITION: "hud_placement", client::player_hud_placement(),
@@ -292,6 +294,9 @@ mod tests {
                 .map(|v| format!("{v:?}").to_lowercase())
                 .collect(),
             "hud_placement" => HudCorner::ALL.iter().map(|c| c.as_name().into()).collect(),
+            "ui_scale_pct" => (punktfunk_core::hud::UI_SCALE_PCTS.iter())
+                .map(|p| p.to_string())
+                .collect(),
             "stats_scale_pct" => (punktfunk_core::hud::STATS_SCALE_PCTS.iter())
                 .map(|p| p.to_string())
                 .collect(),

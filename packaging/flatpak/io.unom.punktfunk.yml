@@ -90,6 +90,10 @@ finish-args:
   - --filesystem=~/.config/punktfunk/client-presets.json:ro
   - --filesystem=~/.config/punktfunk/client-profiles.json:ro
   - --filesystem=~/.config/punktfunk/client-update-state.json:ro
+  # --- Steam Game Mode's interface size, read-only: `gamescope::steam_ui_scale` reads the
+  #     `UI/display/Current` block of config.vdf and nothing else. The folder, not the file: a
+  #     file bind keeps the old copy once Steam replaces it on save. ---
+  - --filesystem=~/.local/share/Steam/config:ro
   # --- HDR under gamescope (Steam Deck Game Mode) ---
   # A flatpak's Vulkan loader can't see the host's gamescope WSI layer, so without help the SDL3
   # surface never offers the HDR10 (ST.2084) colorspace and the presenter silently tone-maps

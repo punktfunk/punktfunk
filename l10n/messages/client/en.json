@@ -1,6 +1,9 @@
 {
 	"player_stats_scale_pct": "Statistics size",
 	"player_stats_scale_pct_hint": "Scales the overlay in addition to your display's own scaling.",
+	"player_ui_scale_pct": "Interface size",
+	"player_ui_scale_pct_hint": "Scales the menus and the stream overlay on top of the size your system picks.",
+	"player_ui_scale_pct_automatic": "Automatic",
 	"prefs_advanced_changed": [
 		{
 			"declarations": [

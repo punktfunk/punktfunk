@@ -1,6 +1,9 @@
 {
 	"player_stats_scale_pct": "Tamanho das estatísticas",
 	"player_stats_scale_pct_hint": "Ajusta o tamanho da sobreposição, além da escala que a sua tela já aplica.",
+	"player_ui_scale_pct": "Tamanho da interface",
+	"player_ui_scale_pct_hint": "Ajusta o tamanho dos menus e da sobreposição, além do tamanho que o seu sistema escolhe.",
+	"player_ui_scale_pct_automatic": "Automático",
 	"prefs_advanced_changed": [{
 		"declarations": ["input count", "local n = count: plural"],
 		"selectors": ["n"],

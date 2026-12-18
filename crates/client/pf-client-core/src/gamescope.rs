@@ -91,6 +91,60 @@ fn decide(
     }
 }
 
+/// How much larger the person set Steam's Game Mode interface than Steam's own automatic size:
+/// `ScaleFactor / AutoScaleFactor` for the current display in Steam's `config.vdf`, `1.0` for an
+/// untouched slider. `None` while no Steam install answers.
+pub fn steam_ui_scale() -> Option<f32> {
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    // `~/.steam/steam` links to the first; a flatpak sees only the first, which its manifest grants.
+    [".local/share/Steam", ".steam/steam"]
+        .iter()
+        .find_map(|dir| {
+            let path = home.join(dir).join("config/config.vdf");
+            steam_ui_scale_in(&std::fs::read_to_string(path).ok()?)
+        })
+}
+
+/// [`steam_ui_scale`] of a `config.vdf`'s text. Reads the `UI` → `display` → `Current` block
+/// and nothing else: the same file holds Steam's lock-screen PIN.
+fn steam_ui_scale_in(vdf: &str) -> Option<f32> {
+    const CURRENT: [&str; 3] = ["UI", "display", "Current"];
+    let (mut path, mut key): (Vec<&str>, Option<&str>) = (Vec::new(), None);
+    let (mut set, mut auto) = (None, None);
+    let mut rest = vdf.trim_start();
+    while let Some(c) = rest.chars().next() {
+        match c {
+            '{' => path.push(key.take()?),
+            '}' => {
+                path.pop();
+                key = None;
+            }
+            '"' => {
+                let b = rest.as_bytes();
+                let mut end = 1;
+                while *b.get(end)? != b'"' {
+                    end += if b[end] == b'\\' { 2 } else { 1 };
+                }
+                let text = &rest[1..end];
+                rest = &rest[end..];
+                match key.take() {
+                    None => key = Some(text),
+                    Some(k) if path.ends_with(&CURRENT) => match k {
+                        "ScaleFactor" => set = text.parse::<f32>().ok(),
+                        "AutoScaleFactor" => auto = text.parse::<f32>().ok(),
+                        _ => {}
+                    },
+                    Some(_) => {}
+                }
+            }
+            _ => {}
+        }
+        rest = rest[c.len_utf8()..].trim_start();
+    }
+    let ratio = set? / auto?;
+    (ratio.is_finite() && ratio > 0.0).then_some(ratio)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{decide, Place};
@@ -150,5 +204,36 @@ mod tests {
         assert!(!super::same_socket(&gs, &other));
         assert!(!super::same_socket(&gs, &dir.join("missing")));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The current display's block alone counts, past escaped quotes and a value broken over
+    /// lines elsewhere in the file.
+    #[test]
+    fn steam_ui_scale_reads_the_current_display() {
+        let vdf = r#""InstallConfigStore"
+{
+	"display" { "Current" { "ScaleFactor" "9" "AutoScaleFactor" "1" } }
+	"SDL_GamepadBind"		"03000000,Steam Virtual Gamepad,a:b0,
+03000000,Steam Controller,a:b0,"
+	"UI"
+	{
+		"display"
+		{
+			"Current"
+			{
+				"MinScaleFactor"		"0.5"
+				"name"		"External: LG TV \"OLED\""
+				"AutoScaleFactor"		"2"
+				"ScaleFactor"		"2.5"
+			}
+		}
+	}
+	"WebStorage" { "LockScreenSettings" "{\"strPIN\":\"0000\"}" }
+}"#;
+        assert_eq!(super::steam_ui_scale_in(vdf), Some(1.25));
+        let untouched = vdf.replace("\"2.5\"", "\"2\"");
+        assert_eq!(super::steam_ui_scale_in(&untouched), Some(1.0));
+        assert_eq!(super::steam_ui_scale_in(r#""UI" { }"#), None);
+        assert_eq!(super::steam_ui_scale_in(r#""UI" { "x" "#), None);
     }
 }

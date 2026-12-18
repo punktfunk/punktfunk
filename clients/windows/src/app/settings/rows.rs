@@ -48,6 +48,7 @@ rows! {
     GAMEPAD_UI_MODE: "gamepad_ui_mode", pf_l10n::client::player_gamepad_ui_mode(), "general", false;
     STATS: "stats_verbosity", pf_l10n::client::player_stats_verbosity(), "general", false;
     SHOW_ADVANCED: "show_advanced", pf_l10n::client::player_show_advanced(), "general", false;
+    UI_SIZE: "ui_scale_pct", pf_l10n::client::player_ui_scale_pct(), "general", true;
     ADVANCED_STATS: "advanced_stats", pf_l10n::client::player_advanced_stats(), "general", true;
     STATS_POSITION: "hud_placement", pf_l10n::client::player_hud_placement(), "general", true;
     STATS_SIZE: "stats_scale_pct", pf_l10n::client::player_stats_scale_pct(), "general", true;
@@ -220,6 +221,7 @@ mod tests {
         "stats_verbosity",
         "hud_placement",
         "stats_scale_pct",
+        "ui_scale_pct",
         "render_scale",
         "touch_mode",
         "mouse_mode",

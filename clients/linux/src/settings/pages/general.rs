@@ -15,7 +15,7 @@ use pf_client_core::settings::GamepadUi;
 use pf_client_core::start::{self, StartIn};
 use pf_client_core::trust::{HudCorner, StatsVerbosity};
 use pf_l10n::{client, common, desktop};
-use punktfunk_core::hud::STATS_SCALE_PCTS;
+use punktfunk_core::hud::{STATS_SCALE_PCTS, UI_SCALE_PCTS};
 use std::rc::Rc;
 
 pub fn general(b: &mut Build, switcher: adw::PreferencesGroup, next: &NextScope) {
@@ -51,6 +51,24 @@ pub fn general(b: &mut Build, switcher: adw::PreferencesGroup, next: &NextScope)
     );
     b.put(&mut p, Some(&advanced), field);
     b.show_advanced = Some(show);
+
+    let sizes: Vec<String> = (UI_SCALE_PCTS.iter())
+        .map(|p| match *p {
+            100 => client::player_ui_scale_pct_automatic().to_string(),
+            p => common::common_percent(p),
+        })
+        .collect();
+    let row = b.choice(
+        &spec::UI_SIZE,
+        &sizes.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    b.put(
+        &mut p,
+        None,
+        Field::choice(&spec::UI_SIZE, &row, index::ui_size, |s, i| {
+            s.ui_scale_pct = *at(&UI_SCALE_PCTS, i)
+        }),
+    );
 
     let (field, _) = Field::switch(
         &spec::ADVANCED_STATS,

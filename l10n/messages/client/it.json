@@ -1,6 +1,9 @@
 {
 	"player_stats_scale_pct": "Dimensione delle statistiche",
 	"player_stats_scale_pct_hint": "Ridimensiona l’overlay in aggiunta alla scala già impostata per lo schermo.",
+	"player_ui_scale_pct": "Dimensione interfaccia",
+	"player_ui_scale_pct_hint": "Ridimensiona i menu e l’overlay in aggiunta alla dimensione scelta dal sistema.",
+	"player_ui_scale_pct_automatic": "Automatica",
 	"prefs_advanced_changed": [{
 		"declarations": ["input count", "local n = count: plural"],
 		"selectors": ["n"],

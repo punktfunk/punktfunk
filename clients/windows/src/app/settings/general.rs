@@ -12,7 +12,7 @@ use pf_client_core::shortcuts::Press;
 use pf_client_core::start;
 use pf_client_core::trust::{HudCorner, StatsVerbosity};
 use pf_l10n::{client, common, desktop};
-use punktfunk_core::hud::{stats_scale, STATS_SCALE_PCTS};
+use punktfunk_core::hud::{stats_scale, ui_scale, STATS_SCALE_PCTS, UI_SCALE_PCTS};
 use windows_reactor::*;
 
 /// Names the host the Start in row resolves to, and says when it resolves to nothing — which
@@ -221,16 +221,38 @@ pub(super) fn general_section(cx: &Cx) -> Vec<View> {
             STATS_SCALE_PCTS.iter().position(|p| *p == pct).unwrap_or(1),
             |s, i| s.stats_scale_pct = STATS_SCALE_PCTS[i],
         );
+        let ui_pct = (ui_scale(s.ui_scale_pct) * 100.0).round() as u16;
+        let ui_at = (0..UI_SCALE_PCTS.len()).min_by_key(|i| UI_SCALE_PCTS[*i].abs_diff(ui_pct));
+        let ui_combo = setting_combo(
+            cx,
+            scope,
+            "ui_scale_pct",
+            (UI_SCALE_PCTS.iter())
+                .map(|p| match *p {
+                    100 => client::player_ui_scale_pct_automatic().to_string(),
+                    p => common::common_percent(p),
+                })
+                .collect(),
+            ui_at.unwrap_or(1),
+            |s, i| s.ui_scale_pct = UI_SCALE_PCTS[i],
+        );
         let hint_toggle = setting_toggle(cx, scope, "exit_hint", s.exit_hint, |s, on| {
             s.exit_hint = on
         });
-        let changed = usize::from(s.advanced_stats)
+        let changed = usize::from(ui_pct != 100)
+            + usize::from(s.advanced_stats)
             + usize::from(corner != HudCorner::TopLeft)
             + usize::from(pct != 100)
             + usize::from(!s.exit_hint);
         out.extend(advanced_group(
             cx,
             vec![
+                described_labeled(
+                    cx.pal,
+                    rows::UI_SIZE.label(),
+                    ui_combo,
+                    client::player_ui_scale_pct_hint(),
+                ),
                 described_labeled(
                     cx.pal,
                     rows::ADVANCED_STATS.label(),
