@@ -446,7 +446,7 @@ pub(crate) async fn invoke_action(
         }
         crate::power::set_closing(true);
         crate::session_status::stop_all_quit();
-        let _ = app.quit_session("host power action");
+        let _ = app.gs.quit_session("host power action");
         // Seat hosts run their own sessions and never hear this close. A process restart leaves
         // them standing. A supervisor that doesn't answer must not hold the action back.
         if verb != PowerVerb::Restart {
@@ -493,7 +493,7 @@ async fn busy_with_another_device(
     }
     let fp_hex = fp.unwrap_or("").to_string();
     let others_native = crate::session_status::other_client_live(&fp_hex);
-    let gamestream = st.app.streaming.load(Ordering::SeqCst);
+    let gamestream = st.app.gs.streaming.load(Ordering::SeqCst);
     let on_seat = match blocking("seat_check", move || {
         crate::seats::other_client_on_a_seat(&fp_hex)
     })

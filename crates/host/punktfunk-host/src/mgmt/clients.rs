@@ -76,6 +76,7 @@ pub(crate) async fn list_paired_clients(
 ) -> Json<Vec<PairedClient>> {
     let ders = st
         .app
+        .gs
         .paired
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -155,7 +156,7 @@ pub(crate) async fn rename_client(
     }
     // A label for an unknown fingerprint is invisible and sits in the file until the next
     // unpair prunes every label whose device is no longer paired.
-    let paired = st.app.paired.lock().unwrap_or_else(|e| e.into_inner());
+    let paired = st.app.gs.paired.lock().unwrap_or_else(|e| e.into_inner());
     let Some(der) = paired
         .iter()
         .find(|der| hex::encode(crate::https::sha256(der)).eq_ignore_ascii_case(&fingerprint))
@@ -211,7 +212,7 @@ pub(crate) async fn unpair_client(
             "fingerprint must be the 64-char hex SHA-256 of the client certificate DER",
         );
     }
-    let mut paired = st.app.paired.lock().unwrap_or_else(|e| e.into_inner());
+    let mut paired = st.app.gs.paired.lock().unwrap_or_else(|e| e.into_inner());
     let before = paired.len();
     paired.retain(|der| !hex::encode(crate::https::sha256(der)).eq_ignore_ascii_case(&fingerprint));
     if paired.len() < before {
@@ -230,6 +231,7 @@ pub(crate) async fn unpair_client(
             .and_then(|v| v.try_into().ok());
         let live_owner = st
             .app
+            .gs
             .launch
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -237,11 +239,11 @@ pub(crate) async fn unpair_client(
         if removed_fp.is_some() && removed_fp == live_owner {
             let operator = crate::events::SessionEndReason::StoppedByOperator;
             crate::session_status::end_on(crate::events::Plane::Gamestream, operator);
-            st.app.quit_session("client unpaired");
+            st.app.gs.quit_session("client unpaired");
         }
         // Last pairing closes the ENet control port. No-op while others remain, or on a
         // native-only host where the gate is never armed.
-        if let Err(e) = crate::gamestream::sync_control(&st.app) {
+        if let Err(e) = crate::gamestream::sync_control(&st.app.gs) {
             tracing::warn!(error = %format!("{e:#}"), "control port sync after unpair failed");
         }
         tracing::info!(fingerprint, "management API: client unpaired");
@@ -270,7 +272,7 @@ pub(crate) async fn unpair_client(
     )
 )]
 pub(crate) async fn unpair_all_clients(State(st): State<Arc<MgmtState>>) -> Response {
-    let mut paired = st.app.paired.lock().unwrap_or_else(|e| e.into_inner());
+    let mut paired = st.app.gs.paired.lock().unwrap_or_else(|e| e.into_inner());
     if paired.is_empty() {
         return Json(UnpairAllResult { unpaired: 0 }).into_response();
     }
@@ -285,6 +287,7 @@ pub(crate) async fn unpair_all_clients(State(st): State<Arc<MgmtState>>) -> Resp
     // attributed; port teardown always fires here because no pairing remains.
     let live_owner = st
         .app
+        .gs
         .launch
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -292,9 +295,9 @@ pub(crate) async fn unpair_all_clients(State(st): State<Arc<MgmtState>>) -> Resp
     if live_owner.is_some_and(|fp| removed.contains(&fp)) {
         let operator = crate::events::SessionEndReason::StoppedByOperator;
         crate::session_status::end_on(crate::events::Plane::Gamestream, operator);
-        st.app.quit_session("client unpaired");
+        st.app.gs.quit_session("client unpaired");
     }
-    if let Err(e) = crate::gamestream::sync_control(&st.app) {
+    if let Err(e) = crate::gamestream::sync_control(&st.app.gs) {
         tracing::warn!(error = %format!("{e:#}"), "control port sync after unpair-all failed");
     }
     let unpaired = removed.len() as u32;

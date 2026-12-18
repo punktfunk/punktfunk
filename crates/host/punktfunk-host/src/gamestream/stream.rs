@@ -93,13 +93,13 @@ pub type PooledCapturer = (Box<dyn Capturer>, bool, bool, bool, Option<String>);
 pub type CapturerSlot = Arc<std::sync::Mutex<Option<PooledCapturer>>>;
 
 /// A pending client reference-frame-invalidation range (lost `firstFrame..=lastFrame`), set by the
-/// control plane and drained by the video thread (see [`AppState::rfi_range`](crate::host::AppState::rfi_range)).
+/// control plane and drained by the video thread (see [`GsState::rfi_range`](crate::gamestream::GsState::rfi_range)).
 pub type RfiSlot = Arc<std::sync::Mutex<Option<(i64, i64)>>>;
 
 /// Game-lifetime wiring spent by the stream thread (`design/session-game-lifetime.md`).
-/// The control plane builds these from live `AppState` at RTSP PLAY; they only exist together.
+/// The control plane builds these from live `GsState` at RTSP PLAY; they only exist together.
 pub struct GameLifetime {
-    /// [`crate::host::AppState::quit`]: a decision may end the game; a drop gets a reconnect window.
+    /// [`crate::gamestream::GsState::quit`]: a decision may end the game; a drop gets a reconnect window.
     pub quit: Arc<AtomicBool>,
     /// [`super::GsState::preempted`]: the stop flag admission raises on a steal.
     pub preempted: Arc<AtomicBool>,
@@ -147,7 +147,7 @@ pub fn start(
     video_cap: CapturerSlot,
     stats: Arc<crate::stats_recorder::StatsRecorder>,
     on_lost: super::OnSessionLost,
-    media: &crate::host::MediaThreads,
+    media: &super::MediaThreads,
     // Input tallies the control loop bumps; this thread clears them and hands them to the
     // registry, which is what `session.ended` reports.
     counters: Arc<crate::session_status::SessionCounters>,

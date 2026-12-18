@@ -1,186 +1,29 @@
-//! What every plane of the host shares: the host's own facts ([`Host`]), the session state
-//! the management API acts on ([`AppState`]), and [`serve`], which brings the planes up.
-//! GameStream's own state rides along as [`AppState::gs`] when that plane is built in.
+//! The state the management API acts on ([`AppState`]), and [`serve`], which brings the planes
+//! up. GameStream's session is [`AppState::gs`], owned by that plane.
 
 use crate::identity::Host;
 use anyhow::{Context, Result};
 use std::sync::Arc;
 
-/// The compat plane's media threads, by handle. PLAY tracks what it starts; a wait reaps the
-/// finished and says how many still run. A panic finishes a handle as a return does.
-#[cfg(feature = "gamestream")]
-#[derive(Default)]
-pub struct MediaThreads(std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>);
-
-#[cfg(feature = "gamestream")]
-impl MediaThreads {
-    pub fn track(&self, thread: std::thread::JoinHandle<()>) {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(thread);
-    }
-
-    /// Wait up to `grace` for every tracked thread, polling every 20 ms. Returns how many
-    /// still run; those stay tracked for the next wait.
-    pub async fn wait_idle(&self, grace: std::time::Duration) -> usize {
-        let deadline = std::time::Instant::now() + grace;
-        loop {
-            let live = self.reap();
-            if live == 0 || std::time::Instant::now() >= deadline {
-                return live;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-    }
-
-    /// Join the finished threads; the count left running.
-    fn reap(&self) -> usize {
-        let mut threads = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let (done, live): (Vec<_>, Vec<_>) = std::mem::take(&mut *threads)
-            .into_iter()
-            .partition(|t| t.is_finished());
-        for thread in done {
-            let _ = thread.join();
-        }
-        *threads = live;
-        threads.len()
-    }
-}
-
-/// Host-lifetime state the planes and the management API share. The Moonlight plane's own
-/// slice is [`AppState::gs`], absent from a native-only build.
-#[cfg_attr(not(feature = "gamestream"), allow(dead_code, reason = "compat plane"))]
+/// Host-lifetime state the management API reads. Built by [`serve`].
 pub struct AppState {
     pub host: Host,
-    /// Paired client certificate DERs. Unconditional so a native-only build can still list
-    /// and revoke pairings made by a GameStream-featured build sharing the config dir.
-    pub paired: std::sync::Mutex<Vec<Vec<u8>>>,
-    /// Set by `/launch`, consumed by RTSP/media.
-    pub launch: std::sync::Mutex<Option<crate::gamestream::LaunchSession>>,
-    /// Video thread running, and its keep-running flag.
-    pub streaming: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    /// Deliberate end (compat-plane stand-in for native `QUIT_CODE`; RTSP has none).
-    ///
-    /// Set by [`AppState::quit_session`] and by a deliberate end of the stream's
-    /// [`Lifecycle`](crate::lifecycle::Lifecycle): `/cancel`, management stop, the launched
-    /// game exiting, among others. An ENet vanish leaves it clear. Virtual-display linger and
-    /// end-game policy both read it. Cleared by `/launch`.
-    pub quit: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    /// Audio thread running, and its keep-running flag.
-    pub audio_streaming: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    /// The media threads PLAY started. `/resume` and the next `/launch` wait on them, so the old
-    /// capturer-pool and lease teardown finish before a successor starts; the flags cannot
-    /// say once `end_session` has lowered them.
-    #[cfg(feature = "gamestream")]
-    pub media: MediaThreads,
-    /// Client IDR / reference-frame invalidation request. Video thread forces a keyframe and clears it.
-    pub force_idr: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    /// Client 0x0301 lost-frame range. Video thread drains it into `Encoder::invalidate_ref_frames`,
-    /// falling back to a full IDR when the encoder cannot invalidate. `None` = nothing pending.
-    pub rfi_range: std::sync::Arc<std::sync::Mutex<Option<(i64, i64)>>>,
-    /// Cumulative `0x0201` loss-stats from GameStream's control stream. The video thread's
-    /// 1 Hz step reads window deltas.
-    pub loss_stats: std::sync::Arc<crate::gamestream::GsLossStats>,
-    /// This session's input tallies, bumped by GameStream's control stream and read by the
-    /// summary. One session at a time on this plane, so the video thread clears them at
-    /// stream start — without that, `session.ended` would report zeros nobody counted.
-    pub counters: Arc<crate::session_status::SessionCounters>,
-    /// Persistent audio capturer. Reused while it still fits the session (drained so no stale
-    /// audio is sent); dropped and reopened otherwise ([`crate::audio::take_parked_capture`]).
-    pub audio_cap: std::sync::Arc<std::sync::Mutex<Option<Box<dyn crate::audio::AudioCapturer>>>>,
-    /// Shared streaming-stats recorder. The same `Arc` is handed to mgmt, GameStream, and
-    /// native loops so one capture spans whichever path is streaming.
-    pub stats: Arc<crate::stats_recorder::StatsRecorder>,
-    /// Per-client access grants, keyed by certificate fingerprint hex. Same registry as the
-    /// native trust store. Set once by [`serve`]; if unset, every paired peer is ungoverned.
-    pub access: std::sync::OnceLock<Arc<crate::native_pairing::NativePairing>>,
     /// The people on this box. Set once by [`serve`] with the owner ensured.
     pub profiles: std::sync::OnceLock<Arc<crate::profiles::Profiles>>,
     /// The native port clients dial, for the profile list's `seat.port`. Set once by [`serve`].
     pub native_port: std::sync::OnceLock<u16>,
-    #[cfg(feature = "gamestream")]
-    pub gs: crate::gamestream::GsState,
+    /// The Moonlight plane's session. A native-only build keeps its pairing list and idle flags.
+    pub gs: Arc<crate::gamestream::GsState>,
 }
 
 impl AppState {
-    /// Fresh host state. The paired allow-list is loaded from disk; `stats` is the shared
-    /// recorder handed to mgmt and the streaming loops.
-    pub fn new(
-        host: Host,
-        stats: Arc<crate::stats_recorder::StatsRecorder>,
-        #[cfg(feature = "gamestream")] gs: crate::gamestream::GsState,
-    ) -> AppState {
+    pub fn new(host: Host, gs: Arc<crate::gamestream::GsState>) -> AppState {
         AppState {
             host,
-            paired: std::sync::Mutex::new(crate::gamestream::load_paired()),
-            launch: std::sync::Mutex::new(None),
-            streaming: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            quit: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            audio_streaming: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            force_idr: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            rfi_range: std::sync::Arc::new(std::sync::Mutex::new(None)),
-            loss_stats: std::sync::Arc::new(crate::gamestream::GsLossStats::default()),
-            counters: Arc::new(crate::session_status::SessionCounters::default()),
-            #[cfg(feature = "gamestream")]
-            media: MediaThreads::default(),
-            audio_cap: std::sync::Arc::new(std::sync::Mutex::new(None)),
-            stats,
-            access: std::sync::OnceLock::new(),
             profiles: std::sync::OnceLock::new(),
             native_port: std::sync::OnceLock::new(),
-            #[cfg(feature = "gamestream")]
             gs,
         }
-    }
-
-    /// Stop both media threads and clear the launch, its hold on the display and the negotiated
-    /// stream config. Idempotent.
-    ///
-    /// Anything less leaves a stale session: a lingering `launch` 503-blocks another
-    /// client's `/launch` under `mode_conflict = reject`, and `streaming = true` makes a
-    /// reconnect's PLAY take the "already running" branch while old threads still stream
-    /// at the vanished endpoint. Returns whether video was live.
-    pub(crate) fn end_session(&self, reason: &str) -> bool {
-        use std::sync::atomic::Ordering;
-        let was_streaming = self.streaming.swap(false, Ordering::SeqCst);
-        let was_audio = self.audio_streaming.swap(false, Ordering::SeqCst);
-        let had_launch = self
-            .launch
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-            .is_some();
-        #[cfg(feature = "gamestream")]
-        {
-            self.gs
-                .stream
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take();
-            self.gs
-                .hold
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take();
-        }
-        if was_streaming || was_audio || had_launch {
-            tracing::info!(
-                reason,
-                was_streaming,
-                was_audio,
-                had_launch,
-                "gamestream: session ended"
-            );
-        }
-        was_streaming
-    }
-
-    /// Mark the end deliberate, then tear down. Used by `/cancel`, management stop, and
-    /// game exit. See [`AppState::quit`].
-    pub(crate) fn quit_session(&self, reason: &str) -> bool {
-        self.quit.store(true, std::sync::atomic::Ordering::SeqCst);
-        self.end_session(reason)
     }
 }
 
@@ -213,19 +56,19 @@ pub fn serve(
             .context("native pairing store")?,
     );
     let native_ident = crate::identity::load_or_adopt(&np).context("native host identity")?;
-    #[cfg(feature = "gamestream")]
     let gs = crate::gamestream::GsState::new(
-        crate::gamestream::cert::ServerIdentity::load_or_create().context("host certificate")?,
-    );
-    let state = Arc::new(AppState::new(
-        host,
-        stats.clone(),
         #[cfg(feature = "gamestream")]
-        gs,
-    ));
+        crate::gamestream::cert::ServerIdentity::load_or_create().context("host certificate")?,
+        #[cfg(feature = "gamestream")]
+        host.clone(),
+        #[cfg(feature = "gamestream")]
+        stats.clone(),
+    );
+    let state = Arc::new(AppState::new(host, Arc::new(gs)));
     // Hand GameStream the grants registry so nvhttp launch and ENet resolve a Moonlight
     // fingerprint against the same mask the native plane enforces.
-    let _ = state.access.set(np.clone());
+    #[cfg(feature = "gamestream")]
+    let _ = state.gs.access.set(np.clone());
     let profiles = match pf_paths::seat::trust_dir() {
         // A seat host reads the box's profiles; the box creates the owner and migrates.
         Some(dir) => {
@@ -262,6 +105,8 @@ pub fn serve(
     };
     let profiles = Arc::new(profiles);
     let _ = state.profiles.set(profiles.clone());
+    #[cfg(feature = "gamestream")]
+    let _ = state.gs.profiles.set(profiles.clone());
     let _ = state.native_port.set(native.port);
     tracing::info!(
         hostname = %state.host.hostname,
@@ -394,13 +239,13 @@ pub fn serve(
             }
             #[cfg(feature = "gamestream")]
             {
-                let _advert = crate::gamestream::start(&state, native.mdns)?;
+                let _advert = crate::gamestream::start(&state.gs, native.mdns)?;
                 tracing::info!(
                     port = native.port,
                     "unified host: GameStream/Moonlight compat + native punktfunk/2 (QUIC)"
                 );
                 tokio::try_join!(
-                    crate::gamestream::nvhttp::run(state.clone()),
+                    crate::gamestream::nvhttp::run(state.gs.clone()),
                     crate::mgmt::run(
                         state.clone(),
                         mgmt,
@@ -455,159 +300,4 @@ pub fn serve(
         crate::hostsys::companions::stop();
         served
     })
-}
-
-#[cfg(test)]
-mod session_tests {
-    use super::*;
-
-    fn test_state() -> AppState {
-        let host = Host {
-            hostname: "test-host".into(),
-            uniqueid: "deadbeef".into(),
-            http_port: crate::gamestream::HTTP_PORT,
-            https_port: crate::gamestream::HTTPS_PORT,
-            os_chain: "linux".into(),
-            os_name: "Linux".into(),
-        };
-        let stats = crate::stats_recorder::StatsRecorder::new(crate::test_support::scratch());
-        AppState::new(
-            host,
-            stats,
-            #[cfg(feature = "gamestream")]
-            crate::gamestream::GsState::new(
-                crate::gamestream::cert::ServerIdentity::ephemeral().expect("ephemeral identity"),
-            ),
-        )
-    }
-
-    /// Mint and read must agree on byte order. A resume must not reuse the old value:
-    /// the previous payload may have been seen on the plaintext wire.
-    #[cfg(feature = "gamestream")]
-    #[test]
-    fn av_ping_mint_round_trips_and_changes() {
-        let state = test_state();
-        let first = state.mint_av_ping();
-        assert_eq!(first, state.av_ping_payload(), "advertised != expected");
-        let second = state.mint_av_ping();
-        assert_ne!(first, second, "a resume must not reuse the payload");
-        assert_eq!(second, state.av_ping_payload());
-    }
-
-    /// One call must clear both media flags, the launch, and the negotiated stream
-    /// config, and be idempotent.
-    #[test]
-    fn end_session_clears_the_whole_session() {
-        use std::sync::atomic::Ordering;
-        let state = test_state();
-        state.streaming.store(true, Ordering::SeqCst);
-        state.audio_streaming.store(true, Ordering::SeqCst);
-        *state.launch.lock().unwrap() = Some(crate::gamestream::LaunchSession {
-            gcm_key: [0; 16],
-            rikeyid: 0,
-            width: 1920,
-            height: 1080,
-            fps: 60,
-            appid: 1,
-            host_audio: false,
-            peer_ip: None,
-            owner_fp: None,
-        });
-        #[cfg(feature = "gamestream")]
-        {
-            *state.gs.stream.lock().unwrap() = Some(crate::gamestream::stream::StreamConfig {
-                width: 1920,
-                height: 1080,
-                fps: 60,
-                packet_size: 1024,
-                bitrate_kbps: 20_000,
-                codec: crate::encode::Codec::H265,
-                chroma: crate::encode::ChromaFormat::Yuv420,
-                min_fec: 0,
-                hdr: false,
-                slices: 1, // no-request default; hardware decoders get single-slice AUs
-                encrypt_video: false,
-                studio_asked: crate::session_plan::StudioAsk::default(),
-                encoder: crate::encode::resolve(),
-                mirrored: false,
-                joined: None,
-            });
-        }
-
-        assert!(state.end_session("test"), "video was live");
-        assert!(!state.streaming.load(Ordering::SeqCst));
-        assert!(!state.audio_streaming.load(Ordering::SeqCst));
-        assert!(state.launch.lock().unwrap().is_none());
-        #[cfg(feature = "gamestream")]
-        assert!(state.gs.stream.lock().unwrap().is_none());
-
-        // Second end (`/cancel` racing ENet Disconnect) is a no-op.
-        assert!(!state.end_session("test again"));
-    }
-
-    /// Compat plane has no close code, so this flag is the only difference between a
-    /// player stop and a vanished client. Forgetting it silently downgrades a stop to a drop.
-    #[test]
-    fn quit_marks_a_teardown_deliberate_and_a_plain_end_does_not() {
-        use std::sync::atomic::Ordering;
-        let state = test_state();
-        assert!(
-            !state.quit.load(Ordering::SeqCst),
-            "a fresh session is undecided"
-        );
-
-        // A drop (ENet vanish / unreachable client) must leave it clear.
-        state.streaming.store(true, Ordering::SeqCst);
-        state.end_session("client unreachable");
-        assert!(!state.quit.load(Ordering::SeqCst));
-
-        state.streaming.store(true, Ordering::SeqCst);
-        assert!(state.quit_session("client /cancel"), "video was live");
-        assert!(state.quit.load(Ordering::SeqCst));
-        assert!(!state.streaming.load(Ordering::SeqCst));
-    }
-
-    /// Each row: what is live before the end, and whether it is a quit. Every end lowers both
-    /// flags and takes the launch; it answers whether video was live, and only a quit sets `quit`.
-    #[test]
-    fn an_end_answers_for_video_alone() {
-        use std::sync::atomic::Ordering;
-        for (video, audio, launch, quit) in [
-            (false, false, false, false),
-            (false, false, false, true),
-            (true, false, false, false),
-            (false, true, false, false),
-            (false, false, true, false),
-            (false, true, true, true),
-            (true, true, true, true),
-        ] {
-            let state = test_state();
-            state.streaming.store(video, Ordering::SeqCst);
-            state.audio_streaming.store(audio, Ordering::SeqCst);
-            if launch {
-                *state.launch.lock().unwrap() = Some(crate::gamestream::LaunchSession {
-                    gcm_key: [0; 16],
-                    rikeyid: 0,
-                    width: 1280,
-                    height: 720,
-                    fps: 60,
-                    appid: 1,
-                    host_audio: false,
-                    peer_ip: None,
-                    owner_fp: None,
-                });
-            }
-            let row = (video, audio, launch, quit);
-            let answer = if quit {
-                state.quit_session("row")
-            } else {
-                state.end_session("row")
-            };
-            assert_eq!(answer, video, "{row:?}");
-            assert!(!state.streaming.load(Ordering::SeqCst), "{row:?}");
-            assert!(!state.audio_streaming.load(Ordering::SeqCst), "{row:?}");
-            assert!(state.launch.lock().unwrap().is_none(), "{row:?}");
-            assert_eq!(state.quit.load(Ordering::SeqCst), quit, "{row:?}");
-        }
-    }
 }

@@ -33,7 +33,7 @@ pub struct GameSnapshot {
 /// Compat plane's launched game, while it has one.
 ///
 /// The compat plane's registry entry carries no lease (`game: None`), so this
-/// slot is what keeps a Moonlight game on `/status`. One `AppState.launch`
+/// slot is what keeps a Moonlight game on `/status`. One `GsState.launch`
 /// means one slot.
 fn gs_game() -> &'static Mutex<Option<Arc<crate::gamelease::LeaseShared>>> {
     static SLOT: OnceLock<Mutex<Option<Arc<crate::gamelease::LeaseShared>>>> = OnceLock::new();

@@ -21,7 +21,7 @@ async fn paired_clients_list_and_unpair() {
     let fingerprint = hex::encode(Sha256::digest(&der));
     // `AppState::new` loads paired.json; clear before seeding so a real pairing never lands at [0].
     {
-        let mut p = state.paired.lock().unwrap();
+        let mut p = state.gs.paired.lock().unwrap();
         p.clear();
         // Cloned, not moved: the unpair-all section at the end of this test re-seeds it.
         p.push(der.clone());
@@ -43,8 +43,8 @@ async fn paired_clients_list_and_unpair() {
         // owner_fp is the sha256 of the cert DER — the bytes `fingerprint` encodes.
         let mut owner = [0u8; 32];
         owner.copy_from_slice(&hex::decode(&fingerprint).unwrap());
-        state.streaming.store(true, Ordering::SeqCst);
-        *state.launch.lock().unwrap() = Some(LaunchSession {
+        state.gs.streaming.store(true, Ordering::SeqCst);
+        *state.gs.launch.lock().unwrap() = Some(LaunchSession {
             gcm_key: [0; 16],
             rikeyid: 0,
             width: 1920,
@@ -71,12 +71,12 @@ async fn paired_clients_list_and_unpair() {
     {
         use std::sync::atomic::Ordering;
         assert!(
-            state.launch.lock().unwrap().is_none(),
+            state.gs.launch.lock().unwrap().is_none(),
             "unpair must end the revoked client's live session"
         );
-        assert!(!state.streaming.load(Ordering::SeqCst));
+        assert!(!state.gs.streaming.load(Ordering::SeqCst));
         assert!(
-            state.quit.load(Ordering::SeqCst),
+            state.gs.quit.load(Ordering::SeqCst),
             "the teardown is deliberate (quit), not a drop"
         );
     }
@@ -101,16 +101,16 @@ async fn paired_clients_list_and_unpair() {
     let second_fp = hex::encode(Sha256::digest(&second_der));
     {
         use std::sync::atomic::Ordering;
-        let mut p = state.paired.lock().unwrap();
+        let mut p = state.gs.paired.lock().unwrap();
         p.clear();
         p.push(der.clone());
         p.push(second_der);
-        state.quit.store(false, Ordering::SeqCst);
-        state.streaming.store(true, Ordering::SeqCst);
+        state.gs.quit.store(false, Ordering::SeqCst);
+        state.gs.streaming.store(true, Ordering::SeqCst);
         // Session owned by the second client — bulk delete must end whichever revoked cert owns it.
         let mut owner = [0u8; 32];
         owner.copy_from_slice(&hex::decode(&second_fp).unwrap());
-        *state.launch.lock().unwrap() = Some(LaunchSession {
+        *state.gs.launch.lock().unwrap() = Some(LaunchSession {
             gcm_key: [0; 16],
             rikeyid: 0,
             width: 1920,
@@ -138,10 +138,10 @@ async fn paired_clients_list_and_unpair() {
     {
         use std::sync::atomic::Ordering;
         assert!(
-            state.launch.lock().unwrap().is_none(),
+            state.gs.launch.lock().unwrap().is_none(),
             "unpair-all must end the live session of any client it revokes"
         );
-        assert!(state.quit.load(Ordering::SeqCst));
+        assert!(state.gs.quit.load(Ordering::SeqCst));
     }
     assert_eq!(life.reason(), operator, "the summary names an unpair-all");
     // Same persist check: a resurrected pairing would re-open the control port.
@@ -171,7 +171,7 @@ async fn client_label_round_trips_scrubs_and_is_forgotten_on_unpair() {
     let der = pem.contents.clone();
     let fingerprint = hex::encode(Sha256::digest(&der));
     {
-        let mut p = state.paired.lock().unwrap();
+        let mut p = state.gs.paired.lock().unwrap();
         p.clear();
         p.push(der.clone());
     }

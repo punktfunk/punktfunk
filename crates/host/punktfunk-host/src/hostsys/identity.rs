@@ -223,6 +223,7 @@ fn generate(alg: &'static rcgen::SignatureAlgorithm) -> Result<(String, String)>
 }
 
 /// This machine as every plane advertises it.
+#[derive(Clone)]
 pub struct Host {
     pub hostname: String,
     /// Persisted per-host id. Echoed in serverinfo and matched on pairing.

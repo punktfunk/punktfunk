@@ -292,7 +292,11 @@ pub(crate) async fn apply_update(
 /// words it; `None` means it started.
 fn apply_here(st: &MgmtState, force: bool) -> Option<Response> {
     // Either streaming plane counts as an active session (`get_status` same).
-    let session_active = st.app.streaming.load(std::sync::atomic::Ordering::SeqCst)
+    let session_active = st
+        .app
+        .gs
+        .streaming
+        .load(std::sync::atomic::Ordering::SeqCst)
         || !crate::session_status::snapshot().is_empty();
     let refused = update::start_apply(force, session_active).err()?;
     Some(match refused {
