@@ -12,17 +12,23 @@
 //! Both sink modes advertise the session channel count, so a game can produce
 //! 5.1/7.1 when local hardware is stereo.
 //!
+//! An isolated session captures the [`HeldSink`] its apps are pinned to, in every mode. Its
+//! own desktop sink is the default and plays into the held sink. Where the mode would follow
+//! the box's output, the host plays the held sink instead and the default is left alone.
+//!
 //! `!Send` MainLoop/Stream live on a dedicated thread; interleaved `f32` leaves
 //! over a bounded channel (drop, never block the loop). Drop quits the loop
-//! and tears the sink so a surround session can replace a stereo capturer
-//! without leaking a consumer (a wedged link head-blocks the daemon).
+//! and takes down the sinks the capturer made, without leaking a consumer (a wedged
+//! link head-blocks the daemon). The held sink outlives it.
 
+mod held_sink;
 mod host_bridge;
 mod mic;
 mod monitor_rate;
 mod pad_card_volume;
 pub mod pad_sink;
 mod playing_apps;
+pub(crate) use held_sink::HeldSink;
 pub use playing_apps::playing_apps;
 pub mod pad_usb;
 mod pw_oneshot;
@@ -82,9 +88,8 @@ impl CaptureMode {
     }
 }
 
-/// Whether capture owns a per-capturer sink that isolation can env-route into.
-/// Monitor mode (`PUNKTFUNK_STREAM_SINK=0`) has none, so isolation's audio
-/// half degrades to shared.
+/// Whether a shared session's capture owns a sink. Monitor mode (`PUNKTFUNK_STREAM_SINK=0`)
+/// makes none. An isolated session holds one in every mode.
 pub fn sink_capture_active() -> bool {
     capture_mode().owns_sink()
 }
@@ -145,6 +150,72 @@ struct CaptureNodes {
     capture: String,
     /// Monitor mode: the sink whose monitor to tap. `None` taps the default sink.
     target: Option<String>,
+    /// `sink` is an isolated session's [`HeldSink`], which this capturer does not make.
+    held: Option<Held>,
+    /// A desktop sink this capturer makes and links into the held sink.
+    desktop: Option<String>,
+}
+
+/// An isolated session's capture of its held sink.
+#[derive(Debug, Clone, Copy)]
+struct Held {
+    /// The rate the sink was made at, which the graph runs at.
+    rate_hz: u32,
+    plan: IsolatedPlan,
+}
+
+/// What an isolated session's capture does beside reading its held sink.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct IsolatedPlan {
+    /// The host plays the held sink, folded to its output's channels.
+    playthrough: bool,
+    /// A desktop sink is the box's default while the session streams, and plays into the held
+    /// sink. Nothing is pinned to it, so its release moves only the desktop's apps.
+    desktop: bool,
+}
+
+/// The plan for an isolated session. The host plays its sound on the session's own ask,
+/// `keeps_host`, the operator's setting or monitor mode in `env`, never on another session's ask.
+/// The box's default is shared, so its claim yields to any of them, as `box_mode` says.
+fn isolated_plan(
+    keeps_host: bool,
+    output: pf_host_config::AudioOutputMode,
+    env: CaptureMode,
+    box_mode: CaptureMode,
+) -> IsolatedPlan {
+    let follows_output = keeps_host || output.keeps_default() || env == CaptureMode::Monitor;
+    IsolatedPlan {
+        playthrough: follows_output || output.prefers_host_hardware(),
+        desktop: !follows_output && box_mode != CaptureMode::Monitor,
+    }
+}
+
+/// Whether the host bridge plays `sink` on the host output, and pins voice apps there. The
+/// operator's settings decide for a shared sink; an isolated session's plan has read them.
+fn bridge_jobs(
+    mode: CaptureMode,
+    held: Option<IsolatedPlan>,
+    output: pf_host_config::AudioOutputMode,
+    voice: pf_host_config::VoiceChatRoute,
+) -> (bool, bool) {
+    let voice_host = voice == pf_host_config::VoiceChatRoute::Host;
+    match held {
+        Some(plan) => (plan.playthrough, plan.desktop && voice_host),
+        None => (
+            mode == CaptureMode::NullSink && output.prefers_host_hardware(),
+            mode.owns_sink() && voice_host,
+        ),
+    }
+}
+
+/// Where a capturer's sink comes from.
+enum SinkFrom<'a> {
+    /// The capturer makes it, under this name or a unique one, and takes it down.
+    Own(Option<&'a str>),
+    /// An isolated session's, held past this capturer.
+    Held(&'a HeldSink, IsolatedPlan),
+    /// Another session's.
+    Tap(&'a str),
 }
 
 /// Linux capture-rate answer for the hi-res gate (`design/hi-res-audio.md`).
@@ -195,7 +266,8 @@ pub struct PwAudioCapturer {
     /// After every claim: the operator's output for the thread's [`host_bridge`].
     host: pipewire::channel::Sender<Option<String>>,
     sink_name: Option<String>,
-    claimed: bool,
+    /// The sink this capturer holds the default claim on.
+    claimed: Option<String>,
     /// Shared with the PipeWire thread so drop counting can tell "encode fell
     /// behind" from "nobody is reading". A parked capturer outlives its
     /// session after [`idle`](AudioCapturer::idle); without this, a full hand-off
@@ -223,31 +295,48 @@ impl PwAudioCapturer {
         Self::open_named(channels, rate_hz, None, false)
     }
 
-    /// [`open`](Self::open) with a caller-chosen sink `node.name` so isolation
-    /// can pin nested apps (`PULSE_SINK`) to the same node it captures.
-    /// Must keep the `punktfunk-speaker` prefix (the claim's staleness rule
-    /// matches on it). Ignored in monitor mode.
+    /// [`open`](Self::open) with a caller-chosen sink `node.name`. It must keep
+    /// the `punktfunk-speaker` prefix (the claim's staleness rule matches on
+    /// it). Ignored in monitor mode.
     ///
     /// `tap` taps that sink's monitor without minting it: the sink belongs to
-    /// the session this one joined. The tap still claims it, so the owner's
-    /// release cannot restore the default while this session reads it.
+    /// the session this one joined. The tap still claims a shared sink, so the
+    /// owner's release cannot restore the default while this session reads it.
     pub fn open_named(
         channels: u32,
         rate_hz: u32,
         sink_override: Option<&str>,
         tap: bool,
     ) -> Result<PwAudioCapturer> {
+        let sink = match sink_override {
+            Some(name) if tap => SinkFrom::Tap(name),
+            name => SinkFrom::Own(name),
+        };
+        Self::open_from(channels, rate_hz, sink, OpenPolicy::now())
+    }
+
+    /// Start the capture thread on `sink` under `policy`, then claim the default for a shared one.
+    fn open_from(
+        channels: u32,
+        rate_hz: u32,
+        sink: SinkFrom<'_>,
+        policy: OpenPolicy,
+    ) -> Result<PwAudioCapturer> {
         anyhow::ensure!(
             matches!(channels, 1 | 2 | 6 | 8),
             "unsupported audio channel count {channels} (want 2, 6 or 8)"
         );
         anyhow::ensure!(rate_hz > 0, "audio capture rate must be positive");
-        let target = sink_override.filter(|_| tap).map(str::to_string);
-        let policy = OpenPolicy::now();
-        let mode = if target.is_some() {
-            CaptureMode::Monitor
-        } else {
-            policy.mode
+        let (mode, name, target, held) = match sink {
+            SinkFrom::Own(name) => (policy.mode, name, None, None),
+            SinkFrom::Held(sink, plan) => {
+                let held = Held {
+                    rate_hz: sink.rate_hz,
+                    plan,
+                };
+                (CaptureMode::NullSink, Some(sink.name()), None, Some(held))
+            }
+            SinkFrom::Tap(name) => (CaptureMode::Monitor, None, Some(name.to_string()), None),
         };
         // Unique per capturer: overlapping instances must not alias, and a
         // fresh name gets unity WirePlumber volume, not the previous run's.
@@ -257,9 +346,9 @@ impl PwAudioCapturer {
             SEQ.fetch_add(1, Ordering::Relaxed)
         };
         let pid = std::process::id();
-        let sink_node = sink_override
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("{}-{pid}-{seq}", stream_sink::SINK_NAME_PREFIX));
+        let unique = format!("{}-{pid}-{seq}", stream_sink::SINK_NAME_PREFIX);
+        let desktop = held.filter(|h| h.plan.desktop).map(|_| unique.clone());
+        let sink_node = name.map(str::to_string).unwrap_or(unique);
         let nodes = CaptureNodes {
             mode,
             // StreamSink: the capture stream IS the sink, so it wears that name.
@@ -271,6 +360,8 @@ impl PwAudioCapturer {
             },
             sink: mode.owns_sink().then_some(sink_node),
             target,
+            held,
+            desktop,
         };
         let (tx, rx) = sync_channel::<Vec<f32>>(64);
         let (spares, spares_rx) = sync_channel::<Vec<f32>>(SPARE_CHUNKS);
@@ -283,6 +374,14 @@ impl PwAudioCapturer {
         let (quit_tx, quit_rx) = pipewire::channel::channel::<Terminate>();
         let (host_tx, host_rx) = pipewire::channel::channel::<Option<String>>();
         let sink_name = nodes.sink.clone().or_else(|| nodes.target.clone());
+        // An isolated session claims its desktop sink, never the held one: apps are pinned to
+        // that, and WirePlumber moves a stream off its target when the target stops being the
+        // default.
+        let claim = match (&nodes.desktop, &sink_name) {
+            (Some(desktop), _) => Some(desktop.clone()),
+            (None, Some(name)) if !crate::isolated::is_isolated_sink(name) => Some(name.clone()),
+            _ => None,
+        };
         // Opens at session start, so the consumer is live from the first chunk.
         let active = Arc::new(AtomicBool::new(true));
         let thread_active = Arc::clone(&active);
@@ -315,21 +414,20 @@ impl PwAudioCapturer {
             },
         )?;
         // Routing claim starts with the session; release is `idle()` or Drop.
-        let claimed = match &sink_name {
-            Some(name) => {
-                stream_sink::claim(name);
-                let _ = host_tx.send(stream_sink::host_sink());
-                true
+        if sink_name.is_some() {
+            match &claim {
+                Some(name) => stream_sink::claim(name),
+                None => stream_sink::note_host(),
             }
-            None => false,
-        };
+            let _ = host_tx.send(stream_sink::host_sink());
+        }
         Ok(PwAudioCapturer {
             chunks: rx,
             channels,
             quit: quit_tx,
             host: host_tx,
             sink_name,
-            claimed,
+            claimed: claim,
             active,
             negotiated_rate,
             policy,
@@ -351,9 +449,8 @@ impl Drop for PwAudioCapturer {
         // Receiver dies with us; remaining producer pushes must not count as
         // encode-thread-behind.
         self.active.store(false, Ordering::Relaxed);
-        if let (true, Some(name)) = (self.claimed, &self.sink_name) {
-            self.claimed = false;
-            stream_sink::release(name);
+        if let Some(name) = self.claimed.take() {
+            stream_sink::release(&name);
         }
         // Failed send means the thread already exited — nothing to tear down.
         let _ = self.quit.send(Terminate);
@@ -414,9 +511,8 @@ impl AudioCapturer for PwAudioCapturer {
     fn idle(&mut self) {
         // Parked: channel fills and stays full; those drops are nobody's fault.
         self.active.store(false, Ordering::Relaxed);
-        if let (true, Some(name)) = (self.claimed, &self.sink_name) {
-            self.claimed = false;
-            stream_sink::release(name);
+        if let Some(name) = self.claimed.take() {
+            stream_sink::release(&name);
         }
         // No session to route for: pins and playthrough links come down.
         let _ = self.host.send(None);
@@ -949,12 +1045,15 @@ fn report_graph_driver(bridge: &host_bridge::HostBridge, expected: Option<&str>,
 
 /// The capture stream's properties per [`CaptureMode`]. `node_latency` is
 /// `<quantum frames>/<rate>`, one string for every arm so they can't drift.
+/// `folds`: the capture has fewer channels than its sink, so PipeWire downmixes, normalized so
+/// that a full mix stays below full scale.
 fn capture_props(
     mode: CaptureMode,
     sink: Option<&str>,
     capture: &str,
     target: Option<&str>,
     node_latency: &str,
+    folds: bool,
 ) -> Result<pipewire::properties::PropertiesBox> {
     use pipewire as pw;
     use pw::properties::properties;
@@ -1021,6 +1120,9 @@ fn capture_props(
     };
     // ~5 ms quantum, one protocol frame, at the session rate.
     p.insert(*pw::keys::NODE_LATENCY, node_latency);
+    if folds {
+        p.insert("channelmix.normalize", "true");
+    }
     Ok(p)
 }
 
@@ -1050,7 +1152,11 @@ fn pw_thread(
         sink: sink_name,
         capture: capture_name,
         target,
+        held,
+        desktop,
     } = nodes;
+    // The graph runs at the sink's rate, which a held sink keeps from an earlier session.
+    let clock_hz = held.map_or(rate_hz, |h| h.rate_hz);
     // Boosts THIS mainloop thread, not the capture callback. `RT_PROCESS`
     // runs `process()` on libpipewire's data loop (`SCHED_RR`). Kept: this
     // thread still dispatches state/format, and IS the capture thread in
@@ -1063,11 +1169,23 @@ fn pw_thread(
 
         // What the operator hears: playthrough links and voice-chat pins once
         // the claim reports the host output. Also names nodes for the driver line.
-        let bridge = Rc::new(RefCell::new(host_bridge::HostBridge::new(
-            sink_name.as_deref().unwrap_or(""),
-            mode == CaptureMode::NullSink,
-            mode.owns_sink(),
-        )));
+        let cfg = pf_host_config::config();
+        let plan = held.map(|h| h.plan);
+        let (playthrough, voice) =
+            bridge_jobs(mode, plan, cfg.audio_output_mode, cfg.audio_voice_chat);
+        let mut bridge =
+            host_bridge::HostBridge::new(sink_name.as_deref().unwrap_or(""), playthrough, voice);
+        // An isolated session's sinks: the desktop's, playing into the held sink, and the fold
+        // the host plays it through. Both end with this connection.
+        if let Some(name) = &desktop {
+            let sink = host_bridge::MadeSink::new(&core, name, channels.max(2), clock_hz)?;
+            bridge.desktop = Some(sink);
+        }
+        if held.is_some() && playthrough {
+            let name = format!("{capture_name}-fold");
+            bridge.fold = Some(host_bridge::MadeSink::new(&core, &name, 8, clock_hz)?);
+        }
+        let bridge = Rc::new(RefCell::new(bridge));
         // Quit flushes the bridge's undo first: a pin left behind would keep a
         // voice app off the default after the session.
         let quit_seq: Rc<RefCell<Option<spa::utils::result::AsyncSeq>>> =
@@ -1096,7 +1214,7 @@ fn pw_thread(
                 if host.is_none() {
                     b.clear(&core);
                 }
-                b.set_host(&core, host);
+                b.set_host(host);
                 b.sync(&core);
             }
         });
@@ -1133,9 +1251,9 @@ fn pw_thread(
         // Null-sink mode: a real `support.null-audio-sink` adapter (a driver
         // with its own `timerfd`). Created before the capture stream so
         // `target.object` resolves; no `object.linger`, so it dies with this
-        // connection — which the loop thread's exit relies on.
+        // connection. A held sink is already there, on its owner's.
         let _sink_node = match mode {
-            CaptureMode::NullSink => Some(create_null_sink(
+            CaptureMode::NullSink if held.is_none() => Some(create_null_sink(
                 &core,
                 sink_name
                     .as_deref()
@@ -1165,6 +1283,7 @@ fn pw_thread(
             &capture_name,
             target.as_deref(),
             &node_latency,
+            held.is_some() && channels < 8,
         )?;
         // Rc, not Box: the registry callbacks below re-plan this stream's quantum.
         let stream = pw::stream::StreamRc::new(core.clone(), "punktfunk-audio", props)
@@ -1183,12 +1302,10 @@ fn pw_thread(
                 if held.replace(want) == want {
                     return;
                 }
-                let frames = if want {
-                    pow2_quantum_frames(rate_hz)
-                } else {
-                    0
-                };
-                events.forced_frames.store(frames, Ordering::Relaxed);
+                // Forced in frames of the graph's clock, received in frames of this stream's.
+                let at = |hz| if want { pow2_quantum_frames(hz) } else { 0 };
+                let frames = at(clock_hz);
+                events.forced_frames.store(at(rate_hz), Ordering::Relaxed);
                 force_stream_quantum(&stream, frames);
                 tracing::info!(
                     forced_frames = frames,
@@ -1257,7 +1374,16 @@ fn pw_thread(
             })
             .global_remove({
                 let bridge = bridge.clone();
+                let mainloop = mainloop.clone();
+                let sink = sink_name.clone();
                 move |id| {
+                    // A held sink is not this connection's. WirePlumber 0.4 moves a capture whose
+                    // target went to the default's monitor, so the capture ends and reopens.
+                    let name = bridge.borrow().node_name(id).map(str::to_owned);
+                    if held.is_some() && name.is_some() && name == sink {
+                        tracing::info!("held stream sink gone — audio capture ends");
+                        mainloop.quit();
+                    }
                     bridge.borrow_mut().on_remove(id);
                     sync_quantum();
                 }
@@ -1401,6 +1527,21 @@ pub(super) fn open_audio_capture_named(
         .map(|c| Box::new(c) as Box<dyn AudioCapturer>)
 }
 
+/// Capture an isolated session's held sink, in every [`CaptureMode`]: its apps play into it and
+/// nowhere else. `keeps_host`: this session asked the host to go on playing.
+pub(crate) fn open_isolated_capture(
+    channels: u32,
+    rate_hz: u32,
+    held: &HeldSink,
+    keeps_host: bool,
+) -> Result<Box<dyn AudioCapturer>> {
+    let policy = OpenPolicy::now();
+    let env = capture_mode_from(std::env::var("PUNKTFUNK_STREAM_SINK").ok().as_deref());
+    let plan = isolated_plan(keeps_host, policy.output, env, policy.mode);
+    PwAudioCapturer::open_from(channels, rate_hz, SinkFrom::Held(held, plan), policy)
+        .map(|c| Box::new(c) as Box<dyn AudioCapturer>)
+}
+
 /// Stream/null-sink mode can mint a per-session sink; monitor mode shares the default output.
 pub(super) fn per_session_sink_possible() -> bool {
     sink_capture_active()
@@ -1482,7 +1623,15 @@ mod tests {
     fn capture_props_per_mode() {
         pipewire::init();
         let get = |mode, sink, target| {
-            let p = capture_props(mode, sink, "punktfunk-capture-1", target, "240/48000").unwrap();
+            let p = capture_props(
+                mode,
+                sink,
+                "punktfunk-capture-1",
+                target,
+                "240/48000",
+                false,
+            )
+            .unwrap();
             let keys = [
                 "node.name",
                 "target.object",
@@ -1523,7 +1672,7 @@ mod tests {
                 None
             ]
         );
-        assert!(capture_props(CaptureMode::NullSink, None, "c", None, "240/48000").is_err());
+        assert!(capture_props(CaptureMode::NullSink, None, "c", None, "240/48000", false).is_err());
     }
 
     /// Created-sink invariants. None fail loudly if they silently change.
@@ -1641,6 +1790,81 @@ mod tests {
         assert_eq!(ud.rate_hz(), 96_000);
     }
 
+    /// An isolated session's sound plays on the host on its own ask, the operator's setting or
+    /// `PUNKTFUNK_STREAM_SINK=0`. Another session's ask only keeps the box's default.
+    #[test]
+    fn an_isolated_plan_reads_only_its_own_ask() {
+        use pf_host_config::AudioOutputMode::{ClientOnly, FollowDefault, HostAndClient};
+        let plan = |playthrough, desktop| IsolatedPlan {
+            playthrough,
+            desktop,
+        };
+        let (null, stream, monitor) = (
+            CaptureMode::NullSink,
+            CaptureMode::StreamSink,
+            CaptureMode::Monitor,
+        );
+        assert_eq!(
+            isolated_plan(false, ClientOnly, null, null),
+            plan(false, true)
+        );
+        assert_eq!(
+            isolated_plan(false, ClientOnly, stream, stream),
+            plan(false, true)
+        );
+        assert_eq!(
+            isolated_plan(true, ClientOnly, null, monitor),
+            plan(true, false)
+        );
+        assert_eq!(
+            isolated_plan(false, HostAndClient, null, null),
+            plan(true, true)
+        );
+        assert_eq!(
+            isolated_plan(false, FollowDefault, null, monitor),
+            plan(true, false)
+        );
+        assert_eq!(
+            isolated_plan(false, ClientOnly, monitor, monitor),
+            plan(true, false)
+        );
+        let another_asked = isolated_plan(false, ClientOnly, null, monitor);
+        assert_eq!(another_asked, plan(false, false));
+    }
+
+    /// The host bridge plays an isolated session's sink as its plan says, whatever the mode,
+    /// and a shared sink as the operator's settings say.
+    #[test]
+    fn the_bridge_follows_an_isolated_plan() {
+        use pf_host_config::{AudioOutputMode::*, VoiceChatRoute::*};
+        let plan = IsolatedPlan {
+            playthrough: true,
+            desktop: true,
+        };
+        let null = CaptureMode::NullSink;
+        assert_eq!(
+            bridge_jobs(null, Some(plan), ClientOnly, Host),
+            (true, true)
+        );
+        let quiet = IsolatedPlan {
+            playthrough: false,
+            desktop: false,
+        };
+        assert_eq!(
+            bridge_jobs(null, Some(quiet), HostAndClient, Host),
+            (false, false)
+        );
+        assert_eq!(
+            bridge_jobs(null, None, HostAndClient, Stream),
+            (true, false)
+        );
+        let monitor = CaptureMode::Monitor;
+        assert_eq!(
+            bridge_jobs(monitor, None, HostAndClient, Host),
+            (false, false)
+        );
+    }
+
     #[test]
     fn pow2_quantum_scales_with_the_rate() {
         assert_eq!(pow2_quantum_frames(48_000), 256);
@@ -1651,6 +1875,7 @@ mod tests {
     #[test]
     #[ignore = "needs a PipeWire session with WirePlumber and pw-cat — run with --ignored"]
     fn quantum_follows_a_ryujinx_stream() {
+        let _pw = crate::audio_test_lock();
         let mut cap = PwAudioCapturer::open(2, SAMPLE_RATE).unwrap();
         let sink = cap.sink_name().unwrap().to_owned();
         // Silence into the sink under an app name; the first player keeps the sink running.

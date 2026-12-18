@@ -1018,6 +1018,7 @@ mod tests {
     /// is the static's only toucher, so it owns the counter for its run.
     #[test]
     fn keep_host_audio_guard_counts_overlapping_sessions() {
+        let _lock = crate::audio_test_lock();
         assert!(!session_keeps_default());
         let a = keep_host_audio_guard();
         assert!(session_keeps_default());

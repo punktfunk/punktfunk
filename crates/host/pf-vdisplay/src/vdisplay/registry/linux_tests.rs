@@ -851,6 +851,36 @@ fn a_suspend_runs_a_kept_display_down_to_the_grace() {
     });
 }
 
+/// A kept display counts for its isolation id only while its compositor runs. One whose game quit
+/// stays in the pool until the next acquire.
+#[test]
+fn a_dead_kept_display_does_not_keep_its_isolation() {
+    in_child(
+        "a_dead_kept_display_does_not_keep_its_isolation",
+        &[],
+        || {
+            assert!(!registry::isolation_lives("cafe0123"), "nothing pooled");
+            let mut child = std::process::Command::new("sleep")
+                .arg("60")
+                .spawn()
+                .expect("spawn sleep");
+            let fake = spawning("gamescope");
+            let pid = child.id();
+            fake.script(|s| {
+                s.isolation = Some("cafe0123".into());
+                s.pid = Some(pid);
+            });
+            assert!(registry::park(&mut fake.boxed(), MODE).expect("park"));
+            assert!(registry::isolation_lives("cafe0123"));
+            assert!(!registry::isolation_lives("cafe0124"), "another id");
+            child.kill().expect("kill sleep");
+            child.wait().expect("reap sleep");
+            assert_eq!(pool(), [("gamescope", lifecycle::State::Pinned)]);
+            assert!(!registry::isolation_lives("cafe0123"));
+        },
+    );
+}
+
 /// A pre-warmed display outlives a keep_alive that is off. A second pre-warm adopts
 /// it and leaves it parked. Once a session claims it the policy applies again.
 #[test]

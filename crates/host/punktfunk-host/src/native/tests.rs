@@ -62,28 +62,70 @@ fn a_dial_holds_until_its_seat_runs_or_falls_back() {
     );
 }
 
-/// Two sessions on one profile at once: `<seat>` then `<seat>-2`, each with its own sink,
-/// and the id frees when its session ends.
+/// Two sessions on one profile at once: `<id>` then `<id>-2`, and the id frees when its
+/// session ends.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_second_session_on_a_profile_gets_planes_of_its_own() {
-    let base = seat_id("5e1f00d1e2a7");
+fn a_second_session_on_a_profile_takes_an_id_of_its_own() {
+    let base = isolation_id("5e1f00d1e2a7");
     assert_eq!(base, "5e1f00d1");
-    let first = SeatClaim::take(&base);
-    let second = SeatClaim::take(&base);
+    let first = IsolationClaim::take(&base);
+    let second = IsolationClaim::take(&base);
     assert_eq!(
         (first.0.as_str(), second.0.as_str()),
         ("5e1f00d1", "5e1f00d1-2")
     );
-    let (a, b) = (session_isolation(&first.0), session_isolation(&second.0));
+    drop(first);
+    let again = IsolationClaim::take(&base);
+    assert_eq!(again.0, "5e1f00d1", "a freed id is taken again");
+}
+
+/// A sink bounds the next session's rate only while a live display plays into it. A claim drops
+/// the sink of a display the registry has no live entry for, and the next display makes its sink
+/// at its own session's rate.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "starts sink and mic nodes on the box's PipeWire — run with --ignored"]
+fn a_sink_bounds_the_next_session_only_while_its_display_runs() {
+    let (iso, held) = session_isolation("feed0004", 48_000);
+    let hold = iso.audio.clone().expect("an isolated session's nodes");
+    let display = hold.display_starts();
+    assert_eq!(held.audio.held_rate(), Some(48_000));
+    let (claim, held_rate) = claim_isolation("feed0004c0de");
+    assert_eq!((claim.0.as_str(), held_rate), ("feed0004", None));
+    drop((claim, display));
+    let (_, again) = session_isolation("feed0004", 96_000);
+    assert!(
+        Arc::ptr_eq(&held, &again),
+        "a reconnect takes the nodes still held"
+    );
+    let display = hold.display_starts();
+    assert_eq!(held.audio.held_rate(), Some(96_000));
+    drop(display);
+    assert_eq!(held.audio.held_rate(), None, "its display ended");
+}
+
+/// Two ids have a sink, a mic and a relay each, and an id's next session takes the nodes that
+/// something still holds.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "starts mic nodes on the box's PipeWire — run with --ignored"]
+fn an_isolation_id_keeps_its_nodes_while_they_are_held() {
+    let ((a, held), (b, _)) = (
+        session_isolation("feed0001", 48_000),
+        session_isolation("feed0002", 48_000),
+    );
+    assert_ne!(a.audio, b.audio);
     assert_ne!(a.ei_relay, b.ei_relay);
     assert_ne!(a.mic_source, b.mic_source);
-    if a.sink.is_some() {
-        assert_ne!(a.sink, b.sink);
-    }
-    drop(first);
-    let again = SeatClaim::take(&base);
-    assert_eq!(again.0, "5e1f00d1", "a freed id is taken again");
+    assert_ne!(a.sink, b.sink);
+    let (c, _) = session_isolation("feed0001", 48_000);
+    assert_eq!(a.audio, c.audio, "a reconnect takes the nodes still held");
+    drop((a, c, held));
+    assert!(
+        held_audio("feed0001").is_none(),
+        "nothing held: the next session starts new ones"
+    );
 }
 
 /// The accept loop's address-validation gate. A first contact is unvalidated; a Retry turns
@@ -1977,7 +2019,7 @@ async fn raw_hello(
 }
 
 /// A 720p60 `ClientHello` asking for `profile`, with `features`.
-fn plain_hello(
+pub(super) fn plain_hello(
     profile: Option<&str>,
     features: punktfunk_core::quic::v2::features::FeatureSet,
 ) -> ClientHello {

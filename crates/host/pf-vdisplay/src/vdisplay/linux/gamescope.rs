@@ -348,6 +348,12 @@ impl VirtualDisplay for GamescopeDisplay {
     }
 }
 
+/// What a spawned display lives on: its gamescope, then its hold on the sink and mic the apps
+/// inside have streams open on. In that order, so the apps end before the display does.
+fn keepalive(proc: GamescopeProc, audio: Option<crate::DisplayAudio>) -> Box<dyn Send> {
+    Box::new((proc, audio))
+}
+
 impl GamescopeDisplay {
     /// Bare headless gamescope at `mode`, running [`VirtualDisplay::set_launch_command`], told
     /// the picture is `mm` large on the client's glass. The output owns the process.
@@ -388,6 +394,13 @@ impl GamescopeDisplay {
         }
         let inst = SPAWN_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let log = spawn_log_path(inst);
+        // The apps' sink exists before they start: WirePlumber 0.4 leaves a stream pinned to a
+        // sink that appears later on the box's output.
+        let audio = self
+            .isolation
+            .as_ref()
+            .and_then(|i| i.audio.as_ref())
+            .map(crate::AudioHold::display_starts);
         // The rule the handshake chose the encoder's GPU by, so both land on one GPU.
         let gpu = pf_gpu::session::session_gpu(true);
         let child = spawn(
@@ -449,7 +462,7 @@ impl GamescopeDisplay {
         let mut out = VirtualOutput::owned(
             node_id,
             Some((mode.width, mode.height, mode.refresh_hz)),
-            Box::new(proc),
+            keepalive(proc, audio),
         );
         out.refresh_mhz = Some(session_mhz(mode));
         out.ownership = DisplayOwnership::Spawned;
@@ -1498,6 +1511,84 @@ pub fn ei_socket_file() -> std::path::PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A session's audio nodes that write down what the displays tell them: `starts` and `ends`
+    /// in `$HOME`, and whether `pid` was alive at the end.
+    struct Nodes(std::sync::atomic::AtomicU32);
+
+    impl crate::AudioNodes for Nodes {
+        fn display_starts(&self) {
+            crate::fake::note_home("audio", "starts");
+        }
+        fn display_ends(&self) {
+            let pid = self.0.load(std::sync::atomic::Ordering::SeqCst);
+            let line = format!("ends, gamescope alive: {}", crate::proc::pid_alive(pid));
+            crate::fake::note_home("audio", &line);
+        }
+    }
+
+    /// A display's sink exists before its gamescope starts, and the display holds it until its
+    /// gamescope has ended. The fake gamescope publishes its node only once the sink was made,
+    /// and writes down what it was pinned to.
+    #[test]
+    fn a_spawned_display_makes_its_sink_first_and_ends_after_its_gamescope() {
+        let name = "a_spawned_display_makes_its_sink_first_and_ends_after_its_gamescope";
+        let fake = std::env::temp_dir().join(format!("pf-gamescope-{}", std::process::id()));
+        std::fs::create_dir_all(&fake).expect("fake bin dir");
+        let bin = fake.join("gamescope");
+        let body = "#!/bin/sh\n[ \"$1\" = --version ] && exit 0\n\
+                    env > \"$HOME/gamescope-env\"\n\
+                    printf '%s\\n' \"$@\" > \"$HOME/gamescope-args\"\n\
+                    grep -q starts \"$HOME/audio\" && echo 'stream available on node ID: 42'\n\
+                    exec sleep 60\n";
+        std::fs::write(&bin, body).expect("fake gamescope");
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let env = [("PUNKTFUNK_GAMESCOPE_BIN", bin.to_str().unwrap())];
+        crate::fake::in_child(module_path!(), name, &env, || {
+            let nodes = std::sync::Arc::new(Nodes(Default::default()));
+            let mut iso = crate::SessionIsolation::new(
+                "feed0003".into(),
+                Some("punktfunk-speaker-iso-feed0003".into()),
+                Some("punktfunk-mic-feed0003".into()),
+            );
+            iso.audio = Some(crate::AudioHold::new(nodes.clone()));
+            let mut display = GamescopeDisplay {
+                isolation: Some(iso),
+                ..Default::default()
+            };
+            let mode = Mode {
+                width: 1280,
+                height: 720,
+                refresh_hz: 60,
+                refresh_mhz: 0,
+            };
+            let out = display
+                .create_spawn(mode, None, false)
+                .expect("the fake publishes a node");
+            let pid = out.pid.expect("a spawned display has a pid");
+            nodes.0.store(pid, std::sync::atomic::Ordering::SeqCst);
+            let env = crate::fake::home_lines("gamescope-env");
+            assert!(env.contains(&"PULSE_SINK=punktfunk-speaker-iso-feed0003".to_string()));
+            let args = crate::fake::home_lines("gamescope-args").join(" ");
+            assert!(
+                !format!("{env:?} {args}").contains("PIPEWIRE_NODE"),
+                "{args}"
+            );
+            drop(display);
+            assert_eq!(
+                crate::fake::home_lines("audio"),
+                ["starts"],
+                "held with the display"
+            );
+            drop(out);
+            assert_eq!(
+                crate::fake::home_lines("audio"),
+                ["starts", "ends, gamescope alive: false"]
+            );
+        });
+        let _ = std::fs::remove_dir_all(&fake);
+    }
 
     /// A fake `systemctl` for `test`'s [`crate::fake::in_child`]: its directory, and the `PATH`
     /// that puts it first. `systemctl --user <verb>` appends its arguments to

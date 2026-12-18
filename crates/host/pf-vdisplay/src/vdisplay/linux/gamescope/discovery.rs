@@ -1114,20 +1114,17 @@ fn refresh_envs<'a>(
         .collect()
 }
 
-/// `(DISPLAY, WAYLAND_DISPLAY, XAUTHORITY)` from a same-uid process on `seat` — matched by its
-/// `GAMESCOPE_WAYLAND_DISPLAY`. `DISPLAY` and `XAUTHORITY` can be absent. With `seat` `None` it
+/// The env of a same-uid process on `seat` — matched by its `GAMESCOPE_WAYLAND_DISPLAY`, the one
+/// variable sure to be there. With `seat` `None` it
 /// takes the first gamescope in `/proc`, which on a multi-seat host launches into somebody else's
 /// session.
-pub(super) fn discover_session_display_env(
-    seat: Option<&str>,
-) -> Option<(Option<String>, Option<String>, Option<String>)> {
-    crate::proc::own_pids().find_map(|(_, path)| {
-        let env = crate::proc::display_env(&path)?;
-        let gs_wayland = env
-            .gamescope_wayland
-            .filter(|v| seat.is_none_or(|want| v == want))?;
-        Some((env.display, Some(gs_wayland), env.xauthority))
-    })
+pub(super) fn discover_session_display_env(seat: Option<&str>) -> Option<crate::proc::DisplayEnv> {
+    crate::proc::own_pids()
+        .filter_map(|(_, path)| crate::proc::display_env(&path))
+        .find(|env| {
+            let on = env.gamescope_wayland.as_deref();
+            on.is_some_and(|v| seat.is_none_or(|want| v == want))
+        })
 }
 
 #[cfg(test)]

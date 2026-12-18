@@ -85,6 +85,14 @@ pub(super) struct AudioPlane {
 }
 
 impl AudioPlane {
+    /// The rate the capture runs at: the plane's on PCM, else the Opus rate.
+    pub(super) fn capture_rate_hz(&self) -> u32 {
+        match self.is_pcm() {
+            true => self.rate_hz,
+            false => crate::audio::SAMPLE_RATE,
+        }
+    }
+
     /// Opus 48 kHz 16-bit — the failed-gate answer and the pre-hi-res wire form.
     fn opus() -> AudioPlane {
         AudioPlane {
@@ -499,6 +507,9 @@ pub(super) struct Negotiated {
     /// This host's end of the path, for every `StreamConfig`.
     pub(super) host_link: punktfunk_core::quic::HostLink,
     pub(super) prep: Option<super::stream::PrepHandle>,
+    /// The isolation id of a session with planes of its own, until the planes take it. Freed
+    /// before `reservation`, which a reconnect waits on.
+    pub(super) isolation: std::sync::Mutex<Option<super::IsolationClaim>>,
     /// This connect's row in the admission table, until the planes register it. Dropped with
     /// the handshake when the session never gets that far.
     pub(super) reservation: std::sync::Mutex<Option<crate::vdisplay::admission::Reservation>>,
@@ -763,9 +774,17 @@ pub(super) async fn negotiate(
     // Capturer opens at this count (PipeWire pads silence; WASAPI AUTOCONVERTPCM up/downmixes).
     // Welcome echoes the value the audio thread will encode.
     let audio_channels = resolve_audio_channels(hello.audio_channels);
+    let (isolation, held_rate) = claim_isolation(
+        &n.resolved,
+        joined.is_some(),
+        compositor,
+        gamescope_route.as_ref(),
+    )
+    .await?;
     tracing::info!(
         requested = hello.audio_channels,
         resolved = audio_channels,
+        held_rate,
         "audio channels"
     );
 
@@ -836,7 +855,7 @@ pub(super) async fn negotiate(
     let chacha = wants_chacha(&hello);
     // AC-3 codes 7.1 as 5.1: Welcome, capture and encoder all take the plane's count.
     let (audio_plane, audio_channels) =
-        negotiate_audio_plane(&n, &hello, audio_channels, bitrate_kbps).await?;
+        negotiate_audio_plane(&n, &hello, audio_channels, held_rate, bitrate_kbps).await?;
     let (display_mm, monitor_mm) = (n.first.display_mm, n.first.monitor_mm);
     let mut terms = SessionTerms {
         hello,
@@ -899,6 +918,7 @@ pub(super) async fn negotiate(
         host_link,
         prep,
         reservation: std::sync::Mutex::new(reservation),
+        isolation: std::sync::Mutex::new(isolation),
         features: server_hello.features,
         resolved: n.resolved,
         launch_dropped,
@@ -2244,14 +2264,46 @@ async fn pcm_datagram(
     Some(now)
 }
 
+/// The isolation id of a session that gets planes of its own, held from here to its end, and the
+/// rate of the sink its running display holds. Both `None` for any other session. The planes take
+/// the same claim, so the sink they capture is the one the Welcome was settled on.
+async fn claim_isolation(
+    profile: &crate::profiles::Resolved,
+    joins: bool,
+    compositor: Option<crate::vdisplay::Compositor>,
+    route: Option<&crate::vdisplay::GamescopeRoute>,
+) -> Result<(Option<super::IsolationClaim>, Option<u32>)> {
+    #[cfg(target_os = "linux")]
+    if !joins && gets_own_planes(compositor, route) {
+        let profile = profile.id.clone();
+        let claimed = tokio::task::spawn_blocking(move || super::claim_isolation(&profile));
+        let (claim, held_rate) = claimed.await.context("isolation claim task")?;
+        return Ok((Some(claim), held_rate));
+    }
+    let _ = (profile, joins, compositor, route);
+    Ok((None, None))
+}
+
+/// The rate this session's capture can honestly deliver: a held sink's, which its apps render at,
+/// else what the device answers.
+async fn capture_rate(held_rate: Option<u32>) -> Result<crate::audio::CaptureRate> {
+    if let Some(rate_hz) = held_rate {
+        return Ok(crate::audio::CaptureRate::Engine(rate_hz));
+    }
+    tokio::task::spawn_blocking(crate::audio::probe_capture_rate)
+        .await
+        .context("audio capture-rate probe task")
+}
+
 /// Audio plane for Welcome and the channel count it codes: AC-3 / E-AC-3 passthrough when the
 /// client's sink asked and [`resolve_bitstream_plane`] holds; else Opus, or lossless PCM when
-/// client, operator, and the capture-rate probe all allow it. Each in the coupling the client
-/// asked for when this host knows it. Async for that blocking probe and [`pcm_datagram`].
+/// client, operator, and the [`capture_rate`] all allow it. Each in the coupling the client asked
+/// for when this host knows it. Async for the blocking rate probe and [`pcm_datagram`].
 async fn negotiate_audio_plane(
     n: &Negotiation<'_>,
     hello: &Hello,
     audio_channels: u8,
+    held_rate: Option<u32>,
     bitrate_kbps: u32,
 ) -> Result<(AudioPlane, u8)> {
     // quinn's current value: MTU discovery has not settled at Welcome. Passthrough only needs
@@ -2298,9 +2350,7 @@ async fn negotiate_audio_plane(
     // operator gate is default-on, so that bit is the only thing sparing ordinary sessions
     // an endpoint enumeration. `Unknown` is correct when we did not ask.
     let capture_rate = if hires_asked && hires_allowed {
-        tokio::task::spawn_blocking(crate::audio::probe_capture_rate)
-            .await
-            .context("audio capture-rate probe task")?
+        capture_rate(held_rate).await?
     } else {
         crate::audio::CaptureRate::Unknown
     };
@@ -3542,6 +3592,60 @@ pub(crate) mod tests {
                 "{rate}/{bits} with an unknowable capture rate"
             );
         }
+    }
+
+    /// A held sink bounds the lossless rate the Welcome states: its apps go on rendering at its
+    /// own. The plane is negotiated over a loopback connection, as a session's is.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_held_sink_bounds_the_lossless_rate() {
+        use punktfunk_core::quic::endpoint;
+        let server = endpoint::server("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = server.local_addr().unwrap();
+        let accept = tokio::spawn(async move { server.accept().await.unwrap().await.unwrap() });
+        let client = endpoint::client_insecure().unwrap();
+        let _client_conn = client.connect(addr, "punktfunk").unwrap().await.unwrap();
+        let conn = accept.await.unwrap();
+        let socket = Arc::new(std::net::UdpSocket::bind("127.0.0.1:0").unwrap());
+        let link = super::super::link::SessionLink::QuicV2(
+            conn.clone(),
+            Arc::new(super::super::link::V2Link::new(conn, socket)),
+        );
+        let first = crate::native::tests::plain_hello(None, Default::default());
+        let flags = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let n = Negotiation {
+            conn: &link,
+            first: &first,
+            source: Punktfunk1Source::Synthetic,
+            frames: 0,
+            bringup: &crate::bringup::Trace::start("test", Default::default()),
+            quit: &flags.0,
+            stop: &flags.1,
+            prep_done: std::sync::mpsc::sync_channel(1).0,
+            grants: 0,
+            expires_in_secs: 0,
+            resolved: crate::profiles::Resolved {
+                id: "feed0004".into(),
+                display_name: "Kid".into(),
+                os_account: crate::profiles::OsAccount::Operator,
+                home: Default::default(),
+                via: crate::profiles::ResolveVia::Asked,
+                owner: true,
+            },
+            knobs: SessionKnobs::read(),
+            rollover: None,
+            vr: None,
+        };
+        let mut hello = first.hello.clone();
+        hello.client_caps |= punktfunk_core::quic::CLIENT_CAP_AUDIO_HIRES;
+        (hello.audio_rate_hz, hello.audio_bits) = (96_000, pcm::BITS_24);
+        let plane = |held_rate| negotiate_audio_plane(&n, &hello, 2, held_rate, FAT_LINK_KBPS);
+        let (at_96k, _) = plane(Some(96_000)).await.unwrap();
+        assert_eq!((at_96k.is_pcm(), at_96k.rate_hz), (true, 96_000));
+        let (at_48k, _) = plane(Some(48_000)).await.unwrap();
+        assert_eq!(at_48k, AudioPlane::opus());
     }
 
     /// [`CaptureRate`](crate::audio::CaptureRate) contract, pinned away from the gate.

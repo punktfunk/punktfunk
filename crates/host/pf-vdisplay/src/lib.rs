@@ -43,12 +43,12 @@ pub(crate) fn emit_display_event(ev: DisplayEvent) {
 /// Re-exported so `crate::VirtualDisplay` stays the public name.
 #[path = "vdisplay/backend.rs"]
 pub(crate) mod backend;
+pub use backend::{
+    AudioHold, AudioNodes, DisplayAudio, DisplayOwnership, IdleWatch, Placing, SessionIsolation,
+    SessionParams, StartReport, VirtualDisplay, VirtualOutput,
+};
 #[cfg(target_os = "linux")]
 pub use backend::{DeferredCast, SessionCast, SessionCastParts};
-pub use backend::{
-    DisplayOwnership, IdleWatch, Placing, SessionIsolation, SessionParams, StartReport,
-    VirtualDisplay, VirtualOutput,
-};
 /// A screen the registry asks a backend for: its mode, its glass, whose it is.
 #[path = "vdisplay/screen.rs"]
 mod screen;

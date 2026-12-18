@@ -17,14 +17,15 @@ pub fn launch_into_session(cmd: &str, seat: Option<&str>) -> Result<std::process
     // The host's Wayland socket, for the arm below that finds no session display.
     pf_host_config::session::export_to(&mut c);
     match discover_session_display_env(seat) {
-        Some((x11, gamescope, _xauth)) => {
+        Some(env) => {
             tracing::info!(
                 command = %cmd,
-                x11_display = x11.as_deref().unwrap_or("-"),
-                gamescope = gamescope.as_deref().unwrap_or("-"),
+                x11_display = env.display.as_deref().unwrap_or("-"),
+                gamescope = env.gamescope_wayland.as_deref().unwrap_or("-"),
+                sink = env.pulse_sink.as_deref().unwrap_or("-"),
                 "gamescope: launching into the live session"
             );
-            as_gamescope_child(&mut c, x11, gamescope);
+            as_gamescope_child(&mut c, env);
         }
         None => tracing::warn!(
             command = %cmd,
@@ -39,15 +40,17 @@ pub fn launch_into_session(cmd: &str, seat: Option<&str>) -> Result<std::process
 }
 
 /// The env gamescope gives its own children: its Xwayland, its socket's name, session type
-/// `x11`, desktop `gamescope`, no `WAYLAND_DISPLAY`, plus [`GDK_X11`].
+/// `x11`, desktop `gamescope`, no `WAYLAND_DISPLAY`, plus [`GDK_X11`] and an isolated session's
+/// sink and mic ([`pin_pulse`]).
 ///
 /// The host's env names the desktop beside it. With that session type, or none, SDL3 opens
 /// `wayland-0`, the desktop's socket: a window the stream never shows. Qt follows the type too.
-fn as_gamescope_child(c: &mut Command, x11: Option<String>, gamescope: Option<String>) {
-    if let Some(d) = x11 {
+fn as_gamescope_child(c: &mut Command, env: crate::proc::DisplayEnv) {
+    pin_pulse(c, env.pulse_sink.as_deref(), env.pulse_source.as_deref());
+    if let Some(d) = env.display {
         c.env("DISPLAY", d);
     }
-    if let Some(gs) = gamescope {
+    if let Some(gs) = env.gamescope_wayland {
         c.env("GAMESCOPE_WAYLAND_DISPLAY", gs);
     }
     c.env_remove("WAYLAND_DISPLAY")
@@ -224,6 +227,18 @@ fn cgroup_is_punktfunk_owned(cgroup: &str) -> bool {
 /// First token, not a `steam://` URI: a bare `steam -gamepadui` needs the instance free more, not less.
 pub(crate) fn is_steam_launch(cmd: &str) -> bool {
     cmd.split_whitespace().next() == Some("steam")
+}
+
+/// Pins Pulse apps to an isolated session's sink and mic. A pinned stream ignores the default
+/// sink, as long as its own sink is never the default. An app on PipeWire's own API is not
+/// pinned and follows the default.
+pub(super) fn pin_pulse(c: &mut Command, sink: Option<&str>, mic_source: Option<&str>) {
+    if let Some(sink) = sink {
+        c.env("PULSE_SINK", sink);
+    }
+    if let Some(mic) = mic_source {
+        c.env("PULSE_SOURCE", mic);
+    }
 }
 
 /// Pins GTK to gamescope's Xwayland. GTK tries Wayland first. With `WAYLAND_DISPLAY` unset it
@@ -577,7 +592,14 @@ mod tests {
         c.env("WAYLAND_DISPLAY", "wayland-0")
             .env("XDG_SESSION_TYPE", "wayland")
             .env("XDG_CURRENT_DESKTOP", "KDE");
-        as_gamescope_child(&mut c, Some(":1".into()), Some("gamescope-0".into()));
+        let inside = crate::proc::DisplayEnv {
+            display: Some(":1".into()),
+            gamescope_wayland: Some("gamescope-0".into()),
+            pulse_sink: Some("speaker".into()),
+            pulse_source: Some("mic".into()),
+            ..Default::default()
+        };
+        as_gamescope_child(&mut c, inside);
         let env = c
             .get_envs()
             .map(|(k, v)| {
@@ -592,6 +614,9 @@ mod tests {
         assert_eq!(get("DISPLAY"), Some(":1"));
         assert_eq!(get("GAMESCOPE_WAYLAND_DISPLAY"), Some("gamescope-0"));
         assert_eq!(get("GDK_BACKEND"), Some("x11"));
+        assert_eq!(get("PULSE_SINK"), Some("speaker"));
+        assert!(!env.contains_key("PIPEWIRE_NODE"));
+        assert_eq!(get("PULSE_SOURCE"), Some("mic"));
     }
 
     #[test]

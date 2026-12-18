@@ -335,6 +335,14 @@ fn unity_route_pod(route: &OutputRoute) -> Result<Vec<u8>> {
 /// Unity, unmuted, at least one `channelVolumes` entry. `id` is the param the object sits in:
 /// `Props` on a node, `Route` inside a route, as PipeWire writes them.
 fn unity_props(id: pipewire::spa::param::ParamType, channels: usize) -> pipewire::spa::pod::Object {
+    volume_props(id, vec![1.0; channels.max(1)])
+}
+
+/// Unmuted at unity, each channel at its own level in `channels`.
+fn volume_props(
+    id: pipewire::spa::param::ParamType,
+    channels: Vec<f32>,
+) -> pipewire::spa::pod::Object {
     use pipewire::spa::{self, pod::Value, pod::ValueArray};
     spa::pod::Object {
         type_: spa::utils::SpaTypes::ObjectParamProps.as_raw(),
@@ -343,11 +351,19 @@ fn unity_props(id: pipewire::spa::param::ParamType, channels: usize) -> pipewire
             prop(spa::sys::SPA_PROP_volume, Value::Float(1.0)),
             prop(
                 spa::sys::SPA_PROP_channelVolumes,
-                Value::ValueArray(ValueArray::Float(vec![1.0; channels.max(1)])),
+                Value::ValueArray(ValueArray::Float(channels)),
             ),
             prop(spa::sys::SPA_PROP_mute, Value::Bool(false)),
         ],
     }
+}
+
+/// A node's `Props` pod with each channel at its level in `channels`.
+pub(super) fn channel_volumes(channels: &[f32]) -> Result<Vec<u8>> {
+    serialize(volume_props(
+        pipewire::spa::param::ParamType::Props,
+        channels.to_vec(),
+    ))
 }
 
 fn prop(key: u32, value: pipewire::spa::pod::Value) -> pipewire::spa::pod::Property {

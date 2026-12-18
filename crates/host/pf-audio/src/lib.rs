@@ -124,7 +124,8 @@ pub enum CaptureRate {
     Declared,
     /// Device mix rate. A request at another rate still succeeds by resampling, so only
     /// `rate ≤ this` is honest. Windows: WASAPI engine mix format. Linux: the monitor
-    /// sink's rate under `PUNKTFUNK_STREAM_SINK=0`. macOS: the process tap's mix rate.
+    /// sink's rate under `PUNKTFUNK_STREAM_SINK=0`, or a held sink's
+    /// ([`IsolatedAudio::held_rate`]). macOS: the process tap's mix rate.
     #[cfg_attr(
         not(any(target_os = "linux", target_os = "windows", target_os = "macos")),
         allow(dead_code)
@@ -167,7 +168,8 @@ pub fn open_audio_capture(channels: u32, rate_hz: u32) -> Result<Box<dyn AudioCa
 /// [`open_audio_capture`] pinned to a sink `node.name` (`design/gamescope-multiuser.md`):
 /// gamescope apps get `PULSE_SINK` and we capture that sink's monitor. `None` =
 /// [`open_audio_capture`]. `tap` captures a sink another session owns without minting it,
-/// holding the default-sink claim on it until this session ends. Non-Linux ignores the name.
+/// holding the default-sink claim on a shared one until this session ends. Non-Linux ignores
+/// the name.
 pub fn open_audio_capture_named(
     channels: u32,
     rate_hz: u32,
@@ -430,12 +432,14 @@ pub mod capture_policy;
 mod replay_detect;
 
 mod capture_lease;
+mod isolated;
 mod mic_jitter;
 mod mic_pump;
 // Only the Windows openers reap; macOS has no backend thread at all.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod ready;
 pub use capture_lease::{CaptureLease, CaptureRoute, Ready, REOPEN_BACKOFF};
+pub use isolated::{IsolatedAudio, ISOLATED_SINK_PREFIX};
 pub use mic_pump::{mic_source_id, MicFrame, MicPump};
 
 /// A session's hold on the shared virtual mic as the box's default source. The mic loses the
@@ -455,6 +459,14 @@ impl Drop for DefaultMicClaim {
         #[cfg(target_os = "linux")]
         linux::release_default_mic();
     }
+}
+
+/// Tests that touch process-wide audio state hold this: the box's PipeWire, its default-sink
+/// claims and the keep-host count.
+#[cfg(test)]
+pub(crate) fn audio_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Host stopping: write back every audio default a session claimed. The process exits without

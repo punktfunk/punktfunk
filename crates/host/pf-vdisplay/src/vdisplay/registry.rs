@@ -170,6 +170,13 @@ pub fn parked_isolations() -> Vec<String> {
     linux::parked_isolations()
 }
 
+/// Whether a display made for `isolation` still runs, so its apps may have streams open on that
+/// identity's audio nodes. A kept gamescope whose game quit stays in the pool, dead.
+#[cfg(target_os = "linux")]
+pub fn isolation_lives(isolation: &str) -> bool {
+    linux::isolation_lives(isolation)
+}
+
 /// A seat in Game Mode keeps its own gamescope through a disconnect, whatever `keep_alive`
 /// says, as the box's Game Mode keeps Steam. Set by the seat host's mode switch.
 #[cfg(target_os = "linux")]
@@ -1874,6 +1881,16 @@ mod linux {
             .filter(|e| e.parked)
             .filter_map(|e| e.isolation.clone())
             .collect()
+    }
+
+    pub(super) fn isolation_lives(isolation: &str) -> bool {
+        let Some(r) = REG.get() else {
+            return false;
+        };
+        let es = r.entries.lock().unwrap();
+        es.iter()
+            .filter(|e| e.isolation.as_deref() == Some(isolation))
+            .any(|e| e.pid.is_none_or(crate::proc::pid_alive))
     }
 
     /// Identity slots currently in the pool. Takes the pool lock — never call

@@ -2447,6 +2447,7 @@ mod tests {
                     probe_only: false,
                     host_link: Default::default(),
                     prep: None,
+                    isolation: std::sync::Mutex::new(None),
                     reservation: std::sync::Mutex::new(None),
                     features: Default::default(),
                     resolved: crate::profiles::Resolved {
@@ -2584,6 +2585,74 @@ mod tests {
                 Title::Runs => Some(launch_rows::add_title(name, false, command, prep)),
                 Title::FilesNeverCome => Some(launch_rows::add_title(name, true, command, prep)),
             }
+        }
+
+        /// The planes of a session whose handshake claimed an isolation id: that id's planes,
+        /// and the sink and mic of its own.
+        #[cfg(target_os = "linux")]
+        fn isolated_planes(
+            agreed: &crate::native::Agreed,
+            id: &str,
+        ) -> crate::native::planes::SessionPlanes {
+            let claim = crate::native::IsolationClaim::take(id);
+            *agreed.n.isolation.lock().unwrap() = Some(claim);
+            let (inj_tx, _) = std::sync::mpsc::channel();
+            let mic_tx = std::sync::mpsc::sync_channel(1).0;
+            crate::native::planes::SessionPlanes::for_session(&agreed.n, &inj_tx, mic_tx)
+        }
+
+        /// The planes take the isolation id the handshake claimed.
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn the_planes_take_the_isolation_id_the_handshake_claimed() {
+            let agreed = agreed(None);
+            let planes = isolated_planes(&agreed, "feedcaf1");
+            let id = planes.isolation.as_ref().map(|i| i.id.as_str());
+            assert_eq!(id, Some("feedcaf1"));
+            assert!(
+                planes.isolated_audio().is_some(),
+                "a sink and mic of its own"
+            );
+            assert!(agreed.n.isolation.lock().unwrap().is_none());
+        }
+
+        /// An isolated session's audio plane captures the session's own sink, not the box's.
+        #[cfg(target_os = "linux")]
+        #[test]
+        #[ignore = "needs PipeWire with WirePlumber — run with --ignored"]
+        fn an_isolated_sessions_audio_plane_captures_its_own_sink() {
+            let mut s = session();
+            let agreed = agreed(None);
+            s.scope.set_planes(isolated_planes(&agreed, "feedcaf2"));
+            let published = Arc::new(std::sync::Mutex::new(None::<String>));
+            let controls = crate::session_status::SessionControls::open();
+            crate::native::planes::spawn_audio_plane(
+                &mut s.scope,
+                crate::native::Punktfunk1Source::Virtual,
+                &Default::default(),
+                &agreed.n.welcome,
+                None,
+                &published,
+                &controls,
+                &Default::default(),
+                None,
+                false,
+                false,
+            );
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let sink = loop {
+                if let Some(sink) = published.lock().unwrap().clone() {
+                    break sink;
+                }
+                assert!(std::time::Instant::now() < until, "no capture opened");
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            };
+            assert_eq!(sink, "punktfunk-speaker-iso-feedcaf2");
+            s.f.st
+                .facts
+                .life
+                .stop_flag()
+                .store(true, std::sync::atomic::Ordering::SeqCst);
         }
 
         /// Every row of the launch table, through native's launch.

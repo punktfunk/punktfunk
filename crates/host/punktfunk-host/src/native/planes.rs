@@ -3,10 +3,11 @@
 //! planes and joins the threads.
 
 use super::input::{self, input_thread, ClientInput};
+#[cfg(target_os = "linux")]
+use super::session_isolation;
+use super::IsolationClaim;
 use super::{audio::audio_thread, handshake, AudioCapSlot, Punktfunk1Source, SessionKnobs};
 use super::{emit_connected, send_hdr_baseline, send_test_feedback};
-#[cfg(target_os = "linux")]
-use super::{plays_seat_mode, seat_id, session_isolation, SeatClaim};
 use super::{Admitted, Agreed, SessionHost, SessionScope, Welcome, Wired};
 use crate::inject::InputSender;
 use anyhow::{Context, Result};
@@ -14,7 +15,8 @@ use std::sync::Arc;
 
 /// This session's input and mic planes. An isolated gamescope session
 /// (`compositor_route::session_is_isolated`) gets its own; everyone else shares the
-/// host-lifetime ones. Dropping it closes the pinned EIS connection and the isolated mic.
+/// host-lifetime ones. Dropping it closes the pinned EIS connection. The isolated sink and mic
+/// stay while the registry keeps the display.
 pub(super) struct SessionPlanes {
     /// Linux only. Its id is the profile's (`seat_id`), so keep-alive hands a kept spawn back
     /// to the same profile.
@@ -23,10 +25,11 @@ pub(super) struct SessionPlanes {
     pub(super) input_route: input::InputRoute,
     #[cfg(target_os = "linux")]
     pub(super) inj_session_tx: Option<InputSender>,
-    /// The 0xCB uplink: this session's `punktfunk-mic-{id}` pump, else the shared one.
+    /// The 0xCB uplink: the isolated `punktfunk-mic-{id}` pump, else the shared one.
     mic_tx: std::sync::mpsc::SyncSender<crate::audio::MicFrame>,
+    /// Owner of the isolated sink and mic. `None` on the shared planes, and for a joiner.
     #[cfg(target_os = "linux")]
-    _mic: Option<crate::audio::MicPump>,
+    isolated: Option<Arc<super::SessionAudio>>,
     /// The shared mic is the box's default source while this session lives. An isolated
     /// session's own mic is pinned by `PULSE_SOURCE` and claims nothing.
     #[cfg(target_os = "linux")]
@@ -35,22 +38,40 @@ pub(super) struct SessionPlanes {
     _injector: Option<crate::inject::InjectorService>,
     /// This session's hold on its isolation id.
     #[cfg(target_os = "linux")]
-    _seat: Option<SeatClaim>,
+    _claim: Option<IsolationClaim>,
 }
 
 impl SessionPlanes {
-    /// Minted after the handshake, before the input and audio threads.
-    pub(super) fn mint(
+    /// The planes of the session `n` settled, after the handshake and before the input and audio
+    /// threads. They take the isolation id the handshake claimed.
+    pub(super) fn for_session(
+        n: &handshake::Negotiated,
+        inj_tx: &InputSender,
+        mic_tx: std::sync::mpsc::SyncSender<crate::audio::MicFrame>,
+    ) -> SessionPlanes {
+        SessionPlanes::mint(
+            n.terms.joined.as_ref(),
+            n.isolation.lock().unwrap_or_else(|e| e.into_inner()).take(),
+            handshake::AudioPlane::from_welcome(&n.welcome).capture_rate_hz(),
+            &n.resolved,
+            inj_tx,
+            mic_tx,
+        )
+    }
+
+    /// `claim` is the isolation id the handshake claimed, for a session with planes of its own; a
+    /// display it starts makes the sink at `rate_hz`, the capture rate the Welcome stated.
+    fn mint(
         joined: Option<&crate::vdisplay::admission::LiveDisplay>,
-        compositor: Option<crate::vdisplay::Compositor>,
-        route: Option<&crate::vdisplay::GamescopeRoute>,
+        claim: Option<IsolationClaim>,
+        rate_hz: u32,
         profile: &crate::profiles::Resolved,
         inj_tx: &InputSender,
         mic_tx: std::sync::mpsc::SyncSender<crate::audio::MicFrame>,
     ) -> SessionPlanes {
         #[cfg(target_os = "linux")]
         {
-            let mut seat = None;
+            let mut isolated = None;
             let isolation = match joined {
                 // A joiner uses the owner's planes: its input relay and sink. A second mic source
                 // of the same name would split the owner's, so its mic stays on the shared one.
@@ -61,21 +82,14 @@ impl SessionPlanes {
                         mic_source: None,
                         ..i
                     }),
-                // A seat's own session stays on shared planes: a switch moves it to the desktop.
-                None => compositor
-                    .filter(|c| crate::compositor_route::session_is_isolated(*c, route))
-                    .filter(|_| !plays_seat_mode())
-                    .map(|_| {
-                        // The profile's first session takes its id, a concurrent second one
-                        // `<seat>-2`.
-                        let claim = SeatClaim::take(&seat_id(&profile.id));
-                        let iso = session_isolation(&claim.0);
-                        tracing::info!(id = %claim.0, profile = %profile.id,
+                None => claim.as_ref().map(|claim| {
+                    let (iso, audio) = session_isolation(&claim.0, rate_hz);
+                    isolated = Some(audio);
+                    tracing::info!(id = %claim.0, profile = %profile.id,
                             sink = iso.sink.as_deref().unwrap_or("-"),
                             "isolated gamescope session — per-session input/audio/mic planes");
-                        seat = Some(claim);
-                        iso
-                    }),
+                    iso
+                }),
             };
             let injector = isolation
                 .as_ref()
@@ -83,32 +97,36 @@ impl SessionPlanes {
             let inj_session_tx = injector.as_ref().map(|s| s.sender());
             let input_route =
                 input::InputRoute::new(inj_session_tx.clone().unwrap_or_else(|| inj_tx.clone()));
-            let mic = isolation
-                .as_ref()
-                .and_then(|i| i.mic_source.clone())
-                .map(|name| crate::audio::MicPump::start_named(Some(name)));
-            let mic_tx = mic.as_ref().map(|p| p.sender()).unwrap_or(mic_tx);
-            let mic_default = mic.is_none().then(crate::audio::claim_default_mic);
+            let mic_tx = isolated.as_ref().map_or(mic_tx, |a| a.audio.mic_sender());
+            let mic_default = isolated.is_none().then(crate::audio::claim_default_mic);
             SessionPlanes {
                 isolation,
                 input_route,
                 inj_session_tx,
                 mic_tx,
-                _mic: mic,
+                isolated,
                 _mic_default: mic_default,
                 _injector: injector,
-                _seat: seat,
+                _claim: claim,
             }
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = (joined, compositor, route, profile);
+            let _ = (joined, claim, rate_hz, profile);
             SessionPlanes {
                 isolation: None,
                 input_route: input::InputRoute::new(inj_tx.clone()),
                 mic_tx,
             }
         }
+    }
+
+    /// The isolated sink and mic this session owns. `None` on the shared planes, and for a joiner.
+    pub(super) fn isolated_audio(&self) -> Option<Arc<crate::audio::IsolatedAudio>> {
+        #[cfg(target_os = "linux")]
+        return self.isolated.as_ref().map(|a| a.audio.clone());
+        #[cfg(not(target_os = "linux"))]
+        None
     }
 }
 
@@ -210,6 +228,7 @@ pub(super) fn spawn_audio_plane(
         tokio::sync::mpsc::UnboundedSender<punktfunk_core::quic::v2::msg::AudioConfig>,
     >,
     pcm_parts: bool,
+    keeps_host: bool,
 ) {
     if matches!(
         source,
@@ -230,9 +249,9 @@ pub(super) fn spawn_audio_plane(
         channels,
         audio_plane.layout,
     );
-    // Isolated session captures its own named sink; `None` is the shared path. A joiner
-    // taps the owner's sink either way: its isolated one, or the one the owner published.
-    let iso_sink = scope.planes().isolation.clone().and_then(|i| i.sink);
+    // An isolated session captures its own sink; `None` is the shared path. A joiner taps the
+    // sink the owner published: the owner may capture the box's output, not its isolated sink.
+    let isolated = scope.planes().isolated_audio();
     let join_live = joined.is_some();
     let tap_from = joined.map(|d| d.audio_sink.clone());
     let published = published.clone();
@@ -246,7 +265,8 @@ pub(super) fn spawn_audio_plane(
             channels,
             budget,
             plane: audio_plane,
-            sink: iso_sink,
+            isolated,
+            keeps_host,
             tap: join_live,
             published,
             tap_from,
@@ -291,14 +311,7 @@ pub(super) fn spawn_planes(
     // Claiming the default mic is a PipeWire round trip under a 5 s timeout, and this runtime
     // has two workers: off them, as the launch prep.
     scope.set_planes(tokio::task::block_in_place(|| {
-        SessionPlanes::mint(
-            joined,
-            n.terms.compositor,
-            n.terms.gamescope_route.as_ref(),
-            &n.resolved,
-            &host.inj_tx,
-            host.mic_tx.clone(),
-        )
+        SessionPlanes::for_session(n, &host.inj_tx, host.mic_tx.clone())
     }));
     let PlaneEnds {
         input,
@@ -341,11 +354,10 @@ pub(super) fn spawn_planes(
     let live = register_live(scope, n, &audio_sink);
     scope.hold(live);
     // `CLIENT_CAP_KEEP_HOST_AUDIO`: taken before the audio thread spawns, which opens
-    // capture straight away and reads this to pick its topology.
-    scope.hold(
-        (hello.client_caps & punktfunk_core::quic::CLIENT_CAP_KEEP_HOST_AUDIO != 0)
-            .then(crate::audio::capture_policy::keep_host_audio_guard),
-    );
+    // capture straight away and reads this to pick its topology. An isolated session's
+    // playthrough reads `keeps_host`; the count only keeps the box's default.
+    let keeps_host = hello.client_caps & punktfunk_core::quic::CLIENT_CAP_KEEP_HOST_AUDIO != 0;
+    scope.hold(keeps_host.then(crate::audio::capture_policy::keep_host_audio_guard));
     let source = host.opts.source;
     spawn_audio_plane(
         scope,
@@ -359,6 +371,7 @@ pub(super) fn spawn_planes(
         audio_epochs,
         n.features
             .has(punktfunk_core::quic::v2::registry::FEATURE_PCM_PARTS),
+        keeps_host,
     );
     // Also for a stream that starts SDR on a display lit in HDR: a decoder rebuilt when its
     // content turns HDR is configured before the capture's own metadata arrives. A joiner's

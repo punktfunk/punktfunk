@@ -1472,6 +1472,7 @@ mod tests {
             ei_relay: Default::default(),
             sink: None,
             mic_source: None,
+            audio: None,
         };
         let isolated = native(LiveDisplay {
             isolation: Some(isolation),

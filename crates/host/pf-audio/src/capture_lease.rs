@@ -3,6 +3,7 @@
 
 use crate::{
     open_audio_capture_named, park_audio_capture, take_parked_capture, AudioCapSlot, AudioCapturer,
+    IsolatedAudio,
 };
 use anyhow::Result;
 use std::sync::{Arc, Mutex};
@@ -28,11 +29,14 @@ pub struct CaptureLease {
 /// Which sink a lease captures and where it publishes the name. `Default` is the shared path.
 #[derive(Default)]
 pub struct CaptureRoute {
-    /// Isolated session sink (`design/gamescope-multiuser.md`). Linux-only.
-    pub sink: Option<String>,
+    /// Owner of an isolated session's sink (`design/gamescope-multiuser.md`), which outlives
+    /// this lease. `None` for a joiner and on the shared path.
+    pub isolated: Option<Arc<IsolatedAudio>>,
+    /// This session asked the host to go on playing (`CLIENT_CAP_KEEP_HOST_AUDIO`).
+    pub keeps_host: bool,
     /// A `join` session taps the owner's sink instead of minting a second one of that name.
     pub tap: bool,
-    /// The owner's live-display slot, for a joiner on the shared path.
+    /// The owner's live-display slot, for a joiner.
     pub tap_from: Option<Arc<Mutex<Option<String>>>>,
     /// This session's live-display record: the sink name goes here on every open.
     pub published: Arc<Mutex<Option<String>>>,
@@ -70,8 +74,8 @@ impl CaptureLease {
     /// mode) no name is coming and nothing is claimed, so it takes one already there and goes
     /// on. `stopped` ends the wait.
     fn resolve(&self, stopped: impl Fn() -> bool) -> Option<String> {
-        if self.route.sink.is_some() {
-            return self.route.sink.clone();
+        if let Some(isolated) = &self.route.isolated {
+            return Some(isolated.sink_name().to_owned());
         }
         let slot = self.route.tap_from.as_ref()?;
         let wait = if crate::per_session_sink_possible() {
@@ -113,6 +117,9 @@ impl CaptureLease {
     }
 
     fn open_named(&self) -> Result<Box<dyn AudioCapturer>> {
+        if let Some(isolated) = &self.route.isolated {
+            return isolated.open_capture(self.channels, self.rate_hz, self.route.keeps_host);
+        }
         open_audio_capture_named(
             self.channels,
             self.rate_hz,

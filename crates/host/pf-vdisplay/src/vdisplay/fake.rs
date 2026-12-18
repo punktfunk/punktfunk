@@ -102,6 +102,8 @@ pub(crate) struct Script {
     pub(crate) placing: crate::Placing,
     /// `isolation_key`.
     pub(crate) isolation: Option<String>,
+    /// A created output's `pid`.
+    pub(crate) pid: Option<u32>,
     /// `sole_instance`.
     pub(crate) sole_instance: bool,
     /// `kept_display_alive`.
@@ -191,6 +193,7 @@ impl FakeDisplay {
                         origin_is_primary: false,
                     },
                     isolation: None,
+                    pid: None,
                     sole_instance: false,
                     alive: true,
                     can_resize: false,
@@ -316,6 +319,7 @@ impl VirtualDisplay for FakeDisplay {
         #[cfg(target_os = "linux")]
         {
             out.output_name = s.script.output_name.map(str::to_string);
+            out.pid = s.script.pid;
         }
         Ok(out)
     }
@@ -743,6 +747,7 @@ mod tests {
             ei_relay: "/run/pf-ei".into(),
             sink: None,
             mic_source: None,
+            audio: None,
         };
         let params = crate::SessionParams {
             screen: None,

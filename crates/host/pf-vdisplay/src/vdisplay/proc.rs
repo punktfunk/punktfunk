@@ -360,6 +360,9 @@ pub(crate) struct DisplayEnv {
     pub wayland: Option<String>,
     /// `GAMESCOPE_WAYLAND_DISPLAY`: set only inside a gamescope session.
     pub gamescope_wayland: Option<String>,
+    /// `PULSE_SINK` and `PULSE_SOURCE`: set only inside an isolated session.
+    pub pulse_sink: Option<String>,
+    pub pulse_source: Option<String>,
 }
 
 impl DisplayEnv {
@@ -376,6 +379,8 @@ impl DisplayEnv {
                 "XAUTHORITY" => &mut env.xauthority,
                 "WAYLAND_DISPLAY" => &mut env.wayland,
                 "GAMESCOPE_WAYLAND_DISPLAY" => &mut env.gamescope_wayland,
+                "PULSE_SINK" => &mut env.pulse_sink,
+                "PULSE_SOURCE" => &mut env.pulse_source,
                 _ => continue,
             };
             if !value.is_empty() {
@@ -1105,11 +1110,15 @@ mod env_tests {
             "DISPLAY=:0",
             "XAUTHORITY=/run/user/1000/xauth_ab",
             "GAMESCOPE_WAYLAND_DISPLAY=gamescope-0",
+            "PULSE_SINK=speaker",
+            "PULSE_SOURCE=mic",
         ]));
         assert_eq!(env.display.as_deref(), Some(":0"));
         assert_eq!(env.xauthority.as_deref(), Some("/run/user/1000/xauth_ab"));
         assert_eq!(env.wayland.as_deref(), Some("wayland-kde"));
         assert_eq!(env.gamescope_wayland.as_deref(), Some("gamescope-0"));
+        assert_eq!(env.pulse_sink.as_deref(), Some("speaker"));
+        assert_eq!(env.pulse_source.as_deref(), Some("mic"));
     }
 
     /// An empty `GAMESCOPE_WAYLAND_DISPLAY=` names no gamescope session, for every reader.

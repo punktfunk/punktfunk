@@ -22,6 +22,26 @@ timing doesn't survive the network: turn its profile off (KDE: **Audio** → the
 Without that warning, treat it like any other stutter:
 [Stutter, drops, or high latency](/docs/troubleshooting-stream#stutter-drops-or-high-latency).
 
+### Lossless at a higher rate is missing after a reconnect (Linux)
+
+A gamescope screen held by [keep-alive](/docs/virtual-displays#keep-alive) keeps the sample rate of
+the first session on it, for every game started there. Start at 48 kHz, and a reconnect that asks
+for 96 kHz gets Opus. Surround isn't affected.
+
+Click **Release** on the screen in **Displays**, which ends the game, then start it again.
+
+### A game on its own screen plays on the host, or in another stream (Linux)
+
+A game that talks to PipeWire directly, not through PulseAudio, isn't tied to its gamescope screen.
+It plays to the box's default output: the host's speakers, or the stream of the device that last
+connected.
+
+### Voice chat and desktop apps are missing from a game's stream (Linux)
+
+A game on its own gamescope screen streams only its own sound when a device keeps the host playing
+(**Play audio on** set to **This device and the host** or **The host**). Apps outside the game, such
+as voice chat, play on the host's speakers and not in the stream.
+
 ## Windows
 
 ### Streamed audio sounds worse than the host does

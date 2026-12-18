@@ -396,14 +396,8 @@ pub(super) fn spawn(
     if let Some(exe) = &splash_exe {
         cmd.arg(exe);
     }
-    // Env-pinned Pulse does not follow default-sink churn across concurrent sessions.
     if let Some(iso) = iso {
-        if let Some(sink) = &iso.sink {
-            cmd.env("PULSE_SINK", sink);
-        }
-        if let Some(src) = &iso.mic_source {
-            cmd.env("PULSE_SOURCE", src);
-        }
+        pin_pulse(&mut cmd, iso.sink.as_deref(), iso.mic_source.as_deref());
     }
     // Only with the device: an NVIDIA image on an AMD GPU ships this GLX, and it fails every
     // context on that box's Mesa Xwayland.

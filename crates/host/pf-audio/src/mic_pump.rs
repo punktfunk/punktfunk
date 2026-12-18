@@ -91,10 +91,10 @@ impl MicPump {
         Self::start_named(None)
     }
 
-    /// [`start`](Self::start) with a `node.name`. `Some` is a session-lifetime source for an
-    /// isolated gamescope session (`design/gamescope-multiuser.md`): `punktfunk-mic-{id}`, fed
-    /// only by that session, torn down when the owner and its sender clone drop. `None` is the
-    /// shared `punktfunk-mic`.
+    /// [`start`](Self::start) with a `node.name`. `Some` is the source of an isolated
+    /// gamescope session (`design/gamescope-multiuser.md`): `punktfunk-mic-{id}`, fed by that
+    /// session and each reconnect to its kept display, and torn down with its
+    /// [`IsolatedAudio`](super::IsolatedAudio). `None` is the shared `punktfunk-mic`.
     pub fn start_named(source_name: Option<String>) -> MicPump {
         let (tx, rx) = std::sync::mpsc::sync_channel::<MicFrame>(MIC_QUEUE_CAP);
         let spawned = std::thread::Builder::new()
@@ -194,7 +194,7 @@ impl Trim {
 enum LifeEnd {
     /// The backend died: reopen it.
     Died,
-    /// Every sender is gone: the host is shutting down.
+    /// Every sender is gone: the pump's owner dropped it.
     Stopped,
 }
 
@@ -282,7 +282,7 @@ impl PumpLife {
                     }
                 }
                 Err(RecvTimeoutError::Disconnected) => {
-                    tracing::debug!("mic pump stopped (host shutting down)");
+                    tracing::debug!("mic pump stopped (every sender dropped)");
                     return LifeEnd::Stopped;
                 }
             }

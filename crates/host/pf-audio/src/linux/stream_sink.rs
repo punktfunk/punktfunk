@@ -12,7 +12,8 @@
 //! Refcounted, latest-wins: concurrent sessions each hold a claim; the newest
 //! routes to *its* node, the newest leaving hands the default to the next
 //! newest, and only the last release restores. A `join` session claims the
-//! sink it taps, so the owner leaving first restores nothing under it. The
+//! shared sink it taps, so the owner leaving first restores nothing under it. An
+//! isolated session's sink is never claimed: its apps are pinned to it. The
 //! ledger lock is held across the metadata round-trip so a stale restore
 //! cannot overwrite a fresh claim.
 //!
@@ -314,14 +315,21 @@ impl DefaultClaim {
     }
 
     fn read(&self) -> Result<Option<String>> {
+        self.seen().map(|seen| seen.configured)
+    }
+
+    fn seen(&self) -> Result<Seen> {
         let session = super::pw_oneshot::OneShot::connect("claim", super::pw_oneshot::TIMEOUT)?;
         let (_metadata, mut defaults) = session.default_metadata()?;
-        Ok(defaults.remove(self.configured_key))
+        Ok(Seen {
+            configured: defaults.remove(self.configured_key),
+            effective: defaults.remove(self.effective_key),
+        })
     }
 }
 
-/// What the metadata held before a write: the configured value this claim
-/// replaces, and the elected node the operator was hearing on.
+/// What the metadata holds: the configured value a claim replaces, and the
+/// elected node the operator hears on.
 struct Seen {
     configured: Option<String>,
     effective: Option<String>,
@@ -331,6 +339,17 @@ struct Seen {
 /// claim has seen one. `None` until then, or with no session manager.
 pub(super) fn host_sink() -> Option<String> {
     SINK.ledger.lock().unwrap().host.clone()
+}
+
+/// Record the operator's output for [`host_sink`] without a claim. A held claim has recorded it.
+pub(super) fn note_host() {
+    let mut ledger = SINK.ledger.lock().unwrap();
+    if ledger.claims.is_empty() {
+        match SINK.seen() {
+            Ok(seen) => ledger.note_host(seen.effective.as_deref(), SINK.ours),
+            Err(e) => tracing::debug!(error = %format!("{e:#}"), "host output not read"),
+        }
+    }
 }
 
 /// Point the configured default sink at `sink_name`.

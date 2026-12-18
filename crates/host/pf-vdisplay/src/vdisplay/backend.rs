@@ -73,12 +73,67 @@ pub struct SessionIsolation {
     /// This session's `LIBEI_SOCKET` relay (`pf_paths::gamescope_ei_socket_file_for`);
     /// the pinned injector reads it, the spawn wrapper writes it.
     pub ei_relay: std::path::PathBuf,
-    /// Nested apps' `PULSE_SINK` `node.name`. `None` when the operator forced monitor-mode
-    /// capture (no per-session sink exists).
+    /// Nested apps' `PULSE_SINK` `node.name`. A session that captures the box's output names one
+    /// too, and has no node behind it.
     pub sink: Option<String>,
     /// Nested apps' `PULSE_SOURCE` `node.name`.
     pub mic_source: Option<String>,
+    /// Keeps the nodes `sink` and `mic_source` name. A spawned display announces itself before
+    /// its apps start and holds the nodes until it ends, since the apps have streams open on them.
+    pub audio: Option<AudioHold>,
 }
+
+/// The owner of an isolated session's audio nodes. A spawned display tells it when its apps
+/// start and when they have ended.
+pub trait AudioNodes: Send + Sync {
+    /// The display's apps are about to start: the sink they are pinned to is made first. Blocks
+    /// on PipeWire, and logs a failure.
+    fn display_starts(&self);
+    /// That display has ended. Runs under the admission table's lock, so it must not block.
+    fn display_ends(&self);
+}
+
+/// Shares an isolated session's [`AudioNodes`]. The nodes go with the last clone, a drop that
+/// must not block either.
+#[derive(Clone)]
+pub struct AudioHold(std::sync::Arc<dyn AudioNodes>);
+
+impl AudioHold {
+    pub fn new(owner: std::sync::Arc<dyn AudioNodes>) -> AudioHold {
+        AudioHold(owner)
+    }
+
+    /// Announce a display whose apps play into these nodes. The guard keeps the nodes and ends
+    /// the display when it drops.
+    pub fn display_starts(&self) -> DisplayAudio {
+        self.0.display_starts();
+        DisplayAudio(self.clone())
+    }
+}
+
+/// A running display's hold on its session's audio nodes. See [`AudioHold::display_starts`].
+pub struct DisplayAudio(AudioHold);
+
+impl Drop for DisplayAudio {
+    fn drop(&mut self) {
+        self.0 .0.display_ends();
+    }
+}
+
+impl std::fmt::Debug for AudioHold {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AudioHold")
+    }
+}
+
+/// Two holds are equal when they keep the same nodes.
+impl PartialEq for AudioHold {
+    fn eq(&self, other: &AudioHold) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for AudioHold {}
 
 #[cfg(target_os = "linux")]
 impl SessionIsolation {
@@ -92,6 +147,7 @@ impl SessionIsolation {
             ei_relay,
             sink,
             mic_source,
+            audio: None,
         }
     }
 

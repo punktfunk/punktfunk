@@ -121,10 +121,12 @@ pub(super) struct PlaneArgs {
     /// The format `Welcome` stated — read back by the caller, never recomputed, so the
     /// promised wire and the sent wire cannot disagree.
     pub plane: super::handshake::AudioPlane,
-    /// Isolated session sink (`design/gamescope-multiuser.md`): open this exact sink and skip
-    /// the shared park slot. A parked shared capturer has the wrong sink; parking an isolated
-    /// one would hand this session's name to the next. `None` = shared path. Linux-only.
-    pub sink: Option<String>,
+    /// Owner of an isolated session's sink (`design/gamescope-multiuser.md`), which keeps it
+    /// past this session: capture opens that sink and skips the shared park slot. `None` on the
+    /// shared path and for a joiner. Linux-only.
+    pub isolated: Option<Arc<crate::audio::IsolatedAudio>>,
+    /// This session asked the host to go on playing (`CLIENT_CAP_KEEP_HOST_AUDIO`).
+    pub keeps_host: bool,
     /// A `join` session taps the owner's sink instead of minting a second one of that name.
     pub tap: bool,
     /// This session's live-display record: the sink name goes here on every open, so a later
@@ -204,11 +206,7 @@ impl PlaneFormat {
         const OPUS_FRAME_US: u32 = 5_000;
         let channels = punktfunk_core::audio::normalize_channels(channels);
         let pcm = plane.is_pcm();
-        let rate_hz = if pcm {
-            plane.rate_hz
-        } else {
-            crate::audio::SAMPLE_RATE
-        };
+        let rate_hz = plane.capture_rate_hz();
         // `max(1)`: a zero frame would divide the pacer by nothing and emit empty frames at
         // infinite rate.
         let frame_us = if pcm || plane.is_bitstream() {
@@ -785,7 +783,8 @@ fn run_plane(args: &PlaneArgs, plane: super::handshake::AudioPlane, seq_io: &mut
     // is a click, not a presentation slip.
     pf_frame::thread_qos::boost_thread_priority(true);
     let route = CaptureRoute {
-        sink: args.sink.clone(),
+        isolated: args.isolated.clone(),
+        keeps_host: args.keeps_host,
         tap: args.tap,
         tap_from: args.tap_from.clone(),
         published: args.published.clone(),
