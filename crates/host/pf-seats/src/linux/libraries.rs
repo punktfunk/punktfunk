@@ -678,12 +678,14 @@ impl Refused {
     }
 }
 
-/// A shortcut whose folder [`rom_root`] checks: its appid, and whether its launch options set
-/// `STEAM_COMPAT_DATA_PATH`, which names the Proton prefix Steam runs it in.
+/// A shortcut whose folder [`rom_root`] checks: its appid, whether its launch options set
+/// `STEAM_COMPAT_DATA_PATH`, which names the Proton prefix Steam runs it in, and whether the
+/// owner gave it to the seats even if it runs in the prefix it was installed into.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Shortcut {
     pub(super) appid: u32,
     pub(super) pinned: bool,
+    pub(super) given: bool,
 }
 
 /// The root at `path` as a seat would see it, or why a seat can't. The owner's grants are
@@ -691,8 +693,8 @@ pub(super) struct Shortcut {
 /// themselves, never one that holds their home or the seats' own folders, nor one that reaches
 /// their Steam sign-in ([`SteamFolders`]). Nothing in a shown Steam library or a Proton prefix
 /// is shown, with one exception: a prefix's game folder ([`prefix_game`]) is shown for a
-/// `shortcut` that Steam runs in another prefix, since the seat's Steam runs it in a prefix of
-/// the seat's own.
+/// `shortcut` that Steam runs in another prefix, or that the owner gave the seats, since the
+/// seat's Steam runs it in a prefix of the seat's own.
 fn rom_root(
     path: &Path,
     off_limits: &OffLimits<'_>,
@@ -714,7 +716,8 @@ fn rom_root(
     }
     let game = prefix_game(&root).zip(shortcut);
     let own = |(prefix, s): (&str, Shortcut)| {
-        s.pinned || prefix == s.appid.to_string() || off_limits.in_prefix_of(&root, s.appid)
+        let runs_there = s.pinned || prefix == s.appid.to_string();
+        !s.given && (runs_there || off_limits.in_prefix_of(&root, s.appid))
     };
     if game.is_some_and(own) {
         return Err(Refused::OwnPrefix);
@@ -1732,6 +1735,7 @@ mod tests {
             Some(Shortcut {
                 appid,
                 pinned: false,
+                given: false,
             })
         };
         let pfx = "drive/steamapps/compatdata/111/pfx";
@@ -1742,8 +1746,17 @@ mod tests {
         let pinned = Some(Shortcut {
             appid: 222,
             pinned: true,
+            given: false,
         });
         assert_eq!(reason(&game, pinned), Err(Refused::OwnPrefix));
+        let given = Some(Shortcut {
+            appid: 111,
+            pinned: false,
+            given: true,
+        });
+        assert_eq!(reason(&game, given), Ok(game.clone()));
+        let users = dir(&format!("{pfx}/drive_c/users/steamuser/Games/X"));
+        assert_eq!(reason(&users, given), Err(Refused::InLibrary));
         assert_eq!(reason(&game, None), Err(Refused::InLibrary));
         for kept in [
             pfx.to_owned(),

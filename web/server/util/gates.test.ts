@@ -188,6 +188,11 @@ const BOTH_WAYS: [Route, unknown, unknown][] = [
 		{ devices: ["ab12"], pin: "2468" },
 		{ devices: ["ab12"] },
 	],
+	[
+		row("PUT", "profiles/prefix-games/{appid}"),
+		{ shared: true },
+		{ shared: false },
+	],
 ];
 
 test("each conditional row is pinned both ways", () => {

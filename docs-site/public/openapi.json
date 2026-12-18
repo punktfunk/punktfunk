@@ -8550,6 +8550,75 @@
         "x-scope": "box"
       }
     },
+    "/api/v1/profiles/prefix-games/{appid}": {
+      "put": {
+        "tags": [
+          "profiles"
+        ],
+        "summary": "Give the seats a game that runs in its own Proton prefix",
+        "description": "Linux. Seats leave out a non-Steam game that Steam runs in the Proton prefix it was installed\ninto, and Doctor names each one. Given here, a seat runs it in a prefix of its own, without\nwhat its installer put into the owner's prefix, so it may not start there. A seat gets the\nchange at its next start. Admin lane only.",
+        "operationId": "setSeatPrefixGame",
+        "parameters": [
+          {
+            "name": "appid",
+            "in": "path",
+            "description": "The game's appid in Steam, from Doctor",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PrefixGameChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Saved; each seat reads it at its next start"
+          },
+          "401": {
+            "description": "Missing or invalid bearer token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "This host has no seats",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The choice wasn't saved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "x-scope": "box"
+      }
+    },
     "/api/v1/profiles/seating": {
       "get": {
         "tags": [
@@ -19561,6 +19630,39 @@
           }
         }
       },
+      "PrefixGameChange": {
+        "type": "object",
+        "description": "`PUT /profiles/prefix-games/{appid}`.",
+        "required": [
+          "shared"
+        ],
+        "properties": {
+          "shared": {
+            "type": "boolean",
+            "description": "`true` gives the seats the game; `false` takes it back."
+          }
+        }
+      },
+      "PrefixGameCheck": {
+        "type": "object",
+        "description": "A non-Steam game that runs in the Proton prefix it was installed into.",
+        "required": [
+          "appid",
+          "shared"
+        ],
+        "properties": {
+          "appid": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Its appid in Steam.",
+            "minimum": 0
+          },
+          "shared": {
+            "type": "boolean",
+            "description": "The owner gave it to the seats."
+          }
+        }
+      },
       "PrepCmd": {
         "type": "object",
         "description": "Per-app prep (Sunshine `prep-cmd` parity): `do` runs synchronously before launch;\n`undo` runs at session end, reverse order, best-effort, including panic-unwind ([`PrepGuard`]).",
@@ -20686,6 +20788,17 @@
             "propertyNames": {
               "type": "string"
             }
+          },
+          "prefix_game": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PrefixGameCheck",
+                "description": "The game this row offers to give the seats, or to take back\n(`PUT /profiles/prefix-games/{appid}`)."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "seat_id": {
             "type": [

@@ -7,7 +7,7 @@
 //! after the seat started, or says that the seat's Steam had nobody signed in.
 
 use super::shortcuts;
-use crate::ipc::Diagnostic;
+use crate::ipc::{Diagnostic, PrefixGame};
 use crate::model::SeatId;
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
@@ -16,6 +16,26 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The box file of each made seat's [`Record`], keyed by seat id.
 pub const RECORD_FILE: &str = "seat-shortcut-record.json";
+
+/// The box file of the games the owner gave the seats though each runs in its own Proton prefix
+/// ([`Unshared::OwnPrefix`]), by appid ([`PrefixGames`]). The host writes it into its config
+/// folder, and each made seat's start reads it there.
+pub const PREFIX_GAMES_FILE: &str = "seat-prefix-games.json";
+
+/// What [`PREFIX_GAMES_FILE`] holds: `{"shared": [appid, …]}`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrefixGames {
+    #[serde(default)]
+    pub shared: BTreeSet<u32>,
+}
+
+impl PrefixGames {
+    /// The file's games. A file that doesn't parse gives none: the choice only widens what a
+    /// seat gets.
+    pub fn parse(bytes: &[u8]) -> Self {
+        serde_json::from_slice(bytes).unwrap_or_default()
+    }
+}
 
 /// Games named one row each in Doctor; the rest share one row.
 const NAMED: usize = 10;
@@ -179,18 +199,36 @@ impl Skipped {
         }
     }
 
-    fn row(&self) -> Option<Diagnostic> {
+    /// Its Doctor row. A game that runs in its own Proton prefix carries the owner's choice,
+    /// `shared`, to give it to the seats anyway.
+    fn row(&self, shared: bool) -> Option<Diagnostic> {
         let game = match self.name.as_str() {
             "" => self.appid.to_string(),
             name => name.to_owned(),
         };
-        let (id, english) = self.reason.worded(&game)?;
+        let own_prefix = self.reason == Unshared::OwnPrefix;
+        let (id, english) = if own_prefix && shared {
+            let english = format!(
+                "You gave seats {game}, which runs in its own Proton prefix, so it may not start \
+                 on a seat. A seat that's running gets it when you stop and start it."
+            );
+            ("seatcheck_shortcut_prefix_shared", english)
+        } else {
+            self.reason.worded(&game)?
+        };
         let row = if self.reason.fixable() {
             Diagnostic::warning(LEFT_OUT, english)
         } else {
             Diagnostic::info(LEFT_OUT, english)
         };
-        Some(row.worded(id).param("game", game))
+        let prefix_game = own_prefix.then_some(PrefixGame {
+            appid: self.appid,
+            shared,
+        });
+        Some(Diagnostic {
+            prefix_game,
+            ..row.worded(id).param("game", game)
+        })
     }
 }
 
@@ -211,6 +249,9 @@ pub struct Record {
     /// The seat's Steam had no account to put the shortcuts in: nobody had signed in.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_account: bool,
+    /// The games of [`Unshared::OwnPrefix`] the start handed over, as the owner chose.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prefix_shared: Vec<Skipped>,
 }
 
 impl Record {
@@ -222,6 +263,7 @@ impl Record {
             listed,
             skipped,
             no_account,
+            prefix_shared: Vec::new(),
         }
     }
 
@@ -247,12 +289,13 @@ struct SeatView {
 }
 
 /// Doctor's rows ([`rows`]) for the made `seats`, each with whether it runs. `records` is the
-/// box's [`RECORD_FILE`], and `listed` reads the appids the catalog lists, only when a seat has a
-/// record.
+/// box's [`RECORD_FILE`], `listed` reads the appids the catalog lists, only when a seat has a
+/// record, and `prefix` holds the games the owner gives the seats anyway.
 pub fn doctor_rows(
     seats: &[(SeatId, bool)],
     records: &[u8],
     listed: impl FnOnce() -> BTreeSet<u32>,
+    prefix: &PrefixGames,
 ) -> Vec<Diagnostic> {
     let views: Vec<SeatView> = (seats.iter())
         .map(|(id, running)| SeatView {
@@ -264,14 +307,15 @@ pub fn doctor_rows(
     if views.iter().all(|view| view.record.is_none()) {
         return Vec::new();
     }
-    rows(&views, &listed())
+    rows(&views, &listed(), prefix)
 }
 
 /// The rows for `seats`: each game left out that the catalog still lists, as the newest start
-/// that looked at it found it, the first [`NAMED`] by name and the rest in one row. Then, for each
-/// running seat, that its Steam had nobody signed in, or how many listed games came after its
-/// start and aren't left out.
-fn rows(seats: &[SeatView], listed: &BTreeSet<u32>) -> Vec<Diagnostic> {
+/// that looked at it found it, the first [`NAMED`] by name and the rest in one row, and each game
+/// a start gave the seats from its own prefix. A game of its own prefix shows the owner's choice
+/// in `prefix`. Then, for each running seat, that its Steam had nobody signed in, or how many
+/// listed games came after its start and aren't left out.
+fn rows(seats: &[SeatView], listed: &BTreeSet<u32>, prefix: &PrefixGames) -> Vec<Diagnostic> {
     let mut records: Vec<&Record> = (seats.iter())
         .filter_map(|seat| seat.record.as_ref())
         .collect();
@@ -279,6 +323,7 @@ fn rows(seats: &[SeatView], listed: &BTreeSet<u32>) -> Vec<Diagnostic> {
     let mut decided = BTreeSet::new();
     let mut unshared = BTreeSet::new();
     let mut left_out: Vec<&Skipped> = Vec::new();
+    let mut given: Vec<&Skipped> = Vec::new();
     for record in records {
         for skipped in &record.skipped {
             if listed.contains(&skipped.appid) && decided.insert(skipped.appid) {
@@ -288,12 +333,16 @@ fn rows(seats: &[SeatView], listed: &BTreeSet<u32>) -> Vec<Diagnostic> {
                 }
             }
         }
+        for shared in &record.prefix_shared {
+            if listed.contains(&shared.appid) && decided.insert(shared.appid) {
+                given.push(shared);
+            }
+        }
         decided.extend(&record.listed);
     }
+    let row = |game: &&Skipped| game.row(prefix.shared.contains(&game.appid));
     left_out.sort_by(|a, b| (a.reason, &a.name).cmp(&(b.reason, &b.name)));
-    let mut out: Vec<Diagnostic> = (left_out.iter().take(NAMED))
-        .filter_map(|skipped| skipped.row())
-        .collect();
+    let mut out: Vec<Diagnostic> = left_out.iter().take(NAMED).filter_map(row).collect();
     let rest = left_out.get(NAMED..).unwrap_or_default();
     if !rest.is_empty() {
         let english = match rest.len() {
@@ -307,6 +356,8 @@ fn rows(seats: &[SeatView], listed: &BTreeSet<u32>) -> Vec<Diagnostic> {
         };
         out.push((row.worded("seatcheck_shortcuts_more")).param("count", rest.len()));
     }
+    given.sort_by(|a, b| a.name.cmp(&b.name));
+    out.extend(given.iter().filter_map(row));
     for seat in seats.iter().filter(|seat| seat.running) {
         let Some(record) = seat.record.as_ref().filter(|record| !record.blocked) else {
             continue;
@@ -392,7 +443,11 @@ mod tests {
             seat(A, false, Some(start(1, &[1, 2, 3, 4], &skipped))),
             seat(B, false, Some(start(2, &[1, 2, 3, 4], &skipped))),
         ];
-        let rows = rows(&seats, &BTreeSet::from([1, 2, 3, 5]));
+        let rows = rows(
+            &seats,
+            &BTreeSet::from([1, 2, 3, 5]),
+            &PrefixGames::default(),
+        );
         let expected = [
             "seatcheck_shortcut_in_home",
             "seatcheck_shortcut_system_folder",
@@ -406,6 +461,39 @@ mod tests {
     }
 
     #[test]
+    fn a_game_of_its_own_prefix_carries_the_owner_s_choice() {
+        let skipped = [
+            (1, "Launcher", Unshared::OwnPrefix),
+            (2, "Other", Unshared::OwnPrefix),
+        ];
+        let mut record = start(1, &[1, 2, 3], &skipped);
+        record.prefix_shared = vec![Skipped::new(3, Some("Gift".into()), Unshared::OwnPrefix)];
+        let prefix = PrefixGames {
+            shared: BTreeSet::from([2, 3]),
+        };
+        let rows = rows(
+            &[seat(A, false, Some(record))],
+            &BTreeSet::from([1, 2, 3]),
+            &prefix,
+        );
+        let expected = [
+            "seatcheck_shortcut_own_prefix",
+            "seatcheck_shortcut_prefix_shared",
+            "seatcheck_shortcut_prefix_shared",
+        ];
+        assert_eq!(ids(&rows), expected);
+        let choices: Vec<_> = (rows.iter())
+            .map(|r| r.prefix_game.map(|g| (g.appid, g.shared)))
+            .collect();
+        assert_eq!(
+            choices,
+            [Some((1, false)), Some((2, true)), Some((3, true))]
+        );
+        assert!(rows.iter().all(|r| r.level == DiagnosticLevel::Info));
+        assert!(rows[2].message.starts_with("You gave seats Gift, "));
+    }
+
+    #[test]
     fn the_newest_start_that_looked_at_a_game_speaks_for_it() {
         let fixed = [
             seat(
@@ -415,7 +503,7 @@ mod tests {
             ),
             seat(B, false, Some(start(2, &[1], &[]))),
         ];
-        assert!(rows(&fixed, &BTreeSet::from([1])).is_empty());
+        assert!(rows(&fixed, &BTreeSet::from([1]), &PrefixGames::default()).is_empty());
         let moved = [
             seat(
                 A,
@@ -425,7 +513,7 @@ mod tests {
             seat(B, false, Some(start(1, &[1], &[]))),
         ];
         assert_eq!(
-            ids(&rows(&moved, &BTreeSet::from([1]))),
+            ids(&rows(&moved, &BTreeSet::from([1]), &PrefixGames::default())),
             ["seatcheck_shortcut_in_home"]
         );
     }
@@ -440,7 +528,7 @@ mod tests {
             start(1, &[], &skipped)
         };
         let seats = [seat(A, false, Some(many(Unshared::LaunchOptionsHome)))];
-        let rows = rows(&seats, &(0..13).collect());
+        let rows = rows(&seats, &(0..13).collect(), &PrefixGames::default());
         assert_eq!(rows.len(), NAMED + 1);
         let more = rows.last().unwrap();
         assert_eq!(more.id.as_deref(), Some("seatcheck_shortcuts_more"));
@@ -448,7 +536,9 @@ mod tests {
         assert_eq!(more.message, "Seats don't get 3 more non-Steam games.");
         assert_eq!(more.level, DiagnosticLevel::Info);
         let fixable = [seat(A, false, Some(many(Unshared::InHome)))];
-        let more = super::rows(&fixable, &(0..13).collect()).pop().unwrap();
+        let more = super::rows(&fixable, &(0..13).collect(), &PrefixGames::default())
+            .pop()
+            .unwrap();
         assert_eq!(more.level, DiagnosticLevel::Warning);
     }
 
@@ -467,7 +557,7 @@ mod tests {
                 Some(start(2, &[1, 2, 4], &[(4, "Hades", Unshared::InHome)])),
             ),
         ];
-        let pending: Vec<_> = rows(&seats, &listed)
+        let pending: Vec<_> = rows(&seats, &listed, &PrefixGames::default())
             .into_iter()
             .filter(|r| r.code == "shortcuts_pending")
             .collect();
@@ -483,7 +573,11 @@ mod tests {
             no_account: true,
             ..start(1, &[1], &[])
         };
-        let rows = rows(&[seat(A, true, Some(record))], &BTreeSet::from([1, 2]));
+        let rows = rows(
+            &[seat(A, true, Some(record))],
+            &BTreeSet::from([1, 2]),
+            &PrefixGames::default(),
+        );
         assert_eq!(ids(&rows), ["seatcheck_shortcuts_no_account"]);
         assert_eq!(rows[0].seat_id.as_ref().unwrap().as_str(), A);
     }
@@ -492,7 +586,7 @@ mod tests {
     fn a_blocked_start_or_none_yet_counts_nothing() {
         let listed = BTreeSet::from([1, 2]);
         let seats = [seat(A, true, Some(Record::blocked())), seat(B, true, None)];
-        assert!(rows(&seats, &listed).is_empty());
+        assert!(rows(&seats, &listed, &PrefixGames::default()).is_empty());
     }
 
     #[test]
@@ -507,10 +601,15 @@ mod tests {
             (SeatId::parse(A).unwrap(), true),
             (SeatId::parse(B).unwrap(), true),
         ];
-        let rows = doctor_rows(&seats, &both, || BTreeSet::from([7, 8]));
+        let rows = doctor_rows(
+            &seats,
+            &both,
+            || BTreeSet::from([7, 8]),
+            &PrefixGames::default(),
+        );
         let expected = ["seatcheck_shortcut_missing", "seatcheck_shortcuts_pending"];
         assert_eq!(ids(&rows), expected);
         assert_eq!(rows[0].params["game"], "Celeste");
-        assert!(doctor_rows(&seats, b"{}", || unreachable!()).is_empty());
+        assert!(doctor_rows(&seats, b"{}", || unreachable!(), &PrefixGames::default()).is_empty());
     }
 }

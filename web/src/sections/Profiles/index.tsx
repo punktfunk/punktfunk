@@ -5,8 +5,10 @@ import { ApiError, apiFetch } from "@/api/fetcher";
 import { useGetHostInfo } from "@/api/gen/host/host";
 import type { DeskPad } from "@/api/gen/model/deskPad";
 import type { DoorChange } from "@/api/gen/model/doorChange";
+import type { PrefixGameChange } from "@/api/gen/model/prefixGameChange";
 import type { ProfileAdmin } from "@/api/gen/model/profileAdmin";
 import type { ProfileCreate } from "@/api/gen/model/profileCreate";
+import type { SeatCheck } from "@/api/gen/model/seatCheck";
 import type { SeatingChange } from "@/api/gen/model/seatingChange";
 import {
 	deleteProfile,
@@ -18,6 +20,7 @@ import {
 	getWindowsAccountsQueryKey,
 	setDoor,
 	setProfileAvatar,
+	setSeatPrefixGame,
 	startProfileSeat,
 	stopProfileSeat,
 	useCreateProfile,
@@ -34,6 +37,7 @@ import {
 } from "@/api/gen/profiles/profiles";
 import { isFullSeat } from "@/api/seat";
 import { useDialogs } from "@/components/dialogs";
+import { PasswordConfirmDialog } from "@/components/password-confirm";
 import { apiErrorMessage } from "@/lib/errors";
 import { doorUnavailable, seatCheckText } from "@/lib/host-messages";
 import { useLocale } from "@/lib/i18n";
@@ -130,6 +134,34 @@ export const SectionProfiles: FC = () => {
 	}, [switching]);
 	const [seatsOpen, setSeatsOpen] = useState(false);
 	const [doctorOpen, setDoctorOpen] = useState(false);
+	// The Doctor row whose game the owner is giving the seats, while the password is asked.
+	const [giving, setGiving] = useState<SeatCheck | null>(null);
+	// The console's server reads the password from the body and strips it.
+	const prefixGame = useMutation({
+		mutationFn: (v: { appid: number; shared: boolean; password?: string }) =>
+			setSeatPrefixGame(v.appid, {
+				shared: v.shared,
+				password: v.password,
+			} as PrefixGameChange),
+		onSettled: () =>
+			qc.invalidateQueries({ queryKey: getGetSeatsDoctorQueryKey() }),
+	});
+	const onPrefixGame = (c: SeatCheck) => {
+		const game = c.prefix_game;
+		if (!game) return;
+		if (!game.shared) {
+			setGiving(c);
+			return;
+		}
+		prefixGame.mutateAsync({ appid: game.appid, shared: false }).then(
+			() =>
+				toast.success(
+					m.profiles_doctor_prefix_taken_back({ game: c.params?.game ?? "" }),
+				),
+			(e) =>
+				toast.error(apiErrorMessage(e) ?? m.profiles_doctor_prefix_failed()),
+		);
+	};
 	const ownerName = profiles.data?.find((p) => p.owner)?.display_name ?? "";
 	const ownerId = profiles.data?.find((p) => p.owner)?.id;
 	const [adding, setAdding] = useState(false);
@@ -427,9 +459,29 @@ export const SectionProfiles: FC = () => {
 					checking={doctor.isFetching}
 					docs={windows ? "windows-seats#troubleshooting" : "profiles#on-linux"}
 					onRecheck={() => void doctor.refetch()}
+					onPrefixGame={onPrefixGame}
 					onClose={() => setDoctorOpen(false)}
 				/>
 			)}
+			<PasswordConfirmDialog
+				open={giving !== null}
+				id="prefix-game-password"
+				title={m.profiles_doctor_prefix_title({
+					game: giving?.params?.game ?? "",
+				})}
+				body={m.profiles_doctor_prefix_body({
+					game: giving?.params?.game ?? "",
+				})}
+				submitLabel={m.profiles_doctor_prefix_give()}
+				busyLabel={m.profiles_doctor_prefix_giving()}
+				failedText={m.profiles_doctor_prefix_failed()}
+				onSubmit={async (password) => {
+					const appid = giving?.prefix_game?.appid;
+					if (appid === undefined) return;
+					await prefixGame.mutateAsync({ appid, shared: true, password });
+				}}
+				onClose={() => setGiving(null)}
+			/>
 			<DoorDialog
 				open={doorAsk !== null}
 				turningOn={doorAsk === true}

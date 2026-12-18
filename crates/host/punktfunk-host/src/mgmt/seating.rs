@@ -3,7 +3,9 @@
 
 use super::profiles::{refused, unexpected};
 use super::shared::*;
+use anyhow::Context as _;
 use pf_seats::ipc::{Command, CommandResult, Diagnostic, DiagnosticLevel, ErrorCode};
+use pf_seats::steam::unshared::{PrefixGames, PREFIX_GAMES_FILE};
 use std::collections::BTreeMap;
 
 /// What a seat check found. An `error` stops seats from turning on.
@@ -37,6 +39,19 @@ pub(crate) struct SeatCheck {
     /// The name of the profile that plays on that seat, when one does.
     #[serde(skip_serializing_if = "Option::is_none")]
     seat_name: Option<String>,
+    /// The game this row offers to give the seats, or to take back
+    /// (`PUT /profiles/prefix-games/{appid}`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prefix_game: Option<PrefixGameCheck>,
+}
+
+/// A non-Steam game that runs in the Proton prefix it was installed into.
+#[derive(Serialize, ToSchema, Debug)]
+pub(crate) struct PrefixGameCheck {
+    /// Its appid in Steam.
+    appid: u32,
+    /// The owner gave it to the seats.
+    shared: bool,
 }
 
 impl From<Diagnostic> for SeatCheck {
@@ -53,6 +68,10 @@ impl From<Diagnostic> for SeatCheck {
             params: d.params,
             seat_id: d.seat_id.map(|id| id.to_string()),
             seat_name: None,
+            prefix_game: d.prefix_game.map(|game| PrefixGameCheck {
+                appid: game.appid,
+                shared: game.shared,
+            }),
         }
     }
 }
@@ -269,6 +288,78 @@ pub(crate) async fn get_seats_doctor() -> Response {
     }
 }
 
+/// `PUT /profiles/prefix-games/{appid}`.
+#[derive(Deserialize, ToSchema)]
+pub(crate) struct PrefixGameChange {
+    /// `true` gives the seats the game; `false` takes it back.
+    shared: bool,
+}
+
+/// Give the seats a game that runs in its own Proton prefix
+///
+/// Linux. Seats leave out a non-Steam game that Steam runs in the Proton prefix it was installed
+/// into, and Doctor names each one. Given here, a seat runs it in a prefix of its own, without
+/// what its installer put into the owner's prefix, so it may not start there. A seat gets the
+/// change at its next start. Admin lane only.
+#[utoipa::path(
+    put,
+    path = "/profiles/prefix-games/{appid}",
+    tag = "profiles",
+    operation_id = "setSeatPrefixGame",
+    params(("appid" = u32, Path, description = "The game's appid in Steam, from Doctor")),
+    request_body = PrefixGameChange,
+    responses(
+        (status = NO_CONTENT, description = "Saved; each seat reads it at its next start"),
+        (status = UNAUTHORIZED, description = "Missing or invalid bearer token", body = ApiError),
+        (status = CONFLICT, description = "This host has no seats", body = ApiError),
+        (status = INTERNAL_SERVER_ERROR, description = "The choice wasn't saved", body = ApiError),
+    )
+)]
+pub(crate) async fn put_prefix_game(
+    Path(appid): Path<u32>,
+    ApiJson(input): ApiJson<PrefixGameChange>,
+) -> Response {
+    if !crate::seats::has_supervisor() {
+        return seats_need_windows();
+    }
+    let dir = pf_paths::config_dir();
+    match blocking("prefix_game", move || {
+        save_prefix_game(&dir, appid, input.shared)
+    })
+    .await
+    {
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(error)) => {
+            tracing::warn!(appid, %error, "seat prefix game not saved");
+            api_error_coded(StatusCode::INTERNAL_SERVER_ERROR, "seats_not_changed")
+        }
+        Err(response) => response,
+    }
+}
+
+/// Gives the seats game `appid` in `dir`'s [`PREFIX_GAMES_FILE`], or takes it back. A file that
+/// doesn't parse is refused rather than replaced.
+fn save_prefix_game(dir: &std::path::Path, appid: u32, shared: bool) -> anyhow::Result<()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _serial = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let path = dir.join(PREFIX_GAMES_FILE);
+    let mut games: PrefixGames = match std::fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).context("parse prefix games")?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => PrefixGames::default(),
+        Err(e) => return Err(e).context("read prefix games"),
+    };
+    let changed = if shared {
+        games.shared.insert(appid)
+    } else {
+        games.shared.remove(&appid)
+    };
+    if changed {
+        let body = serde_json::to_vec(&games)?;
+        pf_paths::replace_secret_file(&path, &body).context("replace prefix games")?;
+    }
+    Ok(())
+}
+
 /// `PUT /profiles/door`.
 #[derive(Deserialize, ToSchema)]
 pub(crate) struct DoorChange {
@@ -317,5 +408,24 @@ pub(crate) async fn put_door(
         Ok(Ok(crate::door::Outcome::Already)) => StatusCode::NO_CONTENT.into_response(),
         Ok(Err(refusal)) => refused(refusal),
         Err(resp) => resp,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_prefix_game_is_given_and_taken_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let read = || std::fs::read_to_string(dir.path().join(PREFIX_GAMES_FILE)).unwrap();
+        save_prefix_game(dir.path(), 7, true).unwrap();
+        save_prefix_game(dir.path(), 3, true).unwrap();
+        assert_eq!(read(), r#"{"shared":[3,7]}"#);
+        save_prefix_game(dir.path(), 7, false).unwrap();
+        assert_eq!(read(), r#"{"shared":[3]}"#);
+        std::fs::write(dir.path().join(PREFIX_GAMES_FILE), "{ not json").unwrap();
+        assert!(save_prefix_game(dir.path(), 5, true).is_err());
+        assert_eq!(read(), "{ not json");
     }
 }

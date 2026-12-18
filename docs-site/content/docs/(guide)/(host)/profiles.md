@@ -107,6 +107,10 @@ What changes once it is on:
   own, with its own saves. Seats get only the game's folder: not the prefix's `users`,
   `ProgramData` or `windows` folders, and not a Windows Steam installed in it. A game whose launch
   options set `STEAM_COMPAT_DATA_PATH` runs in the prefix they name, so seats don't get it.
+  **Doctor** names a game that runs in the prefix it was installed into, with **Give to seats**.
+  A seat then runs it in a prefix of its own, without what the installer put into yours, so it
+  may not start there. A running seat gets it when you stop and start it. **Take back** undoes
+  the choice.
 
   **Doctor** lists the games seats don't get and why. A seat on someone's own account keeps its
   own games.
