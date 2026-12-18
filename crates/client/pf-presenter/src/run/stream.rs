@@ -1040,12 +1040,13 @@ impl Shell {
         self.capture_off_for(side);
     }
 
-    /// Stop the pump of `side`'s stream and show the console `phase`.
+    /// Stop the pump of `side`'s stream and show the console `phase`. The ring's Keyboard slot
+    /// goes off if this side turned it on.
     fn end_stream(&mut self, side: &mut Side, phase: SessionPhase<'_>) {
         if let Some(st) = side.stream.take() {
             st.shutdown(&mut self.presenter, side.id);
         }
-        self.ring_keyboard = false;
+        self.ring_keyboard = events::ring_keyboard_ended(self.ring_keyboard, side.id);
         if let Some(o) = self.overlay.as_mut() {
             o.session_phase(side.id, phase);
         }
@@ -1315,7 +1316,9 @@ impl Shell {
             RingCommand::CycleStats => {
                 bump_stats_tier(stream);
             }
-            RingCommand::Keyboard => self.ring_keyboard = !self.ring_keyboard,
+            RingCommand::Keyboard => {
+                self.ring_keyboard = events::ring_keyboard_pressed(self.ring_keyboard, side.id);
+            }
             RingCommand::CyclePadMouse => {
                 if let Some(c) = stream.as_ref().and_then(|st| st.connector.as_ref()) {
                     cycle_pad_mouse(c, opener);

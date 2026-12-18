@@ -302,8 +302,9 @@ struct FrameWake;
 /// window, the SDL context after everything that uses it.
 struct Shell {
     overlay_damage: OverlayDamage,
-    /// Ring Keyboard slot: hold text input on, which summons Steam's OSK under gamescope.
-    ring_keyboard: bool,
+    /// The side whose ring Keyboard slot holds text input on, which summons Steam's OSK under
+    /// gamescope. `None` while off.
+    ring_keyboard: Option<SideId>,
     /// A key press held while SDL text input is on toward a text host. The `TextInput` SDL
     /// queues behind it replaces it; any other event sends it as the key.
     typed_key: Option<(sdl3::keyboard::Scancode, bool)>,
@@ -808,7 +809,8 @@ impl Shell {
 
     /// Closes `side`: its pads let go of its stream, which quits and stops, then its picture
     /// and its console go, and every other console hears the sides. The side that takes its
-    /// room takes the keyboard if it was there. The last side stays open.
+    /// room takes the keyboard if it was there, and the ring's Keyboard slot goes off if this
+    /// side turned it on. The last side stays open.
     fn close_side(&mut self, sides: &mut Vec<Side>, side: SideId) {
         let Some(i) = sides.iter().position(|s| s.id == side) else {
             return;
@@ -831,6 +833,7 @@ impl Shell {
             o.close_side(side);
         }
         self.aim.forget(side);
+        self.ring_keyboard = events::ring_keyboard_ended(self.ring_keyboard, side);
         self.side_closed = true;
         self.sides_changed();
         map::ask_sizes(sides);

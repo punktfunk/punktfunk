@@ -177,7 +177,7 @@ impl Shell {
         let mouse = sdl.mouse();
         Ok(Shell {
             overlay_damage: OverlayDamage::default(),
-            ring_keyboard: false,
+            ring_keyboard: None,
             typed_key: None,
             text_input_on: None,
             overlay_frame: None,

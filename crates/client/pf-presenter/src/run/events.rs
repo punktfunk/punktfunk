@@ -840,7 +840,7 @@ impl Shell {
         #[cfg(not(target_os = "linux"))]
         let following = false;
         let want = text_input_want(
-            self.ring_keyboard,
+            self.ring_keyboard.is_some(),
             overlay.is_some_and(|o| o.text_input_active(side)),
             following,
             overlay.is_some_and(|o| o.text_input_secure(side)),
@@ -1027,6 +1027,17 @@ fn text_input_want(
     } else {
         following.then_some(TextWant::Following)
     }
+}
+
+/// The side whose ring holds the Keyboard slot on, after `side`'s ring presses it: the same
+/// side turns it off, another side takes it.
+pub(super) fn ring_keyboard_pressed(on: Option<SideId>, side: SideId) -> Option<SideId> {
+    (on != Some(side)).then_some(side)
+}
+
+/// The side whose ring holds the Keyboard slot on, after `side`'s stream ends or `side` closes.
+pub(super) fn ring_keyboard_ended(on: Option<SideId>, side: SideId) -> Option<SideId> {
+    on.filter(|&on| on != side)
 }
 
 /// The overlay's text area, swapchain pixels, in window coordinates: what SDL places the
@@ -1606,6 +1617,33 @@ mod tests {
             text_input_want(false, true, true, true, steam),
             Some(Following)
         );
+    }
+
+    /// The ring's Keyboard slot belongs to the side that turned it on: only that side's stream
+    /// end or close turns it off, and another side's press moves it there.
+    #[test]
+    fn the_ring_keyboard_belongs_to_the_side_that_asked() {
+        let mut sides = pf_client_core::sides::Sides::new(4);
+        let a = sides.keyboard();
+        let b = sides.open(pf_client_core::sides::Who::Keyboard).unwrap();
+        #[rustfmt::skip]
+        let pressed = [
+            ("a press turns it on for its side", None, b, Some(b)),
+            ("a second press of the same side turns it off", Some(b), b, None),
+            ("another side's press moves it there", Some(b), a, Some(a)),
+        ];
+        for (name, on, side, want) in pressed {
+            assert_eq!(ring_keyboard_pressed(on, side), want, "{name}");
+        }
+        #[rustfmt::skip]
+        let ended = [
+            ("its side's end turns it off", Some(b), b, None),
+            ("another side's end leaves it on", Some(b), a, Some(b)),
+            ("an end with it off leaves it off", None, a, None),
+        ];
+        for (name, on, side, want) in ended {
+            assert_eq!(ring_keyboard_ended(on, side), want, "{name}");
+        }
     }
 
     /// At 200 % a field drawn in swapchain pixels lands at half those numbers in window units.
