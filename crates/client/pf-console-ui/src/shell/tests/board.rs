@@ -91,6 +91,45 @@ fn a_second_controller_raises_a_notice_and_the_first_does_not() {
     assert!(tag.x1 < line.x0, "the tag leads: {tag:?} {line:?}");
 }
 
+/// While the window is split, a controller's low battery is told only on the side it plays on.
+#[test]
+fn a_low_battery_is_told_on_its_own_side() {
+    use pf_client_core::sides::{Sides, Who};
+    let mut sides = Sides::new(4);
+    let left = sides.keyboard();
+    let right = sides.open(Who::Pad(2)).unwrap();
+    let pads = |percent| {
+        [
+            PadInfo {
+                side: Some(left),
+                battery: Some(PadBattery {
+                    percent,
+                    charging: false,
+                }),
+                ..player("DualSense", 1)
+            },
+            PadInfo {
+                side: Some(right),
+                ..player("Xbox", 2)
+            },
+        ]
+    };
+    let toast = |this| {
+        let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+        s.fake_clock = Some((100.0, 0.1));
+        s.set_sides(&sides, this, |_| None);
+        frames(&mut s, Some("DualSense"), &pads(80));
+        frames(&mut s, Some("DualSense"), &pads(15));
+        s.toast.as_ref().map(|t| t.text.clone())
+    };
+    assert_eq!(
+        toast(left).as_deref(),
+        Some("DualSense's battery is low"),
+        "its own side"
+    );
+    assert_eq!(toast(right), None, "the other side");
+}
+
 /// The five sizes the console is judged at: a window in pixels and its pixels per dp.
 const SIZES: [(u32, u32, Option<f64>); 5] = [
     (1280, 800, None),
