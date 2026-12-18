@@ -1405,7 +1405,7 @@ fn delegated_approval_admits_after_knock() {
                 mdns: false,
                 ipv6: Ipv6::Off,
             },
-            0,
+            47995,
             np_host,
             test_profiles(),
             StatsRecorder::new(
@@ -1475,6 +1475,11 @@ fn delegated_approval_admits_after_knock() {
     assert!(
         told.load(std::sync::atomic::Ordering::SeqCst),
         "the client heard the host's Pending"
+    );
+    assert_eq!(
+        client.mgmt_port(),
+        47995,
+        "the Welcome names the management port"
     );
     assert!(
         np.is_paired(&expected_fp),
