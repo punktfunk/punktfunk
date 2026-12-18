@@ -291,9 +291,11 @@ final class WindowSides: ObservableObject {
         objectWillChange.send()
     }
 
-    /// Once a frame of the overlay: what its map answered, and whether it is still open.
+    /// Once a frame of the overlay: what its map answered, and whether it is still open. The
+    /// window hears only a change of which map shows, never the frame itself.
     fileprivate func overlayTick() {
         guard let o = overlay, let bridge else { return }
+        let shown = (o.compactPad, o.over.map(ObjectIdentifier.init))
         let answer = o.bridge.takeMap(bridge)
         let who = o.bridge.mapWho
         if let pad = o.compactPad, who != .pad(pad) {
@@ -304,8 +306,11 @@ final class WindowSides: ObservableObject {
             o.over?.model.mapNav = nil
             o.over = nil
         }
-        if o.compactPad == nil, o.over == nil { overlay = nil }
-        objectWillChange.send()
+        if o.compactPad == nil, o.over == nil {
+            overlay = nil
+        } else if (o.compactPad, o.over.map(ObjectIdentifier.init)) != shown {
+            objectWillChange.send()
+        }
         if let answer { apply(answer) } else if let board { compactFollows(board) }
     }
 
