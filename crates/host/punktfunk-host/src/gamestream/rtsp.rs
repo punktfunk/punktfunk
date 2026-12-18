@@ -1256,7 +1256,7 @@ mod tests {
     /// the media ports keep the hex ping payload.
     #[test]
     fn setup_control_hands_out_decimal_connect_data() {
-        let host = crate::host::Host {
+        let host = crate::identity::Host {
             hostname: "t".into(),
             uniqueid: "id".into(),
             http_port: super::super::HTTP_PORT,

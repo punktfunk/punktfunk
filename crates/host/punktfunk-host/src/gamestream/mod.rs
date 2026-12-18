@@ -618,7 +618,7 @@ fn save_client_labels(labels: &std::collections::BTreeMap<String, String>) {
 /// An [`AppState`] with an ephemeral GameStream identity, for this plane's tests.
 #[cfg(all(test, feature = "gamestream"))]
 pub(crate) fn test_state() -> Arc<AppState> {
-    let host = crate::host::Host {
+    let host = crate::identity::Host {
         hostname: "t".into(),
         uniqueid: "id".into(),
         http_port: HTTP_PORT,

@@ -196,7 +196,7 @@ pub fn run(opts: Punktfunk1Options) -> Result<()> {
     // Standalone resolves identity itself; unified `serve` does it once for both planes.
     let ident = crate::identity::load_or_adopt(&np).context("native host identity")?;
     let profiles = crate::profiles::Profiles::load_with(None, None);
-    if let Err(e) = profiles.ensure_owner(&crate::host::machine_hostname()) {
+    if let Err(e) = profiles.ensure_owner(&crate::identity::machine_hostname()) {
         tracing::warn!(error = %format!("{e:#}"), "owner profile not created");
     }
     profiles.share_light_seats();
@@ -526,7 +526,7 @@ fn advertise(
         );
         return None;
     }
-    let h = crate::host::Host::detect()
+    let h = crate::identity::Host::detect()
         .map_err(|e| tracing::warn!(error = %format!("{e:#}"), "host detect for mDNS failed (continuing)"))
         .ok()?;
     crate::discovery::advertise_native(

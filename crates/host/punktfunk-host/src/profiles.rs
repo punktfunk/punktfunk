@@ -842,7 +842,7 @@ impl Profiles {
         let Some(profile) = profile else {
             return Ok(Resolved {
                 id: OPERATOR_PROFILE_ID.to_string(),
-                display_name: crate::host::machine_hostname(),
+                display_name: crate::identity::machine_hostname(),
                 os_account: OsAccount::Operator,
                 home: Home::Desktop,
                 via,

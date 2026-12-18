@@ -12,10 +12,14 @@
 //! one is minted and persisted, the other kept. The legacy RSA `cert.pem` is GameStream's alone;
 //! native clients that pinned it re-pair. [`browser_key`] writes the browser plane's P-384 key
 //! the same way, and only once that plane runs.
+//!
+//! [`Host`] is the rest of who this machine is to every plane: its name, its persisted uniqueid,
+//! and its LAN address ([`primary_local_ip`]).
 
 use anyhow::{Context, Result};
 use pf_paths::config_dir;
 use std::fs;
+use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::path::{Path, PathBuf};
 
 /// PEM pairs both native consumers present.
@@ -197,7 +201,7 @@ fn generate(alg: &'static rcgen::SignatureAlgorithm) -> Result<(String, String)>
         "127.0.0.1".to_string(),
         "::1".to_string(),
     ];
-    let hn = crate::host::machine_hostname();
+    let hn = machine_hostname();
     if !hn.is_empty()
         && hn.len() <= 63
         && hn
@@ -216,6 +220,147 @@ fn generate(alg: &'static rcgen::SignatureAlgorithm) -> Result<(String, String)>
     params.not_after = rcgen::date_time_ymd(2040, 1, 1);
     let cert = params.self_signed(&key).context("self-sign cert")?;
     Ok((cert.pem(), key.serialize_pem()))
+}
+
+/// This machine as every plane advertises it.
+pub struct Host {
+    pub hostname: String,
+    /// Persisted per-host id. Echoed in serverinfo and matched on pairing.
+    pub uniqueid: String,
+    pub http_port: u16,
+    pub https_port: u16,
+    /// `windows` | `macos` | `linux[/<family>][/<id>]` — mDNS `os=` and `HostInfo.os`.
+    pub os_chain: String,
+    /// os-release `PRETTY_NAME`. Surfaced as `HostInfo.os_name` only.
+    pub os_name: String,
+}
+
+impl Host {
+    pub fn detect() -> Result<Host> {
+        let os = crate::osinfo::detect();
+        Ok(Host {
+            hostname: hostname_string(),
+            uniqueid: load_or_create_uniqueid()?,
+            http_port: crate::gamestream::HTTP_PORT,
+            https_port: crate::gamestream::HTTPS_PORT,
+            os_chain: os.chain.clone(),
+            os_name: os.pretty.clone(),
+        })
+    }
+
+    /// Best-effort primary LAN IP, re-read every call — not a field.
+    ///
+    /// [`Host::detect`] runs at process start, often before DHCP. A snapshot taken then
+    /// would advertise `127.0.0.1` for the life of the process. A `connect(2)` on an
+    /// unconnected UDP socket sends no packets. Loopback here means "still no LAN address".
+    pub fn local_ip(&self) -> IpAddr {
+        primary_local_ip().unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST))
+    }
+}
+
+/// Display name for Moonlight's host tile and both mDNS instance names.
+/// `PUNKTFUNK_HOST_NAME` wins; otherwise the machine hostname.
+fn hostname_string() -> String {
+    if let Some(n) = pf_host_config::config().host_name.as_deref() {
+        return sanitize_display_name(n);
+    }
+    machine_hostname()
+}
+
+/// Raw machine hostname — no `PUNKTFUNK_HOST_NAME`, no display sanitizing.
+/// Certificate SAN and DNS-ish consumers want this, not [`hostname_string`].
+pub(crate) fn machine_hostname() -> String {
+    #[cfg(target_os = "windows")]
+    if let Some(n) = std::env::var_os("COMPUTERNAME") {
+        let s = n.to_string_lossy().trim().to_string();
+        if !s.is_empty() {
+            return s;
+        }
+    }
+    std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "punktfunk-host".to_string())
+}
+
+/// Make an operator-supplied name safe as an mDNS service instance. `.` splits the
+/// instance label (clients take the first label of the fullname), and DNS-SD caps a
+/// label at 63 bytes. Control characters go too.
+fn sanitize_display_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .map(|c| if c == '.' { '-' } else { c })
+        .collect();
+    // Truncate on a char boundary so a multi-byte name cannot yield invalid UTF-8.
+    let mut out = String::new();
+    for c in cleaned.trim().chars() {
+        if out.len() + c.len_utf8() > 63 {
+            break;
+        }
+        out.push(c);
+    }
+    let out = out.trim().to_string();
+    if out.is_empty() {
+        "punktfunk-host".to_string()
+    } else {
+        out
+    }
+}
+
+/// Load the persisted host uniqueid, or mint 16 random bytes as hex and store it.
+fn load_or_create_uniqueid() -> Result<String> {
+    let path = pf_paths::config_dir().join("uniqueid");
+    if let Ok(s) = std::fs::read_to_string(&path) {
+        let t = s.trim();
+        if !t.is_empty() {
+            return Ok(t.to_string());
+        }
+    }
+    let id = hex::encode(rand::random::<[u8; 16]>());
+    std::fs::create_dir_all(pf_paths::config_dir()).ok();
+    std::fs::write(&path, &id).with_context(|| format!("write {}", path.display()))?;
+    Ok(id)
+}
+
+/// Best-effort primary LAN IP: the local address of the default route.
+///
+/// A UDP `connect` is a route lookup and sends nothing. Its target, 192.0.2.1 (RFC 5737), is on
+/// no LAN and belongs to no server, so the lookup lands on the default route.
+///
+/// Returns `None` — never loopback — when the machine has no LAN address yet. The
+/// route probe fails on a cold boot before DHCP; then the first non-loopback
+/// interface address is used, which the NIC has as soon as it is configured.
+pub(crate) fn primary_local_ip() -> Option<IpAddr> {
+    let routed = UdpSocket::bind("0.0.0.0:0")
+        .and_then(|sock| {
+            sock.connect("192.0.2.1:80")?;
+            sock.local_addr()
+        })
+        .ok()
+        .map(|a| a.ip())
+        .filter(|ip| usable_lan_ip(*ip));
+    routed.or_else(first_lan_ipv4)
+}
+
+/// First reachable IPv4 an interface holds, ignoring the routing table.
+///
+/// The route probe needs a default route, which lands after the NIC has its address.
+/// Between those moments this is the only answer that is not loopback.
+fn first_lan_ipv4() -> Option<IpAddr> {
+    if_addrs::get_if_addrs()
+        .ok()?
+        .into_iter()
+        .map(|i| i.ip())
+        .find(|ip| ip.is_ipv4() && usable_lan_ip(*ip))
+}
+
+/// Loopback and unspecified are "we don't know yet"; advertising either publishes
+/// the host as `127.0.0.1` until restart.
+fn usable_lan_ip(ip: IpAddr) -> bool {
+    !ip.is_loopback() && !ip.is_unspecified()
 }
 
 /// Serializes every test in this crate that overrides `PUNKTFUNK_CONFIG_DIR`.
@@ -366,5 +511,70 @@ mod tests {
         // GameStream keeps its own pair.
         let legacy = std::fs::read_to_string(tmp.path().join("cert.pem")).unwrap();
         assert_eq!(legacy, "legacy cert pem");
+    }
+}
+
+#[cfg(test)]
+mod host_name_tests {
+    use super::sanitize_display_name;
+
+    /// Display name rides the mDNS service instance label; a `.` truncates it in every
+    /// client list. Split from the env read: `PUNKTFUNK_HOST_NAME` is process-global
+    /// and must not race the parallel suite.
+    #[test]
+    fn display_name_survives_free_text_but_loses_the_label_breakers() {
+        assert_eq!(sanitize_display_name("Living Room PC"), "Living Room PC");
+        assert_eq!(sanitize_display_name("  Wohnzimmer  "), "Wohnzimmer");
+        assert_eq!(sanitize_display_name("Ben's PC v1.2"), "Ben's PC v1-2");
+        assert_eq!(sanitize_display_name("Küche ☕"), "Küche ☕");
+        assert_eq!(sanitize_display_name("tab\there"), "tabhere");
+        // Empty instance names are not registerable.
+        assert_eq!(sanitize_display_name("   "), "punktfunk-host");
+        // DNS-SD label ceiling is 63 bytes; truncate on a char boundary.
+        let long = sanitize_display_name(&"ü".repeat(100));
+        assert!(long.len() <= 63, "{} bytes", long.len());
+        assert_eq!(long, "ü".repeat(31));
+    }
+}
+
+#[cfg(test)]
+mod local_ip_tests {
+    use super::{first_lan_ipv4, primary_local_ip, usable_lan_ip};
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+    #[test]
+    fn loopback_and_unspecified_are_never_advertisable() {
+        for unusable in [
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            IpAddr::V6(Ipv6Addr::LOCALHOST),
+            IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+        ] {
+            assert!(
+                !usable_lan_ip(unusable),
+                "{unusable} must not be advertised"
+            );
+        }
+        for usable in [
+            IpAddr::V4(Ipv4Addr::new(192, 168, 1, 173)),
+            IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2)),
+            IpAddr::V6(Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 1)),
+        ] {
+            assert!(usable_lan_ip(usable), "{usable} is reachable and must pass");
+        }
+    }
+
+    #[test]
+    fn probe_reports_no_address_rather_than_loopback() {
+        // Either a real LAN address or none. `None` lets `Host::local_ip()` and mDNS retry
+        // instead of freezing a wrong answer.
+        assert!(primary_local_ip().is_none_or(usable_lan_ip));
+    }
+
+    #[test]
+    fn interface_fallback_never_offers_loopback() {
+        // Cold-boot branch, before the default route exists. Finding nothing is fine;
+        // handing back loopback from `get_if_addrs` is not.
+        assert!(first_lan_ipv4().is_none_or(usable_lan_ip));
     }
 }

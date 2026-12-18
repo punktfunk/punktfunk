@@ -85,7 +85,7 @@ const IP_RECHECK: Duration = Duration::from_secs(10);
 /// then this machine's address on a Steam Frame adapter network, which no default route names.
 /// mdns-sd sends each address only on the interface that holds it.
 fn current_addrs() -> Vec<IpAddr> {
-    let routed = crate::host::primary_local_ip().unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+    let routed = crate::identity::primary_local_ip().unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
     let mut addrs = vec![routed];
     for ip in punktfunk_core::discovery::frame_adapter_ips() {
         if IpAddr::V4(ip) != routed {

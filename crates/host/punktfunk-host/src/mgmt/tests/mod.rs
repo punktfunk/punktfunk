@@ -68,8 +68,8 @@ const LAN_KNOCK: std::net::IpAddr = std::net::IpAddr::V4(std::net::Ipv4Addr::new
 #[cfg(feature = "gamestream")]
 use crate::gamestream::cert::ServerIdentity;
 use crate::gamestream::{LaunchSession, HTTPS_PORT, HTTP_PORT};
-use crate::host::Host;
 use crate::https::{PeerAddr, PeerCertFingerprint};
+use crate::identity::Host;
 use crate::native_pairing::{Relay, Via};
 use axum::body::Body;
 use axum::http::{Method, StatusCode};
