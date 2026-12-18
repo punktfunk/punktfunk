@@ -209,10 +209,10 @@ mod imp {
     const TERM_WITHIN: Duration = Duration::from_secs(4);
     #[cfg(test)]
     pub(in crate::native) const TERM_WITHIN: Duration = Duration::from_secs(6);
-    /// How long a start waits for a stop in progress: the stop's two quit bounds and two signal
+    /// How long a start waits for a stop in progress: the stop's quit bound and two signal
     /// bounds, and 5 s for its scans and the kept display's teardown.
     const STOP_WITHIN: Duration =
-        Duration::from_secs(2 * QUIT_WITHIN.as_secs() + 2 * TERM_WITHIN.as_secs() + 5);
+        Duration::from_secs(QUIT_WITHIN.as_secs() + 2 * TERM_WITHIN.as_secs() + 5);
     /// The display kept for SteamVR on a desktop with no screen of its own.
     const KEPT_MODE: punktfunk_core::Mode = punktfunk_core::Mode {
         width: 1920,
@@ -252,12 +252,14 @@ mod imp {
         /// then no process is ever this run's.
         stamp: Option<f64>,
         at: Instant,
-        /// The run's processes, empty until first seen. At each look a SteamVR process is one
-        /// when it started inside the launch's window, from two seconds before the launch (the
-        /// scan's slack) to [`START_WITHIN`] after it, or descends from one. The window holds at
-        /// every look: the compositor starts 4 to 8 s after the launch under Steam's own
-        /// launcher service, outside the run's tree. The run lives while one of these runs;
-        /// once none does it has ended, and what runs then is the owner's.
+        /// The run's processes, empty until first seen. At each look a SteamVR process, or the
+        /// app's reaper, is one when it started inside the launch's window, from two seconds
+        /// before the launch (the scan's slack) to [`START_WITHIN`] after it, or descends from
+        /// one. SteamVR's processes are siblings below a runtime wrapper under the reaper, so
+        /// descent goes through the reaper. The window holds at every look: the compositor
+        /// starts 4 to 8 s after the launch under Steam's own launcher service, outside the
+        /// tree. The run lives while one of these runs; once none does it has ended, and what
+        /// runs then is the owner's. The reaper is Steam's: it is never signalled.
         procs: Vec<steamvr::ProcRef>,
         kept: Option<Kept>,
     }
@@ -470,7 +472,7 @@ mod imp {
                 }
             }
             let ended = run.owned.take();
-            if !self.steamvr.processes().is_empty() {
+            if self.steamvr_runs() {
                 // What runs is not a run the host started: the owner's.
                 drop(run);
                 drop(ended);
@@ -483,7 +485,7 @@ mod imp {
             // Read again after the display, which takes seconds: a SteamVR the owner started
             // meanwhile is seen here, not claimed by the launch's window.
             let stamp = self.steamvr.stamp();
-            if !self.steamvr.processes().is_empty() {
+            if self.steamvr_runs() {
                 drop(run);
                 drop(kept);
                 return Ok(None);
@@ -508,6 +510,19 @@ mod imp {
             Ok(Some((at + START_WITHIN, true)))
         }
 
+        /// [`Self::look_now`] for a stop's wait, while no session claimed the run since
+        /// `epoch`; `false` once one has, and the wait is over.
+        fn look_for(&self, epoch: u64) -> bool {
+            let mut run = self.run.lock().unwrap_or_else(|e| e.into_inner());
+            if run.epoch != epoch || run.claims > 0 {
+                return false;
+            }
+            if let Some(owned) = run.owned.as_mut() {
+                self.look(owned);
+            }
+            true
+        }
+
         /// Apply the ownership rule to the run the host started, in any session.
         fn look_now(&self) {
             let mut run = self.run.lock().unwrap_or_else(|e| e.into_inner());
@@ -522,6 +537,7 @@ mod imp {
         fn look(&self, owned: &mut Owned) -> Look {
             let mut procs = self.steamvr.alive(&owned.procs);
             if procs.is_empty() && !owned.procs.is_empty() {
+                // A SteamVR that ends and starts again inside the window is forgotten too.
                 return Look::Ended;
             }
             // A swallowed launch and the owner's own SteamVR inside the window look alike.
@@ -552,6 +568,19 @@ mod imp {
         /// Whether `owned`'s run still lives, its processes brought up to date.
         fn lives(&self, owned: &mut Owned) -> bool {
             matches!(self.look(owned), Look::Live)
+        }
+
+        /// Those of `procs` that still run and the host may signal: all but Steam's reapers.
+        fn ends(&self, procs: &[steamvr::ProcRef]) -> Vec<steamvr::ProcRef> {
+            let reapers = self.steamvr.reapers();
+            let alive = self.steamvr.alive(procs).into_iter();
+            alive.filter(|p| !reapers.contains(p)).collect()
+        }
+
+        /// Whether a SteamVR process or a reaper of its app runs: a launch already under way
+        /// counts.
+        fn steamvr_runs(&self) -> bool {
+            !self.steamvr.processes().is_empty() || !self.steamvr.reapers().is_empty()
         }
 
         /// Ask the connected driver to quit SteamVR when its process is one of `procs`.
@@ -604,7 +633,9 @@ mod imp {
                     // A look each second, so the run's processes follow it while nobody streams.
                     while let Some(left) = until.checked_duration_since(Instant::now()) {
                         std::thread::sleep(left.min(Duration::from_secs(1)));
-                        host.look_now();
+                        if !host.look_for(epoch) {
+                            return;
+                        }
                     }
                     host.stop_owned(Some(epoch));
                 });
@@ -614,11 +645,12 @@ mod imp {
         }
 
         /// End a SteamVR the host started, while the ownership rule finds it live: its driver is
-        /// asked to quit it, then its processes get `SIGTERM`, then `SIGKILL`. Each step looks
-        /// again first and acts on the run as it is then; a driver of the run that connected
-        /// since gets the quit before `SIGTERM`. A driver that is not the run's is never asked.
-        /// With `epoch`, only when no session claimed the run since. A run already gone is
-        /// forgotten, and so is one not yet seen: what Steam starts after this is the owner's.
+        /// asked to quit it, then its processes get `SIGTERM`, then `SIGKILL`. The quit's bound
+        /// looks each second and asks once, as soon as a driver of the run is connected; a
+        /// driver that is not the run's is never asked. Each signal looks again first and acts
+        /// on the run as it is then. With `epoch`, only when no session claimed the run since.
+        /// A run already gone is forgotten, and so is one not yet seen: what Steam starts after
+        /// this is the owner's.
         fn stop_owned(&self, epoch: Option<u64>) {
             let mut owned = {
                 let mut run = self.run.lock().unwrap_or_else(|e| e.into_inner());
@@ -648,24 +680,41 @@ mod imp {
                 run.stopping = true;
                 owned
             };
-            let mut asked = self.quit_ours(&owned.procs);
-            let mut gone = self.gone_within(&owned.procs, QUIT_WITHIN);
-            if !gone && !asked {
-                gone = !self.lives(&mut owned);
-                asked = !gone && self.quit_ours(&owned.procs);
-                gone = gone || (asked && self.gone_within(&owned.procs, QUIT_WITHIN));
+            let mut asked = false;
+            let mut gone = false;
+            let quit_by = Instant::now() + QUIT_WITHIN;
+            loop {
+                let ends = self.ends(&owned.procs);
+                if ends.is_empty() {
+                    gone = true;
+                    break;
+                }
+                asked = asked || self.quit_ours(&owned.procs);
+                let left = quit_by.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                self.gone_within(&ends, left.min(Duration::from_secs(1)));
+                if !self.lives(&mut owned) {
+                    gone = true;
+                    break;
+                }
             }
             for kill in [false, true] {
-                gone = gone || !self.lives(&mut owned);
+                let ends = match gone || !self.lives(&mut owned) {
+                    true => Vec::new(),
+                    false => self.ends(&owned.procs),
+                };
+                gone = ends.is_empty();
                 if gone {
                     break;
                 }
                 if !kill {
-                    let count = owned.procs.len();
+                    let count = ends.len();
                     tracing::warn!(asked, count, "steamvr did not quit — ending it");
                 }
-                self.steamvr.signal(&owned.procs, kill);
-                gone = self.gone_within(&owned.procs, TERM_WITHIN);
+                self.steamvr.signal(&ends, kill);
+                gone = self.gone_within(&ends, TERM_WITHIN);
             }
             if gone {
                 tracing::info!(asked, "steamvr the host started has stopped");

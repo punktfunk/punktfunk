@@ -42,9 +42,13 @@ pub(crate) trait Steamvr: Send + Sync {
     fn steam_running(&self) -> bool;
     /// This account's SteamVR processes, each pinned to its start time.
     fn processes(&self) -> Vec<ProcRef>;
+    /// This account's reapers of SteamVR's app: Steam's process above the app's tree, which
+    /// lives while any process of the app does.
+    fn reapers(&self) -> Vec<ProcRef>;
     /// Now, on the process-start clock ([`crate::procscan::launch_stamp`]).
     fn stamp(&self) -> Option<f64>;
-    /// This account's SteamVR processes that started from `stamp` to `within` after it.
+    /// This account's SteamVR processes and reapers that started from `stamp` to `within` after
+    /// it.
     fn launched_within(&self, stamp: f64, within: std::time::Duration) -> Vec<ProcRef>;
     /// This account's SteamVR processes descended from those of `procs` that still run, through
     /// any process between.
@@ -171,6 +175,20 @@ impl Steamvr for Real {
         self.scan(PROGRAMS)
     }
 
+    fn reapers(&self) -> Vec<ProcRef> {
+        let scanner = crate::procscan::Scanner::system();
+        let app = crate::library::DetectSpec {
+            steam_appid: Some(APP_ID),
+            ..Default::default()
+        };
+        let reaper = |p: &ProcRef| scanner.name_of(*p) == "reaper";
+        scanner
+            .find(&app, None)
+            .into_iter()
+            .filter(reaper)
+            .collect()
+    }
+
     fn stamp(&self) -> Option<f64> {
         crate::procscan::launch_stamp()
     }
@@ -179,7 +197,9 @@ impl Steamvr for Real {
         let scanner = crate::procscan::Scanner::system();
         let until = stamp + within.as_secs_f64();
         let ours = |p: &ProcRef| scanner.launched_between(p.pid, stamp, until) == Some(*p);
-        self.processes().into_iter().filter(ours).collect()
+        let mut all = self.processes();
+        all.extend(self.reapers());
+        all.into_iter().filter(ours).collect()
     }
 
     fn descendants(&self, procs: &[ProcRef]) -> Vec<ProcRef> {
@@ -322,16 +342,17 @@ mod tests {
 
 /// A SteamVR for tests: what it reports is set, and a launch starts the stand-in driver
 /// (`tools/vr-fake-driver`) on the host's socket, which runs until the host's quit or a signal.
-/// Each run of SteamVR has processes of its own, each with its parent, so a test sees which run
-/// a signal reached.
+/// Each run has the real tree: Steam's reaper, a runtime wrapper below it that is no SteamVR
+/// process, and SteamVR's processes side by side below the wrapper. The compositor starts below
+/// Steam's launcher service, outside the tree. A test sees which run a signal reached.
 #[cfg(test)]
 pub(crate) mod fake {
     use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
-    /// The parent of a run's first process: Steam.
+    /// The parent of a run's reaper: Steam.
     const STEAM: u32 = 1;
     /// The parent of the compositor: Steam's launcher service, outside the run's tree.
     const LAUNCHER: u32 = 2;
@@ -356,7 +377,7 @@ pub(crate) mod fake {
         pub(crate) slow: Duration,
         /// A launch starts no server: [`Fake::server_starts`] does, with the driver.
         pub(crate) server_waits: bool,
-        /// The owner starts SteamVR right after the first scan for SteamVR's processes.
+        /// The owner starts SteamVR right after the first scan for reapers of SteamVR's app.
         pub(crate) owner_at_scan: bool,
     }
 
@@ -383,9 +404,18 @@ pub(crate) mod fake {
 
     #[derive(Clone, Copy, PartialEq)]
     enum Role {
+        Reaper,
+        /// The runtime wrapper: no SteamVR process.
+        Wrapper,
         Startup,
         Server,
         Helper,
+    }
+
+    impl Role {
+        fn steamvr(self) -> bool {
+            !matches!(self, Role::Reaper | Role::Wrapper)
+        }
     }
 
     struct Proc {
@@ -397,7 +427,8 @@ pub(crate) mod fake {
     }
 
     /// One run of SteamVR: its processes, which end one by one, and its driver while its server
-    /// runs. The run ends with its last process, or when its driver quits it.
+    /// runs. The reaper and the wrapper end with the run's last SteamVR process, and the whole
+    /// run when its driver quits it.
     struct Run {
         procs: Vec<Proc>,
         owners: bool,
@@ -428,6 +459,8 @@ pub(crate) mod fake {
         /// The reports of the drivers that ended.
         pub(crate) reports: Vec<vr_fake_driver::Report>,
         runs: Vec<Run>,
+        /// Every reaper, and every process of the owner's: no signal may name one.
+        untouchable: Vec<ProcRef>,
         /// The last pid handed out.
         pid: u32,
     }
@@ -448,11 +481,15 @@ pub(crate) mod fake {
             }
         }
 
-        /// A SteamVR's processes: a startup and a helper below it, and a server with `server`.
+        /// A run's processes: a reaper, a wrapper below it, and below the wrapper a startup, a
+        /// helper, and a server with `server`.
         fn run(&mut self, start: u64, from: Instant, server: bool) -> Vec<Proc> {
-            let startup = self.proc(start, STEAM, Role::Startup, from);
-            let parent = startup.at.pid;
-            let mut procs = vec![startup, self.proc(start, parent, Role::Helper, from)];
+            let reaper = self.proc(start, STEAM, Role::Reaper, from);
+            let wrapper = self.proc(start, reaper.at.pid, Role::Wrapper, from);
+            let parent = wrapper.at.pid;
+            let mut procs = vec![reaper, wrapper];
+            procs.push(self.proc(start, parent, Role::Startup, from));
+            procs.push(self.proc(start, parent, Role::Helper, from));
             if server {
                 procs.push(self.proc(start, parent, Role::Server, from));
             }
@@ -461,7 +498,7 @@ pub(crate) mod fake {
 
         /// Every run's shown processes; a run whose driver has quit it is gone. A driver that
         /// ended for another reason, its host gone, leaves SteamVR running.
-        fn current(&mut self) -> Vec<ProcRef> {
+        fn current(&mut self) -> Vec<(ProcRef, Role)> {
             for i in 0..self.runs.len() {
                 let run = &mut self.runs[i];
                 if !run.driver.as_ref().is_some_and(|(_, d)| d.is_finished()) {
@@ -474,12 +511,19 @@ pub(crate) mod fake {
                 }
                 self.reports.push(report);
             }
-            self.runs.retain(|r| !r.procs.is_empty());
+            self.runs
+                .retain(|r| r.procs.iter().any(|p| p.role.steamvr()));
             let now = Instant::now();
             self.runs
                 .iter()
-                .flat_map(|r| r.shown(now).map(|p| p.at))
+                .flat_map(|r| r.shown(now).map(|p| (p.at, p.role)))
                 .collect()
+        }
+
+        /// The shown processes whose role passes `pick`.
+        fn some(&mut self, pick: impl Fn(Role) -> bool) -> Vec<ProcRef> {
+            let current = self.current().into_iter();
+            current.filter(|(_, r)| pick(*r)).map(|(p, _)| p).collect()
         }
 
         /// `run`'s driver goes without a word: its report is in before anything reads it gone.
@@ -494,6 +538,13 @@ pub(crate) mod fake {
         fn last(&mut self) -> usize {
             self.runs.len().checked_sub(1).expect("a run")
         }
+
+        /// A new process of the newest run, below its wrapper.
+        fn below_wrapper(&mut self, start: u64, role: Role) -> Option<Proc> {
+            let run = self.last();
+            let wrapper = self.runs[run].first(Role::Wrapper)?;
+            Some(self.proc(start, wrapper.pid, role, Instant::now()))
+        }
     }
 
     pub(crate) struct Fake {
@@ -503,6 +554,8 @@ pub(crate) mod fake {
         clock: Instant,
         /// [`Setup::owner_at_scan`], until the scan.
         owner_at_scan: AtomicBool,
+        /// Looks by the ownership rule: each reads the launch's window once.
+        pub(crate) looks: AtomicU32,
     }
 
     impl Fake {
@@ -512,6 +565,7 @@ pub(crate) mod fake {
                 setup,
                 state: Mutex::default(),
                 clock: Instant::now(),
+                looks: AtomicU32::new(0),
             });
             if fake.setup.owners {
                 fake.owner_starts();
@@ -535,9 +589,9 @@ pub(crate) mod fake {
             !st.runs.is_empty()
         }
 
-        /// Whether a SteamVR's processes run now.
+        /// Whether a SteamVR process runs now.
         pub(crate) fn up(&self) -> bool {
-            !self.state().current().is_empty()
+            !self.state().some(Role::steamvr).is_empty()
         }
 
         /// Whether a SteamVR the owner started runs.
@@ -547,13 +601,10 @@ pub(crate) mod fake {
             st.runs.iter().any(|r| r.owners)
         }
 
-        /// Whether a signal named a process of a SteamVR the owner started.
-        pub(crate) fn owners_signalled(&self) -> bool {
+        /// Whether a signal named a process of a SteamVR the owner started, or any reaper.
+        pub(crate) fn wrongly_signalled(&self) -> bool {
             let st = self.state();
-            let owners: Vec<ProcRef> = (st.runs.iter().filter(|r| r.owners))
-                .flat_map(|r| r.procs.iter().map(|p| p.at))
-                .collect();
-            st.signalled.iter().any(|p| owners.contains(p))
+            st.signalled.iter().any(|p| st.untouchable.contains(p))
         }
 
         /// The owner starts SteamVR. Its driver, if any, is the test's own.
@@ -561,6 +612,25 @@ pub(crate) mod fake {
             let start = self.micros(Duration::ZERO);
             let mut st = self.state();
             let procs = st.run(start, Instant::now(), true);
+            st.untouchable.extend(procs.iter().map(|p| p.at));
+            st.runs.push(Run {
+                procs,
+                owners: true,
+                deaf: false,
+                driver: None,
+            });
+        }
+
+        /// The owner's own launch is under way: its reaper and wrapper run, and no SteamVR
+        /// process yet, until a scan.
+        pub(crate) fn owner_launch_under_way(&self) {
+            let start = self.micros(Duration::ZERO);
+            let mut st = self.state();
+            let mut procs = st.run(start, Instant::now(), false);
+            // SteamVR's processes appear a minute on.
+            let later = Instant::now() + Duration::from_secs(60);
+            procs.iter_mut().skip(2).for_each(|p| p.from = later);
+            st.untouchable.extend(procs.iter().map(|p| p.at));
             st.runs.push(Run {
                 procs,
                 owners: true,
@@ -578,48 +648,25 @@ pub(crate) mod fake {
             st.runs.clear();
         }
 
-        /// The newest SteamVR ends but for its helper, which Steam's reaper now parents.
+        /// The newest SteamVR ends but for its helper, which keeps the wrapper and the reaper.
         pub(crate) fn crash_but_the_helper(&self) {
             let mut st = self.state();
             let run = st.last();
             st.drop_driver(run);
-            let procs = &mut st.runs[run].procs;
-            procs.retain(|p| p.role == Role::Helper);
-            procs.iter_mut().for_each(|p| p.parent = STEAM);
+            let keep = |p: &Proc| matches!(p.role, Role::Reaper | Role::Wrapper | Role::Helper);
+            st.runs[run].procs.retain(keep);
         }
 
-        /// The newest SteamVR starts a new server under its startup; its driver carries on.
+        /// The newest SteamVR starts a new server beside the old one, which then ends; its
+        /// driver carries on.
         pub(crate) fn replace_server(&self) {
             let start = self.micros(Duration::ZERO);
             let mut st = self.state();
+            let server = st.below_wrapper(start, Role::Server).expect("a wrapper");
             let run = st.last();
-            let parent = st.runs[run].first(Role::Startup).expect("a startup").pid;
-            let server = st.proc(start, parent, Role::Server, Instant::now());
             let procs = &mut st.runs[run].procs;
             procs.retain(|p| p.role != Role::Server);
             procs.push(server);
-        }
-
-        /// The newest SteamVR's startup starts a second server, with no driver.
-        pub(crate) fn another_server_starts(&self) {
-            let start = self.micros(Duration::ZERO);
-            let mut st = self.state();
-            let run = st.last();
-            let parent = st.runs[run].first(Role::Startup).expect("a startup").pid;
-            let server = st.proc(start, parent, Role::Server, Instant::now());
-            st.runs[run].procs.push(server);
-        }
-
-        /// Every process of the newest SteamVR ends but its newest, which Steam's reaper now
-        /// parents. Its driver goes with the old server.
-        pub(crate) fn only_the_newest_stays(&self) {
-            let mut st = self.state();
-            let run = st.last();
-            st.drop_driver(run);
-            let procs = &mut st.runs[run].procs;
-            let newest = procs.len() - 1;
-            procs.drain(..newest);
-            procs[0].parent = STEAM;
         }
 
         /// The newest SteamVR's server ends with its driver, and the other processes linger.
@@ -641,17 +688,16 @@ pub(crate) mod fake {
             at
         }
 
-        /// The newest SteamVR's startup starts its server, and the server its driver
-        /// ([`Setup::server_waits`]). Nothing starts once the startup has ended.
+        /// The newest SteamVR starts its server, and the server its driver
+        /// ([`Setup::server_waits`]). Nothing starts once the wrapper has ended.
         pub(crate) fn server_starts(&self) {
             let start = self.micros(Duration::ZERO);
             let (other, deaf) = (self.setup.other_headset, self.setup.deaf);
             let mut st = self.state();
-            let run = st.last();
-            let Some(parent) = st.runs[run].first(Role::Startup) else {
+            let Some(server) = st.below_wrapper(start, Role::Server) else {
                 return;
             };
-            let server = st.proc(start, parent.pid, Role::Server, Instant::now());
+            let run = st.last();
             st.runs[run].procs.push(server);
             st.runs[run].driver = Some(driver(other, deaf, Duration::ZERO));
         }
@@ -685,7 +731,11 @@ pub(crate) mod fake {
         }
 
         fn processes(&self) -> Vec<ProcRef> {
-            let current = self.state().current();
+            self.state().some(Role::steamvr)
+        }
+
+        fn reapers(&self) -> Vec<ProcRef> {
+            let current = self.state().some(|r| r == Role::Reaper);
             if self.owner_at_scan.swap(false, Ordering::Relaxed) {
                 self.owner_starts();
             }
@@ -698,10 +748,12 @@ pub(crate) mod fake {
 
         /// With the slack the real scan has before `stamp`.
         fn launched_within(&self, stamp: f64, within: Duration) -> Vec<ProcRef> {
+            self.looks.fetch_add(1, Ordering::Relaxed);
             let from = stamp - crate::procscan::START_SLACK_SECS;
             let until = stamp + within.as_secs_f64();
             let inside = |p: &ProcRef| (from..=until).contains(&(p.start as f64 / 1e6));
-            self.state().current().into_iter().filter(inside).collect()
+            let seen = self.state().some(|r| r != Role::Wrapper);
+            seen.into_iter().filter(inside).collect()
         }
 
         fn descendants(&self, procs: &[ProcRef]) -> Vec<ProcRef> {
@@ -712,7 +764,7 @@ pub(crate) mod fake {
                 .flat_map(|r| r.shown(now).map(|p| (p.at, p.parent)))
                 .collect();
             let mut tree: Vec<u32> = (procs.iter())
-                .filter(|p| current.contains(p))
+                .filter(|p| current.iter().any(|(c, _)| c == *p))
                 .map(|p| p.pid)
                 .collect();
             let mut grew = true;
@@ -725,10 +777,8 @@ pub(crate) mod fake {
                     }
                 }
             }
-            current
-                .into_iter()
-                .filter(|p| tree.contains(&p.pid))
-                .collect()
+            let below = |(p, r): &(ProcRef, Role)| r.steamvr() && tree.contains(&p.pid);
+            current.into_iter().filter(below).map(|(p, _)| p).collect()
         }
 
         /// Every driver is a thread of this process, so `pid` tells none apart: the driver is
@@ -743,7 +793,7 @@ pub(crate) mod fake {
         }
 
         fn alive(&self, procs: &[ProcRef]) -> Vec<ProcRef> {
-            let current = self.state().current();
+            let current = self.state().some(|_| true);
             procs
                 .iter()
                 .copied()
@@ -755,12 +805,14 @@ pub(crate) mod fake {
             let mut st = self.state();
             st.launches += 1;
             st.current();
+            // Steam counts the app as running while a reaper of it lives.
             if !self.setup.steam || !st.runs.is_empty() {
                 return Ok(());
             }
             let (other, deaf, slow) = (self.setup.other_headset, self.setup.deaf, self.setup.slow);
             let server = !self.setup.server_waits;
             let procs = st.run(self.micros(slow), Instant::now() + slow, server);
+            st.untouchable.push(procs[0].at);
             let driver = (server && self.setup.draws).then(|| driver(other, deaf, slow));
             st.runs.push(Run {
                 procs,
@@ -771,8 +823,8 @@ pub(crate) mod fake {
             Ok(())
         }
 
-        /// A process whose server goes takes its driver along. A process not yet shown whose
-        /// parent went never starts.
+        /// A server that goes takes its driver along. A process not yet shown whose parent
+        /// went never starts.
         fn signal(&self, procs: &[ProcRef], kill: bool) {
             let mut st = self.state();
             if procs.is_empty() {
@@ -795,11 +847,12 @@ pub(crate) mod fake {
                 r.procs.retain(|p| !gone.contains(&p.at.pid));
                 r.procs
                     .retain(|p| p.from <= now || !gone.contains(&p.parent));
-                if server.is_some_and(|s| procs.contains(&s)) || r.procs.is_empty() {
+                let steamvr = r.procs.iter().any(|p| p.role.steamvr());
+                if server.is_some_and(|s| procs.contains(&s)) || !steamvr {
                     st.drop_driver(run);
                 }
             }
-            st.runs.retain(|r| !r.procs.is_empty());
+            st.current();
         }
     }
 }

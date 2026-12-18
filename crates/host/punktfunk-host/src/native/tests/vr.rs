@@ -1201,8 +1201,9 @@ fn a_redial_during_a_slow_start_waits_for_it() {
 }
 
 /// SteamVR replaces its server mid-session, after the launch's window, while its other processes
-/// stay: the new server descends from the run, so the stop reaches it. This SteamVR does not quit
-/// when asked, so only a signal ends it.
+/// stay. The new server is a sibling of theirs below the runtime wrapper: it descends from the
+/// app's reaper, so the stop reaches it, and never the reaper. This SteamVR does not quit when
+/// asked, so only a signal ends it.
 #[test]
 fn a_replaced_server_is_still_the_hosts() {
     if child("a_replaced_server_is_still_the_hosts", true).is_some() {
@@ -1213,10 +1214,11 @@ fn a_replaced_server_is_still_the_hosts() {
         ..Default::default()
     });
     let host = host(19922, 1);
-    let asked = Instant::now();
     let client = dial(19922, Some(headset()));
+    assert!(wait_for(|| seen(&fake).0 == 1), "steamvr was not started");
+    let launched = Instant::now();
     trailed(&client, |n| n >= 10);
-    until(asked + START_WITHIN + MARGIN + Duration::from_secs(1));
+    until(launched + START_WITHIN + MARGIN);
     fake.replace_server();
     let mut frames = 0;
     trailed(&client, |_| {
@@ -1230,6 +1232,7 @@ fn a_replaced_server_is_still_the_hosts() {
     assert!(by(deadline, || !fake.running()), "steamvr still runs");
     host.join().unwrap().unwrap();
     assert_eq!(seen(&fake), (1, 1, vec![true]));
+    assert!(!fake.wrongly_signalled(), "the reaper was signalled");
 }
 
 /// SteamVR's server ends alone and its other processes linger: they are still the host's, and
@@ -1274,8 +1277,9 @@ fn the_owners_steamvr_beside_a_lingering_helper_stays_the_owners() {
     }
     let fake = fake_steamvr(SteamvrSetup::default());
     let host = host(19924, 1);
-    let asked = Instant::now();
     let client = dial(19924, Some(headset()));
+    assert!(wait_for(|| seen(&fake).0 == 1), "steamvr was not started");
+    let launched = Instant::now();
     trailed(&client, |n| n >= 10);
     // The socket stays open past the host's run, so a quit sent to the owner's driver lands.
     let _socket = started_host();
@@ -1284,7 +1288,7 @@ fn the_owners_steamvr_beside_a_lingering_helper_stays_the_owners() {
     ended_with(&client);
     let ended = Instant::now();
     drop(client);
-    until(asked + START_WITHIN + MARGIN + Duration::from_secs(1));
+    until(launched + START_WITHIN + MARGIN);
     fake.owner_starts();
     let (stop, owners) = driver(0, 0);
     let termed = by(ended + KEEP_FOR + QUIT_WITHIN + MARGIN, || {
@@ -1294,8 +1298,8 @@ fn the_owners_steamvr_beside_a_lingering_helper_stays_the_owners() {
     host.join().unwrap().unwrap();
     assert!(fake.owners_runs(), "the owner's steamvr was stopped");
     assert!(
-        !fake.owners_signalled(),
-        "the owner's steamvr was signalled"
+        !fake.wrongly_signalled(),
+        "the owner's steamvr or a reaper was signalled"
     );
     assert_eq!(signalled(&fake), 1, "more than the helper was signalled");
     // A driver asked to quit ends at once.
@@ -1344,10 +1348,11 @@ fn a_process_after_the_window_is_not_the_hosts() {
         ..Default::default()
     });
     let host = host(19931, 1);
-    let asked = Instant::now();
     let client = dial(19931, Some(headset()));
+    assert!(wait_for(|| seen(&fake).0 == 1), "steamvr was not started");
+    let launched = Instant::now();
     trailed(&client, |n| n >= 10);
-    until(asked + START_WITHIN + MARGIN + Duration::from_secs(1));
+    until(launched + START_WITHIN + MARGIN);
     let late = fake.compositor_starts();
     let quit = Instant::now();
     client.disconnect_quit();
@@ -1413,38 +1418,64 @@ fn a_server_that_starts_after_the_term_is_killed() {
     assert_eq!((st.terms, st.kills), (1, 1));
 }
 
-/// SteamVR the host started replaces its server while nobody streams, and its old processes
-/// end. The stop's wait looks each second and finds the new server before they end, so the
-/// stop at the keep window's end ends it.
+/// Quick redials each leave a stop waiting out its keep window. Each such wait stops looking once
+/// a session claimed the run since, so a streaming session sees no looks.
 #[test]
-fn a_server_started_while_nobody_streams_is_still_the_hosts() {
-    if child(
-        "a_server_started_while_nobody_streams_is_still_the_hosts",
-        true,
-    )
-    .is_some()
-    {
+fn a_superseded_stop_stops_looking() {
+    if child("a_superseded_stop_stops_looking", true).is_some() {
         return;
     }
     let fake = fake_steamvr(SteamvrSetup::default());
-    let host = host(19927, 1);
-    let client = dial(19927, Some(headset()));
+    let host = host(19932, 4);
+    let (cert, key) = punktfunk_core::quic::endpoint::generate_identity().unwrap();
+    let dial = || {
+        NativeClient::connect(ConnectParams {
+            vr: Some(headset()),
+            identity: Some((cert.clone(), key.clone())),
+            ..ConnectParams::new("127.0.0.1", 19932, MODE, HANG)
+        })
+        .expect("the client connects")
+    };
+    let mut client = dial();
     trailed(&client, |n| n >= 10);
-    drop(client);
-    let left = Instant::now();
-    until(left + Duration::from_secs(1));
-    fake.another_server_starts();
-    // A margin past the stop's next look.
-    until(left + Duration::from_secs(2) + MARGIN);
-    fake.only_the_newest_stays();
-    assert!(fake.up(), "the new server ended");
-    let deadline = left + KEEP_FOR + QUIT_WITHIN + MARGIN;
-    assert!(
-        by(deadline, || !fake.running()),
-        "the new server still runs"
+    for _ in 0..3 {
+        drop(client);
+        client = dial();
+        trailed(&client, |n| n >= 10);
+    }
+    // A margin past each wait's next look, inside every keep window.
+    let quiet = Instant::now() + Duration::from_secs(1) + MARGIN;
+    until(quiet);
+    fake.looks.store(0, Ordering::Relaxed);
+    until(quiet + MARGIN);
+    assert_eq!(
+        fake.looks.load(Ordering::Relaxed),
+        0,
+        "a superseded wait looked"
     );
+    drop(client);
     host.join().unwrap().unwrap();
-    assert_eq!(seen(&fake).1, 1);
+    assert!(wait_for(|| !fake.running()), "steamvr still runs");
+    assert_eq!(seen(&fake).0, 1);
+}
+
+/// The owner's own launch is under way: Steam's reaper of the app runs, and no SteamVR process
+/// yet. The host counts the reaper, starts nothing, and leaves the owner's launch alone.
+#[test]
+fn the_owners_launch_under_way_is_left_alone() {
+    if child("the_owners_launch_under_way_is_left_alone", true).is_some() {
+        return;
+    }
+    let fake = fake_steamvr(SteamvrSetup::default());
+    fake.owner_launch_under_way();
+    let host = host(19933, 1);
+    let client = dial(19933, Some(headset()));
+    ended_with(&client);
+    drop(client);
+    host.join().unwrap().unwrap();
+    assert_eq!(seen(&fake).0, 0, "steamvr was started");
+    assert!(fake.owners_runs(), "the owner's launch was stopped");
+    assert_eq!(signalled(&fake), 0, "a process was signalled");
 }
 
 /// A redial onto SteamVR the host started, seen but with no driver yet, waits for the launch's
