@@ -198,14 +198,23 @@ impl Shell {
         }
     }
 
-    /// The layout changed: the pad worker and every console hear it.
+    /// The layout changed: the pad worker and every console hear it, and the window takes the
+    /// smallest size its sides allow. One side sets no limit.
     pub(super) fn sides_changed(&mut self) {
         self.gamepad.set_sides(&self.layout);
+        let (w, h) = self.layout.least(SIDE_MIN.0, SIDE_MIN.1).unwrap_or((0, 0));
+        if let Err(e) = self.window.set_minimum_size(w, h) {
+            tracing::debug!(error = %e, "window minimum size not set");
+        }
         if let (true, Some(o)) = (self.browse, self.overlay.as_mut()) {
             o.set_sides(&self.layout);
         }
     }
 }
+
+/// The smallest side, in window points: the console lays out down to 710×600 design units at
+/// its smallest scale of 0.75, and a cut lands on an even pixel.
+const SIDE_MIN: (u32, u32) = (534, 450);
 
 /// The sides' parts changed: each stream asks for its new size once the debounce settles.
 pub(super) fn ask_sizes(sides: &mut [Side]) {
