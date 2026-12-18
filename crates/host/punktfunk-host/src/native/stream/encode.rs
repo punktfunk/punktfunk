@@ -524,7 +524,7 @@ impl StreamState {
             self.clock.inflight.push_back((capture_ns, submit_ns));
         }
         if let Some(vr) = self.vr.as_mut() {
-            vr.submitted(capture_ns);
+            vr.submitted(capture_ns, &self.facts.conn);
         }
         let stamps = Stamps {
             queue_us,

@@ -1282,8 +1282,9 @@ fn declare_pad(
 /// The session's one `read_datagram` loop (two would race): 0xCB mic, 0xCC rich, pen and
 /// touchpad, 0xC8 input, magics disjoint. Each is tested against the live grant mask before it
 /// is offered, and a full queue drops rather than block the mic and this reader. The client's
-/// feedback goes to the control task. A 0xCC datagram no decoder takes warns once with its
-/// bytes and is counted at the end. Ends with the connection.
+/// feedback goes to the control task. A VR session's poses go into the pose plane here, under
+/// the gamepad grant; any other session drops them. A 0xCC datagram no decoder takes warns once
+/// with its bytes and is counted at the end. Ends with the connection.
 pub(super) fn spawn_datagram_reader(
     conn: super::link::SessionLink,
     grants: Arc<AtomicU32>,
@@ -1291,6 +1292,7 @@ pub(super) fn spawn_datagram_reader(
     mic_tx: std::sync::mpsc::SyncSender<crate::audio::MicFrame>,
     input_tx: std::sync::mpsc::SyncSender<ClientInput>,
     feedback_tx: tokio::sync::mpsc::Sender<punktfunk_core::quic::v2::dgram::Feedback>,
+    mut poses: Option<super::stream::vr::VrPoses>,
 ) {
     tokio::spawn(async move {
         // Shared, not local: this task ends with the connection, which closes after the session
@@ -1315,6 +1317,15 @@ pub(super) fn spawn_datagram_reader(
                 super::link::Incoming::Plain(d) => d,
                 super::link::Incoming::Feedback(fb) => {
                     let _ = feedback_tx.try_send(fb);
+                    continue;
+                }
+                super::link::Incoming::Pose(p) => {
+                    let mask = grants.load(Ordering::Relaxed);
+                    if let Some(poses) = poses.as_mut()
+                        && denied.permitted(mask, GrantClass::Gamepad)
+                    {
+                        poses.take(&p);
+                    }
                     continue;
                 }
             };

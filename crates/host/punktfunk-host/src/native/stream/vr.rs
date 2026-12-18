@@ -5,7 +5,9 @@
 //! A VR session's first video stream is the driver's frames ([`pf_vr::VrCapturer`]). It opens no
 //! display: the stream loop runs on [`NoDisplay`], and every rebuild but a rate change is
 //! refused. Each AU of that stream ends in a frame trailer with the render pose of its frame,
-//! looked up by the frame's stamp before any restamp, or a trailer with no pose.
+//! looked up by the frame's stamp before any restamp, or a trailer with no pose. The client's
+//! poses go straight into the pose plane on the thread that reads datagrams, and the driver's
+//! haptics go back as haptic pulses beside rumble.
 //!
 //! Off Linux there is no VR driver: every type here is empty and no session gets one.
 
@@ -40,14 +42,17 @@ mod imp {
     use super::super::state::StreamState;
     use super::super::swap::{Next, SwapReason};
     use super::*;
+    use crate::native::link::SessionLink;
     use anyhow::{Context, Result};
     use pf_capture::{Capturer, FirstFrame};
-    use pf_vr::proto::msg::{range, SessionStart};
+    use pf_vr::proto::msg::{device, range, Haptic, SessionStart};
+    use pf_vr::proto::pose as plane;
     use pf_vr::{PoolKind, SessionSpec, VrCapturer, VrControl, VrFrameMeta, VrServer};
     use punktfunk_core::quic::v2::clock::SessionClock;
     use punktfunk_core::quic::v2::hello::ClientHello;
     use punktfunk_core::quic::v2::vr::{
-        append_trailer, DynamicRange, FrameTrailer, VrAnswer, VrHeadset, TRAILER_LEN,
+        append_trailer, DynamicRange, FrameTrailer, Hand, HapticPulse, Pose, PoseGate, VrAnswer,
+        VrHeadset, TRAILER_LEN,
     };
     use std::collections::VecDeque;
     use std::sync::Arc;
@@ -174,7 +179,7 @@ mod imp {
     /// their way to the wire. Dropping the source ends the session on the driver.
     pub(in crate::native) struct VrSession {
         host: Arc<VrHost>,
-        /// The session's media clock: the trailer's target time.
+        /// The session's media clock: the trailer's target time and the poses' sample time.
         clock: Arc<SessionClock>,
         spec: SessionSpec,
         source: Option<VrCapturer>,
@@ -186,6 +191,15 @@ mod imp {
     }
 
     impl VrSession {
+        /// What the datagram reader writes this session's poses with.
+        pub(in crate::native) fn poses(&self) -> VrPoses {
+            VrPoses {
+                host: self.host.clone(),
+                clock: self.clock.clone(),
+                gate: PoseGate::default(),
+            }
+        }
+
         /// The first pipeline: the source opened at the handshake, its first frame, an encoder.
         pub(in crate::native::stream) fn first_pipeline(
             &mut self,
@@ -285,12 +299,15 @@ mod imp {
                 .and_then(|m| trailer(&m, &self.clock));
         }
 
-        /// The held frame was submitted under `key`.
-        pub(in crate::native::stream) fn submitted(&mut self, key: u64) {
+        /// The held frame was submitted under `key`. The driver's haptic pulses leave beside it.
+        pub(in crate::native::stream) fn submitted(&mut self, key: u64, conn: &SessionLink) {
             if self.sent.len() == SENT_KEPT {
                 self.sent.pop_front();
             }
             self.sent.push_back((key, self.held));
+            for pulse in self.host.server.drain_haptics().iter().filter_map(pulse) {
+                let _ = conn.send_datagram(pulse.encode().to_vec());
+            }
         }
 
         /// End `au`, submitted under `key`, in its frame's trailer ([`seal`]).
@@ -328,6 +345,21 @@ mod imp {
         })
     }
 
+    /// A driver haptic as the client's pulse; `None` for a device that is no hand.
+    fn pulse(h: &Haptic) -> Option<HapticPulse> {
+        let hand = match h.device {
+            device::LEFT => Hand::Left,
+            device::RIGHT => Hand::Right,
+            _ => return None,
+        };
+        Some(HapticPulse {
+            hand,
+            frequency_hz: h.frequency_hz,
+            amplitude: h.amplitude,
+            duration_s: h.duration_s,
+        })
+    }
+
     /// `t` moved by how far `to` is from `from`, saturating at the ends of `u64`.
     fn shift(t: u64, to: u64, from: u64) -> u64 {
         (i128::from(t) + i128::from(to) - i128::from(from)).clamp(0, i128::from(u64::MAX)) as u64
@@ -338,6 +370,85 @@ mod imp {
     fn mono_to_wire(clock: &SessionClock, mono_ns: u64) -> u64 {
         let wire_now = clock.to_wire(punktfunk_core::quic::wall_clock_ns());
         shift(wire_now, mono_ns, pf_vr::proto::monotonic_ns())
+    }
+
+    /// A session-clock stamp in host `CLOCK_MONOTONIC` ns.
+    fn wire_to_mono(clock: &SessionClock, wire_ns: u64) -> u64 {
+        let mono_now = pf_vr::proto::monotonic_ns();
+        shift(
+            mono_now,
+            wire_ns,
+            clock.to_wire(punktfunk_core::quic::wall_clock_ns()),
+        )
+    }
+
+    /// The client's poses into the pose plane, newest first: one per connection, on the thread
+    /// that reads its datagrams.
+    pub(in crate::native) struct VrPoses {
+        host: Arc<VrHost>,
+        clock: Arc<SessionClock>,
+        gate: PoseGate,
+    }
+
+    impl VrPoses {
+        /// Write `p` to the plane unless a newer pose was written.
+        pub(in crate::native) fn take(&mut self, p: &Pose) {
+            if self.gate.take(p.seq) {
+                self.host.server.write_pose(&sample(p, &self.clock));
+            }
+        }
+    }
+
+    /// A pose datagram as the plane holds it. The fields match one for one; the sample time
+    /// moves from the session clock to the host's monotonic clock.
+    fn sample(p: &Pose, clock: &SessionClock) -> plane::PoseSample {
+        use punktfunk_core::quic::v2::vr as wire;
+        let body = |b: &wire::BodyPose| plane::BodyPose {
+            position: b.position,
+            orientation: b.orientation,
+            linear_velocity: b.linear_velocity,
+            angular_velocity: b.angular_velocity,
+            tracking: b.tracking as u32,
+        };
+        let hand = |c: &wire::Controller| plane::Controller {
+            pose: body(&c.pose),
+            buttons: c.buttons,
+            touches: c.touches,
+            stick: c.stick,
+            trigger: c.trigger,
+            grip: c.grip,
+            trigger_proximity: c.trigger_proximity,
+            grip_proximity: c.grip_proximity,
+            battery: c.battery.map_or(plane::BATTERY_UNKNOWN, u32::from),
+            charging: u32::from(c.charging),
+        };
+        let eyes = |e: &wire::Eyes| {
+            let mut out = plane::Eyes::default();
+            for (i, eye) in e.0.iter().enumerate() {
+                out.eyes[i] = plane::Eye {
+                    gaze: eye.gaze.unwrap_or_default(),
+                    openness: eye.openness.unwrap_or_default(),
+                };
+                out.valid |= u32::from(eye.gaze.is_some()) << i;
+                out.valid |= u32::from(eye.openness.is_some()) << (i + 2);
+            }
+            out
+        };
+        let bit = |on: bool, b: u32| if on { b } else { 0 };
+        plane::PoseSample {
+            sample_ns: wire_to_mono(clock, p.sample_ns),
+            photon_latency_us: p.photon_latency_us,
+            lens_distance_m: p.lens_distance_m,
+            present: bit(p.head.is_some(), plane::present::HEAD)
+                | bit(p.left.is_some(), plane::present::LEFT)
+                | bit(p.right.is_some(), plane::present::RIGHT)
+                | bit(p.eyes.is_some(), plane::present::EYES),
+            reserved: 0,
+            head: p.head.as_ref().map(body).unwrap_or_default(),
+            left: p.left.as_ref().map(hand).unwrap_or_default(),
+            right: p.right.as_ref().map(hand).unwrap_or_default(),
+            eyes: p.eyes.as_ref().map(eyes).unwrap_or_default(),
+        }
     }
 
     impl StreamState {
@@ -372,6 +483,7 @@ mod imp {
     pub(super) mod tests {
         use super::*;
         use crate::encode::{EncodedFrame, Encoder, OpenParams, Resolved};
+        use punktfunk_core::quic::v2::vr::{BodyPose, Controller, Eye, Eyes, Tracking};
 
         /// Bytes before the trailer in each of [`FrameNumbers`]' AUs.
         const AU_LEN: usize = 32;
@@ -418,6 +530,92 @@ mod imp {
             }
         }
 
+        fn body(seed: f32) -> BodyPose {
+            BodyPose {
+                position: [seed, seed + 0.1, seed + 0.2],
+                orientation: [seed + 0.3, seed + 0.4, seed + 0.5, seed + 0.6],
+                linear_velocity: [seed + 0.7, seed + 0.8, seed + 0.9],
+                angular_velocity: [seed + 1.0, seed + 1.1, seed + 1.2],
+                tracking: Tracking::OutOfRange,
+            }
+        }
+
+        fn hand(seed: f32, battery: Option<u8>) -> Controller {
+            Controller {
+                pose: body(seed),
+                buttons: 0b101 << (seed as u32),
+                touches: 0b11 << (seed as u32),
+                stick: [seed + 0.01, seed + 0.02],
+                trigger: seed + 0.03,
+                grip: seed + 0.04,
+                trigger_proximity: seed + 0.05,
+                grip_proximity: seed + 0.06,
+                battery,
+                charging: battery.is_some(),
+            }
+        }
+
+        /// Every field of a pose datagram lands in its own place in the plane's sample, and the
+        /// sample time moves onto the host's monotonic clock.
+        #[test]
+        fn a_pose_lands_in_the_plane_field_for_field() {
+            let clock = SessionClock::new();
+            let at = clock.to_wire(punktfunk_core::quic::wall_clock_ns()) - 5_000_000;
+            let pose = Pose {
+                seq: 9,
+                sample_ns: at,
+                photon_latency_us: 17_000,
+                lens_distance_m: 0.063,
+                head: Some(body(1.0)),
+                left: Some(hand(2.0, Some(40))),
+                right: Some(hand(3.0, None)),
+                eyes: Some(Eyes([
+                    Eye {
+                        gaze: Some([0.1, 0.2, -0.9]),
+                        openness: None,
+                    },
+                    Eye {
+                        gaze: None,
+                        openness: Some(0.7),
+                    },
+                ])),
+            };
+            let s = sample(&pose, &clock);
+            let ago = pf_vr::proto::monotonic_ns() - s.sample_ns;
+            assert!((4_000_000..50_000_000).contains(&ago), "{ago} ns ago");
+            assert_eq!((s.photon_latency_us, s.lens_distance_m), (17_000, 0.063));
+            assert_eq!(s.present, 0b1111);
+            let head = s.head;
+            assert_eq!(head.position, [1.0, 1.1, 1.2]);
+            assert_eq!(head.orientation, [1.3, 1.4, 1.5, 1.6]);
+            assert_eq!(head.linear_velocity, [1.7, 1.8, 1.9]);
+            assert_eq!(head.angular_velocity, [2.0, 2.1, 2.2]);
+            assert_eq!(head.tracking, plane::tracking::OUT_OF_RANGE);
+            let (l, r) = (s.left, s.right);
+            assert_eq!(l.pose.position, [2.0, 2.1, 2.2]);
+            assert_eq!((l.buttons, l.touches), (0b10100, 0b1100));
+            assert_eq!(l.stick, [2.01, 2.02]);
+            assert_eq!(
+                [l.trigger, l.grip, l.trigger_proximity, l.grip_proximity],
+                [2.03, 2.04, 2.05, 2.06]
+            );
+            assert_eq!((l.battery, l.charging), (40, 1));
+            assert_eq!(r.pose.tracking, plane::tracking::OUT_OF_RANGE);
+            assert_eq!(
+                (r.buttons, r.battery, r.charging),
+                (0b101000, plane::BATTERY_UNKNOWN, 0)
+            );
+            assert_eq!(s.eyes.eyes[0].gaze, [0.1, 0.2, -0.9]);
+            assert_eq!(s.eyes.eyes[1].openness, 0.7);
+            let valid = plane::eye_valid::LEFT_GAZE | plane::eye_valid::RIGHT_OPENNESS;
+            assert_eq!(s.eyes.valid, valid);
+            let bare = sample(&Pose::default(), &clock);
+            assert_eq!(
+                (bare.present, bare.head, bare.eyes.valid),
+                (0, Default::default(), 0)
+            );
+        }
+
         /// A driver's target time lands on the session clock as far ahead as it was on the host's.
         #[test]
         fn a_target_time_keeps_its_lead_on_the_session_clock() {
@@ -429,6 +627,9 @@ mod imp {
                 wire.abs_diff(now + lead) < 2_000_000,
                 "{wire} against {now}"
             );
+            let back = wire_to_mono(&clock, wire);
+            let mono = pf_vr::proto::monotonic_ns();
+            assert!(back.abs_diff(mono + lead) < 2_000_000);
         }
 
         /// Each AU ends in the trailer of the frame it was submitted as, and an AU whose frame had
@@ -507,6 +708,36 @@ mod imp {
             };
             assert_eq!(au.data, vec![7; 7]);
         }
+
+        /// A pose numbered behind the last one written never reaches the plane.
+        #[test]
+        fn an_older_pose_never_overwrites_a_newer_one() {
+            use pf_vr::proto::driver::DriverLink;
+            use pf_vr::proto::msg::FormatModifier;
+            let dir = tempfile::tempdir().expect("a runtime dir");
+            let path = dir.path().join("vr.sock");
+            let server = VrServer::bind(&path).expect("bind the vr socket");
+            let link = DriverLink::connect(&path, &[FormatModifier::new(pf_vr::proto::XB24, 0)])
+                .expect("a driver connects");
+            let mut poses = VrPoses {
+                host: Arc::new(VrHost { server }),
+                clock: Arc::new(SessionClock::new()),
+                gate: PoseGate::default(),
+            };
+            let at = |seq: u32, x: f32| Pose {
+                seq,
+                head: Some(BodyPose {
+                    position: [x, 0.0, 0.0],
+                    orientation: [1.0, 0.0, 0.0, 0.0],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            poses.take(&at(5, 5.0));
+            poses.take(&at(4, 4.0));
+            let plane = link.pose_reader().read().expect("the plane holds a pose");
+            assert_eq!(plane.head.position[0], 5.0);
+        }
     }
 }
 
@@ -518,6 +749,7 @@ mod none {
 
     pub(crate) enum VrHost {}
     pub(in crate::native) enum VrSession {}
+    pub(in crate::native) enum VrPoses {}
 
     impl VrHost {
         pub(in crate::native) fn start(_gate: bool) -> Option<Arc<VrHost>> {
@@ -535,6 +767,10 @@ mod none {
     }
 
     impl VrSession {
+        pub(in crate::native) fn poses(&self) -> VrPoses {
+            match *self {}
+        }
+
         pub(in crate::native::stream) fn first_pipeline(
             &mut self,
             _req: &BuildRequest,
@@ -546,11 +782,21 @@ mod none {
             match *self {}
         }
 
-        pub(in crate::native::stream) fn submitted(&mut self, _key: u64) {
+        pub(in crate::native::stream) fn submitted(
+            &mut self,
+            _key: u64,
+            _conn: &crate::native::link::SessionLink,
+        ) {
             match *self {}
         }
 
         pub(in crate::native::stream) fn seal(&mut self, _au: &mut Vec<u8>, _key: u64) {
+            match *self {}
+        }
+    }
+
+    impl VrPoses {
+        pub(in crate::native) fn take(&mut self, _p: &punktfunk_core::quic::v2::vr::Pose) {
             match *self {}
         }
     }
