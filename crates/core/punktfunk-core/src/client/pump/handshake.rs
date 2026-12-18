@@ -279,7 +279,33 @@ fn client_features(p: &ConnectParams) -> crate::quic::v2::features::FeatureSet {
     if p.prompts_unlock {
         set = set.with(registry::FEATURE_PROFILE_UNLOCK);
     }
+    if p.vr.is_some() {
+        set = set.with(registry::FEATURE_VR);
+    }
     set
+}
+
+/// The VR answer this session runs on. A client that offered no headset runs plain, whatever
+/// the host sets. One that did fails the dial when the host sets the VR bit with no readable
+/// answer: that host appends trailers this client would not split.
+fn vr_answer(
+    p: &ConnectParams,
+    server: &crate::quic::v2::hello::ServerHello,
+) -> Result<Option<crate::quic::v2::vr::VrAnswer>> {
+    use crate::quic::v2::{registry::FEATURE_VR, vr};
+    match (&p.vr, vr::in_force(server)) {
+        (None, _) => Ok(None),
+        (Some(_), None) if server.features.has(FEATURE_VR) => {
+            Err(PunktfunkError::Unsupported("unreadable VR answer"))
+        }
+        (Some(_), answer) => Ok(answer),
+    }
+}
+
+/// The embedder's ask for AU prefixes, as this session takes it: never under VR, whose trailer
+/// comes off a whole unit.
+fn frame_parts(p: &ConnectParams, vr: Option<crate::quic::v2::vr::VrAnswer>) -> bool {
+    p.frame_parts && vr.is_none()
 }
 
 /// Take a `Redirect` once: the next dial goes to its address and port with the same
@@ -463,6 +489,7 @@ async fn dial(
 
         let hello = ClientHello {
             rollover: offer.clone(),
+            vr: p.vr.clone(),
             hello: Hello {
                 mode: p.mode,
                 compositor: p.compositor,
@@ -663,10 +690,12 @@ async fn dial(
         if welcome.codec == crate::quic::Codec::PyroWave {
             session.set_deliver_partial_frames(true);
         }
-        // Embedder opt-in: AU prefixes as `Frame::part` while the tail is still on
-        // the wire. Never on PyroWave — newest-wins per queue entry shreds a mid-AU
-        // (`FrameChannel::pop`). Unrelated to `VIDEO_CAP_STREAMED_AU` (whole Frame).
-        if p.frame_parts && welcome.codec != crate::quic::Codec::PyroWave {
+        let vr = vr_answer(p, &server)?;
+        let frame_parts = frame_parts(p, vr);
+        // Embedder opt-in: AU prefixes as `Frame::part` while the tail is still on the wire.
+        // Never on PyroWave — newest-wins per queue entry shreds a mid-AU (`FrameChannel::pop`).
+        // Unrelated to `VIDEO_CAP_STREAMED_AU` (whole Frame).
+        if frame_parts && welcome.codec != crate::quic::Codec::PyroWave {
             session.set_deliver_frame_parts(true);
         }
         let screens = server.features.has(registry::FEATURE_SCREENS);
@@ -688,6 +717,8 @@ async fn dial(
                 scroll_axis_units: server.features.has(registry::FEATURE_SCROLL_AXIS_UNITS),
                 features: server.features,
                 picture: server.picture,
+                vr,
+                frame_parts,
             },
         ))))
     };
@@ -761,6 +792,7 @@ fn drained(ep: quinn::Endpoint) -> tokio::task::JoinHandle<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::quic::v2::{field::Fields, hello::ServerHello};
 
     /// Only the host's "not armed" sends a confirmed pin's dial back to P-256; a pin that
     /// never finished a handshake goes back on a transport or certificate failure too.
@@ -1198,6 +1230,338 @@ mod tests {
         let _ = crate::client::NativeClient::connect(params);
         let got = rt.block_on(tokio::time::timeout(Duration::from_secs(5), door_side));
         assert_eq!(got.unwrap().unwrap(), (Some((600, 340)), Some((929, 392))));
+    }
+
+    /// A dial offers VR and describes its headset only when the embedder gave one; a plain
+    /// dial's hello carries neither.
+    #[test]
+    fn a_dial_offers_vr_only_with_a_headset() {
+        use crate::quic::v2::registry::FEATURE_VR;
+        let headset = crate::quic::v2::vr::VrHeadset {
+            projection: [[-1.2, 1.0, -1.1, 1.1], [-1.0, 1.2, -1.1, 1.1]],
+            eye_offset: [[-0.032, 0.0, 0.0], [0.032, 0.0, 0.0]],
+            refresh_mhz: vec![90_000, 120_000],
+            peak_over_sdr_white: 1.0,
+            gaze: true,
+            controllers: [true, true],
+        };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in_rt = rt.enter();
+        for vr in [None, Some(headset)] {
+            let ([door, _], pin) = one_box();
+            let port = door.local_addr().unwrap().port();
+            let door_side = rt.spawn(async move {
+                let (conn, _tx, _r, h) = hello(&door).await;
+                conn.close(0u32.into(), b"");
+                (h.features.has(FEATURE_VR), h.vr)
+            });
+            let params = ConnectParams {
+                pin: Some(pin),
+                vr: vr.clone(),
+                ..ConnectParams::new("127.0.0.1", port, mode(), Duration::from_secs(5))
+            };
+            let _ = crate::client::NativeClient::connect(params);
+            let got = rt.block_on(tokio::time::timeout(Duration::from_secs(5), door_side));
+            assert_eq!(got.unwrap().unwrap(), (vr.is_some(), vr));
+        }
+    }
+
+    fn headset() -> crate::quic::v2::vr::VrHeadset {
+        crate::quic::v2::vr::VrHeadset {
+            projection: [[-1.2, 1.0, -1.1, 1.1], [-1.0, 1.2, -1.1, 1.1]],
+            eye_offset: [[-0.032, 0.0, 0.0], [0.032, 0.0, 0.0]],
+            refresh_mhz: vec![90_000],
+            peak_over_sdr_white: 1.0,
+            gaze: false,
+            controllers: [true, true],
+        }
+    }
+
+    /// An H.265 offer at [`mode`] whose 32 KiB unit is one block of 32 data and 8 parity shards.
+    fn welcome() -> crate::quic::Welcome {
+        use crate::config::{FecConfig, FecScheme};
+        crate::quic::Welcome {
+            mode: mode(),
+            fec: FecConfig {
+                scheme: FecScheme::Gf16,
+                fec_percent: 25,
+                max_data_per_block: 32,
+            },
+            shard_payload: 1024,
+            frames: 0,
+            compositor: CompositorPref::Auto,
+            gamepad: GamepadPref::Auto,
+            bitrate_kbps: 0,
+            bit_depth: 8,
+            color: crate::quic::ColorInfo::SDR_BT709,
+            chroma_format: crate::quic::CHROMA_IDC_420,
+            audio_channels: 2,
+            codec: crate::quic::Codec::H265,
+            host_caps: 0,
+            mgmt_port: 0,
+            grants: crate::quic::GRANT_ALL,
+            expires_in_secs: 0,
+            audio_codec: crate::quic::AUDIO_CODEC_OPUS,
+            audio_rate_hz: crate::audio::SAMPLE_RATE_HZ,
+            audio_bits: crate::audio::pcm::BITS_16,
+            audio_frame_us: 0,
+            host_caps2: 0,
+            audio_layout: 0,
+        }
+    }
+
+    /// A host's answer with the VR bit set, and `answer` as its VR answer.
+    fn vr_hello(answer: Option<crate::quic::v2::vr::VrAnswer>) -> ServerHello {
+        use crate::quic::v2::{features::FeatureSet, registry::FEATURE_VR};
+        ServerHello {
+            welcome: welcome(),
+            session_id: [3; 16],
+            clock_origin_ns: crate::quic::wall_clock_ns(),
+            suite: Some(MediaSuite::Aes128Gcm),
+            features: FeatureSet::default().with(FEATURE_VR),
+            profile: None,
+            screen: None,
+            picture: None,
+            role: None,
+            rollover: None,
+            vr: answer,
+        }
+    }
+
+    /// The session's VR answer takes both ends' word. A dial that offered a headset fails on a
+    /// host that sets the VR bit with no answer it can read; one that offered none runs plain.
+    #[test]
+    fn a_vr_answer_needs_the_offer_and_a_readable_answer() {
+        use crate::quic::v2::msg::V2Message;
+        use crate::quic::v2::vr::VrAnswer;
+        let answer = VrAnswer::new(2000, 2040);
+        let plain = ConnectParams::new("couch-pc", 9777, mode(), Duration::from_secs(1));
+        let offered = ConnectParams {
+            vr: Some(headset()),
+            ..ConnectParams::new("couch-pc", 9777, mode(), Duration::from_secs(1))
+        };
+        assert_eq!(vr_answer(&offered, &vr_hello(answer)).unwrap(), answer);
+        assert_eq!(vr_answer(&plain, &vr_hello(answer)).unwrap(), None);
+        let no_bit = ServerHello {
+            features: Default::default(),
+            ..vr_hello(answer)
+        };
+        assert_eq!(vr_answer(&offered, &no_bit).unwrap(), None);
+        assert!(matches!(
+            vr_answer(&offered, &vr_hello(None)),
+            Err(PunktfunkError::Unsupported(_))
+        ));
+        let zero_side = [0u8, 0, 0, 0, 0xF8, 7, 0, 0];
+        let unreadable = vr_hello(None)
+            .fields()
+            .fields(33, Fields::new().bytes(1, &zero_side));
+        let unreadable = ServerHello::from_body(&unreadable.into_body()).unwrap();
+        assert!(vr_answer(&offered, &unreadable).is_err());
+        assert_eq!(vr_answer(&plain, &unreadable).unwrap(), None);
+        // Frame parts stay off under VR, so a short frame asks for its shards.
+        let parts = ConnectParams {
+            frame_parts: true,
+            ..offered
+        };
+        assert!(!frame_parts(&parts, answer));
+        assert!(frame_parts(&parts, None));
+    }
+
+    /// One box's door with its media socket, and its pin.
+    fn media_box() -> (quinn::Endpoint, std::net::UdpSocket, [u8; 32]) {
+        let (cert, key) = endpoint::generate_identity().unwrap();
+        let certs = endpoint::host_certs_minting_mldsa87(&cert, &key).unwrap();
+        let addr = (std::net::Ipv4Addr::LOCALHOST, 0).into();
+        let alpns = [crate::quic::v2::registry::ALPN];
+        let (door, media) =
+            endpoint::server_shared(addr, certs, Duration::from_secs(10), &alpns).unwrap();
+        (door, media, endpoint::fingerprint_of_pem(&cert).unwrap())
+    }
+
+    /// A host that answers every dial with `hello`, echoes the clock probes, then seals `units`
+    /// onto the media path. A unit marked short leaves without its first 16 data shards, past
+    /// its parity; `nacked` gets whether the client asked for them. It returns at the close.
+    async fn host_session(
+        door: quinn::Endpoint,
+        media: std::net::UdpSocket,
+        hello_out: ServerHello,
+        units: Vec<(Vec<u8>, bool)>,
+        nacked: std::sync::mpsc::Sender<bool>,
+    ) {
+        use crate::quic::v2::{dgram, io, msg::decode};
+        use crate::quic::{ClockEcho, ClockProbe};
+        let (conn, mut tx, mut r, _) = hello(&door).await;
+        io::send(&mut tx, &hello_out).await.unwrap();
+        tokio::spawn(async move {
+            while let Ok((ty, body)) = r.read_frame().await {
+                if let Ok(p) = decode::<ClockProbe>(ty, &body) {
+                    let t = crate::quic::wall_clock_ns();
+                    let (t1_ns, t2_ns, t3_ns) = (p.t1_ns, t, t);
+                    let _ = io::send(
+                        &mut tx,
+                        &ClockEcho {
+                            t1_ns,
+                            t2_ns,
+                            t3_ns,
+                        },
+                    )
+                    .await;
+                }
+            }
+        });
+        let suite = MediaSuite::Aes128Gcm;
+        let Some(keys) = endpoint::media_keys(&conn, &hello_out.session_id, suite) else {
+            conn.closed().await;
+            return;
+        };
+        let media_v2 = crate::session::MediaV2 {
+            clock_origin_ns: hello_out.clock_origin_ns,
+            keys: Some(keys),
+            clock: None,
+            clear_placement: false,
+        };
+        let cfg = hello_out.welcome.session_config(crate::config::Role::Host);
+        let (spare, _) = crate::transport::loopback_pair(0, 0);
+        let mut host = crate::session::Session::new(cfg, media_v2, Box::new(spare)).unwrap();
+        // The client's media path opens once its handshake is through.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let to = conn.remote_address();
+        let mut short = None;
+        for (i, (unit, cut)) in units.iter().enumerate() {
+            let flags = u32::from(crate::packet::FLAG_PIC | crate::packet::FLAG_SOF);
+            let wires = host
+                .seal_frame(unit, crate::quic::wall_clock_ns(), flags)
+                .unwrap();
+            for (k, w) in wires.iter().enumerate() {
+                if !(*cut && k < 16) {
+                    media.send_to(w, to).unwrap();
+                }
+            }
+            short = short.or(cut.then_some(i as u32));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        if let Some(index) = short {
+            let asked = async {
+                while let Ok(d) = conn.read_datagram().await {
+                    if let Some(dgram::Dgram::Feedback(fb)) = dgram::decode(&d) {
+                        if fb.nack.is_some_and(|n| n.frame == index) {
+                            return true;
+                        }
+                    }
+                }
+                false
+            };
+            let asked = tokio::time::timeout(Duration::from_secs(3), asked).await;
+            let _ = nacked.send(asked.unwrap_or(false));
+        }
+        conn.closed().await;
+    }
+
+    /// A unit of 32 KiB: `body` then a trailer holding `pose`.
+    fn vr_unit(pose: &crate::quic::v2::vr::FrameTrailer) -> (Vec<u8>, Vec<u8>) {
+        let body = vec![7u8; 32 * 1024 - crate::quic::v2::vr::TRAILER_LEN];
+        let mut unit = body.clone();
+        crate::quic::v2::vr::append_trailer(&mut unit, pose);
+        (body, unit)
+    }
+
+    fn pose() -> crate::quic::v2::vr::FrameTrailer {
+        crate::quic::v2::vr::FrameTrailer {
+            position: [0.1, 1.6, -0.2],
+            orientation: [0.92, 0.0, 0.38, 0.0],
+            predicted_ns: 1_234_567,
+            range: crate::quic::v2::vr::DynamicRange::Sdr,
+        }
+    }
+
+    /// In a VR session the decoder gets each unit without its trailer and `render_pose` the
+    /// pose it carried. Frame parts the embedder asked for stay off, and a unit short past its
+    /// parity asks for its missing shards.
+    #[test]
+    fn a_vr_session_hands_out_the_body_and_its_pose() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in_rt = rt.enter();
+        let (door, media, pin) = media_box();
+        let port = door.local_addr().unwrap().port();
+        let (body, unit) = vr_unit(&pose());
+        let answer = crate::quic::v2::vr::VrAnswer::new(2000, 2040);
+        let (nack_tx, nack_rx) = std::sync::mpsc::channel();
+        let units = vec![(unit.clone(), false), (unit, true)];
+        let host = rt.spawn(host_session(door, media, vr_hello(answer), units, nack_tx));
+        let params = ConnectParams {
+            pin: Some(pin),
+            vr: Some(headset()),
+            frame_parts: true,
+            ..ConnectParams::new("127.0.0.1", port, mode(), Duration::from_secs(5))
+        };
+        let client = crate::client::NativeClient::connect(params).unwrap();
+        assert_eq!(client.vr(), answer);
+        let f = client.next_frame(Duration::from_secs(5)).unwrap();
+        assert!(f.part.is_none(), "frame parts stay off under VR");
+        assert_eq!(f.data.len(), body.len(), "the decoder gets the body alone");
+        assert!(f.data[..] == body[..]);
+        assert_eq!(client.render_pose(f.frame_index), Some(pose()));
+        let five = Duration::from_secs(5);
+        assert_eq!(
+            nack_rx.recv_timeout(five),
+            Ok(true),
+            "a short unit asks for its shards"
+        );
+        drop(client);
+        rt.block_on(tokio::time::timeout(five, host))
+            .unwrap()
+            .unwrap();
+    }
+
+    /// The same host, to a client that offered no headset: the unit reaches the decoder whole
+    /// and there is no VR.
+    #[test]
+    fn a_vr_answer_to_no_offer_leaves_the_session_plain() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in_rt = rt.enter();
+        let (door, media, pin) = media_box();
+        let port = door.local_addr().unwrap().port();
+        let (_, unit) = vr_unit(&pose());
+        let answer = crate::quic::v2::vr::VrAnswer::new(2000, 2040);
+        let (nack_tx, _nack_rx) = std::sync::mpsc::channel();
+        let units = vec![(unit.clone(), false)];
+        let host = rt.spawn(host_session(door, media, vr_hello(answer), units, nack_tx));
+        let params = ConnectParams {
+            pin: Some(pin),
+            ..ConnectParams::new("127.0.0.1", port, mode(), Duration::from_secs(5))
+        };
+        let client = crate::client::NativeClient::connect(params).unwrap();
+        assert_eq!(client.vr(), None);
+        let f = client.next_frame(Duration::from_secs(5)).unwrap();
+        assert!(f.data[..] == unit[..], "the unit reaches the decoder whole");
+        assert_eq!(client.render_pose(f.frame_index), None);
+        drop(client);
+        let five = Duration::from_secs(5);
+        rt.block_on(tokio::time::timeout(five, host))
+            .unwrap()
+            .unwrap();
+    }
+
+    /// A dial that offered a headset fails on a host that sets the VR bit with no answer.
+    #[test]
+    fn a_vr_bit_without_an_answer_fails_the_dial() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in_rt = rt.enter();
+        let (door, media, pin) = media_box();
+        let port = door.local_addr().unwrap().port();
+        let (nack_tx, _nack_rx) = std::sync::mpsc::channel();
+        let host = rt.spawn(host_session(door, media, vr_hello(None), vec![], nack_tx));
+        let params = ConnectParams {
+            pin: Some(pin),
+            vr: Some(headset()),
+            ..ConnectParams::new("127.0.0.1", port, mode(), Duration::from_secs(5))
+        };
+        let got = crate::client::NativeClient::connect(params).map(|_| ());
+        assert!(
+            matches!(got, Err(PunktfunkError::Unsupported(_))),
+            "{got:?}"
+        );
+        host.abort();
     }
 
     /// Studio range is asked for only on the embedder's report, SDR and HDR each on its own.

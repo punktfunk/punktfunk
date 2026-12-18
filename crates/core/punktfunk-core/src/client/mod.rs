@@ -53,6 +53,8 @@ pub use self::session_end::{end_class, PunktfunkEndClass, Redial};
 use crate::rumble;
 /// cbindgen:ignore
 mod touch_surface;
+/// cbindgen:ignore
+mod vr;
 mod worker;
 
 pub use self::planes::AudioPacket;
@@ -694,6 +696,10 @@ pub struct ConnectParams {
     /// dial a `Redirect` sends carries none. Needs `pin`: without one the connect is
     /// `InvalidArg` and nothing is dialed. Wiped once sent or dropped.
     pub unlock: Option<crate::quic::v2::msg::ProfileUnlock>,
+    /// The headset this embedder streams to. `Some` offers
+    /// [`crate::quic::v2::registry::FEATURE_VR`]; [`NativeClient::vr`] says whether the host
+    /// took it.
+    pub vr: Option<crate::quic::v2::vr::VrHeadset>,
     /// Handshake budget. The dial re-dials inside it, so a waking host is not a failure.
     pub timeout: Duration,
     /// Abort while blocked: a request-access knock parks ~185 s. Never alias the session's
@@ -783,6 +789,7 @@ impl ConnectParams {
             studio_range_hdr: false,
             prompts_unlock: false,
             unlock: None,
+            vr: None,
             timeout,
             cancel: None,
             on_pending: None,
@@ -2017,6 +2024,43 @@ impl NativeClient {
     pub fn latest_hdr_meta(&self, wait: Duration) -> Option<HdrMeta> {
         let rx = self.planes.hdr_meta.lock().unwrap();
         latest_of(&rx, &mut self.hdr_meta_last.lock().unwrap(), wait)
+    }
+
+    /// The host's answer to [`ConnectParams::vr`]; `None` in a session without VR. Only with
+    /// `Some` does a frame end in a [`FrameTrailer`](crate::quic::v2::vr::FrameTrailer), which
+    /// core takes off before [`next_frame`](Self::next_frame) hands the frame out.
+    pub fn vr(&self) -> Option<crate::quic::v2::vr::VrAnswer> {
+        self.shared.vr.get().map(|vr| vr.answer)
+    }
+
+    /// The pose the host rendered frame `frame_index` at, kept from the frame's arrival until a
+    /// decoder has long taken it. `None` outside VR, for a frame whose trailer did not check
+    /// out, and for a frame that old.
+    pub fn render_pose(&self, frame_index: u32) -> Option<crate::quic::v2::vr::FrameTrailer> {
+        self.shared.vr.get()?.render_pose(frame_index)
+    }
+
+    /// Send the headset's and controllers' newest pose. Core numbers it: the `seq` it holds is
+    /// ignored. It leaves at once unless the congestion window holds sends back; then it waits
+    /// in order in the datagram send buffer, which drops its oldest datagram when full.
+    /// `sample_ns` is host time, this client's clock plus
+    /// [`clock_offset_now_ns`](Self::clock_offset_now_ns). `Unsupported` outside VR.
+    pub fn send_vr_pose(&self, pose: &crate::quic::v2::vr::Pose) -> Result<()> {
+        let vr = self
+            .shared
+            .vr
+            .get()
+            .ok_or(PunktfunkError::Unsupported("no VR session"))?;
+        vr.send(pose).map_err(|e| match e {
+            quinn::SendDatagramError::ConnectionLost(_) => PunktfunkError::Closed,
+            e => PunktfunkError::Io(std::io::Error::other(e.to_string())),
+        })
+    }
+
+    /// The next haptic pulse for a VR controller. `None` on timeout, on end, and always
+    /// outside VR.
+    pub fn next_haptic_pulse(&self, timeout: Duration) -> Option<crate::quic::v2::vr::HapticPulse> {
+        pull(&self.planes.haptic, timeout).ok()
     }
 
     /// RGBA cursor bitmap + hotspot, on pointer-bitmap change. Cache by `serial`;

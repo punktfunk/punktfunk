@@ -1172,6 +1172,7 @@ fn server_hello(n: &Negotiation<'_>, t: &SessionTerms, welcome: Welcome) -> Serv
         suite,
         features: n.first.features.intersect(offered),
         rollover: n.rollover,
+        vr: None,
         profile: Some(n.resolved.id.clone()),
         screen: if t.tenure.join_live() {
             Some(ScreenEcho::Shared)

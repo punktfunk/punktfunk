@@ -453,6 +453,7 @@ async fn knock_once(
     // A mode, codec and suite an older host can admit, so it reaches its `ServerHello`.
     let hello = ClientHello {
         rollover: offer.cloned(),
+        vr: None,
         hello: crate::quic::Hello {
             mode: crate::config::Mode {
                 width: 1280,
