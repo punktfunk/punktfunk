@@ -50,7 +50,9 @@ impl Shell {
             on_screen: screen.is_some(),
             overlay_took,
             ring_open: side.ring_was_open,
-            inhibit_shortcuts: self.opts.inhibit_shortcuts,
+            inhibit_shortcuts: (side.stream.as_ref())
+                .and_then(|st| st.capture.as_ref())
+                .is_some_and(Capture::inhibit_shortcuts),
             native_scroll: self.scroll_routing.native_active,
             wheel_blocked: self.scroll_routing.blocked,
             captured: self.scroll_routing.captured_before,
@@ -432,11 +434,14 @@ impl Shell {
                     return Ok(());
                 }
                 self.present_sides(|_| FrameInput::Redraw)?;
-                // Match-window or a split: restamp the debounce. The request fires once
-                // `resize_decision`'s DEBOUNCE passes with no further size events,
+                // A split, or each stream under Match-window: restamp the debounce. The request
+                // fires once `resize_decision`'s DEBOUNCE passes with no further size events,
                 // never per drag-frame.
-                if self.opts.match_window || self.layout.count() > 1 {
-                    super::map::ask_sizes(sides);
+                let split = self.layout.count() > 1;
+                for st in sides.iter_mut().filter_map(|s| s.stream.as_mut()) {
+                    if split || st.params.match_window {
+                        st.resize_pending = Some(Instant::now());
+                    }
                 }
             }
             // Dragged to another monitor: latch grid and VRR verdict belong to

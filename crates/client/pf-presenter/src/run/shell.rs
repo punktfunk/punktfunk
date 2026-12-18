@@ -272,21 +272,20 @@ impl Shell {
 
     /// Lock and grab for an engaged capture, in its mouse model and within its grants.
     pub(super) fn capture_on(&mut self, cap: &Capture) {
-        let inhibit = self.opts.inhibit_shortcuts;
         apply_capture(
             &mut self.window,
             &self.mouse,
             true,
             cap.desktop(),
-            inhibit,
+            cap.inhibit_shortcuts(),
             cap.grants(),
         );
     }
 
-    /// Hand the pointer and the keyboard back to the desktop.
+    /// Hand the pointer and the keyboard back to the desktop. Released, no stream grabs the
+    /// keyboard, whatever its launch said about shortcuts.
     pub(super) fn capture_off(&mut self) {
-        let inhibit = self.opts.inhibit_shortcuts;
-        apply_capture(&mut self.window, &self.mouse, false, false, inhibit, 0);
+        apply_capture(&mut self.window, &self.mouse, false, false, false, 0);
     }
 
     /// [`Self::capture_off`] for the stream of `side`. Only the keyboard's side holds the
@@ -299,10 +298,14 @@ impl Shell {
 
     /// Resize the window to `picture`, the size the stream is shown at (its view, else its
     /// mode), within the display's usable area, before the stream starts. Returns the pixel
-    /// size asked for, which X11 applies later. Match-window and fullscreen keep the size they
-    /// own and return `None`.
-    pub(super) fn size_to_stream(&mut self, picture: (u32, u32)) -> Option<(u32, u32)> {
-        if self.fullscreen || self.opts.match_window {
+    /// size asked for, which X11 applies later. A stream under Match-window (`match_window`)
+    /// and fullscreen keep the size they own and return `None`.
+    pub(super) fn size_to_stream(
+        &mut self,
+        picture: (u32, u32),
+        match_window: bool,
+    ) -> Option<(u32, u32)> {
+        if self.fullscreen || match_window {
             return None;
         }
         let area = self

@@ -1110,7 +1110,6 @@ mod session_main {
             mouse_mode: settings.mouse_mode(),
             invert_scroll: settings.invert_scroll,
             shortcuts: shortcuts_blob(&settings),
-            inhibit_shortcuts: settings.inhibit_shortcuts,
             present_priority: settings.present_priority(),
             vsync: settings.vsync,
             allow_vrr: settings.allow_vrr,
@@ -1133,11 +1132,8 @@ mod session_main {
             #[cfg(not(feature = "ui"))]
             overlay: None,
             window_size: window_size(&settings),
-            match_window: settings.match_window,
             // A spawned session (spec mode) reports its window; a hand-run one persists it.
             on_window_size: on_window_size(spec.is_none()),
-            render_scale: settings.render_scale,
-            render_scale_max_dim: punktfunk_core::render_scale::max_dimension(&settings.codec),
             video_fit: punktfunk_core::video_fit::VideoFit::from_name(&settings.video_fit),
             until_no_pads: false,
         };

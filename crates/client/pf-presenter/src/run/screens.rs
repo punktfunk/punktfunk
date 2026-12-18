@@ -529,7 +529,7 @@ impl Shell {
         let grab = st.capture.as_ref().is_some_and(|cap| {
             crate::route::keyboard_grab(
                 cap.captured(),
-                self.opts.inhibit_shortcuts,
+                cap.inhibit_shortcuts(),
                 cap.grants() & punktfunk_core::quic::GRANT_KEYBOARD != 0,
             )
         });
@@ -623,7 +623,7 @@ impl Shell {
         let Some(connector) = st.connector.as_ref() else {
             return;
         };
-        let scale = (self.opts.render_scale, self.opts.render_scale_max_dim);
+        let scale = (st.params.render_scale, st.params.render_scale_max_dim);
         let fit = st.chosen.video_fit;
         let planned = client_screens(&self.sdl_video, &self.window, connector.mode(), scale, fit);
         let ask = st.screens.plan(&planned, connector.screen_layout().0);
@@ -648,17 +648,18 @@ impl Shell {
     }
 
     /// The screens a stream starting at `mode` asks for: every client monitor when the player
-    /// `wants` them and there is more than one, else none. No host layout precedes the stream.
+    /// `wants` them and there is more than one, else none, each at the launch's render `scale`
+    /// and codec ceiling. No host layout precedes the stream.
     pub(super) fn plan_screens(
         &self,
         screens: &mut ScreenWindows,
         wants: bool,
         mode: Mode,
+        scale: (f64, u32),
     ) -> Vec<Screen> {
         if !wants {
             return Vec::new();
         }
-        let scale = (self.opts.render_scale, self.opts.render_scale_max_dim);
         let planned = client_screens(
             &self.sdl_video,
             &self.window,

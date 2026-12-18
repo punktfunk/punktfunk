@@ -109,6 +109,8 @@ pub struct Capture {
     /// Session access mask: the capture gate. Core drops refused events on send.
     /// Live via [`Capture::set_grants`].
     grants: u32,
+    /// This stream's launch sends system chords (Alt+Tab, Super) to the host while captured.
+    inhibit_shortcuts: bool,
 }
 
 /// SDL's clock in µs: the clock every finger event's timestamp is on.
@@ -140,6 +142,7 @@ impl Capture {
         mouse_mode: MouseMode,
         abs_ok: bool,
         grants: u32,
+        inhibit_shortcuts: bool,
     ) -> Capture {
         // Before the frame-mode decision below: core offers the touchpad only uninverted.
         connector.set_invert_scroll(invert_scroll);
@@ -163,6 +166,7 @@ impl Capture {
             view_px: (0, 0),
             view_dmm: (0, 0),
             grants,
+            inhibit_shortcuts,
         };
         cap.follow_touch_mode();
         cap
@@ -233,6 +237,11 @@ impl Capture {
     /// Access mask the run loop feeds `apply_capture` so lock/grab track it.
     pub fn grants(&self) -> u32 {
         self.grants
+    }
+
+    /// System chords go to the host while captured; off keeps them local (`apply_capture`).
+    pub fn inhibit_shortcuts(&self) -> bool {
+        self.inhibit_shortcuts
     }
 
     /// Without POINTER or KEYBOARD, engage would lock a pointer that lands nowhere.

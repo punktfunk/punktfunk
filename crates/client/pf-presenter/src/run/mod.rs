@@ -68,9 +68,9 @@ use stream::ResizeIndicator;
 /// port (`0` = none advertised).
 pub type ConnectedFn = Box<dyn FnMut([u8; 32], u16)>;
 
-/// The input, present and sizing fields seed the window. Browse mode replaces them with
-/// each launch's [`SessionParams`] values, so a setting changed in the console applies to the
-/// next stream.
+/// The input and present fields seed the window. Browse mode replaces them with each launch's
+/// [`SessionParams`] values, so a setting changed in the console applies to the next stream.
+/// Each stream sizes itself and grabs shortcuts by its own launch's params.
 pub struct SessionOpts {
     pub window_title: String,
     pub fullscreen: bool,
@@ -88,10 +88,6 @@ pub struct SessionOpts {
     /// The `shortcuts` blob, resolved; empty is the desktop's defaults. Browse mode takes each
     /// launch's ([`SessionParams::shortcuts`]).
     pub shortcuts: String,
-    /// Send system chords (Alt+Tab, Super) to the host while captured. Off keeps them local.
-    /// Applies in both mouse models; desktop mode's unlocked pointer clicking another window
-    /// is the way back. See [`apply_capture`](shell::apply_capture).
-    pub inhibit_shortcuts: bool,
     /// `Latency` = newest-wins arrival pacing; `Smooth { buffer }` = FIFO one frame per latch
     /// slot. `PUNKTFUNK_PRESENTER=arrival` forces the latency drain without a rebuild.
     pub present_priority: PresentPriority,
@@ -111,16 +107,8 @@ pub struct SessionOpts {
     /// without Match-window then resizes to the stream. Match-window passes the persisted
     /// last size so the first connect's mode already matches the glass.
     pub window_size: Option<(u32, u32)>,
-    /// Stream mode follows the window: start params use physical pixels, a mid-session resize
-    /// sends a debounced `Reconfigure`. Off = never auto-resize.
-    pub match_window: bool,
     /// Gets the logical size at each Match-window resize-end, for persist.
     pub on_window_size: Box<dyn FnMut(u32, u32)>,
-    /// Multiplier on the window pixel size under Match-window. `> 1` supersamples; `1.0` is
-    /// native pixels. See [`punktfunk_core::render_scale`].
-    pub render_scale: f64,
-    /// Codec per-axis ceiling for the render-scale clamp (`render_scale::max_dimension`).
-    pub render_scale_max_dim: u32,
     /// How a frame of another aspect fills the window. The blit and every absolute input
     /// map through the same [`video_fit::place`].
     pub video_fit: VideoFit,
@@ -636,11 +624,8 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
                 force_software.clone(),
                 sh.presenter.vulkan_decode(),
             );
-            let asked = sh.size_to_stream(
-                params
-                    .view
-                    .unwrap_or((params.mode.width, params.mode.height)),
-            );
+            let picture = (params.view).unwrap_or((params.mode.width, params.mode.height));
+            let asked = sh.size_to_stream(picture, params.match_window);
             Some(sh.start_stream(SideId::FIRST, params, force_software, asked, true))
         }
         ModeCtl::Browse(_) => None,
