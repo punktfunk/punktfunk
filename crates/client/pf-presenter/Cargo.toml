@@ -86,7 +86,7 @@ windows = { workspace = true, features = [
 windows-sys = { workspace = true, features = [
     # SetupDi* and the registry: the window's monitor's EDID (win32.rs).
     "Win32_Devices_DeviceAndDriverInstallation",
-    # QueryDisplayConfig: the exact rate of the window's monitor (win32.rs).
+    # QueryDisplayConfig: the display path to the window's monitor, for its EDID (win32.rs).
     "Win32_Devices_Display",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

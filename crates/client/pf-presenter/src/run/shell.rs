@@ -11,7 +11,10 @@ impl Shell {
         // Before any window exists: unpackaged runs adopt the shell's AppUserModelID so
         // shell⇄session windows group as one taskbar app (MSIX identity wins).
         #[cfg(windows)]
-        crate::win32::set_app_user_model_id();
+        {
+            crate::win32::set_app_user_model_id();
+            crate::win32::disable_vblank_virtualization();
+        }
         // This thread presents and forwards input; a late wake is a missed refresh.
         pf_client_core::audio_rt::boost_and_log("presenter");
         sdl3::hint::set("SDL_JOYSTICK_THREAD", "1");
@@ -546,13 +549,17 @@ pub(super) fn native_mode_of(window: &sdl3::video::Window) -> Option<Mode> {
         .map(|m| at_stated_rate(window, m))
 }
 
-/// `mode` at the rate Windows states for the window's monitor, where that is within a hertz
-/// of SDL's: SDL reads whole hertz there and snaps it to the nearest DXGI mode.
+/// `mode` at the rate the window's monitor shows ([`pf_client_core::display_rate`]): SDL reads
+/// whole hertz there, snapped to the nearest DXGI mode, and under Dynamic refresh rate the
+/// lower rate Windows shows apps.
 #[cfg(windows)]
 fn at_stated_rate(window: &sdl3::video::Window, mode: Mode) -> Mode {
-    match crate::win32::window_refresh_mhz(window) {
-        Some(mhz) if mhz.abs_diff(mode.millihz()) < 1000 => mode.at_millihz(mhz),
-        _ => mode,
+    match crate::win32::window_monitor(window) {
+        Some(monitor) => mode.at_millihz(pf_client_core::display_rate::monitor_shown_mhz(
+            monitor,
+            mode.millihz(),
+        )),
+        None => mode,
     }
 }
 

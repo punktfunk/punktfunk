@@ -194,6 +194,9 @@ pub mod update;
 // OS clipboard bridge for the session client (`design/clipboard-and-file-transfer.md`): Win32 or SDL3.
 #[cfg(desktop)]
 pub mod clipboard;
+// The refresh rate a Windows monitor shows, Dynamic refresh rate included. Tests run anywhere.
+#[cfg(any(all(desktop, windows), test))]
+pub mod display_rate;
 // The decode ladder lives in pf-client-video; these keep the `video` and `video_*` paths.
 #[cfg(desktop)]
 pub use pf_client_video as video;

@@ -11,8 +11,9 @@
 //! pin, so they are left alone.
 //!
 //! [`window_monitor`] names the monitor the window is on, the key the HDR volume
-//! lookup matches DXGI outputs against. [`window_edid`] reads that monitor's EDID and
-//! [`window_refresh_mhz`] its exact rate; [`display_edid`] reads any display's EDID.
+//! lookup matches DXGI outputs against. [`window_edid`] reads that monitor's EDID;
+//! [`display_edid`] reads any display's EDID. [`disable_vblank_virtualization`] lets DXGI
+//! show this process the panel's real refresh under Dynamic refresh rate.
 
 use windows_sys::core::w;
 use windows_sys::Win32::Foundation::{APPMODEL_ERROR_NO_PACKAGE, HWND, LPARAM, WPARAM};
@@ -42,6 +43,40 @@ pub(crate) fn set_app_user_model_id() {
     }
 }
 
+/// Lets this process's swap chains and v-blank waits see the panel's real refresh. Under Dynamic
+/// refresh rate, DXGI otherwise shows them a fixed lower rate, 60 Hz on a 120 Hz mode. Call before
+/// any swap chain exists. Windows before 11 build 22502 lacks the call, and keeps the old timing.
+pub(crate) fn disable_vblank_virtualization() {
+    use windows_sys::core::s;
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+    };
+    type Proc = unsafe extern "system" fn() -> isize;
+    type Disable = unsafe extern "system" fn() -> i32;
+    // SAFETY: a system DLL loaded by name from System32 only; the handle stays loaded for the
+    // process, as every DXGI user here needs it.
+    let dxgi = unsafe {
+        LoadLibraryExW(
+            w!("dxgi.dll"),
+            std::ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+    };
+    if dxgi.is_null() {
+        return;
+    }
+    // SAFETY: `dxgi` is loaded for the process lifetime; the name is a static C string.
+    let Some(proc) = (unsafe { GetProcAddress(dxgi, s!("DXGIDisableVBlankVirtualization")) })
+    else {
+        return;
+    };
+    // SAFETY: dxgi1_6.h declares DXGIDisableVBlankVirtualization as `HRESULT WINAPI (void)`.
+    let hr = unsafe { std::mem::transmute::<Proc, Disable>(proc)() };
+    if hr < 0 {
+        tracing::debug!(hr, "v-blank virtualization stays on");
+    }
+}
+
 /// The `HWND` SDL owns for this window; `None` before SDL has created it.
 pub(crate) fn window_hwnd(window: &sdl3::video::Window) -> Option<HWND> {
     // SAFETY: the SDL property lookups only read the live `window` borrow's property set.
@@ -61,15 +96,6 @@ pub(crate) fn window_monitor(window: &sdl3::video::Window) -> Option<isize> {
     // SAFETY: `hwnd` is SDL's live handle; the call only reads it and returns a monitor handle.
     let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
     (!monitor.is_null()).then_some(monitor as isize)
-}
-
-/// The exact rate of the monitor the window is on, in millihertz, off its active display
-/// path. SDL reads whole hertz here and guesses the fraction, so 59.80 Hz reads 59.94.
-/// `None` when Windows names no path for the monitor.
-pub(crate) fn window_refresh_mhz(window: &sdl3::video::Window) -> Option<u32> {
-    let rate = window_path(window)?.targetInfo.refreshRate;
-    let den = u64::from(rate.Denominator);
-    (den > 0).then(|| ((u64::from(rate.Numerator) * 1000 + den / 2) / den) as u32)
 }
 
 /// The EDID of the monitor the window is on: [`monitor_edid`].
@@ -175,14 +201,6 @@ fn monitor_edid(monitor: HMONITOR) -> Option<Vec<u8>> {
     };
     edid.truncate(len as usize);
     (rc == 0).then_some(edid)
-}
-
-/// The active display path whose source is the monitor the window is on: [`monitor_path`].
-fn window_path(
-    window: &sdl3::video::Window,
-) -> Option<windows_sys::Win32::Devices::Display::DISPLAYCONFIG_PATH_INFO> {
-    // SAFETY: `hwnd` is SDL's live handle; the call only reads it and returns a monitor handle.
-    monitor_path(unsafe { MonitorFromWindow(window_hwnd(window)?, MONITOR_DEFAULTTONEAREST) })
 }
 
 /// The active display path whose source is `monitor`. `None` when Windows names none.
