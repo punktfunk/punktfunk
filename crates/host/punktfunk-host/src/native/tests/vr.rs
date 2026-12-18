@@ -294,6 +294,20 @@ fn seen(fake: &crate::native::stream::vr::FakeSteamvr) -> (u32, u32, Vec<bool>) 
     )
 }
 
+/// Whether `pred` came true before `deadline`: a bound tighter than [`wait_for`]'s.
+fn by(deadline: std::time::Instant, pred: impl Fn() -> bool) -> bool {
+    while std::time::Instant::now() < deadline {
+        if pred() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    pred()
+}
+
+/// Under the test keep window (two seconds), so a stop that waited it out is late.
+const AT_ONCE: std::time::Duration = std::time::Duration::from_millis(1800);
+
 /// How many processes any signal named.
 fn signalled(fake: &crate::native::stream::vr::FakeSteamvr) -> usize {
     fake.state.lock().unwrap().signalled.len()
@@ -598,10 +612,11 @@ fn a_vr_ask_starts_steamvr_and_the_users_stop_quits_it() {
     assert!(client.vr().is_some());
     trailed(&client, |n| n >= 10);
     assert_eq!(seen(&fake).0, 1);
+    let quit = std::time::Instant::now();
     client.disconnect_quit();
     drop(client);
+    assert!(by(quit + AT_ONCE, || !fake.running()), "steamvr still runs");
     host.join().unwrap().unwrap();
-    assert!(wait_for(|| !fake.running()), "steamvr still runs");
     assert_eq!(seen(&fake), (1, 0, vec![true]));
 }
 
@@ -876,19 +891,27 @@ fn a_steamvr_the_owner_started_since_stays_up_after_the_keep() {
     let host = host(19912, 1);
     let client = dial(19912, Some(headset()));
     trailed(&client, |n| n >= 10);
+    // The socket stays open past the host's run, so a quit sent to the owner's driver lands.
+    let _socket = crate::native::stream::vr::started_host();
     drop(client);
     host.join().unwrap().unwrap();
     fake.crash();
     fake.owner_starts();
+    let (stop, owners) = driver(0, 0);
+    assert!(
+        wait_for(driver_connected),
+        "the owner's driver never connected"
+    );
     // Past the keep window and the quit's bound, after which a stop would signal.
     std::thread::sleep(std::time::Duration::from_secs(5));
     assert!(fake.owners_runs(), "the owner's steamvr was stopped");
     assert_eq!(signalled(&fake), 0, "a process was signalled");
-    assert_eq!(
-        seen(&fake),
-        (1, 0, vec![false]),
-        "a driver was asked to quit"
-    );
+    // A driver asked to quit ends at once.
+    let soon = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    by(soon, || owners.is_finished());
+    stop.store(true, Ordering::Relaxed);
+    let report = owners.join().expect("the owner's driver");
+    assert!(!report.quit, "the owner's steamvr was asked to quit");
 }
 
 /// The same at the host's exit: a SteamVR the owner started after the host's own ended stays up.
@@ -910,14 +933,20 @@ fn a_steamvr_the_owner_started_since_stays_up_at_the_hosts_exit() {
     host.join().unwrap().unwrap();
     fake.crash();
     fake.owner_starts();
+    let (stop, owners) = driver(0, 0);
+    assert!(
+        wait_for(driver_connected),
+        "the owner's driver never connected"
+    );
     crate::native::stream::vr::stop_on_exit();
     assert!(fake.owners_runs(), "the owner's steamvr was stopped");
     assert_eq!(signalled(&fake), 0, "a process was signalled");
-    assert_eq!(
-        seen(&fake),
-        (1, 0, vec![false]),
-        "a driver was asked to quit"
-    );
+    // A driver asked to quit ends at once.
+    let soon = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    by(soon, || owners.is_finished());
+    stop.store(true, Ordering::Relaxed);
+    let report = owners.join().expect("the owner's driver");
+    assert!(!report.quit, "the owner's steamvr was asked to quit");
 }
 
 /// The host's exit ends a SteamVR it started that still runs.
@@ -958,8 +987,12 @@ fn bring_up_is_taken(port: u16, steal: bool) {
     let host = host(port, 3);
     let first = dial(port, Some(headset()));
     trailed(&first, |n| n >= 10);
+    let quit = std::time::Instant::now();
     first.disconnect_quit();
     drop(first);
+    // The quit's bound is a second, so the stop is in SIGTERM's bound, four seconds from KILL.
+    let termed = by(quit + AT_ONCE, || seen(&fake).1 == 1);
+    assert!(termed, "the stop did not start at the user's quit");
     let identity = || punktfunk_core::quic::endpoint::generate_identity().unwrap();
     let (cert, key) = identity();
     let connect = |id: (String, String)| {
@@ -1091,4 +1124,124 @@ fn a_slow_steamvr_start_is_still_the_hosts() {
     host.join().unwrap().unwrap();
     assert!(wait_for(|| !fake.running()), "steamvr still runs");
     assert_eq!(seen(&fake), (1, 0, vec![true]));
+}
+
+/// The user quits a session while a slow SteamVR start is under way. The SteamVR that comes up
+/// inside the launch's window is still the host's, and the stop at the window's end quits it.
+#[test]
+fn a_quit_during_a_slow_start_stops_what_comes_up() {
+    if child("a_quit_during_a_slow_start_stops_what_comes_up", true).is_some() {
+        return;
+    }
+    let fake = fake_steamvr(SteamvrSetup {
+        slow: std::time::Duration::from_secs(2),
+        ..Default::default()
+    });
+    let host = host(19920, 1);
+    let asked = std::time::Instant::now();
+    let client = dial(19920, Some(headset()));
+    assert!(client.vr().is_some());
+    assert!(wait_for(|| seen(&fake).0 == 1), "steamvr was not started");
+    client.disconnect_quit();
+    drop(client);
+    host.join().unwrap().unwrap();
+    // The window is five seconds in tests, then the quit's bound of one.
+    let deadline = asked + std::time::Duration::from_secs(9);
+    assert!(by(deadline, || !fake.running()), "steamvr still runs");
+    // A driver that connects after the stop's quit is ended by SIGTERM instead.
+    let (launches, terms, quits) = seen(&fake);
+    assert_eq!(launches, 1);
+    assert!(quits == [true] || terms == 1, "{terms} {quits:?}");
+}
+
+/// A redial while a slow SteamVR start is under way starts nothing more, waits for that start,
+/// and the user's stop then quits it.
+#[test]
+fn a_redial_during_a_slow_start_waits_for_it() {
+    if child("a_redial_during_a_slow_start_waits_for_it", true).is_some() {
+        return;
+    }
+    let fake = fake_steamvr(SteamvrSetup {
+        slow: std::time::Duration::from_secs(4),
+        ..Default::default()
+    });
+    let host = host(19921, 2);
+    let (cert, key) = punktfunk_core::quic::endpoint::generate_identity().unwrap();
+    let dial = || {
+        NativeClient::connect(ConnectParams {
+            vr: Some(headset()),
+            identity: Some((cert.clone(), key.clone())),
+            ..ConnectParams::new("127.0.0.1", 19921, MODE, HANG)
+        })
+        .expect("the client connects")
+    };
+    let first = dial();
+    assert!(wait_for(|| seen(&fake).0 == 1), "steamvr was not started");
+    drop(first);
+    let again = dial();
+    assert!(!fake.up(), "steamvr came up before the redial");
+    trailed(&again, |n| n >= 10);
+    let quit = std::time::Instant::now();
+    again.disconnect_quit();
+    drop(again);
+    assert!(by(quit + AT_ONCE, || !fake.running()), "steamvr still runs");
+    host.join().unwrap().unwrap();
+    assert_eq!(seen(&fake), (1, 0, vec![true]));
+}
+
+/// SteamVR replaces its server mid-session while its other processes stay: the run is still
+/// the host's, and the stop reaches the new server. This SteamVR does not quit when asked, so
+/// only a signal ends it.
+#[test]
+fn a_replaced_server_is_still_the_hosts() {
+    if child("a_replaced_server_is_still_the_hosts", true).is_some() {
+        return;
+    }
+    let fake = fake_steamvr(SteamvrSetup {
+        deaf: true,
+        ..Default::default()
+    });
+    let host = host(19922, 1);
+    let client = dial(19922, Some(headset()));
+    trailed(&client, |n| n >= 10);
+    fake.replace_server();
+    let mut frames = 0;
+    trailed(&client, |_| {
+        frames += 1;
+        frames == 10
+    });
+    let quit = std::time::Instant::now();
+    client.disconnect_quit();
+    drop(client);
+    let deadline = quit + std::time::Duration::from_millis(2500);
+    assert!(by(deadline, || !fake.running()), "steamvr still runs");
+    host.join().unwrap().unwrap();
+    assert_eq!(seen(&fake), (1, 1, vec![true]));
+}
+
+/// SteamVR's server ends alone and its other processes linger: they are still the host's, and
+/// the stop after the session ends them.
+#[test]
+fn processes_a_server_leaves_behind_are_stopped() {
+    if child("processes_a_server_leaves_behind_are_stopped", true).is_some() {
+        return;
+    }
+    let fake = fake_steamvr(SteamvrSetup::default());
+    let host = host(19923, 1);
+    let client = dial(19923, Some(headset()));
+    trailed(&client, |n| n >= 10);
+    fake.end_server();
+    assert!(fake.running(), "the other processes ended with the server");
+    ended_with(&client);
+    let ended = std::time::Instant::now();
+    drop(client);
+    // The keep window, the quit's bound, then SIGTERM.
+    let deadline = ended + std::time::Duration::from_millis(4500);
+    assert!(
+        by(deadline, || !fake.running()),
+        "the lingering processes still run"
+    );
+    host.join().unwrap().unwrap();
+    assert_eq!(seen(&fake).0, 1, "steamvr was started again");
+    assert_eq!(seen(&fake).1, 1);
 }

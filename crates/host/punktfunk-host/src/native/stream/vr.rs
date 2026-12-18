@@ -183,14 +183,17 @@ mod imp {
     #[cfg(test)]
     use tests::open_video;
     #[cfg(test)]
-    pub(in crate::native) use tests::{driver_connected, fake_steamvr, listening, opened, AU_LEN};
+    pub(in crate::native) use tests::{
+        driver_connected, fake_steamvr, listening, opened, started_host, AU_LEN,
+    };
 
-    /// How long a session waits for SteamVR it started to draw a first frame. SteamVR through
+    /// How long a session waits for SteamVR it started to draw a first frame, and the window
+    /// after a launch in which a SteamVR process that starts is that launch's. SteamVR through
     /// a running Steam is up in seconds; a Steam that starts with it takes longer.
     #[cfg(not(test))]
     const START_WITHIN: Duration = Duration::from_secs(90);
     #[cfg(test)]
-    const START_WITHIN: Duration = Duration::from_secs(3);
+    const START_WITHIN: Duration = Duration::from_secs(5);
     /// How long a SteamVR the host started stays up once its last session left without the
     /// user ending it: room for the client's redial.
     #[cfg(not(test))]
@@ -238,11 +241,26 @@ mod imp {
 
     /// A SteamVR run the host started.
     struct Owned {
-        /// Its `vrserver`, pinned once the launching session sees it. None ran when the host
-        /// started SteamVR, so the first to appear is this run's. Only while this one lives is
-        /// SteamVR the host's to quit or signal. A run never pinned is nobody's.
-        server: Option<steamvr::ProcRef>,
+        /// The launch on the process-start clock; `None` when that clock was unreadable, and
+        /// then no process is ever this run's.
+        stamp: Option<f64>,
+        at: Instant,
+        /// The run's processes, empty until first seen. First sight takes the SteamVR
+        /// processes that started inside [`START_WITHIN`] of the launch. After that the run
+        /// lives while any of these runs; it has ended once none does, and what runs then is
+        /// the owner's.
+        procs: Vec<steamvr::ProcRef>,
         kept: Option<Kept>,
+    }
+
+    /// Where a run the host started stands ([`VrHost::look`]).
+    enum Look {
+        /// Seen, and some of its processes run.
+        Live,
+        /// Not seen yet, inside its window.
+        Starting,
+        /// Seen and gone, or never seen inside its window.
+        Ended,
     }
 
     /// The display kept for SteamVR, torn down at once when SteamVR has gone.
@@ -414,10 +432,11 @@ mod imp {
         }
 
         /// Start SteamVR when none of its processes runs, after any stop in progress has ended,
-        /// with a kept display first on a desktop with no screen of its own. `true` when this
-        /// call started it. Every wait checks `stopping` each second. A start that fails to
-        /// reach Steam is [`VrRefusal::SteamNotRunning`].
-        fn ensure_running(&self, stopping: &dyn Fn() -> bool) -> Result<bool> {
+        /// with a kept display first on a desktop with no screen of its own. While a launch is
+        /// under way, this call's or an earlier one's, the instant its source should start by;
+        /// `None` when SteamVR runs. Every wait checks `stopping` each second. A start that
+        /// fails to reach Steam is [`VrRefusal::SteamNotRunning`].
+        fn ensure_running(&self, stopping: &dyn Fn() -> bool) -> Result<Option<Instant>> {
             let mut run = self.run.lock().unwrap_or_else(|e| e.into_inner());
             let deadline = Instant::now() + QUIT_WITHIN + TERM_WITHIN * 2;
             while run.stopping && Instant::now() < deadline {
@@ -430,70 +449,108 @@ mod imp {
                     .unwrap_or_else(|e| e.into_inner())
                     .0;
             }
-            let gone = run.owned.as_ref().is_some_and(|o| self.ended(o));
+            match run.owned.as_mut().map(|o| self.look(o)) {
+                Some(Look::Live) => return Ok(None),
+                Some(Look::Starting) => {
+                    return Ok(run.owned.as_ref().map(|o| o.at + START_WITHIN));
+                }
+                Some(Look::Ended) | None => {}
+            }
+            let ended = run.owned.take();
             if !self.steamvr.processes().is_empty() {
-                // The run the host started ended, and SteamVR runs again: the owner's.
-                let stale = run.owned.take_if(|_| gone);
+                // What runs is not a run the host started: the owner's.
                 drop(run);
-                drop(stale);
-                return Ok(false);
+                drop(ended);
+                return Ok(None);
             }
             // Nothing runs: a run the host started has ended. Its display stays for the next.
-            let kept = run.owned.take().and_then(|o| o.kept);
+            let kept = ended.and_then(|o| o.kept);
             let compositor = desktop_compositor();
             let kept = kept.or_else(|| compositor.and_then(keep_display));
             tracing::info!(
                 kept_display = kept.is_some(),
                 "starting steamvr through steam"
             );
+            let stamp = self.steamvr.stamp();
+            let at = Instant::now();
             if let Err(e) = self.steamvr.launch(compositor) {
                 tracing::warn!(error = %format!("{e:#}"), "steamvr did not start");
                 drop(run);
                 drop(kept);
                 return Err(VrRefusal::SteamNotRunning.into());
             }
-            run.owned = Some(Owned { server: None, kept });
-            Ok(true)
+            run.owned = Some(Owned {
+                stamp,
+                at,
+                procs: Vec::new(),
+                kept,
+            });
+            Ok(Some(at + START_WITHIN))
         }
 
-        /// Pin the `vrserver` of a run the host started, once one runs ([`Owned::server`]). Only
-        /// the session whose launch is under way calls it.
-        fn pin(&self) {
+        /// Apply the ownership rule to the run the host started, in any session.
+        fn look_now(&self) {
             let mut run = self.run.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(owned) = run.owned.as_mut().filter(|o| o.server.is_none()) {
-                owned.server = self.steamvr.server();
+            if let Some(owned) = run.owned.as_mut() {
+                self.look(owned);
             }
         }
 
-        /// Whether `owned`'s run still runs: its pinned `vrserver` is the one running.
-        fn lives(&self, owned: &Owned) -> bool {
-            owned.server.is_some() && self.steamvr.server() == owned.server
-        }
-
-        /// Whether `owned`'s run was seen and has ended. One not yet seen may still start.
-        fn ended(&self, owned: &Owned) -> bool {
-            owned.server.is_some() && !self.lives(owned)
+        /// Where `owned`'s run stands, by the ownership rule ([`Owned::procs`]). A live run's
+        /// processes become every SteamVR process now: SteamVR runs once per account.
+        fn look(&self, owned: &mut Owned) -> Look {
+            if owned.procs.is_empty() {
+                // A swallowed launch and the owner's own SteamVR inside the window look alike.
+                owned.procs = owned
+                    .stamp
+                    .map(|stamp| self.steamvr.launched_within(stamp, START_WITHIN))
+                    .unwrap_or_default();
+                return match owned.procs.is_empty() {
+                    false => Look::Live,
+                    true if owned.at.elapsed() < START_WITHIN => Look::Starting,
+                    true => Look::Ended,
+                };
+            }
+            if self.steamvr.alive(&owned.procs).is_empty() {
+                return Look::Ended;
+            }
+            owned.procs = self.steamvr.processes();
+            Look::Live
         }
 
         /// A VR session ended: once none is left, stop a SteamVR the host started, at once when
         /// the user ended it (`quit`), else after [`KEEP_FOR`] unless a session came back. A
-        /// run already gone is forgotten here.
+        /// launch not yet seen is stopped no earlier than its window's end. A run already gone
+        /// is forgotten here.
         fn release(self: &Arc<Self>, quit: bool) {
-            let (epoch, gone) = {
+            let (epoch, wait) = {
                 let mut run = self.run.lock().unwrap_or_else(|e| e.into_inner());
                 run.claims = run.claims.saturating_sub(1);
-                if run.claims > 0 || run.owned.is_none() {
+                if run.claims > 0 {
                     return;
                 }
-                let gone = run.owned.as_ref().is_some_and(|o| self.ended(o));
-                (run.epoch, run.owned.take_if(|_| gone))
+                let Some(owned) = run.owned.as_mut() else {
+                    return;
+                };
+                let wait = if quit { Duration::ZERO } else { KEEP_FOR };
+                let wait = match self.look(owned) {
+                    Look::Live => wait,
+                    // A beat past the window, so the stop's look finds the run or its end.
+                    Look::Starting => wait.max(
+                        (owned.at + START_WITHIN).saturating_duration_since(Instant::now())
+                            + Duration::from_millis(100),
+                    ),
+                    Look::Ended => {
+                        let gone = run.owned.take();
+                        drop(run);
+                        drop(gone);
+                        tracing::info!("steamvr the host started has already ended");
+                        return;
+                    }
+                };
+                (run.epoch, wait)
             };
-            if gone.is_some() {
-                tracing::info!("steamvr the host started has already ended");
-                return;
-            }
             let host = self.clone();
-            let wait = if quit { Duration::ZERO } else { KEEP_FOR };
             let spawned = std::thread::Builder::new()
                 .name("pf-vr-stop".into())
                 .spawn(move || {
@@ -505,31 +562,38 @@ mod imp {
             }
         }
 
-        /// End a SteamVR the host started, while its pinned `vrserver` still runs: the driver
-        /// is asked to quit it, then the processes it ran with get `SIGTERM`, then `SIGKILL`.
-        /// With `epoch`, only when no session claimed it since. A run already gone, or never
-        /// seen, is forgotten and nothing is signalled.
+        /// End a SteamVR the host started, while the ownership rule finds it live: the driver
+        /// is asked to quit it, then its processes get `SIGTERM`, then `SIGKILL`. With `epoch`,
+        /// only when no session claimed it since. A run already gone is forgotten, and so is
+        /// one not yet seen: what Steam starts after this is left to the owner.
         fn stop_owned(&self, epoch: Option<u64>) {
             let (owned, procs) = {
                 let mut run = self.run.lock().unwrap_or_else(|e| e.into_inner());
                 if epoch.is_some_and(|e| e != run.epoch || run.claims > 0) {
                     return;
                 }
-                let Some(owned) = run.owned.take() else {
+                let Some(mut owned) = run.owned.take() else {
                     drop(
                         self.ran
                             .wait_timeout_while(run, QUIT_WITHIN + TERM_WITHIN * 2, |r| r.stopping),
                     );
                     return;
                 };
-                // While its vrserver runs, every SteamVR process is this run's.
-                let procs = self.steamvr.processes();
-                if !self.lives(&owned) {
-                    drop(run);
-                    tracing::info!("steamvr the host started has already ended");
-                    return;
+                match self.look(&mut owned) {
+                    Look::Live => {}
+                    Look::Starting => {
+                        drop(run);
+                        tracing::info!("steamvr has not started yet: what starts is left");
+                        return;
+                    }
+                    Look::Ended => {
+                        drop(run);
+                        tracing::info!("steamvr the host started has already ended");
+                        return;
+                    }
                 }
                 run.stopping = true;
+                let procs = owned.procs.clone();
                 (owned, procs)
             };
             let asked = self.server.quit_steamvr();
@@ -727,10 +791,11 @@ mod imp {
         /// A pipeline on the source's first frame: the source opened at the handshake, then a
         /// new one each time the last one died. Waits for a driver to start the source in
         /// one-second slices that check `stopping`: up to [`RETURN_WITHIN`], or [`START_WITHIN`]
-        /// from starting SteamVR. A slice starts SteamVR once when none of its processes runs:
-        /// at bring-up, and once more after the session's first frame. Only a call that started
-        /// SteamVR pins its server. A dead source was dropped first, which ended its session on
-        /// the driver. A source that does not start ends the session with its cause.
+        /// from a launch, this session's or one under way. A slice starts SteamVR once when none
+        /// of its processes runs: at bring-up, and once more after the session's first frame.
+        /// Each slice applies the ownership rule. A dead source was dropped first, which ended
+        /// its session on the driver. A source that does not start ends the session with its
+        /// cause.
         pub(in crate::native::stream) fn start(
             &mut self,
             req: &BuildRequest,
@@ -748,10 +813,12 @@ mod imp {
                         anyhow::bail!("the session stopped while its vr source started");
                     }
                     let may = !self.streamed || !self.relaunched;
-                    if !launched && may && self.host.ensure_running(&stopping)? {
-                        launched = true;
-                        self.relaunched |= self.streamed;
-                        deadline = Instant::now() + START_WITHIN;
+                    if !launched && may {
+                        if let Some(by) = self.host.ensure_running(&stopping)? {
+                            launched = true;
+                            self.relaunched |= self.streamed;
+                            deadline = by;
+                        }
                     }
                     let left = deadline.saturating_duration_since(Instant::now());
                     if left.is_zero() {
@@ -759,11 +826,8 @@ mod imp {
                     }
                     let next =
                         source.next_frame(FirstFrame::Within(left.min(Duration::from_secs(1))));
-                    // Only the launch under way here may pin, after each wait and at the first
-                    // frame: a run found unpinned may be gone, and its vrserver the owner's now.
-                    if launched {
-                        self.host.pin();
-                    }
+                    // Before the other-headset refusal, so a run that ends the session is seen.
+                    self.host.look_now();
                     // The driver reports another headset at its first `RunFrame`, before its first
                     // frame, on the same ordered socket.
                     if self.host.server.other_headset() {
@@ -1088,7 +1152,9 @@ mod imp {
             *STARTED.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(host);
         }
 
-        fn started_host() -> Option<Arc<VrHost>> {
+        /// The VR host this test process started. Held, it keeps the driver socket open past
+        /// the host's run.
+        pub(in crate::native) fn started_host() -> Option<Arc<VrHost>> {
             STARTED.lock().unwrap_or_else(|e| e.into_inner()).upgrade()
         }
 
@@ -1471,6 +1537,41 @@ mod imp {
                 streamed: false,
                 relaunched: false,
             }
+        }
+
+        /// A process that started after a launch's window is not that launch's run, however
+        /// late the run is first looked at; one inside the window is.
+        #[test]
+        fn first_sight_takes_only_the_launchs_window() {
+            use steamvr::Steamvr;
+            let dir = tempfile::tempdir().expect("a runtime dir");
+            let fake = steamvr::fake::Fake::new(steamvr::fake::Setup::default());
+            let host = VrHost {
+                server: VrServer::bind(&dir.path().join("vr.sock")).expect("bind"),
+                holder: Mutex::default(),
+                steamvr: fake.clone(),
+                run: Mutex::default(),
+                ran: Condvar::new(),
+            };
+            fake.owner_starts();
+            let now = fake.stamp().expect("the fake's clock");
+            let launched = |ago: f64| Owned {
+                stamp: Some(now - ago),
+                at: Instant::now()
+                    .checked_sub(Duration::from_secs_f64(ago))
+                    .expect("an instant that long ago"),
+                procs: Vec::new(),
+                kept: None,
+            };
+            let late = START_WITHIN.as_secs_f64() + 1.0;
+            assert!(
+                matches!(host.look(&mut launched(late)), Look::Ended),
+                "after the window"
+            );
+            assert!(
+                matches!(host.look(&mut launched(1.0)), Look::Live),
+                "inside the window"
+            );
         }
 
         /// Two VR asks with no session live: the first takes the slot, the second is busy.
