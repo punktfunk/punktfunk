@@ -928,11 +928,13 @@ pub fn stolen(stops: &[Arc<AtomicBool>]) {
     }
 }
 
-/// The same for a plane whose one session has no per-session flag in admission (compat).
+/// End every session on `plane` for `why`, for a plane whose one session has no per-session
+/// flag (compat). Called before that plane's own teardown, so `why` is the reason its
+/// summary keeps.
 #[cfg(feature = "gamestream")]
-pub fn stolen_on(plane: crate::events::Plane) {
+pub fn end_on(plane: crate::events::Plane, why: SessionEndReason) {
     for s in registry().iter().filter(|s| s.plane == plane) {
-        s.life.end(SessionEndReason::Stolen);
+        s.life.end(why);
     }
 }
 
@@ -1270,7 +1272,7 @@ pub(crate) mod tests {
             ..Registration::fake("9f86d0818840")
         });
         let (_g2, native) = fake_session("112233445566");
-        stolen_on(crate::events::Plane::Gamestream);
+        end_on(crate::events::Plane::Gamestream, SessionEndReason::Stolen);
         assert_eq!(compat.reason(), Some(SessionEndReason::Stolen));
         assert!(!native.stopping());
     }

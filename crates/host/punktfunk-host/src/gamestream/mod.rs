@@ -422,9 +422,16 @@ impl AppState {
         {
             return false;
         }
-        crate::session_status::stolen_on(crate::events::Plane::Gamestream);
+        let stolen = crate::events::SessionEndReason::Stolen;
+        crate::session_status::end_on(crate::events::Plane::Gamestream, stolen);
         self.end_session("another client took the display");
         true
+    }
+
+    /// End the session because the client is gone: its control stream closed, or a send to it
+    /// failed. A drop, not a quit, as a native session's lost link.
+    pub(crate) fn end_lost(&self, why: &str) {
+        self.end_session(why);
     }
 
     /// Mint a fresh A/V ping for `/launch` or `/resume`. Must run before the client's RTSP SETUP.
@@ -447,7 +454,7 @@ impl AppState {
 }
 
 /// Callback media threads invoke on a UDP send error: ends the whole session via
-/// [`AppState::end_session`], not just the noticing thread. Built by the RTSP PLAY handler.
+/// [`AppState::end_lost`], not just the noticing thread. Built by the RTSP PLAY handler.
 #[cfg_attr(not(feature = "gamestream"), allow(dead_code, reason = "compat plane"))]
 pub(crate) type OnSessionLost = Arc<dyn Fn() + Send + Sync>;
 

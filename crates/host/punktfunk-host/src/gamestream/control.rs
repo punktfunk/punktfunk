@@ -583,8 +583,8 @@ fn spawn(state: Arc<AppState>) -> Result<Running> {
                                 // This stream is the session's liveness. Moonlight holds it
                                 // for the whole stream; a quit or drop often sends no RTSP
                                 // TEARDOWN / `/cancel`. UDP send only errors on ICMP, so
-                                // without `end_session` media would stream at a dead peer.
-                                state.end_session("control stream disconnected");
+                                // without this end media would stream at a dead peer.
+                                state.end_lost("control stream disconnected");
                             }
                             Event::Receive {
                                 peer: p, packet, ..
