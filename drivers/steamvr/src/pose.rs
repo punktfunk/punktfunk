@@ -45,8 +45,8 @@ pub fn head(sample: Option<&PoseSample>, now_ns: u64) -> PfPose {
         return lost;
     };
     let h = &s.head;
-    // Signed: a client's prediction puts `sample_ns` ahead of now.
-    let ahead = (s.sample_ns as i64 - now_ns as i64).min(LEAD_NS);
+    // Signed, and wide enough for any two stamps: a client's prediction puts `sample_ns` ahead.
+    let ahead = (i128::from(s.sample_ns) - i128::from(now_ns)).min(i128::from(LEAD_NS));
     let result = match h.tracking {
         tracking::TRACKED => result::RUNNING_OK,
         tracking::ROTATION_ONLY => result::FALLBACK_ROTATION_ONLY,
@@ -59,7 +59,7 @@ pub fn head(sample: Option<&PoseSample>, now_ns: u64) -> PfPose {
         .concat()
         .iter()
         .all(|v| v.is_finite());
-    if s.sample_ns == 0 || -ahead > STALE_NS as i64 || !(0.5..2.0).contains(&norm) || !finite {
+    if s.sample_ns == 0 || -ahead > i128::from(STALE_NS) || !(0.5..2.0).contains(&norm) || !finite {
         return lost;
     }
     let q = q.map(|v| v / norm);
@@ -158,7 +158,7 @@ mod tests {
     }
 
     /// The offset keeps its sign: a pose 20 ms old, one for now, one predicted 20 ms ahead. A
-    /// lead past [`LEAD_NS`] counts as [`LEAD_NS`].
+    /// lead past [`LEAD_NS`] counts as [`LEAD_NS`], however far the stamp is.
     #[test]
     fn the_time_offset_runs_from_the_call_to_the_pose() {
         let now = 2_000_000_000;
@@ -167,6 +167,8 @@ mod tests {
             (now, 0.0),
             (now + 20_000_000, 0.020),
             (now + 300_000_000, 0.100),
+            (1 << 63, 0.100),
+            (u64::MAX, 0.100),
         ] {
             let p = head(Some(&sample(sample_ns, tracking::TRACKED)), now);
             assert_eq!(p.valid, 1);
