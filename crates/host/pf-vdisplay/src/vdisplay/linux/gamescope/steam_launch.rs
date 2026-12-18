@@ -289,19 +289,54 @@ pub(super) fn free_box_session_for_exclusive(steam: bool, exclusive: bool) -> bo
     !steam && exclusive
 }
 
-/// Steam URI → insert `-gamepadui -steamos3`, so a game's nested Steam runs as Game Mode runs it.
-/// Only `-steamos3` gives its Quick Access Menu the performance overlay levels; without it Steam
-/// offers one FPS toggle. Idempotent. Custom commands, and a launcher that names `-gamepadui`
-/// itself, are unchanged: a seat picks `-steamos3` for its home launch by its mode.
+/// The flags a Game Mode launch starts Steam with here: Big Picture, in SteamOS mode.
+const GAME_MODE_FLAGS: [&str; 2] = ["-gamepadui", "-steamos3"];
+
+/// A Steam launch whose first command names a Steam URI or `-gamepadui` starts with
+/// [`GAME_MODE_FLAGS`]: Big Picture in SteamOS mode. The missing flags go right after `steam`;
+/// the rest of the command stays as written. Only `-steamos3` gives the Quick Access Menu its
+/// performance section: frame cap, VRR, overlay levels. Every game later launched into the
+/// session runs in that Steam. Idempotent. Any other command, a bare `steam` included, is
+/// unchanged.
 pub(super) fn shape_dedicated_command(app: &str) -> String {
-    let mut it = app.split_whitespace();
-    if it.next() == Some("steam") {
-        let rest: Vec<&str> = it.collect();
-        if !rest.contains(&"-gamepadui") && rest.iter().any(|t| t.starts_with("steam://")) {
-            return format!("steam -gamepadui -steamos3 {}", rest.join(" "));
-        }
+    let mut words = app.split_whitespace();
+    if words.next() != Some("steam") {
+        return app.to_string();
     }
-    app.to_string()
+    let rest = first_command_words(words);
+    if !rest
+        .iter()
+        .any(|w| w.starts_with("steam://") || *w == "-gamepadui")
+    {
+        return app.to_string();
+    }
+    let missing: Vec<&str> = GAME_MODE_FLAGS
+        .into_iter()
+        .filter(|f| !rest.contains(f))
+        .collect();
+    if missing.is_empty() {
+        return app.to_string();
+    }
+    // Starts with the whitespace after `steam`: more words follow it.
+    let after = &app.trim_start()["steam".len()..];
+    format!("steam {}{after}", missing.join(" "))
+}
+
+/// The words up to the first shell operator: a flag after `;`, `&&`, `||`, `|` or `&` belongs
+/// to another command.
+fn first_command_words<'a>(words: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+    let mut first = Vec::new();
+    for word in words {
+        if matches!(word, ";" | "&&" | "||" | "|" | "&") {
+            break;
+        }
+        if let Some(last) = word.strip_suffix(';') {
+            first.push(last);
+            break;
+        }
+        first.push(word);
+    }
+    first
 }
 
 const RUNGAMEID: &str = "steam://rungameid/";
@@ -646,34 +681,57 @@ mod tests {
             shape_dedicated_command("steam steam://rungameid/570"),
             "steam -gamepadui -steamos3 steam://rungameid/570"
         );
-        // Idempotent, and a command that names -gamepadui itself is left alone.
+        // Idempotent: a command that names a flag already gets only the missing one.
         let shaped = shape_dedicated_command("steam steam://rungameid/570");
         assert_eq!(shape_dedicated_command(&shaped), shaped);
         assert_eq!(
-            shape_dedicated_command("steam -gamepadui steam://rungameid/570"),
-            "steam -gamepadui steam://rungameid/570"
+            shape_dedicated_command("steam -silent -steamos3 steam://rungameid/570"),
+            "steam -gamepadui -silent -steamos3 steam://rungameid/570"
         );
-        // The Big Picture launcher keeps its own flags: a seat's home picks -steamos3 by mode.
+        // The library's Big Picture entry runs in SteamOS mode too, and so does every game
+        // launched into its session later.
         assert_eq!(
             shape_dedicated_command("steam -gamepadui steam://open/bigpicture"),
-            "steam -gamepadui steam://open/bigpicture"
+            "steam -steamos3 -gamepadui steam://open/bigpicture"
         );
-        // Non-Steam launches and operator custom commands are untouched.
+        // A seat's Game Mode launch names both flags already.
+        assert_eq!(
+            shape_dedicated_command("steam -gamepadui -steamos3 steam://open/bigpicture"),
+            "steam -gamepadui -steamos3 steam://open/bigpicture"
+        );
+        // Only the leading `steam` gains flags; the rest, quotes and later commands, stays.
+        assert_eq!(
+            shape_dedicated_command("steam -gamepadui steam://open/bigpicture || steam -gamepadui"),
+            "steam -steamos3 -gamepadui steam://open/bigpicture || steam -gamepadui"
+        );
+        assert_eq!(
+            shape_dedicated_command("steam steam://rungameid/570 & echo \"a  b\""),
+            "steam -gamepadui -steamos3 steam://rungameid/570 & echo \"a  b\""
+        );
+        // A flag in a later command does not count for the first one.
+        assert_eq!(
+            shape_dedicated_command("steam steam://rungameid/570 || steam -gamepadui -steamos3"),
+            "steam -gamepadui -steamos3 steam://rungameid/570 || steam -gamepadui -steamos3"
+        );
+        assert_eq!(
+            shape_dedicated_command("steam steam://rungameid/570; steam -gamepadui"),
+            "steam -gamepadui -steamos3 steam://rungameid/570; steam -gamepadui"
+        );
+        // Non-Steam launches are untouched.
         assert_eq!(shape_dedicated_command("vkcube"), "vkcube");
         assert_eq!(
             shape_dedicated_command("lutris lutris:rungameid/42"),
             "lutris lutris:rungameid/42"
         );
-        // A bare `steam` with no URI is left alone (not a game launch).
+        // Big Picture with no URI, as the GameStream "Steam" app starts it, gets SteamOS mode too.
+        assert_eq!(
+            shape_dedicated_command("steam -gamepadui"),
+            "steam -steamos3 -gamepadui"
+        );
+        // A Steam command with neither a URI nor -gamepadui is left alone.
         assert_eq!(
             shape_dedicated_command("steam -bigpicture"),
             "steam -bigpicture"
-        );
-        // The `steam_ui` launcher entries pass through untouched — the shaping only ever fires on
-        // a `steam://` game launch, so there is no way to end up with `-gamepadui` twice.
-        assert_eq!(
-            shape_dedicated_command("steam -gamepadui"),
-            "steam -gamepadui"
         );
         assert_eq!(shape_dedicated_command("steam"), "steam");
     }
