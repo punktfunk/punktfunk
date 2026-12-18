@@ -290,5 +290,15 @@
 	"apple_padtest_health_no_engine": "Cette manette n’expose aucun moteur de vibration aux apps sur ce système.",
 	"apple_padtest_health_service": "Le service haptique du système refuse les connexions : aucune app ne peut faire vibrer une manette pour le moment. Redémarrer l’appareil règle généralement le problème.",
 	"apple_padtest_health_no_actuator": "Cet appareil n’a pas d’actionneur haptique.",
-	"apple_padtest_health_hid_lost": "Connexion directe avec cette DualSense perdue ; utilisation du chemin système."
+	"apple_padtest_health_hid_lost": "Connexion directe avec cette DualSense perdue ; utilisation du chemin système.",
+	"apple_vr_start": "Lancer en VR",
+	"apple_vr_window_title": "Streaming VR",
+	"apple_vr_streaming": "{host} est diffusé dans le casque",
+	"apple_vr_headset_unavailable": "Impossible d’accéder au casque. Débranchez-le, rebranchez-le, puis réessayez.",
+	"apple_vr_headset_left": "Le streaming VR s’est arrêté — le casque a été déconnecté",
+	"apple_vr_display_unavailable": "Impossible d’afficher le streaming dans le casque. Vérifiez que son écran est allumé et non dupliqué.",
+	"apple_vr_host_plain": "{host} n’a pas lancé de streaming VR",
+	"apple_overlay_vr_missed": "rafraîchissements manqués {value}",
+	"apple_overlay_vr_held": "images retenues {value}",
+	"apple_overlay_vr_no_pose": "images sans pose {value}"
 }

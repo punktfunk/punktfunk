@@ -181,6 +181,8 @@ struct HostActions {
     var screenPreset: BoundPreset?
     /// Writes the row's pick on the host; a row without one does nothing.
     var pickScreen: (ScreenRow) -> Void = { _ in }
+    /// Starts the host in VR; nil unless a headset is plugged in and the host offers VR.
+    var startVr: (() -> Void)?
 }
 
 /// Where one surface runs the acts that need more than the store: a sheet, a dial, a window.
@@ -201,6 +203,21 @@ struct HostActionSurface {
     var screenRefused: (String) -> Void = { _ in }
     /// The link is on the clipboard: the surface says so, where it has a place to.
     var linkCopied: () -> Void = {}
+    /// Starts the host in VR (the Mac's `VrLauncher`); surfaces that can't leave it empty.
+    var startVr: () -> Void = {}
+}
+
+extension HostActionSurface {
+    /// This surface with Start in VR on the Mac, and as it is elsewhere.
+    @MainActor func startingVr(_ host: StoredHost) -> HostActionSurface {
+        #if os(macOS)
+        var surface = self
+        surface.startVr = { VrLauncher.start(host) }
+        return surface
+        #else
+        self
+        #endif
+    }
 }
 
 extension HostActions {
@@ -208,6 +225,7 @@ extension HostActions {
     /// browses with ITS preset. `screens` is the host's answer for this device, the pick it
     /// streams; the pinned or bound preset's `host_screen` may decide it. `profiles` is how many
     /// profiles the host listed (`HostProfileStore`). Copy Link tells `surface` once it has copied.
+    /// Start in VR needs this Mac's headset (`VrStreamDriver.canStart`).
     @MainActor init(
         host: StoredHost, pinned: StreamPreset?, online: Bool, store: HostStore,
         presets: [StreamPreset], power: [HostAction], screens: DisplayTargets?,
@@ -215,9 +233,14 @@ extension HostActions {
     ) {
         let selection: PresetSelection = pinned.map { .preset($0.id) } ?? .inherit
         let preset = pinned ?? host.presetID.flatMap { id in presets.first { $0.id == id } }
+        #if os(macOS)
+        let vrReady = VrStreamDriver.shared.canStart
+        #else
+        let vrReady = false
+        #endif
         let offers = HostOffers.resolve(
             host: host, pinned: pinned != nil, online: online, isDemo: DemoMode.isDemo(host),
-            canWake: WakePolicy.canWake(host.wakeMacs), profiles: profiles)
+            canWake: WakePolicy.canWake(host.wakeMacs), profiles: profiles, vrReady: vrReady)
         var resume: (title: String, run: () -> Void)?
         if online, let launch = surface.launch, let game = NowPlayingStore.shared.resume(on: host),
            let id = game.appID {
@@ -263,7 +286,8 @@ extension HostActions {
                     let said = await HostScreenStore.shared.pick(pick, label: row.label, on: host)
                     if let said { surface.screenRefused(said) }
                 }
-            })
+            },
+            startVr: offers.contains(.vr) ? surface.startVr : nil)
     }
 }
 
@@ -489,6 +513,9 @@ struct HostCardView: View {
             Button(
                 L10n.libResumeTitle(title: resume.title), systemImage: "play.fill",
                 action: resume.run)
+        }
+        if let startVr = actions.startVr {
+            Button(L10n.appleVrStart, systemImage: "visionpro", action: startVr)
         }
         if let pinned = pinnedPreset {
             if let browse = actions.browseLibrary {

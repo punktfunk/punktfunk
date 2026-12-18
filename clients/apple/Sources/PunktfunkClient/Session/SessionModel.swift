@@ -171,6 +171,9 @@ final class SessionModel: ObservableObject {
     /// so a connect to one already live elsewhere would end that window's stream.
     private static var activeHosts: [ObjectIdentifier: StoredHost.ID] = [:]
 
+    /// A window dials or streams `hostID`.
+    static func isStreaming(_ hostID: StoredHost.ID) -> Bool { activeHosts.values.contains(hostID) }
+
     /// One connect's arguments, kept so a lost session or a waking host can dial them again,
     /// and the redial budget the dial carries.
     struct Redial {
@@ -415,6 +418,9 @@ final class SessionModel: ObservableObject {
     ///
     /// `onUnreachable` replaces the "couldn't reach" alert for a plain failure: the caller takes
     /// over (the Wake-on-LAN wait). It never fires for `requestAccess`.
+    ///
+    /// A host another window or the Mac's VR stream already streams is refused: the host would
+    /// end that stream for this one.
     func connect(to host: StoredHost, effective: EffectiveSettings,
                  gamepad: PunktfunkConnection.GamepadType = .auto,
                  /// The host's overrides for the launched game; `effective` already carries
@@ -451,7 +457,13 @@ final class SessionModel: ObservableObject {
                  onProfileLocked: (@MainActor (String?) -> Bool)? = nil,
                  onUnreachable: (@MainActor () -> Void)? = nil) {
         guard phase == .idle else { return }
-        guard !Self.activeHosts.contains(where: { $0.key != ObjectIdentifier(self) && $0.value == host.id })
+        #if os(macOS)
+        let streamsVr = VrStreamDriver.shared.live?.hostID == host.id
+        #else
+        let streamsVr = false
+        #endif
+        guard !streamsVr,
+              !Self.activeHosts.contains(where: { $0.key != ObjectIdentifier(self) && $0.value == host.id })
         else {
             // A redial refused here has no next attempt: the connect overlay must not wait on one.
             redial = nil

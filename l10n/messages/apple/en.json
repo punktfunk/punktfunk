@@ -302,5 +302,15 @@
 	"apple_padtest_health_no_engine": "This controller exposes no rumble engine to apps on this OS.",
 	"apple_padtest_health_service": "The system haptics service is refusing connections — no app can rumble a controller right now. Rebooting the device usually clears it.",
 	"apple_padtest_health_no_actuator": "This device has no haptic actuator.",
-	"apple_padtest_health_hid_lost": "Lost the direct connection to this DualSense; using the system path."
+	"apple_padtest_health_hid_lost": "Lost the direct connection to this DualSense; using the system path.",
+	"apple_vr_start": "Start in VR",
+	"apple_vr_window_title": "VR stream",
+	"apple_vr_streaming": "Streaming {host} to the headset",
+	"apple_vr_headset_unavailable": "Couldn't reach the headset. Unplug it, plug it back in, then try again.",
+	"apple_vr_headset_left": "The VR stream ended — the headset was disconnected",
+	"apple_vr_display_unavailable": "Couldn't show the stream on the headset. Check that its display is on and not mirrored.",
+	"apple_vr_host_plain": "{host} didn't start a VR stream",
+	"apple_overlay_vr_missed": "missed refreshes {value}",
+	"apple_overlay_vr_held": "frames held {value}",
+	"apple_overlay_vr_no_pose": "frames without pose {value}"
 }

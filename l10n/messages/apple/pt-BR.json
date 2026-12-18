@@ -290,5 +290,15 @@
 	"apple_padtest_health_no_engine": "Este controle não expõe um mecanismo de vibração para apps neste sistema operacional.",
 	"apple_padtest_health_service": "O serviço de resposta tátil do sistema está recusando conexões — nenhum app consegue fazer um controle vibrar agora. Reiniciar o dispositivo costuma resolver.",
 	"apple_padtest_health_no_actuator": "Este dispositivo não tem atuador tátil.",
-	"apple_padtest_health_hid_lost": "Conexão direta com este DualSense perdida; usando o caminho do sistema."
+	"apple_padtest_health_hid_lost": "Conexão direta com este DualSense perdida; usando o caminho do sistema.",
+	"apple_vr_start": "Iniciar em RV",
+	"apple_vr_window_title": "Transmissão em RV",
+	"apple_vr_streaming": "Transmitindo {host} para o headset",
+	"apple_vr_headset_unavailable": "Não foi possível acessar o headset. Desconecte-o, conecte de novo e tente outra vez.",
+	"apple_vr_headset_left": "A transmissão em RV terminou — o headset foi desconectado",
+	"apple_vr_display_unavailable": "Não foi possível mostrar a transmissão no headset. Verifique se a tela dele está ligada e sem espelhamento.",
+	"apple_vr_host_plain": "O host {host} não iniciou a transmissão em RV",
+	"apple_overlay_vr_missed": "atualizações perdidas {value}",
+	"apple_overlay_vr_held": "quadros retidos {value}",
+	"apple_overlay_vr_no_pose": "quadros sem pose {value}"
 }

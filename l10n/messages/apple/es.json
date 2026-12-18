@@ -290,5 +290,15 @@
 	"apple_padtest_health_no_engine": "Este mando no ofrece a las apps un motor de vibración en este sistema operativo.",
 	"apple_padtest_health_service": "El servicio de háptica del sistema rechaza las conexiones: ahora mismo ninguna app puede hacer vibrar un mando. Reiniciar el dispositivo suele solucionarlo.",
 	"apple_padtest_health_no_actuator": "Este dispositivo no tiene actuador háptico.",
-	"apple_padtest_health_hid_lost": "Se perdió la conexión directa con este DualSense; se usa la ruta del sistema."
+	"apple_padtest_health_hid_lost": "Se perdió la conexión directa con este DualSense; se usa la ruta del sistema.",
+	"apple_vr_start": "Iniciar en RV",
+	"apple_vr_window_title": "Transmisión de RV",
+	"apple_vr_streaming": "Transmitiendo {host} al visor",
+	"apple_vr_headset_unavailable": "No se pudo acceder al visor. Desconéctalo, vuelve a conectarlo e inténtalo de nuevo.",
+	"apple_vr_headset_left": "La transmisión de RV terminó — el visor se desconectó",
+	"apple_vr_display_unavailable": "No se pudo mostrar la transmisión en el visor. Comprueba que su pantalla esté encendida y no duplicada.",
+	"apple_vr_host_plain": "{host} no inició una transmisión de RV",
+	"apple_overlay_vr_missed": "refrescos perdidos {value}",
+	"apple_overlay_vr_held": "fotogramas retenidos {value}",
+	"apple_overlay_vr_no_pose": "fotogramas sin pose {value}"
 }

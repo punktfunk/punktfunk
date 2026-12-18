@@ -74,6 +74,11 @@ struct HostDetailView: View {
                     Button(action: a.connect) {
                         Label(L10n.commonConnect, systemImage: "play.fill")
                     }
+                    if let startVr = a.startVr {
+                        Button(action: startVr) {
+                            Label(L10n.appleVrStart, systemImage: "visionpro")
+                        }
+                    }
                     if let browse = a.browseLibrary {
                         Button(action: browse) {
                             Label(L10n.hostcardBrowseLibrary, systemImage: "square.grid.2x2")

@@ -302,5 +302,15 @@
 	"apple_padtest_health_no_engine": "Dieser Controller stellt Apps unter diesem Betriebssystem keine Vibrations-Engine bereit.",
 	"apple_padtest_health_service": "Der Haptikdienst des Systems lehnt Verbindungen ab – derzeit kann keine App einen Controller vibrieren lassen. Ein Neustart des Geräts behebt das meist.",
 	"apple_padtest_health_no_actuator": "Dieses Gerät hat keinen Haptik-Aktor.",
-	"apple_padtest_health_hid_lost": "Die direkte Verbindung zu diesem DualSense ist verloren – es wird der Systempfad verwendet."
+	"apple_padtest_health_hid_lost": "Die direkte Verbindung zu diesem DualSense ist verloren – es wird der Systempfad verwendet.",
+	"apple_vr_start": "In VR starten",
+	"apple_vr_window_title": "VR-Stream",
+	"apple_vr_streaming": "Stream von {host} läuft im Headset",
+	"apple_vr_headset_unavailable": "Das Headset ist nicht erreichbar. Zieh es ab, steck es wieder ein und versuch es dann noch mal.",
+	"apple_vr_headset_left": "Der VR-Stream ist zu Ende – das Headset wurde getrennt",
+	"apple_vr_display_unavailable": "Der Stream lässt sich nicht im Headset zeigen. Prüf, ob sein Display an ist und nicht gespiegelt wird.",
+	"apple_vr_host_plain": "{host} hat keinen VR-Stream gestartet",
+	"apple_overlay_vr_missed": "verpasste Bildwiederholungen {value}",
+	"apple_overlay_vr_held": "gehaltene Frames {value}",
+	"apple_overlay_vr_no_pose": "Frames ohne Pose {value}"
 }
