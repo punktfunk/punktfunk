@@ -7,7 +7,8 @@
 // side that streams, and for a controller with no side, `MapOverlay` draws it alone over the
 // picture, from a console of its own that lives only while the map is open.
 //
-// The keyboard and the mouse belong to the side clicked last, the board's `keyboard`.
+// The keyboard and the mouse belong to the side clicked last, the board's `keyboard`; the
+// microphone to the side whose microphone opened last. Every side plays its sound.
 
 #if os(macOS)
 import AppKit
@@ -45,6 +46,8 @@ final class WindowSides: ObservableObject {
     private var discoveries: [UUID: HostDiscovery] = [:]
     private var inUse: [Int32] = []
     private var plays: [UInt32: String] = [:]
+    /// Each side's microphone, open or not, at the last look (`micTick`).
+    private var micWas: [UUID: Bool] = [:]
     private var relays: [AnyCancellable] = []
     private var watch: AnyCancellable?
     private var timer: Timer?
@@ -99,9 +102,11 @@ final class WindowSides: ObservableObject {
 
     private func id(of side: Side) -> UInt32? { ids.first { $0.value === side }?.key }
 
-    /// The window lays out every side from their sessions: a change of any redraws it.
+    /// The window lays out every side from their sessions: a change of any redraws it. A
+    /// microphone that opens on any side is weighed at once.
     private func relay() {
         relays = all.map { $0.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() } }
+        for side in all { side.model.onMicOpened = { [weak self] in self?.micTick() } }
     }
 
     // MARK: - what happened
@@ -317,7 +322,24 @@ final class WindowSides: ObservableObject {
         self.timer = timer
     }
 
+    /// While split, the microphone stays open only on the side whose microphone opened last
+    /// (`SideSound.micTaker`); every other side's mutes. One side keeps its microphone.
+    private func micTick() {
+        guard split else {
+            micWas = [:]
+            return
+        }
+        let was = all.map { micWas[$0.id] == true }
+        let now = all.map(\.model.micOpen)
+        let taker = SideSound.micTaker(was: was, now: now)
+        for (i, side) in all.enumerated() {
+            if let taker, taker != i, now[i] { side.model.yieldMic() }
+            micWas[side.id] = side.model.micOpen
+        }
+    }
+
     private func tick() {
+        micTick()
         guard let bridge, let board else { return }
         let before = plays
         tellPlays()

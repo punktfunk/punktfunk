@@ -412,6 +412,11 @@ PunktfunkSideAsk punktfunk_sides_ask(bool split,
                                      double render_scale,
                                      uint32_t max_dim);
 
+// Which side keeps the microphone (`pf_client_core::sides::stream::mic_taker`): bit `i` of
+// `was` and `now` says side `i`'s microphone was open last time and is open now, for `count`
+// sides in the board's order. -1: none opened, and every open one stays.
+int32_t punktfunk_sides_mic_taker(uint32_t was, uint32_t now, uint32_t count);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif  // __cplusplus

@@ -1,6 +1,7 @@
 // What a side of a split Mac window asks and keeps, over the C ABI: the size its stream asks
-// (`side_ask`) and whether it has the keyboard (`Sides::click`). The rules' own tables are
-// pf-client-core's; these rows hold the Swift side of the bridge to them.
+// (`side_ask`), whether it has the keyboard (`Sides::click`) and which side keeps the microphone
+// (`mic_taker`). The rules' own tables are pf-client-core's; these rows hold the Swift side of
+// the bridge to them.
 
 import XCTest
 
@@ -47,6 +48,20 @@ final class SideStreamTests: XCTestCase {
         ]
         for (name, event, want) in rows {
             XCTAssertEqual(sides.step(event)?.keyboard, want, name)
+        }
+    }
+
+    func testTheMicrophoneGoesToTheSideThatOpenedItLast() {
+        let rows: [(String, [Bool], [Bool], Int?)] = [
+            ("nothing opens", [true, false], [true, false], nil),
+            ("the second side opens", [true, false], [true, true], 1),
+            ("the first side opens", [false, true], [true, true], 0),
+            ("both open at once: the later side", [false, false], [true, true], 1),
+            ("a side closes its own", [true, false], [false, false], nil),
+            ("one side", [false], [true], 0),
+        ]
+        for (name, was, now, want) in rows {
+            XCTAssertEqual(SideSound.micTaker(was: was, now: now), want, name)
         }
     }
 }

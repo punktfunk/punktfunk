@@ -774,6 +774,22 @@ final class SessionModel: ObservableObject {
         UserDefaults.standard.set(muted, forKey: DefaultsKey.micMuted)
         applyMicMute()
         flash(\.micMute, muted)
+        if !muted { onMicOpened?() }
+    }
+
+    /// The session's microphone sends now.
+    var micOpen: Bool { phase == .streaming && micAvailable && !micMuted }
+
+    /// The window's sides hear each microphone that opens (`WindowSides.micTick`).
+    var onMicOpened: (() -> Void)?
+
+    /// Another side of the window opened its microphone: this one mutes, and says so. The saved
+    /// mute is left alone.
+    func yieldMic() {
+        guard micOpen else { return }
+        micMuted = true
+        applyMicMute()
+        flash(\.micMute, true)
     }
 
     /// Show `value` in the notice at `slot` for `seconds`. Last one wins and its clock restarts:
@@ -1284,6 +1300,7 @@ final class SessionModel: ObservableObject {
         micMuted = micAvailable && UserDefaults.standard.bool(forKey: DefaultsKey.micMuted)
         audio.setMicMuted(SessionMic.muted(user: micMuted, backgrounded: isBackgrounded))
         if micMuted { flash(\.micMute, true) }
+        if micOpen { onMicOpened?() }
         audio.start(
             speakerUID: settings.speakerUID,
             micUID: settings.micUID,

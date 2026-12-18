@@ -246,6 +246,19 @@ pub extern "C" fn punktfunk_sides_ask(
     })
 }
 
+/// Which side keeps the microphone (`pf_client_core::sides::stream::mic_taker`): bit `i` of
+/// `was` and `now` says side `i`'s microphone was open last time and is open now, for `count`
+/// sides in the board's order. -1: none opened, and every open one stays.
+#[unsafe(no_mangle)]
+pub extern "C" fn punktfunk_sides_mic_taker(was: u32, now: u32, count: u32) -> i32 {
+    guard(-1, || {
+        let open: Vec<(bool, bool)> = (0..count.min(32))
+            .map(|i| (was >> i & 1 == 1, now >> i & 1 == 1))
+            .collect();
+        pf_client_core::sides::stream::mic_taker(&open).map_or(-1, |i| i as i32)
+    })
+}
+
 /// A side's id as the board writes it.
 pub(crate) fn side_id(raw: u32) -> SideId {
     serde_json::from_value(raw.into()).unwrap_or(SideId::FIRST)
@@ -345,9 +358,9 @@ mod tests {
         }
     }
 
-    /// The size rule answers over C as it does in Rust.
+    /// The size and microphone rules answer over C as they do in Rust.
     #[test]
-    fn a_side_asks_over_c() {
+    fn a_side_asks_and_takes_the_microphone_over_c() {
         let split = punktfunk_sides_ask(true, false, false, 960, 1080, 1920, 1080, 2.0, 8192);
         let got = (split.asks, split.width, split.height);
         assert_eq!(got, (true, 1920, 2160));
@@ -356,6 +369,16 @@ mod tests {
         let got = (whole.asks, whole.width, whole.height, whole.view_width);
         assert_eq!(got, (true, 1280, 720, 0));
         assert!(!punktfunk_sides_ask(false, false, false, 960, 1080, 1920, 1080, 1.0, 8192).asks);
+        assert_eq!(
+            punktfunk_sides_mic_taker(0b01, 0b11, 2),
+            1,
+            "the second side opens"
+        );
+        assert_eq!(
+            punktfunk_sides_mic_taker(0b01, 0b01, 2),
+            -1,
+            "nothing opens"
+        );
     }
 
     #[test]
