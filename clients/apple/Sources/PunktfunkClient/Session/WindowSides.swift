@@ -79,6 +79,8 @@ final class WindowSides: ObservableObject {
         }
     }
 
+    isolated deinit { timer?.invalidate() }
+
     var split: Bool { all.count > 1 }
 
     /// The side the keyboard, the mouse and the menu bar's session commands act on: the one
@@ -306,8 +308,9 @@ final class WindowSides: ObservableObject {
             o.compactPad = nil
             o.pads.stop()
         }
-        if o.compactPad == nil, who == .none, o.over != nil {
-            o.over?.model.mapNav = nil
+        // A side's map closes once it answered, or once the stream under it ended.
+        if o.compactPad == nil, let over = o.over, who == .none || over.model.connection == nil {
+            over.model.mapNav = nil
             o.over = nil
         }
         if o.compactPad == nil, o.over == nil {

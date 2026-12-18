@@ -1533,6 +1533,8 @@ public final class StreamLayerView: NSView {
         let to = FollowedScreen(screen)
         followed = to
         screenLostAt = nil
+        // A side of a split window asks its own part, and its follower hears the new screen.
+        guard !split, matchFollower?.splitSized != true else { return }
         let settings = connection.settings
         let live = connection.currentMode()
         guard let mode = settings.followedMode(
