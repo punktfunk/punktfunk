@@ -998,8 +998,6 @@ impl Shell {
         if self.pacing_active {
             self.present_priority = p.present_priority;
         }
-        let ring = self.overlay.is_some();
-        (self.shortcuts, self.keys) = super::shortcuts::adopt(&p.shortcuts, &self.gamepad, ring);
         let o = &mut self.opts;
         o.touch_mode = p.touch_mode;
         o.mouse_mode = p.mouse_mode;
@@ -1132,6 +1130,9 @@ impl Shell {
                                 );
                                 prev.shutdown(&mut self.presenter, id);
                             }
+                            let ring = self.overlay.is_some();
+                            (side.shortcuts, side.keys) =
+                                super::shortcuts::adopt(&params.shortcuts, &self.gamepad, id, ring);
                             self.adopt_launch(id, &params, !others);
                             let st = self.start_stream(id, *params, force_software, None, !others);
                             *stream = Some(st);

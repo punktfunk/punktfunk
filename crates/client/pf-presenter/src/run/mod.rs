@@ -18,8 +18,9 @@
 //! side; each phase runs over every side, and `aim.rs` says which side an event acts on. One
 //! present a pass shows every side.
 //!
-//! In-stream shortcuts are the launch's bindings (`shortcuts.rs`): the keyboard's engine runs
-//! here, each forwarded pad's in the gamepad worker.
+//! A side's shortcuts are its launch's bindings (`shortcuts.rs`): the keyboard's engine runs
+//! here over the side the keyboard types on, each forwarded pad's in the gamepad worker over
+//! the side the pad is on.
 
 use crate::backend::Presenter;
 use crate::input::Capture;
@@ -85,8 +86,8 @@ pub struct SessionOpts {
     /// it live; hosts without absolute injection (gamescope) stay captured.
     pub mouse_mode: MouseMode,
     pub invert_scroll: bool,
-    /// The `shortcuts` blob, resolved; empty is the desktop's defaults. Browse mode takes each
-    /// launch's ([`SessionParams::shortcuts`]).
+    /// The `shortcuts` blob, resolved; empty is the desktop's defaults. Each side starts with
+    /// it and takes its own launch's ([`SessionParams::shortcuts`]).
     pub shortcuts: String,
     /// `Latency` = newest-wins arrival pacing; `Smooth { buffer }` = FIFO one frame per latch
     /// slot. `PUNKTFUNK_PRESENTER=arrival` forces the latency drain without a rebuild.
@@ -320,9 +321,6 @@ struct Shell {
     menu_rx: async_channel::Receiver<PadMenuEvent>,
     /// What the forwarded pads' shortcuts fire.
     shortcut_rx: async_channel::Receiver<ShortcutFired>,
-    /// This launch's shortcuts, for the hints; the keyboard's engine over them.
-    shortcuts: std::rc::Rc<pf_client_core::shortcuts::Shortcuts>,
-    keys: shortcuts::Keys,
     /// SDL's screen saver hold as last set. SDL holds it from start, so this begins `true`.
     screen_held: bool,
     /// A title this device's own host started plays on every side: the console draws nothing
@@ -374,6 +372,10 @@ struct Shell {
 struct Side {
     id: SideId,
     stream: Option<StreamState>,
+    /// The shortcuts of this side's last launch, for the hints; the keyboard's engine over
+    /// them while the keyboard types here.
+    shortcuts: std::rc::Rc<pf_client_core::shortcuts::Shortcuts>,
+    keys: shortcuts::Keys,
     /// The capture hint as last built: for a pad or not, over which shortcuts.
     capture_hint: Option<(
         bool,
@@ -404,10 +406,20 @@ struct Side {
 }
 
 impl Side {
-    fn new(id: SideId, stream: Option<StreamState>) -> Side {
+    /// Side `id` with `shortcuts`, from [`shortcuts::adopt`].
+    fn new(
+        id: SideId,
+        stream: Option<StreamState>,
+        (shortcuts, keys): (
+            std::rc::Rc<pf_client_core::shortcuts::Shortcuts>,
+            shortcuts::Keys,
+        ),
+    ) -> Side {
         Side {
             id,
             stream,
+            shortcuts,
+            keys,
             capture_hint: None,
             armed: None,
             audio_mute_at: Instant::now(),
@@ -630,12 +642,15 @@ fn run_inner(opts: SessionOpts, pads: Pads, mut mode: ModeCtl) -> Result<Outcome
         }
         ModeCtl::Browse(_) => None,
     };
-    let mut sides = vec![Side::new(SideId::FIRST, stream)];
+    // With the ring the overlay will carry; `finish_open` adopts again if it does not.
+    let ring = sh.opts.overlay.is_some();
+    let first = shortcuts::adopt(&sh.opts.shortcuts, &sh.gamepad, SideId::FIRST, ring);
+    let mut sides = vec![Side::new(SideId::FIRST, stream, first)];
 
     // A closure, so an error exit (the shell's rest, device lost, a failed resize) still
     // reaches the teardown, which stops a dial already running.
     let outcome = (|| -> Result<Outcome> {
-        sh.finish_open()?;
+        sh.finish_open(&mut sides)?;
         // One pass's SDL events, the buffer kept across passes.
         let mut queued: Vec<Event> = Vec::new();
         Ok('main: loop {
@@ -783,7 +798,9 @@ impl Shell {
         if self.browse {
             self.gamepad.set_menu_mode(id, true);
         }
-        sides.push(Side::new(id, None));
+        let ring = self.overlay.is_some();
+        let set = shortcuts::adopt(&self.opts.shortcuts, &self.gamepad, id, ring);
+        sides.push(Side::new(id, None, set));
         if let Some(o) = self.overlay.as_mut() {
             o.open_side(id);
         }
@@ -897,7 +914,11 @@ mod tests {
         let mut layout = Sides::new(2);
         let first = layout.keyboard();
         let second = layout.open(Who::Keyboard).expect("room for a second side");
-        let sides = [Side::new(first, None), Side::new(second, None)];
+        let none = || (std::rc::Rc::default(), shortcuts::Keys::new(Vec::new()));
+        let sides = [
+            Side::new(first, None, none()),
+            Side::new(second, None, none()),
+        ];
         assert_eq!(at(&sides, second), Some(1));
         layout.close(second);
         assert_eq!(at(&sides[..1], second), None);

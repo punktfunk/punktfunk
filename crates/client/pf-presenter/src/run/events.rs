@@ -43,7 +43,7 @@ impl Shell {
             .get_window_id()
             .and_then(|id| side.stream.as_ref()?.screens.screen_of(id));
         let overlay_took = self.overlay_takes(side.id, &event, screen.is_none());
-        let keys = self.key_step(&event, overlay_took);
+        let keys = Self::key_step(&mut side.keys, &event, overlay_took);
         let fired = keys.iter().any(|o| matches!(o, Out::Fire(..)));
         let facts = RouteFacts {
             on_primary: event.get_window_id() == Some(self.window.id()),
@@ -166,20 +166,21 @@ impl Shell {
         }
     }
 
-    /// A key into the keyboard's shortcuts: a first press the console did not take, and every
-    /// release, so a key the console took on its way up never stays down in the engine.
-    fn key_step(&mut self, event: &Event, overlay_took: bool) -> Vec<Out> {
+    /// A key into `keys`, the shortcuts of the side it lands on: a first press the console did
+    /// not take, and every release, so a key the console took on its way up never stays down in
+    /// the engine.
+    fn key_step(keys: &mut shortcuts::Keys, event: &Event, overlay_took: bool) -> Vec<Out> {
         match *event {
             Event::KeyDown {
                 keycode,
                 scancode: Some(sc),
                 repeat: false,
                 ..
-            } if !overlay_took => self.keys.press(keycode, sc),
+            } if !overlay_took => keys.press(keycode, sc),
             Event::KeyUp {
                 scancode: Some(sc), ..
             } => {
-                self.keys.release(sc);
+                keys.release(sc);
                 Vec::new()
             }
             _ => Vec::new(),

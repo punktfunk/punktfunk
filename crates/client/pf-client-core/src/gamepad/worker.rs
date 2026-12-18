@@ -630,16 +630,11 @@ pub(super) struct Worker {
     /// The menu navigation of each controller with no side during a split: it steers only the
     /// side picker.
     alone: Vec<(u32, Steer)>,
-    /// The asks every side shares: the ring chord. A side the client names for the first time
-    /// starts from them.
-    every: Gates,
     /// Owed synthetic presses and releases `(side, pad, bit, down, due)`, in send order. A
     /// tap's first press went out on receipt ([`pad_events`]).
     synthetic: Vec<(SideId, u8, u32, bool, Instant)>,
     /// The stream attached on each side that has one.
     streams: Vec<(SideId, Arc<NativeClient>)>,
-    /// The pad shortcuts every slot opens with ([`Ctl::Shortcuts`]).
-    bindings: Vec<Binding>,
     menu_tx: async_channel::Sender<PadMenuEvent>,
     shortcut_tx: async_channel::Sender<ShortcutFired>,
     /// A menu or shortcut event went out since [`Self::take_posted`].
@@ -676,7 +671,7 @@ impl Worker {
 
     /// What the client asked of `side`. A side it never named shows nothing.
     fn gates(&self, side: SideId) -> Gates {
-        route::side(&self.sides, side).map_or(self.every, |s| s.gates)
+        route::side(&self.sides, side).map_or(Gates::default(), |s| s.gates)
     }
 
     /// What the launch on `side` chose for its controllers.
@@ -690,8 +685,8 @@ impl Worker {
         (self.streams.iter()).any(|(side, _)| self.prefs(*side).forwarding)
     }
 
-    /// Side `id`, from the shared asks when the client names it for the first time. A side the
-    /// window does not hold is `None`, and the call naming it changes nothing.
+    /// Side `id`, with no asks and no launch's settings when the client names it for the first
+    /// time. A side the window does not hold is `None`, and the call naming it changes nothing.
     fn side_mut(&mut self, id: SideId) -> Option<&mut Side> {
         if route::side(&self.sides, id).is_none() {
             if !self.placement.has(id) {
@@ -700,7 +695,7 @@ impl Worker {
             }
             self.sides.push(Side {
                 id,
-                gates: self.every,
+                gates: Gates::default(),
                 prefs: Prefs::unlaunched(),
                 menu: Steer::default(),
             });
@@ -1054,7 +1049,7 @@ impl Worker {
                 c.resolved_gamepad,
             )
         }));
-        let route = PadRoute::new(&self.bindings, quick_access);
+        let route = PadRoute::new(&self.prefs(side).bindings, quick_access);
         let mut slot = Slot::new(id, side, key, index, pref, declared, pad, route);
         let raw = crate::sc2_capture::raw_model(pref, declared, slot.pad.product_id().unwrap_or(0));
         // A raw Steam Controller's IMU mode is Steam's to set, through the raw plane.
@@ -1695,7 +1690,7 @@ impl Worker {
             Ctl::Attach(side, c) => self.on_attach(side, c),
             Ctl::Detach(side) => self.on_detach(side),
             Ctl::KindOverride(side, pref) => self.set_kind_override(side, pref),
-            Ctl::Shortcuts(bindings) => self.on_shortcuts(bindings),
+            Ctl::Shortcuts(side, bindings) => self.on_shortcuts(side, bindings),
             Ctl::SystemButtons(side, forward_raw) => {
                 if let Some(s) = self.side_mut(side) {
                     s.gates.system_forward = forward_raw;
@@ -1883,21 +1878,23 @@ impl Worker {
         }
     }
 
-    /// The pad shortcuts of the next stream. An open slot lets go of what its old ones held.
-    fn on_shortcuts(&mut self, bindings: Vec<Binding>) {
-        let ring_chord = ring_on_select_a(&bindings);
-        self.every.ring_chord = ring_chord;
-        for side in &mut self.sides {
-            side.gates.ring_chord = ring_chord;
-        }
+    /// The pad shortcuts of the next stream on `side`. An open slot there lets go of what its
+    /// old ones held; another side's slots keep theirs.
+    fn on_shortcuts(&mut self, side: SideId, bindings: Vec<Binding>) {
+        let Some(s) = self.side_mut(side) else { return };
+        s.gates.ring_chord = ring_on_select_a(&bindings);
+        let gates = s.gates;
         self.push_sc2_gate();
         let now = Instant::now();
         for i in 0..self.slots.len() {
-            let gates = self.gates(self.slots[i].side);
-            let acts = self.slots[i].route.rebind(&bindings, &gates, now);
-            self.perform(i, acts);
+            if self.slots[i].side == side {
+                let acts = self.slots[i].route.rebind(&bindings, &gates, now);
+                self.perform(i, acts);
+            }
         }
-        self.bindings = bindings;
+        if let Some(s) = self.side_mut(side) {
+            s.prefs.bindings = bindings;
+        }
     }
 
     /// A synthetic tap on the first forwarded slot of `side` (pad 0 if none). With no slot
@@ -2069,7 +2066,7 @@ impl Worker {
         let Some(input) = Self::pad_input(slot, event) else {
             return;
         };
-        let gates = route::side(&self.sides, slot.side).map_or(self.every, |s| s.gates);
+        let gates = route::side(&self.sides, slot.side).map_or(Gates::default(), |s| s.gates);
         for action in route(input, &gates, &mut slot.route, Instant::now()) {
             match action {
                 Action::Wire { bit, down } => {
@@ -2527,10 +2524,8 @@ impl Worker {
                 prefs: Prefs::unlaunched(),
                 menu: Steer::default(),
             }],
-            every: Gates::default(),
             synthetic: Vec::new(),
             streams: Vec::new(),
-            bindings: Vec::new(),
             menu_tx,
             shortcut_tx,
             posted: Cell::new(false),
@@ -3158,7 +3153,7 @@ mod ctl_tests {
             let shortcuts =
                 crate::shortcuts::defaults(crate::shortcuts::Client::Desktop, true, "auto");
             for msg in [
-                Ctl::Shortcuts(shortcuts.bindings.clone()),
+                Ctl::Shortcuts(SideId::FIRST, shortcuts.bindings.clone()),
                 Ctl::SystemButtons(SideId::FIRST, false),
                 Ctl::MenuMode(SideId::FIRST, true),
                 Ctl::RingNav(SideId::FIRST, true),
@@ -3171,8 +3166,8 @@ mod ctl_tests {
             let g = w.gates(SideId::FIRST);
             assert!(g.ring_chord && g.menu_mode && g.ring_nav);
             assert!(!g.system_forward && !g.masked);
-            assert_eq!(w.bindings, shortcuts.bindings);
             let prefs = w.prefs(SideId::FIRST);
+            assert_eq!(prefs.bindings, shortcuts.bindings);
             assert_eq!(prefs.pad_audio, 0x03, "only haptics and speaker survive");
             assert_eq!(prefs.kind, GamepadPref::DualShock4);
         });
@@ -3200,17 +3195,23 @@ mod ctl_tests {
                 tx.send(Ctl::Rumble(side, on)).unwrap();
                 tx.send(Ctl::KindOverride(side, kind)).unwrap();
             }
+            let set = crate::shortcuts::defaults(crate::shortcuts::Client::Desktop, true, "auto");
+            tx.send(Ctl::Shortcuts(SideId::FIRST, set.bindings.clone()))
+                .unwrap();
+            tx.send(Ctl::Shortcuts(right, Vec::new())).unwrap();
             assert!(w.drain_ctl(&rx));
             let first = w.prefs(SideId::FIRST);
             assert!(first.forwarding && first.rumble);
             assert_eq!(first.kind, GamepadPref::Auto);
             assert_eq!((first.pad_audio, &first.speaker_volumes), (0x03, &volumes));
-            assert!(w.gates(SideId::FIRST).system_forward);
+            assert_eq!(first.bindings, set.bindings);
+            assert!(w.gates(SideId::FIRST).system_forward && w.gates(SideId::FIRST).ring_chord);
             let second = w.prefs(right);
             assert!(!second.forwarding && !second.rumble);
             assert_eq!(second.kind, GamepadPref::Xbox360);
             assert_eq!((second.pad_audio, second.speaker_volumes.len()), (0, 0));
-            assert!(!w.gates(right).system_forward);
+            assert!(second.bindings.is_empty());
+            assert!(!w.gates(right).system_forward && !w.gates(right).ring_chord);
         });
     }
 
@@ -3272,7 +3273,7 @@ mod ctl_tests {
                 id: right,
                 gates: Gates {
                     menu_mode: true,
-                    ..w.every
+                    ..Gates::default()
                 },
                 prefs: Prefs::unlaunched(),
                 menu: Steer::default(),

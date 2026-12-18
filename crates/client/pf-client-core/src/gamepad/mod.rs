@@ -146,8 +146,8 @@ enum Ctl {
     /// its menu pads before a stream attaches. It does not mask: without [`Ctl::Mask`] the
     /// same presses also reach the host.
     RingNav(SideId, bool),
-    /// The pad shortcuts every forwarded slot runs ([`GamepadService::set_shortcuts`]).
-    Shortcuts(Vec<Binding>),
+    /// The pad shortcuts the forwarded slots of a side run ([`GamepadService::set_shortcuts`]).
+    Shortcuts(SideId, Vec<Binding>),
     /// [`GamepadService::on_pads_changed`].
     PadsHook(Option<PadsHook>),
     /// [`GamepadService::on_link_action`].
@@ -260,11 +260,11 @@ impl GamepadService {
         self.shortcut_rx.clone()
     }
 
-    /// The pad bindings of the next stream: only actions this client can take. A binding to
-    /// something nothing performs holds back a press the game was owed. A slot open now lets
-    /// go of what its old bindings held.
-    pub fn set_shortcuts(&self, bindings: Vec<Binding>) {
-        let _ = self.ctl.send(Ctl::Shortcuts(bindings));
+    /// The pad bindings of the next stream on `side`: only actions this client can take. A
+    /// binding to something nothing performs holds back a press the game was owed. A slot of
+    /// the side open now lets go of what its old bindings held; another side's keep theirs.
+    pub fn set_shortcuts(&self, side: SideId, bindings: Vec<Binding>) {
+        let _ = self.ctl.send(Ctl::Shortcuts(side, bindings));
     }
 
     /// The forwarded pads of `side` drive its ring, or its menu pads do before a stream attaches

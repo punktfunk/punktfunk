@@ -155,9 +155,6 @@ impl Shell {
         // until the loop pumps the first event either way.
         let (gamepad, pump) = pads;
         let shortcut_rx = gamepad.shortcut_events();
-        // With the ring the overlay will carry; `finish_open` adopts again if it does not.
-        let (shortcuts, keys) =
-            super::shortcuts::adopt(&opts.shortcuts, &gamepad, opts.overlay.is_some());
         let menu_rx = gamepad.menu_events();
         if browse {
             // Menu mode for the launcher's lifetime (an attached session supersedes translation).
@@ -192,8 +189,6 @@ impl Shell {
             overlay_focus: None,
             menu_rx,
             shortcut_rx,
-            shortcuts,
-            keys,
             screen_held: true,
             let_go: false,
             pump,
@@ -226,7 +221,7 @@ impl Shell {
     /// The console overlay, the SDL gamepad subsystem and the overlay focus watch: the loop
     /// needs them, a dial does not. Pads the subsystem finds wait in SDL's queue for the
     /// loop's first pass. Browse needs the console, so its init failure is fatal there.
-    pub(super) fn finish_open(&mut self) -> Result<()> {
+    pub(super) fn finish_open(&mut self, sides: &mut [Side]) -> Result<()> {
         if let Some(mut o) = self.opts.overlay.take() {
             let init = match self.presenter.shared_device() {
                 Some(shared) => o.init(&shared),
@@ -250,9 +245,11 @@ impl Shell {
                 Err(e) => {
                     tracing::warn!(error = %format!("{e:#}"),
                         "console-UI overlay init failed — continuing without it");
-                    let shortcuts = &self.opts.shortcuts;
-                    (self.shortcuts, self.keys) =
-                        super::shortcuts::adopt(shortcuts, &self.gamepad, false);
+                    for side in sides.iter_mut() {
+                        let blob = &self.opts.shortcuts;
+                        (side.shortcuts, side.keys) =
+                            super::shortcuts::adopt(blob, &self.gamepad, side.id, false);
+                    }
                 }
             }
         }

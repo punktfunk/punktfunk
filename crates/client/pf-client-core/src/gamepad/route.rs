@@ -287,10 +287,13 @@ pub(super) struct Prefs {
     pub(super) pad_audio: u8,
     /// Speaker volume in percent by [`crate::menu_nav::PadInfo::key`]; absent = full.
     pub(super) speaker_volumes: BTreeMap<String, u8>,
+    /// The pad shortcuts each slot of the side opens with.
+    pub(super) bindings: Vec<Binding>,
 }
 
 impl Prefs {
-    /// A side no launch has set: every controller forwarded as its own kind, with rumble.
+    /// A side no launch has set: every controller forwarded as its own kind, with rumble and
+    /// no shortcut.
     pub(super) const fn unlaunched() -> Prefs {
         Prefs {
             forwarding: true,
@@ -298,6 +301,7 @@ impl Prefs {
             rumble: true,
             pad_audio: 0,
             speaker_volumes: BTreeMap::new(),
+            bindings: Vec::new(),
         }
     }
 }
@@ -1545,8 +1549,8 @@ mod tests {
         }
     }
 
-    /// A side no launch has set forwards every controller as its own kind, with rumble and no
-    /// pad audio.
+    /// A side no launch has set forwards every controller as its own kind, with rumble, no pad
+    /// audio and no shortcut.
     #[test]
     fn a_side_no_launch_set_forwards_every_controller_as_itself() {
         let side = named(SideId::FIRST, host());
@@ -1556,6 +1560,7 @@ mod tests {
             (p.kind, p.pad_audio, p.speaker_volumes.len()),
             (GamepadPref::Auto, 0, 0)
         );
+        assert!(p.bindings.is_empty());
     }
 
     /// Two consoles side by side: a press steers only the console of its controller's side, and
