@@ -12,6 +12,10 @@ use std::time::{Duration, Instant};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.len() < 5 {
+        eprintln!("usage: vr-smoke <host> <port> <CERT> <KEY> [seconds] [--drop]");
+        std::process::exit(2);
+    }
     let host = args[1].clone();
     let port: u16 = args[2].parse().expect("port");
     let (cert, key) = (&args[3], &args[4]);
@@ -20,7 +24,16 @@ fn main() {
     if !std::path::Path::new(cert).exists() {
         let (c, k) = punktfunk_core::quic::endpoint::generate_identity().expect("identity");
         std::fs::write(cert, c).expect("write the cert");
-        std::fs::write(key, k).expect("write the key");
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        // The key is the identity a host trusts: only its owner reads it.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+        let written = opts.open(key).and_then(|mut f| {
+            use std::io::Write;
+            f.write_all(k.as_bytes())
+        });
+        written.expect("write the key");
     }
     let identity = (
         std::fs::read_to_string(cert).expect("read the cert"),
