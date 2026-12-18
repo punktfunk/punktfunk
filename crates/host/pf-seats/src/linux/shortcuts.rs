@@ -537,7 +537,7 @@ fn unshared_for(refused: Refused) -> Unshared {
     match refused {
         Refused::NotFound | Refused::NotAFolder => Unshared::Missing,
         Refused::UnitUnsafe => Unshared::PathCharacters,
-        Refused::HoldsHome => Unshared::NoFolder,
+        Refused::HoldsHome | Refused::SteamAccount => Unshared::NoFolder,
         Refused::InLibrary => Unshared::SteamLibrary,
         Refused::Unreadable => Unshared::Unreadable,
     }

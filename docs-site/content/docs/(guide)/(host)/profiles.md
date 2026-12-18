@@ -96,6 +96,8 @@ What changes once it is on:
   - Steam starts it from no folder, from your home folder, from a folder directly in it (such as
     Downloads), or from a folder that holds it (such as `/home`)
   - its folder is inside a Steam library, belongs to another account, or can't be opened by you
+  - its folder holds your Steam folder (such as `~/.local/share`), or lies inside Steam's `config`
+    or `userdata`, which hold your Steam sign-in
   - its folder's path has `:`, `"`, `\`, `%` or `$` in it
   - its program isn't inside its folder, or its launch options name your home
 
