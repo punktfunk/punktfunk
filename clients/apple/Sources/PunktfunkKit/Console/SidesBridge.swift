@@ -95,6 +95,13 @@ public final class SidesBridge {
         return CGSize(width: sideFloor.width * columns, height: sideFloor.height * rows)
     }
 
+    /// `least` held to the `room` the window's screen has for content: a split never grows
+    /// the window past the screen's edge. No room known: `least`.
+    public nonisolated static func within(_ least: CGSize?, room: CGSize?) -> CGSize? {
+        guard let least, let room else { return least }
+        return CGSize(width: min(least.width, room.width), height: min(least.height, room.height))
+    }
+
     /// `mac`: this device is a Mac, the only Apple device that offers more than one side.
     public init(mac: Bool) {
         handle = punktfunk_sides_new(mac)

@@ -91,6 +91,22 @@ final class SideStreamTests: XCTestCase {
         }
     }
 
+    /// A split's smallest size never passes the room its screen has: three sides want 900
+    /// points of height, and a screen showing 760 gets 760.
+    func testASplitsSmallestSizeStaysOnItsScreen() {
+        let least = CGSize(width: 1068, height: 900)
+        let rows: [(String, CGSize?, CGSize?, CGSize?)] = [
+            ("one side sets no limit", nil, CGSize(width: 1440, height: 760), nil),
+            ("no screen yet", least, nil, least),
+            ("a short screen", least, CGSize(width: 1440, height: 760), CGSize(width: 1068, height: 760)),
+            ("a narrow one", least, CGSize(width: 1000, height: 1200), CGSize(width: 1000, height: 900)),
+            ("room for all of it", least, CGSize(width: 1920, height: 1080), least),
+        ]
+        for (name, least, room, want) in rows {
+            XCTAssertEqual(SidesBridge.within(least, room: room), want, name)
+        }
+    }
+
     func testTheMicrophoneGoesToTheSideThatOpenedItLast() {
         let rows: [(String, [Bool], [Bool], Int?)] = [
             ("nothing opens", [true, false], [true, false], nil),

@@ -85,8 +85,25 @@ final class WindowSides: ObservableObject {
 
     var split: Bool { all.count > 1 }
 
-    /// The window's smallest content size while split; nil leaves the window's own.
-    var smallest: CGSize? { board.flatMap { SidesBridge.smallest($0.sides.map(\.rect)) } }
+    /// The window's smallest content size while split, held to its screen; nil leaves the
+    /// window's own.
+    var smallest: CGSize? {
+        SidesBridge.within(board.flatMap { SidesBridge.smallest($0.sides.map(\.rect)) }, room: room)
+    }
+
+    /// The most content the window's screen shows; nil until the window is on a screen.
+    @Published private(set) var room: CGSize?
+
+    #if os(macOS)
+    /// Measures `room` on `window`'s screen: the screen's frame in fullscreen, else its visible
+    /// frame less the title bar.
+    func measure(_ window: NSWindow) {
+        guard let screen = window.screen else { return }
+        let area = window.styleMask.contains(.fullScreen) ? screen.frame : screen.visibleFrame
+        let next = window.contentRect(forFrameRect: area).size
+        if room != next { room = next }
+    }
+    #endif
 
     /// The side the keyboard, the mouse and the menu bar's session commands act on: the one
     /// clicked last. The main side until the board names one.
@@ -592,6 +609,39 @@ struct HeldPill: View {
         .accessibilityElement(children: .combine)
     }
 }
+
+#if os(macOS)
+/// Has `sides` measure its window's screen when the window lands on a screen and whenever
+/// `full`, the window's fullscreen, changes.
+struct ScreenRoom: NSViewRepresentable {
+    let sides: WindowSides
+    let full: Bool
+
+    final class Coordinator {
+        var moved: NSObjectProtocol?
+        deinit { moved.map(NotificationCenter.default.removeObserver(_:)) }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        let sides = sides
+        context.coordinator.moved = NotificationCenter.default.addObserver(
+            forName: NSWindow.didChangeScreenNotification, object: nil, queue: .main
+        ) { [weak view] note in
+            guard let window = view?.window, note.object as? NSWindow === window else { return }
+            MainActor.assumeIsolated { sides.measure(window) }
+        }
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        let sides = sides
+        DispatchQueue.main.async { if let window = view.window { sides.measure(window) } }
+    }
+}
+#endif
 
 /// What a streaming side of a split shows of its players: their tags for a while after a
 /// change, each place held for it, and once its last controller is gone a card over the dimmed

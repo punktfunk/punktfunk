@@ -260,10 +260,12 @@ struct ContentView: View {
                 .ignoresSafeArea()
             }
         }
-        // While split the window never gets smaller than its sides can lay out.
+        // While split the window never gets smaller than its sides can lay out, nor larger
+        // than its screen shows.
         .frame(
             minWidth: sides.smallest?.width, maxWidth: .infinity,
             minHeight: sides.smallest?.height, maxHeight: .infinity, alignment: .topLeading)
+        .background(ScreenRoom(sides: sides, full: isFullscreen))
         .onGeometryChange(for: CGSize.self) { $0.size } action: { sides.resize($0) }
         #else
         sideView(side)
