@@ -839,8 +839,8 @@ fn find_wayland_socket(env: &EnvProbe, runtime: &str, uid: u32) -> Option<String
     })
 }
 
-/// The Wayland socket `active`'s compositor process listens on: a `wayland-N` or
-/// `gamescope-N` in the runtime dir. `None` when nothing is live or it holds neither.
+/// The Wayland socket `active`'s compositor process listens on, among the runtime dir's
+/// [`is_compositor_socket_name`] entries. `None` when nothing is live or it holds none.
 /// The compositor's fd table names its socket, also one a wrapper made for it (KWin). A
 /// compositor with file capabilities hides that table. Its socket is then the one whose
 /// `listen()` the compositor called, else the one its parent called: a wrapper starts the
@@ -853,7 +853,7 @@ pub fn compositor_socket(active: &ActiveSession) -> Option<std::path::PathBuf> {
         .ok()?
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| is_wayland_socket_name(n) || is_gamescope_socket_name(n))
+        .filter(|n| is_compositor_socket_name(n))
         .map(|n| dir.join(n))
         .collect();
     let held = |p: &std::path::PathBuf| listener_pid(&p.to_string_lossy(), &[pid]).is_some();
@@ -879,7 +879,16 @@ pub fn compositor_socket(active: &ActiveSession) -> Option<std::path::PathBuf> {
     made_by_parent
 }
 
-/// `gamescope-` and digits, as gamescope names its Wayland socket.
+/// A name a compositor's Wayland socket can have: gamescope's, or `wayland-` and any suffix. A
+/// headless KWin takes the name it is given: `wayland-kde`, or a seat's `wayland-pf-seat`.
+/// Another program's socket under the prefix passes here and fails the listener check.
+#[cfg(target_os = "linux")]
+fn is_compositor_socket_name(name: &str) -> bool {
+    is_gamescope_socket_name(name) || (name.starts_with("wayland-") && !name.ends_with(".lock"))
+}
+
+/// `gamescope-` and digits, as gamescope names its Wayland socket. Its libei socket,
+/// `gamescope-N-ei`, is not one.
 #[cfg(target_os = "linux")]
 fn is_gamescope_socket_name(name: &str) -> bool {
     name.strip_prefix("gamescope-")
@@ -1433,6 +1442,31 @@ mod tests {
         assert_eq!(by_parent, Some(socket));
         let our_parent = std::os::unix::process::parent_id();
         assert_eq!(compositor_socket(&session(our_parent)), None);
+    }
+
+    /// A headless KWin listens on the name it was given, not on `wayland-N`. Its socket is
+    /// found by its listener; a lock file and gamescope's libei socket are never candidates.
+    #[test]
+    fn a_named_socket_the_compositor_listens_on_is_found() {
+        for name in ["wayland-kde", "wayland-pf-seat", "wayland-0", "gamescope-0"] {
+            assert!(is_compositor_socket_name(name), "{name}");
+        }
+        for name in ["wayland-0.lock", "gamescope-0-ei", "pipewire-0", "wayland"] {
+            assert!(!is_compositor_socket_name(name), "{name}");
+        }
+        let rt = FakeRuntime::new("named", &[]);
+        let socket = rt.dir.join("wayland-pf-seat");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        std::fs::write(rt.dir.join("wayland-pf-seat.lock"), b"").unwrap();
+        let us = ActiveSession {
+            kind: ActiveKind::DesktopKde,
+            env: SessionEnv {
+                xdg_runtime_dir: rt.path().into(),
+                ..Default::default()
+            },
+            compositor_pid: Some(std::process::id()),
+        };
+        assert_eq!(compositor_socket(&us), Some(socket));
     }
 
     /// An X display is live only for the account listening on it, on the path or the abstract
