@@ -417,7 +417,7 @@ fn plugin_sandbox() -> HostCheck {
         );
     }
     match runner_refusal(&status) {
-        Some(why) => runner_stopped(id, &why, "Start-ScheduledTask -TaskName PunktfunkScripting"),
+        Some(why) => runner_stopped(id, &why, "schtasks /Run /TN PunktfunkScripting"),
         None => HostCheck::ok(id, "Each plugin runs in its own AppContainer.").worded(
             "diag_plugin_sandbox_ok_windows_summary",
             None,

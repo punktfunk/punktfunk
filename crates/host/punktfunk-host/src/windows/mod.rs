@@ -26,6 +26,8 @@ pub(crate) mod interactive;
 pub(crate) mod person_pipe;
 pub(crate) mod plugin_pipe;
 pub(crate) mod registry_ace;
+// The plugin runner's scheduled task, read without PowerShell.
+pub(crate) mod sched_task;
 pub(crate) mod service;
 // The console user's theme values, read for `mgmt::theme` — which forbids the `unsafe` they need.
 pub(crate) mod theme;

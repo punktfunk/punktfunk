@@ -294,6 +294,8 @@ windows = { version = "0.62", features = [
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Variant",
+    # The plugin runner task's state (src/windows/sched_task.rs).
+    "Win32_System_TaskScheduler",
     # The console user's theme values (src/windows/theme.rs).
     "Win32_System_Registry",
     # DebugActiveProcess, for the windows/idd.rs tests that freeze a process. The native-crash
