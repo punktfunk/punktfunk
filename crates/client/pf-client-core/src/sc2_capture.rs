@@ -402,7 +402,7 @@ fn send_identity(
     );
     tracing::info!(
         pad,
-        serial,
+        has_serial = !serial.is_empty(),
         ?model,
         replies = answered.len(),
         "steam controller identity read"
