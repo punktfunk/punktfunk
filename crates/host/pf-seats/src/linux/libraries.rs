@@ -400,7 +400,7 @@ pub(super) fn share(
         .collect();
     tracing::info!(seat = %id, read_only, libraries = ?shown, "owner's libraries shown to the seat");
     let (roms, home) = owner.map_or_else(Default::default, |owner| {
-        granted_roms(state, id, seat, owner, &libraries)
+        granted_roms(state, id, seat, owner, &libraries, steam_root)
     });
     Some(Shares {
         nsenter,
@@ -489,13 +489,15 @@ fn steam_libraries(
 }
 
 /// The roots `owner` granted a plugin, as the box's library copy lists them, that seat `seat`
-/// is shown, each with its stage in place; and the owner's home when one lies in it.
+/// is shown, each with its stage in place; and the owner's home when one lies in it. The owner's
+/// Steam is read at `steam_root`.
 fn granted_roms(
     state: &Path,
     id: &SeatId,
     seat: &Passwd,
     owner: &Passwd,
     libraries: &[Library],
+    steam_root: Option<&Path>,
 ) -> (Vec<Rom>, Option<PathBuf>) {
     let text = match safe_open::read(&layout::box_grants(state), trust_copy::MAX_TRUST_BYTES) {
         Ok(Some((bytes, _))) => String::from_utf8_lossy(&bytes).into_owned(),
@@ -505,15 +507,7 @@ fn granted_roms(
             return (Vec::new(), None);
         }
     };
-    let home = std::fs::canonicalize(&owner.home).unwrap_or_else(|_| owner.home.clone());
-    let state = std::fs::canonicalize(state).unwrap_or_else(|_| state.to_path_buf());
-    let steam_accounts = steam_accounts(&home);
-    let off_limits = OffLimits {
-        home: &home,
-        state: &state,
-        libraries,
-        steam_accounts: &steam_accounts,
-    };
+    let off_limits = OffLimits::of(owner, state, libraries, steam_root);
     let reads = |root: &Path| owner_reads(owner, root);
     let idmap = idmap((owner.uid, owner.gid), seat);
     let roms: Vec<Rom> = roms(
@@ -532,7 +526,8 @@ fn granted_roms(
         staged
     })
     .collect();
-    let home = Some(home).filter(|home| roms.iter().any(|rom| rom.root.starts_with(home)));
+    let home =
+        Some(off_limits.home).filter(|home| roms.iter().any(|rom| rom.root.starts_with(home)));
     (roms, home)
 }
 
@@ -565,27 +560,77 @@ fn granted(grants: &str, home: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// What a granted root must keep clear of: the owner's home and the supervisor's state, both
-/// canonical, the libraries a seat sees already, and the owner's Steam sign-in
-/// ([`steam_accounts`]).
+/// What a folder shown to a seat must keep clear of: the owner's home and the supervisor's
+/// state, both canonical, the libraries a seat sees already, and the owner's Steam folders.
 struct OffLimits<'a> {
-    home: &'a Path,
-    state: &'a Path,
+    home: PathBuf,
+    state: PathBuf,
     libraries: &'a [Library],
-    steam_accounts: &'a [PathBuf],
+    steam: SteamFolders,
 }
 
-/// The `config` and `userdata` folders of each Steam in the owner's `home`: they hold the
-/// owner's Steam sign-in and accounts. Each is canonical where it exists, and otherwise the path
-/// Steam would make, so a Steam first run later is still kept off seats.
-fn steam_accounts(home: &Path) -> Vec<PathBuf> {
-    let mut found: Vec<PathBuf> = (steam_home::STEAM_ROOTS.iter())
-        .flat_map(|root| ["config", "userdata"].map(|folder| home.join(root).join(folder)))
-        .map(|path| std::fs::canonicalize(&path).unwrap_or(path))
-        .collect();
-    found.sort();
-    found.dedup();
-    found
+impl<'a> OffLimits<'a> {
+    /// The limits for `owner`, whose Steam the supervisor reads at `steam_root`.
+    fn of(
+        owner: &Passwd,
+        state: &Path,
+        libraries: &'a [Library],
+        steam_root: Option<&Path>,
+    ) -> Self {
+        let home = std::fs::canonicalize(&owner.home).unwrap_or_else(|_| owner.home.clone());
+        let state = std::fs::canonicalize(state).unwrap_or_else(|_| state.to_path_buf());
+        let steam = SteamFolders::of(&home, steam_root);
+        Self {
+            home,
+            state,
+            libraries,
+            steam,
+        }
+    }
+}
+
+/// The owner's Steam folders: each Steam in the owner's home and the one at the supervisor's
+/// Steam root, and the `config` and `userdata` of each, which hold the owner's Steam sign-in.
+/// Each path is resolved as far as it exists, so a Steam made later is kept off seats too.
+#[derive(Default)]
+struct SteamFolders {
+    steams: Vec<PathBuf>,
+    sign_in: Vec<PathBuf>,
+}
+
+impl SteamFolders {
+    fn of(home: &Path, steam_root: Option<&Path>) -> Self {
+        let roots = (steam_home::STEAM_ROOTS.iter().map(|root| home.join(root)))
+            .chain(steam_root.map(Path::to_path_buf));
+        let mut folders = Self::default();
+        for root in roots {
+            let sign_in = ["config", "userdata"].map(|folder| resolved(&root.join(folder)));
+            folders.sign_in.extend(sign_in);
+            folders.steams.push(resolved(&root));
+        }
+        for list in [&mut folders.steams, &mut folders.sign_in] {
+            list.sort();
+            list.dedup();
+        }
+        folders
+    }
+
+    /// Whether `root` is or holds a Steam folder, or holds or lies inside a sign-in folder.
+    fn reached_from(&self, root: &Path) -> bool {
+        let holds = |folder: &PathBuf| folder.starts_with(root);
+        self.steams.iter().chain(&self.sign_in).any(holds)
+            || self.sign_in.iter().any(|folder| root.starts_with(folder))
+    }
+}
+
+/// `path` with its links resolved as far as it exists, and the rest as written.
+fn resolved(path: &Path) -> PathBuf {
+    path.ancestors()
+        .find_map(|known| {
+            let rest = path.strip_prefix(known).ok()?;
+            Some(std::fs::canonicalize(known).ok()?.join(rest))
+        })
+        .unwrap_or_else(|| path.to_path_buf())
 }
 
 /// Why a seat can't be shown a folder ([`rom_root`]).
@@ -596,7 +641,7 @@ pub(super) enum Refused {
     UnitUnsafe,
     HoldsHome,
     InLibrary,
-    SteamAccount,
+    SteamSignIn,
     Unreadable,
 }
 
@@ -609,7 +654,7 @@ impl Refused {
             Self::UnitUnsafe => "its path has characters a unit file can't carry",
             Self::HoldsHome => "it holds the owner's home or the seats' own folders",
             Self::InLibrary => "it is in a Steam library the seat sees already",
-            Self::SteamAccount => "it holds or is inside the owner's Steam config or userdata",
+            Self::SteamSignIn => "it holds a Steam folder of the owner's, or is inside its sign-in",
             Self::Unreadable => "the owner can't read it",
         }
     }
@@ -617,8 +662,8 @@ impl Refused {
 
 /// The root at `path` as a seat would see it, or why a seat can't. The owner's grants are
 /// theirs to edit, so the supervisor shows only a folder the owner can read (`reads`) as
-/// themselves, never one that holds their home or the seats' own folders, nor one that holds or
-/// lies inside their Steam sign-in.
+/// themselves, never one that holds their home or the seats' own folders, nor one that reaches
+/// their Steam sign-in ([`SteamFolders`]).
 fn rom_root(
     path: &Path,
     off_limits: &OffLimits<'_>,
@@ -633,7 +678,7 @@ fn rom_root(
     }
     if off_limits.home.starts_with(&root)
         || off_limits.state.starts_with(&root)
-        || root.starts_with(off_limits.state)
+        || root.starts_with(&off_limits.state)
     {
         return Err(Refused::HoldsHome);
     }
@@ -644,10 +689,8 @@ fn rom_root(
     {
         return Err(Refused::InLibrary);
     }
-    if (off_limits.steam_accounts.iter())
-        .any(|folder| folder.starts_with(&root) || root.starts_with(folder))
-    {
-        return Err(Refused::SteamAccount);
+    if off_limits.steam.reached_from(&root) {
+        return Err(Refused::SteamSignIn);
     }
     if !reads(&root) {
         return Err(Refused::Unreadable);
@@ -656,23 +699,16 @@ fn rom_root(
 }
 
 /// The folder at `path` as a seat may be shown it, or why not. The limits are those of a
-/// granted root ([`rom_root`]): clear of `owner`'s home and Steam sign-in, the seats' `state`
-/// and `libraries`.
+/// granted root ([`rom_root`]): clear of `owner`'s home and Steam folders, with the Steam at
+/// `steam_root`, the seats' `state` and `libraries`.
 pub(super) fn shareable(
     path: &Path,
     state: &Path,
     owner: &Passwd,
     libraries: &[Library],
+    steam_root: &Path,
 ) -> Result<PathBuf, Refused> {
-    let home = std::fs::canonicalize(&owner.home).unwrap_or_else(|_| owner.home.clone());
-    let state = std::fs::canonicalize(state).unwrap_or_else(|_| state.to_path_buf());
-    let steam_accounts = steam_accounts(&home);
-    let off_limits = OffLimits {
-        home: &home,
-        state: &state,
-        libraries,
-        steam_accounts: &steam_accounts,
-    };
+    let off_limits = OffLimits::of(owner, state, libraries, Some(steam_root));
     rom_root(path, &off_limits, &|root: &Path| owner_reads(owner, root))
 }
 
@@ -1522,23 +1558,65 @@ mod tests {
         assert!(granted("{", Path::new("/h")).is_empty());
     }
 
-    /// Each Steam's `config` and `userdata` count once, however many of Steam's paths lead there,
-    /// and a Steam not made yet counts at the path it would take.
+    /// Each Steam folder and its sign-in count once, however many of Steam's paths lead there.
+    /// One not made yet counts where it would be, through the links that exist, and the Steam
+    /// the supervisor reads counts wherever it is.
     #[test]
-    fn the_owner_s_steam_sign_in_is_found_through_its_links() {
+    fn the_owner_s_steam_folders_are_found_through_their_links() {
         let temp = tempfile::tempdir().unwrap();
-        let home = std::fs::canonicalize(temp.path()).unwrap();
+        let base = std::fs::canonicalize(temp.path()).unwrap();
+        let home = base.join("home/u");
         let steam = home.join(".local/share/Steam");
         std::fs::create_dir_all(steam.join("config")).unwrap();
-        std::fs::create_dir_all(steam.join("userdata")).unwrap();
         std::fs::create_dir_all(home.join(".steam")).unwrap();
         std::os::unix::fs::symlink(&steam, home.join(".steam/steam")).unwrap();
-        let found = steam_accounts(&home);
-        assert!(found.contains(&steam.join("config")) && found.contains(&steam.join("userdata")));
-        assert!(!found.contains(&home.join(".steam/steam/config")));
-        let flatpak = home.join(".var/app/com.valvesoftware.Steam/data/Steam/userdata");
-        assert!(found.contains(&flatpak));
-        assert_eq!(found.len(), 2 * (steam_home::STEAM_ROOTS.len() - 1));
+        let flatpak = home.join(".var/app/com.valvesoftware.Steam");
+        std::fs::create_dir_all(&flatpak).unwrap();
+        std::fs::create_dir_all(base.join("ssd/flatpak")).unwrap();
+        std::os::unix::fs::symlink(base.join("ssd/flatpak"), flatpak.join("data")).unwrap();
+        let source = base.join("srv/steam");
+
+        let found = SteamFolders::of(&home, Some(&source));
+        assert!(
+            found.steams.contains(&steam) && !found.steams.contains(&home.join(".steam/steam"))
+        );
+        assert!(found.sign_in.contains(&steam.join("config")));
+        assert!(found.sign_in.contains(&steam.join("userdata")));
+        assert!(found
+            .sign_in
+            .contains(&base.join("ssd/flatpak/Steam/userdata")));
+        assert!(found.steams.contains(&source) && found.sign_in.contains(&source.join("config")));
+        assert_eq!(found.steams.len(), steam_home::STEAM_ROOTS.len());
+        assert!(found.reached_from(&base.join("ssd")));
+        assert!(found.reached_from(&base.join("srv")));
+        assert!(found.reached_from(&steam.join("userdata/42")));
+        assert!(!found.reached_from(&steam.join("compatibilitytools.d/GE-Proton")));
+        assert!(!found.reached_from(&home.join("Games")));
+    }
+
+    /// [`shareable`] builds the owner's limits from their home and Steam: a folder holding the
+    /// owner's Steam is refused before anything is run as the owner.
+    #[test]
+    fn a_folder_holding_the_owner_s_steam_is_not_shareable() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(temp.path()).unwrap().join("u");
+        let steam = home.join(".local/share/Steam");
+        std::fs::create_dir_all(steam.join("config")).unwrap();
+        let owner = Passwd {
+            name: "u".into(),
+            uid: 1000,
+            gid: 1000,
+            gecos: String::new(),
+            home: home.clone(),
+        };
+        let state = temp.path().join("state");
+        let shared = |path: &Path| shareable(path, &state, &owner, &[], &steam);
+        assert_eq!(
+            shared(&home.join(".local/share")),
+            Err(Refused::SteamSignIn)
+        );
+        assert_eq!(shared(&steam), Err(Refused::SteamSignIn));
+        assert_eq!(shared(&steam.join("config")), Err(Refused::SteamSignIn));
     }
 
     /// A granted root is shown once, outermost, only where a seat may see it, and idmapped only
@@ -1561,15 +1639,12 @@ mod tests {
             anchor: None,
         }];
         let steam = dir("home/enrico/.local/share/Steam");
-        let steam_accounts = [
-            dir("home/enrico/.local/share/Steam/config"),
-            dir("home/enrico/.local/share/Steam/userdata"),
-        ];
+        dir("home/enrico/.local/share/Steam/userdata");
         let off_limits = OffLimits {
-            home: &home,
-            state: &state,
+            home: home.clone(),
+            state: state.clone(),
             libraries: &libraries,
-            steam_accounts: &steam_accounts,
+            steam: SteamFolders::of(&home, Some(&dir("srv/steam"))),
         };
         let closed = dir("closed");
         let reads = |root: &Path| root != closed;
@@ -1606,9 +1681,10 @@ mod tests {
             steam.clone(),
             home.join(".local/share"),
             dir("home/enrico/.local/share/Steam/userdata/42/config"),
+            base.join("srv"),
         ] {
             let path = holds.display();
-            assert_eq!(reason(&holds), Err(Refused::SteamAccount), "{path}");
+            assert_eq!(reason(&holds), Err(Refused::SteamSignIn), "{path}");
         }
         let tool = dir("home/enrico/.local/share/Steam/compatibilitytools.d/GE-Proton");
         assert_eq!(reason(&tool), Ok(tool.clone()));

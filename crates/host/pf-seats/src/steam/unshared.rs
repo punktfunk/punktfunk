@@ -49,8 +49,8 @@ pub enum Unshared {
     Unreadable,
     /// Its folder or program is gone.
     Missing,
-    /// It names no folder of its own: none, one that holds a home or `/`, or one that holds or lies
-    /// inside the owner's Steam `config` or `userdata`.
+    /// It names no folder of its own: none, or one that holds a home or `/`. On Linux, also one
+    /// that holds a Steam folder of the owner's or lies inside its sign-in.
     NoFolder,
     /// Its launch options name the owner's home.
     LaunchOptionsHome,

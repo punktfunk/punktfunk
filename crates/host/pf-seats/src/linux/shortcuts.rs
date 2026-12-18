@@ -200,7 +200,8 @@ fn pick(state: &Path, seat: &Passwd, owner: &Passwd, root: &Path, libraries: &[L
                 );
                 continue;
             };
-            let folder = match libraries::shareable(Path::new(&stored), state, owner, libraries) {
+            let shown = libraries::shareable(Path::new(&stored), state, owner, libraries, root);
+            let folder = match shown {
                 Ok(folder) if in_home_itself(&folder, &home) => {
                     let reason = "it starts in a folder directly in the owner's home";
                     skip(&entry, id, Unshared::InHome, reason);
@@ -219,9 +220,8 @@ fn pick(state: &Path, seat: &Passwd, owner: &Passwd, root: &Path, libraries: &[L
                     continue;
                 }
                 Err(refused) => {
-                    let at_home = refused == Refused::HoldsHome
-                        && std::fs::canonicalize(&stored).is_ok_and(|folder| folder == home);
-                    let why = if at_home {
+                    let canonical = std::fs::canonicalize(&stored);
+                    let why = if canonical.is_ok_and(|folder| at_home(refused, &folder, &home)) {
                         Unshared::InHome
                     } else {
                         unshared_for(refused)
@@ -310,7 +310,7 @@ fn tools(
             continue;
         }
         let path = root.join(TOOLS).join(&name);
-        match libraries::shareable(&path, state, owner, libraries) {
+        match libraries::shareable(&path, state, owner, libraries, root) {
             Ok(tool) if owns(&tool, owner.uid) => found.push((name, tool)),
             Ok(_) => tracing::info!(tool = %name, "owner's proton tool isn't theirs; not shared"),
             Err(refused) => {
@@ -340,6 +340,16 @@ fn names_home<'a>(entry: &Fields, homes: impl IntoIterator<Item = &'a Path>) -> 
         let home = home.to_string_lossy();
         !home.is_empty() && home != "/" && options.contains(&format!("{home}/"))
     })
+}
+
+/// Whether a folder `refused` is the owner's `home` or sits directly in it, so moving the game
+/// into a folder of its own lets seats have it.
+fn at_home(refused: Refused, folder: &Path, home: &Path) -> bool {
+    match refused {
+        Refused::HoldsHome => folder == home,
+        Refused::SteamSignIn => in_home_itself(folder, home),
+        _ => false,
+    }
 }
 
 /// `folder` sits directly in the owner's `home`: Downloads, Desktop, a Games folder of every game.
@@ -537,7 +547,7 @@ fn unshared_for(refused: Refused) -> Unshared {
     match refused {
         Refused::NotFound | Refused::NotAFolder => Unshared::Missing,
         Refused::UnitUnsafe => Unshared::PathCharacters,
-        Refused::HoldsHome | Refused::SteamAccount => Unshared::NoFolder,
+        Refused::HoldsHome | Refused::SteamSignIn => Unshared::NoFolder,
         Refused::InLibrary => Unshared::SteamLibrary,
         Refused::Unreadable => Unshared::Unreadable,
     }
@@ -663,6 +673,30 @@ mod tests {
         assert!(!in_home_itself(Path::new("/home/u/Games/Celeste"), home));
         assert!(!in_home_itself(Path::new("/home/u"), home));
         assert!(!in_home_itself(Path::new("/mnt/games/Celeste"), home));
+    }
+
+    /// The home itself, or a folder directly in it that holds a Steam, is fixed by moving the
+    /// game; a deeper folder that holds a Steam is not.
+    #[test]
+    fn a_game_at_the_home_is_fixed_by_moving_it() {
+        let home = Path::new("/home/u");
+        assert!(at_home(Refused::HoldsHome, home, home));
+        assert!(!at_home(Refused::HoldsHome, Path::new("/home"), home));
+        assert!(at_home(
+            Refused::SteamSignIn,
+            Path::new("/home/u/.local"),
+            home
+        ));
+        assert!(!at_home(
+            Refused::SteamSignIn,
+            Path::new("/home/u/.local/share"),
+            home
+        ));
+        assert!(!at_home(
+            Refused::InLibrary,
+            Path::new("/home/u/Games"),
+            home
+        ));
     }
 
     #[test]
