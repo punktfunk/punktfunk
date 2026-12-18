@@ -49,6 +49,7 @@ members = [
     "crates/host/pf-portal",
     "crates/host/pf-win-display",
     "crates/host/pf-driver-proto",
+    "crates/host/pf-vr-proto",
     "crates/host/pf-host-config",
     "crates/host/pf-paths",
     "crates/host/pf-paths-win",

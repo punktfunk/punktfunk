@@ -1,0 +1,24 @@
+# The protocol between the punktfunk host and its SteamVR driver: the messages, the pose plane's
+# layout and the socket framing, plus the driver's end of the link. The driver is a cdylib inside
+# SteamVR's vrserver, in Steam's runtime container, so this crate links nothing of the host: no
+# GPU stack, no PipeWire, no libc beyond what rustix calls. Messages and the pose layout build on
+# every target; the socket, the shared memory and the driver's link are Linux-only.
+[package]
+name = "pf-vr-proto"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT OR Apache-2.0"
+description = "punktfunk host <-> SteamVR driver protocol: messages, the pose plane and SOCK_SEQPACKET framing."
+publish = false
+
+[dependencies]
+# Every message and the pose sample are Pod records; pinned to pf-driver-proto's.
+bytemuck = { version = "1.19", features = ["derive"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The socket and its SCM_RIGHTS framing, the pose plane's memfd and mapping, the monotonic clock.
+rustix = { version = "1", features = ["net", "fs", "mm", "time", "process"] }
+
+[lints]
+workspace = true
