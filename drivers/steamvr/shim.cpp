@@ -39,11 +39,23 @@ void pf_activate(uint32_t id, uint64_t container);
 void pf_deactivate();
 void pf_pose(PfPose *out);
 void pf_display(PfDisplay *out);
+void pf_create_swap_set(uint32_t pid, const IVRDriverDirectModeComponent::SwapTextureSetDesc_t *desc,
+    IVRDriverDirectModeComponent::SwapTextureSet_t *out);
+void pf_destroy_swap_set(SharedTextureHandle_t handle);
+void pf_destroy_swap_sets(uint32_t pid);
+void pf_next_swap_index(const SharedTextureHandle_t *handles, uint32_t (*indices)[2]);
+void pf_submit_layer(const IVRDriverDirectModeComponent::SubmitLayerPerEye_t *eyes);
+void pf_present();
+void pf_post_present();
 }
 
 // The layouts Rust mirrors in `ffi.rs`.
 static_assert(sizeof(PfPose) == 120, "PfPose layout");
 static_assert(sizeof(PfDisplay) == 40, "PfDisplay layout");
+static_assert(sizeof(IVRDriverDirectModeComponent::SwapTextureSetDesc_t) == 16, "desc layout");
+static_assert(sizeof(IVRDriverDirectModeComponent::SwapTextureSet_t) == 32, "set layout");
+static_assert(sizeof(IVRDriverDirectModeComponent::SubmitLayerPerEye_t) == 152, "layer layout");
+static_assert(offsetof(IVRDriverDirectModeComponent::SubmitLayerPerEye_t, mHmdPose) == 96, "pose offset");
 
 // A pure virtual call can only come from a broken vtable; the C++ runtime is not linked.
 extern "C" void __cxa_pure_virtual() { abort(); }
@@ -69,7 +81,7 @@ static DriverPose_t driver_pose(const PfPose &p) {
     return d;
 }
 
-class Hmd final : public ITrackedDeviceServerDriver, public IVRDisplayComponent {
+class Hmd final : public ITrackedDeviceServerDriver, public IVRDisplayComponent, public IVRDriverDirectModeComponent {
 public:
     EVRInitError Activate(uint32_t id) override {
         CVRPropertyHelpers *props = VRProperties();
@@ -80,6 +92,7 @@ public:
     void EnterStandby() override {}
     void *GetComponent(const char *name) override {
         if (strcmp(name, IVRDisplayComponent_Version) == 0) return static_cast<IVRDisplayComponent *>(this);
+        if (strcmp(name, IVRDriverDirectModeComponent_Version) == 0) return static_cast<IVRDriverDirectModeComponent *>(this);
         return nullptr;
     }
     void DebugRequest(const char *, char *response, uint32_t size) override {
@@ -135,6 +148,27 @@ public:
         out->v[0] = u;
         out->v[1] = v;
         return true;
+    }
+
+    void CreateSwapTextureSet(uint32_t pid, const SwapTextureSetDesc_t *desc, SwapTextureSet_t *out) override {
+        pf_create_swap_set(pid, desc, out);
+    }
+    void DestroySwapTextureSet(SharedTextureHandle_t handle) override { pf_destroy_swap_set(handle); }
+    void DestroyAllSwapTextureSets(uint32_t pid) override { pf_destroy_swap_sets(pid); }
+    void GetNextSwapTextureSetIndex(SharedTextureHandle_t handles[2], uint32_t (*indices)[2]) override {
+        pf_next_swap_index(handles, indices);
+    }
+    void SubmitLayer(const SubmitLayerPerEye_t (&eyes)[2]) override { pf_submit_layer(eyes); }
+    void Present(SharedTextureHandle_t) override { pf_present(); }
+    void PostPresent(const Throttling_t *) override { pf_post_present(); }
+    void GetFrameTiming(DriverDirectMode_FrameTiming *timing) override {
+        if (timing->m_nSize >= sizeof(DriverDirectMode_FrameTiming)) {
+            timing->m_nNumFramePresents = 1;
+            timing->m_nNumMisPresented = 0;
+            timing->m_nNumDroppedFrames = 0;
+        }
+        // These bits overlap the throttle mask: left set, SteamVR reads them as throttling.
+        timing->m_nReprojectionFlags = 0;
     }
 };
 
@@ -235,6 +269,31 @@ void pf_shim_worn(uint64_t c) {
     p->SetBoolProperty(c, Prop_ContainsProximitySensor_Bool, true);
     VRInputComponentHandle_t worn = 0;
     if (input->CreateBooleanComponent(c, "/proximity", &worn) == VRInputError_None) input->UpdateBooleanComponent(worn, true, 0.0);
+}
+
+bool pf_shim_new_image(uint32_t format, uint32_t width, uint32_t height, uint32_t usage, SharedTextureHandle_t *out) {
+    if (!live()) return false;
+    IVRIPCResourceManagerClient *m = VRIPCResourceManager();
+    return m && m->NewSharedVulkanImage(format, width, height, true, false, false, 1, 1, 0, usage, out);
+}
+
+// A new descriptor for `handle`, or -1. It takes a reference that `pf_shim_unref` drops.
+int pf_shim_fd(SharedTextureHandle_t handle) {
+    if (!live()) return -1;
+    IVRIPCResourceManagerClient *m = VRIPCResourceManager();
+    uint64_t ipc = 0;
+    int fd = -1;
+    if (!m || !m->RefResource(handle, &ipc)) return -1;
+    if (!m->ReceiveSharedFd(ipc, &fd) || fd < 0) {
+        m->UnrefResource(handle);
+        return -1;
+    }
+    return fd;
+}
+
+void pf_shim_unref(SharedTextureHandle_t handle) {
+    if (!live()) return;
+    if (IVRIPCResourceManagerClient *m = VRIPCResourceManager()) m->UnrefResource(handle);
 }
 
 } // extern "C"

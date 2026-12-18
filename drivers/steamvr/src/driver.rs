@@ -9,6 +9,7 @@ use crate::ffi::{self, PfDisplay, PfPose};
 use crate::gpu::Gpu;
 use crate::link::{self, Shared};
 use crate::pose;
+use crate::present::{FrameEvents, Frames};
 use pf_vr_proto::msg::SessionStart;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -51,6 +52,7 @@ struct Driver {
     shared: Arc<Shared>,
     thread: Mutex<Option<JoinHandle<()>>>,
     gpu: Arc<Gpu>,
+    frames: Arc<Frames>,
     device: Mutex<Device>,
     /// The headset's device index, or [`NO_DEVICE`] before `Activate`.
     id: AtomicU32,
@@ -118,17 +120,26 @@ pub fn init() -> bool {
         }
     };
     ffi::log(&format!(
-        "renders on {} ({:016x}), {} pool formats",
+        "renders on {} ({:016x}), {} pool formats, queue priority {:?}",
         gpu.name,
         gpu.adapter_id(),
-        gpu.caps.len()
+        gpu.caps.len(),
+        gpu.class
     ));
     let shared = Arc::new(Shared::default());
+    let frames = match Frames::new(gpu.clone(), shared.clone()) {
+        Ok(f) => f,
+        Err(e) => {
+            ffi::log(&format!("frame path: {e}"));
+            return false;
+        }
+    };
+    let events = FrameEvents(frames.clone());
     let Some(path) = pf_vr_proto::default_socket() else {
         ffi::log("vr link: HOME is not set");
         return false;
     };
-    let thread = match link::spawn(shared.clone(), path, gpu.caps.clone(), ()) {
+    let thread = match link::spawn(shared.clone(), path, gpu.caps.clone(), events) {
         Ok(t) => t,
         Err(e) => {
             ffi::log(&format!("start the vr link thread: {e}"));
@@ -143,6 +154,7 @@ pub fn init() -> bool {
         shared,
         thread: Mutex::new(Some(thread)),
         gpu,
+        frames,
         device: Mutex::default(),
         id: AtomicU32::new(NO_DEVICE),
     });
@@ -150,6 +162,11 @@ pub fn init() -> bool {
     let session = d.shared.state().session;
     d.follow(session.as_ref());
     true
+}
+
+/// The frame path, between `Init` and `Cleanup`.
+pub fn frames() -> Option<Arc<Frames>> {
+    driver().map(|d| d.frames.clone())
 }
 
 pub fn cleanup() {

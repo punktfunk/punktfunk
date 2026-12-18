@@ -10,6 +10,7 @@
 use pf_vr_proto::msg::FormatModifier;
 use pf_vr_proto::{XB24, XB30};
 use std::ffi::CStr;
+use std::sync::Mutex;
 
 use ash::vk;
 
@@ -32,8 +33,18 @@ pub struct Gpu {
     pub instance: ash::Instance,
     pub pdev: vk::PhysicalDevice,
     pub dev: ash::Device,
+    /// The one queue. Every submit takes this lock: a queue is externally synchronised.
+    pub queue: Mutex<vk::Queue>,
+    pub family: u32,
+    /// Where an image goes to other processes and comes back from: `VK_QUEUE_FAMILY_FOREIGN_EXT`
+    /// when the device has it.
+    pub foreign: u32,
+    pub semaphore_fd: ash::khr::external_semaphore_fd::Device,
+    pub memory_fd: ash::khr::external_memory_fd::Device,
     pub uuid: [u8; 16],
     pub name: String,
+    /// The queue's global priority, when the driver granted one above the default.
+    pub class: Option<vk::QueueGlobalPriorityKHR>,
     /// What the driver can render into, for the host's pool.
     pub caps: Vec<FormatModifier>,
 }
@@ -87,30 +98,78 @@ impl Gpu {
         if foreign {
             names.push(ash::ext::queue_family_foreign::NAME.as_ptr());
         }
+        let global = [
+            ash::khr::global_priority::NAME,
+            ash::ext::global_priority::NAME,
+        ]
+        .into_iter()
+        .find(|&n| has(n));
+        if let Some(ext) = global {
+            names.push(ext.as_ptr());
+        }
+        // The copy runs in the frame's budget beside a game that may fill the GPU: ask for the
+        // highest class the driver grants, as the compositor does.
+        let classes = [
+            vk::QueueGlobalPriorityKHR::REALTIME,
+            vk::QueueGlobalPriorityKHR::HIGH,
+        ];
+        let mut ladder = classes.iter().take(if global.is_some() { 2 } else { 0 });
         let priority = [1.0];
-        let queues = [vk::DeviceQueueCreateInfo::default()
-            .queue_family_index(family)
-            .queue_priorities(&priority)];
-        let mut v12 = vk::PhysicalDeviceVulkan12Features::default().timeline_semaphore(true);
-        let mut v13 = vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true);
-        let features =
-            vk::PhysicalDeviceFeatures::default().shader_sampled_image_array_dynamic_indexing(true);
-        let info = vk::DeviceCreateInfo::default()
-            .queue_create_infos(&queues)
-            .enabled_extension_names(&names)
-            .enabled_features(&features)
-            .push_next(&mut v12)
-            .push_next(&mut v13);
-        // SAFETY: `info` and everything it points to live across the call.
-        let dev = unsafe { instance.create_device(pdev, &info, None) }
-            .map_err(|e| format!("create the vulkan device: {e}"))?;
+        let (dev, class) = loop {
+            let class = ladder.next().copied();
+            let mut global_info = vk::DeviceQueueGlobalPriorityCreateInfoKHR::default()
+                .global_priority(class.unwrap_or(vk::QueueGlobalPriorityKHR::MEDIUM));
+            let mut queue = vk::DeviceQueueCreateInfo::default()
+                .queue_family_index(family)
+                .queue_priorities(&priority);
+            if class.is_some() {
+                queue = queue.push_next(&mut global_info);
+            }
+            let queues = [queue];
+            let mut v12 = vk::PhysicalDeviceVulkan12Features::default().timeline_semaphore(true);
+            let mut v13 = vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true);
+            let features = vk::PhysicalDeviceFeatures::default()
+                .shader_sampled_image_array_dynamic_indexing(true);
+            let names = if class.is_some() {
+                &names[..]
+            } else {
+                &names[..names.len() - usize::from(global.is_some())]
+            };
+            let info = vk::DeviceCreateInfo::default()
+                .queue_create_infos(&queues)
+                .enabled_extension_names(names)
+                .enabled_features(&features)
+                .push_next(&mut v12)
+                .push_next(&mut v13);
+            // SAFETY: `info` and everything it points to live across the call.
+            match unsafe { instance.create_device(pdev, &info, None) } {
+                Ok(dev) => break (dev, class),
+                Err(
+                    vk::Result::ERROR_NOT_PERMITTED_KHR | vk::Result::ERROR_INITIALIZATION_FAILED,
+                ) if class.is_some() => {}
+                Err(e) => return Err(format!("create the vulkan device: {e}")),
+            }
+        };
+        // SAFETY: queue 0 of `family` was asked for above.
+        let queue = unsafe { dev.get_device_queue(family, 0) };
+        let semaphore_fd = ash::khr::external_semaphore_fd::Device::new(&instance, &dev);
+        let memory_fd = ash::khr::external_memory_fd::Device::new(&instance, &dev);
         let mut gpu = Gpu {
             _entry: entry,
             instance,
             pdev,
+            semaphore_fd,
+            memory_fd,
             dev,
+            queue: Mutex::new(queue),
+            family,
+            foreign: match foreign {
+                true => vk::QUEUE_FAMILY_FOREIGN_EXT,
+                false => vk::QUEUE_FAMILY_EXTERNAL,
+            },
             uuid,
             name,
+            class,
             caps: Vec::new(),
         };
         gpu.caps = gpu.attachable();

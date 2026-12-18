@@ -34,10 +34,45 @@ pub struct PfDisplay {
     pub projection: [[f32; 4]; 2],
 }
 
-const _: () = assert!(size_of::<PfPose>() == 120 && size_of::<PfDisplay>() == 40);
+/// OpenVR's `SwapTextureSetDesc_t`. `format` is a `VkFormat` on Linux.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct SwapDesc {
+    pub width: u32,
+    pub height: u32,
+    pub format: u32,
+    pub samples: u32,
+}
 
-// The definitions in shim.cpp, with the same parameter types. Each one checks
-// vrserver's interface for null, so every call is sound with or without vrserver around.
+/// OpenVR's `SwapTextureSet_t`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SwapSet {
+    pub handles: [u64; 3],
+    pub flags: u32,
+}
+
+/// OpenVR's `SubmitLayerPerEye_t`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LayerEye {
+    pub texture: u64,
+    pub depth: u64,
+    /// uMin, vMin, uMax, vMax.
+    pub bounds: [f32; 4],
+    pub projection: [[f32; 4]; 4],
+    /// The head pose the layer was drawn for, a 3×4 row-major matrix.
+    pub pose: [[f32; 4]; 3],
+    /// How far ahead of the `SubmitLayer` call the pose was predicted.
+    pub prediction_s: f32,
+}
+
+const _: () = assert!(size_of::<PfPose>() == 120 && size_of::<PfDisplay>() == 40);
+const _: () = assert!(size_of::<SwapDesc>() == 16 && size_of::<SwapSet>() == 32);
+const _: () = assert!(size_of::<LayerEye>() == 152 && std::mem::offset_of!(LayerEye, pose) == 96);
+
+// The definitions in shim.cpp, with the same parameter types. Each one does nothing without a
+// driver context, so every call is sound with or without vrserver around.
 unsafe extern "C" {
     fn pf_shim_factory(name: *const c_char, code: *mut c_int) -> *mut c_void;
     fn pf_shim_log(line: *const c_char);
@@ -49,6 +84,17 @@ unsafe extern "C" {
     pub safe fn pf_shim_prop_u64(container: u64, prop: u32, value: u64);
     fn pf_shim_prop_str(container: u64, prop: u32, value: *const c_char);
     pub safe fn pf_shim_worn(container: u64);
+    fn pf_shim_new_image(format: u32, width: u32, height: u32, usage: u32, out: *mut u64) -> bool;
+    /// A new descriptor the caller owns, or -1. Takes a reference on `handle`.
+    pub safe fn pf_shim_fd(handle: u64) -> c_int;
+    pub safe fn pf_shim_unref(handle: u64);
+}
+
+/// A new shared image from vrserver, with the one reference its creation holds.
+pub fn new_image(format: u32, width: u32, height: u32, usage: u32) -> Option<u64> {
+    let mut handle = 0;
+    // SAFETY: `handle` is a local the call writes.
+    unsafe { pf_shim_new_image(format, width, height, usage, &mut handle) }.then_some(handle)
 }
 
 /// One line in vrserver's log, prefixed with the driver's name by vrserver.
@@ -143,4 +189,63 @@ unsafe extern "C" fn pf_display(out: *mut PfDisplay) {
     let display = guard(driver::FALLBACK_DISPLAY, driver::display);
     // SAFETY: the caller hands a writable `PfDisplay`.
     unsafe { out.write(display) };
+}
+
+fn frames() -> Option<std::sync::Arc<crate::present::Frames>> {
+    driver::frames()
+}
+
+/// # Safety
+/// `desc` points to a whole `SwapDesc` and `out` to a writable `SwapSet`.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn pf_create_swap_set(pid: u32, desc: *const SwapDesc, out: *mut SwapSet) {
+    // SAFETY: the caller hands a whole `SwapDesc`.
+    let desc = unsafe { *desc };
+    let set = guard(SwapSet::default(), || {
+        frames().map_or_else(SwapSet::default, |f| f.create_set(pid, &desc))
+    });
+    // SAFETY: the caller hands a writable `SwapSet`.
+    unsafe { out.write(set) };
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn pf_destroy_swap_set(handle: u64) {
+    guard((), || frames().map_or((), |f| f.destroy_set(handle)));
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn pf_destroy_swap_sets(pid: u32) {
+    guard((), || frames().map_or((), |f| f.destroy_sets(pid)));
+}
+
+/// # Safety
+/// `handles` points to two handles and `indices` to two writable indices.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn pf_next_swap_index(handles: *const [u64; 2], indices: *mut [u32; 2]) {
+    // SAFETY: the caller hands two handles.
+    let handles = unsafe { *handles };
+    let next = guard([0; 2], || {
+        frames().map_or([0; 2], |f| handles.map(|h| f.next_index(h)))
+    });
+    // SAFETY: the caller hands two writable indices.
+    unsafe { indices.write(next) };
+}
+
+/// # Safety
+/// `eyes` points to two whole `LayerEye`s.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn pf_submit_layer(eyes: *const [LayerEye; 2]) {
+    // SAFETY: the caller hands two whole layers.
+    let eyes = unsafe { *eyes };
+    guard((), || frames().map_or((), |f| f.submit_layer(&eyes)));
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn pf_present() {
+    guard((), || frames().map_or((), |f| f.present()));
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn pf_post_present() {
+    guard((), || frames().map_or((), |f| f.post_present()));
 }

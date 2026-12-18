@@ -79,6 +79,7 @@ members = [
     "tools/scroll-probe",
     "tools/vr-fake-driver",
     "drivers/steamvr",
+    "tools/vr-probe-host",
     "tools/wgc-probe",
     "tools/wl-scanout-probe",
     # Every message a person reads, and the crate that compiles them (l10n/README.md).
