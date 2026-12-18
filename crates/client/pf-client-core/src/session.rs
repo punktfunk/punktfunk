@@ -12,6 +12,7 @@
 use crate::audio;
 pub use crate::host_text::launch_refusal;
 use crate::host_text::{launch_notice, start_line};
+use crate::sides::stream::lean_stereo;
 use crate::video::{DecodedFrame, DecodedImage, Decoder};
 use punktfunk_core::client::{ConnectParams, Decoded, NativeClient};
 use punktfunk_core::config::{CompositorPref, GamepadPref, Mode};
@@ -2290,19 +2291,6 @@ fn spawn_audio(
         .ok()
 }
 
-/// Turn down the channel away from `lean` ([`SessionHandle::lean`]) in interleaved stereo.
-/// Any other layout, and a lean of zero, play untouched.
-fn lean_stereo(pcm: &mut [f32], channels: usize, lean: f32) {
-    if channels != 2 || lean == 0.0 {
-        return;
-    }
-    let gains = [(1.0 - lean).min(1.0), (1.0 + lean).min(1.0)];
-    for frame in pcm.chunks_exact_mut(2) {
-        frame[0] *= gains[0];
-        frame[1] *= gains[1];
-    }
-}
-
 /// One audio format's decoder, player and pull loop, from the host-resolved `fmt`, never the
 /// request. `first` is the packet that opened this format, played before anything is pulled.
 /// `name` is the player's name in the mixer ([`SessionParams::audio_name`]); `lean` the
@@ -2546,20 +2534,6 @@ fn parse_debug_reconfigure(s: &str) -> Option<(Mode, Duration)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A lean turns down only the far channel, and only in stereo.
-    #[test]
-    fn a_lean_turns_down_the_far_channel() {
-        let mut pcm = [1.0f32, 1.0, 0.5, 0.5];
-        lean_stereo(&mut pcm, 2, -0.5);
-        assert_eq!(pcm, [1.0, 0.5, 0.5, 0.25], "leaning left");
-        let mut pcm = [1.0f32, 1.0];
-        lean_stereo(&mut pcm, 2, 1.0);
-        assert_eq!(pcm, [0.0, 1.0], "all right");
-        let mut pcm = [1.0f32; 6];
-        lean_stereo(&mut pcm, 6, -1.0);
-        assert_eq!(pcm, [1.0; 6], "surround plays untouched");
-    }
 
     fn hdr_facts(wish: bool, asks: bool, answer: Option<bool>, now: Instant) -> HdrFacts {
         HdrFacts {

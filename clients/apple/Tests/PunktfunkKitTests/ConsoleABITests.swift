@@ -150,6 +150,44 @@ final class ConsoleABITests: XCTestCase {
     }
     #endif
 
+    /// A Mac's window opens a second side for the keyboard, and its console's map answers through
+    /// the bridge; every other Apple device keeps one side.
+    @MainActor
+    func testOnlyAMacWindowSplits() throws {
+        let mac = SidesBridge(mac: true)
+        mac.step(["event": "size", "w": 800, "h": 600])
+        let opened = try XCTUnwrap(mac.step(["event": "open"]))
+        XCTAssertEqual(opened.sides.map(\.rect), [[0, 0, 400, 600], [400, 0, 400, 600]])
+        XCTAssertEqual(opened.opened?.side, 1)
+        XCTAssertNil(opened.rest)
+        let bridge = try XCTUnwrap(ConsoleBridge(
+            options: #"{"device_name": "Test", "gpu_cache_bytes": 0, "settings": {}}"#,
+            device: device, queue: queue))
+        bridge.setSides(mac, side: 0)
+        bridge.openMap(mac, for: .keyboard)
+        XCTAssertEqual(bridge.mapWho, .keyboard)
+        XCTAssertNil(bridge.takeMap(mac), "nothing answered yet")
+        let one = SidesBridge(mac: false)
+        XCTAssertEqual(one.step(["event": "open"])?.sides.count, 1)
+        XCTAssertNotNil(SidesBridge.words?.title)
+    }
+
+    /// A map over a stream hears only the controller it was opened for, by its wire pad; a
+    /// map for the keyboard, or one whose controller rests, hears none.
+    func testAMapHearsOnlyTheControllerItWasOpenedFor() {
+        let rows: [(ConsoleBridge.MapWho, UInt32?, UInt32?, Bool)] = [
+            (.pad(7), 1, 1, true),
+            (.pad(7), 0, 1, false),
+            (.pad(7), nil, 1, false),
+            (.pad(7), 1, nil, false),
+            (.keyboard, 1, 1, false),
+            (.none, 0, 0, false),
+        ]
+        for (who, press, index, hears) in rows {
+            XCTAssertEqual(who.hears(press: press, index: index), hears, "\(who) \(String(describing: press))")
+        }
+    }
+
     /// With nothing typed into its prompt, the console hands over nothing and writes nothing;
     /// a NULL buffer is refused, not written through.
     @MainActor

@@ -801,7 +801,7 @@ public final class StreamViewController: StreamViewControllerBase {
             #if os(iOS)
             self.streamView.syncTouchpadFrames() // the ring may have switched the touch mode
             #endif
-            let open = (note.object as? NSNumber)?.boolValue == true
+            let open = note.userInfo?["open"] as? Bool == true
             if open, self.view.window?.windowScene?.activationState != .foregroundActive { return }
             guard self.ringHoldsPointer != open else { return }
             self.ringHoldsPointer = open

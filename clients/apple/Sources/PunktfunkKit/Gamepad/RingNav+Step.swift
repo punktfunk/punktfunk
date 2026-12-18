@@ -84,7 +84,7 @@ extension RingNav {
                 return (s, [.haptic(r.enabled ? .press : .refuse), .tap])
             case .back:
                 s.sheet = false
-            case .centre:
+            case .centre, .tertiary:
                 return (s, [])
             }
             return (s, [.haptic(.press)])
@@ -101,6 +101,7 @@ extension RingNav {
         case .up: s.highlight = 0
         case .down: s.highlight = 3
         case .centre: s.highlight = 6
+        case .tertiary: return (s, [])
         case .confirm:
             guard h < 6 else {
                 s.cursor = 0

@@ -7,17 +7,20 @@
 //! `push`, `art`, `avatar`, `take_unlock`, `next_event` and `drain_cmds` are safe from any
 //! thread. The JSON is `pf_console_ui::bridge`'s, which Android speaks too.
 
+use crate::sides::{side_id, PunktfunkSides};
 use pf_client_core::connect::ConnectOutcome;
 use pf_client_core::console::{OverlayAction, SessionPhase};
+use pf_client_core::sides::board::Board;
+use pf_client_core::sides::{MapAction, Who};
 use pf_console_ui::bridge::{self, CreateOptions, Event, MenuCode, Pads, Published, Push, Routed};
 use pf_console_ui::console::FrameCost;
 use pf_console_ui::{
-    Console, ConsoleEntry, ConsoleHandles, InputSource, Insets, Platform, Prompt, SnapshotStore,
-    Viewport,
+    Console, ConsoleEntry, ConsoleHandles, InputSource, Insets, Map, Platform, Prompt,
+    SnapshotStore, Viewport,
 };
 use punktfunk_core::quic::v2::msg::{ProfileUnlock, UNLOCK_PASSWORD, UNLOCK_PASSWORD_MAX};
 use skia_safe::gpu::{self, mtl, DirectContext, SurfaceOrigin};
-use skia_safe::ColorType;
+use skia_safe::{Color, ColorType, Surface};
 use std::collections::VecDeque;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -173,6 +176,9 @@ struct Shell {
     /// refuses a mismatch, so a refused wrap tries [`COLOR_TYPES`] and sticks with the one
     /// that takes.
     color_type: ColorType,
+    /// The compact map this console draws for a controller with no side, and what it answered.
+    compact: Option<Map>,
+    compact_answer: Option<MapAction>,
 }
 
 /// The idle redraw's clock. `wants_frame` asks before Swift takes a drawable, and the frame
@@ -205,7 +211,7 @@ impl IdleClock {
     }
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -231,13 +237,13 @@ unsafe fn image_args<'a>(
 }
 
 /// Run `f`, turning a panic into `default`: unwinding across the C boundary is undefined.
-fn guard<T>(default: T, f: impl FnOnce() -> T) -> T {
+pub(crate) fn guard<T>(default: T, f: impl FnOnce() -> T) -> T {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or(default)
 }
 
 /// # Safety
 /// `p` is NULL or a NUL-terminated string.
-unsafe fn str_arg<'a>(p: *const c_char) -> Option<&'a str> {
+pub(crate) unsafe fn str_arg<'a>(p: *const c_char) -> Option<&'a str> {
     if p.is_null() {
         return None;
     }
@@ -255,7 +261,7 @@ fn json<T: serde::de::DeserializeOwned>(text: &str) -> Option<T> {
     }
 }
 
-fn out_string(s: String) -> *mut c_char {
+pub(crate) fn out_string(s: String) -> *mut c_char {
     CString::new(s).map_or(std::ptr::null_mut(), CString::into_raw)
 }
 
@@ -333,6 +339,8 @@ pub unsafe extern "C" fn punktfunk_console_new(
                 cost: FrameCost::default(),
                 clock: IdleClock::default(),
                 color_type: ColorType::BGRA1010102,
+                compact: None,
+                compact_answer: None,
             }),
             handles,
             store,
@@ -406,27 +414,8 @@ pub unsafe extern "C" fn punktfunk_console_frame(
             return false;
         }
         let started = Instant::now();
-        // SAFETY: a live texture from this device, per the contract; Skia retains it while
-        // the render target lives.
-        let info = unsafe { mtl::TextureInfo::new(mtl_texture.cast_const()) };
-        let target = gpu::backend_render_targets::make_mtl((width as i32, height as i32), &info);
-        let mut wrapped = None;
-        for ct in std::iter::once(shell.color_type).chain(COLOR_TYPES) {
-            wrapped = gpu::surfaces::wrap_backend_render_target(
-                &mut shell.context,
-                &target,
-                SurfaceOrigin::TopLeft,
-                ct,
-                None,
-                None,
-            );
-            if wrapped.is_some() {
-                shell.color_type = ct;
-                break;
-            }
-        }
-        let Some(mut surface) = wrapped else {
-            tracing::error!("console: Skia could not wrap the {width}×{height} texture");
+        // SAFETY: a live texture from this device, per the contract.
+        let Some(mut surface) = (unsafe { wrap(&mut shell, mtl_texture, width, height) }) else {
             return false;
         };
         if shell
@@ -473,6 +462,39 @@ pub unsafe extern "C" fn punktfunk_console_frame(
         c.publish(&mut shell);
         true
     })
+}
+
+/// `mtl_texture` as a Skia surface, in the colour type it last took.
+///
+/// # Safety
+/// `mtl_texture` is a live `id<MTLTexture>` from the console's device, render-target usable, at
+/// least `width`×`height`.
+unsafe fn wrap(
+    shell: &mut Shell,
+    mtl_texture: *mut c_void,
+    width: u32,
+    height: u32,
+) -> Option<Surface> {
+    // SAFETY: a live texture from this device, per the contract; Skia retains it while the
+    // render target lives.
+    let info = unsafe { mtl::TextureInfo::new(mtl_texture.cast_const()) };
+    let target = gpu::backend_render_targets::make_mtl((width as i32, height as i32), &info);
+    for ct in std::iter::once(shell.color_type).chain(COLOR_TYPES) {
+        let wrapped = gpu::surfaces::wrap_backend_render_target(
+            &mut shell.context,
+            &target,
+            SurfaceOrigin::TopLeft,
+            ct,
+            None,
+            None,
+        );
+        if wrapped.is_some() {
+            shell.color_type = ct;
+            return wrapped;
+        }
+    }
+    tracing::error!("console: Skia could not wrap the {width}×{height} texture");
+    None
 }
 
 /// Whether `punktfunk_console_frame` at `width`×`height` would draw now. Ask before taking a
@@ -531,6 +553,10 @@ pub unsafe extern "C" fn punktfunk_console_menu(
         let Some(mut shell) = c.shell() else {
             return true;
         };
+        if let (Some(map), MenuCode::Menu(ev)) = (shell.compact.as_mut(), code) {
+            shell.compact_answer = map.menu(ev).or(shell.compact_answer);
+            return true;
+        }
         let pulse = match code {
             MenuCode::Ok(down) => shell.console.ok(down, source),
             MenuCode::Menu(ev) => shell.console.menu(ev, source),
@@ -577,6 +603,7 @@ pub unsafe extern "C" fn punktfunk_console_holds_launch(c: *const PunktfunkConso
 /// Touch or mouse in texture pixels: kind 0 move, 1 primary down (a mouse, acts at once),
 /// 2 primary up, 3 secondary down (= Back), 4 wheel (`dy` steps, + = up), 5 cancel,
 /// 6 primary down from a finger — deferred, so a swipe scrolls instead. `true` = consumed.
+/// While the compact map is held, which a controller answers, the pointer acts on nothing.
 ///
 /// # Safety
 /// `c` is live.
@@ -599,6 +626,9 @@ pub unsafe extern "C" fn punktfunk_console_pointer(
         let Some(mut shell) = c.shell() else {
             return false;
         };
+        if shell.compact.is_some() {
+            return true;
+        }
         let used = shell.console.pointer(input);
         c.publish(&mut shell);
         used
@@ -678,6 +708,222 @@ pub unsafe extern "C" fn punktfunk_console_phase(
         };
         shell.console.session_phase(phase);
         c.publish(&mut shell);
+    })
+}
+
+/// The window's sides changed, or this console first hears them: `side` is the one it draws.
+/// The board groups by side, the hint tray offers the map, and an open map follows.
+///
+/// # Safety
+/// `c` and `s` are live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_console_set_sides(
+    c: *const PunktfunkConsole,
+    s: *const PunktfunkSides,
+    side: u32,
+) {
+    guard((), || {
+        // SAFETY: live per the contract.
+        let (Some(c), Some(s)) = (unsafe { c.as_ref() }, unsafe { s.as_ref() }) else {
+            return;
+        };
+        let Some(mut shell) = c.shell() else {
+            return;
+        };
+        let inner = s.inner();
+        (shell.console).set_sides(inner.window.sides(), side_id(side), inner.plays());
+        if let Some(map) = shell.compact.as_mut() {
+            map.refresh(inner.window.sides(), inner.plays());
+        }
+    })
+}
+
+/// Opens the map over this console for controller `pad`, or for the keyboard. Until it closes,
+/// send this console only that one's menu events. Nothing opens before
+/// `punktfunk_console_set_sides`.
+///
+/// # Safety
+/// `c` and `s` are live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_console_open_map(
+    c: *const PunktfunkConsole,
+    s: *const PunktfunkSides,
+    keyboard: bool,
+    pad: i32,
+) {
+    guard((), || {
+        // SAFETY: live per the contract.
+        let (Some(c), Some(s)) = (unsafe { c.as_ref() }, unsafe { s.as_ref() }) else {
+            return;
+        };
+        let Some(mut shell) = c.shell() else {
+            return;
+        };
+        let who = if keyboard {
+            Who::Keyboard
+        } else {
+            Who::Pad(pad as u32)
+        };
+        shell.console.open_map(s.inner().window.sides(), who);
+    })
+}
+
+/// Holds the compact map for controller `pad`, which has no side during a split: this
+/// console's menu events go to it, and `punktfunk_console_frame_map` draws it, until it answers.
+///
+/// # Safety
+/// `c` and `s` are live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_console_open_compact(
+    c: *const PunktfunkConsole,
+    s: *const PunktfunkSides,
+    pad: i32,
+) {
+    guard((), || {
+        // SAFETY: live per the contract.
+        let (Some(c), Some(s)) = (unsafe { c.as_ref() }, unsafe { s.as_ref() }) else {
+            return;
+        };
+        let Some(mut shell) = c.shell() else {
+            return;
+        };
+        let inner = s.inner();
+        shell.compact = Some(Map::compact(
+            inner.window.sides(),
+            pad as u32,
+            inner.plays(),
+        ));
+    })
+}
+
+/// Who the open map is for: 0 none, 1 the keyboard, 2 the controller written to `pad`. The
+/// compact map counts.
+///
+/// # Safety
+/// `c` is live; `pad` is NULL or a writable `int32_t`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_console_map_who(
+    c: *const PunktfunkConsole,
+    pad: *mut i32,
+) -> u8 {
+    guard(0, || {
+        // SAFETY: live per the contract.
+        let Some(c) = (unsafe { c.as_ref() }) else {
+            return 0;
+        };
+        let Some(shell) = c.shell() else {
+            return 0;
+        };
+        let who = match (&shell.compact, shell.console.map_open()) {
+            (Some(map), _) => Some(map.who()),
+            (None, who) => who,
+        };
+        match who {
+            None => 0,
+            Some(Who::Keyboard) => 1,
+            Some(Who::Pad(p)) => {
+                // SAFETY: NULL or writable per the contract.
+                if let Some(out) = unsafe { pad.as_mut() } {
+                    *out = p as i32;
+                }
+                2
+            }
+        }
+    })
+}
+
+/// What the map asked since the last call, carried out on the window's sides: a click on the
+/// chip or the hint tray's ☰ opens the map for the keyboard, and each answer acts as the
+/// desktop's run loop acts. The board after them, as `punktfunk_sides_step` answers it, or NULL
+/// when nothing changed. A closed side's stream is the caller's to end. Free with
+/// `punktfunk_console_string_free`.
+///
+/// # Safety
+/// `c` and `s` are live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_console_take_map(
+    c: *const PunktfunkConsole,
+    s: *const PunktfunkSides,
+) -> *mut c_char {
+    guard(std::ptr::null_mut(), || {
+        // SAFETY: live per the contract.
+        let (Some(c), Some(s)) = (unsafe { c.as_ref() }, unsafe { s.as_ref() }) else {
+            return std::ptr::null_mut();
+        };
+        let Some(mut shell) = c.shell() else {
+            return std::ptr::null_mut();
+        };
+        let mut inner = s.inner();
+        if shell.console.map_asked() {
+            shell.console.open_map(inner.window.sides(), Who::Keyboard);
+        }
+        let mut actions: Vec<MapAction> =
+            std::iter::from_fn(|| shell.console.take_map_action()).collect();
+        actions.extend(shell.compact_answer.take());
+        if shell.compact.is_some() && actions.iter().any(|a| matches!(a, MapAction::Move(..))) {
+            shell.compact = None;
+        }
+        actions.retain(|a| *a != MapAction::Cancel);
+        let mut board: Option<Board> = None;
+        for action in actions {
+            let next = inner.window.act(action);
+            inner.forget_closed(&next);
+            board = Some(match board {
+                Some(b) => Board {
+                    opened: next.opened.or(b.opened),
+                    closed: next.closed.or(b.closed),
+                    ..next
+                },
+                None => next,
+            });
+        }
+        board.map_or(std::ptr::null_mut(), |b| {
+            out_string(serde_json::to_string(&b).unwrap_or_default())
+        })
+    })
+}
+
+/// Draws only the map, the compact one first, over a clear texture: a side whose console is
+/// off screen during a stream mounts this over the picture. `false`: the texture was refused,
+/// present nothing.
+///
+/// # Safety
+/// `c` is live. `mtl_texture` is as `punktfunk_console_frame` takes it, with an alpha the
+/// layer blends.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_console_frame_map(
+    c: *const PunktfunkConsole,
+    mtl_texture: *mut c_void,
+    width: u32,
+    height: u32,
+) -> bool {
+    guard(false, || {
+        // SAFETY: live per the contract.
+        let Some(c) = (unsafe { c.as_ref() }) else {
+            return false;
+        };
+        let Some(mut shell) = c.shell() else {
+            return false;
+        };
+        if mtl_texture.is_null() || width == 0 || height == 0 {
+            return false;
+        }
+        // SAFETY: a live texture from this device, per the contract.
+        let Some(mut surface) = (unsafe { wrap(&mut shell, mtl_texture, width, height) }) else {
+            return false;
+        };
+        surface.canvas().clear(Color::TRANSPARENT);
+        {
+            let pads = lock(&c.pads);
+            let Shell {
+                console, compact, ..
+            } = &mut *shell;
+            console.draw_map_alone(surface.canvas(), compact.as_mut(), width, height, &pads.2);
+        }
+        drop(surface);
+        let _ = shell.context.flush_and_submit();
+        c.publish(&mut shell);
+        true
     })
 }
 
@@ -874,7 +1120,8 @@ pub unsafe extern "C" fn punktfunk_console_set_languages(languages_json: *const 
 }
 
 /// Free a string from `punktfunk_console_next_event`, `punktfunk_console_drain_cmds`,
-/// `punktfunk_console_palettes` or `punktfunk_players_step`.
+/// `punktfunk_console_palettes`, `punktfunk_console_take_map`, `punktfunk_players_step` or a
+/// `punktfunk_sides_*` call.
 ///
 /// # Safety
 /// `s` is NULL or one of those strings, freed once.
@@ -1130,6 +1377,50 @@ mod tests {
             assert_eq!(moved, want, "{name}");
             // SAFETY: from `punktfunk_console_new` on this thread, and not used again.
             unsafe { punktfunk_console_free(c) };
+        }
+    }
+
+    /// The map over a console answers through `take_map`, which acts on the window's sides: the
+    /// keyboard opens a side, then a controller with no side picks one on the compact map.
+    #[test]
+    fn the_map_acts_on_the_windows_sides() {
+        use crate::sides::{punktfunk_sides_free, punktfunk_sides_new, punktfunk_sides_step};
+        let c = metal_console();
+        let s = punktfunk_sides_new(true);
+        let board = |raw: *mut c_char| {
+            assert!(!raw.is_null(), "a board");
+            // SAFETY: a NUL-terminated string from this crate, freed once.
+            let text = unsafe { CStr::from_ptr(raw) }.to_str().unwrap().to_owned();
+            // SAFETY: as above, and not used again.
+            unsafe { punktfunk_console_string_free(raw) };
+            serde_json::from_str::<serde_json::Value>(&text).unwrap()
+        };
+        let mut pad = 0;
+        // SAFETY: a live console and sides on this thread, NUL-terminated literals, and a
+        // writable pad; both freed once at the end.
+        unsafe {
+            punktfunk_console_set_sides(c, s, 0);
+            assert!(punktfunk_console_take_map(c, s).is_null(), "nothing asked");
+            punktfunk_console_open_map(c, s, true, 0);
+            assert_eq!(punktfunk_console_map_who(c, &mut pad), 1, "the keyboard's");
+            punktfunk_console_menu(c, 4, 0);
+            let opened = board(punktfunk_console_take_map(c, s));
+            assert_eq!(opened["opened"]["side"], 1, "{opened}");
+            assert_eq!(
+                punktfunk_console_map_who(c, &mut pad),
+                0,
+                "an answer closes it"
+            );
+            let raw = punktfunk_sides_step(s, c"{\"event\":\"in_use\",\"pads\":[5]}".as_ptr());
+            assert_eq!(board(raw)["sideless"], serde_json::json!([5]));
+            punktfunk_console_open_compact(c, s, 5);
+            assert_eq!((punktfunk_console_map_who(c, &mut pad), pad), (2, 5));
+            punktfunk_console_menu(c, 4, 1);
+            let placed = board(punktfunk_console_take_map(c, s));
+            assert_eq!(placed["sideless"], serde_json::json!([]), "{placed}");
+            assert_eq!(punktfunk_console_map_who(c, &mut pad), 0);
+            punktfunk_sides_free(s);
+            punktfunk_console_free(c);
         }
     }
 }

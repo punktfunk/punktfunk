@@ -274,6 +274,8 @@ final class SessionPresenter {
     /// one here is the "black bars + stretched" resize artifact. nil until the first frame → `layout`
     /// falls back to `currentMode()`. Main-thread only.
     private var contentSize: CGSize?
+    /// How a frame fills the view in place of the session's `videoFit`, while the view asks it.
+    var fit: VideoFit?
     /// The screen verdict the running pipeline chose its pacing from, and its live source.
     private var builtAdaptive = false
     /// The window's Direct verdict (`setDirectPossible`), re-applied to each pipeline built.
@@ -497,7 +499,7 @@ final class SessionPresenter {
         let scale = contentsScale > 0 ? contentsScale : 1
         let viewPx = (width: Int((bounds.width * scale).rounded()), height: Int((bounds.height * scale).rounded()))
         let placement = aspect.map {
-            VideoFit(name: connection.settings.videoFit)
+            (fit ?? VideoFit(name: connection.settings.videoFit))
                 .place(view: viewPx, frame: (Int($0.width), Int($0.height)))
         }
         let snapped: CGRect

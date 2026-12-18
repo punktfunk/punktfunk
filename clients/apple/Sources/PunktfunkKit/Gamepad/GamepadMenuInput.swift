@@ -132,6 +132,9 @@ public final class GamepadMenuInput {
     /// The side whose console or prompt this steers: it reads the controllers placed there. Nil
     /// reads every controller no stream holds.
     public var side: UUID?
+    /// While set, only these controllers steer, on whatever side, and none a stream holds: a
+    /// map open for one controller hears only it, and one open for the keyboard none.
+    public var only: Set<Int32>?
     private var pollTimer: Timer?
     /// Whether a pad the poll can read is attached: the two sources `livePads` reads.
     private var padWatch: AnyCancellable?
@@ -171,8 +174,9 @@ public final class GamepadMenuInput {
     /// Shoulder buttons (L1 `false` / R1 `true`) — edge-triggered fast-jump steps, optional per
     /// screen. Unset ⇒ the shoulders do nothing.
     public var onShoulder: ((Bool) -> Void)?
-    /// ☰, the Menu or Start button — edge-triggered. Unset ⇒ it does nothing.
-    public var onMenu: (() -> Void)?
+    /// ☰, the Menu or Start button, with the handle of a controller that pressed it —
+    /// edge-triggered. Unset ⇒ it does nothing.
+    public var onMenu: ((Int32) -> Void)?
 
     /// Dead zone, per stick axis: an axis at or below this in size reads as neutral.
     private let deadzone: Float = 0.5
@@ -282,7 +286,8 @@ public final class GamepadMenuInput {
         edge(pad.back, &wasBackPressed) { onBack?() }
         edge(pad.leftShoulder, &wasLeftShoulderPressed) { onShoulder?(false) }
         edge(pad.rightShoulder, &wasRightShoulderPressed) { onShoulder?(true) }
-        edge(pad.menu, &wasMenuPressed) { onMenu?() }
+        let menuBy = steer.first { $0.pad.menu }?.id ?? 0
+        edge(pad.menu, &wasMenuPressed) { onMenu?(menuBy) }
 
         updateDirection(directionFrom(pad))
     }
@@ -292,12 +297,16 @@ public final class GamepadMenuInput {
     /// (handle 0), and the window places it as it places any other.
     private func livePads() -> [(id: Int32, pad: Snapshot)] {
         let sides = manager.sides
+        let reads = { [side, only] (id: Int32) in
+            guard let only else { return sides.menuReads(id, side: side) }
+            return only.contains(id) && sides.stream(holding: id) == nil
+        }
         var pads: [(id: Int32, pad: Snapshot)] = manager.forwarded.compactMap { dc in
-            guard let id = manager.handle(for: dc), sides.menuReads(id, side: side),
+            guard let id = manager.handle(for: dc), reads(id),
                   let g = dc.controller.extendedGamepad else { return nil }
             return (id, Snapshot(g))
         }
-        if sides.menuReads(0, side: side), let sc2 = manager.sc2MenuState {
+        if reads(0), let sc2 = manager.sc2MenuState {
             pads.append((0, Snapshot(sc2: sc2)))
         }
         return pads

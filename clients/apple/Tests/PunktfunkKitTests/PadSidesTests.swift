@@ -201,4 +201,24 @@ final class PadSidesTests: XCTestCase {
         s.bringToFront(w2)
         XCTAssertFalse(s.parked(b))
     }
+
+    /// Only the front window offers the compact map, and never for a controller another
+    /// window placed on a side.
+    func testOnlyTheFrontWindowOffersTheCompactMap() {
+        let (w1, w2) = (UUID(), UUID())
+        let (a1, a2, b) = (UUID(), UUID(), UUID())
+        var s = PadSides()
+        s.place(w1, PadSides.Window(sides: [a1, a2], pads: [1: a1], rest: nil))
+        s.place(w2, PadSides.Window(sides: [b], pads: [7: b], rest: b))
+        s.bringToFront(w1)
+        let rows: [(String, UUID, [Int32])] = [
+            ("the front window offers it", w1, [5]),
+            ("a window not in front offers none", w2, []),
+        ]
+        for (name, window, want) in rows {
+            XCTAssertEqual(s.sideless([5, 7], in: window), want, name)
+        }
+        s.bringToFront(w2)
+        XCTAssertEqual(s.sideless([5], in: w1), [], "the front moved away")
+    }
 }

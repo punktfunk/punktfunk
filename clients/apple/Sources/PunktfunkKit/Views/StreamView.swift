@@ -108,6 +108,8 @@ public struct StreamView: NSViewRepresentable {
     private let onResizeTarget: ResizeTarget?
     private let onDecodedSize: (@Sendable (Int, Int) -> Void)?
     private let endToEndMeter: LatencyMeter?
+    private var keyboardHere = true
+    private var split = false
 
     /// `onShortcut` (main thread) is a keyboard shortcut that fired, in either capture state.
     /// `onFrame`/`onSessionEnd` fire on the pump thread — hop to the main actor for UI.
@@ -141,8 +143,18 @@ public struct StreamView: NSViewRepresentable {
         self.endToEndMeter = endToEndMeter
     }
 
+    /// This stream's side of a split window (CONTEXT.md, *Side*): whether it has the window's
+    /// keyboard, and whether the window shows more than this side. One side has, and is not split.
+    public func side(keyboard: Bool, split: Bool) -> StreamView {
+        var view = self
+        (view.keyboardHere, view.split) = (keyboard, split)
+        return view
+    }
+
     public func makeNSView(context: Context) -> StreamLayerView {
         let view = StreamLayerView()
+        view.keyboardHere = keyboardHere
+        view.split = split
         view.onCaptureChange = onCaptureChange
         view.onShortcut = onShortcut
         view.captureEnabled = captureEnabled
@@ -154,6 +166,8 @@ public struct StreamView: NSViewRepresentable {
     }
 
     public func updateNSView(_ view: StreamLayerView, context: Context) {
+        view.keyboardHere = keyboardHere
+        view.split = split
         view.onCaptureChange = onCaptureChange
         view.onShortcut = onShortcut
         view.captureEnabled = captureEnabled
@@ -203,6 +217,10 @@ public final class StreamLayerView: NSView {
     /// `matchWindow` setting is on (`SettingDefault.matchWindow`). Fed the view's physical-pixel
     /// size on every relayout so the host mode tracks the window (1:1, no presenter resample).
     private var matchFollower: MatchWindowFollower?
+    /// A size this side asked because the window split or became whole again is on its way:
+    /// until a frame at it arrives, or the indicator's timeout, the picture shows whole (`fit`).
+    private var contain = ResizeIndicator()
+    private var containTimeout: DispatchWorkItem?
     /// Last decoded frame size fed into the presenter's aspect-fit. A new-mode IDR after a resize
     /// re-fits the metal sublayer to the REAL content aspect here — `layout()` only re-runs on a
     /// bounds change and a resize-END has none, so without this the layer keeps its pre-resize aspect
@@ -315,6 +333,30 @@ public final class StreamLayerView: NSView {
     public var onResizeTarget: ResizeTarget?
     public var onDecodedSize: (@Sendable (Int, Int) -> Void)?
 
+    /// This view's side has its window's keyboard: only then it captures, runs the keyboard's
+    /// shortcuts and answers Release Mouse. Losing it releases what is held. A window with one
+    /// side always has it. Main-thread only.
+    public var keyboardHere = true {
+        didSet {
+            guard keyboardHere != oldValue else { return }
+            if keyboardHere {
+                attemptPendingCapture()
+            } else {
+                dropReturnCapture()
+                releaseCapture()
+            }
+        }
+    }
+
+    /// The window shows more than this view's side, which then asks for its own size.
+    public var split = false {
+        didSet {
+            guard split != oldValue else { return }
+            matchFollower?.split = split
+            layoutPresenter()
+        }
+    }
+
     /// Main-thread only. False = input capture disabled outright (UI layered over the
     /// stream); flipping to true auto-engages once.
     public var captureEnabled = true {
@@ -356,12 +398,18 @@ public final class StreamLayerView: NSView {
             }
         }
         // The Stream menu's Release Mouse posts this, and so does the session once the grants
-        // lose both pointer and keyboard (`AccessWarning.releasesCapture`). Only the key
-        // window's stream may act, the same ownership rule as the ⌘⎋ toggle.
+        // lose both pointer and keyboard (`AccessWarning.releasesCapture`). With no object only
+        // the key window's keyboard side acts, the ownership rule of the ⌘⎋ toggle. A split
+        // window names the connection whose side lost the keyboard.
         appObservers.append(NotificationCenter.default.addObserver(
             forName: .punktfunkReleaseCapture, object: nil, queue: .main
-        ) { [weak self] _ in
-            guard let self, self.window?.isKeyWindow == true else { return }
+        ) { [weak self] note in
+            guard let self else { return }
+            if let named = note.object {
+                guard named as AnyObject === self.connection else { return }
+            } else {
+                guard self.window?.isKeyWindow == true, self.keyboardHere else { return }
+            }
             self.dropReturnCapture()
             self.releaseCapture()
         })
@@ -402,8 +450,10 @@ public final class StreamLayerView: NSView {
         appObservers.append(NotificationCenter.default.addObserver(
             forName: .punktfunkRingOpen, object: nil, queue: .main
         ) { [weak self] note in
-            guard let self else { return }
-            let open = (note.object as? NSNumber)?.boolValue == true
+            // A ring names its side's connection: another side's ring leaves this pointer alone.
+            guard let self, note.object == nil || note.object as AnyObject === self.connection
+            else { return }
+            let open = note.userInfo?["open"] as? Bool == true
             self.ringOpen = open
             guard self.window?.isKeyWindow == true else { return }
             if open {
@@ -531,6 +581,8 @@ public final class StreamLayerView: NSView {
             return
         }
         if captureEnabled, !captured {
+            // The window's sides moved the keyboard here before this click arrived.
+            keyboardHere = true
             engageCapture(fromClick: true)
             // A grab refused mid-activation leaves the owed capture to the return poll.
             if captured { dropReturnCapture() }
@@ -769,7 +821,7 @@ public final class StreamLayerView: NSView {
         // NSApp.isActive / isKeyWindow are still false for the click coming in from
         // another app) — only the auto-engage paths require already-held key status.
         // `connection != nil` is the session-active gate (presenter internals are opaque here).
-        guard captureEnabled, !captured, let connection, window != nil,
+        guard captureEnabled, keyboardHere, !captured, let connection, window != nil,
               fromClick || (NSApp.isActive && window?.isKeyWindow == true)
         else { return }
         // Per-client access §7 — never capture what can't land: a Controller-only or
@@ -788,6 +840,7 @@ public final class StreamLayerView: NSView {
         guard cursorCapture.capture(
             in: self, disassociate: !desktopMouse && connection.canSendPointer)
         else { return }
+        pendingAutoCapture = false // a click that captured first leaves no start capture owed
         inputCapture?.setForwarding(true, suppressClick: fromClick)
         // Install AFTER the warp + setForwarding: the engage warp generates no forwarded
         // delta (the monitor isn't up yet), and the engage click's suppression latch is
@@ -985,12 +1038,12 @@ public final class StreamLayerView: NSView {
     /// Where the picture sits in `bounds`: the presenter's placement in backing pixels, and the
     /// points→pixels scale. nil before a size is known.
     private func videoPlacement() -> (placement: VideoPlacement, scale: CGFloat)? {
-        guard let connection else { return nil }
+        guard connection != nil else { return nil }
         let content = hostContentSize()
         let box = bounds
         let scale = window?.backingScaleFactor ?? 1
         guard content.width > 0, content.height > 0, box.width > 0, box.height > 0 else { return nil }
-        let p = VideoFit(name: connection.settings.videoFit).place(
+        let p = fit.place(
             view: (Int((box.width * scale).rounded()), Int((box.height * scale).rounded())),
             frame: (Int(content.width), Int(content.height)))
         return p.isEmpty ? nil : (p, scale)
@@ -1189,12 +1242,12 @@ public final class StreamLayerView: NSView {
     /// the letterbox bars (outside the video rect) so the host's cursor isn't dragged onto a
     /// black edge, and until a mode is negotiated.
     private func hostPoint(from event: NSEvent) -> HostPoint? {
-        guard let window, let connection, let inWindow = Self.location(in: window, of: event)
+        guard let window, connection != nil, let inWindow = Self.location(in: window, of: event)
         else { return nil }
         let content = hostContentSize()
         guard let p = Self.picturePoint(
             convert(inWindow, from: nil), bounds: bounds, scale: window.backingScaleFactor,
-            content: content, fit: VideoFit(name: connection.settings.videoFit))
+            content: content, fit: fit)
         else { return nil }
         return HostPoint(x: p.x, y: p.y, w: content.width, h: content.height)
     }
@@ -1284,7 +1337,9 @@ public final class StreamLayerView: NSView {
         // The view owns the session's input capture: handlers attach now, but nothing is
         // forwarded until capture engages (captureEnabled + auto-engage or a click).
         let capture = InputCapture(connection: connection)
-        capture.ownsEvent = { [weak self] event in event.window === self?.window }
+        capture.ownsEvent = { [weak self] event in
+            event.window === self?.window && self?.keyboardHere == true
+        }
         capture.onToggleCapture = { [weak self] in
             // The ⌘⎋ monitor is app-wide — only the key window's stream owns the toggle
             // (two stream windows would otherwise flip each other's capture).
@@ -1295,11 +1350,6 @@ public final class StreamLayerView: NSView {
             } else {
                 self.engageCapture(fromClick: false)
             }
-        }
-        capture.onPreempted = { [weak self] in
-            // A newer session took the GC handler slots — staying "captured" here would
-            // be a cursor trap with dead input.
-            self?.releaseCapture()
         }
         // The keyboard shortcuts go to the session, which runs them as the dial does. The
         // monitor only hands this window's own key events over.
@@ -1357,7 +1407,16 @@ public final class StreamLayerView: NSView {
             enabled: connection.settings.matchWindow,
             renderScale: connection.settings.renderScale,
             maxDimension: RenderScale.maxDimension(codec: connection.settings.codec))
-        follower.onResizeTarget = onResizeTarget // resize overlay START signal (instant, on the follower)
+        // The resize overlay's START signal, instant on the follower. A split's ask also keeps
+        // the picture whole until its size arrives.
+        let owner = onResizeTarget
+        follower.onResizeTarget = { [weak self, weak follower] w, h, view in
+            if let self, let follower, follower.split || follower.splitSized {
+                self.containUntil(w, h, view)
+            }
+            owner?(w, h, view)
+        }
+        follower.split = split
         follower.sizeMM = { [weak self] w, h in self?.pictureSizeMM(mode: (w, h)) ?? PictureMM() }
         matchFollower = follower
         followed = NSScreen.main.map { FollowedScreen($0) } // where the connect read Native
@@ -1415,16 +1474,18 @@ public final class StreamLayerView: NSView {
             presenter.setPanel(Self.panelInfo(screen))
             panelScale = screen?.panelScale ?? window?.backingScaleFactor ?? 1
         }
-        presenter.layout(in: bounds, contentsScale: window?.backingScaleFactor ?? 1)
-        pushDirectPossible()
-        displayLayer.videoGravity = SessionPresenter.gravity(VideoFit(name: connection?.settings.videoFit))
         // Feed the follower only once in a window (the screen is real then) and with real bounds.
-        // Panel pixels, not backing: a scaled mode's framebuffer outsizes the panel.
+        // Panel pixels, not backing: a scaled mode's framebuffer outsizes the panel. First, so a
+        // split's ask holds the picture whole in this same layout.
         if window != nil, bounds.width > 0, bounds.height > 0 {
             matchFollower?.noteSize(
                 widthPx: Int((bounds.width * panelScale).rounded()),
                 heightPx: Int((bounds.height * panelScale).rounded()))
         }
+        presenter.fit = contain.active ? .fit : nil
+        presenter.layout(in: bounds, contentsScale: window?.backingScaleFactor ?? 1)
+        pushDirectPossible()
+        displayLayer.videoGravity = SessionPresenter.gravity(fit)
         // The video-fit scale just changed (resize / retina move); rebuild the worn host pointer at
         // the new scale so it tracks the video instead of freezing at its build-time size.
         if captured, desktopMouse, cursorChannelActive {
@@ -1472,6 +1533,8 @@ public final class StreamLayerView: NSView {
         let to = FollowedScreen(screen)
         followed = to
         screenLostAt = nil
+        // A side of a split window asks its own part, and its follower hears the new screen.
+        guard !split, matchFollower?.splitSized != true else { return }
         let settings = connection.settings
         let live = connection.currentMode()
         guard let mode = settings.followedMode(
@@ -1515,13 +1578,43 @@ public final class StreamLayerView: NSView {
     /// A new decoded size landed (a new-mode IDR after a resize, or the session's first frame): push
     /// it to the presenter's aspect-fit and re-layout NOW. A resize-END triggers no `layout()`, so
     /// this is what makes the metal sublayer track the new content aspect instead of stretching the
-    /// new frame into the pre-resize box. Deduped so a same-size repeat is a no-op. Main thread.
+    /// new frame into the pre-resize box. A same-size repeat only ends a split's whole picture.
+    /// Main thread.
     private func noteDecodedContentSize(width: Int, height: Int) {
+        let contained = contain.active
+        contain.decoded(width: UInt32(clamping: width), height: UInt32(clamping: height))
         let size = CGSize(width: width, height: height)
-        guard size.width > 0, size.height > 0, size != lastDecodedContentSize else { return }
+        guard size.width > 0, size.height > 0, size != lastDecodedContentSize else {
+            if contained, !contain.active { layoutPresenter() }
+            return
+        }
         lastDecodedContentSize = size
         presenter.setContentSize(size)
         layoutPresenter()
+    }
+
+    /// How a frame fills this view: whole while a split's size is on its way, else the session's
+    /// `videoFit`.
+    private var fit: VideoFit {
+        contain.active ? .fit : VideoFit(name: connection?.settings.videoFit)
+    }
+
+    /// The side asked for `width`×`height`, shown at `view`, because the window split or became
+    /// whole: the picture shows whole until a frame at that size arrives or the ask times out.
+    private func containUntil(
+        _ width: UInt32, _ height: UInt32, _ view: (width: UInt32, height: UInt32)?
+    ) {
+        contain.steering(
+            width: width, height: height, view: view, now: ProcessInfo.processInfo.systemUptime)
+        containTimeout?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.contain.active else { return }
+            self.contain.tick(now: ProcessInfo.processInfo.systemUptime)
+            if !self.contain.active { self.layoutPresenter() }
+        }
+        containTimeout = work
+        // Just past `ResizeIndicator`'s 2.5 s timeout, counted from this steer.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.6, execute: work)
     }
 
     /// Stop pumping (≤ one poll timeout). Does not close the connection — that stays with
@@ -1539,6 +1632,9 @@ public final class StreamLayerView: NSView {
         screenModeWork?.cancel()
         (screenModeWork, followed, screenLostAt) = (nil, nil, nil)
         lastDecodedContentSize = nil // the next session re-derives it from its first frame
+        contain = ResizeIndicator()
+        containTimeout?.cancel()
+        presenter.fit = nil
         connection = nil
         // Cursor-channel state is per-session: a next session against a host WITHOUT the cap
         // must not wear this session's shapes or inherit `cursorChannelActive`.

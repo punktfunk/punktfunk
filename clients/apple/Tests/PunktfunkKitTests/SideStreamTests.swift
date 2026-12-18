@@ -1,0 +1,67 @@
+// What a side of a split Mac window asks and keeps, over the C ABI: the size its stream asks
+// (`side_ask`), whether it has the keyboard (`Sides::click`) and which side keeps the microphone
+// (`mic_taker`). The rules' own tables are pf-client-core's; these rows hold the Swift side of
+// the bridge to them.
+
+import XCTest
+
+@testable import PunktfunkKit
+
+final class SideStreamTests: XCTestCase {
+    typealias Ask = MatchWindow.Ask
+
+    private func ask(split: Bool, matchWindow: Bool, splitSized: Bool, scale: Double = 1) -> Ask? {
+        MatchWindow.sideAsk(
+            split: split, matchWindow: matchWindow, splitSized: splitSized,
+            px: (960, 1080), alone: (1920, 1080), renderScale: scale, maxDimension: 8192)
+    }
+
+    func testASideAsksForItsPartWhileSplit() {
+        let rows: [(String, (Bool, Bool, Bool), Ask?)] = [
+            ("one side, launch size", (false, false, false), nil),
+            ("one side, Match-window", (false, true, false), Ask((960, 1080))),
+            ("split", (true, false, false), Ask((960, 1080))),
+            ("split again", (true, false, true), Ask((960, 1080))),
+            ("whole again", (false, false, true), Ask((1920, 1080))),
+            ("whole, Match-window", (false, true, true), Ask((960, 1080))),
+        ]
+        for (name, (split, matchWindow, sized), want) in rows {
+            XCTAssertEqual(
+                ask(split: split, matchWindow: matchWindow, splitSized: sized), want, name)
+        }
+        XCTAssertEqual(
+            ask(split: true, matchWindow: false, splitSized: false, scale: 2),
+            Ask((1920, 2160), view: (960, 1080)), "the render scale holds for a side")
+    }
+
+    /// The keyboard, and with it the mouse, the menu bar and the clipboard, is the side clicked
+    /// last; one side always has it.
+    @MainActor
+    func testTheKeyboardGoesToTheSideClickedLast() {
+        let sides = SidesBridge(mac: true)
+        let rows: [(String, [String: Any], UInt32)] = [
+            ("one side has it", ["event": "size", "w": 1600, "h": 900], 0),
+            ("the keyboard opens a side and types there", ["event": "open"], 1),
+            ("a click on the first side takes it back", ["event": "click", "side": 0], 0),
+            ("a click on the second side", ["event": "click", "side": 1], 1),
+            ("closing that side gives it to the side left", ["event": "close", "side": 1], 0),
+        ]
+        for (name, event, want) in rows {
+            XCTAssertEqual(sides.step(event)?.keyboard, want, name)
+        }
+    }
+
+    func testTheMicrophoneGoesToTheSideThatOpenedItLast() {
+        let rows: [(String, [Bool], [Bool], Int?)] = [
+            ("nothing opens", [true, false], [true, false], nil),
+            ("the second side opens", [true, false], [true, true], 1),
+            ("the first side opens", [false, true], [true, true], 0),
+            ("both open at once: the later side", [false, false], [true, true], 1),
+            ("a side closes its own", [true, false], [false, false], nil),
+            ("one side", [false], [true], 0),
+        ]
+        for (name, was, now, want) in rows {
+            XCTAssertEqual(SideSound.micTaker(was: was, now: now), want, name)
+        }
+    }
+}

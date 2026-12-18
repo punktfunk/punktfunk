@@ -112,6 +112,16 @@ public struct PadSides: Equatable, Sendable {
         return streams.allSatisfy(sides.contains)
     }
 
+    /// The controllers with no side that `window` offers its compact map, of the board's
+    /// `sideless`: only the front window offers it, and never for a controller another window
+    /// placed on a side.
+    public func sideless(_ pads: [Int32], in window: UUID) -> [Int32] {
+        guard front == window else { return [] }
+        return pads.filter { pad in
+            !windows.contains { $0.key != window && $0.value.pads[pad] != nil }
+        }
+    }
+
     /// Some window shows more than one side.
     public var split: Bool { windows.values.contains { $0.sides.count > 1 } }
 }

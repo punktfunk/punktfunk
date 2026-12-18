@@ -273,7 +273,14 @@ final class SessionModel: ObservableObject {
     /// A pad or Steam Controller shortcut the session runs (`Shortcuts`): the action, its
     /// phase and the wire pad that fired it, `nil` for a captured Steam Controller.
     var onShortcut: ((Shortcuts.Action, Shortcuts.Phase, UInt32?) -> Void)?
-    var onRingNav: ((RingNav) -> Void)?
+    /// A press while the ring owns the pads, with the wire pad it came from (nil: the remote).
+    var onRingNav: ((RingNav, UInt32?) -> Void)?
+    /// The map of the sides over this stream: while set, the pads are its, as they are an open
+    /// ring's, and their presses go to it with their wire pad.
+    @Published var mapNav: ((RingNav, UInt32?) -> Void)?
+    /// Opens the map of the sides from the ring, for the controller on this wire pad or (nil)
+    /// the keyboard. Nil where the ring offers no map.
+    var openMap: ((UInt32?) -> Void)?
     /// A connect the host parked for its operator: the view shows the approval wait.
     var onAwaitingApproval: ((StoredHost) -> Void)?
     /// Runs as `disconnect` ends a session. A backgrounded scene gets no view updates, so the
@@ -767,6 +774,32 @@ final class SessionModel: ObservableObject {
         UserDefaults.standard.set(muted, forKey: DefaultsKey.micMuted)
         applyMicMute()
         flash(\.micMute, muted)
+        if !muted { onMicOpened?() }
+    }
+
+    /// Lean this session's stereo sound toward its side of a split window: the left and right
+    /// gains (`SideSound.leanGains`). (1, 1) plays it untouched.
+    func lean(left: Float, right: Float) {
+        guard leanGains != (left, right) else { return }
+        leanGains = (left, right)
+        audio?.setLean(left: left, right: right)
+    }
+
+    private var leanGains: (left: Float, right: Float) = (1, 1)
+
+    /// The session's microphone sends now.
+    var micOpen: Bool { phase == .streaming && micAvailable && !micMuted }
+
+    /// The window's sides hear each microphone that opens (`WindowSides.micTick`).
+    var onMicOpened: (() -> Void)?
+
+    /// Another side of the window opened its microphone: this one mutes, and says so. The saved
+    /// mute is left alone.
+    func yieldMic() {
+        guard micOpen else { return }
+        micMuted = true
+        applyMicMute()
+        flash(\.micMute, true)
     }
 
     /// Show `value` in the notice at `slot` for `seconds`. Last one wins and its clock restarts:
@@ -1276,7 +1309,9 @@ final class SessionModel: ObservableObject {
         // audio leaves ahead of it, and the mic permission prompt can answer whenever.
         micMuted = micAvailable && UserDefaults.standard.bool(forKey: DefaultsKey.micMuted)
         audio.setMicMuted(SessionMic.muted(user: micMuted, backgrounded: isBackgrounded))
+        audio.setLean(left: leanGains.left, right: leanGains.right)
         if micMuted { flash(\.micMute, true) }
+        if micOpen { onMicOpened?() }
         audio.start(
             speakerUID: settings.speakerUID,
             micUID: settings.micUID,
@@ -1296,7 +1331,7 @@ final class SessionModel: ObservableObject {
         // The remote's short Back is the ring's opener on tvOS — the same hook the pad chord
         // uses, so the view wires one closure for both.
         pointer.onShortBack = { [weak self] in self?.onRingChord?(nil) }
-        pointer.onRingNav = { [weak self] nav in self?.onRingNav?(nav) }
+        pointer.onRingNav = { [weak self] nav in self?.onRingNav?(nav, nil) }
         pointer.start()
         resources.add(pointer, stop: pointer.stop)
         #endif
@@ -1310,7 +1345,7 @@ final class SessionModel: ObservableObject {
             sc2.onDisconnectRequest = { [weak self] in self?.disconnect() }
             // The shortcuts and the ring's pad path, the same hooks GamepadCapture gets below.
             sc2.onShortcut = { [weak self] action, phase in self?.onShortcut?(action, phase, nil) }
-            sc2.onRingNav = { [weak self] nav in self?.onRingNav?(nav) }
+            sc2.onRingNav = { [weak self] nav, pad in self?.onRingNav?(nav, pad) }
             // Claim/release → the bottom-stack badge (the capture's only UI surface).
             sc2.onPhaseChange = { [weak self] phase in self?.noteSc2Phase(phase) }
             feedback.setHidRawSink(sc2.onHidRaw)
@@ -1331,7 +1366,7 @@ final class SessionModel: ObservableObject {
         // setting that fixes it. Already main-actor (GamepadCapture fires it there).
         capture.onMotionUnreachable = { [weak self] kind in self?.flash(\.motionUnreachable, kind) }
         capture.onShortcut = { [weak self] action, phase, pad in self?.onShortcut?(action, phase, pad) }
-        capture.onRingNav = { [weak self] nav in self?.onRingNav?(nav) }
+        capture.onRingNav = { [weak self] nav, pad in self?.onRingNav?(nav, pad) }
         capture.start()
         capture.onOwnershipChange = { [weak feedback] owned in feedback?.setSilenced(!owned) }
         resources.add(capture, stop: capture.stop)
@@ -1344,6 +1379,7 @@ final class SessionModel: ObservableObject {
     /// pulls an unpasted host offer down to bytes, so it joins before the connection closes.
     private func startClipboardSync(_ conn: PunktfunkConnection) {
         let sync = ClipboardSync(connection: conn)
+        sync.hold(!clipboardShared)
         sync.onState = { [weak self] enabled, _, _ in
             Task { @MainActor in self?.clipboardEnabled = enabled }
         }
@@ -1351,6 +1387,18 @@ final class SessionModel: ObservableObject {
         resources.add(sync, join: { sync.stop() })
     }
     #endif
+
+    /// Whether this session shares the clipboard now. A split window shares it only on the side
+    /// that has the keyboard; a copy made meanwhile goes to the host once the share returns.
+    func shareClipboard(_ on: Bool) {
+        guard clipboardShared != on else { return }
+        clipboardShared = on
+        #if !os(tvOS)
+        clipboardSync?.hold(!on)
+        #endif
+    }
+
+    private var clipboardShared = true
 
     /// Flip clipboard sync mid-session (the Stream menu). Off → on requires the host cap; on →
     /// off tears the bridge down (off-main — the drain join must not block the main actor) and

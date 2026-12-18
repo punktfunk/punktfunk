@@ -122,8 +122,9 @@ public final class Sc2Capture {
     /// Any other shortcut fired on a captured pad, the dial's opener included — the contract of
     /// `GamepadCapture.onShortcut`, with no wire pad. Fired ON MAIN. Set before `start`.
     public var onShortcut: ((Shortcuts.Action, Shortcuts.Phase) -> Void)?
-    /// A press while the ring owns the pad (`ringOpen`) — fired ON MAIN.
-    public var onRingNav: ((RingNav) -> Void)?
+    /// A press while the ring owns the pad (`ringOpen`), with the pad's wire index — fired ON
+    /// MAIN.
+    public var onRingNav: ((RingNav, UInt32) -> Void)?
     /// The ring is up: the pad drives it, and the host sees a neutral report at the same cadence
     /// instead — the raw plane's answer to GamepadCapture's flush, which a frozen last frame (a
     /// held sprint surviving a menu) is exactly what it must avoid. Set from the session owner
@@ -476,16 +477,17 @@ public final class Sc2Capture {
         }
         // The gate reads the ungated hardware; the two planes below see what is left of it, so
         // a press the client consumed never reaches the game.
-        deliver(src.ring.read(state))
+        deliver(src.ring.read(state), pad: UInt32(pad))
         src.ring.apply(&state)
         forwardRawLocked(src, framed, pad: pad)
         mirrorTypedLocked(src, state, pad: pad)
         lock.unlock()
     }
 
-    /// Deliver one pad's shortcut events. The gate decided them off the ungated hardware; this
-    /// only routes them to the main actor, where the ring and the overlay live.
-    private func deliver(_ events: [Sc2RingGate.Event]) {
+    /// Deliver the shortcut events of the pad on wire index `pad`. The gate decided them off the
+    /// ungated hardware; this only routes them to the main actor, where the ring and the overlay
+    /// live.
+    private func deliver(_ events: [Sc2RingGate.Event], pad: UInt32) {
         guard !events.isEmpty else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
@@ -495,7 +497,7 @@ public final class Sc2Capture {
                     case .fire(.slot(.endStream), _): self.onDisconnectRequest?()
                     case .fire(.slot(.stats), _): StatsVerbosity.requestCycle(for: self.connection)
                     case .fire(let action, let phase): self.onShortcut?(action, phase)
-                    case .nav(let nav): self.onRingNav?(nav)
+                    case .nav(let nav): self.onRingNav?(nav, pad)
                     }
                 }
             }

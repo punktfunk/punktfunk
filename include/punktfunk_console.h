@@ -110,6 +110,9 @@
 // One console. Opaque to C.
 typedef struct PunktfunkConsole PunktfunkConsole;
 
+// One window's sides. Opaque to C.
+typedef struct PunktfunkSides PunktfunkSides;
+
 // Safe-area insets in texture pixels.
 typedef struct {
     float left;
@@ -117,6 +120,23 @@ typedef struct {
     float right;
     float bottom;
 } PunktfunkInsets;
+
+// The size a side's stream asks its host for (`pf_client_core::sides::stream::side_ask`).
+// A view of 0×0 is the mode itself.
+typedef struct {
+    // False: the size the stream has stands, and nothing is asked.
+    bool asks;
+    uint32_t width;
+    uint32_t height;
+    uint32_t view_width;
+    uint32_t view_height;
+} PunktfunkSideAsk;
+
+// A side's stereo gains, each `0.0..=1.0`.
+typedef struct {
+    float left;
+    float right;
+} PunktfunkLeanGains;
 
 #ifdef __cplusplus
 extern "C" {
@@ -187,6 +207,7 @@ bool punktfunk_console_holds_launch(const PunktfunkConsole *c);
 // Touch or mouse in texture pixels: kind 0 move, 1 primary down (a mouse, acts at once),
 // 2 primary up, 3 secondary down (= Back), 4 wheel (`dy` steps, + = up), 5 cancel,
 // 6 primary down from a finger — deferred, so a swipe scrolls instead. `true` = consumed.
+// While the compact map is held, which a controller answers, the pointer acts on nothing.
 //
 // # Safety
 // `c` is live.
@@ -212,6 +233,62 @@ void punktfunk_console_text(const PunktfunkConsole *c, const char *utf8);
 // # Safety
 // `c` is live; `message` is NULL or a NUL-terminated string.
 void punktfunk_console_phase(const PunktfunkConsole *c, uint8_t phase, const char *message);
+
+// The window's sides changed, or this console first hears them: `side` is the one it draws.
+// The board groups by side, the hint tray offers the map, and an open map follows.
+//
+// # Safety
+// `c` and `s` are live.
+void punktfunk_console_set_sides(const PunktfunkConsole *c, const PunktfunkSides *s, uint32_t side);
+
+// Opens the map over this console for controller `pad`, or for the keyboard. Until it closes,
+// send this console only that one's menu events. Nothing opens before
+// `punktfunk_console_set_sides`.
+//
+// # Safety
+// `c` and `s` are live.
+void punktfunk_console_open_map(const PunktfunkConsole *c,
+                                const PunktfunkSides *s,
+                                bool keyboard,
+                                int32_t pad);
+
+// Holds the compact map for controller `pad`, which has no side during a split: this
+// console's menu events go to it, and `punktfunk_console_frame_map` draws it, until it answers.
+//
+// # Safety
+// `c` and `s` are live.
+void punktfunk_console_open_compact(const PunktfunkConsole *c,
+                                    const PunktfunkSides *s,
+                                    int32_t pad);
+
+// Who the open map is for: 0 none, 1 the keyboard, 2 the controller written to `pad`. The
+// compact map counts.
+//
+// # Safety
+// `c` is live; `pad` is NULL or a writable `int32_t`.
+uint8_t punktfunk_console_map_who(const PunktfunkConsole *c, int32_t *pad);
+
+// What the map asked since the last call, carried out on the window's sides: a click on the
+// chip or the hint tray's ☰ opens the map for the keyboard, and each answer acts as the
+// desktop's run loop acts. The board after them, as `punktfunk_sides_step` answers it, or NULL
+// when nothing changed. A closed side's stream is the caller's to end. Free with
+// `punktfunk_console_string_free`.
+//
+// # Safety
+// `c` and `s` are live.
+char *punktfunk_console_take_map(const PunktfunkConsole *c, const PunktfunkSides *s);
+
+// Draws only the map, the compact one first, over a clear texture: a side whose console is
+// off screen during a stream mounts this over the picture. `false`: the texture was refused,
+// present nothing.
+//
+// # Safety
+// `c` is live. `mtl_texture` is as `punktfunk_console_frame` takes it, with an alpha the
+// layer blends.
+bool punktfunk_console_frame_map(const PunktfunkConsole *c,
+                                 void *mtl_texture,
+                                 uint32_t width,
+                                 uint32_t height);
 
 // Moves the password the console's prompt typed for the `Launch` it just raised into `out`,
 // its "Stay signed in" switch into `*stay`, and returns its length: 0 when the console holds
@@ -286,11 +363,70 @@ char *punktfunk_players_step(const char *event);
 void punktfunk_console_set_languages(const char *languages_json);
 
 // Free a string from `punktfunk_console_next_event`, `punktfunk_console_drain_cmds`,
-// `punktfunk_console_palettes` or `punktfunk_players_step`.
+// `punktfunk_console_palettes`, `punktfunk_console_take_map`, `punktfunk_players_step` or a
+// `punktfunk_sides_*` call.
 //
 // # Safety
 // `s` is NULL or one of those strings, freed once.
 void punktfunk_console_string_free(char *s);
+
+// A window's sides: one, with the keyboard on it. `mac` is whether this device is a Mac.
+// Free with `punktfunk_sides_free`.
+PunktfunkSides *punktfunk_sides_new(bool mac);
+
+// # Safety
+// `s` is NULL or from `punktfunk_sides_new`, freed once, and no console call holds it.
+void punktfunk_sides_free(PunktfunkSides *s);
+
+// One event into the window's sides, as a JSON object; the board back, as JSON
+// (`pf_client_core::sides::board` names both). NULL is the time passing. Free with
+// `punktfunk_console_string_free`.
+//
+// # Safety
+// `s` is live; `event` is NULL or a NUL-terminated string.
+char *punktfunk_sides_step(const PunktfunkSides *s, const char *event);
+
+// What `side` streams, as `{"host", "game", "profile", "fp_hex", "profile_id"}`; NULL when it
+// shows its console. The consoles read it at their next `punktfunk_console_set_sides`.
+//
+// # Safety
+// `s` is live; `plays` is NULL or a NUL-terminated string.
+void punktfunk_sides_plays(const PunktfunkSides *s, uint32_t side, const char *plays);
+
+// The player numbers on `side`'s stream now, as a JSON array (NULL: as before), and what its
+// chrome shows of them: `{"tags": [n], "lost": bool}`. With one side it shows nothing. Free with
+// `punktfunk_console_string_free`.
+//
+// # Safety
+// `s` is live; `numbers` is NULL or a NUL-terminated string.
+char *punktfunk_sides_players(const PunktfunkSides *s, uint32_t side, const char *numbers);
+
+// The map's words that Swift shows itself, in the console's language:
+// `{"title", "lost_title", "lost_body"}`. Free with `punktfunk_console_string_free`.
+char *punktfunk_sides_words(void);
+
+// What a side's stream asks while it shows in `part_*` pixels: the part while the window is
+// `split` or the stream follows the window (`match_window`), the size it streams at alone
+// (`alone_*`) once the window is whole after a split sized it (`split_sized`), else nothing.
+PunktfunkSideAsk punktfunk_sides_ask(bool split,
+                                     bool match_window,
+                                     bool split_sized,
+                                     uint32_t part_width,
+                                     uint32_t part_height,
+                                     uint32_t alone_width,
+                                     uint32_t alone_height,
+                                     double render_scale,
+                                     uint32_t max_dim);
+
+// Which side keeps the microphone (`pf_client_core::sides::stream::mic_taker`): bit `i` of
+// `was` and `now` says side `i`'s microphone was open last time and is open now, for `count`
+// sides in the board's order. -1: none opened, and every open one stays.
+int32_t punktfunk_sides_mic_taker(uint32_t was, uint32_t now, uint32_t count);
+
+// The gains that lean a side's sound toward its part of a `width`-wide window: the part starts
+// at `part_x` and is `part_width` wide (`side_lean`, then `lean_gains`). A part across the whole
+// width plays both channels whole.
+PunktfunkLeanGains punktfunk_sides_lean_gains(uint32_t part_x, uint32_t part_width, uint32_t width);
 
 #ifdef __cplusplus
 }  // extern "C"

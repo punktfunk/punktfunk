@@ -18,22 +18,30 @@ graph TD
   end
 ```
 
-Split screen is in **Punktfunk Console**, the controller interface of the Linux and Windows
-clients. The other clients have none. The screen starts as one side each time you open the app,
-and nothing splits until you ask.
+Split screen is in the controller interface of the Mac, Linux and Windows apps. On Linux and
+Windows that is **Punktfunk Console**. iPhone, iPad, Apple TV, Apple Vision Pro and the other
+clients play one side. The screen starts as one side each time you open the app, and nothing
+splits until you ask.
 
 ## Split the screen
 
 1. **Open the map.** The map is the small panel where sides are opened, joined and closed. It
-   opens inside the side you asked from, and only whoever opened it steers it:
+   opens inside the side you asked from, and only whoever opened it steers it. Over a stream, it is
+   drawn over that side's picture:
    - In the controller interface, press **☰** on a controller. The hint at the bottom says
      **Split screen**.
-   - Click the controller chip at the top right, shown while a controller is connected. This
-     opens the map for your keyboard and mouse.
+   - Click that hint, or click the controller chip at the top right, shown while a controller is
+     connected. This opens the map for your keyboard and mouse.
    - In a stream, **☰** belongs to the game. Open the
      [quick-action dial](/docs/shortcuts#the-quick-action-dial), choose its centre to open the
      sheet, then choose **Split screen**. A stream that wasn't started from the controller
      interface has no such row.
+   - On the Mac, choose **Stream → Split screen** in the menu bar. This opens the map for your
+     keyboard and mouse, in the side your keyboard is on. It also works in a stream that wasn't
+     started from the controller interface.
+
+   On the Mac, a map opened for your keyboard takes no keys. Steer it with the mouse: click a side
+   to play there, **New side** to open one, or a button in the hint row.
 2. **Choose New side.** With one side, the map opens on it, so **☰** and then confirm split the
    screen. The new side opens as a controller interface of its own, with you on it.
 3. **Pick a host and a game** on the new side, as you always do.
@@ -48,7 +56,8 @@ the last controller leaves a playing side, it says **Controller disconnected** a
 | Four | Four quarters |
 
 A new side takes half of the side you open it from. From a side that is already a quarter, it
-takes half of the largest side. At four sides, the map has no **New side**.
+takes half of the largest side. At four sides, the map has no **New side**. Each side asks its
+host for the size of its own part of the screen.
 
 ## Move a controller
 
@@ -65,6 +74,8 @@ that disconnects or rests leaves its side and picks again.
 Your keyboard and mouse follow the side you click or touch, as windows do. The map marks where
 they are with a keyboard tag.
 
+On the Mac, each app window has its own sides, and controllers follow the window in front.
+
 ## Close a side
 
 1. Open the map and select the side. You close the side you are on, and any side with no
@@ -80,12 +91,15 @@ can't close.
 
 ## HDR
 
-HDR belongs to the screen, not to a side. While two or more sides play, the screen is HDR only if
-every stream is. When one plays SDR, Punktfunk asks every host for SDR, the stream already
+On Linux and Windows, HDR belongs to the screen, not to a side. While two or more sides play, the
+screen is HDR only if every stream is. When one plays SDR, Punktfunk asks every host for SDR, the stream already
 playing included. It doesn't tone-map one side to match another.
 
 Closing a side brings HDR back when no side left open is SDR by itself. A game ending doesn't. See
 [HDR](/docs/hdr) for what a stream needs to be HDR.
+
+On the Mac, each side keeps its own HDR or SDR. macOS shows both side by side, so one SDR stream
+doesn't change the others.
 
 ## Sound, microphone and clipboard
 

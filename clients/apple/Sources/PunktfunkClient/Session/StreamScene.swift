@@ -14,6 +14,9 @@ struct StreamScene: View {
     @ObservedObject var model: SessionModel
     @ObservedObject var ring: RingState
     let captureEnabled: Bool
+    /// This side has the window's keyboard, and the window shows more than this side.
+    var keyboard = true
+    var split = false
     /// The tier the overlay shows, resolved by SideView.
     let statsVerbosity: StatsVerbosity
     /// The stats-OFF tier's touch-exit disc window. The disc must LEAVE the hierarchy so nothing
@@ -106,6 +109,9 @@ struct StreamScene: View {
             },
             endToEndMeter: model.endToEnd
         )
+        #if os(macOS)
+        .side(keyboard: keyboard, split: split)
+        #endif
         #if os(iOS)
         // The keyboard row draws each quick action as the ring does and runs it as a shortcut does.
         .keyRow(KeyRowClient(
@@ -243,14 +249,16 @@ struct StreamScene: View {
             }
         }
         .onChange(of: captureEnabled, initial: true) { _, on in ring.takesInput = on }
-        .onChange(of: ring.committed) { _, open in
+        // The map of the sides takes the pads and the pointer as the ring does.
+        .onChange(of: ring.committed || model.mapNav != nil) { _, open in
             model.setRingOpen(open)
             #if os(macOS) || os(iOS)
             // The Mac's pointer is grabbed while streaming and an iPad's mouse is locked,
             // so the stream layer hands it back for as long as the ring is up (nothing
-            // else can click a button above the video) and takes it again on close.
+            // else can click a button above the video) and takes it again on close. Only this
+            // side's stream acts.
             NotificationCenter.default.post(
-                name: .punktfunkRingOpen, object: NSNumber(value: open))
+                name: .punktfunkRingOpen, object: model.connection, userInfo: ["open": open])
             #endif
         }
         #if os(visionOS)
@@ -449,7 +457,8 @@ extension SessionModel {
                 guard vks.count == keys.count else { return }
                 for vk in down ? vks : vks.reversed() { conn.send(.key(vk, down: down)) }
             },
-            holdPadButton: { [weak self] bit, down, pad in self?.holdPadButton(bit, down: down, pad: pad) })
+            holdPadButton: { [weak self] bit, down, pad in self?.holdPadButton(bit, down: down, pad: pad) },
+            splitScreen: openMap.map { open in { [ring] in open(ring.opener) } })
     }
 }
 

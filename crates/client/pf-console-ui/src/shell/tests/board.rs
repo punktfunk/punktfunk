@@ -586,3 +586,38 @@ fn the_map_takes_the_menu_until_it_answers() {
     assert_eq!(s.take_map_action(), None);
     assert_eq!(s.map_open(), None, "an answer closes the map");
 }
+
+/// A console off screen draws its open map alone, on a clear canvas, and the compact map it is
+/// handed before its own; with neither it draws nothing.
+#[test]
+fn the_map_draws_alone_over_a_clear_canvas() {
+    use pf_client_core::sides::{Sides, Who};
+    let (mut s, _console, _library) = shell(vec![Screen::Home(HomeScreen::new())]);
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = skia_safe::surfaces::raster_n32_premul((960, 540)).unwrap();
+    let mut draw = |s: &mut crate::shell::Shell, compact: Option<&mut crate::Map>| {
+        surface.canvas().clear(skia_safe::Color::TRANSPARENT);
+        crate::textprobe::begin();
+        let drawn = s.draw_map_alone(surface.canvas(), compact, (960, 540), &fonts, &[]);
+        let text: Vec<String> = crate::textprobe::end()
+            .into_iter()
+            .map(|r| r.text)
+            .collect();
+        (drawn, text)
+    };
+    assert_eq!(draw(&mut s, None), (false, vec![]), "no map");
+    let mut sides = Sides::new(4);
+    s.set_sides(&sides, sides.keyboard(), |_| None);
+    s.open_map(&sides, Who::Keyboard);
+    let (drawn, text) = draw(&mut s, None);
+    assert!(
+        drawn && text.iter().any(|t| t == "Split screen"),
+        "{text:?}"
+    );
+    sides.open(Who::Keyboard);
+    sides.came_into_use(7);
+    let mut compact = crate::Map::compact(&sides, 7, |_| None);
+    let (drawn, text) = draw(&mut s, Some(&mut compact));
+    let pick = "Pick the side this controller plays on.";
+    assert!(drawn && text.iter().any(|t| t == pick), "{text:?}");
+}

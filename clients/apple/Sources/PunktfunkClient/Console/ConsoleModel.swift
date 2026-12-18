@@ -68,6 +68,8 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
     private var padTestTimer: Timer?
     /// The launch hold as last reported through `actions.holding`.
     private var holding = false
+    /// The window's sides, where the device offers more than one (`join`).
+    private weak var sides: WindowSides?
 
     struct SystemEntry: Identifiable, Equatable {
         let id = UUID()
@@ -215,6 +217,30 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         while let raw = bridge.nextEvent() { handle(event: raw) }
         drainCommands()
         report(holding: bridge.holdsLaunch)
+        followMap()
+    }
+
+    /// This console draws `side` of a window with `sides`: it reads only that side's
+    /// controllers, and ☰ opens the map.
+    func join(_ sides: WindowSides, side: UUID) {
+        guard sides.bridge != nil else { return }
+        self.sides = sides
+        pads.side = side
+        sides.console(self, on: side)
+    }
+
+    /// What the map asked, carried out on the window's sides. An open map hears only who it is
+    /// open for: one controller, or none for the keyboard.
+    private func followMap() {
+        guard let sides, let shared = sides.bridge else { return }
+        if let board = bridge.takeMap(shared) { sides.apply(board) }
+        let only: Set<Int32>? =
+            switch bridge.mapWho {
+            case .none: nil
+            case .keyboard: []
+            case .pad(let pad): [pad]
+            }
+        if pads.only != only { pads.only = only }
     }
 
     private func report(holding now: Bool) {
@@ -250,7 +276,7 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         }
     }
 
-    private static func options(
+    static func options(
         entry: StoredHost?, stream: Bool, pin: StreamPreset?, presets: [StreamPreset],
         hosts: [StoredHost]
     ) -> String {
@@ -491,8 +517,16 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         pads.onShoulder = { [weak self] forward in
             self?.fromPad(forward ? .jumpForward : .jumpBack)
         }
-        // ☰ moves nothing, so it does not claim the next haptic cue for the pad.
-        pads.onMenu = { [weak self] in _ = self?.bridge.menu(.menu, from: .pad) }
+        // ☰ moves nothing, so it does not claim the next haptic cue for the pad. In a window
+        // with sides it opens their map for that controller.
+        pads.onMenu = { [weak self] pad in
+            guard let self else { return }
+            if let shared = sides?.bridge {
+                bridge.openMap(shared, for: .pad(pad))
+            } else {
+                _ = bridge.menu(.menu, from: .pad)
+            }
+        }
     }
 
     @discardableResult
