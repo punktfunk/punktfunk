@@ -39,7 +39,7 @@ struct VrEyeUniform {
 
 final class VrRenderer {
     /// 10 bits: the lens pass resamples every pixel, and the waiting room's dark gradients band
-    /// in 8. Spike S2 presented this format at 120 Hz on the headset.
+    /// in 8. The first presenter prototype showed this format on the headset at 120 Hz.
     static let pixelFormat: MTLPixelFormat = .bgr10a2Unorm
     /// The code value an SDR frame's white lands at, at the headset's own brightness.
     static let sdrWhite: Float = 1
@@ -156,6 +156,7 @@ final class VrRenderer {
             planes = [yt, ct]
             keep = [y, c, buffer]
             pipeline = video.sdr
+            CVMetalTextureCacheFlush(cache, 0)
         case .planar(let p):
             csc = p.csc
             planes = [p.y, p.cb, p.cr]
@@ -164,6 +165,7 @@ final class VrRenderer {
         }
         let w = planes[0].width, h = planes[0].height
         if frames.first?.width != w || frames.first?.height != h {
+            // A 10-bit stream is cut to 8 bits here; the HDR route needs a wider texture.
             let d = MTLTextureDescriptor.texture2DDescriptor(
                 pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
             d.usage = [.renderTarget, .shaderRead]

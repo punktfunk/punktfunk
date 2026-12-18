@@ -84,12 +84,13 @@ final class VrReprojectionTests: XCTestCase {
         }
     }
 
-    /// The lens shader through a plain mesh, with a frame whose red is the eye's u and green its
-    /// v: each panel pixel shows the frame point the sums say, and the room where it has none.
+    /// The lens shader through a plain mesh, with a frame whose red is the eye's u, green its v
+    /// and blue which eye: each panel pixel shows its own eye's frame point the sums say, and the
+    /// room where the frame has none.
     func testTheShaderTurnsTheFrameAsTheSumsDo() throws {
         let plain = try XCTUnwrap(VrRenderer(optics: VrPresenterTests.optics, meshes: VrPresenterTests.plainMeshes),
                                   "no Metal device")
-        let planes = try VrPresenterTests.frame(plain.device, eye: 256) { _, u, v in SIMD3(u, v, 0) }
+        let planes = try VrPresenterTests.frame(plain.device, eye: 256) { eye, u, v in SIMD3(u, v, Float(eye)) }
         let texture = try XCTUnwrap(plain.convert(.planar(planes)))
         let view = VrView(position: .zero, orientation: yaw(10))
         let m = VrReprojection.toFrame(render: still, now: view.orientation)
@@ -100,24 +101,106 @@ final class VrReprojectionTests: XCTestCase {
                          frame: VrFrameDraw(texture: texture, toFrame: m, weight: 1))
         }
         let bare = try VrPresenterTests.draw(plain, view: view, room: room, size: size)
-        var inside = 0, outside = 0
+        var inside = [0, 0], outside = [0, 0]
         for y in stride(from: 8, to: 256, by: 16) {
-            for x in stride(from: 4, to: 256, by: 8) {
-                let uv = SIMD2(Float(x) + 0.5, Float(y) + 0.5) / SIMD2(256, 256)
-                let want = try XCTUnwrap(VrReprojection.frameUV(uv, tangents: left, toFrame: m))
+            for x in stride(from: 4, to: 512, by: 8) {
+                let eye = x / 256
+                let t = VrPresenterTests.optics.projection(eye == 0 ? .left : .right)
+                let uv = SIMD2(Float(x % 256) + 0.5, Float(y) + 0.5) / SIMD2(256, 256)
+                let want = try XCTUnwrap(VrReprojection.frameUV(uv, tangents: t, toFrame: m))
                 let got = turned[y * size.0 + x]
                 if want.x > 0.03, want.x < 0.97, want.y > 0.03, want.y < 0.97 {
                     XCTAssertEqual(got.x, want.x, accuracy: 0.01, "u at \(x),\(y)")
                     XCTAssertEqual(got.y, want.y, accuracy: 0.01, "v at \(x),\(y)")
-                    inside += 1
+                    XCTAssertEqual(got.z, Float(eye), accuracy: 0.01, "eye at \(x),\(y)")
+                    inside[eye] += 1
                 } else if want.x < -0.01 {
                     XCTAssertEqual(got, bare[y * size.0 + x], "room at \(x),\(y)")
-                    outside += 1
+                    outside[eye] += 1
                 }
             }
         }
-        XCTAssertGreaterThan(inside, 100)
-        XCTAssertGreaterThan(outside, 10, "a 10° turn uncovers the eye's left edge")
+        XCTAssertGreaterThan(inside.min()!, 100)
+        XCTAssertGreaterThan(outside.min()!, 10, "a 10° turn uncovers each eye's left edge")
+    }
+
+    /// Through the real lens meshes, each panel half shows its own eye's correction: each colour
+    /// lands on the frame point the lens model gives for that eye, not the other eye's.
+    func testEachHalfDrawsThroughItsOwnLens() throws {
+        let cal = VrPresenterTests.optics.distortion.params
+        let lens = try XCTUnwrap(VrRenderer(optics: VrPresenterTests.optics), "no Metal device")
+        let planes = try VrPresenterTests.frame(lens.device, eye: 512) { _, u, v in SIMD3(u, v, 0) }
+        let texture = try XCTUnwrap(lens.convert(.planar(planes)))
+        let room = SIMD3<Float>(0, -VrRenderer.eyeHeightM, 0)
+        let size = (1000, 510)
+        let px = try VrPresenterTests.draw(lens, view: .origin, room: room, size: size) { cb, target in
+            lens.encode(cb, into: target, view: .origin, room: room,
+                        frame: VrFrameDraw(texture: texture, toFrame: matrix_identity_float3x3, weight: 1))
+        }
+        var checked = 0
+        for (x, y) in [(150, 255), (250, 120), (350, 400), (650, 255), (750, 120), (850, 400)] {
+            let eye: Psvr2Lens.Eye = x < 500 ? .left : .right
+            let uv = SIMD2(Float(x % 500) + 0.5, Float(y) + 0.5) / SIMD2(500, 510)
+            // Red shows the frame's u where the red ray lands, green the frame's v where the green
+            // ray lands.
+            func shown(_ e: Psvr2Lens.Eye) -> SIMD2<Float> {
+                let s = Psvr2Lens.sample(cal, e, u: uv.x, v: uv.y)
+                return SIMD2(s.r.x, s.g.y)
+            }
+            let want = shown(eye), other = shown(eye == .left ? .right : .left)
+            XCTAssertGreaterThan(simd_distance(want, other), 0.03, "the eyes differ at \(x),\(y)")
+            let got = px[y * size.0 + x]
+            XCTAssertEqual(got.x, want.x, accuracy: 0.01, "red at \(x),\(y)")
+            XCTAssertEqual(got.y, want.y, accuracy: 0.01, "green at \(x),\(y)")
+            checked += 1
+        }
+        XCTAssertEqual(checked, 6)
+    }
+
+    /// The room turns with the world: a head turned left sees the floor move right, so the
+    /// floor's light sits further right than for a head turned right.
+    func testTheRoomMovesAgainstTheHeadsTurn() throws {
+        let plain = try XCTUnwrap(VrRenderer(optics: VrPresenterTests.optics, meshes: VrPresenterTests.plainMeshes),
+                                  "no Metal device")
+        let room = SIMD3<Float>(0, -VrRenderer.eyeHeightM, -3)
+        func centroid(_ deg: Float) throws -> Float {
+            let view = VrView(position: .zero, orientation: yaw(deg))
+            let px = try VrPresenterTests.draw(plain, view: view, room: room, size: (512, 256))
+            var sum: Float = 0, weighted: Float = 0
+            for y in 170..<256 {
+                for x in 0..<256 {
+                    let g = px[y * 512 + x].y
+                    sum += g
+                    weighted += g * Float(x)
+                }
+            }
+            return weighted / sum
+        }
+        let left = try centroid(25), right = try centroid(-25)
+        XCTAssertGreaterThan(left, right + 5, "turned left \(left), turned right \(right)")
+    }
+
+    /// A refresh turns a frame by the render pose undone after the head's pose, holds one from
+    /// another generation fixed to the head, and drops an old one.
+    func testARefreshDrawsTheNewestFrameByTheRule() throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice(), "no Metal device")
+        let one = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 1, height: 1, mipmapped: false)
+        let texture = try XCTUnwrap(device.makeTexture(descriptor: one))
+        let frame = VrPresenter.Frame(texture: texture, renderOrientation: yaw(10), generation: 4, arrival: 100)
+        let head = pitch(5)
+        let turned = VrPresenter.frameDraw(frame, seenAt: 100.01, head: head, generation: 4)
+        XCTAssertEqual(turned.use, .turned(1))
+        let forward = SIMD3<Float>(0, 0, -1)
+        let want = yaw(10).inverse.act(head.act(forward))
+        let got = try XCTUnwrap(turned.frame).toFrame * forward
+        XCTAssertEqual(simd_distance(got, want), 0, accuracy: 1e-5)
+        let held = VrPresenter.frameDraw(frame, seenAt: 100.01, head: head, generation: 5)
+        XCTAssertEqual(held.use, .held(1))
+        XCTAssertEqual(try XCTUnwrap(held.frame).toFrame, matrix_identity_float3x3)
+        let old = VrPresenter.frameDraw(frame, seenAt: 101, head: head, generation: 4)
+        XCTAssertEqual(old.use, .room)
+        XCTAssertNil(old.frame)
+        XCTAssertEqual(VrPresenter.frameDraw(nil, seenAt: 100, head: head, generation: 4).use, .room)
     }
 }
 #endif
