@@ -292,7 +292,7 @@ pub fn enumerate() -> Vec<GpuInfo> {
         let vendor_id = read_hex("vendor");
         let device_id = read_hex("device");
         // Only amdgpu exposes VRAM in sysfs; 0 elsewhere. Linux auto-select
-        // is NVIDIA-presence + render node, not VRAM.
+        // is the box GPU (`session::box_gpu`), not VRAM.
         let vram_bytes = std::fs::read_to_string(format!("{sys}/mem_info_vram_total"))
             .ok()
             .and_then(|s| s.trim().parse::<u64>().ok())

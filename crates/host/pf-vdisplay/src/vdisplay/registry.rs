@@ -722,6 +722,20 @@ mod pool {
             && epoch_matches(e.ownership, e.epoch, cur_epoch)
     }
 
+    /// Whether a kept display's GPU pin is still where a new spawn would pin. One on another GPU
+    /// is left for the create below to retire, so the game moves to the session GPU.
+    pub(super) fn pin_current(e: &Entry) -> bool {
+        #[cfg(target_os = "linux")]
+        return e.gpu.as_deref().is_none_or(|pinned| {
+            pf_gpu::session::session_gpu(true).is_some_and(|now| now.node() == pinned)
+        });
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = e;
+            true
+        }
+    }
+
     /// What an acquire does with the kept display it picked.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub(super) enum Kept {
@@ -1708,8 +1722,8 @@ mod linux {
     use super::pool::{
         assemble_displays, assign_group_ids, budget_count, drain_where, group_key,
         hand_off_restore, hand_off_undo, in_group, is_seat_game_mode, join_target, kept_to_evict,
-        kept_to_retire, kept_verdict, park_mode_for, release_linger, reuse_keys_match, slot_key,
-        slot_state, take_expired, Drained, Entry, Held, Kept, Row, Slot,
+        kept_to_retire, kept_verdict, park_mode_for, pin_current, release_linger, reuse_keys_match,
+        slot_key, slot_state, take_expired, Drained, Entry, Held, Kept, Row, Slot,
     };
     use super::DisplayInfo;
     use crate::lifecycle::{self, Release};
@@ -2190,6 +2204,7 @@ mod linux {
                             cur_epoch,
                             resizable,
                         )
+                        && pin_current(e)
                         && vd.accepts_kept(e.identity_slot, e.output_name.as_deref())
                 })
                 // One made under this acquire's topology first.

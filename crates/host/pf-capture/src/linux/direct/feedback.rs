@@ -8,7 +8,7 @@ use super::protocol::dmabuf::zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1 as LinuxDmabu
 use super::session::{pipe, wait_readable};
 use std::path::Path;
 use std::time::{Duration, Instant};
-use wayland_client::protocol::wl_registry;
+use wayland_client::protocol::{wl_callback, wl_registry};
 use wayland_client::{Connection, Dispatch, QueueHandle};
 
 /// How long the probe waits for the compositor. A stopped compositor must not hold a handshake.
@@ -18,22 +18,25 @@ const WAIT: Duration = Duration::from_secs(2);
 struct Probe {
     dmabuf: Option<LinuxDmabuf>,
     main_device: Option<u64>,
+    /// The registry has listed every global: a compositor without linux-dmabuf v4 is done here.
+    listed: bool,
     done: bool,
 }
 
 /// The `dev_t` the compositor listening on `socket` names as its main device. `None` when it
 /// does not answer within [`WAIT`] or has no linux-dmabuf v4.
 pub(crate) fn main_device(socket: &Path) -> Option<u64> {
-    let stream = std::os::unix::net::UnixStream::connect(socket).ok()?;
-    let conn = Connection::from_socket(stream).ok()?;
+    let conn = Connection::from_socket(connect(socket)?).ok()?;
     let (wake_r, _wake_w) = pipe().ok()?;
     let mut queue = conn.new_event_queue();
     let qh = queue.handle();
     let _registry = conn.display().get_registry(&qh, ());
+    // Answered after every global the registry lists.
+    let _listed = conn.display().sync(&qh, ());
     let mut st = Probe::default();
     let until = Instant::now() + WAIT;
     let mut asked = false;
-    while !st.done && Instant::now() < until {
+    while !st.done && (!st.listed || st.dmabuf.is_some()) && Instant::now() < until {
         if !asked && let Some(dmabuf) = st.dmabuf.as_ref() {
             dmabuf.get_default_feedback(&qh, ());
             asked = true;
@@ -43,6 +46,30 @@ pub(crate) fn main_device(socket: &Path) -> Option<u64> {
         queue.dispatch_pending(&mut st).ok()?;
     }
     st.main_device
+}
+
+/// A connection to `socket` within [`WAIT`]. A compositor that stopped accepting fills its
+/// queue, and a plain `connect` then blocks for good.
+fn connect(socket: &Path) -> Option<std::os::unix::net::UnixStream> {
+    use socket2::{Domain, SockAddr, Socket, Type};
+    let s = Socket::new(Domain::UNIX, Type::STREAM, None).ok()?;
+    s.connect_timeout(&SockAddr::unix(socket).ok()?, WAIT)
+        .ok()?;
+    s.set_nonblocking(false).ok()?;
+    Some(s.into())
+}
+
+impl Dispatch<wl_callback::WlCallback, ()> for Probe {
+    fn event(
+        st: &mut Self,
+        _: &wl_callback::WlCallback,
+        _: wl_callback::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        st.listed = true;
+    }
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for Probe {

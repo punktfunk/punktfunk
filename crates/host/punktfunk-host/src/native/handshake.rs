@@ -668,15 +668,24 @@ pub(super) async fn negotiate(
     recv: &mut super::link::CtlReader,
 ) -> Result<Negotiated> {
     let mut hello = n.first.hello.clone();
-    // The codec offer reads where the box's compositor renders.
+    // Linux: the GPU this connect most likely lands on, a dedicated launch's or the desktop's.
+    // The route settles it below.
     #[cfg(target_os = "linux")]
-    let _ = tokio::task::spawn_blocking(crate::session_gpu::observe_live).await;
-    // The box GPU's encoder; on Linux the session's GPU replaces it once the route is known.
-    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
-    let mut encoder = crate::encode::resolve();
-    // Pairing ran before this future: a client here is paired, or the host is `--open`. Offered:
-    // the codecs every GPU the session may land on encodes.
-    let codec = pick_codec(&hello, crate::encode::offer_caps(), encoder.pinned_codec())?;
+    let mut encoder = {
+        let spawns = matches!(n.source, Punktfunk1Source::Virtual)
+            && !super::plays_seat_mode()
+            && dedicated_launch(&n, &hello);
+        tokio::task::spawn_blocking(move || {
+            crate::session_gpu::observe_live();
+            crate::session_gpu::encoder_on(spawns)
+        })
+        .await
+        .context("session GPU task")?
+    };
+    #[cfg(not(target_os = "linux"))]
+    let encoder = crate::encode::resolve();
+    // Pairing ran before this future: a client here is paired, or the host is `--open`.
+    let codec = pick_codec(&hello, encoder.wire_caps(), encoder.pinned_codec())?;
     settle_bitrate(&mut hello, codec);
     cap_mode(&n, &mut hello, codec);
     // The client's own intent, at the mode it gets before a join hands it the owner's.
@@ -695,9 +704,18 @@ pub(super) async fn negotiate(
         compositor = d.compositor;
         gamescope_route = d.route.clone();
     }
+    // The route's GPU encodes when it can encode the codec picked; else the guard copies.
     #[cfg(target_os = "linux")]
     if compositor.is_some() {
-        encoder = crate::session_gpu::encoder_for(gamescope_route.as_ref());
+        let routed = crate::session_gpu::encoder_for(compositor, gamescope_route.as_ref());
+        if routed.wire_caps() & codec.bit() != 0 {
+            encoder = routed;
+        } else {
+            tracing::warn!(
+                ?codec,
+                "the session's GPU can't encode the codec picked; the GPU that offered it encodes"
+            );
+        }
     }
     let SessionScreen {
         wanted,
@@ -1622,7 +1640,6 @@ async fn negotiate_compositor(
     Option<crate::vdisplay::Compositor>,
     Option<crate::vdisplay::GamescopeRoute>,
 )> {
-    let (client, profile) = (n.conn.peer_fingerprint(), &n.resolved);
     // Resolve now so Welcome reports the backend we will drive. Synthetic has no compositor.
     // Blocking probes → spawn_blocking.
     let compositor = match n.source {
@@ -1639,24 +1656,7 @@ async fn negotiate_compositor(
                 );
             }
             let pref = game_mode.unwrap_or(hello.compositor);
-            // Dedicated gamescope only if the launch id resolves to a command; an unknown id
-            // must not spawn a blank "sleep infinity" gamescope. `launch_is_resolvable`, not
-            // `resolve_launch`: a plugin command is loopback I/O and this is the async path.
-            // A seat profile's bare connect opens its home, which is a launch too.
-            let has_resolvable_launch = hello
-                .launch
-                .as_deref()
-                .is_some_and(crate::library::launch_is_resolvable)
-                || (hello.launch.is_none() && super::opens_big_picture(profile));
-            let seat_profile =
-                matches!(profile.os_account, crate::profiles::OsAccount::Seat { .. });
-            // Game Mode is the box's own session, never a dedicated spawn.
-            let dedicated = game_mode.is_none()
-                && crate::vdisplay::wants_dedicated_game_session(
-                    has_resolvable_launch,
-                    client,
-                    seat_profile,
-                );
+            let dedicated = dedicated_launch(n, hello);
             Some(
                 tokio::task::spawn_blocking(move || {
                     resolve_compositor(pref, dedicated, true, true)
@@ -1680,6 +1680,27 @@ async fn negotiate_compositor(
         let _ = tokio::time::timeout(std::time::Duration::from_millis(500), asked).await;
     }
     Ok((compositor, gamescope_route))
+}
+
+/// Whether a virtual-display connect gets a dedicated gamescope. Only a launch id that resolves
+/// to a command does: an unknown id must not spawn a blank "sleep infinity" gamescope.
+/// `launch_is_resolvable`, not `resolve_launch`: a plugin command is loopback I/O and this is
+/// the async path. A seat profile's bare connect opens its home, which is a launch too. Game
+/// Mode is the box's own session, never a dedicated spawn.
+fn dedicated_launch(n: &Negotiation<'_>, hello: &Hello) -> bool {
+    let profile = &n.resolved;
+    let has_resolvable_launch = hello
+        .launch
+        .as_deref()
+        .is_some_and(crate::library::launch_is_resolvable)
+        || (hello.launch.is_none() && super::opens_big_picture(profile));
+    let seat_profile = matches!(profile.os_account, crate::profiles::OsAccount::Seat { .. });
+    game_mode_pref(hello.launch.as_deref()).is_none()
+        && crate::vdisplay::wants_dedicated_game_session(
+            has_resolvable_launch,
+            n.conn.peer_fingerprint(),
+            seat_profile,
+        )
 }
 
 /// What a Game Mode tile connect ([`crate::library::GAME_MODE_ID`]) asks for: gamescope, which

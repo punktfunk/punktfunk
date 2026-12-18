@@ -471,7 +471,7 @@
 	"diag_gpu_firmware_summary": "The graphics card's video firmware has a color bug",
 	"diag_session_gpu_copy_summary": "The last stream copied each frame through the processor",
 	"diag_session_gpu_na": "Only a Linux host with more than one graphics card reports this.",
-	"diag_session_gpu_ok_summary": "Streams capture and encode on the same graphics card.",
+	"diag_session_gpu_ok_summary": "No stream has copied its frames between graphics cards.",
 	"diag_session_gpu_other_impact": "The picture was drawn on one graphics card and encoded on another, so each frame was copied through the processor. That adds delay.",
 	"diag_session_gpu_unknown_impact": "The desktop didn't say which graphics card it draws on, so each frame was copied through the processor. That adds delay.",
 	"diag_group_predates_remedy": "Restart the host computer. Punktfunk's services started before the group was granted and only get it after a restart. Signing out isn't enough.",

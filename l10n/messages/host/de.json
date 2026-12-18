@@ -450,7 +450,7 @@
 	"diag_gpu_firmware_summary": "Die Video-Firmware der Grafikkarte hat einen Farbfehler",
 	"diag_session_gpu_copy_summary": "Der letzte Stream hat jedes Bild über den Prozessor kopiert",
 	"diag_session_gpu_na": "Das melden nur Linux-Hosts mit mehr als einer Grafikkarte.",
-	"diag_session_gpu_ok_summary": "Streams werden auf derselben Grafikkarte aufgenommen und kodiert.",
+	"diag_session_gpu_ok_summary": "Noch kein Stream hat seine Bilder zwischen Grafikkarten kopiert.",
 	"diag_session_gpu_other_impact": "Das Bild entstand auf der einen Grafikkarte und wurde auf der anderen kodiert, deshalb ging jedes Bild einmal über den Prozessor. Das kostet Latenz.",
 	"diag_session_gpu_unknown_impact": "Der Desktop hat nicht verraten, auf welcher Grafikkarte er zeichnet, deshalb ging jedes Bild einmal über den Prozessor. Das kostet Latenz.",
 	"diag_group_predates_remedy": "Starte den Host-Rechner neu. Die Dienste von Punktfunk liefen schon, bevor die Gruppe zugewiesen wurde, und bekommen sie erst nach einem Neustart. Abmelden reicht nicht.",

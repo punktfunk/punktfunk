@@ -371,6 +371,12 @@ impl Resolved {
         self.inputs.intel
     }
 
+    /// The encoder opens off the session GPU: NVENC on CUDA device 0 while the session runs on
+    /// another NVIDIA card. Its capture copies through the CPU.
+    pub fn encodes_off_node(&self) -> bool {
+        self.backend() == LinuxBackend::Nvenc && !super::cuda_runs_on(&self.inputs.node)
+    }
+
     /// Whether this session can ingest a producer's own NV12 without a host pass. Both
     /// AMD/Intel lanes can: Vulkan Video imports it as its picture, the native libva session
     /// encodes it as imported. AV1 is Vulkan Video's alone there, and neither has a pass to

@@ -6,41 +6,60 @@ use pf_gpu::session::CpuCopy;
 use std::path::Path;
 use std::sync::Arc;
 
-/// Ask the live compositor which GPU it renders on, and keep the answer. Blocking: a compositor
-/// that does not answer holds this for two seconds.
-pub(crate) fn observe_live() {
-    if pf_gpu::enumerate().len() >= 2 {
-        observe(&crate::vdisplay::detect_active_session());
+/// Ask the live compositor which GPU it renders on, keep the answer, and return this answer's
+/// `dev_t`. Blocking: a compositor that does not answer holds this for two seconds.
+pub(crate) fn observe_live() -> Option<u64> {
+    if pf_gpu::enumerate().len() < 2 {
+        return None;
     }
+    observe(&crate::vdisplay::detect_active_session())
 }
 
 /// [`observe_live`] for a session already detected. A box with one GPU asks nothing.
-pub(crate) fn observe(active: &crate::vdisplay::ActiveSession) {
+pub(crate) fn observe(active: &crate::vdisplay::ActiveSession) -> Option<u64> {
     if pf_gpu::enumerate().len() < 2 {
-        return;
+        return None;
     }
-    let Some(socket) = crate::vdisplay::compositor_socket(active) else {
-        return;
-    };
-    match pf_capture::compositor_main_device(&socket) {
+    let socket = crate::vdisplay::compositor_socket(active)?;
+    let dev = pf_capture::compositor_main_device(&socket);
+    match dev {
         Some(dev) => pf_gpu::session::note_compositor_device(dev),
         None => tracing::debug!(
             socket = %socket.display(),
             "the compositor named no main device"
         ),
     }
+    dev
 }
 
-/// Whether a session on `route` captures a gamescope the host starts.
-fn starts_gamescope(route: Option<&crate::vdisplay::GamescopeRoute>) -> bool {
-    matches!(route, Some(crate::vdisplay::GamescopeRoute::Spawn))
+/// Whether a session on `compositor` and `route` captures a gamescope the host starts. A
+/// gamescope with no route is a bare spawn, as `GamescopeDisplay::create` makes it.
+fn starts_gamescope(
+    compositor: Option<crate::vdisplay::Compositor>,
+    route: Option<&crate::vdisplay::GamescopeRoute>,
+) -> bool {
+    match route {
+        Some(route) => matches!(route, crate::vdisplay::GamescopeRoute::Spawn),
+        None => compositor == Some(crate::vdisplay::Compositor::Gamescope),
+    }
 }
 
-/// The resolution a session on `route` encodes with: on its session GPU. Logs the GPU and why.
+/// The resolution a session encodes with before its route is known: on the GPU a gamescope the
+/// host starts renders on when `starts_gamescope`, else on the box GPU.
+pub(crate) fn encoder_on(starts_gamescope: bool) -> Arc<crate::encode::Resolved> {
+    match pf_gpu::session::session_gpu(starts_gamescope) {
+        Some(gpu) => crate::encode::resolve_on(&gpu),
+        None => crate::encode::resolve(),
+    }
+}
+
+/// The resolution a session on `compositor` and `route` encodes with: on its session GPU. Logs
+/// the GPU and why.
 pub(crate) fn encoder_for(
+    compositor: Option<crate::vdisplay::Compositor>,
     route: Option<&crate::vdisplay::GamescopeRoute>,
 ) -> Arc<crate::encode::Resolved> {
-    let Some(gpu) = pf_gpu::session::session_gpu(starts_gamescope(route)) else {
+    let Some(gpu) = pf_gpu::session::session_gpu(starts_gamescope(compositor, route)) else {
         return crate::encode::resolve();
     };
     tracing::info!(
@@ -53,21 +72,26 @@ pub(crate) fn encoder_for(
 }
 
 /// Why a capture must copy its frames through the CPU, or `None` when the producer allocates on
-/// `encoder`'s GPU. `pinned` is the GPU the host started the producer on; any other producer is
-/// the box's compositor, asked again here. A box with one GPU never copies.
-pub(crate) fn cpu_copy_reason(pinned: Option<&Path>, encoder: &Path) -> Option<CpuCopy> {
+/// the GPU `resolved` encodes on. `pinned` is the GPU the host started the producer on; any other
+/// producer is the box's compositor, asked again here; only this answer counts, never a kept one.
+/// A box with one GPU never copies.
+pub(crate) fn cpu_copy_reason(
+    pinned: Option<&Path>,
+    resolved: &crate::encode::Resolved,
+) -> Option<CpuCopy> {
     if pf_gpu::enumerate().len() < 2 {
         pf_gpu::session::note_cpu_copy(None);
         return None;
     }
+    let encoder = resolved.node();
     let producer = match pinned {
         Some(node) => Some(node.to_path_buf()),
-        None => {
-            observe_live();
-            pf_gpu::session::compositor_gpu().and_then(|g| g.handle.render_node)
-        }
+        None => observe_live()
+            .and_then(|dev| pf_gpu::session::gpu_of_device(&pf_gpu::enumerate(), dev))
+            .and_then(|g| g.handle.render_node),
     };
     let reason = match &producer {
+        _ if resolved.encodes_off_node() => Some(CpuCopy::OtherGpu),
         Some(node) if node == encoder => None,
         Some(_) => Some(CpuCopy::OtherGpu),
         None => Some(CpuCopy::Unknown),

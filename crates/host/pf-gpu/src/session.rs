@@ -74,12 +74,6 @@ pub fn note_compositor_device(dev: u64) {
     }
 }
 
-/// The GPU the box's session compositor last named, if it named one this process knows.
-pub fn compositor_gpu() -> Option<GpuInfo> {
-    let dev = (*COMPOSITOR_DEVICE.lock().unwrap_or_else(|e| e.into_inner()))?;
-    gpu_of_device(&enumerate(), dev)
-}
-
 /// Why a capture copies its frames through the CPU instead of handing the encoder a buffer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CpuCopy {

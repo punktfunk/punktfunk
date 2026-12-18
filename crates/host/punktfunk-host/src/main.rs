@@ -507,7 +507,9 @@ fn startup(args: &[String]) {
     {
         gpuclocks::on_host_start();
         // The codec offer reads the box GPU before any session has asked the compositor.
-        std::thread::spawn(session_gpu::observe_live);
+        std::thread::spawn(|| {
+            session_gpu::observe_live();
+        });
     }
 }
 

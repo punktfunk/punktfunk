@@ -417,7 +417,7 @@
 	"diag_gpu_firmware_summary": "Le firmware vidéo de la carte graphique présente un bogue de couleurs",
 	"diag_session_gpu_copy_summary": "Le dernier stream a copié chaque image via le processeur",
 	"diag_session_gpu_na": "Seul un hôte Linux doté de plusieurs cartes graphiques le signale.",
-	"diag_session_gpu_ok_summary": "Les streams sont capturés et encodés sur la même carte graphique.",
+	"diag_session_gpu_ok_summary": "Aucun stream n’a copié ses images d’une carte graphique à l’autre.",
 	"diag_session_gpu_other_impact": "L’image a été dessinée sur une carte graphique et encodée sur une autre, donc chaque image est passée par le processeur. Cela ajoute de la latence.",
 	"diag_session_gpu_unknown_impact": "Le bureau n’a pas indiqué sur quelle carte graphique il dessine, donc chaque image est passée par le processeur. Cela ajoute de la latence.",
 	"diag_group_predates_remedy": "Redémarrez l’ordinateur hôte. Les services de Punktfunk ont démarré avant l’attribution du groupe et ne l’obtiennent qu’après un redémarrage. Fermer la session ne suffit pas.",

@@ -185,13 +185,11 @@ impl ResolveInputs {
     fn on(gpu: Option<&pf_gpu::session::SessionGpu>) -> ResolveInputs {
         let vendor = gpu.map_or(0, |g| g.info.vendor_id);
         ResolveInputs {
-            pref: pf_host_config::config().encoder_pref.clone(),
+            pref: pin_on(&pf_host_config::config().encoder_pref, vendor).to_string(),
             gpu: gpu.map(|g| g.info.id.clone()).unwrap_or_default(),
             node: gpu.map(|g| g.node().to_path_buf()).unwrap_or_default(),
             vulkan_row: pf_host_config::row_bool("PUNKTFUNK_VULKAN_ENCODE"),
-            nvidia: vendor == pf_gpu::VENDOR_NVIDIA
-                && pf_gpu::nvidia_present()
-                && gpu.is_some_and(cuda_runs_on),
+            nvidia: vendor == pf_gpu::VENDOR_NVIDIA && pf_gpu::nvidia_present(),
             intel: vendor == pf_gpu::VENDOR_INTEL,
             features: Features::BUILT,
         }
@@ -374,10 +372,22 @@ impl Resolved {
     }
 }
 
-/// Whether NVENC's CUDA context, which runs on CUDA device 0, runs on `gpu`. Asked only where
-/// two NVIDIA GPUs make it a question; the answer is kept for the process.
+/// The Encoder row `pref` on a session GPU of `vendor`: a pin naming another vendor's encoder
+/// resolves as `auto`, as on Windows, where the adapter wins.
 #[cfg(target_os = "linux")]
-fn cuda_runs_on(gpu: &pf_gpu::session::SessionGpu) -> bool {
+fn pin_on(pref: &str, vendor: u32) -> &str {
+    let nvidia = vendor == pf_gpu::VENDOR_NVIDIA;
+    match pref {
+        "nvenc" | "nvidia" | "cuda" if !nvidia => "auto",
+        "vaapi" | "amd" | "intel" | "vaapi-native" if nvidia => "auto",
+        _ => pref,
+    }
+}
+
+/// Whether NVENC's CUDA context, which runs on CUDA device 0, runs on the GPU behind `node`.
+/// Asked only where two NVIDIA GPUs make it a question; device 0 is kept for the process.
+#[cfg(target_os = "linux")]
+pub(crate) fn cuda_runs_on(node: &std::path::Path) -> bool {
     let nvidia = pf_gpu::enumerate()
         .iter()
         .filter(|g| g.vendor_id == pf_gpu::VENDOR_NVIDIA)
@@ -387,7 +397,7 @@ fn cuda_runs_on(gpu: &pf_gpu::session::SessionGpu) -> bool {
     }
     static DEVICE0: OnceLock<Option<String>> = OnceLock::new();
     let device0 = DEVICE0.get_or_init(|| pf_zerocopy::cuda::device_pci_bus_id().ok());
-    let slot = pf_gpu::session::pci_slot(gpu.node());
+    let slot = pf_gpu::session::pci_slot(node);
     matches!((device0, slot), (Some(a), Some(b)) if a.eq_ignore_ascii_case(&b))
 }
 
@@ -420,6 +430,18 @@ pub fn offer_caps() -> u8 {
         }
     }
     resolve().wire_caps()
+}
+
+/// Whether every GPU a session may land on before its route is known encodes `codec` at 10 bits.
+pub fn offer_10bit(codec: Codec) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let gpus = pf_gpu::session::candidate_gpus();
+        if !gpus.is_empty() {
+            return gpus.iter().all(|g| resolve_on(g).can_encode_10bit(codec));
+        }
+    }
+    resolve().can_encode_10bit(codec)
 }
 
 /// [`Resolved::advertised`] over every candidate GPU, as [`offer_caps`] narrows the wire bits.
@@ -617,6 +639,19 @@ pub(crate) fn resolve_windows_backend(
 
 #[cfg(test)]
 mod tests {
+
+    /// A pin naming another vendor's encoder resolves as `auto` on Linux; a fitting one holds.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_pin_for_another_vendor_resolves_as_auto() {
+        use pf_gpu::{VENDOR_AMD, VENDOR_INTEL, VENDOR_NVIDIA};
+        assert_eq!(super::pin_on("nvenc", VENDOR_INTEL), "auto");
+        assert_eq!(super::pin_on("nvenc", VENDOR_NVIDIA), "nvenc");
+        assert_eq!(super::pin_on("vaapi", VENDOR_NVIDIA), "auto");
+        assert_eq!(super::pin_on("vaapi", VENDOR_AMD), "vaapi");
+        assert_eq!(super::pin_on("vulkan", VENDOR_NVIDIA), "vulkan");
+        assert_eq!(super::pin_on("software", VENDOR_INTEL), "software");
+    }
     use super::*;
 
     /// Pin whose vendor contradicts the selected GPU is overridden — never

@@ -417,7 +417,7 @@
 	"diag_gpu_firmware_summary": "O firmware da placa de vídeo tem um bug de cor",
 	"diag_session_gpu_copy_summary": "A última transmissão copiou cada quadro pelo processador",
 	"diag_session_gpu_na": "Só um host Linux com mais de uma placa de vídeo informa isso.",
-	"diag_session_gpu_ok_summary": "As transmissões são capturadas e codificadas na mesma placa de vídeo.",
+	"diag_session_gpu_ok_summary": "Nenhuma transmissão copiou seus quadros entre placas de vídeo.",
 	"diag_session_gpu_other_impact": "A imagem foi desenhada em uma placa de vídeo e codificada em outra, então cada quadro passou pelo processador. Isso aumenta o atraso.",
 	"diag_session_gpu_unknown_impact": "A área de trabalho não informou em qual placa de vídeo desenha, então cada quadro passou pelo processador. Isso aumenta o atraso.",
 	"diag_group_predates_remedy": "Reinicie o computador host. Os serviços do Punktfunk foram iniciados antes de o grupo ser concedido e só o recebem após uma reinicialização. Sair da conta não basta.",

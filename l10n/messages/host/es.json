@@ -417,7 +417,7 @@
 	"diag_gpu_firmware_summary": "El firmware de vídeo de la tarjeta gráfica tiene un fallo de color",
 	"diag_session_gpu_copy_summary": "La última transmisión copió cada fotograma a través del procesador",
 	"diag_session_gpu_na": "Solo lo indica un host Linux con más de una tarjeta gráfica.",
-	"diag_session_gpu_ok_summary": "Las transmisiones se capturan y codifican en la misma tarjeta gráfica.",
+	"diag_session_gpu_ok_summary": "Ninguna transmisión ha copiado sus fotogramas entre tarjetas gráficas.",
 	"diag_session_gpu_other_impact": "La imagen se dibujó en una tarjeta gráfica y se codificó en otra, así que cada fotograma pasó por el procesador. Eso añade retraso.",
 	"diag_session_gpu_unknown_impact": "El escritorio no indicó en qué tarjeta gráfica dibuja, así que cada fotograma pasó por el procesador. Eso añade retraso.",
 	"diag_group_predates_remedy": "Reinicia el equipo host. Los servicios de Punktfunk se iniciaron antes de que se concediera el grupo y solo lo obtienen tras un reinicio. Cerrar sesión no basta.",

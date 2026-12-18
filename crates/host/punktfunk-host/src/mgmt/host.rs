@@ -730,13 +730,13 @@ pub(crate) async fn get_host_info(
         gfe_version: GFE_VERSION.into(),
         os: h.os_chain.clone(),
         os_name: h.os_name.clone(),
-        // Same mask as GameStream/QUIC negotiation (`wire_caps`), not the compile-time list.
-        // A door encodes nothing, so it names none and never probes the GPU.
+        // GameStream's mask (`offer_caps`): what every GPU a session may land on encodes, not the
+        // compile-time list. A door encodes nothing, so it names none and never probes the GPU.
         codecs: {
             let caps = if pf_paths::seat::role().is_door() {
                 0
             } else {
-                crate::encode::resolve().wire_caps()
+                crate::encode::offer_caps()
             };
             use punktfunk_core::quic::{CODEC_AV1, CODEC_H264, CODEC_HEVC, CODEC_PYROWAVE};
             [

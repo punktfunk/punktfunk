@@ -109,23 +109,24 @@ fn reached_mac(ip: std::net::IpAddr) -> Option<String> {
 /// 60 s: a swapped NIC shows in serverinfo within a minute.
 const MAC_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// `<ServerCodecModeSupport>`: SDR baseline ([`base_codec_mode_support`]) plus each
-/// codec's 10-bit bit the host can actually deliver ([`apply_hdr`] /
-/// [`crate::gamestream::host_hdr_capable`]), plus PyroWave's profiles where its encoder
-/// exists ([`pyrowave_modes`]). Moonlight offers its HDR toggle only when a 10-bit bit is set.
+/// `<ServerCodecModeSupport>`: SDR baseline ([`base_codec_mode_support`]) plus each codec's
+/// 10-bit bit the host can deliver on every GPU a session may land on ([`apply_hdr`] /
+/// [`crate::gamestream::host_hdr_capable`] / [`crate::encode::offer_10bit`]), plus PyroWave's
+/// profiles where its encoder exists ([`pyrowave_modes`]). Moonlight offers its HDR toggle only
+/// when a 10-bit bit is set.
 pub(super) fn codec_mode_support() -> u32 {
     use crate::encode::Codec;
     let encoder = crate::encode::resolve();
     let hdr = crate::gamestream::host_hdr_capable(&encoder);
     apply_hdr(
         base_codec_mode_support(),
-        hdr && encoder.can_encode_10bit(Codec::H265),
-        hdr && encoder.can_encode_10bit(Codec::Av1),
+        hdr && crate::encode::offer_10bit(Codec::H265),
+        hdr && crate::encode::offer_10bit(Codec::Av1),
     ) | pyrowave_modes(
         // The native plane's PyroWave bit: built in and not on the software backend.
         crate::encode::offer_caps() & punktfunk_core::quic::CODEC_PYROWAVE != 0,
         pf_host_config::config().four_four_four,
-        hdr && encoder.can_encode_10bit(Codec::PyroWave),
+        hdr && crate::encode::offer_10bit(Codec::PyroWave),
     )
 }
 

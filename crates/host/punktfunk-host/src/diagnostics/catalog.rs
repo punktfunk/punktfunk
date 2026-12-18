@@ -692,11 +692,11 @@ fn session_gpu_verdict(gpus: usize, copy: Option<pf_gpu::session::CpuCopy>) -> H
         return session_gpu_na();
     }
     let Some(copy) = copy else {
-        return HostCheck::ok(id, "Streams capture and encode on the same graphics card.").worded(
-            "diag_session_gpu_ok_summary",
-            None,
-            None,
-        );
+        return HostCheck::ok(
+            id,
+            "No stream has copied its frames between graphics cards.",
+        )
+        .worded("diag_session_gpu_ok_summary", None, None);
     };
     let (impact, impact_id) = match copy {
         CpuCopy::OtherGpu => (

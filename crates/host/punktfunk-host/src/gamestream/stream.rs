@@ -850,19 +850,24 @@ fn open_gs_virtual_source(
             revive,
         )?
     };
-    // A connect encodes on its route's session GPU; a rebuild keeps the stream's encoder, and a
-    // producer that moved to another GPU is then copied through the CPU.
+    // A connect encodes on its route's session GPU when that GPU encodes the stream's codec and
+    // depth. A rebuild keeps the stream's encoder; a producer on another GPU is then copied.
     #[cfg(target_os = "linux")]
     let on_route;
     #[cfg(target_os = "linux")]
-    let cfg = if revive {
-        on_route = StreamConfig {
-            encoder: crate::session_gpu::encoder_for(gamescope_route.as_ref()),
-            ..cfg.clone()
-        };
-        &on_route
-    } else {
-        cfg
+    let cfg = match revive
+        .then(|| crate::session_gpu::encoder_for(Some(compositor), gamescope_route.as_ref()))
+        .filter(|e| {
+            e.wire_caps() & cfg.codec.bit() != 0 && (!cfg.hdr || e.can_encode_10bit(cfg.codec))
+        }) {
+        Some(encoder) => {
+            on_route = StreamConfig {
+                encoder,
+                ..cfg.clone()
+            };
+            &on_route
+        }
+        None => cfg,
     };
     let mut vd =
         crate::vdisplay::open_for(compositor, device, None).context("open virtual display")?;

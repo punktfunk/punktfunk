@@ -150,7 +150,7 @@ pub fn open_portal_monitor(
         full_range,
         pf_capture::ZeroCopyPolicy {
             // The mirrored head is the box compositor's.
-            cpu_copy: crate::session_gpu::cpu_copy_reason(None, encoder.node()).is_some(),
+            cpu_copy: crate::session_gpu::cpu_copy_reason(None, encoder).is_some(),
             ..zero_copy_policy(encoder, false, false, None, 8, want_hdr)
         },
     )
@@ -281,8 +281,7 @@ pub fn capture_virtual_output(
         mirrored: _mirrored,
     } = request;
     // Frames stay on one GPU: a producer elsewhere, or one that did not say where, is copied.
-    let cpu_copy =
-        crate::session_gpu::cpu_copy_reason(vout.gpu.as_deref(), encoder.node()).is_some();
+    let cpu_copy = crate::session_gpu::cpu_copy_reason(vout.gpu.as_deref(), &encoder).is_some();
     // `want.hdr` was resolved by [`capturer_supports_hdr_for`] before the Welcome.
     // Aim absolute input at THIS head: EXTEND backends sit beside the operator's
     // screens. `None` (Mutter/gamescope) CLEARS a stale name, e.g. after a Game-Mode
