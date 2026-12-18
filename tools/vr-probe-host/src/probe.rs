@@ -194,6 +194,10 @@ struct Count {
     lead_min: f64,
     /// The last game frame's number.
     last: Option<u16>,
+    /// The driver's number of the last frame, and frames whose number did not rise: the driver
+    /// numbers frames in `Present` order, so these are its own reordering.
+    last_sent: Option<u64>,
+    unordered: u64,
 }
 
 impl Count {
@@ -244,6 +248,7 @@ impl Count {
             (self.mixed, "mixed"),
             (self.early, "early"),
             (self.out_of_order, "out-of-order"),
+            (self.unordered, "out of the driver's order"),
             (self.unread, "unread"),
             (self.broken, "broken"),
         ] {
@@ -304,6 +309,8 @@ fn session(
         c.stale = o.poses == Poses::Mixed && c.phase == 1;
         c.phases[c.phase] += 1;
         if let Some(m) = meta {
+            c.unordered += u64::from(c.last_sent.is_some_and(|l| m.frame <= l));
+            c.last_sent = Some(m.frame);
             match m.range {
                 range::PQ => c.pq += 1,
                 _ => c.sdr += 1,
@@ -349,10 +356,12 @@ fn print_count(c: &Count, server: &VrServer, cap: &pf_vr::VrCapturer) {
         0.0
     };
     println!(
-        "frames {} mixed {} early {} repeated {} skipped {} out-of-order {} {:?} unread {} broken {} lost {} \
+        "frames {} unordered {} mixed {} early {} repeated {} skipped {} out-of-order {} {:?} unread {} \
+         broken {} lost {} \
          compositor {} pq {} sdr {} phases {:?} lead avg {lead:.1} ms min {:.1} ms pool {:?} \
          health {:?}",
         c.frames,
+        c.unordered,
         c.mixed,
         c.early,
         c.repeated,

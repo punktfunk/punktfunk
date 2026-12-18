@@ -7,7 +7,8 @@
 //! first game frame and after the last; between two game frames it is broken. A game frame is
 //! counted as mixed when its four marker reads (two rows, two eyes) disagree, early when any read
 //! still shows the clear, and repeated, skipped or out of order against the game frame before.
-//! A mixed, early, broken, out-of-order or unread frame fails the run: it exits 1.
+//! Apart from what a frame shows, the driver's own frame number must rise. A mixed, early, broken,
+//! out-of-order, unordered or unread frame fails the run: it exits 1.
 //!
 //! `--poses mixed` writes fresh, 600 ms old and 300 ms ahead poses in turn, three seconds each;
 //! each kind must see frames. A stale pose is lost tracking, so SteamVR shows its own frames then:
