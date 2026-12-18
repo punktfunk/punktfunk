@@ -407,19 +407,6 @@ pub(super) fn powershell(command: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn powershell_output(command: &str) -> Option<String> {
-    let out = Command::new(powershell_path())
-        .args(["-NoProfile", "-NonInteractive", "-Command", command])
-        .output()
-        .ok()?;
-    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if s.is_empty() {
-        None
-    } else {
-        Some(s)
-    }
-}
-
 // ---- elevation --------------------------------------------------------------------------------
 
 /// Refuse unelevated admin-only ops. Do not self-elevate via UAC: that opens a
@@ -1116,30 +1103,31 @@ pub(super) fn runtime_status() -> RuntimeStatus {
     if seat_runner() {
         return seat::status();
     }
-    let out = powershell_output(&format!(
-        "$t = Get-ScheduledTask -TaskName {TASK} -ErrorAction SilentlyContinue; \
-         if ($null -eq $t) {{ 'missing' }} else {{ \"$($t.State)|$($t.Principal.UserId)\" }}"
-    ));
-    match out.as_deref().map(str::trim) {
-        Some("missing") | None => RuntimeStatus {
-            installed: false,
-            enabled: false,
-            running: false,
+    let missing = |detail: String| RuntimeStatus {
+        installed: false,
+        enabled: false,
+        running: false,
+        unit: TASK,
+        principal: None,
+        detail,
+    };
+    match crate::windows::sched_task::query(TASK) {
+        Ok(Some(task)) => RuntimeStatus {
+            installed: true,
+            enabled: task.enabled,
+            running: task.running,
             unit: TASK,
-            principal: None,
-            detail: "reinstall punktfunk with the scripting component to get the plugin runner"
-                .into(),
+            principal: task.principal,
+            detail: String::new(),
         },
-        Some(raw) => {
-            let (state, principal) = raw.split_once('|').unwrap_or((raw, ""));
-            RuntimeStatus {
-                installed: true,
-                enabled: !state.eq_ignore_ascii_case("Disabled"),
-                running: state.eq_ignore_ascii_case("Running"),
-                unit: TASK,
-                principal: (!principal.is_empty()).then(|| principal.to_string()),
-                detail: String::new(),
-            }
+        Ok(None) => missing(
+            "reinstall punktfunk with the scripting component to get the plugin runner".into(),
+        ),
+        Err(e) => {
+            // The console polls this; one warning per host start is enough.
+            static WARNED: std::sync::Once = std::sync::Once::new();
+            WARNED.call_once(|| tracing::warn!(error = %e, "plugin runner task not read"));
+            missing(format!("Task Scheduler didn't answer for {TASK}: {e}"))
         }
     }
 }

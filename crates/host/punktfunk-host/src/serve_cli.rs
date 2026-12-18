@@ -236,6 +236,14 @@ pub(crate) fn prepare_serve(args: ServeArgs) -> Result<(mgmt::Options, native::N
     // Mint only if the runner is installed — otherwise a second admin-adjacent credential sits
     // on disk for a subsystem that is not running. Scope: `plugin_may_access`, not pairing/hooks.
     let runner = crate::plugins::runtime_status();
+    tracing::info!(
+        installed = runner.installed,
+        enabled = runner.enabled,
+        running = runner.running,
+        principal = runner.principal.as_deref().unwrap_or(""),
+        detail = %runner.detail,
+        "plugin runner"
+    );
     let (mints, may_restart) = runner_token(pf_paths::seat::role());
     if runner.installed && mints {
         // A seat's runner starts again at each start of its host: its own is started by the host
