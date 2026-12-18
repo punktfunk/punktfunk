@@ -426,10 +426,11 @@ impl Presenter {
     }
 
     /// HDR follows the sides' PQ flags before any work (the model's `Follow`): the window is
-    /// HDR while the newest picture of every side in the present is PQ, so a lone side's frame
-    /// decides alone. No HDR10 surface → PQ stays on the SDR swapchain; CSC shader mode 1
-    /// tonemaps. A present of only `Redraw`s changes nothing. A failed flip is the window's
-    /// error, not the frame's.
+    /// HDR while the newest picture of every side in the present that has one is PQ
+    /// ([`sides::window_pq`]), so a lone side's frame decides alone and a side showing the
+    /// console has no say. A `Redraw` keeps its side's flag. No HDR10 surface → PQ stays on the
+    /// SDR swapchain; CSC shader mode 1 tonemaps. A present of only `Redraw`s changes nothing.
+    /// A failed flip is the window's error, not the frame's.
     fn follow_hdr(
         &mut self,
         window: &sdl3::video::Window,
@@ -448,7 +449,7 @@ impl Presenter {
                 FrameInput::PyroWave(f) => f.color.is_pq(),
                 FrameInput::NativeVk(f) => f.color.is_pq(),
             };
-            self.sides[*at].pq = pq;
+            self.sides[*at].pq = Some(pq);
             real = true;
             // Once: missing HDR is the surface/compositor, not a host that omitted PQ.
             if pq && self.hdr10_format.is_none() && !self.hdr_downgrade_warned {
@@ -463,7 +464,7 @@ impl Presenter {
         if !real {
             return Ok(());
         }
-        let pq = inputs.iter().all(|(at, _)| self.sides[*at].pq);
+        let pq = sides::window_pq(inputs.iter().map(|(at, _)| self.sides[*at].pq));
         self.reconfigure(Input::Follow { pq }, window)
             .context(PresentError::Window)
             .map(drop)

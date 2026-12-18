@@ -95,14 +95,43 @@ impl ControlTask {
     }
 
     /// An HDR ask: the stream thread runs the format rule again with the client's wish when the
-    /// format is open ([`Self::format_open`]); otherwise the ask is refused at once. The stream
-    /// thread refuses it too where the session does not follow its source or shares its display.
+    /// format is open ([`Self::format_open`]), at the pace [`HdrTurn`] keeps; otherwise the ask
+    /// is refused at once. A newer ask replaces one still held. The stream thread refuses it
+    /// too where the session does not follow its source or shares its display.
     async fn on_hdr_ask(&mut self, hdr: bool) -> Step {
-        if self.format_open() && self.task.ends.format_tx.send(FormatAsk::Hdr(hdr)).is_ok() {
+        if self.hdr_turn.deadline().is_some() || self.format_open() {
             self.asked_hdr = Some(hdr);
+            return match self.hdr_turn.ask(hdr, std::time::Instant::now()) {
+                Some(hdr) => self.hand_on_hdr(hdr).await,
+                None => {
+                    tracing::info!(hdr, "HDR ask held (rate-limited)");
+                    Ok(())
+                }
+            };
+        }
+        self.refuse_hdr(hdr).await
+    }
+
+    /// The held HDR ask, once [`HdrTurn`] lets it go.
+    pub(super) async fn on_hdr_due(&mut self) -> Step {
+        match self.hdr_turn.due(std::time::Instant::now()) {
+            Some(hdr) => self.hand_on_hdr(hdr).await,
+            None => Ok(()),
+        }
+    }
+
+    /// `hdr` to the stream thread, which answers it ([`Self::on_format_result`]).
+    async fn hand_on_hdr(&mut self, hdr: bool) -> Step {
+        if self.task.ends.format_tx.send(FormatAsk::Hdr(hdr)).is_ok() {
             tracing::info!(hdr, "HDR ask accepted — rebuilding");
             return Ok(());
         }
+        self.asked_hdr = None;
+        self.refuse_hdr(hdr).await
+    }
+
+    /// Tell the client its HDR ask is refused.
+    async fn refuse_hdr(&mut self, hdr: bool) -> Step {
         tracing::info!(
             hdr,
             "HDR ask refused (a mirror, a held display, or an ask already pending)"
@@ -402,10 +431,112 @@ fn reconfigure_ask(
     }
 }
 
+/// The pace of HDR asks to the stream thread: one per [`MIN_SWITCH_INTERVAL`]. An ask that
+/// comes sooner is held until then, and a newer one replaces it, so the client's last wish
+/// always runs. The client asks again only once an ask is answered, and takes a refusal as a
+/// reason to dial again: a held ask is never refused.
+#[derive(Default)]
+pub(super) struct HdrTurn {
+    /// When the last ask went to the stream thread.
+    last: Option<std::time::Instant>,
+    /// The ask held, and when it is due.
+    held: Option<(bool, std::time::Instant)>,
+}
+
+impl HdrTurn {
+    /// `hdr` asked at `now`: `Some` to hand on at once, `None` while it is held.
+    fn ask(&mut self, hdr: bool, now: std::time::Instant) -> Option<bool> {
+        let due = self.last.map_or(now, |t| t + MIN_SWITCH_INTERVAL);
+        if due > now {
+            self.held = Some((hdr, due));
+            return None;
+        }
+        (self.held, self.last) = (None, Some(now));
+        Some(hdr)
+    }
+
+    /// The held ask, once it is due at `now`.
+    fn due(&mut self, now: std::time::Instant) -> Option<bool> {
+        let (hdr, _) = self.held.filter(|&(_, at)| at <= now)?;
+        (self.held, self.last) = (None, Some(now));
+        Some(hdr)
+    }
+
+    /// When the held ask is due; `None` while none is held.
+    pub(super) fn deadline(&self) -> Option<std::time::Instant> {
+        self.held.map(|(_, at)| at)
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::native::geometry::Intent;
+
+    /// HDR asks reach the stream thread at most one per interval, and the last wish always
+    /// does. A side that opens and closes within the interval asks SDR, then HDR: HDR runs.
+    #[test]
+    fn hdr_asks_keep_their_pace_and_the_last_wish() {
+        enum Step {
+            Ask(bool),
+            Tick,
+        }
+        use Step::*;
+        let ms = |n| std::time::Duration::from_millis(n);
+        let gap = MIN_SWITCH_INTERVAL.as_millis() as u64;
+        // At a time in ms, an ask or a tick, and what goes to the stream thread.
+        type At = (u64, Step, Option<bool>);
+        let rows: &[(&str, &[At])] = &[
+            ("a first ask goes at once", &[(0, Ask(false), Some(false))]),
+            (
+                "two asks inside the limit end on the second's",
+                &[
+                    (0, Ask(false), Some(false)),
+                    (100, Ask(true), None),
+                    (gap - 1, Tick, None),
+                    (gap, Tick, Some(true)),
+                ],
+            ),
+            (
+                "the newest held ask wins",
+                &[
+                    (0, Ask(false), Some(false)),
+                    (100, Ask(true), None),
+                    (200, Ask(false), None),
+                    (gap, Tick, Some(false)),
+                    (gap + 1, Tick, None),
+                ],
+            ),
+            (
+                "the limit holds after a held ask goes",
+                &[
+                    (0, Ask(true), Some(true)),
+                    (100, Ask(false), None),
+                    (gap, Tick, Some(false)),
+                    (gap + 100, Ask(true), None),
+                    (2 * gap - 1, Tick, None),
+                    (2 * gap, Tick, Some(true)),
+                ],
+            ),
+            (
+                "an ask past the limit goes at once",
+                &[(0, Ask(true), Some(true)), (gap, Ask(false), Some(false))],
+            ),
+        ];
+        let t0 = std::time::Instant::now();
+        for (name, steps) in rows {
+            let mut turn = HdrTurn::default();
+            for (at, step, want) in steps.iter() {
+                let now = t0 + ms(*at);
+                let got = match step {
+                    Ask(hdr) => turn.ask(*hdr, now),
+                    Tick => turn.due(now),
+                };
+                assert_eq!(got, *want, "{name} at {at} ms");
+            }
+            assert_eq!(turn.deadline(), None, "{name}: nothing left held");
+        }
+    }
 
     use crate::native::geometry::tests::asked;
 
