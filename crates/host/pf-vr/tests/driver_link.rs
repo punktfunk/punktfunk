@@ -1,0 +1,490 @@
+//! The VR source against a driver over the real socket: the fake driver for the frame path, and
+//! a hand-driven socket for the messages a well-behaved driver never sends.
+#![cfg(target_os = "linux")]
+
+use pf_capture::{Capturer, Feed, FirstFrame};
+use pf_frame::{CapturedFrame, FramePayload, PixelFormat};
+use pf_vr::proto::msg::{
+    self, decode, refuse, Caps, FormatModifier, FrameReady, Health, Hello, Msg, Sender,
+    SessionStart, MAX_MSG,
+};
+use pf_vr::proto::pose::{Pose, PoseSample};
+use pf_vr::proto::{monotonic_ns, seqpacket, MAX_POOL, XB24, XB30};
+use pf_vr::{PoolKind, SessionSpec, VrCapturer, VrServer};
+use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
+use std::io;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+use vr_fake_driver::{fake_pose, Options, Report};
+
+fn sock_path() -> PathBuf {
+    static N: AtomicU32 = AtomicU32::new(0);
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!("pf-vr-{}-{n}/vr.sock", std::process::id()))
+}
+
+fn spec(depth: u32) -> SessionSpec {
+    SessionSpec {
+        headset: SessionStart {
+            session: 0,
+            eye_width: 64,
+            eye_height: 32,
+            refresh_mhz: 90_000,
+            flags: 0,
+            vsync_to_photons_ns: 0,
+            ipd_m: 0.063,
+            projection: [[-1.0, 1.0, -1.0, 1.0]; 2],
+        },
+        fourcc: XB24,
+        pool: PoolKind::Memfd,
+        depth,
+        encoder_modifiers: None,
+    }
+}
+
+fn fake(path: &Path, tick_ms: u64) -> (Options, JoinHandle<Result<Report, String>>) {
+    let mut opts = Options::new(path.to_path_buf());
+    opts.tick = Duration::from_millis(tick_ms);
+    let run = opts.clone();
+    let driver = std::thread::spawn(move || {
+        vr_fake_driver::run(&run).map_err(|(e, report)| format!("{e} after {report:?}"))
+    });
+    (opts, driver)
+}
+
+fn within(ms: u64) -> FirstFrame {
+    FirstFrame::Within(Duration::from_millis(ms))
+}
+
+fn dmabuf(frame: &CapturedFrame) -> &pf_frame::DmabufFrame {
+    let FramePayload::Dmabuf(d) = &frame.payload else {
+        panic!("a vr frame is a dmabuf")
+    };
+    d
+}
+
+/// The frame number the fake driver wrote into the frame's buffer.
+fn painted(frame: &CapturedFrame) -> u64 {
+    let d = dmabuf(frame);
+    let mut bytes = [0u8; 8];
+    rustix::io::pread(&d.fd, &mut bytes, u64::from(d.offset)).unwrap();
+    u64::from_le_bytes(bytes)
+}
+
+/// Which buffer the frame is: each memfd is its own inode.
+fn buffer(frame: &CapturedFrame) -> u64 {
+    rustix::fs::fstat(&dmabuf(frame).fd).unwrap().st_ino
+}
+
+#[test]
+fn frames_arrive_in_order_with_pose_and_target_time() {
+    let path = sock_path();
+    let server = VrServer::bind(&path).unwrap();
+    let head = Pose {
+        position: [0.1, 1.7, -0.2],
+        orientation: [0.0, 0.0, 0.0, 1.0],
+    };
+    let mut sample = PoseSample::default();
+    sample.head.pose = head;
+    server.write_pose(&sample);
+    let mut cap = server.open(spec(3)).unwrap();
+    let control = cap.control();
+    let (opts, driver) = fake(&path, 2);
+    let (mut last_frame, mut last_pts) = (0, 0);
+    for _ in 0..40 {
+        let frame = cap.next_frame(within(5000)).unwrap();
+        let n = painted(&frame);
+        let meta = control
+            .frame(frame.pts_ns)
+            .expect("a delivered frame is logged");
+        assert_eq!(meta.frame, n);
+        assert_eq!(meta.pose, fake_pose(n));
+        let now = monotonic_ns();
+        assert!(meta.target_ns > now - 1_000_000_000 && meta.target_ns < now + 1_000_000_000);
+        assert!(
+            n > last_frame && frame.pts_ns > last_pts,
+            "{n} after {last_frame}"
+        );
+        assert_eq!((frame.width, frame.height), (128, 32));
+        assert_eq!(frame.format, PixelFormat::Rgbx);
+        (last_frame, last_pts) = (n, frame.pts_ns);
+    }
+    opts.stop.store(true, Ordering::Relaxed);
+    let report = driver.join().unwrap().unwrap();
+    assert_eq!(report.head, Some(head), "the driver reads the host's poses");
+    assert_eq!(report.sessions, 1);
+    assert!(server.driver_health().is_some());
+}
+
+#[test]
+fn a_buffer_returns_only_when_its_hold_drops() {
+    let path = sock_path();
+    let server = VrServer::bind(&path).unwrap();
+    let mut cap = server.open(spec(2)).unwrap();
+    let (opts, driver) = fake(&path, 1);
+    let a = cap.next_frame(within(5000)).unwrap();
+    let mut b = cap.next_frame(within(5000)).unwrap();
+    while buffer(&b) == buffer(&a) {
+        b = cap.next_frame(within(5000)).unwrap();
+    }
+    // Both buffers are held: the driver has none, drops every frame, and the loop never waits.
+    std::thread::sleep(Duration::from_millis(100));
+    let started = Instant::now();
+    assert!(cap.try_latest().unwrap().is_none());
+    assert!(started.elapsed() < Duration::from_millis(50));
+    assert_eq!(cap.pool_use().unwrap().withheld_peak, 2);
+    let held = buffer(&b);
+    let freed = buffer(&a);
+    drop(a);
+    let c = cap.next_frame(within(5000)).unwrap();
+    assert_eq!(buffer(&c), freed, "only the freed buffer comes back");
+    assert_ne!(buffer(&c), held);
+    drop((b, c));
+    opts.stop.store(true, Ordering::Relaxed);
+    let report = driver.join().unwrap().unwrap();
+    assert!(
+        report.dropped > 10,
+        "the driver dropped frames: {}",
+        report.dropped
+    );
+}
+
+#[test]
+fn a_driver_that_dies_ends_the_session_and_the_next_gets_a_fresh_pool() {
+    let path = sock_path();
+    let server = VrServer::bind(&path).unwrap();
+    let mut cap = server.open(spec(3)).unwrap();
+    let control = cap.control();
+    let (opts, driver) = fake(&path, 2);
+    let first = cap.next_frame(within(5000)).unwrap();
+    let old = control.frame(first.pts_ns).unwrap().generation;
+    opts.stop.store(true, Ordering::Relaxed);
+    driver.join().unwrap().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while cap.is_alive() {
+        assert!(Instant::now() < deadline, "the session outlived its driver");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let err = cap
+        .next_frame(within(100))
+        .err()
+        .expect("a dead session errs")
+        .to_string();
+    assert!(err.contains("disconnected"), "{err}");
+    assert!(cap.try_latest().is_err());
+    drop((first, cap));
+
+    let mut cap = server.open(spec(3)).unwrap();
+    let control = cap.control();
+    let (opts, driver) = fake(&path, 2);
+    let frame = cap.next_frame(within(5000)).unwrap();
+    assert!(control.frame(frame.pts_ns).unwrap().generation > old);
+    opts.stop.store(true, Ordering::Relaxed);
+    let report = driver.join().unwrap().unwrap();
+    assert_eq!(report.generations.len(), 1);
+    assert!(report.generations[0] > old);
+}
+
+/// A driver socket driven by hand.
+struct Raw {
+    sock: OwnedFd,
+    buf: Box<[u8; MAX_MSG]>,
+}
+
+impl Raw {
+    fn connect(path: &Path) -> Raw {
+        let sock = rustix::net::socket_with(
+            AddressFamily::UNIX,
+            SocketType::SEQPACKET,
+            SocketFlags::CLOEXEC,
+            None,
+        )
+        .unwrap();
+        rustix::net::connect(&sock, &SocketAddrUnix::new(path).unwrap()).unwrap();
+        rustix::net::sockopt::set_socket_timeout(
+            &sock,
+            rustix::net::sockopt::Timeout::Recv,
+            Some(Duration::from_secs(5)),
+        )
+        .unwrap();
+        Raw {
+            sock,
+            buf: Box::new([0; MAX_MSG]),
+        }
+    }
+
+    /// Connected, welcomed, and its caps sent.
+    fn welcomed(path: &Path) -> Raw {
+        let mut raw = Raw::connect(path);
+        raw.send(&Msg::Hello(Hello::ours()));
+        assert!(matches!(raw.recv().unwrap().0, Msg::Welcome(_)));
+        let caps = [FormatModifier::new(XB24, 0), FormatModifier::new(XB30, 0)];
+        raw.send(&Msg::Caps(Box::new(Caps::new(&caps).unwrap())));
+        raw
+    }
+
+    fn send(&self, msg: &Msg) {
+        seqpacket::send(self.sock.as_fd(), msg, &[]).unwrap();
+    }
+
+    fn recv(&mut self) -> io::Result<(Msg, Vec<OwnedFd>)> {
+        let (n, fds) = seqpacket::recv(self.sock.as_fd(), &mut self.buf)?;
+        Ok((
+            decode(&self.buf[..n], fds.len(), Sender::Host).unwrap(),
+            fds,
+        ))
+    }
+
+    /// The host refused this socket for `reason`, then closed it.
+    fn refused(&mut self, reason: u32) {
+        match self.recv().unwrap().0 {
+            Msg::Refuse(r) => assert_eq!(r.reason, reason, "{r}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            self.recv().unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+    }
+
+    /// The session start and the pool that follow it: the pool's generation.
+    fn session(&mut self) -> u32 {
+        assert!(matches!(self.recv().unwrap().0, Msg::SessionStart(_)));
+        self.pool()
+    }
+
+    fn pool(&mut self) -> u32 {
+        match self.recv().unwrap() {
+            (Msg::Pool(p), fds) if fds.len() == p.count as usize => p.generation,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn ready(&self, generation: u32, index: u32, frame: u64, range: u32) {
+        self.send(&Msg::FrameReady(FrameReady {
+            frame,
+            target_ns: monotonic_ns(),
+            generation,
+            index,
+            range,
+            pose: fake_pose(frame),
+        }));
+    }
+}
+
+/// The host survives each refusal: a good driver still streams.
+fn still_serves(server: &VrServer, path: &Path) {
+    let mut cap = server.open(spec(2)).unwrap();
+    let (opts, driver) = fake(path, 2);
+    cap.next_frame(within(5000)).unwrap();
+    opts.stop.store(true, Ordering::Relaxed);
+    driver.join().unwrap().unwrap();
+}
+
+#[test]
+fn a_ready_for_a_replaced_pool_is_dropped() {
+    let path = sock_path();
+    let server = VrServer::bind(&path).unwrap();
+    let mut cap = server.open(spec(3)).unwrap();
+    let control = cap.control();
+    let mut raw = Raw::welcomed(&path);
+    let g1 = raw.session();
+    raw.ready(g1, 0, 1, msg::range::SDR);
+    let frame = cap.next_frame(within(5000)).unwrap();
+    assert_eq!(control.frame(frame.pts_ns).unwrap().generation, g1);
+    drop(frame);
+    assert!(matches!(raw.recv().unwrap().0, Msg::Free(f) if f.generation == g1 && f.index == 0));
+
+    control.replace_pool(XB30).unwrap();
+    let g2 = raw.pool();
+    assert!(g2 > g1);
+    raw.ready(g1, 1, 2, msg::range::SDR);
+    assert!(cap.next_frame(within(200)).is_err());
+    assert!(cap.is_alive(), "a stale ready is no fault");
+    raw.ready(g2, 0, 3, msg::range::PQ);
+    let frame = cap.next_frame(within(5000)).unwrap();
+    assert_eq!(frame.format, PixelFormat::X2Bgr10);
+    assert_eq!(control.frame(frame.pts_ns).unwrap().generation, g2);
+    assert!(cap.colour().hdr_meta.is_some());
+}
+
+#[test]
+fn a_bad_buffer_index_ends_the_link() {
+    let path = sock_path();
+    let server = VrServer::bind(&path).unwrap();
+    let mut cap = server.open(spec(3)).unwrap();
+    let mut raw = Raw::welcomed(&path);
+    let g = raw.session();
+    raw.ready(g, 5, 1, msg::range::SDR);
+    raw.refused(refuse::PROTOCOL);
+    assert!(cap.next_frame(within(1000)).is_err());
+    drop(cap);
+    still_serves(&server, &path);
+}
+
+#[test]
+fn a_ready_for_a_buffer_the_host_holds_ends_the_link() {
+    let path = sock_path();
+    let server = VrServer::bind(&path).unwrap();
+    let mut cap = server.open(spec(3)).unwrap();
+    let mut raw = Raw::welcomed(&path);
+    let g = raw.session();
+    raw.ready(g, 1, 1, msg::range::SDR);
+    let held = cap.next_frame(within(5000)).unwrap();
+    raw.ready(g, 1, 2, msg::range::SDR);
+    raw.refused(refuse::PROTOCOL);
+    drop((held, cap));
+    still_serves(&server, &path);
+}
+
+#[test]
+fn another_version_is_refused_with_its_reason() {
+    let path = sock_path();
+    let server = VrServer::bind(&path).unwrap();
+    let mut raw = Raw::connect(&path);
+    raw.send(&Msg::Hello(Hello {
+        magic: pf_vr::proto::MAGIC,
+        version: 99,
+    }));
+    match raw.recv().unwrap().0 {
+        Msg::Refuse(r) => {
+            assert_eq!((r.reason, r.host_version), (refuse::VERSION, 1));
+            assert!(r.to_string().contains("install matching versions"), "{r}");
+        }
+        other => panic!("{other:?}"),
+    }
+    still_serves(&server, &path);
+}
+
+#[test]
+fn an_oversized_message_is_refused() {
+    let path = sock_path();
+    let server = VrServer::bind(&path).unwrap();
+    let mut raw = Raw::welcomed(&path);
+    rustix::net::send(
+        &raw.sock,
+        &[0u8; MAX_MSG + 1],
+        rustix::net::SendFlags::empty(),
+    )
+    .unwrap();
+    raw.refused(refuse::PROTOCOL);
+    let mut raw = Raw::connect(&path);
+    rustix::net::send(
+        &raw.sock,
+        &[0u8; MAX_MSG + 1],
+        rustix::net::SendFlags::empty(),
+    )
+    .unwrap();
+    raw.refused(refuse::PROTOCOL);
+    still_serves(&server, &path);
+}
+
+#[test]
+fn too_many_descriptors_are_refused() {
+    use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
+    use std::mem::MaybeUninit;
+    let path = sock_path();
+    let server = VrServer::bind(&path).unwrap();
+    let pipes: Vec<_> = (0..=MAX_POOL).map(|_| std::io::pipe().unwrap()).collect();
+    let fds: Vec<BorrowedFd> = pipes.iter().map(|(r, _)| r.as_fd()).collect();
+    let mut out = [0u8; MAX_MSG];
+    for welcomed in [false, true] {
+        let mut raw = if welcomed {
+            Raw::welcomed(&path)
+        } else {
+            Raw::connect(&path)
+        };
+        let n = Msg::Hello(Hello::ours()).encode(&mut out);
+        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MAX_POOL + 1))];
+        let mut control = SendAncillaryBuffer::new(&mut space);
+        assert!(control.push(SendAncillaryMessage::ScmRights(&fds)));
+        let bytes = [io::IoSlice::new(&out[..n])];
+        rustix::net::sendmsg(&raw.sock, &bytes, &mut control, SendFlags::empty()).unwrap();
+        raw.refused(refuse::PROTOCOL);
+    }
+    still_serves(&server, &path);
+}
+
+#[test]
+fn a_driver_of_another_user_is_refused() {
+    let path = sock_path();
+    let other = rustix::process::geteuid().as_raw() + 1;
+    let _server = VrServer::bind_for(&path, other).unwrap();
+    let err = pf_vr::proto::driver::DriverLink::connect(&path, &[FormatModifier::new(XB24, 0)])
+        .err()
+        .expect("refused");
+    assert!(err.to_string().contains("another user"), "{err}");
+}
+
+#[test]
+fn a_second_driver_is_refused_while_one_is_connected() {
+    let path = sock_path();
+    let server = VrServer::bind(&path).unwrap();
+    let _first = Raw::welcomed(&path);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !server.driver_connected() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut second = Raw::connect(&path);
+    second.send(&Msg::Hello(Hello::ours()));
+    second.refused(refuse::BUSY);
+}
+
+#[test]
+fn a_flood_of_messages_is_refused() {
+    let path = sock_path();
+    let _server = VrServer::bind(&path).unwrap();
+    let mut raw = Raw::welcomed(&path);
+    let mut out = [0u8; MAX_MSG];
+    let n = Msg::Health(Health {
+        frames_dropped: 0,
+        semaphore: 0,
+        presents_late: 0,
+    })
+    .encode(&mut out);
+    for _ in 0..=pf_vr::MAX_PER_SECOND {
+        if rustix::net::send(&raw.sock, &out[..n], rustix::net::SendFlags::NOSIGNAL).is_err() {
+            break;
+        }
+    }
+    let refusal = loop {
+        match raw.recv() {
+            Ok((Msg::Refuse(r), _)) => break r,
+            Ok(_) => {}
+            Err(e) => panic!("{e}"),
+        }
+    };
+    assert_eq!(refusal.reason, refuse::RATE);
+}
+
+#[test]
+fn a_silent_connection_is_refused_in_time() {
+    let path = sock_path();
+    let server = VrServer::bind(&path).unwrap();
+    let mut raw = Raw::connect(&path);
+    raw.refused(refuse::TIMEOUT);
+    still_serves(&server, &path);
+}
+
+#[test]
+fn the_socket_is_private_to_its_user() {
+    use std::os::unix::fs::PermissionsExt;
+    let path = sock_path();
+    let _server = VrServer::bind(&path).unwrap();
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&path), 0o600);
+    assert_eq!(mode(path.parent().unwrap()), 0o700);
+    assert!(
+        VrServer::bind(&path).is_err(),
+        "a live socket is not taken over"
+    );
+}
+
+#[allow(dead_code)]
+fn _capturer_is_send(c: VrCapturer) -> Box<dyn Capturer + Send> {
+    Box::new(c)
+}
