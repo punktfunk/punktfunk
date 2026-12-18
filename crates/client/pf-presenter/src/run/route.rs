@@ -137,6 +137,18 @@ pub(crate) fn capture_pad_mask(capture: Option<(bool, bool)>) -> bool {
     capture == Some((true, false))
 }
 
+/// Whether one side's pads stay off the wire. `window` ([`window_pad_mask`]) masks every side,
+/// `capture` ([`capture_pad_mask`]) only the side the keyboard types on, and a ring or a held
+/// launch (`ring_open`) its own side.
+pub(crate) fn side_pad_mask(
+    window: bool,
+    capture: bool,
+    keyboard_side: bool,
+    ring_open: bool,
+) -> bool {
+    window || (capture && keyboard_side) || ring_open
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,9 +286,13 @@ mod tests {
             ("a released capture leaves another side's pads", (false, false, OFF, false), false),
         ];
         for (name, (focus_lost, overlay_open, capture, keyboard_side), want) in rows {
-            let mask = window_pad_mask(focus_lost, overlay_open)
-                || (keyboard_side && capture_pad_mask(capture));
+            let window = window_pad_mask(focus_lost, overlay_open);
+            let mask = side_pad_mask(window, capture_pad_mask(capture), keyboard_side, false);
             assert_eq!(mask, want, "{name}");
         }
+        assert!(
+            side_pad_mask(false, false, false, true),
+            "a side's ring masks its pads"
+        );
     }
 }

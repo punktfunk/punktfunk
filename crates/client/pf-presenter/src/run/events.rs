@@ -934,7 +934,7 @@ impl Shell {
                 }
             }
             // One owner for the mask: any gate that wants the pads keeps them masked.
-            let mask = window_mask || (capture_mask && i == kb) || ring_open;
+            let mask = crate::route::side_pad_mask(window_mask, capture_mask, i == kb, ring_open);
             if mask != side.mask_applied {
                 side.mask_applied = mask;
                 self.gamepad.set_masked(side.id, mask);
