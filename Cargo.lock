@@ -4140,6 +4140,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pf-psvr2"
+version = "0.49.0"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "pf-seat-audio"
 version = "0.0.1"
 dependencies = [
