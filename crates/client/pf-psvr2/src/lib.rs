@@ -1,7 +1,28 @@
 //! The PS VR2 headset as bytes: its USB reports in, a head pose predicted to any moment out.
 //!
-//! The parsers and the head tracker are Halliday's, copied with their notices under
-//! `src/vendor/halliday`.
+//! No USB here. The transport reads three streams and hands each packet over with the moment it
+//! arrived, on one monotonic nanosecond clock, the clock later asked about:
+//!
+//! | Stream | Interface, endpoint | Rate | Goes to |
+//! |---|---|---|---|
+//! | Pose | 3, bulk `0x83` | 60 a second, about 21 ms old | [`Headset::feed_pose`] |
+//! | Motion sensor and status | 7 alternate 1, interrupt `0x88` | 500 a second, 4 samples each | [`Headset::feed_motion`] |
+//! | Gaze | 5, bulk `0x85`, after the gaze-enable SET of report `0x0C` | 120 a second | [`parse_gaze`] |
+//!
+//! Open the motion stream first: a pose report left in the endpoint by an earlier reader is then
+//! refused as stale. The gaze stream starts on a vendor SET (`bmRequestType` `0x42`, `bRequest`
+//! `0x09`, `wValue` `0x0C`, `wIndex` 0, data `0C 00 01 00 00 00 00 00`). It stops after a display
+//! change: send the SET again when it has been silent for 500 ms.
+//!
+//! [`Headset::pose_at`] is the presenter's call: OpenVR's tracking space, metres, right-handed,
+//! +x right, +y up, -z forward. The tracker under it is Halliday's (`tracking::head`), copied with
+//! its notices under `src/vendor/halliday`.
+
+mod gaze;
+mod headset;
+
+pub use gaze::{parse_gaze, Eye, Gaze, GAZE_REPORT_SIZE};
+pub use headset::{Headset, PredictedPose, Refused};
 
 // The copied files keep upstream's formatting.
 #[rustfmt::skip]
