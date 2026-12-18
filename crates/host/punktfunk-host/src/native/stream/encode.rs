@@ -524,7 +524,7 @@ impl StreamState {
             self.clock.inflight.push_back((capture_ns, submit_ns));
         }
         if let Some(vr) = self.vr.as_mut() {
-            vr.submitted(capture_ns, &self.facts.conn);
+            vr.submitted(self.live.frame.pts_ns, &self.facts.conn);
         }
         let stamps = Stamps {
             queue_us,
@@ -693,12 +693,12 @@ impl StreamState {
             let wait_us = if st.measure { wait_total_us } else { 0 };
             let meta = self.au_meta(st, inflight, c.pts_ns, flags, wait_us);
             let encode_us = meta.encode_us;
-            let mut data = c.data;
-            if let Some(vr) = self.vr.as_mut().filter(|_| last) {
-                vr.seal(&mut data, meta.capture_ns);
-            }
             let msg = ChunkMsg {
-                data,
+                data: if last {
+                    self.au_tail(c.data, c.pts_ns)
+                } else {
+                    c.data
+                },
                 first: c.first,
                 last,
                 meta,
@@ -764,12 +764,10 @@ impl StreamState {
             self.clock.keyframe_out();
         }
         self.send_hdr_meta(au.keyframe);
-        let meta = self.au_meta(st, inflight, au.pts_ns, flags, wait_us);
-        let mut data = au.data;
-        if let Some(vr) = self.vr.as_mut() {
-            vr.seal(&mut data, meta.capture_ns);
-        }
-        let msg = FrameMsg { meta, data };
+        let msg = FrameMsg {
+            meta: self.au_meta(st, inflight, au.pts_ns, flags, wait_us),
+            data: self.au_tail(au.data, au.pts_ns),
+        };
         self.facts.bringup.mark("first_au");
         if !self.send.send(SendMsg::Frame(msg), || self.leaving()) {
             return Polled::SendGone;
@@ -777,6 +775,16 @@ impl StreamState {
         self.clock.au_seq = self.clock.au_seq.wrapping_add(1);
         self.sent += 1;
         Polled::Au
+    }
+
+    /// The last bytes of an AU on stream 0, whose encoder echoed `pts_ns`: in a VR session they
+    /// end in the frame's trailer ([`super::vr::VrSession::seal`]). Every AU of stream 0 that
+    /// leaves, whole or as its last chunk, goes through here.
+    fn au_tail(&mut self, mut data: Vec<u8>, pts_ns: u64) -> Vec<u8> {
+        if let Some(vr) = self.vr.as_mut() {
+            vr.seal(&mut data, pts_ns);
+        }
+        data
     }
 
     /// HDR metadata rides a datagram on every keyframe, and on the first AU after it changes.
@@ -1179,7 +1187,7 @@ impl StreamState {
             };
             let encode_us = (now_ns().saturating_sub(sub_ns) / 1000) as u32;
             let msg = FrameMsg {
-                data: au.data,
+                data: self.au_tail(au.data, au.pts_ns),
                 meta: AuMeta {
                     capture_ns: cap_ns,
                     epoch: self.live.epoch,

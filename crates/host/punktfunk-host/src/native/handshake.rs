@@ -683,7 +683,7 @@ pub(super) async fn negotiate(
     let asked_launch = hello.launch.is_some();
     preempt_own(&n).await;
     // A VR session takes no display: no admission, no compositor, no screen.
-    let vr = open_vr(&n, &mut hello);
+    let vr = open_vr(&n, &mut hello, codec)?;
     let (joined, reservation) = match vr {
         Some(_) => (None, None),
         None => {
@@ -1419,8 +1419,8 @@ fn game_override_terms(
 
 /// Stop this client's own earlier sessions, which skip their drain: its prior one (QUIC idle has
 /// not fired), and on `punktfunk/2` the exact one a `resume` names. Waits for their release, so
-/// this reconnect reuses the kept display. Runs before this connect registers, so it never stops
-/// itself.
+/// this reconnect reuses the kept display, or the VR driver's slot. Runs before this connect
+/// registers, so it never stops itself.
 async fn preempt_own(n: &Negotiation<'_>) {
     use crate::vdisplay::admission::{preempt_resumed, preempt_same_identity};
     let peer_fp = n.conn.peer_fingerprint();
@@ -1440,24 +1440,59 @@ async fn preempt_own(n: &Negotiation<'_>) {
         crate::vdisplay::admission::supersede(&own_zombies);
         wait_released(&own_zombies).await;
     }
+    let Some((host, stop)) =
+        n.vr.and_then(|host| Some((host, host.preempt(peer_fp, n.first.resume)?)))
+    else {
+        return;
+    };
+    tracing::info!("reconnect: preempting this client's own vr session so the driver is reused");
+    let deadline = tokio::time::Instant::now() + RELEASE_CAP;
+    while host.holds(&stop) && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
 }
 
-/// The VR session `n` asks for at `hello`'s mode, opened on the driver. Only on the native
-/// plane: a browser has no headset, so WebTransport never answers one. `hello` then holds both
-/// eyes side by side at an even width, in 8-bit SDR, with no launch. `None` is a plain session.
+/// The VR session `n` asks for at `hello`'s mode, both eyes side by side, opened on the driver.
+/// Only for a client that sets the VR bit and describes its headset, on the native plane (a
+/// browser has no headset) and not for a probe. The mode is checked for `codec` before the
+/// driver allocates a buffer: a mode no encoder takes is a refused connect. `hello` then holds
+/// 8-bit SDR and no launch. `None` is a plain session.
 fn open_vr(
     n: &Negotiation<'_>,
     hello: &mut Hello,
-) -> Option<(
-    punktfunk_core::quic::v2::vr::VrAnswer,
-    super::stream::vr::VrSession,
-)> {
-    let host = n.vr.filter(|_| !n.conn.is_web())?;
-    let opened = host.open(n.first, hello.mode, &n.conn.v2_session().clock)?;
-    hello.mode.width = opened.0.eye_render().0 * 2;
+    codec: crate::encode::Codec,
+) -> Result<
+    Option<(
+        punktfunk_core::quic::v2::vr::VrAnswer,
+        super::stream::vr::VrSession,
+    )>,
+> {
+    let asked = n
+        .first
+        .features
+        .has(punktfunk_core::quic::v2::registry::FEATURE_VR);
+    let headset = n.first.vr.as_ref().filter(|_| asked);
+    let (Some(host), Some(headset)) = (n.vr, headset) else {
+        return Ok(None);
+    };
+    if n.conn.is_web() || n.first.probe_only {
+        return Ok(None);
+    }
+    let mode = hello.mode;
+    crate::encode::validate_dimensions(codec, mode.width, mode.height)
+        .context("client-requested vr mode")?;
+    crate::encode::validate_refresh(mode.refresh_hz).context("client-requested vr mode")?;
+    let holder = super::stream::vr::VrHolder {
+        identity: n.conn.peer_fingerprint(),
+        session: n.conn.v2_session().session_id,
+        stop: n.stop.clone(),
+    };
+    let Some(opened) = host.open(headset, mode, &n.conn.v2_session().clock, holder) else {
+        return Ok(None);
+    };
     hello.video_caps &= !punktfunk_core::quic::VIDEO_CAP_HDR;
     hello.launch = None;
-    Some(opened)
+    Ok(Some(opened))
 }
 
 /// Mode-conflict before Welcome, once [`preempt_own`] ran: join, steal or refuse a live session;

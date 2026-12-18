@@ -145,7 +145,8 @@ pub mod present {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct PoseSample {
-    /// When the client sampled it, host `CLOCK_MONOTONIC` ns.
+    /// The instant the pose describes, host `CLOCK_MONOTONIC` ns. It may lead now by the
+    /// client's prediction: a client that predicts sends the pose of the next refresh's photons.
     pub sample_ns: u64,
     /// From a frame shown to light leaving the panel; 0 not measured.
     pub photon_latency_us: u32,

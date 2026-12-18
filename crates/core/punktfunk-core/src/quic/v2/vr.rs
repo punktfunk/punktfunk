@@ -263,7 +263,8 @@ impl Eyes {
 /// ```text
 /// 0      u8   0xD6
 /// 1..5   u32  seq, +1 a datagram, wrapping
-/// 5..13  u64  sample_ns: the session clock, in a video pts's form
+/// 5..13  u64  sample_ns: the instant the pose describes, on the session clock in a video
+///             pts's form; it may lead now by the client's prediction
 /// 13..17 u32  photon_latency_us: frame shown to light leaving the panel; 0 not measured
 /// 17..21 f32  lens_distance_m: the distance between the lens centres; 0 not measured
 /// 21     u8   bodies present: bit 0 head, 1 left, 2 right, 3 eyes

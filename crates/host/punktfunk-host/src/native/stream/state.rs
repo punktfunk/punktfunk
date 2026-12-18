@@ -369,6 +369,8 @@ pub(super) struct StreamState {
     pub(super) live: Live,
     pub(super) display: DisplayRequest,
     /// The VR session this stream sends: the trailers of its frames. `None` on every other.
+    /// Declared after `live`, so the source drops first and the driver's slot is free before
+    /// the session's holder record clears.
     pub(super) vr: Option<super::vr::VrSession>,
 
     // ---- for the session ----
@@ -668,7 +670,7 @@ impl StreamState {
                     bitrate_kbps,
                     &fec,
                 );
-                vr.first_pipeline(&req)?
+                vr.start(&req, || facts.life.stopping())?
             }
             (None, None) => build_first(
                 &mut display,

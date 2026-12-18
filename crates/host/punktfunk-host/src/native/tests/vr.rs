@@ -5,7 +5,7 @@
 //! `stream/vr.rs`, which writes each frame's number as its AU.
 
 use super::*;
-use crate::native::stream::vr::{driver_connected, listening, AU_LEN};
+use crate::native::stream::vr::{driver_connected, listening, opened, AU_LEN};
 use punktfunk_core::client::{ConnectParams, NativeClient};
 use punktfunk_core::quic::v2::hello::ServerHello;
 use punktfunk_core::quic::v2::registry::FEATURE_VR;
@@ -85,12 +85,13 @@ fn host(port: u16, sessions: u32) -> std::thread::JoinHandle<Result<()>> {
 type Driver = std::thread::JoinHandle<vr_fake_driver::Report>;
 
 /// The stand-in driver on the host's socket, once the host holds it, sending a haptic pulse
-/// every `haptic_every` frames. Raising the flag stops it; the report comes back either way.
-fn driver(haptic_every: u64) -> (Arc<AtomicBool>, Driver) {
+/// every `haptic_every` frames and numbering its frames from one past `frame_base`. Raising the
+/// flag stops it; the report comes back either way.
+fn driver(haptic_every: u64, frame_base: u64) -> (Arc<AtomicBool>, Driver) {
     assert!(wait_for(listening), "the host never listened for a driver");
     let path = pf_vr::VrServer::default_path().expect("the host's vr socket");
     let mut opts = vr_fake_driver::Options::new(path);
-    opts.haptic_every = haptic_every;
+    (opts.haptic_every, opts.frame_base) = (haptic_every, frame_base);
     let stop = opts.stop.clone();
     let run = std::thread::spawn(move || vr_fake_driver::run(&opts).unwrap_or_else(|e| e.1));
     assert!(wait_for(driver_connected), "the driver never connected");
@@ -150,6 +151,11 @@ fn trailed(client: &NativeClient, mut done: impl FnMut(u64) -> bool) {
 
 /// What the host answers `hello`. The connection closes before `Ready`.
 fn server_hello(port: u16, hello: ClientHello) -> ServerHello {
+    answer(port, hello).expect("ServerHello")
+}
+
+/// [`server_hello`], or `None` when the host refuses the connect.
+fn answer(port: u16, hello: ClientHello) -> Option<ServerHello> {
     use punktfunk_core::quic::endpoint;
     use punktfunk_core::quic::v2::{io as v2io, msg, registry};
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -171,9 +177,9 @@ fn server_hello(port: u16, hello: ClientHello) -> ServerHello {
         let mut recv = v2io::FrameReader::new(recv);
         v2io::send(&mut send, &hello).await.expect("ClientHello");
         loop {
-            let (ty, body) = recv.read_frame().await.expect("ServerHello read");
+            let (ty, body) = recv.read_frame().await.ok()?;
             if ty != msg::Pending::TYPE {
-                return msg::decode::<ServerHello>(ty, &body).expect("ServerHello");
+                return msg::decode::<ServerHello>(ty, &body).ok();
             }
         }
     })
@@ -214,7 +220,7 @@ fn a_vr_session_streams_the_drivers_frames_with_their_poses() {
         return;
     }
     let host = host(19891, 2);
-    let (stop_a, driver_a) = driver(5);
+    let (stop_a, driver_a) = driver(5, 0);
     let client = dial(19891, Some(headset()));
     assert_eq!(client.vr(), VrAnswer::new(MODE.width / 2, MODE.height));
     trailed(&client, |n| n >= 30);
@@ -265,8 +271,12 @@ fn a_vr_session_streams_the_drivers_frames_with_their_poses() {
         .next_frame(std::time::Duration::from_millis(500))
         .is_ok()
     {}
-    let (_stop_b, driver_b) = driver(0);
-    trailed(&client, |n| n >= 30);
+    const B: u64 = 1_000_000;
+    let (_stop_b, driver_b) = driver(0, B);
+    trailed(&client, |n| {
+        assert!(n > B, "frame {n} is driver A's");
+        n >= B + 30
+    });
     drop(client);
     host.join().unwrap().unwrap();
     let report_b = driver_b.join().expect("driver B");
@@ -284,7 +294,7 @@ fn a_vr_session_ends_when_no_driver_returns() {
         return;
     }
     let host = host(19892, 1);
-    let (stop, driver) = driver(0);
+    let (stop, driver) = driver(0, 0);
     let client = dial(19892, Some(headset()));
     assert!(client.vr().is_some());
     trailed(&client, |n| n >= 10);
@@ -298,6 +308,29 @@ fn a_vr_session_ends_when_no_driver_returns() {
         left.elapsed()
     );
     host.join().unwrap().unwrap();
+}
+
+/// A driver that connects and never draws leaves bring-up waiting for the first frame no
+/// longer than the return window, and the session ends.
+#[test]
+fn a_vr_session_whose_driver_draws_nothing_ends() {
+    if child("a_vr_session_whose_driver_draws_nothing_ends", true).is_some() {
+        return;
+    }
+    use pf_vr::proto::{driver::DriverLink, msg::FormatModifier, XB24};
+    let host = host(19898, 1);
+    assert!(wait_for(listening), "the host never listened for a driver");
+    let path = pf_vr::VrServer::default_path().expect("the host's vr socket");
+    let _link = DriverLink::connect(&path, &[FormatModifier::new(XB24, 0)]).expect("connect");
+    assert!(wait_for(driver_connected), "the driver never connected");
+    let asked = std::time::Instant::now();
+    let client = dial(19898, Some(headset()));
+    assert!(client.vr().is_some());
+    while client.next_frame(HANG).is_ok() {}
+    drop(client);
+    host.join().unwrap().unwrap();
+    let took = asked.elapsed();
+    assert!(took < std::time::Duration::from_secs(10), "{took:?}");
 }
 
 /// A host without the gate binds no driver socket, and answers a VR ask with a plain session and
@@ -330,14 +363,16 @@ fn a_vr_ask_with_no_driver_gets_a_plain_session() {
     assert!(plain(&server_hello(19894, vr_hello(true, true))));
 }
 
-/// The host answers VR only to a client that sets the bit and describes its headset.
+/// The host answers VR only to a client that sets the bit and describes its headset, on a
+/// connect that is no probe, at a mode the encoder takes. A probe or a refused mode opens no
+/// session on the driver.
 #[test]
 fn the_vr_answer_needs_the_bit_and_a_description() {
     if child("the_vr_answer_needs_the_bit_and_a_description", true).is_some() {
         return;
     }
     let _host = host(19895, 0);
-    let _driver = driver(0);
+    let _driver = driver(0, 0);
     assert!(
         plain(&server_hello(19895, vr_hello(true, false))),
         "the bit alone"
@@ -346,11 +381,62 @@ fn the_vr_answer_needs_the_bit_and_a_description() {
         plain(&server_hello(19895, vr_hello(false, true))),
         "the headset alone"
     );
+    let probe = ClientHello {
+        probe_only: true,
+        ..vr_hello(true, true)
+    };
+    assert!(plain(&server_hello(19895, probe)), "a probe");
+    let mut wide = vr_hello(true, true);
+    wide.hello.mode.width = 16_000;
+    assert!(answer(19895, wide).is_none(), "a mode no encoder takes");
+    assert_eq!(opened(), 0, "a session opened on the driver");
     let sh = server_hello(19895, vr_hello(true, true));
     assert_eq!(
         punktfunk_core::quic::v2::vr::in_force(&sh),
         VrAnswer::new(640, 720)
     );
+    assert_eq!(opened(), 1);
+}
+
+/// A client whose connection dropped without a close reconnects at once with the same
+/// identity: its old VR session stops, and the new connect gets the driver. The driver sees
+/// the old session end before the new one starts: it holds one at a time.
+#[test]
+fn a_reconnect_takes_its_own_vr_session_back() {
+    if child("a_reconnect_takes_its_own_vr_session_back", true).is_some() {
+        return;
+    }
+    let host = host(19897, 2);
+    let (stop, driver) = driver(0, 0);
+    let (cert, key) = punktfunk_core::quic::endpoint::generate_identity().unwrap();
+    let dial = || {
+        NativeClient::connect(ConnectParams {
+            vr: Some(headset()),
+            identity: Some((cert.clone(), key.clone())),
+            ..ConnectParams::new("127.0.0.1", 19897, MODE, HANG)
+        })
+        .expect("the client connects")
+    };
+    let first = dial();
+    assert!(first.vr().is_some());
+    trailed(&first, |n| n >= 10);
+    // The first connection stays open: to the host, its session is the client's zombie.
+    let second = dial();
+    assert_eq!(second.vr(), VrAnswer::new(MODE.width / 2, MODE.height));
+    let mut frames = 0;
+    trailed(&second, |_| {
+        frames += 1;
+        frames == 10
+    });
+    assert!(
+        wait_for(|| first.end_reason() != punktfunk_core::client::PunktfunkEndReason::None),
+        "the old session was stopped"
+    );
+    drop((first, second));
+    host.join().unwrap().unwrap();
+    stop.store(true, Ordering::Relaxed);
+    let report = driver.join().expect("the driver");
+    assert_eq!((report.sessions, report.ends), (2, 2));
 }
 
 /// A client that asks for no VR gets the same `ServerHello` from a host with the gate on and a
@@ -370,7 +456,7 @@ fn a_plain_client_gets_the_same_server_hello_with_the_gate_on() {
         return;
     }
     let _host = host(19896, 0);
-    let _driver = HostKnobs::get().vr.then(|| driver(0));
+    let _driver = HostKnobs::get().vr.then(|| driver(0, 0));
     let mut sh = server_hello(19896, plain_hello(None, Default::default()));
     (sh.session_id, sh.clock_origin_ns) = (Default::default(), 0);
     println!("SERVER_HELLO {}", hex::encode(sh.encode_v2()));

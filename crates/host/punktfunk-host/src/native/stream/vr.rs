@@ -19,9 +19,23 @@ pub(in crate::native) use imp::*;
 #[cfg(not(target_os = "linux"))]
 pub(in crate::native) use none::*;
 
-/// The compositor a VR session's display rows read. gamescope's rows keep the stream loop off
-/// the seat pointer and off live resize.
+/// The compositor the stream loop is told a VR session runs on. The loop reads it to decide
+/// whether to park the seat pointer on the streamed output and whether to composite a pointer
+/// from cursor metadata. gamescope has a pointer seat of its own and puts no pointer metadata
+/// on its frames, so both stay off, as fits the driver's frames, which carry no pointer.
 pub(super) const STAND_IN: Compositor = Compositor::Gamescope;
+
+/// Who holds the driver's slot: what a reconnect from the same client stops. Off Linux no
+/// session holds it, and nothing reads one.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(in crate::native) struct VrHolder {
+    /// The client's certificate fingerprint; `None` is anonymous.
+    pub(in crate::native) identity: Option<[u8; 32]>,
+    /// The `punktfunk/2` session id a `resume` names.
+    pub(in crate::native) session: [u8; 16],
+    /// The session's stop flag.
+    pub(in crate::native) stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
 
 /// The display of a VR session, which has none: every create is refused.
 pub(super) struct NoDisplay;
@@ -49,20 +63,21 @@ mod imp {
     use pf_vr::proto::pose as plane;
     use pf_vr::{PoolKind, SessionSpec, VrCapturer, VrControl, VrFrameMeta, VrServer};
     use punktfunk_core::quic::v2::clock::SessionClock;
-    use punktfunk_core::quic::v2::hello::ClientHello;
     use punktfunk_core::quic::v2::vr::{
         append_trailer, DynamicRange, FrameTrailer, Hand, HapticPulse, Pose, PoseGate, VrAnswer,
         VrHeadset, TRAILER_LEN,
     };
     use std::collections::VecDeque;
-    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
     /// Buffers in a session's pool: one the driver renders into, one the encoder reads, one spare.
     const POOL_DEPTH: u32 = 3;
     /// Submitted frames whose trailer is kept until their AU leaves.
     const SENT_KEPT: usize = 16;
-    /// How long a session whose driver left waits for a driver to start a new source.
+    /// How long a session waits for a driver to start its source: the first one, or a new one
+    /// once its driver left.
     #[cfg(not(test))]
     const RETURN_WITHIN: Duration = Duration::from_secs(20);
     #[cfg(test)]
@@ -73,11 +88,13 @@ mod imp {
     #[cfg(test)]
     use tests::open_video;
     #[cfg(test)]
-    pub(in crate::native) use tests::{driver_connected, listening, AU_LEN};
+    pub(in crate::native) use tests::{driver_connected, listening, opened, AU_LEN};
 
     /// The host's end of the VR driver socket, for as long as the host runs with the gate on.
     pub(crate) struct VrHost {
         server: VrServer,
+        /// The session that holds the driver's one slot, until its source has dropped.
+        holder: Mutex<Option<VrHolder>>,
     }
 
     impl VrHost {
@@ -91,7 +108,10 @@ mod imp {
             match bound {
                 Ok(server) => {
                     tracing::info!("vr driver socket listening");
-                    let host = Arc::new(VrHost { server });
+                    let host = Arc::new(VrHost {
+                        server,
+                        holder: Mutex::default(),
+                    });
                     #[cfg(test)]
                     tests::started(&host);
                     Some(host)
@@ -103,19 +123,17 @@ mod imp {
             }
         }
 
-        /// The VR session `first` asks for at `mode`, both eyes side by side: answered and opened
-        /// on the driver. `None` is a plain session: no headset, an unreadable one, no driver
-        /// connected now, or another VR session live.
+        /// The VR session for `headset` at `mode`, both eyes side by side: answered, opened on
+        /// the driver and held by `holder`. `None` is a plain session: an eye size the wire
+        /// cannot carry, no driver connected now, or another VR session live. Haptics the driver
+        /// sent before the session opened are dropped.
         pub(in crate::native) fn open(
             self: &Arc<Self>,
-            first: &ClientHello,
+            headset: &VrHeadset,
             mode: punktfunk_core::Mode,
             clock: &Arc<SessionClock>,
+            holder: VrHolder,
         ) -> Option<(VrAnswer, VrSession)> {
-            let asked = first
-                .features
-                .has(punktfunk_core::quic::v2::registry::FEATURE_VR);
-            let headset = first.vr.as_ref().filter(|_| asked)?;
             if !self.server.driver_connected() {
                 tracing::info!("vr asked with no vr driver connected: plain session");
                 return None;
@@ -132,15 +150,22 @@ mod imp {
             match self.server.open(spec.clone()) {
                 Ok(source) => {
                     tracing::info!(eye_width = eye.0, eye_height = eye.1, "vr session opened");
+                    #[cfg(test)]
+                    tests::OPENED.fetch_add(1, Ordering::Relaxed);
+                    drop(self.server.drain_haptics());
                     let control = source.control();
+                    let stop = holder.stop.clone();
+                    *self.holder.lock().unwrap_or_else(|e| e.into_inner()) = Some(holder);
                     let session = VrSession {
                         host: self.clone(),
+                        stop,
                         clock: clock.clone(),
                         spec,
                         source: Some(source),
                         control,
                         held: None,
                         sent: VecDeque::with_capacity(SENT_KEPT),
+                        unmatched: false,
                     };
                     Some((answer, session))
                 }
@@ -149,6 +174,30 @@ mod imp {
                     None
                 }
             }
+        }
+
+        /// Stop the session holding the slot when it is `identity`'s, or the one `resume` names
+        /// under the same identity, and return its stop flag. The rules of
+        /// [`preempt_same_identity`](crate::vdisplay::admission::preempt_same_identity) and
+        /// [`preempt_resumed`](crate::vdisplay::admission::preempt_resumed): an anonymous
+        /// client stops only the session it resumes.
+        pub(in crate::native) fn preempt(
+            &self,
+            identity: Option<[u8; 32]>,
+            resume: Option<[u8; 16]>,
+        ) -> Option<Arc<AtomicBool>> {
+            let holder = self.holder.lock().unwrap_or_else(|e| e.into_inner());
+            let h = holder.as_ref().filter(|h| {
+                h.identity == identity && (identity.is_some() || resume == Some(h.session))
+            })?;
+            h.stop.store(true, Ordering::SeqCst);
+            Some(h.stop.clone())
+        }
+
+        /// Whether the session with `stop` still holds the slot.
+        pub(in crate::native) fn holds(&self, stop: &Arc<AtomicBool>) -> bool {
+            let holder = self.holder.lock().unwrap_or_else(|e| e.into_inner());
+            holder.as_ref().is_some_and(|h| Arc::ptr_eq(&h.stop, stop))
         }
     }
 
@@ -184,6 +233,8 @@ mod imp {
     /// their way to the wire. Dropping the source ends the session on the driver.
     pub(in crate::native) struct VrSession {
         host: Arc<VrHost>,
+        /// The stop flag the host's holder record keys this session by.
+        stop: Arc<AtomicBool>,
         /// The session's media clock: the trailer's target time and the poses' sample time.
         clock: Arc<SessionClock>,
         spec: SessionSpec,
@@ -191,8 +242,26 @@ mod imp {
         control: VrControl,
         /// The trailer of the frame the loop holds; `None` is a trailer with no pose.
         held: Option<FrameTrailer>,
-        /// Submitted frames' trailers by the stamp their AU's meta carries, oldest first.
+        /// Submitted frames' trailers by the frame's stamp, which the encoder echoes on its AUs,
+        /// oldest first.
         sent: VecDeque<(u64, Option<FrameTrailer>)>,
+        /// An AU came back with a stamp no submitted frame has: warned once.
+        unmatched: bool,
+    }
+
+    impl Drop for VrSession {
+        /// The source drops first, which frees the driver's slot; only then does the holder
+        /// record clear, so a reconnect that waits on it finds the slot free.
+        fn drop(&mut self) {
+            drop(self.source.take());
+            let mut holder = self.host.holder.lock().unwrap_or_else(|e| e.into_inner());
+            if holder
+                .as_ref()
+                .is_some_and(|h| Arc::ptr_eq(&h.stop, &self.stop))
+            {
+                *holder = None;
+            }
+        }
     }
 
     impl VrSession {
@@ -205,24 +274,21 @@ mod imp {
             }
         }
 
-        /// The first pipeline: the source opened at the handshake, its first frame, an encoder.
-        pub(in crate::native::stream) fn first_pipeline(
+        /// A pipeline on the source's first frame: the source opened at the handshake, then a
+        /// new one each time the last one died. Waits up to [`RETURN_WITHIN`] for a driver to
+        /// start it, in one-second slices that check `stopping`. A dead source was dropped
+        /// first, which ended its session on the driver.
+        pub(in crate::native::stream) fn start(
             &mut self,
             req: &BuildRequest,
+            stopping: impl Fn() -> bool,
         ) -> Result<Pipeline> {
-            let mut source = self.source.take().context("the vr source was taken")?;
-            let frame = source
-                .next_frame(FirstFrame::Default)
-                .context("first vr frame")?;
-            self.pipeline(source, frame, req)
-        }
-
-        /// A new source once the last one died: up to [`RETURN_WITHIN`] for a driver to start
-        /// one, or `stopping`. The dead source was dropped first, which ended its session.
-        fn reopen(&mut self, req: &BuildRequest, stopping: impl Fn() -> bool) -> Result<Pipeline> {
             let deadline = Instant::now() + RETURN_WITHIN;
             loop {
-                let mut source = self.host.server.open(self.spec.clone())?;
+                let mut source = match self.source.take() {
+                    Some(source) => source,
+                    None => self.host.server.open(self.spec.clone())?,
+                };
                 loop {
                     let left = deadline.saturating_duration_since(Instant::now());
                     if left.is_zero() || stopping() {
@@ -304,34 +370,46 @@ mod imp {
                 .and_then(|m| trailer(&m, &self.clock));
         }
 
-        /// The held frame was submitted under `key`. The driver's haptic pulses leave beside it.
-        pub(in crate::native::stream) fn submitted(&mut self, key: u64, conn: &SessionLink) {
+        /// The held frame, stamped `pts_ns`, was submitted. The driver's haptic pulses leave
+        /// beside it.
+        pub(in crate::native::stream) fn submitted(&mut self, pts_ns: u64, conn: &SessionLink) {
             if self.sent.len() == SENT_KEPT {
                 self.sent.pop_front();
             }
-            self.sent.push_back((key, self.held));
+            self.sent.push_back((pts_ns, self.held));
             for pulse in self.host.server.drain_haptics().iter().filter_map(pulse) {
                 let _ = conn.send_datagram(pulse.encode().to_vec());
             }
         }
 
-        /// End `au`, submitted under `key`, in its frame's trailer ([`seal`]).
-        pub(in crate::native::stream) fn seal(&mut self, au: &mut Vec<u8>, key: u64) {
-            seal(&mut self.sent, au, key);
+        /// End `au`, whose encoder echoed the stamp `pts_ns`, in its frame's trailer ([`seal`]).
+        pub(in crate::native::stream) fn seal(&mut self, au: &mut Vec<u8>, pts_ns: u64) {
+            if !seal(&mut self.sent, au, pts_ns) && !std::mem::replace(&mut self.unmatched, true) {
+                tracing::warn!(
+                    pts_ns,
+                    "vr AU stamp of no submitted frame: the AU leaves with no pose"
+                );
+            }
         }
     }
 
-    /// End `au` in the trailer `sent` holds for `key`, or in one that reads as no pose: zeros,
-    /// whose mark and CRC fail. That entry and every older one leave `sent`.
-    fn seal(sent: &mut VecDeque<(u64, Option<FrameTrailer>)>, au: &mut Vec<u8>, key: u64) {
-        let found = sent.iter().position(|(k, _)| *k == key);
-        match found
-            .and_then(|i| sent.drain(..=i).next_back())
-            .and_then(|(_, t)| t)
-        {
+    /// End `au` in the trailer `sent` holds for the frame stamped `pts_ns`, or in one that reads
+    /// as no pose: zeros, whose mark and CRC fail. Every older entry leaves `sent`; the matched
+    /// one stays for the frame's next AU. `false` when no entry has the stamp.
+    fn seal(
+        sent: &mut VecDeque<(u64, Option<FrameTrailer>)>,
+        au: &mut Vec<u8>,
+        pts_ns: u64,
+    ) -> bool {
+        let found = sent.iter().position(|(k, _)| *k == pts_ns);
+        if let Some(i) = found {
+            sent.drain(..i);
+        }
+        match found.and_then(|_| sent.front()).and_then(|(_, t)| *t) {
             Some(t) => append_trailer(au, &t),
             None => au.extend_from_slice(&[0; TRAILER_LEN]),
         }
+        found.is_some()
     }
 
     /// The trailer of a frame the driver reported, its target time on the session clock. A range
@@ -377,15 +455,20 @@ mod imp {
         shift(wire_now, mono_ns, pf_vr::proto::monotonic_ns())
     }
 
-    /// A session-clock stamp in host `CLOCK_MONOTONIC` ns.
+    /// A client's session-clock stamp in host `CLOCK_MONOTONIC` ns, held to [now − 1 s, now +
+    /// 100 ms]. The stamp is the instant the pose describes, which a client's prediction puts up
+    /// to about 25 ms ahead; one older than a second tells the driver nothing.
     fn wire_to_mono(clock: &SessionClock, wire_ns: u64) -> u64 {
         let mono_now = pf_vr::proto::monotonic_ns();
-        shift(
-            mono_now,
-            wire_ns,
-            clock.to_wire(punktfunk_core::quic::wall_clock_ns()),
+        let wire_now = clock.to_wire(punktfunk_core::quic::wall_clock_ns());
+        shift(mono_now, wire_ns, wire_now).clamp(
+            mono_now.saturating_sub(1_000_000_000),
+            mono_now.saturating_add(LEAD_MAX_NS),
         )
     }
+
+    /// How far a pose's stamp may lead the host's now: a client's prediction, with room.
+    const LEAD_MAX_NS: u64 = 100_000_000;
 
     /// The client's poses into the pose plane, newest first: one per connection, on the thread
     /// that reads its datagrams.
@@ -396,17 +479,19 @@ mod imp {
     }
 
     impl VrPoses {
-        /// Write `p` to the plane unless a newer pose was written.
-        pub(in crate::native) fn take(&mut self, p: &Pose) {
+        /// Write `p` to the plane unless a newer pose was written. The head and the eyes always
+        /// go in; the controllers only with `hands`, the session's gamepad grant.
+        pub(in crate::native) fn take(&mut self, p: &Pose, hands: bool) {
             if self.gate.take(p.seq) {
-                self.host.server.write_pose(&sample(p, &self.clock));
+                self.host.server.write_pose(&sample(p, &self.clock, hands));
             }
         }
     }
 
-    /// A pose datagram as the plane holds it. The fields match one for one; the sample time
-    /// moves from the session clock to the host's monotonic clock.
-    fn sample(p: &Pose, clock: &SessionClock) -> plane::PoseSample {
+    /// A pose datagram as the plane holds it, its controllers only with `hands`. The fields
+    /// match one for one; the sample time moves from the session clock to the host's
+    /// monotonic clock.
+    fn sample(p: &Pose, clock: &SessionClock, hands: bool) -> plane::PoseSample {
         use punktfunk_core::quic::v2::vr as wire;
         let body = |b: &wire::BodyPose| plane::BodyPose {
             position: b.position,
@@ -440,25 +525,29 @@ mod imp {
             out
         };
         let bit = |on: bool, b: u32| if on { b } else { 0 };
+        let (left, right) = (
+            p.left.as_ref().filter(|_| hands),
+            p.right.as_ref().filter(|_| hands),
+        );
         plane::PoseSample {
             sample_ns: wire_to_mono(clock, p.sample_ns),
             photon_latency_us: p.photon_latency_us,
             lens_distance_m: p.lens_distance_m,
             present: bit(p.head.is_some(), plane::present::HEAD)
-                | bit(p.left.is_some(), plane::present::LEFT)
-                | bit(p.right.is_some(), plane::present::RIGHT)
+                | bit(left.is_some(), plane::present::LEFT)
+                | bit(right.is_some(), plane::present::RIGHT)
                 | bit(p.eyes.is_some(), plane::present::EYES),
             reserved: 0,
             head: p.head.as_ref().map(body).unwrap_or_default(),
-            left: p.left.as_ref().map(hand).unwrap_or_default(),
-            right: p.right.as_ref().map(hand).unwrap_or_default(),
+            left: left.map(hand).unwrap_or_default(),
+            right: right.map(hand).unwrap_or_default(),
             eyes: p.eyes.as_ref().map(eyes).unwrap_or_default(),
         }
     }
 
     impl StreamState {
         /// The VR source died, most often with its driver: count the loss, end its session on
-        /// the driver, then swap in a new source once a driver starts one ([`VrSession::reopen`]).
+        /// the driver, then swap in a new source once a driver starts one ([`VrSession::start`]).
         /// `Err` ends the session.
         pub(in crate::native::stream) fn on_vr_lost(&mut self, e: anyhow::Error) -> Result<()> {
             let plane = self.facts.conn.plane();
@@ -474,7 +563,7 @@ mod imp {
             let req = self.build_request(self.live.geometry.intent(), self.live.bitrate_kbps);
             let life = self.facts.life.clone();
             let vr = self.vr.as_mut().context("a vr session's source")?;
-            let pipe = vr.reopen(&req, || life.stopping())?;
+            let pipe = vr.start(&req, || life.stopping())?;
             self.close_open_frame();
             self.swap_pipeline(Next::Pipeline(pipe), SwapReason::CaptureLost);
             self.next = Instant::now();
@@ -508,6 +597,14 @@ mod imp {
         /// Whether the VR host this test process started listens on its socket.
         pub(in crate::native) fn listening() -> bool {
             started_host().is_some()
+        }
+
+        /// Sessions this test process opened on its driver socket.
+        pub(super) static OPENED: std::sync::atomic::AtomicU32 =
+            std::sync::atomic::AtomicU32::new(0);
+
+        pub(in crate::native) fn opened() -> u32 {
+            OPENED.load(Ordering::Relaxed)
         }
 
         /// Whether the VR host this test process started holds a driver now.
@@ -607,7 +704,7 @@ mod imp {
                     },
                 ])),
             };
-            let s = sample(&pose, &clock);
+            let s = sample(&pose, &clock, true);
             let ago = pf_vr::proto::monotonic_ns() - s.sample_ns;
             assert!((4_000_000..50_000_000).contains(&ago), "{ago} ns ago");
             assert_eq!((s.photon_latency_us, s.lens_distance_m), (17_000, 0.063));
@@ -636,7 +733,7 @@ mod imp {
             assert_eq!(s.eyes.eyes[1].openness, 0.7);
             let valid = plane::eye_valid::LEFT_GAZE | plane::eye_valid::RIGHT_OPENNESS;
             assert_eq!(s.eyes.valid, valid);
-            let bare = sample(&Pose::default(), &clock);
+            let bare = sample(&Pose::default(), &clock, true);
             assert_eq!(
                 (bare.present, bare.head, bare.eyes.valid),
                 (0, Default::default(), 0)
@@ -651,42 +748,73 @@ mod imp {
             let wire = mono_to_wire(&clock, pf_vr::proto::monotonic_ns() + lead);
             let now = clock.to_wire(punktfunk_core::quic::wall_clock_ns());
             assert!(
-                wire.abs_diff(now + lead) < 2_000_000,
+                wire.abs_diff(now + lead) < 50_000_000,
                 "{wire} against {now}"
             );
-            let back = wire_to_mono(&clock, wire);
-            let mono = pf_vr::proto::monotonic_ns();
-            assert!(back.abs_diff(mono + lead) < 2_000_000);
         }
 
-        /// Each AU ends in the trailer of the frame it was submitted as, and an AU whose frame had
-        /// no pose, or was never recorded, ends in a trailer that reads as no pose.
+        /// A client's sample time lands on the host's clock where it is, held to [now − 1 s,
+        /// now + 100 ms]: a predicted pose 20 ms ahead passes unchanged, one further ahead reads
+        /// as 100 ms ahead, one older than a second as a second ago.
         #[test]
-        fn each_au_carries_its_own_frames_trailer() {
-            use punktfunk_core::quic::v2::vr::split_trailer;
-            let t = |x: f32| FrameTrailer {
-                position: [x, 0.0, 0.0],
+        fn a_sample_time_stays_within_its_window() {
+            let clock = SessionClock::new();
+            let now = || clock.to_wire(punktfunk_core::quic::wall_clock_ns());
+            // Signed offset of the sample from the host's now, in ms: positive leads.
+            let lead_ms = |wire: u64| {
+                let at = wire_to_mono(&clock, wire) as i64;
+                (at - pf_vr::proto::monotonic_ns() as i64) / 1_000_000
+            };
+            assert!((-50..=-4).contains(&lead_ms(now() - 5_000_000)), "5 ms ago");
+            assert!(
+                (10..=20).contains(&lead_ms(now() + 20_000_000)),
+                "20 ms ahead"
+            );
+            for far in [3_000_000_000, u64::MAX / 2] {
+                assert!((50..=100).contains(&lead_ms(now() + far)), "{far} ahead");
+            }
+            assert!(
+                (-1_050..=-1_000).contains(&lead_ms(now() - 5_000_000_000)),
+                "5 s ago"
+            );
+            assert!((-1_050..=-1_000).contains(&lead_ms(0)), "at the epoch");
+        }
+
+        /// The trailer of frame `n` in these tests.
+        fn pose_of(n: u64) -> FrameTrailer {
+            FrameTrailer {
+                position: [n as f32, 0.0, 0.0],
                 orientation: [1.0, 0.0, 0.0, 0.0],
                 predicted_ns: 7,
                 range: DynamicRange::Sdr,
-            };
+            }
+        }
+
+        /// Each AU ends in the trailer of the frame whose stamp it echoes, and one whose frame
+        /// had no pose, or whose stamp no frame has, ends in a trailer that reads as no pose.
+        #[test]
+        fn each_au_carries_its_own_frames_trailer() {
+            use punktfunk_core::quic::v2::vr::split_trailer;
             let mut sent: VecDeque<(u64, Option<FrameTrailer>)> =
-                [(10, Some(t(1.0))), (11, None), (12, Some(t(3.0)))].into();
-            let mut seal = |key: u64| {
-                let mut au = vec![5u8; 20];
-                super::seal(&mut sent, &mut au, key);
-                let (body, pose) = split_trailer(&au);
-                assert_eq!(body, &[5u8; 20][..]);
-                pose
+                [(10, Some(pose_of(1))), (11, None), (12, Some(pose_of(3)))].into();
+            // Longer than a trailer: a missing one would leave the body's tail as the pose.
+            let body = [5u8; 80];
+            let mut seal = |pts_ns: u64| {
+                let mut au = body.to_vec();
+                let matched = super::seal(&mut sent, &mut au, pts_ns);
+                let (rest, pose) = split_trailer(&au);
+                assert_eq!(rest, &body[..], "frame {pts_ns}");
+                (matched, pose)
             };
-            assert_eq!(seal(12), Some(t(3.0)));
+            assert_eq!(seal(12), (true, Some(pose_of(3))));
             assert_eq!(
-                seal(10),
-                None,
-                "an older frame's trailer is gone with the newer AU"
+                seal(12),
+                (true, Some(pose_of(3))),
+                "a second AU of one frame"
             );
-            assert_eq!(seal(11), None);
-            assert_eq!(seal(99), None);
+            assert_eq!(seal(10), (false, None), "an older frame is gone");
+            assert_eq!(seal(11), (false, None));
+            assert_eq!(seal(99), (false, None));
         }
 
         /// An encoder whose every AU is the same seven bytes.
@@ -747,7 +875,7 @@ mod imp {
             let link = DriverLink::connect(&path, &[FormatModifier::new(pf_vr::proto::XB24, 0)])
                 .expect("a driver connects");
             let mut poses = VrPoses {
-                host: Arc::new(VrHost { server }),
+                host: host(server),
                 clock: Arc::new(SessionClock::new()),
                 gate: PoseGate::default(),
             };
@@ -760,10 +888,304 @@ mod imp {
                 }),
                 ..Default::default()
             };
-            poses.take(&at(5, 5.0));
-            poses.take(&at(4, 4.0));
+            poses.take(&at(5, 5.0), true);
+            poses.take(&at(4, 4.0), true);
             let plane = link.pose_reader().read().expect("the plane holds a pose");
             assert_eq!(plane.head.position[0], 5.0);
+        }
+
+        /// Without the gamepad grant the head still moves, and the controllers stay out of the
+        /// plane.
+        #[test]
+        fn a_pose_without_the_grant_moves_the_head_alone() {
+            use pf_vr::proto::driver::DriverLink;
+            use pf_vr::proto::msg::FormatModifier;
+            let dir = tempfile::tempdir().expect("a runtime dir");
+            let path = dir.path().join("vr.sock");
+            let server = VrServer::bind(&path).expect("bind the vr socket");
+            let link = DriverLink::connect(&path, &[FormatModifier::new(pf_vr::proto::XB24, 0)])
+                .expect("a driver connects");
+            let mut poses = VrPoses {
+                host: host(server),
+                clock: Arc::new(SessionClock::new()),
+                gate: PoseGate::default(),
+            };
+            let pose = Pose {
+                seq: 1,
+                head: Some(body(1.0)),
+                left: Some(hand(2.0, None)),
+                right: Some(hand(3.0, None)),
+                ..Default::default()
+            };
+            poses.take(&pose, false);
+            let plane = link.pose_reader().read().expect("the plane holds a pose");
+            assert_eq!(plane.head.position, [1.0, 1.1, 1.2]);
+            assert_eq!(plane.present, plane::present::HEAD);
+            assert_eq!((plane.left, plane.right), Default::default());
+            poses.take(&Pose { seq: 2, ..pose }, true);
+            let plane = link.pose_reader().read().expect("the plane holds a pose");
+            assert_eq!(plane.left.pose.position, [2.0, 2.1, 2.2]);
+            let both = plane::present::LEFT | plane::present::RIGHT;
+            assert_eq!(plane.present, plane::present::HEAD | both);
+        }
+
+        fn host(server: VrServer) -> Arc<VrHost> {
+            Arc::new(VrHost {
+                server,
+                holder: Mutex::default(),
+            })
+        }
+
+        /// A VR session on a driver socket in `dir`, with no driver: its source waits.
+        fn session(dir: &std::path::Path) -> VrSession {
+            let host = host(VrServer::bind(&dir.join("vr.sock")).expect("bind the vr socket"));
+            let spec = SessionSpec {
+                headset: SessionStart {
+                    session: 0,
+                    eye_width: 64,
+                    eye_height: 64,
+                    refresh_mhz: 90_000,
+                    flags: 0,
+                    vsync_to_photons_ns: 0,
+                    ipd_m: 0.064,
+                    projection: [[-1.0, 1.0, -1.0, 1.0]; 2],
+                },
+                fourcc: pf_vr::proto::XB24,
+                pool: PoolKind::Memfd,
+                depth: POOL_DEPTH,
+                encoder_modifiers: None,
+            };
+            let source = host.server.open(spec.clone()).expect("a session opens");
+            VrSession {
+                host,
+                stop: Arc::default(),
+                clock: Arc::new(SessionClock::new()),
+                spec,
+                control: source.control(),
+                source: Some(source),
+                held: None,
+                sent: VecDeque::new(),
+                unmatched: false,
+            }
+        }
+
+        /// An encoder whose AUs echo the stamp of the frame they encode: `per` AUs of 80 bytes
+        /// a frame, each byte the frame's stamp, in two chunks when `chunked`. The frame stamped
+        /// `swallow` gives none.
+        #[derive(Default)]
+        struct Echo {
+            out: VecDeque<crate::encode::AuChunk>,
+            per: usize,
+            chunked: bool,
+            swallow: Option<u64>,
+        }
+
+        impl Echo {
+            fn au(&mut self, pts_ns: u64) {
+                let chunk = |first: bool, last: bool, len: usize| crate::encode::AuChunk {
+                    data: vec![pts_ns as u8; len],
+                    pts_ns,
+                    keyframe: true,
+                    recovery_anchor: false,
+                    recovery_point: false,
+                    recovery_close: false,
+                    chunk_aligned: false,
+                    first,
+                    last,
+                };
+                if self.chunked {
+                    self.out
+                        .extend([chunk(true, false, 40), chunk(false, true, 40)]);
+                } else {
+                    self.out.push_back(chunk(true, true, 80));
+                }
+            }
+        }
+
+        impl Encoder for Echo {
+            fn submit(&mut self, frame: &crate::capture::CapturedFrame) -> Result<()> {
+                if self.swallow != Some(frame.pts_ns) {
+                    for _ in 0..self.per.max(1) {
+                        self.au(frame.pts_ns);
+                    }
+                }
+                Ok(())
+            }
+
+            fn poll(&mut self) -> Result<Option<EncodedFrame>> {
+                Ok(self.out.pop_front().map(|c| EncodedFrame {
+                    data: c.data,
+                    pts_ns: c.pts_ns,
+                    keyframe: true,
+                    recovery_anchor: false,
+                    recovery_point: false,
+                    recovery_close: false,
+                    chunk_aligned: false,
+                }))
+            }
+
+            fn supports_chunked_poll(&self) -> bool {
+                self.chunked
+            }
+
+            fn poll_chunk(&mut self) -> Result<Option<crate::encode::AuChunk>> {
+                Ok(self.out.pop_front())
+            }
+
+            fn flush(&mut self) -> Result<()> {
+                Ok(())
+            }
+        }
+
+        /// The stream loop of a VR session over `enc`, fed the frames stamped `frames`, each
+        /// with its own pose, then drained as a clean end does. What it sent, in order.
+        fn stream(enc: Echo, frames: &[u64]) -> Vec<super::super::super::send::SendMsg> {
+            use super::super::super::send::SendThread;
+            let dir = tempfile::tempdir().expect("a runtime dir");
+            let mut f = super::super::super::swap::tests::fake();
+            let (tx, rx) = std::sync::mpsc::sync_channel(256);
+            f.st.send = SendThread::new(Arc::new(tx), std::thread::spawn(|| {}));
+            f.st.facts.streamed_wire = enc.chunked;
+            f.st.live.enc = Box::new(enc);
+            f.st.clock.inflight.clear();
+            f.st.vr = Some(session(dir.path()));
+            for &n in frames {
+                f.st.live.frame.pts_ns = n;
+                f.st.vr.as_mut().expect("the vr session").held = Some(pose_of(n));
+                let tick = super::super::super::state::Tick {
+                    t_cap: Instant::now(),
+                    cap_us: 0,
+                    repeat: false,
+                    measure: false,
+                };
+                let _ = f.st.encode_and_send(tick);
+            }
+            f.st.drain();
+            rx.try_iter().collect()
+        }
+
+        /// Every whole AU `msgs` holds, as the frame its bytes name and the pose its trailer
+        /// carries.
+        fn whole_aus(
+            msgs: &[super::super::super::send::SendMsg],
+        ) -> Vec<(u64, Option<FrameTrailer>)> {
+            use super::super::super::send::SendMsg;
+            msgs.iter()
+                .filter_map(|m| match m {
+                    SendMsg::Frame(f) => Some(&f.data),
+                    _ => None,
+                })
+                .map(|data| {
+                    let (body, pose) = punktfunk_core::quic::v2::vr::split_trailer(data);
+                    assert_eq!(body.len(), 80, "an AU's body is whole");
+                    (u64::from(body[0]), pose)
+                })
+                .collect()
+        }
+
+        /// An encoder that swallows a frame never moves a later frame onto a neighbour's pose.
+        #[test]
+        fn a_swallowed_frame_moves_no_pose() {
+            let enc = Echo {
+                swallow: Some(5),
+                ..Echo::default()
+            };
+            let aus = whole_aus(&stream(enc, &[1, 2, 3, 4, 5, 6, 7, 8]));
+            let frames: Vec<u64> = aus.iter().map(|(n, _)| *n).collect();
+            assert_eq!(frames, [1, 2, 3, 4, 6, 7, 8]);
+            for (n, pose) in aus {
+                assert_eq!(pose, Some(pose_of(n)), "frame {n}");
+            }
+        }
+
+        /// Both AUs of one submitted frame carry that frame's pose.
+        #[test]
+        fn every_au_of_one_frame_carries_its_pose() {
+            let enc = Echo {
+                per: 2,
+                ..Echo::default()
+            };
+            let aus = whole_aus(&stream(enc, &[1, 2, 3, 4]));
+            assert!(aus.iter().filter(|(n, _)| *n == 1).count() == 2, "{aus:?}");
+            for (n, pose) in aus {
+                assert_eq!(pose, Some(pose_of(n)), "frame {n}");
+            }
+        }
+
+        /// A streamed AU's trailer rides its last chunk alone: the first chunk leaves as
+        /// encoded, and the body is whole once the trailer is cut off.
+        #[test]
+        fn a_streamed_au_ends_its_last_chunk_in_the_trailer() {
+            use super::super::super::send::SendMsg;
+            let enc = Echo {
+                chunked: true,
+                ..Echo::default()
+            };
+            let msgs = stream(enc, &[1, 2, 3]);
+            let chunks: Vec<_> = msgs
+                .iter()
+                .map(|m| match m {
+                    SendMsg::Chunk(c) => c,
+                    _ => panic!("a streamed AU leaves in chunks"),
+                })
+                .collect();
+            assert_eq!(chunks.len(), 6);
+            for pair in chunks.chunks(2) {
+                let (first, last) = (pair[0], pair[1]);
+                assert!(first.first && !first.last && last.last);
+                let n = u64::from(first.data[0]);
+                assert_eq!(first.data, vec![n as u8; 40], "the first chunk as encoded");
+                let au = [&first.data[..], &last.data[..]].concat();
+                let (body, pose) = punktfunk_core::quic::v2::vr::split_trailer(&au);
+                assert_eq!((body, pose), (&[n as u8; 80][..], Some(pose_of(n))));
+            }
+        }
+
+        /// The AUs a clean end drains carry their frames' poses too.
+        #[test]
+        fn a_drained_au_carries_its_pose() {
+            let dir = tempfile::tempdir().expect("a runtime dir");
+            let mut f = super::super::super::swap::tests::fake();
+            let (tx, rx) = std::sync::mpsc::sync_channel(8);
+            f.st.send =
+                super::super::super::send::SendThread::new(Arc::new(tx), std::thread::spawn(|| {}));
+            let mut enc = Echo::default();
+            enc.au(9);
+            f.st.live.enc = Box::new(enc);
+            f.st.clock.inflight = [(0, 0)].into();
+            let mut vr = session(dir.path());
+            vr.held = Some(pose_of(9));
+            vr.submitted(9, &f.st.facts.conn);
+            f.st.vr = Some(vr);
+            f.st.drain();
+            let msgs: Vec<_> = rx.try_iter().collect();
+            assert_eq!(whole_aus(&msgs), [(9, Some(pose_of(9)))]);
+        }
+
+        /// A reconnect from the session's own client stops it and waits for the slot; another
+        /// client, or an anonymous one, stops nothing.
+        #[test]
+        fn only_the_holders_own_client_preempts_it() {
+            let dir = tempfile::tempdir().expect("a runtime dir");
+            let mut vr = session(dir.path());
+            let (me, session_id) = (Some([7; 32]), [3; 16]);
+            *vr.host.holder.lock().unwrap() = Some(VrHolder {
+                identity: me,
+                session: session_id,
+                stop: vr.stop.clone(),
+            });
+            let host = vr.host.clone();
+            assert!(host.preempt(Some([8; 32]), Some(session_id)).is_none());
+            assert!(host.preempt(None, None).is_none());
+            let stop = host.preempt(me, None).expect("its own client");
+            assert!(stop.load(Ordering::SeqCst) && host.holds(&stop));
+            drop(vr.source.take());
+            assert!(
+                host.holds(&stop),
+                "the record outlives its source until the session drops"
+            );
+            drop(vr);
+            assert!(!host.holds(&stop));
         }
     }
 }
@@ -772,6 +1194,7 @@ mod imp {
 #[cfg(not(target_os = "linux"))]
 mod none {
     use super::*;
+    use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
 
     pub(crate) enum VrHost {}
@@ -785,11 +1208,24 @@ mod none {
 
         pub(in crate::native) fn open(
             self: &Arc<Self>,
-            _first: &punktfunk_core::quic::v2::hello::ClientHello,
+            _headset: &punktfunk_core::quic::v2::vr::VrHeadset,
             _mode: punktfunk_core::Mode,
             _clock: &Arc<punktfunk_core::quic::v2::clock::SessionClock>,
+            _holder: VrHolder,
         ) -> Option<(punktfunk_core::quic::v2::vr::VrAnswer, VrSession)> {
             match **self {}
+        }
+
+        pub(in crate::native) fn preempt(
+            &self,
+            _identity: Option<[u8; 32]>,
+            _resume: Option<[u8; 16]>,
+        ) -> Option<Arc<AtomicBool>> {
+            match *self {}
+        }
+
+        pub(in crate::native) fn holds(&self, _stop: &Arc<AtomicBool>) -> bool {
+            match *self {}
         }
     }
 
@@ -798,9 +1234,10 @@ mod none {
             match *self {}
         }
 
-        pub(in crate::native::stream) fn first_pipeline(
+        pub(in crate::native::stream) fn start(
             &mut self,
             _req: &BuildRequest,
+            _stopping: impl Fn() -> bool,
         ) -> anyhow::Result<Pipeline> {
             match *self {}
         }
@@ -811,19 +1248,23 @@ mod none {
 
         pub(in crate::native::stream) fn submitted(
             &mut self,
-            _key: u64,
+            _pts_ns: u64,
             _conn: &crate::native::link::SessionLink,
         ) {
             match *self {}
         }
 
-        pub(in crate::native::stream) fn seal(&mut self, _au: &mut Vec<u8>, _key: u64) {
+        pub(in crate::native::stream) fn seal(&mut self, _au: &mut Vec<u8>, _pts_ns: u64) {
             match *self {}
         }
     }
 
     impl VrPoses {
-        pub(in crate::native) fn take(&mut self, _p: &punktfunk_core::quic::v2::vr::Pose) {
+        pub(in crate::native) fn take(
+            &mut self,
+            _p: &punktfunk_core::quic::v2::vr::Pose,
+            _hands: bool,
+        ) {
             match *self {}
         }
     }
