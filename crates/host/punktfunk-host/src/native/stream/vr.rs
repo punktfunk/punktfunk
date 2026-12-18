@@ -88,6 +88,19 @@ impl VrRefusal {
     }
 }
 
+/// Another session holds the driver's one slot: the connect is busy.
+#[derive(Debug)]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) struct VrHeld;
+
+impl std::fmt::Display for VrHeld {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the vr driver is held by another session")
+    }
+}
+
+impl std::error::Error for VrHeld {}
+
 /// The compositor the stream loop is told a VR session runs on. The loop reads it to decide
 /// whether to park the seat pointer on the streamed output and whether to composite a pointer
 /// from cursor metadata. gamescope has a pointer seat of its own and puts no pointer metadata
@@ -225,6 +238,10 @@ mod imp {
 
     /// A SteamVR run the host started.
     struct Owned {
+        /// Its `vrserver`, pinned once a session's bring-up sees it. None ran when the host
+        /// started SteamVR, so the first to appear is this run's. Only while this one lives is
+        /// SteamVR the host's to quit or signal.
+        server: Option<steamvr::ProcRef>,
         kept: Option<Kept>,
     }
 
@@ -255,7 +272,12 @@ mod imp {
                 return None;
             }
             #[cfg(not(test))]
-            let steamvr: Arc<dyn steamvr::Steamvr> = Arc::new(steamvr::Real::new()?);
+            let Some(real) = steamvr::Real::new() else {
+                tracing::warn!("no HOME: the host serves no VR");
+                return None;
+            };
+            #[cfg(not(test))]
+            let steamvr: Arc<dyn steamvr::Steamvr> = Arc::new(real);
             #[cfg(test)]
             let steamvr = tests::steamvr();
             let bound = VrServer::default_path().and_then(|path| VrServer::bind(&path));
@@ -303,8 +325,8 @@ mod imp {
 
         /// The VR session for `headset` at `mode`, both eyes side by side: answered, opened on
         /// the driver socket and held by `holder`. Its source starts once a driver connects.
-        /// `None` is a plain session: an eye size the wire cannot carry. Haptics the driver
-        /// sent before the session opened are dropped.
+        /// `None` is a plain session: an eye size the wire cannot carry. A slot another session
+        /// holds is [`VrHeld`]. Haptics the driver sent before the session opened are dropped.
         pub(in crate::native) fn open(
             self: &Arc<Self>,
             headset: &VrHeadset,
@@ -323,6 +345,10 @@ mod imp {
                 depth: POOL_DEPTH,
                 encoder_modifiers: None,
             };
+            let mut slot = self.holder.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.is_some() {
+                return Err(VrHeld.into());
+            }
             let source = self
                 .server
                 .open(spec.clone())
@@ -333,7 +359,8 @@ mod imp {
             drop(self.server.drain_haptics());
             let control = source.control();
             let (stop, quit) = (holder.stop.clone(), holder.quit.clone());
-            *self.holder.lock().unwrap_or_else(|e| e.into_inner()) = Some(holder);
+            *slot = Some(holder);
+            drop(slot);
             {
                 let mut run = self.run.lock().unwrap_or_else(|e| e.into_inner());
                 run.claims += 1;
@@ -350,6 +377,8 @@ mod imp {
                 held: None,
                 sent: VecDeque::with_capacity(SENT_KEPT),
                 unmatched: false,
+                streamed: false,
+                relaunched: false,
             };
             Ok(Some((answer, session)))
         }
@@ -385,40 +414,82 @@ mod imp {
 
         /// Start SteamVR when none of its processes runs, after any stop in progress has ended,
         /// with a kept display first on a desktop with no screen of its own. `true` when this
-        /// call started it.
-        fn ensure_running(&self) -> Result<bool> {
-            let run = self.run.lock().unwrap_or_else(|e| e.into_inner());
-            let (mut run, _) = self
-                .ran
-                .wait_timeout_while(run, QUIT_WITHIN + TERM_WITHIN * 2, |r| r.stopping)
-                .unwrap_or_else(|e| e.into_inner());
+        /// call started it. Every wait checks `stopping` each second. A start that fails to
+        /// reach Steam is [`VrRefusal::SteamNotRunning`].
+        fn ensure_running(&self, stopping: &dyn Fn() -> bool) -> Result<bool> {
+            let mut run = self.run.lock().unwrap_or_else(|e| e.into_inner());
+            let deadline = Instant::now() + QUIT_WITHIN + TERM_WITHIN * 2;
+            while run.stopping && Instant::now() < deadline {
+                if stopping() {
+                    anyhow::bail!("the session stopped while its vr source started");
+                }
+                run = self
+                    .ran
+                    .wait_timeout(run, Duration::from_secs(1))
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0;
+            }
+            let gone = run.owned.as_ref().is_some_and(|o| self.ended(o));
             if !self.steamvr.processes().is_empty() {
+                // The run the host started ended, and SteamVR runs again: the owner's.
+                let stale = run.owned.take_if(|_| gone);
+                drop(run);
+                drop(stale);
                 return Ok(false);
             }
+            // Nothing runs: a run the host started has ended. Its display stays for the next.
+            let kept = run.owned.take().and_then(|o| o.kept);
             let compositor = desktop_compositor();
-            if run.owned.is_none() {
-                let kept = compositor.and_then(keep_display);
-                tracing::info!(
-                    kept_display = kept.is_some(),
-                    "starting steamvr through steam"
-                );
-                run.owned = Some(Owned { kept });
+            let kept = kept.or_else(|| compositor.and_then(keep_display));
+            tracing::info!(
+                kept_display = kept.is_some(),
+                "starting steamvr through steam"
+            );
+            if let Err(e) = self.steamvr.launch(compositor) {
+                tracing::warn!(error = %format!("{e:#}"), "steamvr did not start");
+                drop(run);
+                drop(kept);
+                return Err(VrRefusal::SteamNotRunning.into());
             }
-            self.steamvr.launch(compositor).context("start steamvr")?;
+            run.owned = Some(Owned { server: None, kept });
             Ok(true)
         }
 
+        /// Pin the `vrserver` of a run the host started, once one runs ([`Owned::server`]).
+        fn pin(&self) {
+            let mut run = self.run.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(owned) = run.owned.as_mut().filter(|o| o.server.is_none()) {
+                owned.server = self.steamvr.server();
+            }
+        }
+
+        /// Whether `owned`'s run still runs: its pinned `vrserver` is the one running.
+        fn lives(&self, owned: &Owned) -> bool {
+            owned.server.is_some() && self.steamvr.server() == owned.server
+        }
+
+        /// Whether `owned`'s run was seen and has ended. One not yet seen may still start.
+        fn ended(&self, owned: &Owned) -> bool {
+            owned.server.is_some() && !self.lives(owned)
+        }
+
         /// A VR session ended: once none is left, stop a SteamVR the host started, at once when
-        /// the user ended it (`quit`), else after [`KEEP_FOR`] unless a session came back.
+        /// the user ended it (`quit`), else after [`KEEP_FOR`] unless a session came back. A
+        /// run already gone is forgotten here.
         fn release(self: &Arc<Self>, quit: bool) {
-            let epoch = {
+            let (epoch, gone) = {
                 let mut run = self.run.lock().unwrap_or_else(|e| e.into_inner());
                 run.claims = run.claims.saturating_sub(1);
                 if run.claims > 0 || run.owned.is_none() {
                     return;
                 }
-                run.epoch
+                let gone = run.owned.as_ref().is_some_and(|o| self.ended(o));
+                (run.epoch, run.owned.take_if(|_| gone))
             };
+            if gone.is_some() {
+                tracing::info!("steamvr the host started has already ended");
+                return;
+            }
             let host = self.clone();
             let wait = if quit { Duration::ZERO } else { KEEP_FOR };
             let spawned = std::thread::Builder::new()
@@ -432,10 +503,12 @@ mod imp {
             }
         }
 
-        /// End a SteamVR the host started: the driver is asked to quit it, then its processes
-        /// get `SIGTERM`, then `SIGKILL`. With `epoch`, only when no session claimed it since.
+        /// End a SteamVR the host started, while its pinned `vrserver` still runs: the driver
+        /// is asked to quit it, then the processes it ran with get `SIGTERM`, then `SIGKILL`.
+        /// With `epoch`, only when no session claimed it since. A run already gone, or never
+        /// seen, is forgotten and nothing is signalled.
         fn stop_owned(&self, epoch: Option<u64>) {
-            let owned = {
+            let (owned, procs) = {
                 let mut run = self.run.lock().unwrap_or_else(|e| e.into_inner());
                 if epoch.is_some_and(|e| e != run.epoch || run.claims > 0) {
                     return;
@@ -447,21 +520,27 @@ mod imp {
                     );
                     return;
                 };
+                // While its vrserver runs, every SteamVR process is this run's.
+                let procs = self.steamvr.processes();
+                if !self.lives(&owned) {
+                    drop(run);
+                    tracing::info!("steamvr the host started has already ended");
+                    return;
+                }
                 run.stopping = true;
-                owned
+                (owned, procs)
             };
             let asked = self.server.quit_steamvr();
-            let gone = self.gone_within(QUIT_WITHIN) || {
-                let pids = self.steamvr.processes();
+            let gone = self.gone_within(&procs, QUIT_WITHIN) || {
                 tracing::warn!(
                     asked,
-                    count = pids.len(),
+                    count = procs.len(),
                     "steamvr did not quit — ending it"
                 );
-                self.steamvr.signal(&pids, false);
-                self.gone_within(TERM_WITHIN) || {
-                    self.steamvr.signal(&self.steamvr.processes(), true);
-                    self.gone_within(TERM_WITHIN)
+                self.steamvr.signal(&procs, false);
+                self.gone_within(&procs, TERM_WITHIN) || {
+                    self.steamvr.signal(&procs, true);
+                    self.gone_within(&procs, TERM_WITHIN)
                 }
             };
             if gone {
@@ -478,11 +557,11 @@ mod imp {
             self.ran.notify_all();
         }
 
-        /// Whether every SteamVR process is gone within `bound`.
-        fn gone_within(&self, bound: Duration) -> bool {
+        /// Whether every one of `procs` has ended within `bound`.
+        fn gone_within(&self, procs: &[steamvr::ProcRef], bound: Duration) -> bool {
             let deadline = Instant::now() + bound;
             loop {
-                if self.steamvr.processes().is_empty() {
+                if self.steamvr.alive(procs).is_empty() {
                     return true;
                 }
                 if Instant::now() >= deadline {
@@ -510,19 +589,32 @@ mod imp {
     }
 
     /// The compositor of the desk session SteamVR starts in; `None` with no session.
+    #[cfg(not(test))]
     fn desktop_compositor() -> Option<Compositor> {
         crate::vdisplay::compositor_for_kind(crate::vdisplay::detect_active_session().kind)
     }
 
+    /// A test never touches the desktop it runs on: no session, so no display is kept.
+    #[cfg(test)]
+    fn desktop_compositor() -> Option<Compositor> {
+        None
+    }
+
     /// A display for SteamVR on `compositor` when its desktop has no screen of its own. Game
-    /// Mode is its own screen. Extends the desktop: the owner's monitors stay as they are.
+    /// Mode is its own screen. Extends the desktop: the owner's monitors stay as they are. A
+    /// desktop whose screens can't be read keeps none.
+    #[cfg_attr(test, allow(dead_code))]
     fn keep_display(compositor: Compositor) -> Option<Kept> {
         if compositor.session().is_nested() {
             return None;
         }
-        let heads = crate::vdisplay::monitors::list(compositor);
-        if heads.is_ok_and(|h| h.iter().any(|m| !m.managed)) {
-            return None;
+        match crate::vdisplay::monitors::list(compositor) {
+            Ok(heads) if heads.iter().all(|m| m.managed) => {}
+            Ok(_) => return None,
+            Err(e) => {
+                tracing::warn!(error = %format!("{e:#}"), "screens unread: no display kept for steamvr");
+                return None;
+            }
         }
         let kept = pf_vdisplay::open_for(compositor, crate::vdisplay::policy::DisplayTarget::Own)
             .and_then(|mut vd| {
@@ -595,6 +687,10 @@ mod imp {
         sent: VecDeque<(u64, Option<FrameTrailer>)>,
         /// An AU came back with a stamp no submitted frame has: warned once.
         unmatched: bool,
+        /// The session has had a frame.
+        streamed: bool,
+        /// The session started SteamVR again after its first frame: it does once.
+        relaunched: bool,
     }
 
     impl Drop for VrSession {
@@ -629,9 +725,10 @@ mod imp {
         /// A pipeline on the source's first frame: the source opened at the handshake, then a
         /// new one each time the last one died. Waits for a driver to start the source in
         /// one-second slices that check `stopping`: up to [`RETURN_WITHIN`], or [`START_WITHIN`]
-        /// from starting SteamVR, which a slice does once when no SteamVR process runs. A dead
-        /// source was dropped first, which ended its session on the driver. A source that does
-        /// not start ends the session with its cause.
+        /// from starting SteamVR. A slice starts SteamVR once when none of its processes runs:
+        /// at bring-up, and once more after the session's first frame. A dead source was
+        /// dropped first, which ended its session on the driver. A source that does not start
+        /// ends the session with its cause.
         pub(in crate::native::stream) fn start(
             &mut self,
             req: &BuildRequest,
@@ -648,10 +745,13 @@ mod imp {
                     if stopping() {
                         anyhow::bail!("the session stopped while its vr source started");
                     }
-                    if !launched && self.host.ensure_running()? {
+                    let may = !self.streamed || !self.relaunched;
+                    if !launched && may && self.host.ensure_running(&stopping)? {
                         launched = true;
+                        self.relaunched |= self.streamed;
                         deadline = Instant::now() + START_WITHIN;
                     }
+                    self.host.pin();
                     let left = deadline.saturating_duration_since(Instant::now());
                     if left.is_zero() {
                         return Err(self.host.cause().context("no vr source started in time"));
@@ -686,6 +786,7 @@ mod imp {
                 feed.set_active(true);
             }
             self.control = source.control();
+            self.streamed = true;
             self.sent.clear();
             self.on_frame(frame.pts_ns);
             let (intent, terms) = (req.intent, &req.terms);
@@ -1360,7 +1461,41 @@ mod imp {
                 held: None,
                 sent: VecDeque::new(),
                 unmatched: false,
+                streamed: false,
+                relaunched: false,
             }
+        }
+
+        /// Two VR asks with no session live: the first takes the slot, the second is busy.
+        #[test]
+        fn a_second_ask_at_once_is_busy() {
+            let dir = tempfile::tempdir().expect("a runtime dir");
+            let host = host(VrServer::bind(&dir.path().join("vr.sock")).expect("bind"));
+            let headset = VrHeadset {
+                projection: [[-1.0, 1.0, -1.0, 1.0]; 2],
+                eye_offset: [[-0.032, 0.0, 0.0], [0.032, 0.0, 0.0]],
+                refresh_mhz: vec![90_000],
+                peak_over_sdr_white: 1.0,
+                gaze: false,
+                controllers: [true, true],
+            };
+            let mode = punktfunk_core::Mode {
+                width: 128,
+                height: 64,
+                refresh_hz: 90,
+                refresh_mhz: 0,
+            };
+            let clock = Arc::new(SessionClock::new());
+            let holder = || VrHolder {
+                identity: None,
+                session: [0; 16],
+                stop: Arc::default(),
+                quit: Arc::default(),
+            };
+            let first = host.open(&headset, mode, &clock, holder());
+            assert!(matches!(first, Ok(Some(_))), "the first ask");
+            let second = host.open(&headset, mode, &clock, holder());
+            assert!(second.is_err_and(|e| e.is::<VrHeld>()), "the second ask");
         }
 
         /// An encoder whose AUs echo the stamp of the frame they encode: `per` AUs of 80 bytes
