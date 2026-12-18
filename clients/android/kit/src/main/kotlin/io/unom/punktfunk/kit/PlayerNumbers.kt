@@ -48,6 +48,8 @@ object PlayerNumbers {
         val awaits: Boolean,
         /** The number's colour as an opaque ARGB int; null without a number. */
         val colour: Int?,
+        /** In use in a running game with no number: every wire pad is taken. */
+        val leftOut: Boolean,
     )
 
     /** What the table answers to every event. */
@@ -85,6 +87,7 @@ object PlayerNumbers {
                         colour = c.optJSONArray("colour")?.let {
                             OPAQUE or (it.getInt(0) shl 16) or (it.getInt(1) shl 8) or it.getInt(2)
                         },
+                        leftOut = c.optBoolean("left_out"),
                     )
                 }
                 val removed = o.optJSONArray("removed") ?: JSONArray()
