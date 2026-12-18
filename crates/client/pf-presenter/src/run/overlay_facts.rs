@@ -157,7 +157,7 @@ impl Shell {
                     &self.opts,
                     mic_muted,
                     side.ring_opener,
-                    self.gamepad.kind_override(),
+                    self.gamepad.kind_override(side.id),
                 )
             }),
             native: self.native,

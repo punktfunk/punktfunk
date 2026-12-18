@@ -13,7 +13,7 @@ use super::feedback::{hid_plan, is_dualsense, rumble_verdict, HidPlan, HidTarget
 use super::numbers::{arrival_flags, counted, flash, resting_at_start, Lit, Numbers, Resumed};
 use super::route::{
     self, menu_events, ring_on_select_a, route, Action, Gates, MenuReads, PadInput, PadMenuEvent,
-    PadRoute, Side, Steer,
+    PadRoute, Prefs, Side, Steer,
 };
 use super::{
     is_steam_deck, set_valve_hidapi, Ctl, LinkAction, LinkHook, PadCmd, PadReading, PadsHook,
@@ -30,7 +30,6 @@ use punktfunk_core::config::GamepadPref;
 use punktfunk_core::input::{gamepad as wire, InputEvent, InputKind};
 use punktfunk_core::quic::{HidOutput, RichInput, HID_RAW_FEATURE};
 use std::cell::Cell;
-use std::collections::BTreeMap;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -220,6 +219,18 @@ fn menu_pads(ids: Vec<u32>, order: &[u32], info: impl Fn(u32) -> Option<PadInfo>
         }
     }
     out
+}
+
+/// What the streams forward of `ids`: each controller on a side that `forwards`. A controller
+/// with no side forwards nothing.
+fn forwarded(
+    ids: Vec<u32>,
+    side_of: impl Fn(u32) -> Option<SideId>,
+    forwards: impl Fn(SideId) -> bool,
+) -> Vec<u32> {
+    (ids.into_iter())
+        .filter(|&id| side_of(id).is_some_and(&forwards))
+        .collect()
 }
 
 /// One per-transition event tagged with wire pad index (`flags`). Core folds these into
@@ -612,8 +623,6 @@ pub(super) struct Worker {
     identifying: Option<(u32, Instant, Option<bool>)>,
     /// Connected ids in connection order (metadata only, no open).
     order: Vec<u32>,
-    /// Off: [`Self::forwarded_ids`] is empty so a session opens no slot (hidraw stays free).
-    forwarding: bool,
     /// Each side the client named: its menu mode, mask and ring, and its menu navigation.
     sides: Vec<Side>,
     /// The window's sides and who is on each ([`Ctl::Sides`]).
@@ -621,20 +630,12 @@ pub(super) struct Worker {
     /// The menu navigation of each controller with no side during a split: it steers only the
     /// side picker.
     alone: Vec<(u32, Steer)>,
-    /// The asks every side shares, the button policy and the ring chord. A side the client
-    /// names for the first time starts from them.
+    /// The asks every side shares: the ring chord. A side the client names for the first time
+    /// starts from them.
     every: Gates,
-    /// Applied at open to the kind DECLARED to the host, never to [`Slot::pref`].
-    kind_override: GamepadPref,
     /// Owed synthetic presses and releases `(side, pad, bit, down, due)`, in send order. A
     /// tap's first press went out on receipt ([`pad_events`]).
     synthetic: Vec<(SideId, u8, u32, bool, Instant)>,
-    /// bit0 = haptics, bit1 = speaker. `0` until declared: tier-A detection then never runs.
-    pad_audio_prefs: u8,
-    /// Speaker volume in percent by [`PadInfo::key`]; absent = full.
-    speaker_volumes: BTreeMap<String, u8>,
-    /// Off: wire rumble is drained and dropped.
-    rumble: bool,
     /// The stream attached on each side that has one.
     streams: Vec<(SideId, Arc<NativeClient>)>,
     /// The pad shortcuts every slot opens with ([`Ctl::Shortcuts`]).
@@ -678,6 +679,17 @@ impl Worker {
         route::side(&self.sides, side).map_or(self.every, |s| s.gates)
     }
 
+    /// What the launch on `side` chose for its controllers.
+    fn prefs(&self, side: SideId) -> &Prefs {
+        static UNLAUNCHED: Prefs = Prefs::unlaunched();
+        route::side(&self.sides, side).map_or(&UNLAUNCHED, |s| &s.prefs)
+    }
+
+    /// The Deck driver is wanted while a side streams and forwards its controllers.
+    fn deck_driver_wanted(&self) -> bool {
+        (self.streams.iter()).any(|(side, _)| self.prefs(*side).forwarding)
+    }
+
     /// Side `id`, from the shared asks when the client names it for the first time. A side the
     /// window does not hold is `None`, and the call naming it changes nothing.
     fn side_mut(&mut self, id: SideId) -> Option<&mut Side> {
@@ -689,6 +701,7 @@ impl Worker {
             self.sides.push(Side {
                 id,
                 gates: self.every,
+                prefs: Prefs::unlaunched(),
                 menu: Steer::default(),
             });
         }
@@ -784,13 +797,10 @@ impl Worker {
         counted(&pads)
     }
 
-    /// What a session forwards: [`Self::automatic_ids`], none with forwarding off.
+    /// What the streams forward: [`Self::automatic_ids`] on a side whose launch forwards.
     fn forwarded_ids(&self) -> Vec<u32> {
-        if self.forwarding {
-            self.automatic_ids()
-        } else {
-            Vec::new()
-        }
+        let forwards = |side| self.prefs(side).forwarding;
+        forwarded(self.automatic_ids(), |id| self.side_of(id), forwards)
     }
 
     /// What menu mode holds open: every pad, Steam Input's virtual ones too. Navigation folds
@@ -967,17 +977,19 @@ impl Worker {
         }
     }
 
-    /// A controller-type change. On every streaming side, each forwarded pad whose declared
-    /// kind moves is closed and reopened, a re-plug the host builds the new kind from.
-    fn set_kind_override(&mut self, pref: GamepadPref) {
+    /// A controller-type change on `side`. While it streams, each of its forwarded pads whose
+    /// declared kind moves is closed and reopened, a re-plug the host builds the new kind from.
+    /// Another side's pads keep their kind.
+    fn set_kind_override(&mut self, side: SideId, pref: GamepadPref) {
+        let Some(s) = self.side_mut(side) else { return };
         // The same setting again moves nothing: a slot that resumed a hold keeps its kind.
-        if std::mem::replace(&mut self.kind_override, pref) == pref || self.streams.is_empty() {
+        if std::mem::replace(&mut s.prefs.kind, pref) == pref || !self.streams_on(side) {
             return;
         }
         let moved: Vec<u32> = self
             .slots
             .iter()
-            .filter(|s| declared_kind(pref, s.pref) != s.declared)
+            .filter(|s| s.side == side && declared_kind(pref, s.pref) != s.declared)
             .map(|s| s.id)
             .collect();
         for id in moved {
@@ -1025,13 +1037,14 @@ impl Worker {
         let info = self.pad_info(id);
         let pref = info.as_ref().map_or(GamepadPref::Xbox360, |p| p.pref);
         let key = info.map(|p| p.key).unwrap_or_default();
+        let kind = self.prefs(side).kind;
         let declared = match self.numbers.resume(index, side) {
             Resumed::Kept(kind) => kind,
             Resumed::Elsewhere(held) => {
                 self.remove_held(index, held);
-                declared_kind(self.kind_override, pref)
+                declared_kind(kind, pref)
             }
-            Resumed::Fresh => declared_kind(self.kind_override, pref),
+            Resumed::Fresh => declared_kind(kind, pref),
         };
         let stream = self.stream(side);
         let quick_access = wire::quick_access_presses(stream.as_ref().is_some_and(|c| {
@@ -1053,7 +1066,7 @@ impl Worker {
         if pref == GamepadPref::SwitchPro {
             slot.hd_refused = slot.pad.send_effect(&switch_rumble::NEUTRAL).is_err();
         }
-        let (audio_caps, bluetooth) = self.pad_audio_caps_for(id, &slot.pad);
+        let (audio_caps, bluetooth) = self.pad_audio_caps_for(id, side, &slot.pad);
         slot.audio_caps = audio_caps;
         self.apply_speaker_volume(&slot);
         if let Some(path) = slot.pad.path() {
@@ -1155,11 +1168,17 @@ impl Worker {
         }
     }
 
-    /// Settings prefs for a physical DualSense/Edge (VID:PID, never the declared kind), and
-    /// whether it is on Bluetooth; 0 otherwise. The link is SDL's; Unknown counts as wired only
-    /// with a 4-ch audio sibling. Bluetooth audio needs a raw HID handle beside SDL's.
-    fn pad_audio_caps_for(&self, id: u32, pad: &sdl3::gamepad::Gamepad) -> (u8, bool) {
-        if self.pad_audio_prefs == 0 {
+    /// The pad-audio prefs of `side` for a physical DualSense/Edge (VID:PID, never the declared
+    /// kind), and whether it is on Bluetooth; 0 otherwise. The link is SDL's; Unknown counts as
+    /// wired only with a 4-ch audio sibling. Bluetooth audio needs a raw HID handle beside SDL's.
+    fn pad_audio_caps_for(
+        &self,
+        id: u32,
+        side: SideId,
+        pad: &sdl3::gamepad::Gamepad,
+    ) -> (u8, bool) {
+        let prefs = self.prefs(side).pad_audio;
+        if prefs == 0 {
             return (0, false);
         }
         let jid = sdl3::joystick::JoystickId::new(id);
@@ -1183,12 +1202,17 @@ impl Worker {
             );
             return (0, false);
         }
-        (self.pad_audio_prefs, bluetooth)
+        (prefs, bluetooth)
     }
 
-    /// The decode stage's gain for this slot's wire index: its pad's saved percent, else full.
+    /// The decode stage's gain for this slot's wire index: its pad's percent as its side's
+    /// launch saved it, else full.
     fn apply_speaker_volume(&self, slot: &Slot) {
-        let percent = self.speaker_volumes.get(&slot.key).copied();
+        let percent = self
+            .prefs(slot.side)
+            .speaker_volumes
+            .get(&slot.key)
+            .copied();
         pad_mix::set_speaker_volume(slot.index, percent.unwrap_or(PAD_SPEAKER_VOLUME_DEFAULT));
     }
 
@@ -1670,12 +1694,11 @@ impl Worker {
         match msg {
             Ctl::Attach(side, c) => self.on_attach(side, c),
             Ctl::Detach(side) => self.on_detach(side),
-            Ctl::KindOverride(pref) => self.set_kind_override(pref),
+            Ctl::KindOverride(side, pref) => self.set_kind_override(side, pref),
             Ctl::Shortcuts(bindings) => self.on_shortcuts(bindings),
-            Ctl::SystemButtons(forward_raw) => {
-                self.every.system_forward = forward_raw;
-                for side in &mut self.sides {
-                    side.gates.system_forward = forward_raw;
+            Ctl::SystemButtons(side, forward_raw) => {
+                if let Some(s) = self.side_mut(side) {
+                    s.gates.system_forward = forward_raw;
                 }
                 self.push_sc2_gate();
             }
@@ -1683,15 +1706,25 @@ impl Worker {
                 self.on_tap(side.unwrap_or_else(|| self.placement.keyboard()), bit)
             }
             Ctl::Mask(side, on) => self.on_mask(side, on),
-            Ctl::Forwarding(on) => self.on_forwarding(on),
-            Ctl::PadAudioPrefs(bits) => self.pad_audio_prefs = bits & 0x03,
-            Ctl::PadSpeakerVolumes(volumes) => {
-                self.speaker_volumes = volumes;
-                for slot in &self.slots {
+            Ctl::Forwarding(side, on) => self.on_forwarding(side, on),
+            Ctl::PadAudioPrefs(side, bits) => {
+                if let Some(s) = self.side_mut(side) {
+                    s.prefs.pad_audio = bits & 0x03;
+                }
+            }
+            Ctl::PadSpeakerVolumes(side, volumes) => {
+                if let Some(s) = self.side_mut(side) {
+                    s.prefs.speaker_volumes = volumes;
+                }
+                for slot in self.slots.iter().filter(|s| s.side == side) {
                     self.apply_speaker_volume(slot);
                 }
             }
-            Ctl::Rumble(on) => self.rumble = on,
+            Ctl::Rumble(side, on) => {
+                if let Some(s) = self.side_mut(side) {
+                    s.prefs.rumble = on;
+                }
+            }
             Ctl::MenuMode(side, on) => self.on_menu_mode(side, on),
             Ctl::RingNav(side, on) => self.set_ring_nav(side, on),
             Ctl::MenuRumble(side, pulse) => self.on_menu_rumble(side, pulse),
@@ -1798,13 +1831,13 @@ impl Worker {
     /// A stream attaches on `side`: its rumble wakes this worker, the side's slots open, and
     /// the numbers freeze with the first stream. The rules hear the open controllers first, so
     /// without a console before the stream they still number placed ones first. The Deck driver
-    /// turns on only while a side streams and only with forwarding on; its enumeration kills
-    /// the trackpad-mouse and grabs hardware a passthrough needs.
+    /// turns on only while a side streams with forwarding on; its enumeration kills the
+    /// trackpad-mouse and grabs hardware a passthrough needs.
     fn on_attach(&mut self, side: SideId, c: Arc<NativeClient>) {
         c.set_rumble_wake(self.rumble_wake.clone());
         self.streams.retain(|(on, _)| *on != side);
         self.streams.push((side, c));
-        if self.forwarding {
+        if self.prefs(side).forwarding {
             set_valve_hidapi(true);
         }
         self.sync_open();
@@ -1815,8 +1848,9 @@ impl Worker {
 
     /// The stream on `side` ends, and after its slots close the numbers may move again once
     /// no side streams. Every hold of the side ends with it, its pad removed as a slot's is.
-    /// The Deck driver goes off with the last stream, before the menu pads reopen, so no slot
-    /// is left to outlive it. A side the window closed while it streamed is forgotten now.
+    /// The Deck driver goes off with the last stream that forwards, before the menu pads
+    /// reopen, so no slot is left to outlive it. A side the window closed while it streamed is
+    /// forgotten now.
     fn on_detach(&mut self, side: SideId) {
         let mut i = 0;
         while i < self.slots.len() {
@@ -1834,7 +1868,7 @@ impl Worker {
         self.numbers.stream(side, false, Instant::now());
         self.apply_numbers();
         self.streams.retain(|(on, _)| *on != side);
-        if self.streams.is_empty() {
+        if !self.deck_driver_wanted() {
             set_valve_hidapi(false);
         }
         if !self.placement.has(side) {
@@ -1928,19 +1962,21 @@ impl Worker {
         tracing::info!(masked = on, "overlay input mask");
     }
 
-    /// Slots open or close. On, the Deck driver turns on before [`Self::sync_open`] or a Deck
-    /// pad opens under its old identity; off, it turns off after, so no slot outlives it.
-    fn on_forwarding(&mut self, on: bool) {
-        if self.forwarding == on {
+    /// The slots of `side` open or close. On, the Deck driver turns on before
+    /// [`Self::sync_open`] or a Deck pad opens under its old identity; off, it turns off after,
+    /// so no slot outlives it, unless another streaming side still forwards.
+    fn on_forwarding(&mut self, side: SideId, on: bool) {
+        let Some(s) = self.side_mut(side) else { return };
+        if s.prefs.forwarding == on {
             return;
         }
-        self.forwarding = on;
-        let streaming = !self.streams.is_empty();
+        s.prefs.forwarding = on;
+        let streaming = self.streams_on(side);
         if on && streaming {
             set_valve_hidapi(true);
         }
         self.sync_open();
-        if !on && streaming {
+        if !on && streaming && !self.deck_driver_wanted() {
             set_valve_hidapi(false);
         }
     }
@@ -2341,12 +2377,13 @@ impl Worker {
     }
 
     fn render_rumble(&mut self, side: SideId, cmd: RumbleCommand) {
+        let rumble = self.prefs(side).rumble;
         let on = |s: &&mut Slot| s.side == side && s.index as u16 == cmd.pad;
         let Some(slot) = self.slots.iter_mut().find(on) else {
             return;
         };
         let live = crate::pad_audio::haptics_live(slot.index);
-        match rumble_verdict(self.rumble, slot.raw_rumble, slot.audio_caps, live) {
+        match rumble_verdict(rumble, slot.raw_rumble, slot.audio_caps, live) {
             RumbleVerdict::Drop => {}
             RumbleVerdict::Suppress => {
                 if !std::mem::replace(&mut slot.rumble_suppressed_logged, true) {
@@ -2365,7 +2402,7 @@ impl Worker {
 
     fn render_hidout(&mut self, side: SideId, hid: HidOutput) {
         let idx = hidout_pad(&hid);
-        let rumble = self.rumble;
+        let rumble = self.prefs(side).rumble;
         let Some(slot) = (self.slots.iter_mut()).find(|s| s.side == side && s.index == idx) else {
             return;
         };
@@ -2484,18 +2521,14 @@ impl Worker {
             lit: Lit::default(),
             identifying: None,
             order: Vec::new(),
-            forwarding: true,
             sides: vec![Side {
                 id: SideId::FIRST,
                 gates: Gates::default(),
+                prefs: Prefs::unlaunched(),
                 menu: Steer::default(),
             }],
             every: Gates::default(),
-            kind_override: GamepadPref::Auto,
             synthetic: Vec::new(),
-            pad_audio_prefs: 0,
-            speaker_volumes: BTreeMap::new(),
-            rumble: true,
             streams: Vec::new(),
             bindings: Vec::new(),
             menu_tx,
@@ -2936,6 +2969,30 @@ mod menu_pad_tests {
         assert_eq!(menu_pads(vec![1], &[1, 2, 3], info), [2]);
         assert_eq!(menu_pads(vec![1], &[3, 1], info), [1]);
     }
+
+    /// Each side forwards its own controllers by its own launch's choice: the second side's
+    /// forwarding off leaves the first side's set whole, and a controller with no side forwards
+    /// nothing.
+    #[test]
+    fn a_side_with_forwarding_off_takes_no_controller_from_another_side() {
+        let right = {
+            let mut window = crate::sides::Sides::new(2);
+            window
+                .open(crate::sides::Who::Keyboard)
+                .expect("a second side")
+        };
+        let side_of = |id| match id {
+            1 | 2 => Some(SideId::FIRST),
+            3 => Some(right),
+            _ => None,
+        };
+        let ids = || vec![1, 2, 3, 4];
+        let first_only = |side| side == SideId::FIRST;
+        assert_eq!(forwarded(ids(), side_of, |_| true), [1, 2, 3]);
+        assert_eq!(forwarded(ids(), side_of, first_only), [1, 2]);
+        assert_eq!(forwarded(ids(), side_of, |side| side == right), [3]);
+        assert!(forwarded(ids(), side_of, |_| false).is_empty());
+    }
 }
 
 #[cfg(test)]
@@ -3008,6 +3065,7 @@ mod battery_tests {
 #[cfg(test)]
 mod ctl_tests {
     use super::*;
+    use std::collections::BTreeMap;
     use std::sync::mpsc::{channel, Sender};
 
     /// Runs `test` on a worker over a real SDL gamepad subsystem with no pad plugged in.
@@ -3038,10 +3096,10 @@ mod ctl_tests {
     fn a_closed_queue_applies_what_it_held_then_ends_the_worker() {
         with_worker(|w, tx, rx| {
             assert!(w.drain_ctl(&rx), "an empty queue keeps the worker");
-            tx.send(Ctl::Rumble(false)).unwrap();
+            tx.send(Ctl::Rumble(SideId::FIRST, false)).unwrap();
             drop(tx);
             assert!(!w.drain_ctl(&rx));
-            assert!(!w.rumble);
+            assert!(!w.prefs(SideId::FIRST).rumble);
         });
     }
 
@@ -3082,15 +3140,15 @@ mod ctl_tests {
         with_worker(|w, tx, rx| {
             for msg in [
                 Ctl::Mask(SideId::FIRST, false),
-                Ctl::Forwarding(true),
-                Ctl::SystemButtons(true),
+                Ctl::Forwarding(SideId::FIRST, true),
+                Ctl::SystemButtons(SideId::FIRST, true),
                 Ctl::MenuRumble(SideId::FIRST, MenuPulse::Move),
-                Ctl::Rumble(false),
+                Ctl::Rumble(SideId::FIRST, false),
             ] {
                 tx.send(msg).unwrap();
             }
             assert!(w.drain_ctl(&rx));
-            assert!(!w.rumble);
+            assert!(!w.prefs(SideId::FIRST).rumble);
         });
     }
 
@@ -3101,11 +3159,11 @@ mod ctl_tests {
                 crate::shortcuts::defaults(crate::shortcuts::Client::Desktop, true, "auto");
             for msg in [
                 Ctl::Shortcuts(shortcuts.bindings.clone()),
-                Ctl::SystemButtons(false),
+                Ctl::SystemButtons(SideId::FIRST, false),
                 Ctl::MenuMode(SideId::FIRST, true),
                 Ctl::RingNav(SideId::FIRST, true),
-                Ctl::PadAudioPrefs(0xFF),
-                Ctl::KindOverride(GamepadPref::DualShock4),
+                Ctl::PadAudioPrefs(SideId::FIRST, 0xFF),
+                Ctl::KindOverride(SideId::FIRST, GamepadPref::DualShock4),
             ] {
                 tx.send(msg).unwrap();
             }
@@ -3114,8 +3172,45 @@ mod ctl_tests {
             assert!(g.ring_chord && g.menu_mode && g.ring_nav);
             assert!(!g.system_forward && !g.masked);
             assert_eq!(w.bindings, shortcuts.bindings);
-            assert_eq!(w.pad_audio_prefs, 0x03, "only haptics and speaker survive");
-            assert_eq!(w.kind_override, GamepadPref::DualShock4);
+            let prefs = w.prefs(SideId::FIRST);
+            assert_eq!(prefs.pad_audio, 0x03, "only haptics and speaker survive");
+            assert_eq!(prefs.kind, GamepadPref::DualShock4);
+        });
+    }
+
+    /// A launch on a second side sets that side's controller settings and leaves the first
+    /// side's as its own launch set them.
+    #[test]
+    fn a_second_sides_settings_leave_the_first_sides_alone() {
+        with_worker(|w, tx, rx| {
+            let mut window = Sides::new(2);
+            let right = (window.open(crate::sides::Who::Keyboard)).expect("a second side");
+            tx.send(Ctl::Sides(window)).unwrap();
+            let volumes = BTreeMap::from([("054c:0ce6:DualSense".to_string(), 40)]);
+            for (side, on, kind) in [
+                (SideId::FIRST, true, GamepadPref::Auto),
+                (right, false, GamepadPref::Xbox360),
+            ] {
+                tx.send(Ctl::Forwarding(side, on)).unwrap();
+                tx.send(Ctl::SystemButtons(side, on)).unwrap();
+                tx.send(Ctl::PadAudioPrefs(side, if on { 0x03 } else { 0 }))
+                    .unwrap();
+                let v = if on { volumes.clone() } else { BTreeMap::new() };
+                tx.send(Ctl::PadSpeakerVolumes(side, v)).unwrap();
+                tx.send(Ctl::Rumble(side, on)).unwrap();
+                tx.send(Ctl::KindOverride(side, kind)).unwrap();
+            }
+            assert!(w.drain_ctl(&rx));
+            let first = w.prefs(SideId::FIRST);
+            assert!(first.forwarding && first.rumble);
+            assert_eq!(first.kind, GamepadPref::Auto);
+            assert_eq!((first.pad_audio, &first.speaker_volumes), (0x03, &volumes));
+            assert!(w.gates(SideId::FIRST).system_forward);
+            let second = w.prefs(right);
+            assert!(!second.forwarding && !second.rumble);
+            assert_eq!(second.kind, GamepadPref::Xbox360);
+            assert_eq!((second.pad_audio, second.speaker_volumes.len()), (0, 0));
+            assert!(!w.gates(right).system_forward);
         });
     }
 
@@ -3136,9 +3231,9 @@ mod ctl_tests {
             ] {
                 tx.send(Ctl::Pad(7, cmd)).unwrap();
             }
-            tx.send(Ctl::Rumble(false)).unwrap();
+            tx.send(Ctl::Rumble(SideId::FIRST, false)).unwrap();
             assert!(w.drain_ctl(&rx));
-            assert!(w.identifying.is_none() && !w.rumble);
+            assert!(w.identifying.is_none() && !w.prefs(SideId::FIRST).rumble);
             assert_eq!(*calls.lock().unwrap(), 0);
         });
     }
@@ -3179,6 +3274,7 @@ mod ctl_tests {
                     menu_mode: true,
                     ..w.every
                 },
+                prefs: Prefs::unlaunched(),
                 menu: Steer::default(),
             });
             tx.send(Ctl::Detach(right)).unwrap();

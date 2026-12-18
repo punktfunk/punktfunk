@@ -17,7 +17,9 @@ use crate::overlay_actions::SlotId;
 use crate::shortcuts::{self, pad_events, Binding, Device, Engine, Event, Out, Phase};
 use crate::sides::SideId;
 use punktfunk_core::client::Sc2Gate;
+use punktfunk_core::config::GamepadPref;
 use punktfunk_core::input::gamepad as wire;
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 /// The client's asks that decide where pad input goes. Each `Ctl` has its own caller, so the
@@ -264,12 +266,40 @@ impl Steer {
     }
 }
 
-/// One side of the window as its controllers see it: what the client asked of it, and the
-/// navigation of its console or ring.
+/// One side of the window as its controllers see it: what the client asked of it, what the
+/// launch on it chose for its controllers, and the navigation of its console or ring.
 pub(super) struct Side {
     pub(super) id: SideId,
     pub(super) gates: Gates,
+    pub(super) prefs: Prefs,
     pub(super) menu: Steer,
+}
+
+/// The controller settings a launch on one side resolved from its host's settings.
+pub(super) struct Prefs {
+    /// Off: the side forwards no controller, and their hidraw nodes stay free.
+    pub(super) forwarding: bool,
+    /// Applied at open to the kind declared to the host, never to the physical kind.
+    pub(super) kind: GamepadPref,
+    /// Off: the host's rumble is drained and dropped.
+    pub(super) rumble: bool,
+    /// bit0 = haptics, bit1 = speaker. `0`: tier-A detection never runs.
+    pub(super) pad_audio: u8,
+    /// Speaker volume in percent by [`crate::menu_nav::PadInfo::key`]; absent = full.
+    pub(super) speaker_volumes: BTreeMap<String, u8>,
+}
+
+impl Prefs {
+    /// A side no launch has set: every controller forwarded as its own kind, with rumble.
+    pub(super) const fn unlaunched() -> Prefs {
+        Prefs {
+            forwarding: true,
+            kind: GamepadPref::Auto,
+            rumble: true,
+            pad_audio: 0,
+            speaker_volumes: BTreeMap::new(),
+        }
+    }
 }
 
 /// How one connected controller is open.
@@ -720,6 +750,7 @@ mod tests {
             let side = |id, gates| Side {
                 id,
                 gates,
+                prefs: Prefs::unlaunched(),
                 menu: Steer::default(),
             };
             let this = side(SideId::FIRST, host());
@@ -1377,6 +1408,7 @@ mod tests {
         vec![Side {
             id: SideId::FIRST,
             gates,
+            prefs: Prefs::unlaunched(),
             menu: Steer::default(),
         }]
     }
@@ -1501,6 +1533,7 @@ mod tests {
         Side {
             id,
             gates,
+            prefs: Prefs::unlaunched(),
             menu: Steer::default(),
         }
     }
@@ -1510,6 +1543,19 @@ mod tests {
             menu_mode: true,
             ..host()
         }
+    }
+
+    /// A side no launch has set forwards every controller as its own kind, with rumble and no
+    /// pad audio.
+    #[test]
+    fn a_side_no_launch_set_forwards_every_controller_as_itself() {
+        let side = named(SideId::FIRST, host());
+        let p = &side.prefs;
+        assert!(p.forwarding && p.rumble);
+        assert_eq!(
+            (p.kind, p.pad_audio, p.speaker_volumes.len()),
+            (GamepadPref::Auto, 0, 0)
+        );
     }
 
     /// Two consoles side by side: a press steers only the console of its controller's side, and

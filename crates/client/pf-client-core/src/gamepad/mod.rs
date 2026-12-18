@@ -32,7 +32,6 @@ use punktfunk_core::client::NativeClient;
 use punktfunk_core::config::GamepadPref;
 use punktfunk_core::input::gamepad as wire;
 pub use route::PadMenuEvent;
-use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -125,19 +124,19 @@ pub fn is_steam_deck() -> bool {
 enum Ctl {
     Attach(SideId, Arc<NativeClient>),
     Detach(SideId),
-    KindOverride(GamepadPref),
-    Forwarding(bool),
+    KindOverride(SideId, GamepadPref),
+    Forwarding(SideId, bool),
     /// Physical Guide and Quick Access reach the host.
-    SystemButtons(bool),
+    SystemButtons(SideId, bool),
     /// `None`: the side the keyboard is on.
     TapButton(Option<SideId>, u32),
     /// Pad-audio streams to render: bit0 = haptics, bit1 = speaker. Settings half of
     /// the tier-A capability declared at slot open.
-    PadAudioPrefs(u8),
+    PadAudioPrefs(SideId, u8),
     /// Speaker volume in percent per pad key; a key missing from the map plays at full.
-    PadSpeakerVolumes(std::collections::BTreeMap<String, u8>),
+    PadSpeakerVolumes(SideId, std::collections::BTreeMap<String, u8>),
     /// Off drops the host's rumble ([`GamepadService::set_rumble`]).
-    Rumble(bool),
+    Rumble(SideId, bool),
     MenuMode(SideId, bool),
     /// The window's sides, and who is on each.
     Sides(Sides),
@@ -176,8 +175,8 @@ enum PadCmd {
 pub struct GamepadService {
     pads: Arc<Mutex<Vec<PadInfo>>>,
     active: Arc<Mutex<Option<PadInfo>>>,
-    /// The last [`Self::set_kind_override`], as [`GamepadPref::to_u8`].
-    kind: Arc<AtomicU8>,
+    /// The last [`Self::set_kind_override`] of each side.
+    kind: Arc<Mutex<std::collections::BTreeMap<SideId, GamepadPref>>>,
     ctl: Sender<Ctl>,
     menu_rx: async_channel::Receiver<PadMenuEvent>,
     shortcut_rx: async_channel::Receiver<ShortcutFired>,
@@ -302,25 +301,26 @@ impl GamepadService {
         self.active.lock().unwrap().clone()
     }
 
-    /// Explicit controller-type (`Auto` = per pad). The host builds a pad from its
+    /// Explicit controller-type of `side` (`Auto` = per pad). The host builds a pad from its
     /// [`InputKind::GamepadArrival`](punktfunk_core::input::InputKind::GamepadArrival) and
-    /// never swaps a built one, so a change mid-session re-plugs each forwarded pad whose
-    /// declared kind moves.
-    pub fn set_kind_override(&self, pref: GamepadPref) {
-        self.kind.store(pref.to_u8(), Ordering::Relaxed);
-        let _ = self.ctl.send(Ctl::KindOverride(pref));
+    /// never swaps a built one, so a change mid-session re-plugs each forwarded pad of the side
+    /// whose declared kind moves. Another side's pads keep theirs.
+    pub fn set_kind_override(&self, side: SideId, pref: GamepadPref) {
+        self.kind.lock().unwrap().insert(side, pref);
+        let _ = self.ctl.send(Ctl::KindOverride(side, pref));
     }
 
-    /// The controller-type [`Self::set_kind_override`] last asked for.
-    pub fn kind_override(&self) -> GamepadPref {
-        GamepadPref::from_u8(self.kind.load(Ordering::Relaxed))
+    /// The controller-type [`Self::set_kind_override`] last asked for on `side`.
+    pub fn kind_override(&self, side: SideId) -> GamepadPref {
+        let kinds = self.kind.lock().unwrap();
+        kinds.get(&side).copied().unwrap_or(GamepadPref::Auto)
     }
 
-    /// Off holds no slot: no arrival and the hidraw node stays free for a passthrough
+    /// Off, `side` holds no slot: no arrival and the hidraw node stays free for a passthrough
     /// tool (SDL HIDAPI takes it at open). Pad shortcuts listen only on forwarded pads;
-    /// menu navigation is untouched.
-    pub fn set_forwarding(&self, on: bool) {
-        let _ = self.ctl.send(Ctl::Forwarding(on));
+    /// menu navigation is untouched. Call before [`Self::attach`]; the default is on.
+    pub fn set_forwarding(&self, side: SideId, on: bool) {
+        let _ = self.ctl.send(Ctl::Forwarding(side, on));
     }
 
     /// Overlay owns the controllers of `side`: hold each of its forwarded pads NEUTRAL. Not
@@ -335,11 +335,11 @@ impl GamepadService {
         let _ = self.ctl.send(Ctl::Mask(side, on));
     }
 
-    /// `forward_raw` gates physical Guide/QAM onto the wire (off = local shell; on a
-    /// Gaming-Mode host, forwarding opens both overlays). A local one never reaches the pad
-    /// shortcuts; a shortcut's Guide still reaches the host.
-    pub fn set_system_buttons(&self, forward_raw: bool) {
-        let _ = self.ctl.send(Ctl::SystemButtons(forward_raw));
+    /// `forward_raw` gates physical Guide/QAM of the pads on `side` onto the wire (off = local
+    /// shell; on a Gaming-Mode host, forwarding opens both overlays). A local one never reaches
+    /// the pad shortcuts; a shortcut's Guide still reaches the host.
+    pub fn set_system_buttons(&self, side: SideId, forward_raw: bool) {
+        let _ = self.ctl.send(Ctl::SystemButtons(side, forward_raw));
     }
 
     /// Synthetic host Guide on the stream of the side the keyboard is on, for a caller outside
@@ -363,24 +363,29 @@ impl GamepadService {
         let _ = self.ctl.send(Ctl::TapButton(None, wire::BTN_MISC1));
     }
 
-    /// Tier-A capability bits declared at slot open (DualSense/Edge only; others
+    /// Tier-A capability bits declared at slot open on `side` (DualSense/Edge only; others
     /// 0). Call before [`Self::attach`]. Default is nothing — an embedder that never
     /// calls this keeps the wire bytes unchanged.
-    pub fn set_pad_audio_prefs(&self, haptics: bool, speaker: bool) {
+    pub fn set_pad_audio_prefs(&self, side: SideId, haptics: bool, speaker: bool) {
         let bits = (haptics as u8) | ((speaker as u8) << 1);
-        let _ = self.ctl.send(Ctl::PadAudioPrefs(bits));
+        let _ = self.ctl.send(Ctl::PadAudioPrefs(side, bits));
     }
 
-    /// DualSense speaker volume per pad key ([`PadInfo::key`]), in percent. Replaces the
-    /// whole map; open pads pick it up at once, a pad that opens later at its slot open.
-    pub fn set_pad_speaker_volumes(&self, volumes: std::collections::BTreeMap<String, u8>) {
-        let _ = self.ctl.send(Ctl::PadSpeakerVolumes(volumes));
+    /// DualSense speaker volume per pad key ([`PadInfo::key`]) on `side`, in percent. Replaces
+    /// the side's whole map; its open pads pick it up at once, a pad that opens later at its
+    /// slot open.
+    pub fn set_pad_speaker_volumes(
+        &self,
+        side: SideId,
+        volumes: std::collections::BTreeMap<String, u8>,
+    ) {
+        let _ = self.ctl.send(Ctl::PadSpeakerVolumes(side, volumes));
     }
 
-    /// Off, the host's rumble never reaches a pad. Call before [`Self::attach`]; the
+    /// Off, the host's rumble never reaches a pad on `side`. Call before [`Self::attach`]; the
     /// default is on.
-    pub fn set_rumble(&self, on: bool) {
-        let _ = self.ctl.send(Ctl::Rumble(on));
+    pub fn set_rumble(&self, side: SideId, on: bool) {
+        let _ = self.ctl.send(Ctl::Rumble(side, on));
     }
 
     /// `hook` hears the connected-pad count at once and then on every change, on the gamepad
@@ -635,8 +640,8 @@ mod tests {
     #[test]
     fn an_unbound_pump_keeps_what_the_service_is_told() {
         let (service, mut pump) = GamepadService::pumped(true);
-        service.set_kind_override(GamepadPref::Auto);
-        service.set_forwarding(false);
+        service.set_kind_override(SideId::FIRST, GamepadPref::Auto);
+        service.set_forwarding(SideId::FIRST, false);
         pump.tick();
         pump.shutdown();
         assert!(service.active().is_none());
@@ -649,8 +654,31 @@ mod tests {
         let queued: Vec<Ctl> = pump.ctl_rx.iter().flat_map(|rx| rx.try_iter()).collect();
         assert!(matches!(
             queued[..],
-            [Ctl::KindOverride(GamepadPref::Auto), Ctl::Forwarding(false)]
+            [
+                Ctl::KindOverride(SideId::FIRST, GamepadPref::Auto),
+                Ctl::Forwarding(SideId::FIRST, false)
+            ]
         ));
+    }
+
+    /// Each side reads back the controller type it was given; the ring of one side cycles
+    /// from its own.
+    #[test]
+    fn each_side_keeps_its_own_controller_type() {
+        let (service, _pump) = GamepadService::pumped(true);
+        let mut window = Sides::new(2);
+        let right = window
+            .open(crate::sides::Who::Keyboard)
+            .expect("a second side");
+        service.set_kind_override(SideId::FIRST, GamepadPref::DualSense);
+        service.set_kind_override(right, GamepadPref::Xbox360);
+        assert_eq!(service.kind_override(SideId::FIRST), GamepadPref::DualSense);
+        assert_eq!(service.kind_override(right), GamepadPref::Xbox360);
+        window.close(right);
+        let unset = window
+            .open(crate::sides::Who::Keyboard)
+            .expect("a new side");
+        assert_eq!(service.kind_override(unset), GamepadPref::Auto);
     }
 
     /// The console's step, identify, forget and turn off reach the worker for the controller its

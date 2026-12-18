@@ -197,7 +197,7 @@ impl Launcher {
                     pin,
                     self.identity.clone(),
                     (launch, profile.as_deref()),
-                    gamepad,
+                    (gamepad, side),
                     native,
                     hdr,
                     force_software,

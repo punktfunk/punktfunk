@@ -1333,11 +1333,11 @@ impl Shell {
             // The pad worker owns the wire index and the owed release, so this one is
             // the service's, not `ring_command`'s.
             RingCommand::TapButton(bit) => self.gamepad.tap_button(side.id, bit),
-            // This stream only: the next connect reads the saved setting again.
+            // This side's controllers only: the next connect reads the saved setting again.
             RingCommand::CyclePadType => {
-                let next =
-                    pf_client_core::overlay_actions::next_pad_type(self.gamepad.kind_override());
-                self.gamepad.set_kind_override(next);
+                let now = self.gamepad.kind_override(side.id);
+                let next = pf_client_core::overlay_actions::next_pad_type(now);
+                self.gamepad.set_kind_override(side.id, next);
             }
             other => {
                 if let Some(st) = stream.as_mut() {
