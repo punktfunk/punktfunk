@@ -521,7 +521,7 @@ public final class MetalVideoPresenter {
     private var lastSizeSig = ""
     #endif
 
-    private struct Pipelines {
+    struct Pipelines {
         let device: MTLDevice
         let sdr, sdr10, hdr: MTLRenderPipelineState
         let hdrToneMap: MTLRenderPipelineState?
@@ -533,7 +533,7 @@ public final class MetalVideoPresenter {
 
     /// Compiled once per process: the source and its env lever never change, and every session
     /// start, wedge rebuild and monitor move would otherwise recompile on the main thread.
-    private static let pipelines: Pipelines? = {
+    static let pipelines: Pipelines? = {
         guard let device = MTLCreateSystemDefaultDevice() else { return nil }
         let pipelineSDR: MTLRenderPipelineState
         let pipelineSDR10: MTLRenderPipelineState
@@ -1236,9 +1236,9 @@ public final class MetalVideoPresenter {
         var csc = CscRows.rows(
             CscRows.signal(of: pixelBuffer), depth: tenBit ? 10 : 8, msbPacked: tenBit)
         var target = hdrTarget()
-        guard let luma = makeTexture(
+        guard let luma = Self.makeTexture(
                 pixelBuffer, plane: 0, format: tenBit ? .r16Unorm : .r8Unorm, cache: textureCache),
-              let chroma = makeTexture(
+              let chroma = Self.makeTexture(
                 pixelBuffer, plane: 1, format: tenBit ? .rg16Unorm : .rg8Unorm, cache: textureCache),
               let lumaTexture = CVMetalTextureGetTexture(luma)
         else { return false }
@@ -1538,7 +1538,7 @@ public final class MetalVideoPresenter {
 
     /// Returns the CVMetalTexture (not just its MTLTexture) so the caller can keep it alive past the
     /// draw — the MTLTexture is only valid while its CVMetalTexture is retained.
-    private func makeTexture(
+    static func makeTexture(
         _ pixelBuffer: CVPixelBuffer, plane: Int, format: MTLPixelFormat, cache: CVMetalTextureCache
     ) -> CVMetalTexture? {
         let w = CVPixelBufferGetWidthOfPlane(pixelBuffer, plane)
@@ -1579,7 +1579,7 @@ public final class MetalVideoPresenter {
 
 /// `UvRects` in the shader, field for field: three `float4`, 48 bytes. `mode.x` is the shader's
 /// `upscale`.
-private struct UvRects {
+struct UvRects {
     var frame: SIMD4<Float>
     var luma: SIMD4<Float>
     var mode: SIMD4<Float>

@@ -3,9 +3,11 @@
 // every refresh on the headset's own display link, on a real-time thread.
 //
 // Each refresh asks the head tracker for the pose at the moment that refresh is seen and draws
-// with it, so a refresh that comes late still shows the head where it is. The refresh path
+// with it, so a refresh that comes late still shows the head where it is. The newest frame is
+// turned to that pose over the waiting room, as `VrFrameRule` says. The refresh path
 // waits on nothing but the drawable: the tracker's `pose(at:)` takes no lock a USB thread holds
-// for long, the counters' lock is held for a few stores, and nothing of ours allocates or logs.
+// for long, the frame's and the counters' locks are held for a few stores, and nothing of ours
+// allocates or logs.
 //
 // `start` and `stop` run on the main thread. `stop` restores the display's mode; the mode is set
 // for this process only, so the system restores it too if the process dies.
@@ -15,6 +17,7 @@ import AppKit
 import Metal
 import QuartzCore
 import os
+import simd
 
 public final class VrPresenter: @unchecked Sendable {
     /// The middle panel row lights this many refreshes after the link's target time: the panel
@@ -36,6 +39,15 @@ public final class VrPresenter: @unchecked Sendable {
     /// Built once: handing a stored closure to Metal each refresh allocates nothing.
     private let presented: MTLDrawablePresentedHandler
     private let completed: MTLCommandBufferHandler
+    /// The newest converted frame, swapped in by `submit`.
+    private let newest = OSAllocatedUnfairLock<Frame?>(uncheckedState: nil)
+
+    private struct Frame {
+        let texture: MTLTexture
+        let renderOrientation: simd_quatf?
+        let generation: UInt64?
+        let arrival: CFTimeInterval
+    }
 
     // The link thread's own state.
     private var period: CFTimeInterval = 1.0 / 90
@@ -124,6 +136,19 @@ public final class VrPresenter: @unchecked Sendable {
         display = nil
     }
 
+    /// Hands the presenter a decoded frame, both eyes side by side, with the head pose it was drawn
+    /// for and that pose's tracking generation. Without both, the frame is shown fixed to the
+    /// head, and only briefly. Call from one thread at a time; returns once the frame is queued on the GPU.
+    public func submit(_ image: ReadyImage, renderPose: VrRenderPose?, trackingGeneration: UInt64?) {
+        // HDR lands here: a PQ frame (`renderPose.pq`) is drawn as if it were SDR for now.
+        guard let texture = renderer.convert(image) else { return }
+        let frame = Frame(
+            texture: texture, renderOrientation: renderPose?.orientation,
+            generation: trackingGeneration, arrival: CACurrentMediaTime())
+        newest.withLockUnchecked { $0 = frame }
+        tally.submitted()
+    }
+
     /// What the presenter has counted since `start`.
     public func stats() -> VrPresentStats { tally.snapshot() }
 
@@ -139,19 +164,37 @@ public final class VrPresenter: @unchecked Sendable {
                 room = (pose.position - SIMD3(0, VrRenderer.eyeHeightM, 0), pose.trackingGeneration)
             }
         }
+        let draw = frameDraw(seenAt: target)
         guard let cb = renderer.queue.makeCommandBuffer() else { return }
         let drawable = update.drawable
-        renderer.encode(cb, into: drawable.texture, view: view, room: room?.centre ?? .zero)
+        renderer.encode(cb, into: drawable.texture, view: view, room: room?.centre ?? .zero, frame: draw.frame)
         drawable.addPresentedHandler(presented)
         cb.addCompletedHandler(completed)
         cb.present(drawable)
         cb.commit()
         let nowNs = Int64(now * 1e9)
         tally.refreshed(
-            at: now, target: target, drawable: drawable.drawableID,
+            at: now, target: target, drawable: drawable.drawableID, use: draw.use,
             poseAgeMs: pose.map { Double($0.poseAgeNs) / 1e6 },
             predictionMs: Double(poseNs - nowNs) / 1e6, cpuMs: (CACurrentMediaTime() - now) * 1000)
         if let pose { onRefresh?(pose, poseNs) }
+    }
+
+    /// The newest frame as a refresh seen at `time` draws it, turned to `view`.
+    private func frameDraw(seenAt time: CFTimeInterval) -> (frame: VrFrameDraw?, use: VrFrameRule.Use) {
+        guard let f = newest.withLockUnchecked({ $0 }) else { return (nil, .room) }
+        let use = VrFrameRule.use(
+            ageS: time - f.arrival, hasRenderPose: f.renderOrientation != nil,
+            frameGeneration: f.generation, poseGeneration: room?.generation)
+        switch use {
+        case .turned(let w):
+            let m = VrReprojection.toFrame(render: f.renderOrientation!, now: view.orientation)
+            return (VrFrameDraw(texture: f.texture, toFrame: m, weight: w), use)
+        case .held(let w):
+            return (VrFrameDraw(texture: f.texture, toFrame: matrix_identity_float3x3, weight: w), use)
+        case .room:
+            return (nil, use)
+        }
     }
 
     /// Asks for a time-constraint policy for the calling thread: a refresh every `period`.
@@ -295,6 +338,11 @@ public struct VrPresentStats: Sendable, Equatable {
     public var missedRefreshes = 0
     /// Refreshes drawn with the last pose because the tracker had none.
     public var noPose = 0
+    /// Frames handed to `submit`, and refreshes by what they showed over the waiting room.
+    public var frames = 0
+    public var turned = 0
+    public var held = 0
+    public var roomOnly = 0
     /// The pose's age past its pose report, at the moment it was predicted for.
     public var poseAgeMs = VrSpread()
     /// From the refresh's start to the moment its pose was predicted for.
@@ -346,10 +394,15 @@ final class VrTally: @unchecked Sendable {
         }
     }
 
-    func refreshed(at now: CFTimeInterval, target: CFTimeInterval, drawable: Int, poseAgeMs: Double?,
-                   predictionMs: Double, cpuMs: Double) {
+    func refreshed(at now: CFTimeInterval, target: CFTimeInterval, drawable: Int, use: VrFrameRule.Use = .room,
+                   poseAgeMs: Double?, predictionMs: Double, cpuMs: Double) {
         lock.withLockUnchecked {
             s.refreshes += 1
+            switch use {
+            case .turned: s.turned += 1
+            case .held: s.held += 1
+            case .room: s.roomOnly += 1
+            }
             if lastCallback > 0, now - lastCallback > period * 1.5 { s.lateCallbacks += 1 }
             lastCallback = now
             targets[nextTarget] = (drawable, target)
@@ -385,6 +438,8 @@ final class VrTally: @unchecked Sendable {
             lastPresent = time
         }
     }
+
+    func submitted() { lock.withLockUnchecked { s.frames += 1 } }
 
     func gpu(ms: Double) { lock.withLockUnchecked { gpuTime.add(ms) } }
 

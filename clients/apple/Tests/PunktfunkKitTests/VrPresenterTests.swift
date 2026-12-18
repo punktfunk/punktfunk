@@ -4,6 +4,7 @@
 #if os(macOS)
 import ImageIO
 import Metal
+import simd
 import XCTest
 @testable import PunktfunkKit
 
@@ -74,8 +75,9 @@ final class VrPresenterTests: XCTestCase {
     }
 
     /// `PUNKTFUNK_VR_PNG_DIR=<dir>` writes what the headset would show, for a person to look at:
-    /// the left eye's waiting room before the lens correction, and both eyes after it.
-    func testWritesTheWaitingRoomAsPNGs() throws {
+    /// the left eye's waiting room before the lens correction, both eyes after it, and a test
+    /// pattern drawn for a head 10° to the right of where it is now, before and after the lens.
+    func testWritesWhatTheHeadsetShowsAsPNGs() throws {
         let dir = try Self.pngDir()
         let room = SIMD3<Float>(0, -VrRenderer.eyeHeightM, 0)
         let plain = try XCTUnwrap(VrRenderer(optics: Self.optics, meshes: Self.plainMeshes))
@@ -85,6 +87,29 @@ final class VrPresenterTests: XCTestCase {
         let lens = try XCTUnwrap(VrRenderer(optics: Self.optics))
         try Self.png(Self.draw(lens, view: .origin, room: room), size: panel,
                      to: dir.appendingPathComponent("b-room-both-eyes-after-lens.png"))
+
+        let planes = try Self.frame(lens.device, eye: 1024, Self.pattern)
+        let render = simd_quatf(angle: -10 * .pi / 180, axis: SIMD3(0, 1, 0))
+        for (name, r) in [("c-pattern-turned-10deg-before-lens.png", plain), ("c-pattern-turned-10deg-after-lens.png", lens)] {
+            let texture = try XCTUnwrap(r.convert(.planar(planes)))
+            let draw = VrFrameDraw(
+                texture: texture, toFrame: VrReprojection.toFrame(render: render, now: VrView.origin.orientation),
+                weight: 1)
+            try Self.png(Self.draw(r, view: .origin, room: room) { cb, target in
+                r.encode(cb, into: target, view: .origin, room: room, frame: draw)
+            }, size: panel, to: dir.appendingPathComponent(name))
+        }
+    }
+
+    /// A grid every sixteenth of the eye, a cross where the eye looks straight ahead, and a tint
+    /// that tells the eyes apart: red left, blue right.
+    static func pattern(_ eye: Int, _ u: Float, _ v: Float) -> SIMD3<Float> {
+        let t = optics.projection(eye == 0 ? .left : .right)
+        let ahead = SIMD2(-t.x / (t.y - t.x), -t.z / (t.w - t.z))
+        if abs(u - ahead.x) < 0.002 || abs(v - ahead.y) < 0.002 { return SIMD3(0.9, 0.9, 0.9) }
+        let cell = SIMD2(u, v) * 16
+        if min(abs(cell.x - cell.x.rounded()), abs(cell.y - cell.y.rounded())) < 0.03 { return SIMD3(0.55, 0.55, 0.55) }
+        return eye == 0 ? SIMD3(0.3, 0.18, 0.18) : SIMD3(0.18, 0.18, 0.3)
     }
 
     static func pngDir() throws -> URL {
@@ -124,6 +149,28 @@ final class VrPresenterTests: XCTestCase {
         let dest = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
         CGImageDestinationAddImage(dest, image, nil)
         XCTAssertTrue(CGImageDestinationFinalize(dest))
+    }
+
+    /// A side-by-side frame of two square `eye`-pixel eyes, coloured by `rgb(eye, u, v)` at each
+    /// pixel centre. Its planes hold R, G and B, and its rows pass them through.
+    static func frame(_ device: MTLDevice, eye: Int,
+                      _ rgb: (Int, Float, Float) -> SIMD3<Float>) throws -> WaveletPlanes {
+        let w = eye * 2
+        var bytes = [[UInt8]](repeating: [UInt8](repeating: 0, count: w * eye), count: 3)
+        for y in 0..<eye {
+            for x in 0..<w {
+                let c = rgb(x / eye, (Float(x % eye) + 0.5) / Float(eye), (Float(y) + 0.5) / Float(eye))
+                for p in 0..<3 { bytes[p][y * w + x] = UInt8((min(max(c[p], 0), 1) * 255).rounded()) }
+            }
+        }
+        let planes = try bytes.map { b in
+            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: w, height: eye, mipmapped: false)
+            let t = try XCTUnwrap(device.makeTexture(descriptor: d))
+            t.replace(region: MTLRegionMake2D(0, 0, w, eye), mipmapLevel: 0, withBytes: b, bytesPerRow: w)
+            return t
+        }
+        let pass = CscUniform(r0: SIMD4(1, 0, 0, 0), r1: SIMD4(0, 1, 0, 0), r2: SIMD4(0, 0, 1, 0))
+        return WaveletPlanes(y: planes[0], cb: planes[1], cr: planes[2], csc: pass, pq: false)
     }
 
     static let optics = Psvr2Optics(
