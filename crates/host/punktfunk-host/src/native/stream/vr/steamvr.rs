@@ -401,8 +401,8 @@ pub(crate) mod fake {
         pub(crate) deaf: bool,
         /// The launched SteamVR outlives `SIGTERM`; only `SIGKILL` ends it.
         pub(crate) stubborn: bool,
-        /// The launched SteamVR's helper outlives every signal, as a process stuck in the
-        /// kernel does.
+        /// The launched SteamVR's helper and launch client outlive every signal, as a process
+        /// stuck in the kernel does. Such a launch client hands no signal on.
         pub(crate) unkillable: bool,
         /// How long after a launch SteamVR's processes and driver appear.
         pub(crate) slow: Duration,
@@ -518,11 +518,14 @@ pub(crate) mod fake {
         restarts: bool,
         /// The fake's process-start clock starts here.
         clock: Option<Instant>,
+        /// The start of the newest launch's processes, in microseconds into that clock.
+        launched: u64,
     }
 
     /// One process one signal named.
     #[derive(Clone, Copy, Debug)]
     pub(crate) struct Signal {
+        pub(crate) at: Instant,
         pub(crate) to: ProcRef,
         pub(crate) kill: bool,
     }
@@ -725,6 +728,22 @@ pub(crate) mod fake {
             });
         }
 
+        /// The owner starts SteamVR now, and its processes read as started a second into the
+        /// newest launch's window: as an owner's start inside a 90 s window does after a stop
+        /// that outlived it. A test's window closes before such a stop ends.
+        pub(crate) fn owner_starts_inside_the_window(&self) {
+            let mut st = self.state();
+            let start = st.launched + 1_000_000;
+            let procs = st.run(start, Instant::now(), true);
+            st.untouchable.extend(procs.iter().map(|p| p.at));
+            st.runs.push(Run {
+                procs,
+                owners: true,
+                deaf: false,
+                driver: None,
+            });
+        }
+
         /// The owner's own launch is under way: its reaper and wrapper run, and no SteamVR
         /// process yet, until a scan.
         pub(crate) fn owner_launch_under_way(&self) {
@@ -771,6 +790,14 @@ pub(crate) mod fake {
             let procs = &mut st.runs[run].procs;
             procs.retain(|p| p.role != Role::Server);
             procs.push(server);
+        }
+
+        /// The newest SteamVR ends with its driver, and what is not SteamVR's runs on.
+        pub(crate) fn steamvr_ends(&self) {
+            let mut st = self.state();
+            let run = st.last();
+            st.drop_driver(run);
+            st.runs[run].procs.retain(|p| !p.role.steamvr());
         }
 
         /// The newest SteamVR's server ends with its driver, and the other processes linger.
@@ -964,6 +991,7 @@ pub(crate) mod fake {
             }
             let (other, deaf, slow) = (self.setup.other_headset, self.setup.deaf, self.setup.slow);
             let server = !self.setup.server_waits;
+            st.launched = self.micros(Duration::ZERO);
             let mut procs = st.run(self.micros(slow), Instant::now() + slow, server);
             if self.setup.reaper_first {
                 let (start, now) = (self.micros(Duration::ZERO), Instant::now());
@@ -984,8 +1012,8 @@ pub(crate) mod fake {
         /// A server that goes takes its driver along. A process not yet shown whose parent
         /// went never starts, and a shown one passes to the run's reaper, as Steam's reaper
         /// takes orphans. A launch client hands `SIGTERM` to room setup and waits for it, so
-        /// only `SIGKILL` ends it at once. An unkillable helper ([`Setup::unkillable`]) outlives
-        /// every signal.
+        /// only `SIGKILL` ends it at once. An unkillable helper or launch client
+        /// ([`Setup::unkillable`]) outlives every signal.
         fn signal(&self, procs: &[ProcRef], kill: bool) {
             let mut st = self.state();
             if procs.is_empty() {
@@ -993,14 +1021,16 @@ pub(crate) mod fake {
             }
             st.terms += u32::from(!kill);
             st.kills += u32::from(kill);
-            let sent = procs.iter().map(|&to| Signal { to, kill });
+            let at = Instant::now();
+            let sent = procs.iter().map(|&to| Signal { at, to, kill });
             st.signalled.extend(sent);
             if !kill && self.setup.stubborn {
                 return;
             }
             let now = Instant::now();
             let named = |p: &Proc| procs.contains(&p.at);
-            let stuck = |p: &Proc| p.role == Role::Helper && self.setup.unkillable;
+            let stuck =
+                |p: &Proc| matches!(p.role, Role::Helper | Role::Client) && self.setup.unkillable;
             for run in 0..st.runs.len() {
                 let r = &mut st.runs[run];
                 let server = r.first(Role::Server);
