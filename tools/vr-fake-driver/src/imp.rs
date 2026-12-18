@@ -1,0 +1,136 @@
+use pf_vr_proto::driver::{DriverLink, Event, LinkError};
+use pf_vr_proto::msg::{device, range, semaphore, FormatModifier, Haptic, Health};
+use pf_vr_proto::pose::Pose;
+use pf_vr_proto::{monotonic_ns, XB24, XB30};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// How the fake driver behaves.
+#[derive(Clone, Debug)]
+pub struct Options {
+    pub path: PathBuf,
+    /// What the driver says it renders into.
+    pub caps: Vec<FormatModifier>,
+    /// One frame per tick.
+    pub tick: Duration,
+    /// Stop after this many frames ready or dropped; `None` runs until `stop`.
+    pub frames: Option<u64>,
+    pub stop: Arc<AtomicBool>,
+    /// A haptic pulse every this many frames; 0 sends none.
+    pub haptic_every: u64,
+}
+
+impl Options {
+    /// LINEAR XB24 and XB30, 90 frames a second, until `stop`.
+    pub fn new(path: PathBuf) -> Options {
+        Options {
+            path,
+            caps: vec![FormatModifier::new(XB24, 0), FormatModifier::new(XB30, 0)],
+            tick: Duration::from_micros(11_111),
+            frames: None,
+            stop: Arc::default(),
+            haptic_every: 0,
+        }
+    }
+}
+
+/// What one run did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Report {
+    /// Frames the host took, in order: the frame number, the generation and buffer index.
+    pub ready: Vec<(u64, u32, u32)>,
+    /// Frames dropped: no free buffer, or a full socket.
+    pub dropped: u64,
+    pub sessions: u32,
+    /// The generation of every pool lent, in order.
+    pub generations: Vec<u32>,
+    /// The newest head pose read from the pose plane, if the host wrote one.
+    pub head: Option<Pose>,
+}
+
+/// The pose frame `frame` is rendered for: a head turning slowly, a metre and a half up.
+pub fn fake_pose(frame: u64) -> Pose {
+    let half = (frame as f32 * 0.001).sin() * 0.5;
+    Pose {
+        position: [frame as f32 * 0.0001, 1.5, 0.0],
+        orientation: [0.0, half.sin(), 0.0, half.cos()],
+    }
+}
+
+/// Connect, then tick until [`Options::frames`] or [`Options::stop`]. An error is the link
+/// ending: the host refused the driver, left, or sent what the driver does not accept. The
+/// report so far comes with it.
+pub fn run(opts: &Options) -> Result<Report, (LinkError, Report)> {
+    let mut report = Report::default();
+    let mut link = match DriverLink::connect(&opts.path, &opts.caps) {
+        Ok(link) => link,
+        Err(e) => return Err((e, report)),
+    };
+    match ticks(opts, &mut link, &mut report) {
+        Ok(()) => Ok(report),
+        Err(e) => Err((e, report)),
+    }
+}
+
+fn ticks(opts: &Options, link: &mut DriverLink, report: &mut Report) -> Result<(), LinkError> {
+    let mut frame = 0u64;
+    while !opts.stop.load(Ordering::Relaxed) && opts.frames.is_none_or(|n| frame < n) {
+        for event in link.poll()? {
+            match event {
+                Event::SessionStart(_) => report.sessions += 1,
+                Event::Pool(pool) => report.generations.push(pool.generation),
+                Event::SessionEnd => {}
+            }
+        }
+        report.head = link.poses().map(|s| s.head.pose).or(report.head);
+        if link.lent().is_some() {
+            frame += 1;
+            hand_over(link, report, frame)?;
+            if opts.haptic_every != 0 && frame % opts.haptic_every == 0 {
+                link.haptic(Haptic {
+                    device: device::RIGHT,
+                    frequency_hz: 160.0,
+                    amplitude: 0.5,
+                    duration_s: 0.01,
+                })?;
+            }
+            if frame % 30 == 0 {
+                link.health(Health {
+                    frames_dropped: report.dropped,
+                    semaphore: semaphore::FOUND,
+                    presents_late: 0,
+                })?;
+            }
+        }
+        std::thread::sleep(opts.tick);
+    }
+    Ok(())
+}
+
+fn hand_over(link: &mut DriverLink, report: &mut Report, frame: u64) -> Result<(), LinkError> {
+    let Some((generation, index)) = link.take() else {
+        report.dropped += 1;
+        return Ok(());
+    };
+    let lent = link.lent().expect("a buffer was taken from the live pool");
+    let pool = lent.pool;
+    if pool.modifier == 0 {
+        let at = u64::from(pool.offsets[index as usize]);
+        let fd = &lent.fds[index as usize];
+        rustix::io::pwrite(fd, &frame.to_le_bytes(), at).map_err(std::io::Error::from)?;
+    }
+    let range = if pool.fourcc == XB30 {
+        range::PQ
+    } else {
+        range::SDR
+    };
+    let target = monotonic_ns() + 22_000_000;
+    if link.ready(generation, index, frame, fake_pose(frame), target, range)? {
+        report.ready.push((frame, generation, index));
+    } else {
+        report.dropped += 1;
+    }
+    Ok(())
+}
