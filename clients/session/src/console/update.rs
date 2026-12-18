@@ -9,6 +9,7 @@ use pf_client_core::update::{self, Action, Applier, Notice, Outcome, Status};
 use pf_console_ui::{
     AppUpdate, ConsoleShared, UpdateAsk, UpdateEnd, UpdateHow, UpdateOffer, UpdatePhase,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -21,6 +22,8 @@ pub(super) struct Updater {
     version: &'static str,
     shared: Arc<Mutex<Shared>>,
     next_check: Instant,
+    /// A console of an open side streams, as the last tick heard. An install waits it out.
+    pub(super) streaming: Arc<AtomicBool>,
 }
 
 /// What the service and the threads share.
@@ -59,6 +62,7 @@ impl Updater {
                 ..Shared::default()
             })),
             next_check: Instant::now() + FIRST_CHECK,
+            streaming: Arc::default(),
         }
     }
 
@@ -70,11 +74,14 @@ impl Updater {
             version: "0.0.0",
             shared: Arc::default(),
             next_check: Instant::now() + CHECK_EVERY,
+            streaming: Arc::default(),
         }
     }
 
     /// The automatic check, when it is due and the switch is on. Never over a stream.
+    /// `streaming`: a console of an open side streams; a running install waits on it too.
     pub(super) fn tick(&mut self, streaming: bool) {
+        self.streaming.store(streaming, Ordering::SeqCst);
         if streaming || Instant::now() < self.next_check {
             return;
         }
@@ -157,7 +164,7 @@ impl Updater {
     }
 
     /// The install the offer names, on its own thread. Once it is done the console restarts
-    /// into the new version, after any stream ends.
+    /// into the new version, after every open side's stream ends.
     fn install(&self) {
         let mut s = lock(&self.shared);
         let installs = (s.view.offer.as_ref()).is_some_and(|o| o.how == UpdateHow::Install);
@@ -171,6 +178,7 @@ impl Updater {
         self.console.set_update(s.view.clone());
         drop(s);
         let (shared, console) = (self.shared.clone(), self.console.clone());
+        let streaming = self.streaming.clone();
         let spawned = std::thread::Builder::new()
             .name("punktfunk-update".into())
             .spawn(move || {
@@ -186,14 +194,14 @@ impl Updater {
                     // The Windows installer, which ends this app and its stream, runs once the
                     // last report returns.
                     if cfg!(windows) && total.is_some_and(|t| done >= t) {
-                        wait_for_stream(&console);
+                        wait_for_stream(&streaming);
                     }
                 };
                 let outcome = update::install(&status, &progress);
                 tracing::info!(?outcome, "update install ended");
                 show(match ended(outcome) {
                     Some(end) => UpdatePhase::Ended(end),
-                    None => restart(&console),
+                    None => restart(&streaming),
                 });
             });
         if let Err(e) = spawned {
@@ -204,16 +212,16 @@ impl Updater {
     }
 }
 
-fn wait_for_stream(console: &ConsoleShared) {
-    while console.streaming() {
+fn wait_for_stream(streaming: &AtomicBool) {
+    while streaming.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_secs(1));
     }
 }
 
 /// Restarts into the installed version, after any stream ends. Returns when it could not.
 #[cfg(target_os = "linux")]
-fn restart(console: &ConsoleShared) -> UpdatePhase {
-    wait_for_stream(console);
+fn restart(streaming: &AtomicBool) -> UpdatePhase {
+    wait_for_stream(streaming);
     let e = update::restart();
     tracing::warn!(error = %e, "console did not restart into the update");
     UpdatePhase::Ended(UpdateEnd::Installed)
@@ -221,7 +229,7 @@ fn restart(console: &ConsoleShared) -> UpdatePhase {
 
 /// The installer ends this app and starts the console again, so the install still runs.
 #[cfg(windows)]
-fn restart(_: &ConsoleShared) -> UpdatePhase {
+fn restart(_: &AtomicBool) -> UpdatePhase {
     UpdatePhase::Installing(None)
 }
 
@@ -412,6 +420,19 @@ mod tests {
         assert_eq!(ended(failed), Some(UpdateEnd::Failed("disk full".into())));
         assert_eq!(percent(512, Some(1024)), Some(50));
         assert_eq!(percent(5, None), None);
+    }
+
+    /// An install waits while the service's flag says a console streams, and goes on once it
+    /// clears.
+    #[test]
+    fn an_install_waits_until_no_console_streams() {
+        let streaming = Arc::new(AtomicBool::new(true));
+        let flag = streaming.clone();
+        let wait = std::thread::spawn(move || wait_for_stream(&flag));
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!wait.is_finished(), "the install went on over a stream");
+        streaming.store(false, Ordering::SeqCst);
+        wait.join().unwrap();
     }
 
     #[test]

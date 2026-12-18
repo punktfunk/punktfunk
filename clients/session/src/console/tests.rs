@@ -1010,3 +1010,33 @@ fn a_closed_side_ends_the_change_order_it_started() {
         "the closed side still owns the order"
     );
 }
+
+/// An install waits while any open side streams: a second side's stream counts, and a closed
+/// side's stream does not.
+#[test]
+fn an_install_waits_for_every_open_sides_stream() {
+    use pf_client_core::console::SessionPhase;
+    use pf_client_core::sides::{Sides, Who};
+    let a = ConsoleHandles::new();
+    let b = a.another();
+    let mut svc = service_of(vec![a.clone()]);
+    let side = Sides::new(2).open(Who::Keyboard).expect("a second side");
+    svc.joins.lock().unwrap().push((side, Some(b.clone())));
+    svc.take_joins();
+    let mut opts = ConsoleOptions::desktop("deck".into(), false);
+    let store = pf_console_ui::SnapshotStore::new(trust::Settings::default(), Vec::new());
+    opts.store = Some(Arc::new(store));
+    let mut on_b = pf_console_ui::Console::new(opts, ConsoleEntry::Home, &b).expect("console");
+    on_b.session_phase(SessionPhase::Streaming);
+    let streams = svc.any_streams();
+    svc.updater.tick(streams);
+    assert!(svc.updater.streaming.load(Ordering::SeqCst), "B's stream");
+    svc.joins.lock().unwrap().push((side, None));
+    svc.take_joins();
+    let streams = svc.any_streams();
+    svc.updater.tick(streams);
+    assert!(
+        !svc.updater.streaming.load(Ordering::SeqCst),
+        "B's side closed"
+    );
+}
