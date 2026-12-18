@@ -981,7 +981,8 @@ fn the_hosts_exit_ends_the_steamvr_it_started() {
 }
 
 /// A VR session waits in bring-up while a stopping SteamVR takes its time to end. A reconnect
-/// from the same client, or a steal under `mode_conflict: steal`, takes that session.
+/// from the same client, or a steal under `mode_conflict: steal`, takes that session, which
+/// streams from the SteamVR started once the stop has ended.
 fn bring_up_is_taken(port: u16, steal: bool) {
     if steal {
         let config = std::path::PathBuf::from(std::env::var_os("PUNKTFUNK_CONFIG_DIR").unwrap());
@@ -1021,7 +1022,10 @@ fn bring_up_is_taken(port: u16, steal: bool) {
     let taker = connect(if steal { identity() } else { (cert, key) });
     let taker = taker.expect("the connect that takes the session in bring-up");
     assert!(taker.vr().is_some());
-    trailed(&taker, |n| n >= 10);
+    // The stopped SteamVR's driver drew into this session too and can leave it one frame, which
+    // the stream repeats. Ten different frames need the driver of the SteamVR started after it.
+    let mut frames = std::collections::HashSet::new();
+    trailed(&taker, |n| frames.insert(n) && frames.len() == 10);
     drop((waiting, taker));
     host.join().unwrap().unwrap();
     assert!(
