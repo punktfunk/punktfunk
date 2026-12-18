@@ -492,6 +492,7 @@ fn service_of(consoles: Vec<ConsoleHandles>) -> ServiceState {
             .collect(),
         joins: Joins::default(),
         bt_asker: 0,
+        order_owner: None,
         identity: punktfunk_core::quic::endpoint::generate_identity().expect("identity"),
         seed: None,
         gamepad: GamepadService::pumped(true).0,
@@ -955,4 +956,57 @@ fn the_hosts_sleep_only_while_every_console_streams() {
     assert!(!svc.hosts_asleep(), "B's list is on screen");
     on_b.session_phase(SessionPhase::Streaming);
     assert!(svc.hosts_asleep());
+}
+
+/// Change order belongs to the console whose start went on: only its OK or its leaving ends
+/// it, and another console's start waits until it does.
+#[test]
+fn change_order_belongs_to_the_console_that_started_it() {
+    use pf_client_core::sides::{Sides, Who};
+    let (a, b) = (SideId::FIRST, Sides::new(2).open(Who::Keyboard).unwrap());
+    let rows = [
+        (None, a, "order_start", Some(a), true),
+        (Some(a), b, "order_start", Some(a), false),
+        (Some(a), b, "order_back", Some(a), false),
+        (Some(a), b, "order_done", Some(a), false),
+        (Some(a), a, "order_done", None, true),
+        (Some(a), a, "order_back", None, true),
+        (None, b, "order_back", None, false),
+        (Some(a), b, "identify", Some(a), true),
+    ];
+    for (owner, side, action, want, passes) in rows {
+        assert_eq!(
+            order_owner(owner, side, action),
+            (want, passes),
+            "{action} from {side:?} with owner {owner:?}"
+        );
+    }
+}
+
+/// A side that closes while its console runs Change order ends it; another side's leaving
+/// screen does not.
+#[test]
+fn a_closed_side_ends_the_change_order_it_started() {
+    use pf_client_core::sides::{Sides, Who};
+    let a = ConsoleHandles::new();
+    let mut svc = service_of(vec![a.clone()]);
+    let side = Sides::new(2).open(Who::Keyboard).expect("a second side");
+    svc.joins.lock().unwrap().push((side, Some(a.another())));
+    svc.take_joins();
+    let order = |action: &str| ConsoleCmd::PadAction {
+        action: action.into(),
+        pad_key: String::new(),
+        pad: String::new(),
+        to: None,
+    };
+    svc.handle(1, order("order_start"));
+    assert_eq!(svc.order_owner, Some(side));
+    svc.handle(0, order("order_back"));
+    assert_eq!(svc.order_owner, Some(side), "A's screen ended B's order");
+    svc.joins.lock().unwrap().push((side, None));
+    svc.take_joins();
+    assert_eq!(
+        svc.order_owner, None,
+        "the closed side still owns the order"
+    );
 }
