@@ -151,6 +151,11 @@ pub(super) struct Pipelining {
     /// not, capped like `behind_score`. A queue that stands adds a frame interval of latency
     /// per frame in it while cadence holds, and refuses ABR climbs.
     pub(super) queue_score: u32,
+    /// When a score last stood at the degrade line. The climb gate stays shut for
+    /// `VERDICT_HOLD` after it.
+    pub(super) degraded_at: Option<std::time::Instant>,
+    /// A climb on trial: the rate before it, and when the encoder took it.
+    pub(super) climb: Option<(u32, std::time::Instant)>,
 }
 
 /// A run of ticks in one state, with its fastest whole second. A hiccup slows a second, and
@@ -184,6 +189,8 @@ impl Pipelining {
             no_gain: None,
             collect_ns: 0,
             queue_score: 0,
+            degraded_at: None,
+            climb: None,
         }
     }
 }

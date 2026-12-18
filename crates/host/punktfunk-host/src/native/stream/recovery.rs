@@ -184,12 +184,31 @@ impl StreamState {
         if applied_kbps < self.live.bitrate_kbps {
             self.pipelining.behind_score = 0;
         }
+        self.pipelining
+            .note_retarget(self.live.bitrate_kbps, applied_kbps);
         self.facts.counters.note_bitrate(applied_kbps);
         self.live.bitrate_kbps = applied_kbps;
         self.shared
             .live_bitrate
             .store(applied_kbps, Ordering::Relaxed);
         true
+    }
+
+    /// The encoder answered a climb by falling behind cadence or queueing: the session goes
+    /// back to `from_kbps`, the rate before the climb, in place. The ceiling learns that rate
+    /// as one the encoder refused above, so the client is corrected and the ceiling's clock
+    /// tests the climb again. An encoder that takes no rate in place keeps the climb.
+    pub(super) fn take_back_climb(&mut self, from_kbps: u32) {
+        let climbed_kbps = self.live.bitrate_kbps;
+        if from_kbps >= climbed_kbps || !self.retarget_in_place(from_kbps) {
+            return;
+        }
+        tracing::info!(
+            climbed_kbps,
+            back_to_kbps = self.live.bitrate_kbps,
+            "bitrate climb taken back — encode fell behind cadence or queued at it"
+        );
+        self.note_applied_rate(climbed_kbps, self.live.bitrate_kbps);
     }
 
     /// What the live encoder applied of `asked`, as a wire budget; `asked` when it does not say.
@@ -215,6 +234,7 @@ impl StreamState {
         self.pipelining.behind_score = 0;
         self.pipelining.depth_frames = 0;
         self.pipelining.ahead_run = 0;
+        self.pipelining.climb = None;
     }
 
     /// A rate rebuild failed: a refused climb still teaches the ceiling, though it cost no
@@ -1251,6 +1271,58 @@ mod tests {
         f.st.on_bitrate_request();
         f.st.on_screens();
         assert_eq!(asked.lock().unwrap().len(), 1, "retargeted twice");
+    }
+
+    /// A climb the encoder answers by falling behind cadence is taken back: the session runs
+    /// the rate before it, the client is told that rate as the encoder's limit, and the
+    /// ceiling holds the next ask there. A climb taken inside the cadence warmup is not on
+    /// trial, and stays.
+    #[test]
+    fn a_climb_that_breaks_cadence_is_taken_back() {
+        for (warm_ticks, taken_back) in [(100, true), (0, false)] {
+            let mut f = super::super::swap::tests::fake();
+            f.st.live.enc = Box::new(Retargets(Default::default()));
+            let (tx, rx) = std::sync::mpsc::channel();
+            f.st.ends.bitrate_rx = rx;
+            let (retarget_tx, mut retarget_rx) = tokio::sync::mpsc::unbounded_channel();
+            f.st.ends.retarget_tx = retarget_tx;
+            let p = &mut f.st.pipelining;
+            (p.pipeline_asked, p.pipelined_active, p.deescalating) = (false, false, false);
+            let interval = f.st.live.geometry.interval();
+            // A chain at 90% of the budget is behind only in a tick that overran the interval.
+            let ticks = |st: &mut super::StreamState, n: u32, late: bool| {
+                for _ in 0..n {
+                    let now = std::time::Instant::now();
+                    st.next = now + interval;
+                    st.encode_chain_ns = interval.mul_f32(0.9).as_nanos() as u64;
+                    st.adapt_to_cadence(if late { now - interval } else { now });
+                }
+            };
+            ticks(&mut f.st, warm_ticks, false);
+            let held = f.st.live.bitrate_kbps;
+            let climbed = held + held / 16;
+            tx.send(climbed).expect("the loop's end is open");
+            f.st.on_bitrate_request();
+            assert_eq!(f.st.live.bitrate_kbps, climbed);
+            ticks(&mut f.st, 75, true);
+            let why = format!("after {warm_ticks} clean ticks");
+            if !taken_back {
+                assert_eq!(f.st.live.bitrate_kbps, climbed, "{why}");
+                continue;
+            }
+            assert_eq!(f.st.live.bitrate_kbps, held, "{why}");
+            assert_eq!(
+                retarget_rx.try_recv().ok(),
+                Some((held, AckReason::EncoderLimit)),
+                "the client still believes the climb"
+            );
+            assert_eq!(
+                f.st.shared.encoder_ceiling.lock().unwrap().resolve(climbed),
+                (held, AckReason::EncoderLimit),
+                "the next ask climbed again"
+            );
+            assert!(f.st.shared.cadence_degraded.load(Ordering::Relaxed));
+        }
     }
 
     /// A FEC proposal that comes back to the applied one before the encoder settled the ask
