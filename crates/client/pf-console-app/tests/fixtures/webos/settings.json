@@ -37,6 +37,7 @@
     "advanced_stats": true,
     "hud_placement": "bottomLeading",
     "stats_scale_pct": 125,
+    "ui_scale_pct": 100,
     "exit_hint": false,
     "keep_awake": false,
     "show_advanced": true,
