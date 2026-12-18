@@ -306,8 +306,8 @@ impl SessionPlan {
         let gpu = self.encoder.is_gpu();
         #[cfg(not(target_os = "linux"))]
         let _ = encoder;
-        // Linux NVENC 4:4:4: zero-copy hands the encoder a GPU YUV444 surface
-        // (`ImportKind::Tiled444`). Without it the encoder takes CPU RGB and CSCs
+        // Linux NVENC 4:4:4: zero-copy hands the encoder a GPU surface, planar YUV444 at
+        // 8 bits and packed RGB at 10. Without zero-copy the encoder takes CPU RGB and CSCs
         // itself, so force GPU capture off here only. (VAAPI 4:4:4 keeps dmabuf;
         // Windows NVENC takes BGRA.)
         #[cfg(target_os = "linux")]

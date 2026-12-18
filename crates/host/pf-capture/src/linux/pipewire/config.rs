@@ -38,9 +38,9 @@ impl StreamConfig {
             && !ladder.refused(Refusal::HdrTiled)
     }
 
-    /// Explicit sync needs a dmabuf lane and a DRM node that serves syncobjs; whether a buffer
-    /// then carries sync points is the producer's call at negotiation.
+    /// Explicit sync needs a dmabuf lane, or a 10-bit offer the CPU arm maps, and a DRM node
+    /// that serves syncobjs; whether a buffer then carries sync points is the producer's call.
     pub(super) fn wants_sync(&self, want_dmabuf: bool) -> bool {
-        self.opts.knobs.explicit_sync && (self.opts.want_hdr || want_dmabuf)
+        self.opts.knobs.explicit_sync && (self.ten_bit() || want_dmabuf)
     }
 }

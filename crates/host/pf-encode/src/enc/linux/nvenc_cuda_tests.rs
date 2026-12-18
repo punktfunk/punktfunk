@@ -78,6 +78,25 @@ fn remove_env(key: &str) {
     unsafe { std::env::remove_var(key) };
 }
 
+/// Process env one test sets, removed when the guard drops, a failed step included, so a test
+/// that panics leaves nothing set for the next one. Same contract as [`set_env`].
+struct EnvGuard(Vec<&'static str>);
+
+fn env_guard(vars: &[(&'static str, &str)]) -> EnvGuard {
+    for (key, val) in vars {
+        set_env(key, val);
+    }
+    EnvGuard(vars.iter().map(|(key, _)| *key).collect())
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        for key in &self.0 {
+            remove_env(key);
+        }
+    }
+}
+
 #[test]
 fn ten_bit_rgb_maps_to_the_matching_nvenc_format_and_blend_mode() {
     use nv::NV_ENC_BUFFER_FORMAT as F;
@@ -94,26 +113,58 @@ fn ten_bit_rgb_maps_to_the_matching_nvenc_format_and_blend_mode() {
     assert_eq!(slot_fmt_of(F::NV_ENC_BUFFER_FORMAT_ARGB), SlotFormat::Argb);
 }
 
+/// Lane facts of a session at `depth`, HDR or SDR; the rest are the raw lane's defaults.
+fn session_facts(depth: u8, hdr: bool) -> crate::nvenc_lane::Facts {
+    crate::nvenc_lane::Facts {
+        hdr_asked: hdr,
+        depth_asked: depth,
+        raw_wanted: true,
+        direct_wanted: true,
+        blend_wanted: false,
+        stream_ordered_allowed: false,
+    }
+}
+
 #[test]
-fn packed_ten_bit_keeps_its_depth_in_a_444_session() {
+fn a_ten_bit_session_keeps_packed_rgb_at_444() {
     use nv::NV_ENC_BUFFER_FORMAT as F;
-    // NVENC converts packed 10-bit to 4:4:4 itself. A planar YUV444 slot is 8-bit and would
-    // cost an HDR session its depth.
+    // NVENC converts packed RGB to 4:4:4 itself and widens packed 8-bit to 10. A planar YUV444
+    // slot is 8-bit and would cost a 10-bit session its depth.
     for (fmt, want) in [
         (PixelFormat::X2Rgb10, F::NV_ENC_BUFFER_FORMAT_ARGB10),
         (PixelFormat::X2Bgr10, F::NV_ENC_BUFFER_FORMAT_ABGR10),
     ] {
-        assert_eq!(raw_copy_format(fmt, true, false), want);
+        assert_eq!(
+            raw_copy_format(fmt, true, &session_facts(10, true), false),
+            want
+        );
         assert!(full_chroma_input(want), "{fmt:?} must keep 4:4:4");
     }
-    assert_eq!(
-        raw_copy_format(PixelFormat::Bgra, true, true),
-        F::NV_ENC_BUFFER_FORMAT_YUV444
+    let (argb, yuv444) = (F::NV_ENC_BUFFER_FORMAT_ARGB, F::NV_ENC_BUFFER_FORMAT_YUV444);
+    let (nv12, p010) = (
+        F::NV_ENC_BUFFER_FORMAT_NV12,
+        F::NV_ENC_BUFFER_FORMAT_YUV420_10BIT,
     );
-    assert_eq!(
-        raw_copy_format(PixelFormat::Bgra, false, true),
-        F::NV_ENC_BUFFER_FORMAT_NV12
-    );
+    // (format, 4:4:4, session depth, HDR, PUNKTFUNK_NV12) → slot
+    for (fmt, chroma_444, depth, hdr, nv12_knob, want) in [
+        (PixelFormat::Bgra, true, 10, false, true, argb),
+        (PixelFormat::Bgrx, true, 10, false, false, argb),
+        (PixelFormat::Bgra, true, 10, true, false, yuv444),
+        (PixelFormat::Bgra, true, 8, false, true, yuv444),
+        (PixelFormat::Nv12, true, 10, false, false, yuv444),
+        (PixelFormat::Bgra, false, 10, false, true, argb),
+        (PixelFormat::Bgra, false, 10, true, true, argb),
+        (PixelFormat::Bgra, false, 8, false, true, nv12),
+        (PixelFormat::Bgra, false, 8, false, false, argb),
+        (PixelFormat::P010, false, 10, false, true, p010),
+    ] {
+        assert_eq!(
+            raw_copy_format(fmt, chroma_444, &session_facts(depth, hdr), nv12_knob),
+            want,
+            "{fmt:?} 444={chroma_444} depth={depth} hdr={hdr} nv12={nv12_knob}"
+        );
+    }
+    assert!(full_chroma_input(argb));
 }
 
 /// What `resolve_split_mode` actually reads (`query_caps` latch).
@@ -2662,16 +2713,10 @@ fn nvenc_cuda_pipelined_retrieve_rings_the_au_wake() {
 fn nvenc_cuda_subframe_slice_probe() {
     const W: u32 = 1920;
     const H: u32 = 1080;
-    struct EnvGuard;
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            remove_env("PUNKTFUNK_NVENC_SLICES");
-            remove_env("PUNKTFUNK_NVENC_SUBFRAME");
-        }
-    }
-    set_env("PUNKTFUNK_NVENC_SLICES", "4");
-    set_env("PUNKTFUNK_NVENC_SUBFRAME", "1");
-    let _guard = EnvGuard;
+    let _guard = env_guard(&[
+        ("PUNKTFUNK_NVENC_SLICES", "4"),
+        ("PUNKTFUNK_NVENC_SUBFRAME", "1"),
+    ]);
 
     pf_zerocopy::cuda::make_current().expect("shared CUDA context current");
     let mut enc = NvencCudaEncoder::open(
@@ -2895,14 +2940,7 @@ fn nvenc_cuda_single_slice_client_ceiling() {
 fn nvenc_cuda_chunked_poll_fallback_whole_au() {
     const W: u32 = 1280;
     const H: u32 = 720;
-    struct EnvGuard;
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            remove_env("PUNKTFUNK_NVENC_SLICES");
-            remove_env("PUNKTFUNK_NVENC_SUBFRAME");
-        }
-    }
-    let _guard = EnvGuard;
+    let _guard = EnvGuard(vec!["PUNKTFUNK_NVENC_SLICES", "PUNKTFUNK_NVENC_SUBFRAME"]);
     pf_zerocopy::cuda::make_current().expect("shared CUDA context current");
 
     // Explicit single slice — no boundaries.
@@ -3104,16 +3142,12 @@ fn nvenc_cuda_in_place_p010() {
     }
 }
 
-/// Hardware: packed 8-bit RGB encodes in place as 4:4:4. One-pixel red/blue columns survive
-/// only at full chroma; 4:2:0 would blur both to purple.
-#[test]
-#[ignore = "requires an NVIDIA GPU + driver with HEVC 4:4:4, and ffmpeg"]
-fn nvenc_cuda_in_place_444_rgb() {
-    const W: u32 = 1280;
-    const H: u32 = 720;
-    let bytes: Vec<u8> = (0..H)
+/// One-pixel red and blue columns in BGRx: they survive only at full chroma, where 4:2:0 would
+/// blur both to purple.
+fn red_blue_columns(w: u32, h: u32) -> Vec<u8> {
+    (0..h)
         .flat_map(|_| {
-            (0..W).flat_map(|x| {
+            (0..w).flat_map(|x| {
                 if x % 2 == 0 {
                     [0u8, 0, 255, 255]
                 } else {
@@ -3121,35 +3155,54 @@ fn nvenc_cuda_in_place_444_rgb() {
                 }
             })
         })
-        .collect();
-    let buf = LinearDmabuf::new(&bytes);
-    let (enc, stream) = encode_in_place(
-        &buf,
-        |i| buf.frame(PixelFormat::Bgrx, b"XR24", W, H, W * 4, i),
-        8,
-        false,
-        ChromaFormat::Yuv444,
-        3,
-    );
-    assert_eq!(
-        enc.s.buffer_fmt,
-        nv::NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_ARGB
-    );
-    assert!(enc.caps().chroma_444, "the session must encode 4:4:4");
-    let rgb = decode_first(&stream, "in-place-444.h265", "rgb24");
-    let at = |x: u32| ((H / 2 * W + x) * 3) as usize;
+        .collect()
+}
+
+/// The middle row of [`red_blue_columns`] still holds its red and blue columns.
+fn assert_red_blue_columns(stream: &[u8], name: &str, w: u32, h: u32) {
+    let rgb = decode_first(stream, name, "rgb24");
+    let at = |x: u32| ((h / 2 * w + x) * 3) as usize;
     let (red, blue) = (&rgb[at(100)..at(100) + 3], &rgb[at(101)..at(101) + 3]);
     assert!(
         red[0] > 200 && red[2] < 60,
-        "even column is not red: {red:?}"
+        "{name}: even column is not red: {red:?}"
     );
     assert!(
         blue[2] > 200 && blue[0] < 60,
-        "odd column is not blue: {blue:?}"
+        "{name}: odd column is not blue: {blue:?}"
     );
 }
 
-/// Hardware: packed 10-bit (gamescope's HDR fallback) encodes in place, at 4:2:0 and 4:4:4.
+/// Hardware: packed 8-bit RGB encodes in place as 4:4:4, in an 8-bit session and in a 10-bit
+/// SDR one, where NVENC widens it.
+#[test]
+#[ignore = "requires an NVIDIA GPU + driver with 10-bit HEVC 4:4:4, and ffmpeg"]
+fn nvenc_cuda_in_place_444_rgb() {
+    const W: u32 = 1280;
+    const H: u32 = 720;
+    let buf = LinearDmabuf::new(&red_blue_columns(W, H));
+    for depth in [8u8, 10] {
+        let (enc, stream) = encode_in_place(
+            &buf,
+            |i| buf.frame(PixelFormat::Bgrx, b"XR24", W, H, W * 4, i),
+            depth,
+            false,
+            ChromaFormat::Yuv444,
+            3,
+        );
+        assert_eq!(
+            enc.s.buffer_fmt,
+            nv::NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_ARGB
+        );
+        assert_eq!((enc.s.bit_depth, enc.s.hdr), (depth, false));
+        assert!(enc.caps().chroma_444, "the session must encode 4:4:4");
+        assert_red_blue_columns(&stream, "in-place-444.h265", W, H);
+    }
+}
+
+/// Hardware: packed 10-bit encodes in place, at 4:2:0 and 4:4:4, as HDR (gamescope's HDR
+/// fallback) and as SDR (gamescope's own 10-bit SDR). The decode reads the stream's colour, so
+/// the RGB comes back only when NVENC converts with the matrix the stream names.
 #[test]
 #[ignore = "requires an NVIDIA GPU + driver with 10-bit HEVC 4:4:4, and ffmpeg"]
 fn nvenc_cuda_in_place_packed_10bit() {
@@ -3168,34 +3221,36 @@ fn nvenc_cuda_in_place_packed_10bit() {
         })
         .collect();
     let buf = LinearDmabuf::new(&bytes);
-    for chroma in [ChromaFormat::Yuv420, ChromaFormat::Yuv444] {
-        let (enc, stream) = encode_in_place(
-            &buf,
-            |i| buf.frame(PixelFormat::X2Rgb10, b"XR30", W, H, W * 4, i),
-            10,
-            true,
-            chroma,
-            3,
-        );
-        assert_eq!(
-            enc.s.buffer_fmt,
-            nv::NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_ARGB10
-        );
-        assert_eq!((enc.s.bit_depth, enc.s.hdr), (10, true));
-        assert_eq!(enc.caps().chroma_444, chroma.is_444());
-        let rgb = decode_first(&stream, "in-place-rgb10.h265", "rgb48le");
-        let ch = |x: u32, c: u32| {
-            let i = (((H / 2 * W + x) * 3 + c) * 2) as usize;
-            u32::from(u16::from_le_bytes([rgb[i], rgb[i + 1]]) >> 6)
-        };
-        for (x, want) in [(W / 4, [800, 200, 100]), (3 * W / 4, [100, 500, 900])] {
-            for (c, &want) in want.iter().enumerate() {
-                close(
-                    ch(x, c as u32),
-                    want,
-                    24,
-                    &format!("{chroma:?} x={x} channel {c}"),
-                );
+    for hdr in [true, false] {
+        for chroma in [ChromaFormat::Yuv420, ChromaFormat::Yuv444] {
+            let (enc, stream) = encode_in_place(
+                &buf,
+                |i| buf.frame(PixelFormat::X2Rgb10, b"XR30", W, H, W * 4, i),
+                10,
+                hdr,
+                chroma,
+                3,
+            );
+            assert_eq!(
+                enc.s.buffer_fmt,
+                nv::NV_ENC_BUFFER_FORMAT::NV_ENC_BUFFER_FORMAT_ARGB10
+            );
+            assert_eq!((enc.s.bit_depth, enc.s.hdr), (10, hdr));
+            assert_eq!(enc.caps().chroma_444, chroma.is_444());
+            let rgb = decode_first(&stream, "in-place-rgb10.h265", "rgb48le");
+            let ch = |x: u32, c: u32| {
+                let i = (((H / 2 * W + x) * 3 + c) * 2) as usize;
+                u32::from(u16::from_le_bytes([rgb[i], rgb[i + 1]]) >> 6)
+            };
+            for (x, want) in [(W / 4, [800, 200, 100]), (3 * W / 4, [100, 500, 900])] {
+                for (c, &want) in want.iter().enumerate() {
+                    close(
+                        ch(x, c as u32),
+                        want,
+                        24,
+                        &format!("hdr={hdr} {chroma:?} x={x} channel {c}"),
+                    );
+                }
             }
         }
     }
@@ -3276,8 +3331,10 @@ fn nvenc_cuda_in_place_unaligned_pitch() {
 #[ignore = "requires an NVIDIA GPU + driver and ffmpeg"]
 fn nvenc_cuda_convert_lane_unaligned_pitch() {
     // In-process, so the convert under test is this build's and not an installed worker's.
-    set_env("PUNKTFUNK_ZEROCOPY_INPROC", "1");
-    set_env("PUNKTFUNK_NVENC_DIRECT", "0");
+    let env = env_guard(&[
+        ("PUNKTFUNK_ZEROCOPY_INPROC", "1"),
+        ("PUNKTFUNK_NVENC_DIRECT", "0"),
+    ]);
     let bytes = edge_frame(ODD_W, ODD_H, ODD_W * 4);
     let buf = LinearDmabuf::new(&bytes);
     pf_zerocopy::cuda::make_current().expect("shared CUDA context current");
@@ -3310,9 +3367,80 @@ fn nvenc_cuda_convert_lane_unaligned_pitch() {
     while let Some(au) = enc.poll().expect("poll") {
         stream.extend_from_slice(&au.data);
     }
-    remove_env("PUNKTFUNK_ZEROCOPY_INPROC");
-    remove_env("PUNKTFUNK_NVENC_DIRECT");
+    drop(env);
     assert!(enc.direct.is_none(), "a frame was encoded in place");
     assert!(enc.worker.is_some(), "no frame went through the worker");
     assert_edge_is_straight(&stream, "convert-lane-unaligned.h265", ODD_W, ODD_H);
+}
+
+/// Hardware: 8-bit RGB through the worker's convert at 4:4:4, the lane gamescope's 8-bit
+/// fallback takes. An 8-bit session converts it to planar YUV444; a 10-bit SDR session keeps it
+/// packed so NVENC widens it and the stream stays at the depth the client was told. Run alone:
+/// it sets process env.
+#[test]
+#[ignore = "requires an NVIDIA GPU + driver with 10-bit HEVC 4:4:4, and ffmpeg"]
+fn nvenc_cuda_convert_lane_444_keeps_the_session_depth() {
+    use nv::NV_ENC_BUFFER_FORMAT as F;
+    const W: u32 = 1280;
+    const H: u32 = 720;
+    let env = env_guard(&[
+        ("PUNKTFUNK_ZEROCOPY_INPROC", "1"),
+        ("PUNKTFUNK_NVENC_DIRECT", "0"),
+    ]);
+    let buf = LinearDmabuf::new(&red_blue_columns(W, H));
+    pf_zerocopy::cuda::make_current().expect("shared CUDA context current");
+    let mut results = Vec::new();
+    for (depth, slot) in [
+        (8u8, F::NV_ENC_BUFFER_FORMAT_YUV444),
+        (10, F::NV_ENC_BUFFER_FORMAT_ARGB),
+    ] {
+        let mut enc = NvencCudaEncoder::open(
+            Codec::H265,
+            PixelFormat::Bgrx,
+            W,
+            H,
+            60,
+            80_000_000,
+            false,
+            depth,
+            false,
+            ChromaFormat::Yuv444,
+            false,
+            1,
+            true,
+            &Knobs::from_env(),
+        )
+        .expect("open NVENC CUDA session");
+        let mut stream = Vec::new();
+        for i in 0..3 {
+            let frame = buf.frame(PixelFormat::Bgrx, b"XR24", W, H, W * 4, i);
+            enc.submit_indexed(&frame, i).expect("submit");
+            while let Some(au) = enc.poll().expect("poll") {
+                stream.extend_from_slice(&au.data);
+            }
+        }
+        enc.flush().expect("flush");
+        while let Some(au) = enc.poll().expect("poll") {
+            stream.extend_from_slice(&au.data);
+        }
+        results.push((depth, slot, enc, stream));
+    }
+    drop(env);
+    for (depth, slot, enc, stream) in results {
+        assert!(
+            enc.direct.is_none(),
+            "{depth}-bit: a frame was encoded in place"
+        );
+        assert!(
+            enc.worker.is_some(),
+            "{depth}-bit: no frame went through the worker"
+        );
+        assert_eq!(enc.s.buffer_fmt, slot, "{depth}-bit slot");
+        assert_eq!((enc.s.bit_depth, enc.s.hdr), (depth, false));
+        assert!(
+            enc.caps().chroma_444,
+            "{depth}-bit: the session must encode 4:4:4"
+        );
+        assert_red_blue_columns(&stream, &format!("convert-lane-444-{depth}.h265"), W, H);
+    }
 }

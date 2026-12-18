@@ -143,6 +143,9 @@ didn't have. There the host streams 8-bit SDR unless **Host → Video → Allow 
 SDR** (`PUNKTFUNK_10BIT_SDR_WIDEN`, advanced, off by default) is on. On a Mac host, it
 widens HEVC only.
 
+With [full chroma](/docs/client-settings#video) on a Linux host, gamescope's 10-bit SDR stays
+10-bit. Other desktops stream SDR in 4:4:4 HEVC at 8 bits, even with **Allow 10-bit SDR** on.
+
 ## HDR and 4:4:4
 
 [Full chroma](/docs/client-settings#video) and HDR work together on Windows and Linux hosts,

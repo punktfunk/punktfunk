@@ -15,6 +15,8 @@ pub(in crate::linux) struct NegotiationInputs {
     /// `PUNKTFUNK_FORCE_SHM` — race-free download path.
     pub force_shm: bool,
     pub want_hdr: bool,
+    /// A 10-bit SDR session, whether the producer offers 10 bits or the encoder widens 8.
+    pub ten_bit_sdr: bool,
     /// The producer offers 10-bit SDR: a 10-bit SDR session takes its P010 where HDR does.
     pub sdr10_native: bool,
     pub want_444: bool,
@@ -52,11 +54,13 @@ pub(in crate::linux) struct ImportState {
 }
 
 impl ImportPolicy {
-    /// A 10-bit SDR session keeps packed RGB whatever `PUNKTFUNK_NV12` asks: NVENC widens 8-bit
-    /// to 10-bit only from packed RGB and refuses a planar 8-bit surface in a 10-bit session.
-    pub(super) fn for_ten_bit_sdr(mut self, ten_bit_sdr: bool) -> Self {
+    /// A 10-bit SDR session keeps packed RGB whatever `PUNKTFUNK_NV12` asks, and at 4:4:4 too:
+    /// NVENC widens 8-bit to 10-bit only from packed RGB, converts packed RGB to full chroma
+    /// itself, and refuses a planar 8-bit surface in a 10-bit session.
+    fn for_ten_bit_sdr(mut self, ten_bit_sdr: bool) -> Self {
         if ten_bit_sdr {
             self.nv12 = false;
+            self.yuv444 = false;
         }
         self
     }
@@ -95,6 +99,8 @@ pub(in crate::linux) struct NegotiationPlan {
 ///    SDR. The CUDA importer expects packed RGB, so a raw lane gone off withdraws the planar
 ///    offer, and so does a planar frame the passthrough declined ([`Refusal::Planar`]).
 /// 4. Raw passthrough is off once the ladder turns the raw lane off.
+/// 5. A 10-bit SDR session's CUDA imports keep packed RGB ([`ImportPolicy::for_ten_bit_sdr`]),
+///    decided here once for both threads.
 pub(in crate::linux) fn negotiation_plan(i: NegotiationInputs) -> NegotiationPlan {
     // Consumer imports raw dmabufs: VAAPI (libva + GPU CSC) or PyroWave (its Vulkan device).
     let raw_passthrough = i.backend_is_vaapi || i.pyrowave_session;
@@ -124,7 +130,8 @@ pub(in crate::linux) fn negotiation_plan(i: NegotiationInputs) -> NegotiationPla
         import_policy: ImportPolicy {
             nv12: i.nv12_knob,
             yuv444: i.want_444,
-        },
+        }
+        .for_ten_bit_sdr(i.ten_bit_sdr),
         nvenc_raw,
         vaapi_passthrough,
         prefer_native_nv12,
@@ -464,16 +471,33 @@ mod tests {
         [e; 8].iter().fold(Ladder::default(), |l, e| step(l, *e))
     }
 
-    /// A 10-bit SDR session drops NV12 for packed RGB (NVENC widens 8-bit to 10-bit only from
-    /// packed RGB); an 8-bit session keeps whatever `PUNKTFUNK_NV12` configured.
+    /// A 10-bit SDR session's plan drops NV12 and planar YUV444 for packed RGB (NVENC widens
+    /// 8-bit to 10-bit only from packed RGB); an 8-bit session keeps what its knobs configured.
     #[test]
     fn ten_bit_sdr_keeps_packed_rgb() {
-        let p = ImportPolicy {
-            nv12: true,
-            yuv444: false,
+        use pf_zerocopy::ImportKind as K;
+        let policy = |ten_bit_sdr, want_444| {
+            negotiation_plan(NegotiationInputs {
+                ten_bit_sdr,
+                want_444,
+                ..nvenc()
+            })
+            .import_policy
         };
-        assert!(!p.for_ten_bit_sdr(true).nv12);
-        assert!(p.for_ten_bit_sdr(false).nv12);
+        let rgb = ImportPolicy::default();
+        let nv12 = ImportPolicy { nv12: true, ..rgb };
+        let full = ImportPolicy {
+            yuv444: true,
+            ..nv12
+        };
+        // (10-bit SDR, 4:4:4) → policy
+        assert_eq!(policy(false, false), nv12);
+        assert_eq!(policy(true, false), rgb);
+        assert_eq!(policy(false, true), full);
+        assert_eq!(policy(true, true), rgb);
+        // An 8-bit tiled frame in a 10-bit SDR 4:4:4 session de-tiles to packed RGB.
+        assert_eq!(super::import_kind(rgb, true, false, false), K::Tiled);
+        assert_eq!(super::import_kind(full, true, false, false), K::Tiled444);
     }
 
     /// The raw lane needs the importer (its modifier offer) and a live raw-dmabuf latch.
@@ -550,6 +574,7 @@ mod tests {
             zerocopy: true,
             force_shm: false,
             want_hdr: false,
+            ten_bit_sdr: false,
             sdr10_native: false,
             want_444: false,
             backend_is_vaapi: false,
