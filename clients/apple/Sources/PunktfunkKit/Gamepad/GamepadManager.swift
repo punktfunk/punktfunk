@@ -95,6 +95,8 @@ public final class GamepadManager: ObservableObject {
     public internal(set) var sides = PadSides()
     /// Each move of `sides`, in two halves (`SidesMove`).
     public let sidesMoved = PassthroughSubject<SidesMove, Never>()
+    /// The wire pads each side's host keeps for held numbers, as that side's capture keeps them.
+    var holding: [UUID: Set<UInt32>] = [:]
     /// The rules have heard the controllers connected when this manager started. Those rest
     /// until their first press.
     var opened = false

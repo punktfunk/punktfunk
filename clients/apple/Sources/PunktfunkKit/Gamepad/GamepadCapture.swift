@@ -102,8 +102,11 @@ public final class GamepadCapture {
     /// Open forwarded controllers, one Slot per physical pad on its own wire index. Reconciled
     /// against `manager.forwarded` (empty until a session's `start`, cleared by `stop`).
     private var slots: [Slot] = []
-    /// The wire pads this stream keeps on the host for held numbers.
-    private var held = HeldPads()
+    /// The wire pads this stream keeps on the host for held numbers. The manager hears each
+    /// change, so a controller back on a held number lands on this side.
+    private var held = HeldPads() {
+        didSet { manager.holding[side] = held.kinds.isEmpty ? nil : Set(held.kinds.keys) }
+    }
     private var boardSub: AnyCancellable?
     /// Resting controllers whose press this capture listens for, while it owns the pads.
     private var watched: [ObjectIdentifier: GCController] = [:]
@@ -521,7 +524,9 @@ public final class GamepadCapture {
             for dc in mine where !slots.contains(where: { $0.controller === dc.controller }) {
                 openSlot(dc)
             }
-            held.settle(manager.board)
+            for index in held.settle(manager.board, sides: manager.sides, side: side) {
+                wire?.send(.gamepadRemove(pad: index))
+            }
         }
         watchResting(mine, adding: opening)
         // Pad 0 may have changed hands — re-evaluate whether this device's IMU speaks for it.

@@ -115,10 +115,21 @@ struct HeldPads {
         return gone.sorted()
     }
 
-    /// After the slots open: a held index another pad took, such as the passthrough, which
-    /// declares its own kind, needs neither a remove nor a resume.
-    mutating func settle(_ board: PlayerBoard) {
-        kinds = kinds.filter { board.holds($0.key) }
+    /// After the slots of `side` open, each hold whose number a controller carries again. One
+    /// with no side yet keeps the hold for the side it lands on. One on another side owes this
+    /// host the remove. Any other, such as the passthrough, which declares its own kind, needs
+    /// neither a remove nor a resume. Answers the removes owed.
+    mutating func settle(_ board: PlayerBoard, sides: PadSides, side: UUID) -> [UInt32] {
+        var owed: [UInt32] = []
+        for index in kinds.keys.sorted() where !board.holds(index) {
+            let carrier = board.controllers.first { $0.number.map(UInt32.init) == index + 1 }?.pad
+            if let pad = carrier, pad > 0 {
+                guard let on = sides.side(of: pad, beside: side) else { continue }
+                if on != side { owed.append(index) }
+            }
+            kinds[index] = nil
+        }
+        return owed
     }
 
     /// The stream ends: every held index owes its remove.
@@ -273,6 +284,11 @@ extension GamepadManager {
     /// The arrival's `flags` word for wire pad `index`, with the placed mark when it applies.
     func arrival(_ index: UInt32) -> UInt32 {
         GamepadWire.arrival(index: index, placed: board.placed(index))
+    }
+
+    /// The side whose host keeps wire pad `index` for a held number holds it here.
+    public func holds(_ index: UInt32, on side: UUID) -> Bool {
+        holding[side]?.contains(index) == true
     }
 
     /// Change order waits for `pad`'s first press: until then it steers no menu.

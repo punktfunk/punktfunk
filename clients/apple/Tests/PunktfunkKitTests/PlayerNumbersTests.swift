@@ -105,8 +105,41 @@ final class PlayerNumbersTests: XCTestCase {
             """))
         var held = HeldPads()
         XCTAssertTrue(held.keep(0, kind: .dualShock4, leaves: true, board: holding))
-        held.settle(.empty)
+        XCTAssertEqual(held.settle(.empty, sides: PadSides(), side: UUID()), [])
         XCTAssertTrue(held.kinds.isEmpty)
+    }
+
+    /// During a split a controller back on its held number keeps the hold until it has a side.
+    /// On the side that holds it, it resumes there; on another side this host removes the pad.
+    func testAReturningControllerWithNoSideKeepsItsHold() throws {
+        let (a, b) = (UUID(), UUID())
+        try connect(9801, "back|A")
+        try connect(9802, "back|B")
+        try send(["event": "split", "on": true])
+        try send(["event": "playing", "on": true])
+        try send(["event": "pressed", "pad": 9801])
+        try send(["event": "pressed", "pad": 9802])
+        let dropped = try send(["event": "gone", "pad": 9802])
+        var held = HeldPads()
+        XCTAssertTrue(held.keep(1, kind: .dualSense, leaves: true, board: dropped))
+        let back = try connect(9803, "back|B")
+        XCTAssertEqual(back.index(9803), 1)
+        var sides = PadSides()
+        sides.place(a, .init(sides: [a, b], pads: [9801: a], rest: nil))
+        sides.streamStarts(a)
+        XCTAssertFalse(sides.on(9803, a))
+        XCTAssertEqual(held.settle(back, sides: sides, side: a), [])
+        XCTAssertEqual(held.kinds[1], .dualSense, "side A's host still holds index 1")
+
+        var there = held
+        sides.place(a, .init(sides: [a, b], pads: [9801: a, 9803: a], rest: nil))
+        XCTAssertEqual(there.resume(1, detected: .xbox360), .dualSense, "it plays on as before")
+        XCTAssertEqual(there.settle(back, sides: sides, side: a), [])
+        sides.place(a, .init(sides: [a, b], pads: [9801: a, 9803: b], rest: nil))
+        XCTAssertEqual(held.settle(back, sides: sides, side: a), [1], "side B took it")
+        XCTAssertTrue(held.kinds.isEmpty)
+        try send(["event": "split", "on": false])
+        try leave([9801, 9803])
     }
 
     /// Every controller steers: buttons and dpad OR'd, the stick from the pad furthest off

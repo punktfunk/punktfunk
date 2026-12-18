@@ -5,8 +5,8 @@
 //!
 //! A controller is named by `pad`, the player rules' handle as a signed 32-bit integer. Events,
 //! by `"event"`: `size {w, h}`, `open {pad?}` (no `pad` is the keyboard), `close {side}`,
-//! `stack`, `click {side}`, `in_use {pads}`, `place {pad, side}`, `tick`. The answer is
-//! [`Board`].
+//! `stack`, `click {side}`, `in_use {pads, held?}`, `place {pad, side}`, `tick`. `held` pairs a
+//! controller in use with the side whose host holds the number it took. The answer is [`Board`].
 
 use super::{MapAction, SideId, Sides, Who};
 use serde::{Deserialize, Serialize};
@@ -31,6 +31,8 @@ enum Event {
     },
     InUse {
         pads: Vec<i32>,
+        #[serde(default)]
+        held: Vec<(i32, SideId)>,
     },
     Place {
         pad: i32,
@@ -113,7 +115,9 @@ impl Window {
             Event::Close { side } => return self.act(MapAction::Close(side)),
             Event::Stack => self.sides.stack(),
             Event::Click { side } => self.sides.click(side),
-            Event::InUse { pads } => self.in_use(pads.into_iter().map(|p| p as u32).collect()),
+            Event::InUse { pads, held } => {
+                self.in_use(pads.into_iter().map(|p| p as u32).collect(), &held)
+            }
             Event::Place { pad, side } => self.sides.place(pad as u32, side),
             Event::Tick => {}
         }
@@ -152,10 +156,16 @@ impl Window {
     }
 
     /// The controllers in use now. With one side each is on it; during a split one that left
-    /// use leaves its side, and picks one again when it next comes into use.
-    fn in_use(&mut self, pads: Vec<u32>) {
+    /// use leaves its side, and picks one again when it next comes into use. One back on a
+    /// number a side's host holds (`held`) lands on that side unless it has one.
+    fn in_use(&mut self, pads: Vec<u32>, held: &[(i32, SideId)]) {
         for &pad in &pads {
             self.sides.came_into_use(pad);
+        }
+        for &(pad, side) in held {
+            if pads.contains(&(pad as u32)) && self.sides.side_of(pad as u32).is_none() {
+                self.sides.place(pad as u32, side);
+            }
         }
         if self.sides.count() > 1 {
             for &pad in self.in_use.iter().filter(|p| !pads.contains(p)) {
@@ -394,6 +404,23 @@ mod tests {
         assert_eq!(stacked.sides[1].rect, [0, 300, 1000, 300]);
         let more = send(&mut w, json!({"event": "open"}));
         assert_eq!((more.sides.len(), more.opened), (2, None));
+    }
+
+    /// A controller back on a number a side's host holds lands on that side before it could
+    /// pick one. A hold never moves a controller that has a side, nor one not in use.
+    #[test]
+    fn a_controller_back_on_a_held_number_lands_on_its_side() {
+        let mut w = Window::new(4);
+        send(&mut w, json!({"event": "in_use", "pads": [1, 2]}));
+        send(&mut w, json!({"event": "open", "pad": 2}));
+        send(&mut w, json!({"event": "in_use", "pads": [1]}));
+        let back = json!({"event": "in_use", "pads": [1, 7], "held": [[7, 1], [1, 1], [9, 1]]});
+        let b = send(&mut w, back);
+        assert_eq!(
+            (b.sides[0].pads.as_slice(), b.sides[1].pads.as_slice()),
+            (&[1][..], &[7][..])
+        );
+        assert!(b.sideless.is_empty());
     }
 
     /// A map's answers do what the run loop does with them.
