@@ -841,8 +841,10 @@ fn find_wayland_socket(env: &EnvProbe, runtime: &str, uid: u32) -> Option<String
 
 /// The Wayland socket `active`'s compositor process listens on: a `wayland-N` or
 /// `gamescope-N` in the runtime dir. `None` when nothing is live or it holds neither.
-/// The compositor's fd table names a socket a wrapper made for it (KWin). A compositor with
-/// file capabilities hides that table, so its socket is named by the pid that called `listen()`.
+/// The compositor's fd table names its socket, also one a wrapper made for it (KWin). A
+/// compositor with file capabilities hides that table. Its socket is then the one whose
+/// `listen()` the compositor called, else the one its parent called: a wrapper starts the
+/// compositor it made the socket for.
 #[cfg(target_os = "linux")]
 pub fn compositor_socket(active: &ActiveSession) -> Option<std::path::PathBuf> {
     let pid = active.compositor_pid?;
@@ -855,13 +857,26 @@ pub fn compositor_socket(active: &ActiveSession) -> Option<std::path::PathBuf> {
         .map(|n| dir.join(n))
         .collect();
     let held = |p: &std::path::PathBuf| listener_pid(&p.to_string_lossy(), &[pid]).is_some();
-    let listens = |p: &std::path::PathBuf| {
-        connect_within(p).is_ok_and(|s| crate::proc::listener_pid(&s) == Some(pid))
-    };
-    let found = sockets.iter().find(|p| held(p));
-    found
-        .or_else(|| sockets.iter().find(|p| listens(p)))
-        .cloned()
+    if let Some(found) = sockets.iter().find(|p| held(p)) {
+        return Some(found.clone());
+    }
+    let parent = crate::proc::ppid(pid);
+    let mut made_by_parent = None;
+    for socket in &sockets {
+        let Some(listener) = connect_within(socket)
+            .ok()
+            .and_then(|s| crate::proc::listener_pid(&s))
+        else {
+            continue;
+        };
+        if listener == pid {
+            return Some(socket.clone());
+        }
+        if parent == Some(listener) {
+            made_by_parent.get_or_insert_with(|| socket.clone());
+        }
+    }
+    made_by_parent
 }
 
 /// `gamescope-` and digits, as gamescope names its Wayland socket.
@@ -1390,6 +1405,34 @@ mod tests {
         std::fs::write(&stale, b"").unwrap();
         assert!(connect_within(&stale).is_err());
         assert!(connect_within(&rt.dir.join("wayland-9")).is_err());
+    }
+
+    /// A compositor with file capabilities shows no fd table. The socket its parent listens
+    /// on is its socket; the socket a child of the compositor listens on is not.
+    #[test]
+    fn a_socket_the_compositors_parent_made_is_the_compositors() {
+        let rt = FakeRuntime::new("wrapper", &[]);
+        let socket = rt.dir.join("wayland-1");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let session = |pid| ActiveSession {
+            kind: ActiveKind::DesktopKde,
+            env: SessionEnv {
+                xdg_runtime_dir: rt.path().into(),
+                ..Default::default()
+            },
+            compositor_pid: Some(pid),
+        };
+        // std opens sockets close-on-exec, so the child holds no fd of the listener.
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn sleep");
+        let by_parent = compositor_socket(&session(child.id()));
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(by_parent, Some(socket));
+        let our_parent = std::os::unix::process::parent_id();
+        assert_eq!(compositor_socket(&session(our_parent)), None);
     }
 
     /// An X display is live only for the account listening on it, on the path or the abstract
