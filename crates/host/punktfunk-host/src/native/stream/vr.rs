@@ -81,7 +81,8 @@ impl VrRefusal {
             ),
             VrRefusal::HeadsetInUse => Said::new(
                 "close_vr_headset_in_use",
-                "SteamVR on the host is using another headset. Connect again once it's free.",
+                "SteamVR on the host is using another headset. Connect again once that headset \
+                 is no longer in use.",
             ),
         }
     }
