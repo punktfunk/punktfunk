@@ -36,7 +36,8 @@ fn child(test: &str, on: bool) -> Option<String> {
         return None;
     }
     let module = module_path!().split_once("::").expect("crate::module").1;
-    let runtime = tempfile::tempdir().expect("a runtime dir");
+    // The host's VR socket is under the home directory: each child gets its own.
+    let runtime = tempfile::tempdir().expect("a home and runtime dir");
     let mut child = std::process::Command::new(std::env::current_exe().expect("this test binary"));
     child.args(["--exact", &format!("{module}::{test}"), "--nocapture"]);
     for (key, _) in std::env::vars_os() {
@@ -44,7 +45,10 @@ fn child(test: &str, on: bool) -> Option<String> {
             child.env_remove(key);
         }
     }
-    child.env(CHILD, "1").env("XDG_RUNTIME_DIR", runtime.path());
+    child
+        .env(CHILD, "1")
+        .env("HOME", runtime.path())
+        .env("XDG_RUNTIME_DIR", runtime.path());
     if on {
         child.env("PUNKTFUNK_VR", "1");
     }

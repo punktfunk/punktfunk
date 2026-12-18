@@ -171,10 +171,9 @@ pub struct VrServer {
 }
 
 impl VrServer {
-    /// `$XDG_RUNTIME_DIR/punktfunk/vr.sock`.
+    /// [`pf_vr_proto::default_socket`].
     pub fn default_path() -> Result<PathBuf> {
-        let dir = std::env::var_os("XDG_RUNTIME_DIR").context("read XDG_RUNTIME_DIR")?;
-        Ok(pf_vr_proto::socket_path(Path::new(&dir)))
+        pf_vr_proto::default_socket().context("read HOME")
     }
 
     /// Listen at `path`, mode 0600, for a driver running as this user.

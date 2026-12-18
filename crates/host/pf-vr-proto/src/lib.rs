@@ -31,7 +31,8 @@ pub const VERSION: u32 = 1;
 /// The first four bytes of a hello and of the pose plane, `PFVR`.
 pub const MAGIC: u32 = u32::from_le_bytes(*b"PFVR");
 
-/// The socket, under `$XDG_RUNTIME_DIR`. Steam's runtime container shares that directory.
+/// The socket, under `~/.local/state`. Steam's runtime container shares the home directory but
+/// gives vrserver its own `$XDG_RUNTIME_DIR`, which holds only the session bus, audio and Wayland.
 pub const SOCKET_NAME: &str = "punktfunk/vr.sock";
 
 /// The most buffers one pool lends, and so the most descriptors one message carries.
@@ -42,9 +43,18 @@ pub const XB24: u32 = u32::from_le_bytes(*b"XB24");
 /// DRM `XB30`: 10-bit RGB, what a BT.2020 PQ frame is written in.
 pub const XB30: u32 = u32::from_le_bytes(*b"XB30");
 
-/// The socket's path under `runtime_dir`.
-pub fn socket_path(runtime_dir: &std::path::Path) -> std::path::PathBuf {
-    runtime_dir.join(SOCKET_NAME)
+/// The socket's path under `state_dir`.
+pub fn socket_path(state_dir: &std::path::Path) -> std::path::PathBuf {
+    state_dir.join(SOCKET_NAME)
+}
+
+/// `$HOME/.local/state/punktfunk/vr.sock`, the path both ends use; `None` without `$HOME`. It
+/// ignores `$XDG_STATE_HOME`, which the host's service and Steam may not share.
+pub fn default_socket() -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
+    Some(socket_path(
+        &std::path::Path::new(&home).join(".local/state"),
+    ))
 }
 
 /// The host's `CLOCK_MONOTONIC` in nanoseconds: the clock every time in the protocol is on.
