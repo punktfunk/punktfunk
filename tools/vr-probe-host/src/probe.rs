@@ -177,8 +177,16 @@ struct Count {
     broken: u64,
     /// Not-game frames since the last game frame: compositor frames unless a game frame follows.
     pending_other: u64,
-    /// Per `--poses mixed` phase, the frames that arrived in it.
+    /// Per `--poses mixed` phase, the frames that arrived in it, and the out-of-order ones.
     phases: [u64; 3],
+    out_of_order_in: [u64; 3],
+    /// The phase the next frame arrives in, and whether the poses are stale then.
+    phase: usize,
+    stale: bool,
+    /// A pending not-game frame arrived while tracking was lost.
+    pending_stale: bool,
+    /// Compositor frames between game frames while tracking was lost: SteamVR's own.
+    lost: u64,
     pq: u64,
     sdr: u64,
     /// Sum and worst of target time minus arrival, in ms.
@@ -193,7 +201,10 @@ impl Count {
     fn add(&mut self, marker: Option<Marker>) {
         match marker {
             Some(Marker::Early) => self.early += 1,
-            Some(Marker::Other) => self.pending_other += 1,
+            Some(Marker::Other) => {
+                self.pending_other += 1;
+                self.pending_stale |= self.stale;
+            }
             Some(Marker::Mixed(_)) => self.mixed += 1,
             Some(Marker::Frame(n)) => {
                 if let Some(l) = self.last {
@@ -201,16 +212,25 @@ impl Count {
                     let d = n.wrapping_sub(l);
                     let restart = d >= 0x8000 && n < RESTART_BELOW && l - n > RESTART_BACK;
                     if !restart {
-                        self.broken += std::mem::take(&mut self.pending_other);
+                        let n = std::mem::take(&mut self.pending_other);
+                        if self.pending_stale {
+                            self.lost += n;
+                        } else {
+                            self.broken += n;
+                        }
                     }
                     match d {
                         0 => self.repeated += 1,
                         d if d < 0x8000 => self.skipped += u64::from(d - 1),
                         _ if restart => {}
-                        _ => self.out_of_order += 1,
+                        _ => {
+                            self.out_of_order += 1;
+                            self.out_of_order_in[self.phase] += 1;
+                        }
                     }
                 }
                 self.other += std::mem::take(&mut self.pending_other);
+                self.pending_stale = false;
                 self.last = Some(n);
             }
             None => self.unread += 1,
@@ -280,7 +300,9 @@ fn session(
         let arrived = pf_vr::proto::monotonic_ns();
         let meta = control.frame(frame.pts_ns);
         c.frames += 1;
-        c.phases[phase(begin.elapsed().as_secs_f32())] += 1;
+        c.phase = phase(begin.elapsed().as_secs_f32());
+        c.stale = o.poses == Poses::Mixed && c.phase == 1;
+        c.phases[c.phase] += 1;
         if let Some(m) = meta {
             match m.range {
                 range::PQ => c.pq += 1,
@@ -327,7 +349,7 @@ fn print_count(c: &Count, server: &VrServer, cap: &pf_vr::VrCapturer) {
         0.0
     };
     println!(
-        "frames {} mixed {} early {} repeated {} skipped {} out-of-order {} unread {} broken {} \
+        "frames {} mixed {} early {} repeated {} skipped {} out-of-order {} {:?} unread {} broken {} lost {} \
          compositor {} pq {} sdr {} phases {:?} lead avg {lead:.1} ms min {:.1} ms pool {:?} \
          health {:?}",
         c.frames,
@@ -336,8 +358,10 @@ fn print_count(c: &Count, server: &VrServer, cap: &pf_vr::VrCapturer) {
         c.repeated,
         c.skipped,
         c.out_of_order,
+        c.out_of_order_in,
         c.unread,
         c.broken,
+        c.lost,
         c.other + c.pending_other,
         c.pq,
         c.sdr,
@@ -481,6 +505,21 @@ mod tests {
         assert_eq!(c.out_of_order, 1);
         let c = count(&[Frame(300), Other, Frame(299)]);
         assert_eq!((c.out_of_order, c.broken), (1, 1));
+    }
+
+    /// While tracking is lost SteamVR shows its own frames, between the game's.
+    #[test]
+    fn a_compositor_frame_while_tracking_is_lost_is_not_broken() {
+        let mut c = Count::default();
+        c.add(Some(Marker::Frame(1)));
+        c.stale = true;
+        c.add(Some(Marker::Other));
+        c.stale = false;
+        c.add(Some(Marker::Other));
+        c.add(Some(Marker::Frame(2)));
+        c.add(Some(Marker::Other));
+        c.add(Some(Marker::Frame(3)));
+        assert_eq!((c.lost, c.broken), (2, 1));
     }
 
     #[test]

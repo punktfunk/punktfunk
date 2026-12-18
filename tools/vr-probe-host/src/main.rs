@@ -10,7 +10,8 @@
 //! A mixed, early, broken, out-of-order or unread frame fails the run: it exits 1.
 //!
 //! `--poses mixed` writes fresh, 600 ms old and 300 ms ahead poses in turn, three seconds each;
-//! each kind must see frames.
+//! each kind must see frames. A stale pose is lost tracking, so SteamVR shows its own frames then:
+//! they count as lost, not broken.
 //!
 //! usage: vr-probe-host [--seconds N] [--cycles K --on S --off S] [--xb24] [--eye WxH] [--hz N]
 //!        [--node PATH] [--report S] [--poses fresh|mixed]
