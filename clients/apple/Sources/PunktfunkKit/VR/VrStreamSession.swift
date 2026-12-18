@@ -40,6 +40,10 @@ public enum VrStreamEnd: Sendable, Equatable {
     case connectionLost
     /// The host ended the session.
     case hostEnded
+    /// The host closed reporting a failure of its own.
+    case hostError
+    /// The close carried no verdict.
+    case unknown
 }
 
 /// What a VR stream has counted since it started, for a HUD.

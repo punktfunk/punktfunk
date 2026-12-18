@@ -69,7 +69,31 @@ final class VrStreamSessionTests: XCTestCase {
             .refused(.accessExpired, said: nil))
         XCTAssertEqual(VrConnectionLink.end(reason: .lost, rejection: nil, said: nil), .connectionLost)
         XCTAssertEqual(VrConnectionLink.end(reason: .hostEnded, rejection: nil, said: nil), .hostEnded)
-        XCTAssertEqual(VrConnectionLink.end(reason: .hostError, rejection: nil, said: nil), .hostEnded)
+        XCTAssertEqual(VrConnectionLink.end(reason: .hostError, rejection: nil, said: nil), .hostError)
+    }
+
+    /// Every close a session states in a sentence reads the same at the end of a VR stream.
+    func testALinksEndSaysWhatASessionsEndSays() {
+        let reasons: [PunktfunkConnection.SessionEndReason] =
+            [.none, .local, .gameExited, .hostEnded, .hostError, .lost]
+        let rejections: [HostRejection?] = [nil, .busy, .accessExpired, .denied]
+        var compared = 0
+        for reason in reasons {
+            for rejection in rejections {
+                for said in [nil, "SteamVR stopped"] {
+                    let route = SessionEndRoute.decide(
+                        phase: .streaming, reason: reason, rejection: rejection, said: said,
+                        wakeDelay: nil, dialed: nil, live: Data(), shelf: false)
+                    guard case .message(let session) = route else { continue }
+                    let vr = VrConnectionLink.end(reason: reason, rejection: rejection, said: said)
+                    XCTAssertEqual(
+                        vr.message(host: "Desk"), session.text(host: "Desk"),
+                        "\(reason) \(String(describing: rejection)) \(said ?? "-")")
+                    compared += 1
+                }
+            }
+        }
+        XCTAssertGreaterThan(compared, 20)
     }
 
     func testEndsBeforeStreaming() throws {

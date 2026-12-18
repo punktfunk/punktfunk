@@ -97,6 +97,8 @@ public extension VrStreamEnd {
         case .refused(let why, let said): L10n.dialHostReason(host: host, reason: said ?? why.userMessage)
         case .connectionLost: L10n.appleEndedLost(host: host)
         case .hostEnded: L10n.appleEndedByHost(host: host)
+        case .hostError: L10n.appleEndedHostError(host: host)
+        case .unknown: L10n.appleEndedUnknown(host: host)
         }
     }
 }
