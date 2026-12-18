@@ -311,11 +311,11 @@ async fn launch_under(
     match launch(&st, &q) {
         Ok(mut session) => {
             let mode = (session.width, session.height, session.fps);
-            let (_reservation, joined) =
-                match admit_native(&st, conflict, mode, hdr_asked(&q)).await {
-                    Ok(admitted) => admitted,
-                    Err(busy) => return busy,
-                };
+            let (reservation, joined) = match admit_native(&st, conflict, mode, hdr_asked(&q)).await
+            {
+                Ok(admitted) => admitted,
+                Err(busy) => return busy,
+            };
             if steal {
                 // A drop, not a quit — the same as a native steal victim. `launch` clears
                 // first, so the control tick tells the old client while its media stop.
@@ -340,6 +340,8 @@ async fn launch_under(
             // datagram from others at the same address.
             st.mint_av_ping();
             *st.gs.joined.lock().unwrap_or_else(|e| e.into_inner()) = joined;
+            let_go_unplayed(&st, reservation.id(), PLAY_WAIT);
+            *st.gs.hold.lock().unwrap_or_else(|e| e.into_inner()) = Some(reservation);
             *st.launch.lock().unwrap_or_else(|e| e.into_inner()) = Some(session);
             tracing::info!(
                 w = session.width,
@@ -358,11 +360,28 @@ async fn launch_under(
     }
 }
 
+/// One RTSP request's whole deadline: a client with no PLAY by then has stopped connecting.
+const PLAY_WAIT: std::time::Duration = super::rtsp::RTSP_REQUEST_DEADLINE;
+
+/// After `wait`, the launch's hold `id` on the display goes if no PLAY took it. The launch
+/// itself stays, to resume or cancel. A later launch's hold is not this one's.
+fn let_go_unplayed(st: &Arc<AppState>, id: u64, wait: std::time::Duration) {
+    let st = st.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(wait).await;
+        let mut hold = st.gs.hold.lock().unwrap_or_else(|e| e.into_inner());
+        if hold.as_ref().is_some_and(|r| r.id() == id) {
+            tracing::info!("launch display hold released — no PLAY came");
+            hold.take();
+        }
+    });
+}
+
 /// The launch against the native sessions in the display table, under the same policy: a
 /// refusal is the 503 to answer, a steal ends them first, a join returns the owner's display,
 /// once a native connect still in bring-up streams. A join of an HDR display needs
-/// `hdr_asked`. The reservation holds this launch's place until it answers; this plane's own
-/// rows hold `gs.preempted`, so they never conflict.
+/// `hdr_asked`. The reservation holds this launch's place until its stream registers the
+/// display; this plane's own rows hold `gs.preempted`, so they never conflict.
 async fn admit_native(
     st: &AppState,
     conflict: crate::vdisplay::policy::ModeConflict,
@@ -1435,6 +1454,68 @@ mod tests {
         assert!(!stop.load(SeqCst), "the native session keeps streaming");
         let plane = std::slice::from_ref(&st.gs.preempted);
         assert!(all_gone(plane), "no row of this plane");
+    }
+
+    /// A launch holds the display until its stream registers, as a native connect holds it
+    /// through bring-up: under `reject`, a native connect before PLAY is refused. An ended
+    /// launch holds nothing.
+    #[tokio::test]
+    async fn a_launch_holds_the_display_until_play() {
+        use crate::vdisplay::admission::{admit_under, all_gone, Admission};
+        use crate::vdisplay::policy::ModeConflict;
+        let _registry = crate::session_status::tests::REGISTRY.lock().await;
+        let st = test_state();
+        let q = HashMap::from([
+            ("rikey".to_string(), "22".repeat(16)),
+            ("rikeyid".to_string(), "9".to_string()),
+            ("mode".to_string(), "1920x1080x60".to_string()),
+        ]);
+        let peer = Some(Extension(PeerCertFingerprint(Some(fp_of(b"gs-holder")))));
+        let resp = launch_under(st.clone(), peer, None, q, ModeConflict::Reject).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let native = || {
+            let mode = (2560, 1440, 120);
+            admit_under(ModeConflict::Reject, Some([0x4e; 32]), mode, Arc::default()).0
+        };
+        let before_play = native();
+        assert!(
+            matches!(before_play, Admission::Reject(_)),
+            "{before_play:?}"
+        );
+        st.quit_session("test");
+        assert!(all_gone(std::slice::from_ref(&st.gs.preempted)));
+    }
+
+    /// A hold no PLAY takes goes after its wait, and the launch stays. The wait of an earlier
+    /// launch leaves a later launch's hold.
+    #[tokio::test]
+    async fn a_launch_lets_go_of_the_display_when_no_play_comes() {
+        use crate::vdisplay::admission::all_gone;
+        use crate::vdisplay::policy::ModeConflict;
+        let _registry = crate::session_status::tests::REGISTRY.lock().await;
+        let st = test_state();
+        let launch = || {
+            let q = HashMap::from([
+                ("rikey".to_string(), "22".repeat(16)),
+                ("rikeyid".to_string(), "9".to_string()),
+                ("mode".to_string(), "1920x1080x60".to_string()),
+            ]);
+            let peer = Some(Extension(PeerCertFingerprint(Some(fp_of(b"gs-no-play")))));
+            launch_under(st.clone(), peer, None, q, ModeConflict::Reject)
+        };
+        let held = || st.gs.hold.lock().unwrap().as_ref().map(|r| r.id());
+        let short = std::time::Duration::from_millis(50);
+        assert_eq!(launch().await.status(), StatusCode::OK);
+        let_go_unplayed(&st, held().unwrap(), short);
+        assert_eq!(launch().await.status(), StatusCode::OK);
+        let later = held();
+        tokio::time::sleep(short * 4).await;
+        assert_eq!(held(), later, "an earlier launch's wait took a later hold");
+        let_go_unplayed(&st, later.unwrap(), short);
+        tokio::time::sleep(short * 4).await;
+        let plane = std::slice::from_ref(&st.gs.preempted);
+        assert!(all_gone(plane), "the hold outlives its wait");
+        assert!(st.launch.lock().unwrap().is_some(), "the launch stays");
     }
 
     /// Under `join` a launch shares a native session's display: it is served, that session

@@ -37,7 +37,7 @@ const MAX_RTSP_CONNS: usize = 8;
 const RTSP_READ_TIMEOUT: Duration = Duration::from_secs(15);
 // Per-read timeout bounds one read, not the request: a byte just inside it
 // resets forever and pins a slot. This bounds the whole message instead.
-const RTSP_REQUEST_DEADLINE: Duration = Duration::from_secs(30);
+pub(super) const RTSP_REQUEST_DEADLINE: Duration = Duration::from_secs(30);
 const MAX_RTSP_MSG: usize = 128 * 1024;
 
 /// Live connection count. Cap is [`MAX_RTSP_CONNS`]; [`ConnGuard`] decrements on panic too.
@@ -357,6 +357,14 @@ fn handle_request(req: &Request, state: &Arc<AppState>, peer: Option<SocketAddr>
                         stream::GameLifetime {
                             quit: state.quit.clone(),
                             preempted: state.gs.preempted.clone(),
+                            hold: std::sync::Mutex::new(
+                                state
+                                    .gs
+                                    .hold
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .take(),
+                            ),
                             fingerprint: ls.owner_fp.map(hex::encode),
                             owner_ip: ls.peer_ip,
                             av_ping: state.av_ping_payload(),

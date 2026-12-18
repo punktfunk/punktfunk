@@ -603,6 +603,11 @@ pub struct Reservation {
 }
 
 impl Reservation {
+    /// Which row this is: no two reservations share one.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
     /// The session streams: later clients see its mode, label and display, a `join` shares it,
     /// a connect waiting on it wakes, and a `punktfunk/2` resume finds it by `resume_id`.
     pub fn register(
