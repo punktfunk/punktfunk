@@ -3,6 +3,9 @@
 // on the headset for that long and prints how the refreshes went. `PUNKTFUNK_VR_HZ` picks 90
 // (default) or 120. `PUNKTFUNK_VR_FRAME_LAG_MS=40` also feeds a test pattern drawn for the head
 // pose that many milliseconds old, turned to the newest pose like a game's frame.
+//
+// It draws only while the Punktfunk app is closed or idle, and stops at once if the app turns busy:
+// a busy app may be showing a stream. It never signals the app.
 
 #if os(macOS)
 import AppKit
@@ -12,8 +15,14 @@ import XCTest
 @testable import PunktfunkKit
 
 final class VrPresenterHardwareTests: XCTestCase {
-    /// The Punktfunk client app. While it runs, a stream may be live on this Mac: no picture.
+    /// The Punktfunk client app. While it shows a stream, no picture goes on the headset.
     static let appBundleID = "io.unom.punktfunk"
+    /// Under this share of one core over `sampleS` the app is idle; a client decoding a stream
+    /// runs far above it.
+    static let idleShare = 0.02
+    static let sampleS = 2.0
+    /// How often the app is checked again during a run.
+    static let recheckS = 10.0
 
     func testHardwareDrawsOnTheHeadset() throws {
         let env = ProcessInfo.processInfo.environment
@@ -22,8 +31,10 @@ final class VrPresenterHardwareTests: XCTestCase {
         }
         let hz = env["PUNKTFUNK_VR_HZ"].flatMap(Int.init) ?? 90
         let lagMs = env["PUNKTFUNK_VR_FRAME_LAG_MS"].flatMap(Double.init)
-        guard NSRunningApplication.runningApplications(withBundleIdentifier: Self.appBundleID).isEmpty else {
-            throw XCTSkip("the Punktfunk app is running, and a stream may be live: no picture on the headset")
+        let verdict = Self.appShare()
+        print("vr: guard: Punktfunk app " + (verdict.map { String(format: "running, %.2f %% of one core", $0 * 100) } ?? "not running"))
+        guard (verdict ?? 0) < Self.idleShare else {
+            throw XCTSkip("the Punktfunk app is busy, and a stream may be live: no picture on the headset")
         }
 
         let tracker = try XCTUnwrap(Psvr2Tracker())
@@ -40,6 +51,7 @@ final class VrPresenterHardwareTests: XCTestCase {
                 Thread.sleep(forTimeInterval: 5)
             }
         }
+        weak var session = device.sessionObject
         defer { device.close() }
         let calibration = try device.send(.lensCalibration)
         let distortion = try XCTUnwrap(Psvr2Reports.parseDistortion(calibration), "lens calibration")
@@ -50,14 +62,16 @@ final class VrPresenterHardwareTests: XCTestCase {
 
         // The pattern source: the head pose from `lagMs` ago, as a game's frame would carry it.
         let source = lagMs.map { PatternSource(lagNs: Int64($0 * 1e6)) }
-        if let source {
-            presenter.onRefresh = { pose, ns in source.remember(pose, at: ns) }
-        }
         let display = try XCTUnwrap(Self.headsetDisplay(), "no PS VR2 display")
         let modeBefore = CGDisplayCopyDisplayMode(display)?.ioDisplayModeID
         let load0 = Self.loadAverage()
         let cpu0 = Self.cpu(), wall0 = Date()
-        try MainActor.assumeIsolated { try presenter.start(refreshHz: hz) }
+        let ended = OSAllocatedUnfairLock<VrPresenterError?>(initialState: nil)
+        try MainActor.assumeIsolated {
+            try presenter.start(
+                refreshHz: hz, onRefresh: source.map { s in { pose, ns in s.remember(pose, at: ns) } },
+                onEnd: { why in ended.withLock { $0 = why } })
+        }
         defer { MainActor.assumeIsolated { presenter.stop() } }
         let stopSource = OSAllocatedUnfairLock(initialState: false)
         if let source {
@@ -71,15 +85,34 @@ final class VrPresenterHardwareTests: XCTestCase {
                 }
             }.start()
         }
-        RunLoop.main.run(until: Date() + seconds / 2)
-        let during = feed.lock.withLock { feed.status }
-        RunLoop.main.run(until: Date() + seconds / 2)
-        stopSource.withLock { $0 = true }
+        // The app is sampled off the main thread, so the run loop keeps serving the window.
+        let busy = OSAllocatedUnfairLock<Double?>(initialState: nil)
+        Thread {
+            while !stopSource.withLock({ $0 }) {
+                if let share = Self.appShare(), share >= Self.idleShare { busy.withLock { $0 = share } }
+                Thread.sleep(forTimeInterval: Self.recheckS - Self.sampleS)
+            }
+        }.start()
+        var during: Psvr2Status?
+        let end = Date() + seconds
+        while Date() < end, busy.withLock({ $0 }) == nil, ended.withLock({ $0 }) == nil {
+            RunLoop.main.run(until: min(end, Date() + 0.25))
+            if during == nil, Date() > wall0 + seconds / 2 { during = feed.lock.withLock { feed.status } }
+        }
         let s = presenter.stats()
+        MainActor.assumeIsolated { presenter.stop() }
+        stopSource.withLock { $0 = true }
         let wall = Date().timeIntervalSince(wall0), cpu = (Self.cpu() - cpu0) / wall * 100
         let load1 = Self.loadAverage()
-        MainActor.assumeIsolated { presenter.stop() }
+        device.close()
+        if let share = busy.withLock({ $0 }) {
+            print(String(format: "vr: CUT SHORT after %.1f s: the Punktfunk app turned busy, %.1f %% of one core", wall, share * 100))
+        }
+        if let why = ended.withLock({ $0 }) { print("vr: CUT SHORT after \(Int(wall)) s: \(why)") }
         XCTAssertEqual(CGDisplayCopyDisplayMode(display)?.ioDisplayModeID, modeBefore, "mode restored")
+        XCTAssertEqual(Self.ourWindows(), 0, "no window of ours left on screen")
+        XCTAssertNil(session, "USB session closed")
+        print("vr: after: mode \(CGDisplayCopyDisplayMode(display)?.ioDisplayModeID ?? 0) (was \(modeBefore ?? 0)), our windows on screen \(Self.ourWindows()), USB session \(session == nil ? "closed" : "open")")
 
         func ms(_ v: VrSpread) -> String {
             String(format: "min %.2f, median %.2f, max %.2f ms (%d)", v.min, v.median, v.max, v.count)
@@ -110,6 +143,34 @@ final class VrPresenterHardwareTests: XCTestCase {
         return ids.prefix(Int(n)).first {
             CGDisplayVendorNumber($0) == VrDisplay.vendor && CGDisplayModelNumber($0) == VrDisplay.model
         }
+    }
+
+    /// The Punktfunk app's CPU share of one core over `sampleS`, user and system; nil when it is
+    /// not running.
+    static func appShare() -> Double? {
+        let pids = NSRunningApplication.runningApplications(withBundleIdentifier: appBundleID).map(\.processIdentifier)
+        guard !pids.isEmpty else { return nil }
+        func ns() -> UInt64 {
+            pids.reduce(0) { sum, pid in
+                var info = rusage_info_v0()
+                let rc = withUnsafeMutablePointer(to: &info) {
+                    $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V0, $0) }
+                }
+                return rc == 0 ? sum + info.ri_user_time + info.ri_system_time : sum
+            }
+        }
+        var tb = mach_timebase_info_data_t()
+        mach_timebase_info(&tb)
+        let a = ns()
+        Thread.sleep(forTimeInterval: sampleS)
+        let ticks = Double(ns() - a)
+        return ticks * Double(tb.numer) / Double(tb.denom) / 1e9 / sampleS
+    }
+
+    /// Windows of this process on screen.
+    static func ourWindows() -> Int {
+        let all = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+        return all.filter { ($0[kCGWindowOwnerPID as String] as? Int32) == getpid() }.count
     }
 
     static func loadAverage() -> Double {
