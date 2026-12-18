@@ -82,74 +82,69 @@ pub(crate) struct PickedDevice {
     pub device_id: u32,
 }
 
-/// First non-CPU Vulkan device with a graphics+compute family.
-///
-/// Do not switch this to `pf_gpu::selected_gpu()`: that picks "the NVIDIA GPU"
-/// whenever `/dev/nvidiactl` exists, which on an Intel-compositor + NVIDIA-present
-/// laptop is the GPU that cannot import the compositor's dmabufs and trips the
-/// process-wide raw-dmabuf latch. Do not anchor on `/dev/dri/renderD128`: render
-/// minors are driver bind-order, not display topology (amdgpu binds first → idle
-/// iGPU while the compositor allocates on NVIDIA).
-///
-/// The right oracle is which device allocated the capture buffers; that plumbing
-/// is not here. Shared with every capture-modifier probe so capture and encode
-/// never disagree about the device across an in-place resize that does not
-/// renegotiate.
+/// The Vulkan device that owns `node`, the session GPU, when it is not a CPU and has a
+/// graphics+compute family. No other device is tried: it would import the capture across GPUs.
+/// Every capture-modifier probe picks here too, so capture and encode never disagree.
 ///
 /// # Safety
 /// `instance` must be live; only physical-device property/queue queries.
-pub(crate) unsafe fn select_physical_device(instance: &ash::Instance) -> Result<PickedDevice> {
-    for pd in instance.enumerate_physical_devices()? {
+pub(crate) unsafe fn select_physical_device(
+    instance: &ash::Instance,
+    node: &std::path::Path,
+) -> Result<PickedDevice> {
+    let (rdev, pci) = (node_rdev(node), node_pci_address(node));
+    let owner = instance
+        .enumerate_physical_devices()?
+        .into_iter()
+        .find(|&pd| device_owns_node(instance, pd, rdev, pci));
+    if let Some(pd) = owner {
         let props = instance.get_physical_device_properties(pd);
-        if props.device_type == vk::PhysicalDeviceType::CPU {
-            continue;
-        }
-        let Some(family) = instance
+        let family = instance
             .get_physical_device_queue_family_properties(pd)
             .iter()
             .position(|q| {
                 q.queue_flags
                     .contains(vk::QueueFlags::GRAPHICS | vk::QueueFlags::COMPUTE)
-            })
-        else {
-            continue;
-        };
-        #[cfg(not(feature = "pyrowave"))]
-        let _ = family;
-        return Ok(PickedDevice {
-            pd,
-            #[cfg(feature = "pyrowave")]
-            family: family as u32,
-            #[cfg(feature = "pyrowave")]
-            vendor_id: props.vendor_id,
-            #[cfg(feature = "pyrowave")]
-            device_id: props.device_id,
-        });
+            });
+        if let Some(family) = family.filter(|_| props.device_type != vk::PhysicalDeviceType::CPU) {
+            #[cfg(not(feature = "pyrowave"))]
+            let _ = family;
+            return Ok(PickedDevice {
+                pd,
+                #[cfg(feature = "pyrowave")]
+                family: family as u32,
+                #[cfg(feature = "pyrowave")]
+                vendor_id: props.vendor_id,
+                #[cfg(feature = "pyrowave")]
+                device_id: props.device_id,
+            });
+        }
     }
     Err(anyhow::anyhow!(
-        "no Vulkan GPU with a graphics+compute queue"
+        "no Vulkan GPU with a graphics+compute queue owns {}",
+        node.display()
     ))
 }
 
-/// DRM modifiers this device can import as a SAMPLED packed-RGB image for
-/// `fourcc`. The upper bound every capture offer narrows from; driver order,
-/// deduplicated, one memory plane. Unknown fourcc, or no loader/instance/device,
-/// is an empty list, not an error.
-#[cfg(feature = "pyrowave")]
-pub(crate) fn sampled_capture_modifiers(fourcc: u32) -> Vec<u64> {
-    sampled_modifiers(fourcc, None).unwrap_or_default()
-}
-
-/// [`sampled_capture_modifiers`] of the device that owns `node`: the VA lane's candidates. A
-/// VA driver imports its own device's layouts, and on a hybrid the first Vulkan device is the
-/// other GPU. `None` when no Vulkan device owns the node: VA runs without a Vulkan driver.
+/// DRM modifiers the Vulkan device that owns `node` imports as a SAMPLED packed-RGB image for
+/// `fourcc`: the upper bound every capture offer narrows from. Driver order, deduplicated, one
+/// memory plane. `None` when no Vulkan device owns the node (VA runs without a Vulkan driver);
+/// an unknown fourcc is an empty list.
 pub(crate) fn node_capture_modifiers(fourcc: u32, node: &std::path::Path) -> Option<Vec<u64>> {
-    sampled_modifiers(fourcc, Some(node))
+    sampled_modifiers(fourcc, node)
 }
 
-/// The list of `node`'s owner, or of the first usable device without a `node`. `None` is a
-/// `node` no device owns; every other failure is an empty list.
-fn sampled_modifiers(fourcc: u32, node: Option<&std::path::Path>) -> Option<Vec<u64>> {
+/// The box GPU's render node, which device tests open.
+#[cfg(test)]
+pub(crate) fn box_node() -> std::path::PathBuf {
+    pf_gpu::session::box_gpu()
+        .map(|g| g.node().to_path_buf())
+        .expect("a GPU")
+}
+
+/// The list of `node`'s owner. `None` when no loader, instance or device owns `node`; an
+/// unknown fourcc is an empty list.
+fn sampled_modifiers(fourcc: u32, node: &std::path::Path) -> Option<Vec<u64>> {
     let Some(fmt) = pf_zerocopy::drm::vk_format(fourcc) else {
         return Some(Vec::new());
     };
@@ -157,31 +152,25 @@ fn sampled_modifiers(fourcc: u32, node: Option<&std::path::Path>) -> Option<Vec<
     // returning; nothing borrows across the call.
     unsafe {
         let Ok(entry) = ash::Entry::load() else {
-            return node.is_none().then(Vec::new);
+            return None;
         };
         let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_3);
         let Ok(instance) = entry.create_instance(
             &vk::InstanceCreateInfo::default().application_info(&app),
             None,
         ) else {
-            return node.is_none().then(Vec::new);
+            return None;
         };
-        let pd = match node {
-            Some(n) => {
-                let (rdev, pci) = (node_rdev(n), node_pci_address(n));
-                let owner = instance
-                    .enumerate_physical_devices()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .find(|&pd| device_owns_node(&instance, pd, rdev, pci));
-                if owner.is_none() {
-                    instance.destroy_instance(None);
-                    return None;
-                }
-                owner
-            }
-            None => select_physical_device(&instance).ok().map(|p| p.pd),
-        };
+        let (rdev, pci) = (node_rdev(node), node_pci_address(node));
+        let pd = instance
+            .enumerate_physical_devices()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|&pd| device_owns_node(&instance, pd, rdev, pci));
+        if pd.is_none() {
+            instance.destroy_instance(None);
+            return None;
+        }
         let mods = pd
             .map(|pd| {
                 let mut out: Vec<u64> = Vec::new();

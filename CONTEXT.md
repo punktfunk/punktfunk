@@ -122,6 +122,13 @@ compositor that leaves a monitor dark after a client powered it off needs one.
 
 ## Video
 
+**Session GPU**: the graphics card one Linux stream captures and encodes on. It is the card whose
+memory holds the frames: the one the host pinned a gamescope it starts to, else the box GPU.
+Every encoder and the codecs offered follow it, so a frame never crosses cards.
+
+**Box GPU**: the card the box's own desktop draws on, as its compositor reports it; before any
+report, the card the firmware lit at boot. A game started on the box runs there.
+
 **Hand-back**: the instant a decoder returns a picture to its client: MediaCodec's output
 callback on Android, the decode call returning on the desktop (the core's `returned`). Most
 decoders hand back written pixels. A Qualcomm decoder given its output-fence keys hands back
@@ -160,6 +167,14 @@ dropped. A buffer the host holds goes back to the driver when the encoder lets g
 
 **Pose plane**: shared memory the host writes the newest head, controller and eye poses into and
 the VR driver reads without a system call. A read returns one whole sample or none.
+
+**Tracking generation**: a number the client's head tracker raises each time it starts over, as
+after reports that arrive out of step. Poses of two generations are measured from different
+origins, so a frame drawn for one is never turned by a pose of the other. It stays off the wire.
+
+**Waiting room**: a dim, empty space with a floor and a horizon that the client draws in the
+headset, following the head, whenever no fresh frame is there to show. It also fills any part
+of an eye a frame does not cover.
 
 ## Controllers
 

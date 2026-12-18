@@ -152,7 +152,7 @@ mod vk_valve_rgb;
 #[path = "enc/linux/vk_intra_refresh.rs"]
 mod vk_intra_refresh;
 // Shared ash helpers (dmabuf import, image/memory, the device pick) for the
-// Linux Vulkan backends — plus `sampled_capture_modifiers`, which the VAAPI
+// Linux Vulkan backends — plus `node_capture_modifiers`, which the VAAPI
 // modifier offer needs even without those features.
 #[cfg(target_os = "linux")]
 #[path = "enc/linux/vk_util.rs"]

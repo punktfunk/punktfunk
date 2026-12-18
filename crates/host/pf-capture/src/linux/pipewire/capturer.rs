@@ -388,7 +388,7 @@ fn spawn_pipewire(
     };
     // Receiver attaches to the loop; sender fires in `Drop`.
     let (quit_tx, quit_rx) = ::pipewire::channel::channel::<PwCtl>();
-    let zerocopy = allow_zerocopy && pf_zerocopy::enabled();
+    let zerocopy = allow_zerocopy && !policy.cpu_copy && pf_zerocopy::enabled();
     // HDR cannot ride SHM: FORCE_SHM drops the HDR offer (SDR, loudly).
     let force_shm = opts.knobs.force_shm;
     let want_hdr = if want_hdr && force_shm {

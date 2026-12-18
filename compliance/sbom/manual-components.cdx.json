@@ -217,7 +217,7 @@
       "type": "library",
       "name": "halliday",
       "version": "328ce69",
-      "description": "PS VR2 protocol parsers and head tracker, seven source files copied into crates/client/pf-psvr2/src/vendor/halliday; each file's header names its upstream path and any change. Carries layouts from Monado's psvr2 driver (BSL-1.0) and the prediction scheme of GAV PSVR2 Player (MIT)",
+      "description": "PS VR2 protocol parsers and head tracker, seven source files copied into crates/client/pf-psvr2/src/vendor/halliday; each file's header names its upstream path and any change. Carries layouts from Monado's psvr2 driver (BSL-1.0) and the prediction scheme of GAV PSVR2 Player (MIT). The lens model and its table are ported to Swift in clients/apple/Sources/PunktfunkKit/VR/vendor",
       "licenses": [
         {
           "expression": "MIT AND BSL-1.0"

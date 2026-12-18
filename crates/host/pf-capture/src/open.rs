@@ -132,6 +132,11 @@ pub struct ZeroCopyPolicy {
     /// encoder reads them (`pf_encode` `Resolved::planar_capture_modifiers`). `None` keeps
     /// LINEAR; an empty list offers no planar format.
     pub planar_modifiers: Option<Vec<u64>>,
+    /// The producer allocates on another GPU than the encoder's, or did not say where: capture
+    /// copies through the CPU and hands over no dmabuf.
+    pub cpu_copy: bool,
+    /// The VA encoder's driver rounds a linear import pitch: iHD, on an Intel session GPU.
+    pub va_rounds_linear_pitch: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -433,6 +438,13 @@ pub fn output_hdr(output_name: &str) -> Option<bool> {
 #[cfg(target_os = "linux")]
 pub fn direct_hdr_globals() -> bool {
     crate::linux::hdr_capture_globals()
+}
+
+/// The `dev_t` the compositor listening on `socket` names as the GPU it renders on (linux-dmabuf
+/// v4 `main_device`). `None` when it does not answer in two seconds or has no linux-dmabuf v4.
+#[cfg(target_os = "linux")]
+pub fn compositor_main_device(socket: &std::path::Path) -> Option<u64> {
+    crate::linux::main_device(socket)
 }
 
 /// What an IDD-push capturer opens for. Named fields: four adjacent bools transpose silently,

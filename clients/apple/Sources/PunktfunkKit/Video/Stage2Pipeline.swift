@@ -1656,6 +1656,8 @@ public final class Stage2Pipeline {
     private let presenter: MetalVideoPresenter
     private let decoder: VideoDecoder
     private let decodedSink: DecodedVideoSink?
+    /// Takes every decoded frame in place of the pipeline's own presenter (`init`'s `onReady`).
+    private let onReady: (@Sendable (ReadyFrame) -> Void)?
     /// When `renderTick` last logged the decoded sink's metrics. Main thread.
     private var lastPlaneLine: CFTimeInterval = 0
     /// Presentation mechanism, fixed for the pipeline lifetime and resolved per session by
@@ -1729,7 +1731,8 @@ public final class Stage2Pipeline {
     /// falls back to the stage-1 presenter. `pacing` also selects the decoded video sink when its
     /// `videoRenderer` is supplied. `gateDepth` bounds glass presents; `vsyncPaced` schedules
     /// macOS smoothness, while `adaptiveSlotPaced` schedules latency onto the ordinary
-    /// display-link grid.
+    /// display-link grid. `onReady` takes each decoded frame on the decoder's callback thread
+    /// instead, and the pipeline then starts no present thread: the VR session's hand-off.
     public init?(
         endToEndMeter: LatencyMeter?,
         videoRenderer: AVSampleBufferVideoRenderer? = nil,
@@ -1737,7 +1740,8 @@ public final class Stage2Pipeline {
         gateDepth: Int = 1,
         storePolicy: FrameStorePolicy = .newestWins,
         vsyncPaced: Bool = false,
-        adaptiveSlotPaced: Bool = false
+        adaptiveSlotPaced: Bool = false,
+        onReady: (@Sendable (ReadyFrame) -> Void)? = nil
     ) {
         let decodedSink: DecodedVideoSink?
         if pacing == .decoded {
@@ -1757,6 +1761,7 @@ public final class Stage2Pipeline {
             policy: pacing == .deadline && storePolicy == .newestWins ? .newestTwo : storePolicy)
         self.endToEndMeter = endToEndMeter
         self.decodedSink = decodedSink
+        self.onReady = onReady
         switch storePolicy {
         case .newestWins, .newestTwo: self.cadence = nil
         case .fifo: self.cadence = CadenceClock(tuning: .snapping())
@@ -1795,6 +1800,10 @@ public final class Stage2Pipeline {
                 // keeps its last good drawable until a proven re-anchor lifts it.
                 if recovery.decoded(flags: frame.flags) { return }
                 if case .video(_, let isHDR) = frame.image { frameHDR.note(isHDR) }
+                if let onReady {
+                    onReady(frame)
+                    return
+                }
                 if let decodedSink {
                     let submitStarted = CACurrentMediaTime()
                     let submitted = decodedSink.submit(frame)
@@ -1828,7 +1837,8 @@ public final class Stage2Pipeline {
     }
     #endif
 
-    /// Start the AU pump, decoder, and selected presentation loop on the main thread.
+    /// Start the AU pump, decoder, and selected presentation loop on the main thread. A pipeline
+    /// built with `onReady` starts no presentation loop.
     ///
     /// `onFrame` fires at receipt for host/network metering. `onDecodedSize` reports coded-size
     /// changes, `onFrameHDR` the decoded frames' HDR state as it changes, and `onSessionEnd`
@@ -1884,7 +1894,7 @@ public final class Stage2Pipeline {
                 device: presenter.metalDevice, queue: presenter.metalQueue,
                 hud: hud, stats: debugStats, cadence: cadence, rateHint: frameRateHint,
                 onFrame: onFrame, onSessionEnd: onSessionEnd, onDecodedSize: onDecodedSize,
-                frameHDR: frameHDR,
+                onReady: onReady, frameHDR: frameHDR,
                 onHdrMeta: { [weak presenter] meta in presenter?.setHdrMeta(meta) },
                 screen: screen)
             : Self.makeVideoToolboxPump(
@@ -1904,8 +1914,9 @@ public final class Stage2Pipeline {
             vsync: connection.settings.vsync, vsyncPaced: vsyncPaced,
             adaptiveSlotPaced: adaptiveSlotPaced)
         frameRateHint.stagePace(policy.label(pacing))
-        // The video plane has no present thread: `renderTick` stamps and flushes its line.
-        if decodedSink != nil { return }
+        // The video plane has no present thread: `renderTick` stamps and flushes its line. A
+        // pipeline with `onReady` hands its frames on and presents nothing itself.
+        if decodedSink != nil || onReady != nil { return }
 
         // The present half. Deadline pacing (stage-4) swaps it wholesale: a CAMetalDisplayLink
         // vends the drawables and its per-refresh updates co-drive the render thread. The policy
@@ -2740,11 +2751,12 @@ public final class Stage2Pipeline {
     }
 
     /// The PyroWave pump: AUs go straight into the Metal wavelet decoder (no VideoToolbox, no
-    /// format descriptions), decoded planes ride the same ready ring / render thread. All-intra
-    /// stream, so none of the VT pump's recovery machinery applies: keyframe/RFI requests are
-    /// silenced host-side for this codec, and a lossy (partial-delivery) frame is MEANT to
-    /// present as localized blur — never a freeze. Static + capture-by-parameter for the same
-    /// reason the VT pump avoids capturing `self` (a missed stop must not leak a live pipeline).
+    /// format descriptions), decoded planes ride the same ready ring / render thread, or go to
+    /// `onReady` when set. All-intra stream, so none of the VT pump's recovery machinery
+    /// applies: keyframe/RFI requests are silenced host-side for this codec, and a lossy
+    /// (partial-delivery) frame is MEANT to present as localized blur — never a freeze. Static +
+    /// capture-by-parameter for the same reason the VT pump avoids capturing `self` (a missed
+    /// stop must not leak a live pipeline).
     private nonisolated static func makePyroWavePump(
         connection: PunktfunkConnection, token: StopFlag, pumpStopped: DispatchSemaphore,
         ring: FrameStore<ReadyFrame>, renderSignal: DispatchSemaphore,
@@ -2753,6 +2765,7 @@ public final class Stage2Pipeline {
         onFrame: (@Sendable (AccessUnit) -> Void)?,
         onSessionEnd: (@Sendable () -> Void)?,
         onDecodedSize: (@Sendable (Int, Int) -> Void)?,
+        onReady: (@Sendable (ReadyFrame) -> Void)?,
         frameHDR: FrameHDRReporter,
         onHdrMeta: (@Sendable (PunktfunkConnection.HdrMeta) -> Void)?,
         screen: UInt8
@@ -2828,6 +2841,7 @@ public final class Stage2Pipeline {
                         // receipt→pull is the HUD's separate client-queue term).
                         let receivedNs = au.pulledNs
                         let flags = au.flags
+                        let frameIndex = au.frameIndex
                         // In the pool already, or copied into a slot: an AU the core assembled
                         // on the heap, or one a mode switch made too big for this pool — which
                         // then gives way to one that fits, from the next frame on.
@@ -2853,15 +2867,16 @@ public final class Stage2Pipeline {
                             stats.decoded(
                                 isRepeat: flags & PunktfunkConnection.userFlagRepeat != 0)
                             frameHDR.note(planes.pq)
+                            let frame = ReadyFrame(
+                                ptsNs: ptsNs, receivedNs: receivedNs, decodedNs: decodedNs,
+                                image: .planar(planes), flags: flags, frameIndex: frameIndex)
+                            if let onReady {
+                                onReady(frame)
+                                return
+                            }
                             // Same cadence sample as the VideoToolbox half: the wavelet decode's
                             // completion IS this frame's presentable instant.
-                            ring.submit(
-                                Stage2Pipeline.dated(
-                                    ReadyFrame(
-                                        ptsNs: ptsNs, receivedNs: receivedNs,
-                                        decodedNs: decodedNs, image: .planar(planes),
-                                        flags: flags),
-                                    by: cadence, hint: rateHint))
+                            ring.submit(Stage2Pipeline.dated(frame, by: cadence, hint: rateHint))
                             renderSignal.signal()
                         }
                         if submitted {

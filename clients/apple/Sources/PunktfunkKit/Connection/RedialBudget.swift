@@ -1,6 +1,7 @@
 // The core's redial budget for one stream (`punktfunk_redial_*`): the wait before dialing a lost
 // session's host again. A redial that connects carries the budget on; a dial the player starts
-// takes a new one. Main actor only, like the session that holds it.
+// takes a new one. One caller at a time: the app's session on the main actor, or a VR stream on
+// its serial queue.
 
 import Foundation
 import PunktfunkCore

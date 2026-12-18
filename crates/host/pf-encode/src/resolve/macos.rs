@@ -104,6 +104,7 @@ mod tests {
         Resolved::new(ResolveInputs {
             pref: "auto".into(),
             gpu: String::new(),
+            node: std::path::PathBuf::new(),
             vulkan_row: false,
             nvidia: false,
             intel: false,

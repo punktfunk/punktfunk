@@ -32,7 +32,7 @@ pub fn open_video(resolved: &Resolved, params: OpenParams) -> Result<Box<dyn Enc
              the pointer is missing from the stream unless the capturer composites it"
         );
     }
-    Ok(track_session(inner, backend))
+    Ok(track_on(inner, backend, resolved.gpu_info()))
 }
 
 /// Tie `inner` to a `pf_gpu` live-session record labelled `backend` — the label of the
@@ -41,6 +41,15 @@ pub fn open_video(resolved: &Resolved, params: OpenParams) -> Result<Box<dyn Enc
 /// encoder ends the record. Public for encoders opened outside [`open_video`] (the Windows
 /// driver proxy).
 pub fn track_session(inner: Box<dyn Encoder>, backend: &'static str) -> Box<dyn Encoder> {
+    track_on(inner, backend, pf_gpu::selected_gpu().map(|s| s.info))
+}
+
+/// [`track_session`] on `gpu`, the GPU the encoder opened on.
+fn track_on(
+    inner: Box<dyn Encoder>,
+    backend: &'static str,
+    gpu: Option<pf_gpu::GpuInfo>,
+) -> Box<dyn Encoder> {
     let gpu = if backend == "software" {
         pf_gpu::ActiveGpu {
             id: String::new(),
@@ -49,11 +58,11 @@ pub fn track_session(inner: Box<dyn Encoder>, backend: &'static str) -> Box<dyn 
             backend,
         }
     } else {
-        match pf_gpu::selected_gpu() {
-            Some(sel) => pf_gpu::ActiveGpu {
-                id: sel.info.id,
-                name: sel.info.name,
-                vendor_id: sel.info.vendor_id,
+        match gpu {
+            Some(info) => pf_gpu::ActiveGpu {
+                id: info.id,
+                name: info.name,
+                vendor_id: info.vendor_id,
                 backend,
             },
             None => pf_gpu::ActiveGpu {

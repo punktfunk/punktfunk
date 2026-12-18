@@ -1,0 +1,297 @@
+// One refresh of the PS VR2's panel, drawn on the GPU: each eye through its lens mesh, showing
+// the newest frame turned to the head's pose over the waiting room. It draws into any texture,
+// so the presenter draws into the display link's drawable and a test into an offscreen one.
+//
+// Axes are OpenVR's tracking axes end to end: metres, +x right, +y up, -z forward. An eye looks
+// down its own -z; a point of its picture at tangents (x, y-down) looks along (x, -y, -1).
+
+#if os(macOS)
+import CoreVideo
+import Metal
+import simd
+
+/// The head at the moment a refresh is seen: the centre between the eyes, and the turn from head
+/// axes to tracking axes.
+struct VrView: Equatable {
+    var position: SIMD3<Float>
+    var orientation: simd_quatf
+
+    static let origin = VrView(position: .zero, orientation: simd_quatf(ix: 0, iy: 0, iz: 0, r: 1))
+}
+
+/// A converted frame as one refresh draws it. `toFrame` turns the eye's axes now into the eye's
+/// axes the frame was drawn for; `weight` is how much of the frame covers the waiting room.
+struct VrFrameDraw {
+    let texture: MTLTexture
+    let toFrame: simd_float3x3
+    let weight: Float
+}
+
+/// The lens shader's `Eye`, field for field: 144 bytes.
+struct VrEyeUniform {
+    var head: simd_float3x3
+    var toFrame: simd_float3x3
+    var tangents: SIMD4<Float>
+    var origin: SIMD4<Float>
+    var frame: SIMD4<Float>
+    var room: SIMD4<Float>
+}
+
+final class VrRenderer {
+    /// 10 bits: the lens pass resamples every pixel, and the waiting room's dark gradients band
+    /// in 8. The first presenter prototype showed this format on the headset at 120 Hz.
+    static let pixelFormat: MTLPixelFormat = .bgr10a2Unorm
+    /// The code value an SDR frame's white lands at, at the headset's own brightness.
+    static let sdrWhite: Float = 1
+    /// The waiting room's floor lies this far under the head where the room was placed: between
+    /// a seated eye height (about 1.2 m) and a standing one (about 1.6 m).
+    static let eyeHeightM: Float = 1.4
+
+    let device: MTLDevice
+    let queue: MTLCommandQueue
+    private let pipeline: MTLRenderPipelineState
+    private let video: MetalVideoPresenter.Pipelines
+    private let cache: CVMetalTextureCache
+    private let eyes: [Eye]
+    /// Bound in place of a frame, so the shader always has a texture.
+    private let noFrame: MTLTexture
+    /// Three frame textures, used in turn: a refresh that took the newest frame just before the
+    /// next one arrived still reads the frame it took, unless two more arrive before it encodes.
+    private var frames: [MTLTexture] = []
+    private var nextFrame = 0
+    /// Reused each refresh; only the target changes.
+    private let pass = MTLRenderPassDescriptor()
+
+    private struct Eye {
+        let vertices: MTLBuffer
+        let indices: MTLBuffer
+        let count: Int
+        let tangents: SIMD4<Float>
+        let offset: SIMD3<Float>
+    }
+
+    /// `meshes` overrides the lens meshes, left eye first: a test draws through a plain grid.
+    init?(optics: Psvr2Optics, meshes: [Psvr2Lens.Mesh]? = nil) {
+        guard let video = MetalVideoPresenter.pipelines, let queue = video.device.makeCommandQueue(),
+              let library = try? video.device.makeLibrary(source: Self.shaderSource, options: nil)
+        else { return nil }
+        let device = video.device
+        var cache: CVMetalTextureCache?
+        CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, device, nil, &cache)
+        let one = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm, width: 1, height: 1, mipmapped: false)
+        guard let cache, let noFrame = device.makeTexture(descriptor: one) else { return nil }
+        let d = MTLRenderPipelineDescriptor()
+        d.vertexFunction = library.makeFunction(name: "vr_lens_vs")
+        d.fragmentFunction = library.makeFunction(name: "vr_lens_fs")
+        d.colorAttachments[0].pixelFormat = Self.pixelFormat
+        guard let pipeline = try? device.makeRenderPipelineState(descriptor: d) else { return nil }
+        var eyes: [Eye] = []
+        for eye in Psvr2Lens.Eye.allCases {
+            let mesh = meshes?[eye.rawValue] ?? optics.mesh(eye)
+            guard let v = device.makeBuffer(
+                    bytes: mesh.vertices, length: mesh.vertices.count * MemoryLayout<Psvr2Lens.Vertex>.stride),
+                  let i = device.makeBuffer(bytes: mesh.indices, length: mesh.indices.count * 4)
+            else { return nil }
+            eyes.append(Eye(vertices: v, indices: i, count: mesh.indices.count,
+                            tangents: optics.projection(eye), offset: optics.eyeOffset(eye)))
+        }
+        self.device = device
+        self.queue = queue
+        self.pipeline = pipeline
+        self.video = video
+        self.cache = cache
+        self.noFrame = noFrame
+        self.eyes = eyes
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+        pass.colorAttachments[0].storeAction = .store
+    }
+
+    /// Encodes both eyes into `target`, a `pixelFormat` texture the panel's size. `room` is the
+    /// floor point the waiting room is centred on. The frame holds both eyes side by side, left
+    /// first, each drawn with that eye's projection. Allocates nothing of its own.
+    func encode(_ cb: MTLCommandBuffer, into target: MTLTexture, view: VrView, room: SIMD3<Float>,
+                frame: VrFrameDraw? = nil) {
+        pass.colorAttachments[0].texture = target
+        guard let encoder = cb.makeRenderCommandEncoder(descriptor: pass) else { return }
+        encoder.setRenderPipelineState(pipeline)
+        let texture = frame?.texture ?? noFrame
+        encoder.setFragmentTexture(texture, index: 0)
+        let head = simd_float3x3(view.orientation)
+        for (i, eye) in eyes.enumerated() {
+            var side = Float(i)
+            var u = VrEyeUniform(
+                head: head, toFrame: frame?.toFrame ?? matrix_identity_float3x3, tangents: eye.tangents,
+                origin: SIMD4(view.position + view.orientation.act(eye.offset), frame?.weight ?? 0),
+                frame: SIMD4(side / 2, 0.5, 0.5 / Float(texture.width), 0), room: SIMD4(room, 0))
+            encoder.setVertexBuffer(eye.vertices, offset: 0, index: 0)
+            encoder.setVertexBytes(&side, length: MemoryLayout<Float>.size, index: 1)
+            encoder.setFragmentBytes(&u, length: MemoryLayout<VrEyeUniform>.stride, index: 0)
+            encoder.drawIndexedPrimitives(
+                type: .triangle, indexCount: eye.count, indexType: .uint32, indexBuffer: eye.indices,
+                indexBufferOffset: 0)
+        }
+        encoder.endEncoding()
+    }
+
+    /// Turns a decoded frame into RGB once, with the video presenter's own shaders, so each
+    /// refresh samples one texture. Call from one thread at a time. The conversion runs on the
+    /// GPU before any refresh encoded after this returns.
+    func convert(_ image: ReadyImage) -> MTLTexture? {
+        var csc: CscUniform
+        var planes: [MTLTexture]
+        var keep: Any
+        let pipeline: MTLRenderPipelineState
+        switch image {
+        case .video(let buffer, _):
+            let tenBit = MetalVideoPresenter.tenBitBuffer(buffer)
+            guard let y = MetalVideoPresenter.makeTexture(
+                      buffer, plane: 0, format: tenBit ? .r16Unorm : .r8Unorm, cache: cache),
+                  let c = MetalVideoPresenter.makeTexture(
+                      buffer, plane: 1, format: tenBit ? .rg16Unorm : .rg8Unorm, cache: cache),
+                  let yt = CVMetalTextureGetTexture(y), let ct = CVMetalTextureGetTexture(c)
+            else { return nil }
+            csc = CscRows.rows(CscRows.signal(of: buffer), depth: tenBit ? 10 : 8, msbPacked: tenBit)
+            planes = [yt, ct]
+            keep = [y, c, buffer]
+            pipeline = video.sdr
+            CVMetalTextureCacheFlush(cache, 0)
+        case .planar(let p):
+            csc = p.csc
+            planes = [p.y, p.cb, p.cr]
+            keep = p
+            pipeline = video.planar
+        }
+        let w = planes[0].width, h = planes[0].height
+        if frames.first?.width != w || frames.first?.height != h {
+            // A 10-bit stream is cut to 8 bits here; the HDR route needs a wider texture.
+            let d = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .bgra8Unorm, width: w, height: h, mipmapped: false)
+            d.usage = [.renderTarget, .shaderRead]
+            d.storageMode = .private
+            frames = (0..<3).compactMap { _ in device.makeTexture(descriptor: d) }
+        }
+        guard frames.count == 3, let cb = queue.makeCommandBuffer() else { return nil }
+        let target = frames[nextFrame]
+        nextFrame = (nextFrame + 1) % 3
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = target
+        pass.colorAttachments[0].loadAction = .dontCare
+        pass.colorAttachments[0].storeAction = .store
+        guard let encoder = cb.makeRenderCommandEncoder(descriptor: pass) else { return nil }
+        var rects = UvRects(frame: SIMD4(0, 0, 1, 1), luma: SIMD4(0, 0, 1, 1), mode: .zero)
+        encoder.setRenderPipelineState(pipeline)
+        encoder.setVertexBytes(&rects, length: MemoryLayout<UvRects>.stride, index: 0)
+        for (i, t) in planes.enumerated() { encoder.setFragmentTexture(t, index: i) }
+        encoder.setFragmentBytes(&csc, length: MemoryLayout<CscUniform>.stride, index: 0)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        encoder.endEncoding()
+        cb.addCompletedHandler { _ in withExtendedLifetime(keep) {} }
+        cb.commit()
+        return target
+    }
+
+    /// The waiting room: a dim floor with a 1 m grid under a darker sky, a faint band of light at
+    /// the horizon and a pool of light round the room's centre. Every colour stays under a fifth
+    /// of SDR white: a bright full field glares in a headset.
+    private static let shaderSource = """
+    #include <metal_stdlib>
+    using namespace metal;
+
+    struct MeshVertex { float2 position; float2 uvR; float2 uvG; float2 uvB; };
+
+    struct LensOut {
+        float4 position [[position]];
+        float2 uvR;
+        float2 uvG;
+        float2 uvB;
+    };
+
+    // `VrEyeUniform` in Swift. `head` turns eye axes into tracking axes; `toFrame` turns them
+    // into the axes the frame was drawn in. Tangents are left, right, top, bottom with y down.
+    // `origin.xyz` is the eye in tracking space, `origin.w` the frame's weight; `frame.xy` is
+    // the eye's left edge and width in the frame texture, `frame.z` half a texel; `room.xyz`
+    // is the floor point the room is centred on.
+    struct Eye {
+        float3x3 head;
+        float3x3 toFrame;
+        float4 tangents;
+        float4 origin;
+        float4 frame;
+        float4 room;
+    };
+
+    constant float3 HORIZON = float3(0.16, 0.17, 0.19);
+    constant float3 ZENITH = float3(0.05, 0.055, 0.07);
+    constant float3 GLOW = float3(0.03, 0.03, 0.028);
+    constant float3 FLOOR = float3(0.09, 0.09, 0.095);
+    constant float3 POOL = float3(0.05, 0.047, 0.043);
+    constant float3 LINES = float3(0.055, 0.06, 0.07);
+
+    vertex LensOut vr_lens_vs(uint vid [[vertex_id]], const device MeshVertex *mesh [[buffer(0)]],
+                              constant float &side [[buffer(1)]]) {
+        MeshVertex m = mesh[vid];
+        LensOut o;
+        o.position = float4(side + m.position.x - 1.0, 1.0 - 2.0 * m.position.y, 0.0, 1.0);
+        o.uvR = m.uvR;
+        o.uvG = m.uvG;
+        o.uvB = m.uvB;
+        return o;
+    }
+
+    static float3 ray(float2 uv, float4 t) {
+        return normalize(float3(mix(t.x, t.y, uv.x), -mix(t.z, t.w, uv.y), -1.0));
+    }
+
+    static float3 room(float3 o, float3 d, float3 centre) {
+        float3 sky = mix(HORIZON, ZENITH, smoothstep(0.0, 0.5, d.y)) + GLOW * exp(-abs(d.y) * 30.0);
+        if (d.y > -1e-4 || o.y <= centre.y) return sky;
+        float t = (centre.y - o.y) / d.y;
+        float2 p = (o + t * d).xz - centre.xz;
+        // Lines 2 cm wide, softened over about two pixels at this distance, gone where they
+        // would shimmer.
+        float aa = t * 0.002;
+        float2 cell = abs(fract(p + 0.5) - 0.5);
+        float line = (1.0 - smoothstep(0.01, 0.01 + aa, min(cell.x, cell.y))) * saturate(1.0 - aa * 25.0);
+        float3 floor = FLOOR + POOL * exp(-dot(p, p) / 8.0) + LINES * line;
+        return mix(floor, sky, 1.0 - exp(-t * 0.08));
+    }
+
+    // The frame's edge fades into the room over this share of the eye's width, about 20 panel
+    // pixels: a hard edge flickers as the head turns.
+    constant float EDGE = 0.01;
+
+    // The frame along eye ray `d`, with its cover in alpha: 0 where the frame does not reach.
+    static float4 framed(float3 d, texture2d<float> tex, constant Eye &e) {
+        float3 f = e.toFrame * d;
+        if (e.origin.w <= 0.0 || f.z > -1e-4) return 0.0;
+        float2 uv = (float2(f.x, -f.y) / -f.z - e.tangents.xz) / (e.tangents.yw - e.tangents.xz);
+        float2 inside = min(uv, 1.0 - uv);
+        float cover = smoothstep(0.0, EDGE, min(inside.x, inside.y));
+        if (cover <= 0.0) return 0.0;
+        // Clamped half a texel inside the eye, so the other eye never bleeds in at the seam.
+        float x = clamp(e.frame.x + uv.x * e.frame.y, e.frame.x + e.frame.z, e.frame.x + e.frame.y - e.frame.z);
+        constexpr sampler s(filter::linear, address::clamp_to_edge);
+        return float4(tex.sample(s, float2(x, uv.y)).rgb, cover * e.origin.w);
+    }
+
+    // One colour channel at a point of the lens's picture; outside the picture the panel is
+    // dark.
+    static float channel(float2 uv, int c, texture2d<float> tex, constant Eye &e) {
+        if (any(uv < 0.0) || any(uv > 1.0)) return 0.0;
+        float3 d = ray(uv, e.tangents);
+        float4 f = framed(d, tex, e);
+        return mix(room(e.origin.xyz, e.head * d, e.room.xyz), f.rgb, f.a)[c];
+    }
+
+    fragment float4 vr_lens_fs(LensOut in [[stage_in]], constant Eye &e [[buffer(0)]],
+                               texture2d<float> tex [[texture(0)]]) {
+        float3 c = float3(channel(in.uvR, 0, tex, e), channel(in.uvG, 1, tex, e),
+                          channel(in.uvB, 2, tex, e));
+        // HDR lands here: SDR white under the panel's peak, and PQ frames tone-mapped.
+        return float4(c * \(sdrWhite), 1.0);
+    }
+    """
+}
+#endif

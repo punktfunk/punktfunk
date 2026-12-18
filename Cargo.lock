@@ -3724,6 +3724,7 @@ dependencies = [
  "pf-win-display",
  "pf-zerocopy",
  "pipewire",
+ "socket2",
  "tokio",
  "tracing",
  "tracing-subscriber",

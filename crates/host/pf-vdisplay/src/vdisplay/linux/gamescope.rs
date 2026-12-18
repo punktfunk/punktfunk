@@ -388,12 +388,22 @@ impl GamescopeDisplay {
         }
         let inst = SPAWN_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let log = spawn_log_path(inst);
-        let child =
-            spawn(mode, app, inst, self.hdr, mm, self.isolation.as_ref()).inspect_err(|_| {
-                if freed_desktop_steam {
-                    give_desktop_steam_back();
-                }
-            })?;
+        // The rule the handshake chose the encoder's GPU by, so both land on one GPU.
+        let gpu = pf_gpu::session::session_gpu(true);
+        let child = spawn(
+            gpu.as_ref(),
+            mode,
+            app,
+            inst,
+            self.hdr,
+            mm,
+            self.isolation.as_ref(),
+        )
+        .inspect_err(|_| {
+            if freed_desktop_steam {
+                give_desktop_steam_back();
+            }
+        })?;
         let mut proc = GamescopeProc {
             child,
             freed_desktop_steam,
@@ -447,6 +457,7 @@ impl GamescopeDisplay {
         // every discovery then falls back to unscoped.
         out.seat = wayland_name_from_log(&log);
         out.pid = Some(pid);
+        out.gpu = gpu.map(|g| g.node().to_path_buf());
         self.join_name = out.seat.clone();
         tracing::info!(
             node_id,
@@ -520,6 +531,7 @@ fn attach_output(node_id: u32, mode: Mode, own: bool) -> VirtualOutput {
         input_output: None,
         seat: None,
         pid: None,
+        gpu: None,
         deferred_cast: None,
     }
 }
@@ -703,6 +715,7 @@ fn managed_output(node_id: u32, mode: Mode) -> VirtualOutput {
         input_output: None,
         seat: None,
         pid: None,
+        gpu: None,
         deferred_cast: None,
     }
 }

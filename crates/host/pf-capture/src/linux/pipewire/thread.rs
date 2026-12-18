@@ -306,7 +306,9 @@ fn listener_state(
         cursor_slot: ends.cursor_slot,
         importer: ends.importer,
         vaapi_passthrough: plan.vaapi_passthrough,
-        va_import: cfg.policy.backend_is_vaapi && !cfg.policy.pyrowave_session,
+        va_rounds_pitch: cfg.policy.backend_is_vaapi
+            && !cfg.policy.pyrowave_session
+            && cfg.policy.va_rounds_linear_pitch,
         // Same predicate `hdr_modifier_offers` used for the NVENC raw lane.
         hdr_tiled_raw,
         import_policy: plan.import_policy.for_ten_bit_sdr(opts.ten_bit_sdr),
@@ -1948,7 +1950,7 @@ mod callbacks {
                 cursor_slot: Default::default(),
                 importer: Default::default(),
                 vaapi_passthrough: false,
-                va_import: false,
+                va_rounds_pitch: false,
                 hdr_tiled_raw: false,
                 import_policy: ImportPolicy::default(),
                 import_state: ImportState::default(),

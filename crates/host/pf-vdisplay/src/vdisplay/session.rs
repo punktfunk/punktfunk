@@ -839,6 +839,38 @@ fn find_wayland_socket(env: &EnvProbe, runtime: &str, uid: u32) -> Option<String
     })
 }
 
+/// The Wayland socket `active`'s compositor process listens on: a `wayland-N` or
+/// `gamescope-N` in the runtime dir. `None` when nothing is live or it holds neither.
+/// The compositor's fd table names a socket a wrapper made for it (KWin). A compositor with
+/// file capabilities hides that table, so its socket is named by the pid that called `listen()`.
+#[cfg(target_os = "linux")]
+pub fn compositor_socket(active: &ActiveSession) -> Option<std::path::PathBuf> {
+    let pid = active.compositor_pid?;
+    let dir = std::path::Path::new(&active.env.xdg_runtime_dir);
+    let sockets: Vec<_> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| is_wayland_socket_name(n) || is_gamescope_socket_name(n))
+        .map(|n| dir.join(n))
+        .collect();
+    let held = |p: &std::path::PathBuf| listener_pid(&p.to_string_lossy(), &[pid]).is_some();
+    let listens = |p: &std::path::PathBuf| {
+        connect_within(p).is_ok_and(|s| crate::proc::listener_pid(&s) == Some(pid))
+    };
+    let found = sockets.iter().find(|p| held(p));
+    found
+        .or_else(|| sockets.iter().find(|p| listens(p)))
+        .cloned()
+}
+
+/// `gamescope-` and digits, as gamescope names its Wayland socket.
+#[cfg(target_os = "linux")]
+fn is_gamescope_socket_name(name: &str) -> bool {
+    name.strip_prefix("gamescope-")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// `wayland-` and digits, as `wl_display_add_socket_auto` names a compositor's socket. Other
 /// clients put sockets beside it under the same prefix (awww's `wayland-1-awww-daemon.sock`).
 #[cfg(target_os = "linux")]

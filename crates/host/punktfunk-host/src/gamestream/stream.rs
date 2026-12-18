@@ -355,12 +355,14 @@ fn run(
         // Re-runnable: the encode loop calls it again on a mid-stream capture loss.
         let GsSource {
             mut capturer,
+            encoder,
             compositor,
             route: gamescope_route,
             landed,
             #[cfg(target_os = "linux")]
             lease,
         } = open_gs_virtual_source(&cfg, app, command.as_deref(), life, true, device)?;
+        cfg.encoder = encoder;
         // GameStream holds a real display; without this, Windows `admit` budgets cannot see it.
         // `None` identity is the anonymous slot. A joiner's row is the owner's display at the
         // owner's mode. Dropped at the end of `run`.
@@ -794,6 +796,8 @@ fn blend_capable_metadata_cursor(cfg: &StreamConfig) -> bool {
 /// An opened virtual source.
 struct GsSource {
     capturer: Box<dyn Capturer>,
+    /// The resolution the capture opened against, which the stream's encoder opens with.
+    encoder: Arc<encode::Resolved>,
     compositor: crate::vdisplay::Compositor,
     route: Option<crate::vdisplay::GamescopeRoute>,
     landed: crate::session_launch::Landed,
@@ -807,8 +811,9 @@ struct GsSource {
 /// route, at its mode. Else the app's own `compositor` wins; otherwise the native plane's
 /// [`crate::compositor_route::resolve_compositor`] picks, pin included. Only a connect
 /// (`revive`) may revive a session, and only its display starts the launch: a rebuild never
-/// starts the game again. Re-run on mid-stream capture loss to follow a Desktop↔Game switch.
-/// The display it opens comes up in [`open_gs_source_on`].
+/// starts the game again. A connect's encoder is its route's session GPU's, which [`GsSource`]
+/// returns. Re-run on mid-stream capture loss to follow a Desktop↔Game switch. The display it
+/// opens comes up in [`open_gs_source_on`].
 fn open_gs_virtual_source(
     cfg: &StreamConfig,
     app: Option<&super::apps::AppEntry>,
@@ -841,6 +846,25 @@ fn open_gs_virtual_source(
             false,
             revive,
         )?
+    };
+    // A connect encodes on its route's session GPU when that GPU encodes the stream's codec and
+    // depth. A rebuild keeps the stream's encoder; a producer on another GPU is then copied.
+    #[cfg(target_os = "linux")]
+    let on_route;
+    #[cfg(target_os = "linux")]
+    let cfg = match revive
+        .then(|| crate::session_gpu::encoder_for(Some(compositor), gamescope_route.as_ref()))
+        .filter(|e| {
+            e.wire_caps() & cfg.codec.bit() != 0 && (!cfg.hdr || e.can_encode_10bit(cfg.codec))
+        }) {
+        Some(encoder) => {
+            on_route = StreamConfig {
+                encoder,
+                ..cfg.clone()
+            };
+            &on_route
+        }
+        None => cfg,
     };
     let vd = crate::vdisplay::open_for(compositor, device, None).context("open virtual display")?;
     let launch = command.filter(|_| revive);
@@ -921,6 +945,7 @@ fn open_gs_source_on(
     let capturer = gs_capture_output(vout, cfg, compositor, gamescope_route.as_ref())?;
     Ok(GsSource {
         capturer,
+        encoder: cfg.encoder.clone(),
         compositor,
         route: gamescope_route,
         landed,

@@ -55,8 +55,8 @@ pub(crate) struct GpuState {
     /// `PUNKTFUNK_RENDER_ADAPTER` when set. Windows honours it in `auto`; a manual pick
     /// overrides it.
     env_override: Option<String>,
-    /// `PUNKTFUNK_ENCODER` when pinned (`qsv` / `nvenc` / …, not `auto`). A vendor mismatch is
-    /// overridden at session open (adapter wins); the console uses this to flag a stale pin.
+    /// `PUNKTFUNK_ENCODER` when pinned (`qsv` / `nvenc` / …, not `auto`). A pin for another vendor
+    /// than the session's GPU resolves as `auto`; the console uses this to flag a stale pin.
     encoder_pin: Option<String>,
     selected: Option<ApiSelectedGpu>,
     active: Option<ApiActiveGpu>,
@@ -64,8 +64,8 @@ pub(crate) struct GpuState {
 
 #[derive(Deserialize, ToSchema)]
 pub(crate) struct SetGpuPreference {
-    /// `auto` (Windows: env pin, else max dedicated VRAM; Linux: NVIDIA when present, else the
-    /// encode render node) or `manual`.
+    /// `auto` (Windows: env pin, else max dedicated VRAM; Linux: the GPU the box's desktop
+    /// renders on) or `manual`.
     #[schema(example = "manual")]
     mode: String,
     /// Required for `manual`: a currently listed GPU `id`.
