@@ -89,19 +89,6 @@ pub const DEFAULT_PORT: u16 = pf_host_config::listen::MGMT_PORT;
 /// Filename [`publish_endpoint`] writes next to `mgmt-token`.
 const ENDPOINT_FILE: &str = "mgmt-endpoint";
 
-/// Bound port, recorded once by [`publish_endpoint`].
-static EFFECTIVE_PORT: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
-
-/// Bound mgmt port, or `0` when this process has no management API.
-///
-/// The native handshake puts this in the `Welcome` of every host but a seat's, so a client
-/// learns it on the already-authenticated connection. Same value as the endpoint file.
-/// `0` is required — advertising [`DEFAULT_PORT`] with no listener is worse
-/// than omitting the port.
-pub fn effective_port() -> u16 {
-    EFFECTIVE_PORT.get().copied().unwrap_or(0)
-}
-
 /// Write the bound loopback URL to `<config-dir>/mgmt-endpoint`. `true` when the file named
 /// another port before, so a reader that kept the old one dials the wrong listener.
 ///
@@ -111,9 +98,6 @@ pub fn effective_port() -> u16 {
 /// a `0.0.0.0` bind must not become a LAN URL (bearer admin is loopback-only).
 /// Best-effort: a write failure must not stop the host from serving.
 pub fn publish_endpoint(bind: SocketAddr) -> bool {
-    // Set [`effective_port`] before the write: a failed file write must not
-    // also drop the in-band Welcome port.
-    let _ = EFFECTIVE_PORT.set(bind.port());
     let dir = pf_paths::config_dir();
     if let Err(e) = pf_paths::create_private_dir(&dir) {
         tracing::warn!(error = %e, "config dir for the mgmt endpoint not created");

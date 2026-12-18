@@ -235,7 +235,8 @@ pub(crate) struct NativeServe {
     pub port: u16,
     /// Default on. `serve --open` turns it off. Pairing is armed on demand from the console.
     pub require_pairing: bool,
-    /// Management API TCP port, advertised over mDNS so a client browses the library on this IP.
+    /// Management API TCP port, advertised over mDNS and named in each `Welcome`, so a client
+    /// browses the library on this IP.
     pub mgmt_port: u16,
     /// Gates `_punktfunk._udp` and GameStream `_nvstream` together. See [`Punktfunk1Options::mdns`].
     pub mdns: bool,
@@ -427,6 +428,7 @@ pub(crate) async fn serve(
         host_fp: fingerprint,
         host_pq: pq_fingerprint,
         vr: vr.clone(),
+        mgmt_port,
     };
     // Secondary tier: a port it cannot bind must not take the streaming host down. Loud, though.
     if let Some(plane) = web {
@@ -627,6 +629,7 @@ async fn serve_connection(
         host_fp,
         host_pq,
         vr,
+        mgmt_port,
         ..
     } = host;
     // `serve_session` takes the slot once the peer has spoken: released while a knock is parked,
@@ -643,6 +646,7 @@ async fn serve_connection(
         &at.pairing_clocks,
         stats,
         vr,
+        mgmt_port,
         at.sem.clone(),
     )
     .await
@@ -1125,6 +1129,7 @@ async fn serve_session(
     pairing_clocks: &PairingClocks,
     stats: Arc<StatsRecorder>,
     vr: Option<Arc<stream::vr::VrHost>>,
+    mgmt_port: u16,
     // The session slots. An unpaired knock releases its slot while parked, re-acquires on approval.
     sem: Arc<tokio::sync::Semaphore>,
 ) -> Result<Served> {
@@ -1282,6 +1287,7 @@ async fn serve_session(
         host_fp,
         host_pq,
         vr,
+        mgmt_port,
     };
     let data_plane = DataPlane::Shared(
         conn.v2()
@@ -1428,6 +1434,8 @@ pub(crate) struct SessionHost {
     pub(crate) host_pq: [u8; 32],
     /// The VR driver socket while `PUNKTFUNK_VR=1`; `None` on every other host.
     pub(crate) vr: Option<Arc<stream::vr::VrHost>>,
+    /// The management API's port, which each `Welcome` names; `0` on a host without one.
+    pub(crate) mgmt_port: u16,
 }
 
 impl SessionHost {
@@ -1464,6 +1472,7 @@ impl SessionHost {
             host_fp: [0; 32],
             host_pq: [0; 32],
             vr: None,
+            mgmt_port: 0,
         }
     }
 }
@@ -1706,6 +1715,7 @@ async fn negotiate_session(
         knobs: who.knobs,
         rollover: who.rollover,
         vr: host.vr.as_ref(),
+        mgmt_port: host.mgmt_port,
     };
     let n = tokio::time::timeout(
         HANDSHAKE_TIMEOUT,
