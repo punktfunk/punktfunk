@@ -942,13 +942,13 @@ fn card(
             // Under the icon, above the title: the warning before OK, or while it searches what
             // each family's pair button is called. A line that would reach the title is left out.
             let lines = match add.card.warn {
-                Some(warn) => vec![warn],
+                Some(warn) => vec![warn.to_owned()],
                 None if add.card.howto => add::howto().to_vec(),
                 None => Vec::new(),
             };
             let body = fonts.at(Type::CAPTION, k);
             let (mut y, floor) = (t0 + 52.0 * k, title_y - 28.0 * k);
-            for said in lines {
+            for said in &lines {
                 let ink = ui.ink(Tone::SECOND);
                 if y + body.leading_height(said, ink, max_w) > floor {
                     break;

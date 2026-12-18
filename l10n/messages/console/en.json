@@ -375,7 +375,7 @@
 	"console_pad_add_searching": "Searching…",
 	"console_pad_add_searching_line": "Stops when you leave this tab",
 	"console_pad_add_howto": "Hold the pair button until the light blinks.",
-	"console_pad_add_howto_playstation": "PlayStation: hold PS and Create together",
+	"console_pad_add_howto_playstation": "PlayStation: hold {home_button} and {create_button} together",
 	"console_pad_add_howto_xbox": "Xbox: hold the pair button on top",
 	"console_pad_add_howto_nintendo": "Switch: hold the sync button on top",
 	"console_pad_add_slows_others": "Searching can slow the controllers in the other game.",

@@ -122,14 +122,19 @@ pub(super) fn add_card(mode: Option<Mode>, pairs: Pairs, others_play: bool) -> A
     }
 }
 
+/// The labels printed on a PlayStation controller's two pairing buttons. They are never
+/// translated.
+const PLAYSTATION_PAIR: [&str; 2] = ["PS", "Create"];
+
 /// How to put a controller of each family into pairing mode, as the searching card lists it.
-pub(super) fn howto() -> [&'static str; 4] {
+pub(super) fn howto() -> [String; 4] {
     use pf_l10n::console as c;
+    let [home, create] = PLAYSTATION_PAIR;
     [
-        c::console_pad_add_howto(),
-        c::console_pad_add_howto_playstation(),
-        c::console_pad_add_howto_xbox(),
-        c::console_pad_add_howto_nintendo(),
+        c::console_pad_add_howto().into(),
+        c::console_pad_add_howto_playstation(home, create),
+        c::console_pad_add_howto_xbox().into(),
+        c::console_pad_add_howto_nintendo().into(),
     ]
 }
 
@@ -238,6 +243,18 @@ mod tests {
         ];
         for (name, mode, pairs, others_play, want) in rows {
             assert_eq!(add_card(mode, pairs, others_play).warn, want, "{name}");
+        }
+    }
+
+    /// The PlayStation line names its buttons by the labels on the controller, in every language.
+    #[test]
+    fn the_playstation_line_names_the_printed_labels() {
+        for lang in ["en", "de", "es", "fr", "it", "pt-BR"] {
+            let line = pf_l10n::with_language(lang, || howto()[1].clone());
+            for label in PLAYSTATION_PAIR {
+                assert!(line.contains(label), "{lang}: {line}");
+            }
+            assert!(!line.contains('{'), "{lang}: {line}");
         }
     }
 

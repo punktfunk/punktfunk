@@ -363,7 +363,7 @@
 	"console_pad_add_searching": "Buscando…",
 	"console_pad_add_searching_line": "Se detiene al salir de esta pestaña",
 	"console_pad_add_howto": "Mantén pulsado el botón de emparejamiento hasta que la luz parpadee.",
-	"console_pad_add_howto_playstation": "PlayStation: mantén pulsados PS y Create a la vez",
+	"console_pad_add_howto_playstation": "PlayStation: mantén pulsados {home_button} y {create_button} a la vez",
 	"console_pad_add_howto_xbox": "Xbox: mantén pulsado el botón de emparejamiento de arriba",
 	"console_pad_add_howto_nintendo": "Switch: mantén pulsado el botón de sincronización de arriba",
 	"console_pad_add_slows_others": "La búsqueda puede ralentizar los mandos del otro juego.",

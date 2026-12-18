@@ -363,7 +363,7 @@
 	"console_pad_add_searching": "Ricerca in corso…",
 	"console_pad_add_searching_line": "Si ferma quando esci da questa scheda",
 	"console_pad_add_howto": "Tieni premuto il tasto di abbinamento finché la luce lampeggia.",
-	"console_pad_add_howto_playstation": "PlayStation: tieni premuti PS e Create insieme",
+	"console_pad_add_howto_playstation": "PlayStation: tieni premuti {home_button} e {create_button} insieme",
 	"console_pad_add_howto_xbox": "Xbox: tieni premuto il tasto di abbinamento sopra",
 	"console_pad_add_howto_nintendo": "Switch: tieni premuto il tasto di sincronizzazione sopra",
 	"console_pad_add_slows_others": "La ricerca può rallentare i controller nell’altro gioco.",

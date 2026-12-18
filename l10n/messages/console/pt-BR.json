@@ -363,7 +363,7 @@
 	"console_pad_add_searching": "Procurando…",
 	"console_pad_add_searching_line": "Para quando você sai desta aba",
 	"console_pad_add_howto": "Segure o botão de pareamento até a luz piscar.",
-	"console_pad_add_howto_playstation": "PlayStation: segure PS e Create juntos",
+	"console_pad_add_howto_playstation": "PlayStation: segure {home_button} e {create_button} juntos",
 	"console_pad_add_howto_xbox": "Xbox: segure o botão de pareamento na parte de cima",
 	"console_pad_add_howto_nintendo": "Switch: segure o botão de sincronização na parte de cima",
 	"console_pad_add_slows_others": "A busca pode deixar os controles do outro jogo mais lentos.",
