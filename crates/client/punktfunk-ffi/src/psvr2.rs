@@ -135,7 +135,7 @@ pub struct PunktfunkPsvr2Distortion {
     pub reserved: [u8; 3],
 }
 
-/// The longest request [`punktfunk_psvr2_gaze_stream_request`] and its siblings write.
+/// The longest control request built here: the camera mode's 16 bytes.
 pub const PUNKTFUNK_PSVR2_REQUEST_MAX: usize = 16;
 
 /// Bytes the lens calibration's GET (report `0x8F`) asks for, after its 8-byte header.
@@ -230,12 +230,13 @@ unsafe fn fed<T>(r: Result<T, Refused>, refused: *mut u8) -> Result<T, Punktfunk
 
 /// Feed one pose report (interface 3, bulk `0x83`, 512 bytes) that arrived at `arrival_ns`.
 /// `BadPacket` when refused, with the reason in `refused` (`PUNKTFUNK_PSVR2_TAKEN` when taken;
-/// null skips it). Open the motion stream first: a stale pose is then refused.
+/// null skips it). `refused` is untouched on `NullPointer` and `InvalidArg`. Open the motion
+/// stream first: a stale pose is then refused.
 ///
 /// # Safety
 /// `h` is a live handle; `report` is readable for `len` bytes; `refused` is null or writable.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn punktfunk_psvr2_feed_pose(
+pub unsafe extern "C" fn punktfunk_psvr2_headset_feed_pose(
     h: *const PunktfunkPsvr2Headset,
     report: *const u8,
     len: usize,
@@ -258,14 +259,14 @@ pub unsafe extern "C" fn punktfunk_psvr2_feed_pose(
 
 /// Feed one motion report (interface 7 alternate 1, interrupt `0x88`) that arrived at
 /// `arrival_ns`, and write what it says about the headset to `status` (null skips it). Refused
-/// as [`punktfunk_psvr2_feed_pose`], with `status` untouched. May allocate: not for a
+/// as [`punktfunk_psvr2_headset_feed_pose`], with `status` untouched. May allocate: not for a
 /// real-time thread.
 ///
 /// # Safety
 /// `h` is a live handle; `report` is readable for `len` bytes; `status` and `refused` are null
 /// or writable.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn punktfunk_psvr2_feed_motion(
+pub unsafe extern "C" fn punktfunk_psvr2_headset_feed_motion(
     h: *const PunktfunkPsvr2Headset,
     report: *const u8,
     len: usize,
@@ -305,7 +306,7 @@ pub unsafe extern "C" fn punktfunk_psvr2_feed_motion(
 /// # Safety
 /// `h` is a live handle; `out` is writable for one [`PunktfunkPsvr2Pose`].
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn punktfunk_psvr2_pose_at(
+pub unsafe extern "C" fn punktfunk_psvr2_headset_pose_at(
     h: *const PunktfunkPsvr2Headset,
     at_ns: i64,
     out: *mut PunktfunkPsvr2Pose,
@@ -396,7 +397,8 @@ pub unsafe extern "C" fn punktfunk_psvr2_parse_gaze(
 }
 
 /// Parse the lens calibration: the bytes the GET of report `0x8F` returned after its 8-byte
-/// header. `BadPacket`, with `out` untouched, for fewer than 40 bytes.
+/// header. `BadPacket`, with `out` untouched, for fewer than 40 bytes or a parameter that is not
+/// finite, which would otherwise reach the lens shader.
 ///
 /// # Safety
 /// `bytes` is readable for `len` bytes; `out` is writable for one [`PunktfunkPsvr2Distortion`].
@@ -418,6 +420,9 @@ pub unsafe extern "C" fn punktfunk_psvr2_parse_distortion(
         let Ok(d) = DistortionCalibration::parse(bytes) else {
             return PunktfunkStatus::BadPacket;
         };
+        if !d.params.iter().all(|p| p.is_finite()) {
+            return PunktfunkStatus::BadPacket;
+        }
         let d = PunktfunkPsvr2Distortion {
             params: d.params,
             version: d.version,
@@ -457,25 +462,8 @@ unsafe fn put_request(
     PunktfunkStatus::Ok
 }
 
-/// The vendor SET (`bRequest` `0x09`, `wValue` `0x0C`) that turns the gaze stream on. The
-/// stream stops after a display change: send it again when gaze has been silent for 500 ms.
-/// No request turns it off; it stops when the transport stops reading.
-///
-/// # Safety
-/// `out` is writable for `cap` bytes; `len_out` is null or writable.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn punktfunk_psvr2_gaze_stream_request(
-    out: *mut u8,
-    cap: usize,
-    len_out: *mut usize,
-) -> PunktfunkStatus {
-    let request = protocol::encode_control(report::SET_GAZE_STREAM, 1, &[]);
-    // SAFETY: this function's contract is `put_request`'s.
-    guard(|| unsafe { put_request(request, out, cap, len_out) })
-}
-
-/// The vendor SET (`wValue` `0x12`) that sets the panel's brightness: `brightness` 0 to 1 onto
-/// its 32 steps, clamped.
+/// The vendor SET (`wValue` `0x12`, sub-command 1, one byte 0 to 31) that sets the panel's
+/// brightness: `brightness` 0 to 1 onto its 32 steps, clamped. `InvalidArg` when not finite.
 ///
 /// # Safety
 /// `out` is writable for `cap` bytes; `len_out` is null or writable.
@@ -487,6 +475,9 @@ pub unsafe extern "C" fn punktfunk_psvr2_brightness_request(
     len_out: *mut usize,
 ) -> PunktfunkStatus {
     guard(|| {
+        if !brightness.is_finite() {
+            return PunktfunkStatus::InvalidArg;
+        }
         let payload = protocol::brightness_payload(brightness);
         let request = protocol::encode_control(report::SET_BRIGHTNESS, 1, &payload);
         // SAFETY: this function's contract is `put_request`'s.
@@ -502,9 +493,9 @@ pub const PUNKTFUNK_PSVR2_CAMERAS_BOTTOM_PAIR: u32 = 1;
 /// 512 × 508 fisheye pictures, top and bottom pairs in turn.
 pub const PUNKTFUNK_PSVR2_CAMERAS_CONTROLLERS: u32 = 4;
 
-/// The vendor SET (`wValue` `0x0B`) that starts the tracking cameras in `mode`, one of
-/// `PUNKTFUNK_PSVR2_CAMERAS_*`, as Halliday sends it; any other mode is `InvalidArg`. The
-/// transport claims interface 6 before a mode other than off.
+/// The vendor SET (`wValue` `0x0B`, sub-command 1, eight bytes) that starts the tracking cameras
+/// in `mode`, one of `PUNKTFUNK_PSVR2_CAMERAS_*`; any other mode is `InvalidArg`. The transport
+/// claims interface 6 before a mode other than off.
 ///
 /// # Safety
 /// `out` is writable for `cap` bytes; `len_out` is null or writable.
@@ -565,12 +556,25 @@ mod tests {
                 match stream {
                     Stream::Slam => {
                         poses += 1;
-                        punktfunk_psvr2_feed_pose(h, data.as_ptr(), data.len(), t, &mut refused)
+                        punktfunk_psvr2_headset_feed_pose(
+                            h,
+                            data.as_ptr(),
+                            data.len(),
+                            t,
+                            &mut refused,
+                        )
                     }
                     Stream::Status => {
                         motions += 1;
                         let (p, n) = (data.as_ptr(), data.len());
-                        let s = punktfunk_psvr2_feed_motion(h, p, n, t, &mut status, &mut refused);
+                        let s = punktfunk_psvr2_headset_feed_motion(
+                            h,
+                            p,
+                            n,
+                            t,
+                            &mut status,
+                            &mut refused,
+                        );
                         assert_eq!(
                             (status.display_link, status.worn, status.ipd_mm),
                             (1, 0, 59)
@@ -586,7 +590,7 @@ mod tests {
         assert_eq!((poses, motions), (144, 1200));
         let mut pose = PunktfunkPsvr2Pose::default();
         // SAFETY: `h` is live; `pose` is a local.
-        let s = unsafe { punktfunk_psvr2_pose_at(h, last + 20_000_000, &mut pose) };
+        let s = unsafe { punktfunk_psvr2_headset_pose_at(h, last + 20_000_000, &mut pose) };
         assert_eq!(s, PunktfunkStatus::Ok);
         assert!(pose.flags & PUNKTFUNK_PSVR2_PREDICTED != 0);
         let q = pose.orientation;
@@ -595,7 +599,7 @@ mod tests {
         // Half a second past the last report there is no answer.
         let before = pose;
         // SAFETY: as above.
-        let s = unsafe { punktfunk_psvr2_pose_at(h, last + 600_000_000, &mut pose) };
+        let s = unsafe { punktfunk_psvr2_headset_pose_at(h, last + 600_000_000, &mut pose) };
         assert_eq!((s, pose), (PunktfunkStatus::NoFrame, before));
         // SAFETY: `h` is live and freed once.
         unsafe { punktfunk_psvr2_headset_free(h) };
@@ -617,31 +621,38 @@ mod tests {
         // are the documented reported-not-UB cases.
         unsafe {
             let p = short.as_ptr();
-            let s = punktfunk_psvr2_feed_pose(h, p, short.len(), 0, &mut refused);
+            let s = punktfunk_psvr2_headset_feed_pose(h, p, short.len(), 0, &mut refused);
             assert_eq!(
                 (s, refused),
                 (PunktfunkStatus::BadPacket, PUNKTFUNK_PSVR2_REFUSED_PARSE)
             );
-            let s = punktfunk_psvr2_feed_motion(h, p, 33, 0, &mut status, &mut refused);
+            let s = punktfunk_psvr2_headset_feed_motion(h, p, 33, 0, &mut status, &mut refused);
             let truncated = PUNKTFUNK_PSVR2_REFUSED_TRUNCATED;
             assert_eq!(
                 (s, refused, status.ipd_mm),
                 (PunktfunkStatus::BadPacket, truncated, 7)
             );
-            let s = punktfunk_psvr2_feed_pose(h, null, 512, 0, std::ptr::null_mut());
+            let s = punktfunk_psvr2_headset_feed_pose(h, null, 512, 0, std::ptr::null_mut());
             assert_eq!(s, PunktfunkStatus::NullPointer);
-            let s = punktfunk_psvr2_feed_motion(ptr::null(), p, 32, 0, &mut status, &mut refused);
+            let s = punktfunk_psvr2_headset_feed_motion(
+                ptr::null(),
+                p,
+                32,
+                0,
+                &mut status,
+                &mut refused,
+            );
             assert_eq!(s, PunktfunkStatus::NullPointer);
-            let s = punktfunk_psvr2_feed_pose(h, p, usize::MAX, 0, &mut refused);
+            let s = punktfunk_psvr2_headset_feed_pose(h, p, usize::MAX, 0, &mut refused);
             assert_eq!(s, PunktfunkStatus::InvalidArg);
             assert_eq!(
-                punktfunk_psvr2_pose_at(h, 0, &mut pose),
+                punktfunk_psvr2_headset_pose_at(h, 0, &mut pose),
                 PunktfunkStatus::NoFrame
             );
-            let s = punktfunk_psvr2_pose_at(h, 0, std::ptr::null_mut());
+            let s = punktfunk_psvr2_headset_pose_at(h, 0, std::ptr::null_mut());
             assert_eq!(s, PunktfunkStatus::NullPointer);
             assert_eq!(
-                punktfunk_psvr2_pose_at(ptr::null(), 0, &mut pose),
+                punktfunk_psvr2_headset_pose_at(ptr::null(), 0, &mut pose),
                 PunktfunkStatus::NullPointer
             );
             punktfunk_psvr2_headset_free(h);
@@ -717,11 +728,18 @@ mod tests {
             assert_eq!(s, PunktfunkStatus::BadPacket);
             let s = punktfunk_psvr2_parse_distortion(std::ptr::null(), 40, &mut d);
             assert_eq!(s, PunktfunkStatus::NullPointer);
+            // A raw offset that is not finite refuses the block.
+            block[0] = 4;
+            block[8..12].copy_from_slice(&f32::NAN.to_le_bytes());
+            let before = d;
+            let s = punktfunk_psvr2_parse_distortion(block.as_ptr(), block.len(), &mut d);
+            assert_eq!((s, d), (PunktfunkStatus::BadPacket, before));
         }
     }
 
-    /// The requests are the bytes the spike, Monado and Halliday send; a short buffer gets the
-    /// length and no bytes, an unknown camera mode nothing.
+    /// The requests are the bytes the transport's `Psvr2Request` takes: sub-command 1, brightness
+    /// one byte 0 to 31, camera mode eight bytes with a first word of 1. A short buffer gets the
+    /// length and no bytes; an unknown mode or a brightness that is not finite gets nothing.
     #[test]
     fn the_control_requests_are_the_known_bytes() {
         let mut buf = [0xAAu8; PUNKTFUNK_PSVR2_REQUEST_MAX];
@@ -729,14 +747,20 @@ mod tests {
         let (p, cap) = (buf.as_mut_ptr(), buf.len());
         // SAFETY: `buf` is writable for `cap` bytes; `len` is a local.
         unsafe {
-            assert_eq!(
-                punktfunk_psvr2_gaze_stream_request(p, cap, &mut len),
-                PunktfunkStatus::Ok
-            );
-            assert_eq!(buf[..len], [0x0C, 0, 1, 0, 0, 0, 0, 0]);
             let s = punktfunk_psvr2_brightness_request(1.0, p, cap, &mut len);
             assert_eq!(s, PunktfunkStatus::Ok);
             assert_eq!(buf[..len], [0x12, 0, 1, 0, 1, 0, 0, 0, 31]);
+            let s = punktfunk_psvr2_brightness_request(0.0, p, cap, &mut len);
+            assert_eq!(
+                (s, &buf[..len]),
+                (PunktfunkStatus::Ok, &[0x12, 0, 1, 0, 1, 0, 0, 0, 0][..])
+            );
+            let s = punktfunk_psvr2_camera_mode_request(0, p, cap, &mut len);
+            assert_eq!(s, PunktfunkStatus::Ok);
+            assert_eq!(
+                buf[..len],
+                [0x0B, 0, 1, 0, 8, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]
+            );
             let s = punktfunk_psvr2_camera_mode_request(4, p, cap, &mut len);
             assert_eq!(s, PunktfunkStatus::Ok);
             assert_eq!(
@@ -749,7 +773,12 @@ mod tests {
             assert_eq!((s, len, buf), (PunktfunkStatus::InvalidArg, 9, [0xAA; 16]));
             let s = punktfunk_psvr2_camera_mode_request(2, p, cap, &mut len);
             assert_eq!(s, PunktfunkStatus::InvalidArg);
-            let s = punktfunk_psvr2_gaze_stream_request(ptr::null_mut(), 8, &mut len);
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                len = 0;
+                let s = punktfunk_psvr2_brightness_request(bad, p, cap, &mut len);
+                assert_eq!((s, len, buf), (PunktfunkStatus::InvalidArg, 0, [0xAA; 16]));
+            }
+            let s = punktfunk_psvr2_brightness_request(0.5, ptr::null_mut(), 9, &mut len);
             assert_eq!(s, PunktfunkStatus::NullPointer);
         }
     }

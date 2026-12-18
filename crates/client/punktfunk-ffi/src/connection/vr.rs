@@ -320,22 +320,40 @@ pub unsafe extern "C" fn punktfunk_connection_vr_render_pose(
         let Some(t) = c.inner.render_pose(frame_index) else {
             return PunktfunkStatus::NoFrame;
         };
-        let pose = PunktfunkVrRenderPose {
-            predicted_ns: t.predicted_ns,
-            position: t.position,
-            orientation: t.orientation,
-            range: t.range as u8,
-            reserved: [0; 3],
-        };
         // SAFETY: `out` is non-null and writable for one struct (caller contract).
-        unsafe { put(out, pose) };
+        unsafe { put(out, c_render_pose(&t)) };
         PunktfunkStatus::Ok
     })
 }
 
+/// The C form of a frame's render pose.
+#[cfg(feature = "quic")]
+fn c_render_pose(t: &vr::FrameTrailer) -> PunktfunkVrRenderPose {
+    PunktfunkVrRenderPose {
+        predicted_ns: t.predicted_ns,
+        position: t.position,
+        orientation: t.orientation,
+        range: t.range as u8,
+        reserved: [0; 3],
+    }
+}
+
+/// The C form of a haptic pulse.
+#[cfg(feature = "quic")]
+fn c_pulse(p: &vr::HapticPulse) -> PunktfunkVrHapticPulse {
+    PunktfunkVrHapticPulse {
+        hand: p.hand as u8,
+        reserved: [0; 3],
+        frequency_hz: p.frequency_hz,
+        amplitude: p.amplitude,
+        duration_s: p.duration_s,
+    }
+}
+
 /// Send one pose sample. The session numbers the samples; send each once, newest first.
-/// `InvalidArg` for a `struct_size` under the first one or a value that is not finite in a
-/// present body, `Unsupported` outside VR, `Closed` after the end. Callable from any thread.
+/// `InvalidArg` for a `struct_size` under the first one, a `lens_distance_m` that is not finite,
+/// or a value that is not finite in a present body. `Unsupported` outside VR, `Closed` after the
+/// end. Callable from any thread.
 ///
 /// # Safety
 /// `c` is a valid connection handle; `pose` is null or readable for its own `struct_size` bytes.
@@ -406,15 +424,8 @@ pub unsafe extern "C" fn punktfunk_connection_next_vr_haptic(
             .next_haptic_pulse(std::time::Duration::from_millis(u64::from(timeout_ms)))
         {
             Ok(p) => {
-                let pulse = PunktfunkVrHapticPulse {
-                    hand: p.hand as u8,
-                    reserved: [0; 3],
-                    frequency_hz: p.frequency_hz,
-                    amplitude: p.amplitude,
-                    duration_s: p.duration_s,
-                };
                 // SAFETY: `out` is non-null and writable for one struct (caller contract).
-                unsafe { put(out, pulse) };
+                unsafe { put(out, c_pulse(&p)) };
                 PunktfunkStatus::Ok
             }
             Err(e) => e.status(),
@@ -463,7 +474,10 @@ mod tests {
             lens_distance_m: 0.0635,
             head: body(10.0, PUNKTFUNK_VR_TRACKING_TRACKED),
             left: controller(20.0, PUNKTFUNK_VR_TRACKING_ROTATION_ONLY, 55),
-            right: controller(30.0, PUNKTFUNK_VR_TRACKING_OUT_OF_RANGE, 230),
+            right: PunktfunkVrController {
+                charging: 0,
+                ..controller(30.0, PUNKTFUNK_VR_TRACKING_OUT_OF_RANGE, 230)
+            },
             eyes: PunktfunkVrEyes {
                 gaze: [[0.1, 0.2, -0.97], [-0.1, 0.25, -0.96]],
                 openness: [0.8, 0.9],
@@ -489,7 +503,7 @@ mod tests {
         assert_eq!(w.trigger_proximity, c.trigger_proximity);
         assert_eq!(w.grip_proximity, c.grip_proximity);
         assert_eq!(w.battery, battery);
-        assert!(w.charging);
+        assert_eq!(w.charging, c.charging != 0);
     }
 
     /// Each C field lands in the wire field of its name, and the wire pose survives its own
@@ -511,7 +525,51 @@ mod tests {
         let vr::Eyes([le, re]) = w.eyes.unwrap();
         assert_eq!((le.gaze, le.openness), (Some(c.eyes.gaze[0]), None));
         assert_eq!((re.gaze, re.openness), (None, Some(c.eyes.openness[1])));
+        assert_eq!((l.charging, r.charging), (true, false));
         assert_eq!(vr::Pose::decode(&w.encode()), Some(w));
+    }
+
+    /// Each render-pose field lands in the C field of its name; the range is PQ, not a default.
+    #[test]
+    fn a_render_pose_crosses_field_by_field() {
+        let t = vr::FrameTrailer {
+            position: [1.0, 2.0, 3.0],
+            orientation: [0.4, 0.5, 0.6, 0.7],
+            predicted_ns: 987_654_321,
+            range: vr::DynamicRange::Pq,
+        };
+        let c = c_render_pose(&t);
+        assert_eq!(c.predicted_ns, 987_654_321);
+        assert_eq!(c.position, [1.0, 2.0, 3.0]);
+        assert_eq!(c.orientation, [0.4, 0.5, 0.6, 0.7]);
+        assert_eq!(c.range, PUNKTFUNK_VR_RANGE_PQ);
+        let sdr = vr::FrameTrailer {
+            range: vr::DynamicRange::Sdr,
+            ..t
+        };
+        assert_eq!(c_render_pose(&sdr).range, PUNKTFUNK_VR_RANGE_SDR);
+    }
+
+    /// Each pulse field lands in the C field of its name, every value distinct.
+    #[test]
+    fn a_haptic_pulse_crosses_field_by_field() {
+        let p = vr::HapticPulse {
+            hand: vr::Hand::Right,
+            frequency_hz: 160.0,
+            amplitude: 0.25,
+            duration_s: 0.04,
+        };
+        let c = c_pulse(&p);
+        assert_eq!(c.hand, PUNKTFUNK_VR_HAND_RIGHT);
+        assert_eq!(
+            (c.frequency_hz, c.amplitude, c.duration_s),
+            (160.0, 0.25, 0.04)
+        );
+        let left = vr::HapticPulse {
+            hand: vr::Hand::Left,
+            ..p
+        };
+        assert_eq!(c_pulse(&left).hand, PUNKTFUNK_VR_HAND_LEFT);
     }
 
     /// A clear presence bit sends no body, whatever the struct holds; an unknown tracking value
@@ -683,8 +741,17 @@ mod tests {
                 punktfunk_connection_send_vr_pose(c, &nan),
                 PunktfunkStatus::InvalidArg
             );
-            punktfunk_connection_close(c);
+            // With the host gone the session ends, and the haptic puller hears core's `Closed`.
             punktfunk_demo_host_stop(host);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            let ended = loop {
+                match punktfunk_connection_next_vr_haptic(c, &mut hp, 100) {
+                    PunktfunkStatus::NoFrame if std::time::Instant::now() < deadline => {}
+                    s => break s,
+                }
+            };
+            assert_eq!(ended, PunktfunkStatus::Closed);
+            punktfunk_connection_close(c);
         }
     }
 }

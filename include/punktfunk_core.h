@@ -525,7 +525,7 @@
 // [`PunktfunkPsvr2Eye::valid`]: `blink` is set.
 #define PUNKTFUNK_PSVR2_EYE_BLINK 8
 
-// The longest request [`punktfunk_psvr2_gaze_stream_request`] and its siblings write.
+// The longest control request built here: the camera mode's 16 bytes.
 #define PUNKTFUNK_PSVR2_REQUEST_MAX 16
 
 // Bytes the lens calibration's GET (report `0x8F`) asks for, after its 8-byte header.
@@ -5214,8 +5214,9 @@ PunktfunkStatus punktfunk_connection_vr_render_pose(const PunktfunkConnection *c
 
 #if defined(PUNKTFUNK_FEATURE_QUIC)
 // Send one pose sample. The session numbers the samples; send each once, newest first.
-// `InvalidArg` for a `struct_size` under the first one or a value that is not finite in a
-// present body, `Unsupported` outside VR, `Closed` after the end. Callable from any thread.
+// `InvalidArg` for a `struct_size` under the first one, a `lens_distance_m` that is not finite,
+// or a value that is not finite in a present body. `Unsupported` outside VR, `Closed` after the
+// end. Callable from any thread.
 //
 // # Safety
 // `c` is a valid connection handle; `pose` is null or readable for its own `struct_size` bytes.
@@ -5427,30 +5428,31 @@ void punktfunk_psvr2_headset_free(PunktfunkPsvr2Headset *h);
 
 // Feed one pose report (interface 3, bulk `0x83`, 512 bytes) that arrived at `arrival_ns`.
 // `BadPacket` when refused, with the reason in `refused` (`PUNKTFUNK_PSVR2_TAKEN` when taken;
-// null skips it). Open the motion stream first: a stale pose is then refused.
+// null skips it). `refused` is untouched on `NullPointer` and `InvalidArg`. Open the motion
+// stream first: a stale pose is then refused.
 //
 // # Safety
 // `h` is a live handle; `report` is readable for `len` bytes; `refused` is null or writable.
-PunktfunkStatus punktfunk_psvr2_feed_pose(const PunktfunkPsvr2Headset *h,
-                                          const uint8_t *report,
-                                          uintptr_t len,
-                                          int64_t arrival_ns,
-                                          uint8_t *refused);
+PunktfunkStatus punktfunk_psvr2_headset_feed_pose(const PunktfunkPsvr2Headset *h,
+                                                  const uint8_t *report,
+                                                  uintptr_t len,
+                                                  int64_t arrival_ns,
+                                                  uint8_t *refused);
 
 // Feed one motion report (interface 7 alternate 1, interrupt `0x88`) that arrived at
 // `arrival_ns`, and write what it says about the headset to `status` (null skips it). Refused
-// as [`punktfunk_psvr2_feed_pose`], with `status` untouched. May allocate: not for a
+// as [`punktfunk_psvr2_headset_feed_pose`], with `status` untouched. May allocate: not for a
 // real-time thread.
 //
 // # Safety
 // `h` is a live handle; `report` is readable for `len` bytes; `status` and `refused` are null
 // or writable.
-PunktfunkStatus punktfunk_psvr2_feed_motion(const PunktfunkPsvr2Headset *h,
-                                            const uint8_t *report,
-                                            uintptr_t len,
-                                            int64_t arrival_ns,
-                                            PunktfunkPsvr2Status *status,
-                                            uint8_t *refused);
+PunktfunkStatus punktfunk_psvr2_headset_feed_motion(const PunktfunkPsvr2Headset *h,
+                                                    const uint8_t *report,
+                                                    uintptr_t len,
+                                                    int64_t arrival_ns,
+                                                    PunktfunkPsvr2Status *status,
+                                                    uint8_t *refused);
 
 // The head predicted for `at_ns`, on the clock the feeds' arrival times use, into `out`.
 // `NoFrame`, with `out` untouched, before the first pose report and 500 ms after the last.
@@ -5459,9 +5461,9 @@ PunktfunkStatus punktfunk_psvr2_feed_motion(const PunktfunkPsvr2Headset *h,
 //
 // # Safety
 // `h` is a live handle; `out` is writable for one [`PunktfunkPsvr2Pose`].
-PunktfunkStatus punktfunk_psvr2_pose_at(const PunktfunkPsvr2Headset *h,
-                                        int64_t at_ns,
-                                        PunktfunkPsvr2Pose *out);
+PunktfunkStatus punktfunk_psvr2_headset_pose_at(const PunktfunkPsvr2Headset *h,
+                                                int64_t at_ns,
+                                                PunktfunkPsvr2Pose *out);
 
 // Parse one gaze report (interface 5, bulk `0x85`, 328 bytes) into `out`. `BadPacket`, with
 // `out` untouched, for a short report or one without the `GS` signature.
@@ -5473,7 +5475,8 @@ PunktfunkStatus punktfunk_psvr2_parse_gaze(const uint8_t *report,
                                            PunktfunkPsvr2Gaze *out);
 
 // Parse the lens calibration: the bytes the GET of report `0x8F` returned after its 8-byte
-// header. `BadPacket`, with `out` untouched, for fewer than 40 bytes.
+// header. `BadPacket`, with `out` untouched, for fewer than 40 bytes or a parameter that is not
+// finite, which would otherwise reach the lens shader.
 //
 // # Safety
 // `bytes` is readable for `len` bytes; `out` is writable for one [`PunktfunkPsvr2Distortion`].
@@ -5481,18 +5484,8 @@ PunktfunkStatus punktfunk_psvr2_parse_distortion(const uint8_t *bytes,
                                                  uintptr_t len,
                                                  PunktfunkPsvr2Distortion *out);
 
-// The vendor SET (`bRequest` `0x09`, `wValue` `0x0C`) that turns the gaze stream on. The
-// stream stops after a display change: send it again when gaze has been silent for 500 ms.
-// No request turns it off; it stops when the transport stops reading.
-//
-// # Safety
-// `out` is writable for `cap` bytes; `len_out` is null or writable.
-PunktfunkStatus punktfunk_psvr2_gaze_stream_request(uint8_t *out,
-                                                    uintptr_t cap,
-                                                    uintptr_t *len_out);
-
-// The vendor SET (`wValue` `0x12`) that sets the panel's brightness: `brightness` 0 to 1 onto
-// its 32 steps, clamped.
+// The vendor SET (`wValue` `0x12`, sub-command 1, one byte 0 to 31) that sets the panel's
+// brightness: `brightness` 0 to 1 onto its 32 steps, clamped. `InvalidArg` when not finite.
 //
 // # Safety
 // `out` is writable for `cap` bytes; `len_out` is null or writable.
@@ -5501,9 +5494,9 @@ PunktfunkStatus punktfunk_psvr2_brightness_request(float brightness,
                                                    uintptr_t cap,
                                                    uintptr_t *len_out);
 
-// The vendor SET (`wValue` `0x0B`) that starts the tracking cameras in `mode`, one of
-// `PUNKTFUNK_PSVR2_CAMERAS_*`, as Halliday sends it; any other mode is `InvalidArg`. The
-// transport claims interface 6 before a mode other than off.
+// The vendor SET (`wValue` `0x0B`, sub-command 1, eight bytes) that starts the tracking cameras
+// in `mode`, one of `PUNKTFUNK_PSVR2_CAMERAS_*`; any other mode is `InvalidArg`. The transport
+// claims interface 6 before a mode other than off.
 //
 // # Safety
 // `out` is writable for `cap` bytes; `len_out` is null or writable.
