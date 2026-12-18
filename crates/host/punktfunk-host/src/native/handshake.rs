@@ -668,10 +668,15 @@ pub(super) async fn negotiate(
     recv: &mut super::link::CtlReader,
 ) -> Result<Negotiated> {
     let mut hello = n.first.hello.clone();
-    // The encoder this handshake advertises and the session keeps; `resolved` is the profile.
-    let encoder = crate::encode::resolve();
-    // Pairing ran before this future: a client here is paired, or the host is `--open`.
-    let codec = pick_codec(&hello, &encoder)?;
+    // The codec offer reads where the box's compositor renders.
+    #[cfg(target_os = "linux")]
+    let _ = tokio::task::spawn_blocking(crate::session_gpu::observe_live).await;
+    // The box GPU's encoder; on Linux the session's GPU replaces it once the route is known.
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    let mut encoder = crate::encode::resolve();
+    // Pairing ran before this future: a client here is paired, or the host is `--open`. Offered:
+    // the codecs every GPU the session may land on encodes.
+    let codec = pick_codec(&hello, crate::encode::offer_caps(), encoder.pinned_codec())?;
     settle_bitrate(&mut hello, codec);
     cap_mode(&n, &mut hello, codec);
     // The client's own intent, at the mode it gets before a join hands it the owner's.
@@ -689,6 +694,10 @@ pub(super) async fn negotiate(
     if let Some((d, _)) = joined.as_ref().filter(|(d, _)| d.compositor.is_some()) {
         compositor = d.compositor;
         gamescope_route = d.route.clone();
+    }
+    #[cfg(target_os = "linux")]
+    if compositor.is_some() {
+        encoder = crate::session_gpu::encoder_for(gamescope_route.as_ref());
     }
     let SessionScreen {
         wanted,
@@ -1238,13 +1247,12 @@ async fn wait_released_within(
     }
 }
 
-/// `encoder`'s codecs ∩ client advertised, honoring preference. A client with no preference
-/// takes the Encoder row's pinned codec. A software host is H.264-only — refuse rather than
-/// send a stream an HEVC-only client cannot decode.
-fn pick_codec(hello: &Hello, encoder: &crate::encode::Resolved) -> Result<crate::encode::Codec> {
-    let host_codecs = encoder.wire_caps();
+/// `host_codecs` ∩ client advertised, honoring preference. A client with no preference takes the
+/// Encoder row's `pinned` codec. A software host is H.264-only — refuse rather than send a
+/// stream an HEVC-only client cannot decode.
+fn pick_codec(hello: &Hello, host_codecs: u8, pinned: u8) -> Result<crate::encode::Codec> {
     let wish = match hello.preferred_codec {
-        CodecPreference::None => CodecPreference::from_byte(encoder.pinned_codec()),
+        CodecPreference::None => CodecPreference::from_byte(pinned),
         asked => asked,
     };
     let codec =

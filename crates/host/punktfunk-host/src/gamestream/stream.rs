@@ -355,12 +355,14 @@ fn run(
         // Re-runnable: the encode loop calls it again on a mid-stream capture loss.
         let GsSource {
             mut capturer,
+            encoder,
             compositor,
             route: gamescope_route,
             landed,
             #[cfg(target_os = "linux")]
             lease,
         } = open_gs_virtual_source(&cfg, app, command.as_deref(), life, true, device)?;
+        cfg.encoder = encoder;
         // GameStream holds a real display; without this, Windows `admit` budgets cannot see it.
         // `None` identity is the anonymous slot. A joiner's row is the owner's display at the
         // owner's mode. Dropped at the end of `run`.
@@ -796,6 +798,8 @@ fn blend_capable_metadata_cursor(cfg: &StreamConfig) -> bool {
 /// An opened virtual source.
 struct GsSource {
     capturer: Box<dyn Capturer>,
+    /// The resolution the capture opened against, which the stream's encoder opens with.
+    encoder: Arc<encode::Resolved>,
     compositor: crate::vdisplay::Compositor,
     route: Option<crate::vdisplay::GamescopeRoute>,
     landed: crate::session_launch::Landed,
@@ -808,10 +812,11 @@ struct GsSource {
 /// shares the owner's display where the owner's row says it runs now, on its compositor and
 /// route, at its mode. Else the app's own `compositor` wins; otherwise the native plane's
 /// [`crate::compositor_route::resolve_compositor`] picks, pin included. Only a connect
-/// (`revive`) may revive a session. Re-run on mid-stream capture loss to follow a Desktop↔Game
-/// switch. Does not launch the app — a rebuild must not re-spawn it — but hands `command` to a
-/// display that starts the launch with itself, and says where a launch lands. The capturer owns
-/// the output keepalive; the factory is dropped here.
+/// (`revive`) may revive a session, and a connect's encoder is its route's session GPU's, which
+/// [`GsSource`] returns. Re-run on mid-stream capture loss to follow a Desktop↔Game switch.
+/// Does not launch the app — a rebuild must not re-spawn it — but hands `command` to a display
+/// that starts the launch with itself, and says where a launch lands. The capturer owns the
+/// output keepalive; the factory is dropped here.
 fn open_gs_virtual_source(
     cfg: &StreamConfig,
     app: Option<&super::apps::AppEntry>,
@@ -844,6 +849,20 @@ fn open_gs_virtual_source(
             false,
             revive,
         )?
+    };
+    // A connect encodes on its route's session GPU; a rebuild keeps the stream's encoder, and a
+    // producer that moved to another GPU is then copied through the CPU.
+    #[cfg(target_os = "linux")]
+    let on_route;
+    #[cfg(target_os = "linux")]
+    let cfg = if revive {
+        on_route = StreamConfig {
+            encoder: crate::session_gpu::encoder_for(gamescope_route.as_ref()),
+            ..cfg.clone()
+        };
+        &on_route
+    } else {
+        cfg
     };
     let mut vd =
         crate::vdisplay::open_for(compositor, device, None).context("open virtual display")?;
@@ -896,6 +915,7 @@ fn open_gs_virtual_source(
     let capturer = gs_capture_output(vout, cfg, compositor, gamescope_route.as_ref())?;
     Ok(GsSource {
         capturer,
+        encoder: cfg.encoder.clone(),
         compositor,
         route: gamescope_route,
         landed,

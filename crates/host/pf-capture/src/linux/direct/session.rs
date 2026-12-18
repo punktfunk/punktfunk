@@ -485,7 +485,7 @@ fn build_pool(
     Ok((pool, fourcc, format, (w, h)))
 }
 
-fn pipe() -> Result<(OwnedFd, OwnedFd)> {
+pub(super) fn pipe() -> Result<(OwnedFd, OwnedFd)> {
     let mut fds = [0i32; 2];
     // SAFETY: `pipe2` writes exactly two ints into the live local array and returns 0 on
     // success (checked). CLOEXEC keeps the fds out of any child.

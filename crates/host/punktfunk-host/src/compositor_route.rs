@@ -149,6 +149,8 @@ pub(crate) fn resolve_compositor(
         // `XDG_CURRENT_DESKTOP` scrub, so [`pick_compositor`] cannot return
         // `None` for a dead compositor — `needs_live_session` below is the gate.
         let active = crate::vdisplay::detect_active_session();
+        #[cfg(target_os = "linux")]
+        crate::session_gpu::observe(&active);
         // A box that left our managed session for its desktop with no watcher to see it still
         // runs our Steam beside it. A rebuild skips this: the stop would widen the stream's gap.
         if revive {

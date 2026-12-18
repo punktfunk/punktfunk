@@ -168,6 +168,10 @@ pub struct VirtualOutput {
     /// dies with it, so a kept one is reused only while it lives. `None` for every other backend.
     #[cfg(target_os = "linux")]
     pub pid: Option<u32>,
+    /// The render node of the GPU the host pinned this compositor to (gamescope bare spawn).
+    /// Kept across reuse. `None` for a compositor the host did not start.
+    #[cfg(target_os = "linux")]
+    pub gpu: Option<std::path::PathBuf>,
     /// The cast the capture starts when it cannot read `output_name` directly. `None`
     /// wherever the node is already live, or there is none to start.
     #[cfg(target_os = "linux")]
@@ -227,6 +231,8 @@ impl VirtualOutput {
             seat: None,
             #[cfg(target_os = "linux")]
             pid: None,
+            #[cfg(target_os = "linux")]
+            gpu: None,
             #[cfg(target_os = "linux")]
             deferred_cast: None,
         }

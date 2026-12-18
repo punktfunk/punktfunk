@@ -78,7 +78,7 @@ pub use session::{
     settle_desktop_portal, try_recover_session, ActiveKind, ActiveSession, SessionEnv,
 };
 #[cfg(target_os = "linux")]
-pub use session::{session_epoch, session_x11_env};
+pub use session::{compositor_socket, session_epoch, session_x11_env};
 
 /// The compositor's windows and the verbs the launch path runs on the game's.
 #[cfg(target_os = "linux")]

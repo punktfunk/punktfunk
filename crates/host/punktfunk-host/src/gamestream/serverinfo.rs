@@ -118,12 +118,12 @@ pub(super) fn codec_mode_support() -> u32 {
     let encoder = crate::encode::resolve();
     let hdr = crate::gamestream::host_hdr_capable(&encoder);
     apply_hdr(
-        base_codec_mode_support(&encoder),
+        base_codec_mode_support(),
         hdr && encoder.can_encode_10bit(Codec::H265),
         hdr && encoder.can_encode_10bit(Codec::Av1),
     ) | pyrowave_modes(
         // The native plane's PyroWave bit: built in and not on the software backend.
-        encoder.wire_caps() & punktfunk_core::quic::CODEC_PYROWAVE != 0,
+        crate::encode::offer_caps() & punktfunk_core::quic::CODEC_PYROWAVE != 0,
         pf_host_config::config().four_four_four,
         hdr && encoder.can_encode_10bit(Codec::PyroWave),
     )
@@ -163,7 +163,7 @@ fn apply_hdr(base: u32, hevc_10bit: bool, av1_10bit: bool) -> u32 {
 /// SDR baseline. Probe when the backend can, so Moonlight never negotiates a
 /// codec the encoder cannot open; fail open to [`SERVER_CODEC_MODE_SUPPORT`].
 /// HDR bits are layered by [`codec_mode_support`].
-fn base_codec_mode_support(encoder: &crate::encode::Resolved) -> u32 {
+fn base_codec_mode_support() -> u32 {
     // Software encodes H.264 only, before any probe.
     if matches!(
         pf_host_config::config().encoder_pref.as_str(),
@@ -172,9 +172,9 @@ fn base_codec_mode_support(encoder: &crate::encode::Resolved) -> u32 {
         return super::SCM_H264;
     }
     // The probe the native plane advertises, so Moonlight is never offered a codec it
-    // withholds. Unprobed (a Windows backend this build has no probe for) or empty → the
-    // static superset below.
-    if let Some(m) = encoder.advertised().and_then(probed_mask) {
+    // withholds: on Linux, what every GPU a session may land on encodes. Unprobed (a Windows
+    // backend this build has no probe for) or empty → the static superset below.
+    if let Some(m) = crate::encode::offer_advertised().and_then(probed_mask) {
         return m;
     }
     SERVER_CODEC_MODE_SUPPORT

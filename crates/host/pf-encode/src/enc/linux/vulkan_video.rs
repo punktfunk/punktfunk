@@ -702,64 +702,59 @@ fn required_device_exts(av1: bool) -> [&'static CStr; 6] {
     ]
 }
 
-/// Searches the device that owns the node VAAPI encodes on ([`pf_gpu::linux_render_node`]), or
-/// every device when none does, for one whose driver [`super::vk_util::encode_trusted`] accepts,
-/// with a `VIDEO_ENCODE` queue family for `codec_op` (llvmpipe has none) and every
-/// [`required_device_exts`] entry advertised. Another GPU would read the capture across
-/// devices. The open, [`probe_encode_caps`] and [`vulkan_capture_modifiers`] all pick here, so
-/// capture never offers the modifiers of a device the open then fails to create.
+/// The device that owns `node`, the session GPU, when its driver
+/// [`super::vk_util::encode_trusted`] accepts it, it has a `VIDEO_ENCODE` queue family for
+/// `codec_op` (llvmpipe has none) and it advertises every [`required_device_exts`] entry. No
+/// other device is tried: it would read the capture across GPUs. The open,
+/// [`probe_encode_caps`] and [`vulkan_capture_modifiers`] all pick here, so capture never offers
+/// the modifiers of a device the open then fails to create.
 ///
 /// # Safety
 /// `instance` must be a live `ash::Instance` and `devices` handles enumerated from it.
 unsafe fn find_encode_device(
     instance: &ash::Instance,
     devices: &[vk::PhysicalDevice],
+    node: &std::path::Path,
     codec_op: vk::VideoCodecOperationFlagsKHR,
 ) -> Option<(vk::PhysicalDevice, u32)> {
-    let node = pf_gpu::linux_render_node();
     let (rdev, pci) = (
-        super::vk_util::node_rdev(&node),
-        super::vk_util::node_pci_address(&node),
+        super::vk_util::node_rdev(node),
+        super::vk_util::node_pci_address(node),
     );
-    let owner = devices
+    let &pd = devices
         .iter()
-        .find(|&&pd| super::vk_util::device_owns_node(instance, pd, rdev, pci));
-    let candidates = owner.map_or(devices, std::slice::from_ref);
-    for &pd in candidates {
-        if !super::vk_util::encode_trusted(&instance.get_physical_device_properties(pd)) {
-            continue;
-        }
-        let qf_len = instance.get_physical_device_queue_family_properties2_len(pd);
-        let mut video = vec![vk::QueueFamilyVideoPropertiesKHR::default(); qf_len];
-        let mut qf = vec![vk::QueueFamilyProperties2::default(); qf_len];
-        for i in 0..qf_len {
-            qf[i].p_next = &mut video[i] as *mut _ as *mut c_void;
-        }
-        instance.get_physical_device_queue_family_properties2(pd, &mut qf);
-        let Some(family) = (0..qf_len).find(|&i| {
-            qf[i]
-                .queue_family_properties
-                .queue_flags
-                .contains(vk::QueueFlags::VIDEO_ENCODE_KHR)
-                && video[i].video_codec_operations.contains(codec_op)
-        }) else {
-            continue;
-        };
-        let exts = instance
-            .enumerate_device_extension_properties(pd)
-            .unwrap_or_default();
-        let missing: Vec<&CStr> = required_device_exts(codec_op == codec_op_for(true))
-            .into_iter()
-            .filter(|name| !super::vk_util::ext_advertised(&exts, name))
-            .collect();
-        if missing.is_empty() {
-            return Some((pd, family as u32));
-        }
-        tracing::info!(
-            ?missing,
-            "Vulkan Video encode device skipped: an extension the open enables is not advertised"
-        );
+        .find(|&&pd| super::vk_util::device_owns_node(instance, pd, rdev, pci))?;
+    if !super::vk_util::encode_trusted(&instance.get_physical_device_properties(pd)) {
+        return None;
     }
+    let qf_len = instance.get_physical_device_queue_family_properties2_len(pd);
+    let mut video = vec![vk::QueueFamilyVideoPropertiesKHR::default(); qf_len];
+    let mut qf = vec![vk::QueueFamilyProperties2::default(); qf_len];
+    for i in 0..qf_len {
+        qf[i].p_next = &mut video[i] as *mut _ as *mut c_void;
+    }
+    instance.get_physical_device_queue_family_properties2(pd, &mut qf);
+    let family = (0..qf_len).find(|&i| {
+        qf[i]
+            .queue_family_properties
+            .queue_flags
+            .contains(vk::QueueFlags::VIDEO_ENCODE_KHR)
+            && video[i].video_codec_operations.contains(codec_op)
+    })?;
+    let exts = instance
+        .enumerate_device_extension_properties(pd)
+        .unwrap_or_default();
+    let missing: Vec<&CStr> = required_device_exts(codec_op == codec_op_for(true))
+        .into_iter()
+        .filter(|name| !super::vk_util::ext_advertised(&exts, name))
+        .collect();
+    if missing.is_empty() {
+        return Some((pd, family as u32));
+    }
+    tracing::info!(
+        ?missing,
+        "Vulkan Video encode device skipped: an extension the open enables is not advertised"
+    );
     None
 }
 
@@ -781,7 +776,7 @@ pub(crate) struct VulkanEncodeCaps {
 /// answers come from `vkGetPhysicalDeviceVideoCapabilitiesKHR` against a profile at that depth,
 /// the same query session open makes. `None` when the probe could not ask (the instance did not
 /// come up, or no device list); no loader, no driver and no encode queue are answers.
-pub(crate) fn probe_encode_caps(codec: Codec) -> Option<VulkanEncodeCaps> {
+pub(crate) fn probe_encode_caps(node: &std::path::Path, codec: Codec) -> Option<VulkanEncodeCaps> {
     if !matches!(codec, Codec::H265 | Codec::Av1) {
         return Some(VulkanEncodeCaps::default());
     }
@@ -809,7 +804,7 @@ pub(crate) fn probe_encode_caps(codec: Codec) -> Option<VulkanEncodeCaps> {
         };
         let found = match instance.enumerate_physical_devices() {
             Ok(devices) => {
-                Some(find_encode_device(&instance, &devices, codec_op).map(|(pd, _)| pd))
+                Some(find_encode_device(&instance, &devices, node, codec_op).map(|(pd, _)| pd))
             }
             Err(_) => None,
         };
@@ -918,7 +913,12 @@ unsafe fn modifier_importable(
 /// order, LINEAR excluded, deduplicated. Unknown fourcc, or
 /// any loader/instance/device/query failure, is an empty list — the offer stays
 /// LINEAR rather than failing capture.
-pub(crate) fn vulkan_capture_modifiers(codec: Codec, fourcc: u32, ten_bit: bool) -> Vec<u64> {
+pub(crate) fn vulkan_capture_modifiers(
+    node: &std::path::Path,
+    codec: Codec,
+    fourcc: u32,
+    ten_bit: bool,
+) -> Vec<u64> {
     if !matches!(codec, Codec::H265 | Codec::Av1) {
         return Vec::new();
     }
@@ -944,7 +944,7 @@ pub(crate) fn vulkan_capture_modifiers(codec: Codec, fourcc: u32, ten_bit: bool)
         let pd = instance
             .enumerate_physical_devices()
             .ok()
-            .and_then(|devices| find_encode_device(&instance, &devices, codec_op))
+            .and_then(|devices| find_encode_device(&instance, &devices, node, codec_op))
             .map(|(pd, _)| pd);
         let mods = pd
             .map(|pd| {
@@ -1000,7 +1000,11 @@ pub(crate) fn vulkan_capture_modifiers(codec: Codec, fourcc: u32, ten_bit: bool)
 /// [`super::vaapi_native::INTEL_PLANAR_TILED`] the encode device lists and imports as its
 /// source, and never LINEAR; an empty list withholds the planar format. Its format query also
 /// passes X-tiled, which the image create then refuses. Every other device keeps LINEAR.
-pub(crate) fn vulkan_planar_capture_modifiers(codec: Codec, ten_bit: bool) -> Vec<u64> {
+pub(crate) fn vulkan_planar_capture_modifiers(
+    node: &std::path::Path,
+    codec: Codec,
+    ten_bit: bool,
+) -> Vec<u64> {
     const INTEL: u32 = 0x8086;
     let av1 = codec == Codec::Av1;
     let codec_op = codec_op_for(av1);
@@ -1021,7 +1025,7 @@ pub(crate) fn vulkan_planar_capture_modifiers(codec: Codec, ten_bit: bool) -> Ve
         let pd = instance
             .enumerate_physical_devices()
             .ok()
-            .and_then(|devices| find_encode_device(&instance, &devices, codec_op))
+            .and_then(|devices| find_encode_device(&instance, &devices, node, codec_op))
             .map(|(pd, _)| pd);
         let mods = match pd {
             Some(pd) if instance.get_physical_device_properties(pd).vendor_id == INTEL => {
@@ -1194,6 +1198,8 @@ struct Frame {
 /// it, so a reopen restates only what changes.
 #[derive(Clone)]
 struct OpenSpec {
+    /// The session GPU's render node; the session opens on the device that owns it.
+    node: std::path::PathBuf,
     codec: Codec,
     /// Source size before alignment: AV1 render_size, the HEVC conformance window.
     width: u32,
@@ -1382,6 +1388,7 @@ impl VulkanVideoEncoder {
     /// default wherever the probe passes. `PUNKTFUNK_VULKAN_RGB_DIRECT=0` turns it off; `=1` does
     /// not override a cursor-blend session (see [`Knobs::vulkan_rgb_direct`]).
     pub fn open(
+        node: &std::path::Path,
         codec: Codec,
         format: PixelFormat,
         width: u32,
@@ -1425,6 +1432,7 @@ impl VulkanVideoEncoder {
         }
         let want_rgb = !native_nv12 && !cursor_blend && knobs.vulkan_rgb_direct.unwrap_or(true);
         let mut enc = Self::open_opts_inner(OpenSpec {
+            node: node.to_path_buf(),
             codec,
             width,
             height,
@@ -1566,6 +1574,7 @@ impl VulkanVideoEncoder {
         is_hdr: bool,
     ) -> Result<Self> {
         Self::open_opts_inner(OpenSpec {
+            node: super::vk_util::box_node(),
             codec,
             width,
             height,
@@ -1586,7 +1595,7 @@ impl VulkanVideoEncoder {
         })
     }
 
-    /// Open `spec` on the first device with an encode queue for its codec.
+    /// Open `spec` on the device that owns its node.
     fn open_opts_inner(spec: OpenSpec) -> Result<Self> {
         if !matches!(spec.codec, Codec::H265 | Codec::Av1) {
             bail!(
@@ -1643,9 +1652,18 @@ impl VulkanVideoEncoder {
 
         // Same scan as the negotiation-time probe ([`find_encode_device`]); a mirrored copy
         // goes stale the first time dispatch grows a case.
-        let (pd, encode_family) =
-            find_encode_device(&instance, &instance.enumerate_physical_devices()?, codec_op)
-                .context("no VK_KHR_video_encode queue for the requested codec on any device")?;
+        let (pd, encode_family) = find_encode_device(
+            &instance,
+            &instance.enumerate_physical_devices()?,
+            &spec.node,
+            codec_op,
+        )
+        .with_context(|| {
+            format!(
+                "no VK_KHR_video_encode queue for the requested codec on {}",
+                spec.node.display()
+            )
+        })?;
         let mem_props = instance.get_physical_device_memory_properties(pd);
 
         // Compute family for CSC + timestamp support (`valid_bits==0` ⇒ no timestamps).

@@ -190,6 +190,7 @@ pub(crate) fn open(
             // which only `punktfunk-encode-worker` may carry. See `pyrowave_remote`.
             // `hdr` is the session's BT.2020 PQ verdict — 10-bit without it is SDR.
             return pyrowave_remote::open_preferring_worker(
+                &resolved.inputs.node,
                 width,
                 height,
                 fps,
@@ -219,6 +220,7 @@ pub(crate) fn open(
         #[cfg(feature = "vulkan-encode")]
         if pinned || resolved.amd_intel_opens_vulkan(codec, bit_depth == 10, hdr) {
             match vulkan_video::VulkanVideoEncoder::open(
+                &resolved.inputs.node,
                 codec,
                 format,
                 width,
@@ -249,6 +251,7 @@ pub(crate) fn open(
         // H.264 and HEVC; AV1 on AMD/Intel is Vulkan Video's. 10-bit SDR arrives as an 8-bit
         // surface at depth 10, or as gamescope's own P010 / packed 10-bit.
         vaapi_native::NativeVaapiEncoder::open(
+            &resolved.inputs.node,
             codec,
             width,
             height,
@@ -358,6 +361,16 @@ const fn native_planar_depth_matches(bit_depth: u8, hdr: bool, sdr10_native: boo
 }
 
 impl Resolved {
+    /// The render node of the session GPU every encoder of this resolution opens on.
+    pub fn node(&self) -> &std::path::Path {
+        &self.inputs.node
+    }
+
+    /// The session GPU is Intel's, whose VA driver rounds a linear import pitch.
+    pub fn on_intel(&self) -> bool {
+        self.inputs.intel
+    }
+
     /// Whether this session can ingest a producer's own NV12 without a host pass. Both
     /// AMD/Intel lanes can: Vulkan Video imports it as its picture, the native libva session
     /// encodes it as imported. AV1 is Vulkan Video's alone there, and neither has a pass to
@@ -464,7 +477,7 @@ impl Resolved {
     ) -> Vec<u64> {
         #[cfg(feature = "pyrowave")]
         if codec == Codec::PyroWave {
-            return pyrowave_capture_modifiers(fourcc);
+            return pyrowave_capture_modifiers(&self.inputs.node, fourcc);
         }
         // A build without PyroWave has no module to ask; advertise LINEAR.
         #[cfg(not(feature = "pyrowave"))]
@@ -474,12 +487,18 @@ impl Resolved {
         // The rule the open takes, so the capture answers come from the encoder that opens.
         #[cfg(feature = "vulkan-encode")]
         if self.amd_intel_opens_vulkan(codec, bit_depth >= 10, hdr) {
-            return vulkan_video::vulkan_capture_modifiers(codec, fourcc, bit_depth >= 10);
+            return vulkan_video::vulkan_capture_modifiers(
+                &self.inputs.node,
+                codec,
+                fourcc,
+                bit_depth >= 10,
+            );
         }
         #[cfg(not(feature = "vulkan-encode"))]
         let _ = (bit_depth, hdr);
-        let candidates = vaapi_native::capture_candidates(fourcc);
-        vaapi_native::vaapi_capture_modifiers(fourcc, &candidates)
+        let node = &self.inputs.node;
+        let candidates = vaapi_native::capture_candidates(node, fourcc);
+        vaapi_native::vaapi_capture_modifiers(node, fourcc, &candidates)
     }
 
     /// What a producer's own NV12 or P010 may arrive as for this session: the whole planar
@@ -489,14 +508,18 @@ impl Resolved {
         let ten_bit = bit_depth >= 10;
         #[cfg(feature = "vulkan-encode")]
         if self.amd_intel_opens_vulkan(codec, ten_bit, hdr) {
-            return vulkan_video::vulkan_planar_capture_modifiers(codec, ten_bit);
+            return vulkan_video::vulkan_planar_capture_modifiers(
+                &self.inputs.node,
+                codec,
+                ten_bit,
+            );
         }
         #[cfg(not(feature = "vulkan-encode"))]
         let _ = hdr;
         if !self.zero_copy_is_vaapi() || !matches!(codec, Codec::H264 | Codec::H265) {
             return vec![0];
         }
-        vaapi_native::planar_capture_modifiers(codec, ten_bit)
+        vaapi_native::planar_capture_modifiers(&self.inputs.node, codec, ten_bit)
     }
 
     /// True if the Linux GPU backend is VAAPI rather than NVENC — so capture picks dmabuf
@@ -582,7 +605,7 @@ impl Resolved {
         }
         self.probes
             .vaapi_hevc
-            .ask(|| vaapi_native::probe_entrypoint(Codec::H265, false))
+            .ask(|| vaapi_native::probe_entrypoint(&self.inputs.node, Codec::H265, false))
     }
 
     /// Vulkan Video is built, switched on and the AMD/Intel plane's encoder for `codec`.
@@ -604,7 +627,7 @@ impl Resolved {
             return VulkanFacts::default();
         };
         self.probes.vulkan[i]
-            .ask(|| probe_vulkan_encode_caps(codec))
+            .ask(|| probe_vulkan_encode_caps(&self.inputs.node, codec))
             .unwrap_or_default()
     }
 
@@ -645,7 +668,8 @@ impl Resolved {
         let Some(i) = codec_slot(codec) else {
             return Some(false);
         };
-        self.probes.vaapi_ten_bit[i].ask(|| vaapi_native::probe_entrypoint(codec, true))
+        self.probes.vaapi_ten_bit[i]
+            .ask(|| vaapi_native::probe_entrypoint(&self.inputs.node, codec, true))
     }
 
     /// What the AMD/Intel plane can encode: the native VAAPI session for H.264 and HEVC,
@@ -669,7 +693,7 @@ impl Resolved {
                 && self.inputs.vulkan_row
                 && self.vulkan_encode_available_at(c, false)
         };
-        let probe = |c| vaapi_native::probe_can_encode(c, false);
+        let probe = |c| vaapi_native::probe_can_encode(&self.inputs.node, c, false);
         let caps = CodecSupport {
             h264: probe(Codec::H264),
             h265: probe(Codec::H265) || vulkan(Codec::H265),
@@ -744,10 +768,10 @@ fn probe_nvenc() -> NvencFacts {
 
 /// One Vulkan Video caps probe, one log line. `None` when the probe could not ask. Without
 /// `vulkan-encode` nothing is probed.
-fn probe_vulkan_encode_caps(codec: Codec) -> Option<VulkanFacts> {
+fn probe_vulkan_encode_caps(node: &std::path::Path, codec: Codec) -> Option<VulkanFacts> {
     #[cfg(feature = "vulkan-encode")]
     {
-        let caps = vulkan_video::probe_encode_caps(codec)?;
+        let caps = vulkan_video::probe_encode_caps(node, codec)?;
         if caps.supported {
             tracing::info!(
                 ?codec,
@@ -775,7 +799,7 @@ fn probe_vulkan_encode_caps(codec: Codec) -> Option<VulkanFacts> {
     }
     #[cfg(not(feature = "vulkan-encode"))]
     {
-        let _ = codec;
+        let _ = (node, codec);
         Some(VulkanFacts::default())
     }
 }
@@ -810,16 +834,10 @@ fn amd_intel_vulkan_depth(codec: Codec, ten_bit: bool, _hdr: bool) -> Option<boo
     }
 }
 
-/// The `auto` decision on a build with `nvenc`: a manual GPU picks its vendor's backend (NVIDIA
-/// still needs its device nodes, `nvidia`); else NVIDIA's presence. Resolves **`auto` only** —
-/// [`Resolved::zero_copy_is_vaapi`] layers the Encoder row on top.
+/// The `auto` decision on a build with `nvenc`: NVENC when the session GPU is NVIDIA's and NVENC
+/// runs on it (`nvidia`), else VAAPI. Resolves **`auto` only**; [`Resolved::zero_copy_is_vaapi`]
+/// layers the Encoder row on top.
 fn linux_auto_is_vaapi(nvidia: bool) -> bool {
-    if let Some(g) = pf_gpu::manual_selection() {
-        if g.vendor_id == pf_gpu::VENDOR_NVIDIA {
-            return !nvidia;
-        }
-        return true;
-    }
     !nvidia
 }
 
@@ -858,11 +876,11 @@ fn resolve_linux_backend(
     })
 }
 
-/// Dmabuf modifiers PyroWave's Vulkan device imports for the capture fourcc.
+/// Dmabuf modifiers PyroWave's Vulkan device on `node` imports for the capture fourcc.
 /// VAAPI LINEAR-only starves tiled Mutter+NVIDIA allocations.
 #[cfg(feature = "pyrowave")]
-pub(crate) fn pyrowave_capture_modifiers(fourcc: u32) -> Vec<u64> {
-    pyrowave::capture_modifiers(fourcc)
+pub(crate) fn pyrowave_capture_modifiers(node: &std::path::Path, fourcc: u32) -> Vec<u64> {
+    pyrowave::capture_modifiers(node, fourcc)
 }
 
 /// A probe narrowed by what `backend` can open in a build with `features`. An all-`false`
@@ -952,6 +970,7 @@ mod tests {
         Resolved::new(ResolveInputs {
             pref: pref.into(),
             gpu: String::new(),
+            node: std::path::PathBuf::new(),
             vulkan_row: true,
             nvidia: false,
             intel: false,
@@ -1154,8 +1173,8 @@ mod tests {
             ..params(Codec::H264)
         };
         let auto = Resolved::new(ResolveInputs {
-            nvidia: pf_gpu::nvidia_present(),
-            ..resolved("auto").inputs
+            pref: "auto".into(),
+            ..ResolveInputs::on(pf_gpu::session::box_gpu().as_ref())
         });
         let (enc, backend) = open(&auto, &p, &Knobs::from_env()).expect("open");
         assert_eq!(backend, "vaapi-native");
@@ -1182,6 +1201,7 @@ mod tests {
         ResolveInputs {
             pref: pref.into(),
             gpu: "card0".into(),
+            node: std::path::PathBuf::new(),
             vulkan_row: true,
             nvidia: false,
             intel: false,

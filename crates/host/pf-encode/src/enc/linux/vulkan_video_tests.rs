@@ -612,7 +612,11 @@ fn vulkan_anchor_soak() {
 #[ignore = "needs a real VK_KHR_video_encode_h265 device"]
 fn the_planar_offer_is_a_video_tiling_on_intel() {
     for ten_bit in [false, true] {
-        let offer = super::vulkan_planar_capture_modifiers(Codec::H265, ten_bit);
+        let offer = super::vulkan_planar_capture_modifiers(
+            &crate::vk_util::box_node(),
+            Codec::H265,
+            ten_bit,
+        );
         eprintln!("planar offer, ten_bit={ten_bit}: {offer:#x?}");
         if offer == [0] {
             continue;
@@ -803,6 +807,7 @@ fn vulkan_smoke_10bit_sdr_av1() {
 fn vulkan_encode_cursor_switch_follows_the_cursor() {
     let (w, h) = (256, 256);
     let mut enc = VulkanVideoEncoder::open(
+        &crate::vk_util::box_node(),
         Codec::Av1,
         PixelFormat::Bgrx,
         w,
@@ -1139,6 +1144,7 @@ fn vulkan_white_lands_at_the_session_range() {
     let (w, h) = (256u32, 256u32);
     for (full_range, blend) in [(true, false), (true, true), (false, false), (false, true)] {
         let mut enc = VulkanVideoEncoder::open(
+            &crate::vk_util::box_node(),
             Codec::H265,
             PixelFormat::Bgrx,
             w,

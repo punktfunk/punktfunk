@@ -46,6 +46,8 @@ struct WaveKnobs {
 }
 
 pub struct NativeVaapiEncoder {
+    /// The session GPU's render node; every reopen opens on it.
+    node: std::path::PathBuf,
     /// `None` between a [`Encoder::reset`] and the submit that reopens.
     session: Option<Session>,
     params: SessionParams,
@@ -98,6 +100,7 @@ impl NativeVaapiEncoder {
     /// A producer's NV12 or P010 encoded as imported arrives at it from capture's pod.
     #[allow(clippy::too_many_arguments)]
     pub fn open(
+        node: &std::path::Path,
         codec: Codec,
         width: u32,
         height: u32,
@@ -145,6 +148,7 @@ impl NativeVaapiEncoder {
             CodecParams::Hevc { .. } => params.hevc_max_slots(),
         });
         let mut this = Self {
+            node: node.to_path_buf(),
             session: None,
             params,
             waves: WaveKnobs {
@@ -188,10 +192,10 @@ impl NativeVaapiEncoder {
         Ok(this)
     }
 
-    /// Open on the GPU the host chose, never the first node that initialises.
+    /// Open on the session GPU, never the first node that initialises.
     fn open_session(&mut self) -> Result<()> {
         let va = Libva::load().context("libva")?;
-        let node = pf_gpu::linux_render_node();
+        let node = self.node.clone();
         let display = Display::open_path(va, &node.to_string_lossy())
             .with_context(|| format!("VAAPI display on {}", node.display()))?;
         let mut session =
@@ -330,6 +334,7 @@ fn probe_capture_modifier(node: &std::path::Path, fourcc: u32, modifier: u64) ->
         }
     };
     let Ok(mut enc) = NativeVaapiEncoder::open(
+        node,
         Codec::H264,
         PROBE_DIM,
         PROBE_DIM,
@@ -526,17 +531,16 @@ const INTEL_TILED: [u64; 3] = [
     0x0100_0000_0000_0001,
 ];
 
-/// The layouts [`vaapi_capture_modifiers`] tries on the host's render node: what the Vulkan
-/// device owning that node samples. A host can run VA with no Vulkan driver for the GPU; an
-/// Intel node then tries its known layouts. The proof decides either way.
-pub(crate) fn capture_candidates(fourcc: u32) -> Vec<u64> {
-    let node = pf_gpu::linux_render_node();
-    if let Some(list) = super::vk_util::node_capture_modifiers(fourcc, &node) {
+/// The layouts [`vaapi_capture_modifiers`] tries on `node`: what the Vulkan device owning that
+/// node samples. A host can run VA with no Vulkan driver for the GPU; an Intel node then tries
+/// its known layouts. The proof decides either way.
+pub(crate) fn capture_candidates(node: &std::path::Path, fourcc: u32) -> Vec<u64> {
+    if let Some(list) = super::vk_util::node_capture_modifiers(fourcc, node) {
         return list;
     }
     let intel = pf_gpu::enumerate()
         .iter()
-        .find(|g| g.handle.render_node.as_deref() == Some(node.as_path()))
+        .find(|g| g.handle.render_node.as_deref() == Some(node))
         .is_some_and(|g| g.vendor_id == pf_gpu::VENDOR_INTEL);
     if intel {
         INTEL_TILED.to_vec()
@@ -545,17 +549,20 @@ pub(crate) fn capture_candidates(fourcc: u32) -> Vec<u64> {
     }
 }
 
-/// The `candidates` subset libva imports and reads right for `fourcc` on this render
-/// node, each proved by [`probe_capture_modifier`]. Verdicts are cached per
-/// (node rdev, fourcc, modifier) so each is proved once per device.
-pub(crate) fn vaapi_capture_modifiers(fourcc: u32, candidates: &[u64]) -> Vec<u64> {
+/// The `candidates` subset libva imports and reads right for `fourcc` on `node`, each proved
+/// by [`probe_capture_modifier`]. Verdicts are cached per (node rdev, fourcc, modifier) so each
+/// is proved once per device.
+pub(crate) fn vaapi_capture_modifiers(
+    node: &std::path::Path,
+    fourcc: u32,
+    candidates: &[u64],
+) -> Vec<u64> {
     use std::collections::HashMap;
     use std::os::unix::fs::MetadataExt;
     use std::sync::{Mutex, OnceLock};
     #[allow(clippy::type_complexity)]
     static CACHE: OnceLock<Mutex<HashMap<(u64, u32, u64), bool>>> = OnceLock::new();
-    let node = pf_gpu::linux_render_node();
-    let rdev = std::fs::metadata(&node).map(|m| m.rdev()).unwrap_or(0);
+    let rdev = std::fs::metadata(node).map(|m| m.rdev()).unwrap_or(0);
     let mut accepted: Vec<u64> = Vec::new();
     for &m in candidates {
         if m == 0 || accepted.contains(&m) {
@@ -573,7 +580,7 @@ pub(crate) fn vaapi_capture_modifiers(fourcc: u32, candidates: &[u64]) -> Vec<u6
         let ok = match cached {
             Some(v) => v,
             None => {
-                let v = probe_capture_modifier(&node, fourcc, m);
+                let v = probe_capture_modifier(node, fourcc, m);
                 CACHE
                     .get_or_init(|| Mutex::new(HashMap::new()))
                     .lock()
@@ -605,14 +612,17 @@ pub(crate) const INTEL_PLANAR_TILED: [u64; 2] = [0x0100_0000_0000_0009, 0x0100_0
 /// first and reads a LINEAR P010 as it lies. There the proved tiled layouts lead and a
 /// ten-bit offer has no LINEAR. The low-power entrypoint reads LINEAR in place, and so does
 /// every other vendor, so those keep LINEAR alone. Cached per (node, codec, depth).
-pub(crate) fn planar_capture_modifiers(codec: Codec, ten_bit: bool) -> Vec<u64> {
+pub(crate) fn planar_capture_modifiers(
+    node: &std::path::Path,
+    codec: Codec,
+    ten_bit: bool,
+) -> Vec<u64> {
     use std::collections::HashMap;
     use std::os::unix::fs::MetadataExt;
     use std::sync::{Mutex, OnceLock};
     #[allow(clippy::type_complexity)]
     static CACHE: OnceLock<Mutex<HashMap<(u64, bool, bool), Vec<u64>>>> = OnceLock::new();
-    let node = pf_gpu::linux_render_node();
-    let rdev = std::fs::metadata(&node).map(|m| m.rdev()).unwrap_or(0);
+    let rdev = std::fs::metadata(node).map(|m| m.rdev()).unwrap_or(0);
     let key = (rdev, codec == Codec::H264, ten_bit);
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     // The lock guards the map, not the probe, as in `vaapi_capture_modifiers`.
@@ -626,12 +636,12 @@ pub(crate) fn planar_capture_modifiers(codec: Codec, ten_bit: bool) -> Vec<u64> 
     }
     let intel = pf_gpu::enumerate()
         .iter()
-        .find(|g| g.handle.render_node.as_deref() == Some(node.as_path()))
+        .find(|g| g.handle.render_node.as_deref() == Some(node))
         .is_some_and(|g| g.vendor_id == pf_gpu::VENDOR_INTEL);
-    let offer = if intel && reads_tiled_only(codec, ten_bit) {
+    let offer = if intel && reads_tiled_only(node, codec, ten_bit) {
         let mut offer: Vec<u64> = INTEL_PLANAR_TILED
             .into_iter()
-            .filter(|&m| probe_planar_modifier(&node, codec, ten_bit, m))
+            .filter(|&m| probe_planar_modifier(node, codec, ten_bit, m))
             .collect();
         if !ten_bit {
             offer.push(0);
@@ -655,16 +665,21 @@ pub(crate) fn planar_capture_modifiers(codec: Codec, ten_bit: bool) -> Vec<u64> 
 
 /// Whether the session for `codec` at this depth runs on the full entrypoint. A session that
 /// does not open answers `false`: nothing reads the capture then.
-fn reads_tiled_only(codec: Codec, ten_bit: bool) -> bool {
-    probe_session(codec, ten_bit)
+fn reads_tiled_only(node: &std::path::Path, codec: Codec, ten_bit: bool) -> bool {
+    probe_session(node, codec, ten_bit)
         .ok()
         .and_then(|enc| enc.session.as_ref().map(|s| !s.low_power()))
         .unwrap_or(false)
 }
 
 /// A `PROBE_DIM`² session of the codec and depth a real one opens with.
-fn probe_session(codec: Codec, ten_bit: bool) -> Result<NativeVaapiEncoder> {
+fn probe_session(
+    node: &std::path::Path,
+    codec: Codec,
+    ten_bit: bool,
+) -> Result<NativeVaapiEncoder> {
     NativeVaapiEncoder::open(
+        node,
         codec,
         PROBE_DIM,
         PROBE_DIM,
@@ -710,7 +725,7 @@ fn probe_planar_modifier(
     let Some(buf) = planar_probe::paint(node, modifier, ten_bit, dim, &picture) else {
         return false;
     };
-    let (Ok(mut enc), Ok(fd)) = (probe_session(codec, ten_bit), buf.fd.try_clone()) else {
+    let (Ok(mut enc), Ok(fd)) = (probe_session(node, codec, ten_bit), buf.fd.try_clone()) else {
         return false;
     };
     let [luma, chroma] = buf.planes;
@@ -766,15 +781,19 @@ fn probe_planar_modifier(
     }
 }
 
-/// Whether the host's render node offers an encode entrypoint for `codec`
-/// at this depth — what a native open needs. AV1 is not a native path.
-pub fn probe_can_encode(codec: Codec, ten_bit: bool) -> bool {
-    probe_entrypoint(codec, ten_bit).unwrap_or(false)
+/// Whether `node` offers an encode entrypoint for `codec` at this depth — what a native open
+/// needs. AV1 is not a native path.
+pub fn probe_can_encode(node: &std::path::Path, codec: Codec, ten_bit: bool) -> bool {
+    probe_entrypoint(node, codec, ten_bit).unwrap_or(false)
 }
 
 /// [`probe_can_encode`] with a probe that could not ask told apart: `None` when no VAAPI
 /// display opened, `Some(false)` when libva answered without an encode entrypoint.
-pub(crate) fn probe_entrypoint(codec: Codec, ten_bit: bool) -> Option<bool> {
+pub(crate) fn probe_entrypoint(
+    node: &std::path::Path,
+    codec: Codec,
+    ten_bit: bool,
+) -> Option<bool> {
     use pf_vaapi::config::{VA_PROFILE_H264_HIGH, VA_PROFILE_HEVC_MAIN, VA_PROFILE_HEVC_MAIN10};
     use pf_vaapi::enc_h264::{VA_ENTRYPOINT_ENC_SLICE, VA_ENTRYPOINT_ENC_SLICE_LP};
     let profile = match codec {
@@ -788,7 +807,6 @@ pub(crate) fn probe_entrypoint(codec: Codec, ten_bit: bool) -> Option<bool> {
         },
         Codec::Av1 | Codec::PyroWave => return Some(false),
     };
-    let node = pf_gpu::linux_render_node();
     let display = match Libva::load().and_then(|va| Display::open_path(va, &node.to_string_lossy()))
     {
         Ok(d) => d,
@@ -1217,6 +1235,8 @@ fn packed_rgb(staged: PixelFormat) -> Result<u32> {
 mod tests {
     use super::*;
 
+    use super::super::vk_util::box_node;
+
     /// A probe read back as painted passes; one cell off its level by more than the slack
     /// names that cell.
     #[test]
@@ -1272,8 +1292,8 @@ mod tests {
             .with_env_filter("pf_encode=info")
             .try_init();
         for fourcc in [vpp::DRM_FORMAT_XRGB8888, vpp::DRM_FORMAT_ARGB8888] {
-            let candidates = capture_candidates(fourcc);
-            let accepted = vaapi_capture_modifiers(fourcc, &candidates);
+            let candidates = capture_candidates(&box_node(), fourcc);
+            let accepted = vaapi_capture_modifiers(&box_node(), fourcc, &candidates);
             println!("{fourcc:#010x}: candidates {candidates:#x?} accepted {accepted:#x?}");
             assert!(accepted.iter().all(|m| candidates.contains(m)));
         }
@@ -1286,7 +1306,7 @@ mod tests {
     #[ignore = "needs a VAAPI device"]
     fn the_read_back_catches_a_layout_read_as_another() {
         let fourcc = vpp::DRM_FORMAT_XRGB8888;
-        let tiled: Vec<u64> = capture_candidates(fourcc)
+        let tiled: Vec<u64> = capture_candidates(&box_node(), fourcc)
             .into_iter()
             .filter(|&m| m != 0)
             .collect();
@@ -1294,7 +1314,7 @@ mod tests {
             panic!("no tiled candidate on this device");
         };
         assert_ne!(painted, declared, "needs two tiled candidates");
-        let node = pf_gpu::linux_render_node();
+        let node = box_node();
         let bo = alloc_probe_bo(&node, fourcc, painted).expect("allocate the probe");
         assert!(paint_probe(&bo, fourcc).expect("paint the probe"));
         let plane = [ExportedPlane {
@@ -1358,6 +1378,7 @@ mod tests {
     fn native_vaapi_smoke() {
         let (w, h) = (320u32, 240u32);
         let mut enc = NativeVaapiEncoder::open(
+            &box_node(),
             Codec::H264,
             w,
             h,
@@ -1427,6 +1448,7 @@ mod tests {
     fn native_vaapi_planned_reopen() {
         let (w, h) = (320u32, 240u32);
         let mut enc = NativeVaapiEncoder::open(
+            &box_node(),
             Codec::H264,
             w,
             h,
@@ -1485,6 +1507,7 @@ mod tests {
     fn run_wave_smoke(codec: Codec, ext: &str) {
         let (w, h) = (256u32, 256u32);
         let mut enc = NativeVaapiEncoder::open(
+            &box_node(),
             codec,
             w,
             h,
@@ -1615,6 +1638,7 @@ mod tests {
         let bps = soak.mbps * 1_000_000;
         let knobs = Knobs::from_env();
         let mut enc = NativeVaapiEncoder::open(
+            &box_node(),
             soak.codec,
             w,
             h,
@@ -1680,6 +1704,7 @@ mod tests {
     fn native_vaapi_collect_depth() {
         let (w, h) = (320u32, 240u32);
         let mut enc = NativeVaapiEncoder::open(
+            &box_node(),
             Codec::H264,
             w,
             h,
@@ -1714,11 +1739,11 @@ mod tests {
     #[test]
     #[ignore = "needs a real VAAPI device"]
     fn native_probe_matches_open() {
-        assert!(probe_can_encode(Codec::H264, false));
-        assert!(probe_can_encode(Codec::H265, false));
-        assert!(probe_can_encode(Codec::H265, true));
-        assert!(!probe_can_encode(Codec::Av1, false));
-        assert!(!probe_can_encode(Codec::H264, true));
+        assert!(probe_can_encode(&box_node(), Codec::H264, false));
+        assert!(probe_can_encode(&box_node(), Codec::H265, false));
+        assert!(probe_can_encode(&box_node(), Codec::H265, true));
+        assert!(!probe_can_encode(&box_node(), Codec::Av1, false));
+        assert!(!probe_can_encode(&box_node(), Codec::H264, true));
     }
 
     /// A producer's planar picture in tight rows: luma, then chroma. Dark left half, bright
@@ -1748,7 +1773,7 @@ mod tests {
         modifier: u64,
     ) -> [Vec<u8>; 3] {
         use crate::test_dmabuf::{decode_first, LinearDmabuf};
-        let node = pf_gpu::linux_render_node();
+        let node = box_node();
         let tight = planar_picture(w, h, ten_bit);
         let (fmt, fourcc, depth) = if ten_bit {
             (PixelFormat::P010, b"P010", 10u8)
@@ -1783,6 +1808,7 @@ mod tests {
             frame
         };
         let mut enc = NativeVaapiEncoder::open(
+            &box_node(),
             codec,
             w,
             h,
@@ -1887,7 +1913,7 @@ mod tests {
             (Codec::H265, false),
             (Codec::H265, true),
         ] {
-            let offer = planar_capture_modifiers(codec, ten_bit);
+            let offer = planar_capture_modifiers(&box_node(), codec, ten_bit);
             eprintln!("{codec:?} ten_bit={ten_bit}: offer {offer:x?}");
             for modifier in offer {
                 for (w, h) in [(1920, 1080), (1280, 720)] {
@@ -1906,10 +1932,10 @@ mod tests {
     #[ignore = "needs an Intel VAAPI device on its full entrypoint, and ffmpeg"]
     fn the_full_entrypoint_misreads_a_linear_p010() {
         assert!(
-            reads_tiled_only(Codec::H265, true),
+            reads_tiled_only(&box_node(), Codec::H265, true),
             "not the full entrypoint"
         );
-        assert!(!planar_capture_modifiers(Codec::H265, true).contains(&0));
+        assert!(!planar_capture_modifiers(&box_node(), Codec::H265, true).contains(&0));
         let (w, h) = (1280, 720);
         let [y, _, _] = direct_planar(Codec::H265, (w, h), true, 0);
         let row = (h / 2 * w) as usize;

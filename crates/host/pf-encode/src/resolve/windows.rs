@@ -307,6 +307,7 @@ mod tests {
         let r = Resolved::new(ResolveInputs {
             pref: String::new(),
             gpu: String::new(),
+            node: std::path::PathBuf::new(),
             vulkan_row: false,
             nvidia: false,
             intel: false,

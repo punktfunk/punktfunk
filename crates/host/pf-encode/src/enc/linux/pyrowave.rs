@@ -68,18 +68,12 @@ const CSC444_10_709_SPV: &[u8] = include_bytes!("rgb2yuv444_10_709.spv");
 /// controller itself never exceeds the budget.
 const BS_SLACK: usize = 256 * 1024;
 
-/// DRM modifiers this device can import as a SAMPLED packed-RGB image. Advertised
+/// DRM modifiers the device on `node` can import as a SAMPLED packed-RGB image. Advertised
 /// to capture instead of VAAPI's LINEAR-only policy — tiled dmabufs import via
 /// `VK_EXT_image_drm_format_modifier`. Probed per session (instance + PD only).
-pub(crate) fn capture_modifiers(fourcc: u32) -> Vec<u64> {
-    // Same selector as `open_inner`: these modifiers are what capture allocates against.
-    super::vk_util::sampled_capture_modifiers(fourcc)
-}
-
-/// Render node named beside the picked device: `PUNKTFUNK_RENDER_NODE` else
-/// `/dev/dri/renderD128`. Log-only — the device pick must not use this.
-fn capture_anchor_node() -> std::path::PathBuf {
-    pf_gpu::render_node_env().unwrap_or_else(|| std::path::PathBuf::from("/dev/dri/renderD128"))
+pub(crate) fn capture_modifiers(node: &std::path::Path, fourcc: u32) -> Vec<u64> {
+    // Same device as `open_inner`: these modifiers are what capture allocates against.
+    super::vk_util::node_capture_modifiers(fourcc, node).unwrap_or_default()
 }
 
 /// The features of `pd` the open plan reads.
@@ -110,42 +104,13 @@ unsafe fn read_features(instance: &ash::Instance, pd: vk::PhysicalDevice) -> Fea
     }
 }
 
-/// Log the picked device beside the two guesses. A mismatch is not evidence of a wrong pick
-/// (loader first-device vs renderD128 disagree on hybrid hosts), so no arm is a WARN.
-///
-/// # Safety
-/// `instance` must be live; issues only physical-device property queries.
-unsafe fn log_pick(instance: &ash::Instance, picked: &PickedDevice) {
-    let anchor = capture_anchor_node();
-    let anchor_owner = {
-        let rdev = super::vk_util::node_rdev(&anchor);
-        let pci = super::vk_util::node_pci_address(&anchor);
-        if rdev.is_none() && pci.is_none() {
-            "unresolved".to_string()
-        } else {
-            instance
-                .enumerate_physical_devices()
-                .unwrap_or_default()
-                .into_iter()
-                .find(|&o| super::vk_util::device_owns_node(instance, o, rdev, pci))
-                .map(|o| {
-                    let p = instance.get_physical_device_properties(o);
-                    format!("{:04x}:{:04x}", p.vendor_id, p.device_id)
-                })
-                .unwrap_or_else(|| "unmatched".to_string())
-        }
-    };
-    let selected_gpu = pf_gpu::selected_gpu()
-        .map(|s| format!("{:04x}:{:04x}", s.info.vendor_id, s.info.device_id))
-        .unwrap_or_else(|| "none".to_string());
+/// Log the picked device and the node it was picked for.
+fn log_pick(picked: &PickedDevice, node: &std::path::Path) {
     tracing::info!(
         vendor_id = format_args!("{:04x}", picked.vendor_id),
         device_id = format_args!("{:04x}", picked.device_id),
-        anchor = %anchor.display(),
-        anchor_owner = %anchor_owner,
-        selected_gpu = %selected_gpu,
-        "pyrowave: encoding on the first usable Vulkan GPU (a wrong-device report on a \
-         multi-GPU host needs these fields)"
+        node = %node.display(),
+        "pyrowave: encoding on the session GPU"
     );
 }
 
@@ -813,6 +778,7 @@ impl PyroWaveEncoder {
     /// queue-priority intent is this process's own knob, and this process owns the inert warn.
     #[allow(clippy::too_many_arguments)]
     pub fn open(
+        node: &std::path::Path,
         width: u32,
         height: u32,
         fps: u32,
@@ -823,6 +789,7 @@ impl PyroWaveEncoder {
         knobs: &Knobs,
     ) -> Result<Self> {
         Self::open_checked(
+            node,
             width,
             height,
             fps,
@@ -841,6 +808,7 @@ impl PyroWaveEncoder {
     /// so it names the worker binary, not the host.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn open_in_worker(
+        node: &std::path::Path,
         width: u32,
         height: u32,
         fps: u32,
@@ -851,6 +819,7 @@ impl PyroWaveEncoder {
         intent: Option<&str>,
     ) -> Result<Self> {
         Self::open_checked(
+            node,
             width,
             height,
             fps,
@@ -865,6 +834,7 @@ impl PyroWaveEncoder {
 
     #[allow(clippy::too_many_arguments)]
     fn open_checked(
+        node: &std::path::Path,
         width: u32,
         height: u32,
         fps: u32,
@@ -895,6 +865,7 @@ impl PyroWaveEncoder {
         // all handles are freshly created and owned by the result.
         unsafe {
             Self::open_inner(
+                node,
                 width,
                 height,
                 fps.max(1),
@@ -916,6 +887,7 @@ impl PyroWaveEncoder {
     /// colour bits stamped into every AU.
     #[allow(clippy::too_many_arguments)]
     unsafe fn open_inner(
+        node: &std::path::Path,
         w: u32,
         h: u32,
         fps: u32,
@@ -938,9 +910,9 @@ impl PyroWaveEncoder {
         // SAFETY: physical-device queries on the live instance; `create_device` pins its
         // create-infos in `hold`, which `Self` keeps for the device's lifetime.
         let opened = (|| unsafe {
-            // Same selector as `capture_modifiers` so the two never disagree about the device.
-            let picked = select_physical_device(&instance)?;
-            log_pick(&instance, &picked);
+            // The device `capture_modifiers` asks too, so the two never disagree.
+            let picked = select_physical_device(&instance, node)?;
+            log_pick(&picked, node);
             let exts = instance
                 .enumerate_device_extension_properties(picked.pd)
                 .unwrap_or_default();

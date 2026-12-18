@@ -51,6 +51,7 @@ pub(crate) fn register_all(reg: &Diagnostics, door: bool) {
     device(ids::PAD_DRIVER, pad_driver);
     device(ids::ENCODER_SHARING, encoder_sharing);
     device(ids::GPU_FIRMWARE, gpu_firmware);
+    device(ids::SESSION_GPU, session_gpu);
     device(ids::SCREEN_RECORDING, screen_recording);
     device(ids::INPUT_CONTROL, input_control);
     device(ids::VIRTUAL_CONTROLLERS, virtual_controllers);
@@ -663,6 +664,60 @@ fn gpu_firmware_verdict(firmware: Option<crate::encode::VcnFirmware>) -> HostChe
         Some("diag_gpu_firmware_impact"),
         Some("diag_gpu_firmware_remedy"),
     )
+}
+
+/// Whether the last stream copied its frames through the CPU because the picture and the encoder
+/// sat on different graphics cards. Only a Linux box with two or more can.
+fn session_gpu() -> HostCheck {
+    #[cfg(target_os = "linux")]
+    return session_gpu_verdict(pf_gpu::enumerate().len(), pf_gpu::session::last_cpu_copy());
+    #[cfg(not(target_os = "linux"))]
+    session_gpu_na()
+}
+
+fn session_gpu_na() -> HostCheck {
+    HostCheck::inapplicable(
+        ids::SESSION_GPU,
+        "Only a Linux host with more than one graphics card reports this.",
+    )
+    .worded("diag_session_gpu_na", None, None)
+}
+
+/// `gpus` is how many graphics cards the box has, `copy` why the last capture copied.
+#[cfg(target_os = "linux")]
+fn session_gpu_verdict(gpus: usize, copy: Option<pf_gpu::session::CpuCopy>) -> HostCheck {
+    use pf_gpu::session::CpuCopy;
+    let id = ids::SESSION_GPU;
+    if gpus < 2 {
+        return session_gpu_na();
+    }
+    let Some(copy) = copy else {
+        return HostCheck::ok(id, "Streams capture and encode on the same graphics card.").worded(
+            "diag_session_gpu_ok_summary",
+            None,
+            None,
+        );
+    };
+    let (impact, impact_id) = match copy {
+        CpuCopy::OtherGpu => (
+            "The picture was drawn on one graphics card and encoded on another, so each frame \
+             was copied through the processor. That adds delay.",
+            "diag_session_gpu_other_impact",
+        ),
+        CpuCopy::Unknown => (
+            "The desktop didn't say which graphics card it draws on, so each frame was copied \
+             through the processor. That adds delay.",
+            "diag_session_gpu_unknown_impact",
+        ),
+    };
+    HostCheck::problem(
+        id,
+        CheckStatus::Warn,
+        Severity::Info,
+        "The last stream copied each frame through the processor",
+        impact,
+    )
+    .worded("diag_session_gpu_copy_summary", Some(impact_id), None)
 }
 
 /// What the last virtual pad saw of the Windows gamepad driver. A stale package still attaches,
@@ -1695,6 +1750,26 @@ fn capture(cmd: &mut Command) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One GPU or none has nothing to report; two report whether the last capture copied.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_session_gpu_row_words_each_copy() {
+        use pf_gpu::session::CpuCopy;
+        assert_eq!(
+            session_gpu_verdict(1, Some(CpuCopy::OtherGpu)).status,
+            CheckStatus::Inapplicable
+        );
+        assert_eq!(session_gpu_verdict(2, None).status, CheckStatus::Ok);
+        for (copy, impact) in [
+            (CpuCopy::OtherGpu, "diag_session_gpu_other_impact"),
+            (CpuCopy::Unknown, "diag_session_gpu_unknown_impact"),
+        ] {
+            let row = session_gpu_verdict(2, Some(copy));
+            assert_eq!(row.status, CheckStatus::Warn);
+            assert_eq!(row.impact_id.as_deref(), Some(impact));
+        }
+    }
 
     /// A door probes only the box's own checks; every other row says why it doesn't apply.
     #[test]

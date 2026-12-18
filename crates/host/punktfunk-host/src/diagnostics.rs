@@ -32,6 +32,7 @@ pub mod ids {
     pub const PAD_DRIVER: &str = "pad_driver";
     pub const ENCODER_SHARING: &str = "encoder_sharing";
     pub const GPU_FIRMWARE: &str = "gpu_firmware";
+    pub const SESSION_GPU: &str = "session_gpu";
     pub const PLUGIN_SANDBOX: &str = "plugin_sandbox";
     pub const RESTART_PENDING: &str = "restart_pending";
     pub const SCREEN_RECORDING: &str = "screen_recording";
@@ -582,6 +583,7 @@ mod tests {
             ids::VDISPLAY_DRIVER,
             ids::ENCODER_SHARING,
             ids::GPU_FIRMWARE,
+            ids::SESSION_GPU,
             ids::SCREEN_RECORDING,
             ids::INPUT_CONTROL,
             ids::VIRTUAL_CONTROLLERS,

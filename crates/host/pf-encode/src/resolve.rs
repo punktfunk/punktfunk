@@ -7,6 +7,7 @@
 use crate::*;
 use anyhow::Result;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 use std::time::{Duration, Instant};
@@ -143,37 +144,69 @@ impl Features {
 pub(crate) struct ResolveInputs {
     /// The Encoder row (`PUNKTFUNK_ENCODER`, lower-cased) as the host config holds it.
     pub(crate) pref: String,
-    /// [`pf_gpu::selection_key`]: the selected GPU, a manual pick included.
+    /// [`pf_gpu::selection_key`]: the selected GPU, a manual pick included. On Linux the
+    /// session GPU's id.
     pub(crate) gpu: String,
+    /// The session GPU's render node, which every Linux encoder and probe opens. Linux only.
+    pub(crate) node: PathBuf,
     /// The Vulkan encoding row (`PUNKTFUNK_VULKAN_ENCODE`, default on). Linux only.
     pub(crate) vulkan_row: bool,
-    /// NVIDIA's device nodes exist, which `auto` reads. Linux only.
+    /// The session GPU is NVIDIA's and its driver's device nodes exist, which `auto` reads.
+    /// Linux only.
     pub(crate) nvidia: bool,
-    /// The render node VAAPI encodes on is Intel's. Linux only.
+    /// The session GPU is Intel's. Linux only.
     pub(crate) intel: bool,
     pub(crate) features: Features,
 }
 
 impl ResolveInputs {
-    /// The inputs in force now. Probes nothing: `selection_key` already stats the NVIDIA nodes,
-    /// and the node's vendor is one sysfs read.
+    /// The inputs in force now, on the box GPU. Probes nothing.
+    #[cfg(not(target_os = "linux"))]
     fn current() -> ResolveInputs {
         ResolveInputs {
             pref: pf_host_config::config().encoder_pref.clone(),
             gpu: pf_gpu::selection_key(),
-            vulkan_row: cfg!(target_os = "linux")
-                && pf_host_config::row_bool("PUNKTFUNK_VULKAN_ENCODE"),
-            #[cfg(target_os = "linux")]
-            nvidia: pf_gpu::nvidia_present(),
-            #[cfg(not(target_os = "linux"))]
+            node: PathBuf::new(),
+            vulkan_row: false,
             nvidia: false,
-            #[cfg(target_os = "linux")]
-            intel: pf_libva::node_vendor_id(&pf_gpu::linux_render_node())
-                == Some(pf_gpu::VENDOR_INTEL),
-            #[cfg(not(target_os = "linux"))]
             intel: false,
             features: Features::BUILT,
         }
+    }
+
+    /// The inputs in force now, on the box GPU. Probes nothing.
+    #[cfg(target_os = "linux")]
+    fn current() -> ResolveInputs {
+        ResolveInputs::on(pf_gpu::session::box_gpu().as_ref())
+    }
+
+    /// The inputs in force now, on `gpu`. `None` is a box with no GPU.
+    #[cfg(target_os = "linux")]
+    fn on(gpu: Option<&pf_gpu::session::SessionGpu>) -> ResolveInputs {
+        let vendor = gpu.map_or(0, |g| g.info.vendor_id);
+        ResolveInputs {
+            pref: pf_host_config::config().encoder_pref.clone(),
+            gpu: gpu.map(|g| g.info.id.clone()).unwrap_or_default(),
+            node: gpu.map(|g| g.node().to_path_buf()).unwrap_or_default(),
+            vulkan_row: pf_host_config::row_bool("PUNKTFUNK_VULKAN_ENCODE"),
+            nvidia: vendor == pf_gpu::VENDOR_NVIDIA
+                && pf_gpu::nvidia_present()
+                && gpu.is_some_and(cuda_runs_on),
+            intel: vendor == pf_gpu::VENDOR_INTEL,
+            features: Features::BUILT,
+        }
+    }
+}
+
+impl Resolved {
+    /// The GPU this resolution encodes on: on Linux the session GPU, elsewhere the selected one.
+    pub(crate) fn gpu_info(&self) -> Option<pf_gpu::GpuInfo> {
+        #[cfg(target_os = "linux")]
+        return pf_gpu::enumerate()
+            .into_iter()
+            .find(|g| g.id == self.inputs.gpu);
+        #[cfg(not(target_os = "linux"))]
+        pf_gpu::selected_gpu().map(|s| s.info)
     }
 }
 
@@ -341,12 +374,75 @@ impl Resolved {
     }
 }
 
-/// The resolution for the inputs in force now. One value per inputs for the process: a change
-/// to the Encoder row, the selected GPU or the Vulkan row resolves afresh.
+/// Whether NVENC's CUDA context, which runs on CUDA device 0, runs on `gpu`. Asked only where
+/// two NVIDIA GPUs make it a question; the answer is kept for the process.
+#[cfg(target_os = "linux")]
+fn cuda_runs_on(gpu: &pf_gpu::session::SessionGpu) -> bool {
+    let nvidia = pf_gpu::enumerate()
+        .iter()
+        .filter(|g| g.vendor_id == pf_gpu::VENDOR_NVIDIA)
+        .count();
+    if nvidia < 2 {
+        return true;
+    }
+    static DEVICE0: OnceLock<Option<String>> = OnceLock::new();
+    let device0 = DEVICE0.get_or_init(|| pf_zerocopy::cuda::device_pci_bus_id().ok());
+    let slot = pf_gpu::session::pci_slot(gpu.node());
+    matches!((device0, slot), (Some(a), Some(b)) if a.eq_ignore_ascii_case(&b))
+}
+
+static CACHE: LazyLock<Mutex<HashMap<ResolveInputs, Arc<Resolved>>>> =
+    LazyLock::new(Default::default);
+
+/// The resolution for the inputs in force now, on the box GPU. One value per inputs for the
+/// process: a change to the Encoder row, the GPU or the Vulkan row resolves afresh.
 pub fn resolve() -> Arc<Resolved> {
-    static CACHE: LazyLock<Mutex<HashMap<ResolveInputs, Arc<Resolved>>>> =
-        LazyLock::new(Default::default);
     resolve_in(&CACHE, ResolveInputs::current())
+}
+
+/// [`resolve`] on a Linux session's own GPU.
+#[cfg(target_os = "linux")]
+pub fn resolve_on(gpu: &pf_gpu::session::SessionGpu) -> Arc<Resolved> {
+    resolve_in(&CACHE, ResolveInputs::on(Some(gpu)))
+}
+
+/// The codecs a session may be offered before its GPU is known: those every candidate GPU
+/// encodes ([`pf_gpu::session::candidate_gpus`]), as `quic::CODEC_*` bits.
+pub fn offer_caps() -> u8 {
+    #[cfg(target_os = "linux")]
+    {
+        let gpus = pf_gpu::session::candidate_gpus();
+        if !gpus.is_empty() {
+            return gpus
+                .iter()
+                .map(|g| resolve_on(g).wire_caps())
+                .fold(u8::MAX, |all, caps| all & caps);
+        }
+    }
+    resolve().wire_caps()
+}
+
+/// [`Resolved::advertised`] over every candidate GPU, as [`offer_caps`] narrows the wire bits.
+pub fn offer_advertised() -> Option<CodecSupport> {
+    #[cfg(target_os = "linux")]
+    {
+        let gpus = pf_gpu::session::candidate_gpus();
+        if gpus.len() > 1 {
+            return gpus
+                .iter()
+                .map(|g| resolve_on(g).advertised())
+                .reduce(|a, b| {
+                    let (a, b) = (a?, b?);
+                    Some(CodecSupport {
+                        h264: a.h264 && b.h264,
+                        h265: a.h265 && b.h265,
+                        av1: a.av1 && b.av1,
+                    })
+                })
+                .flatten();
+        }
+    }
+    resolve().advertised()
 }
 
 /// [`resolve`] over `cache`. Building probes nothing, so it runs under the lock.
@@ -586,6 +682,7 @@ mod tests {
         let inputs = |pref: &str| ResolveInputs {
             pref: pref.into(),
             gpu: "card0".into(),
+            node: PathBuf::new(),
             vulkan_row: true,
             nvidia: false,
             intel: false,

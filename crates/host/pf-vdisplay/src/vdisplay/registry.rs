@@ -445,6 +445,9 @@ mod pool {
         /// Our child compositor at create ([`crate::VirtualOutput::pid`]). Reuse requires it
         /// alive. Its unreaped `Child` in `keepalive` pins the pid, so it cannot be recycled.
         pub(super) pid: Option<u32>,
+        /// The GPU the host pinned the compositor to at create ([`crate::VirtualOutput::gpu`]).
+        /// Kept across reuse, so the capture still compares it with the encoder's.
+        pub(super) gpu: Option<std::path::PathBuf>,
         /// Colourimetry at create (HDR vs SDR). Reuse requires an exact match:
         /// a kept SDR gamescope has no `--hdr-enabled`, and the reverse would
         /// negotiate 8-bit off a PQ composite.
@@ -968,6 +971,7 @@ mod pool {
                 isolation: None,
                 seat: None,
                 pid: None,
+                gpu: None,
                 epoch: 0,
                 generation,
                 ordinal: generation,
@@ -1997,7 +2001,7 @@ mod linux {
         node_id: u32,
         (preferred_mode, refresh_mhz): (Option<(u32, u32, u32)>, Option<u32>),
         (output_name, input_output): (Option<String>, Option<String>),
-        seat: Option<String>,
+        (seat, gpu): (Option<String>, Option<std::path::PathBuf>),
         generation: u64,
         quit: Arc<AtomicBool>,
         reused: bool,
@@ -2017,6 +2021,7 @@ mod linux {
         out.input_output = input_output;
         // Same compositor as at create, so its launches and watches stay on this seat.
         out.seat = seat;
+        out.gpu = gpu;
         // First-frame failure on reuse can `mark_failed` instead of re-wedging.
         out.reused_gen = reused.then_some(generation);
         // Mode-switch rebuild `retire`s the entry this output's successor supersedes.
@@ -2341,7 +2346,7 @@ mod linux {
             node_id,
             (e.preferred_mode, Some(e.rate_mhz())),
             (e.output_name.clone(), e.input_output.clone()),
-            e.seat.clone(),
+            (e.seat.clone(), e.gpu.clone()),
             generation,
             quit.clone(),
             true,
@@ -2434,6 +2439,7 @@ mod linux {
             isolation,
             seat: real.seat.clone(),
             pid: real.pid,
+            gpu: real.gpu.clone(),
             epoch: cur_epoch,
             generation,
             ordinal: generation,
@@ -2463,7 +2469,7 @@ mod linux {
             node_id,
             (preferred_mode, refresh_mhz),
             (output_name, real.input_output.clone()),
-            real.seat.clone(),
+            (real.seat.clone(), real.gpu.clone()),
             generation,
             quit,
             false,
@@ -2506,7 +2512,7 @@ mod linux {
                 e.node_id,
                 (e.preferred_mode, Some(e.rate_mhz())),
                 (e.output_name.clone(), e.input_output.clone()),
-                e.seat.clone(),
+                (e.seat.clone(), e.gpu.clone()),
                 e.generation,
                 quit.clone(),
                 true,

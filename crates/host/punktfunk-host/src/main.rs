@@ -119,6 +119,9 @@ mod gamestream;
 #[path = "linux/gpuclocks.rs"]
 mod gpuclocks;
 mod hooks;
+#[cfg(target_os = "linux")]
+#[path = "linux/session_gpu.rs"]
+mod session_gpu;
 // What every plane shares: host facts, session state, `serve`.
 mod host;
 // The box itself: identity, adverts, wake, power, sleep; the flat names keep `crate::power::*`.
@@ -503,6 +506,8 @@ fn startup(args: &[String]) {
         )
     {
         gpuclocks::on_host_start();
+        // The codec offer reads the box GPU before any session has asked the compositor.
+        std::thread::spawn(session_gpu::observe_live);
     }
 }
 

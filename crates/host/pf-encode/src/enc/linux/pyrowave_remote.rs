@@ -43,6 +43,8 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 /// Session parameters, so an in-process fallback can open mid-session with the same values.
 #[derive(Clone)]
 struct Params {
+    /// The session GPU's render node: the worker and the fallback open on it.
+    node: std::path::PathBuf,
     width: u32,
     height: u32,
     fps: u32,
@@ -316,7 +318,7 @@ fn handshake(mut link: Link, p: &Params, bitrate_bps: u64) -> Result<Handshake> 
     let hello = ToWorker::Hello {
         proto: worker::PROTO_VERSION,
         workspace_version: worker::WORKSPACE_VERSION.to_string(),
-        drm_node: pf_gpu::render_node_env().map(|p| p.to_string_lossy().into_owned()),
+        drm_node: p.node.to_string_lossy().into_owned(),
         width: p.width,
         height: p.height,
         fps: p.fps,
@@ -392,6 +394,7 @@ fn handshake(mut link: Link, p: &Params, bitrate_bps: u64) -> Result<Handshake> 
 /// platform has no such worker.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn open_preferring_worker(
+    node: &Path,
     width: u32,
     height: u32,
     fps: u32,
@@ -402,6 +405,7 @@ pub(crate) fn open_preferring_worker(
     knobs: &Knobs,
 ) -> Result<Box<dyn Encoder>> {
     let params = Params {
+        node: node.to_path_buf(),
         width,
         height,
         fps,
@@ -413,6 +417,7 @@ pub(crate) fn open_preferring_worker(
     };
     let inline = || -> Result<Box<dyn Encoder>> {
         super::pyrowave::PyroWaveEncoder::open(
+            node,
             width,
             height,
             fps,
@@ -537,6 +542,7 @@ impl RemotePyroWave {
     fn inline_mut(&mut self) -> Result<&mut super::pyrowave::PyroWaveEncoder> {
         if self.inline.is_none() {
             let mut e = super::pyrowave::PyroWaveEncoder::open(
+                &self.params.node,
                 self.params.width,
                 self.params.height,
                 self.params.fps,
@@ -946,6 +952,7 @@ mod tests {
 
     fn params() -> Params {
         Params {
+            node: "/dev/dri/renderD128".into(),
             width: 1920,
             height: 1080,
             fps: 60,
@@ -1127,6 +1134,7 @@ mod tests {
             link: Some(mock_link(host, File::from(memfd()))),
             inline: None,
             params: Params {
+                node: "/dev/dri/renderD128".into(),
                 width: 64,
                 height: 64,
                 fps: 60,

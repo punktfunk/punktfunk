@@ -781,6 +781,7 @@
 	"diag_pad_driver_title": "Pilote de manette virtuelle",
 	"diag_encoder_sharing_title": "Partage de l’encodeur vidéo",
 	"diag_gpu_firmware_title": "Firmware de la carte graphique",
+	"diag_session_gpu_title": "Carte graphique des streams",
 	"diag_niri_virtual_outputs_title": "Écrans virtuels sous niri",
 	"logs_title": "Journaux",
 	"logs_sources_label": "Sources",

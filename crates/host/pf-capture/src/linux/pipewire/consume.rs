@@ -206,21 +206,6 @@ pub(in crate::linux) fn realtime_minus_monotonic_ns() -> i64 {
     rt - (ts.tv_sec * 1_000_000_000 + ts.tv_nsec)
 }
 
-/// Whether the VA encoder's driver rounds a linear import pitch: iHD does. The device is the
-/// one [`pf_gpu::linux_render_node`] names, which the encoder opens; `selected_gpu` is the
-/// console's view and names the NVIDIA card on a hybrid. An unknown node is treated as Intel,
-/// a CPU copy being the cheaper mistake.
-fn linear_pitch_rounds() -> bool {
-    static RULE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *RULE.get_or_init(|| {
-        let node = pf_gpu::linux_render_node();
-        pf_gpu::enumerate()
-            .iter()
-            .find(|g| g.handle.render_node.as_deref() == Some(node.as_path()))
-            .is_none_or(|g| g.vendor_id == pf_gpu::VENDOR_INTEL)
-    })
-}
-
 /// De-pad / import one PipeWire buffer and push it to the encoder.
 ///
 /// Called from `.process` with the newest drained buffer. `datas` uses the same transparent
@@ -390,7 +375,7 @@ impl Path for Portal<'_, '_> {
         plane1: Option<(u32, u32)>,
     ) -> Option<PassthroughFallback> {
         let odd = buf.stride % 64 != 0 || plane1.is_some_and(|(_, s)| s % 64 != 0);
-        (buf.modifier == 0 && self.ud.va_import && odd && linear_pitch_rounds())
+        (buf.modifier == 0 && self.ud.va_rounds_pitch && odd)
             .then_some(PassthroughFallback::UnalignedPitch)
     }
 

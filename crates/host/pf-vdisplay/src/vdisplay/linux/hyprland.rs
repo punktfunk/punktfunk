@@ -578,6 +578,7 @@ impl VirtualDisplay for HyprlandDisplay {
             input_output: None,
             seat: None,
             pid: None,
+            gpu: None,
             deferred_cast: Some(self.deferred_cast(&name)),
         })
     }

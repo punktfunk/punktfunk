@@ -743,6 +743,7 @@
 	"diag_pad_driver_title": "Treiber für virtuelle Controller",
 	"diag_encoder_sharing_title": "Geteilter Video-Encoder",
 	"diag_gpu_firmware_title": "Grafikkarten-Firmware",
+	"diag_session_gpu_title": "Grafikkarte für Streams",
 	"diag_niri_virtual_outputs_title": "Virtuelle Bildschirme unter niri",
 	"logs_title": "Logs",
 	"logs_sources_label": "Quellen",
