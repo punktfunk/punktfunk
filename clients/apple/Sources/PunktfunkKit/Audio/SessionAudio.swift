@@ -64,6 +64,12 @@ public final class SessionAudio: @unchecked Sendable {
     /// queue keeps only the trigger bookkeeping (debounce, backoff, retry ladder).
     private let engineQueue = DispatchQueue(
         label: "io.unom.punktfunk.audio.engines", qos: .userInitiated)
+    /// PROCESS-WIDE: engaging and disengaging the voice processor run here, one session at a time,
+    /// because each changes the microphone's format (see `MicChannelWait`). Nothing else runs here,
+    /// so a session's mute or plain start never waits behind another session's voice processor.
+    /// Entered only from an `engineQueue` with `sync`; a `sync` from inside it deadlocks.
+    private static let voiceProcessingQueue = DispatchQueue(
+        label: "io.unom.punktfunk.audio.voice-processing", qos: .userInitiated)
     /// The video plane's end-to-end meter (capture→on-glass), if the owner wired one — the
     /// reference the A/V sync loop steers the ring against. `nil` leaves the loop inert and the
     /// ring free-running: a loop with no reference must not invent one. The stage-1 pump feeds
@@ -131,10 +137,12 @@ public final class SessionAudio: @unchecked Sendable {
 
     /// Backstop for an owner dropping us without stop(): ends the drain thread (it holds the
     /// connection, not self) within one poll timeout, and the engines with the mic worker,
-    /// which otherwise waits forever for a quantum and keeps the connection alive.
+    /// which otherwise waits forever for a quantum and keeps the connection alive. The engines
+    /// are released as in `stop()`, by a block that holds the queue and not self.
     deinit {
         flag.stop()
-        tearDownEngines()
+        let engines = tearDownEngines()
+        engineQueue.async { [engineQueue] in Self.release(engines, on: engineQueue) }
         // The observers only hold self weakly, so we can be deinited with them still registered;
         // drop them here too rather than leaking them when an owner skips stop().
         deviceWatcher?.stop()
@@ -470,7 +478,7 @@ public final class SessionAudio: @unchecked Sendable {
             startCapture(micUID: micUID, micChannel: micChannel)
         case .swapToCombined:
             playback?.stop()
-            retire(playback.map { [$0] } ?? [])
+            Self.retire(playback.map { [$0] } ?? [], on: engineQueue)
             startCombined(speakerUID: speakerUID, micUID: micUID, micChannel: micChannel)
         }
     }
@@ -518,7 +526,9 @@ public final class SessionAudio: @unchecked Sendable {
         #if !os(macOS)
         observers.forEach { NotificationCenter.default.removeObserver($0) }
         #endif
-        tearDownEngines()
+        let engines = tearDownEngines()
+        // Off this thread: disengaging the voice processor blocks on the audio server.
+        engineQueue.async { [engineQueue] in Self.release(engines, on: engineQueue) }
         #if !os(macOS)
         // Release the session on the shared session queue (setActive blocks). Enqueued here,
         // after the engines stop and before the drain wait, so across a reconnect it lands ahead
@@ -537,48 +547,76 @@ public final class SessionAudio: @unchecked Sendable {
         }
     }
 
-    /// Hold engines past their last use and drop them later on `engineQueue`. An engine's IO unit
-    /// posts its configuration change from a block that does not retain the engine; freeing the
-    /// engine while a device change has that block queued crashes inside AVFAudio. 3 s outlasts
-    /// a device switch's notification burst.
-    private func retire(_ engines: [AVAudioEngine]) {
+    /// Hold engines past their last use and drop them later on `queue`, the owning session's
+    /// `engineQueue`. An engine's IO unit posts its configuration change from a block that does
+    /// not retain the engine; freeing the engine while a device change has that block queued
+    /// crashes inside AVFAudio. 3 s outlasts a device switch's notification burst.
+    private static func retire(_ engines: [AVAudioEngine], on queue: DispatchQueue) {
         guard !engines.isEmpty else { return }
-        engineQueue.asyncAfter(deadline: .now() + 3) { withExtendedLifetime(engines) {} }
+        queue.asyncAfter(deadline: .now() + 3) { withExtendedLifetime(engines) {} }
     }
 
-    /// Stop every engine we own and `retire` it, leaving the ring, the drain thread, the observers
+    /// Take every engine we own and `halt` it, leaving the ring, the drain thread, the observers
     /// and the audio session alone — the teardown half shared by `stop()` and a rebuild. Safe from
-    /// any thread; the engines are taken under the lock before any of them is touched.
-    private func tearDownEngines() {
+    /// any thread; the engines are taken under the lock before any of them is touched. Returns them
+    /// for the caller to `release` on `engineQueue`.
+    private func tearDownEngines() -> AudioTopology {
         stateLock.lock()
         let engines = topology
         topology = .none
         stateLock.unlock()
-        halt(engines)
+        Self.halt(engines)
+        return engines
     }
 
-    /// Stop every engine in `engines`, each uplink after its engine (see `MicUplink.stop`), and
-    /// `retire` the engines.
-    private func halt(_ engines: AudioTopology) {
+    /// Stop every engine in `engines`, each uplink after its engine (see `MicUplink.stop`).
+    private static func halt(_ engines: AudioTopology) {
         engines.engines.forEach { $0.stop() }
         engines.uplinks.forEach { $0.stop() }
-        retire(engines.engines)
+    }
+
+    /// Disengage the voice processor on halted engines, then `retire` them on `queue`, the
+    /// session's `engineQueue`, which this runs on. The retire hold starts after the disengage, so
+    /// it covers the format change the disengage causes.
+    private static func release(_ engines: AudioTopology, on queue: DispatchQueue) {
+        if let engine = engines.combined {
+            voiceProcessingQueue.sync { disengageVoiceProcessing(engine) }
+        }
+        retire(engines.engines, on: queue)
+    }
+
+    /// Take the voice processor off a stopped engine, which gives the mic back its normal format
+    /// before this returns. Left to the engine's deallocation, that format change lands seconds
+    /// later and stops whichever engine captures by then. Runs on `voiceProcessingQueue`. A no-op
+    /// off macOS, where the audio session owns the route.
+    private static func disengageVoiceProcessing(_ engine: AVAudioEngine) {
+        #if os(macOS)
+        guard engine.inputNode.isVoiceProcessingEnabled else { return }
+        do {
+            try engine.inputNode.setVoiceProcessingEnabled(false)
+        } catch {
+            log.warning("voice processing did not disengage: \(error.localizedDescription)")
+        }
+        #endif
     }
 
     /// Hold a started part, or halt it when `stop()` already ran: the flag is re-checked under
     /// the lock `stop()` takes the engines under, so no started engine is left without an owner.
-    /// Returns the latched mute to apply, or nil when the part was not kept.
+    /// Returns the latched mute to apply, or nil when the part was not kept. Runs on `engineQueue`.
     private func publish(_ part: AudioTopology.Part) -> Bool? {
         stateLock.lock()
         guard !flag.isStopped else {
             stateLock.unlock()
-            halt(AudioTopology(part))
+            let refused = AudioTopology(part)
+            Self.halt(refused)
+            Self.release(refused, on: engineQueue)
             return nil
         }
         let displaced = topology.publish(part)
         let muted = micMuted
         stateLock.unlock()
-        halt(displaced)
+        Self.halt(displaced)
+        Self.release(displaced, on: engineQueue)
         return muted
     }
 
@@ -774,7 +812,7 @@ public final class SessionAudio: @unchecked Sendable {
             noteCombinedFailure()
         }
         #endif
-        tearDownEngines()
+        Self.release(tearDownEngines(), on: engineQueue)
         startEngines(
             speakerUID: config.speakerUID, micUID: config.micUID, micChannel: config.micChannel,
             micEnabled: config.micEnabled, echoCancel: config.echoCancel)
@@ -1158,7 +1196,7 @@ public final class SessionAudio: @unchecked Sendable {
     private func startPlayback(speakerUID: String) {
         guard let (ring, source, format) = makePlaybackChain() else { return }
         let engine = AVAudioEngine()
-        defer { retire([engine]) } // covers every failure return below
+        defer { Self.retire([engine], on: engineQueue) } // covers every failure return below
         #if os(macOS)
         if !speakerUID.isEmpty {
             if let dev = AudioDevices.deviceID(forUID: speakerUID),
@@ -1263,82 +1301,25 @@ public final class SessionAudio: @unchecked Sendable {
 
     /// One engine, both directions: engage the system voice processor on the shared IO unit
     /// (AEC + noise suppression + AGC), hang the playback source off its render side and the
-    /// mic capture off its input. Every failure falls back to a WORKING configuration —
-    /// the split path (no AEC) when the voice processor won't engage, plain playback when the
-    /// mic chain can't be built — a session never loses audio to the echo-cancel feature.
+    /// mic capture off its input. Every failure falls back to a WORKING configuration: the split
+    /// path (separate playback and capture engines, no AEC) when the voice processor won't
+    /// engage or start, the mic alone when no playback chain can be built. A session never loses
+    /// audio to the echo-cancel feature.
     private func startCombined(speakerUID: String, micUID: String, micChannel: Int) {
-        let engine = AVAudioEngine()
-        defer { retire([engine]) } // covers every failure return below
-        let input = engine.inputNode
-        do {
-            // Before anything reads the input's format: the voice processor changes it, often
-            // to its own mono mix and sometimes to a lower rate.
-            try input.setVoiceProcessingEnabled(true)
-        } catch {
-            log.warning("""
-                voice processing unavailable (\(error.localizedDescription)) — separate \
-                engines, no echo cancellation
-                """)
-            noteCombinedFailure()
-            startPlayback(speakerUID: speakerUID)
-            startCapture(micUID: micUID, micChannel: micChannel)
-            return
-        }
-        // Symmetric enable for the render side; with both directions on one engine the
-        // input-node enable already covers it, so a refusal here is not a failure.
-        try? engine.outputNode.setVoiceProcessingEnabled(true)
-        // This is a game stream, not a call: never duck the host's audio under the outgoing
-        // voice. .min is the closest to "off" the API offers, and advanced (selective)
-        // ducking stays off with it.
-        input.voiceProcessingOtherAudioDuckingConfiguration = .init(
-            enableAdvancedDucking: false, duckingLevel: .min)
-
         guard let (ring, source, format) = makePlaybackChain() else {
             // Playback impossible (logged) — keep the uplink alive, as the split path would.
             startCapture(micUID: micUID, micChannel: micChannel)
             return
         }
-        engine.attach(source)
-        engine.connect(source, to: engine.mainMixerNode, format: format)
-        #if os(macOS)
-        // macOS renders at the capture rate, or the processor refuses to initialize (see
-        // `connectMixerAtOutputWidth`). iOS sessions run one shared rate already.
-        connectMixerAtOutputWidth(engine, captureRate: input.outputFormat(forBus: 0).sampleRate)
-        #else
-        connectMixerAtOutputWidth(engine)
-        #endif
-
-        // Prepared before the capture reads a format: enabling voice processing swaps the IO
-        // unit, and until then the input can report 0 Hz, which reads as no input device.
-        engine.prepare()
-        // Channel 1: the processor writes its one processed signal into every input channel, so
-        // the default fold would sum N copies, 20·log10(N) dB too loud, and clip.
-        guard let uplink = installMicCapture(on: engine, micUID: micUID, micChannel: 1)
-        else {
+        let engine = AVAudioEngine()
+        defer { Self.retire([engine], on: engineQueue) } // covers every failure return below
+        let uplink = Self.voiceProcessingQueue.sync {
+            startVoiceProcessing(on: engine, source: source, format: format, micUID: micUID)
+        }
+        guard let uplink else {
+            guard !flag.isStopped else { return }
             // The mic outranks echo cancellation: fall back to the split path.
-            engine.stop()
             noteCombinedFailure()
-            startPlayback(speakerUID: speakerUID)
-            startCapture(micUID: micUID, micChannel: micChannel)
-            return
-        }
-        #if os(macOS)
-        // The rate read above came before prepare(); the capture can settle on another one.
-        let captureRate = input.outputFormat(forBus: 0).sampleRate
-        if captureRate > 0, engine.mainMixerNode.outputFormat(forBus: 0).sampleRate != captureRate {
-            connectMixerAtOutputWidth(engine, captureRate: captureRate)
-        }
-        #endif
-        // Mute before the IO unit opens: applied after start, the first quantum is room audio.
-        engine.inputNode.isVoiceProcessingInputMuted = latchedMicMute
-        do {
-            try engine.start()
-        } catch {
-            log.error("combined engine failed to start: \(error.localizedDescription)")
-            engine.stop()
-            uplink.stop()
-            noteCombinedFailure()
-            // Same rule: a working mic without echo cancellation beats no mic at all.
             startPlayback(speakerUID: speakerUID)
             startCapture(micUID: micUID, micChannel: micChannel)
             return
@@ -1358,6 +1339,92 @@ public final class SessionAudio: @unchecked Sendable {
         log.info("audio engines joined — voice processing (echo cancellation) active")
     }
 
+    /// The `voiceProcessingQueue` section of `startCombined`: engage the voice processor on
+    /// `engine`, wire `source` to its render side and the mic to its input, and start it. Returns
+    /// the running uplink, or nil, with the processor disengaged again, when a step fails (logged)
+    /// or the session stops first.
+    private func startVoiceProcessing(
+        on engine: AVAudioEngine, source: AVAudioSourceNode, format: AVAudioFormat, micUID: String
+    ) -> MicUplink? {
+        // This section may have waited behind another session's.
+        guard !flag.isStopped else { return nil }
+        let input = engine.inputNode
+        #if os(macOS)
+        let channelWatch = MicChannelWatch(input: AudioDevices.defaultInputDevice())
+        #endif
+        do {
+            // Before anything reads the input's format: the voice processor changes it, often
+            // to its own mono mix and sometimes to a lower rate.
+            try input.setVoiceProcessingEnabled(true)
+        } catch {
+            log.warning("""
+                voice processing unavailable (\(error.localizedDescription)) — separate \
+                engines, no echo cancellation
+                """)
+            // A no-op unless the failed enable left the processor on.
+            Self.disengageVoiceProcessing(engine)
+            return nil
+        }
+        // Symmetric enable for the render side; with both directions on one engine the
+        // input-node enable already covers it, so a refusal here is not a failure.
+        try? engine.outputNode.setVoiceProcessingEnabled(true)
+        // This is a game stream, not a call: never duck the host's audio under the outgoing
+        // voice. .min is the closest to "off" the API offers, and advanced (selective)
+        // ducking stays off with it.
+        input.voiceProcessingOtherAudioDuckingConfiguration = .init(
+            enableAdvancedDucking: false, duckingLevel: .min)
+
+        engine.attach(source)
+        engine.connect(source, to: engine.mainMixerNode, format: format)
+        #if os(macOS)
+        // macOS renders at the capture rate, or the processor refuses to initialize (see
+        // `connectMixerAtOutputWidth`). iOS sessions run one shared rate already.
+        connectMixerAtOutputWidth(engine, captureRate: input.outputFormat(forBus: 0).sampleRate)
+        #else
+        connectMixerAtOutputWidth(engine)
+        #endif
+
+        // Prepared before the capture reads a format: enabling voice processing swaps the IO
+        // unit, and until then the input can report 0 Hz, which reads as no input device.
+        engine.prepare()
+        #if os(macOS)
+        // Before the capture reads a format and before the start: a mic that switches channels
+        // under a running engine stops it.
+        channelWatch.wait(isStopped: { [flag] in flag.isStopped })
+        guard !flag.isStopped else {
+            Self.disengageVoiceProcessing(engine)
+            return nil
+        }
+        #endif
+        // Channel 1: the processor writes its one processed signal into every input channel, so
+        // the default fold would sum N copies, 20·log10(N) dB too loud, and clip.
+        guard let uplink = installMicCapture(on: engine, micUID: micUID, micChannel: 1)
+        else {
+            engine.stop()
+            Self.disengageVoiceProcessing(engine)
+            return nil
+        }
+        #if os(macOS)
+        // The rate read above came before prepare(); the capture can settle on another one.
+        let captureRate = input.outputFormat(forBus: 0).sampleRate
+        if captureRate > 0, engine.mainMixerNode.outputFormat(forBus: 0).sampleRate != captureRate {
+            connectMixerAtOutputWidth(engine, captureRate: captureRate)
+        }
+        #endif
+        // Mute before the IO unit opens: applied after start, the first quantum is room audio.
+        engine.inputNode.isVoiceProcessingInputMuted = latchedMicMute
+        do {
+            try engine.start()
+        } catch {
+            log.error("combined engine failed to start: \(error.localizedDescription)")
+            engine.stop()
+            uplink.stop()
+            Self.disengageVoiceProcessing(engine)
+            return nil
+        }
+        return uplink
+    }
+
     /// The split path: capture on its OWN engine, playback on another. Two engines, not one — a
     /// single AVAudioEngine ties input+output to one aggregate clock, separate engines keep
     /// arbitrary mic/speaker combinations trivial. That freedom is exactly why the voice
@@ -1365,7 +1432,7 @@ public final class SessionAudio: @unchecked Sendable {
     /// pinned endpoints land here — see `wantsCombined`.
     private func startCapture(micUID: String, micChannel: Int) {
         let engine = AVAudioEngine()
-        defer { retire([engine]) } // covers every failure return below
+        defer { Self.retire([engine], on: engineQueue) } // covers every failure return below
         let input = engine.inputNode
         #if os(macOS)
         if !micUID.isEmpty {

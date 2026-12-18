@@ -1,6 +1,7 @@
 // The policy decisions of the device-change recovery, where a unit test can reach them without
-// a mic or a session: voice processing that failed on an input device is not retried on it, and
-// rebuilds that keep retriggering each other back off. The wiring lives in `SessionAudio`.
+// a mic or a session: voice processing that failed on an input device is not retried on it, a
+// voice-processing engine waits for the mic to settle before it starts, and rebuilds that keep
+// retriggering each other back off. The wiring lives in `SessionAudio` and `MicChannelWatch`.
 
 #if os(macOS)
 import CoreAudio
@@ -51,6 +52,41 @@ struct CombinedTopologyGate {
             return true
         }
         return false
+    }
+}
+
+/// How long a voice-processing engine waits between its build and its start.
+///
+/// Engaging the voice processor switches a built-in mic from its one processed channel to the raw
+/// microphones, some time after the call returns. An engine already running when that lands stops
+/// itself. The HAL reports the new channel count before the engine has finished reconfiguring, so a
+/// start needs the switch and then a quiet stretch.
+struct MicChannelWait {
+    /// The longest wait for a switch to appear. It takes 0.1–0.65 s after the engine is prepared.
+    static let appear: TimeInterval = 1
+    /// From the switch to a safe start. The engine reconfigures within 0.25 s of it.
+    static let quiet: TimeInterval = 0.3
+
+    let builtIn: Bool
+
+    /// Seconds left to wait at `now`, or nil when the engine may start. `began` is when the wait
+    /// began, `changedAt` when the mic last reported a change, which may be earlier, and `channels`
+    /// the count it reported. A built-in mic on one channel has its switch to the raw microphones
+    /// still to come. Any other mic starts at once unless it reported a change. No wait outlasts
+    /// `appear + quiet`, however often the mic keeps changing.
+    func remaining(
+        now: TimeInterval, began: TimeInterval, changedAt: TimeInterval?, channels: Int
+    ) -> TimeInterval? {
+        var deadline: TimeInterval
+        if builtIn, channels == 1 {
+            deadline = max(began, changedAt ?? began) + Self.appear
+        } else if let changedAt {
+            deadline = changedAt + Self.quiet
+        } else {
+            return nil
+        }
+        deadline = min(deadline, began + Self.appear + Self.quiet)
+        return deadline > now ? deadline - now : nil
     }
 }
 #endif

@@ -39,7 +39,24 @@ public enum AudioDevices {
     public static func inputChannelCount(forUID uid: String) -> Int {
         let id = uid.isEmpty ? defaultInputDevice() : deviceID(forUID: uid)
         guard let id else { return 0 }
-        return channelCount(id, scope: kAudioObjectPropertyScopeInput)
+        return inputChannels(of: id)
+    }
+
+    /// Input channels the device offers right now. Voice processing changes it on a built-in mic.
+    static func inputChannels(of id: AudioDeviceID) -> Int {
+        channelCount(id, scope: kAudioObjectPropertyScopeInput)
+    }
+
+    /// Is this device part of the Mac itself?
+    static func isBuiltIn(_ id: AudioDeviceID) -> Bool {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyTransportType,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        var transport: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        return AudioObjectGetPropertyData(id, &address, 0, nil, &size, &transport) == noErr
+            && transport == kAudioDeviceTransportTypeBuiltIn
     }
 
     /// 0-based input channels the device names as loopback (Focusrite 4th Gen: "Loopback 1",

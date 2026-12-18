@@ -134,5 +134,81 @@ final class AudioRebuildPolicyTests: XCTestCase {
         XCTAssertFalse(gate.shouldTry(input: nil))
         XCTAssertTrue(gate.shouldTry(input: 42), "a device appearing is a device change")
     }
+
+    // MARK: - MicChannelWait
+
+    /// The seconds a wait that began at 100 lasts, polled as `MicChannelWatch` does, on a mic that
+    /// starts on `channels`. `switches` are its later channel counts and when each one lands.
+    private func waited(
+        builtIn: Bool, channels: Int, switches: [(at: TimeInterval, channels: Int)] = []
+    ) -> TimeInterval {
+        let wait = MicChannelWait(builtIn: builtIn)
+        var now: TimeInterval = 100
+        while true {
+            let last = switches.last { $0.at <= now }
+            guard let left = wait.remaining(
+                now: now, began: 100, changedAt: last?.at, channels: last?.channels ?? channels)
+            else { break }
+            now += min(left, 0.05)
+        }
+        return now - 100
+    }
+
+    /// A built-in mic switches 0.1–0.65 s into the wait. A start before the switch, or right on
+    /// it, is stopped by the engine's own reconfiguration up to 0.25 s later.
+    func testABuiltInMicStartsOnlyAfterItsSwitchHasSettled() {
+        for delay in [0.1, 0.4, 0.65] {
+            let total = waited(builtIn: true, channels: 1, switches: [(100 + delay, 3)])
+            XCTAssertGreaterThan(total, delay + 0.25, "started while the engine reconfigures")
+            XCTAssertLessThan(total, delay + MicChannelWait.quiet + 0.06)
+        }
+    }
+
+    /// A switch that landed while the engine was being built counts from when it landed.
+    func testASwitchDuringTheBuildIsNotWaitedForAgain() {
+        XCTAssertEqual(waited(builtIn: true, channels: 1, switches: [(99.5, 3)]), 0)
+        XCTAssertEqual(
+            waited(builtIn: true, channels: 1, switches: [(99.9, 3)]),
+            MicChannelWait.quiet - 0.1, accuracy: 0.001)
+    }
+
+    /// Another voice processor lets go of the mic while ours is being engaged: the drop to one
+    /// channel is not the switch to wait for, the return to the raw channels is.
+    func testAMicReleasedDuringTheBuildWaitsForItsOwnSwitch() {
+        let total = waited(builtIn: true, channels: 3, switches: [(99.9, 1), (100.5, 3)])
+        XCTAssertEqual(total, 0.5 + MicChannelWait.quiet, accuracy: 0.06)
+    }
+
+    /// A built-in mic that never switches must not hold the session's audio back for good.
+    func testABuiltInMicThatNeverSwitchesStartsAtTheDeadline() {
+        XCTAssertEqual(
+            waited(builtIn: true, channels: 1), MicChannelWait.appear, accuracy: 0.001)
+    }
+
+    /// An external mic, or a built-in one already on its raw channels, starts at once.
+    func testAMicWithNoSwitchComingStartsAtOnce() {
+        XCTAssertEqual(waited(builtIn: false, channels: 1), 0)
+        XCTAssertEqual(waited(builtIn: true, channels: 3), 0)
+    }
+
+    /// An external mic that did switch during the build gets the same quiet stretch.
+    func testAnExternalMicThatSwitchedSettlesToo() {
+        XCTAssertEqual(
+            waited(builtIn: false, channels: 2, switches: [(100, 1)]),
+            MicChannelWait.quiet, accuracy: 0.001)
+    }
+
+    /// A mic whose channel count changes every 0.2 s for 5 s, from just before the wait, starts at
+    /// the cap, not after the last change.
+    func testAMicThatKeepsChangingStartsAtTheCap() {
+        let flapping: [(at: TimeInterval, channels: Int)] = (0..<25).map { n in
+            (at: 99.9 + Double(n) * 0.2, channels: n.isMultiple(of: 2) ? 1 : 3)
+        }
+        let cap = MicChannelWait.appear + MicChannelWait.quiet
+        for builtIn in [true, false] {
+            XCTAssertEqual(
+                waited(builtIn: builtIn, channels: 3, switches: flapping), cap, accuracy: 0.001)
+        }
+    }
     #endif
 }
