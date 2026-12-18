@@ -353,6 +353,12 @@ impl Console {
         self.shell.map_open()
     }
 
+    /// Closes the map unanswered, as when its controller disconnects: [`Self::take_map_action`]
+    /// hears nothing of it.
+    pub fn close_map(&mut self) {
+        self.shell.close_map();
+    }
+
     /// Drain after every input: what the map asks of `Sides` and the sides' streams.
     pub fn take_map_action(&mut self) -> Option<crate::MapAction> {
         self.shell.take_map_action()
