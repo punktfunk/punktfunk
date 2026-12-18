@@ -9,7 +9,7 @@
 //! display's identity can't replace it at create. CoreGraphics' `CGVirtualDisplay` wraps the
 //! same server without that option.
 //!
-//! The SkyLight selectors, types and option bit are read off the runtime and WindowServer of
+//! The SkyLight selectors, types and option bits are read off the runtime and WindowServer of
 //! macOS 27.2. The CoreGraphics names follow Chromium's `virtual_display_mac_util.mm` and
 //! DeskPad's headers; its mode initializer that takes a transfer function is in neither, and
 //! [`hdr_modes`] checks it.
@@ -35,6 +35,9 @@ const MODE: &CStr = c"CGVirtualDisplayMode";
 /// `SLVirtualDisplayConfiguration` option: WindowServer lists only the modes the settings give
 /// and adds no scaled ones. Without it a scaled mode it saved for the identity wins at create.
 const STRICT_MODES: u64 = 0x200;
+/// `SLVirtualDisplayConfiguration` option: WindowServer extends the desktop onto the new display
+/// before the host applies its topology.
+const DEFAULT_EXTEND: u64 = 0x4;
 
 /// What a new display is: its pixel size, rate and the identity macOS keys its arrangement on.
 pub(crate) struct Spec<'a> {
@@ -52,6 +55,8 @@ pub(crate) struct Spec<'a> {
     pub picture: Option<(u16, u16)>,
     /// Pixels to a point of its first mode, 1 or 2 ([`Display::apply`]).
     pub backing: u32,
+    /// Extend the desktop onto it at create ([`DEFAULT_EXTEND`]). Only SkyLight takes it.
+    pub extend: bool,
 }
 
 /// Which classes make the displays.
@@ -92,6 +97,11 @@ fn route() -> Option<Route> {
 /// it sends.
 pub(crate) fn available() -> bool {
     route().is_some()
+}
+
+/// Whether this route takes [`Spec::extend`]: SkyLight has the option, CoreGraphics does not.
+pub(crate) fn extends_at_create() -> bool {
+    route() == Some(Route::SkyLight)
 }
 
 /// Whether this macOS makes HDR displays: a mode that takes a transfer function, with the
@@ -374,7 +384,8 @@ impl Drop for Display {
     }
 }
 
-/// A SkyLight display for `spec`, with strict modes, and its id. No mode yet.
+/// A SkyLight display for `spec`, with strict modes, extended where `spec` asks, and its id.
+/// No mode yet.
 fn make_skylight(spec: &Spec) -> Result<(Retained<AnyObject>, u32)> {
     let config_class = AnyClass::get(SKY_CONFIG).context("find SLVirtualDisplayConfiguration")?;
     let display_class = AnyClass::get(SKY_DISPLAY).context("find SLVirtualDisplay")?;
@@ -399,8 +410,9 @@ fn make_skylight(spec: &Spec) -> Result<(Retained<AnyObject>, u32)> {
         ]
     }
     .map_err(|e| failed("describe the virtual display", &e))?;
+    let options = STRICT_MODES | if spec.extend { DEFAULT_EXTEND } else { 0 };
     // SAFETY: a verified setter on a configuration this function owns.
-    let () = unsafe { msg_send![&config, setOptions: STRICT_MODES] };
+    let () = unsafe { msg_send![&config, setOptions: options] };
     let config: &AnyObject = &config;
     // SAFETY: as for the configuration: a verified initializer on a fresh allocation.
     let object: Retained<AnyObject> = unsafe {

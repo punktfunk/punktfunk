@@ -315,9 +315,9 @@ impl VirtualDisplay for OwnScreen {
 }
 
 impl OwnScreen {
-    /// A new display at `mode` for a picture `picture` large on the client's glass, drawing
-    /// `backing` pixels to a point. A display made for a client then has the live displays
-    /// arranged around it ([`arrange_live`]).
+    /// Make a display for the client's picture at `mode`, drawing `backing` pixels to a point.
+    /// Once the requested mode is live, arrange the displays around a client's screen
+    /// ([`arrange_live`]).
     fn make(
         &mut self,
         mode: Mode,
@@ -331,7 +331,8 @@ impl OwnScreen {
             crate::policy::Identity::Shared,
         );
         let taken: Vec<u32> = live().iter().map(|l| l.serial).collect();
-        let serial = serial(self.slot, mode, self.hdr, &taken);
+        let extend = starts_extended(mode);
+        let serial = serial(self.slot, mode, self.hdr, extend, &taken);
         let display = Display::create(&Spec {
             name: "Punktfunk",
             width,
@@ -343,6 +344,7 @@ impl OwnScreen {
             hdr: self.hdr,
             picture,
             backing,
+            extend,
         })?;
         let id = display.id();
         settle(SETTLE, "come online", || {
@@ -406,17 +408,36 @@ fn output(screen: Arc<Screen>, id: u32, asked_mhz: u32) -> VirtualOutput {
     out
 }
 
+/// Whether a display of `mode` asks WindowServer to extend the desktop onto it at create, under
+/// a serial of its own ([`serial`]). Only a mode 3840 pixels or more on its long side does, and
+/// only on SkyLight: macOS can restore an off or mirror state saved under such a display's old
+/// serial and leave the display offline.
+fn starts_extended(mode: Mode) -> bool {
+    is_uhd(mode) && crate::macos_virtual::extends_at_create()
+}
+
+/// At least 3840 pixels on the long side, in either orientation.
+fn is_uhd(mode: Mode) -> bool {
+    mode.width.max(mode.height) >= 3840
+}
+
 /// The serial a display of `mode` for identity `slot` carries. macOS brings a display back at
 /// the mode it last ran under its identity whenever the new mode list holds it, so the mode and
-/// its range are part of the identity. Live displays hold the `taken` ones: macOS refuses a
-/// repeat, so of two sessions making the same serial at once, one falls back to the mirror.
-fn serial(slot: Option<u32>, mode: Mode, hdr: bool, taken: &[u32]) -> u32 {
+/// its range are part of the identity. A display that starts extended (`extend`) adds one byte,
+/// so every other display keeps its serial and its saved arrangement. Live displays hold the
+/// `taken` ones: macOS refuses a repeat, so of two sessions making the same serial at once, one
+/// falls back to the mirror.
+fn serial(slot: Option<u32>, mode: Mode, hdr: bool, extend: bool, taken: &[u32]) -> u32 {
     let (slot, hdr) = (slot.unwrap_or(0), u32::from(hdr));
     let key = [slot, mode.width, mode.height, mode.millihz(), hdr];
     // FNV-1a: the same serial for the same key on every host build.
-    let hash = (key.iter().flat_map(|k| k.to_le_bytes())).fold(0x811c_9dc5u32, |h, b| {
-        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
-    });
+    let hash = key
+        .iter()
+        .flat_map(|k| k.to_le_bytes())
+        .chain(extend.then_some(1))
+        .fold(0x811c_9dc5u32, |h, b| {
+            (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+        });
     let mut serial = hash.max(1);
     while taken.contains(&serial) {
         serial = serial.wrapping_add(1).max(1);
@@ -969,8 +990,8 @@ mod tests {
         assert_eq!(primary_origins(&before, 7), None);
     }
 
-    /// A display's serial is the same for the same device and mode, differs by mode or range,
-    /// and steps past one a live display holds.
+    /// A serial is the same for the same device and mode, differs by mode, range or extend, and
+    /// steps past one a live display holds. A UHD mode counts in either orientation.
     #[test]
     fn a_serial_names_the_device_and_the_mode() {
         let mode = |w, h, hz: u32| Mode {
@@ -979,15 +1000,24 @@ mod tests {
             refresh_hz: hz,
             refresh_mhz: hz * 1000,
         };
-        let hd = serial(Some(1), mode(1920, 1080, 60), false, &[]);
-        assert_eq!(hd, serial(Some(1), mode(1920, 1080, 60), false, &[]));
-        assert_ne!(hd, serial(Some(1), mode(2560, 1440, 60), false, &[]));
-        assert_ne!(hd, serial(Some(2), mode(1920, 1080, 60), false, &[]));
-        assert_ne!(hd, serial(None, mode(1920, 1080, 60), false, &[]));
-        assert_ne!(hd, serial(Some(1), mode(1920, 1080, 60), true, &[]));
+        let hd_mode = mode(1920, 1080, 60);
+        let hd = serial(Some(1), hd_mode, false, false, &[]);
+        // A display that does not start extended keeps this serial: macOS keys its saved
+        // arrangement on it.
+        assert_eq!(hd, 0x485a_1d7f);
+        assert_eq!(hd, serial(Some(1), hd_mode, false, false, &[]));
+        assert_ne!(hd, serial(Some(1), mode(2560, 1440, 60), false, false, &[]));
+        assert_ne!(hd, serial(Some(2), hd_mode, false, false, &[]));
+        assert_ne!(hd, serial(None, hd_mode, false, false, &[]));
+        assert_ne!(hd, serial(Some(1), hd_mode, true, false, &[]));
+        assert!(is_uhd(mode(3840, 2160, 120)) && is_uhd(mode(2160, 3840, 60)));
+        assert!(!is_uhd(mode(3456, 2234, 120)));
+        let uhd_mode = mode(3840, 2160, 120);
+        let uhd = serial(Some(1), uhd_mode, false, true, &[]);
+        assert_ne!(uhd, serial(Some(1), uhd_mode, false, false, &[]));
         assert_eq!(
-            serial(Some(1), mode(1920, 1080, 60), false, &[hd]),
-            hd.wrapping_add(1).max(1)
+            serial(Some(1), uhd_mode, false, true, &[uhd]),
+            uhd.wrapping_add(1).max(1)
         );
         assert_ne!(hd, 0);
     }
@@ -1157,6 +1187,38 @@ mod tests {
         drop(joined);
         assert!(!listed(id2));
         assert!(live().is_empty());
+    }
+
+    /// Makes a 3840x2160 display at 120 Hz beside the others. On SkyLight it starts extended,
+    /// under its own serial, and comes online rather than falling back to a mirror. Changes the
+    /// desktop for a few seconds.
+    #[test]
+    #[ignore = "adds a display to this Mac's desktop"]
+    fn a_uhd_display_starts_extended_under_its_own_serial() {
+        if !creates_displays() || !crate::macos_virtual::extends_at_create() {
+            return;
+        }
+        let mut screen = OwnScreen {
+            topology: Some(Topology::Extend),
+            ..OwnScreen::default()
+        };
+        let mode = Mode {
+            width: 3840,
+            height: 2160,
+            refresh_hz: 120,
+            refresh_mhz: 120_000,
+        };
+        let asked = crate::Screen::without_client(crate::DisplayKind::Own(Compositor::MacOs), mode);
+        let out = screen.create(&asked).expect("create");
+        let id = out.cg_display.expect("display id");
+        let ours = live()
+            .into_iter()
+            .find(|l| l.id == id)
+            .expect("a display of its own, not the mirror fallback");
+        assert_eq!(ours.serial, serial(screen.slot, mode, false, true, &[]));
+        assert!(listed(id));
+        drop(out);
+        assert!(!listed(id));
     }
 
     /// Makes a display for a 12.9-inch tablet, changes its mode in place, once for a smaller

@@ -72,7 +72,7 @@ fi
 start_host() {
     S="$WORK/$1"
     TOPO=$4
-    for side in host probe; do
+    for side in host probe probe-uhd; do
         mkdir -p "$S/$side/config/punktfunk" "$S/$side/data" "$S/$side/state" \
             "$S/$side/cache" "$S/$side/tmp"
     done
@@ -106,11 +106,13 @@ start_host() {
 session() {
     n=$1 mode=$2
     shift 2
+    probe_dir="$S/${PROBE_SIDE:-probe}"
     (
-        cd "$S/probe/tmp" || exit 2
-        export XDG_CONFIG_HOME="$S/probe/config" XDG_DATA_HOME="$S/probe/data"
-        export XDG_STATE_HOME="$S/probe/state" XDG_CACHE_HOME="$S/probe/cache"
-        export TMPDIR="$S/probe/tmp" RUST_LOG=info
+        cd "$probe_dir/tmp" || exit 2
+        export PUNKTFUNK_CONFIG_DIR="$probe_dir/config/punktfunk"
+        export XDG_CONFIG_HOME="$probe_dir/config" XDG_DATA_HOME="$probe_dir/data"
+        export XDG_STATE_HOME="$probe_dir/state" XDG_CACHE_HOME="$probe_dir/cache"
+        export TMPDIR="$probe_dir/tmp" RUST_LOG=info
         [ -n "${HDR:-}" ] && export PUNKTFUNK_CLIENT_HDR=1
         exec "$PROBE" --connect "127.0.0.1:$PORT" --mode "$mode" --codec hevc --quit "$@"
     ) >"$S/probe-$n.log" 2>&1 &
@@ -214,6 +216,23 @@ session 1 2560x1440x120 --seconds 10
 finish_host
 checks 1 2560x1440 120
 ends 1
+
+echo "3840x2160 at 120 Hz beside a live 2560x1440 display"
+start_host uhd-with-peer 2 25 extend
+session 1 2560x1440x120 --seconds 12 &
+peer=$!
+i=0
+while ! [ -s "$S/during-1.txt" ] && kill -0 "$peer" 2>/dev/null && [ "$i" -lt 100 ]; do
+    i=$((i + 1))
+    sleep_s 0.1
+done
+(PROBE_SIDE=probe-uhd session 2 3840x2160x120 --seconds 5)
+wait "$peer"
+finish_host
+checks 2 3840x2160 120
+check "the QHD display stays online beside UHD" "grep -q '^2560x1440@' '$S/during-2.txt'"
+check "neither stream loses its display" "! grep -q 'capture lost' '$S/host.txt'"
+ends 2
 
 for topo in default extend; do
     echo "1920x1080 at 60 Hz, then five resizes two seconds apart, $topo topology"
