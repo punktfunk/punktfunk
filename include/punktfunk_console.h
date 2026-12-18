@@ -121,6 +121,17 @@ typedef struct {
     float bottom;
 } PunktfunkInsets;
 
+// The size a side's stream asks its host for (`pf_client_core::sides::stream::side_ask`).
+// A view of 0×0 is the mode itself.
+typedef struct {
+    // False: the size the stream has stands, and nothing is asked.
+    bool asks;
+    uint32_t width;
+    uint32_t height;
+    uint32_t view_width;
+    uint32_t view_height;
+} PunktfunkSideAsk;
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
@@ -387,6 +398,19 @@ char *punktfunk_sides_players(const PunktfunkSides *s, uint32_t side, const char
 // The map's words that Swift shows itself, in the console's language:
 // `{"title", "lost_title", "lost_body"}`. Free with `punktfunk_console_string_free`.
 char *punktfunk_sides_words(void);
+
+// What a side's stream asks while it shows in `part_*` pixels: the part while the window is
+// `split` or the stream follows the window (`match_window`), the size it streams at alone
+// (`alone_*`) once the window is whole after a split sized it (`split_sized`), else nothing.
+PunktfunkSideAsk punktfunk_sides_ask(bool split,
+                                     bool match_window,
+                                     bool split_sized,
+                                     uint32_t part_width,
+                                     uint32_t part_height,
+                                     uint32_t alone_width,
+                                     uint32_t alone_height,
+                                     double render_scale,
+                                     uint32_t max_dim);
 
 #ifdef __cplusplus
 }  // extern "C"

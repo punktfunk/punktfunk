@@ -108,6 +108,7 @@ public struct StreamView: NSViewRepresentable {
     private let onResizeTarget: ResizeTarget?
     private let onDecodedSize: (@Sendable (Int, Int) -> Void)?
     private let endToEndMeter: LatencyMeter?
+    private var split = false
 
     /// `onShortcut` (main thread) is a keyboard shortcut that fired, in either capture state.
     /// `onFrame`/`onSessionEnd` fire on the pump thread — hop to the main actor for UI.
@@ -141,8 +142,17 @@ public struct StreamView: NSViewRepresentable {
         self.endToEndMeter = endToEndMeter
     }
 
+    /// Whether the window shows more than this stream's side (CONTEXT.md, *Side*). One side
+    /// is not split.
+    public func side(split: Bool) -> StreamView {
+        var view = self
+        view.split = split
+        return view
+    }
+
     public func makeNSView(context: Context) -> StreamLayerView {
         let view = StreamLayerView()
+        view.split = split
         view.onCaptureChange = onCaptureChange
         view.onShortcut = onShortcut
         view.captureEnabled = captureEnabled
@@ -154,6 +164,7 @@ public struct StreamView: NSViewRepresentable {
     }
 
     public func updateNSView(_ view: StreamLayerView, context: Context) {
+        view.split = split
         view.onCaptureChange = onCaptureChange
         view.onShortcut = onShortcut
         view.captureEnabled = captureEnabled
@@ -203,6 +214,10 @@ public final class StreamLayerView: NSView {
     /// `matchWindow` setting is on (`SettingDefault.matchWindow`). Fed the view's physical-pixel
     /// size on every relayout so the host mode tracks the window (1:1, no presenter resample).
     private var matchFollower: MatchWindowFollower?
+    /// A size this side asked because the window split or became whole again is on its way:
+    /// until a frame at it arrives, or the indicator's timeout, the picture shows whole (`fit`).
+    private var contain = ResizeIndicator()
+    private var containTimeout: DispatchWorkItem?
     /// Last decoded frame size fed into the presenter's aspect-fit. A new-mode IDR after a resize
     /// re-fits the metal sublayer to the REAL content aspect here — `layout()` only re-runs on a
     /// bounds change and a resize-END has none, so without this the layer keeps its pre-resize aspect
@@ -314,6 +329,15 @@ public final class StreamLayerView: NSView {
     /// the blur+spinner from these — set before `start()`.
     public var onResizeTarget: ResizeTarget?
     public var onDecodedSize: (@Sendable (Int, Int) -> Void)?
+
+    /// The window shows more than this view's side, which then asks for its own size.
+    public var split = false {
+        didSet {
+            guard split != oldValue else { return }
+            matchFollower?.split = split
+            layoutPresenter()
+        }
+    }
 
     /// Main-thread only. False = input capture disabled outright (UI layered over the
     /// stream); flipping to true auto-engages once.
@@ -985,12 +1009,12 @@ public final class StreamLayerView: NSView {
     /// Where the picture sits in `bounds`: the presenter's placement in backing pixels, and the
     /// points→pixels scale. nil before a size is known.
     private func videoPlacement() -> (placement: VideoPlacement, scale: CGFloat)? {
-        guard let connection else { return nil }
+        guard connection != nil else { return nil }
         let content = hostContentSize()
         let box = bounds
         let scale = window?.backingScaleFactor ?? 1
         guard content.width > 0, content.height > 0, box.width > 0, box.height > 0 else { return nil }
-        let p = VideoFit(name: connection.settings.videoFit).place(
+        let p = fit.place(
             view: (Int((box.width * scale).rounded()), Int((box.height * scale).rounded())),
             frame: (Int(content.width), Int(content.height)))
         return p.isEmpty ? nil : (p, scale)
@@ -1189,12 +1213,12 @@ public final class StreamLayerView: NSView {
     /// the letterbox bars (outside the video rect) so the host's cursor isn't dragged onto a
     /// black edge, and until a mode is negotiated.
     private func hostPoint(from event: NSEvent) -> HostPoint? {
-        guard let window, let connection, let inWindow = Self.location(in: window, of: event)
+        guard let window, connection != nil, let inWindow = Self.location(in: window, of: event)
         else { return nil }
         let content = hostContentSize()
         guard let p = Self.picturePoint(
             convert(inWindow, from: nil), bounds: bounds, scale: window.backingScaleFactor,
-            content: content, fit: VideoFit(name: connection.settings.videoFit))
+            content: content, fit: fit)
         else { return nil }
         return HostPoint(x: p.x, y: p.y, w: content.width, h: content.height)
     }
@@ -1357,7 +1381,16 @@ public final class StreamLayerView: NSView {
             enabled: connection.settings.matchWindow,
             renderScale: connection.settings.renderScale,
             maxDimension: RenderScale.maxDimension(codec: connection.settings.codec))
-        follower.onResizeTarget = onResizeTarget // resize overlay START signal (instant, on the follower)
+        // The resize overlay's START signal, instant on the follower. A split's ask also keeps
+        // the picture whole until its size arrives.
+        let owner = onResizeTarget
+        follower.onResizeTarget = { [weak self, weak follower] w, h, view in
+            if let self, let follower, follower.split || follower.splitSized {
+                self.containUntil(w, h, view)
+            }
+            owner?(w, h, view)
+        }
+        follower.split = split
         follower.sizeMM = { [weak self] w, h in self?.pictureSizeMM(mode: (w, h)) ?? PictureMM() }
         matchFollower = follower
         followed = NSScreen.main.map { FollowedScreen($0) } // where the connect read Native
@@ -1415,16 +1448,18 @@ public final class StreamLayerView: NSView {
             presenter.setPanel(Self.panelInfo(screen))
             panelScale = screen?.panelScale ?? window?.backingScaleFactor ?? 1
         }
-        presenter.layout(in: bounds, contentsScale: window?.backingScaleFactor ?? 1)
-        pushDirectPossible()
-        displayLayer.videoGravity = SessionPresenter.gravity(VideoFit(name: connection?.settings.videoFit))
         // Feed the follower only once in a window (the screen is real then) and with real bounds.
-        // Panel pixels, not backing: a scaled mode's framebuffer outsizes the panel.
+        // Panel pixels, not backing: a scaled mode's framebuffer outsizes the panel. First, so a
+        // split's ask holds the picture whole in this same layout.
         if window != nil, bounds.width > 0, bounds.height > 0 {
             matchFollower?.noteSize(
                 widthPx: Int((bounds.width * panelScale).rounded()),
                 heightPx: Int((bounds.height * panelScale).rounded()))
         }
+        presenter.fit = contain.active ? .fit : nil
+        presenter.layout(in: bounds, contentsScale: window?.backingScaleFactor ?? 1)
+        pushDirectPossible()
+        displayLayer.videoGravity = SessionPresenter.gravity(fit)
         // The video-fit scale just changed (resize / retina move); rebuild the worn host pointer at
         // the new scale so it tracks the video instead of freezing at its build-time size.
         if captured, desktopMouse, cursorChannelActive {
@@ -1515,13 +1550,43 @@ public final class StreamLayerView: NSView {
     /// A new decoded size landed (a new-mode IDR after a resize, or the session's first frame): push
     /// it to the presenter's aspect-fit and re-layout NOW. A resize-END triggers no `layout()`, so
     /// this is what makes the metal sublayer track the new content aspect instead of stretching the
-    /// new frame into the pre-resize box. Deduped so a same-size repeat is a no-op. Main thread.
+    /// new frame into the pre-resize box. A same-size repeat only ends a split's whole picture.
+    /// Main thread.
     private func noteDecodedContentSize(width: Int, height: Int) {
+        let contained = contain.active
+        contain.decoded(width: UInt32(clamping: width), height: UInt32(clamping: height))
         let size = CGSize(width: width, height: height)
-        guard size.width > 0, size.height > 0, size != lastDecodedContentSize else { return }
+        guard size.width > 0, size.height > 0, size != lastDecodedContentSize else {
+            if contained, !contain.active { layoutPresenter() }
+            return
+        }
         lastDecodedContentSize = size
         presenter.setContentSize(size)
         layoutPresenter()
+    }
+
+    /// How a frame fills this view: whole while a split's size is on its way, else the session's
+    /// `videoFit`.
+    private var fit: VideoFit {
+        contain.active ? .fit : VideoFit(name: connection?.settings.videoFit)
+    }
+
+    /// The side asked for `width`×`height`, shown at `view`, because the window split or became
+    /// whole: the picture shows whole until a frame at that size arrives or the ask times out.
+    private func containUntil(
+        _ width: UInt32, _ height: UInt32, _ view: (width: UInt32, height: UInt32)?
+    ) {
+        contain.steering(
+            width: width, height: height, view: view, now: ProcessInfo.processInfo.systemUptime)
+        containTimeout?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.contain.active else { return }
+            self.contain.tick(now: ProcessInfo.processInfo.systemUptime)
+            if !self.contain.active { self.layoutPresenter() }
+        }
+        containTimeout = work
+        // Just past `ResizeIndicator`'s 2.5 s timeout, counted from this steer.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.6, execute: work)
     }
 
     /// Stop pumping (≤ one poll timeout). Does not close the connection — that stays with
@@ -1539,6 +1604,9 @@ public final class StreamLayerView: NSView {
         screenModeWork?.cancel()
         (screenModeWork, followed, screenLostAt) = (nil, nil, nil)
         lastDecodedContentSize = nil // the next session re-derives it from its first frame
+        contain = ResizeIndicator()
+        containTimeout?.cancel()
+        presenter.fit = nil
         connection = nil
         // Cursor-channel state is per-session: a next session against a host WITHOUT the cap
         // must not wear this session's shapes or inherit `cursorChannelActive`.

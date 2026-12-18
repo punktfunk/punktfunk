@@ -186,6 +186,66 @@ pub extern "C" fn punktfunk_sides_words() -> *mut c_char {
     })
 }
 
+/// The size a side's stream asks its host for (`pf_client_core::sides::stream::side_ask`).
+/// A view of 0×0 is the mode itself.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PunktfunkSideAsk {
+    /// False: the size the stream has stands, and nothing is asked.
+    pub asks: bool,
+    pub width: u32,
+    pub height: u32,
+    pub view_width: u32,
+    pub view_height: u32,
+}
+
+/// What a side's stream asks while it shows in `part_*` pixels: the part while the window is
+/// `split` or the stream follows the window (`match_window`), the size it streams at alone
+/// (`alone_*`) once the window is whole after a split sized it (`split_sized`), else nothing.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "C" fn punktfunk_sides_ask(
+    split: bool,
+    match_window: bool,
+    split_sized: bool,
+    part_width: u32,
+    part_height: u32,
+    alone_width: u32,
+    alone_height: u32,
+    render_scale: f64,
+    max_dim: u32,
+) -> PunktfunkSideAsk {
+    let none = PunktfunkSideAsk {
+        asks: false,
+        width: 0,
+        height: 0,
+        view_width: 0,
+        view_height: 0,
+    };
+    guard(none, || {
+        let ask = pf_client_core::sides::stream::side_ask(
+            split,
+            match_window,
+            split_sized,
+            (part_width, part_height),
+            (alone_width, alone_height),
+            render_scale,
+            max_dim,
+        );
+        let Some(((width, height), view)) = ask else {
+            return none;
+        };
+        let (view_width, view_height) = view.unwrap_or((0, 0));
+        PunktfunkSideAsk {
+            asks: true,
+            width,
+            height,
+            view_width,
+            view_height,
+        }
+    })
+}
+
 /// A side's id as the board writes it.
 pub(crate) fn side_id(raw: u32) -> SideId {
     serde_json::from_value(raw.into()).unwrap_or(SideId::FIRST)
@@ -283,6 +343,19 @@ mod tests {
             assert_eq!(lost, serde_json::json!({"tags": [], "lost": true}));
             punktfunk_sides_free(s);
         }
+    }
+
+    /// The size rule answers over C as it does in Rust.
+    #[test]
+    fn a_side_asks_over_c() {
+        let split = punktfunk_sides_ask(true, false, false, 960, 1080, 1920, 1080, 2.0, 8192);
+        let got = (split.asks, split.width, split.height);
+        assert_eq!(got, (true, 1920, 2160));
+        assert_eq!((split.view_width, split.view_height), (960, 1080));
+        let whole = punktfunk_sides_ask(false, false, true, 1920, 1080, 1280, 720, 1.0, 8192);
+        let got = (whole.asks, whole.width, whole.height, whole.view_width);
+        assert_eq!(got, (true, 1280, 720, 0));
+        assert!(!punktfunk_sides_ask(false, false, false, 960, 1080, 1920, 1080, 1.0, 8192).asks);
     }
 
     #[test]

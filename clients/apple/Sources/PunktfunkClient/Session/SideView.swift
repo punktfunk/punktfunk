@@ -355,7 +355,7 @@ struct SideView<Shell: View>: View {
         return ZStack {
             StreamScene(
                 model: model, ring: ring,
-                captureEnabled: owner.streamTakesInput,
+                captureEnabled: owner.streamTakesInput, split: split,
                 statsVerbosity: statsVerbosity, showTouchExit: $side.showTouchExit)
                 // Blur the live stream during the trust prompt (heavy) and during a resize (lighter
                 // — the deliberate "hold on" while the host rebuilds its pipeline and the decoder
