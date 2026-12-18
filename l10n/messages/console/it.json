@@ -337,6 +337,7 @@
 	"console_pad_resting": "Premi un pulsante per usarlo",
 	"console_pad_steam_order": "Steam decide l’ordine",
 	"console_pad_held": "Riconnessione · posto tenuto ancora per {time}",
+	"console_pad_left_out": "Non è in questa partita",
 	"console_pad_joined": "{name} è il giocatore {number}",
 	"console_pad_battery_low_notice": "La batteria di {name} è quasi scarica",
 	"console_pad_row_player": "Giocatore",

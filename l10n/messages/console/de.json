@@ -349,6 +349,7 @@
 	"console_pad_resting": "Drücke eine Taste, um ihn zu nutzen",
 	"console_pad_steam_order": "Steam legt die Reihenfolge fest",
 	"console_pad_held": "Wird neu verbunden · Platz noch {time} reserviert",
+	"console_pad_left_out": "Nicht in diesem Spiel",
 	"console_pad_joined": "{name} ist Spieler {number}",
 	"console_pad_battery_low_notice": "Der Akku von {name} ist fast leer",
 	"console_pad_row_player": "Spieler",

@@ -725,13 +725,15 @@ impl Worker {
     }
 
     /// The most recently connected pad, but never Steam Input's virtual pad while a real one
-    /// exists.
+    /// exists, and never a controller's other link.
     fn active_id(&self) -> Option<u32> {
         self.order
             .iter()
             .rev()
             .copied()
-            .find(|&id| self.pad_info(id).is_some_and(|p| !p.steam_virtual))
+            .find(|&id| {
+                !self.numbers.spare(id) && self.pad_info(id).is_some_and(|p| !p.steam_virtual)
+            })
             .or_else(|| self.order.last().copied())
     }
 
@@ -784,12 +786,20 @@ impl Worker {
 
     /// Every real pad, or every virtual one when that is all Steam Input exposes (Deck
     /// game-mode — else gyro/paddles have nowhere to land), in plug order ([`counted`]). These
-    /// are the pads the player numbers count and a session forwards.
-    fn automatic_ids(&self) -> Vec<u32> {
+    /// are the links the player numbers hear of.
+    fn counted_links(&self) -> Vec<u32> {
         let pads: Vec<(u32, bool)> = (self.order.iter())
             .filter_map(|&id| Some((id, self.pad_info(id)?.steam_virtual)))
             .collect();
         counted(&pads)
+    }
+
+    /// [`Self::counted_links`] but each controller's other link: the pads the player numbers
+    /// count and a session forwards.
+    fn automatic_ids(&self) -> Vec<u32> {
+        let mut ids = self.counted_links();
+        ids.retain(|&id| !self.numbers.spare(id));
+        ids
     }
 
     /// What the streams forward: [`Self::automatic_ids`] on a side whose launch forwards.
@@ -802,9 +812,12 @@ impl Worker {
     /// them into one sample, so a shadow beside its real pad costs nothing, and idle a Deck's
     /// built-in controls exist only as a virtual pad. Console navigation is local, so a user
     /// who turned wire forwarding off still drives the launcher. Steam's pad stands in for the
-    /// raw Deck controller while both are listed ([`menu_pads`]).
+    /// raw Deck controller while both are listed ([`menu_pads`]). A controller's other link
+    /// stays shut.
     fn menu_ids(&self) -> Vec<u32> {
-        menu_pads(self.order.clone(), &self.order, |id| self.pad_info(id))
+        let mut ids = menu_pads(self.order.clone(), &self.order, |id| self.pad_info(id));
+        ids.retain(|&id| !self.numbers.spare(id));
+        ids
     }
 
     /// The one place that opens (= grabs) hardware: each controller as its side wants it
@@ -815,19 +828,42 @@ impl Worker {
     ///
     /// The rules hear a pad that is gone before a newcomer opens, so the newcomer can take its
     /// number, and hear an open pad they count once its serial is readable. A pad they count
-    /// may have a side only then, the held place it takes back, so the controllers open again.
+    /// may have a side only then, the held place it takes back, or be another link of a known
+    /// controller, so the controllers open again.
     fn sync_open(&mut self) {
-        self.numbers.keep(&self.automatic_ids(), Instant::now());
+        self.numbers.keep(&self.counted_links(), Instant::now());
+        self.hand_over();
         let (forwarded, menu) = (self.forwarded_ids(), self.menu_ids());
         let want = self.wanted(&forwarded, &menu);
         self.open_wanted(&want, &forwarded, &menu);
         if self.count_open_pads() {
+            self.hand_over();
+            let (forwarded, menu) = (self.forwarded_ids(), self.menu_ids());
             let again = self.wanted(&forwarded, &menu);
             if again != want {
                 self.open_wanted(&again, &forwarded, &menu);
             }
         }
         self.apply_numbers();
+    }
+
+    /// Each link that stopped carrying its controller hands its side to the link that carries
+    /// it now and closes its slot. The host keeps the wire pad for that link, which resumes it
+    /// on the same index and side: the game keeps its player and sees no remove, and the
+    /// controller keeps its lightbar and trigger effects.
+    fn hand_over(&mut self) {
+        for (from, to) in self.numbers.take_handed() {
+            self.placement.hand(from, to);
+            let Some(i) = self.slots.iter().position(|s| s.id == from) else {
+                continue;
+            };
+            let s = &self.slots[i];
+            let carries = self.numbers.controller(to).and_then(|c| c.number) == Some(s.index + 1);
+            if carries {
+                (self.numbers).pass_on(s.index, s.side, s.declared, &s.key, s.pref);
+            }
+            self.close_slot(i, !carries);
+        }
     }
 
     /// How each connected controller wants to be open ([`route::open_as`]).
@@ -912,16 +948,18 @@ impl Worker {
     }
 
     /// Every open pad the rules count and do not know yet, in plug order, with the serial SDL
-    /// reads from it. The serial never reaches a log. True when it counted one.
+    /// reads from it and its link. The serial never reaches a log. True when it counted one.
     fn count_open_pads(&mut self) -> bool {
         let new: Vec<(u32, Option<String>)> = (self.automatic_ids().into_iter())
-            .filter(|&id| self.numbers.controller(id).is_none())
+            .filter(|&id| !self.numbers.knows(id))
             .filter_map(|id| Some((id, self.open_pad(id)?.serial_number())))
             .collect();
         let now = Instant::now();
         for (id, serial) in &new {
             if let Some(info) = self.pad_info(*id) {
-                self.numbers.opened(*id, serial.as_deref(), &info, now);
+                let link = self.link_of(*id);
+                self.numbers
+                    .opened(*id, serial.as_deref(), &info, link, now);
             }
         }
         !new.is_empty()
@@ -1215,6 +1253,12 @@ impl Worker {
     /// The shortcuts let go first: a key combination held down comes up on the client too.
     /// The pad leaves the host unless the rules hold its number; a held pad stays there at rest.
     fn close_slot_at(&mut self, i: usize) {
+        self.close_slot(i, true);
+    }
+
+    /// [`Self::close_slot_at`]. `reset`: the controller's lightbar and trigger effects go too.
+    /// Off for a controller that plays on over another link, whose effects are still the game's.
+    fn close_slot(&mut self, i: usize, reset: bool) {
         let side = self.slots[i].side;
         let gates = self.gates(side);
         let acts = self.slots[i].route.flush(&gates, Instant::now());
@@ -1234,7 +1278,9 @@ impl Worker {
             let _ = self.slots[i].pad.send_effect(&switch_rumble::NEUTRAL);
         }
         let _ = self.slots[i].pad.set_rumble_triggers(0, 0, 100);
-        Self::reset_slot_feedback(&mut self.slots[i]);
+        if reset {
+            Self::reset_slot_feedback(&mut self.slots[i]);
+        }
         if let Some(c) = self.stream(side) {
             Self::flush_slot(&c, &mut self.slots[i]);
             let s = &self.slots[i];
@@ -1553,17 +1599,22 @@ impl Worker {
     }
 
     /// The pad list and the active pad, for the app side; the pads hook hears a new count of
-    /// connected pads. Each held number follows the connected pads with the seconds it waits.
+    /// connected pads. A controller on two links is one card, its carrying link's. Each held
+    /// number follows the connected pads with the seconds it waits.
     fn publish(&self) {
         // `pad_info` is open-free; SDL reports power and the connection state only for an OPEN
         // device. Other pads stay without — we cannot know without grabbing hardware that is
         // not ours.
         let with_battery = |id: u32| -> Option<PadInfo> {
+            if self.numbers.spare(id) {
+                return None;
+            }
             let mut info = self.pad_info(id)?;
             info.battery = self.batteries.of(id);
             if let Some(c) = self.numbers.controller(id) {
-                (info.number, info.placed) = (c.number, c.placed);
+                (info.number, info.placed, info.was) = (c.number, c.placed, c.was);
             }
+            info.left_out = self.numbers.left_out(id);
             info.acting = self.numbers.acting() == Some(id);
             info.waits_on = self.numbers.waits_on();
             info.link = self.link_of(id);
@@ -1740,9 +1791,11 @@ impl Worker {
         }
     }
 
-    /// A console command on controller `pad`: the Player row and Forget go to the rules,
-    /// Identify to the controller, Turn off and Forget's pairing to the link hook.
+    /// A console command on controller `pad`, through the link that carries it: the Player row
+    /// and Forget go to the rules, Identify to the controller, Turn off and Forget's pairing to
+    /// the link hook.
     fn on_pad(&mut self, pad: u32, cmd: PadCmd) {
+        let pad = self.numbers.carrier(pad).unwrap_or(pad);
         let now = Instant::now();
         match cmd {
             PadCmd::Step(to) => self.numbers.step_to(pad, to, now),
