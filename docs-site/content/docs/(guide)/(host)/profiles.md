@@ -101,6 +101,11 @@ What changes once it is on:
   - its folder's path has `:`, `"`, `\`, `%` or `$` in it
   - its program isn't inside its folder, or its launch options name your home
 
+  A Windows game you installed with Proton sits in a Proton prefix, inside a Steam library. Seats
+  get it when Steam runs it in a prefix other than the one it was installed into, as it does when
+  you add the game's program to Steam after installing it. A seat then runs it in a prefix of its
+  own, with its own saves. Your prefix's accounts and settings never reach a seat.
+
   **Doctor** lists the games seats don't get and why. A seat on someone's own account keeps its
   own games.
 - **Seats use the PC's emulators.** ROM Manager games play with the PC's shared emulators and

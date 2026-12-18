@@ -690,6 +690,7 @@
 	"seatcheck_shortcut_path_characters": "Le postazioni non ricevono {game} — il percorso della sua cartella contiene un carattere che le postazioni non possono usare, come “:” o “$”. Rinomina la cartella, poi arresta e riavvia le postazioni.",
 	"seatcheck_shortcut_program_outside_folder": "Le postazioni non ricevono {game} — il suo programma non si trova nella sua cartella di avvio. In Steam, imposta come cartella di avvio la cartella del programma, poi arresta e riavvia le postazioni.",
 	"seatcheck_shortcut_account_cant_open": "Le postazioni non ricevono {game} — i loro account non possono aprire il programma del gioco. Consenti agli account delle postazioni di leggere la cartella del gioco, poi arresta e riavvia le postazioni.",
+	"seatcheck_shortcut_own_prefix": "Le postazioni non ricevono {game} — viene eseguito nel prefisso di Proton in cui è stato installato. Aggiungilo di nuovo a Steam dal suo programma così avrà un prefisso tutto suo, controlla che si avvii, poi arresta e riavvia le postazioni.",
 	"seatcheck_shortcut_steam_library": "Le postazioni non ricevono {game} — la sua cartella si trova in una libreria di Steam.",
 	"seatcheck_shortcut_system_folder": "Le postazioni non ricevono {game} — si avvia da una cartella di sistema. Per giocarci su una postazione, aggiungilo allo Steam di quella postazione.",
 	"seatcheck_shortcut_not_yours": "Le postazioni non ricevono {game} — la sua cartella appartiene a un altro account.",

@@ -690,6 +690,7 @@
 	"seatcheck_shortcut_path_characters": "Les postes ne reçoivent pas {game} — le chemin de son dossier contient un caractère que les postes ne peuvent pas utiliser, comme « : » ou « $ ». Renommez le dossier, puis arrêtez et redémarrez les postes.",
 	"seatcheck_shortcut_program_outside_folder": "Les postes ne reçoivent pas {game} — son programme ne se trouve pas dans son dossier de démarrage. Dans Steam, choisissez le dossier de son programme comme dossier de démarrage, puis arrêtez et redémarrez les postes.",
 	"seatcheck_shortcut_account_cant_open": "Les postes ne reçoivent pas {game} — leurs comptes ne peuvent pas ouvrir le programme du jeu. Autorisez les comptes des postes à lire le dossier du jeu, puis arrêtez et redémarrez les postes.",
+	"seatcheck_shortcut_own_prefix": "Les postes ne reçoivent pas {game} — il s’exécute dans le préfixe Proton de son installation. Ajoutez-le à nouveau à Steam depuis son programme pour qu’il ait son propre préfixe, vérifiez qu’il se lance, puis redémarrez les postes.",
 	"seatcheck_shortcut_steam_library": "Les postes ne reçoivent pas {game} — son dossier se trouve dans une bibliothèque Steam.",
 	"seatcheck_shortcut_system_folder": "Les postes ne reçoivent pas {game} — il démarre depuis un dossier système. Pour y jouer sur un poste, ajoutez-le au Steam de ce poste.",
 	"seatcheck_shortcut_not_yours": "Les postes ne reçoivent pas {game} — son dossier appartient à un autre compte.",

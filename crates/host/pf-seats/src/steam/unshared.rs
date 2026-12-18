@@ -26,7 +26,7 @@ const MAX_NAME_CHARS: usize = 80;
 /// The code of a row about games seats don't get.
 const LEFT_OUT: &str = "shortcut_left_out";
 
-/// Why a seat's Steam didn't get one of the owner's shortcuts. The first four are the owner's
+/// Why a seat's Steam didn't get one of the owner's shortcuts. The first five are the owner's
 /// to fix, so Doctor warns; the others are notes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -39,6 +39,8 @@ pub enum Unshared {
     ProgramOutsideFolder,
     /// Windows: the seat's account can't open its program.
     AccountCantOpen,
+    /// Linux: Steam runs it in the Proton prefix it was installed into, which stays the owner's.
+    OwnPrefix,
     /// Its folder is inside a Steam library.
     SteamLibrary,
     /// Its folder is a system account's, as `/usr/bin` is for a Flatpak app.
@@ -66,6 +68,7 @@ impl Unshared {
                 | Self::PathCharacters
                 | Self::ProgramOutsideFolder
                 | Self::AccountCantOpen
+                | Self::OwnPrefix
         )
     }
 
@@ -100,6 +103,14 @@ impl Unshared {
                 format!(
                     "Seats don't get {game} — their accounts can't open its program. Let the \
                      seats' accounts read the game's folder, then stop and start the seats."
+                ),
+            ),
+            Self::OwnPrefix => (
+                "seatcheck_shortcut_own_prefix",
+                format!(
+                    "Seats don't get {game} — it runs in the Proton prefix it was installed into. \
+                     Add it to Steam again from its program so it gets a prefix of its own, check \
+                     that it starts, then stop and start the seats."
                 ),
             ),
             Self::SteamLibrary => (

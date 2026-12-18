@@ -200,7 +200,8 @@ fn pick(state: &Path, seat: &Passwd, owner: &Passwd, root: &Path, libraries: &[L
                 );
                 continue;
             };
-            let shown = libraries::shareable(Path::new(&stored), state, owner, libraries, root);
+            let path = Path::new(&stored);
+            let shown = libraries::shareable(path, state, owner, libraries, root, Some(id));
             let folder = match shown {
                 Ok(folder) if in_home_itself(&folder, &home) => {
                     let reason = "it starts in a folder directly in the owner's home";
@@ -310,7 +311,7 @@ fn tools(
             continue;
         }
         let path = root.join(TOOLS).join(&name);
-        match libraries::shareable(&path, state, owner, libraries, root) {
+        match libraries::shareable(&path, state, owner, libraries, root, None) {
             Ok(tool) if owns(&tool, owner.uid) => found.push((name, tool)),
             Ok(_) => tracing::info!(tool = %name, "owner's proton tool isn't theirs; not shared"),
             Err(refused) => {
@@ -549,6 +550,7 @@ fn unshared_for(refused: Refused) -> Unshared {
         Refused::UnitUnsafe => Unshared::PathCharacters,
         Refused::HoldsHome | Refused::SteamSignIn => Unshared::NoFolder,
         Refused::InLibrary => Unshared::SteamLibrary,
+        Refused::OwnPrefix => Unshared::OwnPrefix,
         Refused::Unreadable => Unshared::Unreadable,
     }
 }

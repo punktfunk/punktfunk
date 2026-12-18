@@ -182,6 +182,7 @@
 	"seatcheck_shortcut_path_characters": "Seat check about the whole host: none of the seats the host made gets this game. {game} is the name of a non-Steam game in the owner's Steam.",
 	"seatcheck_shortcut_program_outside_folder": "Seat check about the whole host: none of the seats the host made gets this game. {game} is the name of a non-Steam game in the owner's Steam.",
 	"seatcheck_shortcut_account_cant_open": "Seat check about the whole host: none of the seats the host made gets this game. {game} is the name of a non-Steam game in the owner's Steam.",
+	"seatcheck_shortcut_own_prefix": "Seat check about the whole host: none of the seats the host made gets this game. {game} is the name of a non-Steam game in the owner's Steam. A Proton prefix is the Windows folder Proton makes for a game; keep the word Proton.",
 	"seatcheck_shortcut_steam_library": "Seat check about the whole host: none of the seats the host made gets this game. {game} is the name of a non-Steam game in the owner's Steam.",
 	"seatcheck_shortcut_system_folder": "Seat check about the whole host: none of the seats the host made gets this game. {game} is the name of a non-Steam game in the owner's Steam.",
 	"seatcheck_shortcut_not_yours": "Seat check about the whole host: none of the seats the host made gets this game. {game} is the name of a non-Steam game in the owner's Steam.",
