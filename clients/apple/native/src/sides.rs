@@ -138,6 +138,32 @@ pub unsafe extern "C" fn punktfunk_sides_plays(
     })
 }
 
+/// The profile `side`'s call to host `fp_hex` names (`as`), as
+/// `pf_client_core::sides::seat_profile` answers from what the side plays; NULL for none. Free
+/// with `punktfunk_console_string_free`.
+///
+/// # Safety
+/// `s` is live; `fp_hex` is NULL or a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_sides_seat_profile(
+    s: *const PunktfunkSides,
+    side: u32,
+    fp_hex: *const c_char,
+) -> *mut c_char {
+    guard(std::ptr::null_mut(), || {
+        // SAFETY: live and NULL-or-NUL-terminated per the contract.
+        let (Some(s), Some(host)) = (unsafe { s.as_ref() }, unsafe { str_arg(fp_hex) }) else {
+            return std::ptr::null_mut();
+        };
+        let inner = s.inner();
+        let plays = inner.plays.get(&side_id(side));
+        let plays = plays.map(|p| (p.fp_hex.as_str(), p.profile_id.as_deref()));
+        let sides = inner.window.sides().count();
+        pf_client_core::sides::seat_profile(sides, plays, host)
+            .map_or(std::ptr::null_mut(), |id| out_string(id.to_owned()))
+    })
+}
+
 /// The player numbers on `side`'s stream now, as a JSON array (NULL: as before), and what its
 /// chrome shows of them: `{"tags": [n], "lost": bool}`. With one side it shows nothing. Free with
 /// `punktfunk_console_string_free`.
@@ -372,6 +398,37 @@ mod tests {
             assert!((*s).inner().plays.is_empty());
             punktfunk_sides_free(s);
         }
+    }
+
+    /// A split side names the profile it plays as to its own host only; one side names none.
+    #[test]
+    fn a_side_names_its_seat_profile_while_split() {
+        let s = punktfunk_sides_new(true);
+        let named = |side: u32, fp: &std::ffi::CStr| {
+            // SAFETY: a live handle and a NUL-terminated literal.
+            let raw = unsafe { punktfunk_sides_seat_profile(s, side, fp.as_ptr()) };
+            (!raw.is_null()).then(|| take_text(raw))
+        };
+        // SAFETY: a live handle and NUL-terminated literals; freed once at the end.
+        unsafe {
+            let plays = c"{\"host\":\"Den\",\"fp_hex\":\"aa\",\"profile_id\":\"kid\"}";
+            punktfunk_sides_plays(s, 0, plays.as_ptr());
+            assert_eq!(named(0, c"aa"), None, "one side names none");
+            take(punktfunk_sides_step(s, c"{\"event\":\"open\"}".as_ptr()));
+            assert_eq!(named(0, c"aa").as_deref(), Some("kid"));
+            assert_eq!(named(0, c"bb"), None, "another host");
+            assert_eq!(named(1, c"aa"), None, "a side that plays nothing");
+            punktfunk_sides_free(s);
+        }
+    }
+
+    /// The text a call answered, freed.
+    fn take_text(raw: *mut c_char) -> String {
+        // SAFETY: a NUL-terminated string from this crate, freed once.
+        let text = unsafe { CStr::from_ptr(raw) }.to_str().unwrap().to_owned();
+        // SAFETY: as above, and not used again.
+        unsafe { crate::console::punktfunk_console_string_free(raw) };
+        text
     }
 
     /// One side shows no players; a split shows a change, then the loss of the last one.

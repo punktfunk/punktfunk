@@ -83,6 +83,13 @@ public final class SidesBridge {
         punktfunk_sides_plays(handle, side, text)
     }
 
+    /// The profile `side`'s call to the host pinned as `fpHex` names (`as`); nil for none.
+    public func seatProfile(_ side: UInt32, host fpHex: String) -> String? {
+        guard let raw = punktfunk_sides_seat_profile(handle, side, fpHex) else { return nil }
+        defer { punktfunk_console_string_free(raw) }
+        return String(cString: raw)
+    }
+
     /// The player numbers on `side`'s stream now (`nil`: as before), and what it shows of them.
     public func players(_ side: UInt32, numbers: [UInt8]?) -> Players {
         let text = numbers.map { "[" + $0.map(String.init).joined(separator: ",") + "]" }

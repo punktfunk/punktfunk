@@ -393,6 +393,14 @@ char *punktfunk_sides_step(const PunktfunkSides *s, const char *event);
 // `s` is live; `plays` is NULL or a NUL-terminated string.
 void punktfunk_sides_plays(const PunktfunkSides *s, uint32_t side, const char *plays);
 
+// The profile `side`'s call to host `fp_hex` names (`as`), as
+// `pf_client_core::sides::seat_profile` answers from what the side plays; NULL for none. Free
+// with `punktfunk_console_string_free`.
+//
+// # Safety
+// `s` is live; `fp_hex` is NULL or a NUL-terminated string.
+char *punktfunk_sides_seat_profile(const PunktfunkSides *s, uint32_t side, const char *fp_hex);
+
 // The player numbers on `side`'s stream now, as a JSON array (NULL: as before), and what its
 // chrome shows of them: `{"tags": [n], "lost": bool}`. With one side it shows nothing. Free with
 // `punktfunk_console_string_free`.

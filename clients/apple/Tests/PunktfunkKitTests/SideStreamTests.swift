@@ -51,6 +51,18 @@ final class SideStreamTests: XCTestCase {
         }
     }
 
+    /// A split side's End game names the profile it dialed as, to its own host only.
+    @MainActor
+    func testASplitSideNamesItsSeatProfile() {
+        let sides = SidesBridge(mac: true)
+        sides.plays(0, ["host": "Den", "fp_hex": "aa", "profile_id": "kid"])
+        XCTAssertNil(sides.seatProfile(0, host: "aa"), "one side names none")
+        sides.step(["event": "open"])
+        XCTAssertEqual(sides.seatProfile(0, host: "aa"), "kid")
+        XCTAssertNil(sides.seatProfile(0, host: "bb"))
+        XCTAssertNil(sides.seatProfile(1, host: "aa"))
+    }
+
     func testTheMicrophoneGoesToTheSideThatOpenedItLast() {
         let rows: [(String, [Bool], [Bool], Int?)] = [
             ("nothing opens", [true, false], [true, false], nil),

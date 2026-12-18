@@ -281,6 +281,11 @@ final class SessionModel: ObservableObject {
     /// Opens the map of the sides from the ring, for the controller on this wire pad or (nil)
     /// the keyboard. Nil where the ring offers no map.
     var openMap: ((UInt32?) -> Void)?
+    /// The profile this side's calls to its own host name (`as`): the one it dialed as while
+    /// the window is split. Nil where the window has no sides of its own.
+    var seatProfile: (() -> String?)?
+    /// The profile this stream's dial asked for.
+    var dialedProfile: String? { lastDial?.profileID }
     /// A connect the host parked for its operator: the view shows the approval wait.
     var onAwaitingApproval: ((StoredHost) -> Void)?
     /// Runs as `disconnect` ends a session. A backgrounded scene gets no view updates, so the
@@ -1195,15 +1200,17 @@ final class SessionModel: ObservableObject {
         }
     }
 
-    /// End the streamed game on the host, then the stream. A refusal keeps the stream and says why.
-    /// The answer acts only on the session it was asked from, never a newer one to the same host.
+    /// End the streamed game on the host, then the stream. A split side names its profile, as the
+    /// console's End game does. A refusal keeps the stream and says why. The answer acts only on
+    /// the session it was asked from, never a newer one to the same host.
     func endStreamedGame() {
         guard let game = streamedGame, let appID = game.appID, let host = activeHost,
               case .success(let target) = MgmtTarget.make(host: host, port: connection?.hostMgmtPort)
         else { return }
         let seq = connectSeq
+        let profile = seatProfile?()
         Task { [weak self] in
-            let outcome = await LibraryClient.endGame(appID: appID, on: target)
+            let outcome = await LibraryClient.endGame(appID: appID, as: profile, on: target)
             guard let self, self.connectSeq == seq, self.activeHost?.id == host.id else { return }
             if outcome.gameGone {
                 self.disconnect()

@@ -116,10 +116,19 @@ final class WindowSides: ObservableObject {
     private func id(of side: Side) -> UInt32? { ids.first { $0.value === side }?.key }
 
     /// The window lays out every side from their sessions: a change of any redraws it. A
-    /// microphone that opens on any side is weighed at once.
+    /// microphone that opens on any side is weighed at once, and each side's calls to its host
+    /// name the profile the board answers for it.
     private func relay() {
         relays = all.map { $0.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() } }
-        for side in all { side.model.onMicOpened = { [weak self] in self?.micTick() } }
+        for side in all {
+            side.model.onMicOpened = { [weak self] in self?.micTick() }
+            side.model.seatProfile = { [weak self, weak side] in
+                guard let self, let side, let bridge = self.bridge, let id = self.id(of: side),
+                    let fp = side.model.activeHost?.pinnedSHA256.map(Self.hex)
+                else { return nil }
+                return bridge.seatProfile(id, host: fp)
+            }
+        }
     }
 
     // MARK: - what happened
@@ -233,18 +242,24 @@ final class WindowSides: ObservableObject {
         follow()
     }
 
-    /// What each side streams, for the map's names; the consoles hear it at their next sides.
+    /// What each side streams and the profile it dialed as, for the map's names and the side's
+    /// calls to its host; the consoles hear it at their next sides.
     private func tellPlays() {
         guard let bridge else { return }
         for (id, side) in ids {
             let host = side.model.connection == nil ? nil : side.model.activeHost
-            let key = host.map { "\($0.id)" }
+            let profile = side.model.dialedProfile
+            let key = host.map { "\($0.id) \(profile ?? "")" }
             guard plays[id] != key else { continue }
             plays[id] = key
             bridge.plays(
                 id,
                 host.map {
-                    ["host": $0.displayName, "fp_hex": $0.pinnedSHA256.map(Self.hex) ?? ""]
+                    var doc: [String: Any] = [
+                        "host": $0.displayName, "fp_hex": $0.pinnedSHA256.map(Self.hex) ?? "",
+                    ]
+                    if let profile { doc["profile_id"] = profile }
+                    return doc
                 })
         }
     }
