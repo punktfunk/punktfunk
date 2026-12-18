@@ -48,9 +48,9 @@ struct ConsoleHomeView: View {
             .ignoresSafeArea()
             .onAppear(perform: start)
             .onDisappear {
+                if let console { sides?.consoleLeft(console, on: model.side) }
                 console?.detach()
                 console = nil
-                sides?.console(nil, on: model.side)
             }
             // The console's host rows read the same sweep as the touch home, and nothing else
             // runs it while the console is up.

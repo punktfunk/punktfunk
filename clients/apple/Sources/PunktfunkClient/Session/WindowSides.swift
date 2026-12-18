@@ -139,12 +139,16 @@ final class WindowSides: ObservableObject {
         apply(bridge.step(["event": "in_use", "pads": now]))
     }
 
-    /// The window's console `console` draws side `side`, or (nil) no longer does.
-    func console(_ console: ConsoleModel?, on side: UUID) {
+    /// The window's console `console` draws side `side`.
+    func console(_ console: ConsoleModel, on side: UUID) {
         consoles[side] = console
-        guard let console, let bridge, let id = ids.first(where: { $0.value.id == side })?.key
-        else { return }
+        guard let bridge, let id = ids.first(where: { $0.value.id == side })?.key else { return }
         console.bridge.setSides(bridge, side: id)
+    }
+
+    /// `console` no longer draws side `side`. A console that took its place stays.
+    func consoleLeft(_ console: ConsoleModel, on side: UUID) {
+        if consoles[side] === console { consoles[side] = nil }
     }
 
     /// Opens the map for `who` inside `side`, or inside the keyboard's side. A side whose console
