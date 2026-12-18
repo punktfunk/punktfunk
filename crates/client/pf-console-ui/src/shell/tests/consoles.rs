@@ -587,6 +587,43 @@ fn change_order_shows_on_every_console_side() {
     assert!(!shows(&b));
 }
 
+/// A person who starts Change order and leaves it before the pad list reports the ask sees
+/// the screen stay shut when the report comes late.
+#[test]
+fn a_change_order_left_at_once_stays_shut() {
+    use crate::screens::change_order::ChangeOrderScreen;
+    let h = ConsoleHandles::new();
+    let order = Screen::ChangeOrder(ChangeOrderScreen::new());
+    let mut a = console(&h, vec![Screen::Home(HomeScreen::new()), order]);
+    let pad = |waits_on| PadInfo {
+        name: "Xbox".into(),
+        id: "1".into(),
+        number: Some(1),
+        forwarded: true,
+        waits_on,
+        ..Default::default()
+    };
+    let fonts = crate::theme::build_fonts().unwrap();
+    let mut surface = marked(640, 400);
+    let mut frame = |s: &mut Shell, waits: Option<u8>| {
+        let pads = [pad(waits)];
+        s.render(surface.canvas(), 640, 400, &fonts, None, None, &pads);
+    };
+    let shows = |s: &Shell| matches!(s.stack.last(), Some(Screen::ChangeOrder(_)));
+    frame(&mut a, None);
+    finish_motion(&mut a);
+    a.handle_menu(MenuEvent::Back);
+    frame(&mut a, None);
+    assert!(!shows(&a));
+    frame(&mut a, Some(1));
+    frame(&mut a, Some(1));
+    assert!(!shows(&a), "its own ask, reported late, opens nothing");
+    frame(&mut a, None);
+    // Another console's ask, later, opens the screen here.
+    frame(&mut a, Some(1));
+    assert!(shows(&a));
+}
+
 /// A console side of a split with no controller and not the keyboard on it says nobody is on
 /// it, until someone moves there. A side with the keyboard says nothing, nor does one side.
 #[test]

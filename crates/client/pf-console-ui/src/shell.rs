@@ -202,6 +202,10 @@ struct Toast {
 /// percentage moves, rare enough that a long download is not a stream of requests.
 const STATUS_POLL: f64 = 2.0;
 
+/// Seconds after a console starts Change order in which the ask the pad list reports is its
+/// own. The pad worker answers a start within a frame or two.
+const OWN_ORDER: f64 = 1.0;
+
 /// Seconds between the renewals of the controller search. The adapter ends a search 5 s after
 /// its last renewal, so a console that stops renewing stops the search.
 const SCAN_BEAT: f64 = 2.0;
@@ -353,6 +357,8 @@ pub(crate) struct Shell {
     ordering: bool,
     /// The last pad list said Change order runs.
     order_asks: bool,
+    /// When this console last started Change order itself, on the shell's clock.
+    order_own: Option<f64>,
     /// When the host was last told to keep searching for controllers, while the Add card
     /// wants it.
     scan_beat: Option<f64>,
@@ -507,6 +513,7 @@ impl Shell {
             pad_testing: false,
             ordering: false,
             order_asks: false,
+            order_own: None,
             scan_beat: None,
             in_stream: false,
             pictures: false,
@@ -867,13 +874,15 @@ impl Shell {
 
     /// Change order acts on everyone, so a console that did not start it opens its screen when
     /// the pad list says an ask began. That console sends no start of its own; its leaving
-    /// sends the Back, as the starter's does. A console over a stream shows nothing.
+    /// sends the Back, as the starter's does. A console over a stream shows nothing, and the
+    /// ask a console started itself is not another's: its screen stays shut once left.
     fn follow_change_order(&mut self) {
         let asks = self.pads.iter().any(|p| p.waits_on.is_some());
         let began = asks && !self.order_asks;
         self.order_asks = asks;
+        let own = began && (self.order_own.take()).is_some_and(|at| self.t() - at < OWN_ORDER);
         let shown = matches!(self.stack.last(), Some(Screen::ChangeOrder(_)));
-        if began && !shown && !self.in_stream {
+        if began && !own && !shown && !self.in_stream {
             self.ordering = true;
             let order = crate::screens::change_order::ChangeOrderScreen::new();
             self.push_screen(Screen::ChangeOrder(order));
@@ -899,6 +908,9 @@ impl Shell {
         if ordering != self.ordering {
             use crate::screens::players::PadAction;
             self.ordering = ordering;
+            if ordering {
+                self.order_own = Some(self.t());
+            }
             let action = if ordering {
                 PadAction::OrderStart
             } else {
