@@ -2,11 +2,13 @@
 //!
 //! The layout is Monado's `pkt_gaze_state` (`psvr2_protocol.h`, BSL-1.0), checked against the
 //! `gaze_status_t` of GAV PSVR2 Player's `tools/psvr2_gaze.c` (MIT). Both agree on every offset
-//! read here. Directions are turned into the tracking axes as Monado's `psvr2_eye.c` does: the
-//! headset sends +z forward and +x to the wearer's left.
+//! read here. Directions and origins are turned into the tracking axes as Monado's `psvr2_eye.c`
+//! does: the headset sends +z forward and +x to the wearer's left.
 //!
-//! Only fields both sources name the same way are read. Neither names an eye-openness value: the
-//! headset reports a blink flag per eye instead.
+//! Both sources name the per-eye direction, pupil and blink fields and the combined direction
+//! alike. The other three differ: see [`Eye::origin_mm`], [`Gaze::valid`], [`Gaze::timestamp_us`]. Neither source names an
+//! eye-openness value: the headset reports a blink flag per eye instead. A value the headset marks
+//! valid but that is not finite, or a direction far from unit length, reads as `None`.
 
 use crate::psvr2::protocol::ParseError;
 
@@ -22,7 +24,8 @@ const COMBINED: usize = 236;
 pub struct Eye {
     /// Unit gaze direction in the tracking axes: +x right, +y up, -z forward.
     pub direction: Option<[f32; 3]>,
-    /// Where the gaze starts, in millimetres, x turned to +x right as Monado does.
+    /// GAV's `gaze_origin_mm`, Monado's `gaze_point_mm`: where the gaze starts, in millimetres, in
+    /// the tracking axes.
     pub origin_mm: Option<[f32; 3]>,
     pub pupil_diameter_mm: Option<f32>,
     /// True while the eye is closed.
@@ -36,9 +39,11 @@ pub struct Gaze {
     pub right: Eye,
     /// Both eyes together, in the same axes as [`Eye::direction`].
     pub combined_direction: Option<[f32; 3]>,
-    /// The headset's own verdict on the whole sample.
+    /// Byte 268: Monado's `combined.is_valid`, GAV's `is_convergence_distance_valid`. Read it
+    /// as a hint, not as the validity of the whole sample.
     pub valid: bool,
-    /// The headset's microsecond clock at the sample. Its relation to the pose clock is unknown.
+    /// Byte 272: Monado's `combined.timestamp`, a `u32` it reads as microseconds; GAV's low half
+    /// of an `int64` timestamp. Its relation to the pose clock is unknown.
     pub timestamp_us: u32,
 }
 
@@ -56,25 +61,38 @@ pub fn parse_gaze(buf: &[u8]) -> Result<Gaze, ParseError> {
     Ok(Gaze {
         left: eye(buf, LEFT),
         right: eye(buf, RIGHT),
-        combined_direction: flag(buf, COMBINED + 16).then(|| direction(buf, COMBINED + 20)),
+        combined_direction: flag(buf, COMBINED + 16)
+            .then(|| direction(buf, COMBINED + 20))
+            .flatten(),
         valid: flag(buf, COMBINED + 32),
         timestamp_us: u32_at(buf, COMBINED + 36),
     })
 }
 
 fn eye(b: &[u8], o: usize) -> Eye {
-    let origin = vec3(b, o + 4);
     Eye {
-        origin_mm: flag(b, o).then_some([-origin[0], origin[1], origin[2]]),
-        direction: flag(b, o + 16).then(|| direction(b, o + 20)),
-        pupil_diameter_mm: flag(b, o + 32).then(|| f32_at(b, o + 36)),
+        origin_mm: flag(b, o).then(|| tracking_axes(b, o + 4)).flatten(),
+        direction: flag(b, o + 16).then(|| direction(b, o + 20)).flatten(),
+        pupil_diameter_mm: flag(b, o + 32)
+            .then(|| f32_at(b, o + 36))
+            .filter(|d| d.is_finite() && *d >= 0.0),
         blink: flag(b, o + 64).then(|| flag(b, o + 68)),
     }
 }
 
-fn direction(b: &[u8], o: usize) -> [f32; 3] {
-    let d = vec3(b, o);
-    [-d[0], d[1], -d[2]]
+/// A vector turned into the tracking axes, or `None` if any part is not finite.
+fn tracking_axes(b: &[u8], o: usize) -> Option<[f32; 3]> {
+    let v = vec3(b, o);
+    v.iter()
+        .all(|x| x.is_finite())
+        .then_some([-v[0], v[1], -v[2]])
+}
+
+/// A direction made unit length, or `None` unless it is within 10 % of unit length already.
+fn direction(b: &[u8], o: usize) -> Option<[f32; 3]> {
+    let d = tracking_axes(b, o)?;
+    let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    ((n - 1.0).abs() < 0.1).then(|| d.map(|x| x / n))
 }
 
 fn flag(b: &[u8], o: usize) -> bool {
@@ -103,25 +121,73 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_valid_left_eye_is_turned_into_tracking_axes() {
+    fn close(a: [f32; 3], b: [f32; 3]) -> bool {
+        (0..3).all(|i| (a[i] - b[i]).abs() < 1e-5)
+    }
+
+    fn report() -> Vec<u8> {
         let mut b = vec![0u8; GAZE_REPORT_SIZE];
         b[0..2].copy_from_slice(b"GS");
+        b
+    }
+
+    #[test]
+    fn a_valid_left_eye_is_turned_into_tracking_axes() {
+        let mut b = report();
+        b[LEFT] = 1;
+        put(&mut b, LEFT + 4, &[31.0, 2.0, -10.0]);
         b[LEFT + 16] = 1;
-        put(&mut b, LEFT + 20, &[-0.205, 0.138, 0.969]);
+        put(&mut b, LEFT + 20, &[-0.6, 0.0, 0.8]);
         b[LEFT + 32] = 1;
         put(&mut b, LEFT + 36, &[3.5]);
         b[LEFT + 64] = 1;
         b[COMBINED + 32] = 1;
         b[COMBINED + 36..COMBINED + 40].copy_from_slice(&1234u32.to_le_bytes());
         let g = parse_gaze(&b).unwrap();
-        assert_eq!(g.left.direction, Some([0.205, 0.138, -0.969]));
+        assert!(close(g.left.direction.unwrap(), [0.6, 0.0, -0.8]));
+        assert_eq!(g.left.origin_mm, Some([-31.0, 2.0, 10.0]));
         assert_eq!(g.left.pupil_diameter_mm, Some(3.5));
         assert_eq!(g.left.blink, Some(false));
-        assert_eq!(g.left.origin_mm, None);
         assert_eq!(g.right.direction, None);
+        assert_eq!(g.right.origin_mm, None);
         assert!(g.valid);
         assert_eq!(g.timestamp_us, 1234);
+    }
+
+    #[test]
+    fn a_direction_near_unit_length_is_made_unit() {
+        let mut b = report();
+        b[LEFT + 16] = 1;
+        put(&mut b, LEFT + 20, &[0.0, 0.0, 1.05]);
+        let d = parse_gaze(&b).unwrap().left.direction.unwrap();
+        assert!(close(d, [0.0, 0.0, -1.0]), "{d:?}");
+    }
+
+    #[test]
+    fn impossible_values_marked_valid_read_as_none() {
+        // (a direction's z, an origin's x, a pupil diameter)
+        let cases = [
+            (f32::NAN, f32::NAN, f32::NAN),
+            (f32::INFINITY, f32::INFINITY, f32::INFINITY),
+            (0.0, f32::NEG_INFINITY, f32::NEG_INFINITY),
+            (2.0, f32::NAN, -1.0),
+        ];
+        for (bad, origin, pupil) in cases {
+            let mut b = report();
+            b[LEFT] = 1;
+            put(&mut b, LEFT + 4, &[origin, 0.0, 0.0]);
+            b[RIGHT + 16] = 1;
+            put(&mut b, RIGHT + 20, &[0.0, 0.0, bad]);
+            b[COMBINED + 16] = 1;
+            put(&mut b, COMBINED + 20, &[bad, 0.0, 0.0]);
+            b[LEFT + 32] = 1;
+            put(&mut b, LEFT + 36, &[pupil]);
+            let g = parse_gaze(&b).unwrap();
+            assert_eq!(g.left.origin_mm, None, "{bad}");
+            assert_eq!(g.right.direction, None, "{bad}");
+            assert_eq!(g.combined_direction, None, "{bad}");
+            assert_eq!(g.left.pupil_diameter_mm, None, "{bad}");
+        }
     }
 
     #[test]
