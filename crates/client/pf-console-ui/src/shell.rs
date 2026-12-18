@@ -638,11 +638,11 @@ impl Shell {
         self.t0.elapsed().as_secs_f64()
     }
 
-    /// Nothing to back out of: one screen, focus on its tab, no modal, no takeover. A host
-    /// whose Back belongs to the system when the console does not want it (tvOS's Menu)
+    /// Nothing to back out of: one screen, focus on its tab, no modal, no takeover, no map. A
+    /// host whose Back belongs to the system when the console does not want it (tvOS's Menu)
     /// asks before it binds.
     pub(crate) fn at_root(&self) -> bool {
-        self.stack.len() == 1 && self.strip_focus && self.takeover().is_none()
+        self.stack.len() == 1 && self.strip_focus && self.takeover().is_none() && self.map.is_none()
     }
 
     /// The takeover that owns input. A service thread can raise the wake or speed card under
@@ -1779,8 +1779,8 @@ impl Shell {
         std::mem::take(&mut self.map_asked)
     }
 
-    /// The map answered a press: its action waits for the run loop, and any but a stack closes
-    /// it.
+    /// The map answered a press: any action but a stack closes it. The action waits for the
+    /// run loop where a host set sides; the one-stream map answers nobody.
     fn map_did(&mut self, action: Option<crate::screens::map::MapAction>) {
         let Some(action) = action else {
             return;
@@ -1788,7 +1788,36 @@ impl Shell {
         if action != crate::screens::map::MapAction::Stack {
             self.map = None;
         }
-        self.map_actions.push_back(action);
+        if self.split.is_some() {
+            self.map_actions.push_back(action);
+        }
+    }
+
+    /// ☰ on a device that plays one stream, whose host sets no sides: the map that says so, for
+    /// the controller that acted last when a pad pressed, else the keys. Over a stream, a
+    /// takeover or an open map it opens nothing.
+    pub(crate) fn one_stream_map(&mut self, pad: bool) {
+        use pf_client_core::sides::{Sides, Who};
+        let one = self.device.platform.sides(usize::MAX) == 1;
+        let busy = self.in_stream || self.takeover().is_some() || self.map.is_some();
+        if !one || busy || self.split.is_some() {
+            return;
+        }
+        let mut sides = Sides::new(1);
+        let mut who = Who::Keyboard;
+        for p in self
+            .pads
+            .iter()
+            .filter(|p| p.number.is_some() && p.held.is_none())
+        {
+            let Ok(id) = p.id.parse() else { continue };
+            sides.came_into_use(id);
+            if pad && p.acting {
+                who = Who::Pad(id);
+            }
+        }
+        let split = crate::screens::map::Split::of(&sides, sides.keyboard(), |_| None);
+        self.map = Some(crate::screens::map::Map::open(&sides, &split, who));
     }
 
     /// Committed text for the open field. It replaces any text in progress, and goes nowhere
