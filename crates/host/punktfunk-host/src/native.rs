@@ -1096,8 +1096,19 @@ pub(crate) fn setup_failed_sentence(e: &anyhow::Error) -> Option<Said> {
     if let Some(r) = e.downcast_ref::<stream::vr::VrRefusal>() {
         return Some(r.words());
     }
-    e.downcast_ref::<pf_vdisplay::DisplayAsleep>()
-        .map(|d| Said::new("close_display_asleep", &d.user_message()))
+    if let Some(d) = e.downcast_ref::<pf_vdisplay::DisplayAsleep>() {
+        return Some(Said::new("close_display_asleep", &d.user_message()));
+    }
+    // Last: a build on a GPU with no encoder can fail earlier, for a cause with its own words.
+    #[cfg(target_os = "linux")]
+    if e.downcast_ref::<crate::session_gpu::NoEncoder>().is_some() {
+        return Some(Said::new(
+            "close_gpu_no_encoder",
+            "The graphics card that draws the host's picture has no video encoder the host can \
+             use. The host's owner can install that card's video encoding driver to fix it.",
+        ));
+    }
+    None
 }
 
 /// Handshake → input/audio → data plane. RAII teardown. A first-message PairRequest is

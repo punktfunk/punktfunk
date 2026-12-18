@@ -34,6 +34,10 @@ const VERDICT_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
 // is another load, and the retrieve is judged again.
 const LOAD_CHANGE: f64 = 1.5;
 const CADENCE_LOG_MIN_GAP: std::time::Duration = std::time::Duration::from_secs(5);
+// The climb gate stays shut this long after a score last stood at the degrade line, and a
+// climb the encoder answers inside it is taken back. A queue one slow frame filled drains in
+// about a second, and a client's climbs come 1.5 s apart at the least.
+const VERDICT_HOLD: std::time::Duration = std::time::Duration::from_secs(2);
 // Without `PUNKTFUNK_PERF` a stage histogram keeps at most this many samples; a trim keeps
 // the newer half. 256 is ~4 s at 60 fps.
 const STAGE_WINDOW: usize = 256;
@@ -170,6 +174,15 @@ fn sync_has_headroom(interval: std::time::Duration, collect_ns: u64) -> bool {
 }
 
 impl super::state::Pipelining {
+    /// The encoder took `to_kbps` in place of `from_kbps`. A climb goes on trial
+    /// ([`super::StreamState::adapt_to_cadence`]) once the cadence scores are past their
+    /// warmup: before it, nothing says the rate below held cadence. Any other change ends a
+    /// trial.
+    pub(super) fn note_retarget(&mut self, from_kbps: u32, to_kbps: u32) {
+        self.climb = (to_kbps > from_kbps && self.depth_frames > CADENCE_WARMUP_FRAMES)
+            .then(|| (from_kbps, std::time::Instant::now()));
+    }
+
     /// Whether a behind score at the escalation line may escalate now. After a queue that
     /// bought no frames, none does while encode stays behind, nor for a backoff step after.
     fn may_escalate(&mut self, now: std::time::Instant) -> bool {
@@ -878,8 +891,13 @@ impl StreamState {
     /// in flight, as sync retrieve is, with no session change. The queue costs latency on
     /// every frame, and only one frame in flight shows what it bought ([`Self::judge_retrieve`]).
     ///
-    /// Also publishes the cadence verdict the ABR climb gate reads, and logs its flips
-    /// ([`Self::log_cadence_flip`]). With `PUNKTFUNK_IDD_ADAPTIVE` off it does none of this.
+    /// Also publishes the verdict the ABR climb gate reads, and logs its flips
+    /// ([`Self::log_cadence_flip`]): encode behind cadence, or a queue standing in the encoder
+    /// (`queue_score`), which holds cadence and costs latency instead. A score at the degrade
+    /// line holds the verdict for [`VERDICT_HOLD`], or an ask would pass on the one clear tick
+    /// of a score that hovers there. A climb that score answers inside the hold is taken back
+    /// ([`Self::take_back_climb`]) before it can escalate. With `PUNKTFUNK_IDD_ADAPTIVE` off
+    /// it does none of this.
     pub(super) fn adapt_to_cadence(&mut self, t_cap: std::time::Instant) {
         let p = &mut self.pipelining;
         if !p.adaptive {
@@ -908,12 +926,32 @@ impl StreamState {
         } else {
             p.behind_score.saturating_sub(1)
         };
+        // After the poll: two frames still in the encoder means one waits behind another.
+        p.queue_score = if self.clock.inflight.len() >= 2 {
+            (p.queue_score + 1).min(BEHIND_SCORE_CAP)
+        } else {
+            p.queue_score.saturating_sub(1)
+        };
+        let now = std::time::Instant::now();
+        if p.behind_score.max(p.queue_score) >= DEGRADE_BEHIND_SCORE {
+            p.degraded_at = Some(now);
+            let on_trial = p
+                .climb
+                .take()
+                .filter(|c| now.duration_since(c.1) < VERDICT_HOLD);
+            if let Some((from_kbps, _)) = on_trial {
+                self.take_back_climb(from_kbps);
+            }
+        }
+        let p = &mut self.pipelining;
         let escalated = p.pipelined_active || p.deescalating;
         let degraded = encode_behind_cadence(
             escalated && !p.held_to_one,
             p.behind_score,
             DEGRADE_BEHIND_SCORE,
-        );
+        ) || p
+            .degraded_at
+            .is_some_and(|t| now.duration_since(t) < VERDICT_HOLD);
         self.shared
             .cadence_degraded
             .store(degraded, Ordering::Relaxed);
@@ -925,7 +963,6 @@ impl StreamState {
             self.diag.was_degraded = degraded;
         }
         let p = &mut self.pipelining;
-        let now = std::time::Instant::now();
         let in_run = if p.pipelined_active && !p.held_to_one {
             p.queued
         } else {
@@ -1108,8 +1145,12 @@ impl StreamState {
             return;
         }
         let p = &self.pipelining;
-        let (behind_score, pipelined, submission_blocked) =
-            (p.behind_score, p.pipelined_active, p.submission_blocked);
+        let (behind_score, queue_score, pipelined, submission_blocked) = (
+            p.behind_score,
+            p.queue_score,
+            p.pipelined_active,
+            p.submission_blocked,
+        );
         let escalated = p.pipelined_active || p.deescalating;
         let (capture, capture_modifier) = capture_path(&self.live.frame);
         let capture_format = self.live.frame.format;
@@ -1119,6 +1160,7 @@ impl StreamState {
             ($msg:literal) => {
                 tracing::info!(
                     behind_score,
+                    queue_score,
                     escalated,
                     pipelined,
                     encode_pressure,
@@ -1141,7 +1183,9 @@ impl StreamState {
             };
         }
         if degraded {
-            cadence_line!("encode behind cadence — ABR climbs will be refused until it recovers");
+            cadence_line!(
+                "encode behind cadence or queued — ABR climbs will be refused until it recovers"
+            );
             // Name any other encoder on the engine; Windows pauses Instant Replay there.
             crate::encoder_sessions::on_behind_cadence();
         } else {
@@ -1398,6 +1442,40 @@ mod tests {
             f.st.pipelining.pipelined_active,
             "wound back inside the hold"
         );
+    }
+
+    /// A queue standing in the encoder refuses climbs while every tick holds cadence; one frame
+    /// in flight does not. A drained queue allows them again once the verdict's hold is over.
+    #[test]
+    fn a_standing_encoder_queue_refuses_climbs() {
+        let mut f = super::super::swap::tests::fake();
+        f.st.live.enc = Box::new(Pipelines);
+        let p = &mut f.st.pipelining;
+        (p.pipeline_asked, p.pipelined_active, p.deescalating) = (false, false, false);
+        let interval = f.st.live.geometry.interval();
+        let ticks = |st: &mut super::StreamState, in_flight: usize, n: usize| {
+            st.clock.inflight = std::iter::repeat_n((0, 0), in_flight).collect();
+            for _ in 0..n {
+                let now = std::time::Instant::now();
+                st.next = now + interval;
+                st.encode_chain_ns = interval.mul_f32(0.1).as_nanos() as u64;
+                st.adapt_to_cadence(now);
+            }
+            st.shared.cadence_degraded.load(Ordering::Relaxed)
+        };
+        assert!(
+            !ticks(&mut f.st, 1, 200),
+            "one frame in flight refused climbs"
+        );
+        assert!(ticks(&mut f.st, 2, 10), "a standing queue allowed climbs");
+        assert_eq!(f.st.pipelining.behind_score, 0, "cadence held");
+        assert!(
+            ticks(&mut f.st, 0, super::BEHIND_SCORE_CAP as usize),
+            "a drained queue opened the gate inside the hold"
+        );
+        let p = &mut f.st.pipelining;
+        p.degraded_at = p.degraded_at.map(|t| t - super::VERDICT_HOLD);
+        assert!(!ticks(&mut f.st, 0, 1), "a drained queue stuck");
     }
 
     /// An escalated session winds back only after a clean run in which every access unit
