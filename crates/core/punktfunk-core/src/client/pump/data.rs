@@ -302,7 +302,7 @@ impl DataPump {
     fn on_frame(
         &mut self,
         lp: &mut PumpLoop,
-        frame: Frame,
+        mut frame: Frame,
         clock_offset_ns: i64,
         probe_active: bool,
     ) {
@@ -314,6 +314,10 @@ impl DataPump {
                 self.shared.send_feedback(&ask);
             }
             return;
+        }
+        // Before the preroll, which hands frames on too.
+        if let Some(vr) = self.shared.vr.get() {
+            vr.split(&mut frame);
         }
         self.shared
             .feedback

@@ -279,6 +279,9 @@ fn client_features(p: &ConnectParams) -> crate::quic::v2::features::FeatureSet {
     if p.prompts_unlock {
         set = set.with(registry::FEATURE_PROFILE_UNLOCK);
     }
+    if p.vr.is_some() {
+        set = set.with(registry::FEATURE_VR);
+    }
     set
 }
 
@@ -463,7 +466,7 @@ async fn dial(
 
         let hello = ClientHello {
             rollover: offer.clone(),
-            vr: None,
+            vr: p.vr.clone(),
             hello: Hello {
                 mode: p.mode,
                 compositor: p.compositor,
@@ -664,10 +667,13 @@ async fn dial(
         if welcome.codec == crate::quic::Codec::PyroWave {
             session.set_deliver_partial_frames(true);
         }
-        // Embedder opt-in: AU prefixes as `Frame::part` while the tail is still on
-        // the wire. Never on PyroWave — newest-wins per queue entry shreds a mid-AU
-        // (`FrameChannel::pop`). Unrelated to `VIDEO_CAP_STREAMED_AU` (whole Frame).
-        if p.frame_parts && welcome.codec != crate::quic::Codec::PyroWave {
+        // A VR answer needs both ends' word; a host's answer to no offer is plain.
+        let vr = p.vr.as_ref().and(crate::quic::v2::vr::in_force(&server));
+        // Embedder opt-in: AU prefixes as `Frame::part` while the tail is still on the wire.
+        // Never on PyroWave — newest-wins per queue entry shreds a mid-AU (`FrameChannel::pop`)
+        // — nor under VR, whose trailer comes off a whole unit. Unrelated to
+        // `VIDEO_CAP_STREAMED_AU` (whole Frame).
+        if p.frame_parts && welcome.codec != crate::quic::Codec::PyroWave && vr.is_none() {
             session.set_deliver_frame_parts(true);
         }
         let screens = server.features.has(registry::FEATURE_SCREENS);
@@ -689,6 +695,7 @@ async fn dial(
                 scroll_axis_units: server.features.has(registry::FEATURE_SCROLL_AXIS_UNITS),
                 features: server.features,
                 picture: server.picture,
+                vr,
             },
         ))))
     };
@@ -1199,6 +1206,40 @@ mod tests {
         let _ = crate::client::NativeClient::connect(params);
         let got = rt.block_on(tokio::time::timeout(Duration::from_secs(5), door_side));
         assert_eq!(got.unwrap().unwrap(), (Some((600, 340)), Some((929, 392))));
+    }
+
+    /// A dial offers VR and describes its headset only when the embedder gave one; a plain
+    /// dial's hello carries neither.
+    #[test]
+    fn a_dial_offers_vr_only_with_a_headset() {
+        use crate::quic::v2::registry::FEATURE_VR;
+        let headset = crate::quic::v2::vr::VrHeadset {
+            projection: [[-1.2, 1.0, -1.1, 1.1], [-1.0, 1.2, -1.1, 1.1]],
+            eye_offset: [[-0.032, 0.0, 0.0], [0.032, 0.0, 0.0]],
+            refresh_mhz: vec![90_000, 120_000],
+            peak_over_sdr_white: 1.0,
+            gaze: true,
+            controllers: [true, true],
+        };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _in_rt = rt.enter();
+        for vr in [None, Some(headset)] {
+            let ([door, _], pin) = one_box();
+            let port = door.local_addr().unwrap().port();
+            let door_side = rt.spawn(async move {
+                let (conn, _tx, _r, h) = hello(&door).await;
+                conn.close(0u32.into(), b"");
+                (h.features.has(FEATURE_VR), h.vr)
+            });
+            let params = ConnectParams {
+                pin: Some(pin),
+                vr: vr.clone(),
+                ..ConnectParams::new("127.0.0.1", port, mode(), Duration::from_secs(5))
+            };
+            let _ = crate::client::NativeClient::connect(params);
+            let got = rt.block_on(tokio::time::timeout(Duration::from_secs(5), door_side));
+            assert_eq!(got.unwrap().unwrap(), (vr.is_some(), vr));
+        }
     }
 
     /// Studio range is asked for only on the embedder's report, SDR and HDR each on its own.

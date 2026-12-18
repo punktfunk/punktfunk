@@ -219,6 +219,13 @@ pub(super) async fn run_pump(mut args: WorkerArgs) {
             .feedback_tx
             .set(Box::new(move |fb| conn.send_feedback(fb)));
     }
+    // Before `ready_tx`, so the embedder that holds the client sees VR from the start.
+    let vr_on = negotiated.vr.is_some();
+    if let Some(answer) = negotiated.vr {
+        let conn = conn.clone();
+        let send: super::vr::PoseTx = Box::new(move |pose| conn.send_datagram(pose));
+        let _ = shared.vr.set(super::vr::VrLink::new(answer, send));
+    }
     // Seed before `ready_tx`: `clock_offset_now_ns` must not read a pre-handshake 0.
     shared
         .clock_offset
@@ -398,7 +405,7 @@ pub(super) async fn run_pump(mut args: WorkerArgs) {
         stream_cap_kbps,
         pyrowave_floor_kbps,
         refresh_hz,
-        nack: !params.frame_parts,
+        nack: !params.frame_parts || vr_on,
         on_anchors: false,
         partial_wait: Vec::new(),
         held: std::collections::VecDeque::new(),

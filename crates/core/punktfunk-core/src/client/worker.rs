@@ -152,6 +152,8 @@ pub(crate) struct ClientShared {
     pub(crate) au_memory: Mutex<Option<Arc<dyn crate::au::AuMemory>>>,
     /// Screens past the first: their lanes and the host's layout.
     pub(crate) screens: super::screens::Screens,
+    /// Set at the handshake when VR is in force, never otherwise.
+    pub(crate) vr: std::sync::OnceLock<super::vr::VrLink>,
 }
 
 impl ClientShared {
@@ -220,6 +222,7 @@ impl ClientShared {
             streamed: AtomicBool::new(false),
             au_memory: Mutex::default(),
             screens: Default::default(),
+            vr: std::sync::OnceLock::new(),
         }
     }
 

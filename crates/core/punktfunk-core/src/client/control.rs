@@ -68,4 +68,6 @@ pub(crate) struct Negotiated {
     pub(crate) features: crate::quic::v2::features::FeatureSet,
     /// The size the host encodes the Welcome's mode at; `None` encodes the mode.
     pub(crate) picture: Option<(u32, u32)>,
+    /// The host's VR answer, when this client offered a headset and VR is in force.
+    pub(crate) vr: Option<crate::quic::v2::vr::VrAnswer>,
 }
