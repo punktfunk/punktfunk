@@ -86,7 +86,8 @@ pub(crate) struct SessionShared {
     /// A ceiling the encoder taught and re-tests. The data plane learns it; the
     /// control task is the one place it decides an ask.
     pub(crate) encoder_ceiling: Arc<std::sync::Mutex<EncoderCeiling>>,
-    /// While set, climbs are refused: more bits are not the fix.
+    /// Encode is behind cadence or frames queue in the encoder. While set, climbs are refused:
+    /// more bits are not the fix.
     pub(crate) cadence_degraded: Arc<AtomicBool>,
     /// Behind-cadence score for the climb-refusal log (the flag alone has no evidence).
     pub(crate) cadence_behind_score: Arc<AtomicU32>,

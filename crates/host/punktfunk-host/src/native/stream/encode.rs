@@ -878,8 +878,10 @@ impl StreamState {
     /// in flight, as sync retrieve is, with no session change. The queue costs latency on
     /// every frame, and only one frame in flight shows what it bought ([`Self::judge_retrieve`]).
     ///
-    /// Also publishes the cadence verdict the ABR climb gate reads, and logs its flips
-    /// ([`Self::log_cadence_flip`]). With `PUNKTFUNK_IDD_ADAPTIVE` off it does none of this.
+    /// Also publishes the verdict the ABR climb gate reads, and logs its flips
+    /// ([`Self::log_cadence_flip`]): encode behind cadence, or a queue standing in the encoder
+    /// (`queue_score`), which holds cadence and costs latency instead. With
+    /// `PUNKTFUNK_IDD_ADAPTIVE` off it does none of this.
     pub(super) fn adapt_to_cadence(&mut self, t_cap: std::time::Instant) {
         let p = &mut self.pipelining;
         if !p.adaptive {
@@ -908,12 +910,18 @@ impl StreamState {
         } else {
             p.behind_score.saturating_sub(1)
         };
+        // After the poll: two frames still in the encoder means one waits behind another.
+        p.queue_score = if self.clock.inflight.len() >= 2 {
+            (p.queue_score + 1).min(BEHIND_SCORE_CAP)
+        } else {
+            p.queue_score.saturating_sub(1)
+        };
         let escalated = p.pipelined_active || p.deescalating;
         let degraded = encode_behind_cadence(
             escalated && !p.held_to_one,
             p.behind_score,
             DEGRADE_BEHIND_SCORE,
-        );
+        ) || p.queue_score >= DEGRADE_BEHIND_SCORE;
         self.shared
             .cadence_degraded
             .store(degraded, Ordering::Relaxed);
@@ -1108,8 +1116,12 @@ impl StreamState {
             return;
         }
         let p = &self.pipelining;
-        let (behind_score, pipelined, submission_blocked) =
-            (p.behind_score, p.pipelined_active, p.submission_blocked);
+        let (behind_score, queue_score, pipelined, submission_blocked) = (
+            p.behind_score,
+            p.queue_score,
+            p.pipelined_active,
+            p.submission_blocked,
+        );
         let escalated = p.pipelined_active || p.deescalating;
         let (capture, capture_modifier) = capture_path(&self.live.frame);
         let capture_format = self.live.frame.format;
@@ -1119,6 +1131,7 @@ impl StreamState {
             ($msg:literal) => {
                 tracing::info!(
                     behind_score,
+                    queue_score,
                     escalated,
                     pipelined,
                     encode_pressure,
@@ -1141,7 +1154,9 @@ impl StreamState {
             };
         }
         if degraded {
-            cadence_line!("encode behind cadence — ABR climbs will be refused until it recovers");
+            cadence_line!(
+                "encode behind cadence or queued — ABR climbs will be refused until it recovers"
+            );
             // Name any other encoder on the engine; Windows pauses Instant Replay there.
             crate::encoder_sessions::on_behind_cadence();
         } else {
@@ -1397,6 +1412,37 @@ mod tests {
         assert!(
             f.st.pipelining.pipelined_active,
             "wound back inside the hold"
+        );
+    }
+
+    /// A queue standing in the encoder refuses climbs while every tick holds cadence; one frame
+    /// in flight does not, and a drained queue allows them again.
+    #[test]
+    fn a_standing_encoder_queue_refuses_climbs() {
+        let mut f = super::super::swap::tests::fake();
+        f.st.live.enc = Box::new(Pipelines);
+        let p = &mut f.st.pipelining;
+        (p.pipeline_asked, p.pipelined_active, p.deescalating) = (false, false, false);
+        let interval = f.st.live.geometry.interval();
+        let ticks = |st: &mut super::StreamState, in_flight: usize, n: usize| {
+            st.clock.inflight = std::iter::repeat_n((0, 0), in_flight).collect();
+            for _ in 0..n {
+                let now = std::time::Instant::now();
+                st.next = now + interval;
+                st.encode_chain_ns = interval.mul_f32(0.1).as_nanos() as u64;
+                st.adapt_to_cadence(now);
+            }
+            st.shared.cadence_degraded.load(Ordering::Relaxed)
+        };
+        assert!(
+            !ticks(&mut f.st, 1, 200),
+            "one frame in flight refused climbs"
+        );
+        assert!(ticks(&mut f.st, 2, 10), "a standing queue allowed climbs");
+        assert_eq!(f.st.pipelining.behind_score, 0, "cadence held");
+        assert!(
+            !ticks(&mut f.st, 0, super::BEHIND_SCORE_CAP as usize),
+            "a drained queue stuck"
         );
     }
 
