@@ -849,7 +849,8 @@ impl Worker {
 
     /// Each link that stopped carrying its controller hands its side to the link that carries
     /// it now and closes its slot. The host keeps the wire pad for that link, which resumes it
-    /// on the same index and side: the game keeps its player and sees no remove.
+    /// on the same index and side: the game keeps its player and sees no remove, and the
+    /// controller keeps its lightbar and trigger effects.
     fn hand_over(&mut self) {
         for (from, to) in self.numbers.take_handed() {
             self.placement.hand(from, to);
@@ -861,7 +862,7 @@ impl Worker {
             if carries {
                 (self.numbers).pass_on(s.index, s.side, s.declared, &s.key, s.pref);
             }
-            self.close_slot_at(i);
+            self.close_slot(i, !carries);
         }
     }
 
@@ -1252,6 +1253,12 @@ impl Worker {
     /// The shortcuts let go first: a key combination held down comes up on the client too.
     /// The pad leaves the host unless the rules hold its number; a held pad stays there at rest.
     fn close_slot_at(&mut self, i: usize) {
+        self.close_slot(i, true);
+    }
+
+    /// [`Self::close_slot_at`]. `reset`: the controller's lightbar and trigger effects go too.
+    /// Off for a controller that plays on over another link, whose effects are still the game's.
+    fn close_slot(&mut self, i: usize, reset: bool) {
         let side = self.slots[i].side;
         let gates = self.gates(side);
         let acts = self.slots[i].route.flush(&gates, Instant::now());
@@ -1271,7 +1278,9 @@ impl Worker {
             let _ = self.slots[i].pad.send_effect(&switch_rumble::NEUTRAL);
         }
         let _ = self.slots[i].pad.set_rumble_triggers(0, 0, 100);
-        Self::reset_slot_feedback(&mut self.slots[i]);
+        if reset {
+            Self::reset_slot_feedback(&mut self.slots[i]);
+        }
         if let Some(c) = self.stream(side) {
             Self::flush_slot(&c, &mut self.slots[i]);
             let s = &self.slots[i];
