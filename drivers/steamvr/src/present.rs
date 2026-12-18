@@ -6,10 +6,11 @@
 //! no GPU wait: nothing unbounded is ever queued. A completion thread waits for the copy's fence,
 //! then tells the host the buffer is ready, unless a texture got a new write submitted meanwhile.
 //! `PostPresent` holds until that fence too, bounded, because SteamVR may write the next frame
-//! once it returns; then it sleeps to the next virtual vsync and reports it. Every Vulkan object a submitted copy
-//! reads is held by its job until the fence signals, so a destroyed texture set or a replaced pool
-//! goes away only after the GPU is done with it. A copy whose fence never signals keeps them, and
-//! its slot, for good.
+//! once it returns; then it sleeps to the next virtual vsync and reports it. When the compositor's
+//! next `Present` was already waiting, it skips that sleep once, so the compositor falls back into
+//! step. Every Vulkan object a submitted copy reads is held by its job until the fence signals, so
+//! a destroyed texture set or a replaced pool goes away only after the GPU is done with it. A copy
+//! whose fence never signals keeps them, and its slot, for good.
 
 use crate::ffi::{self, LayerEye, SwapDesc, SwapSet};
 use crate::gpu::{Gpu, FORMATS};
@@ -48,6 +49,11 @@ const MAX_AHEAD: u64 = 16;
 const REPORT_EVERY: Duration = Duration::from_secs(10);
 /// The refresh before a session names one.
 const FALLBACK_HZ: f64 = 90.0;
+/// A `Present` this soon after `PostPresent` returned was waiting behind its sleep: normal gaps
+/// on the box are 200 µs and up, queued ones under 60 µs.
+const QUEUED: Duration = Duration::from_micros(100);
+/// At most one skipped sleep per second, so a compositor that always presents at once stays paced.
+const RESYNC_EVERY: Duration = Duration::from_secs(1);
 /// Looks for a texture's semaphore before it goes without one: a second of frames at 90 Hz.
 /// SteamVR associates one with the game's first write into the texture.
 const RESOLVE_TRIES: u32 = 90;
@@ -284,6 +290,24 @@ struct Counts {
     /// SteamVR's writes did not end within [`WRITE_WAIT`].
     unreached: AtomicU64,
     stuck: AtomicU64,
+    /// `PostPresent` skipped its sleep because the compositor ran a frame ahead.
+    resynced: AtomicU64,
+}
+
+/// `PostPresent`'s pacing: the virtual vsync, when it last returned, whether the `Present` since
+/// then was already waiting, and the last skipped sleep.
+#[derive(Default)]
+struct Pace {
+    vsync: Option<Instant>,
+    posted: Option<Instant>,
+    queued: bool,
+    resynced: Option<Instant>,
+}
+
+/// Whether a `Present` arriving at `now` was queued behind the `PostPresent` that returned at
+/// `posted`.
+fn queued(posted: Option<Instant>, now: Instant) -> bool {
+    posted.is_some_and(|p| now.saturating_duration_since(p) < QUEUED)
 }
 
 /// The blend's fixed objects.
@@ -304,7 +328,7 @@ pub struct Frames {
     submitted: Mutex<Submitted>,
     ring: Mutex<Ring>,
     held: Mutex<Option<Arc<Slot>>>,
-    vsync: Mutex<Option<Instant>>,
+    pace: Mutex<Pace>,
     frame: AtomicU64,
     counts: Arc<Counts>,
     missing_logged: AtomicBool,
@@ -354,7 +378,7 @@ impl Frames {
             submitted: Mutex::default(),
             ring: Mutex::new(ring),
             held: Mutex::default(),
-            vsync: Mutex::default(),
+            pace: Mutex::default(),
             frame: AtomicU64::new(0),
             counts,
             missing_logged: AtomicBool::new(false),
@@ -482,6 +506,10 @@ impl Frames {
 
     pub fn present(&self) {
         let start = Instant::now();
+        {
+            let mut pace = lock(&self.pace);
+            pace.queued = queued(pace.posted.take(), start);
+        }
         let frame = std::mem::take(&mut *lock(&self.submitted));
         let mut marks = [start; 3];
         self.render(frame, &mut marks);
@@ -528,16 +556,25 @@ impl Frames {
             .map_or(FALLBACK_HZ, |s| f64::from(s.refresh_mhz) / 1000.0);
         let interval = Duration::from_secs_f64(1.0 / hz);
         let now = Instant::now();
-        let mut vsync = lock(&self.vsync);
-        let mut next = vsync.map_or(now, |v| v + interval);
+        let mut pace = lock(&self.pace);
+        // The compositor's next frame is already under way: waiting for the vsync would keep it
+        // a frame ahead, writing into textures a copy still reads.
+        let spaced = pace.resynced.is_none_or(|t| now - t >= RESYNC_EVERY);
+        if std::mem::take(&mut pace.queued) && spaced {
+            self.counts.resynced.fetch_add(1, Ordering::Relaxed);
+            pace.resynced = Some(now);
+            return;
+        }
+        let mut next = pace.vsync.map_or(now, |v| v + interval);
         if next < now {
             let behind = (now - next).as_nanos() / interval.as_nanos() + 1;
             next += interval * behind as u32;
         }
-        *vsync = Some(next);
-        drop(vsync);
+        pace.vsync = Some(next);
+        drop(pace);
         std::thread::sleep(next - now);
         ffi::pf_shim_vsync();
+        lock(&self.pace).posted = Some(Instant::now());
     }
 
     fn drop_frame(&self) {
@@ -1106,7 +1143,7 @@ fn complete(gpu: &Gpu, shared: &Shared, counts: &Counts, jobs: Receiver<Job>) {
             report_at = Instant::now() + REPORT_EVERY;
             ffi::log(&format!(
                 "frames: {} presents, worst {} us, {} over 5 ms, {} dropped, {} held out, \
-                 {} overwritten, {} unreached, {} stuck, semaphore waits {} of {}",
+                 {} overwritten, {} unreached, {} stuck, {} resynced, semaphore waits {} of {}",
                 counts.presents.swap(0, Ordering::Relaxed),
                 counts.worst_ns.swap(0, Ordering::Relaxed) / 1000,
                 shared.stats.presents_late.load(Ordering::Relaxed),
@@ -1115,6 +1152,7 @@ fn complete(gpu: &Gpu, shared: &Shared, counts: &Counts, jobs: Receiver<Job>) {
                 counts.overwritten.load(Ordering::Relaxed),
                 counts.unreached.load(Ordering::Relaxed),
                 counts.stuck.load(Ordering::Relaxed),
+                counts.resynced.load(Ordering::Relaxed),
                 counts.waited.load(Ordering::Relaxed),
                 counts.waited.load(Ordering::Relaxed) + counts.unwaited.load(Ordering::Relaxed),
             ));
@@ -1742,6 +1780,14 @@ mod tests {
         assert_eq!(gather([Status::Wait(1), Status::Pending(false)]), None);
         assert_eq!(gather([Status::Pending(true), Status::Wait(1)]), None);
         assert_eq!(gather::<u8>([]), Some(vec![]));
+    }
+
+    #[test]
+    fn only_a_present_right_after_post_present_was_queued() {
+        let t = Instant::now();
+        assert!(!queued(None, t));
+        assert!(queued(Some(t), t + Duration::from_micros(20)));
+        assert!(!queued(Some(t), t + Duration::from_micros(300)));
     }
 
     #[test]
