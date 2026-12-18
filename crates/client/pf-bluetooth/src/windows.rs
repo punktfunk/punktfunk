@@ -9,7 +9,7 @@
 //! A `DeviceInformation` id holds the device's address. Ids stay in this file, and a log line
 //! names an error by its code alone.
 
-use crate::filter::{offer, DeviceProps};
+use crate::filter::{is_controller, offer, DeviceProps};
 use crate::state::{adapter_state, Read, Search};
 use crate::{lock, Adapter, Cmd, DeviceId, Found, Pair, PairStep, Shared};
 use ::windows::core::{Interface, Ref, HSTRING};
@@ -223,7 +223,7 @@ impl Worker {
 
     fn forget(&mut self, id: DeviceId) {
         let Some(di) = paired(id) else {
-            return warn!("bluetooth forget asked for a device Windows has not paired");
+            return warn!("bluetooth forget asked for no controller Windows has paired");
         };
         match di.Pairing().and_then(|p| p.UnpairAsync()?.join()?.Status()) {
             Ok(DeviceUnpairingResultStatus::Unpaired) => info!("bluetooth controller forgotten"),
@@ -237,7 +237,7 @@ impl Worker {
             .and_then(|di| text(&di, ADDRESS))
             .and_then(|a| u64::from_str_radix(&a.replace([':', '-'], ""), 16).ok());
         let Some(address) = address else {
-            return warn!("bluetooth turn off asked for a device Windows has not paired");
+            return warn!("bluetooth turn off asked for no controller Windows has paired");
         };
         match disconnect(address) {
             Ok(()) => info!("bluetooth controller turned off"),
@@ -326,7 +326,7 @@ fn pair(di: &DeviceInformation) -> ::windows::core::Result<DevicePairingResultSt
     result
 }
 
-/// The paired Bluetooth endpoint whose address gives `id`.
+/// The paired Bluetooth controller whose address gives `id`. Any other device is `None`.
 fn paired(id: DeviceId) -> Option<DeviceInformation> {
     let aqs = HSTRING::from(format!(
         "{BLUETOOTH} AND {PAIRED}:=System.StructuredQueryType.Boolean#True"
@@ -338,8 +338,10 @@ fn paired(id: DeviceId) -> Option<DeviceInformation> {
     )
     .and_then(|op| op.join())
     .ok()?;
-    all.into_iter()
-        .find(|di| text(di, ADDRESS).and_then(|a| DeviceId::from_address(&a)) == Some(id))
+    all.into_iter().find(|di| {
+        text(di, ADDRESS).and_then(|a| DeviceId::from_address(&a)) == Some(id)
+            && is_controller(&device_props(di))
+    })
 }
 
 /// Asks the first radio to drop the link to `address`, which turns a controller off.

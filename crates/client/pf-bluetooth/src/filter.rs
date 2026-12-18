@@ -43,7 +43,10 @@ pub(crate) fn offer(p: &DeviceProps) -> Option<(String, Family)> {
     (p.heard && !p.paired && is_controller(p)).then(|| (name.to_owned(), family(p, name)))
 }
 
-fn is_controller(p: &DeviceProps) -> bool {
+/// Whether the device is a game controller. Forget and turn off act on nothing else, because a
+/// controller can report any address as its serial.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn is_controller(p: &DeviceProps) -> bool {
     // Valve and Nintendo sell no other Bluetooth device.
     if matches!(usb_vendor(p), Some(VALVE | NINTENDO)) {
         return true;
