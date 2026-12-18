@@ -42,8 +42,10 @@ final class VrStreamSessionTests: XCTestCase {
             (.stopped, [true], { $0.session.stop() }),
             (.headsetLeft, [true], { $0.headset.onGone?() }),
             (.displayGone, [true], { rig in MainActor.assumeIsolated { rig.presenter!.onEnd?(.displayGone) } }),
-            (.hostEnded, [false], { $0.link(0).onEnd?(false) }),
-            (.connectionLost, [false], { $0.link(0).onEnd?(true) }),
+            (.hostEnded, [false], { $0.link(0).onEnd?(.hostEnded) }),
+            (.connectionLost, [false], { $0.link(0).onEnd?(.connectionLost) }),
+            (.refused(.busy, said: "SteamVR stopped"), [false],
+             { $0.link(0).onEnd?(.refused(.busy, said: "SteamVR stopped")) }),
         ]
         for (reason, quits, trigger) in cases {
             let rig = VrRig([.success(FakeVrLink())])
@@ -54,6 +56,20 @@ final class VrStreamSessionTests: XCTestCase {
             XCTAssertEqual(rig.states.last, .ended(reason), "\(reason)")
             rig.assertTeardown(quits: quits)
         }
+    }
+
+    /// A link's end reads as the app reads a session's: the host's typed close keeps its reason
+    /// and sentence, a dead link is lost, any other close is the host ending it.
+    func testALinksEndKeepsTheHostsTypedClose() {
+        XCTAssertEqual(
+            VrConnectionLink.end(reason: .hostEnded, rejection: .busy, said: "SteamVR stopped"),
+            .refused(.busy, said: "SteamVR stopped"))
+        XCTAssertEqual(
+            VrConnectionLink.end(reason: .hostError, rejection: .accessExpired, said: nil),
+            .refused(.accessExpired, said: nil))
+        XCTAssertEqual(VrConnectionLink.end(reason: .lost, rejection: nil, said: nil), .connectionLost)
+        XCTAssertEqual(VrConnectionLink.end(reason: .hostEnded, rejection: nil, said: nil), .hostEnded)
+        XCTAssertEqual(VrConnectionLink.end(reason: .hostError, rejection: nil, said: nil), .hostEnded)
     }
 
     func testEndsBeforeStreaming() throws {
@@ -89,7 +105,12 @@ final class VrStreamSessionTests: XCTestCase {
         let refused = VrRig([.failure(PunktfunkClientError.rejected(.denied))])
         refused.session.start()
         try refused.waitForEnd()
-        XCTAssertEqual(refused.states.last, .ended(.refused(.denied)))
+        XCTAssertEqual(refused.states.last, .ended(.refused(.denied, said: nil)))
+
+        let said = VrRig([.failure(PunktfunkClientError.rejected(.denied, said: "Steam is not running"))])
+        said.session.start()
+        try said.waitForEnd()
+        XCTAssertEqual(said.states.last, .ended(.refused(.denied, said: "Steam is not running")))
 
         let noDecoder = VrRig([.success(FakeVrLink(startFails: true))])
         noDecoder.session.start()
@@ -109,7 +130,7 @@ final class VrStreamSessionTests: XCTestCase {
                 switch i {
                 case 0: rig.session.stop()
                 case 1: rig.headset.onGone?()
-                case 2: link.onEnd?(false)
+                case 2: link.onEnd?(.hostEnded)
                 default: rig.presenter?.onEnd?(.displayGone)
                 }
             }
@@ -144,14 +165,14 @@ final class VrStreamSessionTests: XCTestCase {
             waits: [.zero, .zero])
         rig.session.start()
         try rig.waitFor { rig.states.last == .streaming }
-        rig.link(0).onEnd?(true)
+        rig.link(0).onEnd?(.connectionLost)
         try rig.waitFor { rig.events.all.filter { $0 == "link.start" }.count == 2 }
         try rig.waitFor { rig.states.last == .streaming }
         XCTAssertEqual(rig.states.all.suffix(2), [.reconnecting, .streaming])
         XCTAssertFalse(rig.events.all.contains("presenter.stop"))
         XCTAssertEqual(rig.redial.streamedCount, 2)
         // An unreachable host asks the budget again; a spent budget is a lost connection.
-        rig.link(1).onEnd?(true)
+        rig.link(1).onEnd?(.connectionLost)
         try rig.waitForEnd()
         XCTAssertEqual(rig.states.last, .ended(.connectionLost))
         XCTAssertEqual(rig.events.all.filter { $0 == "dial" }.count, 3)
@@ -165,9 +186,9 @@ final class VrStreamSessionTests: XCTestCase {
             waits: [.zero, .zero, .zero])
         rig.session.start()
         try rig.waitFor { rig.states.last == .streaming }
-        rig.link(0).onEnd?(true)
+        rig.link(0).onEnd?(.connectionLost)
         try rig.waitForEnd()
-        XCTAssertEqual(rig.states.last, .ended(.refused(.accessExpired)))
+        XCTAssertEqual(rig.states.last, .ended(.refused(.accessExpired, said: nil)))
         XCTAssertEqual(rig.redial.nextCount, 1)
         XCTAssertTrue(VrStreamSession.redials(after: PunktfunkClientError.connectFailed))
         XCTAssertFalse(VrStreamSession.redials(after: PunktfunkClientError.rejected(.busy)))
@@ -178,7 +199,7 @@ final class VrStreamSessionTests: XCTestCase {
                         waits: [.zero])
         rig.session.start()
         try rig.waitFor { rig.states.last == .streaming }
-        rig.link(0).onEnd?(true)
+        rig.link(0).onEnd?(.connectionLost)
         try rig.waitForEnd()
         XCTAssertEqual(rig.states.last, .ended(.hostAnsweredPlain))
         XCTAssertFalse(rig.events.all.contains("presenter.submit"))
@@ -190,7 +211,7 @@ final class VrStreamSessionTests: XCTestCase {
         rig.session.start()
         try rig.waitFor { rig.states.last == .streaming }
         let older = rig.link(0)
-        older.onEnd?(true)
+        older.onEnd?(.connectionLost)
         try rig.waitFor { rig.events.all.filter { $0 == "link.start" }.count == 2 }
         older.frame(renderPose: nil)
         XCTAssertEqual(rig.session.stats().framesReceived, 0)
@@ -559,7 +580,7 @@ final class FakeVrLink: VrStreamLink, @unchecked Sendable {
     /// Each send waits for one signal, and logs its start and end.
     private let sendGate: DispatchSemaphore?
     private(set) var onFrame: (@Sendable (ReadyImage, VrRenderPose?) -> Void)?
-    private(set) var onEnd: (@Sendable (Bool) -> Void)?
+    private(set) var onEnd: (@Sendable (VrStreamEnd) -> Void)?
     private let lock = NSLock()
     private var poses: [VrPose] = []
 
@@ -574,7 +595,7 @@ final class FakeVrLink: VrStreamLink, @unchecked Sendable {
 
     @MainActor
     func start(onFrame: @escaping @Sendable (ReadyImage, VrRenderPose?) -> Void,
-               onEnd: @escaping @Sendable (Bool) -> Void) -> Bool {
+               onEnd: @escaping @Sendable (VrStreamEnd) -> Void) -> Bool {
         events?.add("link.start")
         if startFails { return false }
         self.onFrame = onFrame

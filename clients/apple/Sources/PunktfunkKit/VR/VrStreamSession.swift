@@ -33,8 +33,9 @@ public enum VrStreamEnd: Sendable, Equatable {
     case hostAnsweredPlain
     /// The first connect did not come up.
     case connectFailed
-    /// The host turned a connect or a redial away, for this reason.
-    case refused(HostRejection)
+    /// The host turned a connect or a redial away, or closed the stream, for this reason, in
+    /// its own sentence when it sent one.
+    case refused(HostRejection, said: String?)
     /// The link was lost and the redial budget is spent.
     case connectionLost
     /// The host ended the session.
@@ -280,9 +281,9 @@ public final class VrStreamSession: @unchecked Sendable {
                         guard let self, let link else { return }
                         self.frame(image, renderPose, from: link)
                     },
-                    onEnd: { [weak self, weak link] lost in
+                    onEnd: { [weak self, weak link] how in
                         guard let self, let link else { return }
-                        self.control.async { self.streamEnded(link, lost: lost) }
+                        self.control.async { self.streamEnded(link, how) }
                     })
                 guard decoding else {
                     end(.displayUnavailable)
@@ -302,7 +303,7 @@ public final class VrStreamSession: @unchecked Sendable {
     }
 
     static func end(after error: Error) -> VrStreamEnd {
-        if case PunktfunkClientError.rejected(let why, _) = error { return .refused(why) }
+        if case PunktfunkClientError.rejected(let why, let said) = error { return .refused(why, said: said) }
         return .connectFailed
     }
 
@@ -351,11 +352,11 @@ public final class VrStreamSession: @unchecked Sendable {
                 linearVelocity: p.linearVelocity ?? .zero, angularVelocity: p.angularVelocity ?? .zero))
     }
 
-    /// The control queue: the link ended by itself.
-    private func streamEnded(_ link: VrStreamLink, lost: Bool) {
+    /// The control queue: the link ended by itself. A lost link is dialed again.
+    private func streamEnded(_ link: VrStreamLink, _ how: VrStreamEnd) {
         guard parts.detachLink(if: link) != nil else { return }
         link.close(quit: false)
-        if lost { redialAfterLoss() } else { end(.hostEnded) }
+        if how == .connectionLost { redialAfterLoss() } else { end(how) }
     }
 
     /// The app's own rule for a lost link: dial again after each wait the redial budget gives,
