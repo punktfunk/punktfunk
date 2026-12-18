@@ -183,9 +183,9 @@ impl Numbers {
         }
     }
 
-    /// A button went down, or a stick or trigger passed half its travel. A controller the
-    /// rules do not count never acts.
-    pub(super) fn press(&mut self, pad: u32, now: Instant) {
+    /// A button went down, or a stick or trigger passed half its travel. `in_game`: the
+    /// controller's side has a stream. A controller the rules do not count never acts.
+    pub(super) fn press(&mut self, pad: u32, now: Instant, in_game: bool) {
         if self.players.controller(pad).is_none() {
             return;
         }
@@ -193,7 +193,7 @@ impl Numbers {
             self.acting = Some(pad);
             self.changed.board = true;
         }
-        self.step(Event::Pressed { pad }, now);
+        self.step(Event::Pressed { pad, in_game }, now);
     }
 
     /// A stream attaches on `side` (`true`, once the rules know its open controllers) or
@@ -483,7 +483,7 @@ mod tests {
         assert_eq!(live(&n), (Some(2), Some(3)), "a drop");
         n.opened(4, None, &info("P4", false), t);
         assert_eq!(n.due(&[4]), [(4, 0)], "a newcomer takes the free number");
-        n.press(3, t);
+        n.press(3, t, true);
         n.tick(t + Duration::from_secs(11 * 60));
         assert_eq!(live(&n), (Some(2), Some(3)), "a press, then eleven minutes");
     }
@@ -498,9 +498,9 @@ mod tests {
         n.opened(1, None, &info("A", false), t);
         n.opened(2, None, &info("B", false), t);
         assert!(n.due(&[1, 2]).is_empty());
-        n.press(2, t);
+        n.press(2, t, true);
         assert_eq!(n.due(&[1, 2]), [(2, 0)]);
-        n.press(1, t);
+        n.press(1, t, true);
         assert_eq!(n.due(&[1]), [(1, 1)]);
     }
 
@@ -538,7 +538,7 @@ mod tests {
         let mut slots: Vec<(u32, u8, PadRoute)> = Vec::new();
         let mut wire: Vec<(&str, u8)> = Vec::new();
 
-        n.press(5, t);
+        n.press(5, t, true);
         for (pad, index) in n.due(&undeclared) {
             undeclared.retain(|&u| u != pad);
             wire.push(("arrival", index));
@@ -573,8 +573,8 @@ mod tests {
 
         let mut n = Numbers::new(Vec::new(), Vec::new());
         n.opened(1, None, &info("DualSense", false), t);
-        n.press(1, t);
-        n.press(2, t);
+        n.press(1, t, true);
+        n.press(2, t, true);
         assert_eq!((number(&n, 1), number(&n, 2)), (Some(1), None));
         assert_eq!(n.acting(), Some(1));
         assert!(n.due(&[2]).is_empty());
@@ -593,11 +593,11 @@ mod tests {
         n.opened(1, None, &info("A", false), t);
         n.opened(2, None, &info("B", false), t);
         n.take();
-        n.press(1, t);
+        n.press(1, t, true);
         assert!(n.take().board);
-        n.press(1, t);
+        n.press(1, t, true);
         assert!(!n.take().board);
-        n.press(2, t);
+        n.press(2, t, true);
         assert_eq!((n.acting(), n.take().board), (Some(2), true));
     }
 
@@ -658,8 +658,8 @@ mod tests {
         let mut n = Numbers::new(Vec::new(), vec![1, 2]).retiring(pin);
         n.opened(1, None, &info("A", false), t);
         n.opened(2, Some("test-serial-b"), &info("B", false), t);
-        n.press(1, t);
-        n.press(2, t);
+        n.press(1, t, true);
+        n.press(2, t, true);
         assert_eq!((number(&n, 2), number(&n, 1)), (Some(1), Some(2)));
         assert_eq!(n.order()[0].name, "B");
         assert_eq!(n.order()[0].id, n.controller(2).unwrap().id);
@@ -720,7 +720,7 @@ mod tests {
         n.stream(SideId::FIRST, true, t);
         for &pad in pads {
             n.opened(pad, None, &info(&format!("P{pad}"), false), t);
-            n.press(pad, t);
+            n.press(pad, t, true);
         }
         n
     }
@@ -927,7 +927,7 @@ mod tests {
         n.at_start.push(9);
         n.opened(9, None, &info("Resting", false), t);
         assert!(n.due(&[9]).is_empty(), "a resting spare waits for a press");
-        n.press(9, t);
+        n.press(9, t, true);
         assert_eq!(n.due(&[9]), [(9, 2)]);
         assert_eq!(
             n.resume(2, SideId::FIRST),
@@ -1011,8 +1011,8 @@ mod tests {
         n.take();
         n.change_order(Ask::Start, t);
         assert_eq!((n.waits_on(), n.take().board), (Some(1), true));
-        n.press(3, t);
-        n.press(2, t);
+        n.press(3, t, true);
+        n.press(2, t, true);
         assert_eq!(n.waits_on(), Some(3));
         assert!(n.take().board);
         let numbers = |n: &Numbers| [1, 2, 3, 4].map(|pad| number(n, pad));
@@ -1032,7 +1032,7 @@ mod tests {
         n.opened(1, None, &info("A", false), t);
         n.opened(2, None, &info("B", false), t);
         n.change_order(Ask::Start, t);
-        n.press(2, t);
+        n.press(2, t, true);
         assert_eq!((number(&n, 1), number(&n, 2)), (Some(2), Some(1)));
         n.change_order(Ask::Back, t);
         assert_eq!((number(&n, 1), number(&n, 2)), (Some(1), Some(2)));
@@ -1049,7 +1049,7 @@ mod tests {
         n.stream(SideId::FIRST, true, t);
         n.change_order(Ask::Start, t);
         assert_eq!(n.waits_on(), None);
-        n.press(2, t);
+        n.press(2, t, true);
         assert!(!n.awaits(2));
         assert_eq!(number(&n, 2), Some(2));
 
@@ -1089,7 +1089,7 @@ mod tests {
             poll(&n, [true, false]).is_empty(),
             "A before its press counts"
         );
-        n.press(1, t);
+        n.press(1, t, true);
         assert!(
             poll(&n, [true, false]).is_empty(),
             "the press that took Player 1"

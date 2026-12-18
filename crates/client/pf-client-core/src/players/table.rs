@@ -9,7 +9,7 @@
 //! is kept in; until then nothing is saved. `tick` is the time passing, once a second.
 //!
 //! Events, by `"event"`: `open {dir}`, `connected {pad, serial?, key, name, at_start, steam}`,
-//! `gone {pad}`, `pressed {pad}`, `playing {on}`, `hold_ends {number}`, `split {on}`,
+//! `gone {pad}`, `pressed {pad, in_game?}`, `playing {on}`, `hold_ends {number}`, `split {on}`,
 //! `step {pad, to}`, `forget {pad}`, `place {pad}`, `order {ask: start|done|back}`, `tick`. The
 //! answer is [`Board`]. Android sends neither `hold_ends` nor `split`.
 
@@ -41,6 +41,9 @@ enum In {
     },
     Pressed {
         pad: i32,
+        /// Absent: the press reached the game whenever one runs.
+        #[serde(default)]
+        in_game: Option<bool>,
     },
     Playing {
         on: bool,
@@ -153,11 +156,14 @@ impl Table {
                 steam,
             },
             In::Gone { pad } => Event::Gone { pad: pad as u32 },
-            In::Pressed { pad } => {
+            In::Pressed { pad, in_game } => {
                 if self.players.controller(pad as u32).is_some() {
                     self.acting = Some(pad as u32);
                 }
-                Event::Pressed { pad: pad as u32 }
+                Event::Pressed {
+                    pad: pad as u32,
+                    in_game: in_game.unwrap_or(true),
+                }
             }
             In::Playing { on } => Event::Playing(on),
             In::HoldEnds { number } => Event::HoldEnds { number },

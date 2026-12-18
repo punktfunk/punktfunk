@@ -14,6 +14,8 @@ enum E {
     Again(u32, u32),
     G(u32),
     P(u32),
+    /// A press on a side that shows the console, during a split.
+    OnConsole(u32),
     Play,
     Stop,
     /// The held number gives up its place.
@@ -85,7 +87,11 @@ fn run(row: &Row) {
             E::Steam(pad) => connect(&p, pad, pad, true, true),
             E::Again(pad, was) => connect(&p, pad, was, false, false),
             E::G(pad) => Event::Gone { pad },
-            E::P(pad) => Event::Pressed { pad },
+            E::P(pad) => Event::Pressed { pad, in_game: true },
+            E::OnConsole(pad) => Event::Pressed {
+                pad,
+                in_game: false,
+            },
             E::Play => Event::Playing(true),
             E::Stop => Event::Playing(false),
             E::End(number) => Event::HoldEnds { number },
@@ -334,6 +340,41 @@ const TABLE: &[Row] = &[
             E::Wait(299),
         ],
         numbers: &[(1, Some(1))],
+        held: &[2],
+        ..ROW
+    },
+    Row {
+        name: "§8.6 a controller that only steered the console drops at once",
+        script: &[
+            E::C(1),
+            E::C(2),
+            E::C(3),
+            E::Split(true),
+            E::Play,
+            E::P(1),
+            E::P(2),
+            E::OnConsole(3),
+            E::G(3),
+            E::C(4),
+        ],
+        numbers: &[(1, Some(1)), (2, Some(2)), (4, Some(3))],
+        removed: &[3],
+        ..ROW
+    },
+    Row {
+        name: "hold: beside a console side, a player who drops is held",
+        script: &[
+            E::C(1),
+            E::C(2),
+            E::C(3),
+            E::Split(true),
+            E::Play,
+            E::P(1),
+            E::P(2),
+            E::OnConsole(3),
+            E::G(2),
+        ],
+        numbers: &[(1, Some(1)), (3, Some(3))],
         held: &[2],
         ..ROW
     },
@@ -649,8 +690,20 @@ fn time_never_runs_backwards() {
     p.step(connect(&p, 1, 1, false, false), later);
     p.step(connect(&p, 2, 2, false, false), later);
     p.step(Event::Playing(true), later);
-    p.step(Event::Pressed { pad: 1 }, later);
-    p.step(Event::Pressed { pad: 2 }, later);
+    p.step(
+        Event::Pressed {
+            pad: 1,
+            in_game: true,
+        },
+        later,
+    );
+    p.step(
+        Event::Pressed {
+            pad: 2,
+            in_game: true,
+        },
+        later,
+    );
     p.step(Event::Gone { pad: 2 }, later);
     let changed = p.step(Event::Tick, start);
     assert!(changed.removed.is_empty());
@@ -677,7 +730,13 @@ fn a_step_says_what_moved() {
     let mut p = Players::default();
     let c = p.step(connect(&p, 1, 1, false, false), t);
     assert!(c.board && !c.order);
-    let c = p.step(Event::Pressed { pad: 1 }, t);
+    let c = p.step(
+        Event::Pressed {
+            pad: 1,
+            in_game: true,
+        },
+        t,
+    );
     assert_eq!(c, Changed::default());
     p.step(connect(&p, 2, 2, false, false), t);
     let c = p.step(Event::Step { pad: 2, to: 1 }, t);
@@ -697,7 +756,13 @@ fn change_order_waits_on_each_controller_until_it_presses() {
     assert!(!p.awaits(1) && !p.awaits(9), "no Change order");
     p.step(Event::Order(Ask::Start), t);
     assert!(p.awaits(1) && p.awaits(2) && p.awaits(9));
-    p.step(Event::Pressed { pad: 2 }, t);
+    p.step(
+        Event::Pressed {
+            pad: 2,
+            in_game: true,
+        },
+        t,
+    );
     assert!(p.awaits(1) && !p.awaits(2));
     p.step(Event::Order(Ask::Done), t);
     assert!(!p.awaits(1) && !p.awaits(9));
@@ -740,7 +805,10 @@ fn random_events_keep_the_numbers_whole() {
                 }
             }
             2 => Event::Gone { pad: any(next(16)) },
-            3..=5 => Event::Pressed { pad: any(next(16)) },
+            3..=5 => Event::Pressed {
+                pad: any(next(16)),
+                in_game: true,
+            },
             6 => Event::Playing(next(2) == 0),
             7 => Event::Step {
                 pad: any(next(16)),
