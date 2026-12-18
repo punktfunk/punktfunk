@@ -138,9 +138,35 @@ pub unsafe extern "C" fn punktfunk_sides_plays(
     })
 }
 
+/// The profile `side`'s call to host `fp_hex` names (`as`), as
+/// `pf_client_core::sides::seat_profile` answers from what the side plays; NULL for none. Free
+/// with `punktfunk_console_string_free`.
+///
+/// # Safety
+/// `s` is live; `fp_hex` is NULL or a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_sides_seat_profile(
+    s: *const PunktfunkSides,
+    side: u32,
+    fp_hex: *const c_char,
+) -> *mut c_char {
+    guard(std::ptr::null_mut(), || {
+        // SAFETY: live and NULL-or-NUL-terminated per the contract.
+        let (Some(s), Some(host)) = (unsafe { s.as_ref() }, unsafe { str_arg(fp_hex) }) else {
+            return std::ptr::null_mut();
+        };
+        let inner = s.inner();
+        let plays = inner.plays.get(&side_id(side));
+        let plays = plays.map(|p| (p.fp_hex.as_str(), p.profile_id.as_deref()));
+        let sides = inner.window.sides().count();
+        pf_client_core::sides::seat_profile(sides, plays, host)
+            .map_or(std::ptr::null_mut(), |id| out_string(id.to_owned()))
+    })
+}
+
 /// The player numbers on `side`'s stream now, as a JSON array (NULL: as before), and what its
-/// chrome shows of them: `{"tags": [n], "lost": bool}`. With one side it shows nothing. Free with
-/// `punktfunk_console_string_free`.
+/// chrome shows of them: `{"tags": [tag], "lost": bool}`, each tag as [`tag`] writes it. With one
+/// side it shows nothing. Free with `punktfunk_console_string_free`.
 ///
 /// # Safety
 /// `s` is live; `numbers` is NULL or a NUL-terminated string.
@@ -163,12 +189,46 @@ pub unsafe extern "C" fn punktfunk_sides_players(
             roster.set(&numbers, now);
         }
         let (tags, _, lost) = roster.shown(now);
-        let shown = serde_json::json!({
-            "tags": if split { tags } else { &[] },
-            "lost": split && lost,
-        });
+        let tags: Vec<_> = tags.iter().filter(|_| split).map(|&n| tag(n)).collect();
+        let shown = serde_json::json!({"tags": tags, "lost": split && lost});
         out_string(shown.to_string())
     })
+}
+
+/// The held places a stream shows, from `held` as `[[number, seconds left]]`: each a [`tag`]
+/// with `"alpha"`, the share of its ink a held tag keeps, and `"line"`, the card's sentence
+/// with the time it still waits. Free with `punktfunk_console_string_free`.
+///
+/// # Safety
+/// `held` is NULL or a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn punktfunk_sides_held(held: *const c_char) -> *mut c_char {
+    guard(std::ptr::null_mut(), || {
+        // SAFETY: NULL-or-NUL-terminated per the contract.
+        let text = unsafe { str_arg(held) };
+        let held: Vec<(u8, u32)> = text
+            .and_then(|t| serde_json::from_str(t).ok())
+            .unwrap_or_default();
+        let alpha = pf_console_ui::theme::CardState::Held.share(false);
+        let shown: Vec<_> = (held.into_iter())
+            .map(|(number, left)| {
+                let mut tag = tag(number);
+                tag["alpha"] = alpha.into();
+                tag["line"] = pf_client_core::players::held_line(left).into();
+                tag
+            })
+            .collect();
+        out_string(serde_json::Value::from(shown).to_string())
+    })
+}
+
+/// Player `number`'s tag as the console draws it: `{"number", "rgb", "dark"}`, the number's
+/// colour and whether the number on it is in dark ink.
+fn tag(number: u8) -> serde_json::Value {
+    let fill = pf_console_ui::widgets::Tag::player(number).colour;
+    let dark = pf_console_ui::theme::Frame::default().on(fill).r < 0.5;
+    let rgb = pf_client_core::players::colour(number);
+    serde_json::json!({"number": number, "rgb": rgb, "dark": dark})
 }
 
 /// The map's words that Swift shows itself, in the console's language:
@@ -374,6 +434,37 @@ mod tests {
         }
     }
 
+    /// A split side names the profile it plays as to its own host only; one side names none.
+    #[test]
+    fn a_side_names_its_seat_profile_while_split() {
+        let s = punktfunk_sides_new(true);
+        let named = |side: u32, fp: &std::ffi::CStr| {
+            // SAFETY: a live handle and a NUL-terminated literal.
+            let raw = unsafe { punktfunk_sides_seat_profile(s, side, fp.as_ptr()) };
+            (!raw.is_null()).then(|| take_text(raw))
+        };
+        // SAFETY: a live handle and NUL-terminated literals; freed once at the end.
+        unsafe {
+            let plays = c"{\"host\":\"Den\",\"fp_hex\":\"aa\",\"profile_id\":\"kid\"}";
+            punktfunk_sides_plays(s, 0, plays.as_ptr());
+            assert_eq!(named(0, c"aa"), None, "one side names none");
+            take(punktfunk_sides_step(s, c"{\"event\":\"open\"}".as_ptr()));
+            assert_eq!(named(0, c"aa").as_deref(), Some("kid"));
+            assert_eq!(named(0, c"bb"), None, "another host");
+            assert_eq!(named(1, c"aa"), None, "a side that plays nothing");
+            punktfunk_sides_free(s);
+        }
+    }
+
+    /// The text a call answered, freed.
+    fn take_text(raw: *mut c_char) -> String {
+        // SAFETY: a NUL-terminated string from this crate, freed once.
+        let text = unsafe { CStr::from_ptr(raw) }.to_str().unwrap().to_owned();
+        // SAFETY: as above, and not used again.
+        unsafe { crate::console::punktfunk_console_string_free(raw) };
+        text
+    }
+
     /// One side shows no players; a split shows a change, then the loss of the last one.
     #[test]
     fn players_show_only_while_split() {
@@ -385,7 +476,9 @@ mod tests {
             take(punktfunk_sides_step(s, c"{\"event\":\"open\"}".as_ptr()));
             take(punktfunk_sides_players(s, 1, c"[2]".as_ptr()));
             let shown = take(punktfunk_sides_players(s, 1, std::ptr::null()));
-            assert_eq!(shown["tags"], serde_json::json!([2]));
+            let red = pf_client_core::players::colour(2);
+            let two = serde_json::json!([{"number": 2, "rgb": red, "dark": true}]);
+            assert_eq!(shown["tags"], two);
             let lost = take(punktfunk_sides_players(s, 1, c"[]".as_ptr()));
             assert_eq!(lost, serde_json::json!({"tags": [], "lost": true}));
             punktfunk_sides_free(s);
@@ -423,6 +516,37 @@ mod tests {
             punktfunk_sides_mic_taker(0b01, 0b01, 2),
             -1,
             "nothing opens"
+        );
+    }
+
+    /// A held place shows its tag, dimmed, and the time it still waits in the card's words.
+    #[test]
+    fn a_held_place_shows_its_dimmed_tag_and_time() {
+        // SAFETY: a NUL-terminated literal.
+        let held = take(unsafe { punktfunk_sides_held(c"[[2, 272]]".as_ptr()) });
+        assert_eq!(held[0]["number"], 2);
+        assert_eq!(held[0]["rgb"], tag(2)["rgb"]);
+        let quiet = pf_console_ui::theme::CardState::Held.share(false);
+        assert_eq!(held[0]["alpha"].as_f64(), Some(f64::from(quiet)));
+        let line = pf_l10n::console::console_pad_held("4:32".to_owned());
+        assert_eq!(held[0]["line"], line);
+        // SAFETY: NULL is allowed.
+        let none = take(unsafe { punktfunk_sides_held(std::ptr::null()) });
+        assert_eq!(none, serde_json::json!([]));
+    }
+
+    /// A tag carries its number's colour, and dark ink only on a light colour.
+    #[test]
+    fn a_tag_carries_its_colour_and_ink() {
+        let inks: Vec<bool> = (1..=8).map(|n| tag(n)["dark"].as_bool().unwrap()).collect();
+        let light = |n: u8| {
+            let [r, g, b] = pf_client_core::players::colour(n).map(|v| f32::from(v) / 255.0);
+            0.2126 * r + 0.7152 * g + 0.0722 * b > 0.55
+        };
+        assert_eq!(inks, (1..=8).map(light).collect::<Vec<_>>());
+        assert_eq!(
+            tag(3)["rgb"],
+            serde_json::json!(pf_client_core::players::colour(3))
         );
     }
 

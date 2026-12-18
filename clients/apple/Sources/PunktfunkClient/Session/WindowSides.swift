@@ -85,6 +85,29 @@ final class WindowSides: ObservableObject {
 
     var split: Bool { all.count > 1 }
 
+    /// The window's smallest content size while split, held to its screen; nil leaves the
+    /// window's own.
+    var smallest: CGSize? {
+        let least = board?.least.flatMap { wh in
+            wh.count == 2 ? CGSize(width: Int(wh[0]), height: Int(wh[1])) : nil
+        }
+        return SidesBridge.within(least, room: room)
+    }
+
+    /// The most content the window's screen shows; nil until the window is on a screen.
+    @Published private(set) var room: CGSize?
+
+    #if os(macOS)
+    /// Measures `room` on `window`'s screen: the screen's frame in fullscreen, else its visible
+    /// frame less the title bar.
+    func measure(_ window: NSWindow) {
+        guard let screen = window.screen else { return }
+        let area = window.styleMask.contains(.fullScreen) ? screen.frame : screen.visibleFrame
+        let next = window.contentRect(forFrameRect: area).size
+        if room != next { room = next }
+    }
+    #endif
+
     /// The side the keyboard, the mouse and the menu bar's session commands act on: the one
     /// clicked last. The main side until the board names one.
     var keyboardSide: Side { board.flatMap { ids[$0.keyboard] } ?? main }
@@ -116,10 +139,19 @@ final class WindowSides: ObservableObject {
     private func id(of side: Side) -> UInt32? { ids.first { $0.value === side }?.key }
 
     /// The window lays out every side from their sessions: a change of any redraws it. A
-    /// microphone that opens on any side is weighed at once.
+    /// microphone that opens on any side is weighed at once, and each side's calls to its host
+    /// name the profile the board answers for it.
     private func relay() {
         relays = all.map { $0.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() } }
-        for side in all { side.model.onMicOpened = { [weak self] in self?.micTick() } }
+        for side in all {
+            side.model.onMicOpened = { [weak self] in self?.micTick() }
+            side.model.seatProfile = { [weak self, weak side] in
+                guard let self, let side, let bridge = self.bridge, let id = self.id(of: side),
+                    let fp = side.model.activeHost?.pinnedSHA256.map(Self.hex)
+                else { return nil }
+                return bridge.seatProfile(id, host: fp)
+            }
+        }
     }
 
     // MARK: - what happened
@@ -136,12 +168,16 @@ final class WindowSides: ObservableObject {
         apply(bridge.step(["event": "click", "side": id]))
     }
 
-    /// The player rules moved: the controllers with a number are in use.
+    /// The player rules moved: the controllers with a number are in use. Each but a twin is
+    /// paired with the side of this window whose host holds the number it took, if one does.
     private func used(_ players: PlayerBoard) {
         let now = players.controllers.compactMap { $0.number == nil ? nil : $0.pad }.sorted()
         guard now != inUse, let bridge else { return }
         inUse = now
-        apply(bridge.step(["event": "in_use", "pads": now]))
+        let held = players.landings(now) { index in
+            ids.first { GamepadManager.shared.holds(index, on: $0.value.id) }?.key
+        }
+        apply(bridge.step(["event": "in_use", "pads": now, "held": held]))
     }
 
     /// The window's console `console` draws side `side`.
@@ -226,18 +262,24 @@ final class WindowSides: ObservableObject {
         follow()
     }
 
-    /// What each side streams, for the map's names; the consoles hear it at their next sides.
+    /// What each side streams and the profile it dialed as, for the map's names and the side's
+    /// calls to its host; the consoles hear it at their next sides.
     private func tellPlays() {
         guard let bridge else { return }
         for (id, side) in ids {
             let host = side.model.connection == nil ? nil : side.model.activeHost
-            let key = host.map { "\($0.id)" }
+            let profile = side.model.dialedProfile
+            let key = host.map { "\($0.id) \(profile ?? "")" }
             guard plays[id] != key else { continue }
             plays[id] = key
             bridge.plays(
                 id,
                 host.map {
-                    ["host": $0.displayName, "fp_hex": $0.pinnedSHA256.map(Self.hex) ?? ""]
+                    var doc: [String: Any] = [
+                        "host": $0.displayName, "fp_hex": $0.pinnedSHA256.map(Self.hex) ?? "",
+                    ]
+                    if let profile { doc["profile_id"] = profile }
+                    return doc
                 })
         }
     }
@@ -352,8 +394,8 @@ final class WindowSides: ObservableObject {
 
     // MARK: - players over the picture
 
-    /// While split, a few times a second: each streaming side's player tags and its lost
-    /// controller, and what each side streams.
+    /// While split, a few times a second: each streaming side's player tags, the places held
+    /// for it and its lost controller, and what each side streams.
     private func follow() {
         guard split else {
             timer?.invalidate()
@@ -397,7 +439,9 @@ final class WindowSides: ObservableObject {
             guard let side = ids[s.id], side.model.connection != nil else { continue }
             let numbers = cards.filter { $0.pad.map(s.pads.contains) == true }
                 .compactMap(\.number).sorted()
-            shown[side.id] = bridge.players(s.id, numbers: numbers)
+            var here = bridge.players(s.id, numbers: numbers)
+            here.held = SidesBridge.held(GamepadManager.shared.held(on: side.id))
+            shown[side.id] = here
         }
         if shown != players { players = shown }
     }
@@ -525,26 +569,105 @@ extension Side {
     }
 }
 
-/// What a streaming side of a split shows of its players: their numbers for a while after a
-/// change, and a card once its last controller is gone. It takes no clicks.
+/// A player number over a stream: a rounded square in the number's colour, the number bold in
+/// the ink Rust picks for that colour, dimmed while its place is held. Round is a profile's
+/// face, never a player's.
+struct PlayerTag: View {
+    let tag: SidesBridge.Tag
+    /// The console's tag on a stream: its side in points, its corner and its number's size as
+    /// shares of the side (`pf-console-ui`'s `widgets::pill`).
+    static let side: CGFloat = 20
+    static let corner: CGFloat = 0.28
+    static let type: CGFloat = 0.6
+
+    var body: some View {
+        let colour = tag.rgb.count == 3
+            ? Color(red: Double(tag.rgb[0]) / 255, green: Double(tag.rgb[1]) / 255,
+                    blue: Double(tag.rgb[2]) / 255)
+            : .white
+        Text(String(tag.number))
+            .font(.geistFixed(Self.side * Self.type, .bold))
+            .foregroundStyle(tag.dark ? Color.black : .white)
+            .frame(width: Self.side, height: Self.side)
+            .background(colour, in: RoundedRectangle(cornerRadius: Self.side * Self.corner))
+            .opacity(tag.alpha ?? 1)
+    }
+}
+
+/// A place held over a stream: its tag, dimmed, and the time it still waits.
+struct HeldPill: View {
+    let tag: SidesBridge.Tag
+
+    var body: some View {
+        HStack(spacing: 7) {
+            PlayerTag(tag: tag)
+            Text(tag.line ?? "")
+                .font(.geist(12, .medium, relativeTo: .caption))
+                .foregroundStyle(.white.opacity(0.9))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .glassBackground(Capsule())
+        .environment(\.colorScheme, .dark)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+#if os(macOS)
+/// Has `sides` measure its window's screen when the window lands on a screen and whenever
+/// `full`, the window's fullscreen, changes.
+struct ScreenRoom: NSViewRepresentable {
+    let sides: WindowSides
+    let full: Bool
+
+    final class Coordinator {
+        var moved: NSObjectProtocol?
+        deinit { moved.map(NotificationCenter.default.removeObserver(_:)) }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        let sides = sides
+        context.coordinator.moved = NotificationCenter.default.addObserver(
+            forName: NSWindow.didChangeScreenNotification, object: nil, queue: .main
+        ) { [weak view] note in
+            guard let window = view?.window, note.object as? NSWindow === window else { return }
+            MainActor.assumeIsolated { sides.measure(window) }
+        }
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        let sides = sides
+        DispatchQueue.main.async { if let window = view.window { sides.measure(window) } }
+    }
+}
+#endif
+
+/// What a streaming side of a split shows of its players: their tags for a while after a
+/// change and each place held for it. Once its last controller is gone, a card over the dimmed
+/// picture says each held place's time instead of its pill. It takes no clicks.
 struct SidePlayers: View {
     let shown: SidesBridge.Players
+    /// The picture under the card, as the console's scrim dims a screen under a sheet.
+    static let dim = 0.45
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            HStack(spacing: 6) {
-                ForEach(shown.tags, id: \.self) { number in
-                    Text(String(number))
-                        .font(.geist(15, .semibold))
-                        .foregroundStyle(.white)
-                        .frame(minWidth: 28, minHeight: 28)
-                        .glassBackground(Circle())
+            if shown.lost { Color.black.opacity(Self.dim) }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 4) {
+                    ForEach(shown.tags, id: \.number) { PlayerTag(tag: $0) }
                 }
+                if !shown.lost { ForEach(shown.held, id: \.number) { HeldPill(tag: $0) } }
             }
             .padding(12)
             if shown.lost, let words = WindowSides.words {
                 VStack(spacing: 6) {
                     Text(words.lostTitle).font(.geist(17, .semibold))
+                    ForEach(shown.held, id: \.number) { Text($0.line ?? "").font(.geist(15, .medium)) }
                     Text(words.lostBody).font(.geist(15, .regular)).opacity(0.7)
                 }
                 .multilineTextAlignment(.center)

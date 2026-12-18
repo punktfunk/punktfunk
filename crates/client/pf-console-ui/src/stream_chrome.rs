@@ -126,7 +126,7 @@ pub(crate) fn draw_hud(
             ..Tag::player(number)
         };
         pill(
-            &crate::screens::players::held_line(left),
+            &pf_client_core::players::held_line(left),
             Lead::Tag(tag),
             row,
         );

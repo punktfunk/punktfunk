@@ -16,12 +16,12 @@
 //! text; without it a connection never joins another of the same serial, and neither Android
 //! nor Apple sends it.
 
-use super::{colour, load_at, save_at, Ask, Event, Players, FILE};
+use super::{colour, held_line, load_at, save_at, Ask, Event, Players, FILE};
 use crate::menu_nav::PadLink;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 #[derive(Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
@@ -238,6 +238,9 @@ impl Table {
     }
 
     fn board(&self, removed: Vec<u8>, board: bool, now: Instant) -> Board {
+        let held = |c: &super::Controller| {
+            (c.hold_left(now)).map(|d| u32::try_from(d.as_secs()).unwrap_or(u32::MAX))
+        };
         let controllers = (self.players.controllers().iter())
             .map(|c| Card {
                 pad: c.pad.map(|p| p as i32),
@@ -248,8 +251,8 @@ impl Table {
                 name: c.name.clone(),
                 number: c.number,
                 placed: c.placed,
-                held: (c.hold_left(now)).map(|d| u32::try_from(d.as_secs()).unwrap_or(u32::MAX)),
-                held_line: c.hold_left(now).map(held_line),
+                held: held(c),
+                held_line: held(c).map(held_line),
                 acting: c.pad.is_some() && c.pad == self.acting,
                 awaits: c.pad.is_some_and(|p| self.players.awaits(p)),
                 colour: c.number.map(colour),
@@ -264,12 +267,6 @@ impl Table {
             board,
         }
     }
-}
-
-/// A held place's line, with the time it still waits as minutes and seconds.
-fn held_line(left: Duration) -> String {
-    let left = left.as_secs();
-    pf_l10n::console::console_pad_held(format!("{}:{:02}", left / 60, left % 60))
 }
 
 /// The process's one table.
@@ -288,6 +285,7 @@ mod tests {
     use super::*;
     use crate::players::{HOLD_FOR, REST_AFTER};
     use serde_json::json;
+    use std::time::Duration;
 
     /// Not shaped like an address, and found by a plain search.
     const SERIAL: &str = "SERIAL-NOT-REAL-1";

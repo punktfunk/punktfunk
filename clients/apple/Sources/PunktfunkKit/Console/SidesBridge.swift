@@ -34,18 +34,43 @@ public final class SidesBridge {
         public let sideless: [Int32]
         public let opened: Opened?
         public let closed: UInt32?
+        /// The smallest window, width and height in points, in which every side still lays
+        /// out. Nil with one side, which sets no limit.
+        public let least: [UInt32]?
 
         public static func parse(_ text: String) -> Board? {
             try? JSONDecoder().decode(Board.self, from: Data(text.utf8))
         }
     }
 
-    /// What a side's stream shows of its players: their numbers for a while after a change,
-    /// and whether it lost its last controller.
+    /// A player's tag as the console draws it: the number's colour, and whether the number on
+    /// it is in dark ink. A held place's tag also carries the share of its ink it keeps and the
+    /// sentence with the time it still waits.
+    public struct Tag: Decodable, Equatable, Sendable {
+        public let number: UInt8
+        public let rgb: [UInt8]
+        public let dark: Bool
+        public let alpha: Double?
+        public let line: String?
+    }
+
+    /// What a side's stream shows of its players: their tags for a while after a change, the
+    /// places held for it, and whether it lost its last controller.
     public struct Players: Equatable, Sendable {
-        public var tags: [UInt8] = []
+        public var tags: [Tag] = []
+        public var held: [Tag] = []
         public var lost = false
         public init() {}
+    }
+
+    /// The tags of the places a stream shows held, from each number and the seconds it still
+    /// waits.
+    public nonisolated static func held(_ held: [(number: UInt8, seconds: UInt32)]) -> [Tag] {
+        guard !held.isEmpty else { return [] }
+        let text = "[" + held.map { "[\($0.number),\($0.seconds)]" }.joined(separator: ",") + "]"
+        guard let raw = punktfunk_sides_held(text) else { return [] }
+        defer { punktfunk_console_string_free(raw) }
+        return (try? JSONDecoder().decode([Tag].self, from: Data(String(cString: raw).utf8))) ?? []
     }
 
     /// The map's words Swift shows itself, in the console's language.
@@ -57,6 +82,13 @@ public final class SidesBridge {
         enum CodingKeys: String, CodingKey {
             case title, lostTitle = "lost_title", lostBody = "lost_body"
         }
+    }
+
+    /// `least` held to the `room` the window's screen has for content: a split never grows
+    /// the window past the screen's edge. No room known: `least`.
+    public nonisolated static func within(_ least: CGSize?, room: CGSize?) -> CGSize? {
+        guard let least, let room else { return least }
+        return CGSize(width: min(least.width, room.width), height: min(least.height, room.height))
     }
 
     /// `mac`: this device is a Mac, the only Apple device that offers more than one side.
@@ -83,13 +115,20 @@ public final class SidesBridge {
         punktfunk_sides_plays(handle, side, text)
     }
 
+    /// The profile `side`'s call to the host pinned as `fpHex` names (`as`); nil for none.
+    public func seatProfile(_ side: UInt32, host fpHex: String) -> String? {
+        guard let raw = punktfunk_sides_seat_profile(handle, side, fpHex) else { return nil }
+        defer { punktfunk_console_string_free(raw) }
+        return String(cString: raw)
+    }
+
     /// The player numbers on `side`'s stream now (`nil`: as before), and what it shows of them.
     public func players(_ side: UInt32, numbers: [UInt8]?) -> Players {
         let text = numbers.map { "[" + $0.map(String.init).joined(separator: ",") + "]" }
         guard let raw = punktfunk_sides_players(handle, side, text) else { return Players() }
         defer { punktfunk_console_string_free(raw) }
         struct Shown: Decodable {
-            let tags: [UInt8]
+            let tags: [Tag]
             let lost: Bool
         }
         guard let shown = try? JSONDecoder().decode(Shown.self, from: Data(String(cString: raw).utf8))

@@ -134,6 +134,20 @@ final class PadSidesTests: XCTestCase {
         XCTAssertTrue(s.split)
     }
 
+    /// During a split a press that no stream holds is no game's: on a side with its console up,
+    /// or on no side yet. Without a split no press says so.
+    func testAPressOffEveryStreamIsNoGamesDuringASplit() {
+        let (a, x, w) = (UUID(), UUID(), UUID())
+        var s = PadSides()
+        s.place(w, .one(a))
+        XCTAssertFalse(s.outOfGame(pad), "one side never says so")
+        s.place(w, .init(sides: [a, x], pads: [pad: a, 9: x], rest: nil))
+        s.streamStarts(a)
+        XCTAssertFalse(s.outOfGame(pad), "its side streams")
+        XCTAssertTrue(s.outOfGame(9), "its side shows the console")
+        XCTAssertTrue(s.outOfGame(other), "it has no side yet")
+    }
+
     /// A controller the window moves from A to X is heard on X alone from then on.
     func testAControllerThatChangesSideIsHeardOnItsNewSide() {
         let (a, x, w) = (UUID(), UUID(), UUID())

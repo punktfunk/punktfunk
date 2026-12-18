@@ -132,7 +132,7 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         bridge.push(.settings, ConsoleJSON.string(Self.settings(store.hosts)))
         discovery.start()
         pads.start()
-        GamepadManager.shared.consoleShowing(true)
+        GamepadManager.shared.consoleShowing(true, by: self)
         for object in [store.objectWillChange, presets.objectWillChange, power.objectWillChange,
                        screens.objectWillChange, nowPlaying.objectWillChange,
                        discovery.objectWillChange] {
@@ -171,7 +171,7 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         watching.removeAll()
         padTest(false)
         pads.stop()
-        GamepadManager.shared.consoleShowing(false)
+        GamepadManager.shared.consoleShowing(false, by: self)
         haptics.stop()
         fetching?.cancel()
         // The touch UI runs its own browse; two subscribers would keep the radio up between them.
@@ -436,6 +436,7 @@ final class ConsoleModel: ObservableObject, ConsoleViewDelegate {
         pad.placed = card.placed
         pad.acting = card.acting
         pad.held = card.held
+        pad.leftOut = card.leftOut == true
     }
 
     /// The console's input test is up (`true`) or gone. While up, the pad's every button and

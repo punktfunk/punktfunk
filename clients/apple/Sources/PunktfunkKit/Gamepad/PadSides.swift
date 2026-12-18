@@ -80,7 +80,12 @@ public struct PadSides: Equatable, Sendable {
 
     /// Controller `pad` is on `side`, as that side's window placed it.
     public func on(_ pad: Int32, _ side: UUID) -> Bool {
-        window(of: side).flatMap { windows[$0]?.side(of: pad) } == side
+        self.side(of: pad, beside: side) == side
+    }
+
+    /// The side controller `pad` is on in the window of `side`; nil while it has none there.
+    public func side(of pad: Int32, beside side: UUID) -> UUID? {
+        window(of: side).flatMap { windows[$0]?.side(of: pad) }
     }
 
     /// The side whose stream holds controller `pad`: its side in the front window, while that
@@ -89,6 +94,10 @@ public struct PadSides: Equatable, Sendable {
         guard let front, let side = windows[front]?.side(of: pad), streams.contains(side) else { return nil }
         return side
     }
+
+    /// During a split, controller `pad` plays in no game: its side shows the console, or it has
+    /// no side yet. Its press tells the player rules so (`in_game: false`).
+    public func outOfGame(_ pad: Int32) -> Bool { split && stream(holding: pad) == nil }
 
     /// A console on `side` reads controller `pad`: no stream holds it, and it is on that side. A
     /// console with no side placed reads every controller no stream holds.

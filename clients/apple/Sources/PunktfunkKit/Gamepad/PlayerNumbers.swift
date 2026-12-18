@@ -40,6 +40,11 @@ public struct PlayerBoard: Decodable, Equatable, Sendable {
         /// Change order waits for this controller's first press, which goes to the rules alone.
         public let awaits: Bool
         public let colour: [UInt8]?
+        /// In use in a running game with no number: every wire pad is taken. Absent is false.
+        public let leftOut: Bool?
+        /// No serial, and another controller, connected or held, shares its key: a held
+        /// place it took may be its twin's. Absent is false.
+        public let twin: Bool?
     }
 
     public let controllers: [Card]
@@ -61,6 +66,33 @@ public struct PlayerBoard: Decodable, Equatable, Sendable {
     /// Wire pad `index` belongs to a held number: the host keeps it at rest.
     public func holds(_ index: UInt32) -> Bool {
         controllers.contains { $0.pad == nil && $0.number.map(UInt32.init) == index + 1 }
+    }
+
+    /// Change order runs and `pad` has not pressed in it: its next press belongs to Change
+    /// order, not to a menu. A controller the rules do not count waits as well.
+    public func awaits(_ pad: Int32) -> Bool {
+        waitsOn != nil && (card(pad)?.awaits ?? true)
+    }
+
+    /// Each held number a stream on `side` shows, with the seconds it still waits: those its
+    /// host keeps, and those no side's host keeps. `holding` is each side's kept wire pads.
+    func held(on side: UUID, holding: [UUID: Set<UInt32>]) -> [(number: UInt8, seconds: UInt32)] {
+        controllers.compactMap { card in
+            guard card.pad == nil, let number = card.number, let seconds = card.held else { return nil }
+            let index = UInt32(number) - 1
+            let kept = holding.contains { $0.value.contains(index) }
+            return !kept || holding[side]?.contains(index) == true ? (number, seconds) : nil
+        }
+    }
+
+    /// Each of `pads` back on a held number, paired with the side `holder` names for that
+    /// number's wire pad. A twin is left out: the rules cannot tell the place is its own.
+    public func landings(_ pads: [Int32], holder: (UInt32) -> UInt32?) -> [[Int64]] {
+        pads.compactMap { pad in
+            guard card(pad)?.twin != true, let index = index(pad), let side = holder(index)
+            else { return nil }
+            return [Int64(pad), Int64(side)]
+        }
     }
 
     /// The number of wire pad `index` is in the remembered order.
@@ -115,16 +147,52 @@ struct HeldPads {
         return gone.sorted()
     }
 
-    /// After the slots open: a held index another pad took, such as the passthrough, which
-    /// declares its own kind, needs neither a remove nor a resume.
-    mutating func settle(_ board: PlayerBoard) {
-        kinds = kinds.filter { board.holds($0.key) }
+    /// After the slots of `side` open, each hold whose number a controller carries again. One
+    /// with no side yet keeps the hold for the side it lands on. One on another side owes this
+    /// host the remove. Any other, such as the passthrough, which declares its own kind, needs
+    /// neither a remove nor a resume. Answers the removes owed.
+    mutating func settle(_ board: PlayerBoard, sides: PadSides, side: UUID) -> [UInt32] {
+        var owed: [UInt32] = []
+        for index in kinds.keys.sorted() where !board.holds(index) {
+            let carrier = board.controllers.first { $0.number.map(UInt32.init) == index + 1 }?.pad
+            if let pad = carrier, pad > 0 {
+                guard let on = sides.side(of: pad, beside: side) else { continue }
+                if on != side { owed.append(index) }
+            }
+            kinds[index] = nil
+        }
+        return owed
     }
 
     /// The stream ends: every held index owes its remove.
     mutating func endAll() -> [UInt32] {
         defer { kinds = [:] }
         return kinds.keys.sorted()
+    }
+}
+
+/// The consoles on screen. Change order belongs to the console that started it last, until a
+/// Done or Back from any console.
+struct ShownConsoles {
+    private var count = 0
+    private var ordering: ObjectIdentifier?
+
+    /// Some console shows: the numbers go on the lights.
+    var up: Bool { count > 0 }
+
+    mutating func shows() { count += 1 }
+
+    /// `console` asks `ask` of Change order: `start`, `done` or `back`.
+    mutating func order(_ ask: String, by console: AnyObject) {
+        ordering = ask == "start" ? ObjectIdentifier(console) : nil
+    }
+
+    /// `console` leaves the screen. True when its Change order still runs: it owes the Back.
+    mutating func leaves(_ console: AnyObject) -> Bool {
+        count = max(0, count - 1)
+        guard ordering == ObjectIdentifier(console) else { return false }
+        ordering = nil
+        return true
     }
 }
 
@@ -250,13 +318,22 @@ extension GamepadManager {
         GamepadWire.arrival(index: index, placed: board.placed(index))
     }
 
-    /// Change order waits for `pad`'s first press: until then it steers no menu.
-    func awaits(_ pad: Int32) -> Bool {
-        board.card(pad)?.awaits ?? false
+    /// Each held number a stream on `side` shows, with the seconds it still waits.
+    public func held(on side: UUID) -> [(number: UInt8, seconds: UInt32)] {
+        board.held(on: side, holding: holding)
     }
 
+    /// The side whose host keeps wire pad `index` for a held number holds it here.
+    public func holds(_ index: UInt32, on side: UUID) -> Bool {
+        holding[side]?.contains(index) == true
+    }
+
+    /// Change order waits for `pad`'s first press: until then it steers no menu.
+    func awaits(_ pad: Int32) -> Bool { board.awaits(pad) }
+
     /// A button, or a stick past half its travel, on a controller. A numbered controller that
-    /// pressed within the last second tells the rules nothing new, so it is not sent.
+    /// pressed within the last second tells the rules nothing new, so it is not sent. During a
+    /// split a press off every stream says it is no game's.
     public func pressed(_ controller: GCController) {
         if let pad = handles[ObjectIdentifier(controller)] { pressed(handle: pad) }
     }
@@ -267,7 +344,9 @@ extension GamepadManager {
         if let c = board.card(pad), c.number != nil, !c.awaits,
            let last = pressedAt[pad], now.timeIntervalSince(last) < 1 { return }
         pressedAt[pad] = now
-        if feed(["event": "pressed", "pad": pad]).board { publishNumbers() }
+        var event: [String: Any] = ["event": "pressed", "pad": pad]
+        if sides.outOfGame(pad) { event["in_game"] = false }
+        if feed(event).board { publishNumbers() }
     }
 
     /// The console's Player row: swap with whoever holds number `to`.
@@ -281,8 +360,9 @@ extension GamepadManager {
         if feed(["event": "forget", "pad": pad]).board { publishNumbers() }
     }
 
-    /// Change order: `start`, `done` or `back`.
-    public func order(_ ask: String) {
+    /// Change order from `console`: `start`, `done` or `back`.
+    public func order(_ ask: String, by console: AnyObject) {
+        consoles.order(ask, by: console)
         if feed(["event": "order", "ask": ask]).board { publishNumbers() }
     }
 
@@ -320,16 +400,21 @@ extension GamepadManager {
         }
     }
 
-    /// The console is on screen (`true`) or gone: its numbers show on the lights meanwhile.
-    public func consoleShowing(_ on: Bool) {
-        consoleUp = on
+    /// `console` is on screen (`true`) or gone: its numbers show on the lights meanwhile. A
+    /// console that goes with its Change order running sends the Back.
+    public func consoleShowing(_ on: Bool, by console: AnyObject) {
+        if on {
+            consoles.shows()
+        } else if consoles.leaves(console) {
+            order("back", by: console)
+        }
         syncLights()
     }
 
-    /// Each numbered controller shows its number while the console is up, no stream runs and the
+    /// Each numbered controller shows its number while a console is up, no stream runs and the
     /// app is in front. Otherwise a light this manager wrote goes back to what it found.
     func syncLights() {
-        let show = consoleUp && streams == 0 && appActive
+        let show = consoles.up && streams == 0 && appActive
         for dc in controllers {
             let key = ObjectIdentifier(dc.controller)
             let c = dc.controller

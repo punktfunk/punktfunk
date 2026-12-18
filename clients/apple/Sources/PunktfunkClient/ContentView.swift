@@ -253,12 +253,19 @@ struct ContentView: View {
                 ConsoleView(
                     bridge: o.bridge, device: o.device, queue: o.queue, delegate: o, mapOnly: true
                 )
+                // The view keeps the bridge it was made with: a new overlay gets a new view.
+                .id(ObjectIdentifier(o))
                 .frame(width: part?.width, height: part?.height)
                 .offset(x: part?.minX ?? 0, y: part?.minY ?? 0)
                 .ignoresSafeArea()
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        // While split the window never gets smaller than its sides can lay out, nor larger
+        // than its screen shows.
+        .frame(
+            minWidth: sides.smallest?.width, maxWidth: .infinity,
+            minHeight: sides.smallest?.height, maxHeight: .infinity, alignment: .topLeading)
+        .background(ScreenRoom(sides: sides, full: isFullscreen))
         .onGeometryChange(for: CGSize.self) { $0.size } action: { sides.resize($0) }
         #else
         sideView(side)

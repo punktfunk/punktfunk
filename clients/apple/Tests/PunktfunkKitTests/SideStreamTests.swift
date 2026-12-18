@@ -51,6 +51,56 @@ final class SideStreamTests: XCTestCase {
         }
     }
 
+    /// A split side's End game names the profile it dialed as, to its own host only.
+    @MainActor
+    func testASplitSideNamesItsSeatProfile() {
+        let sides = SidesBridge(mac: true)
+        sides.plays(0, ["host": "Den", "fp_hex": "aa", "profile_id": "kid"])
+        XCTAssertNil(sides.seatProfile(0, host: "aa"), "one side names none")
+        sides.step(["event": "open"])
+        XCTAssertEqual(sides.seatProfile(0, host: "aa"), "kid")
+        XCTAssertNil(sides.seatProfile(0, host: "bb"))
+        XCTAssertNil(sides.seatProfile(1, host: "aa"))
+    }
+
+    /// A split side's tags arrive with the number's colour and ink from Rust.
+    @MainActor
+    func testASideTagCarriesItsColour() throws {
+        let sides = SidesBridge(mac: true)
+        sides.step(["event": "open"])
+        let shown = sides.players(1, numbers: [2])
+        let tag = try XCTUnwrap(shown.tags.first)
+        XCTAssertEqual(tag.number, 2)
+        XCTAssertEqual(tag.rgb.count, 3)
+        XCTAssertNotEqual(tag.rgb, sides.players(0, numbers: [1]).tags.first?.rgb)
+    }
+
+    /// The board names the smallest window in which every side lays out: two sides side by
+    /// side are two sides wide, two stacked two high. One side sets no limit.
+    @MainActor
+    func testASplitWindowHasASmallestSize() {
+        let sides = SidesBridge(mac: true)
+        XCTAssertNil(sides.step(["event": "size", "w": 1600, "h": 900])?.least, "one side")
+        XCTAssertEqual(sides.step(["event": "open"])?.least, [1068, 450], "side by side")
+        XCTAssertEqual(sides.step(["event": "stack"])?.least, [534, 900], "stacked")
+    }
+
+    /// A split's smallest size never passes the room its screen has: three sides want 900
+    /// points of height, and a screen showing 760 gets 760.
+    func testASplitsSmallestSizeStaysOnItsScreen() {
+        let least = CGSize(width: 1068, height: 900)
+        let rows: [(String, CGSize?, CGSize?, CGSize?)] = [
+            ("one side sets no limit", nil, CGSize(width: 1440, height: 760), nil),
+            ("no screen yet", least, nil, least),
+            ("a short screen", least, CGSize(width: 1440, height: 760), CGSize(width: 1068, height: 760)),
+            ("a narrow one", least, CGSize(width: 1000, height: 1200), CGSize(width: 1000, height: 900)),
+            ("room for all of it", least, CGSize(width: 1920, height: 1080), least),
+        ]
+        for (name, least, room, want) in rows {
+            XCTAssertEqual(SidesBridge.within(least, room: room), want, name)
+        }
+    }
+
     func testTheMicrophoneGoesToTheSideThatOpenedItLast() {
         let rows: [(String, [Bool], [Bool], Int?)] = [
             ("nothing opens", [true, false], [true, false], nil),

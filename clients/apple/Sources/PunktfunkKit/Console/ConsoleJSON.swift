@@ -282,6 +282,8 @@ public enum ConsoleJSON {
         public var acting = false
         /// Seconds a held number still waits.
         public var held: UInt32?
+        /// In use in a running game past the last wire pad: it plays in no game.
+        public var leftOut = false
 
         public init(_ c: GamepadManager.DiscoveredController, forwarded: Bool) {
             self.init(
@@ -324,6 +326,7 @@ public enum ConsoleJSON {
                 row["placed"] = pad.placed
                 row["acting"] = pad.acting
                 if let held = pad.held { row["held"] = Int(held) }
+                if pad.leftOut { row["left_out"] = true }
                 if let waitsOn { row["waits_on"] = Int(waitsOn) }
                 return row
             }

@@ -185,7 +185,7 @@ struct StreamScene: View {
         .overlay(alignment: .bottom) {
             StreamBadgeStack(
                 model: model, captureEnabled: captureEnabled && overlaysHere(conn),
-                statsVerbosity: statsVerbosity)
+                statsVerbosity: statsVerbosity, split: split)
                 .overFlatPicture()
         }
         #if os(iOS) || os(visionOS)

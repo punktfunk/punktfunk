@@ -52,6 +52,12 @@ pub fn colour(number: u8) -> [u8; 3] {
 #[serde(transparent)]
 pub struct PadId(String);
 
+/// A held place's line, with the `left` seconds it still waits as minutes and seconds. The
+/// players screen, the stream's chrome and each client's note over the stream say it.
+pub fn held_line(left: u32) -> String {
+    pf_l10n::console::console_pad_held(format!("{}:{:02}", left / 60, left % 60))
+}
+
 /// The serial where the controller reports one, else its `key` (`vid:pid:name`). `ordinal`
 /// tells connected controllers with the same serial or key apart: [`Players::id_for`] picks it.
 pub fn pad_id(serial: Option<&str>, key: &str, ordinal: u8) -> PadId {

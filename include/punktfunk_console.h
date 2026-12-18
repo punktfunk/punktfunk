@@ -393,13 +393,29 @@ char *punktfunk_sides_step(const PunktfunkSides *s, const char *event);
 // `s` is live; `plays` is NULL or a NUL-terminated string.
 void punktfunk_sides_plays(const PunktfunkSides *s, uint32_t side, const char *plays);
 
+// The profile `side`'s call to host `fp_hex` names (`as`), as
+// `pf_client_core::sides::seat_profile` answers from what the side plays; NULL for none. Free
+// with `punktfunk_console_string_free`.
+//
+// # Safety
+// `s` is live; `fp_hex` is NULL or a NUL-terminated string.
+char *punktfunk_sides_seat_profile(const PunktfunkSides *s, uint32_t side, const char *fp_hex);
+
 // The player numbers on `side`'s stream now, as a JSON array (NULL: as before), and what its
-// chrome shows of them: `{"tags": [n], "lost": bool}`. With one side it shows nothing. Free with
-// `punktfunk_console_string_free`.
+// chrome shows of them: `{"tags": [tag], "lost": bool}`, each tag as [`tag`] writes it. With one
+// side it shows nothing. Free with `punktfunk_console_string_free`.
 //
 // # Safety
 // `s` is live; `numbers` is NULL or a NUL-terminated string.
 char *punktfunk_sides_players(const PunktfunkSides *s, uint32_t side, const char *numbers);
+
+// The held places a stream shows, from `held` as `[[number, seconds left]]`: each a [`tag`]
+// with `"alpha"`, the share of its ink a held tag keeps, and `"line"`, the card's sentence
+// with the time it still waits. Free with `punktfunk_console_string_free`.
+//
+// # Safety
+// `held` is NULL or a NUL-terminated string.
+char *punktfunk_sides_held(const char *held);
 
 // The map's words that Swift shows itself, in the console's language:
 // `{"title", "lost_title", "lost_body"}`. Free with `punktfunk_console_string_free`.
