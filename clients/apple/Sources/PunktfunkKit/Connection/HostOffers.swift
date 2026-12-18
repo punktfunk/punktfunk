@@ -20,11 +20,6 @@ public struct HostOffers: OptionSet, Sendable {
     /// Start in VR, beside the normal start.
     public static let vr = HostOffers(rawValue: 1 << 7)
 
-    /// Whether the host of a live connection said it offers VR; the app keeps the answer on the
-    /// saved host (`StoredHost.heardVrOffer`). False until the connection carries the host's
-    /// answer, then `{ $0.hostOffersVr }`.
-    public static let hostSaysVr: @Sendable (PunktfunkConnection) -> Bool = { _ in false }
-
     /// What `host` offers. A pinned card is a shortcut, not a second host: it carries no host
     /// acts. Library, speed test and logs dial with the pinned identity, so they wait for a
     /// pairing; the demo host has no speed test, log inbox or profiles. `canWake` is

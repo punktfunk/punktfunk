@@ -213,7 +213,7 @@ struct SideView<Shell: View>: View {
                 // The host's ML-DSA-87 pin this connect learned, kept on the record.
                 let learnedPQ = model.connection?.pqPin
                 // For a host reached without an advert, as for the library's port.
-                let offersVr = model.connection.map(HostOffers.hostSaysVr)
+                let offersVr = model.connection?.hostOffersVr
                 let store = store
                 // On the next run-loop turn: a store write inside `.onChange` publishes from
                 // within a view update.
