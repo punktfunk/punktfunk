@@ -85,6 +85,9 @@ final class WindowSides: ObservableObject {
 
     var split: Bool { all.count > 1 }
 
+    /// The window's smallest content size while split; nil leaves the window's own.
+    var smallest: CGSize? { board.flatMap { SidesBridge.smallest($0.sides.map(\.rect)) } }
+
     /// The side the keyboard, the mouse and the menu bar's session commands act on: the one
     /// clicked last. The main side until the board names one.
     var keyboardSide: Side { board.flatMap { ids[$0.keyboard] } ?? main }

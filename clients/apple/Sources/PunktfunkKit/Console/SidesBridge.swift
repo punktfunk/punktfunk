@@ -81,6 +81,20 @@ public final class SidesBridge {
         }
     }
 
+    /// A side's smallest size in points: the console lays out down to 710 × 600 dp at its
+    /// smallest scale, 0.75.
+    public nonisolated static let sideFloor = CGSize(width: 533, height: 450)
+
+    /// The smallest a split window's content may be, for its sides' `rects` (x, y, width,
+    /// height): two side by side are two floors wide, two stacked two high, three or four a
+    /// grid of two by two. Nil with one side.
+    public nonisolated static func smallest(_ rects: [[UInt32]]) -> CGSize? {
+        guard rects.count > 1 else { return nil }
+        let stacked = rects.count == 2 && rects[0].first == rects[1].first
+        let (columns, rows): (CGFloat, CGFloat) = rects.count > 2 ? (2, 2) : stacked ? (1, 2) : (2, 1)
+        return CGSize(width: sideFloor.width * columns, height: sideFloor.height * rows)
+    }
+
     /// `mac`: this device is a Mac, the only Apple device that offers more than one side.
     public init(mac: Bool) {
         handle = punktfunk_sides_new(mac)

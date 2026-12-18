@@ -75,6 +75,22 @@ final class SideStreamTests: XCTestCase {
         XCTAssertNotEqual(tag.rgb, sides.players(0, numbers: [1]).tags.first?.rgb)
     }
 
+    /// A split window is never smaller than its sides' grid of floors; one side sets none.
+    func testASplitWindowHasASmallestSize() {
+        let rows: [(String, [[UInt32]], CGSize?)] = [
+            ("one side", [[0, 0, 1600, 900]], nil),
+            ("side by side", [[0, 0, 800, 900], [800, 0, 800, 900]], CGSize(width: 1066, height: 450)),
+            ("stacked", [[0, 0, 1600, 450], [0, 450, 1600, 450]], CGSize(width: 533, height: 900)),
+            ("three", [[0, 0, 800, 900], [800, 0, 800, 450], [800, 450, 800, 450]],
+             CGSize(width: 1066, height: 900)),
+            ("four", [[0, 0, 8, 4], [8, 0, 8, 4], [0, 4, 8, 4], [8, 4, 8, 4]],
+             CGSize(width: 1066, height: 900)),
+        ]
+        for (name, rects, want) in rows {
+            XCTAssertEqual(SidesBridge.smallest(rects), want, name)
+        }
+    }
+
     func testTheMicrophoneGoesToTheSideThatOpenedItLast() {
         let rows: [(String, [Bool], [Bool], Int?)] = [
             ("nothing opens", [true, false], [true, false], nil),
