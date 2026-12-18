@@ -690,7 +690,7 @@
 	"seatcheck_shortcut_path_characters": "Los puestos no reciben {game}: la ruta de su carpeta tiene un carácter que los puestos no pueden usar, como «:» o «$». Cambia el nombre de la carpeta y luego detén e inicia los puestos.",
 	"seatcheck_shortcut_program_outside_folder": "Los puestos no reciben {game}: su programa no está dentro de su carpeta de inicio. En Steam, pon la carpeta de su programa como carpeta de inicio y luego detén e inicia los puestos.",
 	"seatcheck_shortcut_account_cant_open": "Los puestos no reciben {game}: sus cuentas no pueden abrir el programa del juego. Da a las cuentas de los puestos permiso de lectura en la carpeta del juego y luego detén e inicia los puestos.",
-	"seatcheck_shortcut_own_prefix": "Los puestos no reciben {game}: se ejecuta en el prefijo de Proton donde se instaló. Vuelve a añadirlo a Steam desde su programa para que tenga un prefijo propio, comprueba que arranca y luego detén e inicia los puestos.",
+	"seatcheck_shortcut_own_prefix": "Los puestos no reciben {game}: se ejecuta en el prefijo de Proton donde se instaló, que sigue siendo tuyo.",
 	"seatcheck_shortcut_steam_library": "Los puestos no reciben {game}: su carpeta está dentro de una biblioteca de Steam.",
 	"seatcheck_shortcut_system_folder": "Los puestos no reciben {game}: se inicia desde una carpeta del sistema. Para jugarlo en un puesto, añádelo al Steam de ese puesto.",
 	"seatcheck_shortcut_not_yours": "Los puestos no reciben {game}: su carpeta pertenece a otra cuenta.",

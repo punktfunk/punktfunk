@@ -768,7 +768,7 @@
 	"seatcheck_shortcut_path_characters": "Seats don't get {game} — its folder's path has a character seats can't use, such as “:” or “$”. Rename the folder, then stop and start the seats.",
 	"seatcheck_shortcut_program_outside_folder": "Seats don't get {game} — its program isn't inside its start folder. In Steam, set its start folder to the folder of its program, then stop and start the seats.",
 	"seatcheck_shortcut_account_cant_open": "Seats don't get {game} — their accounts can't open its program. Let the seats' accounts read the game's folder, then stop and start the seats.",
-	"seatcheck_shortcut_own_prefix": "Seats don't get {game} — it runs in the Proton prefix it was installed into. Add it to Steam again from its program so it gets a prefix of its own, check that it starts, then stop and start the seats.",
+	"seatcheck_shortcut_own_prefix": "Seats don't get {game} — it runs in the Proton prefix it was installed into, which stays yours.",
 	"seatcheck_shortcut_steam_library": "Seats don't get {game} — its folder is inside a Steam library.",
 	"seatcheck_shortcut_system_folder": "Seats don't get {game} — it starts from a system folder. To play it on a seat, add it to that seat's Steam.",
 	"seatcheck_shortcut_not_yours": "Seats don't get {game} — its folder belongs to another account.",

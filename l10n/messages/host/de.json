@@ -747,7 +747,7 @@
 	"seatcheck_shortcut_path_characters": "Seats bekommen {game} nicht – der Pfad zum Ordner des Spiels enthält ein Zeichen, das Seats nicht verwenden können, etwa „:“ oder „$“. Benenne den Ordner um, dann stoppe die Seats und starte sie wieder.",
 	"seatcheck_shortcut_program_outside_folder": "Seats bekommen {game} nicht – das Programm des Spiels liegt nicht in seinem Startordner. Stell in Steam den Ordner des Programms als Startordner ein, dann stoppe die Seats und starte sie wieder.",
 	"seatcheck_shortcut_account_cant_open": "Seats bekommen {game} nicht – ihre Konten können das Programm des Spiels nicht öffnen. Gib den Konten der Seats Lesezugriff auf den Ordner des Spiels, dann stoppe die Seats und starte sie wieder.",
-	"seatcheck_shortcut_own_prefix": "Seats bekommen {game} nicht – es läuft im Proton-Präfix seiner Installation. Füg es über sein Programm neu zu Steam hinzu, damit es ein eigenes Präfix bekommt, prüf, ob es startet, dann stoppe die Seats und starte sie wieder.",
+	"seatcheck_shortcut_own_prefix": "Seats bekommen {game} nicht – es läuft im Proton-Präfix seiner Installation, und das bleibt deins.",
 	"seatcheck_shortcut_steam_library": "Seats bekommen {game} nicht – der Ordner des Spiels liegt in einer Steam-Bibliothek.",
 	"seatcheck_shortcut_system_folder": "Seats bekommen {game} nicht – Steam startet es aus einem Systemordner. Um es auf einem Seat zu spielen, füge es im Steam dieses Seats hinzu.",
 	"seatcheck_shortcut_not_yours": "Seats bekommen {game} nicht – der Ordner des Spiels gehört einem anderen Konto.",

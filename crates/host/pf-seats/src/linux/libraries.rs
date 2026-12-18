@@ -8,8 +8,8 @@
 //! - The folder around it is the seat's own, on the library's drive ([`make_anchor`]). Steam
 //!   reads the free space for an install from there.
 //! - The seat's own `compatdata` and `shadercache`, under `seats/<id>/private/<key>`, are mounted
-//!   over the owner's, and the library's real path is hidden from the unit. So the owner's Wine
-//!   prefixes never reach a seat.
+//!   over the owner's, and the library's real path is hidden from the unit. Of the owner's Wine
+//!   prefixes, only a game folder reaches a seat, through a shortcut ([`rom_root`]).
 //!
 //! The supervisor has no `CAP_SYS_ADMIN`, so it cannot mount. The seat's unit does it before each
 //! start: an `ExecStartPre=+` line runs [`super::mount_share`], which checks the folder again and
@@ -587,6 +587,22 @@ impl<'a> OffLimits<'a> {
             steam,
         }
     }
+
+    /// Whether `root` lies in the Proton prefix Steam keeps for `appid` in a library or a Steam
+    /// root, with links resolved: a prefix the owner linked to another runs in that other one.
+    fn in_prefix_of(&self, root: &Path, appid: u32) -> bool {
+        let steamapps = (self.libraries.iter().map(|l| l.steamapps.clone())).chain(
+            self.steam
+                .steams
+                .iter()
+                .map(|steam| steam.join("steamapps")),
+        );
+        steamapps
+            .filter_map(|s| {
+                std::fs::canonicalize(s.join("compatdata").join(appid.to_string())).ok()
+            })
+            .any(|prefix| root.starts_with(prefix))
+    }
 }
 
 /// The owner's Steam folders: each Steam in the owner's home and the one at the supervisor's
@@ -654,7 +670,7 @@ impl Refused {
             Self::NotAFolder => "not a folder",
             Self::UnitUnsafe => "its path has characters a unit file can't carry",
             Self::HoldsHome => "it holds the owner's home or the seats' own folders",
-            Self::InLibrary => "it is in a Steam library the seat sees already",
+            Self::InLibrary => "it is in a Steam library or a Proton prefix",
             Self::OwnPrefix => "it runs in the Proton prefix it was installed into",
             Self::SteamSignIn => "it holds a Steam folder of the owner's, or is inside its sign-in",
             Self::Unreadable => "the owner can't read it",
@@ -662,17 +678,26 @@ impl Refused {
     }
 }
 
+/// A shortcut whose folder [`rom_root`] checks: its appid, and whether its launch options set
+/// `STEAM_COMPAT_DATA_PATH`, which names the Proton prefix Steam runs it in.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Shortcut {
+    pub(super) appid: u32,
+    pub(super) pinned: bool,
+}
+
 /// The root at `path` as a seat would see it, or why a seat can't. The owner's grants are
 /// theirs to edit, so the supervisor shows only a folder the owner can read (`reads`) as
 /// themselves, never one that holds their home or the seats' own folders, nor one that reaches
-/// their Steam sign-in ([`SteamFolders`]). Nothing in a Steam library is shown, but the game
-/// folder of a Proton prefix ([`prefix_game`]) is for a shortcut Steam runs in another prefix
-/// (`runs_in`, its appid): the seat's Steam runs it in a prefix of the seat's own.
+/// their Steam sign-in ([`SteamFolders`]). Nothing in a shown Steam library or a Proton prefix
+/// is shown, with one exception: a prefix's game folder ([`prefix_game`]) is shown for a
+/// `shortcut` that Steam runs in another prefix, since the seat's Steam runs it in a prefix of
+/// the seat's own.
 fn rom_root(
     path: &Path,
     off_limits: &OffLimits<'_>,
     reads: &impl Fn(&Path) -> bool,
-    runs_in: Option<u32>,
+    shortcut: Option<Shortcut>,
 ) -> Result<PathBuf, Refused> {
     let root = std::fs::canonicalize(path).map_err(|_| Refused::NotFound)?;
     if !root.is_dir() {
@@ -687,13 +712,16 @@ fn rom_root(
     {
         return Err(Refused::HoldsHome);
     }
-    let game = prefix_game(&root).zip(runs_in);
-    if game.is_some_and(|(prefix, appid)| prefix == appid.to_string()) {
+    let game = prefix_game(&root).zip(shortcut);
+    let own = |(prefix, s): (&str, Shortcut)| {
+        s.pinned || prefix == s.appid.to_string() || off_limits.in_prefix_of(&root, s.appid)
+    };
+    if game.is_some_and(own) {
         return Err(Refused::OwnPrefix);
     }
     let in_library = |l: &Library| root.starts_with(&l.steamapps);
-    let in_prefixes = below_prefixes(&root).is_some();
-    if game.is_none() && (in_prefixes || off_limits.libraries.iter().any(in_library)) {
+    let in_prefix = in_compatdata(&root) || prefix_parts(&root).is_some();
+    if game.is_none() && (in_prefix || off_limits.libraries.iter().any(in_library)) {
         return Err(Refused::InLibrary);
     }
     if off_limits.steam.reached_from(&root) {
@@ -707,47 +735,62 @@ fn rom_root(
 
 /// The folder at `path` as a seat may be shown it, or why not. The limits are those of a
 /// granted root ([`rom_root`]): clear of `owner`'s home and Steam folders, with the Steam at
-/// `steam_root`, the seats' `state` and `libraries`. A shortcut's folder gives the shortcut's
-/// appid as `runs_in`.
+/// `steam_root`, the seats' `state` and `libraries`. A shortcut's folder gives its `shortcut`.
 pub(super) fn shareable(
     path: &Path,
     state: &Path,
     owner: &Passwd,
     libraries: &[Library],
     steam_root: &Path,
-    runs_in: Option<u32>,
+    shortcut: Option<Shortcut>,
 ) -> Result<PathBuf, Refused> {
     let off_limits = OffLimits::of(owner, state, libraries, Some(steam_root));
     rom_root(
         path,
         &off_limits,
         &|root: &Path| owner_reads(owner, root),
-        runs_in,
+        shortcut,
     )
 }
 
-/// The id of the Proton prefix whose game folder `root` is: a folder below a
-/// `steamapps/compatdata/<id>/pfx/drive_c`, outside the `users`, `ProgramData` and `windows`
-/// folders that hold the prefix's accounts and settings.
+/// The id of the Proton prefix whose game folder `root` is: a folder below its `drive_c`,
+/// outside the `users`, `ProgramData` and `windows` folders that hold the prefix's accounts and
+/// settings. Not a `Program Files` folder itself, which holds every program of the prefix, nor
+/// a Windows Steam in one, which holds that Steam's sign-in.
 fn prefix_game(root: &Path) -> Option<&str> {
-    let below = below_prefixes(root)?;
-    let [id, "pfx", "drive_c", top, ..] = below.as_slice() else {
+    let (id, below) = prefix_parts(root)?;
+    let ["drive_c", top, rest @ ..] = below.as_slice() else {
         return None;
     };
-    let private = ["users", "programdata", "windows"].contains(&top.to_lowercase().as_str());
-    (!private).then_some(*id)
+    let private = match top.to_lowercase().as_str() {
+        "users" | "programdata" | "windows" => true,
+        "program files" | "program files (x86)" => rest
+            .first()
+            .is_none_or(|app| app.eq_ignore_ascii_case("steam")),
+        _ => false,
+    };
+    (!private).then_some(id)
 }
 
-/// The parts of `root` below a `steamapps/compatdata`, where Steam keeps its Proton prefixes.
-fn below_prefixes(root: &Path) -> Option<Vec<&str>> {
+/// The Proton prefix `root` lies in: its id, and the parts of `root` below its `pfx`. Steam
+/// keeps a prefix at `compatdata/<appid>/pfx`; the shape finds it where `compatdata` is a link.
+fn prefix_parts(root: &Path) -> Option<(&str, Vec<&str>)> {
     let parts: Vec<&str> = root
         .iter()
         .map(|part| part.to_str())
         .collect::<Option<_>>()?;
+    let digits = |id: &str| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit());
     let at = parts
         .windows(2)
-        .position(|w| w == ["steamapps", "compatdata"])?;
-    Some(parts[at + 2..].to_vec())
+        .position(|w| digits(w[0]) && w[1] == "pfx")?;
+    Some((parts[at], parts[at + 2..].to_vec()))
+}
+
+/// Whether `root` is or lies below a `steamapps/compatdata`, where Steam keeps its Proton
+/// prefixes.
+fn in_compatdata(root: &Path) -> bool {
+    let parts: Vec<_> = root.iter().collect();
+    (parts.windows(2)).any(|w| w[0] == "steamapps" && w[1] == "compatdata")
 }
 
 /// The roots at `paths` a seat can see, each once and none inside another, idmapped by `idmap`
@@ -1658,8 +1701,10 @@ mod tests {
     }
 
     /// A game folder in a Proton prefix is shown for a shortcut Steam runs in another prefix.
-    /// Nothing else of a prefix is: not its accounts or settings, not the prefix itself, not the
-    /// shortcut's own prefix, and not to a granted root. A library the seat isn't shown counts.
+    /// Nothing else of a prefix is: not its accounts or settings, not `Program Files` itself or a
+    /// Windows Steam in it, not the prefix itself, not the shortcut's own prefix or one its launch
+    /// options name, and not to a granted root. A library the seat isn't shown counts, and a
+    /// prefix behind a linked `compatdata` is found by its shape.
     #[test]
     fn a_prefix_s_game_folder_is_shown_for_a_shortcut_run_elsewhere() {
         let temp = tempfile::tempdir().unwrap();
@@ -1682,12 +1727,23 @@ mod tests {
             steam: SteamFolders::default(),
         };
         let reads = |_: &Path| true;
-        let reason = |path: &Path, runs_in| rom_root(path, &off_limits, &reads, runs_in);
+        let reason = |path: &Path, shortcut| rom_root(path, &off_limits, &reads, shortcut);
+        let runs = |appid| {
+            Some(Shortcut {
+                appid,
+                pinned: false,
+            })
+        };
         let pfx = "drive/steamapps/compatdata/111/pfx";
 
         let game = dir(&format!("{pfx}/drive_c/Program Files (x86)/Game"));
-        assert_eq!(reason(&game, Some(222)), Ok(game.clone()));
-        assert_eq!(reason(&game, Some(111)), Err(Refused::OwnPrefix));
+        assert_eq!(reason(&game, runs(222)), Ok(game.clone()));
+        assert_eq!(reason(&game, runs(111)), Err(Refused::OwnPrefix));
+        let pinned = Some(Shortcut {
+            appid: 222,
+            pinned: true,
+        });
+        assert_eq!(reason(&game, pinned), Err(Refused::OwnPrefix));
         assert_eq!(reason(&game, None), Err(Refused::InLibrary));
         for kept in [
             pfx.to_owned(),
@@ -1695,18 +1751,34 @@ mod tests {
             format!("{pfx}/drive_c/users/steamuser/Games/X"),
             format!("{pfx}/drive_c/ProgramData/X"),
             format!("{pfx}/drive_c/windows/system32"),
+            format!("{pfx}/drive_c/Program Files (x86)"),
+            format!("{pfx}/drive_c/Program Files (x86)/Steam/config"),
+            format!("{pfx}/drive_c/program files/steam"),
             "drive/steamapps/compatdata".to_owned(),
             "drive/steamapps/common/Game".to_owned(),
+            "other/steamapps/compatdata".to_owned(),
             "other/steamapps/compatdata/5/pfx/drive_c/users/steamuser".to_owned(),
+            "linked/5/pfx".to_owned(),
+            "linked/5/pfx/drive_c/users/steamuser".to_owned(),
         ] {
             assert_eq!(
-                reason(&dir(&kept), Some(222)),
+                reason(&dir(&kept), runs(222)),
                 Err(Refused::InLibrary),
                 "{kept}"
             );
         }
-        let elsewhere = dir("other/steamapps/compatdata/5/pfx/drive_c/Games/G");
-        assert_eq!(reason(&elsewhere, Some(222)), Ok(elsewhere.clone()));
+        for shown in [
+            "other/steamapps/compatdata/5/pfx/drive_c/Games/G",
+            "linked/5/pfx/drive_c/Program Files/Game",
+        ] {
+            let shown = dir(shown);
+            assert_eq!(reason(&shown, runs(222)), Ok(shown.clone()));
+        }
+        let own = dir("linked/222/pfx/drive_c/Games/G");
+        assert_eq!(reason(&own, runs(222)), Err(Refused::OwnPrefix));
+        let compatdata = base.join("drive/steamapps/compatdata");
+        std::os::unix::fs::symlink(compatdata.join("111"), compatdata.join("333")).unwrap();
+        assert_eq!(reason(&game, runs(333)), Err(Refused::OwnPrefix));
         let named = dir("other/steamapps/compatdata2/x");
         assert_eq!(reason(&named, None), Ok(named.clone()));
     }
