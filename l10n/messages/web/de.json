@@ -1568,7 +1568,7 @@
 	"seat_open_profiles": "Profile öffnen",
 	"profiles_door": "Ohne Anmeldung erreichbar",
 	"profiles_door_hint": "Ein gekoppeltes Gerät kann deine Sitzung starten, während der Sperrbildschirm am Monitor bleibt.",
-	"profiles_door_games": "Seats sehen deine Steam-Bibliotheken und installieren neue Spiele in /var/lib/punktfunk-seats/games.",
+	"profiles_door_games": "Seats sehen deine Steam-Bibliotheken. Ein dort installiertes Spiel hat jeder Seat. Ein Spiel im eigenen Steam eines Seats hat nur dieser Seat.",
 	"profiles_door_off_hint": "Der Host läuft wieder in deiner eigenen Sitzung, und seine Dateien wandern zurück in deinen Home-Ordner.",
 	"profiles_door_on": "Einschalten",
 	"profiles_door_off": "Ausschalten",

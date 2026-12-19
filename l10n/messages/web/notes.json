@@ -1399,7 +1399,7 @@
 	"seat_open_profiles": "Link after a seat error message; opens the Profiles page.",
 	"profiles_door": "Switch above the profile cards on Linux, and title of its password dialog. A door lets a paired device start a user's session while the PC is locked.",
 	"profiles_door_hint": "Under the 'Reachable without logging in' switch, and body of the dialog that turns it on; a docs link follows.",
-	"profiles_door_games": "Linux, under the door switch while it is on. The path is literal. Seats are the profiles' own desktops.",
+	"profiles_door_games": "Linux, under the door switch while it is on. 'There' is the Steam libraries. Seats are the profiles' own desktops.",
 	"profiles_door_off_hint": "Body of the password dialog that turns 'Reachable without logging in' off; a docs link follows.",
 	"profiles_door_on": "Verb. Submit button of the door password dialog when turning the switch on.",
 	"profiles_door_off": "Verb. Submit button of the door password dialog when turning the switch off.",

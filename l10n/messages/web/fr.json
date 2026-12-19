@@ -1609,7 +1609,7 @@
 	"seat_open_profiles": "Ouvrir Profils",
 	"profiles_door": "Accessible sans connexion",
 	"profiles_door_hint": "Un appareil associé peut démarrer votre session pendant que l’écran de verrouillage reste sur votre moniteur.",
-	"profiles_door_games": "Les postes voient vos bibliothèques Steam et installent les nouveaux jeux dans /var/lib/punktfunk-seats/games.",
+	"profiles_door_games": "Les postes voient vos bibliothèques Steam. Un jeu qui y est installé est sur tous les postes. Un jeu dans le Steam propre à un poste n’est que sur ce poste.",
 	"profiles_door_off_hint": "L’hôte s’exécute de nouveau dans votre propre session, et ses fichiers reviennent dans votre dossier personnel.",
 	"profiles_door_on": "Activer",
 	"profiles_door_off": "Désactiver",
