@@ -356,8 +356,10 @@ fn display_of(s: &SessionStart) -> PfDisplay {
 
 /// The headset's chaperone, in the shape OpenVR's driver docs give it: one universe whose
 /// standing and seated origins are the raw origin, so a pose reaches an app as the driver
-/// reports it. OpenVR has a calibration error for missing collision bounds
-/// (`ChaperoneCalibrationState_Error_CollisionBoundsInvalid`), so the universe has walls.
+/// reports it. The docs name the first key `json_id`, but SteamVR reads `jsonid`, as in its
+/// other JSON files, and refuses a chaperone without it. OpenVR has a calibration error for
+/// missing collision bounds (`ChaperoneCalibrationState_Error_CollisionBoundsInvalid`), so
+/// the universe has walls.
 /// The host does not know the player's room, so the walls stand out of anyone's reach.
 /// It never changes, so its time is fixed.
 fn chaperone() -> String {
@@ -371,7 +373,7 @@ fn chaperone() -> String {
         .collect();
     let origin = r#"{"translation":[0,0,0],"yaw":0}"#;
     format!(
-        r#"{{"json_id":"chaperone_info","version":5,"time":"2026-12-18T00:00:00","universes":[{{"collision_bounds":[{}],"play_area":[{PLAY_AREA_M},{PLAY_AREA_M}],"seated":{origin},"standing":{origin},"universeID":{UNIVERSE_ID}}}]}}"#,
+        r#"{{"jsonid":"chaperone_info","version":5,"time":"2026-12-18T00:00:00","universes":[{{"collision_bounds":[{}],"play_area":[{PLAY_AREA_M},{PLAY_AREA_M}],"seated":{origin},"standing":{origin},"universeID":{UNIVERSE_ID}}}]}}"#,
         walls.join(",")
     )
 }
@@ -419,11 +421,12 @@ mod tests {
     }
 
     /// The chaperone is one universe, the headset's own, with both origins at the raw origin and
-    /// four walls of four corners, each 50 m from the origin.
+    /// four walls 50 m from the origin. Each wall is an upright rectangle whose corners run
+    /// bottom, top, top, bottom, so its outline does not cross itself.
     #[test]
     fn the_chaperone_is_the_headsets_universe_at_the_raw_origin() {
         let json: serde_json::Value = serde_json::from_str(&chaperone()).expect("valid JSON");
-        assert_eq!(json["json_id"], "chaperone_info");
+        assert_eq!(json["jsonid"], "chaperone_info");
         assert_eq!(json["version"], 5);
         let universes = json["universes"].as_array().expect("universes");
         assert_eq!(universes.len(), 1);
@@ -441,12 +444,19 @@ mod tests {
         assert_eq!(numbers(&u["play_area"]), [side, side]);
         let walls = u["collision_bounds"].as_array().expect("collision bounds");
         assert_eq!(walls.len(), 4);
+        let (half, height) = (f64::from(BOUNDS_M) / 2.0, f64::from(WALL_M));
         for wall in walls {
-            let corners = wall.as_array().expect("a wall");
+            let corners = wall.as_array().expect("a wall").iter().map(&numbers);
+            let corners: Vec<Vec<f64>> = corners.collect();
             assert_eq!(corners.len(), 4);
-            assert!(corners.iter().all(|c| numbers(c).len() == 3));
-            let far = |c: &serde_json::Value| numbers(c)[0].abs().max(numbers(c)[2].abs());
-            assert!(corners.iter().all(|c| far(c) == f64::from(BOUNDS_M) / 2.0));
+            assert!(corners.iter().all(|c| c.len() == 3));
+            assert!(corners.iter().all(|c| c[0].abs().max(c[2].abs()) == half));
+            let heights: Vec<f64> = corners.iter().map(|c| c[1]).collect();
+            assert_eq!(heights, [0.0, height, height, 0.0]);
+            let ground = |c: &Vec<f64>| (c[0], c[2]);
+            assert_eq!(ground(&corners[0]), ground(&corners[1]));
+            assert_eq!(ground(&corners[2]), ground(&corners[3]));
+            assert_ne!(ground(&corners[0]), ground(&corners[2]));
         }
     }
 
