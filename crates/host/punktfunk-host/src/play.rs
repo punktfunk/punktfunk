@@ -6,7 +6,7 @@
 //! does: the host's token, sent only once the certificate pin holds.
 
 use crate::ctl::client::{read_capped, Client, Failure, EXIT_UNREACHABLE};
-use crate::mgmt::owner::Forwarded;
+use crate::seats::hosts::Forwarded;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;

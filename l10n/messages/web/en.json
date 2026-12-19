@@ -1768,7 +1768,7 @@
 	"seat_open_profiles": "Open Profiles",
 	"profiles_door": "Reachable without logging in",
 	"profiles_door_hint": "A paired device can start your session while the lock screen stays on your monitor.",
-	"profiles_door_games": "Seats see your Steam libraries and install new games into /var/lib/punktfunk-seats/games.",
+	"profiles_door_games": "Seats see your Steam libraries. A game installed there is on every seat. A game in a seat's own Steam is on that seat only.",
 	"profiles_door_off_hint": "The host runs in your own session again, and its files move back to your home folder.",
 	"profiles_door_on": "Turn on",
 	"profiles_door_off": "Turn off",

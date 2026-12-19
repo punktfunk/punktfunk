@@ -295,7 +295,7 @@ fn steam(args: &[&str], json: bool) -> Result<()> {
                 crate::mgmt::path_segment(kind)
             );
             let path = format!("/api/v1/{target}");
-            let (status, _, body) = c.send(crate::mgmt::owner::Forwarded::get(target))?;
+            let (status, _, body) = c.send(crate::seats::hosts::Forwarded::get(target))?;
             if status != 200 {
                 return Err(Failure::api(format!("{path}: no such art ({status})")));
             }

@@ -1615,6 +1615,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "pf-l10n"
+version = "0.49.0"
+
+[[package]]
 name = "pf-paths"
 version = "0.49.0"
 dependencies = [
@@ -1639,6 +1643,7 @@ dependencies = [
  "libc",
  "libloading 0.9.1",
  "pf-driver-proto",
+ "pf-l10n",
  "pf-paths",
  "pf-paths-win",
  "rand 0.10.4",

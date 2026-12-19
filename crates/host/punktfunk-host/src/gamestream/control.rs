@@ -17,9 +17,9 @@
 //! one is removed. Pairing itself is HTTPS on nvhttp, never this port.
 
 use super::control_wire::{decrypt_control, encrypt_control, ControlMsg, Scheme};
+use super::GsState;
 use super::{LaunchSession, CONTROL_PORT};
 use crate::events::Plane;
-use crate::host::AppState;
 use crate::inject::gamepad::GamepadManager;
 use crate::inject::{InputSender, Queued};
 use crate::session_status::GrantDrops;
@@ -31,7 +31,7 @@ use punktfunk_core::quic::{
 };
 use rusty_enet::{Event, Host, HostSettings, Packet, PeerID};
 use std::net::{IpAddr, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -67,10 +67,10 @@ struct Running {
     thread: std::thread::JoinHandle<()>,
 }
 
-/// Session owner's grants from [`AppState::access`]. The control thread is the only
-/// reader/writer, so a plain value stands in for the native plane's `Arc<AtomicU32>`.
-/// Resolve at session start, take console edits via the watch (within one 2 ms tick),
-/// one mask test per event; the wall-clock deadline cuts the session.
+/// Session owner's grants from [`GsState::access`]. Resolve at session start, take console
+/// edits via the watch (within one 2 ms tick), one mask test per event; the wall-clock
+/// deadline cuts the session. Once the stream registers its session row, the mask the filter
+/// reads is that row's `controls.grants`, as on the native plane.
 struct SessionAccess {
     /// Launch-owner fingerprint (lowercase hex). A different owner re-resolves from scratch.
     fp_hex: String,
@@ -79,6 +79,11 @@ struct SessionAccess {
     rx: Option<tokio::sync::watch::Receiver<crate::native_pairing::AccessState>>,
     /// The owner's record as last read: its mask, its deadline, and whether it is gone.
     state: crate::native_pairing::AccessState,
+    /// The mask the input filter reads per event: this session's own until the stream
+    /// registers, then the row's `controls.grants`.
+    grants: Arc<AtomicU32>,
+    /// The stream's session row, once registered. A stream that ends lets go of it.
+    row: Option<crate::session_status::SessionControls>,
     /// When the owner's lock was last asked about this device ([`LOCK_EVERY`]).
     lock_asked: Option<std::time::Instant>,
     /// The owner's profile no longer opens for this device. Terminal, like expiry.
@@ -103,6 +108,8 @@ impl SessionAccess {
                 deadline_unix: None,
                 revoked: false,
             },
+            grants: Arc::new(AtomicU32::new(GRANT_ALL)),
+            row: None,
             lock_asked: None,
             locked_out: false,
         };
@@ -116,6 +123,7 @@ impl SessionAccess {
                 access.state = st;
             }
         }
+        access.publish();
         access
     }
 
@@ -127,14 +135,40 @@ impl SessionAccess {
         if let Some(rx) = self.rx.as_mut() {
             if rx.has_changed().unwrap_or(false) {
                 self.state = *rx.borrow_and_update();
+                self.publish();
             }
         }
         before & !self.state.grants
     }
 
+    /// Store the record as last read where the filter and the row read it. Its mask is the
+    /// row's ceiling too, so a record edit wins over a per-session re-point, as on native.
+    fn publish(&self) {
+        self.grants.store(self.state.grants, Ordering::Relaxed);
+        if let Some(row) = &self.row {
+            row.ceiling.store(self.state.grants, Ordering::Relaxed);
+            let deadline = self.state.deadline_unix.unwrap_or(0);
+            row.deadline_unix.store(deadline, Ordering::Relaxed);
+        }
+    }
+
+    /// Adopt the stream's session row once it registers: from then on the filter reads the
+    /// row's own mask. A stream that ends lets go of it, so the next PLAY's row is adopted.
+    fn follow_row(&mut self, streaming: bool) {
+        if !streaming {
+            self.row = None;
+        } else if self.row.is_none() {
+            self.row = moonlight_row(&self.fp_hex);
+            if let Some(row) = &self.row {
+                self.grants = row.grants.clone();
+                self.publish();
+            }
+        }
+    }
+
     /// Asks the owner's lock about this device once per [`LOCK_EVERY`]: a lock or a sign-out
     /// that leaves it off the owner's list ends the session.
-    fn ask_lock(&mut self, state: &AppState) {
+    fn ask_lock(&mut self, state: &GsState) {
         let now = std::time::Instant::now();
         if self
             .lock_asked
@@ -285,8 +319,8 @@ impl SessionPads {
 
 /// Bind 47999 while any pairing exists, close it when none remain. Call wherever the
 /// paired list changes (startup, pairing phase 4, unpair); race-free via [`Gate::running`].
-pub(crate) fn sync(state: &Arc<AppState>) -> Result<()> {
-    let gate = &state.gs.control_gate;
+pub(crate) fn sync(state: &Arc<GsState>) -> Result<()> {
+    let gate = &state.control_gate;
     if !gate.enabled.load(Ordering::SeqCst) {
         return Ok(());
     }
@@ -341,7 +375,7 @@ pub(crate) fn sync(state: &Arc<AppState>) -> Result<()> {
 /// non-blocking: the pass ends at the first empty read, not one `idle` later.
 struct OwnerFilteredSocket {
     inner: UdpSocket,
-    state: Arc<AppState>,
+    state: Arc<GsState>,
     /// The read timeout of a pass's first read: [`IDLE_TICK`] in service, [`QUIET_TICK`] with
     /// nothing owed.
     idle: Duration,
@@ -350,7 +384,7 @@ struct OwnerFilteredSocket {
 }
 
 impl OwnerFilteredSocket {
-    fn new(inner: UdpSocket, state: Arc<AppState>, idle: Duration) -> OwnerFilteredSocket {
+    fn new(inner: UdpSocket, state: Arc<GsState>, idle: Duration) -> OwnerFilteredSocket {
         OwnerFilteredSocket {
             inner,
             state,
@@ -495,7 +529,7 @@ fn control_host<S: rusty_enet::Socket>(socket: S) -> Result<Host<S>> {
     Ok(host)
 }
 
-fn spawn(state: Arc<AppState>) -> Result<Running> {
+fn spawn(state: Arc<GsState>) -> Result<Running> {
     let socket = UdpSocket::bind(("0.0.0.0", CONTROL_PORT)).context("bind control UDP")?;
     let mut host = control_host(OwnerFilteredSocket::new(socket, state.clone(), IDLE_TICK))?;
     tracing::info!(port = CONTROL_PORT, "ENet control listening");
@@ -583,8 +617,8 @@ fn spawn(state: Arc<AppState>) -> Result<Running> {
                                 // This stream is the session's liveness. Moonlight holds it
                                 // for the whole stream; a quit or drop often sends no RTSP
                                 // TEARDOWN / `/cancel`. UDP send only errors on ICMP, so
-                                // without `end_session` media would stream at a dead peer.
-                                state.end_session("control stream disconnected");
+                                // without this end media would stream at a dead peer.
+                                state.end_lost("control stream disconnected");
                             }
                             Event::Receive {
                                 peer: p, packet, ..
@@ -596,15 +630,12 @@ fn spawn(state: Arc<AppState>) -> Result<Running> {
                                     continue;
                                 }
 
-                                // Missing SessionAccess → GRANT_ALL. Input decrypts only
-                                // under the `/launch` key, so this is the ≤2 ms sliver
-                                // before the next tick's resolve (or an ungoverned session).
                                 on_receive(
                                     &state,
                                     packet.data(),
                                     &mut peer,
                                     &inj_tx,
-                                    access.as_ref().map(|a| a.state.grants).unwrap_or(GRANT_ALL),
+                                    filter_mask(&access),
                                 );
                             }
                         },
@@ -628,7 +659,7 @@ fn spawn(state: Arc<AppState>) -> Result<Running> {
                     peer.reset(&inj_tx);
                 }
                 peer.pump_outbound(&mut host, &state);
-                peer.pump_repeat(&inj_tx, access.as_ref().map(|a| a.state.grants).unwrap_or(GRANT_ALL));
+                peer.pump_repeat(&inj_tx, filter_mask(&access));
                 // ENet handshake/keepalive/retransmit pacing is the receive pass's idle wait
                 // above. Do not sleep on top of it.
             }
@@ -637,12 +668,31 @@ fn spawn(state: Arc<AppState>) -> Result<Running> {
     Ok(Running { stop, thread })
 }
 
+/// The mask the input filter judges each event against. With no session resolved it is full
+/// control: input decrypts only under the `/launch` key, so that is the ≤2 ms before the next
+/// tick's resolve, or a launch with no owner fingerprint.
+fn filter_mask(access: &Option<SessionAccess>) -> u32 {
+    access
+        .as_ref()
+        .map(|a| a.grants.load(Ordering::Relaxed))
+        .unwrap_or(GRANT_ALL)
+}
+
+/// The live Moonlight row of the owner `fp_hex`. Asked each tick from PLAY until the stream
+/// registers it, which is a few ticks.
+fn moonlight_row(fp_hex: &str) -> Option<crate::session_status::SessionControls> {
+    let row = crate::session_status::snapshot().into_iter().find(|s| {
+        s.plane == Plane::Gamestream && crate::session_status::is_client(&s.client, fp_hex)
+    })?;
+    crate::session_status::controls(row.id)
+}
+
 /// Each 2 ms tick: resolve on a new owner, fold a console edit (watch poll), and cut the
 /// session the tick the deadline passes or, within [`LOCK_EVERY`], once the owner's profile
 /// stops opening for its device. Events read the mask this leaves.
 fn tick_access(
     access: &mut Option<SessionAccess>,
-    state: &AppState,
+    state: &GsState,
     peer: &mut ControlPeer,
     inj_tx: &InputSender,
 ) {
@@ -665,6 +715,7 @@ fn tick_access(
         }
     }
     if let Some(a) = access.as_mut() {
+        a.follow_row(state.streaming.load(Ordering::SeqCst));
         a.ask_lock(state);
     }
     if let Some(a) = access
@@ -682,6 +733,8 @@ fn tick_access(
             "gamestream access expired"
         };
         tracing::info!(reason = why, "gamestream: ending the session");
+        let operator = crate::events::SessionEndReason::StoppedByOperator;
+        crate::session_status::end_on(crate::events::Plane::Gamestream, operator);
         state.quit_session(why);
         *access = None;
     }
@@ -869,7 +922,7 @@ impl ControlPeer {
     /// ([`Self::follow_desk`]). Legacy GCM nonces have no direction byte, so `host_seq`
     /// and the client's seq share (key, nonce) space; V2 separates them with `iv[10..12]`.
     /// Do not invent a per-type counter to "fix" it.
-    fn pump_outbound<S: rusty_enet::Socket>(&mut self, host: &mut Host<S>, state: &AppState) {
+    fn pump_outbound<S: rusty_enet::Socket>(&mut self, host: &mut Host<S>, state: &GsState) {
         let (Some(pid), Some(scheme)) = (self.id, self.scheme) else {
             // No client/scheme yet: still answer FF uploads so games do not block.
             self.pads.pump_rumble(self.desk, |_, _, _, _, _| {});
@@ -887,7 +940,7 @@ impl ControlPeer {
         let mut out: Vec<Vec<u8>> = Vec::new();
         // HDR-mode (0x010e / `IDX_HDR_MODE`) follows the frames the video thread encodes,
         // off again when they turn SDR. Stock Moonlight switches the TV only on this cue.
-        let encoded_hdr = *state.gs.video_hdr.lock().unwrap_or_else(|e| e.into_inner());
+        let encoded_hdr = *state.video_hdr.lock().unwrap_or_else(|e| e.into_inner());
         if encoded_hdr != self.hdr_signalled {
             let meta = encoded_hdr.or(self.hdr_signalled).unwrap_or_default();
             let pt = hdr_mode_plaintext(encoded_hdr.is_some(), &meta);
@@ -961,7 +1014,7 @@ impl ControlPeer {
     /// not input and lifts nothing. While the pads rest off the console a pad packet only
     /// removes pads: its mask goes through on a frame at rest. Keys and mouse carry this
     /// peer's end flag.
-    fn inject(&mut self, state: &AppState, pt: &[u8], inj_tx: &InputSender, grants: u32) {
+    fn inject(&mut self, state: &GsState, pt: &[u8], inj_tx: &InputSender, grants: u32) {
         // Gate gamepad before the manager sees it: without GAMEPAD the creating event never
         // arrives, so no uinput node and no pad-audio streamer.
         if let Some(gp) = super::gamepad::decode(pt) {
@@ -1025,7 +1078,7 @@ impl ControlPeer {
 /// One control packet: open it under the session key, then either a loss-recovery
 /// request for the video thread or input under the grant mask. Nothing before `/launch`.
 fn on_receive(
-    state: &AppState,
+    state: &GsState,
     d: &[u8],
     peer: &mut ControlPeer,
     inj_tx: &InputSender,
@@ -1052,7 +1105,7 @@ fn on_receive(
 /// `force_idr`, the loss counters. An RFI or keyframe ask also pokes the video thread's
 /// wait, which then ends unless a tick carried an ask less than a poke window ago
 /// (`send_pacing::ASK_EVERY`).
-fn note_loss_recovery(state: &AppState, msg: ControlMsg) {
+fn note_loss_recovery(state: &GsState, msg: ControlMsg) {
     match msg {
         ControlMsg::InvalidateFrames(first, last) => {
             // Merged with a range the video thread has not drained yet: each lost frame
@@ -1063,14 +1116,14 @@ fn note_loss_recovery(state: &AppState, msg: ControlMsg) {
                 None => (first, last),
             });
             drop(slot);
-            crate::capture::fire_poke(&state.gs.video_poke);
+            crate::capture::fire_poke(&state.video_poke);
             tracing::debug!(first, last, "control: RFI request → invalidate ref frames");
         }
         ControlMsg::Keyframe(ty) => {
             state
                 .force_idr
                 .store(true, std::sync::atomic::Ordering::SeqCst);
-            crate::capture::fire_poke(&state.gs.video_poke);
+            crate::capture::fire_poke(&state.video_poke);
             tracing::debug!(ty = %format_args!("{ty:#06x}"), "control: keyframe request");
         }
         ControlMsg::LossStats {
@@ -1257,7 +1310,7 @@ mod tests {
     /// A filtered socket on loopback, initialised as `Host::new` does, whose first read of a
     /// pass waits `idle`.
     fn filtered(
-        state: &std::sync::Arc<crate::host::AppState>,
+        state: &std::sync::Arc<crate::gamestream::GsState>,
         idle: std::time::Duration,
     ) -> (super::OwnerFilteredSocket, std::net::SocketAddr) {
         use rusty_enet::Socket;
@@ -1722,7 +1775,7 @@ mod tests {
             std::sync::Arc::new(NativePairing::load_with(Some(p.clone()), None, false).unwrap());
         let now = crate::clock::unix_secs();
 
-        // No registry wired (an AppState that never went through `serve`): ungoverned forever.
+        // No registry wired (a `GsState` that never went through `serve`): ungoverned forever.
         let a = super::SessionAccess::resolve(None, "ab12".into());
         assert_eq!(a.state.grants, GRANT_ALL);
         assert!(!a.state.run_out(now + 1_000_000));
@@ -1903,7 +1956,7 @@ mod tests {
         }
     }
 
-    fn launched_state() -> std::sync::Arc<crate::host::AppState> {
+    fn launched_state() -> std::sync::Arc<crate::gamestream::GsState> {
         let state = super::super::test_state();
         *state.launch.lock().unwrap() =
             launched(None).map(|l| super::LaunchSession { gcm_key: KEY, ..l });
@@ -2008,7 +2061,7 @@ mod tests {
         let state = launched_state();
         let pokes = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
         let counted = pokes.clone();
-        *state.gs.video_poke.lock().unwrap() = Some(std::sync::Arc::new(move || {
+        *state.video_poke.lock().unwrap() = Some(std::sync::Arc::new(move || {
             counted.fetch_add(1, Ordering::SeqCst);
         }));
         let mut peer = super::ControlPeer::new();
@@ -2128,7 +2181,7 @@ mod tests {
         use std::time::{Duration, Instant};
         let state = launched_state();
         let mut source = Waiting::default();
-        crate::capture::publish_poke(&mut source, &state.gs.video_poke);
+        crate::capture::publish_poke(&mut source, &state.video_poke);
         let interval = Duration::from_secs(2);
         let waiter = std::thread::spawn(move || {
             let frame = crate::capture::CapturedFrame {
@@ -2300,9 +2353,12 @@ mod tests {
     }
 
     /// A live session ends within a second once the owner's profile stops opening for its
-    /// device: a lock without it, or a sign-out. A listed device plays on.
+    /// device: a lock without it, or a sign-out, and its summary says `stopped_by_operator`. A
+    /// listed device plays on.
     #[test]
     fn a_session_ends_when_the_owner_s_lock_shuts_its_device_out() {
+        let _registry = crate::session_status::tests::registry_lock();
+        let (_row, life) = crate::session_status::tests::fake_compat();
         let owner = [0xcd; 32];
         let fp_hex = hex::encode(owner);
         let dir = crate::test_support::scratch();
@@ -2347,6 +2403,59 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert!(access.is_none());
+        let operator = Some(crate::events::SessionEndReason::StoppedByOperator);
+        assert_eq!(life.reason(), operator);
+    }
+
+    /// A Moonlight session's row shows the mask its input filter reads: the owner's gamepad-only
+    /// record, then a console edit of it, each within a tick.
+    #[test]
+    fn the_session_row_shows_the_mask_the_input_filter_reads() {
+        use crate::native_pairing::{Access, NativePairing};
+        let _registry = crate::session_status::tests::registry_lock();
+        let owner = [0x5a; 32];
+        let fp_hex = hex::encode(owner);
+        let p = crate::test_support::scratch().join("pf-gs-row-mask.json");
+        let np =
+            std::sync::Arc::new(NativePairing::load_with(Some(p.clone()), None, false).unwrap());
+        let only = |grants| Access {
+            grants,
+            expires_unix: None,
+            until_disconnect: false,
+        };
+        np.add_with_access("Deck", &fp_hex, Some(only(GRANT_GAMEPAD)))
+            .unwrap();
+        let state = launched_state();
+        *state.launch.lock().unwrap() = launched(None).map(|l| super::LaunchSession {
+            gcm_key: KEY,
+            owner_fp: Some(owner),
+            ..l
+        });
+        let _ = state.access.set(np.clone());
+        state.streaming.store(true, Ordering::SeqCst);
+        let _row = crate::session_status::register(crate::session_status::Registration {
+            plane: crate::events::Plane::Gamestream,
+            ..crate::session_status::Registration::fake(&fp_hex[..12])
+        });
+        let row_mask = || {
+            crate::session_status::snapshot()
+                .iter()
+                .find(|s| s.client == fp_hex[..12])
+                .map(|s| s.grants)
+        };
+        let mut access = None;
+        let mut peer = super::ControlPeer::new();
+        let (tx, _rx) = channel();
+        let (mut filter, mut rows) = (Vec::new(), Vec::new());
+        for grants in [GRANT_GAMEPAD, GRANT_GAMEPAD | GRANT_KEYBOARD] {
+            assert!(np.set_access(&fp_hex, only(grants)).unwrap());
+            super::tick_access(&mut access, &state, &mut peer, &tx);
+            filter.push(super::filter_mask(&access));
+            rows.push(row_mask());
+        }
+        assert_eq!(filter, [GRANT_GAMEPAD, GRANT_GAMEPAD | GRANT_KEYBOARD]);
+        assert_eq!(rows, filter.into_iter().map(Some).collect::<Vec<_>>());
+        let _ = std::fs::remove_file(&p);
     }
 
     /// A grant withdrawn mid-press lets go of what it covered: the key-up the client can no
@@ -2512,10 +2621,12 @@ mod tests {
     }
 
     /// A live session ends on the tick its owner's access runs out: on the deadline's own
-    /// second, and once the record is deleted. Both end it as a quit. Before that it plays on.
+    /// second, and once the record is deleted. Both end it as a quit, and its summary says
+    /// `stopped_by_operator` as a native session's does. Before that it plays on.
     #[test]
     fn a_live_session_ends_the_tick_its_access_runs_out() {
         use crate::native_pairing::{Access, NativePairing};
+        let _registry = crate::session_status::tests::registry_lock();
         let owner = [0xef; 32];
         let fp_hex = hex::encode(owner);
         let p = crate::test_support::scratch().join("pf-gs-access-ends.json");
@@ -2543,6 +2654,7 @@ mod tests {
                 ..l
             });
             let _ = state.access.set(np.clone());
+            let (_row, life) = crate::session_status::tests::fake_compat();
             let mut access = None;
             let mut peer = super::ControlPeer::new();
             let (tx, _rx) = channel();
@@ -2559,6 +2671,8 @@ mod tests {
                 "{why}: a quit, not a drop"
             );
             assert!(access.is_none(), "{why}");
+            let operator = Some(crate::events::SessionEndReason::StoppedByOperator);
+            assert_eq!(life.reason(), operator, "{why}");
         }
         let _ = std::fs::remove_file(&p);
     }

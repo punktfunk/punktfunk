@@ -39,7 +39,7 @@ compare, parse or key a map on a message.
 | `browser` | The browser client's shell, and the sentences its page server answers with |
 | `decky` | The Decky plugin (TypeScript-only) |
 | `host` | What the host sends as an id: reject reasons, API errors, diagnostics |
-| `tools` | Setup, the Windows wizard, the tray, the updater |
+| `tools` | Setup, the Windows wizard, the tray, the updater, the Linux seat supervisor |
 | `web` | The web console (TypeScript-only) |
 
 A new Rust part needs a feature of its name in `Cargo.toml`.

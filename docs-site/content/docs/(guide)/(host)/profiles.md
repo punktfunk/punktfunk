@@ -88,8 +88,16 @@ What changes once it is on:
   client reconnects. Nothing on your monitor is closed.
 - **Seats play your Steam games.** Every seat's Steam plays, updates and runs Proton from your
   Steam libraries while the files stay yours. A library on a filesystem other than btrfs, ext4,
-  xfs, f2fs or ZFS (OpenZFS 2.2 or later) stays hidden from seats. Games a seat installs go to
-  `/var/lib/punktfunk-seats/games`.
+  xfs, f2fs or ZFS (OpenZFS 2.2 or later) stays hidden from seats.
+
+  Steam's **Storage** page on a seat lists the seat's own Steam folder, your main library as
+  **Host library**, and your other libraries under their drives' names. A game installed into one
+  of your libraries is on every seat. A game in the seat's own folder is on that seat only. The
+  star marks where Steam installs.
+
+  With **Seats update your games** off, seats can't install into your libraries. They then see
+  **Shared games**, a folder at `/var/lib/punktfunk-seats/games` that every seat can install into.
+  Once it holds a game, it stays on the page whatever the setting.
 - **Seats get your non-Steam games**, with their art, launch options and Proton version. A seat
   plays them from your folder, and what a game writes there goes to the seat's own copy. Seats
   don't get a game when:

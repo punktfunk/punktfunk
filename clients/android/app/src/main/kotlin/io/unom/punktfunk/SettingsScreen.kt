@@ -1634,13 +1634,14 @@ internal fun SettingsGroup(
 }
 
 /**
- * A title + subtitle on the left, a Switch on the right. [enabled] greys out the whole row;
- * [field] is the overlay field this row writes, which is what its override marker keys on.
+ * A title on the left, over a subtitle if the title needs one, and a Switch on the right.
+ * [enabled] greys out the whole row; [field] is the overlay field this row writes, which is what
+ * its override marker keys on.
  */
 @Composable
 internal fun ToggleRow(
     title: String,
-    subtitle: String,
+    subtitle: String?,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     enabled: Boolean = true,
@@ -1657,11 +1658,13 @@ internal fun ToggleRow(
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = labelAlpha),
                 )
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = labelAlpha),
-                )
+                if (subtitle != null) {
+                    Text(
+                        subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = labelAlpha),
+                    )
+                }
             }
             Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
         }

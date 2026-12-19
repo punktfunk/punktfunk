@@ -693,7 +693,7 @@ async fn the_console_locks_a_profile_for_the_devices_it_chooses() {
     let _ = state.profiles.set(Arc::new(store));
     let der = b"moonlight-cert".to_vec();
     let moonlight = hex::encode(crate::https::sha256(&der));
-    state.paired.lock().unwrap().push(der);
+    state.gs.paired.lock().unwrap().push(der);
     let profiles = state.profiles.get().unwrap().clone();
     let owner = profiles.owner_id().unwrap();
     let app = test_app_native(state, np);
@@ -1463,7 +1463,7 @@ mod person {
         assert_ne!(status, StatusCode::BAD_GATEWAY, "answered on the door");
         let (status, _) = as_device(&app, end_game(), &listed).await;
         assert_eq!(status, StatusCode::BAD_GATEWAY, "sent to its seat");
-        let seat = crate::mgmt::owner::Target::Seat(WINDOWS_SEAT.into());
+        let seat = crate::seats::hosts::Target::Seat(WINDOWS_SEAT.into());
         assert_eq!(sup.called(), [seat.clone(), seat]);
     }
 }

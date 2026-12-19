@@ -19,9 +19,9 @@ use super::rtsp_wire::{
     Request, MAX_RTSP_HEADER,
 };
 use super::stream::{self, StreamConfig};
+use super::GsState;
 use super::{LaunchSession, AUDIO_PORT, CONTROL_PORT, RTSP_PORT, VIDEO_PORT};
 use crate::encode::Codec;
-use crate::host::AppState;
 use anyhow::{Context, Result};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -51,7 +51,7 @@ impl Drop for ConnGuard {
     }
 }
 
-pub fn spawn(state: Arc<AppState>) -> Result<()> {
+pub fn spawn(state: Arc<GsState>) -> Result<()> {
     let listener = super::tls::bind_exclusive((std::net::Ipv4Addr::UNSPECIFIED, RTSP_PORT).into())
         .with_context(|| format!("bind RTSP {RTSP_PORT}"))?;
     tracing::info!(port = RTSP_PORT, "RTSP listening");
@@ -95,7 +95,7 @@ pub fn spawn(state: Arc<AppState>) -> Result<()> {
     Ok(())
 }
 
-fn handle_conn(mut stream: TcpStream, state: Arc<AppState>) -> Result<()> {
+fn handle_conn(mut stream: TcpStream, state: Arc<GsState>) -> Result<()> {
     let peer = stream.peer_addr().ok();
     let _ = stream.set_read_timeout(Some(RTSP_READ_TIMEOUT));
     let deadline = Instant::now() + RTSP_REQUEST_DEADLINE;
@@ -120,7 +120,7 @@ fn handle_conn(mut stream: TcpStream, state: Arc<AppState>) -> Result<()> {
         }
     };
     // One request per TCP connection: moonlight-common-c reads until EOF, so
-    // we answer once and close. Session state lives in `AppState`.
+    // we answer once and close. Session state lives in `GsState`.
     let req = match key {
         Some(k) => read_sealed_message(&mut stream, &mut buf, deadline, &k)?,
         None => read_message(&mut stream, &mut buf, deadline)?,
@@ -178,7 +178,7 @@ fn read_message(
 /// launching IP is known — only from that source IP. `nvhttp` pins `/launch`
 /// to a client cert. Returns the session; `PLAY` needs keys/appid, others use
 /// it as a bool.
-fn authorized_launch(state: &AppState, peer: Option<SocketAddr>) -> Option<LaunchSession> {
+fn authorized_launch(state: &GsState, peer: Option<SocketAddr>) -> Option<LaunchSession> {
     let ls = (*state.launch.lock().unwrap_or_else(|e| e.into_inner()))?;
     match (ls.peer_ip, peer.map(|p| p.ip())) {
         (Some(want), Some(got)) if want != got => None,
@@ -187,9 +187,9 @@ fn authorized_launch(state: &AppState, peer: Option<SocketAddr>) -> Option<Launc
     }
 }
 
-// `&Arc<AppState>` not `&AppState`: PLAY's `'static` session-lost callback
+// `&Arc<GsState>` not `&GsState`: PLAY's `'static` session-lost callback
 // needs an owned clone.
-fn handle_request(req: &Request, state: &Arc<AppState>, peer: Option<SocketAddr>) -> String {
+fn handle_request(req: &Request, state: &Arc<GsState>, peer: Option<SocketAddr>) -> String {
     match req.method.as_str() {
         "OPTIONS" => response(
             &req.cseq,
@@ -262,7 +262,7 @@ fn handle_request(req: &Request, state: &Arc<AppState>, peer: Option<SocketAddr>
             }
             match stream_config(&map, super::apps::by_id(ls.appid).as_ref()) {
                 Some(mut cfg) => {
-                    let owner = (state.gs.joined.lock().unwrap_or_else(|e| e.into_inner()))
+                    let owner = (state.joined.lock().unwrap_or_else(|e| e.into_inner()))
                         .as_ref()
                         .map(|(_, d)| (d.stream_hdr(), d.format));
                     if !follow_joined_hdr(&mut cfg, &map, owner.map(|o| o.0)) {
@@ -289,17 +289,13 @@ fn handle_request(req: &Request, state: &Arc<AppState>, peer: Option<SocketAddr>
                         return response_status("406 Not Acceptable", &req.cseq, &[], None);
                     }
                     tracing::info!(?cfg, "RTSP ANNOUNCE — negotiated stream config");
-                    *state.gs.stream.lock().unwrap_or_else(|e| e.into_inner()) = Some(cfg);
+                    *state.stream.lock().unwrap_or_else(|e| e.into_inner()) = Some(cfg);
                 }
                 None => tracing::warn!("RTSP ANNOUNCE — missing required video config keys"),
             }
             let ap = audio_params(&map, gs_encryption_offer());
             tracing::info!(?ap, "RTSP ANNOUNCE — negotiated audio params");
-            *state
-                .gs
-                .audio_params
-                .lock()
-                .unwrap_or_else(|e| e.into_inner()) = ap;
+            *state.audio_params.lock().unwrap_or_else(|e| e.into_inner()) = ap;
             response(&req.cseq, &[], None)
         }
         "PLAY" => {
@@ -308,7 +304,6 @@ fn handle_request(req: &Request, state: &Arc<AppState>, peer: Option<SocketAddr>
                 return response_status("401 Unauthorized", &req.cseq, &[], None);
             };
             let cfg = state
-                .gs
                 .stream
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -318,13 +313,12 @@ fn handle_request(req: &Request, state: &Arc<AppState>, peer: Option<SocketAddr>
             let on_lost: super::OnSessionLost = {
                 let st = state.clone();
                 Arc::new(move || {
-                    st.end_session("client unreachable");
+                    st.end_lost("client unreachable");
                 })
             };
             // A launch that joined a native session shares its screen: it launches no app of its
             // own, and its audio taps the owner's sink.
             let joined = state
-                .gs
                 .joined
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -344,10 +338,10 @@ fn handle_request(req: &Request, state: &Arc<AppState>, peer: Option<SocketAddr>
                         state.force_idr.clone(),
                         state.rfi_range.clone(),
                         state.loss_stats.clone(),
-                        state.gs.video_hdr.clone(),
-                        state.gs.video_poke.clone(),
+                        state.video_hdr.clone(),
+                        state.video_poke.clone(),
                         video_key,
-                        state.gs.video_cap.clone(),
+                        state.video_cap.clone(),
                         state.stats.clone(),
                         on_lost.clone(),
                         &state.media,
@@ -356,14 +350,9 @@ fn handle_request(req: &Request, state: &Arc<AppState>, peer: Option<SocketAddr>
                         // distinction as the native close code; teardown policy keys off it.
                         stream::GameLifetime {
                             quit: state.quit.clone(),
-                            preempted: state.gs.preempted.clone(),
+                            preempted: state.preempted.clone(),
                             hold: std::sync::Mutex::new(
-                                state
-                                    .gs
-                                    .hold
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .take(),
+                                state.hold.lock().unwrap_or_else(|e| e.into_inner()).take(),
                             ),
                             fingerprint: ls.owner_fp.map(hex::encode),
                             owner_ip: ls.peer_ip,
@@ -386,11 +375,7 @@ fn handle_request(req: &Request, state: &Arc<AppState>, peer: Option<SocketAddr>
                 tracing::info!("RTSP PLAY — starting audio stream");
                 let params = audio::AudioParams {
                     host_audio: ls.host_audio,
-                    ..*state
-                        .gs
-                        .audio_params
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
+                    ..*state.audio_params.lock().unwrap_or_else(|e| e.into_inner())
                 };
                 audio::start(
                     state.audio_streaming.clone(),
@@ -1256,7 +1241,7 @@ mod tests {
     /// the media ports keep the hex ping payload.
     #[test]
     fn setup_control_hands_out_decimal_connect_data() {
-        let host = crate::host::Host {
+        let host = crate::identity::Host {
             hostname: "t".into(),
             uniqueid: "id".into(),
             http_port: super::super::HTTP_PORT,
@@ -1268,11 +1253,7 @@ mod tests {
         let stats = crate::stats_recorder::StatsRecorder::new(
             std::env::temp_dir().join(format!("pf-rtsp-stats-{}", std::process::id())),
         );
-        let st = Arc::new(AppState::new(
-            host,
-            stats,
-            super::super::GsState::new(identity),
-        ));
+        let st = Arc::new(GsState::new(identity, host, stats));
         // SETUP is gated on a live `/launch`.
         *st.launch.lock().unwrap() = Some(LaunchSession {
             gcm_key: [0; 16],

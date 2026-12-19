@@ -65,11 +65,9 @@ use super::*;
 /// Knocks in these tests come from the LAN unless the test is about a WAN knock. An unknown
 /// source classifies as WAN, which the approve endpoint refuses.
 const LAN_KNOCK: std::net::IpAddr = std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 44));
-#[cfg(feature = "gamestream")]
-use crate::gamestream::cert::ServerIdentity;
 use crate::gamestream::{LaunchSession, HTTPS_PORT, HTTP_PORT};
-use crate::host::Host;
 use crate::https::{PeerAddr, PeerCertFingerprint};
+use crate::identity::Host;
 use crate::native_pairing::{Relay, Via};
 use axum::body::Body;
 use axum::http::{Method, StatusCode};
@@ -102,12 +100,7 @@ fn test_state() -> Arc<AppState> {
         os_chain: "linux/arch/steamos".into(),
         os_name: "SteamOS".into(),
     };
-    Arc::new(AppState::new(
-        host,
-        test_stats(),
-        #[cfg(feature = "gamestream")]
-        crate::gamestream::GsState::new(ServerIdentity::ephemeral().expect("ephemeral identity")),
-    ))
+    Arc::new(AppState::new(host, crate::gamestream::test_state()))
 }
 
 /// One identified plugin, so the id-scoped routes have something to accept and something to
@@ -146,7 +139,7 @@ fn from_loopback(app: Router) -> Router {
 
 /// [`test_app_on`] with no transport in front: nothing stamps a peer.
 fn unstamped_app(state: Arc<AppState>, token: Option<&str>, box_library: bool) -> Router {
-    let stats = state.stats.clone();
+    let stats = test_stats();
     app(
         state,
         Some(token.unwrap_or("test-secret").to_string()),
@@ -173,9 +166,9 @@ fn unstamped_app(state: Arc<AppState>, token: Option<&str>, box_library: bool) -
 fn test_app_door(
     state: Arc<AppState>,
     np: Option<Arc<crate::native_pairing::NativePairing>>,
-    seats: Arc<dyn crate::mgmt::owner::Seats>,
+    seats: Arc<dyn crate::seats::hosts::Seats>,
 ) -> Router {
-    let stats = state.stats.clone();
+    let stats = test_stats();
     from_loopback(app(
         state,
         Some("test-secret".to_string()),
@@ -200,7 +193,7 @@ fn test_app_door(
 /// A seat host whose person token is `token` and whose own profile is `profile`. It reads the
 /// box's library where the environment names one, as `run` does.
 fn test_app_seat(state: Arc<AppState>, token: &str, profile: &'static str) -> Router {
-    let stats = state.stats.clone();
+    let stats = test_stats();
     let person = super::person_session::PersonAuth::new(token.to_string(), move || {
         Some(profile.to_string())
     });
@@ -226,7 +219,7 @@ fn test_app_seat(state: Arc<AppState>, token: &str, profile: &'static str) -> Ro
 
 /// A host that is serving browsers. Only the CORS lane differs, and it differs entirely.
 fn test_app_browser(state: Arc<AppState>) -> Router {
-    let stats = state.stats.clone();
+    let stats = test_stats();
     from_loopback(app(
         state,
         Some("test-secret".to_string()),
@@ -249,7 +242,7 @@ fn test_app_browser(state: Arc<AppState>) -> Router {
 
 fn test_app_native(state: Arc<AppState>, np: Arc<crate::native_pairing::NativePairing>) -> Router {
     // Paired-cert tests inject a fingerprint (cert branch wins); others use `send`'s bearer.
-    let stats = state.stats.clone();
+    let stats = test_stats();
     from_loopback(app(
         state,
         Some("test-secret".to_string()),
@@ -457,7 +450,7 @@ static EVENTS_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(
 /// An app whose access store lives in `access_dir`, with a second identified plugin (`other`)
 /// beside `demo` so ownership can be checked both ways. The requested dir must exist.
 fn test_app_access(state: Arc<AppState>, access_dir: &std::path::Path) -> Router {
-    let stats = state.stats.clone();
+    let stats = test_stats();
     from_loopback(app(
         state,
         Some("test-secret".to_string()),

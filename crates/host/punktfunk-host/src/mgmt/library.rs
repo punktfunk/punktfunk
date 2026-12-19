@@ -2011,7 +2011,7 @@ enum Looked {
 
 /// The host that keeps a cover this host can't read, and its ledger row.
 struct ArtHost {
-    host: super::owner::Target,
+    host: crate::seats::hosts::Target,
     row: pf_seats::Seat,
     /// The cover's path under `/api/v1/`.
     path: String,
@@ -2035,7 +2035,7 @@ impl ArtHost {
         if on_seat {
             let seat = format!("{:032x}", view.reach.seat?);
             let row = crate::seats::recent_ledger().seat(&seat)?.0.clone();
-            let host = super::owner::Target::Seat(seat);
+            let host = crate::seats::hosts::Target::Seat(seat);
             return Some(ArtHost {
                 host,
                 row,
@@ -2053,7 +2053,7 @@ impl ArtHost {
             .flatten()?
             .clone();
         Some(ArtHost {
-            host: super::owner::Target::Owner,
+            host: crate::seats::hosts::Target::Owner,
             row,
             path,
             profile: view.layer().map(str::to_owned),
@@ -2065,7 +2065,7 @@ impl ArtHost {
     /// session. Blocking.
     fn fetch(&self, turn: &crate::seats::Turn) -> Option<(Vec<u8>, String)> {
         let ask = |path: String| image_from(&self.row, path, turn);
-        if let super::owner::Target::Seat(_) = self.host {
+        if let crate::seats::hosts::Target::Seat(_) = self.host {
             return crate::library::checked_art(ask(self.path.clone())?.0);
         }
         let profile = self.profile.as_deref();
@@ -2082,9 +2082,11 @@ fn image_from(
     path: String,
     turn: &crate::seats::Turn,
 ) -> Option<(Vec<u8>, String)> {
-    let call = super::owner::Forwarded::get(path);
+    let call = crate::seats::hosts::Forwarded::get(path);
     match crate::seats::forward_in(seat, call, turn, crate::library::MAX_ART_BYTES)? {
-        super::owner::Answer::Reply(200, Some(ctype), bytes) if ctype.starts_with("image/") => {
+        crate::seats::hosts::Answer::Reply(200, Some(ctype), bytes)
+            if ctype.starts_with("image/") =>
+        {
             Some((bytes, ctype))
         }
         _ => None,

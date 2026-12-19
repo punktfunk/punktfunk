@@ -53,6 +53,7 @@ pub(crate) use discovery::{
     SteamGameWatch,
 };
 pub(crate) use heads::list_monitors;
+pub(crate) use spawn::log_silent_spawn;
 pub(crate) use splash::run as splash_run;
 pub(crate) use steam_launch::{
     flatpak_with_args, home_steam_pid, is_steam_launch, launch_into_session,
@@ -466,6 +467,7 @@ impl GamescopeDisplay {
         }
         self.spawned_nested_launch = true;
         let pid = proc.child.id();
+        proc.list_log();
         let mut out = VirtualOutput::owned(
             node_id,
             Some((mode.width, mode.height, mode.refresh_hz)),

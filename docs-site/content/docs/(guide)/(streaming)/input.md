@@ -155,7 +155,8 @@ On Android 9 and 10 the row sits at the top of the screen. On an iPad with a key
 showing the keyboard brings up the row alone, along the bottom of the screen.
 
 To choose the row's buttons, open **Quick actions** in settings, then **Keyboard row**. A button
-is a key or any [quick action](/docs/shortcuts#the-quick-action-dial).
+is a key or any [quick action](/docs/shortcuts#the-quick-action-dial). To hide the row, turn off
+**Show keyboard row** there.
 
 | | Android | iPhone and iPad |
 |---|---|---|

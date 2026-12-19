@@ -2,8 +2,8 @@
 //!
 //! [`provision_steam`] makes a Steam under the seat's home, cloned from a [`SteamSource`] when
 //! there is one, the links that name it ([`link_steam`]), and a library list that names that
-//! Steam, then the shared games folder. It never fails the seat: without a clone Steam
-//! downloads itself on first run, and without the list it offers games again.
+//! Steam. It never fails the seat: without a clone Steam downloads itself on first run, and
+//! without the list it offers games again.
 //!
 //! The clone runs as the source's user: root reading a user's tree would follow what that user
 //! links. A Steam root another user owns is no source of a user's ([`steam_source_of`]).
@@ -159,8 +159,7 @@ fn find_source(users: &[Passwd], owner: impl Fn(&Path) -> Option<u32>) -> Option
 }
 
 /// A Steam under the seat's home, cloned from `source` when there is one, the links that name it
-/// ([`link_steam`]), and a library list that names that Steam, then the shared games folder.
-/// Never fails the seat: without a clone Steam downloads itself on first run, and without the
+/// ([`link_steam`]), and a library list that names that Steam. Never fails the seat: without a clone Steam downloads itself on first run, and without the
 /// list it offers games again.
 pub(super) fn provision_steam(
     state: &Path,
@@ -276,10 +275,9 @@ fn clone_names(src: &SteamSource) -> std::io::Result<Vec<String>> {
     Ok(out)
 }
 
-/// Writes the seat's first Steam library list: its own Steam, then the shared games folder as
-/// the seat sees it. Steam keeps entry `0` for its own install and drops a folder listed there
-/// at sign-in. Steam owns the file afterwards, and [`super::libraries::register`] adds the games
-/// folder if it goes.
+/// Writes the seat's first Steam library list: its own Steam, which Steam expects at entry `0`.
+/// Steam owns the file afterwards, and [`super::libraries::register`] adds the folders the seat is
+/// shown at each start.
 ///
 /// The folder was copied from another user's Steam, so root goes down by handle and creates the
 /// file only where nothing is. A link at any step is never followed or written through.
@@ -297,12 +295,7 @@ fn write_library_folders(seat: &Passwd) -> std::io::Result<()> {
         Err(Errno::EXIST) => return Ok(()),
         Err(e) => return Err(e.into()),
     };
-    let folders = [
-        steam.to_string_lossy().into_owned(),
-        super::libraries::games_view()
-            .to_string_lossy()
-            .into_owned(),
-    ];
+    let folders = [steam.to_string_lossy().into_owned()];
     let mut file = std::fs::File::from(file);
     file.write_all(crate::steam::library_folders_vdf(&folders).as_bytes())?;
     std::os::unix::fs::fchown(&file, Some(seat.uid), Some(seat.gid))
@@ -343,10 +336,9 @@ mod tests {
         }
     }
 
-    /// A new seat's list names its own Steam at entry 0, the games folder's view after it, and a
-    /// list Steam already wrote stays.
+    /// A new seat's list names its own Steam, and a list Steam already wrote stays.
     #[test]
-    fn a_new_seat_lists_its_own_steam_first() {
+    fn a_new_seat_lists_its_own_steam() {
         let temp = tempfile::tempdir().unwrap();
         let seat = seat_at(&temp.path().join("home"));
         std::fs::create_dir(&seat.home).unwrap();
@@ -354,13 +346,7 @@ mod tests {
         write_library_folders(&seat).unwrap();
         let file = steam.join("steamapps/libraryfolders.vdf");
         let listed = crate::steam::library_paths(&std::fs::read_to_string(&file).unwrap());
-        assert_eq!(
-            listed,
-            [
-                steam.to_string_lossy().into_owned(),
-                "/run/media/punktfunk/games".to_owned(),
-            ]
-        );
+        assert_eq!(listed, [steam.to_string_lossy()]);
         std::fs::write(&file, "steam's own").unwrap();
         write_library_folders(&seat).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "steam's own");

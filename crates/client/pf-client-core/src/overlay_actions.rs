@@ -372,6 +372,8 @@ pub struct OverlayConfig {
     /// The keyboard row in order. `None` is a row the player never edited, which
     /// follows the client's default set; an empty list is no row.
     pub row: Option<Vec<RowSlot>>,
+    /// The player switched the row off; `row` keeps its buttons.
+    pub row_hidden: bool,
 }
 
 /// On-disk blob. Every field defaults so parse stays lenient.
@@ -384,6 +386,8 @@ struct Raw {
     pad: PadConfig,
     #[serde(skip_serializing_if = "Option::is_none")]
     row: Option<Vec<Option<String>>>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    row_hidden: bool,
 }
 
 impl OverlayConfig {
@@ -413,6 +417,7 @@ impl OverlayConfig {
             shortcuts: Vec::new(),
             pad: PadConfig::default(),
             row: None,
+            row_hidden: false,
         }
     }
 
@@ -450,6 +455,7 @@ impl OverlayConfig {
             shortcuts,
             pad: raw.pad,
             row,
+            row_hidden: raw.row_hidden,
         }
     }
 
@@ -467,6 +473,7 @@ impl OverlayConfig {
                 .row
                 .as_ref()
                 .map(|row| row.iter().map(|b| Some(b.id())).collect()),
+            row_hidden: self.row_hidden,
         };
         serde_json::to_string(&raw).expect("plain data serializes")
     }

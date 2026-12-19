@@ -52,10 +52,11 @@ pub(crate) async fn stop_session(
     if q.reason.as_deref() == Some("power") {
         crate::power::set_closing(true);
     }
-    let was_streaming = st.app.quit_session("management API stop");
-    // Native sessions run off the GameStream registry; `quit_session` does not reach them.
+    // Every row's reason first, a Moonlight row's included: its loop ends as `host_ended` once
+    // `quit_session` lowers the flag. Native rows have no other stop.
     let native = crate::session_status::count();
     crate::session_status::stop_all_quit();
+    let was_streaming = st.app.gs.quit_session("management API stop");
     tracing::info!(
         was_streaming,
         native_sessions = native,
@@ -1107,15 +1108,15 @@ pub(crate) async fn clear_session_settings(
     )
 )]
 pub(crate) async fn request_idr(State(st): State<Arc<MgmtState>>) -> Response {
-    let gs = st.app.streaming.load(Ordering::SeqCst);
+    let gs = st.app.gs.streaming.load(Ordering::SeqCst);
     let native = crate::session_status::count();
     if !gs && native == 0 {
         return api_error(StatusCode::CONFLICT, "no active video stream");
     }
     if gs {
-        st.app.force_idr.store(true, Ordering::SeqCst);
+        st.app.gs.force_idr.store(true, Ordering::SeqCst);
     }
-    // Native sessions take IDR from the registry flag, not `app.force_idr`.
+    // Native sessions take IDR from the registry flag, not `app.gs.force_idr`.
     crate::session_status::force_idr_all();
     StatusCode::ACCEPTED.into_response()
 }

@@ -238,7 +238,8 @@ mod imp {
     /// The host's end of the VR driver socket, for as long as the host runs with the gate on.
     pub(crate) struct VrHost {
         server: VrServer,
-        /// The session that holds the driver's one slot, until its source has dropped.
+        /// The session that holds the driver's one slot, until that session drops or a reconnect
+        /// or a steal evicts it. The record outlives each of the session's sources.
         holder: Mutex<Option<VrHolder>>,
         steamvr: Arc<dyn steamvr::Steamvr>,
         /// SteamVR as VR sessions hold it; `ran` wakes a wait for a stop to finish.
@@ -388,6 +389,9 @@ mod imp {
         /// the driver socket and held by `holder`. Its source starts once a driver connects.
         /// `None` is a plain session: an eye size the wire cannot carry. A slot another session
         /// holds is [`VrHeld`]. Haptics the driver sent before the session opened are dropped.
+        /// The session's claim on SteamVR counts before it takes the slot: a session evicted
+        /// for it that drops meanwhile still finds a claim, so its release stops no SteamVR
+        /// under this one. An open that fails gives its claim back.
         pub(in crate::native) fn open(
             self: &Arc<Self>,
             headset: &VrHeadset,
@@ -406,14 +410,24 @@ mod imp {
                 depth: POOL_DEPTH,
                 encoder_modifiers: None,
             };
-            let mut slot = self.holder.lock().unwrap_or_else(|e| e.into_inner());
-            if slot.is_some() {
-                return Err(VrHeld.into());
+            {
+                let mut run = self.run.lock().unwrap_or_else(|e| e.into_inner());
+                run.claims += 1;
+                run.epoch += 1;
             }
-            let source = self
-                .server
-                .open(spec.clone())
-                .context("open a vr session")?;
+            let mut slot = self.holder.lock().unwrap_or_else(|e| e.into_inner());
+            let source = match slot.is_some() {
+                true => Err(VrHeld.into()),
+                false => self.server.open(spec.clone()).context("open a vr session"),
+            };
+            let source = match source {
+                Ok(source) => source,
+                Err(e) => {
+                    drop(slot);
+                    self.release(false);
+                    return Err(e);
+                }
+            };
             tracing::info!(eye_width = eye.0, eye_height = eye.1, "vr session opened");
             #[cfg(test)]
             tests::OPENED.fetch_add(1, Ordering::Relaxed);
@@ -422,11 +436,6 @@ mod imp {
             let (stop, quit) = (holder.stop.clone(), holder.quit.clone());
             *slot = Some(holder);
             drop(slot);
-            {
-                let mut run = self.run.lock().unwrap_or_else(|e| e.into_inner());
-                run.claims += 1;
-                run.epoch += 1;
-            }
             let session = VrSession {
                 host: self.clone(),
                 stop,
@@ -444,8 +453,8 @@ mod imp {
             Ok(Some((answer, session)))
         }
 
-        /// Stop the session holding the slot when it is `identity`'s, or the one `resume` names
-        /// under the same identity, and return its stop flag. The rules of
+        /// Evict the session holding the slot when it is `identity`'s, or the one `resume` names
+        /// under the same identity ([`Self::evict`]). `true` when one was evicted. The rules of
         /// [`preempt_same_identity`](crate::vdisplay::admission::preempt_same_identity) and
         /// [`preempt_resumed`](crate::vdisplay::admission::preempt_resumed): an anonymous
         /// client stops only the session it resumes.
@@ -453,24 +462,53 @@ mod imp {
             &self,
             identity: Option<[u8; 32]>,
             resume: Option<[u8; 16]>,
-        ) -> Option<Arc<AtomicBool>> {
-            let holder = self.holder.lock().unwrap_or_else(|e| e.into_inner());
-            let h = holder.as_ref().filter(|h| h.owned_by(identity, resume))?;
+        ) -> bool {
+            self.evict(|h| h.owned_by(identity, resume))
+        }
+
+        /// Evict the session whose stop flag is `live` while it holds the slot
+        /// ([`Self::evict`]).
+        pub(in crate::native) fn steal(&self, live: &Arc<AtomicBool>) {
+            self.evict(|h| Arc::ptr_eq(&h.stop, live));
+        }
+
+        /// Stop the session holding the slot when `which` picks it, end its session on the
+        /// driver and free the slot, all under the slot's lock. The next open finds the driver
+        /// free at once, however long the evicted session takes to see its stop: before its
+        /// bring-up nothing reads it. An evicted session reaches the driver no more
+        /// ([`Self::while_held`]).
+        fn evict(&self, which: impl FnOnce(&VrHolder) -> bool) -> bool {
+            let mut slot = self.holder.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(h) = slot.take_if(|h| which(h)) else {
+                return false;
+            };
             h.stop.store(true, Ordering::SeqCst);
-            Some(h.stop.clone())
+            self.server.end_session();
+            true
         }
 
         /// The stop flag of the session holding the slot. A client's own session has already
-        /// been preempted and released by the time its reconnect asks.
+        /// been evicted by the time its reconnect asks.
         pub(in crate::native) fn held(&self) -> Option<Arc<AtomicBool>> {
             let holder = self.holder.lock().unwrap_or_else(|e| e.into_inner());
             holder.as_ref().map(|h| h.stop.clone())
         }
 
-        /// Whether the session with `stop` still holds the slot.
-        pub(in crate::native) fn holds(&self, stop: &Arc<AtomicBool>) -> bool {
+        /// A new source on the driver for the session whose stop flag is `stop`, while it holds
+        /// the slot ([`Self::while_held`]).
+        fn reopen(&self, stop: &Arc<AtomicBool>, spec: SessionSpec) -> Result<VrCapturer> {
+            let opened = self.while_held(stop, || self.server.open(spec));
+            let stopped = || anyhow::anyhow!("the session stopped while its vr source started");
+            opened.unwrap_or_else(|| Err(stopped()))
+        }
+
+        /// `f` run under the slot's lock while the session whose stop flag is `stop` holds the
+        /// slot; `None` once its drop or an eviction freed it. A session out of the slot reaches
+        /// the driver no more: no source, no pose, no haptic.
+        fn while_held<T>(&self, stop: &Arc<AtomicBool>, f: impl FnOnce() -> T) -> Option<T> {
             let holder = self.holder.lock().unwrap_or_else(|e| e.into_inner());
-            holder.as_ref().is_some_and(|h| Arc::ptr_eq(&h.stop, stop))
+            let held = holder.as_ref().is_some_and(|h| Arc::ptr_eq(&h.stop, stop));
+            held.then(f)
         }
 
         /// Start SteamVR when none of its processes runs, after any stop in progress has ended,
@@ -1014,9 +1052,10 @@ mod imp {
     }
 
     impl Drop for VrSession {
-        /// The source drops first, which frees the driver's slot; only then does the holder
-        /// record clear, so a reconnect that waits on it finds the slot free. The session's hold
-        /// on SteamVR goes last.
+        /// The source drops first, which ends the session on the driver; only then does the
+        /// holder record clear, so an open that finds the slot free finds the driver free. After
+        /// an eviction the record in the slot is the next session's, and it stays. The session's
+        /// hold on SteamVR goes last.
         fn drop(&mut self) {
             drop(self.source.take());
             {
@@ -1037,13 +1076,15 @@ mod imp {
         pub(in crate::native) fn poses(&self) -> VrPoses {
             VrPoses {
                 host: self.host.clone(),
+                stop: self.stop.clone(),
                 clock: self.clock.clone(),
                 gate: PoseGate::default(),
             }
         }
 
         /// A pipeline on the source's first frame: the source opened at the handshake, then a
-        /// new one each time the last one died. Waits for a driver to start the source in
+        /// new one each time the last one died, while the session holds the slot
+        /// ([`VrHost::reopen`]). Waits for a driver to start the source in
         /// one-second slices that check `stopping`: up to [`RETURN_WITHIN`], or [`START_WITHIN`]
         /// from a launch, this session's or one under way. A slice starts SteamVR once when none
         /// of its processes runs: at bring-up, and once more after the session's first frame.
@@ -1060,7 +1101,7 @@ mod imp {
             loop {
                 let mut source = match self.source.take() {
                     Some(source) => source,
-                    None => self.host.server.open(self.spec.clone())?,
+                    None => self.host.reopen(&self.stop, self.spec.clone())?,
                 };
                 loop {
                     if stopping() {
@@ -1162,13 +1203,15 @@ mod imp {
         }
 
         /// The held frame, stamped `pts_ns`, was submitted. The driver's haptic pulses leave
-        /// beside it.
+        /// beside it, while this session holds the slot ([`VrHost::while_held`]).
         pub(in crate::native::stream) fn submitted(&mut self, pts_ns: u64, conn: &SessionLink) {
             if self.sent.len() == SENT_KEPT {
                 self.sent.pop_front();
             }
             self.sent.push_back((pts_ns, self.held));
-            for pulse in self.host.server.drain_haptics().iter().filter_map(pulse) {
+            let host = &self.host;
+            let haptics = host.while_held(&self.stop, || host.server.drain_haptics());
+            for pulse in haptics.unwrap_or_default().iter().filter_map(pulse) {
                 let _ = conn.send_datagram(pulse.encode().to_vec());
             }
         }
@@ -1265,16 +1308,21 @@ mod imp {
     /// that reads its datagrams.
     pub(in crate::native) struct VrPoses {
         host: Arc<VrHost>,
+        /// The stop flag of the session these poses are for.
+        stop: Arc<AtomicBool>,
         clock: Arc<SessionClock>,
         gate: PoseGate,
     }
 
     impl VrPoses {
-        /// Write `p` to the plane unless a newer pose was written. The head and the eyes always
-        /// go in; the controllers only with `hands`, the session's gamepad grant.
+        /// Write `p` to the plane unless a newer pose was written, while the session holds the
+        /// slot ([`VrHost::while_held`]). The head and the eyes always go in; the controllers
+        /// only with `hands`, the session's gamepad grant.
         pub(in crate::native) fn take(&mut self, p: &Pose, hands: bool) {
             if self.gate.take(p.seq) {
-                self.host.server.write_pose(&sample(p, &self.clock, hands));
+                let sample = sample(p, &self.clock, hands);
+                let host = &self.host;
+                host.while_held(&self.stop, || host.server.write_pose(&sample));
             }
         }
     }
@@ -1692,11 +1740,7 @@ mod imp {
             let server = VrServer::bind(&path).expect("bind the vr socket");
             let link = DriverLink::connect(&path, &[FormatModifier::new(pf_vr::proto::XB24, 0)])
                 .expect("a driver connects");
-            let mut poses = VrPoses {
-                host: host(server),
-                clock: Arc::new(SessionClock::new()),
-                gate: PoseGate::default(),
-            };
+            let mut poses = poses(server);
             let at = |seq: u32, x: f32| Pose {
                 seq,
                 head: Some(BodyPose {
@@ -1723,11 +1767,7 @@ mod imp {
             let server = VrServer::bind(&path).expect("bind the vr socket");
             let link = DriverLink::connect(&path, &[FormatModifier::new(pf_vr::proto::XB24, 0)])
                 .expect("a driver connects");
-            let mut poses = VrPoses {
-                host: host(server),
-                clock: Arc::new(SessionClock::new()),
-                gate: PoseGate::default(),
-            };
+            let mut poses = poses(server);
             let pose = Pose {
                 seq: 1,
                 head: Some(body(1.0)),
@@ -1755,6 +1795,23 @@ mod imp {
                 run: Mutex::default(),
                 ran: Condvar::new(),
             })
+        }
+
+        /// Poses into `server`'s plane from a session that holds the slot.
+        fn poses(server: VrServer) -> VrPoses {
+            let (host, stop) = (host(server), Arc::new(AtomicBool::new(false)));
+            *host.holder.lock().unwrap() = Some(VrHolder {
+                identity: None,
+                session: [0; 16],
+                stop: stop.clone(),
+                quit: Arc::default(),
+            });
+            VrPoses {
+                host,
+                stop,
+                clock: Arc::new(SessionClock::new()),
+                gate: PoseGate::default(),
+            }
         }
 
         /// A VR session on a driver socket in `dir`, with no driver: its source waits.
@@ -1829,7 +1886,8 @@ mod imp {
             );
         }
 
-        /// Two VR asks with no session live: the first takes the slot, the second is busy.
+        /// Two VR asks with no session live: the first takes the slot, the second is busy and
+        /// gives its claim back.
         #[test]
         fn a_second_ask_at_once_is_busy() {
             let dir = tempfile::tempdir().expect("a runtime dir");
@@ -1859,6 +1917,11 @@ mod imp {
             assert!(matches!(first, Ok(Some(_))), "the first ask");
             let second = host.open(&headset, mode, &clock, holder());
             assert!(second.is_err_and(|e| e.is::<VrHeld>()), "the second ask");
+            assert_eq!(
+                host.run.lock().unwrap().claims,
+                1,
+                "the first ask's claim alone"
+            );
         }
 
         /// An encoder whose AUs echo the stamp of the frame they encode: `per` AUs of 80 bytes
@@ -2054,12 +2117,26 @@ mod imp {
             assert_eq!(whole_aus(&msgs), [(9, Some(pose_of(9)))]);
         }
 
-        /// A reconnect from the session's own client stops it and waits for the slot; another
-        /// client, or an anonymous one, stops nothing.
+        /// An eviction raises the stop before it ends the source: the loss the stream then reads
+        /// ends the session cleanly, as a stop does, not as an error.
+        #[test]
+        fn a_stopped_sessions_capture_loss_ends_it_cleanly() {
+            let dir = tempfile::tempdir().expect("a runtime dir");
+            let mut f = super::super::super::swap::tests::fake();
+            f.st.vr = Some(session(dir.path()));
+            f.st.facts.life.end(crate::events::SessionEndReason::Stolen);
+            let lost =
+                f.st.on_capture_lost(anyhow::anyhow!("the vr session ended"));
+            assert!(matches!(lost, Ok(false)), "{lost:?}");
+        }
+
+        /// A reconnect from the session's own client stops it, ends it on the driver and frees
+        /// the slot at once; another client, or an anonymous one, stops nothing. The stopped
+        /// session opens no source again.
         #[test]
         fn only_the_holders_own_client_preempts_it() {
             let dir = tempfile::tempdir().expect("a runtime dir");
-            let mut vr = session(dir.path());
+            let vr = session(dir.path());
             let (me, session_id) = (Some([7; 32]), [3; 16]);
             *vr.host.holder.lock().unwrap() = Some(VrHolder {
                 identity: me,
@@ -2068,17 +2145,81 @@ mod imp {
                 quit: Arc::default(),
             });
             let host = vr.host.clone();
-            assert!(host.preempt(Some([8; 32]), Some(session_id)).is_none());
-            assert!(host.preempt(None, None).is_none());
-            let stop = host.preempt(me, None).expect("its own client");
-            assert!(stop.load(Ordering::SeqCst) && host.holds(&stop));
-            drop(vr.source.take());
-            assert!(
-                host.holds(&stop),
-                "the record outlives its source until the session drops"
+            assert!(!host.preempt(Some([8; 32]), Some(session_id)));
+            assert!(!host.preempt(None, None));
+            assert!(host.held().is_some() && !vr.stop.load(Ordering::SeqCst));
+            assert!(host.preempt(me, None), "its own client");
+            assert!(vr.stop.load(Ordering::SeqCst) && host.held().is_none());
+            let source = vr.source.as_ref().expect("the session's source");
+            assert!(!source.is_alive(), "its session on the driver ended");
+            let again = host.reopen(&vr.stop, vr.spec.clone());
+            assert!(again.is_err(), "an evicted session opened a source");
+        }
+
+        /// A steal's evicted session holds nothing of the next one: its late drop leaves the
+        /// next session's slot, source and claim, and its poses never reach the plane.
+        #[test]
+        fn an_evicted_session_leaves_the_next_one_alone() {
+            use pf_vr::proto::driver::DriverLink;
+            use pf_vr::proto::msg::FormatModifier;
+            let dir = tempfile::tempdir().expect("a runtime dir");
+            let path = dir.path().join("vr.sock");
+            let host = host(VrServer::bind(&path).expect("bind the vr socket"));
+            let link = DriverLink::connect(&path, &[FormatModifier::new(pf_vr::proto::XB24, 0)])
+                .expect("a driver connects");
+            let headset = VrHeadset {
+                projection: [[-1.0, 1.0, -1.0, 1.0]; 2],
+                eye_offset: [[-0.032, 0.0, 0.0], [0.032, 0.0, 0.0]],
+                refresh_mhz: vec![90_000],
+                peak_over_sdr_white: 1.0,
+                gaze: false,
+                controllers: [true, true],
+            };
+            let open = |stop: &Arc<AtomicBool>| {
+                let holder = VrHolder {
+                    identity: None,
+                    session: [0; 16],
+                    stop: stop.clone(),
+                    quit: Arc::default(),
+                };
+                let mode = punktfunk_core::Mode::exact(128, 64, 90_000);
+                let clock = Arc::new(SessionClock::new());
+                let opened = host.open(&headset, mode, &clock, holder);
+                opened.expect("the slot is free").expect("a vr session").1
+            };
+            let (old_stop, new_stop) = (Arc::default(), Arc::default());
+            let old = open(&old_stop);
+            let mut old_poses = old.poses();
+            host.steal(&old_stop);
+            let new = open(&new_stop);
+            new.poses().take(
+                &Pose {
+                    seq: 1,
+                    head: Some(body(1.0)),
+                    ..Default::default()
+                },
+                true,
             );
-            drop(vr);
-            assert!(!host.holds(&stop));
+            old_poses.take(
+                &Pose {
+                    seq: 2,
+                    head: Some(body(2.0)),
+                    ..Default::default()
+                },
+                true,
+            );
+            drop(old);
+            let held = host.held().is_some_and(|s| Arc::ptr_eq(&s, &new_stop));
+            assert!(held, "the next session holds the slot");
+            let source = new.source.as_ref().expect("the next session's source");
+            assert!(source.is_alive(), "the next session's source lives");
+            assert_eq!(
+                host.run.lock().unwrap().claims,
+                1,
+                "the next session's claim"
+            );
+            let plane = link.pose_reader().read().expect("the plane holds a pose");
+            assert_eq!(plane.head.position[0], 1.0, "the evicted session's pose");
         }
     }
 }
@@ -2128,11 +2269,11 @@ mod none {
             &self,
             _identity: Option<[u8; 32]>,
             _resume: Option<[u8; 16]>,
-        ) -> Option<Arc<AtomicBool>> {
+        ) -> bool {
             match *self {}
         }
 
-        pub(in crate::native) fn holds(&self, _stop: &Arc<AtomicBool>) -> bool {
+        pub(in crate::native) fn steal(&self, _live: &Arc<AtomicBool>) {
             match *self {}
         }
     }

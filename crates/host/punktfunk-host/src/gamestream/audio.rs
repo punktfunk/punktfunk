@@ -240,7 +240,7 @@ pub fn start(
     // Other half of the endpoint guard beside `owner_ip`.
     av_ping: [u8; super::AV_PING_LEN],
     tap_from: Option<Arc<std::sync::Mutex<Option<String>>>>,
-    media: &crate::host::MediaThreads,
+    media: &super::MediaThreads,
 ) {
     match std::thread::Builder::new()
         .name("punktfunk-audio".into())
@@ -378,7 +378,7 @@ fn audio_body(
     params: AudioParams,
     running: &AtomicBool,
     // Tears the whole session down when a send says the client is gone; otherwise video keeps
-    // streaming at the dead endpoint (`AppState::end_session`).
+    // streaming at the dead endpoint (`GsState::end_session`).
     on_lost: &super::OnSessionLost,
     // The wall clock, passed in so a test runs the loop on simulated time.
     now: impl Fn() -> Instant,

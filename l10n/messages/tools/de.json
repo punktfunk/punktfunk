@@ -558,5 +558,7 @@
 	"setup_mac_permissions_title": "Berechtigungen",
 	"setup_mac_permissions_body": "In macOS entscheidest du, was Punktfunk Host auf diesem Computer tun darf.",
 	"setup_mac_allow": "Erlauben",
-	"setup_mac_password_hint": "Die Web-Konsole fragt danach, wenn du dich von einem anderen Gerät anmeldest."
+	"setup_mac_password_hint": "Die Web-Konsole fragt danach, wenn du dich von einem anderen Gerät anmeldest.",
+	"seats_host_library": "Bibliothek des Hosts",
+	"seats_shared_games": "Gemeinsame Spiele"
 }

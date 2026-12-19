@@ -687,6 +687,7 @@
 	"ring_key_group_navigation": "Navigation",
 	"ring_key_group_other": "Sonstige",
 	"ring_row_title": "Tastenleiste",
+	"ring_row_show": "Tastenleiste anzeigen",
 	"ring_row_hint": "Diese Schaltflächen erscheinen über der Bildschirmtastatur.",
 	"ring_row_key": "Taste",
 	"ring_slot_clock": "{hour} Uhr",

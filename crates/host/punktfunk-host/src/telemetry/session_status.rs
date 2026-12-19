@@ -1,6 +1,6 @@
 //! Live session status for management `GET /status`.
 //!
-//! The native plane never writes GameStream's `AppState.{launch, streaming}`: it is handed
+//! The native plane never writes GameStream's `GsState.{launch, streaming}`: it is handed
 //! only the shared stats recorder ([`crate::native::serve`]). This registry is the surface
 //! both planes' video loops publish to, the native one ([`crate::native::virtual_stream`])
 //! and GameStream's, keyed per session so concurrent sessions (up to `max_sessions`) each
@@ -928,11 +928,12 @@ pub fn stolen(stops: &[Arc<AtomicBool>]) {
     }
 }
 
-/// The same for a plane whose one session has no per-session flag in admission (compat).
-#[cfg(feature = "gamestream")]
-pub fn stolen_on(plane: crate::events::Plane) {
+/// End every session on `plane` for `why`, for a plane whose one session has no per-session
+/// flag (compat). Called before that plane's own teardown, so `why` is the reason its
+/// summary keeps.
+pub fn end_on(plane: crate::events::Plane, why: SessionEndReason) {
     for s in registry().iter().filter(|s| s.plane == plane) {
-        s.life.end(SessionEndReason::Stolen);
+        s.life.end(why);
     }
 }
 
@@ -1075,6 +1076,17 @@ pub(crate) mod tests {
                 peer: None,
             }
         }
+    }
+
+    /// A live GameStream row, as PLAY registers one, and the lifecycle its end lands on.
+    pub(crate) fn fake_compat() -> (LiveSessionGuard, Lifecycle) {
+        let life = Lifecycle::new();
+        let guard = register(Registration {
+            life: life.clone(),
+            plane: crate::events::Plane::Gamestream,
+            ..Registration::fake("9f86d0818840")
+        });
+        (guard, life)
     }
 
     fn fake_session(client: &str) -> (LiveSessionGuard, Lifecycle) {
@@ -1270,7 +1282,7 @@ pub(crate) mod tests {
             ..Registration::fake("9f86d0818840")
         });
         let (_g2, native) = fake_session("112233445566");
-        stolen_on(crate::events::Plane::Gamestream);
+        end_on(crate::events::Plane::Gamestream, SessionEndReason::Stolen);
         assert_eq!(compat.reason(), Some(SessionEndReason::Stolen));
         assert!(!native.stopping());
     }

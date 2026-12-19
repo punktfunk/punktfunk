@@ -145,6 +145,12 @@ seconds for a change that holds the copies, such as a seat's removal, then answe
 default ACL). Each seat's own `compatdata`, `shadercache` and `downloading` under `seats/<id>/` are
 bind-mounted over the shared ones, so Wine prefixes never cross between seats.
 
+A seat sees the folder at `/run/media/punktfunk/games`, as **Shared games** in Steam, in these
+cases only:
+
+- `library_writable` is off, or the seat is shown none of the owner's libraries
+- the folder holds a game, or a file that isn't Steam's own
+
 A seat other than the owner's row sees an empty `/run/media`. Steam in Game Mode adopts every
 mounted drive that has a `steamapps` folder as a library, and a mounted drive belongs to the
 owner alone.
@@ -164,6 +170,8 @@ path.
 - With `library_writable` off (`PUNKTFUNK_SEAT_LIBRARY_WRITABLE`), the mount is read-only. What a
   launch must write (`common/SteamLinuxRuntime_*/var`, `common/SteamLinuxRuntime_*/*/files/.ref`,
   `common/Proton*/dist.lock`) gets a private copy under `seats/<id>/private/<key>`.
+- The library in the owner's Steam folder is labelled **Host library** in the seat's Steam, in the
+  box's language. Steam names the others after their drives. A label the player set stays.
 - The owner's Steam settings are never changed.
 
 ## Granted roots

@@ -390,6 +390,32 @@ export const SourcePendingWriteAccess: Story = {
 	),
 };
 
+/** One library allowed, one refused: both stay in view under the source. */
+export const SourceRecordedAccess: Story = {
+	render: () => (
+		<SourcesCard
+			{...sourcesArgs}
+			sources={[STEAM_SOURCE]}
+			running={new Set(["steam"])}
+			access={[
+				{
+					plugin: "steam",
+					grants: [
+						{
+							path: "/run/media/deck/games/steamapps",
+							write: false,
+							at: "2026-09-18T12:00:00Z",
+							by: "console",
+						},
+					],
+					pending: [],
+					denied: ["/mnt/games2/steamapps"],
+				},
+			]}
+		/>
+	),
+};
+
 /** Nothing installed, two launchers detected on this box. */
 export const SourcesEmptyWithDetected: Story = {
 	render: () => (

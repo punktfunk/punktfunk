@@ -9,7 +9,7 @@
 //! supervisor's answer code. A browser never opens such a profile.
 
 use super::{link, Said};
-use crate::mgmt::owner::Seats;
+use crate::seats::hosts::Seats;
 use anyhow::{anyhow, bail, Context, Result};
 use pf_seats::ipc::{
     ApiError, Command, CommandResult, Device, ErrorCode, KeyAlg, Proof, UnlockKey,
@@ -72,7 +72,7 @@ pub(crate) fn seats_for(fp: Option<&str>) -> Arc<dyn Seats> {
         return armed;
     }
     let _ = fp;
-    Arc::new(crate::mgmt::owner::LiveSeats)
+    Arc::new(crate::seats::hosts::LiveSeats)
 }
 
 /// The device as the supervisor lists it: `fp`, the certificate the QUIC handshake
@@ -393,7 +393,7 @@ fn on_seat(seats: &dyn Seats, id: &SeatId, fp: &str) -> Option<bool> {
 #[cfg(test)]
 pub(crate) mod fake {
     use super::*;
-    use crate::mgmt::owner::{Answer, Forwarded, Target};
+    use crate::seats::hosts::{Answer, Forwarded, Target};
     use crate::seats::Snapshot;
 
     type Answers = Box<dyn Fn(&Command) -> Result<CommandResult, ApiError> + Send + Sync>;

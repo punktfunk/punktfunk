@@ -429,8 +429,7 @@ impl Pads {
         }
     }
 
-    /// One event onto its device, in slot space. A present state carries the slot's buddy
-    /// posts too ([`crate::inject::pad_buddy::merge`]).
+    /// One event onto its device, in slot space ([`Pads::place`]).
     fn handle(&mut self, ev: &punktfunk_core::input::GamepadEvent) {
         use punktfunk_core::input::GamepadEvent;
         // Present = mask bit set (create/update). Cleared bit is the `GamepadRemove` frame.
@@ -446,6 +445,30 @@ impl Pads {
         {
             return;
         }
+        let had_device = self.owner[idx].is_some();
+        let Some((slot, kind, ev)) = self.place(idx, present, ev) else {
+            return;
+        };
+        self.route_handle(kind, &ev);
+        if !present {
+            self.buddy.stop_leading(slot);
+            // A pad with no device has nothing to wait for.
+            if !had_device {
+                self.slots.release(idx);
+            }
+        }
+    }
+
+    /// Seats wire pad `idx` in its OS slot and routes it: the slot, the kind of device that
+    /// takes `ev`, and `ev` in slot space. A present state carries the slot's buddy posts too
+    /// ([`crate::inject::pad_buddy::merge`]). `None` = no slot free, so no device.
+    fn place(
+        &mut self,
+        idx: usize,
+        present: bool,
+        ev: &punktfunk_core::input::GamepadEvent,
+    ) -> Option<(u8, GamepadPref, punktfunk_core::input::GamepadEvent)> {
+        use punktfunk_core::input::GamepadEvent;
         // The only wire→OS slot translation. A removal starts the slot's grace and never mints
         // a slot for a pad that is going away. The slot follows the device out, not the frame:
         // released early, a second claimant lands on the lingering mailbox.
@@ -460,10 +483,9 @@ impl Pads {
                      of its pads unplugging)."
                 );
             }
-            return;
+            return None;
         };
-        let had_device = self.owner[idx].is_some();
-        if present && !had_device && takes_identity(self.kinds[idx]) {
+        if present && self.owner[idx].is_none() && takes_identity(self.kinds[idx]) {
             crate::inject::triton_proto::stage_identity(slot, self.identities[idx].clone());
         }
         let (kind, new_owner) = route_decision(self.owner[idx], self.kinds[idx], present);
@@ -474,14 +496,7 @@ impl Pads {
             }
             ev => ev,
         };
-        self.route_handle(kind, &ev);
-        if !present {
-            self.buddy.stop_leading(slot);
-            // A pad with no device has nothing to wait for.
-            if !had_device {
-                self.slots.release(idx);
-            }
-        }
+        Some((slot, kind, ev))
     }
 
     /// Unplug every device and slot this session holds: its pads now play another's slot.
@@ -2888,6 +2903,34 @@ mod tests {
         pads.handle(&remove(1));
         assert_eq!(pads.slots.slot_of(0), None, "a pad with no device waited");
         assert!(pads.slots.slot_of(1).is_some(), "a device lost its grace");
+    }
+
+    /// Every client numbers its first pad 0. With another session on the host, wire pad 0 plays
+    /// a higher OS slot, and its device gets that slot's index and a slot-space mask.
+    #[test]
+    fn a_frame_reaches_its_device_in_slot_space() {
+        use crate::inject::pad_pool::{PadSlotMap, PadSlotPool};
+        use punktfunk_core::input::{GamepadEvent, GamepadFrame};
+        static POOL: PadSlotPool = PadSlotPool::new();
+        let mut other_session = PadSlotMap::with_pool(&POOL);
+        let taken = other_session.claim_for(0).expect("a free OS slot");
+        let mut pads = Pads::new(GamepadPref::Xbox360, PadIdentity::anonymous(), false);
+        pads.slots = PadSlotMap::with_pool(&POOL);
+        let frame = GamepadEvent::State(GamepadFrame {
+            index: 0,
+            active_mask: 0b1,
+            ..Default::default()
+        });
+        let (slot, _, ev) = pads.place(0, true, &frame).expect("a free OS slot");
+        assert_ne!(slot, taken, "two sessions share an OS slot");
+        let GamepadEvent::State(f) = ev else {
+            panic!("a frame came out as {ev:?}");
+        };
+        assert_eq!(
+            (f.index, f.active_mask),
+            (i16::from(slot), 1 << slot),
+            "the device got the wire index"
+        );
     }
 
     /// Incremental events fold in, a newer snapshot replaces the pad, and a removal

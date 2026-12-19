@@ -1,9 +1,10 @@
 //! `ANY /profiles/{id}/proxy/{*rest}`: the console reaching a seat profile's own host, and the
 //! path and answer rules that keep the box's own routes and origin out of a seat's reach.
 
-use super::profiles::{needs_start, refused, seat_of, seats_now, start_seat};
+use super::profiles::{refused, seat_of, seats_now};
 use super::scope::{scope_of, Scope};
 use super::shared::*;
+use crate::seats::wake::{needs_start, start_seat};
 use axum::http::{header, Method};
 use punktfunk_core::mgmt_routes::path_matches;
 
@@ -60,7 +61,7 @@ pub(crate) async fn proxy_profile_seat(
         start_seat(&seat);
         return api_error_coded(StatusCode::SERVICE_UNAVAILABLE, "owner_session_starting");
     }
-    let call = super::owner::Forwarded {
+    let call = crate::seats::hosts::Forwarded {
         method: method.as_str().to_string(),
         target: seat_target(&rest, uri.query()),
         content_type: headers
@@ -75,9 +76,9 @@ pub(crate) async fn proxy_profile_seat(
         start: false,
     };
     let host = if row.kind.is_owner() {
-        super::owner::Target::Owner
+        crate::seats::hosts::Target::Owner
     } else {
-        super::owner::Target::Seat(seat)
+        crate::seats::hosts::Target::Seat(seat)
     };
     let Some(turn) = crate::seats::turn(host, caller_of(&method, &rest, &id)).await else {
         return seat_no_answer();
@@ -92,13 +93,13 @@ pub(crate) async fn proxy_profile_seat(
         Err(resp) => return resp,
     };
     match answer {
-        super::owner::Answer::Reply(status, content_type, bytes) => seat_answer(
+        crate::seats::hosts::Answer::Reply(status, content_type, bytes) => seat_answer(
             StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
             content_type.as_deref(),
             bytes,
         ),
         // A tail is the seat host's own event frames: text, never a page.
-        super::owner::Answer::Stream(status, _, body) => {
+        crate::seats::hosts::Answer::Stream(status, _, body) => {
             let status = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
             let mut resp = (status, body).into_response();
             resp.headers_mut().insert(

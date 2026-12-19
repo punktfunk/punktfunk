@@ -221,8 +221,7 @@ impl LinuxBackend {
         let root = source.as_ref().map(|s| s.root.as_path());
         let owner = self.owner();
         let mut shares = libraries::share(box_dir, state, &seat.id, passwd, root, owner.as_ref());
-        let shown = shares.as_ref().map_or(&[][..], |s| s.libraries.as_slice());
-        libraries::register(state, &seat.id, passwd, shown);
+        libraries::register(state, &seat.id, passwd, shares.as_ref(), root);
         if let Some(shares) = shares.as_mut() {
             let door = door_reader(&self.inner);
             let (owner, libraries) = (owner.as_ref(), &shares.libraries);

@@ -196,7 +196,7 @@ pub fn run(opts: Punktfunk1Options) -> Result<()> {
     // Standalone resolves identity itself; unified `serve` does it once for both planes.
     let ident = crate::identity::load_or_adopt(&np).context("native host identity")?;
     let profiles = crate::profiles::Profiles::load_with(None, None);
-    if let Err(e) = profiles.ensure_owner(&crate::host::machine_hostname()) {
+    if let Err(e) = profiles.ensure_owner(&crate::identity::machine_hostname()) {
         tracing::warn!(error = %format!("{e:#}"), "owner profile not created");
     }
     profiles.share_light_seats();
@@ -235,7 +235,8 @@ pub(crate) struct NativeServe {
     pub port: u16,
     /// Default on. `serve --open` turns it off. Pairing is armed on demand from the console.
     pub require_pairing: bool,
-    /// Management API TCP port, advertised over mDNS so a client browses the library on this IP.
+    /// Management API TCP port, advertised over mDNS and named in each `Welcome`, so a client
+    /// browses the library on this IP.
     pub mgmt_port: u16,
     /// Gates `_punktfunk._udp` and GameStream `_nvstream` together. See [`Punktfunk1Options::mdns`].
     pub mdns: bool,
@@ -427,6 +428,7 @@ pub(crate) async fn serve(
         host_fp: fingerprint,
         host_pq: pq_fingerprint,
         vr: vr.clone(),
+        mgmt_port,
     };
     // Secondary tier: a port it cannot bind must not take the streaming host down. Loud, though.
     if let Some(plane) = web {
@@ -526,7 +528,7 @@ fn advertise(
         );
         return None;
     }
-    let h = crate::host::Host::detect()
+    let h = crate::identity::Host::detect()
         .map_err(|e| tracing::warn!(error = %format!("{e:#}"), "host detect for mDNS failed (continuing)"))
         .ok()?;
     crate::discovery::advertise_native(
@@ -627,6 +629,7 @@ async fn serve_connection(
         host_fp,
         host_pq,
         vr,
+        mgmt_port,
         ..
     } = host;
     // `serve_session` takes the slot once the peer has spoken: released while a knock is parked,
@@ -643,6 +646,7 @@ async fn serve_connection(
         &at.pairing_clocks,
         stats,
         vr,
+        mgmt_port,
         at.sem.clone(),
     )
     .await
@@ -1125,6 +1129,7 @@ async fn serve_session(
     pairing_clocks: &PairingClocks,
     stats: Arc<StatsRecorder>,
     vr: Option<Arc<stream::vr::VrHost>>,
+    mgmt_port: u16,
     // The session slots. An unpaired knock releases its slot while parked, re-acquires on approval.
     sem: Arc<tokio::sync::Semaphore>,
 ) -> Result<Served> {
@@ -1282,6 +1287,7 @@ async fn serve_session(
         host_fp,
         host_pq,
         vr,
+        mgmt_port,
     };
     let data_plane = DataPlane::Shared(
         conn.v2()
@@ -1428,6 +1434,8 @@ pub(crate) struct SessionHost {
     pub(crate) host_pq: [u8; 32],
     /// The VR driver socket while `PUNKTFUNK_VR=1`; `None` on every other host.
     pub(crate) vr: Option<Arc<stream::vr::VrHost>>,
+    /// The management API's port, which each `Welcome` names; `0` on a host without one.
+    pub(crate) mgmt_port: u16,
 }
 
 impl SessionHost {
@@ -1464,6 +1472,7 @@ impl SessionHost {
             host_fp: [0; 32],
             host_pq: [0; 32],
             vr: None,
+            mgmt_port: 0,
         }
     }
 }
@@ -1706,6 +1715,7 @@ async fn negotiate_session(
         knobs: who.knobs,
         rollover: who.rollover,
         vr: host.vr.as_ref(),
+        mgmt_port: host.mgmt_port,
     };
     let n = tokio::time::timeout(
         HANDSHAKE_TIMEOUT,
@@ -2403,7 +2413,7 @@ fn display_half(
 /// own Linux account goes there only once the supervisor unlocked it for this device, and the
 /// device's claim on it goes to [`unlock::watch_left`]. A made seat starts for a dial that
 /// announced an unlock ([`start_for_dial`]) when `unlocked` (that unlock opened the profile's
-/// lock) or when the wake route would start it for this device ([`crate::mgmt::may_wake`]).
+/// lock) or when a wake would start it for this device ([`crate::seats::wake::may_wake`]).
 /// `Some` when the session ended in a redirect, with the redirect record made once the redirect
 /// left (none for a device with no fingerprint); `None` when it plays here.
 async fn place_profile(
@@ -2449,7 +2459,12 @@ async fn place_profile(
     if claim.is_none()
         && first.unlock_follows()
         && (unlocked
-            || crate::mgmt::may_wake(Some(&host.np), &host.profiles, &resolved.id, fp.as_deref()))
+            || crate::seats::wake::may_wake(
+                Some(&host.np),
+                &host.profiles,
+                &resolved.id,
+                fp.as_deref(),
+            ))
     {
         snap = start_for_dial(conn, send, &seats, snap, &resolved.os_account, pq).await?;
     }
@@ -2513,7 +2528,7 @@ const SEAT_START_WAIT: std::time::Duration = std::time::Duration::from_secs(180)
 async fn start_for_dial(
     conn: &link::SessionLink,
     send: &mut link::CtlSend,
-    seats: &Arc<dyn crate::mgmt::owner::Seats>,
+    seats: &Arc<dyn crate::seats::hosts::Seats>,
     snap: crate::seats::Snapshot,
     account: &crate::profiles::OsAccount,
     pq: bool,
@@ -2527,7 +2542,7 @@ async fn start_for_dial(
         _ => return Ok(snap),
     }
     tracing::info!(seat = %id, "starting the seat for a dial");
-    crate::mgmt::start_seat(&id);
+    crate::seats::wake::start_seat(&id);
     let deadline = tokio::time::Instant::now() + SEAT_START_WAIT;
     let mut pending = tokio::time::interval(PENDING_EVERY);
     let mut poll = tokio::time::interval(std::time::Duration::from_secs(1));
