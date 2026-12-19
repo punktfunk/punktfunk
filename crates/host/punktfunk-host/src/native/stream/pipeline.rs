@@ -1,12 +1,14 @@
 //! Display + capture + encoder bring-up for one session: [`build_pipeline`] and its bounded
-//! retry, the Welcome-time [`prepare_display`], and [`open_session_encoder`], which every
-//! rebuild path (mode switch, capture loss, bitrate fallback) goes through.
+//! retry, and the Welcome-time [`prepare_display`]. The encoder opens through
+//! [`open_session_encoder`], which every rebuild path (mode switch, capture loss, bitrate
+//! fallback) goes through.
 
 use super::*;
 #[cfg(target_os = "linux")]
 use crate::capture::OutputLease;
 use crate::native::bitrate::EncDerive;
 use crate::native::geometry::{Geometry, Intent};
+use crate::session_plan::open_session_encoder;
 
 /// One built pipeline. `bitrate_kbps` is the rate the encoder actually opened at.
 pub(in crate::native) struct Pipeline {
@@ -567,123 +569,6 @@ fn report_achieved_hz(
     }
 }
 
-/// Open the session's encoder for `frame` on `encoder`, the session's resolution, framed as the
-/// intent's `framing` says (`session_plan::open_encoder_fitted`), with the plan's chunking, slice
-/// ceiling and the capturer's ring depth applied, and return the framing it encodes.
-/// `bitrate_bps` prices each framing it opens; depth and HDR are what the source composes now
-/// (`session_plan::live_depth`). A remote-encoder source gets the driver's or worker's encoder
-/// instead, framed only for a view on the driver, its wire-index domain continuing at
-/// `wire_seq_base` (the loop's `au_seq`). Both stream loops open here: GameStream's plan carries
-/// the client's own slice count.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn open_session_encoder(
-    encoder: &crate::encode::Resolved,
-    plan: &crate::session_plan::SessionPlan,
-    capturer: &dyn crate::capture::Capturer,
-    frame: &crate::capture::CapturedFrame,
-    framing: Option<(punktfunk_core::video_fit::VideoFit, (u32, u32))>,
-    hz: u32,
-    bitrate_bps: impl Fn(&punktfunk_core::video_fit::Reframe) -> u64,
-    bit_depth: u8,
-    client_hdr: Option<pf_frame::HdrMeta>,
-    wire_seq_base: u32,
-) -> Result<(
-    Box<dyn crate::encode::Encoder>,
-    punktfunk_core::video_fit::Reframe,
-)> {
-    open_session_encoder_with(
-        encoder,
-        plan,
-        capturer,
-        frame,
-        framing,
-        hz,
-        bitrate_bps,
-        bit_depth,
-        client_hdr,
-        wire_seq_base,
-        crate::encode::open_video,
-    )
-}
-
-/// [`open_session_encoder`] through `open_video`, which a test replaces. The encoder runs where
-/// `capturer` says ([`SessionPlan::captured_by`](crate::session_plan::SessionPlan::captured_by)),
-/// whatever the plan predicted before the display opened.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn open_session_encoder_with(
-    encoder: &crate::encode::Resolved,
-    plan: &crate::session_plan::SessionPlan,
-    capturer: &dyn crate::capture::Capturer,
-    frame: &crate::capture::CapturedFrame,
-    framing: Option<(punktfunk_core::video_fit::VideoFit, (u32, u32))>,
-    hz: u32,
-    bitrate_bps: impl Fn(&punktfunk_core::video_fit::Reframe) -> u64,
-    bit_depth: u8,
-    client_hdr: Option<pf_frame::HdrMeta>,
-    wire_seq_base: u32,
-    mut open_video: impl FnMut(
-        &crate::encode::Resolved,
-        crate::encode::OpenParams,
-    ) -> Result<Box<dyn crate::encode::Encoder>>,
-) -> Result<(
-    Box<dyn crate::encode::Encoder>,
-    punktfunk_core::video_fit::Reframe,
-)> {
-    let plan = &plan.captured_by(capturer);
-    let captured = (frame.width, frame.height);
-    if plan.capture.encodes_remotely() {
-        // Only the display driver frames on the far side, and only a view: a mirrored head and a
-        // capture worker's joiner encode at their own size.
-        let driver = plan.capture == crate::session_plan::CaptureBackend::IddPush;
-        return crate::session_plan::open_encoder_fitted(
-            captured,
-            framing.filter(|_| driver && !plan.mirrored),
-            |framing| {
-                crate::windows::idd::open_driver_encoder(
-                    plan,
-                    capturer,
-                    framing,
-                    hz,
-                    bitrate_bps(&framing),
-                    bit_depth,
-                    client_hdr,
-                    wire_seq_base,
-                )
-            },
-        );
-    }
-    let (hdr, bit_depth) =
-        crate::session_plan::live_depth(plan.hdr, capturer.colour().hdr_meta.is_some(), bit_depth);
-    let (mut enc, framed) =
-        crate::session_plan::open_encoder_fitted(captured, framing, |framing| {
-            let (width, height) = framing.out;
-            open_video(
-                encoder,
-                crate::encode::OpenParams {
-                    codec: plan.codec,
-                    format: frame.format,
-                    width,
-                    height,
-                    fps: hz,
-                    bitrate_bps: bitrate_bps(&framing),
-                    cuda: frame.is_cuda(),
-                    bit_depth,
-                    hdr,
-                    chroma: plan.chroma,
-                    cursor_blend: plan.cursor_blend,
-                    slices: plan.slices,
-                    full_range: plan.full_range(hdr, bit_depth),
-                },
-            )
-        })?;
-    if let Some(c) = plan.wire_chunk {
-        enc.set_wire_chunking(c);
-    }
-    // The host submits one frame in flight; an NVENC never told so pipelines two.
-    enc.set_input_ring_depth(1);
-    Ok((enc, framed))
-}
-
 /// Acquire a display at `req`'s mode and attach capture and an encoder to it. On Linux the
 /// capture's fused-convert probe starts beside the acquire (`prewarm_fused_convert`).
 pub(super) fn build_pipeline(
@@ -876,6 +761,8 @@ mod tests {
     use super::*;
     use crate::capture::Capturer;
     use crate::native::bitrate::pyrowave_mode_kbps;
+    use crate::session_plan::open_session_encoder_with;
+    use crate::session_plan::tests::plan;
     use pf_vdisplay::{Compositor, DisplayKind};
 
     /// The stream runs at the display's own cadence where the display runs the session's
@@ -924,137 +811,6 @@ mod tests {
         assert_eq!(display_rate(&out, asked), (30, 30_000));
         out.preferred_mode = None;
         assert_eq!(display_rate(&out, asked), (60, 59_940));
-    }
-
-    /// Encodes nothing.
-    struct NullEnc;
-
-    impl crate::encode::Encoder for NullEnc {
-        fn submit(&mut self, _frame: &crate::capture::CapturedFrame) -> Result<()> {
-            Ok(())
-        }
-        fn poll(&mut self) -> Result<Option<crate::encode::EncodedFrame>> {
-            Ok(None)
-        }
-        fn flush(&mut self) -> Result<()> {
-            Ok(())
-        }
-    }
-
-    fn plan(
-        chroma: crate::encode::ChromaFormat,
-        hdr: bool,
-        slices: u32,
-    ) -> crate::session_plan::SessionPlan {
-        crate::session_plan::SessionPlan {
-            capture: crate::session_plan::CaptureBackend::Portal,
-            topology: crate::session_plan::SessionTopology::SingleProcess,
-            encoder: crate::session_plan::EncoderBackend::Software,
-            bit_depth: if hdr { 10 } else { 8 },
-            hdr,
-            chroma,
-            codec: crate::encode::Codec::H265,
-            wire_chunk: None,
-            pyrowave_bpp: 0.0,
-            cursor_blend: true,
-            cursor_forward: false,
-            gamescope_cursor: false,
-            sdr10_native: false,
-            slices,
-            mirrored: false,
-            rgb_full_range: crate::encode::RgbFullRange::BOTH,
-            studio_asked: crate::session_plan::StudioAsk::default(),
-        }
-    }
-
-    /// Native opens a 4:4:4 HDR session at its own depth and a rate per encoded size;
-    /// GameStream a 4:2:0 one at the client's slice count, the frame's depth and one rate.
-    /// Over a source gone SDR the HDR session opens 8-bit SDR.
-    #[test]
-    fn both_loops_open_the_encoder_their_plan_names() {
-        let frame = crate::capture::SyntheticCapturer::new(64, 32, 60)
-            .next_frame(pf_capture::FirstFrame::Default)
-            .expect("a synthetic frame");
-        // A source lit HDR.
-        let cap = pf_capture::FakeCapturer {
-            colour: pf_capture::ColourFacts {
-                hdr_meta: Some(pf_frame::hdr::generic_hdr10()),
-                sdr_fp16: false,
-            },
-            ..Default::default()
-        };
-        let want = |plan: &crate::session_plan::SessionPlan, hz, bitrate_bps, bit_depth| {
-            crate::encode::OpenParams {
-                codec: plan.codec,
-                format: frame.format,
-                width: 64,
-                height: 32,
-                fps: hz,
-                bitrate_bps,
-                cuda: false,
-                bit_depth,
-                hdr: plan.hdr,
-                chroma: plan.chroma,
-                cursor_blend: true,
-                slices: plan.slices,
-                full_range: plan.full_range(plan.hdr, bit_depth),
-            }
-        };
-        let encoder = crate::encode::resolve();
-        let open = |plan: &crate::session_plan::SessionPlan,
-                    hz,
-                    bitrate_bps: fn(&punktfunk_core::video_fit::Reframe) -> u64,
-                    bit_depth| {
-            let mut asked = Vec::new();
-            let (_, reframe) = open_session_encoder_with(
-                &encoder,
-                plan,
-                &cap,
-                &frame,
-                None,
-                hz,
-                bitrate_bps,
-                bit_depth,
-                None,
-                1,
-                |_, v| {
-                    asked.push(v);
-                    Ok(Box::new(NullEnc))
-                },
-            )
-            .expect("an encoder");
-            assert!(reframe.is_full());
-            asked
-        };
-        let native = plan(
-            crate::encode::ChromaFormat::Yuv444,
-            true,
-            crate::session_plan::DEFAULT_SLICES,
-        );
-        let asked = open(&native, 120, |f| u64::from(f.out.0 * f.out.1), 10);
-        assert_eq!(asked, [want(&native, 120, 64 * 32, 10)]);
-        let gamestream = plan(crate::encode::ChromaFormat::Yuv420, false, 4);
-        let asked = open(&gamestream, 60, |_| 16_287_878, 8);
-        assert_eq!(asked, [want(&gamestream, 60, 16_287_878, 8)]);
-
-        let sdr = crate::capture::SyntheticCapturer::new(64, 32, 60);
-        let (_, _) = open_session_encoder_with(
-            &encoder,
-            &native,
-            &sdr,
-            &frame,
-            None,
-            120,
-            |f| u64::from(f.out.0 * f.out.1),
-            10,
-            None,
-            1,
-            |_, v| {
-                assert_eq!((v.hdr, v.bit_depth), (false, 8), "an SDR source");
-                Ok(Box::new(NullEnc))
-            },
-        )
-        .expect("an encoder");
     }
 
     /// An HEVC session at 1080p60 on this host's encode resolution.

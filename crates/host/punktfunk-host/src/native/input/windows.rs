@@ -3,8 +3,8 @@
 
 use super::*;
 use crate::inject::eightbitdo_proto::Model as EightBitDo;
+use crate::inject::windows_xbox_hid;
 use crate::inject::xbox_windows::{XboxWinProto, XboxWindowsManager};
-use crate::native::gamepad::windows_xbox_hid;
 
 /// In pump and heartbeat order.
 pub(super) const MANAGERS: &[ManagerRow] = &[

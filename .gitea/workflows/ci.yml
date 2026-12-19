@@ -296,7 +296,8 @@ jobs:
 
       # mgmt is the host crate's HTTP layer: game, library and plugin_host never import it, and
       # the two under game never import game. plugin_host never imports library. An import
-      # upward closes a module cycle. Pure text, no cargo.
+      # upward closes a module cycle. native and gamestream never import each other. Pure text,
+      # no cargo.
       - name: Host module layering gate
         run: |
           python3 scripts/ci/check-host-layers.py --self-test

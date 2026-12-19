@@ -3,14 +3,13 @@
 
 // The wire budget, adaptive FEC and their band: one arithmetic, shared with
 // the client's controller and the link simulator.
-use punktfunk_core::abr::budget::{
-    budget_kbps_for_encoder, encoder_kbps_for_budget, MIN_BITRATE_KBPS,
-};
+use punktfunk_core::abr::budget::{budget_kbps_for_encoder, MIN_BITRATE_KBPS};
 use punktfunk_core::quic::AckReason;
 use punktfunk_core::Session;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use super::Punktfunk1Source;
+use crate::session_plan::{encoder_bps_for_budget, WireFraming};
 
 /// Fallback when `Hello::bitrate_kbps == 0` (20 Mbps). A client that knows its link asks.
 const DEFAULT_BITRATE_KBPS: u32 = 20_000;
@@ -189,46 +188,6 @@ pub(super) fn resolve_bitrate_kbps_for(
         return pin;
     }
     resolve_bitrate_kbps(requested)
-}
-
-/// How a plane's video rides the wire, for [`encoder_bps_for_budget`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum WireFraming {
-    /// Native: sealed shards of `payload` bytes, priced at the budget's 64 B a shard and rounded
-    /// down to the kbps ([`encoder_kbps_for_budget`]).
-    Shards,
-    /// Moonlight: a 32 B RTP and FEC header on each `payload` bytes, to the bit.
-    #[cfg(feature = "gamestream")]
-    Moonlight,
-}
-
-/// Encoder rate (bps) under a `budget_kbps` wire budget: `audio_kbps` comes off the top,
-/// `framing` and `fec_percent` parity fit inside the rest. Floored at [`MIN_BITRATE_KBPS`].
-pub(crate) fn encoder_bps_for_budget(
-    budget_kbps: u32,
-    audio_kbps: u32,
-    fec_percent: u8,
-    payload: usize,
-    framing: WireFraming,
-) -> u64 {
-    match framing {
-        WireFraming::Shards => {
-            let payload = u16::try_from(payload).unwrap_or(u16::MAX);
-            u64::from(encoder_kbps_for_budget(
-                budget_kbps,
-                audio_kbps,
-                fec_percent,
-                payload,
-            )) * 1000
-        }
-        #[cfg(feature = "gamestream")]
-        WireFraming::Moonlight => {
-            let payload = payload.max(1) as u64;
-            let video = u64::from(budget_kbps.saturating_sub(audio_kbps)) * 1000 * payload * 100
-                / ((payload + 32) * (100 + u64::from(fec_percent)));
-            video.max(u64::from(MIN_BITRATE_KBPS) * 1000)
-        }
-    }
 }
 
 /// Set on an adaptive-FEC target (`fec_target`, `fec_requested`) while the link reads lossy
@@ -512,6 +471,7 @@ mod tests {
     use super::*;
     use crate::native::geometry::Picture;
     use crate::native::{Content, KeyframeAnswer, SynthAbrShape, DEFAULT_IDR_PCT};
+    use punktfunk_core::abr::budget::encoder_kbps_for_budget;
 
     /// Adaptive FEC is offered only to a source that can keep encoder and packetizer
     /// on one wire budget: a proposal a source cannot apply would be accepted work
