@@ -416,6 +416,9 @@ pub(crate) mod fake {
         /// Room setup that never ends starts SteamVR's monitor again once the server has gone
         /// ([`State::respawn`]).
         pub(crate) monitor_restarts: bool,
+        /// The first launch client to get `SIGTERM` starts SteamVR's server again, with a driver,
+        /// below Steam's launcher service: inside the launch's window when the launch was recent.
+        pub(crate) term_relaunches: bool,
     }
 
     impl Default for Setup {
@@ -436,6 +439,7 @@ pub(crate) mod fake {
                 server_waits: false,
                 owner_at_scan: false,
                 monitor_restarts: false,
+                term_relaunches: false,
             }
         }
     }
@@ -516,6 +520,8 @@ pub(crate) mod fake {
         pid: u32,
         /// [`Setup::monitor_restarts`].
         restarts: bool,
+        /// [`Setup::term_relaunches`], until a launch client got its `SIGTERM`.
+        relaunches: bool,
         /// The fake's process-start clock starts here.
         clock: Option<Instant>,
         /// The start of the newest launch's processes, in microseconds into that clock.
@@ -649,6 +655,8 @@ pub(crate) mod fake {
         owner_at_scan: AtomicBool,
         /// Looks by the ownership rule: each reads the launch's window once.
         pub(crate) looks: AtomicU32,
+        /// While set, a `SIGKILL` waits until it is cleared before it acts.
+        pub(crate) kill_held: AtomicBool,
     }
 
     impl Fake {
@@ -656,6 +664,7 @@ pub(crate) mod fake {
             let clock = Instant::now();
             let state = State {
                 restarts: setup.monitor_restarts,
+                relaunches: setup.term_relaunches,
                 clock: Some(clock),
                 ..State::default()
             };
@@ -665,6 +674,7 @@ pub(crate) mod fake {
                 state: Mutex::new(state),
                 clock,
                 looks: AtomicU32::new(0),
+                kill_held: AtomicBool::new(false),
             });
             if fake.setup.owners {
                 fake.owner_starts();
@@ -1012,9 +1022,14 @@ pub(crate) mod fake {
         /// A server that goes takes its driver along. A process not yet shown whose parent
         /// went never starts, and a shown one passes to the run's reaper, as Steam's reaper
         /// takes orphans. A launch client hands `SIGTERM` to room setup and waits for it, so
-        /// only `SIGKILL` ends it at once. An unkillable helper or launch client
-        /// ([`Setup::unkillable`]) outlives every signal.
+        /// only `SIGKILL` ends it at once; with [`Setup::term_relaunches`] the first one to get
+        /// `SIGTERM` starts SteamVR again. An unkillable helper or launch client
+        /// ([`Setup::unkillable`]) outlives every signal. A `SIGKILL` waits while
+        /// [`Fake::kill_held`] is set.
         fn signal(&self, procs: &[ProcRef], kill: bool) {
+            while kill && self.kill_held.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
             let mut st = self.state();
             if procs.is_empty() {
                 return;
@@ -1035,7 +1050,8 @@ pub(crate) mod fake {
                 let r = &mut st.runs[run];
                 let server = r.first(Role::Server);
                 let client = |p: &Proc| named(p) && p.role == Role::Client && !stuck(p);
-                if !kill && r.procs.iter().any(client) {
+                let relaunch = !kill && r.procs.iter().any(client);
+                if relaunch {
                     let dumped = now + DUMP;
                     for p in r.procs.iter_mut().filter(|p| p.role == Role::RoomSetup) {
                         p.until = Some(p.until.map_or(dumped, |u| u.min(dumped)));
@@ -1061,6 +1077,12 @@ pub(crate) mod fake {
                 }
                 if server_went {
                     st.respawn(run);
+                }
+                if relaunch && std::mem::take(&mut st.relaunches) {
+                    let server = st.proc(self.micros(Duration::ZERO), LAUNCHER, Role::Server, now);
+                    st.runs[run].procs.push(server);
+                    let (other, deaf) = (self.setup.other_headset, self.setup.deaf);
+                    st.runs[run].driver = Some(driver(other, deaf, Duration::ZERO));
                 }
             }
             st.current();

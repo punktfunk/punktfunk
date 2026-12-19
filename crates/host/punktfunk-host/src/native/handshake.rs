@@ -1549,7 +1549,8 @@ async fn open_vr(
         quit: n.quit.clone(),
     };
     // The open counts its claim under the run lock, which an evicted session's start holds for
-    // seconds while it creates its kept display or launches SteamVR: off the runtime's workers.
+    // seconds while it clears what the last run left, creates its kept display or launches
+    // SteamVR: off the runtime's workers.
     let clock = &n.conn.v2_session().clock;
     let opened = tokio::task::block_in_place(|| host.open(headset, mode, clock, holder));
     let opened = match opened {
