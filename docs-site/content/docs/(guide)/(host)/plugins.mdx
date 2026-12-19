@@ -145,8 +145,9 @@ A folder you type into a plugin's form, on its settings or on a game's tab, is a
 save, and the form says so under the field. This covers only the folders you add, and the host
 still refuses your whole home, `~/.ssh` and its own config folder.
 
-**Plugins** → **Installed** lists every folder you allowed or refused: remove one there, or choose
-**Ask again**. The CLI does the same with `grant`, `access` and `revoke`. Use `--write` only when
+**Folder access** lists every folder you allowed or refused: remove one there, or choose **Ask
+again**. It sits under the plugin in **Plugins** → **Installed**, and under a game source in
+**Library** → **Sources**. The CLI does the same with `grant`, `access` and `revoke`. Use `--write` only when
 the plugin must change files in that folder. On Windows, write access can't be given inside
 Program Files or ProgramData, because every plugin runs as the same account there. It can't be
 given to a Start Menu either, or to another folder Windows runs programs from when you sign in.

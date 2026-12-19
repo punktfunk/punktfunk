@@ -33,15 +33,19 @@ import { MenuItem, MenuSeparator, RowMenu } from "@/components/ui/menu";
 import { apiErrorMessage } from "@/lib/errors";
 import { m } from "@/paraglide/messages";
 import { EmulatorsCard } from "@/sections/Library/Emulators";
-import { PendingAccess, usePluginAccess } from "@/sections/PluginAccess";
+import {
+	PendingAccess,
+	RecordedAccess,
+	usePluginAccess,
+} from "@/sections/PluginAccess";
 import { AddSourceRail, SourceGroup, SourceItem } from "./AddSource";
 import { refreshLibrary } from "./helpers";
 import { SourceSettingsDialog } from "./SourceSettings";
 
 /**
  * The Sources tab: one card each for Game sources, Emulators and Art & metadata, with the
- * migration banner above them. Game sources: enablement, liveness, counts, actions, and pending
- * folder access in one list, because this is where missing games are visible. A host older than
+ * migration banner above them. Game sources: enablement, liveness, counts, actions, and folder
+ * access, asked for and answered, in one list, because this is where missing games are visible. A host older than
  * v0.28.0 may still report built-in scanners, so the migration banner stays. A profile's view
  * switches only its own sources and their stream settings: the rest is the owner's library's.
  */
@@ -374,9 +378,10 @@ export const SourcesCard: FC<{
 );
 
 /**
- * One source: on/off, its name over what it is doing, Settings, the rest in ⋯. The folder requests that
- * explain missing games open below it. In a profile's view the switch is the profile's own; a
- * source the owner turned off has a lock and the reason instead.
+ * One source: on/off, its name over what it is doing, Settings, the rest in ⋯. The folder requests
+ * that explain missing games open below it, then the folders already allowed or refused. In a
+ * profile's view the switch is the profile's own; a source the owner turned off has a lock and the
+ * reason instead.
  */
 const SourceRow: FC<{
 	source: ScannerInfo;
@@ -513,6 +518,17 @@ const SourceRow: FC<{
 						</motion.div>
 					)}
 				</motion.div>
+			)}
+			{access && (
+				<div className="pl-7">
+					<RecordedAccess
+						access={access}
+						busy={accessBusy}
+						onDecide={(paths, decision) =>
+							onAccessDecision(access.plugin, paths, decision)
+						}
+					/>
+				</div>
 			)}
 		</SourceItem>
 	);
