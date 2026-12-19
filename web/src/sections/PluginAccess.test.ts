@@ -3,8 +3,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { PluginAccessSnapshot } from "@/api/gen/model/pluginAccessSnapshot";
+import type { ScannerInfo } from "@/api/gen/model/scannerInfo";
 import { baseLocale, overwriteGetLocale } from "@/paraglide/runtime";
-import { accessLine } from "./Library/Sources";
+import { accessLine, SourcesCard } from "./Library/Sources";
 import { nextAsk, PendingAccess, putOff } from "./PluginAccess";
 
 overwriteGetLocale(() => baseLocale);
@@ -32,6 +33,43 @@ test("the prompt asks for a request until Later puts it off, then the next", () 
 test("Later forgets requests that are no longer pending", () => {
 	const rows = [row("gog", "/games")];
 	expect(putOff(rows, ["steam\n/mnt/a"], rows[0])).toEqual(["gog\n/games"]);
+});
+
+test("a source keeps its folders in view after they are allowed or refused", () => {
+	const source = {
+		id: "steam",
+		label: "Steam",
+		origin: "plugin",
+		provider: "steam",
+		enabled: true,
+	} as unknown as ScannerInfo;
+	const html = (access: PluginAccessSnapshot) =>
+		renderToStaticMarkup(
+			createElement(
+				QueryClientProvider,
+				{ client: new QueryClient() },
+				createElement(SourcesCard, {
+					sources: [source],
+					available: [],
+					running: new Set(["steam"]),
+					busyId: null,
+					installBusy: false,
+					activeFilter: null,
+					onToggle: () => {},
+					onFilter: () => {},
+					onSettings: () => {},
+					onInstall: () => {},
+					access: [access],
+				}),
+			),
+		);
+	expect(html(row("steam", "/mnt/a"))).not.toContain("Folder access");
+	const answered = {
+		...row("steam"),
+		grants: [{ path: "/mnt/a/steamapps", write: false, at: "", by: "console" }],
+		denied: ["/mnt/b/steamapps"],
+	} as PluginAccessSnapshot;
+	expect(html(answered)).toContain("Folder access (2)");
 });
 
 test("a request through a link names the folder it opens first, the link below", () => {
