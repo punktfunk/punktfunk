@@ -159,6 +159,8 @@ final class VrConnectionLink: VrStreamLink, @unchecked Sendable {
                 said: connection.endRejectionMessage))
         })
         let audio = SessionAudio(connection: connection)
+        // Host only: the host plays, and this device stays silent, as in a window session.
+        if connection.settings.audioOutputChoice == .host { connection.setAudioMuted(true) }
         // Headset audio routing goes here: the headset output's UID in place of the default.
         audio.start(speakerUID: "", micUID: "", micChannel: 0, micEnabled: false, echoCancel: false)
         self.pipeline = pipeline

@@ -204,7 +204,7 @@ struct HostActionSurface {
     /// The link is on the clipboard: the surface says so, where it has a place to.
     var linkCopied: () -> Void = {}
     /// Starts the host in VR (the Mac's `VrLauncher`); surfaces that can't leave it empty.
-    var startVr: () -> Void = {}
+    var startVr: (PresetSelection) -> Void = { _ in }
 }
 
 extension HostActionSurface {
@@ -212,7 +212,7 @@ extension HostActionSurface {
     @MainActor func startingVr(_ host: StoredHost) -> HostActionSurface {
         #if os(macOS)
         var surface = self
-        surface.startVr = { VrLauncher.start(host) }
+        surface.startVr = { VrLauncher.start(host, preset: $0) }
         return surface
         #else
         self
@@ -221,10 +221,10 @@ extension HostActionSurface {
 }
 
 extension HostActions {
-    /// What `host` offers (`HostOffers.resolve`), run on `surface`. A pinned card connects and
-    /// browses with ITS preset. `screens` is the host's answer for this device, the pick it
-    /// streams; the pinned or bound preset's `host_screen` may decide it. `profiles` is how many
-    /// profiles the host listed (`HostProfileStore`). Copy Link tells `surface` once it has copied.
+    /// What `host` offers (`HostOffers.resolve`), run on `surface`. A pinned card connects,
+    /// browses and starts VR with ITS preset. `screens` is the host's answer for this device, the
+    /// pick it streams; the pinned or bound preset's `host_screen` may decide it. `profiles` is how
+    /// many profiles the host listed (`HostProfileStore`). Copy Link tells `surface` once it copied.
     /// Start in VR needs this Mac's headset (`VrStreamDriver.canStart`) and a host no window
     /// dials or streams.
     @MainActor init(
@@ -288,7 +288,7 @@ extension HostActions {
                     if let said { surface.screenRefused(said) }
                 }
             },
-            startVr: offers.contains(.vr) ? surface.startVr : nil)
+            startVr: offers.contains(.vr) ? { surface.startVr(selection) } : nil)
     }
 }
 

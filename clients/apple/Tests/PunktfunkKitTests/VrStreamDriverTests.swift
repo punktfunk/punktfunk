@@ -321,6 +321,72 @@ final class VrStreamDriverTests: XCTestCase {
         XCTAssertEqual(VrDial.codecs(setting: "hevc", pyroWave: true).preferred, hevc)
         XCTAssertEqual(VrDial.codecs(setting: "h264", pyroWave: true).preferred, 0)
     }
+
+    private func dialOffer(_ settings: EffectiveSettings, pyroWave: Bool = true, hw444: Bool = false) -> ConnectOffer {
+        VrDial.offer(settings, mode: (4000, 2040, 90), pyroWave: pyroWave, hw444: hw444)
+    }
+
+    /// A card's preset decides the codec and the rate of its VR stream, whatever the globals say;
+    /// the host's own card takes the preset the host is bound to, and the globals without one.
+    func testAPresetReachesTheDialOverTheGlobals() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "vr-dial-tests"))
+        defaults.removePersistentDomain(forName: "vr-dial-tests")
+        defer { defaults.removePersistentDomain(forName: "vr-dial-tests") }
+        defaults.set("hevc", forKey: DefaultsKey.codec)
+        var pyro = StreamPreset(name: "PyroWave", id: "aaaaaaaaaaaa")
+        pyro.overrides.codec = "pyrowave"
+        pyro.overrides.bitrateKbps = 900_000
+        let catalog = PresetCatalog(presets: [pyro])
+        var desk = StoredHost(name: "Desk", address: "10.0.0.2")
+        func dial(_ selection: PresetSelection) -> ConnectOffer {
+            dialOffer(.resolve(host: desk, selection: selection, catalog: catalog, defaults: defaults))
+        }
+        XCTAssertEqual(dial(.inherit).preferredCodec, PunktfunkConnection.codecHEVC)
+        XCTAssertEqual(dial(.preset(pyro.id)).preferredCodec, PunktfunkConnection.codecPyroWave)
+        XCTAssertEqual(dial(.preset(pyro.id)).bitrateKbps, 900_000)
+        desk.presetID = pyro.id
+        XCTAssertEqual(dial(.inherit).preferredCodec, PunktfunkConnection.codecPyroWave)
+        XCTAssertEqual(dial(.defaults).preferredCodec, PunktfunkConnection.codecHEVC)
+    }
+
+    /// The rate, the sound and 4:4:4 go out as a window session's would; the mode stays the
+    /// headset's.
+    func testTheDialCarriesWhatAVrStreamTakes() {
+        var s = EffectiveSettings()
+        (s.width, s.height, s.refreshHz, s.renderScale) = (1280, 720, 60, 2)
+        s.bitrateKbps = 80_000
+        s.audioChannels = 6
+        s.audioFormat = AudioFormatChoice.lossless96.rawValue
+        s.audioOutput = AudioOutput.both.rawValue
+        s.enable444 = true
+        s.mouseMode = MouseInputMode.desktop.rawValue
+        let o = dialOffer(s, hw444: true)
+        XCTAssertEqual([o.width, o.height, o.hz], [4000, 2040, 90])
+        XCTAssertEqual(o.bitrateKbps, 80_000)
+        XCTAssertEqual(o.audioChannels, 6)
+        XCTAssertEqual(o.audioRateHz, 96_000)
+        XCTAssertEqual(o.audioBits, 24)
+        XCTAssertEqual(o.clientCaps, PunktfunkConnection.clientCapKeepHostAudio)
+        XCTAssertEqual(o.videoCaps, PunktfunkConnection.videoCap444)
+        XCTAssertEqual(dialOffer(s, hw444: false).videoCaps, 0, "no real-time 4:4:4 decoder")
+        s.codec = "pyrowave"
+        XCTAssertEqual(dialOffer(s, hw444: false).videoCaps, PunktfunkConnection.videoCap444)
+        // VR offers no other codec: a pick of one reads as automatic.
+        s.codec = "h264"
+        let h264 = dialOffer(s)
+        XCTAssertEqual(h264.videoCodecs, PunktfunkConnection.codecHEVC | PunktfunkConnection.codecPyroWave)
+        XCTAssertEqual(h264.preferredCodec, 0)
+    }
+
+    /// A VR stream is 8-bit SDR: no depth or HDR bit goes out, whatever the player set, and an
+    /// 8-bit decoder is enough for 4:4:4.
+    func testTheDialNeverAsksForHdrOrTenBits() {
+        var s = EffectiveSettings()
+        (s.hdrEnabled, s.tenBitSdr) = (true, true)
+        XCTAssertEqual(dialOffer(s).videoCaps, 0)
+        s.enable444 = true
+        XCTAssertEqual(dialOffer(s, hw444: true).videoCaps, PunktfunkConnection.videoCap444)
+    }
 }
 
 /// A VR stream that does nothing but count, and reports the states a test gives it.
