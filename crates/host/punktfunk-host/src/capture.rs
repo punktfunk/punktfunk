@@ -462,6 +462,9 @@ pub fn capture_virtual_output(
             }
         }) as Box<dyn Fn() + Send>
     });
+    let on_silence = vout.pid.map(|pid| {
+        Box::new(move || pf_vdisplay::log_silent_gamescope(pid)) as Box<dyn Fn() + Send>
+    });
     let seat = vout.seat.clone();
     let gamescope_cursor = gamescope_cursor.then(|| {
         std::sync::Arc::new(move || pf_vdisplay::gamescope_xwayland_cursor_targets(seat.as_deref()))
@@ -485,6 +488,7 @@ pub fn capture_virtual_output(
             gamescope_cursor,
             direct,
             render_request,
+            on_silence,
             deferred_cast: vout.deferred_cast,
             // gamescope has one stream for every session on its screen.
             share: gamescope && crate::vdisplay::policy::prefs().get().any_join(),

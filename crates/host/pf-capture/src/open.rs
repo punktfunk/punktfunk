@@ -319,6 +319,9 @@ pub struct VirtualOutputOpts {
     /// calls it every half second until one arrives: an idle output never sends one on
     /// Hyprland up to 0.53.
     pub render_request: Option<Box<dyn Fn() + Send>>,
+    /// Called from the encode loop when the node has sent no frame for five seconds, once per
+    /// silence. A picture that stands still is silent too, so the call proves no fault.
+    pub on_silence: Option<Box<dyn Fn() + Send>>,
     /// The cast that gives a node-less output its node when direct capture refuses.
     pub deferred_cast: Option<DeferredCast>,
 }

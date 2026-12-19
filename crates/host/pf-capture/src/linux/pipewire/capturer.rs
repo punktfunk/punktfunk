@@ -98,10 +98,18 @@ pub struct PortalCapturer {
     _portal: Option<PortalSession>,
     /// [`crate::VirtualOutputOpts::render_request`], for the first frame.
     render_request: Option<Box<dyn Fn() + Send>>,
+    /// When the last frame was taken. `None` before the first, once its silence is reported,
+    /// and after a pause.
+    last_frame: Option<std::time::Instant>,
+    /// [`crate::VirtualOutputOpts::on_silence`].
+    on_silence: Option<Box<dyn Fn() + Send>>,
 }
 
 /// How often the first-frame wait asks the compositor to render a silent output.
 const RENDER_REQUEST_EVERY: Duration = Duration::from_millis(500);
+
+/// No frame for this long is a silence worth a report ([`crate::VirtualOutputOpts::on_silence`]).
+const SILENT_AFTER: Duration = Duration::from_secs(5);
 
 /// Portal-thread teardown. Firing `quit` un-parks the thread, which closes
 /// the portal session. Ashpd's `Session` has no `Drop` and the zbus connection
@@ -282,6 +290,7 @@ impl PortalCapturer {
             crate::HdrSource::VirtualOutput,
         );
         capturer.render_request = opts.render_request;
+        capturer.on_silence = opts.on_silence;
         // One reader per stream: a viewer that joined reads the pointer the first one placed.
         if let (Some(core), Some(targets)) = (&capturer.core, opts.gamescope_cursor) {
             let mut reader = core.gs_cursor.lock().unwrap_or_else(|e| e.into_inner());
@@ -341,6 +350,8 @@ impl PwHandles {
             keepalive,
             _portal: portal,
             render_request: None,
+            last_frame: None,
+            on_silence: None,
         }
     }
 }
@@ -559,6 +570,12 @@ impl Capturer for PortalCapturer {
         }
         if latest.is_some() || self.shared.status().is_streaming() {
             self.stall_since = None;
+            if self.last_frame.is_some_and(|t| t.elapsed() >= SILENT_AFTER) {
+                self.last_frame = None;
+                if let Some(report) = &self.on_silence {
+                    report();
+                }
+            }
             return Ok(latest);
         }
         // Left `Streaming` with no frame. Grace a renegotiation blip before
@@ -702,6 +719,7 @@ impl crate::Feed for PortalCapturer {
             // Else a leftover `Instant` expires `STALL_GRACE` on the first
             // `try_latest` of a stream that has been running for microseconds.
             self.stall_since = None;
+            self.last_frame = None;
         }
     }
 
@@ -862,11 +880,9 @@ impl PortalCapturer {
 
     /// The next frame whose render finished; a frame it passes over goes back to the producer.
     fn take_frame(&mut self) -> Option<CapturedFrame> {
-        let taken = self
-            .queue
-            .lock()
-            .ok()?
-            .take_ready(std::time::Instant::now())?;
+        let now = std::time::Instant::now();
+        let taken = self.queue.lock().ok()?.take_ready(now)?;
+        self.last_frame = Some(now);
         self.fence_wait.took(&taken);
         let frame = taken.frame;
         if self.vaapi_dmabuf
@@ -1258,6 +1274,8 @@ mod status_reader_tests {
             keepalive: None,
             _portal: None,
             render_request: None,
+            last_frame: None,
+            on_silence: None,
         };
         Rig {
             parked: Some(parked),
@@ -1509,6 +1527,36 @@ mod status_reader_tests {
             .frame_within(budget, TimeoutVerdict::Provisional)
             .is_ok());
         assert_eq!(asked.load(Relaxed), 2);
+    }
+
+    /// A stream that stops sending is reported once, and again only after a frame between.
+    /// Neither a wait for the first frame nor a pause is a silence.
+    #[test]
+    fn a_silence_is_reported_once_per_frame_that_ends_it() {
+        let reports = Arc::new(AtomicU64::new(0));
+        let mut r = rig(At::Streaming, false);
+        let count = Arc::clone(&reports);
+        r.cap.on_silence = Some(Box::new(move || {
+            count.fetch_add(1, Relaxed);
+        }));
+        assert_eq!(latest(&mut r.cap), Latest::Idle);
+        assert_eq!(reports.load(Relaxed), 0, "no frame yet");
+        for silences in 1..=2 {
+            r.queue_frame();
+            assert_eq!(latest(&mut r.cap), Latest::Frame);
+            assert_eq!(latest(&mut r.cap), Latest::Idle);
+            assert_eq!(reports.load(Relaxed), silences - 1, "a frame just came");
+            r.cap.last_frame = Some(Instant::now() - super::SILENT_AFTER);
+            assert_eq!(latest(&mut r.cap), Latest::Idle);
+            assert_eq!(latest(&mut r.cap), Latest::Idle);
+            assert_eq!(reports.load(Relaxed), silences);
+        }
+        r.cap.last_frame = Some(Instant::now() - super::SILENT_AFTER);
+        r.cap.set_active(false);
+        r.cap.set_active(true);
+        settle(&r.cap.shared, At::Streaming, false);
+        assert_eq!(latest(&mut r.cap), Latest::Idle);
+        assert_eq!(reports.load(Relaxed), 2, "a pause is no silence");
     }
 
     /// HDR metadata follows the fixated transfer function.
