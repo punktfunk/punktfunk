@@ -1405,7 +1405,7 @@ fn delegated_approval_admits_after_knock() {
                 mdns: false,
                 ipv6: Ipv6::Off,
             },
-            0,
+            47995,
             np_host,
             test_profiles(),
             StatsRecorder::new(
@@ -1475,6 +1475,11 @@ fn delegated_approval_admits_after_knock() {
     assert!(
         told.load(std::sync::atomic::Ordering::SeqCst),
         "the client heard the host's Pending"
+    );
+    assert_eq!(
+        client.mgmt_port(),
+        47995,
+        "the Welcome names the management port"
     );
     assert!(
         np.is_paired(&expected_fp),
@@ -2265,6 +2270,10 @@ fn access_edit_pushes_updates_and_expire_now_closes() {
             raw_session(19783, (cert.as_str(), key.as_str())).await;
         assert_eq!(welcome.grants, GRANT_ALL);
         assert_eq!(welcome.expires_in_secs, 0, "permanent access advertises 0");
+        assert_eq!(
+            welcome.mgmt_port, 0,
+            "a host with no management API names no port"
+        );
         // The control task opens with the session's first config.
         let (ty, body) = tokio::time::timeout(HANG, recv.read_frame())
             .await

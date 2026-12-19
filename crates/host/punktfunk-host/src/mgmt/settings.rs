@@ -294,10 +294,10 @@ pub(crate) async fn hand_door_rows_home(st: &MgmtState) -> Result<(), Response> 
         .owner_call("PATCH", "host/settings", Some(body), true)
         .await
     {
-        answer @ (super::owner::Answer::Starting | super::owner::Answer::Down) => {
+        answer @ (crate::seats::hosts::Answer::Starting | crate::seats::hosts::Answer::Down) => {
             Err(answer.into_response())
         }
-        super::owner::Answer::Reply(200, ..) | super::owner::Answer::NoSeat => Ok(()),
+        crate::seats::hosts::Answer::Reply(200, ..) | crate::seats::hosts::Answer::NoSeat => Ok(()),
         // An owner's host that won't take a row never keeps the box behind the door.
         _ => {
             tracing::warn!("door settings not handed to the owner's host");
@@ -313,8 +313,8 @@ async fn answer(st: &MgmtState) -> Response {
         return Json(own).into_response();
     }
     match st.owner_call("GET", "host/settings", None, true).await {
-        super::owner::Answer::NoSeat => Json(own).into_response(),
-        super::owner::Answer::Reply(200, _, body) => match with_owner_rows(own, &body) {
+        crate::seats::hosts::Answer::NoSeat => Json(own).into_response(),
+        crate::seats::hosts::Answer::Reply(200, _, body) => match with_owner_rows(own, &body) {
             Some(merged) => Json(merged).into_response(),
             None => api_error_coded(StatusCode::BAD_GATEWAY, "owner_settings_unreadable"),
         },
@@ -403,8 +403,8 @@ pub(crate) async fn patch_host_settings(
             .owner_call("PATCH", "host/settings", Some(body), true)
             .await
         {
-            super::owner::Answer::Reply(200, ..) => {}
-            super::owner::Answer::NoSeat => {
+            crate::seats::hosts::Answer::Reply(200, ..) => {}
+            crate::seats::hosts::Answer::NoSeat => {
                 return super::owner::no_owner(StatusCode::SERVICE_UNAVAILABLE)
             }
             other => return other.into_response(),

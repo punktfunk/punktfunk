@@ -198,10 +198,10 @@ impl Client {
     /// One call passed through as bytes, with the body left for the caller to read as it
     /// arrives. The answer keeps its status and content type, so a seat host's refusal reads as
     /// its own. The request carries what the call vouches for and nothing else
-    /// ([`crate::mgmt::owner::Forwarded::request`]).
+    /// ([`crate::seats::hosts::Forwarded::request`]).
     pub fn send(
         &self,
-        call: crate::mgmt::owner::Forwarded,
+        call: crate::seats::hosts::Forwarded,
     ) -> Result<(u16, Option<String>, Box<dyn std::io::Read + Send>)> {
         let path = format!("/api/v1/{}", call.target);
         let req = call

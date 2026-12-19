@@ -4,9 +4,10 @@
 `mgmt` is the HTTP layer: it calls `game`, `library` and `plugin_host`, and none of them calls it.
 `game` sits above the other two the same way, and `library` above `plugin_host`: the CLI and
 the store route hand `plugin_host` the function that deletes a provider's titles. `native` and
-`gamestream` never name each other: what both planes share lives below them, and `gamestream`
-names neither `host`, whose `AppState` the management API reads, nor `mgmt`. main.rs re-exports
-some submodules flat (`use game::{gamelease, …}`), so a denied module is denied under those names
+`gamestream` never name each other: what both planes share lives below them, and neither plane
+names `host`, whose `AppState` the management API reads, or `mgmt`. The seats never name `mgmt`,
+and the session telemetry and the host's system facts name neither. main.rs re-exports some
+submodules flat (`use game::{gamelease, …}`), so a denied module is denied under those names
 too. Comment lines are skipped: a doc link is not an import.
 
 Usage: python3 scripts/ci/check-host-layers.py [--self-test]
@@ -23,8 +24,11 @@ DENY = {
     "game": ["mgmt"],
     "library": ["mgmt", "game"],
     "plugin_host": ["mgmt", "game", "library"],
-    "native": ["gamestream"],
+    "native": ["gamestream", "mgmt", "host"],
     "gamestream": ["native", "host", "mgmt"],
+    "seats": ["mgmt"],
+    "telemetry": ["mgmt", "host"],
+    "hostsys": ["mgmt", "host"],
 }
 
 

@@ -592,6 +592,8 @@ pub(super) struct Negotiation<'a> {
     pub(super) rollover: Option<[u8; 32]>,
     /// The VR driver socket, on a host started with `PUNKTFUNK_VR=1`.
     pub(super) vr: Option<&'a Arc<super::stream::vr::VrHost>>,
+    /// The management API's port, `0` on a host without one.
+    pub(super) mgmt_port: u16,
 }
 
 /// Everything the handshake settled, built once by [`negotiate`] and handed on as an `Arc`: the
@@ -1156,12 +1158,12 @@ fn welcome(n: &Negotiation<'_>, t: &SessionTerms) -> Welcome {
         // Negotiated codec; the client must not assume HEVC.
         codec: t.codec,
         host_caps: welcome_host_caps(n, t),
-        // `0` keeps the client's saved port: the standalone binary has no management API, and a
+        // `0` keeps the client's saved port: a host without a management API has none, and a
         // seat's answers on loopback only, so the box's stays the one its library comes from.
         mgmt_port: if pf_paths::seat::role().is_seat_host() {
             0
         } else {
-            crate::mgmt::effective_port()
+            n.mgmt_port
         },
         // Mask and remaining lifetime from admission. Full-control permanent is `GRANT_ALL, 0`.
         grants: n.grants,
@@ -3713,6 +3715,7 @@ pub(crate) mod tests {
             knobs: SessionKnobs::read(),
             rollover: None,
             vr: None,
+            mgmt_port: 0,
         };
         let mut hello = first.hello.clone();
         hello.client_caps |= punktfunk_core::quic::CLIENT_CAP_AUDIO_HIRES;

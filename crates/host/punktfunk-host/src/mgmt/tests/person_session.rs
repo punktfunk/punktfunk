@@ -4,8 +4,8 @@
 
 use super::profile_view::{profiles_state, write_fixture, OWNER, SEAT_P};
 use super::*;
-use crate::mgmt::owner::{Answer, Forwarded, Seats, Target};
 use crate::mgmt::person_session::{PROFILE_HEADER, SESSION_HEADER};
+use crate::seats::hosts::{Answer, Forwarded, Seats, Target};
 use crate::seats::Snapshot;
 use std::sync::Mutex;
 

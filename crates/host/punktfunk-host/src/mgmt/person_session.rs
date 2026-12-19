@@ -8,9 +8,10 @@
 //! the token is live and its own ([`vouched_by_seat`]). Then the session reaches `PERSON` and
 //! the reads the person's pages need ([`box_may_reach`]), as that profile, never as the owner.
 
-use super::owner::{call_seat, Answer, Forwarded, Seats, Target};
+use super::owner::call_seat;
 use super::scope::{scope_of, Scope};
 use super::shared::*;
+use crate::seats::hosts::{Answer, Forwarded, Seats, Target};
 use axum::http::{HeaderMap, Method};
 use axum::Extension;
 use sha2::{Digest, Sha256};
@@ -548,7 +549,7 @@ pub(crate) async fn vouched_by_seat(st: &MgmtState, profile: &str, token: &str) 
 /// seat host is no box, and vouches for no one.
 fn box_seats() -> Option<Arc<dyn Seats>> {
     let here = cfg!(windows) && !pf_paths::seat::role().is_seat_host();
-    here.then(|| Arc::new(super::owner::LiveSeats) as Arc<dyn Seats>)
+    here.then(|| Arc::new(crate::seats::hosts::LiveSeats) as Arc<dyn Seats>)
 }
 
 #[cfg(test)]

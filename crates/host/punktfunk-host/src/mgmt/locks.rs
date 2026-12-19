@@ -519,7 +519,7 @@ async fn owner_moonlight(
     st: &MgmtState,
 ) -> Result<std::collections::BTreeMap<String, Option<String>>, Response> {
     let body = match st.owner_call("GET", "clients", None, true).await {
-        super::owner::Answer::Reply(200, _, body) => body,
+        crate::seats::hosts::Answer::Reply(200, _, body) => body,
         other => return Err(other.into_response()),
     };
     let clients: Vec<serde_json::Value> = serde_json::from_slice(&body)

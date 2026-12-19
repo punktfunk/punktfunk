@@ -6,8 +6,8 @@
 
 use super::auth::{AuthLane, Loopback, PairedDevice};
 use super::shared::*;
-use crate::seats::{Caller, Turn};
-use axum::body::Body;
+use crate::seats::hosts::{Answer, Forwarded, Seats, Target};
+use crate::seats::Caller;
 use axum::extract::Request;
 use axum::http::{header, Method};
 use axum::middleware::Next;
@@ -150,49 +150,7 @@ pub(crate) fn tail(rest: &str) -> bool {
     STREAMS.iter().any(|t| template_matches(t, rest))
 }
 
-/// Which seat host a call goes to.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Target {
-    Owner,
-    Seat(String),
-}
-
-/// One call to a seat host, as the door passes it on.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Forwarded {
-    pub method: String,
-    /// Under `/api/v1/`, query included.
-    pub target: String,
-    pub content_type: Option<String>,
-    pub body: Vec<u8>,
-    /// The device the door vouches for: the seat host answers as it would that device.
-    pub device: Option<String>,
-    /// The profile the door found `device` is the person of ([`super::person`]).
-    pub person: Option<String>,
-    /// `device` called the door from this machine: the door's own [`Loopback`] for that call.
-    pub local: bool,
-    /// Hand the body over as it arrives.
-    pub stream: bool,
-    /// Start a stopped seat; a check that must not wake anyone passes `false`.
-    pub start: bool,
-}
-
 impl Forwarded {
-    /// A plain buffered `GET` of `target`, which wakes no seat.
-    pub(crate) fn get(target: String) -> Forwarded {
-        Forwarded {
-            method: "GET".into(),
-            target,
-            content_type: None,
-            body: Vec::new(),
-            device: None,
-            person: None,
-            local: false,
-            stream: false,
-            start: false,
-        }
-    }
-
     /// The request a seat host gets for this call at `uri`: `authorization`, the body's type, and
     /// the door's word on the device, its call from this machine and its person. Built from
     /// these fields alone, so no header of the caller's own passes.
@@ -218,85 +176,6 @@ impl Forwarded {
             req = req.header(super::person::VOUCH_HEADER, id);
         }
         req.body(self.body)
-    }
-}
-
-/// A seat host's answer, or why there is none.
-pub(crate) enum Answer {
-    /// No such row. Off a door every call is the host's own; on a door a device's own play
-    /// with no seat stays on the door, and an owner's call is refused ([`pass_on`]).
-    NoSeat,
-    /// The seat's session is stopped. It was asked to start.
-    Starting,
-    /// The seat host didn't answer.
-    Down,
-    Reply(u16, Option<String>, Vec<u8>),
-    Stream(u16, Option<String>, Body),
-}
-
-/// The seats as the door reaches them. Live on a door; a test hands in what it wants answered.
-pub(crate) trait Seats: Send + Sync {
-    /// Blocking.
-    fn snapshot(&self) -> Arc<crate::seats::Snapshot>;
-    /// `call` on `target`, on a turn for that host ([`call_seat`]). Blocking.
-    fn call(&self, target: &Target, call: Forwarded, turn: &Turn) -> Answer;
-    /// The ledger, with no seat host asked. Blocking.
-    fn ledger(&self) -> crate::seats::Snapshot;
-    /// [`Self::ledger`], shared by a burst of calls ([`crate::seats::recent_ledger`]). Blocking.
-    fn recent_ledger(&self) -> Arc<crate::seats::Snapshot> {
-        Arc::new(self.ledger())
-    }
-    /// One request to the seat supervisor. Blocking.
-    fn ask(
-        &self,
-        command: pf_seats::ipc::Command,
-    ) -> Result<pf_seats::ipc::CommandResult, pf_seats::ipc::ApiError>;
-    /// The door's records of where it sent `fp`, oldest first, while it holds the device on each.
-    fn sent_to(&self, fp: &str) -> Vec<crate::seats::sent::Sent>;
-}
-
-/// The live seats, through the supervisor and each seat host's loopback API.
-pub(crate) struct LiveSeats;
-
-impl Seats for LiveSeats {
-    fn snapshot(&self) -> Arc<crate::seats::Snapshot> {
-        crate::seats::snapshot()
-    }
-
-    fn ledger(&self) -> crate::seats::Snapshot {
-        crate::seats::ledger()
-    }
-
-    fn recent_ledger(&self) -> Arc<crate::seats::Snapshot> {
-        crate::seats::recent_ledger()
-    }
-
-    fn ask(
-        &self,
-        command: pf_seats::ipc::Command,
-    ) -> Result<pf_seats::ipc::CommandResult, pf_seats::ipc::ApiError> {
-        crate::seats::call(command)
-    }
-
-    fn sent_to(&self, fp: &str) -> Vec<crate::seats::sent::Sent> {
-        crate::seats::sent::sent_to(fp)
-    }
-
-    fn call(&self, target: &Target, call: Forwarded, turn: &Turn) -> Answer {
-        let seats = crate::seats::recent_ledger();
-        let row = match row(&seats, target) {
-            Ok(row) => row,
-            Err(answer) => return answer,
-        };
-        if super::profiles::needs_start(&row.runtime.state) {
-            if !call.start {
-                return Answer::Down;
-            }
-            super::profiles::start_seat(row.id.as_str());
-            return Answer::Starting;
-        }
-        let limit = crate::ctl::client::RAW_BODY_LIMIT;
-        crate::seats::forward_in(row, call, turn, limit).unwrap_or(Answer::Down)
     }
 }
 
@@ -348,20 +227,6 @@ impl<S: Send + Sync> axum::extract::FromRequestParts<S> for Caller {
     ) -> Result<Self, Self::Rejection> {
         Ok(Caller::of(&parts.extensions))
     }
-}
-
-/// The row `target` names in `seats`, or the answer a call gets without one: [`Answer::Down`]
-/// while the supervisor is silent, [`Answer::NoSeat`] when it lists no such row.
-fn row<'a>(
-    seats: &'a crate::seats::Snapshot,
-    target: &Target,
-) -> Result<&'a pf_seats::Seat, Answer> {
-    let owner = seats.owner().map_err(|_| Answer::Down)?;
-    let row = match target {
-        Target::Owner => owner,
-        Target::Seat(id) => seats.seat(id).map(|(s, _)| s),
-    };
-    row.ok_or(Answer::NoSeat)
 }
 
 impl MgmtState {
@@ -434,14 +299,6 @@ impl Answer {
             Answer::Down | Answer::NoSeat => {
                 api_error_coded(StatusCode::BAD_GATEWAY, "seat_host_no_answer")
             }
-        }
-    }
-
-    /// The body of a `200`, else `None`.
-    pub(crate) fn ok_body(self) -> Option<Vec<u8>> {
-        match self {
-            Answer::Reply(200, _, body) => Some(body),
-            _ => None,
         }
     }
 }
@@ -723,35 +580,6 @@ mod tests {
         assert_eq!(route(Method::GET, "status"), None);
         assert_eq!(route(Method::GET, "library"), None);
         assert_eq!(route(Method::POST, "actions/power.sleep"), None);
-    }
-
-    /// A supervisor that didn't answer is a host that didn't, never a box without the row.
-    #[test]
-    fn a_silent_supervisor_is_down_and_a_missing_row_is_no_seat() {
-        let seat = |owner: bool| -> pf_seats::Seat {
-            serde_json::from_value(serde_json::json!({
-                "id": "0123456789abcdef0123456789abcdef", "name": "Enrico", "account": "enrico",
-                "display_slot": 12, "native_port": 9778, "mgmt_port": 47991, "owner": owner,
-            }))
-            .unwrap()
-        };
-        let snapshot = |on: bool, seats| crate::seats::Snapshot {
-            on,
-            seats,
-            ..Default::default()
-        };
-        let seat_id = Target::Seat("0123456789abcdef0123456789abcdef".into());
-        let silent = snapshot(false, Vec::new());
-        assert!(matches!(row(&silent, &Target::Owner), Err(Answer::Down)));
-        assert!(matches!(row(&silent, &seat_id), Err(Answer::Down)));
-        let no_owner = snapshot(true, vec![seat(false)]);
-        assert!(matches!(
-            row(&no_owner, &Target::Owner),
-            Err(Answer::NoSeat)
-        ));
-        assert!(row(&no_owner, &seat_id).is_ok());
-        let owned = snapshot(true, vec![seat(true)]);
-        assert!(matches!(row(&owned, &Target::Owner), Ok(s) if s.account == "enrico"));
     }
 
     #[test]

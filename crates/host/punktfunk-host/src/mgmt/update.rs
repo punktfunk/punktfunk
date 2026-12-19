@@ -8,8 +8,8 @@
 //! Pin the wire types at [`UpdateStatus`]. Evidence:
 //! `design/host-update-from-web-console.md`.
 
-use super::owner::Answer;
 use super::shared::*;
+use crate::seats::hosts::Answer;
 use crate::update::{self, detect};
 
 /// On a door, the owner's host's answer to a packaged install's update call. polkit lets only

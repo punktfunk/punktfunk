@@ -17,6 +17,7 @@
 use crate::host::AppState;
 use crate::https::serve_https_with_plain;
 use crate::plugin_host::PluginTokens;
+use crate::seats::hosts::{LiveSeats, Seats};
 use anyhow::{Context, Result};
 use axum::extract::Request;
 use axum::http::StatusCode;
@@ -77,7 +78,6 @@ mod webtransport;
 // The Windows uninstall path names the made accounts as the console does.
 #[cfg(windows)]
 pub(crate) use profiles::seat_account;
-pub(crate) use profiles::{may_wake, start_seat};
 
 /// Default management port — next to the GameStream block (47984…48010).
 ///
@@ -89,19 +89,6 @@ pub const DEFAULT_PORT: u16 = pf_host_config::listen::MGMT_PORT;
 /// Filename [`publish_endpoint`] writes next to `mgmt-token`.
 const ENDPOINT_FILE: &str = "mgmt-endpoint";
 
-/// Bound port, recorded once by [`publish_endpoint`].
-static EFFECTIVE_PORT: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
-
-/// Bound mgmt port, or `0` when this process has no management API.
-///
-/// The native handshake puts this in the `Welcome` of every host but a seat's, so a client
-/// learns it on the already-authenticated connection. Same value as the endpoint file.
-/// `0` is required — advertising [`DEFAULT_PORT`] with no listener is worse
-/// than omitting the port.
-pub fn effective_port() -> u16 {
-    EFFECTIVE_PORT.get().copied().unwrap_or(0)
-}
-
 /// Write the bound loopback URL to `<config-dir>/mgmt-endpoint`. `true` when the file named
 /// another port before, so a reader that kept the old one dials the wrong listener.
 ///
@@ -111,9 +98,6 @@ pub fn effective_port() -> u16 {
 /// a `0.0.0.0` bind must not become a LAN URL (bearer admin is loopback-only).
 /// Best-effort: a write failure must not stop the host from serving.
 pub fn publish_endpoint(bind: SocketAddr) -> bool {
-    // Set [`effective_port`] before the write: a failed file write must not
-    // also drop the in-band Welcome port.
-    let _ = EFFECTIVE_PORT.set(bind.port());
     let dir = pf_paths::config_dir();
     if let Err(e) = pf_paths::create_private_dir(&dir) {
         tracing::warn!(error = %e, "config dir for the mgmt endpoint not created");
@@ -234,7 +218,7 @@ pub(crate) struct MgmtState {
     /// which case the device lane refuses rather than binding to nothing.
     identity_fingerprint: Option<[u8; 32]>,
     /// On a door, the seats it passes calls to ([`owner::pass_on`]). `None` on every other host.
-    door: Option<Arc<dyn owner::Seats>>,
+    door: Option<Arc<dyn Seats>>,
     /// A seat host's person token and the sessions it opened. `None` on every other host.
     person: Option<person_session::PersonAuth>,
 }
@@ -309,7 +293,7 @@ pub async fn run(
         pf_paths::seat::box_library_dir().is_some(),
         pf_paths::seat::role()
             .is_door()
-            .then(|| Arc::new(owner::LiveSeats) as Arc<dyn owner::Seats>),
+            .then(|| Arc::new(LiveSeats) as Arc<dyn Seats>),
         opts.person_token.map(|token| {
             person_session::PersonAuth::new(token, || {
                 crate::library::View::here().layer().map(str::to_string)
@@ -387,7 +371,7 @@ fn app(
     box_library: bool,
     // The seats a door passes calls to; `None` on any other host. Passed in so a test can be
     // a door with seats of its choosing.
-    door: Option<Arc<dyn owner::Seats>>,
+    door: Option<Arc<dyn Seats>>,
     // A seat host's person sessions; `None` on any other host.
     person: Option<person_session::PersonAuth>,
 ) -> Router {
