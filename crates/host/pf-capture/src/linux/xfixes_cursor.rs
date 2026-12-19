@@ -33,7 +33,7 @@ use x11rb::protocol::Event;
 use x11rb::rust_connection::{DefaultStream, RustConnection};
 
 use super::{CursorSlot, Negotiation};
-use crate::GamescopeCursorTargets;
+use crate::{GamescopeCursor, GamescopeCursorTargets};
 
 const MIT_MAGIC_COOKIE_1: &[u8] = b"MIT-MAGIC-COOKIE-1";
 
@@ -62,6 +62,10 @@ const FEEDBACK_RESYNC: Duration = Duration::from_millis(250);
 /// mismatch that outlasts this is the `-w/-h` vs `-W/-H` split worth a warning.
 const SCALE_SETTLE: Duration = Duration::from_secs(2);
 
+/// The side of the square gamescope fits a pointer into before `--cursor-scale-height`
+/// multiplies it (`g_nBaseCursorScale`).
+const GS_CURSOR_BASE: u32 = 36;
+
 /// Running XFixes cursor reader. Drop stops the worker and waits — bounded —
 /// for it to release the X connections.
 pub(super) struct XFixesCursorSource {
@@ -73,14 +77,14 @@ pub(super) struct XFixesCursorSource {
 
 impl XFixesCursorSource {
     /// Publish overlays into `slot` from the nested Xwayland gamescope is drawing.
-    /// `targets` is re-run every [`REDISCOVER`]; `negotiation` gives the frame size the
-    /// pointer scales into (see [`scale_to_frame`]).
+    /// Its targets are asked again every [`REDISCOVER`]; `negotiation` gives the frame size
+    /// the pointer scales into (see [`scale_to_frame`] and [`cursor_side`]).
     ///
     /// `None` only if the thread cannot spawn. An empty target list is not a
     /// failure: the worker idles and retries so a stream that starts before the
     /// game still converges.
     pub(super) fn spawn(
-        targets: GamescopeCursorTargets,
+        cursor: GamescopeCursor,
         slot: CursorSlot,
         negotiation: Arc<Mutex<Negotiation>>,
     ) -> Option<Self> {
@@ -96,9 +100,9 @@ impl XFixesCursorSource {
                 // On this thread, not the caller's: an Xwayland that accepts and never
                 // answers holds the X handshake, which has no read timeout.
                 let mut displays = Vec::new();
-                rediscover(&mut displays, &targets, true);
+                rediscover(&mut displays, &cursor.targets, true);
                 log_live_set(&displays);
-                run(displays, slot, stop_worker, targets, negotiation);
+                run(displays, slot, stop_worker, cursor, negotiation);
                 let _ = done_tx.send(());
             })
             .ok()?;
@@ -539,7 +543,7 @@ struct Shape {
 /// verbatim land at a fraction of the real position. `(0, 0)` frame (not yet
 /// negotiated) passes through unscaled.
 ///
-/// The bitmap is not scaled: the pointer lands in the right place at root size.
+/// The position only; [`cursor_side`] sizes the bitmap.
 fn scale_to_frame((x, y): (i32, i32), root: (u16, u16), frame: (u32, u32)) -> (i32, i32) {
     let (rw, rh) = (u32::from(root.0), u32::from(root.1));
     let (fw, fh) = frame;
@@ -552,13 +556,24 @@ fn scale_to_frame((x, y): (i32, i32), root: (u16, u16), frame: (u32, u32)) -> (i
     )
 }
 
+/// The longer side gamescope draws a pointer at in an output `frame_h` high, under
+/// `--cursor-scale-height scale_height` (`MouseCursor::GetDesiredSize`): [`GS_CURSOR_BASE`]
+/// times the whole multiples of that height, within the overlay's cap.
+fn cursor_side(scale_height: u32, frame_h: u32) -> u32 {
+    let times = frame_h / scale_height.max(1);
+    GS_CURSOR_BASE
+        .saturating_mul(times)
+        .clamp(GS_CURSOR_BASE, pf_frame::CURSOR_OVERLAY_MAX)
+}
+
 fn run(
     mut displays: Vec<XDisplay>,
     slot: CursorSlot,
     stop: Arc<AtomicBool>,
-    targets: GamescopeCursorTargets,
+    cursor: GamescopeCursor,
     negotiation: Arc<Mutex<Negotiation>>,
 ) {
+    let mut side: Option<u32> = None;
     let mut last_discover = std::time::Instant::now();
     let mut warned_scale = false;
     let mut mismatch_since: Option<std::time::Instant> = None;
@@ -575,7 +590,7 @@ fn run(
         }
         if last_discover.elapsed() >= REDISCOVER {
             last_discover = std::time::Instant::now();
-            rediscover(&mut displays, &targets, false);
+            rediscover(&mut displays, &cursor.targets, false);
         }
 
         for d in displays.iter_mut().filter(|d| !d.dead) {
@@ -628,10 +643,22 @@ fn run(
             displays[active].poll_pointer();
         }
 
+        // The size PipeWire fixated; `(0, 0)` until it has.
+        let fixated = negotiation
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .fixated;
+        let frame = fixated.map_or((0, 0), |f| f.size);
+        let want = cursor.scale_height.filter(|_| frame.1 != 0);
+        let want = want.map(|scale_height| cursor_side(scale_height, frame.1));
+        if want != side {
+            side = want;
+            displays.iter_mut().for_each(|d| d.need_shape = true);
+        }
         if displays[active].need_shape {
             match fetch_cursor_image(&displays[active].conn) {
                 Ok(img) => {
-                    update_shape(&mut displays[active].shape, &img);
+                    update_shape(&mut displays[active].shape, &img, side);
                     displays[active].need_shape = false;
                 }
                 Err(e) => {
@@ -648,12 +675,6 @@ fn run(
         // `None` would leave the last visible overlay standing on repeat frames.
         let d = &displays[active];
         let drawn = d.shape.visible && !hidden_by_gamescope;
-        // The size PipeWire fixated; `(0, 0)` until it has.
-        let fixated = negotiation
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .fixated;
-        let frame = fixated.map_or((0, 0), |f| f.size);
         let mismatched =
             frame.0 != 0 && (u32::from(d.root_size.0), u32::from(d.root_size.1)) != frame;
         if !mismatched {
@@ -670,8 +691,7 @@ fn run(
                 root = %format!("{}x{}", d.root_size.0, d.root_size.1),
                 negotiated = %format!("{}x{}", frame.0, frame.1),
                 "gamescope cursor: the nested root and the captured frame are different sizes \
-                 (gamescope -w/-h vs -W/-H) — scaling the pointer position into frame space; the \
-                 cursor bitmap stays at root scale"
+                 (gamescope -w/-h vs -W/-H) — scaling the pointer position into frame space"
             );
         }
         let overlay = compose_overlay(
@@ -691,26 +711,26 @@ fn run(
     }
 }
 
-/// The overlay serial. It bumps whenever the drawn cursor changes, the active display or its
-/// shape: per-display XFixes serials are not comparable, so a switch could reuse a number and
-/// the encoder would keep the old texture.
+/// The overlay serial. It bumps whenever the drawn cursor changes, the active display, its
+/// shape or its size: per-display XFixes serials are not comparable, so a switch could reuse a
+/// number and the encoder would keep the old texture.
 struct OverlaySerial {
     out: u64,
-    /// `(active display, its XFixes serial)` the current `out` names.
-    key: (usize, u64),
+    /// `(active display, its XFixes serial, the bitmap's width)` the current `out` names.
+    key: (usize, u64, u32),
 }
 
 impl Default for OverlaySerial {
     fn default() -> Self {
         Self {
             out: 0,
-            key: (usize::MAX, u64::MAX),
+            key: (usize::MAX, u64::MAX, 0),
         }
     }
 }
 
 impl OverlaySerial {
-    fn for_key(&mut self, key: (usize, u64)) -> u64 {
+    fn for_key(&mut self, key: (usize, u64, u32)) -> u64 {
         if key != self.key {
             self.out += 1;
             self.key = key;
@@ -738,7 +758,7 @@ fn compose_overlay(
         w: shape.w,
         h: shape.h,
         rgba: Arc::clone(&shape.rgba),
-        serial: serial.for_key((active, shape.serial)),
+        serial: serial.for_key((active, shape.serial, shape.w)),
         hot_x: shape.hot_x,
         hot_y: shape.hot_y,
         visible: drawn,
@@ -793,25 +813,72 @@ fn pick_active(
 }
 
 /// A hidden (all-transparent) pointer keeps the last bitmap for instant
-/// re-show but flips visibility; the serial still bumps. A bitmap past the
-/// overlay cap is cropped to it.
-fn update_shape(shape: &mut Shape, img: &GetCursorImageReply) {
+/// re-show but flips visibility; the serial still bumps. `side` resizes the bitmap and its
+/// hotspot to that longer side; without it a bitmap past the overlay cap is cropped to it.
+fn update_shape(shape: &mut Shape, img: &GetCursorImageReply, side: Option<u32>) {
     let visible =
         img.width > 0 && img.height > 0 && img.cursor_image.iter().any(|&p| (p >> 24) & 0xff != 0);
     if visible {
-        let (rgba, w, h) = pf_frame::crop_cursor_rgba(
-            argb_premul_to_straight_rgba(&img.cursor_image),
-            u32::from(img.width),
-            u32::from(img.height),
-        );
+        let (w, h) = (u32::from(img.width), u32::from(img.height));
+        let sized = side.map(|side| resize_argb(&img.cursor_image, (w, h), side));
+        let (argb, (ow, oh)) = match &sized {
+            Some((argb, size)) => (argb.as_slice(), *size),
+            None => (img.cursor_image.as_slice(), (w, h)),
+        };
+        let (rgba, cw, ch) = pf_frame::crop_cursor_rgba(argb_premul_to_straight_rgba(argb), ow, oh);
         shape.rgba = Arc::new(rgba);
-        shape.w = w;
-        shape.h = h;
-        shape.hot_x = u32::from(img.xhot);
-        shape.hot_y = u32::from(img.yhot);
+        shape.w = cw;
+        shape.h = ch;
+        shape.hot_x = u32::from(img.xhot) * ow / w;
+        shape.hot_y = u32::from(img.yhot) * oh / h;
     }
     shape.visible = visible;
     shape.serial = u64::from(img.cursor_serial);
+}
+
+/// Premultiplied `argb` of `size`, resized to a longer side of `side` with its aspect kept, and
+/// the size it has then. A tent filter: bilinear where it grows, as gamescope samples its
+/// pointer, and an average of every pixel covered where it shrinks.
+fn resize_argb(argb: &[u32], size: (u32, u32), side: u32) -> (Vec<u32>, (u32, u32)) {
+    let long = size.0.max(size.1).max(1);
+    let fit = |len: u32| (len * side / long).max(1);
+    let out = (fit(size.0), fit(size.1));
+    if out == size {
+        return (argb.to_vec(), size);
+    }
+    // Per output pixel of one axis: the source pixels under the tent, and their weights.
+    let taps = |len: u32, src: u32| -> Vec<Vec<(usize, f32)>> {
+        let step = src as f32 / len as f32;
+        let reach = step.max(1.0);
+        let at = |i: u32| {
+            let centre = (i as f32 + 0.5) * step - 0.5;
+            let mut taps: Vec<(usize, f32)> = (0..src)
+                .map(|s| (s as usize, 1.0 - (s as f32 - centre).abs() / reach))
+                .filter(|t| t.1 > 0.0)
+                .collect();
+            let sum: f32 = taps.iter().map(|t| t.1).sum();
+            taps.iter_mut().for_each(|t| t.1 /= sum);
+            taps
+        };
+        (0..len).map(at).collect()
+    };
+    let (columns, rows) = (taps(out.0, size.0), taps(out.1, size.1));
+    let mut resized = Vec::with_capacity(out.0 as usize * out.1 as usize);
+    for row in &rows {
+        for column in &columns {
+            let mut sum = [0f32; 4];
+            for &(y, wy) in row {
+                for &(x, wx) in column {
+                    let px = argb[y * size.0 as usize + x].to_be_bytes();
+                    for (s, c) in sum.iter_mut().zip(px) {
+                        *s += f32::from(c) * wx * wy;
+                    }
+                }
+            }
+            resized.push(u32::from_be_bytes(sum.map(|s| s.round() as u8)));
+        }
+    }
+    (resized, out)
 }
 
 /// x11rb splits request (`ConnectionError`) and `reply()` (`ReplyError`);
@@ -840,8 +907,9 @@ fn argb_premul_to_straight_rgba(argb: &[u32]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::{
-        compose_overlay, display_number, focus_index, focus_name, mit_magic_cookie, pick_active,
-        scale_to_frame, OverlaySerial, Shape, MIT_MAGIC_COOKIE_1,
+        compose_overlay, cursor_side, display_number, focus_index, focus_name, mit_magic_cookie,
+        pick_active, resize_argb, scale_to_frame, update_shape, GetCursorImageReply, OverlaySerial,
+        Shape, MIT_MAGIC_COOKIE_1,
     };
     use std::sync::Arc;
 
@@ -1003,10 +1071,55 @@ mod tests {
     #[test]
     fn the_overlay_serial_follows_the_display_and_its_shape() {
         let mut s = OverlaySerial::default();
-        assert_eq!(s.for_key((0, 5)), 1);
-        assert_eq!(s.for_key((0, 5)), 1, "the same cursor keeps its serial");
-        assert_eq!(s.for_key((0, 6)), 2, "a new shape");
-        assert_eq!(s.for_key((1, 6)), 3, "another display reusing the number");
+        assert_eq!(s.for_key((0, 5, 24)), 1);
+        assert_eq!(s.for_key((0, 5, 24)), 1, "the same cursor keeps its serial");
+        assert_eq!(s.for_key((0, 6, 24)), 2, "a new shape");
+        assert_eq!(
+            s.for_key((1, 6, 24)),
+            3,
+            "another display reusing the number"
+        );
+        assert_eq!(s.for_key((1, 6, 72)), 4, "the same shape at another size");
+    }
+
+    /// `GetDesiredSize`: 36 px per whole multiple of the flag's height, never past 256.
+    #[test]
+    fn the_pointer_takes_the_size_gamescope_gives_it() {
+        assert_eq!(cursor_side(950, 2160), 72);
+        assert_eq!(cursor_side(720, 2160), 108);
+        assert_eq!(
+            cursor_side(950, 800),
+            36,
+            "a smaller output keeps the base size"
+        );
+        assert_eq!(cursor_side(100, 2160), 256);
+    }
+
+    /// A resize keeps the aspect, the hotspot's place and a solid colour, both ways.
+    #[test]
+    fn a_resized_pointer_keeps_its_aspect_and_hotspot() {
+        let image = |w: u16, h: u16| GetCursorImageReply {
+            width: w,
+            height: h,
+            xhot: w / 4,
+            yhot: h / 2,
+            cursor_image: vec![0xff20_4060; usize::from(w) * usize::from(h)],
+            ..Default::default()
+        };
+        let mut shape = Shape::default();
+        for (from, side, want) in [((24, 24), 72, (72, 72)), ((256, 128), 72, (72, 36))] {
+            update_shape(&mut shape, &image(from.0, from.1), Some(side));
+            assert_eq!((shape.w, shape.h), want, "{from:?}");
+            assert_eq!((shape.hot_x, shape.hot_y), (want.0 / 4, want.1 / 2));
+            assert_eq!(shape.rgba.len() as u32, want.0 * want.1 * 4);
+            assert!(shape.rgba.chunks(4).all(|p| p == [0x20, 0x40, 0x60, 0xff]));
+        }
+        update_shape(&mut shape, &image(24, 24), None);
+        assert_eq!((shape.w, shape.h, shape.hot_x), (24, 24, 6), "its own size");
+        // Half covered: the edge between opaque and clear pixels softens, nothing overshoots.
+        let (edge, size) = resize_argb(&[0xffff_ffff, 0], (2, 1), 4);
+        assert_eq!(size, (4, 2));
+        assert_eq!(edge[..4], [0xffff_ffff, 0xbfbf_bfbf, 0x4040_4040, 0]);
     }
 
     #[test]

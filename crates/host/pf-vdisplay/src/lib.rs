@@ -103,9 +103,9 @@ pub use routing::{
 #[cfg(target_os = "linux")]
 pub use routing::{
     claim_workspace, dedicated_game_exited, flatpak_without_document_portal, focus_streamed_output,
-    gamescope_presenting, gamescope_xwayland_cursor_targets, held_managed_session,
-    home_steam_running, launch_into_gamescope_session, launch_is_nested, launch_is_steam,
-    log_silent_gamescope, pin_tablet_to_streamed_head, release_managed_session,
+    gamescope_captured_pointer, gamescope_presenting, gamescope_xwayland_cursor_targets,
+    held_managed_session, home_steam_running, launch_into_gamescope_session, launch_is_nested,
+    launch_is_steam, log_silent_gamescope, pin_tablet_to_streamed_head, release_managed_session,
     steam_appid_from_launch, steam_owns_desk, watch_steam_game_exit, GamescopeHdrContent,
     TabletIdentity, WorkspaceClaim,
 };
@@ -695,12 +695,12 @@ pub fn gamescope_sdr10_capture(route: Option<&GamescopeRoute>) -> bool {
 /// an operator override, not the published decision. [`GamescopeRoute::Attach`]
 /// and the monitor-pin mirror would otherwise answer "ours".
 ///
-/// Pass the session's own `route`. A caller without one gets the ladder re-run
-/// with `dedicated_launch = false`, which calls a dedicated spawn an attach as
-/// soon as any other gamescope runs on the box. `create_managed_session` can
-/// still degrade `Managed` to Attach after this answer is due; under-promising
-/// there plus `gamescope::cursor_args` (binary probe, ungated) can double-draw
-/// the pointer, which is the cheaper failure.
+/// Pass the session's own `route` ([`GamescopeRoute::captured`]). A caller without
+/// one gets the host-wide screen and the ladder re-run with `dedicated_launch =
+/// false`, which calls a dedicated spawn an attach as soon as any other gamescope
+/// runs on the box. `create_managed_session` can still degrade `Managed` to Attach
+/// after this answer is due. `gamescope::cursor_args` never asks it, so the host
+/// checks [`gamescope_captured_pointer`] before it draws a pointer of its own.
 fn gamescope_ours_and(
     route: Option<&GamescopeRoute>,
     #[cfg(target_os = "linux")] probe: fn() -> bool,
@@ -712,15 +712,9 @@ fn gamescope_ours_and(
         if !probe() {
             return false;
         }
-        let blind;
-        let route = match route {
-            Some(r) => Some(r),
-            None => {
-                blind = resolve_gamescope_route(Compositor::Gamescope, false);
-                blind.as_ref()
-            }
-        };
-        let foreign = session_is_a_foreign_gamescope(capture_monitor().is_some(), route);
+        let foreign = session_is_a_foreign_gamescope(capture_monitor().is_some(), route, || {
+            resolve_gamescope_route(Compositor::Gamescope, false)
+        });
         if foreign {
             tracing::info!(
                 ?route,
@@ -738,17 +732,23 @@ fn gamescope_ours_and(
 
 /// Is the gamescope this session will use one somebody else started?
 ///
-/// Foreign if `mirror_pinned` ([`open`] attaches to the running session's
-/// node without the sub-mode ladder) or [`GamescopeRoute::Attach`].
-/// [`GamescopeRoute::Managed`] is not: takeover starts through our
-/// `GAMESCOPE_BIN`, so the flags are ours.
+/// `route` is the session's own ([`GamescopeRoute::captured`]) and answers alone:
+/// foreign is [`GamescopeRoute::Attach`]. [`GamescopeRoute::Managed`] is not: takeover
+/// starts through our `GAMESCOPE_BIN`, so the flags are ours. The host-wide pin is
+/// another screen than this session's whenever the device has a row of its own, or the
+/// pinned monitor is off, missing or streamed to another device.
 ///
-/// `mirror_pinned` is the pin, not whether mirror actually took — [`open`]
-/// degrades a pin with no heads to a bare spawn, and that session is still
-/// called foreign here. Fail-closed: do not enumerate heads from a
-/// capability query that must answer before anything exists to ask.
-fn session_is_a_foreign_gamescope(mirror_pinned: bool, route: Option<&GamescopeRoute>) -> bool {
-    mirror_pinned || matches!(route, Some(GamescopeRoute::Attach { .. }))
+/// A caller without a session is judged by the pin (`host_pinned`), then by `ladder`.
+fn session_is_a_foreign_gamescope(
+    host_pinned: bool,
+    route: Option<&GamescopeRoute>,
+    ladder: impl FnOnce() -> Option<GamescopeRoute>,
+) -> bool {
+    let attaches = |r: &GamescopeRoute| matches!(r, GamescopeRoute::Attach { .. });
+    match route {
+        Some(route) => attaches(route),
+        None => host_pinned || ladder().as_ref().is_some_and(attaches),
+    }
 }
 
 // Per-client stable display-id map (EDID serial / KWin output name / remembered scale key).
@@ -939,36 +939,34 @@ mod tests {
     /// punktfunk/1 Welcome has gone out; an over-promise is not recoverable.
     #[test]
     fn only_a_session_we_start_can_promise_gamescope_capabilities() {
+        let attach = |node: &str| GamescopeRoute::Attach { node: node.into() };
+        let managed = GamescopeRoute::Managed {
+            client: "steam".into(),
+        };
+        let foreign = |host_pinned, route: Option<&GamescopeRoute>| {
+            session_is_a_foreign_gamescope(host_pinned, route, || None)
+        };
         // Attach is somebody else's session, whatever rung reached it.
-        assert!(session_is_a_foreign_gamescope(
-            false,
-            Some(&GamescopeRoute::Attach {
-                node: "auto".into()
-            })
-        ));
-        assert!(session_is_a_foreign_gamescope(
-            false,
-            Some(&GamescopeRoute::Attach { node: "42".into() })
-        ));
-        // Spawn and Managed start through our GAMESCOPE_BIN; flags are ours.
-        assert!(!session_is_a_foreign_gamescope(
-            false,
-            Some(&GamescopeRoute::Spawn)
-        ));
-        assert!(!session_is_a_foreign_gamescope(
-            false,
-            Some(&GamescopeRoute::Managed {
-                client: "steam".into()
-            })
-        ));
-        // No route = not a gamescope session; the binary probe alone decides.
-        assert!(!session_is_a_foreign_gamescope(false, None));
-        // Monitor pin bypasses the ladder (mirror attaches to the running node).
-        assert!(session_is_a_foreign_gamescope(true, None));
-        assert!(session_is_a_foreign_gamescope(
-            true,
-            Some(&GamescopeRoute::Spawn)
-        ));
+        assert!(foreign(false, Some(&attach("auto"))));
+        assert!(foreign(false, Some(&attach("42"))));
+        // Spawn and Managed start through our GAMESCOPE_BIN; flags are ours. A host-wide pin
+        // this session does not stream changes nothing: both sides would draw the pointer.
+        for ours in [&GamescopeRoute::Spawn, &managed] {
+            for host_pinned in [false, true] {
+                assert!(!foreign(host_pinned, Some(ours)), "{ours:?}");
+            }
+            // A session that mirrors a monitor captures the gamescope that lights it.
+            let own = GamescopeRoute::captured(Some(ours), false);
+            let mirrored = GamescopeRoute::captured(Some(ours), true);
+            assert_eq!(own.as_ref(), Some(ours));
+            assert!(foreign(false, mirrored.as_ref()), "{ours:?}");
+        }
+        assert_eq!(GamescopeRoute::captured(None, true), None);
+        // No session: the pin, then the ladder.
+        assert!(!foreign(false, None));
+        assert!(foreign(true, None));
+        let ladder = || Some(attach("auto"));
+        assert!(session_is_a_foreign_gamescope(false, None, ladder));
     }
 
     #[test]

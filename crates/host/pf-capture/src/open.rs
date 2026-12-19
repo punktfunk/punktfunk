@@ -308,7 +308,7 @@ pub struct VirtualOutputOpts {
     pub stream_hz: u32,
     /// Read the pointer from gamescope's nested Xwaylands: its node carries no
     /// `SPA_META_Cursor`. `None` everywhere else.
-    pub gamescope_cursor: Option<crate::GamescopeCursorTargets>,
+    pub gamescope_cursor: Option<crate::GamescopeCursor>,
     /// Sessions may share this node's screen: an open takes its frames from the stream
     /// already on the node, since a reliable producer feeds one PipeWire link only.
     pub share: bool,

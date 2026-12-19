@@ -28,6 +28,20 @@ pub enum GamescopeRoute {
     Spawn,
 }
 
+impl GamescopeRoute {
+    /// The route a session's capabilities are judged by (`gamescope_composites_cursor` and its
+    /// siblings). A session that mirrors a monitor captures the gamescope that lights it,
+    /// whatever `route` a screen of its own takes.
+    pub fn captured(route: Option<&Self>, mirrored: bool) -> Option<Self> {
+        route.map(|r| match mirrored {
+            true => Self::Attach {
+                node: "auto".into(),
+            },
+            false => r.clone(),
+        })
+    }
+}
+
 /// Ladder verdict before the [`GamescopeRoute`] payload is attached.
 #[cfg(target_os = "linux")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -622,6 +636,13 @@ pub fn gamescope_xwayland_cursor_targets(seat: Option<&str>) -> Vec<(String, Opt
 #[cfg(target_os = "linux")]
 pub fn log_silent_gamescope(pid: u32) {
     gamescope::log_silent_spawn(pid);
+}
+
+/// How the gamescope behind capture node `node_id` shows the pointer, read off its command
+/// line. Nothing painted and no scaling when the node has no readable owner.
+#[cfg(target_os = "linux")]
+pub fn gamescope_captured_pointer(node_id: u32) -> gamescope::CapturedPointer {
+    gamescope::captured_pointer(node_id)
 }
 
 /// Whether a seat's gamescope shows HDR content now.

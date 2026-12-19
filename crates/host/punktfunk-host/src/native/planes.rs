@@ -429,7 +429,11 @@ fn register_live(
         label,
         crate::vdisplay::admission::LiveDisplay {
             compositor: n.terms.compositor,
-            route: n.terms.gamescope_route.clone(),
+            // A joiner reads off it what the capture it shares can do.
+            route: crate::vdisplay::GamescopeRoute::captured(
+                n.terms.gamescope_route.as_ref(),
+                n.terms.tenure.mirrors(),
+            ),
             isolation: scope.planes().isolation.clone(),
             audio_sink: audio_sink.clone(),
             hdr: n.terms.verdict.display_hdr,

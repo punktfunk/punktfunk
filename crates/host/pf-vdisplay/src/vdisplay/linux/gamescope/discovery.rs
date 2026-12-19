@@ -496,6 +496,11 @@ fn pw_nodes() -> Option<Vec<DumpNode>> {
     Some(dump_nodes(dump.as_array()?))
 }
 
+/// The process that owns the PipeWire node `node_id`.
+pub(super) fn node_pid(node_id: u32) -> Option<u32> {
+    pw_nodes()?.into_iter().find(|n| n.id == node_id)?.pid
+}
+
 /// The node a `+pfhdr34` gamescope publishes for us. Steam's Game Recording reads the other one,
 /// whose reliable frames would go to one link only.
 const PRIVATE_NODE: &str = "gamescope-capture";
