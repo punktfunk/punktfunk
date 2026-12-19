@@ -732,20 +732,22 @@ fn plays_line(p: &Plays) -> (bool, String) {
     }
 }
 
-/// Heading `h` over its group `r`, on one line. It ends in an ellipsis only where the
-/// `column` is narrower than the heading.
+/// Heading `h` over its group `r`, on one line. While any of the group shows, the heading
+/// keeps to the `column`'s left edge, so a word is never cut by the side's edge. It ends in an
+/// ellipsis where the column, or the part of its group still in view, is narrower than it;
+/// past the side's right edge it runs on as its cards do.
 fn group_head(
     canvas: &Canvas,
     ui: &Frame,
     fonts: &Fonts,
     h: &Head,
     r: Rect,
-    (_, right): (f64, f64),
+    (left, right): (f64, f64),
     k: f64,
 ) {
     use crate::widgets::heading::{draw_to, Kind};
-    let x = f64::from(r.left);
-    let right = right.min(f64::from(r.right));
+    let x = left.max(f64::from(r.left));
+    let right = f64::from(r.right).min(x + right - left);
     let base = f64::from(r.top) + HEAD_TITLE * k;
     let end = draw_to(
         canvas,
