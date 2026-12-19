@@ -36,6 +36,8 @@ zeroize = "1"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 libloading = "0.9"
+# The names a seat's Steam shows for the folders `linux::libraries` lists.
+pf-l10n = { path = "../../../l10n", features = ["tools"] }
 rustix = { version = "1", features = ["fs", "mount", "net", "process", "thread"] }
 # Checks the console certificate root installs for Firefox (`linux::firefox`).
 x509-parser = "0.18"

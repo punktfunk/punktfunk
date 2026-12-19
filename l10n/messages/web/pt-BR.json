@@ -1609,7 +1609,7 @@
 	"seat_open_profiles": "Abrir Perfis",
 	"profiles_door": "Acessível sem fazer login",
 	"profiles_door_hint": "Um dispositivo pareado pode iniciar sua sessão enquanto a tela de bloqueio continua no seu monitor.",
-	"profiles_door_games": "Os postos veem suas bibliotecas do Steam e instalam novos jogos em /var/lib/punktfunk-seats/games.",
+	"profiles_door_games": "Os postos veem suas bibliotecas do Steam. Um jogo instalado nelas fica em todos os postos. Um jogo no Steam do próprio posto fica só nele.",
 	"profiles_door_off_hint": "O host volta a rodar na sua própria sessão, e os arquivos dele voltam para sua pasta pessoal.",
 	"profiles_door_on": "Ativar",
 	"profiles_door_off": "Desativar",
