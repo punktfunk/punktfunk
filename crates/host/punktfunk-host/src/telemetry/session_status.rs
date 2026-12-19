@@ -1,6 +1,6 @@
 //! Live session status for management `GET /status`.
 //!
-//! The native plane never writes GameStream's `AppState.{launch, streaming}`: it is handed
+//! The native plane never writes GameStream's `GsState.{launch, streaming}`: it is handed
 //! only the shared stats recorder ([`crate::native::serve`]). This registry is the surface
 //! both planes' video loops publish to, the native one ([`crate::native::virtual_stream`])
 //! and GameStream's, keyed per session so concurrent sessions (up to `max_sessions`) each

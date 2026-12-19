@@ -69,7 +69,7 @@ impl Lifecycle {
     }
 
     /// A lifecycle whose deliberate-end flag is `quit`: a plane that keeps one host-wide
-    /// (GameStream's `AppState::quit`) shares it with every session it serves.
+    /// (GameStream's `GsState::quit`) shares it with every session it serves.
     pub fn with_quit(quit: Arc<AtomicBool>) -> Self {
         Lifecycle {
             stop: Arc::new(AtomicBool::new(false)),

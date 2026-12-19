@@ -948,7 +948,7 @@ pub(crate) async fn get_status(
 ) -> Response {
     let fp = device.as_ref().map(|d| d.0 .0.as_str());
     let ender = super::session::GameEnder::of(&st, lane, fp, loopback.is_some_and(|l| l.0 .0));
-    let gs_launch = *st.app.launch.lock().unwrap_or_else(|e| e.into_inner());
+    let gs_launch = *st.app.gs.launch.lock().unwrap_or_else(|e| e.into_inner());
     // Stream slot is GameStream-featured only; a native-only build has no compat-plane stream.
     #[cfg(feature = "gamestream")]
     let gs_stream = st
@@ -958,8 +958,8 @@ pub(crate) async fn get_status(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clone();
-    let gs_video = st.app.streaming.load(Ordering::SeqCst);
-    let gs_audio = st.app.audio_streaming.load(Ordering::SeqCst);
+    let gs_video = st.app.gs.streaming.load(Ordering::SeqCst);
+    let gs_audio = st.app.gs.audio_streaming.load(Ordering::SeqCst);
     // Both planes' video loops publish here; it lives outside `AppState` (see `session_status`).
     let native = crate::session_status::snapshot();
 
@@ -1058,6 +1058,7 @@ pub(crate) async fn get_status(
         pin_pending: gs_pin_pending(&st),
         paired_clients: st
             .app
+            .gs
             .paired
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1138,6 +1139,7 @@ pub(crate) async fn get_local_summary(State(st): State<Arc<MgmtState>>) -> Json<
     // GameStream launch, else the first live native session (same order as `/status`).
     let session = st
         .app
+        .gs
         .launch
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -1163,13 +1165,14 @@ pub(crate) async fn get_local_summary(State(st): State<Arc<MgmtState>>) -> Json<
     Json(LocalSummary {
         version: crate::version::get().into(),
         // Either plane, like `/status`; GameStream flags alone miss a native session.
-        video_streaming: st.app.streaming.load(Ordering::SeqCst) || !native.is_empty(),
-        audio_streaming: st.app.audio_streaming.load(Ordering::SeqCst) || !native.is_empty(),
+        video_streaming: st.app.gs.streaming.load(Ordering::SeqCst) || !native.is_empty(),
+        audio_streaming: st.app.gs.audio_streaming.load(Ordering::SeqCst) || !native.is_empty(),
         session,
         // First live session's name, on either plane: a compat session registers its label.
         client_name: native.first().and_then(|s| s.client_name.clone()),
         paired_clients: st
             .app
+            .gs
             .paired
             .lock()
             .unwrap_or_else(|e| e.into_inner())

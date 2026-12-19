@@ -10,8 +10,8 @@
 //! Pairing and grants: `design/per-client-access.md`.
 
 use super::tls::{LocalAddr, PeerAddr, PeerCertFingerprint};
+use super::GsState;
 use super::{serverinfo, LaunchSession, HTTPS_PORT, HTTP_PORT, RTSP_PORT};
-use crate::host::AppState;
 use anyhow::{anyhow, Context, Result};
 use axum::{
     extract::{Query, Request, State},
@@ -30,9 +30,9 @@ use std::sync::Arc;
 #[derive(Clone, Copy)]
 struct Https(bool);
 
-pub async fn run(state: Arc<AppState>) -> Result<()> {
+pub async fn run(state: Arc<GsState>) -> Result<()> {
     // Request and verify the client cert; Moonlight presents one after pairing.
-    let tls = super::tls::server_config(&state.gs.identity.cert_pem, &state.gs.identity.key_pem)?;
+    let tls = super::tls::server_config(&state.identity.cert_pem, &state.identity.key_pem)?;
 
     let http_addr = SocketAddr::from(([0, 0, 0, 0], HTTP_PORT));
     let https_addr = SocketAddr::from(([0, 0, 0, 0], HTTPS_PORT));
@@ -47,7 +47,7 @@ pub async fn run(state: Arc<AppState>) -> Result<()> {
 }
 
 /// Pinned SHA-256 of the HTTPS client cert. HTTP has no cert, so never paired.
-fn peer_is_paired(peer: &Option<Extension<PeerCertFingerprint>>, st: &AppState) -> bool {
+fn peer_is_paired(peer: &Option<Extension<PeerCertFingerprint>>, st: &GsState) -> bool {
     let Some(Extension(PeerCertFingerprint(Some(fp)))) = peer else {
         return false;
     };
@@ -72,7 +72,7 @@ fn peer_fp(peer: &Option<Extension<PeerCertFingerprint>>) -> Option<[u8; 32]> {
 /// No registry row is ungoverned (`GRANT_ALL`); a console-created row governs. Certless
 /// peers also return `None` (they never pass [`peer_is_paired`]). See
 /// `design/per-client-access.md`.
-fn peer_grants(peer: &Option<Extension<PeerCertFingerprint>>, st: &AppState) -> Option<u32> {
+fn peer_grants(peer: &Option<Extension<PeerCertFingerprint>>, st: &GsState) -> Option<u32> {
     let Some(Extension(PeerCertFingerprint(Some(fp)))) = peer else {
         return None;
     };
@@ -84,7 +84,7 @@ fn peer_grants(peer: &Option<Extension<PeerCertFingerprint>>, st: &AppState) -> 
 }
 
 /// [`owner_opens`] for this peer.
-fn opens_owner(peer: &Option<Extension<PeerCertFingerprint>>, st: &AppState) -> bool {
+fn opens_owner(peer: &Option<Extension<PeerCertFingerprint>>, st: &GsState) -> bool {
     let fp = match peer {
         Some(Extension(PeerCertFingerprint(Some(fp)))) => Some(fp.as_str()),
         _ => None,
@@ -95,7 +95,7 @@ fn opens_owner(peer: &Option<Extension<PeerCertFingerprint>>, st: &AppState) -> 
 /// Whether device `fp` may play the owner's profile, which a GameStream session plays as.
 /// Moonlight has no profiles and no prompt: a locked owner opens only for a Moonlight device on
 /// its list. No profile store, as in a test that skips `serve`, locks nothing.
-pub(super) fn owner_opens(st: &AppState, fp: Option<&str>) -> bool {
+pub(super) fn owner_opens(st: &GsState, fp: Option<&str>) -> bool {
     let Some(profiles) = st.profiles.get() else {
         return true;
     };
@@ -107,7 +107,7 @@ pub(super) fn owner_opens(st: &AppState, fp: Option<&str>) -> bool {
 
 /// Resume/cancel: true if there is no session, fingerprints match, or either side is unknown.
 /// Unknown fingerprints fail open so a same-client control is never locked out.
-fn peer_may_control_session(peer: &Option<Extension<PeerCertFingerprint>>, st: &AppState) -> bool {
+fn peer_may_control_session(peer: &Option<Extension<PeerCertFingerprint>>, st: &GsState) -> bool {
     match st.launch.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         None => true,
         Some(session) => match (session.owner_fp, peer_fp(peer)) {
@@ -131,7 +131,7 @@ enum Gate {
 }
 
 /// The whole nvhttp surface, each route with its gate.
-fn routes() -> [(&'static str, Gate, MethodRouter<Arc<AppState>>); 8] {
+fn routes() -> [(&'static str, Gate, MethodRouter<Arc<GsState>>); 8] {
     [
         ("/serverinfo", Gate::Open, get(h_serverinfo)),
         ("/pair", Gate::Open, get(h_pair)),
@@ -152,7 +152,7 @@ fn gate_for(path: &str) -> Option<Gate> {
 }
 
 /// The open routes plus the paired ones behind one [`require_paired`] layer.
-fn router(state: Arc<AppState>, https: bool) -> Router {
+fn router(state: Arc<GsState>, https: bool) -> Router {
     let mut open = Router::new();
     let mut paired = Router::new();
     for (path, gate, handler) in routes() {
@@ -173,7 +173,7 @@ fn router(state: Arc<AppState>, https: bool) -> Router {
 /// The paired gate, once, ahead of every [`Gate::Paired`] handler: a pinned HTTPS client cert
 /// ([`peer_is_paired`]) or the route's rejection. Handlers behind it still read the
 /// fingerprint for grants and ownership.
-async fn require_paired(State(st): State<Arc<AppState>>, req: Request, next: Next) -> Response {
+async fn require_paired(State(st): State<Arc<GsState>>, req: Request, next: Next) -> Response {
     let peer = req
         .extensions()
         .get::<PeerCertFingerprint>()
@@ -196,7 +196,7 @@ fn xml(body: String) -> impl IntoResponse {
 }
 
 async fn h_serverinfo(
-    State(st): State<Arc<AppState>>,
+    State(st): State<Arc<GsState>>,
     Extension(Https(https)): Extension<Https>,
     peer: Option<Extension<PeerCertFingerprint>>,
     local: Option<Extension<LocalAddr>>,
@@ -247,7 +247,7 @@ async fn h_appasset(Query(q): Query<HashMap<String, String>>) -> Response {
 }
 
 async fn h_launch(
-    State(st): State<Arc<AppState>>,
+    State(st): State<Arc<GsState>>,
     peer: Option<Extension<PeerCertFingerprint>>,
     addr: Option<Extension<PeerAddr>>,
     Query(q): Query<HashMap<String, String>>,
@@ -261,7 +261,7 @@ async fn h_launch(
 
 /// `/launch` under an explicit mode-conflict policy.
 async fn launch_under(
-    st: Arc<AppState>,
+    st: Arc<GsState>,
     peer: Option<Extension<PeerCertFingerprint>>,
     addr: Option<Extension<PeerAddr>>,
     q: HashMap<String, String>,
@@ -336,14 +336,14 @@ async fn launch_under(
             // Bind unauthenticated RTSP/UDP to this paired client's source IP.
             session.peer_ip = addr.map(|Extension(PeerAddr(a))| a.ip());
             session.owner_fp = req_fp;
-            // New session: last quit reason does not apply (`AppState::quit`).
+            // New session: last quit reason does not apply (`GsState::quit`).
             st.quit.store(false, std::sync::atomic::Ordering::SeqCst);
             // Mint ping before RTSP SETUP. Media planes use it to tell this client's first
             // datagram from others at the same address.
             st.mint_av_ping();
-            *st.gs.joined.lock().unwrap_or_else(|e| e.into_inner()) = joined;
+            *st.joined.lock().unwrap_or_else(|e| e.into_inner()) = joined;
             let_go_unplayed(&st, reservation.id(), PLAY_WAIT);
-            *st.gs.hold.lock().unwrap_or_else(|e| e.into_inner()) = Some(reservation);
+            *st.hold.lock().unwrap_or_else(|e| e.into_inner()) = Some(reservation);
             *st.launch.lock().unwrap_or_else(|e| e.into_inner()) = Some(session);
             tracing::info!(
                 w = session.width,
@@ -367,11 +367,11 @@ const PLAY_WAIT: std::time::Duration = super::rtsp::RTSP_REQUEST_DEADLINE;
 
 /// After `wait`, the launch's hold `id` on the display goes if no PLAY took it. The launch
 /// itself stays, to resume or cancel. A later launch's hold is not this one's.
-fn let_go_unplayed(st: &Arc<AppState>, id: u64, wait: std::time::Duration) {
+fn let_go_unplayed(st: &Arc<GsState>, id: u64, wait: std::time::Duration) {
     let st = st.clone();
     tokio::spawn(async move {
         tokio::time::sleep(wait).await;
-        let mut hold = st.gs.hold.lock().unwrap_or_else(|e| e.into_inner());
+        let mut hold = st.hold.lock().unwrap_or_else(|e| e.into_inner());
         if hold.as_ref().is_some_and(|r| r.id() == id) {
             tracing::info!("launch display hold released — no PLAY came");
             hold.take();
@@ -385,7 +385,7 @@ fn let_go_unplayed(st: &Arc<AppState>, id: u64, wait: std::time::Duration) {
 /// `hdr_asked`. The reservation holds this launch's place until its stream registers the
 /// display; this plane's own rows hold `gs.preempted`, so they never conflict.
 async fn admit_native(
-    st: &AppState,
+    st: &GsState,
     conflict: crate::vdisplay::policy::ModeConflict,
     mode: (u32, u32, u32),
     hdr_asked: bool,
@@ -398,7 +398,7 @@ async fn admit_native(
 > {
     use crate::vdisplay::admission::{admit_under, all_gone, joined_hdr, Admission};
     // `join` may wait out a native connect's bring-up: off the runtime's workers.
-    let preempted = st.gs.preempted.clone();
+    let preempted = st.preempted.clone();
     let admitted =
         tokio::task::spawn_blocking(move || admit_under(conflict, None, mode, preempted));
     let Ok((native, reservation)) = admitted.await else {
@@ -455,7 +455,7 @@ async fn admit_native(
 }
 
 async fn h_resume(
-    State(st): State<Arc<AppState>>,
+    State(st): State<Arc<GsState>>,
     peer: Option<Extension<PeerCertFingerprint>>,
     addr: Option<Extension<PeerAddr>>,
     Query(q): Query<HashMap<String, String>>,
@@ -534,7 +534,7 @@ async fn h_resume(
 }
 
 async fn h_cancel(
-    State(st): State<Arc<AppState>>,
+    State(st): State<Arc<GsState>>,
     peer: Option<Extension<PeerCertFingerprint>>,
 ) -> impl IntoResponse {
     // Expiry fails closed; GRANT_LAUNCH does not apply. Cancel is Quit App for the owner
@@ -559,12 +559,12 @@ async fn h_cancel(
 /// any non-200 as a host fault. It carries no credential, so it only ends the caller's own
 /// unfinished ceremony; a pinned cert stays pinned.
 async fn h_unpair(
-    State(st): State<Arc<AppState>>,
+    State(st): State<Arc<GsState>>,
     addr: Option<Extension<PeerAddr>>,
     Query(q): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
     if let (Some(uniqueid), Some(Extension(PeerAddr(a)))) = (q.get("uniqueid"), addr) {
-        if st.gs.pairing.abandon(uniqueid, a.ip()) {
+        if st.pairing.abandon(uniqueid, a.ip()) {
             tracing::info!(
                 uniqueid,
                 "pairing abandoned by the client (wrong PIN or cancelled)"
@@ -580,7 +580,7 @@ async fn h_unpair(
 /// Until every media thread PLAY started has exited, at most 2 s, so the old session's ports
 /// are free and its capturer and lease teardown done before a successor's PLAY. A timeout
 /// proceeds, media-less at worst.
-async fn wait_media_idle(st: &AppState) {
+async fn wait_media_idle(st: &GsState) {
     let live = st.media.wait_idle(std::time::Duration::ZERO).await;
     if live == 0 {
         return;
@@ -635,7 +635,7 @@ mod rikey_tests {
     }
 }
 
-fn launch(_st: &AppState, q: &HashMap<String, String>) -> Result<LaunchSession> {
+fn launch(_st: &GsState, q: &HashMap<String, String>) -> Result<LaunchSession> {
     let (gcm_key, rikeyid) = parse_rikey(q)?;
     let (width, height, fps) = q
         .get("mode")
@@ -727,7 +727,7 @@ fn gamestream_admission(
     }
 }
 
-fn session_url_xml(st: &AppState, tag: &str) -> String {
+fn session_url_xml(st: &GsState, tag: &str) -> String {
     format!(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<root status_code=\"200\">\n<sessionUrl0>rtsp://{}:{RTSP_PORT}</sessionUrl0>\n<{tag}>1</{tag}>\n</root>\n",
         st.host.local_ip()
@@ -735,7 +735,7 @@ fn session_url_xml(st: &AppState, tag: &str) -> String {
 }
 
 async fn h_pair(
-    State(st): State<Arc<AppState>>,
+    State(st): State<Arc<GsState>>,
     peer: Option<Extension<PeerCertFingerprint>>,
     addr: Option<Extension<PeerAddr>>,
     Query(q): Query<HashMap<String, String>>,
@@ -766,9 +766,8 @@ async fn h_pair(
     let result = if phrase == Some("getservercert") {
         match (q.get("salt"), q.get("clientcert")) {
             (Some(salt), Some(cc)) => {
-                st.gs
-                    .pairing
-                    .getservercert(&st.gs.identity, &uniqueid, salt, cc, peer_ip)
+                st.pairing
+                    .getservercert(&st.identity, &uniqueid, salt, cc, peer_ip)
                     .await
             }
             _ => Ok(pair_error_xml()),
@@ -783,16 +782,13 @@ async fn h_pair(
             Ok(pair_error_xml())
         }
     } else if let Some(v) = q.get("clientchallenge") {
-        st.gs
-            .pairing
-            .clientchallenge(&st.gs.identity, &uniqueid, v, peer_ip)
+        st.pairing
+            .clientchallenge(&st.identity, &uniqueid, v, peer_ip)
     } else if let Some(v) = q.get("serverchallengeresp") {
-        st.gs
-            .pairing
-            .serverchallengeresp(&st.gs.identity, &uniqueid, v, peer_ip)
+        st.pairing
+            .serverchallengeresp(&st.identity, &uniqueid, v, peer_ip)
     } else if let Some(v) = q.get("clientpairingsecret") {
         let r = st
-            .gs
             .pairing
             .clientpairingsecret(&uniqueid, v, &st.paired, peer_ip);
         // First pairing: bring ENet control up now (idempotent). Moonlight connects control
@@ -847,7 +843,7 @@ const RESUME_FAILED: &str = "The host couldn't resume this session. Start the ap
 mod tests {
     use super::*;
 
-    fn test_state() -> Arc<AppState> {
+    fn test_state() -> Arc<GsState> {
         super::super::test_state()
     }
 
@@ -857,7 +853,7 @@ mod tests {
 
     /// One request through the router as the TLS layer would deliver it.
     async fn drive(
-        st: &Arc<AppState>,
+        st: &Arc<GsState>,
         path: &str,
         peer: Option<PeerCertFingerprint>,
     ) -> (StatusCode, String) {
@@ -1017,7 +1013,7 @@ mod tests {
     #[tokio::test]
     async fn pairchallenge_answers_only_a_pinned_client() {
         async fn challenge(
-            st: &Arc<AppState>,
+            st: &Arc<GsState>,
             peer: Option<Extension<PeerCertFingerprint>>,
         ) -> String {
             let q = HashMap::from([("phrase".to_string(), "pairchallenge".to_string())]);
@@ -1367,7 +1363,7 @@ mod tests {
         }
     }
 
-    async fn resumes(st: &Arc<AppState>, der: &[u8]) -> bool {
+    async fn resumes(st: &Arc<GsState>, der: &[u8]) -> bool {
         let peer = Some(Extension(PeerCertFingerprint(Some(fp_of(der)))));
         let resp = h_resume(State(st.clone()), peer, None, Query(HashMap::new()))
             .await
@@ -1465,7 +1461,7 @@ mod tests {
             "no session was created"
         );
         assert!(!stop.load(SeqCst), "the native session keeps streaming");
-        let plane = std::slice::from_ref(&st.gs.preempted);
+        let plane = std::slice::from_ref(&st.preempted);
         assert!(all_gone(plane), "no row of this plane");
     }
 
@@ -1496,7 +1492,7 @@ mod tests {
             "{before_play:?}"
         );
         st.quit_session("test");
-        assert!(all_gone(std::slice::from_ref(&st.gs.preempted)));
+        assert!(all_gone(std::slice::from_ref(&st.preempted)));
     }
 
     /// A hold no PLAY takes goes after its wait, and the launch stays. The wait of an earlier
@@ -1516,7 +1512,7 @@ mod tests {
             let peer = Some(Extension(PeerCertFingerprint(Some(fp_of(b"gs-no-play")))));
             launch_under(st.clone(), peer, None, q, ModeConflict::Reject)
         };
-        let held = || st.gs.hold.lock().unwrap().as_ref().map(|r| r.id());
+        let held = || st.hold.lock().unwrap().as_ref().map(|r| r.id());
         let short = std::time::Duration::from_millis(50);
         assert_eq!(launch().await.status(), StatusCode::OK);
         let_go_unplayed(&st, held().unwrap(), short);
@@ -1526,7 +1522,7 @@ mod tests {
         assert_eq!(held(), later, "an earlier launch's wait took a later hold");
         let_go_unplayed(&st, later.unwrap(), short);
         tokio::time::sleep(short * 4).await;
-        let plane = std::slice::from_ref(&st.gs.preempted);
+        let plane = std::slice::from_ref(&st.preempted);
         assert!(all_gone(plane), "the hold outlives its wait");
         assert!(st.launch.lock().unwrap().is_some(), "the launch stays");
     }
@@ -1539,7 +1535,7 @@ mod tests {
         use crate::vdisplay::policy::ModeConflict;
         use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
         let _registry = crate::session_status::tests::REGISTRY.lock().await;
-        let launch = |st: Arc<AppState>| {
+        let launch = |st: Arc<GsState>| {
             let q = HashMap::from([
                 ("rikey".to_string(), "22".repeat(16)),
                 ("rikeyid".to_string(), "9".to_string()),
@@ -1585,7 +1581,7 @@ mod tests {
         let st = test_state();
         assert_eq!(launch(st.clone()).await.status(), StatusCode::OK);
         assert!(!stop.load(SeqCst), "the native session keeps streaming");
-        let joined = st.gs.joined.lock().unwrap().clone();
+        let joined = st.joined.lock().unwrap().clone();
         assert_eq!(joined.map(|(mode, _)| mode), Some((2560, 1440, 120)));
     }
 
@@ -1595,7 +1591,7 @@ mod tests {
         use crate::vdisplay::admission::{register, LiveDisplay};
         use crate::vdisplay::policy::ModeConflict;
         let _registry = crate::session_status::tests::REGISTRY.lock().await;
-        let launch = |st: Arc<AppState>, hdr: &str| {
+        let launch = |st: Arc<GsState>, hdr: &str| {
             let q = HashMap::from([
                 ("rikey".to_string(), "22".repeat(16)),
                 ("rikeyid".to_string(), "9".to_string()),
@@ -1626,7 +1622,7 @@ mod tests {
         );
         let st = test_state();
         assert_eq!(launch(st.clone(), "1").await.status(), StatusCode::OK);
-        assert!(st.gs.joined.lock().unwrap().is_some());
+        assert!(st.joined.lock().unwrap().is_some());
     }
 
     /// A display stolen through admission ends the session on the control tick, as a drop,
@@ -1644,7 +1640,7 @@ mod tests {
         assert!(!st.end_if_preempted(), "nothing stole it");
         assert!(st.streaming.load(SeqCst));
 
-        st.gs.preempted.store(true, SeqCst); // what `Admission::Steal` does to each victim
+        st.preempted.store(true, SeqCst); // what `Admission::Steal` does to each victim
         assert!(st.end_if_preempted());
         assert!(!st.streaming.load(SeqCst) && !st.audio_streaming.load(SeqCst));
         assert!(st.launch.lock().unwrap().is_none());

@@ -44,7 +44,7 @@ async fn a_plugin_may_write_only_its_own_id() {
 #[tokio::test]
 async fn a_refreshed_plugin_token_takes_effect_live() {
     let state = test_state();
-    let stats = state.stats.clone();
+    let stats = test_stats();
     let tokens = shared_plugin_tokens(std::collections::BTreeMap::from([(
         "demo".to_string(),
         "old-secret".to_string(),

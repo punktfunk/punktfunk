@@ -693,7 +693,7 @@ async fn the_console_locks_a_profile_for_the_devices_it_chooses() {
     let _ = state.profiles.set(Arc::new(store));
     let der = b"moonlight-cert".to_vec();
     let moonlight = hex::encode(crate::https::sha256(&der));
-    state.paired.lock().unwrap().push(der);
+    state.gs.paired.lock().unwrap().push(der);
     let profiles = state.profiles.get().unwrap().clone();
     let owner = profiles.owner_id().unwrap();
     let app = test_app_native(state, np);

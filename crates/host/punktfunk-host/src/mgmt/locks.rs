@@ -557,6 +557,7 @@ fn local_native(st: &MgmtState) -> Vec<(String, Option<String>)> {
 fn local_moonlight(st: &MgmtState) -> Vec<(String, Option<String>)> {
     let ders = st
         .app
+        .gs
         .paired
         .lock()
         .unwrap_or_else(|e| e.into_inner())
