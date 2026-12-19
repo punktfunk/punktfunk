@@ -2,7 +2,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { configDir } from "./config.js";
-import { fileIsSafe } from "./file-trust.js";
+import { filesAreSafe } from "./file-trust.js";
 import type { RunnerOptions, Unit } from "./runner.js";
 import { defaultLog, type LogSink } from "./runner-log.js";
 import { readManifest } from "./sandbox.js";
@@ -29,13 +29,14 @@ const personPlugins = (options: RunnerOptions): Set<string> | undefined => {
 
 /**
  * Enumerate the operator's units: loose scripts plus installed plugin packages. On a person's own
- * account ([`personPlugins`]) only the plugins their lane installed, and no loose script.
+ * account ([`personPlugins`]) only the plugins their lane installed, and no loose script. Every
+ * unit file goes through one [`filesAreSafe`] call, and an unsafe one is dropped.
  */
 export const discoverUnits = (
 	options: RunnerOptions = {},
 	log: LogSink = options.log ?? defaultLog,
 ): Unit[] => {
-	const units: Unit[] = [];
+	const candidates: Unit[] = [];
 	const scriptsDir = options.scriptsDir ?? path.join(configDir(), "scripts");
 	const pluginsDir = options.pluginsDir ?? path.join(configDir(), "plugins");
 	const theirs = personPlugins(options);
@@ -44,8 +45,7 @@ export const discoverUnits = (
 			const file = path.join(scriptsDir, entry);
 			if (!SCRIPT_EXTENSIONS.has(path.extname(entry))) continue;
 			if (!fs.statSync(file).isFile()) continue;
-			if (!fileIsSafe(file, log)) continue;
-			units.push({ name: path.basename(entry, path.extname(entry)), file });
+			candidates.push({ name: path.basename(entry, path.extname(entry)), file });
 		}
 	} catch {
 		// no scripts dir — fine
@@ -81,9 +81,8 @@ export const discoverUnits = (
 			) as { main?: string; module?: string };
 			const rel = manifest.module ?? manifest.main ?? "index.js";
 			const file = path.join(dir, rel);
-			if (!fileIsSafe(file, log)) return;
 			const declared = readManifest(dir);
-			units.push({
+			candidates.push({
 				name,
 				file,
 				packageDir: dir,
@@ -123,5 +122,9 @@ export const discoverUnits = (
 	} catch {
 		// no plugins dir — fine
 	}
-	return units;
+	const safe = filesAreSafe(
+		candidates.map((u) => u.file),
+		log,
+	);
+	return candidates.filter((_, i) => safe[i]);
 };

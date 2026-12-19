@@ -138,33 +138,6 @@ export const spawnAgainIfKilled = <T extends { status: number | null }>(
 	return first.status === null ? spawn() : first;
 };
 
-/** The SID this process runs as, fetched once (`undefined` when it can't be determined). */
-let processSidCache: string | undefined | false;
-const processSid = (): string | undefined => {
-	if (processSidCache === undefined) {
-		const res = spawnAgainIfKilled(() =>
-			spawnSync(
-				windowsPowershell(),
-				[
-					"-NoProfile",
-					"-NonInteractive",
-					"-Command",
-					"[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
-				],
-				{
-					encoding: "utf8",
-					windowsHide: true,
-					timeout: 15_000,
-					env: windowsPowershellEnv(),
-				},
-			),
-		);
-		const sid = res.status === 0 ? (res.stdout ?? "").trim() : "";
-		processSidCache = /^S-[0-9-]+$/.test(sid) ? sid : false;
-	}
-	return processSidCache === false ? undefined : processSidCache;
-};
-
 // Full System32 path, never PATH — a planted powershell.exe must not run with our privileges
 // (mirrors the host CLI's powershell_path).
 const windowsPowershell = (): string =>
@@ -186,51 +159,77 @@ const windowsPowershellEnv = (): Record<string, string | undefined> => {
 	return env;
 };
 
-/** Read a file's SDDL and apply [`windowsSddlUnsafeReason`]. Unreadable ACL ⇒ refuse. */
-const windowsFileIsSafe = (file: string, log: LogSink): boolean => {
-	const escaped = file.replace(/'/g, "''");
+// Prints the process SID, then one line per path: its SDDL, or an empty line when the ACL won't
+// read. `-ErrorAction Stop` makes a missing file throw, so no path ever prints zero lines.
+const ACL_SCRIPT =
+	"[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value;" +
+	"foreach ($p in (ConvertFrom-Json $env:PUNKTFUNK_ACL_PATHS)) {" +
+	" try { [string](Get-Acl -LiteralPath $p -ErrorAction Stop).Sddl } catch { '' } }";
+
+/**
+ * [`ACL_SCRIPT`]'s output as the process SID plus one SDDL per path, by line index (exported for
+ * tests). The output is the SID line, then exactly one line per path, each blank or starting with
+ * `O:`; the final line break adds no line. An SDDL is `""` when its line is blank. Any other
+ * shape (a stray line, a missing line, a first line that is not a SID, an empty answer from a
+ * failed run) makes every SDDL `""` and `sid` `undefined`, so no answer is read against the
+ * wrong file.
+ */
+export const parseAclBatch = (
+	stdout: string,
+	paths: readonly string[],
+): { sid: string | undefined; sddls: string[] } => {
+	const lines = stdout.split(/\r?\n/);
+	if (lines[lines.length - 1] === "") lines.pop();
+	const [sid = "", ...sddls] = lines.map((line) => line.trim());
+	if (
+		/^S-[0-9-]+$/.test(sid) &&
+		sddls.length === paths.length &&
+		sddls.every((sddl) => sddl === "" || sddl.startsWith("O:"))
+	) {
+		return { sid, sddls };
+	}
+	return { sid: undefined, sddls: paths.map(() => "") };
+};
+
+/** One PowerShell reads every file's SDDL; each is then judged by [`windowsSddlUnsafeReason`]. */
+const windowsFilesAreSafe = (files: readonly string[], log: LogSink): boolean[] => {
+	// Windows has no file name with a line break, and a line break would shift the answers.
+	const sent = files.filter((f) => !/[\r\n]/.test(f));
 	const res = spawnAgainIfKilled(() =>
 		spawnSync(
 			windowsPowershell(),
-			[
-				"-NoProfile",
-				"-NonInteractive",
-				"-Command",
-				`(Get-Acl -LiteralPath '${escaped}').Sddl`,
-			],
+			["-NoProfile", "-NonInteractive", "-Command", ACL_SCRIPT],
 			{
 				encoding: "utf8",
 				windowsHide: true,
 				timeout: 15_000,
-				env: windowsPowershellEnv(),
+				env: { ...windowsPowershellEnv(), PUNKTFUNK_ACL_PATHS: JSON.stringify(sent) },
 			},
 		),
 	);
-	const sddl = res.status === 0 ? (res.stdout ?? "").trim() : "";
-	if (!sddl) {
-		log(`[runner] REFUSING ${file} — its ACL is unreadable`, "error");
-		return false;
-	}
-	const reason = windowsSddlUnsafeReason(sddl, processSid());
-	if (reason !== null) {
-		log(
-			`[runner] REFUSING ${file} — ${reason}. Reinstall the plugin with ` +
-				`\`punktfunk-host plugins add\`, or re-own the file to Administrators and strip ` +
-				`non-admin write ACEs (icacls).`,
-			"error",
-		);
-		return false;
-	}
-	return true;
+	const { sid, sddls } = parseAclBatch(res.status === 0 ? (res.stdout ?? "") : "", sent);
+	const sddlOf = new Map(sent.map((f, i) => [f, sddls[i] ?? ""]));
+	return files.map((file) => {
+		const sddl = sddlOf.get(file);
+		if (!sddl) {
+			log(`[runner] REFUSING ${file} — its ACL is unreadable`, "error");
+			return false;
+		}
+		const reason = windowsSddlUnsafeReason(sddl, sid);
+		if (reason !== null) {
+			log(
+				`[runner] REFUSING ${file} — ${reason}. Reinstall the plugin with ` +
+					`\`punktfunk-host plugins add\`, or re-own the file to Administrators and strip ` +
+					`non-admin write ACEs (icacls).`,
+				"error",
+			);
+			return false;
+		}
+		return true;
+	});
 };
 
-/**
- * The sshd rule (RFC §9.1/§9.4): refuse a unit file anyone less privileged than the operator
- * could have written — group/world-writable mode on Unix; on Windows, an owner outside
- * SYSTEM/Administrators/TrustedInstaller or a write-capable ACE for a non-admin principal.
- */
-export const fileIsSafe = (file: string, log: LogSink): boolean => {
-	if (process.platform === "win32") return windowsFileIsSafe(file, log);
+const unixFileIsSafe = (file: string, log: LogSink): boolean => {
 	try {
 		const mode = fs.statSync(file).mode & 0o022;
 		if (mode !== 0) {
@@ -245,3 +244,21 @@ export const fileIsSafe = (file: string, log: LogSink): boolean => {
 	}
 	return true;
 };
+
+/**
+ * The sshd rule (RFC §9.1/§9.4) over many files, one verdict each in input order: refuse a unit
+ * file anyone less privileged than the operator could have written — group/world-writable mode
+ * on Unix; on Windows, an owner outside SYSTEM/Administrators/TrustedInstaller or a
+ * write-capable ACE for a non-admin principal. Windows reads every ACL in one PowerShell start,
+ * and none for an empty list.
+ */
+export const filesAreSafe = (files: readonly string[], log: LogSink): boolean[] => {
+	if (files.length === 0) return [];
+	return process.platform === "win32"
+		? windowsFilesAreSafe(files, log)
+		: files.map((file) => unixFileIsSafe(file, log));
+};
+
+/** [`filesAreSafe`] for one file. */
+export const fileIsSafe = (file: string, log: LogSink): boolean =>
+	filesAreSafe([file], log)[0] === true;
