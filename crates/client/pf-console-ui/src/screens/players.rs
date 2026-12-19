@@ -497,8 +497,15 @@ impl ScreenView for PlayersScreen {
         })
     }
 
-    fn hints(&self, _ctx: &Ctx) -> Vec<Hint> {
-        Vec::new()
+    /// Y opens a controller's menu, as it opens a host's on Hosts. OK says itself on the plate.
+    fn hints(&self, ctx: &Ctx) -> Vec<Hint> {
+        match self.focused(ctx) {
+            Target::Pad(i) if !super::pad_menu::rows_for(&ctx.pads[i], ctx).is_empty() => {
+                let options = pf_l10n::console::console_hint_options();
+                vec![Hint::new(HintKey::Secondary, options)]
+            }
+            _ => Vec::new(),
+        }
     }
 
     fn render(
@@ -1469,6 +1476,33 @@ mod tests {
         );
         assert!(out[0].0.nav.is_none() && out[0].0.cmds.is_empty());
         assert!(matches!(out[0].1, Some(MenuPulse::Boundary)));
+    }
+
+    /// Y offers Options on a card with a menu, and nothing where OK thuds.
+    #[test]
+    fn y_offers_options_where_a_card_has_a_menu() {
+        let hints = |platform| {
+            let mut s = PlayersScreen::new();
+            drive(&mut s, platform, &[pad("DualSense", true)], &[]);
+            let mut settings = Settings::default();
+            let library = crate::library::LibraryShared::default();
+            let device = crate::screens::Device {
+                platform,
+                ..crate::screens::Device::test()
+            };
+            let pads = [pad("DualSense", true)];
+            let ctx = Ctx {
+                pads: &pads,
+                device: &device,
+                ..Ctx::test(&mut settings, &library)
+            };
+            (s.hints(&ctx).into_iter())
+                .map(|h| (h.key, h.label))
+                .collect::<Vec<_>>()
+        };
+        let options = pf_l10n::console::console_hint_options().to_string();
+        assert_eq!(hints(Platform::Apple), [(HintKey::Secondary, options)]);
+        assert!(hints(Platform::Web).is_empty());
     }
 
     /// A pad this client plays audio on opens its menu on a desktop too, for the volume.
